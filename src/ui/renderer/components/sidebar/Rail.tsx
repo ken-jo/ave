@@ -77,7 +77,7 @@ export function Rail({ project, launchers, views, footer, selectedId }: RailProp
       ref={listRef}
       aria-label={t("sidebar.railAriaLabel")}
       data-testid="sidebar-rail"
-      className="ave-glass-tint relative flex min-h-0 w-(--shell-collapsed-rail-width) shrink-0 flex-col items-center overflow-hidden rounded-(--shell-card-radius) bg-card py-2 shadow-(--depth-plane)"
+      className="ave-glass-tint ave-shell-card relative flex min-h-0 w-(--shell-collapsed-rail-width) shrink-0 flex-col items-center overflow-hidden rounded-(--shell-card-radius) bg-card py-2 shadow-(--depth-plane)"
     >
       <SelectionPlate ref={plateRef} />
       <div className="flex flex-col items-center gap-1">{project}</div>

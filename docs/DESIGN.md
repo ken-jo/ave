@@ -261,8 +261,17 @@ Rules that follow from it:
    board's stage tabs) are the same `Segmented` track in its tab semantics (`semantics="tabs"`):
    still a tab list with tabs, the open one on the thumb.
 
-**The main session panel is not recessed.** It is flat on `surface-main` with a light inner edge
-(`--depth-frost-edge`), between the plane and the canvas.
+**The main session panel is not recessed.** It is flat on `surface-main`, between the plane and the canvas.
+
+**Every shell card draws one edge.** The rail, the list card, each pane and a floating side panel share
+`--shell-card-edge`: the plane's 1px ring in `--depth-edge`. The rail, the list card and the side panel
+are planes and draw it as the plane's first layer; a pane is flat and draws it alone. The focused pane,
+when several are shown, draws the ring at `--shell-card-edge-focus-width` (2px) in the same ink a step
+firmer (`--depth-edge-focus`), so it reads on a dark ground too. A pane
+shown alone keeps the default edge, and so do the rail and the list card, whatever holds keyboard focus.
+Both rings sit outside the box, so a focus change moves nothing; a pane's half gutter holds the 2px ring.
+A side panel docked in its pane is part of the pane and draws no edge of its own. Forced colours drop box
+shadows, so there the same widths are outlines in `CanvasText`, the focused pane's in `Highlight`.
 
 ### Grounds
 
@@ -331,7 +340,7 @@ the 1px edges take (`--depth-edge-ink`: the ink in light, the lip in dark). The 
 | `--depth-sink-soft` | the shallower well for board columns and pending slots |
 | `--depth-primary` | the command button: lip plus a deeper drop |
 | `--depth-hairline` | the flat edge of a record, a chip or a done card, in the depth ink at `--depth-a-hairline` |
-| `--depth-frost-edge` | the main session panel's light inner edge |
+| `--shell-card-edge` | every shell card's edge: the plane's 1px ring in `--depth-edge`; `--shell-card-edge-focus` is the focused pane's 2px ring in `--depth-edge-focus` |
 | `--signal-halo` | a soft glow in the signal graphic colour (`signal-fill`), glow only: drawn with the plane, which keeps the one drop; no ring edge |
 | `--signal-halo-gap` | the same glow for the main panel, blurred over its half gutter so it has faded out where the column clips |
 | `--signal-dot-ring` | a 3px wash of `signal-fill` around a signal dot |
@@ -383,7 +392,7 @@ Adding a file to the gate needs its role row here in the same change.
 | `hover-lift` | convex | `raise` | a board card under the pointer: the raise recipe stacked on its plane (and its halo), one step more lift; a done card stays flat |
 | `decision` | convex | `signal-halo` | the one item that needs you, on its plane: one shared string, `DECISION_PLATE` in `chat-surface.ts` |
 | `needs-you` | colour | `signal` | the signal dot, dot ring, badge, pill and text of an item that needs you. A routine the user can settle needs you, both as the project home's routine pill and as the 확인 필요 stack's kind chip: a fire stopped on an approval or an allow rule (`routine-tool-calls-blocked`, `routine-approval-needed`: a denied routine shows a needs-attention state), missing plugins, or an invalid plugin id. The same classification (`routineRunDisplay`) draws a settled fire stopped on an approval or an allow rule as needing you on the run track, the board's schedule cards, the schedule's calendar chips and run icons, and the chat's schedule chip, counted apart from the runs that broke; the record keeps it as failed. The project home's 자리 비운 사이 card counts those fires (and work runs waiting on a plan decision) as its needs-you pill, and its 앞으로 24시간 card draws an item that cannot go ahead without the user as the signal diamond and pill. Only a run that broke is destructive |
-| `main-panel` | flat | `surface-main`, `frost-edge` | the main session panel and its inner light edge |
+| `main-panel` | flat | `surface-main` | the main session panel, edged by the shell cards' edge |
 | `window-ground` | flat | `canvas` | the window ground behind the planes: the body, the title band and the main column |
 | `card` | plane | `plane` | cards and panels |
 <!-- depth-roles:end -->

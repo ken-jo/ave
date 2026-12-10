@@ -185,40 +185,45 @@ describe("PaneFrame", () => {
     expect(screen.queryByTestId("pane-maximize-pending-answer")).toBeNull();
   });
 
-  it("is the flat main panel with the frost edge, and firms that inner 1px on focus among several panes without changing its size", () => {
+  it("is the flat main panel with the shell cards' one edge, and draws it thicker on focus among several panes without changing its size", () => {
     const view = render(pane());
     const frame = () => view.container.querySelector('[data-testid="pane"]')!;
     const classes = () => frame().className.split(/\s+/);
-    // Resting: flat on surface-main, never recessed, edged by the frost alone, and no border box to resize.
-    expect(classes()).toEqual(expect.arrayContaining(["bg-surface-main", "shadow-(--depth-frost-edge)", "p-px"]));
-    expect(frame().className).not.toMatch(/depth-sink|(?:^|\s)border(?:\s|$)|bg-card/);
-    expect(frame().className).not.toContain("inset-ring");
+    const edges = () => classes().filter((token) => token.startsWith("shadow-"));
+    // Resting: flat on surface-main, never recessed, edged by the shell cards' edge, and no border box to resize.
+    expect(classes()).toEqual(expect.arrayContaining(["ave-shell-card", "bg-surface-main", "p-px"]));
+    expect(edges()).toEqual(["shadow-(--shell-card-edge)"]);
+    expect(frame().className).not.toMatch(/depth-sink|depth-plane|(?:^|\s)border(?:\s|$)|bg-card|ring/);
     expect(frame().getAttribute("data-focused")).toBeNull();
+    expect(frame().hasAttribute("data-shell-card-focus")).toBe(false);
 
-    // Focused but shown alone: there is no other pane to tell it from, so it keeps the frost edge only.
+    // Focused but shown alone: there is no other pane to tell it from, so it keeps the default edge.
     view.rerender(pane({ focused: true }));
-    expect(frame().className).not.toContain("inset-ring");
+    expect(edges()).toEqual(["shadow-(--shell-card-edge)"]);
     expect(frame().getAttribute("data-focused")).toBe("true");
+    expect(frame().hasAttribute("data-shell-card-focus")).toBe(false);
 
-    // Focused among several: a faint accent on an inner 1px drawn as a shadow — never the heavy half-strength primary.
+    // Focused among several: the same edge, thicker, still a shadow and still the only one.
     view.rerender(pane({ focused: true, amongSeveral: true }));
-    expect(classes()).toEqual(expect.arrayContaining(["inset-ring", "inset-ring-primary/(--opacity-soft)", "shadow-(--depth-frost-edge)"]));
-    expect(frame().className).not.toContain("--opacity-half");
-    expect(frame().getAttribute("data-focused")).toBe("true");
+    expect(edges()).toEqual(["shadow-(--shell-card-edge-focus)"]);
+    expect(frame().className).not.toMatch(/ring|primary/);
+    expect(frame().hasAttribute("data-shell-card-focus")).toBe(true);
 
-    // Not focused among several: no ring.
+    // Not focused among several: the default edge.
     view.rerender(pane({ amongSeveral: true }));
-    expect(frame().className).not.toContain("inset-ring");
+    expect(edges()).toEqual(["shadow-(--shell-card-edge)"]);
+    expect(frame().hasAttribute("data-shell-card-focus")).toBe(false);
   });
 
-  it("haloes attention on a pane shown alone as well as among several, with no ring of its own", () => {
-    for (const amongSeveral of [false, true]) {
-      const view = render(pane({ attention: "build done", amongSeveral }));
+  it("haloes attention on a pane shown alone as well as among several, around its edge, with no ring of its own", () => {
+    for (const [amongSeveral, focused, edge] of [
+      [false, false, "--shell-card-edge"], [true, false, "--shell-card-edge"], [true, true, "--shell-card-edge-focus"],
+    ] as const) {
+      const view = render(pane({ attention: "build done", amongSeveral, focused }));
       const frame = view.container.querySelector('[data-testid="pane"]');
       if (!frame) throw new Error("Expected pane frame");
       const cls = frame.className.split(/\s+/);
-      expect(cls).toContain("shadow-[var(--depth-frost-edge),var(--signal-halo-gap)]");
-      expect(cls).not.toContain("shadow-(--depth-frost-edge)");
+      expect(cls.filter((token) => token.startsWith("shadow-"))).toEqual([`shadow-[var(${edge}),var(--signal-halo-gap)]`]);
       expect(cls.filter((token) => /^(?:inset-)?ring/.test(token))).toEqual([]);
       view.unmount();
     }
@@ -252,8 +257,8 @@ describe("PaneFrame", () => {
     expect(frame.getAttribute("data-attention")).toBe("true");
     expect(frame.className).toContain("var(--signal-halo-gap)");
     expect(frame.className).not.toContain("ring-2");
-    // Focus still has its own quiet inner cue; the halo is a glow in the shadow slot, not on it.
-    expect(frame.className).toContain("inset-ring-primary/(--opacity-soft)");
+    // Focus keeps its thicker edge; the halo is a glow beside it in the shadow slot, not on it.
+    expect(frame.className).toContain("shadow-[var(--shell-card-edge-focus),var(--signal-halo-gap)]");
     expect(view.container.querySelector("h2")!.getAttribute("title")).toBe("build done");
     // Never the colour alone: a worded signal cue in the header.
     const cue = screen.getByTestId("pane-attention");

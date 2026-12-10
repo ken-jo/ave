@@ -1215,7 +1215,7 @@ export function Sidebar({
         // The card takes its width in one step — a width that changes every frame re-lays-out the whole canvas beside it — and
         // slides in from the rail as it opens (docs/DESIGN.md, Motion row 3). Exiting, it fades out of flow beside the rail, so
         // the navigation's box is the rail from the moment the list folds and surfaces placed beside it need not wait the exit.
-        className={`ave-glass-tint ${cardExiting ? "animate-exit-start absolute inset-y-0 left-[calc(100%+var(--shell-card-gap))]" : "ave-anim-slide-in-start relative"} flex min-h-0 flex-col overflow-hidden rounded-(--shell-card-radius) bg-card shadow-(--depth-plane) outline-none`}
+        className={`ave-glass-tint ave-shell-card ${cardExiting ? "animate-exit-start absolute inset-y-0 left-[calc(100%+var(--shell-card-gap))]" : "ave-anim-slide-in-start relative"} flex min-h-0 flex-col overflow-hidden rounded-(--shell-card-radius) bg-card shadow-(--depth-plane) outline-none`}
         style={{
           width: `${renderedWidth}px`,
           maxWidth: overlayOpen ? maxWidth ?? `calc(100vw - ${SHELL_GUTTER * 2}px)` : undefined,

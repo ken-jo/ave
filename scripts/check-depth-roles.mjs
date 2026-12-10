@@ -108,9 +108,6 @@ const ROLE_MAP = {
   "surface-main": {
     [`${RENDERER}/PaneFrame.tsx`]: "main-panel",
   },
-  "frost-edge": {
-    [`${RENDERER}/PaneFrame.tsx`]: "main-panel",
-  },
   // The window ground: the body, the title band and the main column behind the planes.
   canvas: {
     "src/ui/renderer/App.tsx": "window-ground",
@@ -129,7 +126,7 @@ const PRESS_UTILITY = { raise: /\.ave-press\b/, sink: /\.ave-press\b[^,{]*:activ
 // Every gated name and the ROLE_MAP key it belongs to; `ink` has no key and is read only by the token source.
 const NAMES = {
   "depth-sink-soft": "sink-soft", "depth-sink": "sink", "depth-raise": "raise", "depth-primary": "primary",
-  "depth-frost-edge": "frost-edge", "signal-halo-gap": "signal-halo", "signal-halo": "signal-halo", "signal-dot-ring": "signal",
+  "signal-halo-gap": "signal-halo", "signal-halo": "signal-halo", "signal-dot-ring": "signal",
   "sink-soft": "sink-soft", "canvas-sink": "sink", sink: "sink", "raise-top": "raise", "raise-bottom": "raise", "selection-plate": "raise",
   "surface-main": "surface-main", canvas: "canvas",
   "glass-signal-foreground": "signal", "glass-signal-fill": "signal", "glass-signal": "signal",
@@ -138,7 +135,7 @@ const NAMES = {
 };
 const NAME_ALTERNATION = `${Object.keys(NAMES).sort((a, b) => b.length - a.length).join("|")}|depth-a-[a-z-]+`;
 const COLOUR_NAMES = Object.keys(NAMES).filter((name) => !/^depth-|^shadow-ink$|^signal-halo(?:-gap)?$|^signal-dot-ring$/.test(name));
-const SHADOW_NAMES = Object.keys(NAMES).filter((name) => /^depth-(?:sink|raise|primary|frost)|^signal-halo(?:-gap)?$|^signal-dot-ring$/.test(name));
+const SHADOW_NAMES = Object.keys(NAMES).filter((name) => /^depth-(?:sink|raise|primary)|^signal-halo(?:-gap)?$|^signal-dot-ring$/.test(name));
 const longestFirst = (names) => [...names].sort((a, b) => b.length - a.length).join("|");
 const UTILITY = "bg|from|via|to|text|border|border-[xytrblse]|ring|ring-offset|outline|divide|fill|stroke|decoration|caret|accent|placeholder";
 // `--sink`/`--depth-sink` in a stylesheet; `var(--x)`, `hsl(var(--x))` and `shadow-(--x)` in any file (a bare `"--signal"`

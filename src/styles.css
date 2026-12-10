@@ -805,6 +805,8 @@
      * now that the plane is the ground's own colour (measured: 0.09-0.10 in
      * every light scheme). */
     --depth-a-edge: 0.10;
+    /* The focused pane's edge: the plane's edge ink, firmer, so the thicker ring also reads in dark. */
+    --depth-a-edge-focus: 0.20;
     --depth-a-ring: 0.07;
     --depth-a-raise: 0.07;
     --depth-a-raise-soft: 0.12;
@@ -817,11 +819,14 @@
     --depth-a-primary: 0.25;
     --depth-a-primary-soft: 0.40;
     --depth-a-primary-lip: 0.16;
-    --depth-a-frost: 0.6;
     --depth-a-hairline: 0.07;
+    /* The plane's 1px edge colour, one value for every card that draws it: the plane below and the shell cards
+     * (`--shell-card-edge`). */
+    --depth-edge: hsl(var(--depth-edge-ink) / var(--depth-a-edge));
+    --depth-edge-focus: hsl(var(--depth-edge-ink) / var(--depth-a-edge-focus));
     /* Plane: a card or panel sheet. Lift only, no bevel. */
     --depth-plane:
-      0 0 0 1px hsl(var(--depth-edge-ink) / var(--depth-a-edge)),
+      0 0 0 1px var(--depth-edge),
       0 1px 2px hsl(var(--shadow-ink) / var(--depth-a-contact)),
       0 10px 28px hsl(var(--shadow-ink) / var(--depth-a-ambient)),
       inset 0 0 0 0 transparent,
@@ -857,8 +862,6 @@
       inset 0 0 0 0 transparent;
     /* Flat edges: a record, a chip or a done card. */
     --depth-hairline: inset 0 0 0 1px hsl(var(--depth-edge-ink) / var(--depth-a-hairline));
-    /* The main session panel's light inner edge; the panel itself is flat. */
-    --depth-frost-edge: inset 0 0 0 1px hsl(var(--depth-lip) / var(--depth-a-frost));
     /* Needs you: a soft glow, never a ring edge, so it cannot read as focus. Glow only: it is drawn after the plane, whose
      * drop it keeps, so a card that needs you has one drop shadow. */
     --signal-halo: 0 0 18px 2px hsl(var(--signal-fill) / 0.26);
@@ -881,6 +884,7 @@
     --depth-a-contact: 0;
     --depth-a-ambient: 0.45;
     --depth-a-edge: 0.06;
+    --depth-a-edge-focus: 0.18;
     --depth-a-ring: 0.06;
     --depth-a-raise: 0.5;
     --depth-a-raise-soft: 0;
@@ -893,7 +897,6 @@
     --depth-a-primary: 0.5;
     --depth-a-primary-soft: 0.4;
     --depth-a-primary-lip: 0.16;
-    --depth-a-frost: 0.04;
     --depth-a-hairline: 0.09;
   }
 
@@ -1092,6 +1095,17 @@
      * matches the 8px window gap, so every corner of every card is the same
      * curve and the cards stay concentric with the window's own corner. */
     --shell-card-radius: 8px;
+    /* One edge for every shell card (owner, 2026-12-10): the plane's 1px ring in the plane's edge colour. The rail, the
+     * list card and a floating side panel are planes and draw it as the plane's first layer; a pane is flat and draws
+     * it alone. The focused pane among several draws the same ring thicker, in the same ink a step firmer
+     * (`--depth-edge-focus`): 2px of a 6% light line alone does not read on a dark ground. Both are outset rings in
+     * the box-shadow slot, so neither takes room and nothing moves when focus does: a pane's half gutter (`--shell-card-half-gap`,
+     * 2px) holds the thicker ring. Forced colours drop box shadows, so there the cards draw the same widths as
+     * outlines in system colours (`.ave-shell-card`, below). */
+    --shell-card-edge-width: 1px;
+    --shell-card-edge-focus-width: 2px;
+    --shell-card-edge: 0 0 0 var(--shell-card-edge-width) var(--depth-edge);
+    --shell-card-edge-focus: 0 0 0 var(--shell-card-edge-focus-width) var(--depth-edge-focus);
     /* What the content surface reserves on its leading edge for the rail. px,
      * like the insets above. `COLLAPSED_RAIL_RESERVE` in shell-geometry.ts is
      * the same number for the band's arithmetic;
@@ -1527,6 +1541,24 @@ html[data-glass] [data-sidebar-overlay="true"] .ave-glass-tint {
   html[data-platform="win32"][data-glass] .ave-glass-titlebar,
   html[data-glass] .ave-glass-tint {
     background-color: hsl(var(--surface));
+  }
+}
+
+/* Forced colours drop every box shadow, and with them the shell cards' edge (`--shell-card-edge`). Each card draws the
+ * same widths as an outline outside its box instead, in system colours: the edge in the text colour, the focused pane's
+ * in the highlight. Outside the rules' layers, so a card's own `outline-none` cannot erase it. */
+@media (forced-colors: active) {
+  .ave-shell-card {
+    outline: var(--shell-card-edge-width) solid CanvasText;
+    outline-offset: 0;
+  }
+  .ave-shell-card[data-shell-card-focus] {
+    outline-width: var(--shell-card-edge-focus-width);
+    outline-color: Highlight;
+  }
+  /* A side panel docked in its pane is part of that pane, whose edge is the one outer edge. */
+  [data-panel-mode="docked"] .ave-shell-card {
+    outline: none;
   }
 }
 
