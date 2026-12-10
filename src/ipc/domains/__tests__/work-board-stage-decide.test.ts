@@ -423,7 +423,10 @@ function tmpdirIsCaseSensitive(): boolean {
     rmSync(probe, { recursive: true, force: true });
   }
 }
-const distinctRootDifferences = tmpdirIsCaseSensitive() ? ["case", "separator"] : ["separator"];
+const caseSensitiveTmp = tmpdirIsCaseSensitive();
+// Linux CI must keep the case variant; a case-folding temp volume there is a broken runner, not a skip.
+if (process.platform === "linux" && !caseSensitiveTmp) throw new Error("the Linux test temp volume folds case; the case variant would not run");
+const distinctRootDifferences = caseSensitiveTmp ? ["case", "separator"] : ["separator"];
 
 it.skipIf(process.platform === "win32").each(distinctRootDifferences)("refuses a launch naming a distinct POSIX root (%s)", async (difference) => {
   const { event, engine, create } = setup();
