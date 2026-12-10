@@ -1165,3 +1165,19 @@ describe("TranscriptRenderer — the user's bubbles are shadow-only plates (owne
     expect(chip.filter((token) => /ring-/.test(token) && token !== "focus-visible:outline-ring")).toEqual([]);
   });
 });
+
+describe("TranscriptRenderer checkpoint divider", () => {
+  const checkpoint = (removedMessages: number): ChatEntry => ({
+    kind: "checkpoint", trigger: "auto-compact", removedMessages, freedTokens: 100, compactNum: 1, compactStatus: "summarized",
+  });
+  it("shows how many messages a compaction removed", () => {
+    const { container } = renderCore(<TranscriptRenderer entries={[checkpoint(4)]} streaming={false} currentSessionId="s1" />);
+    expect(container.textContent).toContain(translate("checkpointDivider.messageCount", { count: 4 }));
+  });
+
+  it("omits the count when the compaction summarized only schedule runs", () => {
+    const { container } = renderCore(<TranscriptRenderer entries={[checkpoint(0)]} streaming={false} currentSessionId="s1" />);
+    expect(container.textContent).not.toContain(translate("checkpointDivider.messageCount", { count: 0 }));
+    expect(container.textContent).toContain(translate("checkpointDivider.checkpoint"));
+  });
+});

@@ -1190,7 +1190,7 @@ export function CheckpointDivider({
       <div className="flex min-w-0 items-center gap-2">
         <span className={`h-px flex-1 ${variant.lineCls}`} />
         <span className={`min-w-0 text-center text-micro ${variant.textCls} font-medium`}>
-          {t("checkpointDivider.checkpoint")}{compactNum !== undefined ? ` #${compactNum}` : ""} · {t(variant.label)} ({t("checkpointDivider.messageCount", { count: messageCount })})
+          {t("checkpointDivider.checkpoint")}{compactNum !== undefined ? ` #${compactNum}` : ""} · {t(variant.label)}{messageCount > 0 ? ` (${t("checkpointDivider.messageCount", { count: messageCount })})` : ""}
         </span>
         <span className={`h-px flex-1 ${variant.lineCls}`} />
       </div>
