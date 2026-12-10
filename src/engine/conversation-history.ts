@@ -250,7 +250,8 @@ export class ConversationHistory {
   }
 
   clear(): void {
-    this.sentMessageIds.clear();
+    // Sent ids outlive clear(): compaction, the image placeholder and restore clear and refill the same rows, and the
+    // model has still seen them.
     this.commit([], { via: "transform" });
   }
 

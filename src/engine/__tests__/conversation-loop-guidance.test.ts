@@ -1,4 +1,5 @@
 // Rejected guidance must stay visible to the caller; capped turns report unapplied entries.
+import { requiredFixture } from "../../__tests__/support/required-fixture.js";
 import { describe, expect, it, vi } from "vitest";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -890,6 +891,39 @@ describe("ConversationLoop guidance queue + boundary inject", () => {
     expect(getHistory(loop).filter(
       (message) => typeof message.content === "string" && message.content.includes("durable child result"),
     )).toHaveLength(1);
+  });
+
+  it("keeps sent guidance when compaction clears the history and the turn then fails", async () => {
+    const provider = new FakeProvider([
+      [
+        { type: "tool_call", id: "t1", name: "noop_tool", input: {} } as StreamEvent,
+        { type: "message_complete", stopReason: "tool_use" } as StreamEvent,
+      ],
+      [{ type: "error", error: "rate limited" } as StreamEvent],
+    ]);
+    const loop = makeLoop(provider);
+    const dropped = vi.fn();
+    vi.spyOn(loop, "shouldAutoCompactForRateLimit").mockReturnValue(true);
+    vi.spyOn(loop, "runPreflightGuard").mockImplementation(async (_ctx, _signal, _cb, options) => {
+      if (options?.forceReason !== "rate-limit") return false;
+      // Compaction clears and refills the history the way an applied boundary does, then fails.
+      const rows = loop.history.getMessages().map((message) => ({ ...message, meta: { ...message.meta } }));
+      loop.history.clear();
+      loop.history.restore(rows);
+      throw new Error("compaction failed after it rebuilt the history");
+    });
+    provider.beforeNextTurn = () => {
+      expect(loop.queueUserGuidance("guide the model saw")).toBe("queued");
+      requiredFixture(loop.guidanceQueue[0]).onDropped = dropped;
+    };
+
+    await loop.runTurn("start the agent turn", undefined, undefined, { ...userKeyboardTurn() }).catch(() => undefined);
+
+    expect(provider.requests).toHaveLength(2);
+    const seen = getHistory(loop).filter((message) => String(message.content).endsWith("guide the model saw"));
+    expect(seen.map((message) => message.meta?.failedTurn)).toEqual([true]);
+    expect(dropped).not.toHaveBeenCalled();
+    expect(loop.guidanceQueue).toEqual([]);
   });
 
   it("keeps failed initialGuidance a sent request carried across an applied-compaction clone, and commits one reinjection", async () => {

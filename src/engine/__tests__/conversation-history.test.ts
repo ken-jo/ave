@@ -245,7 +245,7 @@ describe("ConversationHistory.restore — row identity", () => {
 });
 
 describe("ConversationHistory sent rows", () => {
-  it("marks only the rows a request carried", () => {
+  it("marks only the rows a request carried, and keeps the marks across clear and restore", () => {
     const h = new ConversationHistory();
     const carried = h.append({ role: "user", content: "question" });
     const request = h.getMessages();
@@ -255,5 +255,11 @@ describe("ConversationHistory sent rows", () => {
     expect(h.wasSent(carried)).toBe(true);
     expect(h.wasSent(late)).toBe(false);
 
+    const rows = h.getMessages().map((row) => ({ ...row, meta: { ...row.meta } }));
+    h.clear();
+    h.restore(rows);
+    const [first, second] = h.getMessages();
+    expect(first && h.wasSent(first)).toBe(true);
+    expect(second && h.wasSent(second)).toBe(false);
   });
 });
