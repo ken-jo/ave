@@ -490,8 +490,12 @@ it.each(["stage", "requested-output"] as const)("commits a reviewed %s before it
 
 it("lists an app-control card on the owner page while the work board cannot be read", async () => {
   const cards: ApprovalRequest[] = [];
+  let cardShown!: () => void;
+  const shown = new Promise<void>((resolve) => { cardShown = resolve; });
   const surface = { isDestroyed: () => false, send: (_channel: string, card: ApprovalRequest) => {
-    if (typeof card?.hmac === "string" && typeof card.toolName === "string") cards.push(card);
+    if (typeof card?.hmac !== "string" || typeof card.toolName !== "string") return;
+    cards.push(card);
+    cardShown();
   } };
   const gate = new ApprovalGate(surface as never);
   const approve = buildSingleFlightAgentActionApprover(gate);
@@ -507,7 +511,8 @@ it("lists an app-control card on the owner page while the work board cannot be r
   await h.runThenEnd(async () => {
     vi.spyOn(h.board, "readApprovalItems").mockResolvedValue(undefined);
     const pending = api.run({ command: "conversation.delete", args: { ids: [FIRST] }, origin: "cli" });
-    await vi.waitFor(() => expect(cards).toHaveLength(1));
+    await shown;
+    expect(cards).toHaveLength(1);
     const snapshot = await runtime.outputSnapshot(pageEvidence);
     expect(snapshot?.().outputCards).toEqual([expect.objectContaining({ requestId: cards[0].id, content: expect.objectContaining({ kind: "app-control" }) })]);
     gate.resolve(cards[0].id, { requestId: cards[0].id, choice: "deny-once", nonce: cards[0].nonce, hmac: cards[0].hmac }, "desk");
