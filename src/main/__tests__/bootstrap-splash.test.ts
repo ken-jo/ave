@@ -145,6 +145,7 @@ describe("bootstrap splash on glass", () => {
   it("keeps its secondary text at 3:1 on the bare material over the whole material range, and its brand marks at 3:1 on the opaque ground, in every scheme", async () => {
     const { SPLASH_BRAND } = await import("../../shared/bootstrap-splash-palette.js");
     const { SCHEMES } = await import("../../ui/renderer/theme/schemes/index.js");
+    const { DARK_SCHEME_IDS, LIGHT_SCHEME_IDS } = await import("../../shared/appearance-settings.js");
     const { contrastRatio, resolveTheme } = await import("../../ui/renderer/theme/resolve-theme.js");
     const rgb = (triple: string) => {
       const [h, s, l] = triple.split(" ").map(Number.parseFloat) as [number, number, number];
@@ -155,7 +156,8 @@ describe("bootstrap splash on glass", () => {
       });
     };
     const hex = (channels: number[]) => `#${channels.map((c) => Math.round(c).toString(16).padStart(2, "0")).join("")}`;
-    expect(SCHEMES).toHaveLength(12);
+    // Every offered scheme is checked, whatever the catalog holds.
+    expect(SCHEMES.map((scheme) => scheme.id).sort()).toEqual([...DARK_SCHEME_IDS, ...LIGHT_SCHEME_IDS].sort());
     for (const scheme of SCHEMES) {
       const theme = resolveTheme(scheme);
       const foreground = hex(rgb(theme.tokens.foreground));
