@@ -15,6 +15,10 @@ import {
   isActiveWorkloadBrokerCwd,
   isWorkloadBrokerActive,
 } from "../workload/runtime.js";
+import {
+  captureShellWorkingDirectoryIdentity,
+  sameShellWorkingDirectoryIdentity,
+} from "../permissions/shell-working-directory-identity.js";
 
 export interface AuthorizedProjectResolution {
   project: ProjectIdentity | null;
@@ -37,6 +41,21 @@ function activeBrokeredWorkloadProject(): ProjectIdentity | null {
   };
 }
 
+// A requested host root whose key differs from every authorized key is still that root when both name the same existing folder
+// (realpath + dev + ino), as on case-folding APFS. projectRootKey stays as is because it keys stored project identity.
+// Missing paths and stat failures capture nothing and so never authorize. Windows keys already fold case, and the
+// identity probe there can reach non-local shares, so the identity pass stays off that host. Never for a brokered guest cwd.
+function findAuthorizedRoot<T>(candidates: readonly T[], rootOf: (candidate: T) => string, requestedRoot: string): T | undefined {
+  const exact = candidates.find((candidate) => projectRootEquals(rootOf(candidate), requestedRoot));
+  if (exact !== undefined || process.platform === "win32" || isWorkloadBrokerActive()) return exact;
+  const requested = captureShellWorkingDirectoryIdentity(requestedRoot);
+  if (requested === undefined) return undefined;
+  return candidates.find((candidate) => {
+    const authorized = captureShellWorkingDirectoryIdentity(rootOf(candidate));
+    return authorized !== undefined && sameShellWorkingDirectoryIdentity(authorized, requested);
+  });
+}
+
 export function defaultWorkspaceProject(defaultWorkspaceRoot?: string): ProjectIdentity {
   const brokered = activeBrokeredWorkloadProject();
   if (brokered !== null) return brokered;
@@ -54,7 +73,7 @@ export function sessionBoundProjectRootMatches(
   requestedRoot: string,
 ): boolean {
   if (boundRoot === null) return false;
-  if (projectRootEquals(boundRoot, requestedRoot)) return true;
+  if (findAuthorizedRoot([boundRoot], (root) => root, requestedRoot) !== undefined) return true;
   return !isWorkloadBrokerActive()
     && isDefaultWorkspaceRoot(requestedRoot)
     && isDefaultWorkspaceRoot(boundRoot);
@@ -79,7 +98,7 @@ export function listAuthorizedWorkspaceProjects(defaultWorkspaceRoot?: string): 
 export function isAuthorizedWorkspaceProjectRoot(projectRoot: string): boolean {
   if (isWorkloadBrokerActive()) return isActiveWorkloadBrokerCwd(projectRoot);
   if (isDefaultWorkspaceRoot(projectRoot)) return true;
-  return listAuthorizedWorkspaceProjects().some((project) => projectRootEquals(project.projectRoot, projectRoot));
+  return findAuthorizedRoot(listAuthorizedWorkspaceProjects(), (project) => project.projectRoot, projectRoot) !== undefined;
 }
 
 export function resolveAuthorizedWorkspaceProject(
@@ -99,9 +118,7 @@ export function resolveAuthorizedWorkspaceProject(
   if (isDefaultWorkspaceRoot(requestedRoot)) {
     return { project: defaultWorkspaceProject(), authorized: true };
   }
-  const authorized = listAuthorizedWorkspaceProjects().find((project) =>
-    projectRootEquals(project.projectRoot, requestedRoot),
-  );
+  const authorized = findAuthorizedRoot(listAuthorizedWorkspaceProjects(), (project) => project.projectRoot, requestedRoot);
   if (!authorized) {
     return { project: null, authorized: false };
   }
