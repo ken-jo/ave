@@ -620,7 +620,7 @@ function readRecoveryIdentities(path: string) {
 export function updateRecoveryIdentities(
   ledgerPath: string, change?: { add: Iterable<string> } | { clear: Iterable<string> },
 ): ReadonlySet<string> | undefined {
-  const path = join(dirname(ledgerPath), "recovery-identities.json");
+  const path = join(dirname(ledgerPath), HOST_PACKAGE_RECORDS.recoveryIdentities);
   try {
     const { bytes, keys } = readRecoveryIdentities(path);
     if (!change) return keys;
@@ -718,6 +718,19 @@ function directoryEntries(path: string) {
   return readdirSync(path, { withFileTypes: true });
 }
 
+/**
+ * App-owned records in the packages root, beside the ledger. Each is read by its own owner and none holds a package
+ * payload, so the absence proof accounts for exactly these names. Every owner builds its path from this table: a new
+ * host record added anywhere else would read as unknown content and withhold the whole marketplace selection.
+ */
+export const HOST_PACKAGE_RECORDS = Object.freeze({
+  defaultInstalls: "default-installs.json",
+  legacyMigration: "legacy-migration.json",
+  mcpInstalls: "mcp-installs.json",
+  recoveryIdentities: "recovery-identities.json",
+} as const);
+const HOST_PACKAGE_RECORD_NAMES: readonly string[] = Object.values(HOST_PACKAGE_RECORDS);
+
 /** Host records in the marketplaces root, each read by its own owner: none holds a pin, snapshot or package payload. */
 const HOST_MARKETPLACE_RECORDS: readonly string[] = [SOURCES_FILE, UPDATE_HISTORY_FILE, ...Object.values(SERVICE_MOVE_RECORD_FILES)];
 
@@ -810,10 +823,10 @@ function proveContentAbsence(path: string, request: AbsenceRequest): AbsenceProo
       if (PAYLOAD_KINDS.some((kind) => kind === item.name)) return !item.isDirectory() || containsUnknown(item.name);
       if (item.name === "artifacts" && item.isDirectory()) return false;
       // These authorities are owned by their respective readers, outside the content ledger.
-      return ![basename(path), "recovery-identities.json", "mcp-installs.json", "legacy-migration.json"].includes(item.name)
+      return !(item.name === basename(path) || HOST_PACKAGE_RECORD_NAMES.includes(item.name))
         && !(request.purpose === "seal" && item.isFile() && item.name === request.stagedFile);
     });
-    const recovery = readRecoveryIdentities(join(root, "recovery-identities.json")).keys;
+    const recovery = readRecoveryIdentities(join(root, HOST_PACKAGE_RECORDS.recoveryIdentities)).keys;
     const source = unaccountedSourceEvidence(join(dirname(root), "marketplaces"), established);
     // A keys-only hold may still admit explicitly reviewed settings repair. It cannot
     // certify absence to an observer that is about to discard independent evidence.
