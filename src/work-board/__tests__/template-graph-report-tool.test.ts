@@ -55,3 +55,15 @@ it("is in the confirmed version, matching its stored graph hash", async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+it("lets an author list exactly 255 tools beside the host entry, through normalize and re-normalize", () => {
+  const authored = Array.from({ length: 255 }, (_, index) => `tool_${String(index).padStart(3, "0")}`);
+  const withTools = (tools: string[]): WorkflowTemplateDraftInput => ({
+    ...draft(), stages: [{ ...draft().stages[1], inputs: [], envelope: { ...emptyStageEnvelope(), tools } }], edges: [],
+  });
+  const once = canonicalTemplateGraph(withTools(authored));
+  expect(once.stages[0].envelope?.tools).toHaveLength(256);
+  const twice = canonicalTemplateGraph(once);
+  expect(twice.stages[0].envelope?.tools).toEqual(once.stages[0].envelope?.tools);
+  expect(() => canonicalTemplateGraph(withTools([...authored, "tool_extra"]))).toThrow(expect.objectContaining({ code: "too-many-entries" }));
+});

@@ -95,8 +95,11 @@ function canonicalEnvelope(raw: unknown): StageEnvelope {
   requireTemplate(outputs.every(kind => kind === "branch" || REQUESTED_OUTPUT_KINDS.includes(kind as RequestedOutputKind)));
   const writePaths = stringList(raw.writePaths, ["**"]);
   requireTemplate(writePaths.every(isWorkspaceGlob));
-  // The host adds its run-failure report tool to every envelope (permission tree, "Unattended lane"); authors never list it.
-  return { tools: stringList([...stringList(raw.tools), STAGE_REPORT_FAILURE_TOOL]), writePaths, readRoots: stringList(raw.readRoots), network: uniqueNetwork, commands: stringList(raw.commands), mcpReadOnlyTools: stringList(raw.mcpReadOnlyTools), mcpGenerationTools: generationTools(raw.mcpGenerationTools), pluginGenerationTools: generationTools(raw.pluginGenerationTools), outputs: outputs as StageEnvelope["outputs"], budget: { rounds: budget.rounds as number, minutes: budget.minutes, costUsd: budget.costUsd } };
+  // The host adds its run-failure report tool to every envelope (permission tree, "Unattended lane"); authors never list it. Authors
+  // keep 255 entries of their own, so the stored list, host entry included, stays within the 256 the list allows.
+  const authoredTools = stringList(raw.tools).filter(tool => tool !== STAGE_REPORT_FAILURE_TOOL);
+  requireTemplate(authoredTools.length <= 255, "too-many-entries");
+  return { tools: [...authoredTools, STAGE_REPORT_FAILURE_TOOL].sort(compare), writePaths, readRoots: stringList(raw.readRoots), network: uniqueNetwork, commands: stringList(raw.commands), mcpReadOnlyTools: stringList(raw.mcpReadOnlyTools), mcpGenerationTools: generationTools(raw.mcpGenerationTools), pluginGenerationTools: generationTools(raw.pluginGenerationTools), outputs: outputs as StageEnvelope["outputs"], budget: { rounds: budget.rounds as number, minutes: budget.minutes, costUsd: budget.costUsd } };
 }
 
 // This route uses host read tools and requires no shell isolation.

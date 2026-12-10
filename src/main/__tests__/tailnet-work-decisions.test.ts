@@ -1,3 +1,4 @@
+import { STAGE_REPORT_FAILURE_TOOL } from "../../shared/workflow-template-types.js";
 import { join, win32 } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { setupCommittedAveHome } from "../../__tests__/support/committed-ave-home.js";
@@ -399,7 +400,9 @@ it("shares the desktop review binding for a conversation proposal and makes owne
 
     const run = (await runtime.list(evidence)).find(review => review.kind === "create-and-run");
     if (!run) throw new Error("Missing run review");
-    expect(run).toMatchObject({ deny: "dismiss", review: { name: draft.name, graph: { stages: draft.stages, edges: [] } } });
+    // The confirmed graph carries the host-added run-failure report tool in each envelope.
+    const confirmedStages = draft.stages.map(stage => ({ ...stage, envelope: { ...stage.envelope, tools: [STAGE_REPORT_FAILURE_TOOL] } }));
+    expect(run).toMatchObject({ deny: "dismiss", review: { name: draft.name, graph: { stages: confirmedStages, edges: [] } } });
     const runRequest = { ...base, kind: run.kind, ...run.binding };
     expect(parseTailnetWorkDecision(runRequest)).toMatchObject(runRequest);
     expect(parseTailnetWorkDecision({ ...runRequest, input: { ...runRequest.input, decision: "reject" } })).toBeNull();

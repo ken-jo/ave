@@ -1,3 +1,4 @@
+import { STAGE_REPORT_FAILURE_TOOL } from "../../../shared/workflow-template-types.js";
 import { emptyStageEnvelope } from "../../../work-board/workflow/__tests__/stage-fixtures.js";
 import { trackPermissionEvents } from "../../../__tests__/support/permission-events.js";
 import { captureWorkBoardTestGesture, invokeWithWorkBoardTestKey, pressWorkBoardTestKey, workBoardTestSender } from "../../../__tests__/support/work-board-ipc.js";
@@ -94,6 +95,9 @@ const reportWithEnvelope = {
   ],
   setupCommands: reportEnvelope.commands,
 };
+// Normalization adds the host run-failure report tool to every stage envelope.
+const normalizedReportStages = reportWithEnvelope.stages.map(stage => "envelope" in stage
+  ? { ...stage, envelope: { ...stage.envelope, tools: [STAGE_REPORT_FAILURE_TOOL] } } : stage);
 const reportSessionId = "report-session";
 
 function proposalRegistry(store: WorkflowTemplateStore) {
@@ -141,7 +145,7 @@ it("holds a valid draft with the graph hash and saves nothing before confirmatio
     const graphHash = graphHashOf(draft);
     expect(proposal).toMatchObject({ status: "pending-confirmation", proposalId: expect.any(String), graphHash });
     expect(await handler(WORK_BOARD.templateProposalGet)(event, proposal.proposalId))
-      .toMatchObject({ ok: true, value: { id: proposal.proposalId, graphHash, draft } });
+      .toMatchObject({ ok: true, value: { id: proposal.proposalId, graphHash, draft: { ...draft, stages: normalizedReportStages } } });
     expect(await store.list()).toEqual([]);
     await expect(stat(path)).rejects.toMatchObject({ code: "ENOENT" });
   });
@@ -162,7 +166,7 @@ it("saves a new version only through a matching user confirmation", async () => 
     const [template] = await store.list();
     expect(template).toMatchObject({ currentVersion: 1, name: reportDraft.name });
     expect(await store.getVersion(template.id, 1)).toMatchObject({
-      graphHash, version: 1, stages: reportWithEnvelope.stages, confirmation: { who: "user", origin: "local-desktop" },
+      graphHash, version: 1, stages: normalizedReportStages, confirmation: { who: "user", origin: "local-desktop" },
     });
     expect(permissionEvents().filter((entry) => entry.event === "template_confirmed")).toEqual([
       expect.objectContaining({ proposalId, templateId: template.id, version: 1, graphHash, origin: "local-desktop" }),

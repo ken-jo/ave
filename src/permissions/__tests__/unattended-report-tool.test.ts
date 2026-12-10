@@ -108,9 +108,10 @@ describe("the host run-failure report tool outside unattended stages", () => {
     await expect(tool?.execute({ what: "missing file" }, {} as never)).resolves.toMatchObject({ isError: true });
   });
 
-  it("is not allowed by the attended tree just because it is the report tool", () => {
+  it("gets no unattended allowance in an interactive chat: the ordinary tree asks for it like any write", () => {
     const manager = new PermissionManager();
-    const decision = manager.checkDetailed(STAGE_REPORT_FAILURE_TOOL, "builtin", "write", undefined, { sessionId: "chat", headless: true });
-    expect(decision.decision).toBe("deny");
+    const decision = manager.checkDetailed(STAGE_REPORT_FAILURE_TOOL, "builtin", "write", undefined, { sessionId: "chat" });
+    expect(decision.decision).not.toBe("allow");
+    expect(decision.reasonCode).not.toBe("unattended-envelope");
   });
 });

@@ -1,6 +1,6 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { STAGE_REPORT_FAILURE_TOOL } from "../../../shared/workflow-template-types.js";
 import { autoStageOf, emptyStageEnvelope, stageOf } from "./stage-fixtures.js";
 import { stageRunHarness } from "./stage-run-harness.js";
@@ -110,4 +110,28 @@ it("keeps the reported failure when the report interrupts the child, and across 
     await h.makeEngine().adoptParkedTemplateRuns();
     await expectReported();
   });
+});
+
+it("keeps a recorded report when the stage deadline passes before the child ends", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout", "Date"] });
+  const h = await stageRunHarness({ observeRunWork: true, interruptChild: () => undefined });
+  try {
+    await h.runThenEnd(async () => {
+      const version = await h.confirm([autoStageOf("a", { envelope: { ...emptyStageEnvelope(), budget: { rounds: 5, minutes: 5, costUsd: 0 } } })]);
+      const { source } = await h.attach(version);
+      if (source.kind !== "schedule-attachment") throw new Error("Expected a schedule source");
+      const started = await h.engine.startScheduledTemplate(source, "Scheduled work");
+      if (!started.ok) throw new Error(started.code);
+      const id = started.itemId;
+      const [child] = await h.untilLive(1, id);
+      expect(await child.input.stageFailureTool?.execute({ what: "The service is down" }, {} as never)).toMatchObject({ isError: false });
+      // The child has not stopped yet when the five-minute deadline passes.
+      await vi.advanceTimersByTimeAsync(6 * 60_000);
+      child.finish({ ok: false, summary: "interrupted", error: "interrupted", stopReason: "interrupted" });
+      await h.drainRunWork();
+      expect(await h.stageRun(id, "a")).toMatchObject({ status: "failed", failure: "reported", reportedFailure: { what: "The service is down" } });
+    });
+  } finally {
+    vi.useRealTimers();
+  }
 });

@@ -6,6 +6,8 @@ import { hasTemplateKeys, parseRequestedOutputDecl, isGraphHash, isStageId, isTe
 import { MAX_LANE_DENIALS_PER_STAGE } from "./workflow/run-budget.js";
 const STAGE_STATUSES = ["waiting", "running", "awaiting_gate", "passed", "failed", "cancelled", "rejected"];
 function text(value: unknown, max = 2048): value is string { return typeof value === "string" && value.length > 0 && value.length <= max && !value.includes("\0"); }
+/** The host trims a report before storing it, so stored report text is never blank. */
+function reportText(value: unknown, max: number): boolean { return text(value, max) && value.trim().length > 0; }
 function timestamp(value: unknown): boolean { return text(value, 64) && Number.isFinite(Date.parse(value)); }
 function count(value: unknown): boolean { return Number.isSafeInteger(value) && (value as number) >= 0; }
 function optional(raw: Record<string, unknown>, key: string, valid: (value: unknown) => boolean): boolean { return raw[key] === undefined || valid(raw[key]); }
@@ -60,8 +62,8 @@ function validStage(value: unknown): boolean {
   if (!optional(value, "resultHash", isGraphHash) || "outputHash" in value) return false;
   // A reported failure carries the model's reason, and only a reported failure does.
   if ((value.failure === "reported") !== (value.reportedFailure !== undefined) || (value.reportedFailure !== undefined && value.status !== "failed")
-    || !optional(value, "reportedFailure", v => hasTemplateKeys(v, ["what", "evidence"]) && text(v.what, STAGE_REPORT_WHAT_MAX)
-      && optional(v, "evidence", evidence => text(evidence, STAGE_REPORT_EVIDENCE_MAX)))) return false;
+    || !optional(value, "reportedFailure", v => hasTemplateKeys(v, ["what", "evidence"]) && reportText(v.what, STAGE_REPORT_WHAT_MAX)
+      && optional(v, "evidence", evidence => reportText(evidence, STAGE_REPORT_EVIDENCE_MAX)))) return false;
   if (!optional(value, "failure", v => ["error", "gate", "interrupted", "denied-tool", "workspace-lost", "workspace-revoked", "budget", "seed", "reported"].includes(v as string))
     || !optional(value, "failureReason", v => value.status === "failed" && (
       (v === STAGE_TOOL_CALLS_REFUSED && value.failure === "error")

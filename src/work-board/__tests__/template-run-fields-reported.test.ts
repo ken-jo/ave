@@ -18,6 +18,8 @@ it.each([
   ["a reason on another failure kind", { status: "failed", failure: "error", reportedFailure: { what: "input missing" } }],
   ["a reason on a stage that did not fail", { status: "passed", reportedFailure: { what: "input missing" } }],
   ["an empty reason", { status: "failed", failure: "reported", reportedFailure: { what: "" } }],
+  ["a whitespace-only reason", { status: "failed", failure: "reported", reportedFailure: { what: " \n\t " } }],
+  ["whitespace-only evidence", { status: "failed", failure: "reported", reportedFailure: { what: "x", evidence: "   " } }],
   ["an over-long reason", { status: "failed", failure: "reported", reportedFailure: { what: "x".repeat(501) } }],
   ["an over-long evidence", { status: "failed", failure: "reported", reportedFailure: { what: "x", evidence: "y".repeat(2001) } }],
   ["an unknown reason key", { status: "failed", failure: "reported", reportedFailure: { what: "x", extra: "y" } }],

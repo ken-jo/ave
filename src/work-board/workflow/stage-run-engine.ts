@@ -1350,7 +1350,7 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
     requestedOutputs?: never;
     inputTaint?: never;
     deniedCalls?: never;
-    reportedFailure?: never;
+    reportedFailure?: StageReportedFailure;
     usage: NonNullable<WorkItemStageRun["usage"]>;
     budgetFailure: "minutes";
   }> {
@@ -1373,13 +1373,16 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
     let reportedFailure: StageReportedFailure | undefined;
     function expireDeadline(): void {
       if (!deadline || deadline.signal.aborted) return;
-      budgetFailure ??= "minutes";
+      // A report recorded before the deadline still decides how the stage ends; the deadline only stops the child.
+      if (reportedFailure === undefined) budgetFailure ??= "minutes";
       lifetime.expired = true;
       deadline.abort(new Error("Stage deadline exceeded"));
       if (linked !== undefined && interruptChild) state.interruptAsked.add(stageId);
       interruptChild?.();
       postPriorityEnd(state, {
-        type: "stage_ended", stageId, attempt, ok: false, failure: "budget", reason: budgetFailure, usage: snapshotUsage(),
+        type: "stage_ended", stageId, attempt, ok: false, usage: snapshotUsage(),
+        ...(reportedFailure !== undefined ? { failure: "reported", reason: reportedFailure.what, reportedFailure }
+          : { failure: "budget", reason: budgetFailure }),
         ...(linked !== undefined ? { childSessionId: linked } : {}), ...(deniedCalls.length > 0 ? { deniedCalls: [...deniedCalls] } : {}),
       }, pinned, true);
     }
@@ -1761,7 +1764,9 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
         releaseStageSession?.();
       }
     } catch (error) {
-      if (deadline?.signal.aborted && error === deadline.signal.reason) return { budgetFailure: "minutes", usage: snapshotUsage() };
+      if (deadline?.signal.aborted && error === deadline.signal.reason) {
+        return { budgetFailure: "minutes", usage: snapshotUsage(), ...(reportedFailure ? { reportedFailure } : {}) };
+      }
       throw error;
     } finally {
       releaseAdmission?.();
@@ -1785,7 +1790,9 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
     try {
       const { result, requestedOutputs, inputTaint, usage, deniedCalls, budgetFailure, reportedFailure } = await spawnStageChild(state, stageId, attempt, budget, startedAt, pinned, lifetime);
       if (!result) {
-        next = { type: "stage_ended", stageId, attempt, ok: false, reason: budgetFailure, failure: "budget", usage };
+        next = reportedFailure !== undefined
+          ? { type: "stage_ended", stageId, attempt, ok: false, reason: reportedFailure.what, failure: "reported", reportedFailure, usage }
+          : { type: "stage_ended", stageId, attempt, ok: false, reason: budgetFailure, failure: "budget", usage };
         return;
       }
       state.results.set(stageId, result);

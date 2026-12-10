@@ -2731,6 +2731,8 @@ failures, and edit locking follow [Policy Files](permission-policy-design.md#pol
 
 Schedule attachment and fire use the pinned template version's capability envelopes and the live tool effect resolver. A version without an envelope on every stage needs a new confirmation and attachment. Existing attachments remain readable with their original pins.
 
+Every stage envelope also carries the host run-failure report tool (`stage_report_failure`), added when the graph is normalized, so it is inside the graph hash. Templates saved before this change fail with `graph-hash-mismatch` and need to be confirmed again. An unattended stage that calls the tool ends as a reported failure (`failure: "reported"`) with the model's masked reason on the work board.
+
 An all-read-only version runs on every OS with the fixed-category local readers named in its confirmed envelope. The envelope admits read targets in the stage workspace and declared read roots, and egress is denied. Any other version needs a contained shell plan with measured direct-IP blocking. The host checks its proof at stage admission and again at session link. A failed link ends the stage with the recorded proof failure. If a linked stage loses proof, the stage and its descendants lose their unattended tool authority for that attempt.
 
 On POSIX, scheduled file-content readers bind the admitted file identity to the opened handle before reading.
