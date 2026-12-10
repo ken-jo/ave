@@ -107,8 +107,8 @@ describe("manualCompact — /compact deadlock guidance (M3 scenarios)", () => {
     const args = vi.mocked(compactWithBoundary).mock.lastCall?.[0];
     assert(args);
     expect(result.summary).toBe(
-      `압축할 필요 없음: 대화 기록(약 1,234 토큰)이 압축해도 항상 남겨 두는 최근 범위` +
-        `(최근 ${args.preserveRecentTurns}턴 또는 약 ${args.preserveRecentTokens.toLocaleString("en-US")} 토큰) 안에 이미 들어갑니다.`,
+      `압축할 필요 없음: 대화 메시지(지침·도구 제외 약 1,234 토큰)가 압축해도 항상 남겨 두는 최근 범위` +
+        `(최근 ${args.preserveRecentTurns}턴 또는 약 ${args.preserveRecentTokens.toLocaleString("en-US")} 토큰 중 더 큰 쪽) 안에 이미 들어갑니다.`,
     );
     expect(result.summary).not.toContain("메시지 수");
   });

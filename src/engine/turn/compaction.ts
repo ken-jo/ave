@@ -374,7 +374,8 @@ export async function manualCompact(self: ConversationLoop, callbacks?: ManualCo
         return {
           compacted: false,
           compactedAt: null,
-          // NOOP means nothing lies outside the preserved recent tail (turn floor or token budget), not a message count.
+          // NOOP means nothing lies outside the preserved recent tail (the larger of the turn floor and the token budget),
+          // not a message count. historyTokens is the message-only estimate the split used, not the request projection.
           summary: t("be_conversationLoop.manualCompactNoop", {
             historyTokens: result.estimatedAfter.toLocaleString("en-US"),
             turns: DEFAULT_PRESERVE_RECENT_TURNS,
