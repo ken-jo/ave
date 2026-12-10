@@ -398,6 +398,34 @@ describe("listed row delete removes the row's stage sessions", () => {
   });
 });
 
+describe("invalid row delete removes the row's stage sessions", () => {
+  it("deletes the stage sessions of an invalid row's id, unless a listed row still carries that id", async () => {
+    const path = join(root, "board.json");
+    const valid = { id: 1, title: "kept", status: "planned", priority: "medium", created_at: "x", updated_at: "x" };
+    const twin = { id: 1, title: 5, projectRoot: workspace };
+    const alone = { id: 2, title: 5, projectRoot: workspace };
+    writeFileSync(path, JSON.stringify({ version: 1, nextId: 3, items: [valid, twin, alone] }));
+    const store = new WorkBoardStore(path);
+    const deleteWorkBoardItemSessions = vi.fn(async (_itemId: number) => []);
+    registerWorkBoardHandlers({
+      workBoardStore: store, getMainWindow: () => null, getAppWindows: () => [],
+      getSubAgentRunner: () => ({ deleteWorkBoardItemSessions }),
+    } as unknown as IpcDeps);
+    const remove = registeredHandler(WORK_BOARD.remove);
+    const card = async (entry: unknown) => {
+      const listed = await store.list();
+      const hash = createHash("sha256").update(JSON.stringify(entry)).digest("hex");
+      const found = listed.status === "ok" ? listed.unreadableRows?.find((row) => row.hash === hash) : undefined;
+      if (!found) throw new Error("no card");
+      return { invalidRow: { position: found.position, hash: found.hash } };
+    };
+    await expect(remove({}, null, await card(twin))).resolves.toEqual({ status: "deleted", itemId: 1 });
+    expect(deleteWorkBoardItemSessions).not.toHaveBeenCalled();
+    await expect(remove({}, null, await card(alone))).resolves.toEqual({ status: "deleted", itemId: 2 });
+    expect(deleteWorkBoardItemSessions.mock.calls).toEqual([[2]]);
+  });
+});
+
 describe("invalid row delete", () => {
   it("deletes an entry that does not validate only as its invalid card names it, by its place and content, and only while the project it names is authorized", async () => {
     const path = join(root, "board.json");

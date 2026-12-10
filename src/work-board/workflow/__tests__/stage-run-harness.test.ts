@@ -1973,3 +1973,25 @@ it("runThenEnd fails naming the drain once held run work outlasts its bound afte
   expect(await ended).toBe("timed out waiting for the run work to drain");
   expect(await failureOf(h.untilRunFile(() => undefined, "a wait after cleanup"))).toBe("the harness was cleaned up before waiting for a wait after cleanup");
 });
+
+// A scheduled start that never hands off deletes its provisional row through the board delete; that row's stage sessions go too.
+it("deletes the stage sessions of a scheduled start's row when the start rolls back", async () => {
+  const deleteWorkBoardItemSessions = vi.fn(async (_itemId: number) => [] as string[]);
+  const h = await stageRunHarness({
+    runner: () => ({ deleteWorkBoardItemSessions }) as unknown as import("../../../engine/subagent-runner.js").SubAgentRunner,
+    workspace: { open: async () => { throw new Error("workspace unavailable"); } },
+  });
+  try {
+    const version = await h.confirm([autoStageOf("a")]);
+    const { source } = await h.attach(version);
+    if (source.kind !== "schedule-attachment") throw new Error("Expected a schedule source");
+    const started = await h.engine.startScheduledTemplate(source, "Scheduled work");
+    expect(started.ok).toBe(false);
+    const listed = await h.board.list();
+    expect(listed.status === "ok" ? listed.items : undefined).toEqual([]);
+    expect(deleteWorkBoardItemSessions).toHaveBeenCalledTimes(1);
+    expect(deleteWorkBoardItemSessions.mock.calls[0]?.[0]).toEqual(expect.any(Number));
+  } finally {
+    await h.cleanup();
+  }
+});

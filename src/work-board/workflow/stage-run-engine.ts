@@ -2115,6 +2115,12 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
       }
       const removed = await store.remove(ref.itemId, current.item.mutationRevision);
       if (removed.status === "invalid") throw new Error(removed.reason);
+      // The rolled-back row's stage sessions go with it, as a user's delete takes them (kept on failure, logged).
+      if (removed.status === "deleted") {
+        await deps.getRunner()?.deleteWorkBoardItemSessions(ref.itemId).catch((error: unknown) => {
+          log.warn("stage sessions of a rolled-back scheduled start were kept (id=%d): %s", ref.itemId, errorMessage(error));
+        });
+      }
     }
     await records.pruneSettled();
     const projects = new Map(ref.projectRoot === undefined ? [] : [[ref.runId, { projectRoot: ref.projectRoot, itemId: ref.itemId }]]);

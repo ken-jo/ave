@@ -11,6 +11,7 @@ import {
 import { ConversationLoop, type ConversationLoopDeps, type GuidanceDropReason } from "./conversation-loop.js";
 import { trackCodeCheckpointChild } from "../memory/code-checkpoints.js";
 import { endShellSession } from "../tools/shell-tools.js";
+import { endSessionScopedPermissions } from "../permissions/session-scope-end.js";
 import { canonicalizePathForMatch } from "../permissions/sensitive-paths.js";
 import { updateApprovalSurface } from "../permissions/approval-surface-registry.js";
 import type {
@@ -1438,6 +1439,8 @@ export class SubAgentRunner {
    * the same session would each load the same pre-increment metadata, run, and last-writer-wins the counter (a lost update that defeats MAX_RESUMES). This in-memory map fail-closes the second concurrent resume of the same id. Single main-process, so a Map keyed on the session id is sufficient; no cross-process contention. */
   private readonly inFlight = new Map<string, InFlightResumeAttempt>();
   private readonly trackedRuns = new Map<string, TrackedSubAgentRun>();
+  /** Work-board origins whose item the user deleted; a stage of one is deleted when its run settles. */
+  private readonly deletedWorkBoardOrigins = new Set<string>();
 
   private readonly activeChildren = new Map<string, ActiveSubAgentChild>();
   private readonly stageSubAgentScopes = new Map<string, StageSubAgentScope>();
@@ -2100,21 +2103,38 @@ export class SubAgentRunner {
   }
 
   /** Delete the stage sessions a deleted work-board item spawned, through the ordinary session delete. A task delete the user asked
-   * for removes that task's own records (uninstall, which keeps user data, is a different path). A stage still running is left for
-   * its run to settle; the rest are removed. Returns the deleted session ids. */
+   * for removes that task's own records (uninstall, which keeps user data, is a different path). A stage whose run is still tracked
+   * live (running, or waiting on an approval or answer) is not deleted under that run: the item is remembered, and the stage is
+   * deleted when its run settles (finalizeRun), as is any stage of the item that starts later. Returns the ids deleted now. */
   async deleteWorkBoardItemSessions(itemId: number): Promise<string[]> {
-    const sessions = this.deps.subAgentMemoryManager.sessions;
+    const origin = workBoardOriginSessionId(itemId);
+    this.deletedWorkBoardOrigins.add(origin);
     const deleted: string[] = [];
-    for (const { id } of sessions.listSessions({ kind: "subagent", originSessionId: workBoardOriginSessionId(itemId) })) {
-      if (this.getSessionActivity(id)?.running) continue;
-      try {
-        const removed = await sessions.tryTrackSessionDeletion(id, async () => { await sessions.deleteSession(id); return true; });
-        if (removed) deleted.push(id);
-      } catch (error) {
-        log.warn({ err: error }, "Work-board stage session could not be deleted");
-      }
+    for (const { id } of this.deps.subAgentMemoryManager.sessions.listSessions({ kind: "subagent", originSessionId: origin })) {
+      const activity = this.getSessionActivity(id);
+      if (activity?.running || activity?.attention) continue;
+      if (await this.deleteStageSession(id)) deleted.push(id);
     }
     return deleted;
+  }
+
+  /** The ordinary delete's order: end the session's shells for deletion (a failed teardown keeps the session), delete it, then end
+   * its session-scoped grants. */
+  private async deleteStageSession(id: string): Promise<boolean> {
+    const sessions = this.deps.subAgentMemoryManager.sessions;
+    if (sessions.wasSessionDeleted(id)) return false;
+    try {
+      const removed = await sessions.tryTrackSessionDeletion(id, async () => {
+        await endShellSession(id, { forDeletion: true });
+        await sessions.deleteSession(id);
+        endSessionScopedPermissions(id, this.deps.parentDeps.permissionManager);
+        return true;
+      });
+      return removed === true;
+    } catch (error) {
+      log.warn({ err: error }, "Work-board stage session could not be deleted");
+      return false;
+    }
   }
 
   /** List ordinary child conversations from the same store that records their origin. */
@@ -2344,6 +2364,10 @@ export class SubAgentRunner {
     delete run.abort;
     this.updateRun(run, patch);
     run.terminalCommitClaimed = isA2ATerminalTaskState(run.taskState);
+    // A stage of a task deleted while it ran is deleted once its run settles (its terminal shell cleanup has already run).
+    if (run.terminalCommitClaimed && run.originSessionId !== undefined && this.deletedWorkBoardOrigins.has(run.originSessionId)) {
+      void this.deleteStageSession(run.childSessionId);
+    }
     // Ask `updateRun` whether it took the patch: on refusal the summary, error, and transcript above never reached the run either, and only a landed result is a report a reader can be told it
     // has already seen. This is also what separates a finished run from one that merely READS terminal while it unwinds; an abort request and the pre-await terminal claim both get there first.
     if (run.taskState === taskState) run.terminalReportPublished = true;
