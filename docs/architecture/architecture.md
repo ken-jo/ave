@@ -1411,6 +1411,15 @@ on. Two breaks are allowed and nothing else breaks the prefix: compaction (see
 below), and the turn boundary at which images from earlier turns become a text
 placeholder.
 
+On the Claude route the adapter places four cache breakpoints, as VS Code
+Copilot does: the last tool, the system block, and the last cacheable block of
+each of the two newest provider messages (adjacent tool-result and user rows are
+one provider message; thinking blocks and a trailing assistant prefill are never
+marked). The tail mark extends the cache every round, and the older one keeps a
+hit covering everything before it when the tail misses, for example after the
+cache TTL expires during a slow tool call. The `openai` and `azure-foundry`
+slots cache automatically by `promptCacheKey` and get no markers.
+
 Host text for a round (the turn context, a progress notification, skill
 memory) is written into history before the first request that carries it, in
 the `hostParts` metadata of the round's last row, and every later request

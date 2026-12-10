@@ -1,3 +1,6 @@
+/*
+ * Portions adapted from microsoft/vscode extensions/copilot/src/extension/prompts/node/panel/toolCalling.tsx @ 916c9fa0604499ab53ea75c4794423f10933b9ab, Copyright (c) Microsoft Corporation, MIT License.
+ */
 import type { GenericMessage } from "./llm/types.js";
 import { buildToolResultStrippedStub, buildToolResultTruncatedStub, isToolResultStrippedStub } from "../shared/tool-result-stub.js";
 import type { ToolOutputArtifactInfo } from "../shared/tool-output-artifact.js";
@@ -17,8 +20,7 @@ function buildToolResultTruncatedStubForWire(
   return buildToolResultTruncatedStub(toolUseId, toolName, info, content, { outputArtifact, artifactUnavailable, outputArtifactUnavailable });
 }
 
-/** What a tool result sends once its image is gone. Ported from VS Code Copilot's replaceImagesWithPlaceholders
- * (microsoft/vscode, extensions/copilot/src/extension/prompts/node/panel/toolCalling.tsx, MIT). */
+/** What a tool result sends once its image is gone; the text of VS Code Copilot's replaceImagesWithPlaceholders (see the header). */
 export const PREVIOUS_IMAGE_PLACEHOLDER = "[Image was previously shown to you.]";
 
 /** The text a tool result sends: its content, then the placeholder when the image it carried has been dropped. */

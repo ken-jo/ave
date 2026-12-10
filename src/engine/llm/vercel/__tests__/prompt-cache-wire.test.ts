@@ -75,7 +75,7 @@ describe("prompt-prefix cache breakpoints", () => {
     vi.unstubAllGlobals();
   });
 
-  it("marks the last tool, the system block and the last conversation row on a tool round", async () => {
+  it("marks the last tool, the system block and the two newest messages on a tool round", async () => {
     const body = await sentBody("claude", "claude-haiku-4-5");
     const tools = body.tools as Block[];
     expect(tools.map((t) => t.cache_control)).toEqual([undefined, { type: "ephemeral" }]);
@@ -85,9 +85,12 @@ describe("prompt-prefix cache breakpoints", () => {
 
     const blocks = messageBlocks(body).flat();
     const marked = blocks.filter((b) => b.cache_control !== undefined);
-    expect(marked).toHaveLength(1);
-    expect(marked[0]).toMatchObject({ type: "tool_result", tool_use_id: "toolu_01" });
-    expect(countBreakpoints(body)).toBe(3);
+    // VS Code's placement: the last block of the tool round's assistant message and of the tool result message.
+    expect(marked).toEqual([
+      expect.objectContaining({ type: "tool_use", id: "toolu_01" }),
+      expect.objectContaining({ type: "tool_result", tool_use_id: "toolu_01" }),
+    ]);
+    expect(countBreakpoints(body)).toBe(4);
   });
 
   it("puts the stored turn context inside the user message and caches it with the row", async () => {
@@ -113,7 +116,7 @@ describe("prompt-prefix cache breakpoints", () => {
     expect(opening.tools).toEqual(next.tools);
   });
 
-  it("marks the previous round too when one round adds more blocks than the lookback", async () => {
+  it("marks one block per provider message when many tool results share it", async () => {
     const calls = Array.from({ length: 12 }, (_, i) => ({ id: `toolu_${String(i).padStart(2, "0")}`, name: "read_file", input: {} }));
     const body = await sentBody("claude", "claude-haiku-4-5", {
       messages: [
@@ -122,16 +125,25 @@ describe("prompt-prefix cache breakpoints", () => {
         ...calls.map((c) => ({ role: "tool_result" as const, toolUseId: c.id, toolName: "read_file", content: "x" })),
       ],
     });
-    const blocks = messageBlocks(body).flat();
-    const marked = blocks.filter((b) => b.cache_control !== undefined);
-    expect(marked[0]).toMatchObject({ type: "text", text: "Open the report." });
-    expect(marked[1]).toMatchObject({ type: "tool_result", tool_use_id: "toolu_11" });
+    const marked = messageBlocks(body).flat().filter((b) => b.cache_control !== undefined);
+    expect(marked).toEqual([
+      expect.objectContaining({ type: "tool_use", id: "toolu_11" }),
+      expect.objectContaining({ type: "tool_result", tool_use_id: "toolu_11" }),
+    ]);
     expect(countBreakpoints(body)).toBe(4);
   });
 
-  it("adds no extra breakpoint while a round stays inside the lookback", async () => {
-    const body = await sentBody("claude", "claude-haiku-4-5");
-    expect(countBreakpoints(body)).toBe(3);
+  it("never exceeds four breakpoints on a long conversation", async () => {
+    const body = await sentBody("claude", "claude-haiku-4-5", {
+      messages: [
+        ...TOOL_ROUND,
+        { role: "assistant", content: "Read it." },
+        { role: "user", content: "Now summarize." },
+        { role: "assistant", content: "", toolCalls: [{ id: "toolu_02", name: "list_files", input: {} }] },
+        { role: "tool_result", toolUseId: "toolu_02", toolName: "list_files", content: "a b" },
+      ],
+    });
+    expect(countBreakpoints(body)).toBe(4);
   });
 
   it("marks a plain user turn", async () => {
