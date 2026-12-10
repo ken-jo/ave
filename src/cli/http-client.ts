@@ -96,6 +96,7 @@ export function createHttpAppCommandApi(conn: CliConnection, options: HttpAppCom
     run: ({ command, args, caller, signal }) => new Promise<AppCommandResult<string>>((resolve) => {
       const body = JSON.stringify({ command, ...(args === undefined ? {} : { args }), ...(caller ? { caller } : {}) });
       let settled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
       const finish = (result: AppCommandResult<string>): void => {
         if (settled) return;
         settled = true;
@@ -136,10 +137,11 @@ export function createHttpAppCommandApi(conn: CliConnection, options: HttpAppCom
         req.destroy();
       };
       const onAbort = (): void => giveUp(CLI_TIMEOUT);
-      const timer = options.timeoutMs === undefined ? undefined : setTimeout(onAbort, options.timeoutMs);
-      if (signal?.aborted) return giveUp(CLI_TIMEOUT);
-      signal?.addEventListener("abort", onAbort, { once: true });
+      // Listen for errors first: destroying a request that never connected emits one, and an unheard error crashes.
       req.on("error", () => finish({ ok: false, error: CLI_SERVER_UNAVAILABLE }));
+      if (signal?.aborted) return giveUp(CLI_TIMEOUT);
+      if (options.timeoutMs !== undefined) timer = setTimeout(onAbort, options.timeoutMs);
+      signal?.addEventListener("abort", onAbort, { once: true });
       req.end(body);
     }),
   };

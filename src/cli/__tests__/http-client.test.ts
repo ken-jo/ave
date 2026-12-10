@@ -108,6 +108,21 @@ describe("createHttpAppCommandApi — commands over a real loopback server", () 
     expect(result).toEqual({ ok: false, error: CLI_SERVER_UNAVAILABLE });
   });
 
+  it("answers client-timeout for a signal that is already aborted, without an unhandled request error", async () => {
+    const conn = await bootServer(commandSwitchedApi());
+    const unhandled = vi.fn();
+    process.on("uncaughtException", unhandled);
+    try {
+      const result = await createHttpAppCommandApi(conn).run({ command: "permission.mode", origin: "cli", signal: AbortSignal.abort() });
+      expect(result).toEqual({ ok: false, error: CLI_TIMEOUT });
+      // Give the destroyed request a turn to emit its error.
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off("uncaughtException", unhandled);
+    }
+  });
+
   it("gives up after its own timeout and closes the request, which aborts the host side", async () => {
     let hostSignal: AbortSignal | undefined;
     const conn = await bootServer({
