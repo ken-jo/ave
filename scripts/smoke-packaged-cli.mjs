@@ -169,8 +169,12 @@ function protocolClaim() {
   return line ? line.replace(/^.*?\bREG_(?:EXPAND_)?SZ\s+/u, "").trim() : "";
 }
 
+function claimedBy(claim, executable) {
+  return claim?.toLowerCase().includes(executable.toLowerCase()) === true;
+}
+
 function protocolProblem(before, after, executable) {
-  if (after !== null && after.toLowerCase().includes(executable.toLowerCase())) return `ave:// is claimed by the smoke build: ${after}`;
+  if (claimedBy(after, executable)) return `ave:// is claimed by the smoke build: ${after}`;
   if (after !== before) return `ave:// handler changed during the smoke: ${before ?? "(none)"} -> ${after ?? "(none)"}`;
   return null;
 }
@@ -258,7 +262,7 @@ async function main() {
   const args = prepareElectronLaunchArgs([`--user-data-dir=${userData}`, `--remote-debugging-port=${cdpPort}`], appEnv, { profileName: "Ave", platform: "win32" });
   log(`launching ${executable}`);
   const protocolBefore = protocolClaim();
-  if (protocolBefore !== null && protocolBefore.toLowerCase().includes(executable.toLowerCase())) {
+  if (claimedBy(protocolBefore, executable)) {
     throw new Error(`ave:// is already claimed by the smoke build: ${protocolBefore}`);
   }
   const app = spawn(executable, args, { env: appEnv, stdio: "ignore", windowsHide: true });
