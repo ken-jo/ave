@@ -252,6 +252,23 @@ describe("project root authorization of a same-folder spelling", () => {
     expect(identityCapture.roots).not.toContain(unrelated);
     expect(identityCapture.roots).not.toContain(stored);
   });
+
+  it.skipIf(!canCreateSymlinks() || process.platform === "win32")("refuses a symlink to a folder outside every authorized root", async () => {
+    await authorizeTeamRepo();
+    const outside = join(realpathSync(root), "outside");
+    mkdirSync(outside);
+    const link = join(realpathSync(root), "team", "outside-link");
+    symlinkSync(outside, link);
+    expect(isAuthorizedWorkspaceProjectRoot(link)).toBe(false);
+    expect(resolveAuthorizedWorkspaceProject(link)).toEqual({ authorized: false, project: null });
+  });
+
+  it.runIf(caseFolding && process.platform !== "win32")("does not match a case alias to a bound root while the broker is active", async () => {
+    const { stored, alias } = await authorizeTeamRepo();
+    expect(sessionBoundProjectRootMatches(stored, alias)).toBe(true);
+    broker.active = true;
+    expect(sessionBoundProjectRootMatches(stored, alias)).toBe(false);
+  });
 });
 
 describe("project root authorization under the exclusive workload-broker route", () => {
