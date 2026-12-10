@@ -9,7 +9,7 @@ import { refreshWindowsBackgroundAdmission } from "../../permissions/windows-bac
 import { isWebSearchProvider } from "../../data/settings-normalization.js";
 /** Settings domain IPC handlers. Covers: ave:settings:*, ave:shell:open-external */
 import { DEFAULT_SETTINGS } from "../../data/settings-defaults.js";
-import { app, ipcMain } from "electron";
+import { app, ipcMain, type WebContents } from "electron";
 import { validateExternalUrl } from "../../shared/external-url.js";
 import type { OpenOAuthLogin } from "../../main/oauth-login.js";
 import { canonicalStringify } from "../../shared/canonical-json.js";
@@ -374,6 +374,18 @@ export interface SettingsHandlerHooks {
 
 /** Registers the settings IPC handlers. Returns the disposer for the subscription auto-verify listener, the one registration
  * here that outlives ipcMain's handler table. */
+let settingsPatchApplier: ((partial: unknown) => Promise<unknown>) | undefined;
+
+/**
+ * Apply a settings patch through the same pipeline as the renderer's `settings.update`, for main-side callers (the app-control
+ * API). The caller builds the patch; nothing a caller sends is merged unchecked. Fails clearly when the settings handlers are
+ * not registered, rather than writing around them.
+ */
+export async function applySettingsPatchFromMain(partial: unknown): Promise<unknown> {
+  if (!settingsPatchApplier) throw new Error("settings handlers are not registered");
+  return settingsPatchApplier(partial);
+}
+
 export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerHooks): () => void {
   const { settingsService, conversationLoop } = deps;
   let activeChatRuntimeTransitionRevision = 0;
@@ -710,8 +722,11 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     return envForcedSettingsPaths();
   });
 
-  ipcMain.handle(CHANNELS.settings.update, async (e, partial) => {
-    if (!admitHostRendererSender(e, CHANNELS.settings.update)) return UNAUTHORIZED_FRAME;
+  // The whole update pipeline (main-owned refusals, validation, merge, LLM/reviewer rewire, OS reconcile, broadcast), shared by the
+  // renderer channel and the app-control API so an outside write takes exactly the same path. `sender` is the asking renderer;
+  // the app-control API has none, and the one branch that needs a window (the main layout) then refuses.
+  // biome-ignore lint/suspicious/noExplicitAny: the renderer patch is untyped until the checks below narrow it.
+  const applySettingsPatch = async (sender: WebContents | null, partial: any) => {
     if (partial?.chat?.subAgentMaxRounds !== undefined && !isSubAgentMaxRounds(partial.chat.subAgentMaxRounds)) return { ok: false, error: "invalid-subagent-max-rounds" };
     if (partial?.telemetry !== undefined) {
       const error = telemetryPatchError(partial.telemetry, { isPackaged: app.isPackaged, allowlistEnv: process.env.AVE_TELEMETRY_ALLOWLIST });
@@ -844,7 +859,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     );
     const layoutPatch = partial?.system?.mainLayout;
     if (layoutPatch !== undefined) {
-      const window = mainWindowForContents(e.sender);
+      const window = sender ? mainWindowForContents(sender) : undefined;
       if (!window || getPrimaryMainWindow()?.id !== window.id) return { ok: false, error: "bad-request" };
       const parsed = parseMainLayout(layoutPatch);
       if (!parsed.ok) return { ok: false, error: "invalid-input" };
@@ -956,7 +971,12 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     await broadcastSettingsSnapshot(deps);
     if (switchRefused) return { ok: false, error: "invalid-input" };
     return rendererSettingsSnapshot(settingsService, result, deps.isSubscriptionConnected);
+  };
+  ipcMain.handle(CHANNELS.settings.update, async (e, partial) => {
+    if (!admitHostRendererSender(e, CHANNELS.settings.update)) return UNAUTHORIZED_FRAME;
+    return applySettingsPatch(e.sender, partial);
   });
+  settingsPatchApplier = (partial) => applySettingsPatch(null, partial);
 
   ipcMain.handle(CHANNELS.settings.setApiKey, async (e, vendor: string, apiKey: string) => {
     if (!admitHostRendererSender(e, CHANNELS.settings.setApiKey)) return UNAUTHORIZED_FRAME;
@@ -1383,5 +1403,8 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     return telemetryAllowedHosts(process.env, app.isPackaged);
   });
 
-  return stopStatusChangedListener;
+  return () => {
+    settingsPatchApplier = undefined;
+    stopStatusChangedListener();
+  };
 }

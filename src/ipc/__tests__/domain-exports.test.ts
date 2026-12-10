@@ -161,6 +161,7 @@ describe("IPC domain runtime named-export lock", () => {
           "registerSessionTasksHandlers",
         ],
         "settings": [
+          "applySettingsPatchFromMain",
           "broadcastSettingsSnapshot",
           "mutateMarketplaceProviderPresets",
           "registerSettingsHandlers",
