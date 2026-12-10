@@ -450,6 +450,13 @@
     transition-timing-function: var(--motion-ease-standard);
   }
 
+  /* A corner badge's notch: the glyph is cut away under its bottom-right corner (badge plus a 1px gap), so the badge
+     stays legible on whatever ground is behind it (row, hover, selection, the button's own hover) without a ring
+     that would have to repeat that ground's colour. A mask reads only alpha; the glyph's own ink is the opaque stop. */
+  .ave-glyph-notch-br {
+    mask-image: conic-gradient(from 90deg at 0.4375rem 0.4375rem, transparent 90deg, currentColor 0);
+  }
+
   /* Press depth: a convex plate that sinks while held and springs back on
      release. The release timing is the base state, so letting go runs
      `--motion-base` (spring on the transform, standard on the shadow and

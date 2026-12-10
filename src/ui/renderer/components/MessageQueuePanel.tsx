@@ -393,13 +393,15 @@ function MessageQueueRow({
                   data-testid="message-queue-row-send-now-button"
                 >
                   {/* Send is the mark in both forms, so the icon-only button never reads as the composer's Stop right
-                      below it. Mid-turn, Send now stops the running response first: a small stop badge in the corner,
-                      ringed in the panel ground, says so as a modifier of Send, not as a Stop control of its own. */}
-                  <span className="relative inline-flex shrink-0" aria-hidden="true">
-                    <Send className="size-3" aria-hidden="true" />
+                      below it. Mid-turn, Send now stops the running response first: a small stop badge in the corner
+                      says so as a modifier of Send, not as a Stop control of its own. */}
+                  {/* The badge stays inside the 14px icon box, so the label keeps its gap and the icon-only form
+                      matches; the glyph is notched under it rather than ringed, so no ground colour is repeated. */}
+                  <span className="relative inline-flex size-3.5 shrink-0 items-start justify-start" aria-hidden="true" data-testid="message-queue-row-send-now-mark">
+                    <Send className={`size-3 ${running ? "ave-glyph-notch-br" : ""}`} aria-hidden="true" />
                     {running && (
                       <span
-                        className="absolute -right-0.5 -bottom-0.5 size-1.5 bg-current ring-1 ring-input-bar"
+                        className="absolute right-0 bottom-0 size-1.5 bg-current"
                         data-testid="message-queue-row-send-now-stop-badge"
                       />
                     )}

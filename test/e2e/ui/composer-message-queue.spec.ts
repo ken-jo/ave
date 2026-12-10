@@ -319,6 +319,28 @@ test(QUEUE_CASES[mode], async ({ mainWindow, t }, testInfo) => {
       await mainWindow.keyboard.press("Alt+Enter");
       await expect(queueRows).toHaveText([queuedText, secondDraft]);
       expect(await textarea.evaluate(node => document.activeElement === node)).toBe(true);
+      // Mid-turn Send now: Send stays the mark, the stop badge sits inside the icon box (clear of the label), and the
+      // glyph is notched under it by a real mask, so no ring colour has to match the row's ground.
+      const mark = await mainWindow.locator(`${MAIN}[data-testid="message-queue-row-send-now-button"]`).first().evaluate((button) => {
+        const box = button.querySelector<HTMLElement>('[data-testid="message-queue-row-send-now-mark"]');
+        const badge = button.querySelector<HTMLElement>('[data-testid="message-queue-row-send-now-stop-badge"]');
+        const glyph = box?.querySelector<SVGElement>('svg.lucide-send');
+        const label = box?.nextElementSibling;
+        if (!box || !badge || !glyph || !label) throw new Error("Send now mark, badge, glyph or label not rendered");
+        const b = box.getBoundingClientRect();
+        const s = badge.getBoundingClientRect();
+        const l = label.getBoundingClientRect();
+        return {
+          inside: s.left >= b.left - 0.01 && s.top >= b.top - 0.01 && s.right <= b.right + 0.01 && s.bottom <= b.bottom + 0.01,
+          labelGap: l.width > 0 ? l.left - s.right : null,
+          mask: getComputedStyle(glyph).maskImage,
+          ring: getComputedStyle(badge).boxShadow,
+        };
+      });
+      expect(mark.inside).toBe(true);
+      if (mark.labelGap !== null) expect(mark.labelGap).toBeGreaterThanOrEqual(1.5);
+      expect(mark.mask).toContain('conic-gradient');
+      expect(mark.ring).toBe('none');
       expect(requests).toHaveLength(1);
       return;
     }

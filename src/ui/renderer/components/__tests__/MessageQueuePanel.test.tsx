@@ -229,13 +229,20 @@ describe("MessageQueuePanel Send now while a response runs", () => {
     const send = screen.getByTestId("message-queue-row-send-now-button");
     // Send stays the primary mark in both the labelled and the icon-only form, so the row never shows a bare Stop.
     expect(send.querySelector("svg.lucide-square")).toBeNull();
-    const mark = send.firstElementChild;
+    const mark = within(send).getByTestId("message-queue-row-send-now-mark");
+    expect(send.firstElementChild).toBe(mark);
     expect(mark).toHaveAttribute("aria-hidden", "true");
-    expect(mark).toHaveClass("relative");
-    expect(mark?.querySelector("svg.lucide-send")).not.toBeNull();
+    // The badge sits inside the 14px icon box (no negative offset into the label gap), in both forms.
+    expect(mark).toHaveClass("relative", "size-3.5");
+    const glyph = mark.querySelector("svg.lucide-send");
+    expect(glyph).not.toBeNull();
     const badge = within(send).getByTestId("message-queue-row-send-now-stop-badge");
     expect(mark).toContainElement(badge);
-    expect(badge).toHaveClass("absolute", "-right-0.5", "-bottom-0.5", "size-1.5", "bg-current", "ring-1", "ring-input-bar");
+    expect(badge).toHaveClass("absolute", "right-0", "bottom-0", "size-1.5", "bg-current");
+    expect(badge.className).not.toMatch(/-right-|-bottom-/);
+    // No ring repeats a ground colour: the glyph is notched under the badge, so it reads on any row state.
+    expect(badge.className).not.toMatch(/(?:^|\s)ring-/);
+    expect(glyph).toHaveClass("ave-glyph-notch-br");
     expect(send).toHaveAccessibleName("지금 보내기 (진행 중인 응답 중지): queued message");
     expect(send).toHaveAttribute("title", "지금 보내기 (진행 중인 응답 중지): queued message");
   });
@@ -245,6 +252,7 @@ describe("MessageQueuePanel Send now while a response runs", () => {
     const send = screen.getByTestId("message-queue-row-send-now-button");
     expect(within(send).queryByTestId("message-queue-row-send-now-stop-badge")).toBeNull();
     expect(send.querySelector("svg.lucide-send")).not.toBeNull();
+    expect(send.querySelector("svg.lucide-send")).not.toHaveClass("ave-glyph-notch-br");
     expect(send).toHaveAccessibleName("지금 보내기: queued message");
   });
 });

@@ -379,6 +379,7 @@ describe("after-turn composer submissions", () => {
     expect(other).toBeEnabled();
     expect(other).not.toHaveClass("text-muted-foreground");
     expect(screen.getByTestId("composer-busy-enter-mode")).not.toHaveClass("text-muted-foreground/(--opacity-half)");
+    expect(screen.getByTestId("composer-busy-enter-send-now")).not.toHaveClass("text-muted-foreground/(--opacity-half)");
     expect(screen.getByTestId("composer-busy-enter-other-wrapper")).not.toHaveAttribute("title");
 
     composer.type("x");
@@ -392,6 +393,8 @@ describe("after-turn composer submissions", () => {
     // The shared disabled secondary style only dashes the border, so the blocked action mutes its label and the Enter hint dims.
     expect(other).toHaveClass("text-muted-foreground");
     expect(screen.getByTestId("composer-busy-enter-mode")).toHaveClass("text-muted-foreground/(--opacity-half)");
+    // Send now with a draft is refused over the limit too, so its hint dims the same way.
+    expect(screen.getByTestId("composer-busy-enter-send-now")).toHaveClass("text-muted-foreground/(--opacity-half)");
     composer.sendAfter();
     expect(composer.command.mock.calls.some(([input]) => input.kind === "add")).toBe(false);
 
