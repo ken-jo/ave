@@ -87,6 +87,7 @@ import { CODE_CHECKPOINT_POLICY } from "../shared/code-rewind.js";
 import { ReadDocumentInputSchema, OpenDocumentInputSchema, type ReadDocumentInput } from "./document-tool-input.js";
 import { requestDocumentPanel } from "./document-panel-access.js";
 import { readImageInput } from "./image-preparation-input.js";
+import { sniffComposerImageFormat } from "../shared/composer-image-input.js";
 import { documentToolFailure, formatDocumentToolOutput } from "./document-tool-output.js";
 import { PREVIEW_DOCUMENT_LIMITS, previewDocumentFormatOf } from "../shared/preview-document.js";
 import { previewPageFormatOf } from "../shared/preview-page-document.js";
@@ -492,7 +493,7 @@ export class ReadFileTool extends FileTool<typeof ReadFileInputSchema> {
       }
       ctx.fileTargetSeal?.verify();
       if (await isBinaryFile(handle)) {
-        return toolError(`read_file refused binary file: ${target}`);
+        return toolError(`read_file refused binary file: ${target}${await imageRefusalGuidance(handle)}`);
       }
       ctx.fileTargetSeal?.verify();
       window = await readTextFileWindow(handle, input.offset, input.limit);
@@ -725,6 +726,19 @@ export const ViewImageInputSchema = FilePathSchema.extend({
   maxBytes: ImagePreparationOptionsSchema.shape.maxBytes.describe("Maximum derived image bytes. Lower this when the active transport reports a smaller image budget; it does not raise the source file read limit."),
   maxDimension: ImagePreparationOptionsSchema.shape.maxDimension.describe("Maximum output width and height in pixels, preserving aspect ratio. Lower this to request a smaller image."),
 });
+
+/** Why read_file cannot show an image and where image input is enabled; empty for other binary files.
+ * The tool cannot see the route, so it names both outcomes: view_image is offered only to a model that accepts image input. */
+const VIEW_IMAGE_MIME_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+async function imageRefusalGuidance(handle: FileHandle): Promise<string> {
+  const head = new Uint8Array(12);
+  const { bytesRead } = await handle.read(head, 0, head.length, 0);
+  const format = sniffComposerImageFormat(head.subarray(0, bytesRead));
+  if (!format || !VIEW_IMAGE_MIME_TYPES.has(format.mimeType)) return "";
+  return `. It is a ${format.mimeType} image, and read_file reads text only. Use view_image to look at it.` +
+    " If view_image is not among your tools, the selected model does not accept image input;" +
+    " tell the user they can set Image input to Supported under Settings → Model → Image input if the model reads images.";
+}
 
 // Local images share read_file path gates and travel through ToolExecutionResult.image in the native visual channel.
 export class ViewImageTool extends FileTool<typeof ViewImageInputSchema> {

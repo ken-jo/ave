@@ -382,6 +382,21 @@ describe("file native tools", () => {
     expect(result.metadata).toMatchObject({ lineCount: 1, totalLines: 3, truncated: true });
   });
 
+  it("read_file explains an image refusal: view_image, and the image-input setting when that tool is absent", async () => {
+    // PNG signature followed by an IHDR chunk header: binary, not text.
+    writeFileSync(join(workDir, "pic.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 1]));
+    const result = await new ReadFileTool().execute({ path: "pic.png" }, ctx());
+    expect(result.isError).toBe(true);
+    expect(result.output).toContain("read_file refused binary file");
+    expect(result.output).toContain("read_file reads text only");
+    expect(result.output).toContain("view_image");
+    expect(result.output).toContain("does not accept image input");
+    expect(result.output).toContain("Settings → Model → Image input");
+    writeFileSync(join(workDir, "blob.bin"), Buffer.from([0, 1, 2, 3, 0, 0, 0xff]));
+    const other = await new ReadFileTool().execute({ path: "blob.bin" }, ctx());
+    expect(other.output).not.toContain("view_image");
+  });
+
   it("read_file reports an empty file and an offset past the end", async () => {
     writeFileSync(join(workDir, "empty.txt"), "");
     const empty = await new ReadFileTool().execute({ path: "empty.txt" }, ctx());
