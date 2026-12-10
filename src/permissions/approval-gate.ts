@@ -1744,7 +1744,7 @@ export class ApprovalGate {
       && req.browserSite === undefined && requestedUserOwnedSurface === undefined && hostTerminal === undefined && hostShellExecutionPermitBinding === undefined
       ? outputInvocation : undefined;
     const appControlCard = isIssuedAppControlCardMark(requestedAppControlCard) && req.category === "agent-action" && req.kind === "agent-action"
-      && req.sessionId === undefined && req.allowedChoices !== undefined && req.allowedChoices.every(choice => choice === "allow-once" || choice === "deny-once");
+      && req.sessionId === undefined && req.allowedChoices?.every(choice => choice === "allow-once" || choice === "deny-once") === true;
     let outputCard: RequestedOutputCardContent | undefined;
     if (requestedOutput) {
       requestedOutput.recordWinner(undefined);
