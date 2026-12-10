@@ -176,7 +176,7 @@ function projectRow(ipc: IpcDeps, requested: string): { ok: true; row: ProjectRo
   };
 }
 
-const projectTarget = (row: ProjectRow): AppCommandCardTarget => ({ root: row.root, label: row.label ?? basename(row.root) });
+const projectTarget = (row: ProjectRow): { root: string; label: string } => ({ root: row.root, label: row.label ?? basename(row.root) });
 
 export function resolveProjectArchive(ipc: IpcDeps, root: string): Resolution<string> {
   const found = projectRow(ipc, root);
