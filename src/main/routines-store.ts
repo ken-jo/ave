@@ -1561,21 +1561,19 @@ function validateRoutineContent(
 
 interface RemoveRoutineDeps {
   routinesStore: Pick<RoutinesStore, "remove">;
-  memoryManager: { sessions: Pick<MemoryManager["sessions"], "listSessionsByRoutine" | "deleteSession"> };
-  /** Ends a deleted run session's session-scoped permissions. Injected: the plugin child bundles this module, and the
-   * permissions code must stay out of its module graph. */
-  endSessionScope: (sessionId: string) => void | Promise<void>;
+  memoryManager: { sessions: Pick<MemoryManager["sessions"], "listSessionsByRoutine"> };
+  /** The conversation delete core, which guards an open conversation and ends its session scope. Injected: the plugin child
+   * bundles this module, and the chat handlers must stay out of its module graph. */
+  deleteConversations: (ids: readonly string[]) => Promise<unknown>;
 }
 
 /** Delete a schedule item and its own runs' sessions. A connected chat is never one of them: its runs carry no routine id. The
- * panel's delete and the agent's routine_schedule remove share this. */
+ * panel's delete and the agent's routine_schedule remove share this. A run conversation a turn is holding stays. */
 export async function removeRoutineWithRuns(deps: RemoveRoutineDeps, id: string): Promise<boolean> {
   const ok = await deps.routinesStore.remove(id);
   if (ok) {
-    for (const session of deps.memoryManager.sessions.listSessionsByRoutine(id)) {
-      await deps.memoryManager.sessions.deleteSession(session.id);
-      await deps.endSessionScope(session.id);
-    }
+    const runs = deps.memoryManager.sessions.listSessionsByRoutine(id).map((session) => session.id);
+    if (runs.length > 0) await deps.deleteConversations(runs);
   }
   return ok;
 }

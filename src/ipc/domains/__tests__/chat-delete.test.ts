@@ -24,7 +24,7 @@ import { join } from "node:path";
 import { mkdir, readFile } from "node:fs/promises";
 import { sessionStorePath } from "../../../shared/session-store-path.js";
 import * as featureNamespace from "../../../main/storage/feature-namespace.js";
-import { RoutinesStore } from "../../../main/routines-store.js";
+import { removeRoutineWithRuns, RoutinesStore } from "../../../main/routines-store.js";
 import { TEST_OWNER, futureIso } from "../../../main/__tests__/routines-fixture.js";
 import { withRoutinesStore } from "../../../main/__tests__/support/routines-store.js";
 
@@ -62,6 +62,7 @@ describe("ave:chat:sessionDelete", () => {
     }
     vi.mocked(dialog.showMessageBox).mockClear();
     const surface = createConversationSurfaceRuntime();
+    const discardDeletedSession = vi.fn();
     registerChatHandlers({
       conversationLoop: {
         deps: { sessionHeldElsewhere: options?.heldElsewhere },
@@ -71,7 +72,7 @@ describe("ave:chat:sessionDelete", () => {
         hasActiveTurn: () => false,
         abortCurrentTurn: vi.fn(),
         getHistory: () => ({ length: 0, getMessages: () => [] }),
-        discardDeletedSession: vi.fn(),
+        discardDeletedSession,
       },
       conversationSurfaceRuntime: surface,
       settingsService: { get: vi.fn((key?: string) => (key === "llm" ? fakeLlmSettings() : {})), patch: vi.fn(async () => undefined) },
@@ -90,8 +91,27 @@ describe("ave:chat:sessionDelete", () => {
     } as unknown as Parameters<typeof registerChatHandlers>[0]);
     const remove = (payload: unknown = { sessionId: DELETED }) =>
       invokeNativeChatHandler<Promise<unknown>>(handlers, CHANNELS.chat.sessionDelete, payload);
-    return { deleteSession, listChatScheduleIds, activity: surface.activity, remove };
+    return { deleteSession, discardDeletedSession, listChatScheduleIds, activity: surface.activity, remove };
   }
+
+  it("removes a schedule's open run conversation through the delete core, and keeps it while a turn holds it", async () => {
+    const { deleteConversations } = await import("../chat.js");
+    const { deleteSession, discardDeletedSession, activity } = await setup(DELETED);
+    const routinesStore = { remove: vi.fn(async () => true) };
+    const memoryManager = { sessions: { listSessionsByRoutine: () => [{ id: DELETED }] as ReturnType<MemoryManager["sessions"]["listSessionsByRoutine"]> } };
+    const removeRoutine = () => removeRoutineWithRuns({ routinesStore, memoryManager, deleteConversations }, "schedule");
+
+    const turn = deferred<void>();
+    const running = activity.trackTurn(() => turn.promise);
+    await expect(removeRoutine()).resolves.toBe(true);
+    expect(deleteSession).not.toHaveBeenCalled();
+    turn.resolve();
+    await running;
+
+    await expect(removeRoutine()).resolves.toBe(true);
+    expect(deleteSession).toHaveBeenCalledExactlyOnceWith(DELETED, undefined);
+    expect(discardDeletedSession).toHaveBeenCalledExactlyOnceWith(DELETED);
+  });
 
   it("refuses deletion while a headless scheduled turn is writing the chat", withRoutinesStore(async ({ dir }) => {
     const memory = new MemoryManager({ aveDir: dir });

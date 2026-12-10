@@ -671,7 +671,7 @@ it.each([false, true])("delivers a deleted in-flight routine once (restart requi
     await entered.promise;
     try {
       // This is the removal invoked when the undo window expires.
-      expect(await removeRoutineWithRuns({ routinesStore: store, memoryManager: memory, endSessionScope: vi.fn() }, item.id)).toBe(true);
+      expect(await removeRoutineWithRuns({ routinesStore: store, memoryManager: memory, deleteConversations: (ids) => Promise.all(ids.map((runId) => memory.sessions.deleteSession(runId))) }, item.id)).toBe(true);
       expect(store.list()).toEqual([]);
     } finally {
       finish.resolve();

@@ -21,6 +21,7 @@ import { MAX_ROUTINE_SOURCE_LENGTH } from "../../shared/routines-types.js";
 import { isValidSessionId } from "../../shared/session-id.js";
 import { projectRootEquals } from "../../shared/project-identity.js";
 import { defaultWorkspaceProject } from "../../main/project-root-authorization.js";
+import { deleteConversations } from "./chat.js";
 
 // The month grid spans at most six weeks; a little slack keeps a range that starts mid-day valid.
 const MAX_OCCURRENCE_RANGE_MS = 43 * 24 * 60 * 60 * 1000;
@@ -113,14 +114,7 @@ export function registerRoutineHandlers(deps: IpcDeps): void {
     if (typeof id !== "string") return { ok: false, error: "invalid-input" };
     try {
       const ok = await removeRoutineWithRuns(
-        {
-          routinesStore,
-          memoryManager,
-          endSessionScope: async (sessionId) => {
-            const { endSessionScopedPermissions } = await import("../../permissions/session-scope-end.js");
-            endSessionScopedPermissions(sessionId, deps.conversationLoop.permissionManager);
-          },
-        },
+        { routinesStore, memoryManager, deleteConversations },
         id,
       );
       return { ok };

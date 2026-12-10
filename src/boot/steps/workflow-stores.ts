@@ -43,6 +43,7 @@ import { resolveConversationTitle } from "../../shared/conversation-title.js";
 import { t } from "../../i18n/index.js";
 import { defaultWorkspaceProject } from "../../main/project-root-authorization.js";
 import { removeRoutineWithRuns } from "../../main/routines-store.js";
+import { deleteConversations } from "../../ipc/domains/chat.js";
 import { createRoutineChatResolver, createRoutineProjectRootResolver, findSessionLiveLoop } from "./session-live-loop.js";
 
 const log = createLogger("ave");
@@ -138,14 +139,7 @@ export async function setupWorkflowStores(
       projectRootForSession: routineProjectRootForSession,
       chatForSession: routineChatForSession,
       removeRoutine: (routineId) => removeRoutineWithRuns(
-        {
-          routinesStore,
-          memoryManager: ctx.memoryManager,
-          endSessionScope: async (sessionId) => {
-            const { endSessionScopedPermissions } = await import("../../permissions/session-scope-end.js");
-            endSessionScopedPermissions(sessionId, ctx.permissionManager);
-          },
-        },
+        { routinesStore, memoryManager: ctx.memoryManager, deleteConversations },
         routineId,
       ),
     },
