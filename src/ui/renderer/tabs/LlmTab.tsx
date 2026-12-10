@@ -133,6 +133,8 @@ const CUSTOM_WIRE_LABEL_KEYS = {
 export interface FallbackEntry {
   provider: LLMVendor;
   model: string;
+  /** The user lets this route serve after the conversation's first model turn. */
+  midConversation?: true;
 }
 
 /** The provider card whose credential form is open, and what has been typed into it. Kept apart from the active provider on purpose: `LlmTabProps.vendor` is what chat runs on, and opening a card must not move it. The draft therefore carries its OWN vendor / preset; the row it
@@ -3594,6 +3596,23 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
                         })}
                       </SelectContent>
                     </Select>
+                    <div className="flex h-8 shrink-0 items-center gap-2">
+                      <Switch
+                        id={`fallback-chain-mid-conversation-${idx}-switch`}
+                        checked={entry.midConversation === true}
+                        onCheckedChange={(checked) => {
+                          const next = [...fallbackChain];
+                          const { midConversation: _previous, ...route } = entry;
+                          next[idx] = checked ? { ...route, midConversation: true } : route;
+                          setFallbackChain(next);
+                        }}
+                        aria-label={t("llmTab.fallbackMidConversation")}
+                        data-testid={`fallback-chain-mid-conversation-${idx}`}
+                      />
+                      <Label htmlFor={`fallback-chain-mid-conversation-${idx}-switch`} className="text-micro font-normal text-muted-foreground">
+                        {t("llmTab.fallbackMidConversation")}
+                      </Label>
+                    </div>
                     <Button
                       size="sm"
                       variant="ghost"

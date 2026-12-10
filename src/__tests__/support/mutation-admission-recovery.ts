@@ -92,7 +92,7 @@ export async function checkRecoverySource(
   const marker = variant ? variant.marker
     : source === "RT" ? true : source === "RK" ? [markerKey] : source === "RI" ? { "invalid": null } : undefined;
   const readable = Buffer.from(JSON.stringify({
-    appliedMigrations: ["system-app-mode-removed", "built-in-default-models-cleared"],
+    appliedMigrations: ["system-app-mode-removed", "built-in-default-models-cleared", "fallback-chain-mid-conversation-marked"],
     features: { onboardingCompleted: false, pluginWorkerConfinement: false },
     marketplace: hasSelector ? { contentSelections: { [messagingKey]: selector === "null" ? null : randomUUID() } } : undefined,
     marketplaceContentRecoveryRequired: marker,

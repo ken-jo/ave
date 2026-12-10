@@ -1066,8 +1066,19 @@ Important rules:
 - Input estimates count the fields a route replays. Display-only assistant
   thought is excluded; signed reasoning selection is shared by the estimator
   and wire mapper. Before a fallback route is selected, preflight reserves the
-  largest complete request projection among configured routes. Local output
-  estimates still count generated thought.
+  largest complete request projection among the routes that may serve the
+  request. Local output estimates still count generated thought.
+- Fallback routes are the user's configured chain. Every entry may serve until
+  the conversation's first model turn is committed: history holds model output
+  or a compaction summary (host notices and an interrupted row with no model
+  output do not count). After that, only entries the user marked for
+  mid-conversation use may serve, because a switch drops the prior reasoning
+  and cache, and only in a loop whose caller shows the switch on the existing
+  `model.fallback` event (the chat and side chat toast). With none marked, or
+  in a loop without that notice (sub-agents, stages, routines), the failure
+  surfaces as the request's error and the model does not change. Routes saved
+  before the mark existed were marked once by a settings migration, so they
+  keep serving mid-conversation; routes added later start unmarked.
 - Compaction measures the assembled pending request, including pending
   instructions and the current summary prompt, before and after rewriting
   history. Measurement does not consume an instruction's execution allowance.

@@ -40,7 +40,7 @@ describe("installed content mutation admission", () => {
     const keys = [disjoint, key];
     const options = { userDataPath: fixture.root, encryption: unavailableSecretEncryption, secretPolicy: "development" } as const;
     await fs.writeFile(path, JSON.stringify({
-      appliedMigrations: ["system-app-mode-removed", "built-in-default-models-cleared"],
+      appliedMigrations: ["system-app-mode-removed", "built-in-default-models-cleared", "fallback-chain-mid-conversation-marked"],
       features: { onboardingCompleted: false, pluginWorkerConfinement: false },
     }));
     expect(ledgerModule.updateRecoveryIdentities(ledgerPath, { add: [key] })).toEqual(new Set([key]));
@@ -189,7 +189,7 @@ describe("installed content mutation admission", () => {
     if (record === "present") ledgerModule.updateRecoveryIdentities(ledgerPath, { add: [unrelated] });
     if (record === "unreadable") homeAuthority.writeAveHomeAuthorityFile(recordPath, "{invalid");
     const raw = JSON.stringify({
-      appliedMigrations: ["system-app-mode-removed", "built-in-default-models-cleared"],
+      appliedMigrations: ["system-app-mode-removed", "built-in-default-models-cleared", "fallback-chain-mid-conversation-marked"],
       features: { onboardingCompleted: true, pluginWorkerConfinement: false },
       ...(field === "marker"
         ? { marketplaceContentRecoveryRequired: { [key]: id, "provider:broken-router": "invalid" } }
@@ -227,7 +227,7 @@ describe("installed content mutation admission", () => {
     const provider = stagedProvider();
     const key = `provider:${provider.plan.name}`;
     const raw = source === "M" ? undefined : source === "U" ? "{bad JSON" : JSON.stringify({
-      appliedMigrations: ["system-app-mode-removed", "built-in-default-models-cleared"],
+      appliedMigrations: ["system-app-mode-removed", "built-in-default-models-cleared", "fallback-chain-mid-conversation-marked"],
       features: { onboardingCompleted: false, pluginWorkerConfinement: false },
       marketplace: source === "RK" ? { contentSelections: { [key]: null } } : undefined,
       marketplaceContentRecoveryRequired: source === "RT" ? true : source === "RK" ? [key] : source === "RI" ? false : undefined,
@@ -316,7 +316,7 @@ describe("installed content mutation admission", () => {
       const ordinary = cell === "W/R0 ordinary save";
       const keys = ordinary ? [disjoint, key] : [key];
       const raw = ordinary ? Buffer.from(JSON.stringify({
-        appliedMigrations: ["system-app-mode-removed", "built-in-default-models-cleared"],
+        appliedMigrations: ["system-app-mode-removed", "built-in-default-models-cleared", "fallback-chain-mid-conversation-marked"],
         features: { onboardingCompleted: false, pluginWorkerConfinement: false },
       })) : undefined;
       const readProtected = (file: string) => homeTrust.readAveHomeInputSync(file, { requireRegularFile: true });

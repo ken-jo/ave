@@ -64,7 +64,7 @@ describe("fallback request projection", () => {
     };
     const getApiKey = vi.fn(() => "fixture-key");
     const factory = vi.fn(() => fallback);
-    const wrapped = new FallbackProvider(primary, [{ provider: "claude", model: "fallback-model" }], getApiKey, factory);
+    const wrapped = new FallbackProvider(primary, [{ provider: "claude", model: "fallback-model", midConversation: true }], getApiKey, factory);
     const expected = estimateRequestInputProjection(input, fallback);
 
     expect(expected.totalTokens).toBeGreaterThan(100_000);
@@ -74,7 +74,7 @@ describe("fallback request projection", () => {
     expect(factory).not.toHaveBeenCalled();
     expect(primary.streamTurn).not.toHaveBeenCalled();
 
-    const pending = collectStreamEvents(wrapped.streamTurn({ ...input, model: "primary-model" }));
+    const pending = collectStreamEvents(wrapped.withCallbacks({ onFallback: vi.fn() }).streamTurn({ ...input, model: "primary-model" }));
     await vi.advanceTimersByTimeAsync(5_000);
     expect(await pending).toEqual([{ type: "message_complete", stopReason: "end_turn" }]);
     expect(primary.streamTurn).toHaveBeenCalledTimes(5);
@@ -111,6 +111,15 @@ describe("fallback request projection", () => {
     },
   );
 
+  it("reserves no route that may not serve after the first model turn", () => {
+    const primary = makeProvider("openai");
+    const wrapped = new FallbackProvider(primary, [{ provider: "claude", model: "fallback-model" }], vi.fn(() => "fixture-key"));
+
+    expect(estimateRequestInputProjection(input, { vendor: "claude" }).totalTokens)
+      .toBeGreaterThan(estimateRequestInputProjection(input, primary).totalTokens);
+    expect(estimateRequestInputProjection(input, wrapped)).toEqual(estimateRequestInputProjection(input, primary));
+  });
+
   it("keeps empty-chain native projections and callback wrappers unchanged", () => {
     const nativeProjection = { totalTokens: 90, messageTokens: 50, systemPromptTokens: 30, toolSchemaTokens: 10 };
     const projectRequestInput = vi.fn(() => nativeProjection);
@@ -127,7 +136,7 @@ describe("fallback request projection", () => {
     const nativeProjection = { totalTokens, messageTokens: totalTokens - 40, systemPromptTokens: 30, toolSchemaTokens: 10 };
     const projectRequestInput = vi.fn(() => nativeProjection);
     const primary = { ...makeProvider("openai"), projectRequestInput };
-    const wrapped = new FallbackProvider(primary, [{ provider: "claude", model: "fallback-model" }], vi.fn(() => "fixture-key"));
+    const wrapped = new FallbackProvider(primary, [{ provider: "claude", model: "fallback-model", midConversation: true }], vi.fn(() => "fixture-key"));
     const fallbackProjection = estimateRequestInputProjection(input, { vendor: "claude" });
     const expected = totalTokens > fallbackProjection.totalTokens ? nativeProjection : fallbackProjection;
 
@@ -143,7 +152,7 @@ describe("fallback request projection", () => {
         return { totalTokens: Number.NaN, messageTokens: 0, systemPromptTokens: 0, toolSchemaTokens: 0 };
       },
     };
-    const wrapped = new FallbackProvider(primary, [{ provider: "claude", model: "fallback-model" }], vi.fn(() => "fixture-key"));
+    const wrapped = new FallbackProvider(primary, [{ provider: "claude", model: "fallback-model", midConversation: true }], vi.fn(() => "fixture-key"));
 
     expect(estimateRequestInputProjection(input, wrapped))
       .toEqual(estimateRequestInputProjection(input, { vendor: "claude" }));

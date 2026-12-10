@@ -439,12 +439,16 @@ async function runTurnInSpan(
             });
             callbacks.onGuidanceDropped?.(text, reason);
           },
-          onFallback: (from, to) => {
-            turnTrace?.span.addEvent("ave.provider.fallback", {
-              "ave.provider.from": from,
-              "ave.provider.to": to,
-            });
-            callbacks.onFallback?.(from, to);
+          // Trace switches from the status stream: `onFallback` stays the caller's own notice sink, and the fallback chain
+          // reads its presence to decide whether a mid-conversation switch can be shown.
+          onLlmStatus: (status) => {
+            if (status.phase === "fallback") {
+              turnTrace?.span.addEvent("ave.provider.fallback", {
+                ...(status.from !== undefined ? { "ave.provider.from": status.from } : {}),
+                ...(status.to !== undefined ? { "ave.provider.to": status.to } : {}),
+              });
+            }
+            callbacks.onLlmStatus?.(status);
           },
           onError: (error, systemNotice, classifierCategory, operation) => {
             if (!operation) turnTrace?.span.setStatus({

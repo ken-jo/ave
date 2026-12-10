@@ -501,7 +501,7 @@ it.each(journalRefusalCases)("refuses v$version journal $action before selection
   await mkdir(profile);
   const path = settingsFilePath(profile);
   const original = JSON.stringify({
-    appliedMigrations: ["system-app-mode-removed", "built-in-default-models-cleared"],
+    appliedMigrations: ["system-app-mode-removed", "built-in-default-models-cleared", "fallback-chain-mid-conversation-marked"],
     marketplace: { installedMessagingConnections: [connection] },
   });
   await writeFile(path, original);

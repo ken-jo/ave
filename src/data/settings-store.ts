@@ -161,6 +161,8 @@ const isWindows = () => process.platform === "win32";
 
 const SYSTEM_APP_MODE_REMOVED_MIGRATION = "system-app-mode-removed";
 const BUILT_IN_DEFAULT_MODELS_CLEARED_MIGRATION = "built-in-default-models-cleared";
+/** Fallback routes saved before the per-route "Use mid-conversation" mark served mid-conversation; this marks them so that continues. */
+const FALLBACK_CHAIN_MID_CONVERSATION_MARKED_MIGRATION = "fallback-chain-mid-conversation-marked";
 const MARKETPLACE_DEFAULT_MODEL_CLEARED_MIGRATION_PREFIX = "marketplace-default-model-cleared:";
 /** Non-empty model defaults persisted by v0.14.0; independent of the live catalog. */
 const REMOVED_BUILT_IN_DEFAULT_MODELS: Readonly<Partial<Record<LLMVendor, string>>> = Object.freeze({
@@ -235,6 +237,7 @@ function reconcileLlmModelRetirement(
 const KNOWN_MIGRATIONS: readonly string[] = [
   SYSTEM_APP_MODE_REMOVED_MIGRATION,
   BUILT_IN_DEFAULT_MODELS_CLEARED_MIGRATION,
+  FALLBACK_CHAIN_MID_CONVERSATION_MARKED_MIGRATION,
 ];
 
 /** Preserve an explicit worker-confinement boolean; when absent, derive it only from stored osToolSandbox === true.
@@ -359,6 +362,13 @@ export function settingsFilePath(userDataPath: string): string {
 }
 
 /** Read lazy vendor blocks through getLlmVendorSettings; provider defaults govern sampling and stale controls drop on write. */
+/** One failover route. `midConversation` is the user's explicit choice that this route may serve after the first model turn. */
+interface LlmFallbackEntry {
+  provider: LLMVendor;
+  model: string;
+  midConversation?: true;
+}
+
 export interface LLMSettings {
   /** Saved summarizer destination and model. Null follows the current chat model. */
   compactionModelSelection?: JudgeModelRef | null;
@@ -375,7 +385,9 @@ export interface LLMSettings {
   marketplaceProviderPresetId?: string;
   vendors: LLMVendorSettingsMap;
   streamSmoothing: "none" | "word" | "char";
-  fallbackChain: Array<{ provider: LLMVendor; model: string }>;
+  /** Ordered failover routes. Each may serve before the conversation's first model turn; after it, only an entry the user marked
+   * `midConversation` may, because a switch then drops the prior reasoning and cache. */
+  fallbackChain: LlmFallbackEntry[];
   /** Last successful standard `/models` sync per provider/baseUrl. This keeps router catalogs (OpenRouter/free tiers, local gateways,
    * OpenAI-compatible endpoints) from collapsing back to the small built-in seed list after a settings remount or offline restart. */
   modelListCache: LlmModelListCache;
@@ -408,7 +420,7 @@ export interface LLMSettingsPatch {
   marketplaceProviderPresetId?: string;
   vendors?: Partial<Record<LLMVendor, Partial<LLMVendorSettings>>>;
   streamSmoothing?: "none" | "word" | "char";
-  fallbackChain?: Array<{ provider: LLMVendor; model: string }>;
+  fallbackChain?: LlmFallbackEntry[];
   modelListCache?: LlmModelListCache;
   /** Merge acknowledgments instead of overwriting other windows' dismissals. */
   dismissedModelDeprecations?: ModelDeprecation[];
@@ -1383,6 +1395,9 @@ export class SettingsService {
         )
       : [];
     if (partial.llm) {
+      if (partial.llm.fallbackChain?.some((entry) => Object.hasOwn(entry, "midConversation") && entry.midConversation !== true)) {
+        throw new Error("Invalid fallback chain entry");
+      }
       if (Object.hasOwn(partial.llm, "compactionModelSelection")
         && (!isCompactionModelSelection(partial.llm.compactionModelSelection)
           || (partial.llm.compactionModelSelection !== null && !partial.llm.compactionModelSelection?.route))) {
@@ -2210,6 +2225,12 @@ export class SettingsService {
       if (!appliedMigrations.includes(BUILT_IN_DEFAULT_MODELS_CLEARED_MIGRATION)) {
         llm = withoutBuiltInDefaultModels(llm);
         appliedMigrations.push(BUILT_IN_DEFAULT_MODELS_CLEARED_MIGRATION);
+        migrationWriteBack = true;
+      }
+      // Owner decision: routes already in the chain keep serving mid-conversation; routes added after this load start unmarked.
+      if (!appliedMigrations.includes(FALLBACK_CHAIN_MID_CONVERSATION_MARKED_MIGRATION)) {
+        llm = { ...llm, fallbackChain: llm.fallbackChain.map((entry) => ({ ...entry, midConversation: true as const })) };
+        appliedMigrations.push(FALLBACK_CHAIN_MID_CONVERSATION_MARKED_MIGRATION);
         migrationWriteBack = true;
       }
       // A profile still naming a removed vendor (RETIRED_LLM_VENDOR_IDS): the merge above has already moved `provider` to the default, because

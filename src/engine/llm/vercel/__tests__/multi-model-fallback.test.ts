@@ -359,3 +359,132 @@ describe("(e) all chain exhausted → throws last error", () => {
     await pending;
   });
 });
+
+describe("(f) conversation position decides which fallback routes may serve", () => {
+  const failingPrimary = (): LLMProvider => ({
+    vendor: "claude",
+    streamTurn: async function* () {
+      yield { type: "error" as const, error: "503 service unavailable", classification: "network" };
+    },
+  });
+  const committedTurn = [
+    { role: "user" as const, content: "hi" },
+    { role: "assistant" as const, content: "", toolCalls: [{ id: "t1", name: "read_file", input: {} }] },
+    { role: "tool_result" as const, toolUseId: "t1", content: "ok" },
+  ];
+  const compacted = [
+    { role: "user" as const, content: "summary", meta: { compactBoundary: true, compactNum: 1 } },
+    { role: "user" as const, content: "next" },
+  ];
+
+  it("falls back through the whole chain before the first model turn is committed", async () => {
+    vi.useFakeTimers();
+    const factory: ProviderFactory = vi.fn(() => makeProvider("openai", GOOD_EVENTS));
+    const onFallback = vi.fn();
+
+    const pending = collect(streamWithFallback(failingPrimary(), BASE_PARAMS, CHAIN, getApiKey, factory, { onFallback }));
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect(await pending).toEqual(GOOD_EVENTS);
+    expect(factory).toHaveBeenCalledOnce();
+    expect(onFallback).toHaveBeenCalledWith("claude/primary-model", "openai/fallback-model");
+  });
+
+  it("errors without switching mid-conversation when no entry is marked for mid-conversation use", async () => {
+    vi.useFakeTimers();
+    const factory: ProviderFactory = vi.fn(() => makeProvider("openai", GOOD_EVENTS));
+    const onFallback = vi.fn();
+
+    const pending = expect(collect(streamWithFallback(
+      failingPrimary(), { ...BASE_PARAMS, messages: committedTurn }, CHAIN, getApiKey, factory, { onFallback },
+    ))).rejects.toThrow("503 service unavailable");
+    await vi.advanceTimersByTimeAsync(5_000);
+    await pending;
+
+    expect(factory).not.toHaveBeenCalled();
+    expect(onFallback).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["a host stream-error notice", { role: "assistant" as const, content: "Request failed", meta: { systemNotice: "stream-error" as const } }],
+    ["a host context-error notice", { role: "assistant" as const, content: "Context too long", meta: { systemNotice: "context-error" as const } }],
+    ["an empty interrupted row", { role: "assistant" as const, content: "", meta: { interrupted: true } }],
+  ])("does not count %s as a committed model turn", async (_label, hostRow) => {
+    vi.useFakeTimers();
+    const factory: ProviderFactory = vi.fn(() => makeProvider("openai", GOOD_EVENTS));
+    const messages = [{ role: "user" as const, content: "hi" }, hostRow, { role: "user" as const, content: "again" }];
+
+    const pending = collect(streamWithFallback(
+      failingPrimary(), { ...BASE_PARAMS, messages }, CHAIN, getApiKey, factory, { onFallback: vi.fn() },
+    ));
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect(await pending).toEqual(GOOD_EVENTS);
+    expect(factory).toHaveBeenCalledOnce();
+  });
+
+  it("counts an interrupted row that carries partial model output as a committed model turn", async () => {
+    vi.useFakeTimers();
+    const factory: ProviderFactory = vi.fn(() => makeProvider("openai", GOOD_EVENTS));
+    const messages = [
+      { role: "user" as const, content: "hi" },
+      { role: "assistant" as const, content: "", thought: "partial reasoning", meta: { interrupted: true } },
+      { role: "user" as const, content: "again" },
+    ];
+
+    const pending = expect(collect(streamWithFallback(
+      failingPrimary(), { ...BASE_PARAMS, messages }, CHAIN, getApiKey, factory, { onFallback: vi.fn() },
+    ))).rejects.toThrow("503 service unavailable");
+    await vi.advanceTimersByTimeAsync(5_000);
+    await pending;
+
+    expect(factory).not.toHaveBeenCalled();
+  });
+
+  it("treats a compacted history as mid-conversation", async () => {
+    vi.useFakeTimers();
+    const factory: ProviderFactory = vi.fn(() => makeProvider("openai", GOOD_EVENTS));
+
+    const pending = expect(collect(streamWithFallback(
+      failingPrimary(), { ...BASE_PARAMS, messages: compacted }, CHAIN, getApiKey, factory,
+    ))).rejects.toThrow("503 service unavailable");
+    await vi.advanceTimersByTimeAsync(5_000);
+    await pending;
+
+    expect(factory).not.toHaveBeenCalled();
+  });
+
+  it("does not switch mid-conversation where the caller cannot show the switch", async () => {
+    vi.useFakeTimers();
+    const factory: ProviderFactory = vi.fn(() => makeProvider("gemini", GOOD_EVENTS));
+    const chain: FallbackChainEntry[] = [{ provider: "gemini", model: "marked-model", midConversation: true }];
+
+    const pending = expect(collect(streamWithFallback(
+      failingPrimary(), { ...BASE_PARAMS, messages: committedTurn }, chain, getApiKey, factory, { onStatus: vi.fn() },
+    ))).rejects.toThrow("503 service unavailable");
+    await vi.advanceTimersByTimeAsync(5_000);
+    await pending;
+
+    expect(factory).not.toHaveBeenCalled();
+  });
+
+  it("switches mid-conversation only to the entry the user marked, and announces the switch", async () => {
+    vi.useFakeTimers();
+    const factory: ProviderFactory = vi.fn(() => makeProvider("gemini", GOOD_EVENTS));
+    const onFallback = vi.fn();
+    const chain: FallbackChainEntry[] = [
+      { provider: "openai", model: "unmarked-model" },
+      { provider: "gemini", model: "marked-model", midConversation: true },
+    ];
+
+    const pending = collect(streamWithFallback(
+      failingPrimary(), { ...BASE_PARAMS, messages: committedTurn }, chain, getApiKey, factory, { onFallback },
+    ));
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect(await pending).toEqual(GOOD_EVENTS);
+    expect(factory).toHaveBeenCalledOnce();
+    expect(factory).toHaveBeenCalledWith(expect.objectContaining({ vendor: "gemini", model: "marked-model" }));
+    expect(onFallback).toHaveBeenCalledWith("claude/primary-model", "gemini/marked-model");
+  });
+});
