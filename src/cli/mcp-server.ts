@@ -23,14 +23,18 @@ export interface AppMcpServerOptions {
   docsRoot?: string;
   /** Find the running Ave for one call; null when it is not running or its local API is off. */
   connect(): Promise<AppCommandApi<string> | null>;
+  /** How often a call that waits on Ave (an approval card) reports progress, when the client asked for it. */
+  progressIntervalMs?: number;
 }
+
+const PROGRESS_INTERVAL_MS = 10_000;
+const CANCELLED_RESULT: AppCommandResult<string> = {
+  ok: false, error: "cancelled", message: "cancelled by the client; any pending approval card was withdrawn",
+};
 
 function toolResult(spec: AppCommandSpec, result: AppCommandResult<string>): CallToolResult {
   if (result.ok) return { content: [{ type: "text", text: JSON.stringify(result.data, null, 2) }] };
-  return {
-    isError: true,
-    content: [{ type: "text", text: cliRefusalText(spec, result) }, { type: "text", text: JSON.stringify(result) }],
-  };
+  return { isError: true, content: [{ type: "text", text: cliRefusalText(spec, result) }, { type: "text", text: JSON.stringify(result) }] };
 }
 
 function docResource(uri: URL, root: string, name?: string) {
@@ -48,14 +52,32 @@ export function createAppMcpServer(options: AppMcpServerOptions): McpServer {
       description: tool.description,
       inputSchema: tool.inputSchema,
       annotations: tool.annotations,
-    }, async (input) => {
+    }, async (input, extra) => {
       const { claimedAgent, claimedTitle, ...args } = input as Record<string, unknown>;
       const caller: AppCommandCaller = { via: "mcp" };
       if (typeof claimedAgent === "string") caller.claimedAgent = claimedAgent;
       if (typeof claimedTitle === "string") caller.claimedTitle = claimedTitle;
-      const api = await options.connect();
+      const { signal } = extra;
+      const api = signal.aborted ? null : await options.connect();
+      if (signal.aborted) return toolResult(tool.spec, CANCELLED_RESULT);
       if (api === null) return toolResult(tool.spec, { ok: false, error: "server-unavailable" });
-      return toolResult(tool.spec, await api.run({ command: tool.spec.id, args, origin: "cli", caller }));
+      // A card can wait on the user for minutes: report progress so a client may keep the call alive.
+      const progressToken = extra._meta?.progressToken;
+      let progress = 0;
+      const ticker = progressToken === undefined ? undefined : setInterval(() => {
+        progress += 1;
+        void extra.sendNotification({
+          method: "notifications/progress",
+          params: { progressToken, progress, message: "Waiting for Ave (an approval card may be open)." },
+        }).catch(() => undefined);
+      }, options.progressIntervalMs ?? PROGRESS_INTERVAL_MS);
+      try {
+        const result = await api.run({ command: tool.spec.id, args, origin: "cli", caller, signal });
+        // The client's cancel ends the HTTP request, which the client sees as its own timeout: say what happened instead.
+        return toolResult(tool.spec, signal.aborted ? CANCELLED_RESULT : result);
+      } finally {
+        clearInterval(ticker);
+      }
     });
   }
   const root = options.docsRoot ?? appApiDocsRoot();

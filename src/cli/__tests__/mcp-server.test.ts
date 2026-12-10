@@ -1,4 +1,6 @@
 import { readFileSync } from "node:fs";
+import { createServer, type IncomingMessage } from "node:http";
+import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -7,6 +9,7 @@ import type { AppCommandApi, AppCommandRequest, AppCommandResult } from "../../a
 import { APP_API_DOC_TOPICS, APP_COMMANDS, type AppCommandSpec } from "../../contract/app-commands.js";
 import { appApiDocsRoot } from "../app-api-docs.js";
 import { cliHelp } from "../commands.js";
+import { createHttpAppCommandApi } from "../http-client.js";
 import { createAppMcpServer, parseMcpArgs, type AppMcpServerOptions } from "../mcp-server.js";
 
 const ROWS: readonly AppCommandSpec[] = APP_COMMANDS;
@@ -101,6 +104,86 @@ describe("ave mcp server", () => {
     expect(guide.contents).toEqual([{ uri: "ave://guide", mimeType: "text/markdown", text: readFileSync(join(root, "guide.md"), "utf8") }]);
     const skill = await client.readResource({ uri: "ave://skills/conversation" });
     expect((skill.contents[0] as { text: string }).text).toBe(readFileSync(join(root, "skills", "conversation.md"), "utf8"));
+  });
+});
+
+describe("ave mcp while a call waits on Ave", () => {
+  it("reports progress while the call is pending, and stops once it answers", async () => {
+    let answer!: (result: AppCommandResult<string>) => void;
+    const { client, run } = await connected({ progressIntervalMs: 5 });
+    run.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    const progress: number[] = [];
+    const call = client.callTool({ name: "conversation_delete", arguments: { ids: ["c-1"] } }, undefined, {
+      onprogress: ({ progress: value }) => progress.push(value),
+    });
+    await vi.waitFor(() => expect(progress.length).toBeGreaterThanOrEqual(2));
+    expect(progress).toEqual(progress.map((_, index) => index + 1));
+    answer({ ok: true, data: { deleted: ["c-1"] } });
+    await expect(call).resolves.toMatchObject({ content: [{ type: "text", text: JSON.stringify({ deleted: ["c-1"] }, null, 2) }] });
+    const seen = progress.length;
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(progress).toHaveLength(seen);
+  });
+
+  it("sends no progress when the client did not ask for it", async () => {
+    let answer!: (result: AppCommandResult<string>) => void;
+    const { client, run } = await connected({ progressIntervalMs: 5 });
+    run.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    const notifications: string[] = [];
+    client.fallbackNotificationHandler = async (notification) => { notifications.push(notification.method); };
+    const call = client.callTool({ name: "conversation_delete", arguments: { ids: ["c-1"] } });
+    await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    answer({ ok: true, data: {} });
+    await call;
+    expect(notifications).toEqual([]);
+  });
+
+  it("aborts the dispatch when the client cancels, and never reaches Ave's core", async () => {
+    const core = vi.fn();
+    const { client, run } = await connected();
+    let seen: AbortSignal | undefined;
+    run.mockImplementationOnce(async ({ signal }) => {
+      seen = signal;
+      await new Promise<void>((resolve) => signal?.addEventListener("abort", () => resolve(), { once: true }));
+      if (!signal?.aborted) core();
+      return { ok: false, error: "client-timeout" };
+    });
+    const controller = new AbortController();
+    const call = client.callTool({ name: "conversation_delete", arguments: { ids: ["c-1"] } }, undefined, { signal: controller.signal });
+    await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
+    controller.abort("user stopped");
+    await expect(call).rejects.toThrow();
+    await vi.waitFor(() => expect(seen?.aborted).toBe(true));
+    expect(core).not.toHaveBeenCalled();
+  });
+
+  it("closes the socket to Ave when the client cancels, and opens none when the call is already cancelled", async () => {
+    const requests: IncomingMessage[] = [];
+    const closed = vi.fn();
+    const host = createServer((req) => {
+      requests.push(req);
+      req.socket.on("close", closed);
+    });
+    await new Promise<void>((resolve) => host.listen(0, "127.0.0.1", resolve));
+    try {
+      const api = createHttpAppCommandApi({ port: (host.address() as AddressInfo).port, secret: "example-secret" });
+      const { client } = await connected({ connect: async () => api });
+      const controller = new AbortController();
+      const call = client.callTool({ name: "conversation_delete", arguments: { ids: ["c-1"] } }, undefined, { signal: controller.signal });
+      await vi.waitFor(() => expect(requests).toHaveLength(1));
+      controller.abort("user stopped");
+      await expect(call).rejects.toThrow();
+      await vi.waitFor(() => expect(closed).toHaveBeenCalledOnce());
+
+      await expect(api.run({ command: "conversation.delete", args: { ids: ["c-1"] }, origin: "cli", signal: AbortSignal.abort() }))
+        .resolves.toEqual({ ok: false, error: "client-timeout" });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(requests).toHaveLength(1);
+    } finally {
+      host.closeAllConnections();
+      await new Promise((resolve) => host.close(resolve));
+    }
   });
 });
 
