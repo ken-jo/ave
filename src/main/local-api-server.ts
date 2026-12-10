@@ -28,6 +28,7 @@ import type {
   AppCommandMutationPort,
 } from "../api/app-command-cards.js";
 import { t } from "../i18n/index.js";
+import { formatRelativeSessionTime } from "../shared/format-time.js";
 import type { A2AHttpRouter } from "../api/a2a-router.js";
 import { A2A_PROTOCOL_VERSION } from "../shared/a2a-wire.js";
 import {
@@ -313,7 +314,7 @@ const CARD_PATH_MAX = 1024;
 function cardTargets(targets: readonly AppCommandCardTarget[]): AppCommandCardTarget[] {
   const clean = (value: string, max = CARD_TEXT_MAX) => sanitizeDisplayText(value, max) ?? "";
   return targets.map((target) => {
-    if ("id" in target) return { id: target.id, title: clean(target.title) };
+    if ("id" in target) return { id: target.id, title: clean(target.title), modifiedAt: target.modifiedAt };
     if ("root" in target) return { root: clean(target.root, CARD_PATH_MAX), label: clean(target.label) };
     return { plugin: clean(target.plugin), name: clean(target.name) };
   });
@@ -324,7 +325,10 @@ const SUMMARY_TARGETS = 5;
 const SUMMARY_TARGET_TEXT_MAX = 40;
 
 function cardTargetText(target: AppCommandCardTarget): string {
-  if ("id" in target) return `${quotedCardText(target.title, SUMMARY_TARGET_TEXT_MAX)} (${target.id})`;
+  if ("id" in target) {
+    const time = formatRelativeSessionTime(target.modifiedAt, t);
+    return `${quotedCardText(target.title, SUMMARY_TARGET_TEXT_MAX)} (${t("appCommandCard.lastActive", { time })})`;
+  }
   if ("root" in target) return `${quotedCardText(target.label, SUMMARY_TARGET_TEXT_MAX)} (${quotedCardText(target.root, CARD_PATH_MAX)})`;
   return `${quotedCardText(target.name, SUMMARY_TARGET_TEXT_MAX)} (${quotedCardText(target.plugin)})`;
 }

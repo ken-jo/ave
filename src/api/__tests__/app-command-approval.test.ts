@@ -69,7 +69,7 @@ const ROWS: Row[] = [
     args: () => ({ id: FIRST }),
     core: (host) => host.updateSessionRowFields,
     data: () => ({ id: FIRST, archived: true }),
-    shown: () => ({ id: FIRST, title: "Quarterly plan" }),
+    shown: () => ({ id: FIRST, title: "Quarterly plan", modifiedAt: "2026-01-02T00:00:00.000Z" }),
     change: (host) => { conversationRow(host.state, FIRST).title = "Renamed elsewhere"; },
     audit: () => ({ sessionId: FIRST }),
   },
@@ -78,7 +78,7 @@ const ROWS: Row[] = [
     args: () => ({ ids: [FIRST, SECOND] }),
     core: (host) => host.port.deleteConversations,
     data: () => ({ results: [{ id: FIRST, ok: true }, { id: SECOND, ok: true }] }),
-    shown: () => ({ id: SECOND, title: "Release notes" }),
+    shown: () => ({ id: SECOND, title: "Release notes", modifiedAt: "2026-01-03T00:00:00.000Z" }),
     // One of the two ids changes: nothing is deleted.
     change: (host) => { conversationRow(host.state, SECOND).modifiedAt = new Date(Date.UTC(2026, 0, 9)); },
     audit: () => ({ sessionIds: `${FIRST},${SECOND}`, sessionCount: 2 }),
@@ -250,7 +250,7 @@ describe("target changes that refuse the change", () => {
     for (const [i, id] of ids.entries()) h.state.conversations.set(id, { title: `Chat ${i}`, modifiedAt: new Date(Date.UTC(2026, 0, 2)) });
     const pending = h.api.run({ command: "conversation.delete", args: { ids }, origin: "cli" });
     const card = await h.nextCard();
-    expect((card.args as { targets: unknown[] }).targets).toEqual(ids.map((id, i) => ({ id, title: `Chat ${i}` })));
+    expect((card.args as { targets: unknown[] }).targets).toEqual(ids.map((id, i) => ({ id, title: `Chat ${i}`, modifiedAt: "2026-01-02T00:00:00.000Z" })));
     h.answer(card, "allow-once");
     expect(await pending).toMatchObject({ ok: true });
     expect(h.port.deleteConversations).toHaveBeenCalledWith(ids, {});

@@ -3783,6 +3783,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "appCommandCard.uninstallPlugin": "플러그인 {target}을(를) 제거할까요?",
   "appCommandCard.targets": "대상: {list}.",
   "appCommandCard.moreTargets": "외 {count}개",
+  "appCommandCard.lastActive": "최근 활동 {time}",
   "appCommandCard.archiveRestorable": "보관함에서 다시 꺼낼 수 있습니다.",
   "appCommandCard.deleteCannotBeUndone": "대화 기록과 체크포인트가 디스크에서 삭제됩니다. 되돌릴 수 없습니다.",
   "appCommandCard.schedulesDeleted": "연결된 일정 {count}개도 함께 삭제됩니다.",

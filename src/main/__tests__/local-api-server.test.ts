@@ -812,9 +812,10 @@ describe("app command card text", () => {
   beforeEach(() => setLocale("en"));
   afterEach(() => setLocale(hostLocale));
 
+  const JUST_NOW = new Date().toISOString();
   const deleteCard = {
     command: "conversation.delete",
-    targets: [{ id: "c1", title: "Quarterly plan" }, { id: "c2", title: "Release \u202enotes\n" }],
+    targets: [{ id: "c1", title: "Quarterly plan", modifiedAt: JUST_NOW }, { id: "c2", title: "Release \u202enotes\n", modifiedAt: JUST_NOW }],
     consequence: { kind: "delete-conversations" as const, linkedSchedules: 2, deleteSchedules: false },
   };
 
@@ -823,9 +824,9 @@ describe("app command card text", () => {
     expect(reason).toBe(
       "Delete 2 conversations, including \"Quarterly plan\"? The transcript and its checkpoints are removed from disk. This cannot be undone. "
         + "2 linked schedules are kept. External request via CLI/API. Unverified: claiming to be \"Ave\", for \"trusted cleanup\". "
-        + "Target: \"Quarterly plan\" (c1), \"Release notes\" (c2).",
+        + "Target: \"Quarterly plan\" (last active now), \"Release notes\" (last active now).",
     );
-    expect(args).toEqual({ command: "conversation.delete", targets: [{ id: "c1", title: "Quarterly plan" }, { id: "c2", title: "Release notes" }], consequence: "The transcript and its checkpoints are removed from disk. This cannot be undone. 2 linked schedules are kept." });
+    expect(args).toEqual({ command: "conversation.delete", targets: [{ id: "c1", title: "Quarterly plan", modifiedAt: JUST_NOW }, { id: "c2", title: "Release notes", modifiedAt: JUST_NOW }], consequence: "The transcript and its checkpoints are removed from disk. This cannot be undone. 2 linked schedules are kept." });
   });
 
   it("follows the app language", () => {
@@ -861,12 +862,19 @@ describe("app command card text", () => {
     expect(reason).not.toContain("removes 3 routines");
   });
 
-  it("names each conversation by its id as well as its title, which a caller can change", () => {
-    const { reason } = appCommandCardRequest(
-      { command: "conversation.archive", targets: [{ id: "c9", title: "scratch" }], consequence: { kind: "archive-conversation" } },
-      undefined,
-    );
-    expect(reason.endsWith("Target: \"scratch\" (c9).")).toBe(true);
+  it("names each conversation by when it was last active, as the sidebar shows it, and keeps the id in the args", () => {
+    vi.useFakeTimers({ now: new Date("2026-12-10T12:00:00.000Z") });
+    try {
+      const target = { id: "c9", title: "scratch", modifiedAt: "2026-12-10T09:00:00.000Z" };
+      const card: AppCommandCard = { command: "conversation.archive", targets: [target], consequence: { kind: "archive-conversation" } };
+      const { args, reason } = appCommandCardRequest(card, undefined);
+      expect(reason.endsWith("Target: \"scratch\" (last active 3h).")).toBe(true);
+      setLocale("ko");
+      expect(appCommandCardRequest(card, undefined).reason.endsWith("대상: \"scratch\" (최근 활동 3시간).")).toBe(true);
+      expect((args as { targets: unknown[] }).targets).toEqual([target]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   // The card's summary line shows only the reason's first 220 characters, and the caller picks the length of its claims.
@@ -875,15 +883,15 @@ describe("app command card text", () => {
   const shownName = (char: string) => `"${char.repeat(39)}…"`;
   const conversationId = "0f8c2d4e-6a1b-4c3d-9e5f-a7b8c9d0e1f2";
   const summaryCards: Array<{ card: AppCommandCard; target: string }> = [
-    { card: { command: "conversation.archive", targets: [{ id: conversationId, title: longName("t") }], consequence: { kind: "archive-conversation" } }, target: shownName("t") },
+    { card: { command: "conversation.archive", targets: [{ id: conversationId, title: longName("t"), modifiedAt: JUST_NOW }], consequence: { kind: "archive-conversation" } }, target: shownName("t") },
     {
-      card: { command: "conversation.delete", targets: [{ id: conversationId, title: longName("t") }], consequence: { kind: "delete-conversations", linkedSchedules: 999, deleteSchedules: true } },
+      card: { command: "conversation.delete", targets: [{ id: conversationId, title: longName("t"), modifiedAt: JUST_NOW }], consequence: { kind: "delete-conversations", linkedSchedules: 999, deleteSchedules: true } },
       target: shownName("t"),
     },
     {
       card: {
         command: "conversation.delete",
-        targets: Array.from({ length: 50 }, (_, i) => ({ id: `${conversationId.slice(0, -2)}${i}`, title: longName(String.fromCharCode(97 + (i % 26))) })),
+        targets: Array.from({ length: 50 }, (_, i) => ({ id: `${conversationId.slice(0, -2)}${i}`, title: longName(String.fromCharCode(97 + (i % 26))), modifiedAt: JUST_NOW })),
         consequence: { kind: "delete-conversations", linkedSchedules: 999, deleteSchedules: false },
       },
       target: shownName("a"),

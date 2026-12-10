@@ -31,7 +31,7 @@ describe("app command cards — conversations", () => {
   it("names the host's title and re-fingerprints when the title or update time changes", () => {
     const { state, ipc, port } = cardHost();
     const first = resolveConversationArchive(ipc, port, FIRST);
-    expect(first).toMatchObject({ ok: true, target: { card: { command: "conversation.archive", targets: [{ id: FIRST, title: "Quarterly plan" }] } } });
+    expect(first).toMatchObject({ ok: true, target: { card: { command: "conversation.archive", targets: [{ id: FIRST, title: "Quarterly plan", modifiedAt: "2026-01-02T00:00:00.000Z" }] } } });
     conversationRow(state, FIRST).title = "Renamed";
     const renamed = resolveConversationArchive(ipc, port, FIRST);
     expect(fingerprintOf(renamed)).not.toBe(fingerprintOf(first));
@@ -59,7 +59,10 @@ describe("app command cards — conversations", () => {
       ok: true,
       target: {
         card: {
-          targets: [{ id: FIRST, title: "Quarterly plan" }, { id: SECOND, title: "Release notes" }],
+          targets: [
+            { id: FIRST, title: "Quarterly plan", modifiedAt: "2026-01-02T00:00:00.000Z" },
+            { id: SECOND, title: "Release notes", modifiedAt: "2026-01-03T00:00:00.000Z" },
+          ],
           consequence: { kind: "delete-conversations", linkedSchedules: 2, deleteSchedules: false },
         },
       },

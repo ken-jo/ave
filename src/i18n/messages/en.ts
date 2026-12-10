@@ -3781,6 +3781,7 @@ export const en = {
   "appCommandCard.uninstallPlugin": "Uninstall plugin {target}?",
   "appCommandCard.targets": "Target: {list}.",
   "appCommandCard.moreTargets": "and {count} more",
+  "appCommandCard.lastActive": "last active {time}",
   "appCommandCard.archiveRestorable": "It can be restored from the archive.",
   "appCommandCard.deleteCannotBeUndone": "The transcript and its checkpoints are removed from disk. This cannot be undone.",
   "appCommandCard.schedulesDeleted": "{count} linked schedules are deleted too.",

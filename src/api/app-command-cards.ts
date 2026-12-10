@@ -36,7 +36,7 @@ export interface AppCommandMutationPort {
   uninstallPlugin(pluginId: string): Promise<unknown>;
 }
 
-export type AppCommandCardTarget = { id: string; title: string } | { root: string; label: string } | { plugin: string; name: string };
+export type AppCommandCardTarget = { id: string; title: string; modifiedAt: string } | { root: string; label: string } | { plugin: string; name: string };
 
 export type AppCommandCardConsequence =
   | { kind: "archive-conversation" }
@@ -108,7 +108,7 @@ export function resolveConversationArchive(ipc: IpcDeps, port: AppCommandMutatio
   return {
     ok: true,
     target: {
-      card: { command: "conversation.archive", targets: [{ id, title: row.title }], consequence: { kind: "archive-conversation" } },
+      card: { command: "conversation.archive", targets: [{ id, title: row.title, modifiedAt: row.modifiedAt }], consequence: { kind: "archive-conversation" } },
       fingerprint: canonicalStringify(row),
       plan: undefined,
     },
@@ -139,7 +139,7 @@ export function resolveConversationDelete(
     target: {
       card: {
         command: "conversation.delete",
-        targets: rows.map(({ id, title }) => ({ id, title })),
+        targets: rows.map(({ id, title, modifiedAt }) => ({ id, title, modifiedAt })),
         consequence: { kind: "delete-conversations", linkedSchedules, deleteSchedules },
       },
       fingerprint: canonicalStringify({ deleteSchedules, rows }),
