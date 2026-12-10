@@ -1,16 +1,13 @@
-import { closeSync, constants, fstatSync, openSync, realpathSync, statSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync } from "node:fs";
 import { win32 } from "node:path";
 import { admitLocalPath, decisionMemo, rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
+import { capturePosixDirectoryIdentity, sameShellWorkingDirectoryIdentity, type ShellWorkingDirectoryIdentity } from "./directory-identity.js";
 import { MAX_SHELL_ANALYSIS_TOKENS } from "../shared/shell-analysis-limits.js";
 import { inspectShellExecution, ShellExecutionError, type ShellExecutionFacts } from "../shared/shell-execution.js";
 import { holdWindowsDirectory, type HeldWindowsDirectory } from "../shared/windows-path-facts.js";
 import { admitWindowsLookupPaths, observeWindowsShellDirectories, windowsObligationsApply } from "./admitted-obligation.js";
 
-export interface ShellWorkingDirectoryIdentity {
-  readonly realpath: string;
-  readonly dev: bigint;
-  readonly ino: bigint;
-}
+export { sameShellWorkingDirectoryIdentity, type ShellWorkingDirectoryIdentity } from "./directory-identity.js";
 
 // Capture the physical directory, refusing missing paths and inconsistent observations.
 export function captureShellWorkingDirectoryIdentity(
@@ -29,17 +26,7 @@ export function captureShellWorkingDirectoryIdentity(
         });
       });
     }
-    const realpath = realpathSync.native(cwd);
-    const physical = statSync(realpath, { bigint: true });
-    const requested = statSync(cwd, { bigint: true });
-    if (
-      !physical.isDirectory() ||
-      !requested.isDirectory() ||
-      physical.dev !== requested.dev ||
-      physical.ino !== requested.ino ||
-      realpathSync.native(cwd) !== realpath
-    ) return undefined;
-    return Object.freeze({ realpath, dev: physical.dev, ino: physical.ino });
+    return capturePosixDirectoryIdentity(cwd);
   } catch (error) {
     rethrowLocalityFailure(error);
     return undefined;
@@ -83,11 +70,6 @@ export function matchesShellWorkingDirectoryIdentity(
   return actual !== undefined && sameShellWorkingDirectoryIdentity(actual, expected);
 }
 
-export function sameShellWorkingDirectoryIdentity(actual: ShellWorkingDirectoryIdentity, expected: ShellWorkingDirectoryIdentity): boolean {
-  return actual.realpath === expected.realpath &&
-    actual.dev === expected.dev &&
-    actual.ino === expected.ino;
-}
 
 /** Windows: hold the approved directory and its ancestors against rename and delete. The child still opens its cwd by path, so this proves nothing inside the child. */
 export async function pinShellWorkingDirectory(identity: ShellWorkingDirectoryIdentity, forSupervisor = false): Promise<HeldWindowsDirectory | undefined> {

@@ -43,13 +43,13 @@ vi.mock("../../workload/runtime.js", () => ({
 
 // Wraps the real identity capture so a test can see which roots the identity pass touched.
 const identityCapture = vi.hoisted(() => ({ roots: [] as string[] }));
-vi.mock("../../permissions/shell-working-directory-identity.js", async (importActual) => {
-  const actual = await importActual<typeof import("../../permissions/shell-working-directory-identity.js")>();
+vi.mock("../../permissions/directory-identity.js", async (importActual) => {
+  const actual = await importActual<typeof import("../../permissions/directory-identity.js")>();
   return {
     ...actual,
-    captureShellWorkingDirectoryIdentity: (cwd: string, ...rest: unknown[]) => {
+    capturePosixDirectoryIdentity: (cwd: string) => {
       identityCapture.roots.push(cwd);
-      return (actual.captureShellWorkingDirectoryIdentity as (...args: unknown[]) => unknown)(cwd, ...rest);
+      return actual.capturePosixDirectoryIdentity(cwd);
     },
   };
 });

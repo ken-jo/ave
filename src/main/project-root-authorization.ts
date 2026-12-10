@@ -16,10 +16,12 @@ import {
   isActiveWorkloadBrokerCwd,
   isWorkloadBrokerActive,
 } from "../workload/runtime.js";
+// The light identity module, not shell-working-directory-identity: that one pulls the shell parser (top-level await) into every
+// CJS consumer of this graph. The identity pass below runs only off Windows, so the POSIX capture is the whole capture here.
 import {
-  captureShellWorkingDirectoryIdentity,
+  capturePosixDirectoryIdentity,
   sameShellWorkingDirectoryIdentity,
-} from "../permissions/shell-working-directory-identity.js";
+} from "../permissions/directory-identity.js";
 
 export interface AuthorizedProjectResolution {
   project: ProjectIdentity | null;
@@ -58,12 +60,12 @@ function foldedRootForms(root: string): string[] {
 function findAuthorizedRoot<T>(candidates: readonly T[], rootOf: (candidate: T) => string, requestedRoot: string): T | undefined {
   const exact = candidates.find((candidate) => projectRootEquals(rootOf(candidate), requestedRoot));
   if (exact !== undefined || process.platform === "win32" || isWorkloadBrokerActive()) return exact;
-  const requested = captureShellWorkingDirectoryIdentity(requestedRoot);
+  const requested = capturePosixDirectoryIdentity(requestedRoot);
   if (requested === undefined) return undefined;
   const plausible = new Set([...foldedRootForms(requestedRoot), ...foldedRootForms(requested.realpath)]);
   return candidates.find((candidate) => {
     if (!foldedRootForms(rootOf(candidate)).some((form) => plausible.has(form))) return false;
-    const authorized = captureShellWorkingDirectoryIdentity(rootOf(candidate));
+    const authorized = capturePosixDirectoryIdentity(rootOf(candidate));
     return authorized !== undefined && sameShellWorkingDirectoryIdentity(authorized, requested);
   });
 }
