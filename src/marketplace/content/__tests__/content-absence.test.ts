@@ -82,7 +82,7 @@ describe("content inventory loss", () => {
       .record(DEFAULT_INSTALLS[0], "skipped", new Date(), "source ave is neither official nor managed");
     const writeSettings = async (document: Record<string, unknown>) => {
       await writeAuthorityFileAtomicAtPath(settingsFilePath(fixture.root), JSON.stringify({
-        appliedMigrations: ["system-app-mode-removed", "built-in-default-models-cleared"],
+        appliedMigrations: ["system-app-mode-removed", "built-in-default-models-cleared", "fallback-chain-mid-conversation-marked"],
         features: { onboardingCompleted: true, pluginWorkerConfinement: false }, ...document,
       }));
     };

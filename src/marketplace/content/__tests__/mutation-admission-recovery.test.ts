@@ -381,7 +381,7 @@ describe("installed content mutation admission", () => {
     const unrelated = "messaging-connection:unrelated";
     const options = { userDataPath: fixture.root, encryption: unavailableSecretEncryption };
     await fs.writeFile(path, JSON.stringify({
-      appliedMigrations: ["system-app-mode-removed", "built-in-default-models-cleared"],
+      appliedMigrations: ["system-app-mode-removed", "built-in-default-models-cleared", "fallback-chain-mid-conversation-marked"],
       features: { onboardingCompleted: true, pluginWorkerConfinement: false },
     }));
     const original = readFileSync(path);

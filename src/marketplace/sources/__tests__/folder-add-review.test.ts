@@ -1251,7 +1251,7 @@ it.each(([1, 2] as const).flatMap((version) =>
   await mkdir(profile);
   const path = settingsFilePath(profile);
   const original = JSON.stringify({
-    appliedMigrations: ["system-app-mode-removed", "built-in-default-models-cleared"],
+    appliedMigrations: ["system-app-mode-removed", "built-in-default-models-cleared", "fallback-chain-mid-conversation-marked"],
     marketplace: { installedMessagingConnections: [connection] },
   });
   await writeFile(path, original);
