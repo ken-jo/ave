@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, render, waitFor } from "@testing-library/react";
 import { App } from "../App.js";
 import { makeMockAveApi, makeMockAveNamespace } from "../../../../test/renderer/mock-ave-api.js";
+import type { WorkspaceRootRemovedEvent } from "../../../shared/app-control-events.js";
 
 describe("App — conversation changes made outside the renderer", () => {
   afterEach(() => {
@@ -36,5 +37,32 @@ describe("App — conversation changes made outside the renderer", () => {
 
     await waitFor(() => expect(api.chatSessions.mock.calls.length).toBeGreaterThan(sessionsBefore));
     await waitFor(() => expect(api.starredList.mock.calls.length).toBeGreaterThan(starredBefore));
+  });
+
+  function renderWith(roots?: Array<{ path: string; isDefault: boolean }>) {
+    const { api } = makeMockAveApi({});
+    const { ns } = makeMockAveNamespace(roots ? { workspaceRoots: roots } : {});
+    let removed: ((event: WorkspaceRootRemovedEvent) => void) | undefined;
+    api.onWorkspaceRootRemoved.mockImplementation((handler: (event: WorkspaceRootRemovedEvent) => void) => {
+      removed = handler;
+      return () => { removed = undefined; };
+    });
+    vi.stubGlobal("aveApi", api);
+    vi.stubGlobal("ave", ns);
+    (window as unknown as { aveApi: unknown }).aveApi = api;
+    (window as unknown as { ave: unknown }).ave = ns;
+    render(<App />);
+    return { api, ns, removed: () => removed };
+  }
+
+  it("refetches the project list when main says a project was removed from outside", async () => {
+    const rendered = renderWith([{ path: "/ws", isDefault: true }, { path: "/work/alice-app", isDefault: false }]);
+    await waitFor(() => expect(rendered.removed()).toBeDefined());
+    await waitFor(() => expect(rendered.ns.workspace.listRoots).toHaveBeenCalled());
+    const before = rendered.ns.workspace.listRoots.mock.calls.length;
+
+    await act(async () => { rendered.removed()?.({ root: "/work/alice-app" }); });
+
+    await waitFor(() => expect(rendered.ns.workspace.listRoots.mock.calls.length).toBeGreaterThan(before));
   });
 });

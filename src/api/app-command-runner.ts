@@ -21,6 +21,7 @@ import { isExternalOrigin, type ExternalOrigin } from "../contract/trust-origin.
 import { conversationRowFields } from "../ipc/handlers/chat.js";
 import type { IpcDeps } from "../ipc/types.js";
 import { broadcastToAppWindows } from "../ipc/window-fanout.js";
+import type { WorkspaceRootRemovedEvent } from "../shared/app-control-events.js";
 import { logPermissionEvent, permissionLogDigestId, permissionLogId } from "../lib/permission-log.js";
 import type { SkillCatalogEntry } from "../main/skill-store.js";
 import { PermissionSettingsUnreadableError, readJudgeStoredModels } from "../permissions/permission-settings-store.js";
@@ -471,6 +472,9 @@ const ROUTES: Record<RoutedId, Route> = {
     async ({ root, counts }, mutations) => {
       const { result } = await mutations.removeWorkspaceRoot(root);
       if (!result.ok) return { ok: false, error: result.error ?? "lifecycle-failed", ...(result.message ? { message: result.message } : {}) };
+      const removed: WorkspaceRootRemovedEvent = { root };
+      broadcastToAppWindows(context.ipc, CHANNELS.workspace.rootRemoved, removed);
+      sessionsChanged(context.ipc);
       return { ok: true, data: { root, removed: true, ended: counts } };
     },
   ),

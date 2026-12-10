@@ -1351,6 +1351,10 @@ export function App() {
   const requestRemoveProject = useCallback((project: ProjectIdentity) => {
     void removeProject.requestRemove(project);
   }, [removeProject.requestRemove]);
+  // A project removed from outside (the app-control API): each window closes what pointed at it.
+  useEffect(() => api.onWorkspaceRootRemoved(({ root }) => {
+    void removeProject.removedElsewhere(root);
+  }), [api, removeProject.removedElsewhere]);
 
   /** Main authorizes project roots; do not replace an explicit root missing from a stale renderer list. */
   const resolveKnownProject = useCallback((project: ProjectIdentity | undefined): ProjectIdentity | undefined => {

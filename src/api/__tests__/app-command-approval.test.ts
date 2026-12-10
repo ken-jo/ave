@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useConfigurationOwner as configureTestOwner } from "../../__tests__/support/configuration-owner.js";
 import { trackPermissionEvents } from "../../__tests__/support/permission-events.js";
 import { useTempPaths as configureTempPaths } from "../../__tests__/test-helpers.js";
-import { EXTERNAL_MUTATION_DENIED } from "../../contract/app-contract.js";
+import { CHANNELS, EXTERNAL_MUTATION_DENIED } from "../../contract/app-contract.js";
 import { getLocale, setLocale } from "../../i18n/index.js";
 import { buildAppCommandCardApprover } from "../../main/local-api-server.js";
 import type { ConversationCommandPort } from "../../main/conversation-command-port.js";
@@ -248,6 +248,30 @@ describe("target changes that refuse the change", () => {
     h.answer(card, "allow-once");
     expect(await pending).toMatchObject({ ok: true });
     expect(h.port.deleteConversations).toHaveBeenCalledWith(ids, {});
+  });
+});
+
+describe("open windows after an allowed change", () => {
+  const channelsSent = (h: Host) => h.send.mock.calls.map(([channel]) => channel);
+
+  it("tells every window the project is gone and its conversations moved, after the remove", async () => {
+    const h = harness();
+    const root = await registerExtraRoot(home);
+    const pending = h.api.run({ command: "project.remove", args: { root }, origin: "cli" });
+    h.answer(await h.nextCard(), "allow-once");
+    expect(await pending).toMatchObject({ ok: true });
+    expect(h.send).toHaveBeenCalledWith(CHANNELS.workspace.rootRemoved, { root });
+    expect(channelsSent(h)).toContain(CHANNELS.chat.sessionsChanged);
+  });
+
+  it("tells no window anything when the card is refused", async () => {
+    const h = harness();
+    const root = await registerExtraRoot(home);
+    const pending = h.api.run({ command: "project.remove", args: { root }, origin: "cli" });
+    h.answer(await h.nextCard(), "deny-once");
+    expect(await pending).toMatchObject({ ok: false });
+    expect(channelsSent(h)).not.toContain(CHANNELS.workspace.rootRemoved);
+    expect(channelsSent(h)).not.toContain(CHANNELS.chat.sessionsChanged);
   });
 });
 

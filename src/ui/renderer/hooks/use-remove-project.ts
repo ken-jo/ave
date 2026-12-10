@@ -1,7 +1,7 @@
 import { useCallback, useRef, useState } from "react";
 import { useTranslation } from "../../../i18n/react.js";
 import type { WorkspaceRemovalCounts } from "../../../ipc/domains/workspace.js";
-import type { ProjectIdentity } from "../../../shared/project-identity.js";
+import { projectRootEquals, type ProjectIdentity } from "../../../shared/project-identity.js";
 import { addedOutcome, type ProjectErrorReporter } from "./use-add-project-folder.js";
 
 /** The case 31 dialog's content: what main would end or prune, and the terminals and pages this window would close. */
@@ -46,6 +46,8 @@ export interface UseRemoveProjectResult {
   prompt: RemoveProjectPrompt | null;
   confirm: () => Promise<void>;
   cancel: () => void;
+  /** Main removed the project for another caller: close and forget what pointed at it, as a removal from here does. */
+  removedElsewhere: (projectRoot: string) => Promise<void>;
 }
 
 const TOAST_TTL_MS = 10_000;
@@ -92,16 +94,22 @@ export function useRemoveProject(options: UseRemoveProjectOptions): UseRemovePro
     pushToast({ severity: "success", message: t("sidebar.projectRestored", { name: projectName(project) }), ttlMs: TOAST_TTL_MS });
   }, [t]);
 
+  // What every window does once main has removed a project, wherever the removal came from.
+  const closeRemoved = useCallback(async (projectRoot: string) => {
+    const { surfacesIn, closeSurface, forgetProject, refreshProjects } = optionsRef.current;
+    for (const surface of surfacesIn(projectRoot)) closeSurface(surface.tabId);
+    forgetProject(projectRoot);
+    await refreshProjects();
+  }, []);
+
   const remove = useCallback(async (project: ProjectIdentity) => {
-    const { surfacesIn, closeSurface, forgetProject, refreshProjects, projectName, pushToast, reportError } = optionsRef.current;
+    const { projectName, pushToast, reportError } = optionsRef.current;
     const result = await window.ave.workspace.removeRoot(project.projectRoot);
     if (!result.ok) {
       reportError("remove", result.error, result.message);
       return;
     }
-    for (const surface of surfacesIn(project.projectRoot)) closeSurface(surface.tabId);
-    forgetProject(project.projectRoot);
-    await refreshProjects();
+    await closeRemoved(project.projectRoot);
     const removed = t("sidebar.projectRemoved", { name: projectName(project) });
     const undoToken = result.undoToken;
     pushToast({
@@ -111,7 +119,7 @@ export function useRemoveProject(options: UseRemoveProjectOptions): UseRemovePro
       ttlMs: TOAST_TTL_MS,
       ...(undoToken ? { action: { label: t("sidebar.projectRemovedUndo"), run: () => void undo(project, undoToken).catch(reportThrown) } } : {}),
     });
-  }, [t, undo, reportThrown]);
+  }, [t, undo, reportThrown, closeRemoved]);
 
   const requestRemove = useCallback(async (project: ProjectIdentity) => {
     if (project.isDefault) throw new Error("project-default-not-removable: the 기본 프로젝트 has no 제거");
@@ -152,5 +160,10 @@ export function useRemoveProject(options: UseRemoveProjectOptions): UseRemovePro
 
   const cancel = useCallback(() => setPrompt(null), []);
 
-  return { requestRemove, prompt, confirm, cancel };
+  const removedElsewhere = useCallback(async (projectRoot: string) => {
+    setPrompt((current) => (current && projectRootEquals(current.project.projectRoot, projectRoot) ? null : current));
+    await closeRemoved(projectRoot);
+  }, [closeRemoved]);
+
+  return { requestRemove, prompt, confirm, cancel, removedElsewhere };
 }

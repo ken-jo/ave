@@ -726,6 +726,8 @@ export const CHANNELS = {
     listRoots: "ave:workspace:list-roots",
     listDir: "ave:workspace:list-dir",
     removeRoot: "ave:workspace:remove-root",
+    // Main → renderer: a project removed outside the renderer (the app-control API); each window closes what pointed at it.
+    rootRemoved: "ave:workspace:root-removed",
     // What removing a project would end or prune (case 31), asked before removeRoot. Read-only. INTERNAL.
     previewRemoveRoot: "ave:workspace:preview-remove-root",
     reveal: "ave:workspace:reveal",

@@ -688,6 +688,7 @@ describe("preload contextBridge world shape lock", () => {
           "onWorkBoardRunProgress": "function",
           "onWorkBoardRunStarted": "function",
           "onWorkflowTemplatesChanged": "function",
+          "onWorkspaceRootRemoved": "function",
           "onboarding": [
             "answer",
             "listPending",
