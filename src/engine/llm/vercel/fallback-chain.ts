@@ -32,9 +32,21 @@ export interface FallbackChainEntry {
   midConversation?: true;
 }
 
-/** A model turn is committed once history holds assistant output or a compaction summary of earlier turns. */
+/** Assistant rows the host writes without model output: error notices, and an interrupted row the model never filled. */
+function carriesModelOutput(message: Extract<GenericMessage, { role: "assistant" }>): boolean {
+  if (message.meta?.systemNotice !== undefined) return false;
+  if (message.meta?.interrupted !== true) return true;
+  return message.content.trim() !== ""
+    || (message.thought ?? "").trim() !== ""
+    || (message.thinkingBlocks?.length ?? 0) > 0
+    || (message.toolCalls?.length ?? 0) > 0;
+}
+
+/** A model turn is committed once history holds model output or a compaction summary of earlier turns. */
 function conversationModelTurnCommitted(messages: readonly GenericMessage[]): boolean {
-  return messages.some((message) => message.role === "assistant" || (message.role === "user" && message.meta?.compactBoundary === true));
+  return messages.some((message) =>
+    (message.role === "assistant" && carriesModelOutput(message))
+    || (message.role === "user" && message.meta?.compactBoundary === true));
 }
 
 /**

@@ -3996,7 +3996,8 @@ describe("retired vendor profile migration", () => {
     expect(Object.keys(llm.vendors)).not.toContain("copilot");
     expect(getLlmVendorSettings(llm.vendors, "claude").model).toBe("selected-model");
     expect(getLlmVendorSettings(llm.vendors, "openai").model).toBe("gpt-5.4");
-    expect(llm.fallbackChain).toEqual([{ provider: "claude", model: "selected-model" }]);
+    // A profile from before the mid-conversation mark also has its saved routes marked.
+    expect(llm.fallbackChain).toEqual([{ provider: "claude", model: "selected-model", midConversation: true }]);
 
     // Written back: the file no longer selects copilot, and the marker survives a restart until the user picks a provider.
     await vi.waitFor(() => {
@@ -4314,7 +4315,7 @@ describe("retired model profile (design model-capability-catalog §6.1)", () => 
   it("keeps a saved fallback at a retired model as saved", () => {
     writeProfile({ provider: "openai", vendors: { openai: { model: "gpt-5.4" } }, fallbackChain: [{ provider: "openai", model: "gpt-4o" }] });
     const llm = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath }).get("llm");
-    expect(llm.fallbackChain).toEqual([{ provider: "openai", model: "gpt-4o" }]);
+    expect(llm.fallbackChain).toEqual([{ provider: "openai", model: "gpt-4o", midConversation: true }]);
   });
 });
 

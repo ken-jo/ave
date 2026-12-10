@@ -766,6 +766,16 @@ describe("LlmTab provider cards", () => {
     expect(setFallbackChain).toHaveBeenLastCalledWith([{ provider: "openai", model: "draft-model" }]);
   });
 
+  it("toggles the mid-conversation mark from its visible label, and names the switch by it", async () => {
+    const setFallbackChain = vi.fn();
+    await renderTab(makeApi(), { fallbackOpen: true, setFallbackChain, fallbackChain: [{ provider: "openai", model: "draft-model" }] });
+
+    const label = t("llmTab.fallbackMidConversation");
+    expect(screen.getByRole("switch", { name: label })).toBe(screen.getByTestId("fallback-chain-mid-conversation-0"));
+    fireEvent.click(screen.getByText(label, { selector: "label" }));
+    expect(setFallbackChain).toHaveBeenLastCalledWith([{ provider: "openai", model: "draft-model", midConversation: true }]);
+  });
+
   it("disables the incompatible fallback provider while a marketplace route is active", async () => {
     const api = makeApi();
     await renderTab(api, { fallbackOpen: true, marketplaceProviderPresetId: "fixture-preset", fallbackChain: [{ provider: "openai", model: "draft-model" }] });

@@ -3596,8 +3596,9 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
                         })}
                       </SelectContent>
                     </Select>
-                    <div className="flex h-8 shrink-0 items-center gap-2 text-micro text-muted-foreground">
+                    <div className="flex h-8 shrink-0 items-center gap-2">
                       <Switch
+                        id={`fallback-chain-mid-conversation-${idx}-switch`}
                         checked={entry.midConversation === true}
                         onCheckedChange={(checked) => {
                           const next = [...fallbackChain];
@@ -3608,7 +3609,9 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
                         aria-label={t("llmTab.fallbackMidConversation")}
                         data-testid={`fallback-chain-mid-conversation-${idx}`}
                       />
-                      <span aria-hidden="true">{t("llmTab.fallbackMidConversation")}</span>
+                      <Label htmlFor={`fallback-chain-mid-conversation-${idx}-switch`} className="text-micro font-normal text-muted-foreground">
+                        {t("llmTab.fallbackMidConversation")}
+                      </Label>
                     </div>
                     <Button
                       size="sm"

@@ -405,6 +405,42 @@ describe("(f) conversation position decides which fallback routes may serve", ()
     expect(onFallback).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["a host stream-error notice", { role: "assistant" as const, content: "Request failed", meta: { systemNotice: "stream-error" as const } }],
+    ["a host context-error notice", { role: "assistant" as const, content: "Context too long", meta: { systemNotice: "context-error" as const } }],
+    ["an empty interrupted row", { role: "assistant" as const, content: "", meta: { interrupted: true } }],
+  ])("does not count %s as a committed model turn", async (_label, hostRow) => {
+    vi.useFakeTimers();
+    const factory: ProviderFactory = vi.fn(() => makeProvider("openai", GOOD_EVENTS));
+    const messages = [{ role: "user" as const, content: "hi" }, hostRow, { role: "user" as const, content: "again" }];
+
+    const pending = collect(streamWithFallback(
+      failingPrimary(), { ...BASE_PARAMS, messages }, CHAIN, getApiKey, factory, { onFallback: vi.fn() },
+    ));
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect(await pending).toEqual(GOOD_EVENTS);
+    expect(factory).toHaveBeenCalledOnce();
+  });
+
+  it("counts an interrupted row that carries partial model output as a committed model turn", async () => {
+    vi.useFakeTimers();
+    const factory: ProviderFactory = vi.fn(() => makeProvider("openai", GOOD_EVENTS));
+    const messages = [
+      { role: "user" as const, content: "hi" },
+      { role: "assistant" as const, content: "", thought: "partial reasoning", meta: { interrupted: true } },
+      { role: "user" as const, content: "again" },
+    ];
+
+    const pending = expect(collect(streamWithFallback(
+      failingPrimary(), { ...BASE_PARAMS, messages }, CHAIN, getApiKey, factory, { onFallback: vi.fn() },
+    ))).rejects.toThrow("503 service unavailable");
+    await vi.advanceTimersByTimeAsync(5_000);
+    await pending;
+
+    expect(factory).not.toHaveBeenCalled();
+  });
+
   it("treats a compacted history as mid-conversation", async () => {
     vi.useFakeTimers();
     const factory: ProviderFactory = vi.fn(() => makeProvider("openai", GOOD_EVENTS));

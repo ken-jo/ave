@@ -161,6 +161,8 @@ const isWindows = () => process.platform === "win32";
 
 const SYSTEM_APP_MODE_REMOVED_MIGRATION = "system-app-mode-removed";
 const BUILT_IN_DEFAULT_MODELS_CLEARED_MIGRATION = "built-in-default-models-cleared";
+/** Fallback routes saved before the per-route "Use mid-conversation" mark served mid-conversation; this marks them so that continues. */
+const FALLBACK_CHAIN_MID_CONVERSATION_MARKED_MIGRATION = "fallback-chain-mid-conversation-marked";
 const MARKETPLACE_DEFAULT_MODEL_CLEARED_MIGRATION_PREFIX = "marketplace-default-model-cleared:";
 /** Non-empty model defaults persisted by v0.14.0; independent of the live catalog. */
 const REMOVED_BUILT_IN_DEFAULT_MODELS: Readonly<Partial<Record<LLMVendor, string>>> = Object.freeze({
@@ -235,6 +237,7 @@ function reconcileLlmModelRetirement(
 const KNOWN_MIGRATIONS: readonly string[] = [
   SYSTEM_APP_MODE_REMOVED_MIGRATION,
   BUILT_IN_DEFAULT_MODELS_CLEARED_MIGRATION,
+  FALLBACK_CHAIN_MID_CONVERSATION_MARKED_MIGRATION,
 ];
 
 /** Preserve an explicit worker-confinement boolean; when absent, derive it only from stored osToolSandbox === true.
@@ -2222,6 +2225,12 @@ export class SettingsService {
       if (!appliedMigrations.includes(BUILT_IN_DEFAULT_MODELS_CLEARED_MIGRATION)) {
         llm = withoutBuiltInDefaultModels(llm);
         appliedMigrations.push(BUILT_IN_DEFAULT_MODELS_CLEARED_MIGRATION);
+        migrationWriteBack = true;
+      }
+      // Owner decision: routes already in the chain keep serving mid-conversation; routes added after this load start unmarked.
+      if (!appliedMigrations.includes(FALLBACK_CHAIN_MID_CONVERSATION_MARKED_MIGRATION)) {
+        llm = { ...llm, fallbackChain: llm.fallbackChain.map((entry) => ({ ...entry, midConversation: true as const })) };
+        appliedMigrations.push(FALLBACK_CHAIN_MID_CONVERSATION_MARKED_MIGRATION);
         migrationWriteBack = true;
       }
       // A profile still naming a removed vendor (RETIRED_LLM_VENDOR_IDS): the merge above has already moved `provider` to the default, because

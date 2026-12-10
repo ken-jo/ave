@@ -65,6 +65,7 @@ const REMOVED_DEFAULTS: readonly (readonly [LLMVendor, string])[] = [
   ["vertex-ai", "gemini-3.5-flash"],
 ];
 const MIGRATION = "built-in-default-models-cleared";
+const MID_CONVERSATION_MIGRATION = "fallback-chain-mid-conversation-marked";
 const encryption = {
   isAsyncEncryptionAvailable: async () => false,
   getSelectedStorageBackend: () => "gnome_libsecret" as const,
@@ -228,12 +229,52 @@ describe("stored built-in default model migration", () => {
       { provider: "claude", model: "gpt-5.4-mini" },
       { provider: "gemini", model: "chosen-model" },
     ] } });
+    // The same pre-mark profile also takes the mid-conversation mark migration.
     expect(service.get("llm").fallbackChain).toEqual([
-      { provider: "openai", model: "" },
-      { provider: "claude", model: "gpt-5.4-mini" },
-      { provider: "gemini", model: "chosen-model" },
+      { provider: "openai", model: "", midConversation: true },
+      { provider: "claude", model: "gpt-5.4-mini", midConversation: true },
+      { provider: "gemini", model: "chosen-model", midConversation: true },
     ]);
     await service.patch({});
+  });
+
+  it("marks every fallback route saved before the mid-conversation mark, once, and persists it", async () => {
+    const service = load({ appliedMigrations: [MIGRATION, "system-app-mode-removed"], llm: { provider: "openai", fallbackChain: [
+      { provider: "claude", model: "chosen-a" },
+      { provider: "gemini", model: "chosen-b" },
+    ] } });
+    expect(service.get("llm").fallbackChain).toEqual([
+      { provider: "claude", model: "chosen-a", midConversation: true },
+      { provider: "gemini", model: "chosen-b", midConversation: true },
+    ]);
+    await vi.waitFor(() => {
+      expect(JSON.parse(readFileSync(path, "utf8")).appliedMigrations).toContain(MID_CONVERSATION_MIGRATION);
+    });
+    expect(JSON.parse(readFileSync(path, "utf8")).llm.fallbackChain).toEqual(service.get("llm").fallbackChain);
+
+    // After the migration the user's own choice stands: an unmarked row, new or unmarked, stays unmarked.
+    await service.patch({ llm: { fallbackChain: [
+      { provider: "claude", model: "chosen-a" },
+      { provider: "gemini", model: "chosen-b", midConversation: true },
+      { provider: "openai", model: "added-later" },
+    ] } });
+    const reopened = load();
+    expect(reopened.get("llm").fallbackChain).toEqual([
+      { provider: "claude", model: "chosen-a" },
+      { provider: "gemini", model: "chosen-b", midConversation: true },
+      { provider: "openai", model: "added-later" },
+    ]);
+    expect(reopened.get("appliedMigrations")?.filter((id) => id === MID_CONVERSATION_MIGRATION)).toHaveLength(1);
+  });
+
+  it("starts fresh and recovered profiles past the mid-conversation mark, so a new route starts unmarked", async () => {
+    for (const contents of [undefined, "invalid-json"]) {
+      if (contents) writeFileSync(path, contents);
+      const service = load();
+      expect(service.get("appliedMigrations")).toContain(MID_CONVERSATION_MIGRATION);
+      await service.patch({ llm: { fallbackChain: [{ provider: "claude", model: "added-later" }] } });
+      expect(load().get("llm").fallbackChain).toEqual([{ provider: "claude", model: "added-later" }]);
+    }
   });
 
   it("runs once, preserves later reselection and respects already migrated profiles", async () => {

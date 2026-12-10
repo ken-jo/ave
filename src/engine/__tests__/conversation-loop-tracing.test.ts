@@ -14,6 +14,7 @@ import { createDynamicTool } from "../../tools/base.js";
 import { TOOL_SPAN_PREFIX, TURN_SPAN_NAME } from "../telemetry/tracing.js";
 import { makeBasicConversationLoopDeps, ScriptedTurnProvider as ScriptedProvider } from "./support/conversation-loop-fixtures.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
+import { FallbackProvider, type FallbackChainEntry, type ProviderFactory } from "../llm/vercel/fallback-chain.js";
 
 import { context } from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
@@ -179,5 +180,77 @@ describe("ConversationLoop — turn tracing", () => {
       }),
     }));
     await provider.shutdown();
+  });
+});
+
+describe("ConversationLoop — provider fallback through the turn", () => {
+  const ANSWER: StreamEvent[] = [
+    { type: "text_delta", text: "answered" },
+    { type: "message_complete", stopReason: "end_turn" },
+  ];
+  const UNAVAILABLE = "unavailable";
+
+  /** Scripted primary whose failed attempts take the whole minimum retry window, so no retry waits on a timer. */
+  class SlowFailingPrimary implements LLMProvider {
+    readonly vendor = "openai" as const;
+    private index = 0;
+    constructor(private readonly turns: Array<StreamEvent[] | typeof UNAVAILABLE>) {}
+    async *streamTurn(): AsyncIterable<StreamEvent> {
+      const turn = this.turns[this.index++] ?? [];
+      if (turn !== UNAVAILABLE) { yield* turn; return; }
+      vi.setSystemTime(Date.now() + 1_000);
+      yield { type: "error", error: "503 service unavailable", classification: "network" };
+    }
+  }
+
+  function fallbackLoop(primaryTurns: Array<StreamEvent[] | typeof UNAVAILABLE>, tracer?: unknown) {
+    const factory = vi.fn<ProviderFactory>(() => new ScriptedProvider([ANSWER]));
+    const chain: FallbackChainEntry[] = [{ provider: "gemini", model: "marked-model", midConversation: true }];
+    const loop = makeLoop(new FallbackProvider(new SlowFailingPrimary(primaryTurns), chain, () => "key", factory), tracer);
+    return { loop, factory };
+  }
+  const outage = (): typeof UNAVAILABLE[] => Array.from({ length: 5 }, () => UNAVAILABLE);
+
+  beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"] }); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("records the switch on the turn span from the status stream, without a caller notice sink", async () => {
+    const exporter = new InMemorySpanExporter();
+    const provider = new TracerProvider({ spanProcessors: [new SimpleSpanProcessor({ exporter })] });
+    const { loop, factory } = fallbackLoop(outage(), provider.getTracer("test"));
+    const onLlmStatus = vi.fn();
+
+    await loop.runTurn("go", { onLlmStatus }, undefined, { ...userKeyboardTurn() });
+    await provider.forceFlush();
+
+    expect(factory).toHaveBeenCalledOnce();
+    const turnSpan = exporter.getFinishedSpans().find((span) => span.name === TURN_SPAN_NAME);
+    expect(turnSpan!.events).toContainEqual(expect.objectContaining({
+      name: "ave.provider.fallback",
+      attributes: { "ave.provider.from": expect.stringMatching(/^openai\//), "ave.provider.to": "gemini/marked-model" },
+    }));
+    // The wrapper still forwards every status to the caller.
+    expect(onLlmStatus).toHaveBeenCalledWith(expect.objectContaining({ phase: "fallback", to: "gemini/marked-model" }));
+    await provider.shutdown();
+  });
+
+  it("does not switch after the first committed turn when the caller shows no fallback notice", async () => {
+    const { loop, factory } = fallbackLoop([ANSWER, ...outage()]);
+
+    await loop.runTurn("first", {}, undefined, { ...userKeyboardTurn() });
+    await loop.runTurn("second", {}, undefined, { ...userKeyboardTurn() }).catch(() => undefined);
+
+    expect(factory).not.toHaveBeenCalled();
+  });
+
+  it("switches to the marked route after the first committed turn when the caller shows the notice", async () => {
+    const { loop, factory } = fallbackLoop([ANSWER, ...outage()]);
+    const onFallback = vi.fn();
+
+    await loop.runTurn("first", { onFallback }, undefined, { ...userKeyboardTurn() });
+    await loop.runTurn("second", { onFallback }, undefined, { ...userKeyboardTurn() });
+
+    expect(factory).toHaveBeenCalledOnce();
+    expect(onFallback).toHaveBeenCalledWith(expect.stringMatching(/^openai\//), "gemini/marked-model");
   });
 });
