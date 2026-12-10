@@ -2,6 +2,7 @@
 // this time only, a target re-check after Allow, and the shared core called at most once.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useConfigurationOwner as configureTestOwner } from "../../__tests__/support/configuration-owner.js";
+import { deferred } from "../../__tests__/support/deferred.js";
 import { trackPermissionEvents } from "../../__tests__/support/permission-events.js";
 import { useTempPaths as configureTempPaths } from "../../__tests__/test-helpers.js";
 import { CHANNELS, EXTERNAL_MUTATION_DENIED } from "../../contract/app-contract.js";
@@ -172,6 +173,16 @@ describe.each(ROWS)("$command under a card", (row) => {
     expect(commandRows()).toEqual([expect.objectContaining({ event: "external_command_refused", command: row.command, outcome: EXTERNAL_MUTATION_DENIED, approvalOutcome: outcome })]);
   });
 
+  it("refuses a caller that has already left, before any card", async () => {
+    const h = harness();
+    const gone = new AbortController();
+    gone.abort();
+    expect(await h.api.run({ command: row.command, args: row.args(root), origin: "cli", signal: gone.signal })).toEqual({ ok: false, error: EXTERNAL_MUTATION_DENIED });
+    expect(h.surface.send).not.toHaveBeenCalled();
+    expect(row.core(h)).not.toHaveBeenCalled();
+    expect(commandRows()).toEqual([expect.objectContaining({ event: "external_command_refused", approvalOutcome: "cancelled" })]);
+  });
+
   it("refuses a second command while its card is open, and runs neither", async () => {
     const h = harness();
     const first = h.api.run({ command: row.command, args: row.args(root), origin: "cli" });
@@ -248,6 +259,46 @@ describe("target changes that refuse the change", () => {
     h.answer(card, "allow-once");
     expect(await pending).toMatchObject({ ok: true });
     expect(h.port.deleteConversations).toHaveBeenCalledWith(ids, {});
+  });
+});
+
+describe("a caller leaving around the live re-check", () => {
+  it("does not resolve the target for a caller that has already left", async () => {
+    const h = harness();
+    const root = await registerExtraRoot(home);
+    const gone = new AbortController();
+    gone.abort();
+    expect(await h.api.run({ command: "project.remove", args: { root }, origin: "cli", signal: gone.signal })).toEqual({ ok: false, error: EXTERNAL_MUTATION_DENIED });
+    expect(h.port.previewRemoveRoot).not.toHaveBeenCalled();
+  });
+
+  it("does not re-check the target once the caller left right after Allow", async () => {
+    const h = harness();
+    const root = await registerExtraRoot(home);
+    const gone = new AbortController();
+    const pending = h.api.run({ command: "project.remove", args: { root }, origin: "cli", signal: gone.signal });
+    h.answer(await h.nextCard(), "allow-once");
+    gone.abort();
+    expect(await pending).toEqual({ ok: false, error: EXTERNAL_MUTATION_DENIED });
+    expect(h.port.previewRemoveRoot).toHaveBeenCalledTimes(1);
+    expect(h.port.removeWorkspaceRoot).not.toHaveBeenCalled();
+  });
+
+  it("never removes when the caller leaves while the live preview is pending", async () => {
+    const h = harness();
+    const root = await registerExtraRoot(home);
+    const gone = new AbortController();
+    const livePreview = deferred<{ ok: true; counts: typeof h.state.counts }>();
+    const pending = h.api.run({ command: "project.remove", args: { root }, origin: "cli", signal: gone.signal });
+    const card = await h.nextCard();
+    h.port.previewRemoveRoot.mockImplementationOnce(() => livePreview.promise);
+    h.answer(card, "allow-once");
+    await vi.waitFor(() => expect(h.port.previewRemoveRoot).toHaveBeenCalledTimes(2));
+    gone.abort();
+    livePreview.resolve({ ok: true, counts: { ...h.state.counts } });
+    expect(await pending).toEqual({ ok: false, error: EXTERNAL_MUTATION_DENIED });
+    expect(h.port.removeWorkspaceRoot).not.toHaveBeenCalled();
+    expect(commandRows()).toEqual([expect.objectContaining({ event: "external_command_refused", approvalOutcome: "cancelled" })]);
   });
 });
 
