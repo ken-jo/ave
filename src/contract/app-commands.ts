@@ -23,9 +23,8 @@ import { en, type MessageCatalogKey } from "../i18n/messages/en.js";
 import type { NativeContextMenuCommand } from "../shared/native-context-menu.js";
 import { isProcessingDisplayLevel, PROCESSING_DISPLAY_LEVELS } from "../shared/processing-display-level.js";
 import { SETTINGS_TAB_LABEL_KEYS, type SettingsTab } from "../shared/settings-tabs.js";
+import type { AppCommandDomain } from "./app-command-domains.js";
 
-const APP_COMMAND_DOMAINS = ["conversation", "project", "settings", "permission", "plugin", "usage", "work", "routine", "message"] as const;
-type AppCommandDomain = (typeof APP_COMMAND_DOMAINS)[number];
 
 type AppCommandClass = "read" | "write" | "send" | "approval" | "app-only";
 
