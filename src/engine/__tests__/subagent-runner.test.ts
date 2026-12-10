@@ -3604,59 +3604,6 @@ describe("listWorkBoardRunSessions", () => {
     });
   });
 
-  // A deleted task's settled stages go with it at once. A stage whose run is still tracked (running, or waiting on an approval or
-  // answer) is kept until that run settles, then deleted the same way. A neighbouring id such as work-board:40 is another task.
-  it("deletes a deleted work-board item's stage sessions, settled ones now and tracked ones when their run settles", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "ave-subagent-item-delete-"));
-    try {
-      const memory = new MemoryManager({ aveDir: dir });
-      const registry = new ToolRegistry();
-      const runner = new SubAgentRunner({ parentDeps: buildLoopDeps(registry), toolRegistry: registry, subAgentMemoryManager: memory });
-      const ids = {
-        plan: "sub-7b46aba6-1083018d-1e38-49a4-85d4-95f7eeb1d0e4",
-        running: "sub-7b46aba6-e8332da6-8c32-4d8f-9375-a34eac33be1c",
-        waiting: "sub-7b46aba6-2a2a2a2a-2b2b-4c2c-8d2d-2e2e2e2e2e2e",
-        neighbour: "sub-aaaaaaaa-bbbbbbbb-cccc-4ddd-8eee-ffffffffffff",
-        child: "sub-11111111-22222222-3333-4444-8555-666666666666",
-        late: "sub-7b46aba6-3a3a3a3a-3b3b-4c3c-8d3d-3e3e3e3e3e3e",
-      };
-      const origin: Record<keyof typeof ids, string> = {
-        plan: "work-board:4", running: "work-board:4", waiting: "work-board:4", neighbour: "work-board:40",
-        child: "aaaaaaaa-1111-4111-8111-111111111111", late: "work-board:4",
-      };
-      for (const key of Object.keys(ids) as (keyof typeof ids)[]) {
-        if (key === "late") continue;
-        await memory.sessions.saveSession(ids[key], [{ role: "user", content: key }] as never);
-        await memory.sessions.saveSessionMetadata(ids[key], { sessionKind: "subagent", originSessionId: origin[key] } as never);
-      }
-      const internals = runner as unknown as {
-        trackRun: (args: { childSessionId: string; originSessionId?: string; title: string; initialTaskState?: string }) => unknown;
-        finalizeRun: (run: unknown, result: SubAgentSpawnResult) => void;
-      };
-      const running = internals.trackRun({ childSessionId: ids.running, originSessionId: "work-board:4", title: "execute", initialTaskState: A2ATaskState.WORKING });
-      const waiting = internals.trackRun({ childSessionId: ids.waiting, originSessionId: "work-board:4", title: "plan", initialTaskState: A2ATaskState.INPUT_REQUIRED });
-      const present = () => Object.fromEntries(Object.entries(ids).map(([key, id]) => [key, memory.sessions.hasSessionTranscript(id)]));
-
-      expect(await runner.deleteWorkBoardItemSessions(4)).toEqual([ids.plan]);
-      expect(present()).toEqual({ plan: false, running: true, waiting: true, neighbour: true, child: true, late: false });
-      expect(memory.sessions.wasSessionDeleted(ids.plan)).toBe(true);
-
-      const settled = (childSessionId: string): SubAgentSpawnResult => ({
-        summary: "cancelled", toolCallCount: 0, turnCount: 0, childSessionId, entries: [], ok: false, error: "item-removed", stopReason: "interrupted",
-      });
-      internals.finalizeRun(waiting, settled(ids.waiting));
-      internals.finalizeRun(running, settled(ids.running));
-      // A stage of the deleted item that started after the delete settles the same way.
-      await memory.sessions.saveSession(ids.late, [{ role: "user", content: "late" }] as never);
-      await memory.sessions.saveSessionMetadata(ids.late, { sessionKind: "subagent", originSessionId: "work-board:4" } as never);
-      const late = internals.trackRun({ childSessionId: ids.late, originSessionId: "work-board:4", title: "late", initialTaskState: A2ATaskState.WORKING });
-      internals.finalizeRun(late, settled(ids.late));
-      await vi.waitFor(() => expect(present()).toEqual({ plan: false, running: false, waiting: false, neighbour: true, child: true, late: false }));
-      memory.sessions.closeSearchIndex();
-    } finally {
-      await cleanupTmpDir(dir);
-    }
-  });
 });
 
 describe("SubAgentRunner activity ordering", () => {

@@ -458,6 +458,11 @@ vi.mock("../../engine/subagent-runner.js", () => ({
       h.rec("subAgentRunner");
       h.captured["subAgentOptions"] = options;
     }
+    // The boot sweep of stage sessions whose work-board task is gone.
+    sweepDeletedWorkBoardStages = vi.fn(async () => {
+      h.captured.workBoardStageSweep = true;
+      return [];
+    });
   },
 }));
 vi.mock("../../engine/llm/provider-factory.js", () => ({
@@ -1025,6 +1030,9 @@ describe("bootstrap() integration lock", () => {
     expect(subAgentOptions.parentDeps["pluginOperationIdentityProvider"]).toBe(
       mainDeps["pluginOperationIdentityProvider"],
     );
+    // Stage cleanup reads the board, and boot sweeps the stages of removed tasks.
+    expect(typeof (subAgentOptions as unknown as { workBoardItemPresent?: unknown }).workBoardItemPresent).toBe("function");
+    expect(h.captured.workBoardStageSweep).toBe(true);
   });
 
   it("stops its own timers and watchers through the shutdown coordinator, not its own listeners", () => {
