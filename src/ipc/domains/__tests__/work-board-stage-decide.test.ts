@@ -412,7 +412,20 @@ it.runIf(process.platform === "win32")("refuses create and run when the project 
   }
 });
 
-it.skipIf(process.platform === "win32").each(["case", "separator"])("refuses a launch naming a distinct POSIX root (%s)", async (difference) => {
+// Folder names that differ only in case are two folders only on a case-sensitive volume.
+// The default macOS and Windows volumes fold case, so there `Team/repo` is the same folder.
+function tmpdirIsCaseSensitive(): boolean {
+  const probe = mkdtempSync(join(tmpdir(), "wb-case-"));
+  try {
+    mkdirSync(join(probe, "a"));
+    return !fs.existsSync(join(probe, "A"));
+  } finally {
+    rmSync(probe, { recursive: true, force: true });
+  }
+}
+const distinctRootDifferences = tmpdirIsCaseSensitive() ? ["case", "separator"] : ["separator"];
+
+it.skipIf(process.platform === "win32").each(distinctRootDifferences)("refuses a launch naming a distinct POSIX root (%s)", async (difference) => {
   const { event, engine, create } = setup();
   const settings = permissionSettings.readPermissionSettings();
   const projectSettings = vi.spyOn(permissionSettings, "readPermissionSettings");
