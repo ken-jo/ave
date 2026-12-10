@@ -2115,7 +2115,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "composerBusyEnter.steerActionAria": "지금 반영",
   "composerBusyEnter.queueActionAria": "끝난 뒤 보내기",
   "composerPlaceholder.approvalHeldHint": "승인 카드에 답할 때까지 메시지는 대기합니다",
-  "composerPlaceholder.defaultHint": "입력, {pasteModifier}+V, /",
+  "composerPlaceholder.defaultHint": "입력, {pasteModifier}+V 또는 /",
 
   // composerProjectSelector
   "composerProjectSelector.triggerAriaLabel": "프로젝트 전환",

@@ -61,7 +61,7 @@ describe("MessageQueuePanel keyboard navigation", () => {
     expect(send).toHaveAccessibleName("지금 보내기: second queued message");
     expect(send).toHaveAttribute("title", "지금 보내기: second queued message");
     expect(send.querySelector("svg.lucide-send")).toHaveAttribute("aria-hidden", "true");
-    expect(send.querySelector("span")).toHaveClass("@max-[560px]:hidden");
+    expect(send.lastElementChild).toHaveClass("@max-[560px]:hidden");
   });
 
   it("keeps focus on the disclosure when expanding the queue", async () => {
@@ -224,23 +224,28 @@ describe("MessageQueuePanel colour contract", () => {
 });
 
 describe("MessageQueuePanel Send now while a response runs", () => {
-  it("marks Send now with the stop glyph mid-turn and keeps the stop wording in its name", () => {
+  it("keeps Send as the mark mid-turn and adds a stop badge in its corner, with the stop wording in its name", () => {
     renderQueuePanel(false, ["queued message"], true);
     const send = screen.getByTestId("message-queue-row-send-now-button");
-    const glyph = within(send).getByTestId("message-queue-row-send-now-stop-glyph");
-    expect(glyph).toHaveAttribute("aria-hidden", "true");
-    expect(glyph).toHaveClass("lucide-square", "fill-current");
-    // The glyph comes before the visible label.
-    expect(send.firstElementChild).toBe(glyph);
+    // Send stays the primary mark in both the labelled and the icon-only form, so the row never shows a bare Stop.
+    expect(send.querySelector("svg.lucide-square")).toBeNull();
+    const mark = send.firstElementChild;
+    expect(mark).toHaveAttribute("aria-hidden", "true");
+    expect(mark).toHaveClass("relative");
+    expect(mark?.querySelector("svg.lucide-send")).not.toBeNull();
+    const badge = within(send).getByTestId("message-queue-row-send-now-stop-badge");
+    expect(mark).toContainElement(badge);
+    expect(badge).toHaveClass("absolute", "-right-0.5", "-bottom-0.5", "size-1.5", "bg-current", "ring-1", "ring-input-bar");
     expect(send).toHaveAccessibleName("지금 보내기 (진행 중인 응답 중지): queued message");
     expect(send).toHaveAttribute("title", "지금 보내기 (진행 중인 응답 중지): queued message");
   });
 
-  it("shows no stop glyph when idle", () => {
+  it("shows Send without the stop badge when idle", () => {
     renderQueuePanel(false, ["queued message"], false);
     const send = screen.getByTestId("message-queue-row-send-now-button");
-    expect(within(send).queryByTestId("message-queue-row-send-now-stop-glyph")).toBeNull();
+    expect(within(send).queryByTestId("message-queue-row-send-now-stop-badge")).toBeNull();
     expect(send.querySelector("svg.lucide-send")).not.toBeNull();
+    expect(send).toHaveAccessibleName("지금 보내기: queued message");
   });
 });
 

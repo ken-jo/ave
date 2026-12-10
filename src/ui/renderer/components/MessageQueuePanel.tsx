@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
-import { Check, ChevronDown, ChevronRight, ChevronUp, CornerDownRight, ListEnd, MessageSquarePlus, Pencil, Send, Square, X } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, ChevronUp, CornerDownRight, ListEnd, MessageSquarePlus, Pencil, Send, X } from "lucide-react";
 import { Badge } from "../../../components/ui/badge.js";
 import { Input } from "../../../components/ui/input.js";
 import { Kbd } from "../../../components/ui/kbd.js";
@@ -392,11 +392,18 @@ function MessageQueueRow({
                   title={sendNowLabel}
                   data-testid="message-queue-row-send-now-button"
                 >
-                  {/* Mid-turn, Send now stops the running response first: the glyph is the composer's stop mark, so the
-                      button says so without a tooltip, and the narrow icon-only form keeps the cue. */}
-                  {running
-                    ? <Square className="size-2.5 fill-current" strokeWidth={0} aria-hidden="true" data-testid="message-queue-row-send-now-stop-glyph" />
-                    : <Send className="size-3" aria-hidden="true" />}
+                  {/* Send is the mark in both forms, so the icon-only button never reads as the composer's Stop right
+                      below it. Mid-turn, Send now stops the running response first: a small stop badge in the corner,
+                      ringed in the panel ground, says so as a modifier of Send, not as a Stop control of its own. */}
+                  <span className="relative inline-flex shrink-0" aria-hidden="true">
+                    <Send className="size-3" aria-hidden="true" />
+                    {running && (
+                      <span
+                        className="absolute -right-0.5 -bottom-0.5 size-1.5 bg-current ring-1 ring-input-bar"
+                        data-testid="message-queue-row-send-now-stop-badge"
+                      />
+                    )}
+                  </span>
                   <span className="@max-[560px]:hidden">{t("messageQueuePanel.sendNowLabel")}</span>
                 </button>
                 <button

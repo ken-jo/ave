@@ -21,13 +21,19 @@ export function BusyEnterModeRow({ mode, onSendOtherMode, disabled, disabledReas
   const otherBinding = resolveShortcut("composer.sendOtherMode", useShortcutSettings(), rendererShortcutPlatform());
   const sendNowHint = useShortcutHint("composer.sendNow");
   const otherLabel = t(mode === "steer" ? "composerBusyEnter.queueAction" : "composerBusyEnter.steerAction");
+  // While a reason blocks the queue (the draft is over the limit), neither Enter nor the action will queue it: the hint
+  // dims and the action's label mutes, since the shared disabled secondary style only dashes the border.
+  const blocked = disabledReason !== undefined;
   return (
     <div
       className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 px-4 pt-1 text-micro text-muted-foreground"
       data-testid="composer-busy-enter-row"
       data-busy-enter-mode={mode}
     >
-      <span className="inline-flex items-center gap-1 break-keep" data-testid="composer-busy-enter-mode">
+      <span
+        className={`inline-flex items-center gap-1 break-keep ${blocked ? "text-muted-foreground/(--opacity-half)" : ""}`}
+        data-testid="composer-busy-enter-mode"
+      >
         {enterHint && <Kbd>{enterHint}</Kbd>}
         {t(mode === "steer" ? "composerBusyEnter.enterSteers" : "composerBusyEnter.enterQueues")}
       </span>
@@ -44,7 +50,8 @@ export function BusyEnterModeRow({ mode, onSendOtherMode, disabled, disabledReas
           variant="secondary"
           size="compact"
           onClick={onSendOtherMode}
-          disabled={disabled || disabledReason !== undefined}
+          disabled={disabled || blocked}
+          className={blocked ? "text-muted-foreground" : undefined}
           aria-label={otherLabel}
           aria-description={disabledReason}
           aria-keyshortcuts={otherBinding ?? undefined}

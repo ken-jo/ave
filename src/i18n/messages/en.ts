@@ -2113,7 +2113,7 @@ export const en = {
   "composerBusyEnter.steerActionAria": "Steer now",
   "composerBusyEnter.queueActionAria": "Send after",
   "composerPlaceholder.approvalHeldHint": "Messages wait until you answer the approval card",
-  "composerPlaceholder.defaultHint": "typing, {pasteModifier}+V, /",
+  "composerPlaceholder.defaultHint": "Type, {pasteModifier}+V, or /",
 
   // composerProjectSelector
   "composerProjectSelector.triggerAriaLabel": "Switch project",

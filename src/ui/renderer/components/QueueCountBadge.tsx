@@ -15,7 +15,7 @@ export function QueueCountBadge({ queue, testId }: { queue?: SidebarQueueCount; 
       data-testid={testId}
     >
       {/* Paused and running differ by more than the border colour: the paused badge carries the pause mark. */}
-      {queue.paused && <Pause className="size-2.5" aria-hidden="true" data-testid={`${testId}-paused-icon`} />}
+      {queue.paused && <Pause className="size-2.5 fill-current" aria-hidden="true" data-testid={`${testId}-paused-icon`} />}
       {queue.count}
     </Badge>
   );
