@@ -654,10 +654,10 @@ export interface SubAgentRunnerDeps {
   /** Durable parent-to-child directive queue. Optional for the same reason `agentMessageBus` is; boot wires it, and every
    * caller without it fails closed (`mailbox-unavailable`) instead of delivering a directive nothing could make durable. */
   parentDirectiveMailbox?: ParentDirectiveMailbox;
-  /** Whether the work board still holds the item, listed or as an unreadable row. A work-board stage session (origin
-   * `work-board:<id>`) whose item the board no longer holds, and that no live run owns, is deleted. Absent where no board is
-   * wired: stages are then deleted only on an explicit item delete. A probe that throws keeps the stages. */
-  workBoardItemPresent?: (itemId: number) => Promise<boolean>;
+  /** The item ids the work board holds (listed, or as rows that do not validate), read once per call. A work-board stage session
+   * (origin `work-board:<id>`) whose item the board no longer holds, and that no live run owns, is deleted. Absent where no board
+   * is wired: stages are then deleted only on an explicit item delete. A read that throws keeps every stage. */
+  workBoardItemIds?: () => Promise<ReadonlySet<number>>;
 }
 
 // The host chooses one round budget: explicit caller override, configured budget, then default.
@@ -2109,11 +2109,11 @@ export class SubAgentRunner {
 
   /** Delete the stage sessions of a work-board item the board no longer holds, through the ordinary session delete. A task delete
    * the user asked for removes that task's own records (uninstall, which keeps user data, is a different path). "Gone" is read from
-   * the board each time (workBoardItemPresent), never remembered, so a later task that reuses the id keeps its stages. A stage a live
+   * the board each time (workBoardItemIds), never remembered, so a later task that reuses the id keeps its stages. A stage a live
    * run owns is kept; it is deleted when that run is finalized (finalizeRun) or by the next boot sweep. Returns the ids deleted. */
   async deleteWorkBoardItemSessions(itemId: number): Promise<string[]> {
     // The caller has just deleted the item; without a board probe its word stands.
-    if (this.deps.workBoardItemPresent && !await this.workBoardItemGone(itemId)) return [];
+    if (this.deps.workBoardItemIds && (await this.workBoardHeldIds())?.has(itemId) !== false) return [];
     const deleted: string[] = [];
     const origin = workBoardOriginSessionId(itemId);
     for (const { id } of this.deps.subAgentMemoryManager.sessions.listSessions({ kind: "subagent", originSessionId: origin })) {
@@ -2126,31 +2126,25 @@ export class SubAgentRunner {
   /** At boot, delete the stage sessions of every work-board item the board no longer holds and no live run owns: a delete whose
    * cleanup a quit or a failed shell teardown cut short is finished here. Returns the ids deleted. */
   async sweepDeletedWorkBoardStages(): Promise<string[]> {
-    if (!this.deps.workBoardItemPresent) return [];
-    const byItem = new Map<number, string[]>();
-    for (const { id, workBoardItemId } of this.deps.subAgentMemoryManager.sessions.listSessions({ kind: "subagent", workBoardRuns: true })) {
-      if (workBoardItemId === undefined) continue;
-      byItem.set(workBoardItemId, [...byItem.get(workBoardItemId) ?? [], id]);
-    }
+    const held = await this.workBoardHeldIds();
+    if (!held) return [];
     const deleted: string[] = [];
-    for (const [itemId, ids] of byItem) {
-      if (!await this.workBoardItemGone(itemId)) continue;
-      for (const id of ids) {
-        if (!this.hasLiveRun(id) && await this.deleteStageSession(id)) deleted.push(id);
-      }
+    for (const { id, workBoardItemId } of this.deps.subAgentMemoryManager.sessions.listSessions({ kind: "subagent", workBoardRuns: true })) {
+      if (workBoardItemId === undefined || held.has(workBoardItemId) || this.hasLiveRun(id)) continue;
+      if (await this.deleteStageSession(id)) deleted.push(id);
     }
     return deleted;
   }
 
-  /** The board no longer holds the item. A board that cannot answer keeps the stages. */
-  private async workBoardItemGone(itemId: number): Promise<boolean> {
-    const present = this.deps.workBoardItemPresent;
-    if (!present) return false;
+  /** One read of the item ids the board holds; undefined (keep every stage) without a board, or while it cannot be read. */
+  private async workBoardHeldIds(): Promise<ReadonlySet<number> | undefined> {
+    const read = this.deps.workBoardItemIds;
+    if (!read) return undefined;
     try {
-      return !await present(itemId);
+      return await read();
     } catch (error) {
-      log.warn({ err: error }, "Work board could not say whether a stage's item exists; its stages are kept");
-      return false;
+      log.warn({ err: error }, "Work board could not be read; stage sessions are kept");
+      return undefined;
     }
   }
 
@@ -2163,7 +2157,7 @@ export class SubAgentRunner {
 
   /** A stage run just finalized: delete its session if the board no longer holds its item. */
   private async cleanupFinalizedStage(sessionId: string, itemId: number): Promise<void> {
-    if (!await this.workBoardItemGone(itemId) || this.hasLiveRun(sessionId)) return;
+    if ((await this.workBoardHeldIds())?.has(itemId) !== false || this.hasLiveRun(sessionId)) return;
     await this.deleteStageSession(sessionId);
   }
 

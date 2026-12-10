@@ -925,16 +925,17 @@ describe("WorkBoardStore — plan approval", () => {
   });
 });
 
-// Stage cleanup asks the board whether it still holds an item: a listed row, or a row that does not validate but names the id.
-describe("WorkBoardStore.holdsItem", () => {
-  it("holds listed and invalid rows by id, and throws while the board cannot be read", async () => {
+// Stage cleanup reads, once, which item ids the board holds: listed rows and rows that do not validate but name an id.
+describe("WorkBoardStore.heldItemIds", () => {
+  it("holds listed and invalid rows by id, and throws while the board cannot be read or is missing", async () => {
     const { store, path, cleanup } = tempBoard(fixedClock);
     try {
+      await expect(store.heldItemIds()).rejects.toThrow();
       const valid = { id: 1, title: "kept", status: "planned", priority: "medium", created_at: "x", updated_at: "x" };
-      writeFileSync(path, JSON.stringify({ version: 1, nextId: 4, items: [valid, { id: 2, title: 5 }] }));
-      expect(await Promise.all([1, 2, 3].map((id) => store.holdsItem(id)))).toEqual([true, true, false]);
+      writeFileSync(path, JSON.stringify({ version: 1, nextId: 4, items: [valid, { id: 2, title: 5 }, { title: 6 }] }));
+      expect([...await store.heldItemIds()].sort()).toEqual([1, 2]);
       writeFileSync(path, "{ not json");
-      await expect(store.holdsItem(3)).rejects.toThrow();
+      await expect(store.heldItemIds()).rejects.toThrow();
       expect(readFileSync(path, "utf8")).toBe("{ not json");
     } finally {
       await cleanup();

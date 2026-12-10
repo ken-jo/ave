@@ -1031,7 +1031,7 @@ describe("bootstrap() integration lock", () => {
       mainDeps["pluginOperationIdentityProvider"],
     );
     // Stage cleanup reads the board, and boot sweeps the stages of removed tasks.
-    expect(typeof (subAgentOptions as unknown as { workBoardItemPresent?: unknown }).workBoardItemPresent).toBe("function");
+    expect(typeof (subAgentOptions as unknown as { workBoardItemIds?: unknown }).workBoardItemIds).toBe("function");
     expect(h.captured.workBoardStageSweep).toBe(true);
   });
 

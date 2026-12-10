@@ -48,27 +48,71 @@ function stageId(): string {
 function setup(dir = mkdtempSync(join(tmpdir(), "ave-stage-cleanup-"))) {
   if (!dirs.includes(dir)) dirs.push(dir);
   const board = new Set<number>();
+  // One read of the board: the ids it holds. `unreadable` makes the read throw, as heldItemIds does for a board it cannot read.
+  const probe = { reads: 0, unreadable: false };
   const memory = new MemoryManager({ aveDir: dir });
   memories.push(memory);
   const registry = new ToolRegistry();
   const runner = new SubAgentRunner({
     parentDeps: buildLoopDeps(registry), toolRegistry: registry, subAgentMemoryManager: memory,
-    workBoardItemPresent: async (itemId) => board.has(itemId),
+    workBoardItemIds: async () => {
+      probe.reads += 1;
+      if (probe.unreadable) throw new Error("Work board file cannot be read");
+      return new Set(board);
+    },
   });
   const internals = runner as unknown as Internals;
-  const stage = async (itemId: number, id = stageId()) => {
-    await memory.sessions.saveSession(id, [{ role: "user", content: `stage of ${itemId}` }] as never);
-    await memory.sessions.saveSessionMetadata(id, { sessionKind: "subagent", originSessionId: `work-board:${itemId}` } as never);
+  const session = async (originSessionId: string, id = stageId()) => {
+    await memory.sessions.saveSession(id, [{ role: "user", content: `child of ${originSessionId}` }] as never);
+    await memory.sessions.saveSessionMetadata(id, { sessionKind: "subagent", originSessionId } as never);
     return id;
   };
+  const stage = (itemId: number, id = stageId()) => session(`work-board:${itemId}`, id);
   const present = (id: string) => memory.sessions.hasSessionTranscript(id);
   const result = (childSessionId: string, extra: Partial<SubAgentSpawnResult> = {}): SubAgentSpawnResult => ({
     summary: "end", toolCallCount: 0, turnCount: 0, childSessionId, entries: [], ok: true, ...extra,
   });
-  return { dir, board, memory, runner, internals, stage, present, result };
+  return { dir, board, probe, memory, runner, internals, session, stage, present, result };
 }
 
 describe("work-board stage cleanup", () => {
+  it("deletes only the deleted task's own stages: a neighbouring id and a conversation's child stay", async () => {
+    const h = setup();
+    const plan = await h.stage(4);
+    const execute = await h.stage(4);
+    const neighbour = await h.stage(40);
+    h.board.add(40);
+    const child = await h.session("aaaaaaaa-1111-4111-8111-111111111111");
+    expect((await h.runner.deleteWorkBoardItemSessions(4)).sort()).toEqual([plan, execute].sort());
+    expect([plan, execute, neighbour, child].map(h.present)).toEqual([false, false, true, true]);
+    expect([plan, execute].map((id) => h.memory.sessions.wasSessionDeleted(id))).toEqual([true, true]);
+  });
+
+  it("keeps every stage while the board cannot be read: on delete, at run end and in the boot sweep", async () => {
+    const h = setup();
+    const settled = await h.stage(4);
+    const running = await h.stage(4);
+    h.probe.unreadable = true;
+    expect(await h.runner.deleteWorkBoardItemSessions(4)).toEqual([]);
+    const run = h.internals.trackRun({ childSessionId: running, originSessionId: "work-board:4", title: "execute", initialTaskState: A2ATaskState.WORKING, abort: () => {} });
+    h.internals.finalizeRun(run, h.result(running));
+    await vi.waitFor(() => expect(h.probe.reads).toBe(2));
+    expect(await h.runner.sweepDeletedWorkBoardStages()).toEqual([]);
+    expect(h.probe.reads).toBe(3);
+    expect([settled, running].map(h.present)).toEqual([true, true]);
+    expect(shell.ended).toEqual([]);
+  });
+
+  it("reads the board once for a boot sweep over many tasks", async () => {
+    const h = setup();
+    h.board.add(2);
+    const orphans = [await h.stage(1), await h.stage(3), await h.stage(5)];
+    const kept = await h.stage(2);
+    expect((await h.runner.sweepDeletedWorkBoardStages()).sort()).toEqual([...orphans].sort());
+    expect(h.probe.reads).toBe(1);
+    expect(h.present(kept)).toBe(true);
+  });
+
   it("keeps a stage whose interrupted run is still unwinding, and deletes it when that run settles", async () => {
     const h = setup();
     h.board.add(4);

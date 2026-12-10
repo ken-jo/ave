@@ -1204,13 +1204,18 @@ export class WorkBoardStore {
   }
 
   // Fetch one item by id.
-  /** Whether the board file on disk holds a row with this id: a listed row (a provisional one included), or an entry that does not
-   * validate but names it. It reads the file and changes nothing. A board that cannot be read throws, so a caller keeps what hangs
-   * off the row (stage sessions). */
-  async holdsItem(id: number): Promise<boolean> {
+  /** The item ids the board file on disk holds: listed rows (provisional ones included) and entries that do not validate but name
+   * an id. One read; it changes nothing. A board that cannot be read, or is missing, throws, so a caller keeps what hangs off its
+   * rows (stage sessions). */
+  async heldItemIds(): Promise<ReadonlySet<number>> {
     const onDisk = await readBoardOnDisk(this.filePath);
     if (!onDisk) throw new Error("Work board file cannot be read");
-    return onDisk.board.items.some((item) => item.id === id) || onDisk.board.unreadable.some((row) => rowIdOf(row) === id);
+    const ids = new Set<number>(onDisk.board.items.map((item) => item.id));
+    for (const row of onDisk.board.unreadable) {
+      const id = rowIdOf(row);
+      if (id !== undefined) ids.add(id);
+    }
+    return ids;
   }
 
   async get(id: number): Promise<WorkItemGetResult> {

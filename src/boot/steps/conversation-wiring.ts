@@ -540,7 +540,7 @@ export async function wireConversation(
     agentMessageBus,
     parentDirectiveMailbox,
     // Stage sessions of a task the board no longer holds are deleted (item delete, run end, and the boot sweep below).
-    workBoardItemPresent: (itemId) => workBoardStore.holdsItem(itemId),
+    workBoardItemIds: () => workBoardStore.heldItemIds(),
   });
   // Finish stage cleanup that a quit or a failed shell teardown cut short. In the background: boot does not wait on it.
   void subAgentRunnerRef.fn.sweepDeletedWorkBoardStages().then((deleted) => {
