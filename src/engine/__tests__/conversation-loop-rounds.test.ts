@@ -1651,6 +1651,8 @@ describe("reasoning-only round is not a finished turn", () => {
     });
 
     const rePrompt = t("be_conversationLoop.reasoningOnlyContinuePrompt");
+    // The model never sees the earlier reasoning again, so the re-prompt must not point at it.
+    expect(rePrompt).not.toMatch(/reason|추론/i);
     const persisted = loop.getHistory().getMessages();
     const reasoningRow = persisted.find((message) =>
       message.role === "assistant" && message.thought === thought);

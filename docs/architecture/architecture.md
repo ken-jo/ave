@@ -1095,8 +1095,9 @@ Important rules:
   through the originating conversation's existing transcript boundary.
 - A round that stops at `end_turn` with reasoning but no visible text and no
   tool call does not end the turn: the loop re-prompts it a bounded number of
-  times before returning, because that reasoning states the action the model
-  meant to take next. The re-prompt is stored as a host user row after the
+  times before returning, asking for the answer to the user's last message or
+  the next action. The re-prompt does not mention the earlier reasoning, which
+  is not sent back to the model. The re-prompt is stored as a host user row after the
   committed reasoning row, which stays as committed: the reasoning is never
   rewritten into assistant text, and every later request repeats the bytes the
   re-prompt round sent, which signed reasoning after it is bound to. The
