@@ -438,6 +438,12 @@ export async function applyBoundaryToSession(
     abortSignal?: AbortSignal,
   ): Promise<void> {
     const sessionId = self.sessionId;
+    // The rewrite below drops the first request from the transcript; an untitled conversation keeps the title it gave.
+    try {
+      await self.deps.memoryManager.sessions.keepTranscriptTitle(sessionId, messagesBefore);
+    } catch (titleErr) {
+      log.warn(`applyBoundaryToSession: conversation title was not kept — ${(titleErr as Error).message}`);
+    }
     if (result.boundary === null) {
       const compactNum = self.compactNum + 1;
       try {
