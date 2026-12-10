@@ -687,7 +687,8 @@ it.each(["en", "ko"] as const)("shows the breaker reason and resumes a template 
   const api = makeApi(state);
   const view = render(<SchedulePanel api={api} project={project} now={() => NOW} />);
   try {
-    const reason = t("schedulePanel.pausedByScheduleBreaker", { when: formatMediumDateTime(pausedAt) });
+    // The date follows the UI language under test, not the OS locale.
+    const reason = t("schedulePanel.pausedByScheduleBreaker", { when: formatMediumDateTime(pausedAt, locale) });
     await view.findByText(reason);
     expect(view.queryByRole("button", { name: t("workflowSchedule.runNow") })).toBeNull();
     fireEvent.click(await view.findByTestId("schedule-chip"));
@@ -721,7 +722,7 @@ it("updates a failed schedule row when the host writes the breaker pause", async
   state.routines = [{ ...attached, pausedAt, pausedBy: "schedule-breaker" }];
   await act(async () => { changed(); });
   await act(async () => { stale.resolve({ routines: [attached], invalid: [] }); });
-  expect(view.getByText(t("schedulePanel.pausedByScheduleBreaker", { when: formatMediumDateTime(pausedAt) }))).toBeVisible();
+  expect(view.getByText(t("schedulePanel.pausedByScheduleBreaker", { when: formatMediumDateTime(pausedAt, "ko") }))).toBeVisible();
   expect(view.getByRole("button", { name: t("schedulePanel.resume") })).toBeEnabled();
   expect(view.queryByRole("button", { name: t("workflowSchedule.runNow") })).toBeNull();
   view.unmount();

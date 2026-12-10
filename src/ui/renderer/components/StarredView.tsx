@@ -687,7 +687,7 @@ export function StarredView({
                   <div key={s.id} className="rounded-md border bg-muted/(--opacity-light) transition-colors hover:border-border">
                     <div className="flex items-center gap-2 border-b px-3 py-1.5 text-dense text-muted-foreground">
                       <Badge variant="outline" className="text-tiny">{s.role}</Badge>
-                      <span>{formatMediumDateTime(s.starredAt)}</span>
+                      <span>{formatMediumDateTime(s.starredAt, locale)}</span>
                       <span className="font-mono opacity-60">#{shortSessionId(s.sessionId)}</span>
                       <Button variant="ghost" size="icon-xs" className="ml-auto hover:bg-muted" title={t("starredView.unstar")} onClick={() => { void api.starredRemove({ id: s.id }).then(() => refreshStarred()); }}>
                         <XIcon className="h-3 w-3" />

@@ -24,7 +24,15 @@ afterEach(cleanup);
 describe("schedule tool result line", () => {
   it("says 스케줄 추가됨 · 이 대화에 연결 · 다음 <time> under an added schedule's row", () => {
     render(<TooltipProvider><ToolGroupCard group={{ kind: "tool_group", groupId: "g1", groupIds: ["g1"], status: "done", tools: [scheduleTool()] }} /></TooltipProvider>);
-    expect(screen.getByTestId("schedule-tool-line").textContent).toContain(`스케줄 추가됨 · 이 대화에 연결 · 다음 ${formatMediumDateTime(AT)}`);
+    expect(screen.getByTestId("schedule-tool-line").textContent).toContain(`스케줄 추가됨 · 이 대화에 연결 · 다음 ${formatMediumDateTime(AT, "ko")}`);
+  });
+
+  it("words the next time in the app's UI locale, not the OS locale", () => {
+    // The suite runs with the Korean UI locale (vitest-ambient-intl); 09:00 local is 오전 in Korean and AM in English.
+    render(<ScheduleToolResultLine name="routine_schedule" input={scheduleTool().input} result={ADDED} failed={false} />);
+    const line = screen.getByTestId("schedule-tool-line").textContent ?? "";
+    expect(line).toMatch(/오전/);
+    expect(line).not.toMatch(/AM|Nov/);
   });
 
   it("opens the item in the schedule panel from 스케줄에서 보기", () => {
@@ -37,7 +45,7 @@ describe("schedule tool result line", () => {
   it("leaves out the connection for an item that runs in a new chat, and draws nothing for a change, a removal or an error", () => {
     const plain = JSON.stringify({ routineId: "r-2", schedule: { at: AT } });
     const view = render(<ScheduleToolResultLine name="routine_schedule" input={{ execution: "llm-session" }} result={plain} failed={false} />);
-    expect(view.getByTestId("schedule-tool-line").textContent).toBe(`스케줄 추가됨 · 다음 ${formatMediumDateTime(AT)}`);
+    expect(view.getByTestId("schedule-tool-line").textContent).toBe(`스케줄 추가됨 · 다음 ${formatMediumDateTime(AT, "ko")}`);
     view.unmount();
     for (const [input, result, failed] of [
       [{ action: "update", routineId: "r-1" }, ADDED, false],

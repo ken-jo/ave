@@ -1,5 +1,6 @@
 // The body of a schedule item's popover: provenance, the editable fields, next run, the missed-run rule, recent runs and the
 // item's own actions. Every action is the user's own and applies at once; 삭제 is undone from the panel's toast, not confirmed.
+import { useTranslation } from "../../../../i18n/react.js";
 import { ScheduleRecentRuns } from "./ScheduleRecentRuns.js";
 import { useState } from "react";
 import { AlertCircle, Pause, Play, Trash2, X } from "lucide-react";
@@ -78,6 +79,7 @@ export interface ScheduleItemDraft {
 }
 
 export function ScheduleItemPopover(props: ScheduleItemPopoverProps) {
+  const { locale } = useTranslation();
   const { routine } = props;
   const scheduled = routine.trigger === "schedule";
   const repeat = routine.schedule?.repeat;
@@ -173,7 +175,7 @@ export function ScheduleItemPopover(props: ScheduleItemPopoverProps) {
           <div className="truncate font-semibold">{routineTitle(routine)}</div>
           <div className="text-micro text-muted-foreground" data-testid="schedule-provenance">
             {t(routine.createdBy === "agent" ? "schedulePanel.addedByAgent" : "schedulePanel.addedByUser", {
-              when: formatMediumDateTime(routine.createdAt),
+              when: formatMediumDateTime(routine.createdAt, locale),
             })}
           </div>
         </div>
@@ -187,7 +189,7 @@ export function ScheduleItemPopover(props: ScheduleItemPopoverProps) {
         <p className="rounded-md bg-muted px-2 py-1.5 text-micro" role="status" data-testid="schedule-paused-note">
           {t(routine.pausedBy === "schedule-breaker" ? "schedulePanel.pausedByScheduleBreaker"
             : routine.pausedBy === "agent" ? "schedulePanel.pausedByAgent" : "schedulePanel.pausedByUser", {
-            when: formatMediumDateTime(routine.pausedAt),
+            when: formatMediumDateTime(routine.pausedAt, locale),
           })}
           {" "}{t("schedulePanel.resumeRule")}
         </p>
@@ -205,7 +207,7 @@ export function ScheduleItemPopover(props: ScheduleItemPopoverProps) {
       )}
       {routine.lastSkippedReason === "chat-busy" && routine.lastFiredAt && (
         <p className="break-words text-micro text-warning" role="status" data-testid="schedule-chat-busy-note">
-          {t("schedulePanel.chatBusySkipped", { when: formatMediumDateTime(routine.lastFiredAt) })}
+          {t("schedulePanel.chatBusySkipped", { when: formatMediumDateTime(routine.lastFiredAt, locale) })}
         </p>
       )}
       {attention && <p className="break-words text-micro text-warning" role="status">{attention}</p>}
@@ -282,7 +284,7 @@ export function ScheduleItemPopover(props: ScheduleItemPopoverProps) {
         <dt className="text-muted-foreground">{t("schedulePanel.nextRun")}</dt>
         <dd data-testid="schedule-next-run">
           {routine.pausedAt ? t("schedulePanel.nextRunPaused")
-            : props.nextAt ? formatMediumDateTime(props.nextAt) : describeSchedule(routine)}
+            : props.nextAt ? formatMediumDateTime(props.nextAt, locale) : describeSchedule(routine)}
         </dd>
         {scheduled && (
           <>

@@ -21,7 +21,7 @@ export function formatLocalClock(value: number | string): string {
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
-export function formatMediumDateTime(value: number | string, locale?: string): string {
+export function formatMediumDateTime(value: number | string, locale: string): string {
   return new Intl.DateTimeFormat(locale, {
     dateStyle: "medium",
     timeStyle: "short",

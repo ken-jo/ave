@@ -1,5 +1,6 @@
 // Schedule cards drawn inside the work board's columns. They are read-only summaries: editing happens in the schedule panel,
 // which a card opens.
+import { useTranslation } from "../../../../i18n/react.js";
 import { Loader } from "../../../../components/ui/loader.js";
 import { RunMetrics } from "./RunMetrics.js";
 import { useEffect, useState } from "react";
@@ -37,6 +38,7 @@ function ScheduleBadge() {
 
 
 export function PlannedScheduleCardView({ card, onOpen }: { card: PlannedScheduleCard; onOpen?: (routineId: string) => void }) {
+  const { locale } = useTranslation();
   return (
     <button
       type="button"
@@ -53,7 +55,7 @@ export function PlannedScheduleCardView({ card, onOpen }: { card: PlannedSchedul
         {card.routine.targetSessionId && <AlarmClock className="h-3.5 w-3.5 shrink-0 text-info" aria-hidden="true" />}
         <span className="min-w-0 truncate text-body-sm font-semibold">{routineTitle(card.routine)}</span>
       </div>
-      <p className="mt-1 truncate text-micro text-foreground">{t("workBoard.scheduleNextRun", { when: formatMediumDateTime(card.nextAt) })}</p>
+      <p className="mt-1 truncate text-micro text-foreground">{t("workBoard.scheduleNextRun", { when: formatMediumDateTime(card.nextAt, locale) })}</p>
       <p className="truncate text-micro text-muted-foreground">{ruleLine(card.routine)}</p>
     </button>
   );
@@ -111,6 +113,7 @@ function SignalDot({ label, testId }: { label: string; testId: string }) {
 }
 
 export function ScheduleWeekBundle({ week, onOpen }: { week: BoardScheduleCards["week"]; onOpen?: (routineId: string) => void }) {
+  const { locale } = useTranslation();
   const [open, setOpen] = useState(false);
   const failed = week.rows.reduce((sum, row) => sum + row.failed, 0);
   const needsYou = week.rows.reduce((sum, row) => sum + row.needsYou, 0);
@@ -136,7 +139,7 @@ export function ScheduleWeekBundle({ week, onOpen }: { week: BoardScheduleCards[
                 {routineTitle(row.routine)}
                 {row.latestRun?.metrics && (
                   <span className="block truncate text-muted-foreground">
-                    {formatMediumDateTime(row.latestRun.firedAt)} · <RunMetrics metrics={row.latestRun.metrics} className="inline" />
+                    {formatMediumDateTime(row.latestRun.firedAt, locale)} · <RunMetrics metrics={row.latestRun.metrics} className="inline" />
                   </span>
                 )}
               </button>

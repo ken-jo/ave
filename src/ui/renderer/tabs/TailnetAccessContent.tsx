@@ -147,14 +147,14 @@ function PairingStepRow({ step, number, title, reason, children }: {
   );
 }
 
-function formatPairingTime(time: number | null, unknown: string): string {
-  return time === null || Number.isNaN(new Date(time).getTime()) ? unknown : formatMediumDateTime(time);
+function formatPairingTime(time: number | null, unknown: string, locale: string): string {
+  return time === null || Number.isNaN(new Date(time).getTime()) ? unknown : formatMediumDateTime(time, locale);
 }
 
 /** Local-owner controls for the Tailnet pairing/share boundary. The renderer may choose a fixed-duration preset and opaque
  * pairing id only; main resolves the current conversation and inserts fresh keyboard intent at the preload edge. */
 export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentProps) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const invitationDurationId = useId();
   const sharePermissionId = useId();
   const shareDurationId = useId();
@@ -424,7 +424,7 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
                     </Button>
                   </div>
                   <p className="mt-2 text-dense text-muted-foreground">
-                    {t("tailnetAccessTab.expiresAt", { time: formatMediumDateTime(visibleInvitation.expiresAt) })}
+                    {t("tailnetAccessTab.expiresAt", { time: formatMediumDateTime(visibleInvitation.expiresAt, locale) })}
                     {" · "}
                     {t("tailnetAccessTab.countdown", { time: formatCountdown(visibleInvitation.expiresAt - now) })}
                   </p>
@@ -444,7 +444,7 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
                       <p className="break-words text-micro font-medium"><bdi>{pairing.label ?? t("tailnetAccessTab.unknownDevice")}</bdi></p>
                       <code className="font-mono text-micro">Tailnet · {pairing.actorFingerprint}</code>
                       <p className="text-micro text-muted-foreground">
-                        {t("tailnetAccessTab.claimedAt", { time: formatPairingTime(pairing.claimedAt, t("tailnetAccessTab.unknownTime")) })}
+                        {t("tailnetAccessTab.claimedAt", { time: formatPairingTime(pairing.claimedAt, t("tailnetAccessTab.unknownTime"), locale) })}
                       </p>
                     </div>
                     <Button size="sm" disabled={busy !== null} onClick={() => void runMutation(`activate:${pairing.id}`, () => api.tailnetSharing.activatePairing(pairing.id))}>
@@ -555,7 +555,7 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
                         </p>
                         <p className="mt-0.5 text-dense text-muted-foreground">
                           {share.permission === "observe" ? t("tailnetAccessTab.observe") : t("tailnetAccessTab.control")}
-                          {` · ${t("tailnetAccessTab.expiresAt", { time: formatMediumDateTime(share.expiresAt) })}`}
+                          {` · ${t("tailnetAccessTab.expiresAt", { time: formatMediumDateTime(share.expiresAt, locale) })}`}
                         </p>
                       </div>
                       <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => void runMutation(`revoke-share:${share.id}`, () => api.tailnetSharing.revokeShare(share.id))}>
@@ -581,7 +581,7 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
                         {" · "}{t("tailnetAccessTab.shareCount", { count: snapshot.shares.filter(share => share.pairingId === pairing.id).length })}
                       </p>
                       <p className="text-micro text-muted-foreground">{t("tailnetAccessTab.lastSeenAt", {
-                        time: formatPairingTime(pairing.lastSeenAt, t("tailnetAccessTab.unknownTime")),
+                        time: formatPairingTime(pairing.lastSeenAt, t("tailnetAccessTab.unknownTime"), locale),
                       })}</p>
                     </div>
                     {pairing.state === "active" ? <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => void runMutation(`revoke-pairing:${pairing.id}`, () => api.tailnetSharing.revokePairing(pairing.id))}>

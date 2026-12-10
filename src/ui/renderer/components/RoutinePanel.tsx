@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { t } from "../../../i18n/runtime.js";
+import { getLocale, t } from "../../../i18n/runtime.js";
 import { Button } from "../../../components/ui/button.js";
 import { Checkbox } from "../../../components/ui/checkbox.js";
 import { Input } from "../../../components/ui/input.js";
@@ -24,10 +24,11 @@ import { packageRoutineSource, type AgentPluginRoutineTemplate } from "../../../
 import { errorMessage } from "../../../shared/error-message.js";
 
 export function describeSchedule(routine: Pick<RoutineRecord, "schedule" | "trigger">): string {
+  const locale = getLocale();
   const s = routine.schedule;
   if (!s) return routine.trigger === "shutdown" ? t("routinePanel.onShutdown") : t("routinePanel.noSchedule");
   const repeatKind = s.repeat?.kind;
-  const atStr = s.at ? formatMediumDateTime(s.at) : "";
+  const atStr = s.at ? formatMediumDateTime(s.at, locale) : "";
   if (repeatKind === "cron") {
     const expr = (s.repeat as { kind: "cron"; expression: string }).expression;
     return t("routinePanel.cronSchedule", { expr });

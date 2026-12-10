@@ -58,18 +58,18 @@ describe("formatHhMm", () => {
 describe("formatMediumDateTime", () => {
   it("renders the host-zone date and time", () => {
     process.env.TZ = "UTC";
-    const utc = formatMediumDateTime(INSTANT);
+    const utc = formatMediumDateTime(INSTANT, "en");
     expect(utc).toContain("2026");
     expect(utc).toContain("4:26");
     // 04:26Z is the previous day in Los Angeles, so the date moves with the zone.
     process.env.TZ = "America/Los_Angeles";
-    expect(formatMediumDateTime(INSTANT)).not.toBe(utc);
+    expect(formatMediumDateTime(INSTANT, "en")).not.toBe(utc);
   });
 
   it("accepts an ISO string as well as epoch milliseconds", () => {
     process.env.TZ = "UTC";
-    expect(formatMediumDateTime(new Date(INSTANT).toISOString()))
-      .toBe(formatMediumDateTime(INSTANT));
+    expect(formatMediumDateTime(new Date(INSTANT).toISOString(), "en"))
+      .toBe(formatMediumDateTime(INSTANT, "en"));
   });
 });
 
@@ -166,6 +166,9 @@ describe("formatMediumDateTime explicit locale", () => {
     expect(english).toContain("Jan");
     expect(korean).toContain("오후");
     expect(english).not.toBe(korean);
+    // The locale is required, so the OS locale never words an English UI's date.
+    expect(english).not.toMatch(/오후|월/);
+    expect(korean).not.toMatch(/Jan|PM/);
     process.env.TZ = "America/Los_Angeles";
     expect(formatMediumDateTime(INSTANT, "en")).not.toBe(english);
   });
