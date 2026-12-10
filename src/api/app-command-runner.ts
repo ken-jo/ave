@@ -21,7 +21,7 @@ import { isExternalOrigin, type ExternalOrigin } from "../contract/trust-origin.
 import { conversationRowFields } from "../ipc/handlers/chat.js";
 import type { IpcDeps } from "../ipc/types.js";
 import { broadcastToAppWindows } from "../ipc/window-fanout.js";
-import type { WorkspaceRootRemovedEvent } from "../shared/app-control-events.js";
+import type { ChatSessionsDeletedEvent, WorkspaceRootRemovedEvent } from "../shared/app-control-events.js";
 import { logPermissionEvent, permissionLogDigestId, permissionLogId } from "../lib/permission-log.js";
 import type { SkillCatalogEntry } from "../main/skill-store.js";
 import { PermissionSettingsUnreadableError, readJudgeStoredModels } from "../permissions/permission-settings-store.js";
@@ -418,6 +418,10 @@ function deleteConversationsUnderCard(context: RouteContext, ids: readonly strin
   if (new Set(ids).size !== ids.length) return Promise.resolve({ ok: false, error: APP_COMMAND_INVALID_ARGS, message: "ids must be distinct" });
   return underCard(context, (mutations) => resolveConversationDelete(context.ipc, mutations, ids, deleteSchedules), async (linked, mutations) => {
     const results = await mutations.deleteConversations(ids, deleteSchedules ? { schedulesToDelete: linked } : {});
+    const deleted: ChatSessionsDeletedEvent = {
+      sessions: results.flatMap((result) => (result.ok ? [{ sessionId: result.sessionId, wasLoaded: result.wasLoaded }] : [])),
+    };
+    if (deleted.sessions.length > 0) broadcastToAppWindows(context.ipc, CHANNELS.chat.sessionsDeleted, deleted);
     sessionsChanged(context.ipc);
     return {
       ok: true,

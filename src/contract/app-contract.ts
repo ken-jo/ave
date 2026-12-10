@@ -126,6 +126,8 @@ export const CHANNELS = {
     sessionDelete: "ave:chat:session-delete",
     // Main → renderer: conversation rows or pins changed outside the renderer (the app-control API); refetch the list.
     sessionsChanged: "ave:chat:sessions-changed",
+    // Main → renderer: conversations deleted outside the renderer (the app-control API); each window closes what showed them.
+    sessionsDeleted: "ave:chat:sessions-deleted",
     enterCheckpointView: "ave:chat:enter-checkpoint-view",
     exitCheckpointView: "ave:chat:exit-checkpoint-view",
     branchFromCheckpoint: "ave:chat:branch-from-checkpoint",

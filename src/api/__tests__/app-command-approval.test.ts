@@ -254,6 +254,18 @@ describe("target changes that refuse the change", () => {
 describe("open windows after an allowed change", () => {
   const channelsSent = (h: Host) => h.send.mock.calls.map(([channel]) => channel);
 
+  it("tells every window which deleted conversations a tile held, after the delete", async () => {
+    const h = harness();
+    h.port.deleteConversations.mockImplementationOnce(async (ids: readonly string[]) => ids.map((sessionId) => ({ sessionId, ok: true as const, wasLoaded: sessionId === FIRST })));
+    const pending = h.api.run({ command: "conversation.delete", args: { ids: [FIRST, SECOND] }, origin: "cli" });
+    h.answer(await h.nextCard(), "allow-once");
+    expect(await pending).toMatchObject({ ok: true });
+    expect(h.send).toHaveBeenCalledWith(CHANNELS.chat.sessionsDeleted, {
+      sessions: [{ sessionId: FIRST, wasLoaded: true }, { sessionId: SECOND, wasLoaded: false }],
+    });
+    expect(channelsSent(h)).toContain(CHANNELS.chat.sessionsChanged);
+  });
+
   it("tells every window the project is gone and its conversations moved, after the remove", async () => {
     const h = harness();
     const root = await registerExtraRoot(home);

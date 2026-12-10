@@ -635,6 +635,8 @@ export type AvePreloadApi = {
   chatSessions: (opts?: SessionListQuery) => Promise<SessionListResult>;
   /** Conversation rows or pins changed outside this renderer (the app-control API); refetch the list and pins. */
   onChatSessionsChanged: (handler: () => void) => () => void;
+  /** Conversations deleted outside this renderer (the app-control API); close what showed them, as a sidebar delete does. */
+  onChatSessionsDeleted: (handler: (event: import("../../shared/app-control-events.js").ChatSessionsDeletedEvent) => void) => () => void;
   /** A project removed outside this renderer (the app-control API); close what pointed at it, as a sidebar remove does. */
   onWorkspaceRootRemoved: (handler: (event: import("../../shared/app-control-events.js").WorkspaceRootRemovedEvent) => void) => () => void;
   onChatStream: (h: (e: ChatStreamEvent) => void) => () => void;

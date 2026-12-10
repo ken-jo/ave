@@ -2052,6 +2052,36 @@ export function App() {
   // composer: refused, or at the pane ceiling, it changes nothing in the conversation on screen.
   useEffect(() => onNewChatDraft((draft) => { void handleNewChatRef.current?.(undefined, { draft }); }), []);
 
+  // After a delete, from the sidebar or from outside: drop its drafts and restart the idle tile that held it.
+  const handleDeletedSession = useCallback(async (sessionId: string, result: Awaited<ReturnType<typeof api.chatSessionDelete>>) => {
+    if (!result.ok) {
+      if (!result.canceled) statusPushToast({ severity: "error", message: conversationDeleteError(result.error, t) });
+      return;
+    }
+    discardDeletedSessionDrafts(sessionId);
+    if (!result.wasLoaded) return;
+    // Restart the deleted conversation’s idle holder under its current project.
+    const holder = tileHoldingSession(tileSessions, sessionId);
+    const tile = holder ? chatGroupSessions.read(holder.chatGroupId) : undefined;
+    if (!holder || !tile) return;
+    const { projectRoot, projectName } = tile.currentSessionProject;
+    const scoped = projectRoot ? { projectRoot, projectName } : undefined;
+    const started = await tile.startNewChat(scoped, undefined, { repair: true });
+    if (!started && scoped) await tile.startNewChat(undefined, undefined, { repair: true });
+    if (holder.chatGroupId === chatGroupsRef.current.focusedId) setActiveView("home");
+  }, [tileSessions, chatGroupSessions, setActiveView, statusPushToast, t]);
+
+  // Conversations deleted from outside (the app-control API): each window repairs what showed them.
+  useEffect(() => api.onChatSessionsDeleted(({ sessions: deleted }) => {
+    void (async () => {
+      for (const { sessionId, wasLoaded } of deleted) {
+        await handleDeletedSession(sessionId, { ok: true, wasLoaded }).catch((error: unknown) => {
+          console.warn("[ave] deleted conversation could not be closed:", error);
+        });
+      }
+    })();
+  }), [api, handleDeletedSession]);
+
   // Refresh the conversation list after every row mutation.
   const conversationActions = useMemo<ConversationRowActions>(() => {
     const findSession = (sessionId: string) => sessions.find((session) => session.id === sessionId);
@@ -2064,23 +2094,6 @@ export function App() {
         return;
       }
       await refreshSessions();
-    };
-    const handleDeletedSession = async (sessionId: string, result: Awaited<ReturnType<typeof api.chatSessionDelete>>) => {
-      if (!result.ok) {
-        if (!result.canceled) statusPushToast({ severity: "error", message: conversationDeleteError(result.error, t) });
-        return;
-      }
-      discardDeletedSessionDrafts(sessionId);
-      if (!result.wasLoaded) return;
-      // Restart the deleted conversation’s idle holder under its current project.
-      const holder = tileHoldingSession(tileSessions, sessionId);
-      const tile = holder ? chatGroupSessions.read(holder.chatGroupId) : undefined;
-      if (!holder || !tile) return;
-      const { projectRoot, projectName } = tile.currentSessionProject;
-      const scoped = projectRoot ? { projectRoot, projectName } : undefined;
-      const started = await tile.startNewChat(scoped, undefined, { repair: true });
-      if (!started && scoped) await tile.startNewChat(undefined, undefined, { repair: true });
-      if (holder.chatGroupId === chatGroupsRef.current.focusedId) setActiveView("home");
     };
     return {
       isArchived: (sessionId) => Boolean(findSession(sessionId)?.archivedAt),
@@ -2123,7 +2136,7 @@ export function App() {
         return result;
       },
     };
-  }, [api, sessions, tileSessions, workingSessions, chatGroupSessions, refreshSessions, handleExport, handleImportAndLoad, setActiveView, statusPushToast, t]);
+  }, [api, sessions, workingSessions, refreshSessions, handleExport, handleImportAndLoad, handleDeletedSession]);
   // Turns ending off screen mark their rows unread; viewing the conversation clears the mark.
   useTurnAttention({
     tiles: tileSessions,
