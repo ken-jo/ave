@@ -7,10 +7,8 @@ import { registerProjectListRefresh } from "../../utils/project-list-signal.js";
 import { ComposerProjectSelector } from "../ComposerProjectSelector.js";
 import type { ProjectIdentity } from "../../../../shared/project-identity.js";
 
-// PROJECTS[0] is the default/base-directory binding — never shown as a
-// selectable or "selected" project (2026-07 "remove Current Project
-// labeling"). Only PROJECTS[1] ("alpha", a real user-added project) counts
-// as an explicit selection.
+// PROJECTS[0] is the default project. The project-first shell (owner pick, 2026-11-03) shows it as 기본 프로젝트 in the
+// sidebar, so the composer chip and its menu show it the same way.
 const PROJECTS: ProjectIdentity[] = [
   { projectRoot: "C:\\Users\\example\\.ave\\workspace", projectName: "default", isDefault: true },
   { projectRoot: "C:\\work\\alpha", projectName: "alpha" },
@@ -50,18 +48,24 @@ function openMenu(trigger: HTMLElement) {
 }
 
 describe("ComposerProjectSelector", () => {
-  it("shows a muted 'Select project' placeholder CTA when no explicit project is active (default binding)", () => {
+  it("names the default project the way the sidebar does when a new chat starts in it", () => {
     const restore = installWorkspaceMock();
     try {
       const { getByTestId } = render(<Harness activeProject={PROJECTS[0]} />);
       const trigger = getByTestId("composer-project-selector-trigger");
-      // PROJECTS[0] is the default/base-directory binding — never surfaced as a selected project name, even though it is a
-      // populated ProjectIdentity.
-      expect(trigger.textContent).not.toContain("default");
-      // Test runtime defaults to the ko locale (see other tests' Korean strings in this codebase's suites) — "프로젝트 선택" is
-      // composerProjectSelector.selectProjectPlaceholder's ko value.
-      expect(trigger.textContent).toContain("프로젝트 선택");
-      expect(trigger.getAttribute("data-selected")).toBe("false");
+      expect(trigger.textContent).toContain("기본 프로젝트");
+      expect(trigger.textContent).not.toContain("프로젝트 선택");
+      expect(trigger.getAttribute("data-selected")).toBe("true");
+    } finally {
+      restore();
+    }
+  });
+
+  it("uses the shell's project name, including a user label", () => {
+    const restore = installWorkspaceMock();
+    try {
+      const { getByTestId } = render(<Harness activeProject={PROJECTS[1]} projectName={(project) => `label:${project.projectName}`} />);
+      expect(getByTestId("composer-project-selector-trigger").textContent).toContain("label:alpha");
     } finally {
       restore();
     }
@@ -94,21 +98,18 @@ describe("ComposerProjectSelector", () => {
     }
   });
 
-  it("opens an upward (side=top) menu listing only real (non-default) projects", async () => {
+  it("opens an upward (side=top) menu listing every project the sidebar lists, the default one included", async () => {
     const restore = installWorkspaceMock();
     try {
-      const { getByTestId, getAllByTestId, queryAllByTestId } = render(<Harness />);
+      const { getByTestId, getAllByTestId } = render(<Harness />);
       openMenu(getByTestId("composer-project-selector-trigger"));
       await waitFor(() => {
         const menu = getByTestId("composer-project-selector-menu");
         expect(menu).toBeTruthy();
         expect(menu.getAttribute("data-side")).toBe("top");
       });
-      // The default binding (PROJECTS[0]) is never a pickable list entry.
       const items = getAllByTestId("composer-project-selector-item");
-      expect(items).toHaveLength(1);
-      expect(items.map((item) => item.textContent)).toEqual(["alpha"]);
-      expect(queryAllByTestId("composer-project-selector-item").some((item) => item.textContent?.includes("default"))).toBe(false);
+      expect(items.map((item) => item.textContent)).toEqual(["기본 프로젝트", "alpha"]);
     } finally {
       restore();
     }
@@ -125,7 +126,7 @@ describe("ComposerProjectSelector", () => {
       await waitFor(() => expect(getByTestId("composer-project-selector-menu")).toBeTruthy());
 
       const items = getAllByTestId("composer-project-selector-item");
-      fireEvent.click(items[0]!);
+      fireEvent.click(items[1]!);
 
       expect(onSelectProject).toHaveBeenCalledWith({ projectRoot: "C:\\work\\alpha", projectName: "alpha" });
       await waitFor(() => {

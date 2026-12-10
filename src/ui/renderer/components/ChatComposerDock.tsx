@@ -145,6 +145,7 @@ export interface ChatComposerDockProps {
   activeProject?: ProjectIdentity;
   /** Full known project list — same SOT the sidebar's project group reads from. */
   workspaceProjects?: ProjectIdentity[];
+  projectName?: (project: ProjectIdentity) => string;
   /** Switch the active project — the same handler wired to the sidebar's project rows. */
   onNewChatForProject?: (project: { projectRoot?: string; projectName?: string }) => void | Promise<void>;
   onProjectError?: ProjectErrorReporter;
@@ -353,6 +354,7 @@ export function ChatComposerDock({
   onResolveAskQuestion,
   activeProject,
   workspaceProjects,
+  projectName,
   onNewChatForProject,
   onProjectError,
   projectSelectorOpen,
@@ -463,6 +465,7 @@ export function ChatComposerDock({
                 activeProject={activeProject}
                 projects={workspaceProjects ?? (activeProject ? [activeProject] : [])}
                 onSelectProject={onNewChatForProject}
+                projectName={projectName}
                 onProjectError={onProjectError}
                 open={projectSelectorOpen}
                 onOpenChange={onProjectSelectorOpenChange}

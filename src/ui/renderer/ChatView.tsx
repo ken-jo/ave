@@ -178,12 +178,14 @@ export interface ChatViewProps {
   activeProject?: ProjectIdentity;
   /** Use the sidebar's project list so both selectors agree. */
   workspaceProjects?: ProjectIdentity[];
+  /** The name every project surface shows; the composer's project chip uses it. */
+  projectName?: (project: ProjectIdentity) => string;
   onNewChatForProject?: (project: { projectRoot?: string; projectName?: string }) => void | Promise<void>;
   onProjectError?: ProjectErrorReporter;
 }
 
 
-export function ChatView({ api, onOpenRoutine, sessionChangePending, acceptsPendingDraft, unsentQueueInputReader, newChatNotice, composerRef, trackStaging, departurePending, isDepartureLocked, isInputLocked, isSubmitLocked, appDraftSuggestion, onAsk, onRunMcpPrompt, onRunPluginPrompt, onEditSave, onFork, onReturnHere, onToggleStar, onRetryEffort, onContinueFromLastUser, isEntryStarred, onAbort, onQueueInterrupt, onGuide, restoreAppDraft, onFeedback, subAgentSpawns, loadedSkills, hasAskQuestions, askQuestions, onResolveAskQuestion, approvalSentenceInterceptSubmit, pendingApprovals, busyEnterMode, plugins, onSelectPlugin, onOpenApprovalQueue, currentSessionKind = "main", currentSessionTitle, onLoadSession, commandActions, slashPickerOpen, onSlashPickerOpenChange, statusBar, onAttachmentWarning, thumbnailOpen = false, sidePanelOpen = false, onColumnsVisibilityChange, onSidePanelOpenChange, sideChatOpenRequest, onSessionsChanged, sideChatPendingAnswer = false, sideChatWorking = false, activeProject, workspaceProjects, onNewChatForProject, onProjectError, chatGroupId, revealMessage, onMessageRevealHandled }: ChatViewProps) {
+export function ChatView({ api, onOpenRoutine, sessionChangePending, acceptsPendingDraft, unsentQueueInputReader, newChatNotice, composerRef, trackStaging, departurePending, isDepartureLocked, isInputLocked, isSubmitLocked, appDraftSuggestion, onAsk, onRunMcpPrompt, onRunPluginPrompt, onEditSave, onFork, onReturnHere, onToggleStar, onRetryEffort, onContinueFromLastUser, isEntryStarred, onAbort, onQueueInterrupt, onGuide, restoreAppDraft, onFeedback, subAgentSpawns, loadedSkills, hasAskQuestions, askQuestions, onResolveAskQuestion, approvalSentenceInterceptSubmit, pendingApprovals, busyEnterMode, plugins, onSelectPlugin, onOpenApprovalQueue, currentSessionKind = "main", currentSessionTitle, onLoadSession, commandActions, slashPickerOpen, onSlashPickerOpenChange, statusBar, onAttachmentWarning, thumbnailOpen = false, sidePanelOpen = false, onColumnsVisibilityChange, onSidePanelOpenChange, sideChatOpenRequest, onSessionsChanged, sideChatPendingAnswer = false, sideChatWorking = false, activeProject, workspaceProjects, projectName, onNewChatForProject, onProjectError, chatGroupId, revealMessage, onMessageRevealHandled }: ChatViewProps) {
   const { t } = useTranslation();
   const approvals = useApprovalSurface();
   const approvalHead = pendingApprovals[0] ?? null;
@@ -1059,6 +1061,7 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, acceptsPend
         onResolveAskQuestion={onResolveAskQuestion}
         activeProject={activeProject}
         workspaceProjects={workspaceProjects}
+        projectName={projectName}
         onNewChatForProject={onNewChatForProject}
         onProjectError={onProjectError}
         projectSelectorOpen={projectSelectorOpen}

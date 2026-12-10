@@ -175,6 +175,7 @@ export interface ChatGroupEnvironment {
   /** The project a group adopted for New Chat was asked to start under, by group id. A tile listed here hydrates its fresh
    * conversation under that project instead of the window's. */
   workspaceProjects: React.ComponentProps<typeof ChatView>["workspaceProjects"];
+  projectName: React.ComponentProps<typeof ChatView>["projectName"];
   onNewChatForProject: React.ComponentProps<typeof ChatView>["onNewChatForProject"];
   onProjectError: React.ComponentProps<typeof ChatView>["onProjectError"];
 }
@@ -1313,6 +1314,7 @@ export function ChatGroupSession({
         onSessionsChanged={env.refreshSessions}
         activeProject={conversationProject}
         workspaceProjects={env.workspaceProjects}
+        projectName={env.projectName}
         onNewChatForProject={env.onNewChatForProject}
         onProjectError={env.onProjectError}
         appDraftSuggestion={pendingAppDraft ? {

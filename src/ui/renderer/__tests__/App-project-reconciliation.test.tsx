@@ -59,7 +59,7 @@ describe("App session project reconciliation", () => {
     await waitFor(() => expect(api.chatSessionHistory).toHaveBeenCalledWith("general-session"));
     await waitFor(() => {
       const trigger = getByTestId("composer-project-selector-trigger");
-      expect(trigger.getAttribute("data-selected")).toBe("false");
+      expect(trigger.textContent).toContain("기본 프로젝트");
       expect(trigger.textContent).not.toContain("alpha");
     });
   });

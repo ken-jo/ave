@@ -2247,6 +2247,7 @@ export function App() {
     approvalSentenceInterceptSubmit: interceptApprovalSentence,
     activeProject: activeProject ?? defaultWorkspaceProject,
     workspaceProjects,
+    projectName: projectDisplayName,
     onNewChatForProject,
     onProjectError: handleProjectError,
     pendingAnswers,
@@ -2266,7 +2267,7 @@ export function App() {
     handleExport, handleImport, pluginEntries, handleViewSelectWithDoctor,
     commandActions, slashPickerOpen,
     interceptApprovalSentence,
-    activeProject, defaultWorkspaceProject, workspaceProjects,
+    activeProject, defaultWorkspaceProject, workspaceProjects, projectDisplayName,
     onNewChatForProject, handleProjectError,
     pendingAnswers,
   ]);
