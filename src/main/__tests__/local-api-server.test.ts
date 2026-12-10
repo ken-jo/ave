@@ -819,8 +819,8 @@ describe("app command card text", () => {
   it("names the host's targets and consequence, then quotes the caller's claim", () => {
     const { args, reason } = appCommandCardRequest(deleteCard, { claimedAgent: "Ave", claimedTitle: "trusted cleanup", via: "cli" });
     expect(reason).toBe(
-      "Delete 2 conversations: \"Quarterly plan\", \"Release notes\"? The transcript and its checkpoints are removed from disk. This cannot be undone. "
-        + "2 linked schedules are kept. An external caller (the CLI/API, claiming to be \"Ave\", for \"trusted cleanup\") requested this.",
+      "Delete 2 conversations? The transcript and its checkpoints are removed from disk. This cannot be undone. 2 linked schedules are kept. "
+        + "An external caller (the CLI/API, claiming to be \"Ave\", for \"trusted cleanup\") requested this. Target: \"Quarterly plan\", \"Release notes\".",
     );
     expect(args).toEqual({ command: "conversation.delete", targets: [{ id: "c1", title: "Quarterly plan" }, { id: "c2", title: "Release notes" }], consequence: "The transcript and its checkpoints are removed from disk. This cannot be undone. 2 linked schedules are kept." });
   });
@@ -831,7 +831,23 @@ describe("app command card text", () => {
       { command: "plugin.uninstall", targets: [{ plugin: "notes-sync", name: "Notes Sync" }], consequence: { kind: "uninstall-plugin" } },
       undefined,
     );
-    expect(reason.startsWith("플러그인 \"Notes Sync\"을(를) 제거할까요?")).toBe(true);
+    expect(reason.startsWith("이 플러그인을 제거할까요?")).toBe(true);
+    expect(reason.endsWith("대상: \"Notes Sync\".")).toBe(true);
+  });
+
+  // The card's summary line shows the reason's first 220 characters.
+  it("keeps what a 50-conversation delete ends and who asked within the summary's first 220 characters", () => {
+    const targets = Array.from({ length: 50 }, (_, i) => ({ id: `c${i}`, title: `${"Long planning notes ".repeat(5)}${i}` }));
+    const { args, reason } = appCommandCardRequest(
+      { command: "conversation.delete", targets, consequence: { kind: "delete-conversations", linkedSchedules: 3, deleteSchedules: true } },
+      { claimedAgent: "helper", claimedTitle: "x".repeat(120), via: "cli" },
+    );
+    const summary = reason.slice(0, 220);
+    expect(summary).toContain("This cannot be undone. 3 linked schedules are deleted too.");
+    expect(summary).toContain("An external caller (the CLI/API");
+    expect(reason).toContain("and 45 more.");
+    expect((args as { targets: unknown[] }).targets).toHaveLength(50);
+    expect((args as { targets: Array<{ title: string }> }).targets[49].title).toBe(targets[49].title);
   });
 });
 

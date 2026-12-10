@@ -300,31 +300,39 @@ function cardTargets(targets: readonly AppCommandCardTarget[]): AppCommandCardTa
   });
 }
 
+// The summary line shows only its start, so the targets come last, each shortened, and only the first few; the card's
+// target rows keep the whole list.
+const SUMMARY_TARGETS = 5;
+const SUMMARY_TARGET_TEXT_MAX = 40;
+
 function cardTargetText(target: AppCommandCardTarget): string {
-  if ("id" in target) return quotedCardText(target.title);
-  if ("root" in target) return quotedCardText(target.label);
-  return quotedCardText(target.name);
+  if ("id" in target) return quotedCardText(target.title, SUMMARY_TARGET_TEXT_MAX);
+  if ("root" in target) return `${quotedCardText(target.label, SUMMARY_TARGET_TEXT_MAX)} (${quotedCardText(target.root, CARD_PATH_MAX)})`;
+  return quotedCardText(target.name, SUMMARY_TARGET_TEXT_MAX);
 }
 
-function cardActionText(card: AppCommandCard): string {
-  const [first] = card.targets;
-  const text = first ? cardTargetText(first) : "";
-  const root = first && "root" in first ? quotedCardText(first.root, CARD_PATH_MAX) : "";
+function cardTargetsText(targets: readonly AppCommandCardTarget[]): string {
+  const shown = targets.slice(0, SUMMARY_TARGETS).map(cardTargetText);
+  const more = targets.length - shown.length;
+  return t("appCommandCard.targets", { list: more > 0 ? `${shown.join(", ")} ${t("appCommandCard.moreTargets", { count: more })}` : shown.join(", ") });
+}
+
+function cardHeadline(card: AppCommandCard): string {
   switch (card.consequence.kind) {
     case "archive-conversation":
-      return t("appCommandCard.archiveConversation", { title: text });
+      return t("appCommandCard.archiveConversation");
     case "delete-conversations":
       return card.targets.length === 1
-        ? t("appCommandCard.deleteConversation", { title: text })
-        : t("appCommandCard.deleteConversations", { count: card.targets.length, titles: card.targets.map(cardTargetText).join(", ") });
+        ? t("appCommandCard.deleteConversation")
+        : t("appCommandCard.deleteConversations", { count: card.targets.length });
     case "archive-project":
-      return t("appCommandCard.archiveProject", { label: text, root });
+      return t("appCommandCard.archiveProject");
     case "remove-project":
-      return t("appCommandCard.removeProject", { label: text, root });
+      return t("appCommandCard.removeProject");
     case "disable-plugin":
-      return t("appCommandCard.disablePlugin", { name: text });
+      return t("appCommandCard.disablePlugin");
     case "uninstall-plugin":
-      return t("appCommandCard.uninstallPlugin", { name: text });
+      return t("appCommandCard.uninstallPlugin");
   }
 }
 
@@ -349,14 +357,19 @@ function cardConsequenceText(consequence: AppCommandCardConsequence): string {
 }
 
 /**
- * The card for one risky app-control command: the host's own targets and what the change ends, then the caller's claim,
- * quoted. The display `args` carries the same host values; nothing the caller sent reaches the card but the command id.
+ * The card for one risky app-control command: what it does and ends, the caller's claim, quoted, then the host's own
+ * targets. The display `args` carries every target; nothing the caller sent reaches the card but the command id.
  */
 export function appCommandCardRequest(card: AppCommandCard, caller: AppCommandCaller | undefined): { args: unknown; reason: string } {
   const consequence = cardConsequenceText(card.consequence);
   return {
     args: { command: card.command, targets: cardTargets(card.targets), consequence },
-    reason: [cardActionText(card), consequence, t("appCommandCard.requestedBy", { requester: externalRequesterLabel(caller) })].join(" "),
+    reason: [
+      cardHeadline(card),
+      consequence,
+      t("appCommandCard.requestedBy", { requester: externalRequesterLabel(caller) }),
+      cardTargetsText(card.targets),
+    ].join(" "),
   };
 }
 
