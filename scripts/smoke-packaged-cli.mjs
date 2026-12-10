@@ -1,0 +1,217 @@
+#!/usr/bin/env node
+// Drive the packaged `ave` command against an isolated packaged app on Windows: the bundled CLI under run-as-node, the generated
+// shim, and one approval answered in the app window. Never writes the user PATH or the real shim folder; every file lives under
+// --work-root and is removed at the end.
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { prepareElectronLaunchArgs, prepareElectronLaunchEnv } from "./lib/electron-launch-options.mjs";
+import { findPackagedExecutable } from "./lib/packaged-executable-selection.mjs";
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const READY_TIMEOUT_MS = 60_000;
+const APPROVAL_TIMEOUT_MS = 60_000;
+
+function usage() {
+  return [
+    "Usage: node scripts/smoke-packaged-cli.mjs --work-root <dir> [--release-dir <dir>]",
+    "",
+    "  --work-root <dir>    parent for the temporary app home and profile (required)",
+    "  --release-dir <dir>  electron-builder output directory (default: release)",
+  ].join("\n");
+}
+
+function parseArgs(argv) {
+  let workRoot = null;
+  let releaseDir = resolve(root, "release");
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "--help" || arg === "-h") {
+      process.stdout.write(`${usage()}\n`);
+      process.exit(0);
+    } else if (arg === "--work-root" && argv[i + 1]) {
+      workRoot = resolve(argv[++i]);
+    } else if (arg === "--release-dir" && argv[i + 1]) {
+      releaseDir = resolve(argv[++i]);
+    } else {
+      throw new Error(`unknown argument: ${arg}\n${usage()}`);
+    }
+  }
+  if (workRoot === null) throw new Error(`--work-root is required\n${usage()}`);
+  return { workRoot, releaseDir };
+}
+
+function log(message) {
+  process.stdout.write(`[packaged-cli-smoke] ${message}\n`);
+}
+
+function freePort() {
+  return new Promise((resolvePort, reject) => {
+    const server = createServer();
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address();
+      server.close(() => resolvePort(port));
+    });
+  });
+}
+
+async function waitFor(label, timeoutMs, probe) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const value = await probe();
+    if (value) return value;
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${label}`);
+    await new Promise((done) => setTimeout(done, 250));
+  }
+}
+
+function readInfoFile(home) {
+  try {
+    const info = JSON.parse(readFileSync(join(home, "local-api", "server.json"), "utf8"));
+    return Number.isInteger(info.port) && info.port > 0 && typeof info.secret === "string" && info.secret ? info : null;
+  } catch {
+    return null;
+  }
+}
+
+function runCli(command, args, env, timeoutMs) {
+  return new Promise((resolveRun) => {
+    const child = spawn(command, args, { env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    let stdout = "";
+    let stderr = "";
+    const timer = setTimeout(() => child.kill(), timeoutMs);
+    child.stdout.on("data", (chunk) => { stdout += chunk; });
+    child.stderr.on("data", (chunk) => { stderr += chunk; });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      resolveRun({ code, stdout, stderr });
+    });
+  });
+}
+
+function expectJson(label, result) {
+  if (result.code !== 0) throw new Error(`${label} exited ${result.code}: ${result.stderr.trim()}`);
+  try {
+    return JSON.parse(result.stdout);
+  } catch {
+    throw new Error(`${label} printed no JSON: ${result.stdout.slice(0, 400)}`);
+  }
+}
+
+async function cdpPage(port) {
+  const targets = await waitFor("the app window", READY_TIMEOUT_MS, async () => {
+    try {
+      const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+      return list.find((target) => target.type === "page" && !target.url.startsWith("devtools:")) ?? null;
+    } catch {
+      return null;
+    }
+  });
+  const socket = new WebSocket(targets.webSocketDebuggerUrl);
+  await new Promise((opened, failed) => {
+    socket.addEventListener("open", opened, { once: true });
+    socket.addEventListener("error", failed, { once: true });
+  });
+  let nextId = 0;
+  const pending = new Map();
+  socket.addEventListener("message", (event) => {
+    const message = JSON.parse(String(event.data));
+    const waiter = pending.get(message.id);
+    if (!waiter) return;
+    pending.delete(message.id);
+    if (message.error) waiter.reject(new Error(message.error.message));
+    else waiter.resolve(message.result);
+  });
+  const send = (method, params = {}) => new Promise((resolveCall, reject) => {
+    const id = ++nextId;
+    pending.set(id, { resolve: resolveCall, reject });
+    socket.send(JSON.stringify({ id, method, params }));
+  });
+  return { send, close: () => socket.close() };
+}
+
+// Native-input click at the element's centre: the host accepts an approval only from real input in its own window.
+async function clickTestId(page, testId) {
+  const box = await waitFor(testId, APPROVAL_TIMEOUT_MS, async () => {
+    const { result } = await page.send("Runtime.evaluate", {
+      returnByValue: true,
+      expression: `(() => { const el = document.querySelector('[data-testid="${testId}"]'); if (!el) return null;
+        const r = el.getBoundingClientRect(); return r.width > 0 ? { x: r.x + r.width / 2, y: r.y + r.height / 2 } : null; })()`,
+    });
+    return result.value ?? null;
+  });
+  for (const type of ["mousePressed", "mouseReleased"]) {
+    await page.send("Input.dispatchMouseEvent", { type, x: box.x, y: box.y, button: "left", clickCount: 1 });
+  }
+}
+
+function instancePids(marker) {
+  const script = `Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.Contains('${marker.replaceAll("'", "''")}') } | ForEach-Object { $_.ProcessId }`;
+  const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { encoding: "utf8", windowsHide: true });
+  return result.stdout.split(/\s+/u).filter(Boolean).map(Number).filter((pid) => pid !== process.pid);
+}
+
+function killInstance(child, marker) {
+  if (child.pid) spawnSync("taskkill", ["/pid", String(child.pid), "/t", "/f"], { windowsHide: true });
+  for (const pid of instancePids(marker)) spawnSync("taskkill", ["/pid", String(pid), "/t", "/f"], { windowsHide: true });
+  const left = instancePids(marker);
+  if (left.length > 0) throw new Error(`processes left after the smoke: ${left.join(", ")}`);
+}
+
+async function main() {
+  if (process.platform !== "win32") throw new Error("this smoke drives the Windows shim; run it on Windows");
+  const { workRoot, releaseDir } = parseArgs(process.argv.slice(2));
+  const executable = findPackagedExecutable("win", releaseDir);
+  const cliEntry = join(dirname(executable), "resources", "app.asar", "dist", "src", "main", "ave-cli.js");
+  mkdirSync(workRoot, { recursive: true });
+  const work = mkdtempSync(join(workRoot, "ave-packaged-cli-"));
+  const home = join(work, "home");
+  const userData = join(work, "profile");
+  const shimDir = join(work, "bin");
+  mkdirSync(home);
+  mkdirSync(shimDir);
+
+  const appEnv = prepareElectronLaunchEnv({ ...process.env, AVE_HOME: home, AVE_USER_DATA_DIR: userData, AVE_LOCAL_API: "1", AVE_DEV_CONSOLE: "0" });
+  const cdpPort = await freePort();
+  const args = prepareElectronLaunchArgs([`--user-data-dir=${userData}`, `--remote-debugging-port=${cdpPort}`], appEnv, { profileName: "Ave", platform: "win32" });
+  log(`launching ${executable}`);
+  const app = spawn(executable, args, { env: appEnv, stdio: "ignore", windowsHide: true });
+  let page = null;
+  try {
+    await waitFor("the local API info file", READY_TIMEOUT_MS, () => readInfoFile(home));
+    const cliEnv = { ...process.env, AVE_HOME: home, ELECTRON_RUN_AS_NODE: "1" };
+    delete cliEnv.AVE_USER_DATA_DIR;
+
+    const listed = expectJson("run-as-node conversation list", await runCli(executable, [cliEntry, "conversation", "list"], cliEnv, 30_000));
+    log(`run-as-node CLI listed ${Array.isArray(listed) ? listed.length : "?"} conversations`);
+
+    const { windowsCliShim } = await import(pathToFileURL(join(root, "src", "main", "cli-command-shim.ts")).href);
+    const shim = join(shimDir, "ave.cmd");
+    writeFileSync(shim, windowsCliShim(executable, cliEntry));
+    const shimEnv = { ...process.env, AVE_HOME: home };
+    delete shimEnv.ELECTRON_RUN_AS_NODE;
+    expectJson("shim conversation list", await runCli("cmd.exe", ["/d", "/c", shim, "conversation", "list"], shimEnv, 30_000));
+    log("shim ran the bundled CLI");
+
+    page = await cdpPage(cdpPort);
+    const pendingCall = runCli(executable, [cliEntry, "permission", "set-mode", "strict"], cliEnv, APPROVAL_TIMEOUT_MS + 30_000);
+    await clickTestId(page, "approval-choice-allow-once");
+    const answered = expectJson("approved permission set-mode", await pendingCall);
+    if (answered.ok !== true) throw new Error(`approval did not resolve the call: ${JSON.stringify(answered)}`);
+    log("approval answered in the app window resolved the CLI call");
+  } finally {
+    page?.close();
+    killInstance(app, userData);
+    rmSync(work, { recursive: true, force: true });
+    if (existsSync(work)) throw new Error(`temporary folder left behind: ${work}`);
+  }
+  log("passed");
+}
+
+main().catch((error) => {
+  process.stderr.write(`[packaged-cli-smoke] ${error instanceof Error ? error.message : String(error)}\n`);
+  process.exit(1);
+});
