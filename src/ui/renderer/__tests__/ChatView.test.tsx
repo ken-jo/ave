@@ -2192,7 +2192,8 @@ describe("ChatView", () => {
       const card = container.querySelector('[data-testid="ask-user-question-card"]');
       expect(overlay).not.toBeNull();
       expect(overlay?.className).not.toContain("pb-3");
-      expect(card).toHaveClass("rounded-xl", "border-transparent", "bg-input-bar");
+      // It takes the composer's corner, the box it stands in for.
+      expect(card).toHaveClass("rounded-(--r-outer)", "[--r-outer:var(--composer-radius)]", "border-transparent", "bg-input-bar");
     });
   });
 

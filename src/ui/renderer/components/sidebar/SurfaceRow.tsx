@@ -104,7 +104,7 @@ export function SurfaceRow({
       onBlur={rowPreview.onBlur}
       onContextMenu={openMenuAt}
       className={[
-        "group relative flex w-full min-w-0 items-center rounded-md transition-colors",
+        "group relative flex w-full min-w-0 items-center rounded-nested transition-colors",
         TREE_ROW_FOCUS_CLASS,
         treeRowTone(current, plated),
       ].join(" ")}
@@ -119,7 +119,7 @@ export function SurfaceRow({
           aria-current={current ? "page" : undefined}
           title={label}
           data-testid={`sidebar-surface-${surface.tabId}`}
-          className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-left text-body-sm focus-visible:outline-none"
+          className="flex min-w-0 flex-1 items-center gap-2 rounded-nested px-2 py-1.5 text-left text-body-sm focus-visible:outline-none"
         >
           <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center">
             {surface.kind === "browser" && faviconUrl && faviconUrl !== failedFavicon

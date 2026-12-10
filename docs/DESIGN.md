@@ -105,6 +105,15 @@
 - Shape/radius/elevation:
   - Product cards stay at 8px radius or less unless an existing primitive requires otherwise.
   - Floating auxiliary surfaces may use 12px radius when they need clear separation.
+  - Nested corners are concentric: inner radius = outer radius − border − padding. When the gap reaches the
+    outer radius (the result is zero or less), the inner element keeps a small radius of its own, 1.5px, and it
+    is never rounder than the md step. A container declares `--r-outer` and `--r-pad` (border + padding) and its
+    child takes `rounded-nested` (`src/styles.css`); menus, selects, tabs, the segmented control, the rail and the
+    sidebar card do. Header-band controls in a shell card take `rounded-chrome-control`. The shell cards follow the
+    same rule against the window: `--shell-card-radius` is the OS window corner (`--window-radius`: macOS 26 16px,
+    Windows 11 8px, frameless Linux 0) less the 8px inset, with a 4px floor. The composer box is derived the other
+    way, outward from the button in its corner (`--composer-radius`, about 16px), so it is the one surface above
+    12px.
   - Elevation uses `--elevation-floating` or the `shadow-e1`…`shadow-e4` ladder (scheme overlay colour), never
     Tailwind's stock `shadow`/`shadow-sm`…`shadow-2xl`. A resting card, plate or pane is the depth plane and a flat edge
     the depth hairline: material depth (plane, raise, sink) is a separate axis with its own roles, see [Depth](#depth).

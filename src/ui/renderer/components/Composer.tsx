@@ -1064,7 +1064,7 @@ export function ComposerFrame({ children }: { children: React.ReactNode }): Reac
       data-testid="composer-frame"
       data-depth="sink"
       data-depth-role="composer"
-      className={`${chatSurface({ elevation: "well" })} relative z-10 overflow-hidden text-input-bar-foreground focus-within:outline-2 focus-within:-outline-offset-2 focus-within:outline-ring`}
+      className={`${chatSurface({ elevation: "well", shape: "composer" })} relative z-10 overflow-hidden text-input-bar-foreground focus-within:outline-2 focus-within:-outline-offset-2 focus-within:outline-ring`}
     >
       {children}
     </div>

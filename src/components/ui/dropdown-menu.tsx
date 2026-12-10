@@ -16,7 +16,7 @@ const DropdownMenuContent = React.forwardRef<
       <DropdownMenuPrimitive.Content
         ref={guard.ref}
         sideOffset={sideOffset}
-        className={cn("ave-float z-50 min-w-[8rem] origin-(--radix-dropdown-menu-content-transform-origin) overflow-hidden rounded-md border bg-popover p-1 text-popover-foreground shadow-e3", className)}
+        className={cn("ave-float z-50 min-w-[8rem] origin-(--radix-dropdown-menu-content-transform-origin) overflow-hidden rounded-(--r-outer) border bg-popover p-1 text-popover-foreground [--r-outer:var(--radius-md)] [--r-pad:calc(--spacing(1)+1px)] shadow-e3", className)}
         {...props}
         onInteractOutside={guard.outside(onInteractOutside)}
         onEscapeKeyDown={guard.escapeKey(onEscapeKeyDown)}
@@ -33,7 +33,7 @@ const DropdownMenuItem = React.forwardRef<
 >(({ className, inset, ...props }, ref) => (
   <DropdownMenuPrimitive.Item
     ref={ref}
-    className={cn("relative flex cursor-default select-none items-center rounded-sm px-2 py-1.5 text-body-sm outline-none transition-colors focus:bg-accent focus:text-accent-foreground", inset && "pl-8", className)}
+    className={cn("relative flex cursor-default select-none items-center rounded-nested px-2 py-1.5 text-body-sm outline-none transition-colors focus:bg-accent focus:text-accent-foreground", inset && "pl-8", className)}
     {...props}
   />
 ));

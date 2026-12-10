@@ -15,7 +15,7 @@ const ELEVATION = ["e1", "e2", "e3", "e4", "depth-plane", "depth-raise", "depth-
  */
 const isShadowTokenVar = (value: string) => /^\[var\(--[A-Za-z0-9_-]+\)\]$/.test(value);
 /** Named radius tokens beyond the stock steps, so a later `rounded-*` still replaces them. */
-const RADIUS = ["control-sm"];
+const RADIUS = ["control-sm", "nested", "chrome-control"];
 
 const twMerge = extendTailwindMerge({
   extend: {

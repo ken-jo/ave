@@ -195,7 +195,7 @@ interface PaneFrameProps {
  * without being a size or a colour apart from them.
  */
 export const HEADER_BUTTON_CLASS =
-  "h-(--chrome-icon-button) w-(--chrome-icon-button) aspect-square shrink-0 p-0 text-muted-foreground hover:text-foreground";
+  "h-(--chrome-icon-button) w-(--chrome-icon-button) aspect-square shrink-0 rounded-chrome-control p-0 text-muted-foreground hover:text-foreground";
 
 /**
  * The work panel is the frame's guest. It stands as tall as the tile —

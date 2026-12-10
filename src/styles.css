@@ -201,6 +201,23 @@
   --radius-sm: calc(var(--radius) - 4px);
   /* A small control (h-7 select) takes the md corner but never rounder than 10px at a large font scale. */
   --radius-control-sm: min(var(--radius-md), 10px);
+  /* Concentric corners (docs/DESIGN.md, Shape): inner radius = outer radius − border − padding. The fixed steps above
+   * cannot say that: they drop a fixed 2px or 4px from a rem radius and ignore the padding, so a menu row or a tab
+   * came out rounder than the box around it, and more so at a larger type scale.
+   *
+   * A container that holds a rounded child declares its own corner as `--r-outer` and the border plus padding between
+   * its edge and the child as `--r-pad`; the child takes `rounded-nested`. Nothing defaults the two: a child outside
+   * such a container computes an invalid radius and draws square, which the concentric e2e catches.
+   *
+   * The exception: when the gap reaches the outer radius the result is zero or less, and the child keeps a small corner
+   * of its own rather than going square. That floor is 1.5px: still a softened corner on a 1x display, and the largest
+   * floor that lifts any result of 0.5px or more by less than the 1px the concentric check tolerates (the rail's
+   * buttons come out at 0.75–1px at the 0.875 scale). The `min()` keeps a nested child never rounder than the md step a
+   * lone control takes. */
+  --radius-nested: min(var(--radius-md), max(1.5px, calc(var(--r-outer) - var(--r-pad))));
+  /* A shell card's header-band controls (`HEADER_BUTTON_CLASS`, the sidebar's collapse toggle): 24px buttons centred
+   * in the 36px band, so 6px from the card's edge at every type scale. The same rule, with the gap from the band. */
+  --radius-chrome-control: min(var(--radius-md), max(1.5px, calc(var(--shell-card-radius) - (var(--chrome-band-height) - var(--chrome-icon-button)) / 2)));
 
   /* Every `transition-*` utility without its own duration runs on the one
    * fast motion step (120ms), so hover, focus and surface swaps share a pace.
@@ -1091,10 +1108,41 @@
     /* One corner for every shell card — the rail, the sidebar list, the chat
      * group's tiles and the docked side panel. px for the same reason as the
      * insets: the cards sit side by side and a corner that followed the type
-     * scale would round one card differently from the one beside it. 8px
-     * matches the 8px window gap, so every corner of every card is the same
-     * curve and the cards stay concentric with the window's own corner. */
-    --shell-card-radius: 8px;
+     * scale would round one card differently from the one beside it.
+     *
+     * The card is the inner element of the window, so its corner follows the
+     * concentric rule (docs/DESIGN.md, Shape): the window's corner less the
+     * card inset. Only the bottom corners actually nest in the window's; the
+     * top ones sit below the 36px window band, and share the curve so the
+     * card reads as one shape.
+     *
+     * `--window-radius` is the corner the OS draws, set per platform below:
+     * macOS 26 draws 16px on a window without a toolbar (26px with one, which
+     * Ave's has not; AppKit measurement 2026-12-10), so 16 − 8 = 8px. Windows
+     * 11 draws 8px, so 8 − 8 = 0: the exception, and the card keeps 4px of
+     * its own, Fluent's control corner. A Linux window is frameless and
+     * square, 0, so the same 4px. CSS cannot see the macOS version: macOS 15
+     * draws a 10px corner and still gets the macOS 26 value. */
+    --window-radius: 0px;
+    --shell-card-radius: max(4px, calc(var(--window-radius) - var(--shell-card-inset)));
+    /* The rail's buttons (`RAIL_CONTROL_SIZE_CLASS`, h-9) sit in its `py-2`
+     * and centred across its width; the nearer of the two is their gap from
+     * the rail card's corners, for `rounded-nested`. */
+    --shell-rail-pad: min(--spacing(2), calc((var(--shell-collapsed-rail-width) - --spacing(9)) / 2));
+    /* The sidebar card's project header: a `py-1` row of `text-body-sm`
+     * (1.25rem line) centred in the 36px band, `px-2` from the card's side. */
+    --sidebar-header-row-pad: min(--spacing(2), calc((var(--chrome-band-height) - --spacing(7)) / 2));
+    /* The composer box is derived outward from the button in its corner
+     * (owner, 2026-12-10): radius = the button's md corner + the box's 1px
+     * border + the gap between them, so the action row's first button is
+     * concentric with the box — about 16px, the macOS window's own corner.
+     * The gap is the action row's `py-2` plus the half of its status line's
+     * extra height that centres the 26px controls: 0.625rem, measured 8.75,
+     * 10 and 11.3px at the 0.875, 1 and 1.125 type scales. The concentric
+     * e2e measures it. */
+    --composer-corner-gap: --spacing(2.5);
+    --composer-pad: calc(1px + var(--composer-corner-gap));
+    --composer-radius: calc(var(--radius-md) + var(--composer-pad));
     /* One edge for every shell card (owner, 2026-12-10): the plane's 1px ring in the plane's edge colour. The rail, the
      * list card and a floating side panel are planes and draw it as the plane's first layer; a pane is flat and draws
      * it alone. The focused pane among several draws the same ring thicker, in the same ink a step firmer
@@ -1120,6 +1168,13 @@
     /* Content and its first cell each contribute half the inter-card gap. */
     --shell-collapsed-rail-edge: calc(var(--shell-card-inset) + var(--shell-collapsed-rail-width));
     --shell-content-lead: calc(var(--shell-collapsed-rail-edge) + var(--shell-card-half-gap));
+  }
+  /* The OS window corner `--shell-card-radius` is derived from (see above). The preload sets `data-platform`. */
+  html[data-platform="darwin"] {
+    --window-radius: 16px;
+  }
+  html[data-platform="win32"] {
+    --window-radius: 8px;
   }
   /* Content measures — how wide a column of prose gets to be, and how tall the
    * panels that hold a scrolling body are. rem, unlike the shell geometry

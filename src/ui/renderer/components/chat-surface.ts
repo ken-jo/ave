@@ -33,6 +33,9 @@ export const chatSurface = cva(
       shape: {
         card: "rounded-xl",
         chip: "rounded-full",
+        // The composer box is the container its action row's buttons nest in (src/styles.css, --composer-radius); the
+        // question card that stands in its place takes the same corner.
+        composer: "rounded-(--r-outer) [--r-outer:var(--composer-radius)] [--r-pad:var(--composer-pad)]",
       },
       elevation: {
         raised: "border-transparent bg-input-bar shadow-(--depth-plane)",

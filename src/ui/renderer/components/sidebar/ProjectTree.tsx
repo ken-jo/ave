@@ -240,7 +240,7 @@ function SessionRow({
       onContextMenu={onOpenMenu}
       data-session-family={family}
       className={[
-        "group relative flex w-full min-w-0 items-center rounded-md transition-colors",
+        "group relative flex w-full min-w-0 items-center rounded-nested transition-colors",
         TREE_ROW_FOCUS_CLASS,
         treeRowTone(active, tree.plated),
       ].join(" ")}
@@ -332,7 +332,7 @@ function SessionRow({
           type="button"
           tabIndex={-1}
           aria-current={active ? "page" : undefined}
-          className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-body-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="flex min-w-0 flex-1 items-center gap-1.5 rounded-nested px-2 py-1.5 text-left text-body-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           data-testid={`sidebar-session-${session.id}`}
           data-session-family={family}
           title={family === "main" ? session.title : familyLabel}
@@ -1080,7 +1080,7 @@ export function ProjectTree({
         onFocus={(event) => { if (event.target === event.currentTarget) setFocusKey(key); }}
         onContextMenu={(event) => openNativeContextMenu(event, "project", projectMenuHandlers(project))}
         className={[
-          "ave-sidebar-label group mt-1 flex w-full min-w-0 items-center rounded-md transition-colors hover:bg-muted",
+          "ave-sidebar-label group mt-1 flex w-full min-w-0 items-center rounded-nested transition-colors hover:bg-muted",
           TREE_ROW_FOCUS_CLASS,
           archived ? "opacity-70" : "",
         ].filter(Boolean).join(" ")}
@@ -1112,7 +1112,7 @@ export function ProjectTree({
             title={root}
             data-testid={`sidebar-project-toggle-${testId}`}
             // px-2 puts the chevron where every other row puts its leading icon, so the guide under the group lines up.
-            className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-body-sm font-medium text-foreground focus-visible:outline-none"
+            className="flex min-w-0 flex-1 items-center gap-1.5 rounded-nested px-2 py-1.5 text-left text-body-sm font-medium text-foreground focus-visible:outline-none"
           >
             {expanded
               ? <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -1199,7 +1199,7 @@ export function ProjectTree({
             data-testid={`sidebar-tree-more-${line.scope === "project" ? "project" : projectTestId(line.scope.slice("group:".length), "group")}`}
             onFocus={(event) => { if (event.target === event.currentTarget) setFocusKey(line.key); }}
             onClick={() => showMore(line.scope, page)}
-            className={`relative w-full cursor-pointer rounded-md px-2 py-1 text-left text-dense text-muted-foreground hover:bg-muted hover:text-foreground ${TREE_ROW_FOCUS_CLASS}`}
+            className={`relative w-full cursor-pointer rounded-nested px-2 py-1 text-left text-dense text-muted-foreground hover:bg-muted hover:text-foreground ${TREE_ROW_FOCUS_CLASS}`}
             style={treeIndentStyle(line.level, 0.5)}
           >
             <TreeIndentGuides guides={row.guides} />
@@ -1421,7 +1421,7 @@ export function ProjectTree({
         onKeyDown={onTreeKeyDown}
         className="relative min-w-0 space-y-0.5"
       >
-        <SelectionPlate ref={plateRef} />
+        <SelectionPlate ref={plateRef} className="rounded-nested" />
         {/* Conversations and surfaces move to their new place when the list reorders (a chat that just answered rises to
             the top), arrivals rise in and leavers fade out (Motion row 7). The list the window opens on, a project switch
             the pane bindings arriving and the first session list arriving are each a new population, and so is an update
@@ -1437,7 +1437,7 @@ export function ProjectTree({
         <button
           type="button"
           onClick={() => setShowArchived((value) => !value)}
-          className="mt-1 w-full rounded-md px-2 py-1 text-left text-dense text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          className="mt-1 w-full rounded-nested px-2 py-1 text-left text-dense text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
           aria-pressed={showArchived}
           data-testid="sidebar-toggle-archived"
         >

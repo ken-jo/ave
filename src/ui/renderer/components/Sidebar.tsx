@@ -300,7 +300,7 @@ function NavItem({
       data-tour-anchor={tourAnchor}
       {...plateRow(viewKey)}
       className={[
-        `relative ${RAIL_CONTROL_SIZE_CLASS} aspect-square flex items-center justify-center rounded-md transition-colors`,
+        `relative ${RAIL_CONTROL_SIZE_CLASS} aspect-square flex items-center justify-center rounded-nested transition-colors`,
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
         isActive ? NAV_SELECTED : `text-muted-foreground ${NAV_HOVER}`,
       ]
@@ -324,7 +324,7 @@ function NavItem({
       data-tour-anchor={tourAnchor}
       {...plateRow(viewKey)}
       className={[
-        "relative w-full flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-body-sm transition-colors",
+        "relative w-full flex items-center gap-2.5 rounded-nested px-2.5 py-1.5 text-body-sm transition-colors",
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
         isActive ? `${NAV_SELECTED} font-medium` : `text-muted-foreground ${NAV_HOVER}`,
       ]
@@ -406,7 +406,7 @@ function NavGroup({ group, label, icon, containsActive, attention = false, activ
       aria-label={label}
       title={label}
       className={[
-        `relative ${RAIL_CONTROL_SIZE_CLASS} aspect-square flex items-center justify-center rounded-md transition-colors`,
+        `relative ${RAIL_CONTROL_SIZE_CLASS} aspect-square flex items-center justify-center rounded-nested transition-colors`,
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
         containsActive ? NAV_SELECTED : `text-muted-foreground ${NAV_HOVER}`,
       ].join(" ")}
@@ -423,7 +423,7 @@ function NavGroup({ group, label, icon, containsActive, attention = false, activ
     <button
       {...triggerProps}
       className={[
-        "relative w-full flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-body-sm transition-colors",
+        "relative w-full flex items-center gap-2.5 rounded-nested px-2.5 py-1.5 text-body-sm transition-colors",
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
         containsActive ? `${NAV_SELECTED} font-medium` : `text-muted-foreground ${NAV_HOVER}`,
       ].join(" ")}
@@ -475,7 +475,7 @@ function NavGroup({ group, label, icon, containsActive, attention = false, activ
         side="right"
         align="start"
         sideOffset={SHELL_GUTTER}
-        className="w-56 p-1"
+        className="w-56 p-1 [--r-outer:var(--radius-md)] [--r-pad:calc(--spacing(1)+1px)]"
         data-testid={menuId}
         onKeyDown={onMenuKeyDown}
         // Land on the first row rather than the panel, so arrows work at once.
@@ -484,7 +484,7 @@ function NavGroup({ group, label, icon, containsActive, attention = false, activ
           menuRef.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
         }}
       >
-        <PlateList selectedId={activeView} className="space-y-0.5">{children(close)}</PlateList>
+        <PlateList selectedId={activeView} className="space-y-0.5" plateClassName="rounded-nested">{children(close)}</PlateList>
       </PopoverContent>
     </Popover>
   );
@@ -1215,7 +1215,7 @@ export function Sidebar({
         // The card takes its width in one step — a width that changes every frame re-lays-out the whole canvas beside it — and
         // slides in from the rail as it opens (docs/DESIGN.md, Motion row 3). Exiting, it fades out of flow beside the rail, so
         // the navigation's box is the rail from the moment the list folds and surfaces placed beside it need not wait the exit.
-        className={`ave-glass-tint ave-shell-card ${cardExiting ? "animate-exit-start absolute inset-y-0 left-[calc(100%+var(--shell-card-gap))]" : "ave-anim-slide-in-start relative"} flex min-h-0 flex-col overflow-hidden rounded-(--shell-card-radius) bg-card shadow-(--depth-plane) outline-none`}
+        className={`ave-glass-tint ave-shell-card ${cardExiting ? "animate-exit-start absolute inset-y-0 left-[calc(100%+var(--shell-card-gap))]" : "ave-anim-slide-in-start relative"} flex min-h-0 flex-col overflow-hidden rounded-(--shell-card-radius) bg-card shadow-(--depth-plane) outline-none [--r-outer:var(--shell-card-radius)] [--r-pad:--spacing(2)]`}
         style={{
           width: `${renderedWidth}px`,
           maxWidth: overlayOpen ? maxWidth ?? `calc(100vw - ${SHELL_GUTTER * 2}px)` : undefined,
@@ -1238,7 +1238,7 @@ export function Sidebar({
           />
         ) : null}
         {/* ── List header (case 04): the project name opens the same menu as the rail button; the right button folds the list. */}
-        <div className="flex h-(--chrome-band-height) shrink-0 items-center gap-1 px-2" data-testid="sidebar-list-header">
+        <div className="flex h-(--chrome-band-height) shrink-0 items-center gap-1 px-2 [--r-outer:var(--shell-card-radius)] [--r-pad:var(--sidebar-header-row-pad)]" data-testid="sidebar-list-header">
           <ProjectMenu model={menuModel} open={menuFrom === "header"} onOpenChange={menuOpenChange("header")} side="bottom">
             <button
               type="button"
@@ -1246,7 +1246,7 @@ export function Sidebar({
               aria-label={t("sidebar.projectHeaderButton", { project: shownName })}
               title={selectedProject ? `${shownName} · ${selectedProject.projectRoot}` : shownName}
               data-testid="sidebar-project-header"
-              className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-1.5 py-1 text-left text-body-sm font-semibold hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+              className="flex min-w-0 flex-1 items-center gap-2 rounded-nested px-1.5 py-1 text-left text-body-sm font-semibold hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
             >
               <ProjectMark project={selectedProject} name={shownName} bare />
               <span className="min-w-0 truncate">{shownName}</span>
@@ -1261,7 +1261,7 @@ export function Sidebar({
               <Button
                 variant="ghost"
                 size="icon"
-                className="h-(--chrome-icon-button) w-(--chrome-icon-button) aspect-square shrink-0 p-0 text-muted-foreground hover:text-foreground"
+                className="h-(--chrome-icon-button) w-(--chrome-icon-button) aspect-square shrink-0 rounded-chrome-control p-0 text-muted-foreground hover:text-foreground"
                 onClick={onToggleCollapse}
                 title={t("mainToolbar.collapseSidebar")}
                 aria-label={t("mainToolbar.collapseSidebar")}
@@ -1275,7 +1275,7 @@ export function Sidebar({
           </Tooltip>
         </div>
         {/* ── The project home row: pinned first, current only while the home is what the window shows. */}
-        <PlateList selectedId={activeView} className="mx-2 mt-1.5 mb-1">
+        <PlateList selectedId={activeView} className="mx-2 mt-1.5 mb-1" plateClassName="rounded-nested">
           <button
             type="button"
             {...plateRow("project-home")}
@@ -1284,7 +1284,7 @@ export function Sidebar({
             aria-keyshortcuts={darwin ? "Meta+0" : "Control+0"}
             data-testid="sidebar-project-home"
             className={[
-              "relative flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-body-sm transition-colors",
+              "relative flex w-full items-center gap-2.5 rounded-nested px-2.5 py-1.5 text-body-sm transition-colors",
               "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
               activeView === "project-home" ? `${NAV_SELECTED} font-medium` : NAV_HOVER,
             ].join(" ")}
@@ -1357,7 +1357,7 @@ export function Sidebar({
         </ScrollArea>
         {/* The work board and memory stay under the list, outside its scroller (case 18). */}
         <div className="mx-2 h-px shrink-0 bg-border" aria-hidden="true" />
-        <PlateList selectedId={activeView} className="mx-2 my-1.5 shrink-0 space-y-0.5" data-testid="sidebar-card-footer">
+        <PlateList selectedId={activeView} className="mx-2 my-1.5 shrink-0 space-y-0.5" plateClassName="rounded-nested" data-testid="sidebar-card-footer">
           <NavItem
             viewKey="work-board"
             label={t(BUILTIN_LABEL_KEYS["work-board"])}

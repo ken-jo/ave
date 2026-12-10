@@ -49,6 +49,11 @@ describe("SelectContent placement", () => {
     renderOpen();
     const content = document.querySelector('[data-slot="select-content"]')!;
     expect(content.className).toContain("p-1");
+    // The viewport fits inside that padding. Held at the trigger's own width it overflowed the panel by the padding,
+    // and Radix scrolled the chosen row sideways until it touched the panel's edge, its far corners clipped.
+    const viewport = content.querySelector("[data-radix-select-viewport]");
+    expect(viewport?.className).toContain("w-full");
+    expect(viewport?.className).not.toContain("min-w-(--radix-select-trigger-width)");
   });
 
   it("lets rows follow the panel's text size rather than pinning their own", () => {
