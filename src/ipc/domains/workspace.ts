@@ -392,6 +392,27 @@ function computeRoots(): WorkspaceRoot[] {
   return registeredWorkspaceRoots();
 }
 
+/** A removal's answer, and the folder an undo may re-add (absent on a refusal and while cleanup is pending). */
+export interface WorkspaceRootRemovalOutcome {
+  result: WorkspaceRemoveRootResult;
+  undoPath?: string;
+}
+
+let workspaceRootRemover: ((rawPath: unknown) => Promise<WorkspaceRootRemovalOutcome>) | undefined;
+let workspaceRootRemovalPreviewer: ((rawPath: unknown) => Promise<WorkspacePreviewRemoveRootResult>) | undefined;
+
+/** Remove an additional project root with the same checks and revocations as the sidebar's Remove, after the caller's consent. */
+export async function removeWorkspaceRoot(rawPath: unknown): Promise<WorkspaceRootRemovalOutcome> {
+  if (!workspaceRootRemover) throw new Error("workspace handlers are not registered");
+  return workspaceRootRemover(rawPath);
+}
+
+/** What removing a project root would end or prune; refuses exactly what removal refuses. */
+export async function previewWorkspaceRootRemoval(rawPath: unknown): Promise<WorkspacePreviewRemoveRootResult> {
+  if (!workspaceRootRemovalPreviewer) throw new Error("workspace handlers are not registered");
+  return workspaceRootRemovalPreviewer(rawPath);
+}
+
 export function registerWorkspaceHandlers(
   deps: IpcDeps,
   forgetLocalReceipts?: (intent: PendingWorkspaceRootRemoval) => Promise<void>,
@@ -1188,121 +1209,132 @@ export function registerWorkspaceHandlers(
   // The removal preview (case 31) refuses exactly what removal refuses, then asks each store removal changes how much it would
   // change, with the removal's own root and preserved child roots. A store it cannot ask fails the preview: reporting zero
   // would send the renderer down the instant path.
+  const previewRemoval = async (rawPath: unknown): Promise<WorkspacePreviewRemoveRootResult> => {
+    if (typeof rawPath !== "string" || rawPath.length === 0) return { ok: false, error: "invalid-path" };
+    const target = withLocalityDecision(() => {
+      const canonicalRoot = (value: string) => canonicalizePathForMatch(resolvePath(value));
+      const targetKey = caseFoldForMatch(canonicalRoot(rawPath));
+      const defaultRoot = getDefaultWorkspaceRoot();
+      const defaultKey = process.platform === "win32" ? workspaceRootMatchKey(defaultRoot) : caseFoldForMatch(canonicalRoot(defaultRoot));
+      if (targetKey === defaultKey) return { ok: false, error: "cannot-remove-default" } as const;
+      const active = readPermissionSettings().permissions.additionalDirectories;
+      let admittedPath: string | undefined;
+      const stored = active.find((candidate) => {
+        const canonical = canonicalRoot(candidate);
+        if (caseFoldForMatch(canonical) !== targetKey) return false;
+        admittedPath = canonical;
+        return true;
+      });
+      if (!stored || admittedPath === undefined) return { ok: false, error: "not-an-additional-root" } as const;
+      const runtimePath = process.platform === "win32" ? admittedPath : canonicalRoot(stored);
+      // The context the removal itself hands each store and loop.
+      const context = workspaceRootRemovalContext(runtimePath, active);
+      return { ok: true, runtimePath, context } as const;
+    });
+    if (!target.ok) return target;
+    const { runtimePath, context } = target;
+    const options = { preserveRoots: context.preserveRoots };
+    try {
+      const permissionManager = deps.conversationLoop?.permissionManager;
+      if (typeof permissionManager?.countPathGrantsUnderRoot !== "function") throw new Error("permission manager unavailable");
+      if (typeof deps.routinesStore?.countRoutinesScopedToWorkspaceRoot !== "function") throw new Error("routines store unavailable");
+      const sessionStores = [deps.memoryManager?.sessions, ...sessionMemoryManagers(CHANNELS.workspace.previewRemoveRoot, runtimePath, true)]
+        .filter((store, index, all) => all.indexOf(store) === index) as Array<{ countSessionsInProject?: (root: string) => number } | undefined>;
+      let detachableSessions = 0;
+      for (const store of sessionStores) {
+        if (typeof store?.countSessionsInProject !== "function") throw new Error("session store unavailable");
+        detachableSessions += store.countSessionsInProject(runtimePath);
+      }
+      // Every live-scope owner removal revokes (chat, side and pane loops, routines, plugin grants, sub-agents) says how many
+      // running turns its revocation would stop, by the test it aborts by. An owner that cannot answer is a contract violation,
+      // not a zero.
+      let streamingSessions = 0;
+      for (const owner of workspaceLiveScopeOwners()) {
+        if (owner === undefined || owner === null) continue;
+        const count = (owner as { countTurnsAbortedByWorkspaceRootRemoval?: unknown }).countTurnsAbortedByWorkspaceRootRemoval;
+        if (typeof count !== "function") throw new Error("a live-scope owner cannot preview a workspace root removal");
+        const turns: unknown = count.call(owner, runtimePath, context);
+        if (typeof turns !== "number" || !Number.isSafeInteger(turns) || turns < 0) throw new Error("a live-scope owner answered the removal preview with no count");
+        streamingSessions += turns;
+      }
+      const [pathGrants, routines] = await Promise.all([
+        permissionManager.countPathGrantsUnderRoot(runtimePath, options),
+        deps.routinesStore.countRoutinesScopedToWorkspaceRoot(runtimePath, options),
+      ]);
+      return {
+        ok: true,
+        counts: { streamingSessions, pathGrants, routines, detachableSessions },
+      };
+    } catch (error: unknown) {
+      log.warn({ err: error, path: opaqueWorkspaceRootAuditRef(runtimePath) }, "workspace root removal preview failed");
+      return { ok: false, error: "preview-failed" };
+    }
+  };
+  workspaceRootRemovalPreviewer = previewRemoval;
   ipcMain.handle(
     CHANNELS.workspace.previewRemoveRoot,
     async (e, rawPath: unknown): Promise<WorkspacePreviewRemoveRootResult> => {
       if (!admitHostRendererSender(e, CHANNELS.workspace.previewRemoveRoot)) return { ok: false, error: "unauthorized" };
-      if (typeof rawPath !== "string" || rawPath.length === 0) return { ok: false, error: "invalid-path" };
-      const target = withLocalityDecision(() => {
-        const canonicalRoot = (value: string) => canonicalizePathForMatch(resolvePath(value));
-        const targetKey = caseFoldForMatch(canonicalRoot(rawPath));
-        const defaultRoot = getDefaultWorkspaceRoot();
-        const defaultKey = process.platform === "win32" ? workspaceRootMatchKey(defaultRoot) : caseFoldForMatch(canonicalRoot(defaultRoot));
-        if (targetKey === defaultKey) return { ok: false, error: "cannot-remove-default" } as const;
-        const active = readPermissionSettings().permissions.additionalDirectories;
-        let admittedPath: string | undefined;
-        const stored = active.find((candidate) => {
-          const canonical = canonicalRoot(candidate);
-          if (caseFoldForMatch(canonical) !== targetKey) return false;
-          admittedPath = canonical;
-          return true;
-        });
-        if (!stored || admittedPath === undefined) return { ok: false, error: "not-an-additional-root" } as const;
-        const runtimePath = process.platform === "win32" ? admittedPath : canonicalRoot(stored);
-        // The context the removal itself hands each store and loop.
-        const context = workspaceRootRemovalContext(runtimePath, active);
-        return { ok: true, runtimePath, context } as const;
-      });
-      if (!target.ok) return target;
-      const { runtimePath, context } = target;
-      const options = { preserveRoots: context.preserveRoots };
-      try {
-        const permissionManager = deps.conversationLoop?.permissionManager;
-        if (typeof permissionManager?.countPathGrantsUnderRoot !== "function") throw new Error("permission manager unavailable");
-        if (typeof deps.routinesStore?.countRoutinesScopedToWorkspaceRoot !== "function") throw new Error("routines store unavailable");
-        const sessionStores = [deps.memoryManager?.sessions, ...sessionMemoryManagers(CHANNELS.workspace.previewRemoveRoot, runtimePath, true)]
-          .filter((store, index, all) => all.indexOf(store) === index) as Array<{ countSessionsInProject?: (root: string) => number } | undefined>;
-        let detachableSessions = 0;
-        for (const store of sessionStores) {
-          if (typeof store?.countSessionsInProject !== "function") throw new Error("session store unavailable");
-          detachableSessions += store.countSessionsInProject(runtimePath);
-        }
-        // Every live-scope owner removal revokes (chat, side and pane loops, routines, plugin grants, sub-agents) says how many
-        // running turns its revocation would stop, by the test it aborts by. An owner that cannot answer is a contract violation,
-        // not a zero.
-        let streamingSessions = 0;
-        for (const owner of workspaceLiveScopeOwners()) {
-          if (owner === undefined || owner === null) continue;
-          const count = (owner as { countTurnsAbortedByWorkspaceRootRemoval?: unknown }).countTurnsAbortedByWorkspaceRootRemoval;
-          if (typeof count !== "function") throw new Error("a live-scope owner cannot preview a workspace root removal");
-          const turns: unknown = count.call(owner, runtimePath, context);
-          if (typeof turns !== "number" || !Number.isSafeInteger(turns) || turns < 0) throw new Error("a live-scope owner answered the removal preview with no count");
-          streamingSessions += turns;
-        }
-        const [pathGrants, routines] = await Promise.all([
-          permissionManager.countPathGrantsUnderRoot(runtimePath, options),
-          deps.routinesStore.countRoutinesScopedToWorkspaceRoot(runtimePath, options),
-        ]);
-        return {
-          ok: true,
-          counts: { streamingSessions, pathGrants, routines, detachableSessions },
-        };
-      } catch (error: unknown) {
-        log.warn({ err: error, path: opaqueWorkspaceRootAuditRef(runtimePath) }, "workspace root removal preview failed");
-        return { ok: false, error: "preview-failed" };
-      }
+      return previewRemoval(rawPath);
     },
   );
 
   // Removal may target only an existing additional root; the default root is not removable.
-  ipcMain.handle(
-    CHANNELS.workspace.removeRoot,
-    async (e, rawPath: string): Promise<WorkspaceRemoveRootResult> => {
-      if (!admitHostRendererSender(e, CHANNELS.workspace.removeRoot)) return { ok: false, error: "unauthorized", message: "sender frame not authorized" };
-      if (typeof rawPath !== "string" || rawPath.length === 0) {
-        return { ok: false, error: "invalid-path", message: "path must be a non-empty string" };
-      }
-      const targetCanon = caseFoldForMatch(canonicalizePathForMatch(resolvePath(rawPath)));
-      const defaultCanon = caseFoldForMatch(canonicalizePathForMatch(getDefaultWorkspaceRoot()));
-      if (targetCanon === defaultCanon) {
-        return { ok: false, error: "cannot-remove-default", message: "default root cannot be removed" };
-      }
-      let removal: WorkspaceRootRemoval | null;
-      try {
-        removal = await removePersistedWorkspaceRoot(rawPath, CHANNELS.workspace.removeRoot);
-      } catch {
-        return {
+  const removeRoot = async (rawPath: unknown): Promise<WorkspaceRootRemovalOutcome> => {
+    if (typeof rawPath !== "string" || rawPath.length === 0) {
+      return { result: { ok: false, error: "invalid-path", message: "path must be a non-empty string" } };
+    }
+    const targetCanon = caseFoldForMatch(canonicalizePathForMatch(resolvePath(rawPath)));
+    const defaultCanon = caseFoldForMatch(canonicalizePathForMatch(getDefaultWorkspaceRoot()));
+    if (targetCanon === defaultCanon) {
+      return { result: { ok: false, error: "cannot-remove-default", message: "default root cannot be removed" } };
+    }
+    let removal: WorkspaceRootRemoval | null;
+    try {
+      removal = await removePersistedWorkspaceRoot(rawPath, CHANNELS.workspace.removeRoot);
+    } catch {
+      return {
+        result: {
           ok: false,
           error: "lifecycle-failed",
           message: "workspace lifecycle update failed",
-        };
-      }
-      if (!removal) {
-        return { ok: false, error: "not-an-additional-root", message: "path is not a removable project root" };
-      }
-      // Revoke path-tier grants under removed roots or re-add would silently revive them.
-      const prunedGrants = removal.prunedGrants;
-      logPermissionEvent("workspace_root_removed", {
-        channel: CHANNELS.workspace.removeRoot, prunedGrants, cleanupPending: removal.cleanupPending,
-        detachedSessions: removal.detachedSessions, liveScopesRevoked: removal.liveScopesRevoked,
-      });
-      // Undo re-adds only this main-owned path through the ack flow (same TTL and one-time consumption). None while cleanup is
-      // pending: a re-add must not race the deferred revocation.
-      let undoToken: string | undefined;
-      if (!removal.cleanupPending) {
-        const now = Date.now();
-        prunePendingPicks(now);
-        undoToken = randomBytes(32).toString("base64url");
-        pendingPicks.set(undoToken, { path: removal.runtimePath, expires: now + ACK_TOKEN_TTL_MS, gesture: "undo", senderId: e.sender.id });
-      }
-      return {
+        },
+      };
+    }
+    if (!removal) {
+      return { result: { ok: false, error: "not-an-additional-root", message: "path is not a removable project root" } };
+    }
+    // Revoke path-tier grants under removed roots or re-add would silently revive them.
+    const prunedGrants = removal.prunedGrants;
+    logPermissionEvent("workspace_root_removed", {
+      channel: CHANNELS.workspace.removeRoot, prunedGrants, cleanupPending: removal.cleanupPending,
+      detachedSessions: removal.detachedSessions, liveScopesRevoked: removal.liveScopesRevoked,
+    });
+    return {
+      result: {
         ok: true,
         removed: removal.storedPath,
         roots: computeRoots(),
         prunedGrants,
         ...(removal.cleanupPending ? { cleanupPending: true } : {}),
-        ...(undoToken ? { undoToken } : {}),
-      };
+      },
+      // None while cleanup is pending: a re-add must not race the deferred revocation.
+      ...(removal.cleanupPending ? {} : { undoPath: removal.runtimePath }),
+    };
+  };
+  workspaceRootRemover = removeRoot;
+  ipcMain.handle(
+    CHANNELS.workspace.removeRoot,
+    async (e, rawPath: unknown): Promise<WorkspaceRemoveRootResult> => {
+      if (!admitHostRendererSender(e, CHANNELS.workspace.removeRoot)) return { ok: false, error: "unauthorized", message: "sender frame not authorized" };
+      const { result, undoPath } = await removeRoot(rawPath);
+      if (undoPath === undefined) return result;
+      // Undo re-adds only this main-owned path through the ack flow (same TTL and one-time consumption).
+      const now = Date.now();
+      prunePendingPicks(now);
+      const undoToken = randomBytes(32).toString("base64url");
+      pendingPicks.set(undoToken, { path: undoPath, expires: now + ACK_TOKEN_TTL_MS, gesture: "undo", senderId: e.sender.id });
+      return { ...result, undoToken };
     },
   );
 

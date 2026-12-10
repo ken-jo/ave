@@ -60,6 +60,7 @@ function cliWords(spec: AppCommandSpec): string {
 function argUsage(arg: AppCommandArg): string {
   const name = arg.rest ? `${arg.name}...` : arg.name;
   if (arg.positional) return arg.required ? `<${name}>` : `[${name}]`;
+  if (arg.type === "boolean") return arg.required ? `--${arg.name}` : `[--${arg.name}]`;
   return arg.required ? `--${arg.name} <${arg.type}>` : `[--${arg.name} <${arg.type}>]`;
 }
 
@@ -113,8 +114,16 @@ export function cliHelp(program: string, domain?: string, verb?: string): string
   ].join("\n");
 }
 
+/** Options that are flags in some row: given without a value, they mean true. */
+const FLAG_OPTIONS = new Set(ROWS.flatMap((row) => row.args.filter((arg) => arg.type === "boolean").map((arg) => arg.name)));
+
 function coerce(arg: AppCommandArg, raw: string): { ok: true; value: unknown } | { ok: false; message: string } {
   if (arg.type === "string") return { ok: true, value: raw };
+  if (arg.type === "strings") return { ok: true, value: [raw] };
+  if (arg.type === "boolean") {
+    if (raw === "true" || raw === "false") return { ok: true, value: raw === "true" };
+    return { ok: false, message: `--${arg.name} takes no value, or true or false` };
+  }
   if (arg.type === "number") {
     const value = Number(raw);
     return raw.trim() !== "" && Number.isFinite(value) ? { ok: true, value } : { ok: false, message: `${arg.name} must be a number` };
@@ -156,6 +165,7 @@ export function parseCliArgs(argv: readonly string[], program = "ave"): CliParse
     const name = token.slice(2, eq === -1 ? undefined : eq);
     let value: string | undefined;
     if (eq !== -1) value = token.slice(eq + 1);
+    else if (FLAG_OPTIONS.has(name)) value = "true";
     else if (i + 1 < argv.length) value = argv[++i];
     if (value === undefined) {
       return { kind: "usage-error", message: `--${name} needs a value`, help: cliHelp(program) };
@@ -200,7 +210,7 @@ export function parseCliArgs(argv: readonly string[], program = "ave"): CliParse
     if (arg.rest) {
       const rest = positionals.slice(next);
       next = positionals.length;
-      if (rest.length > 0) args[arg.name] = rest.join(" ");
+      if (rest.length > 0) args[arg.name] = arg.type === "strings" ? rest : rest.join(" ");
       continue;
     }
     if (next < positionals.length) {
@@ -235,6 +245,8 @@ function refusalText(command: string, result: Exclude<AppCommandResult<string>, 
       return `${command}: not approved in Ave`;
     case "invalid-args":
       return `${command}: ${result.message ?? "invalid arguments"}`;
+    case "target-changed":
+      return `${command}: it changed in Ave after the card was shown; nothing was done`;
     case "client-timeout":
       return `${command}: gave up waiting (--timeout); any pending approval card was withdrawn`;
     case "unexpected-response":

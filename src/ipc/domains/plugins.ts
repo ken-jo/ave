@@ -271,6 +271,57 @@ export function pluginLifecycleServices(deps: IpcDeps) {
   return { ensureInstallStateReady, uninstall, retirement };
 }
 
+/**
+ * Uninstall a plugin and tell every window how it went, as Settings › Plugins does. Marketplace state is removed inside the
+ * generation barrier before journaled config, secret, and auth cleanup. A failure is broadcast, then thrown.
+ */
+export async function uninstallPluginAndBroadcast(
+  deps: IpcDeps,
+  pluginId: string,
+  uninstall = pluginLifecycleServices(deps).uninstall,
+) {
+  const broadcastUninstallResult = (payload: { slug: string; success: boolean; error?: string }) => {
+    broadcastToAppWindows(deps, CHANNELS.plugins.uninstallResult, payload, { logger: log });
+  };
+  try {
+    const result = await uninstall(pluginId);
+    broadcastUninstallResult({ slug: pluginId, success: true });
+    return result;
+  } catch (err) {
+    const message = (err as Error).message ?? "uninstall failed";
+    broadcastUninstallResult({ slug: pluginId, success: false, error: message });
+    throw err;
+  }
+}
+
+/** Turn a plugin on or off. Disable drains the generation; re-enable verifies installed bytes before publishing a live pointer. */
+export async function setPluginEnabledState(deps: IpcDeps, pluginId: unknown, enabled: unknown) {
+  if (typeof pluginId !== "string" || pluginId.length === 0) {
+    return pluginConfigError("invalid-plugin-id", "pluginId must be a non-empty string");
+  }
+  if (typeof enabled !== "boolean") {
+    return pluginConfigError("invalid-enabled", "enabled must be a boolean");
+  }
+  try {
+    await deps.pluginRuntime.setPluginEnabled(pluginId, enabled);
+  } catch (err) {
+    const message = errMessage(err);
+    if (err instanceof PluginDeploymentDeniedError) {
+      log.warn(`plugin enabled-state change denied (${pluginId}): %s`, message);
+      return pluginConfigError(
+        "disable-not-permitted",
+        t("mainDialog.pluginDisableNotPermitted"),
+      );
+    }
+    if (message.startsWith("Plugin not found")) {
+      return pluginConfigError("no-such-plugin", `unknown plugin: ${pluginId}`);
+    }
+    log.error(`plugin enabled-state change failed (${pluginId}): %s`, message);
+    return pluginConfigError("toggle-failed", "plugin enabled state could not be changed");
+  }
+  return { ok: true, pluginId, enabled } as const;
+}
+
 export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: LocalContent["revokeComponent"]): void {
   const {
     pluginRuntime,
@@ -293,50 +344,14 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
 
   ipcMain.handle(CHANNELS.plugins.uninstall, async (e, pluginId: string) => {
     if (!admitHostRendererSender(e, CHANNELS.plugins.uninstall)) return UNAUTHORIZED_FRAME;
-    const broadcastUninstallResult = (payload: { slug: string; success: boolean; error?: string }) => {
-      broadcastPluginLifecycleEvent(CHANNELS.plugins.uninstallResult, payload);
-    };
-    try {
-      // Remove marketplace state inside the generation barrier before journaled config, secret, and auth cleanup.
-      const result = await uninstallPlugin(pluginId);
-      broadcastUninstallResult({ slug: pluginId, success: true });
-      return result;
-    } catch (err) {
-      const message = (err as Error).message ?? "uninstall failed";
-      broadcastUninstallResult({ slug: pluginId, success: false, error: message });
-      throw err;
-    }
+    return uninstallPluginAndBroadcast(deps, pluginId, uninstallPlugin);
   });
 
-  // Disable drains the generation; re-enable verifies installed bytes before publishing a live pointer.
   ipcMain.handle(
     CHANNELS.plugins.setEnabled,
     async (e, pluginId: unknown, enabled: unknown) => {
       if (!admitHostRendererSender(e, CHANNELS.plugins.setEnabled)) return UNAUTHORIZED_FRAME;
-      if (typeof pluginId !== "string" || pluginId.length === 0) {
-        return pluginConfigError("invalid-plugin-id", "pluginId must be a non-empty string");
-      }
-      if (typeof enabled !== "boolean") {
-        return pluginConfigError("invalid-enabled", "enabled must be a boolean");
-      }
-      try {
-        await pluginRuntime.setPluginEnabled(pluginId, enabled);
-      } catch (err) {
-        const message = errMessage(err);
-        if (err instanceof PluginDeploymentDeniedError) {
-          log.warn(`plugin enabled-state change denied (${pluginId}): %s`, message);
-          return pluginConfigError(
-            "disable-not-permitted",
-            t("mainDialog.pluginDisableNotPermitted"),
-          );
-        }
-        if (message.startsWith("Plugin not found")) {
-          return pluginConfigError("no-such-plugin", `unknown plugin: ${pluginId}`);
-        }
-        log.error(`plugin enabled-state change failed (${pluginId}): %s`, message);
-        return pluginConfigError("toggle-failed", "plugin enabled state could not be changed");
-      }
-      return { ok: true, pluginId, enabled } as const;
+      return setPluginEnabledState(deps, pluginId, enabled);
     },
   );
 

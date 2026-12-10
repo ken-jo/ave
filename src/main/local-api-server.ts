@@ -19,7 +19,16 @@ import {
 } from "../engine/conversation-surface-runtime.js";
 import { createLocalApi, type ExternalMutationApprover } from "../api/local-api.js";
 import type { AppCommandSettingsPort } from "../api/app-command-runner.js";
-import { sanitizeAppCommandCaller, type AppCommandCaller } from "../contract/app-commands.js";
+import { sanitizeAppCommandCaller, sanitizeDisplayText, type AppCommandCaller } from "../contract/app-commands.js";
+import type {
+  AppCommandCard,
+  AppCommandCardApprover,
+  AppCommandCardConsequence,
+  AppCommandCardTarget,
+  AppCommandMutationPort,
+} from "../api/app-command-cards.js";
+import { t } from "../i18n/index.js";
+import { formatRelativeSessionTime } from "../shared/format-time.js";
 import type { A2AHttpRouter } from "../api/a2a-router.js";
 import { A2A_PROTOCOL_VERSION } from "../shared/a2a-wire.js";
 import {
@@ -274,6 +283,132 @@ function externalRequesterLabel(raw: AppCommandCaller | undefined): string {
   return `An external caller (${[via, ...claims].join(", ")})`;
 }
 
+/**
+ * One value on a card, quoted: a title or label can be renamed from outside, so it is shown as data, never as Ave's words.
+ * The cleaned text has no controls and no double quotes left (they become '), so nothing inside can end the quotation, and a
+ * Windows path keeps single backslashes.
+ */
+function quotedCardText(value: string, max = CARD_TEXT_MAX): string {
+  return `"${(sanitizeDisplayText(value, max) ?? "").replaceAll('"', "'")}"`;
+}
+
+/** Where the request came from, in a fixed short form: the caller's claims are left to {@link cardCallerClaims}. */
+function cardOutsideMarker(caller: AppCommandCaller | undefined): string {
+  const via = t(caller?.via === "mcp" ? "appCommandCard.viaMcp" : caller?.via === "sdk" ? "appCommandCard.viaSdk" : "appCommandCard.viaCli");
+  return t("appCommandCard.outsideRequest", { via });
+}
+
+/** The caller's own claims, quoted like any other value and marked unverified; empty when there are none. */
+function cardCallerClaims(caller: AppCommandCaller | undefined): string {
+  const claims = [
+    caller?.claimedAgent ? t("appCommandCard.claimingToBe", { agent: quotedCardText(caller.claimedAgent) }) : undefined,
+    caller?.claimedTitle ? t("appCommandCard.forTask", { title: quotedCardText(caller.claimedTitle) }) : undefined,
+  ].filter(Boolean);
+  return claims.length > 0 ? t("appCommandCard.callerClaims", { details: claims.join(", ") }) : "";
+}
+
+const CARD_TEXT_MAX = 120;
+const CARD_PATH_MAX = 1024;
+
+/** The card's display targets, cleaned the same way as the reason text. */
+function cardTargets(targets: readonly AppCommandCardTarget[]): AppCommandCardTarget[] {
+  const clean = (value: string, max = CARD_TEXT_MAX) => sanitizeDisplayText(value, max) ?? "";
+  return targets.map((target) => {
+    if ("id" in target) return { id: target.id, title: clean(target.title), modifiedAt: target.modifiedAt };
+    if ("root" in target) return { root: clean(target.root, CARD_PATH_MAX), label: clean(target.label) };
+    return { plugin: clean(target.plugin), name: clean(target.name) };
+  });
+}
+
+// The summary line shows only its start: the headline names the first target, shortened, and the full list comes last.
+const SUMMARY_TARGETS = 5;
+const SUMMARY_TARGET_TEXT_MAX = 40;
+
+function cardTargetText(target: AppCommandCardTarget): string {
+  if ("id" in target) {
+    const time = formatRelativeSessionTime(target.modifiedAt, t);
+    return `${quotedCardText(target.title, SUMMARY_TARGET_TEXT_MAX)} (${t("appCommandCard.lastActive", { time })})`;
+  }
+  if ("root" in target) return `${quotedCardText(target.label, SUMMARY_TARGET_TEXT_MAX)} (${quotedCardText(target.root, CARD_PATH_MAX)})`;
+  return `${quotedCardText(target.name, SUMMARY_TARGET_TEXT_MAX)} (${quotedCardText(target.plugin)})`;
+}
+
+function cardTargetsText(targets: readonly AppCommandCardTarget[]): string {
+  const shown = targets.slice(0, SUMMARY_TARGETS).map(cardTargetText);
+  const more = targets.length - shown.length;
+  return t("appCommandCard.targets", { list: more > 0 ? `${shown.join(", ")} ${t("appCommandCard.moreTargets", { count: more })}` : shown.join(", ") });
+}
+
+function cardHeadline(card: AppCommandCard): string {
+  const first = card.targets[0];
+  const target = !first ? "" : quotedCardText("id" in first ? first.title : "root" in first ? first.label : first.name, SUMMARY_TARGET_TEXT_MAX);
+  switch (card.consequence.kind) {
+    case "archive-conversation":
+      return t("appCommandCard.archiveConversation", { target });
+    case "delete-conversations":
+      return card.targets.length === 1
+        ? t("appCommandCard.deleteConversation", { target })
+        : t("appCommandCard.deleteConversations", { count: card.targets.length, target });
+    case "archive-project":
+      return t("appCommandCard.archiveProject", { target });
+    case "remove-project":
+      return t("appCommandCard.removeProject", { target });
+    case "disable-plugin":
+      return t("appCommandCard.disablePlugin", { target });
+    case "uninstall-plugin":
+      return t("appCommandCard.uninstallPlugin", { target });
+  }
+}
+
+function cardConsequenceText(consequence: AppCommandCardConsequence): string {
+  switch (consequence.kind) {
+    case "archive-conversation":
+    case "archive-project":
+      return t("appCommandCard.archiveRestorable");
+    case "delete-conversations": {
+      const undone = t("appCommandCard.deleteCannotBeUndone");
+      if (consequence.linkedSchedules === 0) return undone;
+      const schedules = consequence.deleteSchedules ? "appCommandCard.schedulesDeleted" : "appCommandCard.schedulesKept";
+      return `${undone} ${t(schedules, { count: consequence.linkedSchedules })}`;
+    }
+    case "remove-project":
+      return t("appCommandCard.removeProjectEnds", { ...consequence.counts });
+    case "disable-plugin":
+      return t("appCommandCard.disablePluginEffect");
+    case "uninstall-plugin":
+      return t("appCommandCard.uninstallPluginEffect");
+  }
+}
+
+/**
+ * The card for one risky app-control command: the host's target and what the command ends, that it came from outside,
+ * then the caller's quoted claims and the full target list. The display `args` carries every target; nothing the caller
+ * sent reaches the card but the command id and its quoted claims.
+ */
+export function appCommandCardRequest(card: AppCommandCard, caller: AppCommandCaller | undefined): { args: unknown; reason: string } {
+  const consequence = cardConsequenceText(card.consequence);
+  const claimed = sanitizeAppCommandCaller(caller);
+  return {
+    args: { command: card.command, targets: cardTargets(card.targets), consequence },
+    reason: [
+      cardHeadline(card),
+      consequence,
+      cardOutsideMarker(claimed),
+      cardCallerClaims(claimed),
+      cardTargetsText(card.targets),
+    ].filter(Boolean).join(" "),
+  };
+}
+
+/** The boot approver, for the risky app-control commands: one host-built card, this time only. */
+export function buildAppCommandCardApprover(approve: AgentActionApprover | undefined): AppCommandCardApprover | undefined {
+  if (!approve) return undefined;
+  return ({ card, origin, caller, signal }) => {
+    const { args, reason } = appCommandCardRequest(card, caller);
+    return approve({ toolName: card.command, args, reason, trustOrigin: origin, ...(signal ? { abortSignal: signal } : {}) });
+  };
+}
+
 function buildExternalMutationApproverFromAgentAction(
   approve: AgentActionApprover | undefined,
 ): ExternalMutationApprover | undefined {
@@ -299,6 +434,8 @@ interface LocalApiStartInput {
   conversationCommandPort?: ConversationCommandPort;
   /** The desktop Settings pipeline for the app-control API; the headless host has none. */
   settings?: AppCommandSettingsPort;
+  /** The desktop cores behind the risky app-control rows, bound to this server's deps; the headless host has none. */
+  mutations?: (ipc: IpcDeps) => AppCommandMutationPort;
 }
 
 async function startLocalApiServerForBoot(
@@ -368,7 +505,15 @@ async function startLocalApiServerForBoot(
     const externalMutationApprover = buildExternalMutationApproverFromAgentAction(
       approveAgentAction,
     );
-    const api = createLocalApi({ ipc, conversationCommandPort, externalMutationApprover, ...(input.settings ? { settings: input.settings } : {}) });
+    const approve = buildAppCommandCardApprover(approveAgentAction);
+    const api = createLocalApi({
+      ipc,
+      conversationCommandPort,
+      externalMutationApprover,
+      ...(input.settings ? { settings: input.settings } : {}),
+      ...(input.mutations ? { mutations: input.mutations(ipc) } : {}),
+      ...(approve ? { approve } : {}),
+    });
 
     // Fresh per-boot bearer secret (64 hex chars). Never logged.
     secret = randomBytes(32).toString("hex");

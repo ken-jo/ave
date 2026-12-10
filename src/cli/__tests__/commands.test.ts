@@ -50,6 +50,17 @@ describe("parseCliArgs", () => {
     expect(parseCliArgs(["settings", "set", "appearance.mode", "\"dark\""])).toMatchObject({ args: { value: "dark" } });
   });
 
+  it("reads a list argument as a list and a flag without a value", () => {
+    expect(parseCliArgs(["conversation", "delete", "c1", "c2", "--with-schedules"])).toMatchObject({
+      kind: "run", args: { ids: ["c1", "c2"], "with-schedules": true },
+    });
+    expect(parseCliArgs(["conversation", "delete", "--with-schedules", "c1"])).toMatchObject({ args: { ids: ["c1"], "with-schedules": true } });
+    expect(parseCliArgs(["conversation", "delete", "c1"])).toMatchObject({ args: { ids: ["c1"] } });
+    expect(parseCliArgs(["conversation", "delete", "c1", "--with-schedules=maybe"])).toMatchObject({ kind: "usage-error" });
+    expect(parseCliArgs(["conversation", "delete"])).toMatchObject({ kind: "usage-error", message: "missing argument: ids" });
+    expect(cliHelp("ave", "conversation", "delete")).toContain("Usage: ave conversation delete [--with-schedules] <ids...>");
+  });
+
   it("keeps words after -- as positionals, even when they look like options", () => {
     expect(parseCliArgs(["conversation", "send", "--", "--json", "is", "literal"])).toMatchObject({
       kind: "run", args: { text: "--json is literal" }, json: false,

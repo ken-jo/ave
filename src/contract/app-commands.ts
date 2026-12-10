@@ -27,10 +27,13 @@ type AppCommandDomain = (typeof APP_COMMAND_DOMAINS)[number];
 
 type AppCommandClass = "read" | "write" | "send" | "approval" | "app-only";
 
-/** One declared argument. `rest` collects the remaining CLI words into one space-joined string. */
+/**
+ * One declared argument. `rest` collects the remaining CLI words: into one space-joined string, or into a list for
+ * `strings`. A `boolean` argument is a CLI flag that takes no value.
+ */
 export interface AppCommandArg {
   readonly name: string;
-  readonly type: "string" | "number" | "json";
+  readonly type: "string" | "strings" | "number" | "boolean" | "json";
   readonly required: boolean;
   readonly positional: boolean;
   readonly rest?: true;
@@ -57,6 +60,9 @@ export interface AppCommandSpec {
    */
   readonly waitSeconds?: number;
 }
+
+/** At most this many conversations in one delete: every one of them is named on the card. */
+export const MAX_DELETE_CONVERSATIONS = 50;
 
 const id = (summary: string): AppCommandArg => ({ name: "id", type: "string", required: true, positional: true, summary });
 const CONVERSATION_ID = "Conversation id (from `conversation list`).";
@@ -113,6 +119,20 @@ export const APP_COMMANDS = [
     id: "conversation.unarchive", domain: "conversation", verb: "unarchive", class: "write", uiAction: "conversation.unarchive",
     summary: "Restore an archived conversation.", args: [id(CONVERSATION_ID)], output: "`{ id, archived: false }`",
   },
+  {
+    id: "conversation.archive", domain: "conversation", verb: "archive", class: "approval", uiAction: "conversation.archive", waitSeconds: 330,
+    summary: "Archive a conversation. Ave asks the user with a card naming it.", args: [id(CONVERSATION_ID)],
+    output: "`{ id, archived: true, decisionId }`",
+  },
+  {
+    id: "conversation.delete", domain: "conversation", verb: "delete", class: "approval", uiAction: "conversation.delete", waitSeconds: 330,
+    summary: "Delete conversations for good. Ave asks the user with one card naming every one of them.",
+    args: [
+      { name: "with-schedules", type: "boolean", required: false, positional: false, summary: "Also delete the schedules linked to them (kept by default)." },
+      { name: "ids", type: "strings", required: true, positional: true, rest: true, summary: `1 to ${MAX_DELETE_CONVERSATIONS} distinct conversation ids (from \`conversation list\`).` },
+    ],
+    output: "`{ results: [{ id, ok, error? }], decisionId }`",
+  },
   ...([
     ["open", "conversation.open", "Open it from the sidebar in Ave."],
     ["open-split", "conversation.open-split", "Use Open in split from the conversation menu in Ave."],
@@ -157,6 +177,17 @@ export const APP_COMMANDS = [
   {
     id: "project.unarchive", domain: "project", verb: "unarchive", class: "write", uiAction: "project.unarchive",
     summary: "Restore an archived project.", args: [root(PROJECT_ROOT)], output: "`{ root, archived: false }`",
+  },
+  {
+    id: "project.archive", domain: "project", verb: "archive", class: "approval", uiAction: "project.archive", waitSeconds: 330,
+    summary: "Archive a project. Ave asks the user with a card naming it.", args: [root(PROJECT_ROOT)],
+    output: "`{ root, archived: true, decisionId }`",
+  },
+  {
+    id: "project.remove", domain: "project", verb: "remove", class: "approval", uiAction: "project.remove", waitSeconds: 330,
+    summary: "Remove a project from Ave (not the default one); files on disk stay. Ave asks the user with a card saying what it ends.",
+    args: [root(PROJECT_ROOT)],
+    output: "`{ root, removed: true, ended: { streamingSessions, pathGrants, routines, detachableSessions }, decisionId }`",
   },
   ...([
     ["add", "project.add", "Use Add project in Ave. Adding a folder widens what Ave may read, so only you can do it."],
@@ -211,6 +242,18 @@ export const APP_COMMANDS = [
     id: "plugin.enable", domain: "plugin", verb: "enable", class: "app-only",
     summary: "Not available through the API.", args: [], output: "Refused with `change-in-app`.",
     where: "Enable it in Settings › Plugins in Ave; enabling asks you to approve what the plugin may do.",
+  },
+  {
+    id: "plugin.disable", domain: "plugin", verb: "disable", class: "approval", waitSeconds: 330,
+    summary: "Turn off an installed plugin. Ave asks the user with a card naming it.",
+    args: [{ name: "id", type: "string", required: true, positional: true, summary: "Plugin id (from `plugin list`)." }],
+    output: "`{ id, enabled: false, decisionId }`",
+  },
+  {
+    id: "plugin.uninstall", domain: "plugin", verb: "uninstall", class: "approval", waitSeconds: 330,
+    summary: "Uninstall a plugin and remove its data. Ave asks the user with a card naming it.",
+    args: [{ name: "id", type: "string", required: true, positional: true, summary: "Plugin id (from `plugin list`)." }],
+    output: "`{ id, uninstalled: true, decisionId }`",
   },
   {
     id: "plugin.skills", domain: "plugin", verb: "skills", class: "read",
@@ -285,9 +328,12 @@ const CALLER_VIA = new Set(["cli", "mcp", "sdk"]);
 /** Typographic quotation marks: a claim shown inside quotes could use them to look as if its quotation had ended. */
 const QUOTE_LIKE = new Set(["\u201c", "\u201d", "\u201e", "\u201f", "\u00ab", "\u00bb", "\u2039", "\u203a", "\uff02", "\u2018", "\u2019", "\u201a", "\u201b"]);
 
-function claimText(value: unknown, max: number): string | undefined {
+/**
+ * One line of untrusted text for a card, or undefined when nothing usable remains: control and bidi characters are stripped
+ * so the text cannot reshape the card it appears on, typographic quotes are flattened, and the length is capped.
+ */
+export function sanitizeDisplayText(value: unknown, max: number): string | undefined {
   if (typeof value !== "string") return undefined;
-  // Strip control and bidi characters so a claim cannot reshape the card it appears on, and flatten typographic quotes.
   const text = Array.from(value, (char) => (isUnsafeDisplayChar(char.codePointAt(0) ?? 0) ? " " : QUOTE_LIKE.has(char) ? "'" : char))
     .join("").replace(/\s+/g, " ").trim();
   if (!text) return undefined;
@@ -307,8 +353,8 @@ function isUnsafeDisplayChar(code: number): boolean {
 export function sanitizeAppCommandCaller(raw: unknown): AppCommandCaller | undefined {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
   const body = raw as Record<string, unknown>;
-  const agent = claimText(body.claimedAgent, 40);
-  const title = claimText(body.claimedTitle, 120);
+  const agent = sanitizeDisplayText(body.claimedAgent, 40);
+  const title = sanitizeDisplayText(body.claimedTitle, 120);
   const via = typeof body.via === "string" && CALLER_VIA.has(body.via) ? body.via as AppCommandCaller["via"] : undefined;
   if (!agent && !title && !via) return undefined;
   return { ...(agent ? { claimedAgent: agent } : {}), ...(title ? { claimedTitle: title } : {}), ...(via ? { via } : {}) };

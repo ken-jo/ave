@@ -21,6 +21,7 @@ import type { ChatSessionBulkDeleteResult, ChatSessionDeleteResult, SessionListQ
 import type { ChatStreamEvent } from "../lib/chat-stream-state.js";
 import type { AvePreloadApi } from "../ui/renderer/types.js";
 import type { ConversationInputCommand, ConversationInputReply, ConversationInputState } from "../shared/conversation-input-command.js";
+import type { ChatSessionsDeletedEvent, WorkspaceRootRemovedEvent } from "../shared/app-control-events.js";
 
 /** Every per-conversation channel names its group; see docs/design/tiled-chat-groups.md. */
 /** Forward only exactly matching group labels and drop unlabelled frames; broadcasting would leak one tile's conversation into others. */
@@ -94,6 +95,16 @@ function buildSurfaceForChatGroup(chatGroupId: string) {
     const listener = () => handler();
     ipcRenderer.on(CHANNELS.chat.sessionsChanged, listener);
     return () => ipcRenderer.removeListener(CHANNELS.chat.sessionsChanged, listener);
+  },
+  onChatSessionsDeleted: (handler: (event: ChatSessionsDeletedEvent) => void) => {
+    const listener = (_event: unknown, payload: ChatSessionsDeletedEvent) => handler(payload);
+    ipcRenderer.on(CHANNELS.chat.sessionsDeleted, listener);
+    return () => ipcRenderer.removeListener(CHANNELS.chat.sessionsDeleted, listener);
+  },
+  onWorkspaceRootRemoved: (handler: (event: WorkspaceRootRemovedEvent) => void) => {
+    const listener = (_event: unknown, payload: WorkspaceRootRemovedEvent) => handler(payload);
+    ipcRenderer.on(CHANNELS.workspace.rootRemoved, listener);
+    return () => ipcRenderer.removeListener(CHANNELS.workspace.rootRemoved, listener);
   },
   chatGetHistory: async () =>
     ipcRenderer.invoke(CHANNELS.chat.getHistory, chatGroupId) as Promise<LiveChatHistoryReply>,

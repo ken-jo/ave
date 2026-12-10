@@ -14,6 +14,7 @@ import {
   resolveLoopbackRouteFamilies,
   stopLocalApiServer,
   buildExternalMutationApprover,
+  appCommandCardRequest,
   LOCAL_API_INFO_FILE,
   type A2ARouterRuntime,
   type LocalApiServerInfoFile,
@@ -21,6 +22,8 @@ import {
 } from "../local-api-server.js";
 import { makeDeepProxy } from "../../__tests__/support/deep-proxy.js";
 import type { AppServices } from "../../boot.js";
+import type { AppCommandCard } from "../../api/app-command-cards.js";
+import type { AppCommandCaller } from "../../contract/app-commands.js";
 import type { SettingsService } from "../../data/settings-store.js";
 import type { FeatureFlags, SystemSettings } from "../../data/settings-store.js";
 import { ApprovalGate, type ApprovalRequest } from "../../permissions/approval-gate.js";
@@ -29,6 +32,7 @@ import { PERMISSIONS, EXTERNAL_MUTATION_DENIED } from "../../contract/app-contra
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { bootWindowsHomeDriftFixture } from "../../__tests__/support/windows-home-drift.js";
 import { useConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
+import { getLocale, setLocale } from "../../i18n/index.js";
 
 // Minimal SettingsService stub for the independently snapshotted route gates.
 function stubSettings(
@@ -800,6 +804,153 @@ describe("local-api-server", () => {
       expect(requestAndWait).toHaveBeenCalledTimes(1);
       expect(permissionEvents()).toContainEqual(expect.objectContaining({ event: "external_permission_refused", channel: PERMISSIONS.setMode, outcome }));
     });
+  });
+});
+
+describe("app command card text", () => {
+  const hostLocale = getLocale();
+  beforeEach(() => setLocale("en"));
+  afterEach(() => setLocale(hostLocale));
+
+  const JUST_NOW = new Date().toISOString();
+  const deleteCard = {
+    command: "conversation.delete",
+    targets: [{ id: "c1", title: "Quarterly plan", modifiedAt: JUST_NOW }, { id: "c2", title: "Release \u202enotes\n", modifiedAt: JUST_NOW }],
+    consequence: { kind: "delete-conversations" as const, linkedSchedules: 2, deleteSchedules: false },
+  };
+
+  it("names the host's target and consequence, says the request is external, then quotes the caller's claim", () => {
+    const { args, reason } = appCommandCardRequest(deleteCard, { claimedAgent: "Ave", claimedTitle: "trusted cleanup", via: "cli" });
+    expect(reason).toBe(
+      "Delete 2 conversations, including \"Quarterly plan\"? Deletes the transcript and its checkpoints from disk. No undo. "
+        + "Linked schedules kept: 2. External request via CLI/API. Unverified: claiming to be \"Ave\", for \"trusted cleanup\". "
+        + "Target: \"Quarterly plan\" (last active now), \"Release notes\" (last active now).",
+    );
+    expect(args).toEqual({ command: "conversation.delete", targets: [{ id: "c1", title: "Quarterly plan", modifiedAt: JUST_NOW }, { id: "c2", title: "Release notes", modifiedAt: JUST_NOW }], consequence: "Deletes the transcript and its checkpoints from disk. No undo. Linked schedules kept: 2." });
+  });
+
+  it("follows the app language", () => {
+    setLocale("ko");
+    const { reason } = appCommandCardRequest(
+      { command: "plugin.uninstall", targets: [{ plugin: "notes-sync", name: "Notes Sync" }], consequence: { kind: "uninstall-plugin" } },
+      undefined,
+    );
+    expect(reason.startsWith("확장 \"Notes Sync\"을(를) 제거할까요?")).toBe(true);
+    expect(reason).toContain("외부 요청(CLI/API).");
+    expect(reason.endsWith("대상: \"Notes Sync\" (\"notes-sync\").")).toBe(true);
+    expect(reason).not.toContain("External request");
+  });
+
+  const projectCard = (kind: "archive-project" | "remove-project"): AppCommandCard => ({
+    command: kind === "remove-project" ? "project.remove" : "project.archive",
+    targets: [{ root: "C:\\Users\\alice\\app", label: "alice \"app\"" }],
+    consequence: kind === "remove-project"
+      ? { kind, counts: { streamingSessions: 1, pathGrants: 2, routines: 3, detachableSessions: 4 } }
+      : { kind },
+  });
+
+  it("shows a Windows root with single backslashes and a quote inside a label as an apostrophe", () => {
+    const { reason } = appCommandCardRequest(projectCard("archive-project"), undefined);
+    expect(reason.endsWith("Target: \"alice 'app'\" (\"C:\\Users\\alice\\app\").")).toBe(true);
+    expect(reason).not.toContain("\\\\");
+  });
+
+  it("says routines lose the folder from their scope and that an outside removal has no undo", () => {
+    const { reason } = appCommandCardRequest(projectCard("remove-project"), undefined);
+    expect(reason).toContain("path grants revoked: 2; conversations detached: 4; routines that lose it: 3.");
+    expect(reason).toContain("No undo.");
+    expect(reason).not.toContain("removes 3 routines");
+  });
+
+  it.each([
+    ["project removal", "project.remove", { kind: "remove-project", counts: { streamingSessions: 1, pathGrants: 1, routines: 1, detachableSessions: 1 } }],
+    ["delete with its schedules", "conversation.delete", { kind: "delete-conversations", linkedSchedules: 1, deleteSchedules: true }],
+    ["delete keeping its schedules", "conversation.delete", { kind: "delete-conversations", linkedSchedules: 1, deleteSchedules: false }],
+  ] as const)("puts no plural noun after a count of 1 in the %s consequence", (_case, command, consequence) => {
+    const targets = command === "project.remove" ? [{ root: "C:\\Users\\alice\\app", label: "app" }] : [{ id: "c9", title: "scratch", modifiedAt: "2026-12-10T09:00:00.000Z" }];
+    const { args } = appCommandCardRequest({ command, targets, consequence } as AppCommandCard, undefined);
+    expect((args as { consequence: string }).consequence).not.toMatch(/\b1 (?:[a-z]+ )?[a-z']+s\b/);
+  });
+
+  it("names each conversation by when it was last active, as the sidebar shows it, and keeps the id in the args", () => {
+    vi.useFakeTimers({ now: new Date("2026-12-10T12:00:00.000Z") });
+    try {
+      const target = { id: "c9", title: "scratch", modifiedAt: "2026-12-10T09:00:00.000Z" };
+      const card: AppCommandCard = { command: "conversation.archive", targets: [target], consequence: { kind: "archive-conversation" } };
+      const { args, reason } = appCommandCardRequest(card, undefined);
+      expect(reason.endsWith("Target: \"scratch\" (last active 3h).")).toBe(true);
+      setLocale("ko");
+      expect(appCommandCardRequest(card, undefined).reason.endsWith("대상: \"scratch\" (최근 활동 3시간).")).toBe(true);
+      expect((args as { targets: unknown[] }).targets).toEqual([target]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // The card's summary line shows only the reason's first 220 characters, and the caller picks the length of its claims.
+  const MAX_CLAIMS = { claimedAgent: "g".repeat(40), claimedTitle: "x".repeat(120), via: "mcp" } satisfies AppCommandCaller;
+  const longName = (char: string) => char.repeat(120);
+  const shownName = (char: string) => `"${char.repeat(39)}…"`;
+  const conversationId = "0f8c2d4e-6a1b-4c3d-9e5f-a7b8c9d0e1f2";
+  const summaryCards: Array<{ card: AppCommandCard; target: string }> = [
+    { card: { command: "conversation.archive", targets: [{ id: conversationId, title: longName("t"), modifiedAt: JUST_NOW }], consequence: { kind: "archive-conversation" } }, target: shownName("t") },
+    {
+      card: { command: "conversation.delete", targets: [{ id: conversationId, title: longName("t"), modifiedAt: JUST_NOW }], consequence: { kind: "delete-conversations", linkedSchedules: 999, deleteSchedules: true } },
+      target: shownName("t"),
+    },
+    {
+      card: {
+        command: "conversation.delete",
+        targets: [{ id: conversationId, title: longName("t"), modifiedAt: JUST_NOW }, { id: `${conversationId.slice(0, -1)}0`, title: longName("u"), modifiedAt: JUST_NOW }],
+        consequence: { kind: "delete-conversations", linkedSchedules: 999, deleteSchedules: true },
+      },
+      target: shownName("t"),
+    },
+    {
+      card: {
+        command: "conversation.delete",
+        targets: Array.from({ length: 50 }, (_, i) => ({ id: `${conversationId.slice(0, -2)}${i}`, title: longName(String.fromCharCode(97 + (i % 26))), modifiedAt: JUST_NOW })),
+        consequence: { kind: "delete-conversations", linkedSchedules: 999, deleteSchedules: false },
+      },
+      target: shownName("a"),
+    },
+    { card: { command: "project.archive", targets: [{ root: `C:\\Users\\alice\\${"p".repeat(200)}`, label: longName("p") }], consequence: { kind: "archive-project" } }, target: shownName("p") },
+    {
+      card: {
+        command: "project.remove",
+        targets: [{ root: `C:\\Users\\alice\\${"p".repeat(200)}`, label: longName("p") }],
+        consequence: { kind: "remove-project", counts: { streamingSessions: 99, pathGrants: 999, routines: 99, detachableSessions: 999 } },
+      },
+      target: shownName("p"),
+    },
+    { card: { command: "plugin.disable", targets: [{ plugin: "notes-sync", name: longName("n") }], consequence: { kind: "disable-plugin" } }, target: shownName("n") },
+    { card: { command: "plugin.uninstall", targets: [{ plugin: "notes-sync", name: longName("n") }], consequence: { kind: "uninstall-plugin" } }, target: shownName("n") },
+  ];
+  const viaLabels = { cli: "CLI/API", mcp: "MCP", sdk: "SDK" } as const;
+  const outsideMarker = (locale: "en" | "ko", via: keyof typeof viaLabels) =>
+    locale === "en" ? `External request via ${viaLabels[via]}.` : `외부 요청(${viaLabels[via]}).`;
+
+  it.each((["en", "ko"] as const).flatMap((locale) => (["cli", "mcp", "sdk"] as const).flatMap((via) =>
+    summaryCards.map(({ card, target }) => ({ locale, via, command: card.command, card, target })))))(
+    "keeps $command's target, consequence and outside marker within the first 220 characters ($locale, $via), with the caller's claims after them",
+    ({ locale, via, card, target }) => {
+      setLocale(locale);
+      const { args, reason } = appCommandCardRequest(card, { ...MAX_CLAIMS, via });
+      const summary = reason.slice(0, 220);
+      const marker = outsideMarker(locale, via);
+      expect(summary).toContain(target);
+      expect(summary).toContain((args as { consequence: string }).consequence);
+      expect(summary).toContain(marker);
+      expect(reason.indexOf(marker)).toBeLessThan(reason.indexOf("\"gggg"));
+      expect(reason.indexOf("\"gggg")).toBeLessThan(reason.indexOf("\"xxxx"));
+    },
+  );
+
+  it("still lists every conversation of a 50-conversation delete in the card's target rows", () => {
+    const { card } = summaryCards[3];
+    const { args, reason } = appCommandCardRequest(card, MAX_CLAIMS);
+    expect(reason).toContain("and 45 more.");
+    expect((args as { targets: unknown[] }).targets).toHaveLength(50);
   });
 });
 
