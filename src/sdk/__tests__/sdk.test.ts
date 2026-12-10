@@ -29,6 +29,17 @@ function fakeApi(impl: (req: AppCommandRequest) => AppCommandResult): {
   return { api, calls };
 }
 
+describe("AveClient — sendMessage takes text only", () => {
+  it("refuses attachments instead of dropping them, at compile time and at run time", async () => {
+    const { api, calls } = fakeApi(() => ({ ok: true, data: null }));
+    const client = createAveClient(api, "local-api");
+    // @ts-expect-error attachments are not part of `conversation send`.
+    const sending = client.sendMessage({ input: "with file", attachments: [{ path: "/tmp/a.png" }] });
+    await expect(sending).rejects.toThrow(/attachments/);
+    expect(calls).toEqual([]);
+  });
+});
+
 describe("AveClient — command routing + origin propagation", () => {
   it("runs each typed method as its command row with the bound origin", async () => {
     const { api, calls } = fakeApi(() => ({ ok: true, data: null }));

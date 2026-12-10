@@ -8,7 +8,6 @@
  */
 import type { AppCommandCaller } from "../contract/app-commands.js";
 import type { ExternalOrigin } from "../contract/trust-origin.js";
-import type { ExternalChatSendPayload } from "../shared/chat-origin.js";
 import type { AppCommandApi } from "../api/app-command-runner.js";
 import type {
   handleChatSessions,
@@ -62,8 +61,11 @@ export interface AveClient {
   run(command: string, args?: Record<string, unknown>): Promise<unknown>;
   /** List recent chat sessions (+ active session id). */
   listSessions(opts?: { limit?: number; before?: string; project?: string }): Promise<ListSessionsResult>;
-  /** Send one chat message to the active conversation and drive a streamed turn. */
-  sendMessage(payload: ExternalChatSendPayload): Promise<SendMessageResult>;
+  /**
+   * Send one text message to the active conversation and drive a streamed turn. Text only: `conversation send` takes no
+   * attachments, so the parameter has no field for them and passing one is a compile error rather than a silent drop.
+   */
+  sendMessage(payload: { readonly input: string }): Promise<SendMessageResult>;
   /** List installed plugin cards. */
   listPlugins(): Promise<ListPluginsResult>;
   /** Read the current permission mode. */
@@ -107,6 +109,8 @@ export function createAveClient(
       return (await run("conversation.list", opts)) as ListSessionsResult;
     },
     async sendMessage(payload) {
+      // A JavaScript caller can still pass more than the type allows: refuse rather than send the text without them.
+      if (Object.hasOwn(payload, "attachments")) throw new TypeError("ave-client: sendMessage takes text only; attachments are not supported");
       return (await run("conversation.send", { text: payload.input })) as SendMessageResult;
     },
     async listPlugins() {
