@@ -18,6 +18,7 @@ import {
   type ConversationSurfaceRuntime,
 } from "../engine/conversation-surface-runtime.js";
 import { createLocalApi, type ExternalMutationApprover } from "../api/local-api.js";
+import type { AppCommandSettingsPort } from "../api/app-command-runner.js";
 import type { AppCommandCaller } from "../contract/app-commands.js";
 import type { A2AHttpRouter } from "../api/a2a-router.js";
 import { A2A_PROTOCOL_VERSION } from "../shared/a2a-wire.js";
@@ -293,6 +294,8 @@ interface LocalApiStartInput {
   createA2ARouter?: A2ARouterFactory;
   log?: (message: string) => void;
   conversationCommandPort?: ConversationCommandPort;
+  /** The desktop Settings pipeline for the app-control API; the headless host has none. */
+  settings?: AppCommandSettingsPort;
 }
 
 async function startLocalApiServerForBoot(
@@ -362,7 +365,7 @@ async function startLocalApiServerForBoot(
     const externalMutationApprover = buildExternalMutationApproverFromAgentAction(
       approveAgentAction,
     );
-    const api = createLocalApi({ ipc, conversationCommandPort, externalMutationApprover });
+    const api = createLocalApi({ ipc, conversationCommandPort, externalMutationApprover, ...(input.settings ? { settings: input.settings } : {}) });
 
     // Fresh per-boot bearer secret (64 hex chars). Never logged.
     secret = randomBytes(32).toString("hex");

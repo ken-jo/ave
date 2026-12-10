@@ -6,7 +6,7 @@ import { desktopSecretEncryption } from "./main/desktop-secret-encryption.js";
 import { writeSync } from "node:fs";
 import { onLocaleChange } from "./i18n/index.js";
 import { registerIpcHandlers } from "./ipc-bridge.js";
-import { broadcastSettingsSnapshot } from "./ipc/domains/settings.js";
+import { applySettingsPatchFromMain, broadcastSettingsFromMain, broadcastSettingsSnapshot } from "./ipc/domains/settings.js";
 import { installHtmlPreviewPartitionBlock } from "./main/html-preview-partition.js";
 import { isAuthOwned } from "./main/auth-window-registry.js";
 import { syncNativeThemeSource } from "./main/window-chrome.js";
@@ -451,6 +451,7 @@ async function main() {
       getAppWindows,
       conversationCommandPort,
       conversationSurfaceRuntime,
+      settings: { applyPatch: applySettingsPatchFromMain, broadcast: broadcastSettingsFromMain },
       createA2ARouter: ({ approveAgentAction }) => {
         const project = services.conversationLoop.getSessionProjectContext();
         return createA2ALoopbackRuntime({

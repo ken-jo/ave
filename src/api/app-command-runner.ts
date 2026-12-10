@@ -21,6 +21,7 @@ import { broadcastToAppWindows } from "../ipc/window-fanout.js";
 import { t } from "../i18n/index.js";
 import type { SkillCatalogEntry } from "../main/skill-store.js";
 import { PermissionSettingsUnreadableError } from "../permissions/permission-settings-store.js";
+import { registeredWorkspaceRoots } from "../permissions/workspace-authorized-roots.js";
 import { projectRootEquals, projectRootKey } from "../shared/project-identity.js";
 import { isValidSessionId, SESSION_ID_NAMESPACE_KINDS } from "../shared/session-id.js";
 import { shortSessionId } from "../shared/session-lookup.js";
@@ -56,8 +57,20 @@ type RoutedSpec = Extract<(typeof APP_COMMANDS)[number], { class: "read" | "writ
 type RoutedId = RoutedSpec["id"];
 type CommandArgs = Readonly<Record<string, unknown>>;
 
+/**
+ * The desktop Settings pipeline, handed in by the desktop host. The runner must not import it: the headless host bundles
+ * this module and has no Electron. Without it, `settings set` is refused and project preference writes have no window to tell.
+ */
+export interface AppCommandSettingsPort {
+  /** Run a patch through the same pipeline as the Settings page. */
+  applyPatch(partial: unknown): Promise<unknown>;
+  /** Send the settings snapshot to every open window. */
+  broadcast(): Promise<void>;
+}
+
 interface RouteContext {
   ipc: IpcDeps;
+  settings?: AppCommandSettingsPort;
   channel(channel: string, args?: unknown): Promise<AppCommandResult>;
 }
 
@@ -107,11 +120,9 @@ function conversationText(history: SavedChatHistory, id: string): AppCommandResu
 
 /** Project rows as the sidebar shows them: registered roots plus the user's label, pin and archive preferences. */
 async function listProjects(ipc: IpcDeps): Promise<AppCommandResult> {
-  // Loaded on use: the workspace domain pulls in Electron, and the CLI reaches this module through local-api-server.
-  const { computeRoots } = await import("../ipc/domains/workspace.js");
-  let roots: ReturnType<typeof computeRoots>;
+  let roots: ReturnType<typeof registeredWorkspaceRoots>;
   try {
-    roots = computeRoots();
+    roots = registeredWorkspaceRoots();
   } catch (error) {
     if (error instanceof PermissionSettingsUnreadableError) return { ok: false, error: "settings-unreadable" };
     throw error;
@@ -194,11 +205,14 @@ type ProjectPreference = { pinned: boolean } | { archived: false } | { label: st
  * Change one project preference in main, as one read-modify-write with no await in between, and broadcast the
  * settings snapshot so open windows (and their project menus) pick it up. The root must be a registered project.
  */
-async function setProjectPreference(ipc: IpcDeps, requested: string, change: ProjectPreference): Promise<AppCommandResult> {
-  const { computeRoots } = await import("../ipc/domains/workspace.js");
-  let roots: ReturnType<typeof computeRoots>;
+async function setProjectPreference(
+  { ipc, settings }: RouteContext,
+  requested: string,
+  change: ProjectPreference,
+): Promise<AppCommandResult> {
+  let roots: ReturnType<typeof registeredWorkspaceRoots>;
   try {
-    roots = computeRoots();
+    roots = registeredWorkspaceRoots();
   } catch (error) {
     if (error instanceof PermissionSettingsUnreadableError) return { ok: false, error: "settings-unreadable" };
     throw error;
@@ -228,8 +242,8 @@ async function setProjectPreference(ipc: IpcDeps, requested: string, change: Pro
   // Only the changed field goes in the patch: the store merges `system` field by field, and a whole-object patch would
   // re-write every other system setting (the local API switch among them) from this snapshot.
   await ipc.settingsService.patch({ system: patch } as unknown as Parameters<IpcDeps["settingsService"]["patch"]>[0]);
-  const { broadcastSettingsSnapshot } = await import("../ipc/domains/settings.js");
-  await broadcastSettingsSnapshot(ipc);
+  // Headless has no settings port and no windows to tell.
+  await settings?.broadcast();
   return { ok: true, data };
 }
 
@@ -255,13 +269,15 @@ function readSettings(ipc: IpcDeps, key: string | undefined): AppCommandResult {
  * section and field, so nothing else the caller sends can ride along, and the value is checked against the key's own rule
  * because the shared pipeline does not type-check every leaf.
  */
-async function writeSetting(ipc: IpcDeps, key: string, value: unknown): Promise<AppCommandResult> {
+async function writeSetting({ ipc, settings }: RouteContext, key: string, value: unknown): Promise<AppCommandResult> {
   const entry = findAppSettingKey(key);
   if (!entry) return { ok: false, error: APP_COMMAND_CHANGE_IN_APP, where: OTHER_SETTINGS_WHERE };
   if (!entry.valid) return { ok: false, error: APP_COMMAND_CHANGE_IN_APP, ...(entry.where ? { where: entry.where } : {}) };
   if (!entry.valid(value)) return { ok: false, error: APP_COMMAND_INVALID_ARGS, message: `${key} must be ${entry.values}` };
-  const { applySettingsPatchFromMain } = await import("../ipc/domains/settings.js");
-  const result = await applySettingsPatchFromMain({ [entry.section]: { [entry.field]: value } });
+  if (!settings) {
+    return { ok: false, error: "unavailable", message: "Settings can be changed from outside only while Ave runs with its window." };
+  }
+  const result = await settings.applyPatch({ [entry.section]: { [entry.field]: value } });
   if (typeof result === "object" && result !== null && (result as { ok?: unknown }).ok === false) {
     const refusal = result as { error?: unknown; message?: unknown };
     return {
@@ -298,10 +314,10 @@ const ROUTES: Record<RoutedId, Route> = {
   "conversation.pin": async (args, { ipc }) => pinConversation(ipc, args.id as string, true),
   "conversation.unpin": async (args, { ipc }) => pinConversation(ipc, args.id as string, false),
   "project.list": (_args, { ipc }) => listProjects(ipc),
-  "project.pin": (args, { ipc }) => setProjectPreference(ipc, args.root as string, { pinned: true }),
-  "project.unpin": (args, { ipc }) => setProjectPreference(ipc, args.root as string, { pinned: false }),
-  "project.unarchive": (args, { ipc }) => setProjectPreference(ipc, args.root as string, { archived: false }),
-  "project.edit": (args, { ipc }) => setProjectPreference(ipc, args.root as string, { label: args.label as string }),
+  "project.pin": (args, context) => setProjectPreference(context, args.root as string, { pinned: true }),
+  "project.unpin": (args, context) => setProjectPreference(context, args.root as string, { pinned: false }),
+  "project.unarchive": (args, context) => setProjectPreference(context, args.root as string, { archived: false }),
+  "project.edit": (args, context) => setProjectPreference(context, args.root as string, { label: args.label as string }),
   "settings.keys": async () => ({
     ok: true,
     data: {
@@ -310,7 +326,7 @@ const ROUTES: Record<RoutedId, Route> = {
     },
   }),
   "settings.get": async (args, { ipc }) => readSettings(ipc, args.key as string | undefined),
-  "settings.set": (args, { ipc }) => writeSetting(ipc, args.key as string, args.value),
+  "settings.set": (args, context) => writeSetting(context, args.key as string, args.value),
   "permission.mode": (_args, { channel }) => channel(PERMISSIONS.getMode),
   "permission.set-mode": (args, { channel }) => channel(PERMISSIONS.setMode, { mode: args.mode }),
   "plugin.list": (_args, { channel }) => channel(CHANNELS.plugins.cards),
@@ -331,6 +347,7 @@ function fromChannelResult(result: LocalApiResult): AppCommandResult {
 
 export function createAppCommandRunner(deps: {
   ipc: IpcDeps;
+  settings?: AppCommandSettingsPort;
   dispatchChannel: (req: LocalApiRequest, context: ChannelDispatchContext) => Promise<LocalApiResult>;
 }): AppCommandApi["run"] {
   return async ({ command, args, origin, caller, signal }) => {
@@ -344,6 +361,7 @@ export function createAppCommandRunner(deps: {
     const route = ROUTES[spec.id as RoutedId];
     const context: RouteContext = {
       ipc: deps.ipc,
+      ...(deps.settings ? { settings: deps.settings } : {}),
       channel: async (channel, channelArgs) => fromChannelResult(
         await deps.dispatchChannel({ channel, args: channelArgs, origin }, { caller, signal }),
       ),

@@ -162,6 +162,7 @@ describe("IPC domain runtime named-export lock", () => {
         ],
         "settings": [
           "applySettingsPatchFromMain",
+          "broadcastSettingsFromMain",
           "broadcastSettingsSnapshot",
           "mutateMarketplaceProviderPresets",
           "registerSettingsHandlers",

@@ -375,6 +375,7 @@ export interface SettingsHandlerHooks {
 /** Registers the settings IPC handlers. Returns the disposer for the subscription auto-verify listener, the one registration
  * here that outlives ipcMain's handler table. */
 let settingsPatchApplier: ((partial: unknown) => Promise<unknown>) | undefined;
+let settingsBroadcaster: (() => Promise<void>) | undefined;
 
 /**
  * Apply a settings patch through the same pipeline as the renderer's `settings.update`, for main-side callers (the app-control
@@ -384,6 +385,12 @@ let settingsPatchApplier: ((partial: unknown) => Promise<unknown>) | undefined;
 export async function applySettingsPatchFromMain(partial: unknown): Promise<unknown> {
   if (!settingsPatchApplier) throw new Error("settings handlers are not registered");
   return settingsPatchApplier(partial);
+}
+
+/** Send the settings snapshot to every window, for main-side writers that change settings without the pipeline. */
+export async function broadcastSettingsFromMain(): Promise<void> {
+  if (!settingsBroadcaster) throw new Error("settings handlers are not registered");
+  await settingsBroadcaster();
 }
 
 export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerHooks): () => void {
@@ -977,6 +984,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     return applySettingsPatch(e.sender, partial);
   });
   settingsPatchApplier = (partial) => applySettingsPatch(null, partial);
+  settingsBroadcaster = () => broadcastSettingsSnapshot(deps);
 
   ipcMain.handle(CHANNELS.settings.setApiKey, async (e, vendor: string, apiKey: string) => {
     if (!admitHostRendererSender(e, CHANNELS.settings.setApiKey)) return UNAUTHORIZED_FRAME;
@@ -1405,6 +1413,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
 
   return () => {
     settingsPatchApplier = undefined;
+    settingsBroadcaster = undefined;
     stopStatusChangedListener();
   };
 }

@@ -10,16 +10,15 @@ import { createLocalApi, type ExternalMutationApprover } from "../local-api.js";
 import type { ConversationCommandPort } from "../../main/conversation-command-port.js";
 import type { IpcDeps } from "../../ipc/types.js";
 import { CHANNELS, PERMISSIONS } from "../../contract/app-contract.js";
-import { computeRoots } from "../../ipc/domains/workspace.js";
+import { registeredWorkspaceRoots } from "../../permissions/workspace-authorized-roots.js";
 import { projectRootKey } from "../../shared/project-identity.js";
 import { APP_SETTING_KEYS } from "../../contract/app-commands.js";
 import { containsSecuritySettings } from "../../shared/security-settings.js";
 
-const { broadcastSettingsSnapshot, applySettingsPatchFromMain } = vi.hoisted(() => ({
-  broadcastSettingsSnapshot: vi.fn(async () => undefined),
-  applySettingsPatchFromMain: vi.fn(async (_partial: unknown): Promise<unknown> => ({})),
-}));
-vi.mock("../../ipc/domains/settings.js", () => ({ broadcastSettingsSnapshot, applySettingsPatchFromMain }));
+const broadcastSettingsSnapshot = vi.fn(async () => undefined);
+const applySettingsPatchFromMain = vi.fn(async (_partial: unknown): Promise<unknown> => ({}));
+/** The desktop Settings pipeline, as main.ts hands it to the local API. */
+const settingsPort = { applyPatch: applySettingsPatchFromMain, broadcast: broadcastSettingsSnapshot };
 
 const temporaryDirectories = createTmpDirTracker();
 
@@ -117,7 +116,7 @@ describe("app command runner — reads", () => {
 
 describe("app command runner — project and skill reads", () => {
   it("lists registered roots with the sidebar's label, pin and archive state", async () => {
-    const [defaultRoot] = computeRoots();
+    const [defaultRoot] = registeredWorkspaceRoots();
     const key = projectRootKey(defaultRoot.path) as string;
     const system = { projectLabels: { [key]: "Home base" }, pinnedProjectRoots: [defaultRoot.path], archivedProjectRoots: [] };
     const api = createLocalApi({ ipc: makeIpc({ settingsService: { get: (name: string) => (name === "system" ? system : undefined) } }), conversationCommandPort });
@@ -248,10 +247,10 @@ describe("app command runner — project preference writes", () => {
   }
 
   it("pins, labels and unarchives a registered root, patching only that field and broadcasting", async () => {
-    const [{ path }] = computeRoots();
+    const [{ path }] = registeredWorkspaceRoots();
     const key = projectRootKey(path) as string;
     const { ipc, patch, read } = projectIpc({ pinnedProjectRoots: [], archivedProjectRoots: [path], projectLabels: { other: "Keep" }, localApiServer: true });
-    const api = createLocalApi({ ipc, conversationCommandPort });
+    const api = createLocalApi({ ipc, conversationCommandPort, settings: settingsPort });
 
     expect(await api.run({ command: "project.pin", args: { root: path }, origin: "cli" })).toEqual({ ok: true, data: { root: path, pinned: true } });
     expect(await api.run({ command: "project.edit", args: { root: path, label: "  Home  " }, origin: "cli" })).toEqual({ ok: true, data: { root: path, label: "Home" } });
@@ -275,7 +274,7 @@ describe("app command runner — project preference writes", () => {
 
   it("refuses a folder that is not a registered project", async () => {
     const { ipc, patch } = projectIpc({});
-    const api = createLocalApi({ ipc, conversationCommandPort });
+    const api = createLocalApi({ ipc, conversationCommandPort, settings: settingsPort });
     expect(await api.run({ command: "project.pin", args: { root: "/definitely/not/a/project" }, origin: "cli" })).toEqual({ ok: false, error: "not-found" });
     expect(patch).not.toHaveBeenCalled();
   });
@@ -301,7 +300,7 @@ describe("app command runner — settings", () => {
   }
 
   it("lists readable and writable keys; the model and provider are readable only", async () => {
-    const api = createLocalApi({ ipc: settingsIpc(), conversationCommandPort });
+    const api = createLocalApi({ ipc: settingsIpc(), conversationCommandPort, settings: settingsPort });
     const result = await api.run({ command: "settings.keys", origin: "cli" });
     const data = (result as { data: { readable: string[]; writable: string[] } }).data;
     expect(data.readable).toEqual(expect.arrayContaining(["appearance.mode", "llm.model", "features.automaticSkillMemory"]));
@@ -319,7 +318,7 @@ describe("app command runner — settings", () => {
   });
 
   it("reads one key or all readable keys, and nothing else", async () => {
-    const api = createLocalApi({ ipc: settingsIpc(), conversationCommandPort });
+    const api = createLocalApi({ ipc: settingsIpc(), conversationCommandPort, settings: settingsPort });
     expect(await api.run({ command: "settings.get", args: { key: "llm.model" }, origin: "cli" }))
       .toEqual({ ok: true, data: { settings: { "llm.model": "claude-x" } } });
     const all = await api.run({ command: "settings.get", origin: "cli" });
@@ -330,7 +329,7 @@ describe("app command runner — settings", () => {
   });
 
   it("writes one leaf through the Settings pipeline and returns the stored value", async () => {
-    const api = createLocalApi({ ipc: settingsIpc(), conversationCommandPort });
+    const api = createLocalApi({ ipc: settingsIpc(), conversationCommandPort, settings: settingsPort });
     expect(await api.run({ command: "settings.set", args: { key: "appearance.mode", value: "dark" }, origin: "cli" }))
       .toEqual({ ok: true, data: { key: "appearance.mode", value: "dark" } });
     expect(await api.run({ command: "settings.set", args: { key: "features.automaticSkillMemory", value: false }, origin: "cli" }))
@@ -342,7 +341,7 @@ describe("app command runner — settings", () => {
   });
 
   it("refuses bad values, read-only keys and unlisted keys without writing", async () => {
-    const api = createLocalApi({ ipc: settingsIpc(), conversationCommandPort });
+    const api = createLocalApi({ ipc: settingsIpc(), conversationCommandPort, settings: settingsPort });
     expect(await api.run({ command: "settings.set", args: { key: "appearance.zoomLevel", value: 99 }, origin: "cli" }))
       .toEqual({ ok: false, error: "invalid-args", message: "appearance.zoomLevel must be an integer from -8 to 8" });
     expect(await api.run({ command: "settings.set", args: { key: "appearance.mode", value: { mode: "dark", extra: 1 } }, origin: "cli" }))
@@ -356,8 +355,16 @@ describe("app command runner — settings", () => {
     expect(applySettingsPatchFromMain).not.toHaveBeenCalled();
   });
 
-  it("passes the Settings pipeline's own refusal through", async () => {
+  it("refuses settings writes on the headless host, which has no Settings pipeline", async () => {
     const api = createLocalApi({ ipc: settingsIpc(), conversationCommandPort });
+    expect(await api.run({ command: "settings.set", args: { key: "appearance.mode", value: "dark" }, origin: "cli" }))
+      .toMatchObject({ ok: false, error: "unavailable" });
+    expect(await api.run({ command: "settings.get", args: { key: "appearance.mode" }, origin: "cli" }))
+      .toEqual({ ok: true, data: { settings: { "appearance.mode": "system" } } });
+  });
+
+  it("passes the Settings pipeline's own refusal through", async () => {
+    const api = createLocalApi({ ipc: settingsIpc(), conversationCommandPort, settings: settingsPort });
     applySettingsPatchFromMain.mockResolvedValueOnce({ ok: false, error: "invalid-input" });
     expect(await api.run({ command: "settings.set", args: { key: "appearance.language", value: "ko" }, origin: "cli" }))
       .toEqual({ ok: false, error: "invalid-input" });

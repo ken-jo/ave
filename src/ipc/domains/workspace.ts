@@ -22,18 +22,15 @@ import {
 } from "../../permissions/permission-settings-store.js";
 import {
   buildRuntimeAllowedDirectories,
-  sanitizeRuntimeAllowedDirectories,
   validateDirectoryAddition,
 } from "../../permissions/allowed-directories.js";
 import {
   canonicalizePathForMatch,
   caseFoldForMatch,
-  foldCanonicalPathSeparators,
-  resolvePathForPolicy,
   createSensitivePathCheck,
   allowKeyMaterialInspectionUnder,
 } from "../../permissions/sensitive-paths.js";
-import { listAuthorizedWorkspaceRoots } from "../../permissions/workspace-authorized-roots.js";
+import { listAuthorizedWorkspaceRoots, registeredWorkspaceRoots, workspaceRootMatchKey } from "../../permissions/workspace-authorized-roots.js";
 import { getDefaultWorkspaceRoot } from "../../main/default-workspace-root.js";
 import {
   reconcileWorkspaceRoots,
@@ -268,9 +265,6 @@ function matchKey(path: string): string {
   return caseFoldForMatch(canonicalizePathForMatch(path));
 }
 
-function admittedMatchKey(path: string): string {
-  return process.platform === "win32" ? caseFoldForMatch(foldCanonicalPathSeparators(path)) : matchKey(path);
-}
 
 /** Containment between two match keys, which use "/" on every platform (`foldCanonicalPathSeparators`). */
 function keyWithin(rootKey: string, key: string): boolean {
@@ -281,17 +275,17 @@ function keyWithin(rootKey: string, key: string): boolean {
 function registeredRoot(projectRoot: string): WorkspaceRoot | null {
   return withLocalityDecision(() => {
     const key = matchKey(projectRoot);
-    return computeRoots().find((root) => admittedMatchKey(root.path) === key) ?? null;
+    return computeRoots().find((root) => workspaceRootMatchKey(root.path) === key) ?? null;
   });
 }
 
 /** The innermost registered root containing `dir`; links in a folder outside every root count as outside. */
 function containingRoot(dir: string, roots?: readonly WorkspaceRoot[]): { key: string; path: string } | null {
   return withLocalityDecision(() => {
-    const dirKey = admittedMatchKey(dir);
+    const dirKey = workspaceRootMatchKey(dir);
     let best: { key: string; path: string } | null = null;
     for (const root of roots ?? computeRoots()) {
-      const key = admittedMatchKey(root.path);
+      const key = workspaceRootMatchKey(root.path);
       if (keyWithin(key, dirKey) && (best === null || key.length > best.key.length)) best = { key, path: root.path };
     }
     return best;
@@ -394,24 +388,8 @@ function listDirFailure(err: unknown): "permission-denied" | "not-found" | "read
   return "read-failed";
 }
 
-/** The registered project roots (default first), read without reconciling: `listRoots` may remove stale roots, this never does. */
-export function computeRoots(): WorkspaceRoot[] {
-  return withLocalityDecision(() => {
-    const defaultRoot = getDefaultWorkspaceRoot();
-    const additional = readPermissionSettings().permissions.additionalDirectories;
-    const canonicalAdds = sanitizeRuntimeAllowedDirectories(additional);
-    const seen = new Set<string>([admittedMatchKey(defaultRoot)]);
-    const roots: WorkspaceRoot[] = [{ path: defaultRoot, isDefault: true }];
-    for (const dir of canonicalAdds) {
-      const key = admittedMatchKey(dir);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      const path = process.platform !== "win32" ? resolvePathForPolicy(dir)
-        : isWindowsNetworkOrDevicePath(dir) ? dir : resolvePath(dir).replace(/^[a-z]:/u, (drive) => drive.toUpperCase());
-      roots.push({ path, isDefault: false });
-    }
-    return roots;
-  });
+function computeRoots(): WorkspaceRoot[] {
+  return registeredWorkspaceRoots();
 }
 
 export function registerWorkspaceHandlers(
@@ -1219,7 +1197,7 @@ export function registerWorkspaceHandlers(
         const canonicalRoot = (value: string) => canonicalizePathForMatch(resolvePath(value));
         const targetKey = caseFoldForMatch(canonicalRoot(rawPath));
         const defaultRoot = getDefaultWorkspaceRoot();
-        const defaultKey = process.platform === "win32" ? admittedMatchKey(defaultRoot) : caseFoldForMatch(canonicalRoot(defaultRoot));
+        const defaultKey = process.platform === "win32" ? workspaceRootMatchKey(defaultRoot) : caseFoldForMatch(canonicalRoot(defaultRoot));
         if (targetKey === defaultKey) return { ok: false, error: "cannot-remove-default" } as const;
         const active = readPermissionSettings().permissions.additionalDirectories;
         let admittedPath: string | undefined;
@@ -1384,7 +1362,7 @@ export function registerWorkspaceHandlers(
         // The root is re-read each time: removing it between the click and the hand-off withdraws the authority.
         const current = registeredRoot(rootPath);
         if (!current) return "root-not-registered";
-        return keyWithin(admittedMatchKey(current.path), admittedMatchKey(real)) ? null : "outside-project";
+        return keyWithin(workspaceRootMatchKey(current.path), workspaceRootMatchKey(real)) ? null : "outside-project";
       },
     };
   }

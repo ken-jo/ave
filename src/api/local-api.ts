@@ -14,7 +14,7 @@ import {
 import { isExternalOrigin, type ExternalOrigin } from "../contract/trust-origin.js";
 import type { IpcDeps } from "../ipc/types.js";
 import type { AppCommandCaller } from "../contract/app-commands.js";
-import { createAppCommandRunner, type AppCommandApi } from "./app-command-runner.js";
+import { createAppCommandRunner, type AppCommandApi, type AppCommandSettingsPort } from "./app-command-runner.js";
 import type { AgentActionApprovalFailure, AgentActionApprovalResult } from "../permissions/agent-action-approver.js";
 import {
   LOOPBACK_CONVERSATION_ACTOR,
@@ -71,6 +71,8 @@ export interface LocalApiDeps {
   conversationCommandPort: ConversationCommandPort;
   // Without an approver, reject every gesture-gated channel; with one, only allowlisted mutations may prompt.
   externalMutationApprover?: ExternalMutationApprover;
+  /** The desktop Settings pipeline; absent on the headless host. */
+  settings?: AppCommandSettingsPort;
 }
 
 interface LocalApi<E extends string = LocalApiErrorCode> {
@@ -190,6 +192,6 @@ export function createLocalApi(deps: LocalApiDeps): LocalAppApi {
     }
   }
 
-  const run = createAppCommandRunner({ ipc, dispatchChannel: dispatch });
+  const run = createAppCommandRunner({ ipc, dispatchChannel: dispatch, ...(deps.settings ? { settings: deps.settings } : {}) });
   return { dispatch: (req) => dispatch(req), run };
 }
