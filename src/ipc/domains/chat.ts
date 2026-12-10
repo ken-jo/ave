@@ -1981,6 +1981,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
       const { endSessionScopedPermissions } = await import("../../permissions/session-scope-end.js");
       endSessionScopedPermissions(sessionId, conversationLoop.permissionManager);
       if (holder) {
+        holder.loop.discardDeletedSession(sessionId);
         holder.inputQueue?.retire();
         holder.inputQueue = undefined;
       }

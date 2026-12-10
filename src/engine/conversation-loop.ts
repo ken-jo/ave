@@ -743,6 +743,11 @@ export class ConversationLoop {
     return this.history;
   }
 
+  /** The held conversation was deleted: drop its transcript so leaving it writes nothing back. */
+  discardDeletedSession(sessionId: string): void {
+    if (this.sessionId === sessionId) this.history.clear();
+  }
+
   /** Clear runtime session activations when discarding a loop without a session reset. */
   cleanupSession(lease?: SessionTransitionLease): Promise<void> {
     const cleanup = async (ownedLease: SessionTransitionLease): Promise<void> => {

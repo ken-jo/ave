@@ -19,6 +19,7 @@ import {
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
 import { InMemorySpanExporter, SimpleSpanProcessor, TracerProvider } from "@opentelemetry/sdk-trace";
 import { SessionRepository } from "../../memory/session-repository.js";
+import { WindowsSessionRepository } from "../../memory/session-repository-win32.js";
 import { loadHookRuntimePolicy, type HookRuntimePolicy } from "../../hooks/hook-source-policy.js";
 import { listHookTrustState } from "../../hooks/hook-trust-commands.js";
 import * as windowsPathFacts from "../../shared/windows-path-facts.js";
@@ -86,6 +87,39 @@ describe("ConversationLoop.resetAndResume", () => {
 
       expect(statSync(olderPath).mtimeMs).toBe(olderTime.getTime());
       expect(sessions.listSessions().map(({ id }) => id)).toEqual(before);
+    } finally {
+      sessions.closeSearchIndex();
+      await cleanupTmpDir(dir);
+    }
+  });
+
+  it.each([["base", SessionRepository], ["Windows", WindowsSessionRepository]] as const)("does not write a deleted open conversation back when the window moves on (%s repository)", async (_name, Repository) => {
+    const dir = mkdtempSync(join(tmpdir(), "ave-session-deleted-open-"));
+    const sessions = new Repository({ aveDir: dir });
+    const openId = "cccccccc-1111-2222-3333-444444444444";
+    const messages: GenericMessage[] = [{ role: "user", content: "Open conversation", meta: { messageId: "row-open" } }];
+    try {
+      await sessions.saveSession(openId, messages);
+      const memoryManager = { ...resumeMemory(), sessions } as ConversationLoopDeps["memoryManager"];
+      const loop = new ConversationLoop(resumeDeps({ memoryManager }));
+      expect(await loop.loadSession(openId)).toBe(true);
+      // The host clears the deletion marker once no schedule refers to the conversation.
+      sessions.setSessionDeletingHandler(async (sessionId, removeArtifacts) => {
+        try {
+          await removeArtifacts();
+        } finally {
+          sessions.pruneSessionDeletionMarkers(new Set(), sessionId);
+        }
+      });
+      await sessions.deleteSession(openId);
+      loop.discardDeletedSession(openId);
+      const save = vi.spyOn(sessions, "saveSession");
+
+      await loop.newConversation("main");
+      await Promise.allSettled(save.mock.results.map(({ value }) => value));
+
+      expect(existsSync(join(dir, "sessions", `${openId}.jsonl`))).toBe(false);
+      expect(sessions.listSessions().map(({ id }) => id)).not.toContain(openId);
     } finally {
       sessions.closeSearchIndex();
       await cleanupTmpDir(dir);

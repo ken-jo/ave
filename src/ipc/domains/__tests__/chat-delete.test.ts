@@ -71,6 +71,7 @@ describe("ave:chat:sessionDelete", () => {
         hasActiveTurn: () => false,
         abortCurrentTurn: vi.fn(),
         getHistory: () => ({ length: 0, getMessages: () => [] }),
+        discardDeletedSession: vi.fn(),
       },
       conversationSurfaceRuntime: surface,
       settingsService: { get: vi.fn((key?: string) => (key === "llm" ? fakeLlmSettings() : {})), patch: vi.fn(async () => undefined) },
