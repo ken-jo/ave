@@ -32,6 +32,19 @@ describe("app API docs", () => {
     expect(unreachable.stderr).toContain(place);
   });
 
+  it("tells an MCP client how to run ave mcp, name its tools, read the docs and wait on a card", () => {
+    const guide = read(`${APP_API_DOCS_DIR}/guide.md`);
+    const section = guide.slice(guide.indexOf("## MCP server"), guide.indexOf("## Topics"));
+    expect(section).toContain("`ave mcp`");
+    expect(section).toContain("`ave mcp --read-only`");
+    expect(section).toContain("`conversation_list`");
+    expect(section).toContain("`ave://guide`");
+    expect(section).toContain("`ave://skills/<topic>`");
+    expect(section).toMatch(/progress/);
+    expect(section).toMatch(/60-second/);
+    expect(section).toContain("Cancelling the call, or closing the client, withdraws the card.");
+  });
+
   it("names every Settings tab by the label the app shows", () => {
     const tabs = new Set(Object.values(SETTINGS_TAB_LABEL_KEYS).map((key) => en[key as keyof typeof en]));
     for (const { path, text } of docs) {
