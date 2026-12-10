@@ -208,7 +208,7 @@ export async function resolveProjectRemove(
     ok: true,
     target: {
       card: { command: "project.remove", targets: [projectTarget(row)], consequence: { kind: "remove-project", counts: preview.counts } },
-      fingerprint: canonicalStringify({ key: row.key, counts: preview.counts }),
+      fingerprint: canonicalStringify({ key: row.key, label: projectTarget(row).label, counts: preview.counts }),
       plan: { root: row.root, counts: preview.counts },
     },
   };

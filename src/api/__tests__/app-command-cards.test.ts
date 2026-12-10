@@ -97,6 +97,16 @@ describe("app command cards — projects", () => {
     state.counts.routines = 4;
     expect(fingerprintOf(await resolveProjectRemove(ipc, port, root))).not.toBe(fingerprintOf(before));
   });
+
+  it("re-fingerprints a removal when the label the card shows changes", async () => {
+    const root = await registerExtraRoot(home);
+    const { state, ipc, port } = cardHost();
+    const before = await resolveProjectRemove(ipc, port, root);
+    state.system.projectLabels[projectRootKey(root) as string] = "Renamed elsewhere";
+    const after = await resolveProjectRemove(ipc, port, root);
+    expect(after).toMatchObject({ ok: true, target: { card: { targets: [{ root, label: "Renamed elsewhere" }] } } });
+    expect(fingerprintOf(after)).not.toBe(fingerprintOf(before));
+  });
 });
 
 describe("app command cards — plugins", () => {
