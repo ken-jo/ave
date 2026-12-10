@@ -121,6 +121,8 @@ export async function runStreamedTurn(
   if (options.abortSignal?.aborted) {
     throw new Error("turn-cancelled-before-start");
   }
+  // Refuse before the input row is announced; ConversationLoop.runTurn refuses again for direct callers.
+  if (conversationLoop.holdsDeletedSession?.()) throw new Error("session-changed");
   const send = (event: PlatformConversationEvent) => sink(event);
   // Staged envelopes carry provenance, not authority; send and replay must bind them to a host-minted origin.
   const claimedKind = stagedOriginForInput(options.inputOrigin);
