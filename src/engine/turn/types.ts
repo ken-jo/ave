@@ -189,6 +189,9 @@ export interface RunTurnOptions {
   initialGuidanceDisplayText?: string;
   // Stamp the row actually holding child reports so reload cannot misattribute them to the user.
   subAgentReport?: { title?: string };
+  /** Caller-chosen id for the turn's host-injected input row (initial guidance or an agent message), so the caller can
+   * ask afterwards whether the row stayed: committed, or kept by a failed turn that sent it. */
+  hostInjectionId?: string;
   a2aCausalContext?: A2AAgentCausalContext;
   inputOrigin: ChatInputOrigin;
   /** Required with `inputOrigin: "user-keyboard"` and spent by the turn; nothing else makes a turn the user's own. */

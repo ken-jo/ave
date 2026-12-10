@@ -372,6 +372,11 @@ export class ConversationLoop {
     }
   }
 
+  /** Whether history holds the host-injected row with this id: committed, or kept by a failed turn that sent it. */
+  holdsHostInjection(hostInjectionId: string): boolean {
+    return this.history.getMessages().some((message) => message.meta?.hostInjectionId === hostInjectionId);
+  }
+
   hasActiveTurn(): boolean {
     return this.currentAbortController !== null;
   }

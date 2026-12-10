@@ -926,7 +926,7 @@ describe("ConversationLoop guidance queue + boundary inject", () => {
     expect(loop.guidanceQueue).toEqual([]);
   });
 
-  it("keeps failed initialGuidance a sent request carried across an applied-compaction clone, and commits one reinjection", async () => {
+  it("keeps failed initialGuidance a sent request carried across an applied-compaction clone, and the next turn repeats it", async () => {
     const provider = new FakeProvider([
       [
         {
@@ -962,20 +962,18 @@ describe("ConversationLoop guidance queue + boundary inject", () => {
       ).map((message) => message.meta?.failedTurn),
     ).toEqual([true]);
 
+    // A kept row counts as delivered, so the mailbox does not hand the report over again; the next turn repeats it.
     await expect(
-      loop.runTurn("parent request", undefined, undefined, {
-        ...userKeyboardTurn(),
-        initialGuidance,
-        approvalReasonPrefix: "[Sub-Agent: Researcher]",
-      }),
+      loop.runTurn("parent request", undefined, undefined, { ...userKeyboardTurn() }),
     ).resolves.toMatchObject({ stopReason: "end_turn" });
+    expect(JSON.stringify(provider.requests.at(-1))).toContain("durable child result");
 
     const guidanceHistory = getHistory(loop).filter(
       (message) =>
         typeof message.content === "string" &&
         message.content.includes("durable child result"),
     );
-    expect(guidanceHistory.map((message) => message.meta?.failedTurn)).toEqual([true, undefined]);
+    expect(guidanceHistory.map((message) => message.meta?.failedTurn)).toEqual([true]);
   });
 
   it("keeps a drained mid-turn guide a failed request carried across an applied-compaction clone", async () => {
