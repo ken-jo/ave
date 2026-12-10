@@ -88,8 +88,12 @@ describe("WorkBoardEngine — briefing survey", () => {
       expect(granted).not.toContain("write_file");
       expect(granted).not.toContain("web_fetch");
       expect(spawn.profileMode).toBe("plan");
-      expect(spawn.instructions).toContain("AUTONOMOUSLY");
-      expect(spawn.instructions).toContain("Do NOT ask the user any questions");
+      expect(spawn.instructions).toContain("This run is unattended: nobody is available to answer questions during it.");
+      expect(spawn.instructions).toContain("- Do not ask the user any questions or request clarification, because no one can answer them during this run.");
+      expect(spawn.instructions).toContain("- Investigate with read-only tools only. Make no changes of any kind: a briefing only reports, and the user decides what to act on.");
+      expect(spawn.instructions).toContain("- Do not repeat anything already on the board (listed below); the user already tracks it.");
+      expect(spawn.instructions).toContain("Respond with only a JSON array in a ```json fenced block, and no prose before or after it, because the host reads that block as data.");
+      expect(spawn.instructions).not.toMatch(/\b(?:AUTONOMOUSLY|NOT|NO|ONLY)\b/);
       expect(spawn.instructions).toContain("finish the migration");
     } finally {
       await cleanup();
