@@ -100,6 +100,19 @@ describe("SessionRepository", () => {
     expect(readFileSync(path, "utf8")).toBe(content);
   });
 
+  it("keeps a stripped tool-result stub unchanged across repeated saves and loads", async () => {
+    const sessionId = "bbbbbbbb-1111-2222-3333-444444444444";
+    // A result stubbed by the in-turn pass sessions used to run: compactedAt, full text still in memory.
+    const live = { role: "tool_result", toolUseId: "t1", toolName: "read_file", content: "y".repeat(2_583),
+      meta: { compactedAt: "2026-01-01T00:00:00.000Z" } };
+    await repository.saveSession(sessionId, [{ role: "user", content: "read it" }, live] as never);
+    const first = repository.loadSession(sessionId)?.[1] as { content?: string } | undefined;
+    expect(first?.content).toContain("origLen=2583");
+    // Resume, then save again: the stub must not be rebuilt from its own length.
+    await repository.saveSession(sessionId, repository.loadSession(sessionId) ?? []);
+    expect(repository.loadSession(sessionId)?.[1]).toEqual(first);
+  });
+
   it("retries directory durability after a rename committed but its directory sync failed", async () => {
     const sessionId = "aaaaaaaa-1111-2222-3333-444444444444";
     const messages = [{ role: "user", content: "Save" }];

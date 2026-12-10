@@ -689,7 +689,7 @@ also installs the AsyncLocalStorage context manager.
 
 The decision kinds are `tool_batch`, `tool_schema.drop`, `length.continuation`,
 `reasoning_only.continuation`, `tool_search`, `plugin.expansion`,
-`compact.micro` and `early_exit`. Each names
+`progress.nudge`, `image.placeholder`, `compact.auto` and `early_exit`. Each names
 a branch the loop chose on its own — a budget it hit, a recovery it took, an
 exit it made — and never a provider call.
 

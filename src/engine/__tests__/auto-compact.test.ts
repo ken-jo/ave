@@ -1,7 +1,6 @@
 import { describe, it, expect } from "vitest";
 
 import {
-  markStaleToolResults,
   dropToolResultImages,
   countRequestImages,
   estimateTokens,
@@ -14,7 +13,6 @@ import {
 } from "../auto-compact.js";
 import { prepareMarkedToolResultsForWire } from "../wire-serialize.js";
 import { estimateUserMessageTokens } from "../../shared/multimodal-token-estimate.js";
-import { isToolResultStubContent } from "../../shared/tool-result-stub.js";
 import { MAX_TOOL_RESULT_TOKENS } from "../../shared/tool-result-trim.js";
 import { serializeMessageForEstimation, type GenericMessage } from "../llm/types.js";
 
@@ -52,234 +50,6 @@ function imageRow(id: string, data = "QUJD"): GenericMessage {
   };
 }
 
-describe("markStaleToolResults", () => {
-  it("keeps the latest read of each skill and lets older duplicate reads go stale", () => {
-    const body = (name: string) => `<ave-skill name="${name}">\n${"step ".repeat(100)}\n</ave-skill>`;
-    const filler = (i: number): GenericMessage[] => [
-      { role: "assistant", content: "", toolCalls: [{ id: makeToolUseId(i), name: "read_file", input: {} }] },
-      { role: "tool_result", toolUseId: makeToolUseId(i), toolName: "read_file", content: "x".repeat(500) },
-    ];
-    const read = (i: number, name: string, isError = false): GenericMessage[] => [
-      { role: "assistant", content: "", toolCalls: [{ id: makeToolUseId(i), name: "skill_load", input: { skillName: name } }] },
-      { role: "tool_result", toolUseId: makeToolUseId(i), toolName: "skill_load", isError, content: isError ? `{"error":"${"e".repeat(300)}"}` : body(name) },
-    ];
-    const messages: GenericMessage[] = [
-      ...read(1, "alpha"),
-      ...read(2, "beta"),
-      ...read(3, "alpha"),
-      ...read(4, "gamma", true),
-      ...filler(5),
-      ...filler(6),
-    ];
-    const { messages: out } = markStaleToolResults(messages, { preserveRecentToolResults: 1 });
-    const marked = out
-      .filter((m): m is Extract<GenericMessage, { role: "tool_result" }> => m.role === "tool_result")
-      .map((m) => [m.toolUseId, m.meta?.compactedAt !== undefined]);
-    expect(marked).toEqual([
-      [makeToolUseId(1), true],
-      [makeToolUseId(2), false],
-      [makeToolUseId(3), false],
-      [makeToolUseId(4), true],
-      [makeToolUseId(5), true],
-      [makeToolUseId(6), false],
-    ]);
-  });
-
-  it("marks older tool_results while preserving the most recent N (memory verbatim)", () => {
-    const messages = synth();
-    const { messages: out, result } = markStaleToolResults(messages, {
-      preserveRecentToolResults: 4,
-    });
-
-    expect(result.marked).toBe(true);
-    expect(result.markedCount).toBe(6);
-    expect(result.freedCharsOnSerialize).toBeGreaterThan(0);
-
-    const toolResults = out.filter((m) => m.role === "tool_result");
-    expect(toolResults).toHaveLength(10);
-
-    for (let i = 0; i < 6; i++) {
-      const m = toolResults[i];
-      expect(m.role).toBe("tool_result");
-      if (m.role === "tool_result") {
-        expect(m.meta?.compactedAt).toMatch(/^\d{4}-/);
-        // 원본 content는 유지하고 wire-serialize에서만 stub으로 변환한다.
-        expect(m.content.length).toBeGreaterThan(1000);
-        expect(m.content).not.toContain("[tool_result stripped");
-      }
-    }
-    for (let i = 6; i < 10; i++) {
-      const m = toolResults[i];
-      if (m.role === "tool_result") {
-        expect(m.meta?.compactedAt).toBeUndefined();
-        expect(m.content.length).toBeGreaterThan(1000);
-      }
-    }
-  });
-
-  it("is idempotent — second call produces no changes", () => {
-    const messages = synth();
-    const first = markStaleToolResults(messages, { preserveRecentToolResults: 4 });
-    const second = markStaleToolResults(first.messages, { preserveRecentToolResults: 4 });
-
-    expect(second.result.marked).toBe(false);
-    expect(second.result.markedCount).toBe(0);
-  });
-
-  it("preserves tool_use_id linkage for marked messages", () => {
-    const messages = synth();
-    const { messages: out } = markStaleToolResults(messages, {
-      preserveRecentToolResults: 4,
-    });
-
-    const callIds: string[] = [];
-    for (const m of out) {
-      if (m.role === "assistant" && m.toolCalls) {
-        for (const tc of m.toolCalls) callIds.push(tc.id);
-      }
-    }
-    const resultIds: string[] = [];
-    for (const m of out) {
-      if (m.role === "tool_result") resultIds.push(m.toolUseId);
-    }
-    expect(resultIds.sort()).toEqual(callIds.sort());
-  });
-
-  it("returns input unchanged when fewer tool_results than preserve count", () => {
-    const messages: GenericMessage[] = [
-      { role: "user", content: "hi" },
-      {
-        role: "assistant",
-        content: "",
-        toolCalls: [{ id: "t1", name: "f", input: {} }],
-      },
-      { role: "tool_result", toolUseId: "t1", toolName: "f", content: "data" },
-    ];
-    const { messages: out, result } = markStaleToolResults(messages, {
-      preserveRecentToolResults: 4,
-    });
-    expect(result.marked).toBe(false);
-    expect(out).toBe(messages);
-  });
-
-  it("skips tool_results below minStubThreshold (default 200 chars)", () => {
-    const msgs: GenericMessage[] = [{ role: "user", content: "go" }];
-    for (let i = 0; i < 10; i++) {
-      const id = makeToolUseId(i);
-      msgs.push({
-        role: "assistant",
-        content: `s${i}`,
-        toolCalls: [{ id, name: "search", input: {} }],
-      });
-      msgs.push({
-        role: "tool_result",
-        toolUseId: id,
-        toolName: "search",
-        content: "y".repeat(100),
-      });
-    }
-    const { messages: out, result } = markStaleToolResults(msgs, {
-      preserveRecentToolResults: 4,
-    });
-    expect(result.marked).toBe(false);
-    expect(result.markedCount).toBe(0);
-    expect(out).toBe(msgs);
-  });
-
-  it("respects custom minStubThreshold", () => {
-    const msgs: GenericMessage[] = [{ role: "user", content: "go" }];
-    for (let i = 0; i < 10; i++) {
-      const id = makeToolUseId(i);
-      msgs.push({
-        role: "assistant",
-        content: `s${i}`,
-        toolCalls: [{ id, name: "search", input: {} }],
-      });
-      msgs.push({
-        role: "tool_result",
-        toolUseId: id,
-        toolName: "search",
-        content: "z".repeat(50),
-      });
-    }
-    const { result } = markStaleToolResults(msgs, {
-      preserveRecentToolResults: 4,
-      minStubThreshold: 10,
-    });
-    expect(result.marked).toBe(true);
-    expect(result.markedCount).toBe(6);
-  });
-});
-
-function synthN(count: number): GenericMessage[] {
-  const msgs: GenericMessage[] = [{ role: "user", content: "시작하자" }];
-  for (let i = 0; i < count; i++) {
-    const id = makeToolUseId(i);
-    msgs.push({
-      role: "assistant",
-      content: `step ${i}`,
-      toolCalls: [{ id, name: "search", input: { q: `query-${i}` } }],
-    });
-    msgs.push({
-      role: "tool_result",
-      toolUseId: id,
-      toolName: "search",
-      content: "x".repeat(5000) + `#${i}`,
-    });
-  }
-  return msgs;
-}
-
-describe("markStaleToolResults — view_image image eviction", () => {
-  it("marks an aged image tool_result on the image alone and drops its base64", () => {
-    const msgs: GenericMessage[] = [
-      { role: "user", content: "hi" },
-      imageRow("t0", "A".repeat(4000)),
-      { role: "tool_result", toolUseId: "t1", toolName: "search", content: "small" },
-      { role: "tool_result", toolUseId: "t2", toolName: "search", content: "recent" },
-    ];
-    const { messages: out, result } = markStaleToolResults(msgs, { preserveRecentToolResults: 1 });
-    const t0 = out.find((m) => m.role === "tool_result" && m.toolUseId === "t0");
-    expect(t0?.role).toBe("tool_result");
-    if (t0?.role === "tool_result") {
-      expect(t0.meta?.compactedAt).toMatch(/^\d{4}-/);
-      expect(t0.image).toBeUndefined();
-    }
-    expect(result.marked).toBe(true);
-    // Freed size includes dropped base64 content, not just the text placeholder.
-    expect(result.freedCharsOnSerialize).toBeGreaterThan(3000);
-  });
-
-  it("does NOT mark a recent image tool_result inside the preserve window", () => {
-    const msgs: GenericMessage[] = [
-      { role: "user", content: "hi" },
-      { role: "tool_result", toolUseId: "t1", toolName: "search", content: "x".repeat(5000) },
-      imageRow("t2"),
-    ];
-    const { messages: out } = markStaleToolResults(msgs, { preserveRecentToolResults: 1 });
-    const t2 = out.find((m) => m.role === "tool_result" && m.toolUseId === "t2");
-    if (t2?.role === "tool_result") {
-      expect(t2.meta?.compactedAt).toBeUndefined();
-      expect(t2.image).toBeDefined();
-    }
-  });
-
-  it("counts a live image tool_result's token overhead, and none once marked", () => {
-    const placeholderOnly: GenericMessage[] = [
-      { role: "tool_result", toolUseId: "t0", toolName: "view_image", content: "[image loaded]" },
-    ];
-    const baseline = estimateMessagesTokens(placeholderOnly);
-    const withImage = estimateMessagesTokens([imageRow("t0")]);
-    expect(withImage).toBeGreaterThan(baseline + 500);
-
-    const marked: GenericMessage[] = [
-      { ...imageRow("t0"), meta: { compactedAt: "2026-01-01T00:00:00.000Z" } },
-    ];
-    // Marked images no longer count toward the wire token estimate.
-    expect(estimateMessagesTokens(marked)).toBeLessThan(withImage);
-  });
-});
-
 describe("dropToolResultImages (turn boundary)", () => {
   it("drops every tool-result image and keeps the text", () => {
     const msgs: GenericMessage[] = [
@@ -316,99 +86,6 @@ describe("countRequestImages", () => {
       { role: "tool_result", toolUseId: "t1", toolName: "search", content: "x" },
     ];
     expect(countRequestImages(msgs)).toBe(3);
-  });
-});
-
-describe("intra-turn tool-result stubbing (issue #1171)", () => {
-  it("preserve=16 marks the oldest 14 of 30 and keeps the newest 16 verbatim, then wire-stubs only the 14", () => {
-    const messages = synthN(30);
-    const { messages: afterMark, result } = markStaleToolResults(messages, {
-      preserveRecentToolResults: 16,
-    });
-
-    expect(result.marked).toBe(true);
-    expect(result.markedCount).toBe(14);
-
-    const markedResults = afterMark.filter((m) => m.role === "tool_result");
-    expect(markedResults).toHaveLength(30);
-
-    for (let i = 0; i < 30; i++) {
-      const m = markedResults[i];
-      if (m.role !== "tool_result") continue;
-      expect(m.content.length).toBeGreaterThan(1000);
-      if (i < 14) {
-        expect(m.meta?.compactedAt).toMatch(/^\d{4}-/);
-      } else {
-        expect(m.meta?.compactedAt).toBeUndefined();
-      }
-    }
-
-    const wire = prepareMarkedToolResultsForWire(afterMark);
-    const wireResults = wire.filter((m) => m.role === "tool_result");
-    expect(wireResults).toHaveLength(30);
-    for (let i = 0; i < 30; i++) {
-      const m = wireResults[i];
-      if (m.role !== "tool_result") continue;
-      if (i < 14) {
-        expect(isToolResultStubContent(m.content)).toBe(true);
-        expect(m.content.length).toBeLessThan(200);
-      } else {
-        expect(isToolResultStubContent(m.content)).toBe(false);
-        expect(m.content.length).toBeGreaterThan(1000);
-      }
-    }
-  });
-
-  it("is idempotent and only marks the newly-aged-out subset after more results arrive", () => {
-    const first = markStaleToolResults(synthN(30), { preserveRecentToolResults: 16 });
-    expect(first.result.markedCount).toBe(14);
-
-    const second = markStaleToolResults(first.messages, { preserveRecentToolResults: 16 });
-    expect(second.result.marked).toBe(false);
-    expect(second.result.markedCount).toBe(0);
-
-    const grown: GenericMessage[] = [...first.messages];
-    for (let i = 30; i < 40; i++) {
-      const id = makeToolUseId(i);
-      grown.push({
-        role: "assistant",
-        content: `step ${i}`,
-        toolCalls: [{ id, name: "search", input: {} }],
-      });
-      grown.push({
-        role: "tool_result",
-        toolUseId: id,
-        toolName: "search",
-        content: "x".repeat(5000) + `#${i}`,
-      });
-    }
-    const third = markStaleToolResults(grown, { preserveRecentToolResults: 16 });
-    expect(third.result.markedCount).toBe(10);
-    const stillMarked = third.messages.filter(
-      (m) => m.role === "tool_result" && m.meta?.compactedAt !== undefined,
-    );
-    expect(stillMarked).toHaveLength(24);
-  });
-
-  it("intra-turn preserve16 then post-turn preserve8 converges to the same state as post-turn alone", () => {
-    const baseline = markStaleToolResults(synthN(30), { preserveRecentToolResults: 8 });
-    expect(baseline.result.markedCount).toBe(22);
-
-    const intra = markStaleToolResults(synthN(30), { preserveRecentToolResults: 16 });
-    const layered = markStaleToolResults(intra.messages, { preserveRecentToolResults: 8 });
-    expect(layered.result.markedCount).toBe(8);
-
-    const layeredMarked = layered.messages.filter(
-      (m) => m.role === "tool_result" && m.meta?.compactedAt !== undefined,
-    );
-    const baselineMarked = baseline.messages.filter(
-      (m) => m.role === "tool_result" && m.meta?.compactedAt !== undefined,
-    );
-    expect(layeredMarked).toHaveLength(baselineMarked.length);
-
-    expect(estimateMessagesTokens(prepareMarkedToolResultsForWire(layered.messages))).toBe(
-      estimateMessagesTokens(prepareMarkedToolResultsForWire(baseline.messages)),
-    );
   });
 });
 
@@ -485,12 +162,14 @@ describe("estimateMessagesTokens — provider-wire shape", () => {
     expect(estimateMessagesTokens([message])).toBe(expected);
   });
 
-  it("counts compacted tool_results as serialization stubs, not verbatim memory", () => {
+  it("counts legacy stripped tool_results as serialization stubs, not verbatim memory", () => {
     const messages = synth();
     const rawEstimate = estimateMessagesTokens(messages);
-    const { messages: marked } = markStaleToolResults(messages, {
-      preserveRecentToolResults: 4,
-    });
+    // Sessions saved before in-turn stubbing was removed still hold compactedAt rows.
+    const toolRows = messages.flatMap((m, i) => (m.role === "tool_result" ? [i] : []));
+    const legacy = new Set(toolRows.slice(0, -4));
+    const marked = messages.map((m, i) =>
+      legacy.has(i) ? { ...m, meta: { ...(m.meta ?? {}), compactedAt: "2026-01-01T00:00:00.000Z" } } as GenericMessage : m);
 
     const wireEstimate = estimateMessagesTokens(marked);
 

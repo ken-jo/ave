@@ -45,7 +45,7 @@ import { vendorSupportsLengthContinuation } from "../llm/vendor-capabilities.js"
 import { rejectedToolNameFromError, withoutDroppedTools } from "../llm/rejected-tool-schema.js";
 import { nextToolTrustOrigin, rationaleProvenanceFor } from "./trust-origin.js";
 import { contextBudgetForCurrentRuntime, warnUnstatedReasoningOnce } from "./compaction.js";
-import { markStaleToolResults, dropToolResultImages, countRequestImages, isContextLengthError } from "../auto-compact.js";
+import { dropToolResultImages, countRequestImages, isContextLengthError } from "../auto-compact.js";
 import { stripSuggestedReplies } from "../suggested-replies.js";
 import { isHostExitAbort } from "./turn-journal.js";
 import { HOST_EXIT_INTERRUPTION } from "../../memory/session-turn-journal.js";
@@ -103,11 +103,6 @@ export const MAX_STOP_HOOK_CONTINUATIONS = 8;
 const MAX_TOOL_SCHEMA_DROPS_PER_TURN = 5;
 // A few recoverable tool failures do not justify an early progress notification.
 const PROGRESS_NUDGE_TOOL_ERROR_THRESHOLD = 3;
-// Bound per-round fan-out before round limits can intervene, including recursive tool-backed spawns.
-// Stub older results on wire to bound repeated input; preserve two rounds and raw in-memory text.
-const INTRA_TURN_PRESERVE_RECENT_RESULTS = 2 * MAX_TOOL_CALLS_PER_ROUND;
-// Delay stubbing overhead until input reaches half the preflight threshold.
-const MICRO_COMPACT_FLOOR_FACTOR = 0.5;
 // Retry ineffective compaction only after substantial new growth can produce a different boundary.
 const ROUND_COMPACT_REARM_GROWTH_FACTOR = 0.25;
 // Images from earlier turns become a placeholder at the turn boundary; inside a turn they stay, so a long screenshot
@@ -2073,45 +2068,6 @@ export async function queryLoop(
           usage: turnUsage,
           stopReason: "stream-error",
         });
-      }
-
-      // Gate text stubbing on the current runtime budget, never inactive API-key context settings.
-      const microCompactFloor = Math.floor(
-        runtimeContextBudget.preflight * MICRO_COMPACT_FLOOR_FACTOR,
-      );
-      const microCompactProjected = self.lastRoundInputProjection?.totalTokens ?? 0;
-      if (microCompactFloor > 0 && microCompactProjected < microCompactFloor) {
-        decide({
-          kind: "compact.micro",
-          branch: "floor-hold",
-          data: { floor: microCompactFloor, projected: microCompactProjected },
-        });
-      }
-      if (microCompactFloor > 0 && microCompactProjected >= microCompactFloor) {
-        const { messages: afterMark, result: mr } = markStaleToolResults(
-          self.history.getMessages(),
-          { preserveRecentToolResults: INTRA_TURN_PRESERVE_RECENT_RESULTS },
-        );
-        decide({
-          kind: "compact.micro",
-          branch: mr.marked ? "fired" : "nothing-stale",
-          data: {
-            floor: microCompactFloor,
-            projected: microCompactProjected,
-            marked: mr.markedCount,
-            freedChars: mr.freedCharsOnSerialize,
-          },
-        });
-        if (mr.marked) {
-          self.history.clear();
-          // Stubbing stale tool results rewrites results the model already saw, and nothing else.
-          self.history.restore(afterMark, "stale-tool-result-truncation");
-          if (process.env.NODE_ENV !== "production") {
-            log.info(
-              `mark-stale (intra-turn): marked ${mr.markedCount} tool_results, ~${mr.freedCharsOnSerialize} chars saved on serialize`,
-            );
-          }
-        }
       }
     }
 

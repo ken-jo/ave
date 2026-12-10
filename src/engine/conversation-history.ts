@@ -31,7 +31,7 @@ export interface HistoryAppendProvenance {
 
 /** A host transform that rewrites rows the history already holds, declared by the transform itself, never inferred from the rows.
  * `stale-tool-result-truncation`: a tool result becomes exactly what {@link staleToolResultRewrite} makes of the committed row (its image
- * dropped, its compactedAt stamped); any other change under the same ids is new content.
+ * dropped at the turn boundary); any other change under the same ids is new content.
  * `metadata-only`: only row metadata changes; role, content, tool structure and provenance are as committed. */
 export type DeclaredHistoryTransform = "stale-tool-result-truncation" | "metadata-only";
 
@@ -293,19 +293,15 @@ export class ConversationHistory {
   }
 }
 
-/** The one host rewrite of a stale tool result: drop its image (eviction) and/or stamp compactedAt (mark-stale, which serializes the
- * result as a stub). Content, call id, tool name and error state are kept. Image eviction and mark-stale both build their rows here, and a
- * restore declared `stale-tool-result-truncation` is accepted only when each changed row is this function applied to what was committed. */
+/** The one host rewrite of a held tool result: drop its image at the turn boundary. Content, call id, tool name, error state and
+ * metadata (including the imageShown mark the wire turns into a placeholder) are kept. A restore declared
+ * `stale-tool-result-truncation` is accepted only when each changed row is this function applied to what was committed. */
 export function staleToolResultRewrite(
   row: Extract<GenericMessage, { role: "tool_result" }>,
-  change: { dropImage?: boolean; compactedAt?: string },
+  change: { dropImage?: boolean },
 ): Extract<GenericMessage, { role: "tool_result" }> {
   const { image, ...rest } = row;
-  return {
-    ...rest,
-    ...(change.dropImage || image === undefined ? {} : { image }),
-    ...(change.compactedAt !== undefined ? { meta: { ...(row.meta ?? {}), compactedAt: change.compactedAt } } : {}),
-  };
+  return { ...rest, ...(change.dropImage || image === undefined ? {} : { image }) };
 }
 
 /** Digests of a row with and without its metadata. Row id and creation time are bookkeeping, never content. */
@@ -322,13 +318,8 @@ function isDeclaredRewrite(prior: CommittedRow, current: CommittedRow, declared:
   if (declared === "metadata-only") return prior.bare === current.bare;
   if (declared === "stale-tool-result-truncation") {
     if (prior.row.role !== "tool_result" || current.row.role !== "tool_result") return false;
-    const compactedAt = current.row.meta?.compactedAt;
-    if (compactedAt !== undefined && typeof compactedAt !== "string") return false;
-    // Rebuild what the host rewrite makes of the committed row with the changes the current row shows; only an exact match is exempt.
-    const expected = staleToolResultRewrite(prior.row, {
-      dropImage: current.row.image === undefined,
-      ...(compactedAt !== prior.row.meta?.compactedAt && compactedAt !== undefined ? { compactedAt } : {}),
-    });
+    // Rebuild what the host rewrite makes of the committed row with the change the current row shows; only an exact match is exempt.
+    const expected = staleToolResultRewrite(prior.row, { dropImage: current.row.image === undefined });
     return rowDigests(expected).full === current.full;
   }
   return false;

@@ -74,11 +74,10 @@ export type TurnDecisionKind =
   | "reasoning_only.continuation"
   | "tool_search"
   | "plugin.expansion"
-  | "compact.micro"
   | "progress.nudge"
   // At a turn boundary, images from earlier turns become a text placeholder.
   | "image.placeholder"
-  // In-turn preflight invokes summary compaction; micro-compaction only stubs stale wire results.
+  // In-turn preflight invokes summary compaction.
   | "compact.auto"
   | "early_exit";
 

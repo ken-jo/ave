@@ -13,7 +13,6 @@ import {
   estimateUserMessageTokens,
 } from "../shared/multimodal-token-estimate.js";
 import { estimateTokens } from "../shared/token-estimate.js";
-import { skillNameFromReadResult } from "../main/skill-overlay.js";
 import { staleToolResultRewrite } from "./conversation-history.js";
 
 export { countHangul, estimateTokens } from "../shared/token-estimate.js";
@@ -176,108 +175,8 @@ function serializeMessageForWireEstimate(message: GenericMessage, vendor?: LLMVe
   });
 }
 
-// compactedAt marks serialization stubs; memory retains raw text and disk keeps a file-backed artifact.
-
-export interface MarkStaleConfig {
-  preserveRecentToolResults: number;
-  // Results below this character threshold save too little to justify stubbing.
-  minStubThreshold?: number;
-}
-
-export interface MarkStaleResult {
-  marked: boolean;
-  markedCount: number;
-  // Estimated UTF-16 code units freed, including dropped image content.
-  freedCharsOnSerialize: number;
-}
-
-const DEFAULT_MARK_STALE_CONFIG: MarkStaleConfig = {
-  preserveRecentToolResults: 8,
-  minStubThreshold: 200,
-};
-
-/** Mark without mutating raw content or input rows; skip recent, tiny, and already-marked results.
- * Preserve each skill latest successful read so its instructions remain available. */
-export function markStaleToolResults(
-  messages: GenericMessage[],
-  config: MarkStaleConfig = DEFAULT_MARK_STALE_CONFIG,
-): { messages: GenericMessage[]; result: MarkStaleResult } {
-  const preserveCount = Math.max(0, config.preserveRecentToolResults);
-  const minStub = config.minStubThreshold ?? DEFAULT_MARK_STALE_CONFIG.minStubThreshold ?? 200;
-
-  const toolResultIndices: number[] = [];
-  for (let i = 0; i < messages.length; i++) {
-    if (messages[i].role === "tool_result") toolResultIndices.push(i);
-  }
-
-  if (toolResultIndices.length <= preserveCount) {
-    return {
-      messages,
-      result: { marked: false, markedCount: 0, freedCharsOnSerialize: 0 },
-    };
-  }
-
-  const markCandidates = toolResultIndices.slice(0, toolResultIndices.length - preserveCount);
-  const activeSkillReads = latestSkillReadIndices(messages, toolResultIndices);
-  const eligibleCandidates = markCandidates.filter((i) => {
-    const m = messages[i];
-    if (m.role !== "tool_result") return false;
-    if (m.meta?.compactedAt !== undefined) return false;
-    // Stubbing the latest skill body would silently drop active task instructions.
-    if (activeSkillReads.has(i)) return false;
-    // Image-only results need marking even when their text placeholder is below the size threshold.
-    return m.content.length >= minStub || m.image !== undefined;
-  });
-  if (eligibleCandidates.length === 0) {
-    return {
-      messages,
-      result: { marked: false, markedCount: 0, freedCharsOnSerialize: 0 },
-    };
-  }
-  const markCandidateIdxSet = new Set(eligibleCandidates);
-
-  let markedCount = 0;
-  let freedCharsOnSerialize = 0;
-  const nowIso = new Date().toISOString();
-
-  const out = messages.map((msg, i) => {
-    if (!markCandidateIdxSet.has(i)) return msg;
-    if (msg.role !== "tool_result") return msg;
-
-    const originalLength = msg.content.length;
-    // Measure the stripped stub; truncated stubs are longer and report different savings.
-    const strippedStubLength = buildToolResultStrippedStub(msg.toolName, originalLength).length;
-    freedCharsOnSerialize += Math.max(0, originalLength - strippedStubLength);
-    // Include dropped base64 siblings in freed size.
-    freedCharsOnSerialize += msg.image?.data.length ?? 0;
-    markedCount += 1;
-
-    // The raw content stays; compactedAt makes the wire serialize it as a stub, and the image goes.
-    return staleToolResultRewrite(msg, { dropImage: true, compactedAt: nowIso });
-  });
-
-  return {
-    messages: out,
-    result: {
-      marked: markedCount > 0,
-      markedCount,
-      freedCharsOnSerialize,
-    },
-  };
-}
-
-// Preserve the latest successful unmarked skill read; earlier duplicates remain eligible.
-function latestSkillReadIndices(messages: GenericMessage[], toolResultIndices: number[]): Set<number> {
-  const latestBySkill = new Map<string, number>();
-  for (const i of toolResultIndices) {
-    const m = messages[i];
-    if (m.role !== "tool_result" || m.toolName !== "skill_load" || m.isError) continue;
-    if (m.meta?.compactedAt !== undefined) continue;
-    const skillName = skillNameFromReadResult(m.content);
-    if (skillName) latestBySkill.set(skillName, i);
-  }
-  return new Set(latestBySkill.values());
-}
+// Sessions saved before tool results stopped being stubbed in-turn can still hold compactedAt rows; the wire and the
+// estimate keep serializing them as stubs. Nothing marks new rows.
 
 /** Drop the image of every tool result: the turn boundary rewrite. The row keeps its `imageShown` mark, so the wire sends
  * a text placeholder in the image's place, the same as for a row reloaded from disk, where image bytes are never stored. */

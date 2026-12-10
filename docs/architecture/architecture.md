@@ -1442,6 +1442,25 @@ recall for the skills loaded in the turn changes. Each write is spent at the
 round's single assembly point, so a recorded notification always corresponds to
 one the model was actually handed.
 
+Tool results are capped once, when they enter history, and never change after
+that. A result over `MAX_TOOL_RESULT_TOKENS` (2,000 tokens) is marked
+`truncated` at append, and every request sends the same bounded head/tail stub
+with its original size and `toolUseId`; the full text stays recoverable through
+`read_tool_result_chunk` (below). VS Code Copilot caps a result at 50% of the
+window because it has no recovery path; Ave's cap is the existing preview budget
+because the chunk reader recovers the rest, and a small fixed cap keeps one
+large result from crowding out the turn. There is no later stubbing of older
+results inside a turn. Session files saved before this rule can hold
+`compactedAt` rows; they still serialize as the stub they were saved as, so a
+reload sends the same bytes.
+
+Compaction is the only other way history shrinks. It starts once the measured
+request reaches the preflight threshold, 0.8 of the usable window (the same
+fill as VS Code's ~0.80 background-summarization threshold), runs through the
+existing structured compact path, and re-arms only after a quarter of the
+threshold of new growth when a pass could not shrink the request. There is no
+second summarizer and no pass below that threshold.
+
 Images follow VS Code Copilot. A tool-produced image stays in history for the
 whole turn that produced it; there is no age- or round-based eviction inside a
 turn. At the next turn boundary every image still in history is dropped, and the
