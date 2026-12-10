@@ -5,7 +5,6 @@ import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-li
 import { ThemeProvider, useTheme } from "../theme/ThemeProvider.js";
 import { DEFAULT_APPEARANCE } from "../../../shared/appearance-settings.js";
 import { applyAppearance } from "../theme/resolve-theme.js";
-import { SPLASH_GLASS_TINT_FLOOR } from "../../../shared/bootstrap-splash-palette.js";
 import { schemeToHostTokens } from "../theme/host-theme-tokens.js";
 import { makeMockAveApi } from "../../../../test/renderer/mock-ave-api.js";
 
@@ -147,14 +146,6 @@ describe("glass tint token", () => {
     expect(root.style.getPropertyValue("--glass-tint-alpha")).toBe("1");
     applyAppearance({ ...DEFAULT_APPEARANCE, mode, glassTint: 50 });
     expect(root.style.getPropertyValue("--glass-tint-alpha")).toBe("0.5");
-  });
-
-  it.each(["light", "dark"] as const)("writes the splash's glass floor for the %s shell, whatever the tint", (mode) => {
-    // The splash and the app's empty root read the floor from this property, so the constant has one CSS route.
-    for (const glassTint of [0, 40, 100]) {
-      applyAppearance({ ...DEFAULT_APPEARANCE, mode, glassTint });
-      expect(document.documentElement.style.getPropertyValue("--glass-tint-floor")).toBe(String(SPLASH_GLASS_TINT_FLOOR));
-    }
   });
 
   it("previews a tint without saving and saves it on commit", () => {

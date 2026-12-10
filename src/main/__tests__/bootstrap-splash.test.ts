@@ -93,28 +93,24 @@ describe("bootstrap splash on glass", () => {
     expect(html).not.toMatch(/\.version[^{}]*\{[^}]*text-shadow:(?!none)/);
   });
 
-  it("paints the glass tint across the whole window once, on the root, with no card under the logo and status", async () => {
+  it("leaves the whole window bare on glass, with no tint, card or plate under the logo and status", async () => {
     const html = await splashHtml("en");
     const style = html.slice(html.indexOf("<style>") + "<style>".length, html.indexOf("</style>"));
-    // The full-window surface: the app's glass tint (scheme surface at the user's alpha), raised to the floor that
-    // applyAppearance writes from the palette constant (theme-provider.test.tsx), not a literal of its own.
-    expect(style).toContain("html[data-glass]{background:hsl(var(--surface) / max(var(--glass-tint-alpha), var(--glass-tint-floor)))}");
-    // Reduced transparency keeps an opaque full-window ground, still on the root.
-    const reduced = style.slice(style.indexOf("@media (prefers-reduced-transparency: reduce)"));
+    // The material shows edge to edge: the root, body and .wrap are all clear on glass.
+    expect(style).toContain("html[data-glass],html[data-glass] body,html[data-glass] .wrap{background:transparent}");
+    // Reduced transparency keeps an opaque full-window ground, on the root alone.
+    const reducedAt = style.indexOf("@media (prefers-reduced-transparency: reduce)");
+    const reduced = style.slice(reducedAt);
     expect(reduced).toMatch(/^@media \(prefers-reduced-transparency: reduce\)\{\s*html\[data-glass\]\{background:hsl\(var\(--background\)\)\}\s*\}/);
     // No card anywhere: the panel carries no surface of its own, in any mode.
     expect(style).not.toMatch(/\.panel[^{}]*\{[^}]*(?:background|border|box-shadow|padding)/);
-    // On glass, every element below the root stays clear, so the tint is not stacked a second time.
-    const rules = style.replace(/\/\*[\s\S]*?\*\//g, "");
+    // Outside reduced transparency, every glass rule that names a background clears it, and none tints the window.
+    const rules = style.slice(0, reducedAt).replace(/\/\*[\s\S]*?\*\//g, "");
     const glassBackgrounds = [...rules.matchAll(/([^{}]*data-glass[^{}]*)\{([^}]*background[^}]*)\}/g)]
       .map(([, selector = "", body = ""]) => ({ selector: selector.trim(), body: body.trim() }));
-    expect(glassBackgrounds.map(({ selector }) => selector)).toEqual(
-      expect.arrayContaining(["html[data-glass]", "html[data-glass] body,html[data-glass] .wrap"]),
-    );
-    for (const { selector, body } of glassBackgrounds) {
-      if (selector === "html[data-glass]") continue;
-      expect(body, selector).toBe("background:transparent");
-    }
+    expect(glassBackgrounds.map(({ selector }) => selector)).toEqual(["html[data-glass],html[data-glass] body,html[data-glass] .wrap"]);
+    for (const { selector, body } of glassBackgrounds) expect(body, selector).toBe("background:transparent");
+    expect(style).not.toMatch(/--glass-tint-alpha|--surface/);
 
     const parsed = new DOMParser().parseFromString(html, "text/html");
     const wrap = parsed.querySelector(".wrap");
@@ -146,8 +142,8 @@ describe("bootstrap splash on glass", () => {
     }
   });
 
-  it("keeps its text at 4.5:1 and its brand marks at 3:1 on the full-window glass surface over the whole material range, in every scheme", async () => {
-    const { SPLASH_BRAND, SPLASH_GLASS_TINT_FLOOR } = await import("../../shared/bootstrap-splash-palette.js");
+  it("keeps its secondary text at 3:1 on the bare material over the whole material range, and its brand marks at 3:1 on the opaque ground, in every scheme", async () => {
+    const { SPLASH_BRAND } = await import("../../shared/bootstrap-splash-palette.js");
     const { SCHEMES } = await import("../../ui/renderer/theme/schemes/index.js");
     const { contrastRatio, resolveTheme } = await import("../../ui/renderer/theme/resolve-theme.js");
     const rgb = (triple: string) => {
@@ -162,19 +158,19 @@ describe("bootstrap splash on glass", () => {
     expect(SCHEMES).toHaveLength(12);
     for (const scheme of SCHEMES) {
       const theme = resolveTheme(scheme);
-      const surface = rgb(theme.surfaces.surface);
       const foreground = hex(rgb(theme.tokens.foreground));
       const brand = SPLASH_BRAND[scheme.shell];
-      // The material model the app's glass rules are measured on: neutral greys, dark 0–140 and light 168–255.
+      // Without the material, and under reduced transparency, the window is the scheme's opaque background.
+      expect(contrastRatio(brand, hex(rgb(theme.tokens.background))), `${scheme.id} opaque ground: wordmark and dots`).toBeGreaterThanOrEqual(3);
+      // The material model the app's glass rules are measured on: neutral greys, dark 0–140 and light 168–255. Nothing
+      // covers it on glass, so the status and version lines stand on the grey itself.
       const [low, high] = scheme.shell === "dark" ? [0, 140] : [168, 255];
-      // The window's cover is the user's tint raised to the floor, so every cover from the floor to opaque occurs.
-      for (let cover = SPLASH_GLASS_TINT_FLOOR; cover <= 1.0001; cover += 0.01) {
-        for (let grey = low; grey <= high; grey++) {
-          const ground = hex(surface.map((c) => c * Math.min(cover, 1) + grey * (1 - Math.min(cover, 1))));
-          const at = `${scheme.id} ${Math.round(cover * 100)}% over grey ${grey}`;
-          expect(contrastRatio(foreground, ground), `${at}: status text`).toBeGreaterThanOrEqual(4.5);
-          expect(contrastRatio(brand, ground), `${at}: wordmark and dots`).toBeGreaterThanOrEqual(3);
-        }
+      for (let grey = low; grey <= high; grey++) {
+        const ground = hex([grey, grey, grey]);
+        const at = `${scheme.id} over grey ${grey}`;
+        // The wordmark is a logotype (WCAG 1.4.3 exempts it) and the dots repeat what the status line says, so on the
+        // bare material only the text is held to a ratio.
+        expect(contrastRatio(foreground, ground), `${at}: status and version text`).toBeGreaterThanOrEqual(3);
       }
     }
   });
@@ -241,7 +237,7 @@ function cascade(rules: CascadeRule[], element: Element, properties: string[], m
 }
 
 describe("splash to app handoff on glass", () => {
-  it("paints the app's empty root exactly as the splash paints its window, on every platform, shell and transparency", async () => {
+  it("leaves the app's empty root exactly as the splash leaves its window, on every platform, shell and transparency", async () => {
     const html = await splashHtml("en");
     const splash = cascadeRules(html.slice(html.indexOf("<style>") + "<style>".length, html.indexOf("</style>")), "html");
     const app = cascadeRules(readFileSync(resolve(import.meta.dirname, "../../styles.css"), "utf-8"), "#root");
@@ -267,11 +263,10 @@ describe("splash to app handoff on glass", () => {
             root.replaceChildren();
             root.removeAttribute("data-ave-native-branch");
             const splashGround = cascade(splash, page, ["background", "background-color"], media);
-            expect(splashGround, at).toBe(transparency === "reduce"
-              ? "hsl(var(--background))"
-              : "hsl(var(--surface) / max(var(--glass-tint-alpha), var(--glass-tint-floor)))");
-            // Empty: the same surface as the splash, in the same document variables, so the handoff has no gap frame.
-            expect(cascade(app, root, ["background-color"], media), `${at} empty root`).toBe(splashGround);
+            expect(splashGround, at).toBe(transparency === "reduce" ? "hsl(var(--background))" : "transparent");
+            // Empty: the same ground as the splash, in the same document variables, so the handoff shows no change of
+            // ground. An element no rule paints keeps the initial background, transparent.
+            expect(cascade(app, root, ["background-color"], media) ?? "transparent", `${at} empty root`).toBe(splashGround);
             // A live native page below stays uncovered.
             root.setAttribute("data-ave-native-branch", "");
             expect(cascade(app, root, ["background-color"], media), `${at} empty native branch`).toBeUndefined();

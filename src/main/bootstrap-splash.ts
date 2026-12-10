@@ -108,16 +108,12 @@ function renderBootstrapSplash(locale: Locale): string {
   html[data-shell="dark"] .name{color:${SPLASH_BRAND.dark}}
   html[data-shell="dark"] .dot{background:${SPLASH_BRAND.dark}}
 
-  /* A window with material (data-glass) is one glass surface edge to edge, as the app's first frame is: the whole
-     window takes the app's glass tint (the scheme surface over the material, at the user's --glass-tint-alpha), raised
-     to a floor so the text and brand marks stay readable over any material whatever the user's tint. There is no card:
-     the logo, name and status stand on that surface, and its lines take the full foreground, as the app's glass
-     surfaces do. These rules come after the saved-appearance ones above, which they must outrank. Reduced transparency
-     keeps the opaque ground the window itself then paints, edge to edge. The tint is painted once, on the root, so
-     body and .wrap stay clear and do not stack a second layer of it. The floor is --glass-tint-floor, which preload's
-     applyAppearance sets from SPLASH_GLASS_TINT_FLOOR, and the app's empty #root paints this same surface (styles.css). */
-  html[data-glass]{background:hsl(var(--surface) / max(var(--glass-tint-alpha), var(--glass-tint-floor)))}
-  html[data-glass] body,html[data-glass] .wrap{background:transparent}
+  /* A window with material (data-glass) shows the bare material edge to edge, as the app's first frame does: no tint,
+     no card, no plate. The logo, name and status stand directly on the material, and the lines take the full foreground
+     ink. These rules come after the saved-appearance ones above, which they must outrank. Reduced transparency keeps
+     the opaque ground the window itself then paints, edge to edge, on the root alone; the app's empty #root paints the
+     same ground (styles.css). */
+  html[data-glass],html[data-glass] body,html[data-glass] .wrap{background:transparent}
   html[data-glass] .logo{filter:none}
   html[data-glass] .status{color:hsl(var(--foreground))}
   html[data-glass] .version{color:hsl(var(--foreground));opacity:1;text-shadow:none}

@@ -1448,15 +1448,9 @@ html[data-glass] body,
 html[data-glass] .ave-glass-clear {
   background-color: transparent;
 }
-/* Until the renderer mounts, the empty root carries on the splash's full-window surface (bootstrap-splash.ts): the
- * scheme surface at the user's tint, raised to the same floor, which `applyAppearance` sets as `--glass-tint-floor`
- * from the splash palette. Without it the handoff shows one frame of bare material (or, on Windows dark, black)
- * between the splash and the app. Under reduced transparency it is the splash's opaque ground. */
-@media (prefers-reduced-transparency: no-preference) {
-  html[data-glass] #root:empty:not([data-ave-native-branch]) {
-    background-color: hsl(var(--surface) / max(var(--glass-tint-alpha), var(--glass-tint-floor)));
-  }
-}
+/* Until the renderer mounts, the empty root matches the splash (bootstrap-splash.ts): clear over the material, as
+ * every glass surface above is by default, and under reduced transparency the splash's opaque ground, so the handoff
+ * shows no change of ground. */
 @media (prefers-reduced-transparency: reduce) {
   html[data-glass] #root:empty:not([data-ave-native-branch]) {
     background-color: hsl(var(--background));

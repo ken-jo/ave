@@ -1,11 +1,11 @@
 import { expect, test } from "@playwright/test";
-import { SPLASH_BRAND, SPLASH_GLASS_TINT_FLOOR } from "../../../src/shared/bootstrap-splash-palette.js";
+import { SPLASH_BRAND } from "../../../src/shared/bootstrap-splash-palette.js";
 import { withPageWindow } from "./renderer-events.js";
 import { buildLlmSettings, launchSeededElectron, teardownSeededElectron } from "./seeded-electron.js";
 
 // The splash's ground as the engine resolves its cascade: preload sets both `data-shell` and `data-glass`, so rules of
 // equal weight are decided by order, which a reading of the rule text cannot show.
-test("the boot splash paints the glass tint across the whole window, with no card under its text", async () => {
+test("the boot splash leaves the whole window bare on glass, with no tint or card under its text, and the app's empty root matches it", async () => {
   const context = await launchSeededElectron({ historyRows: [], settings: buildLlmSettings() });
   try {
     const { app, page } = context;
@@ -17,7 +17,7 @@ test("the boot splash paints the glass tint across the whole window, with no car
       await withPageWindow(app, page, async (win, url) => { await win.webContents.loadURL(url); }, splashUrl);
       await expect.poll(() => page.evaluate(() => document.documentElement.getAttribute("data-shell"))).toBe(shell);
       const cdp = await page.context().newCDPSession(page);
-      const read = () => page.evaluate((floor) => {
+      const read = () => page.evaluate(() => {
         const style = (selector: string) => {
           const element = document.querySelector(selector);
           if (!element) throw new Error(`Expected ${selector} in the splash`);
@@ -47,14 +47,9 @@ test("the boot splash paints the glass tint across the whole window, with no car
           dot: style(".dot").backgroundColor,
           foreground: resolve("color", "hsl(var(--foreground))"),
           background: resolve("color", "hsl(var(--background))"),
-          tint: resolve("color", `hsl(var(--surface) / max(var(--glass-tint-alpha, 0), ${floor}))`),
           muted: resolve("color", "hsl(var(--muted-foreground))"),
         };
-      }, SPLASH_GLASS_TINT_FLOOR);
-      const alpha = (color: string) => {
-        const channels = color.match(/[\d.]+/g)?.map(Number) ?? [];
-        return channels.length === 4 ? channels[3] ?? Number.NaN : 1;
-      };
+      });
       const brand = await page.evaluate((hex) => {
         const probe = document.createElement("span");
         probe.style.color = hex;
@@ -70,10 +65,8 @@ test("the boot splash paints the glass tint across the whole window, with no car
       // The brand follows the app's shell.
       expect([clear.name, clear.dot]).toEqual([brand, brand]);
       if (clear.glass) {
-        // The whole window is one glass surface: the tint is painted once, on the root, at least at the floor, and
-        // nothing below it carries a card.
-        expect(clear.grounds).toEqual([clear.tint, "rgba(0, 0, 0, 0)", "rgba(0, 0, 0, 0)"]);
-        expect(alpha(clear.tint)).toBeGreaterThanOrEqual(SPLASH_GLASS_TINT_FLOOR - 0.005);
+        // The material shows edge to edge: no tint on the root and no card below it.
+        expect(clear.grounds).toEqual(["rgba(0, 0, 0, 0)", "rgba(0, 0, 0, 0)", "rgba(0, 0, 0, 0)"]);
         expect([clear.panel, clear.panelRadius, clear.panelShadow]).toEqual(["rgba(0, 0, 0, 0)", "0px", "none"]);
         expect(clear.version).toBe("rgba(0, 0, 0, 0)");
         expect(clear.versionOpacity).toBe("1");
@@ -100,8 +93,8 @@ test("the boot splash paints the glass tint across the whole window, with no car
       await expect.poll(() => page.evaluate(() => document.getElementById("root")?.childElementCount ?? 0)).toBeGreaterThan(0);
       if (!clear.glass) continue;
 
-      // The handoff: until React mounts, the app document's empty #root must paint the very ground the splash painted,
-      // edge to edge, or the window blinks to bare material between the two. An empty root of the document's own
+      // The handoff: until React mounts, the app document's empty #root must leave the very ground the splash left,
+      // edge to edge, so the window does not change ground between the two. An empty root of the document's own
       // classes stands in for the one React has filled, on each glass platform's rules, then the live root returns.
       const appCdp = await page.context().newCDPSession(page);
       for (const [transparency, splashGround] of [["no-preference", clear.grounds[0]], ["reduce", reduced.grounds[0]]] as const) {
@@ -147,7 +140,7 @@ test("the boot splash paints the glass tint across the whole window, with no car
             }
           }, platform);
           const at = `${shell} ${platform} ${transparency}`;
-          expect(probe.paint, `${at}: empty root paints the splash's ground`).toBe(splashGround);
+          expect(probe.paint, `${at}: empty root matches the splash's ground`).toBe(splashGround);
           expect(probe.rect, `${at}: empty root covers the window`).toEqual(probe.viewport);
           expect(probe.native, `${at}: a native branch stays clear`).toBe("rgba(0, 0, 0, 0)");
           // Mounted, the Windows dark wash is unchanged: black at the user's alpha; every other root stays clear.
