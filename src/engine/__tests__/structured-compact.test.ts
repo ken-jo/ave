@@ -1105,3 +1105,106 @@ describe("compactWithBoundary — preserveUnit inside a long agent turn", () => 
     expect(preservedUserTurns).toBe(5);
   });
 });
+
+describe("compactWithBoundary — signed reasoning on retained rows", () => {
+  function signed(label: string) {
+    return [{ thinking: `reasoning ${label}`, signature: `sig-${label}` }];
+  }
+
+  // Every assistant row carries signed reasoning; `openTail` ends on a tool round still awaiting the model.
+  function historyWithReasoning(rounds: number, openTail: boolean): GenericMessage[] {
+    const messages: GenericMessage[] = [];
+    for (let turn = 0; turn < 8; turn++) {
+      messages.push({ role: "user", content: `question ${turn} ${"q".repeat(1_500)}` });
+      messages.push({ role: "assistant", content: `answer ${turn}`, thought: `shown ${turn}`, thinkingBlocks: signed(`a${turn}`) });
+    }
+    messages.push({ role: "user", content: "index the repository and report" });
+    for (let i = 0; i < rounds; i++) {
+      messages.push({
+        role: "assistant",
+        content: `step ${i}`,
+        thinkingBlocks: signed(`r${i}`),
+        toolCalls: [{ id: `tu-${i}`, name: "probe", input: { n: i } }],
+      });
+      messages.push({ role: "tool_result", content: `R${i} ${"x".repeat(2_000)}`, toolUseId: `tu-${i}` });
+    }
+    if (!openTail) {
+      messages.push({ role: "assistant", content: "done", thinkingBlocks: signed("final") });
+    }
+    return messages;
+  }
+
+  function assistantRows(history: GenericMessage[]) {
+    return history.filter((message): message is Extract<GenericMessage, { role: "assistant" }> => message.role === "assistant");
+  }
+
+  it("drops reasoning from retained rows but keeps the open tool round's", async () => {
+    const result = await compactWithBoundary({
+      buildProviderMessages,
+      messages: historyWithReasoning(3, true),
+      memoryReviewer: makeMockReviewer([makeFullSummaryText()]),
+      preserveRecentTokens: 0,
+      preserveRecentTurns: 3,
+      sessionId: "test-sess-reasoning",
+      preflightTokens: 100_000,
+      compactNum: 1,
+    });
+
+    expect(result.status).toBe("summarized");
+    const retained = assistantRows(result.newHistory);
+    expect(result.newHistory.at(-1)?.role).toBe("tool_result");
+    expect(retained.at(-1)?.thinkingBlocks).toEqual(signed("r2"));
+    const closed = retained.slice(0, -1);
+    expect(closed.length).toBeGreaterThan(1);
+    for (const row of closed) {
+      expect(row).not.toHaveProperty("thinkingBlocks");
+    }
+    // Visible text, displayed reasoning and tool calls stay on the retained rows.
+    expect(closed.map((row) => row.content)).toContain("step 0");
+    expect(closed.find((row) => row.content === "step 0")?.toolCalls).toEqual([{ id: "tu-0", name: "probe", input: { n: 0 } }]);
+    expect(closed.some((row) => row.thought?.startsWith("shown "))).toBe(true);
+  });
+
+  it("keeps no reasoning when the retained tail is a finished answer", async () => {
+    const result = await compactWithBoundary({
+      buildProviderMessages,
+      messages: historyWithReasoning(3, false),
+      memoryReviewer: makeMockReviewer([makeFullSummaryText()]),
+      preserveRecentTokens: 0,
+      preserveRecentTurns: 3,
+      sessionId: "test-sess-reasoning-closed",
+      preflightTokens: 100_000,
+      compactNum: 1,
+    });
+
+    expect(result.status).toBe("summarized");
+    const retained = assistantRows(result.newHistory);
+    expect(retained.at(-1)?.content).toBe("done");
+    for (const row of retained) {
+      expect(row).not.toHaveProperty("thinkingBlocks");
+    }
+  });
+
+  it("applies the same rule after a forced drop", async () => {
+    const result = await compactWithBoundary({
+      buildProviderMessages,
+      messages: historyWithReasoning(3, true),
+      memoryReviewer: makeMockReviewer([makeFullSummaryText()]),
+      preserveRecentTokens: 4_000,
+      preserveRecentTurns: 1,
+      sessionId: "test-sess-reasoning-forced",
+      preflightTokens: 3_000,
+      compactNum: 1,
+    });
+
+    expect(result.status).toBe("reduced_insufficient_forced");
+    const retained = assistantRows(result.newHistory);
+    expect(result.newHistory.at(-1)?.role).toBe("tool_result");
+    expect(retained.at(-1)?.thinkingBlocks).toEqual(signed("r2"));
+    const closed = retained.slice(0, -1);
+    expect(closed.length).toBeGreaterThan(0);
+    for (const row of closed) {
+      expect(row).not.toHaveProperty("thinkingBlocks");
+    }
+  });
+});

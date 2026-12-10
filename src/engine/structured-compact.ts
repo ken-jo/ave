@@ -551,7 +551,10 @@ export async function compactWithBoundary(
       },
     },
   };
-  let newHistory: GenericMessage[] = [stubMessage, ...toPreserve];
+  // Signed reasoning on retained rows was produced with the pre-summary history
+  // as its prefix, so it no longer matches the conversation it would be replayed
+  // in. Text and tool calls stay; only an open tool round keeps its reasoning.
+  let newHistory: GenericMessage[] = [stubMessage, ...withoutReplayedReasoning(toPreserve)];
   let estimatedAfter = estimateMessagesTokens(newHistory);
 
   // If summarized history still exceeds budget, archive an older preserve slice while protecting recent turns.
@@ -571,7 +574,7 @@ export async function compactWithBoundary(
         compactNum,
         "forced-drop",
       );
-      newHistory = [stubMessage, ...survivingPreserve];
+      newHistory = [stubMessage, ...withoutReplayedReasoning(survivingPreserve)];
       estimatedAfter = estimateMessagesTokens(newHistory);
       const finalTruncDir = forcedArchiveDir || reverseBudgetDir || perMessageTruncDir || "";
       const finalTruncCount = totalTruncatedCount + dropCount;
@@ -876,4 +879,16 @@ function makeToolLedger(messages: GenericMessage[], k: number): ToolCallSummary[
     entries.push(entry);
   }
   return entries.slice(-k);
+}
+
+/** Strip signed reasoning from retained assistant rows, except the tool round still open at the tail. */
+function withoutReplayedReasoning(rows: GenericMessage[]): GenericMessage[] {
+  const tailIndex = rows.findLastIndex((row) => row.role !== "tool_result");
+  const tail = rows[tailIndex];
+  const openToolRound = tail?.role === "assistant" && (tail.toolCalls?.length ?? 0) > 0 ? tailIndex : -1;
+  return rows.map((row, i) => {
+    if (row.role !== "assistant" || i === openToolRound || row.thinkingBlocks === undefined) return row;
+    const { thinkingBlocks: _signedReasoning, ...rest } = row;
+    return rest;
+  });
 }
