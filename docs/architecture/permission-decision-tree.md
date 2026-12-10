@@ -4,6 +4,7 @@ Status: owner-approved 2026-10-29. Mode names were updated 2026-10-30. Session s
 Windows trusted host extension starts: owner decision 2026-12-03.
 In-project read-only shells and the shell conversation allow: owner decision 2026-12-07 ("레퍼런스 수준").
 Unattended run-failure report tool: owner decision 2026-12-10 ("트리에 한 줄 예외").
+External app-control requests (reads and reversible writes without a card; risky changes to 질문†, answerable by a remote user): owner decision 2026-12-10 ("원격 사용자도 응답 가능").
 Source design and reference comparison: artifact "에이전트 권한 결정 트리 비교", section 4.
 This file is the single source of truth for permission-decision work. Implementers and reviewers of any change
 to permission classification, approval cards, the reviewer, hooks or headless behaviour must read it and
@@ -129,6 +130,13 @@ flowchart TD
   KU -->|"호스트 실패 보고 (자기 단계 종료만)"| ALLOW
   RVU -->|"low · medium"| ALLOW
   RVU -->|"high · 오류 · 차단기"| DENY
+  XS["외부 앱 제어 요청 (로컬 API · CLI · MCP)"] --> XA{"앱 명령 표에 있는 명령?"}
+  XA -->|"없음 · 앱에서만 (거부 목록)"| DENY
+  XA -->|"읽기 · 되돌릴 수 있는 쓰기"| ALLOW
+  XA -.->|"메시지 보내기: 에이전트 턴 시작, 그 턴의 도구 호출은 S 부터"| S
+  XA -->|"승인 명령: 권한 모드 변경"| XM{"기존 권한 모드 변경 카드 (변경 없음)"}
+  XM -->|승인| ALLOW
+  XM -->|"거절 · 시간 초과 · 사람 없음 · 취소 · 다른 카드 대기 중"| DENY
   classDef allow fill:#d4f7d4,stroke:#2a2,color:#123
   classDef sbx fill:#e3f4f4,stroke:#2a8a8a,color:#123
   classDef ask fill:#fff3c4,stroke:#c90,color:#321
@@ -136,7 +144,7 @@ flowchart TD
   classDef deny fill:#ffd6d6,stroke:#c33,color:#311
   class ALLOW allow
   class AUTO sbx
-  class ASK,ASKF,WASK ask
+  class ASK,ASKF,WASK,XM ask
   class WHOST allow
   class RV,RR,MC,UL rev
   class RVU rev
@@ -144,6 +152,7 @@ flowchart TD
 ```
 
 Notes that are part of the contract:
+- **External app-control requests (owner decision 2026-12-10):** a request from the local API, the CLI or an MCP client names a command, not a tool, and enters at `XS`, not `S`. `XA` is the app command table (`src/contract/app-commands.ts`): an id that is not a row, or an app-only row, is denied (an app-only row also names the place in Ave where the user does it); reads and the listed reversible writes run without a card. The chat model is such a write only while a separate permission reviewer model is selected and the reviewer's model and route come out unchanged; otherwise it is denied with the place in Ave. The permission-mode change (`approval` class) keeps its existing card at `XM`. The caller's claimed agent and title are display text, never evidence. Sending a message starts an ordinary agent turn, whose tool calls are decided from `S`. Risky changes go to the existing `ASKF` (a local or remote user, this time only) with a target re-check before they run; those edges land with the first such command. Until then `XM` stays as it is.
 - **Explicit ask rule:** A matching user ask rule goes directly to a live human before mode, automatic review, allow rules, remembered approvals and tool-kind allowances. If nobody can answer, deny and tell the model not to retry. The card offers Allow once, Allow for this conversation, and Deny. The ask rule itself is changed only in Settings. Admission, deny rules and forced floors come first. A conversation answer is held in memory for the acting conversation id and the same canonical invocation subject and clears when the conversation ends. The user-owned surface and scheduled-stage branches retain their earlier attendance checks at `UX` and `EV`.
 - **Ordinary host command without an approver:** In the ordinary shell lane, a host command with no live approver runs only when a current saved allow rule matches the invocation and its live launch binding still stands. Otherwise deny, show one notice with the cause and the way to run it in an attended session, and tell the model not to retry. Mode, automatic review, read-only proof and remembered grants cannot answer this check. A scheduled template stage and its descendants and a headless user-owned surface remain denied even if a saved rule matches. A forced floor still denies headless commands, with the Windows Git Bash exception under No-confinement floor (owner decision 2026-12-07). Scheduled routine turns and automated continuations use the ordinary headless host-command rule. A bound remote controller uses the same attendance and admission checks as a local caller.
 - **Verified ordinary host read:** After admission, forced floors and rules, an attended ordinary host shell can run a verified local read without a card or automatic review. Record the host route and the reason `verified-host-read`. A command without this proof follows the existing mode decision.

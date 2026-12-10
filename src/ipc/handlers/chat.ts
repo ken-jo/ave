@@ -36,6 +36,7 @@ import {
 import type { IpcDeps } from "../types.js";
 import { createLogger } from "../../lib/logger.js";
 import { isValidSessionId } from "../../shared/session-id.js";
+import { isSuggestionsSession } from "../../shared/suggestions-session.js";
 import { MAX_PROJECT_NAME_CHARS, MAX_PROJECT_ROOT_CHARS, sessionFamilyOf, toSessionListRow, type SessionListEntry } from "../../memory/session-repository.js";
 import type { SessionKind } from "../../shared/session-lookup.js";
 import { resolveAuthorizedWorkspaceProject } from "../../main/project-root-authorization.js";
@@ -1066,4 +1067,46 @@ export function handleChatSessionHistory(deps: IpcDeps, sessionId: string): Save
     messages: raw.map(serializeHistoryMessage),
     preambleChars,
   };
+}
+
+/** The row fields a conversation edit may set: title, archive state and unread mark, never other session metadata. */
+export interface ConversationRowFields {
+  title?: string;
+  archivedAt?: string | null;
+  unreadSince?: string | null;
+}
+
+/**
+ * Validate a conversation row edit and turn it into stored fields. Shared by the sidebar's `sessionUpdate` channel and the
+ * app-control commands, so a rename from outside is held to the same title rules as one typed in the sidebar.
+ */
+export function conversationRowFields(
+  sessionId: string,
+  raw: { title?: unknown; archived?: unknown; unread?: unknown },
+  now: string,
+): { ok: true; fields: ConversationRowFields } | { ok: false; error: string } {
+  const fields: ConversationRowFields = {};
+  if (raw.title !== undefined) {
+    if (typeof raw.title !== "string") return { ok: false, error: "invalid-title" };
+    // Controls and line/paragraph separators become spaces so a title stays one line.
+    const title = Array.from(raw.title, (char) => {
+      const code = char.codePointAt(0) ?? 0;
+      return code <= 0x1f || code === 0x7f || code === 0x2028 || code === 0x2029 ? " " : char;
+    }).join("").trim();
+    // Reject empty titles; otherwise derived-title fallback silently discards the rename.
+    if (!title) return { ok: false, error: "empty-title" };
+    fields.title = title;
+  }
+  if (raw.archived !== undefined) {
+    if (typeof raw.archived !== "boolean") return { ok: false, error: "invalid-archived" };
+    // Keep Suggestions unarchived while staged cards address it.
+    if (raw.archived && isSuggestionsSession(sessionId)) return { ok: false, error: "suggestions-not-archivable" };
+    fields.archivedAt = raw.archived ? now : null;
+  }
+  if (raw.unread !== undefined) {
+    if (typeof raw.unread !== "boolean") return { ok: false, error: "invalid-unread" };
+    fields.unreadSince = raw.unread ? now : null;
+  }
+  if (Object.keys(fields).length === 0) return { ok: false, error: "no-fields" };
+  return { ok: true, fields };
 }

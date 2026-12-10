@@ -1,44 +1,19 @@
 /**
- * cli/http-client.ts — #1436 HTTP client transport for the Ave CLI (#1409
- * follow-up).
+ * cli/http-client.ts — HTTP transport for the Ave CLI and `ave mcp`.
  *
- * Two pieces that let the CLI reach the running loopback local API server:
+ *   1. {@link readLocalApiConnection} discovers the running server from the main process's discovery file
+ *      (`~/.ave/local-api/server.json`) through the same feature-namespace helper the main module writes it with.
+ *   2. {@link createHttpAppCommandApi} POSTs `{ command, args, caller }` to `/v1/dispatch` with the bearer secret.
  *
- *   1. {@link readLocalApiConnection} — discovers the server by reading the
- *      main process's discovery file (`~/.ave/local-api/server.json`) through
- *      the SAME feature-namespace path helper the main module writes it with
- *      ({@link openFeatureNamespace}), so the path + shape have ONE source of
- *      truth. Returns null when the server is not running (missing file, or a
- *      tombstone with port<=0 / empty secret).
+ * The server stamps the origin itself; nothing the client sends selects authority. `caller` is a display/audit claim.
  *
- *   2. {@link createHttpLocalApi} — wraps a {@link CliConnection} as a
- *      {@link LocalApi} whose `dispatch` POSTs to `/v1/dispatch` with a Bearer
- *      secret. Because it implements the `LocalApi` interface, the CLI feeds it
- *      to {@link createAveClient}(httpApi, "cli") and gets the full typed
- *      client for free — the SDK facade stays the single source of the client.
- *
- * TRANSPORT ORIGIN: the request body carries ONLY `{ channel, args }` — matching
- * the server's `parseDispatchBody` wire (see `src/api/http-server.ts`). The
- * server injects `origin: "local-api"` itself and dispatches under that origin;
- * a transport-level origin is purely informational and is NOT sent, because the
- * trust decision is made server-side. The `cli` origin the CLI passes to
- * `createAveClient` labels the typed client only — it never crosses the wire.
- *
- * FAIL-CLOSED / NO-THROW: `dispatch` NEVER throws for a transport error. Every
- * failure path (network error, 401, unexpected status, malformed body) resolves
- * to a defined `{ ok: false, error: "<kebab-case-code>" }` envelope so the SDK
- * facade's uniform rejection handling applies. Fail-closed rejection codes from
- * the dispatcher (200/403 bodies) pass through verbatim.
- *
- * node 22+ global `fetch` — no new prod deps (a `fetchImpl` override exists only
- * for tests).
+ * No-throw: every transport failure resolves to `{ ok: false, error: "<code>" }`. Refusals from the host (403 bodies)
+ * pass through verbatim. The request uses `node:http` without a response deadline of its own, because an approval card
+ * may legitimately wait minutes; the caller bounds the wait with `timeoutMs`, and giving up closes the socket, which makes
+ * the host retract the card.
  */
-import type {
-  LocalApi,
-  LocalApiErrorCode,
-  LocalApiRequest,
-  LocalApiResult,
-} from "../api/local-api.js";
+import { request as httpRequest } from "node:http";
+import type { AppCommandApi, AppCommandResult } from "../api/app-command-runner.js";
 import {
   LOCAL_API_INFO_FILE,
   type LocalApiServerInfoFile,
@@ -46,29 +21,14 @@ import {
 } from "../main/local-api-server.js";
 import { openFeatureNamespace } from "../main/storage/feature-namespace.js";
 
-/**
- * Transport failure code: the loopback server could not be reached (connection
- * refused / network error) — the server is not listening, or went away mid-flight.
- */
+/** Transport failure: the loopback server could not be reached, or went away mid-flight. */
 export const CLI_SERVER_UNAVAILABLE = "server-unavailable";
-
-/** Transport failure code: the Bearer secret was rejected by the server (HTTP 401). */
+/** Transport failure: the bearer secret was rejected (HTTP 401). */
 const CLI_UNAUTHORIZED = "unauthorized";
-
-/** Transport failure code: an unexpected HTTP status with no usable envelope. */
+/** Transport failure: an unexpected HTTP status or body. */
 const CLI_UNEXPECTED_RESPONSE = "unexpected-response";
-
-/**
- * The CLI transport's failure-code union: the dispatcher's fail-closed codes
- * (passed through verbatim from 200/403 envelopes) plus the transport-layer
- * codes above. `LocalApiResult` is generic over this union, so the widened
- * codes are represented honestly — no casts at the transport boundary.
- */
-export type CliTransportErrorCode =
-  | LocalApiErrorCode
-  | typeof CLI_SERVER_UNAVAILABLE
-  | typeof CLI_UNAUTHORIZED
-  | typeof CLI_UNEXPECTED_RESPONSE;
+/** Transport failure: the caller's own wait ran out; the host retracts any pending card. */
+export const CLI_TIMEOUT = "client-timeout";
 
 /** The discovery info the CLI needs to reach a running server. */
 export interface CliConnection {
@@ -125,73 +85,64 @@ function isProcessAlive(pid: number): boolean {
   }
 }
 
-/**
- * Wrap a {@link CliConnection} as a {@link LocalApi} that POSTs each dispatch to
- * the loopback `/v1/dispatch` endpoint with a Bearer secret. Implements the
- * `LocalApi` interface so `createAveClient(httpApi, "cli")` yields the full
- * typed client without re-implementing it.
- *
- * The request body is `{ channel, args }` only (matching the server wire); the
- * `origin` on {@link LocalApiRequest} is dropped — the server owns the origin.
- *
- * `dispatch` NEVER throws for a transport error — it always resolves to a
- * defined success/failure envelope.
- */
-export function createHttpLocalApi(
-  conn: CliConnection,
-  fetchImpl: typeof fetch = fetch,
-): LocalApi<CliTransportErrorCode> {
-  const endpoint = `http://127.0.0.1:${conn.port}/v1/dispatch`;
+export interface HttpAppCommandApiOptions {
+  /** Give up after this long; closing the request makes the host retract a pending approval card. */
+  timeoutMs?: number;
+}
 
-  async function dispatch(req: LocalApiRequest): Promise<LocalApiResult<CliTransportErrorCode>> {
-    // Wire body is { channel, args } ONLY — the server injects origin itself.
-    const body = JSON.stringify(
-      req.args === undefined ? { channel: req.channel } : { channel: req.channel, args: req.args },
-    );
-
-    let response: Response;
-    try {
-      response = await fetchImpl(endpoint, {
+/** Wrap a {@link CliConnection} as an {@link AppCommandApi} over the loopback `/v1/dispatch` endpoint. */
+export function createHttpAppCommandApi(conn: CliConnection, options: HttpAppCommandApiOptions = {}): AppCommandApi<string> {
+  return {
+    run: ({ command, args, caller, signal }) => new Promise<AppCommandResult<string>>((resolve) => {
+      const body = JSON.stringify({ command, ...(args === undefined ? {} : { args }), ...(caller ? { caller } : {}) });
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const finish = (result: AppCommandResult<string>): void => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+        resolve(result);
+      };
+      const req = httpRequest({
+        host: "127.0.0.1",
+        port: conn.port,
+        path: "/v1/dispatch",
         method: "POST",
         headers: {
           authorization: `Bearer ${conn.secret}`,
           "content-type": "application/json",
+          "content-length": Buffer.byteLength(body),
         },
-        body,
+      }, (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        res.on("error", () => finish({ ok: false, error: CLI_SERVER_UNAVAILABLE }));
+        res.on("end", () => {
+          if (res.statusCode === 401) return finish({ ok: false, error: CLI_UNAUTHORIZED });
+          if (res.statusCode !== 200 && res.statusCode !== 403) return finish({ ok: false, error: CLI_UNEXPECTED_RESPONSE });
+          try {
+            const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
+            if (typeof parsed !== "object" || parsed === null || typeof (parsed as { ok?: unknown }).ok !== "boolean") {
+              return finish({ ok: false, error: CLI_UNEXPECTED_RESPONSE });
+            }
+            finish(parsed as AppCommandResult<string>);
+          } catch {
+            finish({ ok: false, error: CLI_UNEXPECTED_RESPONSE });
+          }
+        });
       });
-    } catch {
-      // Network-layer failure (connection refused / server gone) — never throw.
-      return transportFailure(CLI_SERVER_UNAVAILABLE);
-    }
-
-    // 200 (success) and 403 (fail-closed rejection) both carry the exact
-    // LocalApiResult JSON — pass it through verbatim. (A JSON-parse assertion
-    // at the wire boundary, not a type-model cast.)
-    if (response.status === 200 || response.status === 403) {
-      try {
-        return (await response.json()) as LocalApiResult<CliTransportErrorCode>;
-      } catch {
-        return transportFailure(CLI_UNEXPECTED_RESPONSE);
-      }
-    }
-
-    // 401 → the secret was rejected. Mirror the server's kebab-case code.
-    if (response.status === 401) {
-      return transportFailure(CLI_UNAUTHORIZED);
-    }
-
-    // Any other status (400/404/405/413/500/…) has no usable success envelope.
-    return transportFailure(CLI_UNEXPECTED_RESPONSE);
-  }
-
-  return { dispatch };
-}
-
-/**
- * Build a fail-closed transport envelope. `LocalApiResult` is generic over the
- * failure-code union, so the widened {@link CliTransportErrorCode} is
- * represented directly — no casts.
- */
-function transportFailure(error: CliTransportErrorCode): LocalApiResult<CliTransportErrorCode> {
-  return { ok: false, error };
+      const giveUp = (error: string): void => {
+        finish({ ok: false, error });
+        req.destroy();
+      };
+      const onAbort = (): void => giveUp(CLI_TIMEOUT);
+      // Listen for errors first: destroying a request that never connected emits one, and an unheard error crashes.
+      req.on("error", () => finish({ ok: false, error: CLI_SERVER_UNAVAILABLE }));
+      if (signal?.aborted) return giveUp(CLI_TIMEOUT);
+      if (options.timeoutMs !== undefined) timer = setTimeout(onAbort, options.timeoutMs);
+      signal?.addEventListener("abort", onAbort, { once: true });
+      req.end(body);
+    }),
+  };
 }

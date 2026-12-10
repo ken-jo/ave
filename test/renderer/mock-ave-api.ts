@@ -955,6 +955,7 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
       return () => workBoardItemChangedHandlers.delete(handler);
     }),
     onWorkBoardRunStarted: vi.fn((_h: (p: unknown) => void) => () => {}),
+    onChatSessionsChanged: vi.fn((_h: () => void) => () => {}),
     onWorkBoardRunFinished: vi.fn((_h: (p: unknown) => void) => () => {}),
     onWorkBoardRunFailed: vi.fn((_h: (p: unknown) => void) => () => {}),
     onWorkBoardFailed: vi.fn((_h: (event: { itemId: number; error: string }) => void) => () => {}),

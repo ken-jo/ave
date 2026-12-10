@@ -4,7 +4,8 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { timingSafeEqual } from "node:crypto";
 import { isIP, type AddressInfo } from "node:net";
 import type { A2AHttpRouter } from "./a2a-router.js";
-import type { LocalApi } from "./local-api.js";
+import type { AppCommandApi, AppCommandResult } from "./app-command-runner.js";
+import { sanitizeAppCommandCaller, type AppCommandCaller } from "../contract/app-commands.js";
 import type { StreamEventSource } from "./stream-broadcaster.js";
 import { errorMessage } from "../shared/error-message.js";
 import { FETCH_BAD_PORTS } from "../shared/fetch-loopback-listener.js";
@@ -26,7 +27,7 @@ export interface LoopbackRouteFamilies {
 }
 
 export interface LocalApiHttpServerOptions {
-  api: LocalApi;
+  api: AppCommandApi;
   secret: string;
   broadcaster: StreamEventSource;
   // A2A routes exist only when the wire feature is enabled.
@@ -125,7 +126,9 @@ export function readBody(
   });
 }
 
-function parseDispatchBody(raw: string): { channel: string; args?: unknown } | null {
+// The wire is `{ command, args?, caller? }`. The server stamps the origin itself; `caller` is the caller's claim, sanitized
+// here and used only for display and audit.
+function parseDispatchBody(raw: string): { command: string; args?: unknown; caller?: AppCommandCaller } | null {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -136,16 +139,35 @@ function parseDispatchBody(raw: string): { channel: string; args?: unknown } | n
     return null;
   }
   const body = parsed as Record<string, unknown>;
-  if (typeof body.channel !== "string") {
+  if (typeof body.command !== "string") {
     return null;
   }
-  return "args" in body ? { channel: body.channel, args: body.args } : { channel: body.channel };
+  const caller = sanitizeAppCommandCaller(body.caller);
+  return {
+    command: body.command,
+    ...("args" in body ? { args: body.args } : {}),
+    ...(caller ? { caller } : {}),
+  };
+}
+
+/**
+ * The refusal as the caller sees it: the code, and for `change-in-app` or bad arguments the place in Ave and the reason.
+ * How an approval card ended (declined, expired, no window, another card waiting) stays in the audit log: telling them
+ * apart would tell the caller whether someone is at the desktop.
+ */
+function publicRefusal(result: Exclude<AppCommandResult, { ok: true }>): { ok: false; error: string; where?: string; message?: string } {
+  return {
+    ok: false,
+    error: result.error,
+    ...(result.where === undefined ? {} : { where: result.where }),
+    ...(result.message === undefined ? {} : { message: result.message }),
+  };
 }
 
 async function handleDispatch(
   req: IncomingMessage,
   res: ServerResponse,
-  api: LocalApi,
+  api: AppCommandApi,
   log?: (message: string) => void,
 ): Promise<void> {
   const raw = await readBody(req);
@@ -160,14 +182,15 @@ async function handleDispatch(
     sendJson(res, 400, { ok: false, error: "invalid-request" });
     return;
   }
+  // A caller that disconnects before the answer takes its pending approval card with it.
+  const gone = new AbortController();
+  res.on("close", () => {
+    if (!res.writableEnded) gone.abort();
+  });
   try {
-    const result = await api.dispatch({
-      channel: parsed.channel,
-      ...("args" in parsed ? { args: parsed.args } : {}),
-      origin: HTTP_ORIGIN,
-    });
+    const result = await api.run({ ...parsed, origin: HTTP_ORIGIN, signal: gone.signal });
     if (result.ok) sendJson(res, 200, result);
-    else sendJson(res, 403, { ok: false, error: result.error });
+    else sendJson(res, 403, publicRefusal(result));
   } catch (err) {
     log?.(`dispatch handler threw: ${errorMessage(err)}`);
     sendJson(res, 500, { ok: false, error: "internal-error" });
@@ -279,7 +302,7 @@ function handleEvents(
 async function route(
   req: IncomingMessage,
   res: ServerResponse,
-  api: LocalApi,
+  api: AppCommandApi,
   broadcaster: StreamEventSource,
   liveStreams: Set<() => void>,
   a2aRouter: A2AHttpRouter | undefined,

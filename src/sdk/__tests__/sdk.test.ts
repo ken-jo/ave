@@ -1,30 +1,27 @@
 /**
- * AveClient facade — #1409 C12 SDK wrapping proof.
+ * AveClient facade over the app-control command runner.
  *
- * Asserts the narrow facade (1) routes each read method to the correct public
- * channel, (2) propagates its bound origin ('local-api' | 'cli') on every
- * dispatch, and (3) throws a typed {@link AveClientError} when the dispatcher
- * fails closed. An integration slice wraps a REAL local-api to prove the same
- * contract flows renderer→handler through the 'cli' origin.
+ * Asserts the facade (1) runs each typed method as its command-table row, (2) carries its bound origin and caller
+ * claim on every request, and (3) throws a typed {@link AveClientError} with the refusal detail. An integration slice
+ * wraps a REAL local-api to prove a command flows through the runner to the handler.
  */
 import { describe, it, expect, vi } from "vitest";
 import {
   createAveClient,
   AveClientError,
 } from "../index.js";
-import type { LocalApi, LocalApiRequest, LocalApiResult } from "../../api/local-api.js";
+import type { AppCommandApi, AppCommandRequest, AppCommandResult } from "../../api/app-command-runner.js";
 import { createLocalApi, type LocalApiDeps } from "../../api/local-api.js";
 import type { ConversationCommandPort } from "../../main/conversation-command-port.js";
 import type { IpcDeps } from "../../ipc/types.js";
-import { CHANNELS, PERMISSIONS } from "../../contract/app-contract.js";
 
-function fakeApi(impl: (req: LocalApiRequest) => LocalApiResult): {
-  api: LocalApi;
-  calls: LocalApiRequest[];
+function fakeApi(impl: (req: AppCommandRequest) => AppCommandResult): {
+  api: AppCommandApi;
+  calls: AppCommandRequest[];
 } {
-  const calls: LocalApiRequest[] = [];
-  const api: LocalApi = {
-    dispatch: vi.fn(async (req: LocalApiRequest) => {
+  const calls: AppCommandRequest[] = [];
+  const api: AppCommandApi = {
+    run: vi.fn(async (req: AppCommandRequest) => {
       calls.push(req);
       return impl(req);
     }),
@@ -32,86 +29,68 @@ function fakeApi(impl: (req: LocalApiRequest) => LocalApiResult): {
   return { api, calls };
 }
 
-describe("AveClient — read routing + origin propagation", () => {
-  it("routes each read method to its public channel with the bound origin", async () => {
+describe("AveClient — sendMessage takes text only", () => {
+  it("refuses attachments instead of dropping them, at compile time and at run time", async () => {
+    const { api, calls } = fakeApi(() => ({ ok: true, data: null }));
+    const client = createAveClient(api, "local-api");
+    // @ts-expect-error attachments are not part of `conversation send`.
+    const sending = client.sendMessage({ input: "with file", attachments: [{ path: "/tmp/a.png" }] });
+    await expect(sending).rejects.toThrow(/attachments/);
+    expect(calls).toEqual([]);
+  });
+});
+
+describe("AveClient — command routing + origin propagation", () => {
+  it("runs each typed method as its command row with the bound origin", async () => {
     const { api, calls } = fakeApi(() => ({ ok: true, data: null }));
     const client = createAveClient(api, "local-api");
 
     await client.listSessions({ limit: 5 });
-    await client.getHistory();
-    await client.getHistory("session-42");
+    await client.sendMessage({ input: "hi" });
     await client.listPlugins();
     await client.getPermissionMode();
     await client.getUsageSummary(30);
     await client.getUsageRange({ dateFrom: "2026-01-01", dateTo: "2026-01-31" });
 
-    expect(calls.map((c) => c.channel)).toEqual([
-      CHANNELS.chat.sessions,
-      CHANNELS.chat.getHistory,
-      CHANNELS.chat.sessionHistory,
-      CHANNELS.plugins.cards,
-      PERMISSIONS.getMode,
-      CHANNELS.usage.summary,
-      CHANNELS.usage.range,
+    expect(calls.map((c) => [c.command, c.args])).toEqual([
+      ["conversation.list", { limit: 5 }],
+      ["conversation.send", { text: "hi" }],
+      ["plugin.list", undefined],
+      ["permission.mode", undefined],
+      ["usage.summary", { days: 30 }],
+      ["usage.range", { from: "2026-01-01", to: "2026-01-31" }],
     ]);
     expect(calls.every((c) => c.origin === "local-api")).toBe(true);
   });
 
-  it("carries the 'cli' origin when constructed for the CLI", async () => {
+  it("carries the 'cli' origin and the caller claim", async () => {
     const { api, calls } = fakeApi(() => ({ ok: true, data: { mode: "default" } }));
-    const client = createAveClient(api, "cli");
+    const client = createAveClient(api, "cli", { claimedAgent: "claude-code", via: "cli" });
     expect(client.origin).toBe("cli");
     await client.getPermissionMode();
-    expect(calls[0]).toMatchObject({ channel: PERMISSIONS.getMode, origin: "cli" });
+    expect(calls[0]).toMatchObject({ command: "permission.mode", origin: "cli", caller: { claimedAgent: "claude-code", via: "cli" } });
   });
 
-  it("returns the dispatcher's data on success", async () => {
+  it("returns the runner's data on success", async () => {
     const { api } = fakeApi(() => ({ ok: true, data: { mode: "plan" } }));
-    const client = createAveClient(api, "local-api");
-    await expect(client.getPermissionMode()).resolves.toEqual({ mode: "plan" });
+    await expect(createAveClient(api, "local-api").getPermissionMode()).resolves.toEqual({ mode: "plan" });
   });
 });
 
-describe("AveClient — fail-closed error propagation", () => {
-  it("throws AveClientError carrying the code + channel on rejection", async () => {
-    const { api } = fakeApi(() => ({ ok: false, error: "channel-not-public" }));
-    const client = createAveClient(api, "local-api");
-    await expect(client.listPlugins()).rejects.toBeInstanceOf(AveClientError);
-    await client.listPlugins().catch((err: unknown) => {
-      expect(err).toBeInstanceOf(AveClientError);
-      const e = err as AveClientError;
-      expect(e.code).toBe("channel-not-public");
-      expect(e.channel).toBe(CHANNELS.plugins.cards);
-    });
-  });
-});
-
-// ── US-104: approval-mediated setPermissionMode ─────────────────────────────
-
-describe("AveClient — setPermissionMode (approval-mediated external mutation)", () => {
-  it("dispatches on PERMISSIONS.setMode with { mode } and the bound origin", async () => {
-    const { api, calls } = fakeApi(() => ({ ok: true, data: { ok: true, mode: "auto" } }));
-    const client = createAveClient(api, "cli");
-    await client.setPermissionMode("auto");
-    expect(calls).toEqual([{ channel: PERMISSIONS.setMode, args: { mode: "auto" }, origin: "cli" }]);
+describe("AveClient — refusals", () => {
+  it("throws AveClientError carrying the code, command and where", async () => {
+    const { api } = fakeApi(() => ({ ok: false, error: "change-in-app", where: "Open Routines in Ave." }));
+    const error = await createAveClient(api, "local-api").run("routine.list").catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(AveClientError);
+    expect(error).toMatchObject({ code: "change-in-app", command: "routine.list", detail: { where: "Open Routines in Ave." } });
   });
 
-  it("passes through the dispatcher's data on approval (ok)", async () => {
-    const { api } = fakeApi(() => ({ ok: true, data: { ok: true, mode: "plan" } }));
-    const client = createAveClient(api, "local-api");
-    await expect(client.setPermissionMode("plan")).resolves.toEqual({ ok: true, mode: "plan" });
-  });
-
-  it("throws AveClientError('external-mutation-denied') when the approver declines", async () => {
-    const { api } = fakeApi(() => ({ ok: false, error: "external-mutation-denied" }));
-    const client = createAveClient(api, "local-api");
-    await expect(client.setPermissionMode("auto")).rejects.toBeInstanceOf(AveClientError);
-    await client.setPermissionMode("auto").catch((err: unknown) => {
-      expect(err).toBeInstanceOf(AveClientError);
-      const e = err as AveClientError;
-      expect(e.code).toBe("external-mutation-denied");
-      expect(e.channel).toBe(PERMISSIONS.setMode);
-    });
+  it("does not carry how a declined card ended", async () => {
+    const { api, calls } = fakeApi(() => ({ ok: false, error: "external-mutation-denied", approvalOutcome: "expired" }));
+    const error = await createAveClient(api, "cli").setPermissionMode("auto").catch((err: unknown) => err);
+    expect(calls[0]).toMatchObject({ command: "permission.set-mode", args: { mode: "auto" } });
+    expect(error).toMatchObject({ code: "external-mutation-denied", detail: {} });
+    expect((error as { detail: object }).detail).not.toHaveProperty("approvalOutcome");
   });
 });
 

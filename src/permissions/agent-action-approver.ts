@@ -7,6 +7,8 @@ export interface AgentActionApprovalRequest {
   args: unknown;
   reason: string;
   trustOrigin: string;
+  /** Retracts the card when the requester goes away; the request then settles as cancelled. */
+  abortSignal?: AbortSignal;
 }
 
 // Redacted diagnostic identity. Raw request arguments never cross this seam.
@@ -46,7 +48,7 @@ export function buildSingleFlightAgentActionApprover(
   if (!approvalGate) return undefined;
 
   let pending = false;
-  return async ({ toolName, args, reason, trustOrigin }) => {
+  return async ({ toolName, args, reason, trustOrigin, abortSignal }) => {
     const diagnostic: AgentActionApprovalDiagnostic = { toolName, trustOrigin };
     if (pending) {
       try {
@@ -74,6 +76,7 @@ export function buildSingleFlightAgentActionApprover(
         source: "builtin",
         createdAt: Date.now(),
         trustOrigin,
+        ...(abortSignal ? { abortSignal } : {}),
       } satisfies ApprovalRequestInput;
       const decision = await approvalGate.requestAndWait(card);
       admitApprovalAnswer(decision, { requestId: card.id, toolName: card.toolName, toolUseId: undefined });

@@ -823,8 +823,8 @@ export function isCloseBehavior(value: unknown): value is SystemCloseBehavior {
   return typeof value === "string" && (VALID_CLOSE_BEHAVIORS as readonly string[]).includes(value);
 }
 
-const MAX_PROJECT_ROOT_LIST = 200;
-const MAX_PROJECT_LABEL_CHARS = 60;
+export const MAX_PROJECT_ROOT_LIST = 200;
+export const MAX_PROJECT_LABEL_CHARS = 60;
 
 /** How many recently used projects the project menu remembers. */
 const MAX_RECENT_PROJECT_ROOTS = 10;

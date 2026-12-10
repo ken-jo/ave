@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { ChatEntry } from "../../../lib/chat-stream-state.js";
 import type { AveApi } from "../types.js";
-import { t } from "../../../i18n/runtime.js";
-import { shortSessionId } from "../../../shared/session-lookup.js";
+import { sessionStarText } from "../../../shared/session-lookup.js";
 
 export interface StarredItem {
   id: string;
@@ -96,7 +95,7 @@ export function useStarred(api: AveApi) {
             sessionId,
             messageIndex: -1,
             role: "session",
-            text: title?.trim() || t("useStarred.sessionFallbackText", { sessionId: shortSessionId(sessionId) }),
+            text: sessionStarText(sessionId, title),
           });
         }
         await refreshStarred();

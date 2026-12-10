@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { stageWindowsPathKindHelper } from "../../__tests__/support/bundled-skill-resources.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
-import { createLocalApi, LOCAL_API_CHANNEL_NOT_PUBLIC } from "../../api/local-api.js";
+import { createChannelDispatchForTest, LOCAL_API_CHANNEL_NOT_PUBLIC } from "../../api/local-api.js";
 import { registerBuiltinTools } from "../../boot/tools.js";
 import { CHANNELS, EXTERNAL_MUTATION_CHANNELS, PUBLIC_CHANNELS, isPublicChannel } from "../../contract/app-contract.js";
 import { quotePowerShell } from "../../__tests__/support/powershell-literal.js";
@@ -130,7 +130,7 @@ describe("agent workbook editing authority", () => {
     expect(isPublicChannel(CHANNELS.preview.observationAck)).toBe(false);
     const approve = vi.fn(async () => ({ approved: true as const }));
     const execute = vi.fn();
-    const api = createLocalApi({ ipc: {} as never,
+    const api = createChannelDispatchForTest({ ipc: {} as never,
       conversationCommandPort: { execute } as never, externalMutationApprover: approve });
     expect(await api.dispatch({ channel: CHANNELS.preview.observationAck, origin,
       args: { action: "rendered", targetId: "workbook-view", sessionId: "workbook-agent-session", seq: 0 } }))

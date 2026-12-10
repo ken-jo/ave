@@ -9,7 +9,7 @@ import { refreshWindowsBackgroundAdmission } from "../../permissions/windows-bac
 import { isWebSearchProvider } from "../../data/settings-normalization.js";
 /** Settings domain IPC handlers. Covers: ave:settings:*, ave:shell:open-external */
 import { DEFAULT_SETTINGS } from "../../data/settings-defaults.js";
-import { app, ipcMain } from "electron";
+import { app, ipcMain, type WebContents } from "electron";
 import { validateExternalUrl } from "../../shared/external-url.js";
 import type { OpenOAuthLogin } from "../../main/oauth-login.js";
 import { canonicalStringify } from "../../shared/canonical-json.js";
@@ -78,9 +78,8 @@ import {
 } from "../../main/subscription-runtime-service.js";
 import { errorMessage } from "../../shared/error-message.js";
 import { isOwnerAwayAutoSkipMinutes } from "../../shared/owner-away-permission.js";
-import { readJudgeStoredModels, type StoredJudgeModelRef } from "../../permissions/permission-settings-store.js";
-import { judgeModelCatalogFrom } from "../../permissions/judge/judge-model-catalog.js";
-import { systemSubagentCurrentRouteIdentity } from "../../engine/system-subagent-route.js";
+import { readJudgeStoredModels } from "../../permissions/permission-settings-store.js";
+import { selectedReviewerRouteState } from "../../permissions/judge/reviewer-route-identity.js";
 import { isProcessingDisplayLevel } from "../../shared/processing-display-level.js";
 import { mainWindowForContents, getPrimaryMainWindow } from "../../main/app-state.js";
 import { browserTabRegistry } from "../../main/browser/browser-tab-registry.js";
@@ -179,29 +178,8 @@ function activeLlmIdentity(
 ): string {
   const provider = llm.provider;
   const block = llm.vendors?.[provider];
-  const stored = readJudgeStoredModels();
-  const reviewerModel = stored.reviewer;
-  const catalog = judgeModelCatalogFrom({ ...llm, installedProviderPresets: installedProviderPresets ?? [] });
-  const offered = (ref: StoredJudgeModelRef) => catalog.optionsFor(ref.vendor, ref.route).includes(ref.model);
-  const routeState = (ref: StoredJudgeModelRef) => {
-    const preset = installedProviderPresets?.find((entry) => entry.providerId === ref.route?.marketplaceProviderPresetId);
-    return {
-      saved: ref.route ?? null,
-      current: systemSubagentCurrentRouteIdentity(llm, installedProviderPresets, ref.vendor, ref.route?.marketplaceProviderPresetId),
-      configuredModel: ref.vendor !== provider ? llm.vendors?.[ref.vendor]?.model ?? null : null,
-      presetPolicy: preset ? {
-        requiresApiKey: preset.requiresApiKey,
-        capabilities: preset.capabilities ?? null,
-        trust: preset.trust ?? null,
-      } : null,
-    };
-  };
   return JSON.stringify({
-    ...(reviewerModel ? { reviewerModelAvailable: offered(reviewerModel), reviewerRoute: routeState(reviewerModel) } : {}),
-    ...(stored.stages.some((stage) => stage !== null) ? {
-      stageModelsAvailable: stored.stages.map((stage) => stage === null ? null : offered(stage)),
-      stageModelRoutes: stored.stages.map((stage) => stage === null ? null : routeState(stage)),
-    } : {}),
+    ...selectedReviewerRouteState(llm, installedProviderPresets, readJudgeStoredModels()),
     provider,
     retiredProvider: llm.retiredProvider ?? null,
     marketplaceProviderPresetId:
@@ -370,6 +348,25 @@ function llmSecretKeyForDeleteInput(deps: IpcDeps, vendor: unknown): string | un
 export interface SettingsHandlerHooks {
   /** A `settings:update` wrote `marketplace`: update notices and skips apply from now, not the next tick. */
   marketplaceSettingsChanged(): void;
+}
+
+let settingsPatchApplier: ((partial: unknown) => Promise<unknown>) | undefined;
+let settingsBroadcaster: (() => Promise<void>) | undefined;
+
+/**
+ * Apply a settings patch through the same pipeline as the renderer's `settings.update`, for main-side callers (the app-control
+ * API). The caller builds the patch; nothing a caller sends is merged unchecked. Fails clearly when the settings handlers are
+ * not registered, rather than writing around them.
+ */
+export async function applySettingsPatchFromMain(partial: unknown): Promise<unknown> {
+  if (!settingsPatchApplier) throw new Error("settings handlers are not registered");
+  return settingsPatchApplier(partial);
+}
+
+/** Send the settings snapshot to every window, for main-side writers that change settings without the pipeline. */
+export async function broadcastSettingsFromMain(): Promise<void> {
+  if (!settingsBroadcaster) throw new Error("settings handlers are not registered");
+  await settingsBroadcaster();
 }
 
 /** Registers the settings IPC handlers. Returns the disposer for the subscription auto-verify listener, the one registration
@@ -710,8 +707,11 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     return envForcedSettingsPaths();
   });
 
-  ipcMain.handle(CHANNELS.settings.update, async (e, partial) => {
-    if (!admitHostRendererSender(e, CHANNELS.settings.update)) return UNAUTHORIZED_FRAME;
+  // The whole update pipeline (main-owned refusals, validation, merge, LLM/reviewer rewire, OS reconcile, broadcast), shared by the
+  // renderer channel and the app-control API so an outside write takes exactly the same path. `sender` is the asking renderer;
+  // the app-control API has none, and the one branch that needs a window (the main layout) then refuses.
+  // biome-ignore lint/suspicious/noExplicitAny: the renderer patch is untyped until the checks below narrow it.
+  const applySettingsPatch = async (sender: WebContents | null, partial: any) => {
     if (partial?.chat?.subAgentMaxRounds !== undefined && !isSubAgentMaxRounds(partial.chat.subAgentMaxRounds)) return { ok: false, error: "invalid-subagent-max-rounds" };
     if (partial?.telemetry !== undefined) {
       const error = telemetryPatchError(partial.telemetry, { isPackaged: app.isPackaged, allowlistEnv: process.env.AVE_TELEMETRY_ALLOWLIST });
@@ -844,7 +844,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     );
     const layoutPatch = partial?.system?.mainLayout;
     if (layoutPatch !== undefined) {
-      const window = mainWindowForContents(e.sender);
+      const window = sender ? mainWindowForContents(sender) : undefined;
       if (!window || getPrimaryMainWindow()?.id !== window.id) return { ok: false, error: "bad-request" };
       const parsed = parseMainLayout(layoutPatch);
       if (!parsed.ok) return { ok: false, error: "invalid-input" };
@@ -956,7 +956,13 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     await broadcastSettingsSnapshot(deps);
     if (switchRefused) return { ok: false, error: "invalid-input" };
     return rendererSettingsSnapshot(settingsService, result, deps.isSubscriptionConnected);
+  };
+  ipcMain.handle(CHANNELS.settings.update, async (e, partial) => {
+    if (!admitHostRendererSender(e, CHANNELS.settings.update)) return UNAUTHORIZED_FRAME;
+    return applySettingsPatch(e.sender, partial);
   });
+  settingsPatchApplier = (partial) => applySettingsPatch(null, partial);
+  settingsBroadcaster = () => broadcastSettingsSnapshot(deps);
 
   ipcMain.handle(CHANNELS.settings.setApiKey, async (e, vendor: string, apiKey: string) => {
     if (!admitHostRendererSender(e, CHANNELS.settings.setApiKey)) return UNAUTHORIZED_FRAME;
@@ -1383,5 +1389,9 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     return telemetryAllowedHosts(process.env, app.isPackaged);
   });
 
-  return stopStatusChangedListener;
+  return () => {
+    settingsPatchApplier = undefined;
+    settingsBroadcaster = undefined;
+    stopStatusChangedListener();
+  };
 }

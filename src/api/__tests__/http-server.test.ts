@@ -8,20 +8,26 @@ import {
 } from "../http-server.js";
 import { createStreamBroadcaster, type StreamBroadcaster } from "../stream-broadcaster.js";
 import { CHANNELS } from "../../contract/app-contract.js";
-import type { LocalApi, LocalApiResult } from "../local-api.js";
+import type { AppCommandApi, AppCommandRequest, AppCommandResult } from "../app-command-runner.js";
 
 const SECRET = "test-secret-0123456789abcdef";
 
-function stubApi(
-  impl: (req: { channel: string; args?: unknown; origin: string }) => LocalApiResult,
-): LocalApi {
-  return { dispatch: vi.fn(async (req) => impl(req)) };
+type StubApi = AppCommandApi & { run: ReturnType<typeof vi.fn<(req: AppCommandRequest) => Promise<AppCommandResult>>> };
+
+function stubApi(impl: (req: AppCommandRequest) => AppCommandResult | Promise<AppCommandResult>): StubApi {
+  return { run: vi.fn(async (req: AppCommandRequest) => impl(req)) };
+}
+
+/** The request the server handed the runner, without its liveness signal. */
+function sentRequest(api: StubApi): Omit<AppCommandRequest, "signal"> {
+  const { signal: _signal, ...rest } = api.run.mock.calls[0][0];
+  return rest;
 }
 
 let servers: LocalApiHttpServer[] = [];
 
 async function startWithBroadcaster(
-  api: LocalApi,
+  api: AppCommandApi,
   secret = SECRET,
 ): Promise<{ server: LocalApiHttpServer; broadcaster: StreamBroadcaster }> {
   const broadcaster = createStreamBroadcaster();
@@ -30,7 +36,7 @@ async function startWithBroadcaster(
   return { server, broadcaster };
 }
 
-async function start(api: LocalApi, secret = SECRET): Promise<LocalApiHttpServer> {
+async function start(api: AppCommandApi, secret = SECRET): Promise<LocalApiHttpServer> {
   const { server } = await startWithBroadcaster(api, secret);
   return server;
 }
@@ -154,7 +160,7 @@ describe("http-server — route families", () => {
     expect(JSON.parse(response.body)).toEqual({ ok: false, error: "not-found" });
     expect(a2aRouter.isPublicAgentCardRequest).not.toHaveBeenCalled();
     expect(a2aRouter.tryHandle).not.toHaveBeenCalled();
-    expect(api.dispatch).not.toHaveBeenCalled();
+    expect(api.run).not.toHaveBeenCalled();
   });
 
   it("hides /v1 from an A2A-only listener before authentication", async () => {
@@ -235,40 +241,98 @@ describe("http-server — POST /v1/dispatch", () => {
     const res = await fetch(url(server, "/v1/dispatch"), {
       method: "POST",
       headers: authHeaders(),
-      body: JSON.stringify({ channel: "ave:permissions:get-mode" }),
+      body: JSON.stringify({ command: "permission.mode" }),
     });
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ ok: true, data: { mode: "plan" } });
-    expect(api.dispatch).toHaveBeenCalledWith({ channel: "ave:permissions:get-mode", origin: "local-api" });
+    expect(sentRequest(api)).toEqual({ command: "permission.mode", origin: "local-api" });
   });
 
-  it("gesture-gated rejection passes through as 403", async () => {
-    const api = stubApi(() => ({ ok: false, error: "gesture-required-origin-unsupported" }));
+  it("a card that was not approved is a bare 403: how it ended stays in the audit log", async () => {
+    const api = stubApi(() => ({ ok: false, error: "external-mutation-denied", approvalOutcome: "expired" }));
     const server = await start(api);
     const res = await fetch(url(server, "/v1/dispatch"), {
       method: "POST",
       headers: authHeaders(),
-      body: JSON.stringify({ channel: "ave:permissions:set-mode", args: { mode: "auto" } }),
+      body: JSON.stringify({ command: "permission.set-mode", args: { mode: "auto" } }),
     });
     expect(res.status).toBe(403);
-    expect(await res.json()).toEqual({ ok: false, error: "gesture-required-origin-unsupported" });
-    expect(api.dispatch).toHaveBeenCalledWith({
-      channel: "ave:permissions:set-mode",
-      args: { mode: "auto" },
+    expect(await res.json()).toEqual({ ok: false, error: "external-mutation-denied" });
+    expect(sentRequest(api)).toEqual({ command: "permission.set-mode", args: { mode: "auto" }, origin: "local-api" });
+  });
+
+  it("a 403 carries only ok, error, where and message, whatever the runner returns", async () => {
+    const api = stubApi(() => ({
+      ok: false, error: "change-in-app", where: "In Ave.", message: "why", approvalOutcome: "unavailable", extra: "internal",
+    } as never));
+    const server = await start(api);
+    const res = await fetch(url(server, "/v1/dispatch"), {
+      method: "POST",
+      headers: authHeaders(),
+      body: JSON.stringify({ command: "routine.list" }),
+    });
+    expect(res.status).toBe(403);
+    const body = await res.json() as Record<string, unknown>;
+    expect(Object.keys(body).sort()).toEqual(["error", "message", "ok", "where"]);
+    expect(body).toEqual({ ok: false, error: "change-in-app", where: "In Ave.", message: "why" });
+  });
+
+  it("an app-only refusal carries where to do it", async () => {
+    const api = stubApi(() => ({ ok: false, error: "change-in-app", where: "Open Routines in Ave." }));
+    const server = await start(api);
+    const res = await fetch(url(server, "/v1/dispatch"), {
+      method: "POST",
+      headers: authHeaders(),
+      body: JSON.stringify({ command: "routine.list" }),
+    });
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ ok: false, error: "change-in-app", where: "Open Routines in Ave." });
+  });
+
+  it("stamps its own origin and keeps only the sanitized caller claim", async () => {
+    const api = stubApi(() => ({ ok: true, data: {} }));
+    const server = await start(api);
+    await fetch(url(server, "/v1/dispatch"), {
+      method: "POST",
+      headers: authHeaders(),
+      body: JSON.stringify({
+        command: "permission.mode",
+        origin: "renderer",
+        caller: { claimedAgent: "claude-code\n", claimedTitle: "tidy", via: "cli", trusted: true },
+      }),
+    });
+    expect(sentRequest(api)).toEqual({
+      command: "permission.mode",
       origin: "local-api",
+      caller: { claimedAgent: "claude-code", claimedTitle: "tidy", via: "cli" },
     });
   });
 
-  it("non-public rejection passes through as 403", async () => {
-    const api = stubApi(() => ({ ok: false, error: "channel-not-public" }));
+  it("aborts the runner's signal when the caller disconnects before the answer", async () => {
+    let seen: AbortSignal | undefined;
+    let release!: () => void;
+    const answered = new Promise<void>((resolve) => { release = resolve; });
+    const api = stubApi(async (req) => {
+      seen = req.signal;
+      await new Promise<void>((resolve) => req.signal?.addEventListener("abort", () => resolve(), { once: true }));
+      release();
+      return { ok: false, error: "external-mutation-denied", approvalOutcome: "cancelled" };
+    });
     const server = await start(api);
-    const res = await fetch(url(server, "/v1/dispatch"), {
+    const req = httpRequest({
+      hostname: "127.0.0.1",
+      port: server.port,
+      path: "/v1/dispatch",
       method: "POST",
       headers: authHeaders(),
-      body: JSON.stringify({ channel: "ave:settings:get" }),
     });
-    expect(res.status).toBe(403);
-    expect(await res.json()).toEqual({ ok: false, error: "channel-not-public" });
+    req.on("error", () => undefined);
+    req.end(JSON.stringify({ command: "permission.set-mode", args: { mode: "auto" } }));
+    await vi.waitFor(() => expect(seen).toBeDefined());
+    expect(seen?.aborted).toBe(false);
+    req.destroy();
+    await answered;
+    expect(seen?.aborted).toBe(true);
   });
 
   it("malformed JSON body → 400 invalid-request", async () => {
@@ -282,7 +346,20 @@ describe("http-server — POST /v1/dispatch", () => {
     expect(await res.json()).toEqual({ ok: false, error: "invalid-request" });
   });
 
-  it("missing channel → 400 invalid-request", async () => {
+  it("a body naming a channel instead of a command → 400 invalid-request", async () => {
+    const api = stubApi(() => ({ ok: true, data: {} }));
+    const server = await start(api);
+    const res = await fetch(url(server, "/v1/dispatch"), {
+      method: "POST",
+      headers: authHeaders(),
+      body: JSON.stringify({ channel: "ave:chat:sessions" }),
+    });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ ok: false, error: "invalid-request" });
+    expect(api.run).not.toHaveBeenCalled();
+  });
+
+  it("missing command → 400 invalid-request", async () => {
     const server = await start(stubApi(() => ({ ok: true, data: {} })));
     const res = await fetch(url(server, "/v1/dispatch"), {
       method: "POST",
@@ -311,11 +388,11 @@ describe("http-server — POST /v1/dispatch", () => {
     const res = await fetch(url(server, "/v1/dispatch"), {
       method: "POST",
       headers: authHeaders(),
-      body: JSON.stringify({ channel: "ave:chat:sessions", filler: big }),
+      body: JSON.stringify({ command: "conversation.list", filler: big }),
     });
     expect(res.status).toBe(413);
     expect(await res.json()).toEqual({ ok: false, error: "payload-too-large" });
-    expect(api.dispatch).not.toHaveBeenCalled();
+    expect(api.run).not.toHaveBeenCalled();
   });
 
   it("dispatcher throw → 500 internal-error, thrown message NOT leaked", async () => {
@@ -327,7 +404,7 @@ describe("http-server — POST /v1/dispatch", () => {
     const res = await fetch(url(server, "/v1/dispatch"), {
       method: "POST",
       headers: authHeaders(),
-      body: JSON.stringify({ channel: "ave:chat:sessions" }),
+      body: JSON.stringify({ command: "conversation.list" }),
     });
     expect(res.status).toBe(500);
     const text = await res.text();

@@ -13,7 +13,7 @@ import { hostFrameEvent } from "../../../__tests__/test-helpers.js";
 import { CHANNELS } from "../../../contract/app-contract.js";
 import { browserTabRegistry } from "../../../main/browser/browser-tab-registry.js";
 import type { MainLayoutSnapshot } from "../../../shared/main-layout.js";
-import { registerSettingsHandlers } from "../settings.js";
+import { applySettingsPatchFromMain, registerSettingsHandlers } from "../settings.js";
 
 const handlers = new Map<string, (...args: unknown[]) => unknown>();
 const primarySender = { id: 50 };
@@ -74,6 +74,11 @@ describe("main-owned bindings in layout IPC", () => {
   it("refuses secondary-window and malformed layout writes without changing saved tabs", async () => {
     expect(await update(secondarySender, layout())).toEqual({ ok: false, error: "bad-request" });
     expect(await update(primarySender, { version: 99 })).toEqual({ ok: false, error: "invalid-input" });
+    expect(settings.get("system").mainLayout).toEqual(layout());
+  });
+
+  it("refuses a layout write from main, which has no window to bind it to", async () => {
+    expect(await applySettingsPatchFromMain({ system: { mainLayout: layout() } })).toEqual({ ok: false, error: "bad-request" });
     expect(settings.get("system").mainLayout).toEqual(layout());
   });
 });

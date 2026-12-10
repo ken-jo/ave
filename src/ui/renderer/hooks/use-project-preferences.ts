@@ -28,22 +28,27 @@ export function useProjectPreferences(api: AveApi): UseProjectPreferencesResult 
 
   useEffect(() => {
     let cancelled = false;
+    // Main broadcasts the snapshot after every settings write, including pins and labels set through the app-control API, so
+    // the menus follow it. A toggle here builds on this state, so a stale copy would undo the outside change on the next click.
+    const apply = (settings: Awaited<ReturnType<AveApi["getSettings"]>> | null | undefined) => {
+      if (cancelled) return;
+      const roots = settings?.system?.pinnedProjectRoots;
+      if (Array.isArray(roots)) setPinnedProjectRoots(roots.filter((r): r is string => typeof r === "string"));
+      const archived = settings?.system?.archivedProjectRoots;
+      if (Array.isArray(archived)) setArchivedProjectRoots(archived.filter((r): r is string => typeof r === "string"));
+      const stored = settings?.system?.projectLabels;
+      if (stored && typeof stored === "object") setLabels({ ...stored });
+    };
+    const unsubscribe = api.onSettingsUpdated(apply);
     void api
       .getSettings()
-      .then((settings) => {
-        if (cancelled) return;
-        const roots = settings?.system?.pinnedProjectRoots;
-        if (Array.isArray(roots)) setPinnedProjectRoots(roots.filter((r): r is string => typeof r === "string"));
-        const archived = settings?.system?.archivedProjectRoots;
-        if (Array.isArray(archived)) setArchivedProjectRoots(archived.filter((r): r is string => typeof r === "string"));
-        const stored = settings?.system?.projectLabels;
-        if (stored && typeof stored === "object") setLabels({ ...stored });
-      })
+      .then(apply)
       .catch(() => {
         // Non-fatal: fall back to no preferences. The next toggle persists.
       });
     return () => {
       cancelled = true;
+      unsubscribe();
     };
   }, [api]);
 

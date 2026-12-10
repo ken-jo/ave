@@ -1,41 +1,16 @@
 /**
- * sdk/index.ts — #1409 C12 narrow typed {@link AveClient} facade.
+ * sdk/index.ts — narrow typed {@link AveClient} facade over the app-control command runner.
  *
- * A DELIBERATELY NARROW two-tier facade (not a broad barrel re-export) over the
- * in-process {@link LocalApi} dispatcher. It exposes only the read + send
- * subset of the public contract, typed against the C10 handler return shapes,
- * so an in-process SDK consumer gets renderer-parity data without touching the
- * electron transport.
- *
- * MUTATING gesture-gated operations (policy set, sandbox-install, …) are
- * INTENTIONALLY ABSENT from this facade. api/cli/sdk origins have no
- * user-keyboard gesture, so those channels can never be satisfied — the
- * dispatcher fails them closed with `gesture-required-origin-unsupported`.
- * Rather than surface a method that can only ever throw, the facade omits
- * them entirely.
- *
- * ONE EXCEPTION (US-104): {@link AveClient.setPermissionMode} — the
- * approval-mediated external mutation (`PERMISSIONS.setMode`, the sole entry
- * in the contract's `EXTERNAL_MUTATION_CHANNELS` allowlist, landed #1409). It
- * routes through the SAME dispatcher channel; the dispatcher surfaces an
- * in-app ApprovalGate consent to the user BEFORE applying the mutation, and a
- * decline / timeout resolves as the dispatcher's `external-mutation-denied`
- * code — which this facade throws as a normal {@link AveClientError}, exactly
- * like every other rejected dispatch.
- *
- * Part of the main tsc project — fully type-clean, contract-typed, no `as any`.
+ * Every method runs one row of the app command table (`src/contract/app-commands.ts`), the same table the CLI, the
+ * skill docs and `ave mcp` use. The host decides everything: an unknown or app-only command, bad arguments, or a
+ * declined/expired approval card comes back as an {@link AveClientError}. Approval-card commands such as
+ * {@link AveClient.setPermissionMode} block until the user answers the card in Ave.
  */
-import {
-  CHANNELS,
-  PERMISSIONS,
-} from "../contract/app-contract.js";
+import type { AppCommandCaller } from "../contract/app-commands.js";
 import type { ExternalOrigin } from "../contract/trust-origin.js";
-import type { ExternalChatSendPayload } from "../shared/chat-origin.js";
-import type { LocalApi } from "../api/local-api.js";
+import type { AppCommandApi } from "../api/app-command-runner.js";
 import type {
   handleChatSessions,
-  handleChatGetHistory,
-  handleChatSessionHistory,
   handleChatSend,
 } from "../ipc/handlers/chat.js";
 import type { handlePluginCards } from "../ipc/handlers/plugins.js";
@@ -48,12 +23,6 @@ import type { handleUsageSummary, handleUsageRange } from "../ipc/handlers/usage
 
 /** Paginated session list + active session id ({@link handleChatSessions}). */
 export type ListSessionsResult = Awaited<ReturnType<typeof handleChatSessions>>;
-/** Optional pagination/kind query for {@link AveClient.listSessions}. */
-export type ListSessionsQuery = Parameters<typeof handleChatSessions>[1];
-/** Active session serialized history ({@link handleChatGetHistory}). */
-export type ActiveHistoryResult = ReturnType<typeof handleChatGetHistory>;
-/** Any-session serialized history by id ({@link handleChatSessionHistory}). */
-export type SessionHistoryResult = ReturnType<typeof handleChatSessionHistory>;
 /** One streamed conversation turn result ({@link handleChatSend}). */
 export type SendMessageResult = Awaited<ReturnType<typeof handleChatSend>>;
 /** Installed plugin cards ({@link handlePluginCards}). */
@@ -70,44 +39,40 @@ export type UsageRangeResult = Awaited<ReturnType<typeof handleUsageRange>>;
 export type UsageRangeQuery = Parameters<typeof handleUsageRange>[1];
 
 /**
- * Raised when the dispatcher rejects a facade call (non-public channel, gated
- * mutating channel, or unsupported origin). Carries the defined error code and
- * the channel so callers can branch without string-matching messages.
+ * Raised when the host refuses a command (unknown, app-only, bad arguments, an approval card that was not approved).
+ * Carries the defined error code and the command id so callers branch without string-matching messages.
  */
 export class AveClientError extends Error {
   constructor(
     readonly code: string,
-    readonly channel: string,
+    readonly command: string,
+    readonly detail: { where?: string; message?: string } = {},
   ) {
-    super(`ave-client: channel '${channel}' rejected: ${code}`);
+    super(`ave-client: command '${command}' rejected: ${code}`);
     this.name = "AveClientError";
   }
 }
 
-/** Narrow, contract-typed read/send facade over the local-api dispatcher. */
+/** Narrow, contract-typed facade over the app-control command runner. */
 export interface AveClient {
   /** The origin this client dispatches as (`local-api` or `cli`). */
   readonly origin: ExternalOrigin;
+  /** Run any command from the app command table; the typed methods below are wrappers over it. */
+  run(command: string, args?: Record<string, unknown>): Promise<unknown>;
   /** List recent chat sessions (+ active session id). */
-  listSessions(opts?: ListSessionsQuery): Promise<ListSessionsResult>;
+  listSessions(opts?: { limit?: number; before?: string; project?: string }): Promise<ListSessionsResult>;
   /**
-   * Load serialized history. With no `sessionId`, returns the ACTIVE session's
-   * history; with a `sessionId`, returns that session's history by id (read;
-   * never changes the active session).
+   * Send one text message to the active conversation and drive a streamed turn. Text only: `conversation send` takes no
+   * attachments, so the parameter has no field for them and passing one is a compile error rather than a silent drop.
    */
-  getHistory(sessionId?: string): Promise<ActiveHistoryResult | SessionHistoryResult>;
-  /** Send one chat message and drive a streamed turn. */
-  sendMessage(payload: ExternalChatSendPayload): Promise<SendMessageResult>;
+  sendMessage(payload: { readonly input: string }): Promise<SendMessageResult>;
   /** List installed plugin cards. */
   listPlugins(): Promise<ListPluginsResult>;
-  /** Read the current permission mode (mutation is not on this facade). */
+  /** Read the current permission mode. */
   getPermissionMode(): Promise<PermissionModeResult>;
   /**
-   * Set the permission mode (US-104). APPROVAL-GATED: the host shows an
-   * in-app ApprovalGate consent dialog to the user before the mutation is
-   * applied. If the user declines, or the request times out, the dispatcher
-   * rejects with the `external-mutation-denied` code, which surfaces here as
-   * a thrown {@link AveClientError} (same as every other rejected dispatch).
+   * Set the permission mode (US-104). APPROVAL-GATED: the host shows an in-app approval card before the mutation is
+   * applied. A decline or timeout rejects with `external-mutation-denied`, thrown as an {@link AveClientError}.
    */
   setPermissionMode(mode: string): Promise<SetPermissionModeResult>;
   /** Rolling usage summary over `days` (default handler value applies). */
@@ -117,48 +82,51 @@ export interface AveClient {
 }
 
 /**
- * Wrap a {@link LocalApi} dispatcher as a typed {@link AveClient}. `origin`
- * defaults to `local-api` (the in-process SDK surface); the CLI constructs a
- * client with `cli`. The parameter accepts any failure-code union
- * (`LocalApi<string>`) so both the in-process dispatcher (narrow codes) and a
- * transport client (widened codes) plug in without casts — the facade only
- * ever reads `.error` as a string to build {@link AveClientError}.
+ * Wrap an {@link AppCommandApi} (the in-process runner or the HTTP transport) as a typed {@link AveClient}. `origin`
+ * defaults to `local-api`; the HTTP server stamps its own origin and ignores this one. `caller` is the caller's claim
+ * (`--agent`/`--title`), shown on approval cards and audited, never an authority input.
  */
-export function createAveClient(api: LocalApi<string>, origin: ExternalOrigin = "local-api"): AveClient {
-  async function call(channel: string, args?: unknown): Promise<unknown> {
-    const result = await api.dispatch({ channel, args, origin });
-    if (!result.ok) throw new AveClientError(result.error, channel);
+export function createAveClient(
+  api: AppCommandApi<string>,
+  origin: ExternalOrigin = "local-api",
+  caller?: AppCommandCaller,
+): AveClient {
+  async function run(command: string, args?: Record<string, unknown>): Promise<unknown> {
+    const result = await api.run({ command, ...(args === undefined ? {} : { args }), origin, ...(caller ? { caller } : {}) });
+    if (!result.ok) {
+      throw new AveClientError(result.error, command, {
+        ...(result.where ? { where: result.where } : {}),
+        ...(result.message ? { message: result.message } : {}),
+      });
+    }
     return result.data;
   }
 
   return {
     origin,
+    run,
     async listSessions(opts) {
-      return (await call(CHANNELS.chat.sessions, opts)) as ListSessionsResult;
-    },
-    async getHistory(sessionId) {
-      if (sessionId === undefined) {
-        return (await call(CHANNELS.chat.getHistory)) as ActiveHistoryResult;
-      }
-      return (await call(CHANNELS.chat.sessionHistory, sessionId)) as SessionHistoryResult;
+      return (await run("conversation.list", opts)) as ListSessionsResult;
     },
     async sendMessage(payload) {
-      return (await call(CHANNELS.chat.send, payload)) as SendMessageResult;
+      // A JavaScript caller can still pass more than the type allows: refuse rather than send the text without them.
+      if (Object.hasOwn(payload, "attachments")) throw new TypeError("ave-client: sendMessage takes text only; attachments are not supported");
+      return (await run("conversation.send", { text: payload.input })) as SendMessageResult;
     },
     async listPlugins() {
-      return (await call(CHANNELS.plugins.cards)) as ListPluginsResult;
+      return (await run("plugin.list")) as ListPluginsResult;
     },
     async getPermissionMode() {
-      return (await call(PERMISSIONS.getMode)) as PermissionModeResult;
+      return (await run("permission.mode")) as PermissionModeResult;
     },
     async setPermissionMode(mode) {
-      return (await call(PERMISSIONS.setMode, { mode })) as SetPermissionModeResult;
+      return (await run("permission.set-mode", { mode })) as SetPermissionModeResult;
     },
     async getUsageSummary(days) {
-      return (await call(CHANNELS.usage.summary, days)) as UsageSummaryResult;
+      return (await run("usage.summary", days === undefined ? undefined : { days })) as UsageSummaryResult;
     },
     async getUsageRange(range) {
-      return (await call(CHANNELS.usage.range, range)) as UsageRangeResult;
+      return (await run("usage.range", { from: range.dateFrom, to: range.dateTo })) as UsageRangeResult;
     },
   };
 }

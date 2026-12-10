@@ -95,6 +95,7 @@ import {
   acknowledgeParentMailboxAfterTurn,
   resolveChatNewProjectPayload,
   parseChatSendPayload,
+  conversationRowFields,
 } from "../handlers/chat.js";
 import {
   defaultWorkspaceProject,
@@ -1915,28 +1916,9 @@ export function registerChatHandlers(deps: IpcDeps): void {
       && !Array.isArray(memoryManager.sessions.loadSession(raw.sessionId))) {
       return { ok: false, error: "not-found" };
     }
-    const fields: { title?: string; archivedAt?: string | null; unreadSince?: string | null } = {};
-    if (raw.title !== undefined) {
-      if (typeof raw.title !== "string") return { ok: false, error: "invalid-title" };
-      const title = raw.title.replace(/[\u0000-\u001F\u007F\u2028\u2029]/g, " ").trim();
-      // Reject empty titles; otherwise derived-title fallback silently discards the rename.
-      if (!title) return { ok: false, error: "empty-title" };
-      fields.title = title;
-    }
-    const now = new Date().toISOString();
-    if (raw.archived !== undefined) {
-      if (typeof raw.archived !== "boolean") return { ok: false, error: "invalid-archived" };
-      // Keep Suggestions unarchived while staged cards address it.
-      if (raw.archived && isSuggestionsSession(raw.sessionId)) {
-        return { ok: false, error: "suggestions-not-archivable" };
-      }
-      fields.archivedAt = raw.archived ? now : null;
-    }
-    if (raw.unread !== undefined) {
-      if (typeof raw.unread !== "boolean") return { ok: false, error: "invalid-unread" };
-      fields.unreadSince = raw.unread ? now : null;
-    }
-    if (Object.keys(fields).length === 0) return { ok: false, error: "no-fields" };
+    const edit = conversationRowFields(raw.sessionId, raw, new Date().toISOString());
+    if (!edit.ok) return edit;
+    const { fields } = edit;
     const sessionId = raw.sessionId;
     const skillMemory = deps.conversationLoop.deps?.skillMemory;
     const metadata = fields.archivedAt && skillMemory ? memoryManager.sessions.loadSessionMetadata(sessionId) : undefined;

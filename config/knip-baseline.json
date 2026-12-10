@@ -610,17 +610,7 @@
     {
       "type": "types",
       "file": "src/sdk/index.ts",
-      "name": "ActiveHistoryResult"
-    },
-    {
-      "type": "types",
-      "file": "src/sdk/index.ts",
       "name": "ListPluginsResult"
-    },
-    {
-      "type": "types",
-      "file": "src/sdk/index.ts",
-      "name": "ListSessionsQuery"
     },
     {
       "type": "types",
@@ -636,11 +626,6 @@
       "type": "types",
       "file": "src/sdk/index.ts",
       "name": "SendMessageResult"
-    },
-    {
-      "type": "types",
-      "file": "src/sdk/index.ts",
-      "name": "SessionHistoryResult"
     },
     {
       "type": "types",

@@ -1,4 +1,5 @@
 /** Partial-ID lookup spans all persisted kinds, not recency. Main and renderer share the match rule and IPC page ceiling. */
+import { t } from "../i18n/runtime.js";
 
 /**
  * Largest primary row page `ave:chat:sessions` accepts. The handler applies
@@ -102,6 +103,11 @@ const SESSION_ID_DISPLAY_LENGTH = 8;
 
 export function shortSessionId(sessionId: string): string {
   return sessionId.slice(0, SESSION_ID_DISPLAY_LENGTH);
+}
+
+/** The text a pinned conversation (a session-level star) is stored with: its title, or a short-id fallback. */
+export function sessionStarText(sessionId: string, title: string | undefined): string {
+  return title?.trim() || t("useStarred.sessionFallbackText", { sessionId: shortSessionId(sessionId) });
 }
 
 /** One primary row page, with related parents kept outside its continuation cursor. */
