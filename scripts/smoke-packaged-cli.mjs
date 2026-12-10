@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-// Drive the packaged `ave` command against an isolated packaged app on Windows: the bundled CLI under run-as-node, the generated
-// shim, and one approval answered in the app window. Never writes the user PATH or the real shim folder; every file lives under
-// --work-root and is removed at the end.
+// Drive the packaged `ave` command against an isolated packaged app on Windows: the bundled CLI under run-as-node, the exe's own
+// argv fallback, `ave mcp`, the generated shim, and one approval answered in the app window. Never writes the user PATH, the real
+// shim folder or the registry (the ave:// handler is only read, before and after); every file lives under --work-root and is
+// removed at the end.
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
@@ -9,7 +10,6 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { prepareElectronLaunchArgs, prepareElectronLaunchEnv } from "./lib/electron-launch-options.mjs";
 import { findPackagedExecutable } from "./lib/packaged-executable-selection.mjs";
-import { assertNoWindowsProtocolClaim } from "./lib/windows-protocol-cleanup.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const READY_TIMEOUT_MS = 60_000;
@@ -155,6 +155,64 @@ async function clickTestId(page, testId) {
   }
 }
 
+const WINDOWS_POWERSHELL = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+const PROTOCOL_COMMAND_KEY = "HKCU\\Software\\Classes\\ave\\shell\\open\\command";
+
+// Read-only: the ave:// open command in the user's registry, or null when there is none. Never deletes or writes.
+function protocolClaim() {
+  const result = spawnSync(WINDOWS_POWERSHELL, ["-NoProfile", "-NonInteractive", "-Command",
+    "& reg.exe query $env:AVE_SMOKE_KEY /ve 2>$null; exit $LASTEXITCODE"], {
+    encoding: "utf8", windowsHide: true, env: { ...process.env, AVE_SMOKE_KEY: PROTOCOL_COMMAND_KEY },
+  });
+  if (result.status !== 0) return null;
+  const line = result.stdout.split(/\r?\n/u).find((entry) => /\bREG_(?:EXPAND_)?SZ\b/u.test(entry));
+  return line ? line.replace(/^.*?\bREG_(?:EXPAND_)?SZ\s+/u, "").trim() : "";
+}
+
+function protocolProblem(before, after, executable) {
+  if (after !== null && after.toLowerCase().includes(executable.toLowerCase())) return `ave:// is claimed by the smoke build: ${after}`;
+  if (after !== before) return `ave:// handler changed during the smoke: ${before ?? "(none)"} -> ${after ?? "(none)"}`;
+  return null;
+}
+
+// `ave mcp` over stdio: initialize, list tools, then close stdin and expect a clean exit.
+function runMcp(command, args, env, timeoutMs) {
+  return new Promise((resolveRun, reject) => {
+    const child = spawn(command, args, { env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+    const timer = setTimeout(() => {
+      child.kill();
+      reject(new Error("ave mcp did not answer in time"));
+    }, timeoutMs);
+    const replies = new Map();
+    let buffered = "";
+    let stderr = "";
+    const send = (message) => child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
+    child.stderr.on("data", (chunk) => { stderr += chunk; });
+    child.stdout.on("data", (chunk) => {
+      buffered += chunk;
+      for (let newline = buffered.indexOf("\n"); newline >= 0; newline = buffered.indexOf("\n")) {
+        const line = buffered.slice(0, newline).trim();
+        buffered = buffered.slice(newline + 1);
+        if (!line) continue;
+        const message = JSON.parse(line);
+        if (message.id === undefined) continue;
+        replies.set(message.id, message);
+        if (message.id === 1) {
+          send({ method: "notifications/initialized" });
+          send({ id: 2, method: "tools/list", params: {} });
+        } else if (message.id === 2) {
+          child.stdin.end();
+        }
+      }
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      resolveRun({ code, stderr, initialize: replies.get(1), tools: replies.get(2) });
+    });
+    send({ id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "packaged-cli-smoke", version: "1" } } });
+  });
+}
+
 // The marker travels in the environment, not the command line, so the scan never matches its own PowerShell.
 function instancePids(marker) {
   const script = "Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine.Contains($env:AVE_SMOKE_MARKER) } | ForEach-Object { $_.ProcessId }";
@@ -165,7 +223,7 @@ function instancePids(marker) {
 }
 
 // Kills only this run's instance (matched by its own profile path) and returns what could not be cleaned up.
-function cleanUp(child, marker, work, executable) {
+function cleanUp(child, marker, work, executable, protocolBefore) {
   if (child.pid) spawnSync("taskkill", ["/pid", String(child.pid), "/t", "/f"], { windowsHide: true });
   for (const pid of instancePids(marker)) spawnSync("taskkill", ["/pid", String(pid), "/t", "/f"], { windowsHide: true });
   const problems = [];
@@ -177,11 +235,8 @@ function cleanUp(child, marker, work, executable) {
     problems.push(`temporary folder not removed: ${messageOf(error)}`);
   }
   if (existsSync(work)) problems.push(`temporary folder left behind: ${work}`);
-  try {
-    assertNoWindowsProtocolClaim(executable);
-  } catch (error) {
-    problems.push(messageOf(error));
-  }
+  const protocol = protocolProblem(protocolBefore, protocolClaim(), executable);
+  if (protocol !== null) problems.push(protocol);
   return problems;
 }
 
@@ -202,6 +257,10 @@ async function main() {
   const cdpPort = await freePort();
   const args = prepareElectronLaunchArgs([`--user-data-dir=${userData}`, `--remote-debugging-port=${cdpPort}`], appEnv, { profileName: "Ave", platform: "win32" });
   log(`launching ${executable}`);
+  const protocolBefore = protocolClaim();
+  if (protocolBefore !== null && protocolBefore.toLowerCase().includes(executable.toLowerCase())) {
+    throw new Error(`ave:// is already claimed by the smoke build: ${protocolBefore}`);
+  }
   const app = spawn(executable, args, { env: appEnv, stdio: "ignore", windowsHide: true });
   let page = null;
   let problems = [];
@@ -212,6 +271,19 @@ async function main() {
 
     const listed = expectJson("run-as-node conversation list", await runCli(executable, [cliEntry, "conversation", "list"], cliEnv, 30_000));
     log(`run-as-node CLI listed ${Array.isArray(listed) ? listed.length : "?"} conversations`);
+
+    // The exe itself, without run-as-node: app-entry must hand an `ave` command word to the CLI before the desktop app loads.
+    const plainEnv = { ...process.env, AVE_HOME: home };
+    delete plainEnv.ELECTRON_RUN_AS_NODE;
+    expectJson("argv fallback conversation list", await runCli(executable, ["conversation", "list"], plainEnv, 30_000));
+    log("the exe's argv fallback ran the CLI");
+
+    const mcp = await runMcp(executable, [cliEntry, "mcp"], cliEnv, 30_000);
+    if (mcp.code !== 0) throw new Error(`ave mcp exited ${mcp.code}: ${mcp.stderr.trim()}`);
+    if (!mcp.initialize?.result) throw new Error(`ave mcp did not initialize: ${JSON.stringify(mcp.initialize)}`);
+    const tools = mcp.tools?.result?.tools;
+    if (!Array.isArray(tools) || tools.length === 0) throw new Error(`ave mcp listed no tools: ${JSON.stringify(mcp.tools)}`);
+    log(`ave mcp listed ${tools.length} tools and exited on stdin close`);
 
     const { windowsCliShim } = await import(pathToFileURL(join(root, "src", "main", "cli-command-shim.ts")).href);
     const shim = join(shimDir, "ave.cmd");
@@ -229,7 +301,7 @@ async function main() {
     log("approval answered in the app window resolved the CLI call");
   } finally {
     page?.close();
-    problems = cleanUp(app, userData, work, executable);
+    problems = cleanUp(app, userData, work, executable, protocolBefore);
     for (const problem of problems) log(problem);
   }
   if (problems.length > 0) throw new Error(problems.join("; "));
