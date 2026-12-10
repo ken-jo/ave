@@ -55,11 +55,21 @@ function target(deps: CliCommandDeps): Target | Unusable | null {
   return null;
 }
 
-// No shim can be written for this app, but a file Ave owns can still be removed; anyone else's file stays occupied.
+// No shim can be written for this app, but Ave's own file and PATH entry can still be removed; anyone else's file stays occupied.
 function unusableStatus(deps: CliCommandDeps, found: Unusable): CliCommandStatus {
   const text = deps.fs.readText(found.unusable);
   if (text !== null && !isOwnedCliShim(text)) return { state: "occupied", location: found.unusable };
-  return { state: "unusable-path", location: found.unusable };
+  const leftover = text !== null || (found.userPath !== null && hasOwnPathEntry(deps, found.userPath));
+  return { state: "unusable-path", location: found.unusable, leftover };
+}
+
+// An unreadable PATH still offers Remove, which then reports the read failure.
+function hasOwnPathEntry(deps: CliCommandDeps, store: UserPathStore): boolean {
+  try {
+    return planUserPathRemove(store.read(), deps.expand).kind !== "unchanged";
+  } catch {
+    return true;
+  }
 }
 
 // Windows only: the registry user PATH is what new terminals get. On macOS the app's own PATH is launchd's for a Finder or Dock

@@ -6,6 +6,8 @@ export interface CliCommandStatus {
   readonly location: string;
   /** macOS: the shell-profile line to offer, since the app cannot see the user's shell PATH. */
   readonly pathLine?: string;
+  /** unusable-path: Ave's own command file or PATH entry is still there to remove. */
+  readonly leftover?: boolean;
 }
 
 export type CliCommandError = "user-keyboard-required" | "cli-command-unsupported" | "occupied" | "read-failed" | "write-failed" | "too-long" | "shim-failed" | "unusable-path";
