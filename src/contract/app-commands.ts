@@ -182,7 +182,7 @@ export const APP_COMMANDS = [
   },
   {
     id: "settings.set", domain: "settings", verb: "set", class: "write",
-    summary: "Change one writable setting. Every other setting (security, permissions, credentials, models, MCP, plugins) is refused.",
+    summary: "Change one writable setting. Every other setting (security, permissions, credentials, MCP, plugins, memory) is refused, and so is every change on the headless host, which has no Settings pipeline (`unavailable`).",
     args: [
       { name: "key", type: "string", required: true, positional: true, summary: "A writable key from `settings keys`." },
       { name: "value", type: "json", required: true, positional: true, summary: "The new value: JSON (`true`, `3`, `\"dark\"`); on the command line, text that is not JSON is taken as a string (`dark`)." },
@@ -239,12 +239,12 @@ export const APP_COMMANDS = [
   {
     id: "work.list", domain: "work", verb: "list", class: "app-only",
     summary: "Not available through the API.", args: [], output: "Refused with `change-in-app`.",
-    where: "Open the Work board in Ave. Board reads are authorized per owning window, and plan, stage and run decisions are yours alone.",
+    where: "Not available from outside in this version: board reads are authorized per owning window. Open the Work board in Ave; plan, stage and run decisions are yours alone.",
   },
   {
     id: "routine.list", domain: "routine", verb: "list", class: "app-only",
     summary: "Not available through the API.", args: [], output: "Refused with `change-in-app`.",
-    where: "Open Routines in Ave. Schedules are your decisions and are changed only there.",
+    where: "Not available from outside in this version. Open Routines in Ave; schedules are your decisions and are changed only there.",
   },
 ] as const satisfies readonly AppCommandSpec[];
 
