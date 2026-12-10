@@ -71,6 +71,7 @@
       "test/scripts/build-macos-dir-ops.test.ts"
     ],
     "docs/architecture/permission-decision-tree.md": [
+      "src/api/app-command-runner.ts",
       "src/permissions/__tests__/decision-pipeline-cartesian.test.ts",
       "src/permissions/__tests__/decision-pipeline.test.ts",
       "src/permissions/__tests__/permission-decision-tree.test.ts",
