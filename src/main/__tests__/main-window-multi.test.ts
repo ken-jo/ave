@@ -321,7 +321,7 @@ describe("main windows", () => {
     expect(url.startsWith(prefix)).toBe(true);
     const html = decodeURIComponent(url.slice(prefix.length));
     expect(html).toContain('<html lang="ko">');
-    expect(html).toContain(`id="status" class="status">${ko["be_main.bootstrapStatusPreparingRuntime"]}</p>`);
+    expect(html).toContain(`id="status" class="ave-splash-status">${ko["be_main.bootstrapStatusPreparingRuntime"]}</p>`);
     expect(html).toContain(`aria-label="${ko["be_main.splashVersionLabel"]}"`);
 
     const other = open();
