@@ -96,6 +96,8 @@ describe("cliHelp", () => {
     for (const row of APP_COMMANDS) expect(text).toContain(`${row.domain} ${row.verb}`);
     expect(text).toMatch(/permission set-mode\s+.*\(asks in Ave\)/);
     expect(text).toMatch(/routine list\s+.*\(in Ave only\)/);
+    expect(text).toMatch(/conversation send\s+.*\(starts a turn\)/);
+    expect(cliHelp("ave", "conversation", "send")).toContain("Starts an agent turn in Ave");
   });
 });
 

@@ -80,6 +80,7 @@ export function cliHelp(program: string, domain?: string, verb?: string): string
   if (spec) {
     const lines = [`Usage: ${commandUsage(program, spec)}`, "", spec.summary];
     if (spec.class === "approval") lines.push("", "Asks for approval in Ave first; waits until the card is answered.");
+    if (spec.class === "send") lines.push("", "Starts an agent turn in Ave; its tool calls ask for permission as usual. Leaving early does not stop the turn.");
     if (spec.class === "app-only") lines.push("", `Not available from outside Ave. ${spec.where ?? ""}`.trimEnd());
     if (spec.args.length > 0) {
       lines.push("", "Arguments:", ...spec.args.map((arg) => `  ${argUsage(arg).padEnd(26)} ${arg.summary}`));
@@ -91,7 +92,7 @@ export function cliHelp(program: string, domain?: string, verb?: string): string
   const listed = rows.length > 0 ? rows : ROWS;
   const width = Math.max(...listed.map((row) => cliWords(row).length));
   const commands = listed.map((row) => {
-    const note = row.class === "approval" ? " (asks in Ave)" : row.class === "app-only" ? " (in Ave only)" : "";
+    const note = row.class === "approval" ? " (asks in Ave)" : row.class === "app-only" ? " (in Ave only)" : row.class === "send" ? " (starts a turn)" : "";
     return `  ${cliWords(row).padEnd(width)}  ${row.summary}${note}`;
   });
   return [

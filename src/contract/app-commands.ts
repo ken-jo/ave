@@ -9,6 +9,8 @@
  * Classes:
  *   - `read`      runs without a card and changes nothing.
  *   - `write`     a reversible metadata change; runs without a card.
+ *   - `send`      sends a message, which starts an ordinary agent turn; runs without a card, and every tool call in that
+ *                 turn is decided by the permission tree as usual. Not reversible, and not metadata.
  *   - `approval`  a risky change; runs only after the user answers an in-app approval card.
  *   - `app-only`  refused with `change-in-app` and the place in Ave where the user does it.
  *
@@ -23,7 +25,7 @@ import { isProcessingDisplayLevel, PROCESSING_DISPLAY_LEVELS } from "../shared/p
 const APP_COMMAND_DOMAINS = ["conversation", "project", "settings", "permission", "plugin", "usage", "work", "routine", "message"] as const;
 type AppCommandDomain = (typeof APP_COMMAND_DOMAINS)[number];
 
-type AppCommandClass = "read" | "write" | "approval" | "app-only";
+type AppCommandClass = "read" | "write" | "send" | "approval" | "app-only";
 
 /** One declared argument. `rest` collects the remaining CLI words into one space-joined string. */
 export interface AppCommandArg {
@@ -80,7 +82,7 @@ export const APP_COMMANDS = [
     output: "`{ id, title?, messages: [{ role, text }] }`; tool payloads are omitted.",
   },
   {
-    id: "conversation.send", domain: "conversation", verb: "send", class: "write", waitSeconds: 1800,
+    id: "conversation.send", domain: "conversation", verb: "send", class: "send", waitSeconds: 1800,
     summary: "Send a message to the active conversation and wait for the turn.",
     args: [{ name: "text", type: "string", required: true, positional: true, rest: true, summary: "The message text." }],
     output: "The finished turn result, or `{ error: \"streaming-active\" }` while another turn runs.",

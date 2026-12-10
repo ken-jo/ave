@@ -61,7 +61,7 @@ export interface AppCommandApi<E extends string = string> {
   run(req: AppCommandRequest): Promise<AppCommandResult<E>>;
 }
 
-type RoutedSpec = Extract<(typeof APP_COMMANDS)[number], { class: "read" | "write" | "approval" }>;
+type RoutedSpec = Extract<(typeof APP_COMMANDS)[number], { class: "read" | "write" | "send" | "approval" }>;
 type RoutedId = RoutedSpec["id"];
 type CommandArgs = Readonly<Record<string, unknown>>;
 
