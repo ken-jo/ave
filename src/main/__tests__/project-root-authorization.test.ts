@@ -239,6 +239,24 @@ describe("project root authorization of a same-folder spelling", () => {
     });
   });
 
+  // APFS keeps the on-disk normalization: a folder created with an NFD name realpaths to NFD while settings hold the NFC spelling.
+  it.runIf(caseFolding && process.platform === "darwin")("accepts the NFD realpath of a folder authorized by its NFC spelling", async () => {
+    const nfc = "\uD55C\uAE00";
+    const nfd = nfc.normalize("NFD");
+    mkdirSync(join(root, nfd));
+    const onDisk = realpathSync.native(join(root, nfc));
+    expect(onDisk.endsWith(nfd)).toBe(true);
+    const stored = join(realpathSync(root), nfc);
+    await writePermissionSettings({ additionalDirectories: [stored] });
+    expect(projectRootEquals(stored, onDisk)).toBe(false);
+    expect(isAuthorizedWorkspaceProjectRoot(onDisk)).toBe(true);
+    expect(resolveAuthorizedWorkspaceProject(onDisk)).toEqual({
+      authorized: true,
+      project: { projectRoot: stored, projectName: nfc },
+    });
+    expect(sessionBoundProjectRootMatches(stored, onDisk)).toBe(true);
+  });
+
   it.runIf(process.platform !== "win32")("never probes an authorized root that cannot be the requested folder", async () => {
     const { stored } = await authorizeTeamRepo();
     const unrelated = join(realpathSync(root), "unrelated");

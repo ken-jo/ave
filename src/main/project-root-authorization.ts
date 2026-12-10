@@ -45,18 +45,24 @@ function activeBrokeredWorkloadProject(): ProjectIdentity | null {
 // A requested host root whose key differs from every authorized key is still that root when both name the same existing folder
 // (realpath + dev + ino), as on case-folding APFS. projectRootKey stays as is because it keys stored project identity.
 // Missing paths and stat failures capture nothing and so never authorize. Each probe is synchronous file I/O that an offline
-// network volume (an SMB or NFS mount on macOS, a share on Windows) can stall, so only an authorized root whose case-folded key
+// network volume (an SMB or NFS mount on macOS, a share on Windows) can stall, so only an authorized root whose NFC case-folded key
 // equals the requested spelling's or its realpath's is probed. Windows keys already fold case, and the identity probe there can
 // reach non-local shares, so the identity pass stays off that host. Never for a brokered guest cwd.
+// Folded spellings of a root key for choosing which roots to probe. NFC first, since APFS realpaths can return an NFD name the
+// settings hold in NFC; the upper-then-lower form also folds ß/SS and the dotted İ. Only selects probes, never authorizes.
+function foldedRootForms(root: string): string[] {
+  const key = projectRootKey(root)?.normalize("NFC");
+  return key === undefined ? [] : [key.toLowerCase(), key.toUpperCase().toLowerCase()];
+}
+
 function findAuthorizedRoot<T>(candidates: readonly T[], rootOf: (candidate: T) => string, requestedRoot: string): T | undefined {
   const exact = candidates.find((candidate) => projectRootEquals(rootOf(candidate), requestedRoot));
   if (exact !== undefined || process.platform === "win32" || isWorkloadBrokerActive()) return exact;
   const requested = captureShellWorkingDirectoryIdentity(requestedRoot);
   if (requested === undefined) return undefined;
-  const folded = (root: string) => projectRootKey(root)?.toLowerCase();
-  const plausible = new Set([folded(requestedRoot), folded(requested.realpath)]);
+  const plausible = new Set([...foldedRootForms(requestedRoot), ...foldedRootForms(requested.realpath)]);
   return candidates.find((candidate) => {
-    if (!plausible.has(folded(rootOf(candidate)))) return false;
+    if (!foldedRootForms(rootOf(candidate)).some((form) => plausible.has(form))) return false;
     const authorized = captureShellWorkingDirectoryIdentity(rootOf(candidate));
     return authorized !== undefined && sameShellWorkingDirectoryIdentity(authorized, requested);
   });
