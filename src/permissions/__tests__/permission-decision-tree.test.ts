@@ -53,3 +53,13 @@ it("documents the saved-rule and attended read-only paths through the Windows Gi
   expect(verifiedRead).toContain("both Git for Windows installation proofs (worker; pending asks)");
   expect(verifiedRead).toContain("it passes the no-confinement floor as an in-project read-only allow");
 });
+
+it("records the owner's one-line exception for the host run-failure report tool", () => {
+  const tree = readFileSync(new URL("../../../docs/architecture/permission-decision-tree.md", import.meta.url), "utf8");
+  const lines = tree.split("\n");
+  expect(lines.find(line => line.startsWith("- **Unattended lane"))).toContain(
+    "Every unattended stage, including the proof-free route, may also call the host's run-failure report tool, which the host adds to each envelope at confirmation; its only effect is to end its own stage as a reported failure with the model's reason.");
+  expect(lines.find(line => line.startsWith("| unattended template stage "))).toContain(
+    "An all-read-only version has envelope-bound local reads only, plus the host run-failure report tool.");
+  expect(lines).toContain('  KU -->|"호스트 실패 보고 (자기 단계 종료만)"| ALLOW');
+});

@@ -7,7 +7,8 @@ import { access } from "node:fs/promises";
 import { isAbsolute, relative } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { DENY_ALL_TOOL_SCOPE, exactToolScope, MAX_STAGE_SUB_AGENTS, PARENT_ALL_TOOL_SCOPE, type SubAgentRunner, type SubAgentSpawnResult } from "../../engine/subagent-runner.js";
-import { STAGE_TOOL_CALLS_REFUSED, WORKSPACE_REFUSALS } from "../../shared/workflow-template-types.js";
+import { STAGE_REPORT_EVIDENCE_MAX, STAGE_REPORT_FAILURE_TOOL, STAGE_REPORT_WHAT_MAX, STAGE_TOOL_CALLS_REFUSED, WORKSPACE_REFUSALS, type StageReportedFailure } from "../../shared/workflow-template-types.js";
+import { createStageReportFailureTool } from "../../tools/stage-report-failure.js";
 import { createLogger } from "../../lib/logger.js";
 import type { LoadedAgentProfile } from "../../main/agent-profile-store.js";
 import type { RunClass } from "../../main/run-classification.js";
@@ -1343,11 +1344,13 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
     usage?: WorkItemStageRun["usage"];
     deniedCalls?: WorkItemStageRun["deniedCalls"];
     budgetFailure?: Extract<BudgetVerdict, { ok: false }>["code"];
+    reportedFailure?: StageReportedFailure;
   } | {
     result?: never;
     requestedOutputs?: never;
     inputTaint?: never;
     deniedCalls?: never;
+    reportedFailure?: StageReportedFailure;
     usage: NonNullable<WorkItemStageRun["usage"]>;
     budgetFailure: "minutes";
   }> {
@@ -1367,15 +1370,19 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
     let interruptChild: (() => void) | undefined;
     let linked: string | undefined;
     const deniedCalls: NonNullable<WorkItemStageRun["deniedCalls"]> = [];
+    let reportedFailure: StageReportedFailure | undefined;
     function expireDeadline(): void {
       if (!deadline || deadline.signal.aborted) return;
-      budgetFailure ??= "minutes";
+      // A report recorded before the deadline still decides how the stage ends; the deadline only stops the child.
+      if (reportedFailure === undefined) budgetFailure ??= "minutes";
       lifetime.expired = true;
       deadline.abort(new Error("Stage deadline exceeded"));
       if (linked !== undefined && interruptChild) state.interruptAsked.add(stageId);
       interruptChild?.();
       postPriorityEnd(state, {
-        type: "stage_ended", stageId, attempt, ok: false, failure: "budget", reason: budgetFailure, usage: snapshotUsage(),
+        type: "stage_ended", stageId, attempt, ok: false, usage: snapshotUsage(),
+        ...(reportedFailure !== undefined ? { failure: "reported", reason: reportedFailure.what, reportedFailure }
+          : { failure: "budget", reason: budgetFailure }),
         ...(linked !== undefined ? { childSessionId: linked } : {}), ...(deniedCalls.length > 0 ? { deniedCalls: [...deniedCalls] } : {}),
       }, pinned, true);
     }
@@ -1542,6 +1549,22 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
         if (!canAdmitRunEffect(state.ref)) throw new WorkflowInvariantError("run-write-held");
       };
 
+      // The tree's named exception: an unattended stage whose confirmed envelope lists the report tool may end itself as a reported
+      // failure. The first report of this attempt wins; it is masked and capped here, then the child is stopped.
+      const failureTool = lane === "unattended" && stage.envelope?.tools.includes(STAGE_REPORT_FAILURE_TOOL)
+        ? createStageReportFailureTool(report => {
+          if (!attemptOpen || reportedFailure !== undefined || budgetFailure !== undefined || halted(state, stageId)) return false;
+          const evidence = report.evidence === undefined ? undefined : maskWorkflowText(report.evidence).slice(0, STAGE_REPORT_EVIDENCE_MAX);
+          reportedFailure = {
+            // Masking replaces text with markers and never empties it; the fallback keeps the stored record valid regardless.
+            what: maskWorkflowText(report.what).slice(0, STAGE_REPORT_WHAT_MAX).trim() || "[redacted]",
+            ...(evidence ? { evidence } : {}),
+          };
+          log.info("stage reported a failure (id=%d, stage=%s, attempt=%d)", state.itemId, stageId, attempt);
+          interrupt();
+          return true;
+        })
+        : undefined;
       const intake = deps.outputs && mayRequestOutputs ? stageOutputIntake(deps.outputs, {
         stage, workspaceRoot: stageRoot, run: state.ref,
         repository: record.runWorkspace?.kind === "git" ? state.ref.projectRoot : undefined,
@@ -1646,6 +1669,7 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
               ...(prompt.taint ? { hostInputTaint: prompt.taint } : {}),
               ...(lane === "unattended" ? { unattendedStage: { runKey, stageId } } : {}),
               ...(intake ? { stageOutputTool: intake.tool } : {}),
+              ...(failureTool ? { stageFailureTool: failureTool } : {}),
               ...(mayDelegate ? { stageSubAgents: { stageName: stage.name, runKey, max: MAX_STAGE_SUB_AGENTS } } : {}),
             },
             {
@@ -1730,6 +1754,7 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
           result, requestedOutputs: intake?.close(), inputTaint: prompt.taint !== undefined,
           ...(budget ? { usage: snapshotUsage(), budgetFailure } : {}),
           ...(deniedCalls.length ? { deniedCalls } : {}),
+          ...(reportedFailure ? { reportedFailure } : {}),
         };
       } finally {
         intake?.close();
@@ -1739,7 +1764,9 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
         releaseStageSession?.();
       }
     } catch (error) {
-      if (deadline?.signal.aborted && error === deadline.signal.reason) return { budgetFailure: "minutes", usage: snapshotUsage() };
+      if (deadline?.signal.aborted && error === deadline.signal.reason) {
+        return { budgetFailure: "minutes", usage: snapshotUsage(), ...(reportedFailure ? { reportedFailure } : {}) };
+      }
       throw error;
     } finally {
       releaseAdmission?.();
@@ -1761,9 +1788,11 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
     let next: RunEvent | null = null;
     let faultCause: string | null = null;
     try {
-      const { result, requestedOutputs, inputTaint, usage, deniedCalls, budgetFailure } = await spawnStageChild(state, stageId, attempt, budget, startedAt, pinned, lifetime);
+      const { result, requestedOutputs, inputTaint, usage, deniedCalls, budgetFailure, reportedFailure } = await spawnStageChild(state, stageId, attempt, budget, startedAt, pinned, lifetime);
       if (!result) {
-        next = { type: "stage_ended", stageId, attempt, ok: false, reason: budgetFailure, failure: "budget", usage };
+        next = reportedFailure !== undefined
+          ? { type: "stage_ended", stageId, attempt, ok: false, reason: reportedFailure.what, failure: "reported", reportedFailure, usage }
+          : { type: "stage_ended", stageId, attempt, ok: false, reason: budgetFailure, failure: "budget", usage };
         return;
       }
       state.results.set(stageId, result);
@@ -1773,9 +1802,11 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
       const taint: WorkItemStageRun["taint"] = end === "agent-message" ? "agent-message"
         : inputTaint || end === undefined || end === "file-content" ? "file-content" : undefined;
       next = {
-        type: "stage_ended", stageId, attempt, ok: result.ok && !toolsRefused && budgetFailure === undefined, ...(taint ? { taint } : {}),
-        ...(usage ? { usage } : {}), ...(deniedCalls ? { deniedCalls } : {}),
-        ...(budgetFailure !== undefined ? { reason: budgetFailure, failure: "budget" }
+        type: "stage_ended", stageId, attempt, ok: result.ok && !toolsRefused && budgetFailure === undefined && reportedFailure === undefined,
+        ...(taint ? { taint } : {}), ...(usage ? { usage } : {}), ...(deniedCalls ? { deniedCalls } : {}),
+        // A revoked workspace is a host fact and stays first; otherwise a recorded report ends the stage however the turn ended.
+        ...(reportedFailure !== undefined && !state.revoked.has(stageId) ? { reason: reportedFailure.what, failure: "reported", reportedFailure }
+          : budgetFailure !== undefined ? { reason: budgetFailure, failure: "budget" }
           : toolsRefused ? { failure: "error", failureReason: STAGE_TOOL_CALLS_REFUSED }
           : result.ok ? { output: result.summary.slice(0, STAGE_OUTPUT_MAX_CHARS), ...(requestedOutputs?.length && { requestedOutputs }) } : { reason: result.error ?? result.summary, failure: failureOf(state, stageId, result) }),
         ...(result.stopReason === "interrupted" ? { interrupted: true } : {}),
@@ -2755,7 +2786,11 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
         clean.runHistory = clean.runHistory.map(entry => entry.runId === run.runId && entry.endedAt === undefined
           ? { ...entry, status: "executing" } : entry);
       }
-      return { ...clean, runStatus: "executing", templateRunState: projectRunAttention(state, run) };
+      const reported = run.stageRuns.find(stage => stage.status === "failed" && stage.failure === "reported" && stage.reportedFailure);
+      return {
+        ...clean, runStatus: "executing", templateRunState: projectRunAttention(state, run),
+        ...(reported?.reportedFailure ? { reportedFailure: { stageId: reported.stageId, what: maskWorkflowText(reported.reportedFailure.what) } } : {}),
+      };
     }));
   }
 

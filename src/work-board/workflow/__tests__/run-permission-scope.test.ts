@@ -1,5 +1,6 @@
 /** A template run's permission scope: the engine links each stage child with its stage and the run's lane, tells its end, and ends the
  * scope once, when the run is over. */
+import { STAGE_REPORT_FAILURE_TOOL } from "../../../shared/workflow-template-types.js";
 import { mkdirSync, realpathSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -320,7 +321,9 @@ it("links only the scheduled stage and tears down its workspace and lane", async
     expect(stage.input.stageSubAgents).toBeUndefined();
     expect(stage.callbacks?.onStageSubAgentLinked).toBeUndefined();
     expect(sessionLinked).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      sessionId: stage.sessionId, stageId: "a", workspaceRoot: stage.input.projectRoot, envelope,
+      sessionId: stage.sessionId, stageId: "a", workspaceRoot: stage.input.projectRoot,
+      // The confirmed envelope carries the host-added run-failure report tool.
+      envelope: { ...envelope, tools: [...envelope.tools, STAGE_REPORT_FAILURE_TOOL].sort() },
     }));
     expect(runSessionOf(stage.sessionId)?.lane).toBe("unattended");
     expect(runGrantKeyOfSession(stage.sessionId)).toBeUndefined();

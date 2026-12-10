@@ -13,6 +13,7 @@ import { createToolEffectResolver } from "../../permissions/tool-effect-evidence
 import { createDynamicTool } from "../../tools/base.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import type { EnvelopeToolRef, WorkflowTemplateDraftInput } from "../../shared/workflow-template-types.js";
+import { STAGE_REPORT_FAILURE_TOOL } from "../../shared/workflow-template-types.js";
 import { mintHostDecisionProof } from "../workflow-template-decision.js";
 import { WorkflowTemplateStore } from "../workflow-template-store.js";
 
@@ -66,7 +67,9 @@ it.each(collections)("confirms and marks outward metadata for %s without changin
   const input = draft(collection);
   const { response, graphHash } = await confirmVersion(input);
   expect(response.unattended).toEqual({ ok: false, code: "outward-effect-tool", tool: { stageId: "report", collection, name } });
-  expect(response.version).toMatchObject({ graphHash, stages: [{ envelope: input.stages[0].envelope }] });
+  // The host adds its run-failure report tool to every envelope.
+  const envelope = requiredValue(input.stages[0].envelope);
+  expect(response.version).toMatchObject({ graphHash, stages: [{ envelope: { ...envelope, tools: [...envelope.tools, STAGE_REPORT_FAILURE_TOOL].sort() } }] });
   const current = await store.get(response.version.templateId);
   expect(current.template.currentVersion).toBe(response.version.version);
   expect(current.versions).toEqual([response.version]);

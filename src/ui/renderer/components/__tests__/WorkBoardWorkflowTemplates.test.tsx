@@ -758,3 +758,21 @@ it.each([
   const history = within(await screen.findByTestId("work-board-run-history"));
   expect(history.getByRole("button", { name: new RegExp(notice) })).toBeVisible();
 });
+
+it.each(["en", "ko"] as const)("shows a stage's reported failure with its reason on the Board card and in the stage evidence in %s", async locale => {
+  await loadLocaleMessages(locale);
+  setLocale(locale);
+  const reported = { what: "The input folder is missing", evidence: "read_file said not found" };
+  mount([{
+    ...item, runPin: pin, templateRunState: "awaiting_retry", reportedFailure: { stageId: "gather", what: reported.what },
+    runHistory: [{ runId: "run-a", startedAt: at, status: "executing" }],
+  }]);
+  const line = await screen.findByTestId("work-board-reported-failure");
+  expect(line).toHaveTextContent(t("workBoard.reportedFailure", { what: reported.what }));
+  cleanup();
+  render(<WorkflowStageEvidence stageName={id => id}
+    stage={{ stageId: "gather", attempt: 1, status: "failed", failure: "reported", reportedFailure: reported }} />);
+  expect(screen.getByText(t("workflowTemplates.reportedFailure"))).toBeVisible();
+  expect(screen.getByText(reported.what)).toBeVisible();
+  expect(screen.getByText(reported.evidence)).toBeVisible();
+});

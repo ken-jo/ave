@@ -1,3 +1,4 @@
+import { isStageReportFailureTool } from "../shared/workflow-template-types.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { BrowserSitePermissions } from "./browser-site-permissions.js";
 import { inspectShellPermissionPaths } from "./rules/literal-shell-inspection.js";
@@ -1832,7 +1833,9 @@ export class PermissionManager {
     if (unattended) {
       const { source, name } = evidence.tool;
       const collection = source === "builtin" ? "tools" : source === "mcp" ? "mcpReadOnlyTools" : "pluginGenerationTools";
-      const currentEffect = unattended.readOnly && (source !== "builtin" || !this.unattendedEffects?.isFixedLocalRead?.(name))
+      // The proof-free route keeps fixed-category local reads plus the tree's named report tool (matched by identity).
+      const currentEffect = unattended.readOnly && (source !== "builtin"
+        || !(this.unattendedEffects?.isFixedLocalRead?.(name) || isStageReportFailureTool(evidence.tool)))
         ? "unknown" : this.unattendedEffects?.effectOf({ collection, name }) ?? "unknown";
       evidence = {
         ...evidence, unattended,

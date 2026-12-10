@@ -38,7 +38,7 @@ export interface WorkflowStageInputView {
   truncated: boolean;
 }
 
-export interface WorkflowStageView extends Pick<WorkItemStageRun, "stageId" | "attempt" | "status" | "childSessionId" | "startedAt" | "endedAt" | "failure" | "failureReason" | "blocked" | "toolchainReadRoots" | "seedAttempts" | "gate" | "outputExecutions"> {
+export interface WorkflowStageView extends Pick<WorkItemStageRun, "stageId" | "attempt" | "status" | "childSessionId" | "startedAt" | "endedAt" | "failure" | "failureReason" | "reportedFailure" | "blocked" | "toolchainReadRoots" | "seedAttempts" | "gate" | "outputExecutions"> {
   gitLfsScanWarning?: NonNullable<WorkItemStageRun["workspace"]>["gitLfsScanWarning"];
   deniedCalls?: WorkItemStageRun["deniedCalls"];
   result?: string;

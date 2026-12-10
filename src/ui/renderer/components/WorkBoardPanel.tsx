@@ -644,6 +644,11 @@ function WorkItemCard({ item, run, actions }: WorkItemCardProps) {
           )}
         </div>
       </div>
+      {item.reportedFailure && (
+        <p className="mt-2 line-clamp-3 break-words text-dense text-destructive [overflow-wrap:anywhere]" data-testid="work-board-reported-failure">
+          {t("workBoard.reportedFailure", { what: revealHiddenCharacters(item.reportedFailure.what, { lineBreaks: false }) })}
+        </p>
+      )}
       {/* Inline lifecycle actions. stopPropagation so the card's open-detail
           click does not also fire when the user only wanted to transition. */}
       <div className="mt-2.5 flex flex-wrap justify-end gap-1">
