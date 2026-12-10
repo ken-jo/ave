@@ -23,6 +23,7 @@ interface Registry {
   open(access: number): bigint;
   query(key: bigint, size: Buffer | null, type: Buffer | null, data: Buffer | null): number;
   set(key: bigint, type: number, data: Buffer): number;
+  delete(key: bigint): number;
   close(key: bigint): void;
   broadcast(): boolean;
 }
@@ -34,6 +35,7 @@ function bindRegistry(): Registry {
   const openKey = advapi.func("int32_t __stdcall RegOpenKeyExW(intptr_t, str16, uint32_t, uint32_t, void *)");
   const queryValue = advapi.func("int32_t __stdcall RegQueryValueExW(intptr_t, str16, void *, void *, void *, void *)");
   const setValue = advapi.func("int32_t __stdcall RegSetValueExW(intptr_t, str16, uint32_t, uint32_t, void *, uint32_t)");
+  const deleteValue = advapi.func("int32_t __stdcall RegDeleteValueW(intptr_t, str16)");
   const closeKey = advapi.func("int32_t __stdcall RegCloseKey(intptr_t)");
   const sendMessage = ffi.load("user32.dll").func("intptr_t __stdcall SendMessageTimeoutW(intptr_t, uint32_t, uintptr_t, str16, uint32_t, uint32_t, void *)");
   return {
@@ -45,6 +47,7 @@ function bindRegistry(): Registry {
     },
     query: (key, size, type, data) => queryValue(key, "Path", null, type, data, size) as number,
     set: (key, type, data) => setValue(key, "Path", 0, type, data, data.length) as number,
+    delete: (key) => deleteValue(key, "Path") as number,
     close: (key) => {
       closeKey(key);
     },
@@ -82,12 +85,23 @@ function writePath(registry: Registry, value: string, type: UserPathType): void 
   }
 }
 
+function deletePath(registry: Registry): void {
+  const key = registry.open(KEY_SET_VALUE);
+  try {
+    const status = registry.delete(key);
+    if (status !== ERROR_SUCCESS && status !== ERROR_FILE_NOT_FOUND) throw new Error(`user PATH could not be deleted (${status})`);
+  } finally {
+    registry.close(key);
+  }
+}
+
 export function createWindowsUserPathStore(): UserPathStore {
   let registry: Registry | null = null;
   const bound = () => (registry ??= bindRegistry());
   return {
     read: () => readPath(bound()),
     write: (value, type) => writePath(bound(), value, type),
+    remove: () => deletePath(bound()),
     broadcast: () => bound().broadcast(),
   };
 }

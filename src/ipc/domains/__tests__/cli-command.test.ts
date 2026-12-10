@@ -38,6 +38,9 @@ function fakeDeps(): CliCommandDeps {
         writes.push(`path ${value}`);
         path = value;
       },
+      remove: () => {
+        writes.push("path deleted");
+      },
       broadcast: () => {
         writes.push("broadcast");
         return true;

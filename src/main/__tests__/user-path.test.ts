@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  addAveToUserPath,
   AVE_USER_PATH_ENTRY,
   applyUserPathChange,
   planUserPathAdd,
   planUserPathRemove,
+  removeAveFromUserPath,
   USER_PATH_MAX_LENGTH,
+  type UserPathRecordFile,
   type UserPathStore,
   type UserPathValue,
 } from "../user-path.js";
@@ -24,12 +27,54 @@ function fakeStore(initial: UserPathValue | Error) {
     write: (value, type) => {
       writes.push({ value, type });
     },
+    remove: () => {
+      writes.push({ value: "<deleted>", type: "" });
+    },
     broadcast: () => {
       broadcasts += 1;
       return true;
     },
   };
   return { store, writes, broadcasts: () => broadcasts };
+}
+
+/** A stateful PATH and install record, so Add and Remove can be run in sequence. */
+function machine(initial: UserPathValue) {
+  let current = initial;
+  let record: string | null = null;
+  const written: UserPathValue[] = [];
+  const store: UserPathStore = {
+    read: () => current,
+    write: (value, type) => {
+      current = { value, type };
+      written.push(current);
+    },
+    remove: () => {
+      current = { value: null };
+      written.push(current);
+    },
+    broadcast: () => true,
+  };
+  const records: UserPathRecordFile = {
+    readText: () => record,
+    writeText: (text) => {
+      record = text;
+    },
+    remove: () => {
+      record = null;
+    },
+  };
+  return {
+    store,
+    records,
+    current: () => current,
+    record: () => record,
+    set: (next: UserPathValue) => {
+      current = next;
+    },
+    // Ave never writes an empty element: no doubled separator and no leading one.
+    noEmptyElement: () => written.every((value) => value.value === null || !/;;|^;/u.test(value.value)),
+  };
 }
 
 describe("planUserPathAdd", () => {
@@ -123,6 +168,82 @@ describe("applyUserPathChange", () => {
     const silent = fakeStore({ value: "C:\\tools", type: "REG_EXPAND_SZ" });
     silent.store.broadcast = () => false;
     expect(applyUserPathChange(silent.store, planUserPathAdd, expand)).toEqual({ ok: true, changed: true, broadcast: false });
+  });
+});
+
+describe("Remove undoes Add", () => {
+  const add = (m: ReturnType<typeof machine>) => addAveToUserPath(m.store, expand, m.records);
+  const remove = (m: ReturnType<typeof machine>) => removeAveFromUserPath(m.store, expand, m.records);
+
+  it.each<[string, UserPathValue]>([
+    ["a trailing separator", { value: "C:\\tools;", type: "REG_EXPAND_SZ" }],
+    ["no trailing separator", { value: "%USERPROFILE%\\bin;C:\\tools", type: "REG_EXPAND_SZ" }],
+    ["a REG_SZ value Add turned into REG_EXPAND_SZ", { value: "C:\\tools;", type: "REG_SZ" }],
+    ["an empty value", { value: "", type: "REG_SZ" }],
+    ["a missing value", { value: null }],
+    ["a REG_SZ value with a literal percent sign", { value: "C:\\100%\\bin;", type: "REG_SZ" }],
+  ])("restores %s byte for byte", (_name, initial) => {
+    const m = machine(initial);
+    expect(add(m)).toMatchObject({ ok: true, changed: true });
+    expect(m.record()).not.toBeNull();
+    expect(remove(m)).toMatchObject({ ok: true, changed: true });
+    expect(m.current()).toEqual(initial);
+    expect(m.record()).toBeNull();
+    expect(m.noEmptyElement()).toBe(true);
+  });
+
+  it("keeps the record of the first Add when the entry is already present", () => {
+    const m = machine({ value: "C:\\tools;", type: "REG_EXPAND_SZ" });
+    add(m);
+    const first = m.record();
+    expect(add(m)).toEqual({ ok: true, changed: false, broadcast: false });
+    expect(m.record()).toBe(first);
+  });
+
+  it("takes out only the exact entry without a record", () => {
+    const m = machine({ value: "C:\\tools;", type: "REG_EXPAND_SZ" });
+    add(m);
+    m.records.remove();
+    remove(m);
+    expect(m.current()).toEqual({ value: "C:\\tools", type: "REG_EXPAND_SZ" });
+    const bare = machine({ value: null });
+    add(bare);
+    bare.records.writeText("not json");
+    remove(bare);
+    expect(bare.current()).toEqual({ value: "", type: "REG_EXPAND_SZ" });
+  });
+
+  it("ignores a stale record: a changed type or an entry that is no longer last", () => {
+    const retyped = machine({ value: "C:\\tools;", type: "REG_EXPAND_SZ" });
+    add(retyped);
+    retyped.set({ value: `C:\\tools;${AVE_USER_PATH_ENTRY}`, type: "REG_SZ" });
+    remove(retyped);
+    expect(retyped.current()).toEqual({ value: "C:\\tools", type: "REG_SZ" });
+    const moved = machine({ value: null });
+    add(moved);
+    moved.set({ value: `${AVE_USER_PATH_ENTRY};C:\\x`, type: "REG_EXPAND_SZ" });
+    remove(moved);
+    expect(moved.current()).toEqual({ value: "C:\\x", type: "REG_EXPAND_SZ" });
+    expect(retyped.noEmptyElement() && moved.noEmptyElement()).toBe(true);
+  });
+
+  it("keeps a user's entry added after Ave's and adds no separator", () => {
+    const m = machine({ value: "C:\\tools;", type: "REG_EXPAND_SZ" });
+    add(m);
+    m.set({ value: `C:\\tools;${AVE_USER_PATH_ENTRY};C:\\x`, type: "REG_EXPAND_SZ" });
+    remove(m);
+    expect(m.current()).toEqual({ value: "C:\\tools;C:\\x", type: "REG_EXPAND_SZ" });
+    expect(m.noEmptyElement()).toBe(true);
+  });
+
+  it("keeps the record when Remove fails", () => {
+    const m = machine({ value: "C:\\tools;", type: "REG_EXPAND_SZ" });
+    add(m);
+    m.store.write = () => {
+      throw new Error("denied");
+    };
+    expect(remove(m)).toEqual({ ok: false, error: "write-failed" });
+    expect(m.record()).not.toBeNull();
   });
 });
 

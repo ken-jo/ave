@@ -39,6 +39,10 @@ function fakeUserPath(initial: UserPathValue, ops: string[]) {
       ops.push(`path ${value}`);
       current = { value, type };
     },
+    remove: () => {
+      ops.push("path deleted");
+      current = { value: null };
+    },
     broadcast: () => {
       ops.push("broadcast");
       return true;
@@ -47,12 +51,25 @@ function fakeUserPath(initial: UserPathValue, ops: string[]) {
   return { store, current: () => current };
 }
 
+function fakeRecord() {
+  let text: string | null = null;
+  return {
+    readText: () => text,
+    writeText: (next: string) => {
+      text = next;
+    },
+    remove: () => {
+      text = null;
+    },
+  };
+}
+
 function windows(files: Record<string, string> = {}, path: UserPathValue = { value: "C:\\tools", type: "REG_EXPAND_SZ" }) {
   const disk = fakeFs(files);
   const userPath = fakeUserPath(path, disk.ops);
   const deps: CliCommandDeps = {
     platform: "win32", execPath: WIN_EXE, cliEntryPath: WIN_CLI, shimDir: `${LOCAL}\\Ave\\bin`, fs: disk.fs,
-    userPath: userPath.store, expand: (value) => value.replace(/%LOCALAPPDATA%/giu, LOCAL),
+    userPath: userPath.store, pathRecord: fakeRecord(), expand: (value) => value.replace(/%LOCALAPPDATA%/giu, LOCAL),
   };
   return { deps, disk, userPath };
 }
@@ -115,6 +132,19 @@ describe("ave command install on Windows", () => {
     expect(cliCommandStatus(deps)).toEqual({ state: "stale", location: WIN_SHIM });
     expect(installCliCommand(deps)).toMatchObject({ ok: true, status: { state: "installed" } });
     expect(disk.ops).toEqual([`write ${WIN_SHIM} 755`]);
+  });
+
+  it("gives back the PATH it found, trailing separator and all, after install then remove", () => {
+    const before = { value: "C:\\tools;", type: "REG_EXPAND_SZ" } as const;
+    const { deps, userPath } = windows({}, before);
+    expect(installCliCommand(deps)).toMatchObject({ ok: true });
+    expect(removeCliCommand(deps)).toMatchObject({ ok: true });
+    expect(userPath.current()).toEqual(before);
+    const absent = windows({}, { value: null });
+    installCliCommand(absent.deps);
+    removeCliCommand(absent.deps);
+    expect(absent.userPath.current()).toEqual({ value: null });
+    expect(absent.disk.ops).toContain("path deleted");
   });
 
   it("removes Ave's PATH entry before its own shim and leaves the rest of the PATH alone", () => {

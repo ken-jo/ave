@@ -1,10 +1,11 @@
 // Install and remove the `ave` command from Settings. Windows: a marked batch shim in %LOCALAPPDATA%\Ave\bin plus Ave's own user
 // PATH entry. macOS: a marked shell shim in ~/.local/bin and a PATH line to copy; no admin rights and no shell profile edits.
-// State is probed on every call, never stored. Uninstalling the app leaves both in place, so Settings says to remove first.
+// State is probed on every call. On Windows, Add records what it found so Remove gives back the PATH value it found.
+// Uninstalling the app leaves both in place, so Settings says to remove first.
 import { posix, win32 } from "node:path";
 import { isOwnedCliShim, macCliShim, windowsCliShim } from "./cli-command-shim.js";
 import type { CliCommandResult, CliCommandStatus } from "../shared/cli-command.js";
-import { applyUserPathChange, planUserPathAdd, planUserPathRemove, type UserPathStore } from "./user-path.js";
+import { addAveToUserPath, planUserPathAdd, planUserPathRemove, removeAveFromUserPath, type UserPathRecordFile, type UserPathStore } from "./user-path.js";
 
 export interface CliCommandFs {
   /** The file's text, or null when it does not exist. */
@@ -21,6 +22,8 @@ export interface CliCommandDeps {
   readonly shimDir: string;
   readonly fs: CliCommandFs;
   readonly userPath?: UserPathStore;
+  /** What the last PATH add found, so remove can give it back exactly. */
+  readonly pathRecord?: UserPathRecordFile;
   readonly expand: (value: string) => string;
 }
 
@@ -114,7 +117,7 @@ export function installCliCommand(deps: CliCommandDeps): CliCommandResult {
     }
   }
   if (!found.userPath) return { ok: true, broadcast: false, status: statusOf(deps, found) };
-  const change = applyUserPathChange(found.userPath, planUserPathAdd, deps.expand);
+  const change = addAveToUserPath(found.userPath, deps.expand, deps.pathRecord);
   if (!change.ok) return { ok: false, error: change.error, status: statusOf(deps, found) };
   return { ok: true, broadcast: change.broadcast, status: statusOf(deps, found) };
 }
@@ -126,7 +129,7 @@ export function removeCliCommand(deps: CliCommandDeps): CliCommandResult {
   const status = () => ("unusable" in found ? unusableStatus(deps, found) : statusOf(deps, found));
   let broadcast = false;
   if (found.userPath) {
-    const change = applyUserPathChange(found.userPath, planUserPathRemove, deps.expand);
+    const change = removeAveFromUserPath(found.userPath, deps.expand, deps.pathRecord);
     if (!change.ok) return { ok: false, error: change.error, status: status() };
     broadcast = change.broadcast;
   }

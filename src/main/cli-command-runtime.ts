@@ -4,6 +4,7 @@ import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:
 import { homedir } from "node:os";
 import { dirname, join, win32 } from "node:path";
 import type { CliCommandDeps, CliCommandFs } from "./cli-command-install.js";
+import type { UserPathRecordFile } from "./user-path.js";
 import { mainDir } from "./main-paths.js";
 
 const nodeFs: CliCommandFs = {
@@ -35,6 +36,17 @@ function shimDir(): string {
   return "";
 }
 
+// The PATH belongs to the Windows account, so its record sits beside the account's command folder, not in a profile.
+function pathRecordFile(): UserPathRecordFile | undefined {
+  if (process.platform !== "win32" || !process.env.LOCALAPPDATA) return undefined;
+  const path = win32.join(process.env.LOCALAPPDATA, "Ave", "cli-command-path.json");
+  return {
+    readText: () => nodeFs.readText(path),
+    writeText: (text) => nodeFs.writeText(path, text, 0o600),
+    remove: () => nodeFs.remove(path),
+  };
+}
+
 export async function desktopCliCommandDeps(): Promise<CliCommandDeps> {
   const userPath = process.platform === "win32"
     ? (await import("./windows-user-path.js")).createWindowsUserPathStore()
@@ -46,6 +58,7 @@ export async function desktopCliCommandDeps(): Promise<CliCommandDeps> {
     shimDir: shimDir(),
     fs: nodeFs,
     userPath,
+    pathRecord: pathRecordFile(),
     expand: expandEnvironment,
   };
 }
