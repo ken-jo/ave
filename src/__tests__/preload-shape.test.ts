@@ -656,6 +656,7 @@ describe("preload contextBridge world shape lock", () => {
           "onBootstrapStatus": "function",
           "onChatFallback": "function",
           "onChatQueueUpdated": "function",
+          "onChatSessionsChanged": "function",
           "onChatStream": "function",
           "onMarketplaceAnnouncements": "function",
           "onMarketplaceUpdatesAvailable": "function",
