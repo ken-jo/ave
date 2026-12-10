@@ -6,12 +6,13 @@ import {
   subscriptionRuntimeDescriptor,
 } from "../../shared/subscription-runtime.js";
 import type { ToolOutputCapture } from "../../shared/tool-output-artifact.js";
-import { appendRequestOnlyText } from "./request-only-text.js";
+import { hostContextBaseline, hostPartsPatch } from "./host-parts.js";
+import { renderTurnContext } from "../../prompts/turn-context.js";
 import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 import { randomUUID } from "node:crypto";
 import type { ConversationLoop as LoopContext } from "../conversation-loop.js";
 import type { GuidanceInjectionSource, RunTurnOptions, TurnCallbacks, TurnDecisionEvent, TurnInputRequired, TurnStopReason, TurnToolCall, ToolScope } from "./types.js";
-import type { GenericMessage, LLMProvider, LLMVendor, MessageMeta, TokenUsage, TokenUsageByModel, ToolCallBlock, ToolSchema } from "../llm/types.js";
+import { isUserTurnMessage, type GenericMessage, type LLMProvider, type LLMVendor, type MessageMeta, type TokenUsage, type TokenUsageByModel, type ToolCallBlock, type ToolSchema } from "../llm/types.js";
 import type { ChatInputOrigin } from "../../shared/chat-origin.js";
 import type { PermissionReviewEvent } from "../../shared/permission-review-status.js";
 import type { ToolTrustOrigin } from "../../tools/types.js";
@@ -109,6 +110,8 @@ const INTRA_TURN_PRESERVE_RECENT_RESULTS = 2 * MAX_TOOL_CALLS_PER_ROUND;
 const MICRO_COMPACT_FLOOR_FACTOR = 0.5;
 // Retry ineffective compaction only after substantial new growth can produce a different boundary.
 const ROUND_COMPACT_REARM_GROWTH_FACTOR = 0.25;
+// Turn-context state key under which written skill memory is recorded, so it is written again only when it changes.
+const SKILL_MEMORY_KEY = "skillMemory";
 
 export async function queryLoop(
   self: LoopContext,
@@ -436,6 +439,9 @@ export async function queryLoop(
     // Re-prompts are stored rows; the count bounds them per turn.
     let reasoningNudgesRun = 0;
     let stopHookContinuationsRun = 0;
+    // Turn context is written for the turn's first request and for rounds that carry new input; never for a host notice.
+    let turnContextWritten = false;
+    let guidanceInjectedThisRound = false;
     // Honor the exact caller-assigned round budget, including values above the default.
     const requestedMaxRounds = bounds?.maxRounds;
     const effectiveMaxRounds =
@@ -497,12 +503,8 @@ export async function queryLoop(
       });
       return delivery.entries;
     };
-    const assembleProviderMessages = (
-      prepare?: (history: GenericMessage[]) => GenericMessage[],
-      assistantPrefill?: string,
-    ): GenericMessage[] => {
-      const history = self.history.getMessages();
-      const messages = self.buildProviderMessages(prepare ? prepare(history) : history, effectiveSessionId);
+    const assembleProviderMessages = (assistantPrefill?: string): GenericMessage[] => {
+      const messages = self.buildProviderMessages(self.history.getMessages(), effectiveSessionId);
       // Prefill is wire-only and must follow every transcript row, including a late schedule result.
       return assistantPrefill === undefined ? messages : [...messages, { role: "assistant", content: assistantPrefill }];
     };
@@ -610,7 +612,7 @@ export async function queryLoop(
               systemPrompt,
               toolSchemas,
               estimateCurrent: () => self.estimateCurrentRequestProjection({
-                turnContext: self.buildTurnContext(bounds.memoryQuery ?? "", stagedOrigin),
+                turnContext: self.pendingTurnContext(bounds.memoryQuery ?? "", stagedOrigin),
                 systemPrompt: self.buildSystemPromptForScope(
                   scope,
                   bounds.rolePrompt,
@@ -660,6 +662,7 @@ export async function queryLoop(
           }, kept.every(isUserTypedGuidance) ? { principal: "user-keyboard", userText: { sessionId: effectiveSessionId, text: joined } } : undefined);
           delivery.rows.push({ text: displayText, ...(source ? { source } : {}),
             ...(steeringText === undefined ? {} : { steering: true as const }), historyMessage });
+          guidanceInjectedThisRound = true;
         }
       }
 
@@ -683,8 +686,9 @@ export async function queryLoop(
         );
       }
 
-      // Spend host instructions once outside assembly; preflight may rebuild the request after compaction.
-      // Merge user instructions into one request-only row to preserve role alternation.
+      // Host text for this round is written into history before the first request that carries it, and every later
+      // request repeats it unchanged (see host-parts.ts). It goes on the last row: the turn's own user row on the round
+      // that opens it, else the newest tool result. Writing it is metadata-only, so it is not new content for the turn.
       let progressNudgeText: string | undefined;
       if (continuationPrefillText === undefined && progressNudgeBranch !== null) {
         const elapsedSeconds = Math.round((Date.now() - turnStartedAtMs) / 1000);
@@ -707,28 +711,38 @@ export async function queryLoop(
         toolErrorsAtLastProgressNudge = toolErrorsRun;
         roundIndexAtLastProgressNudge = roundIndex;
       }
-      // Build once so measured and sent assemblies share identical text and current staged origin.
-      // The first build records injected memory use: it happens when the round is assembled for send, before the provider is called.
-      let roundTurnContext: string | undefined;
-      const turnContextForRound = (): string =>
-        (roundTurnContext ??= self.buildTurnContext(bounds.memoryQuery ?? "", stagedOrigin, turnMemoryUse));
-      // Assembly is pure over history so compaction can rebuild without consuming state.
-      const prepareRoundHistory = (
-        base: GenericMessage[],
-      ): GenericMessage[] => {
-        // Continuations carry no extra user context.
-        if (continuationPrefillText !== undefined) return base;
-        const rows: GenericMessage[] = [...base];
-        const appendedUserText: string[] = [];
-        // Attach turn context only inside user input or guidance, never tool-result rows or a stored re-prompt; attaching it is what records memory use.
+      if (continuationPrefillText === undefined) {
+        // Continuations carry no extra context: their request must end with the assistant prefill.
+        const rows = self.history.getMessages();
         const lastRow = rows[rows.length - 1];
-        if (lastRow?.role === "user" && lastRow.meta?.reasoningNudge !== true) appendedUserText.push(turnContextForRound());
-        if (progressNudgeText !== undefined) appendedUserText.push(progressNudgeText);
+        const baseline = hostContextBaseline(rows);
+        const texts: string[] = [];
+        let emitted: Record<string, string> = {};
+        // Turn context goes with new input: the turn's first request, guidance injected this round, or a row of the user's
+        // own. A reasoning nudge or stop-hook feedback round carries none. Building it with turnMemoryUse is what records memory use.
+        const carriesInput = !turnContextWritten || guidanceInjectedThisRound || (lastRow !== undefined && isUserTurnMessage(lastRow));
+        turnContextWritten = true;
+        guidanceInjectedThisRound = false;
+        if (lastRow?.role === "user" && carriesInput) {
+          const rendered = renderTurnContext(
+            self.turnContextItems(bounds.memoryQuery ?? "", stagedOrigin, turnMemoryUse),
+            baseline,
+          );
+          if (rendered.text !== undefined) texts.push(rendered.text);
+          emitted = rendered.emitted;
+        }
+        if (progressNudgeText !== undefined) texts.push(progressNudgeText);
+        // Skill memory grows as skills load during the turn; it is written again only when it changed.
         const skillMemory = self.deps.skillMemory?.recallForCurrentTurn();
-        if (skillMemory) appendedUserText.push(skillMemory);
-        return appendRequestOnlyText(rows, appendedUserText);
-      };
-      const assembleRoundMessages = () => assembleProviderMessages(prepareRoundHistory, continuationPrefillText);
+        if (skillMemory && baseline[SKILL_MEMORY_KEY] !== skillMemory) {
+          texts.push(skillMemory);
+          emitted = { ...emitted, [SKILL_MEMORY_KEY]: skillMemory };
+        }
+        const patch = lastRow ? hostPartsPatch(lastRow, texts, emitted) : undefined;
+        if (lastRow && patch) self.history.updateRowMeta(lastRow, patch);
+      }
+      // Assembly is pure over history so compaction can rebuild without consuming state.
+      const assembleRoundMessages = () => assembleProviderMessages(continuationPrefillText);
       const projectRound = (
         messages: GenericMessage[],
         requestSystemPrompt = systemPrompt,
@@ -768,7 +782,7 @@ export async function queryLoop(
               {
                 systemPrompt,
                 toolSchemas,
-                // Both preflight measurements must include request-only instructions, replay, and updated summary context.
+                // Both preflight measurements must include stored host text, replay, and updated summary context.
                 estimateCurrent: () => projectRound(
                   assembleRoundMessages(),
                   self.buildSystemPromptForScope(
@@ -1033,8 +1047,8 @@ export async function queryLoop(
             {
               systemPrompt,
               toolSchemas,
+              // This round's host text is already in history.
               estimateCurrent: () => self.estimateCurrentRequestProjection({
-                turnContext: self.buildTurnContext(bounds.memoryQuery ?? "", stagedOrigin),
                 systemPrompt,
                 toolSchemas,
               }),

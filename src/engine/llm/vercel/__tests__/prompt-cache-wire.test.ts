@@ -4,7 +4,7 @@ import { forbidAmbientFetch } from "../../../../__tests__/support/network-fetch-
 import type { LLMVendor } from "../../../../shared/llm-vendor-defaults.js";
 import { VercelUnifiedProvider } from "../adapter.js";
 import type { GenericMessage, StreamTurnParams } from "../../types.js";
-import { appendRequestOnlyText } from "../../../turn/request-only-text.js";
+import { projectHostParts } from "../../../turn/host-parts.js";
 import { noRetirementEvidence } from "../../model-wire-gate.js";
 
 const TOOLS: NonNullable<StreamTurnParams["tools"]> = [
@@ -16,7 +16,10 @@ const TURN_CONTEXT = "<turn-context>\nTime: 2026-10-15T09:30+09:00\n</turn-conte
 
 const USER: GenericMessage = { role: "user", content: "Open the report." };
 
-const OPENING_ROUND: GenericMessage[] = appendRequestOnlyText([USER], [TURN_CONTEXT]);
+// The turn's user row as stored once its opening round wrote the turn context into it.
+const STAMPED_USER: GenericMessage = { ...USER, meta: { hostParts: [TURN_CONTEXT] } };
+
+const OPENING_ROUND: GenericMessage[] = projectHostParts([STAMPED_USER]);
 
 const TOOL_ROUND: GenericMessage[] = [
   USER,
@@ -87,29 +90,25 @@ describe("prompt-prefix cache breakpoints", () => {
     expect(countBreakpoints(body)).toBe(3);
   });
 
-  it("carries no turn context on a tool round", async () => {
-    const body = await sentBody("claude", "claude-haiku-4-5");
-    expect(JSON.stringify(body.messages)).not.toContain("<turn-context>");
-  });
-
-  it("puts the turn context inside the user message, after the breakpoint", async () => {
+  it("puts the stored turn context inside the user message and caches it with the row", async () => {
     const body = await sentBody("claude", "claude-haiku-4-5", { messages: OPENING_ROUND });
     expect(roles(body)).toEqual(["user"]);
     const [blocks] = messageBlocks(body) as [Block[]];
     expect(blocks).toHaveLength(2);
-    expect(blocks[0]).toMatchObject({ text: "Open the report.", cache_control: { type: "ephemeral" } });
-    expect(blocks[1]).toMatchObject({ type: "text", text: TURN_CONTEXT });
-    expect(blocks[1]!.cache_control).toBeUndefined();
+    expect(blocks[0]).toMatchObject({ text: "Open the report." });
+    expect(blocks[0]!.cache_control).toBeUndefined();
+    expect(blocks[1]).toMatchObject({ type: "text", text: TURN_CONTEXT, cache_control: { type: "ephemeral" } });
   });
 
-  it("repeats the opening round's cached prefix byte-identical on the next round", async () => {
+  it("repeats the opening round's user message, turn context included, on the next round", async () => {
     const opening = await sentBody("claude", "claude-haiku-4-5", { messages: OPENING_ROUND });
-    const next = await sentBody("claude", "claude-haiku-4-5");
+    const next = await sentBody("claude", "claude-haiku-4-5", {
+      messages: projectHostParts([STAMPED_USER, ...TOOL_ROUND.slice(1)]),
+    });
     const [openingUser] = messageBlocks(opening) as [Block[]];
     const [nextUser] = messageBlocks(next) as [Block[]];
-    // The next round reuses the cached content block without its request-only turn context.
     const strip = ({ cache_control: _c, ...rest }: Block) => rest;
-    expect(strip(nextUser[0]!)).toEqual(strip(openingUser[0]!));
+    expect(nextUser.map(strip)).toEqual(openingUser.map(strip));
     expect(opening.system).toEqual(next.system);
     expect(opening.tools).toEqual(next.tools);
   });
@@ -135,7 +134,7 @@ describe("prompt-prefix cache breakpoints", () => {
     expect(countBreakpoints(body)).toBe(3);
   });
 
-  it("marks a plain user turn when no request-only text follows", async () => {
+  it("marks a plain user turn", async () => {
     const body = await sentBody("claude", "claude-haiku-4-5", {
       messages: [{ role: "user", content: "Hello." }],
       tools: undefined,
@@ -173,15 +172,14 @@ describe("prompt-prefix cache breakpoints", () => {
   });
 });
 
-describe("request-only text never adds a consecutive user message", () => {
+describe("stored host text never adds a consecutive user message", () => {
   beforeEach(forbidAmbientFetch);
   afterEach(() => {
     vi.unstubAllGlobals();
   });
 
-  const nudgedAfterReply: GenericMessage[] = appendRequestOnlyText(
-    [USER, { role: "assistant", content: "Thinking it over." }],
-    ["Continue."],
+  const nudgedAfterReply: GenericMessage[] = projectHostParts(
+    [USER, { role: "assistant", content: "Thinking it over.", meta: { hostParts: ["Continue."] } }],
   );
 
   it.each([
@@ -189,7 +187,7 @@ describe("request-only text never adds a consecutive user message", () => {
     ["openai", "gpt-4o", undefined],
     ["openai-compatible", "local-model", "https://provider.invalid/v1"],
   ] as const)("%s keeps roles alternating", async (vendor, model, baseUrl) => {
-    for (const messages of [OPENING_ROUND, nudgedAfterReply, appendRequestOnlyText(OPENING_ROUND, ["Continue."])]) {
+    for (const messages of [OPENING_ROUND, nudgedAfterReply, projectHostParts([{ ...USER, meta: { hostParts: [TURN_CONTEXT, "Continue."] } }])]) {
       const body = await sentBody(vendor, model, { messages, tools: undefined }, baseUrl);
       const sent = roles(body).filter((r) => r !== "system" && r !== "developer");
       for (let i = 1; i < sent.length; i++) {

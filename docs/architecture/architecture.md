@@ -1389,27 +1389,58 @@ Smaller purpose-specific limits stay with the internal/background
 their own output-control contract. A provider-reported `max_tokens` completion
 uses the existing length-continuation path without a second truncation branch. From
 the other side, every `chat.progressNudgeRounds` assistant rounds (and early when
-tool errors pile up) the loop sends a wire-only progress notification carrying
+tool errors pile up) the loop sends a progress notification carrying
 the round count, elapsed time and tool call/error totals, and two instructions:
 verify once when the work is done, with the smallest check that proves each
 change rather than on a schedule, and change approach when the current one is
 not converging. The cadence counts assistant rounds, not loop iterations —
 schema-drop retries and length continuations reuse the iteration without
 advancing the round — so a notification always falls on an ordinary round and
-never on a continuation, whose request must end with the assistant prefill. It
-is never written to history, because its numbers are true only for the round
-that sent it; the `progress.nudge` decision is where the cause is recorded
-instead. `0` turns it off.
+never on a continuation, whose request must end with the assistant prefill. Its
+text says which round it describes, so it stays true in history; the
+`progress.nudge` decision records the cause. `0` turns it off.
 
-It reaches the wire through the round's single assembly point: every
-request-only instruction for a round is appended to the last user row (a stored
-reasoning-only re-prompt included), because a second consecutive user row is what
-a chat template asserting role alternation rejects. Where an omitted empty
-assistant row leaves two stored user rows adjacent, the API adapter joins them
-into one wire message; the join depends only on the rows, so later requests
-repeat it. The assembly point is also where each instruction's bookkeeping is
-spent, so a recorded notification always corresponds to one the model was
-actually handed.
+### Append-only request history
+
+Within one conversation every request is an exact prefix of the next one: the
+next request repeats each content block the previous one sent, in order, and
+adds blocks after them. Cache markers are not content and may move. Signed
+reasoning is bound to the bytes before it, and providers cache by prefix, so a
+host edit to a row the model has already seen invalidates both from that row
+on. Two breaks are allowed and nothing else breaks the prefix: compaction (see
+below), and the turn boundary at which images from earlier turns become a text
+placeholder.
+
+Host text for a round (the turn context, a progress notification, skill
+memory) is written into history before the first request that carries it, in
+the `hostParts` metadata of the round's last row, and every later request
+repeats it unchanged. This follows VS Code Copilot, which freezes each turn's
+rendered context into the turn's history. It is metadata, so the transcript,
+titles, search and quote evidence see only what the row's author wrote, and the
+history treats the write as metadata-only rather than as new content. On a user
+row the texts follow its own parts; after a tool result or an assistant row they
+form one host user row, which the API adapter joins with an adjacent user
+message as it does any two adjacent user rows, so roles keep alternating. The
+projection is one pure function of the stored rows, applied where history
+becomes a request and where a request is measured.
+
+The turn context (date, session title, staged-origin warning, ranked memory
+notes, the host-shell note) goes with new input: the turn's first request
+(whether it opens on the user's row, initial guidance, hook context or an agent
+message), a round in which guidance was injected, or a row of the user's own. A
+round that follows a tool result, the reasoning re-prompt or stop-hook feedback
+carries none. Following Codex
+CLI's world-state rendering, a turn writes only the items whose value differs
+from the latest copy still in history, and writes nothing when nothing changed.
+The baseline is read from the stored rows (`hostContextState`), so a resumed
+session computes the same one, and an item whose copy compaction removed is
+written again. An item that no longer applies is replaced by a line saying so.
+The staged-origin warning describes the turn's own input and is written on every
+turn that has it. The clock is the local date with its UTC offset, not the
+minute, so the date item changes once a day. Skill memory is written when the
+recall for the skills loaded in the turn changes. Each write is spent at the
+round's single assembly point, so a recorded notification always corresponds to
+one the model was actually handed.
 
 Tool-produced images remain tool-result data in stored history. The API adapter
 owns their wire representation. A route with text-only tool output sends the

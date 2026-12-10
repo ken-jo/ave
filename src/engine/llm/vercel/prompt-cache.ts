@@ -1,4 +1,4 @@
-// Cache the last tool, one system block, and reusable conversation prefix; exclude request-only tails.
+// Cache the last tool, one system block, and reusable conversation prefix; exclude projected schedule-run tails.
 // Keep the system block whole so bounded lookback can reach earlier cached content.
 import type { ModelMessage, SystemModelMessage, tool } from "ai";
 import type { GenericMessage } from "../types.js";
@@ -52,12 +52,12 @@ function withMessageBreakpoint(message: ModelMessage): ModelMessage {
   } as ModelMessage;
 }
 
-/** Mark user/tool content before request-only parts; reasoning-ending assistant rows cannot be marked.
+/** Mark the last user/tool row; reasoning-ending assistant rows cannot be marked. Host text stored on a row is part
+ * of the prefix every later request repeats, so the mark covers it.
  * Retain the previous breakpoint after large rounds, keeping the total at four or fewer. */
 export function withCachedConversationPrefix(
   conversation: ModelMessage[],
   requestOnlyTail: ModelMessage[],
-  requestOnlyParts = 0,
 ): ModelMessage[] {
   const isPrefixEnd = (m: ModelMessage) => m.role === "user" || m.role === "tool";
   let target = conversation.length - 1;
@@ -65,20 +65,8 @@ export function withCachedConversationPrefix(
   if (target < 0) return [...conversation, ...requestOnlyTail];
 
   const out = conversation.slice();
-  const targetMessage = conversation[target]!;
-  const tailParts = target === conversation.length - 1 ? requestOnlyParts : 0;
-  let targetBlocks = blockCount(targetMessage);
-  if (tailParts > 0 && Array.isArray(targetMessage.content) && targetMessage.content.length > tailParts) {
-    const content = targetMessage.content.slice();
-    const at = content.length - 1 - tailParts;
-    const part = content[at]!;
-    const partOptions = (part as { providerOptions?: Record<string, unknown> }).providerOptions;
-    content[at] = { ...part, providerOptions: { ...(partOptions ?? {}), ...EPHEMERAL_BREAKPOINT } } as typeof part;
-    out[target] = { ...targetMessage, content } as ModelMessage;
-    targetBlocks -= tailParts;
-  } else {
-    out[target] = withMessageBreakpoint(targetMessage);
-  }
+  const targetBlocks = blockCount(conversation[target]!);
+  out[target] = withMessageBreakpoint(conversation[target]!);
 
   // Find the previous reusable breakpoint before the assistant turn preceding this target.
   let assistant = target - 1;

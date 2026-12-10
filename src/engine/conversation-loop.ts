@@ -3,7 +3,8 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { projectScheduleRunHistory } from "./turn/schedule-run-context.js";
 import { normalizeToolOutputArtifactInfo } from "../shared/tool-output-artifact.js";
 
-import { appendRequestOnlyText } from "./turn/request-only-text.js";
+import { hostContextBaseline, projectHostParts, withPendingHostParts } from "./turn/host-parts.js";
+import { renderTurnContext, type TurnContextItem } from "../prompts/turn-context.js";
 import { ConversationHistory } from "./conversation-history.js";
 import { ToolExecutor } from "../tools/executor.js";
 import { endShellSession } from "../tools/shell-tools.js";
@@ -520,22 +521,30 @@ export class ConversationLoop {
   }
 
   projectProviderRequestInput(input: RequestInputProjectionInput): RequestInputProjection {
+    // Host parts are part of what is sent; projection is idempotent, so already-projected rows pass unchanged.
+    const projected = projectHostParts(input.messages);
     // Count tool-result images as the marker the transport sends on a route that cannot take them.
-    const messages = currentRouteRefusesImageInput(this) ? withholdToolResultImages(input.messages) : input.messages;
+    const messages = currentRouteRefusesImageInput(this) ? withholdToolResultImages(projected) : projected;
     return estimateRequestInputProjection({ ...input, messages }, this.provider ?? undefined);
   }
 
-  // Append varying turn context only inside a request user message; never persist it.
-  buildTurnContext(memoryQuery: string, originSource: string | null, memoryUse?: TurnMemoryUse): string {
-    const context = this.deps.systemPromptBuilder.buildTurnContext?.(memoryQuery, originSource, memoryUse) ?? "";
-    if (this.permissionManager?.conversationShellRoute(this.sessionId) !== "host") return context;
-    return [context, t("shellExecution.conversationHostContext")].filter(Boolean).join("\n\n");
+  /** The turn-context items for this conversation; the turn writes the ones that changed into history (see host-parts). */
+  turnContextItems(memoryQuery: string, originSource: string | null, memoryUse?: TurnMemoryUse): TurnContextItem[] {
+    const items = this.deps.systemPromptBuilder.turnContextItems?.(memoryQuery, originSource, memoryUse) ?? [];
+    if (this.permissionManager?.conversationShellRoute(this.sessionId) !== "host") return items;
+    return [...items, { key: "hostShell", text: t("shellExecution.conversationHostContext") }];
+  }
+
+  /** The turn-context block this turn would write, measured against the copies still in history. */
+  pendingTurnContext(memoryQuery: string, originSource: string | null): string | undefined {
+    return renderTurnContext(this.turnContextItems(memoryQuery, originSource), hostContextBaseline(this.history.getMessages())).text;
   }
 
   buildProviderMessages(history: GenericMessage[], sessionId = this.sessionId): GenericMessage[] {
-    if (this.deps.disableSessionPersistence || sessionId !== this.sessionId) return history;
+    const rows = projectHostParts(history);
+    if (this.deps.disableSessionPersistence || sessionId !== this.sessionId) return rows;
     const records = this.deps.memoryManager.sessions.listScheduleRunRecords?.(sessionId) ?? [];
-    return records.length === 0 ? history : projectScheduleRunHistory(history, records);
+    return records.length === 0 ? rows : projectScheduleRunHistory(rows, records);
   }
 
   estimateCurrentRequestProjection(params: {
@@ -547,7 +556,7 @@ export class ConversationLoop {
     return this.projectProviderRequestInput({
       systemPrompt: params.systemPrompt,
       messages: this.buildProviderMessages(params.turnContext && history.at(-1)?.role === "user"
-        ? appendRequestOnlyText(history, [params.turnContext])
+        ? withPendingHostParts(history, [params.turnContext])
         : history),
       toolSchemas: params.toolSchemas,
     });
@@ -566,7 +575,7 @@ export class ConversationLoop {
       rolePrompt,
       appContextSessionId,
     );
-    const turnContext = this.buildTurnContext(memoryQuery, originSource);
+    const turnContext = this.pendingTurnContext(memoryQuery, originSource);
     return {
       systemPrompt: buildSystemPrompt(),
       toolSchemas,

@@ -132,10 +132,8 @@ export interface MessageMeta {
 
   compactedAt?: string;
   /**
-   * The row exists only in the request being sent (per-turn context, a round
-   * nudge): it is never appended to history, so it is not part of the prefix
-   * the next request repeats. Transports that mark a reusable prefix stop the
-   * prefix before these rows.
+   * The row is projected into the request from records outside the history
+   * (stored schedule runs); it is never appended to history.
    */
   requestOnly?: true;
   /** Identity of a stored schedule run projected into a provider request. */
@@ -143,12 +141,21 @@ export interface MessageMeta {
   /** Last stored record suppressed by the projection limit, in transcript append order. */
   omittedScheduleRunsThrough?: string;
   /**
-   * The last N content parts of this user row exist only in the request being
-   * sent (the turn context, a round nudge). The row's own content precedes
-   * them, so a transport marking a reusable prefix ends it before these parts
-   * and the row repeats byte-identical without them next request.
+   * Host-written text sent after this row (turn context, a progress
+   * notification, skill memory). It is written once, before the first request
+   * that carries the row, and every later request repeats it unchanged, so the
+   * history stays append-only. It lives in metadata, not content: the
+   * transcript, titles and quote evidence see only what the row's author wrote.
+   * On a user row the texts follow its own parts; after any other row they form
+   * one host user row. See projectHostParts.
    */
-  requestOnlyParts?: number;
+  hostParts?: string[];
+  /**
+   * The value of each turn-context item this row's hostParts emitted, by item
+   * key. A later turn emits an item only when it differs from the latest copy
+   * still in history, so a compacted-away copy is emitted again.
+   */
+  hostContextState?: Record<string, string>;
   /** Compact boundary marker (idempotency + revert anchor) */
   compactBoundary?: boolean;
   /** Schedule run IDs supplied to this recap or carried forward from an earlier recap. */
