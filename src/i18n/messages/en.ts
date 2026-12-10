@@ -3768,6 +3768,7 @@ export const en = {
   "localApiSurfaces.cliErrorWriteFailed": "Your PATH could not be updated.",
   "localApiSurfaces.cliErrorTooLong": "Your PATH is at its length limit, so the command's folder could not be added.",
   "localApiSurfaces.cliErrorShimFailed": "The command file could not be written or removed.",
+  "localApiSurfaces.cliErrorPathRecord": "Ave could not update its record of the PATH change, so PATH was left unchanged.",
   "localApiSurfaces.a2aLoopbackLabel": "Agent-to-agent routes",
   "localApiSurfaces.a2aLoopbackHint": "Serves the A2A route family on the same loopback surface. Independent of the local API above — either one alone starts the server.",
   "localApiSurfaces.a2aRemoteRoutingLabel": "Outbound agent routing",

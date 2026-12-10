@@ -32,6 +32,7 @@ const ERROR_KEYS: Record<CliCommandError, string> = {
   "too-long": "localApiSurfaces.cliErrorTooLong",
   "shim-failed": "localApiSurfaces.cliErrorShimFailed",
   "unusable-path": "localApiSurfaces.cliStateUnusablePath",
+  "path-record-failed": "localApiSurfaces.cliErrorPathRecord",
 };
 
 function errorText(error: CliCommandError, t: (key: string) => string): string {

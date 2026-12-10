@@ -108,7 +108,7 @@ describe("CliCommandRow", () => {
     const keys = {
       "too-long": "cliErrorTooLong", "read-failed": "cliErrorReadFailed", "write-failed": "cliErrorWriteFailed",
       "shim-failed": "cliErrorShimFailed", occupied: "cliErrorOccupied", "cli-command-unsupported": "cliErrorUnsupported",
-      "unusable-path": "cliStateUnusablePath",
+      "unusable-path": "cliStateUnusablePath", "path-record-failed": "cliErrorPathRecord",
     } as const;
     for (const [error, key] of Object.entries(keys)) {
       status.mockResolvedValue({ state: "not-installed", location });

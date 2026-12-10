@@ -192,12 +192,68 @@ describe("Remove undoes Add", () => {
     expect(m.noEmptyElement()).toBe(true);
   });
 
-  it("keeps the record of the first Add when the entry is already present", () => {
-    const m = machine({ value: "C:\\tools;", type: "REG_EXPAND_SZ" });
+  const failing = () => {
+    throw new Error("locked");
+  };
+
+  it("clears an old record when Add finds the entry already present", () => {
+    const m = machine({ value: null });
     add(m);
-    const first = m.record();
     expect(add(m)).toEqual({ ok: true, changed: false, broadcast: false });
-    expect(m.record()).toBe(first);
+    expect(JSON.parse(m.record() ?? "null")).toBeNull();
+    remove(m);
+    expect(m.current()).toEqual({ value: "", type: "REG_EXPAND_SZ" });
+  });
+
+  it("writes no PATH when it cannot clear an old record", () => {
+    const m = machine({ value: "A;", type: "REG_EXPAND_SZ" });
+    add(m);
+    m.records.remove = failing;
+    remove(m);
+    m.set({ value: "X", type: "REG_EXPAND_SZ" });
+    m.records.writeText = failing;
+    expect(add(m)).toEqual({ ok: false, error: "path-record-failed" });
+    expect(m.current()).toEqual({ value: "X", type: "REG_EXPAND_SZ" });
+  });
+
+  it("never restores from a record this Add did not write", () => {
+    const m = machine({ value: "A;", type: "REG_EXPAND_SZ" });
+    add(m);
+    const removeRecord = m.records.remove;
+    m.records.remove = failing;
+    remove(m);
+    expect(m.record()).not.toBeNull();
+    m.records.remove = removeRecord;
+    m.set({ value: "X", type: "REG_EXPAND_SZ" });
+    add(m);
+    remove(m);
+    expect(m.current()).toEqual({ value: "X", type: "REG_EXPAND_SZ" });
+    // The new record fails to write after the old one was cleared: Remove takes out the exact entry.
+    const writeRecord = m.records.writeText;
+    let writes = 0;
+    m.records.writeText = (text) => {
+      writes += 1;
+      if (writes > 1) failing();
+      writeRecord(text);
+    };
+    add(m);
+    remove(m);
+    expect(m.current()).toEqual({ value: "X", type: "REG_EXPAND_SZ" });
+    expect(m.noEmptyElement()).toBe(true);
+  });
+
+  it("never deletes a value that existed before this Add from a leftover record", () => {
+    const m = machine({ value: null });
+    add(m);
+    const removeRecord = m.records.remove;
+    m.records.remove = failing;
+    remove(m);
+    expect(m.record()).not.toBeNull();
+    m.records.remove = removeRecord;
+    m.set({ value: AVE_USER_PATH_ENTRY, type: "REG_EXPAND_SZ" });
+    expect(add(m)).toMatchObject({ ok: true, changed: false });
+    remove(m);
+    expect(m.current()).toEqual({ value: "", type: "REG_EXPAND_SZ" });
   });
 
   it("takes out only the exact entry without a record", () => {

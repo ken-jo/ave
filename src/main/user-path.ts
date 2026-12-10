@@ -19,7 +19,9 @@ export type UserPathPlan =
   | { kind: "delete" }
   | { kind: "refused"; reason: "too-long" };
 
-export type UserPathResult = { ok: true; changed: boolean; broadcast: boolean } | { ok: false; error: "read-failed" | "write-failed" | "too-long" };
+export type UserPathResult =
+  | { ok: true; changed: boolean; broadcast: boolean }
+  | { ok: false; error: "read-failed" | "write-failed" | "too-long" | "path-record-failed" };
 
 export const AVE_USER_PATH_ENTRY = "%LOCALAPPDATA%\\Ave\\bin";
 // The largest environment variable Windows accepts.
@@ -61,15 +63,16 @@ function isOwnEntry(entry: string, type: UserPathType, expand: Expand): boolean 
   return type === "REG_SZ" && candidate === expand(AVE_USER_PATH_ENTRY).toLowerCase();
 }
 
-/** What Add found and wrote, so Remove can give back the exact value. */
-export interface UserPathRecord {
-  readonly entry: string;
-  readonly written: UserPathType;
+type StoredValue = { readonly value: string; readonly type: UserPathType };
+
+/** The exact value Add wrote and the one it found, so Remove can give back the latter while the former is still there. */
+interface UserPathRecord {
   /** null: there was no Path value. */
-  readonly before: { readonly type: UserPathType; readonly trailingSeparator: boolean } | null;
+  readonly before: StoredValue | null;
+  readonly after: StoredValue;
 }
 
-/** Where the record is kept, outside the registry. */
+/** Where the record is kept, outside the registry. `writeText` replaces the whole file atomically. */
 export interface UserPathRecordFile {
   readText(): string | null;
   writeText(text: string): void;
@@ -78,35 +81,34 @@ export interface UserPathRecordFile {
 
 const USER_PATH_TYPES: readonly unknown[] = ["REG_SZ", "REG_EXPAND_SZ"];
 
+function isStoredValue(value: unknown): value is StoredValue {
+  const candidate = value as Partial<StoredValue> | null;
+  return typeof candidate === "object" && candidate !== null && typeof candidate.value === "string" && USER_PATH_TYPES.includes(candidate.type);
+}
+
 function parseRecord(text: string | null): UserPathRecord | null {
   if (text === null) return null;
   try {
     const record = JSON.parse(text) as Partial<UserPathRecord> | null;
-    const before = record?.before;
-    if (typeof record?.entry !== "string" || !USER_PATH_TYPES.includes(record.written)) return null;
-    if (before !== null && (typeof before !== "object" || !USER_PATH_TYPES.includes(before.type) || typeof before.trailingSeparator !== "boolean")) return null;
-    return record as UserPathRecord;
+    if (!isStoredValue(record?.after) || (record.before !== null && !isStoredValue(record.before))) return null;
+    return { before: record.before, after: record.after };
   } catch {
     return null;
   }
 }
 
-// Without a record, or with one the current value no longer matches (type changed, Ave's entry not last), only the exact entry is
-// taken out. A matching record also gives back the separator Add reused, the type before, or the missing value.
+// A record counts only while the value is exactly what Add wrote; then Remove restores the value Add found, or deletes the value
+// Add created. Otherwise only the exact entry is taken out.
 export function planUserPathRemove(current: UserPathValue, expand: Expand, record: UserPathRecord | null = null): UserPathPlan {
   if (current.value === null) return { kind: "unchanged" };
   const { type } = current;
   const entries = current.value.split(";");
   const kept = entries.filter((entry) => !isOwnEntry(entry, type, expand));
   if (kept.length === entries.length) return { kind: "unchanged" };
-  const rest = kept.join(";");
-  const matches = record !== null && record.written === type && entries.at(-1) === record.entry;
-  if (!matches) return { kind: "write", value: rest, type };
-  if (record.before === null) return rest === "" ? { kind: "delete" } : { kind: "write", value: rest, type };
-  const value = record.before.trailingSeparator && rest !== "" && !rest.endsWith(";") ? `${rest};` : rest;
-  // REG_SZ again only while no `%` has arrived that REG_EXPAND_SZ would expand.
-  const restoredType = record.before.type === "REG_SZ" && type !== "REG_SZ" && value.includes("%") ? type : record.before.type;
-  return { kind: "write", value, type: restoredType };
+  if (record !== null && current.value === record.after.value && type === record.after.type) {
+    return record.before === null ? { kind: "delete" } : { kind: "write", value: record.before.value, type: record.before.type };
+  }
+  return { kind: "write", value: kept.join(";"), type };
 }
 
 export function applyUserPathChange(
@@ -132,27 +134,43 @@ export function applyUserPathChange(
   return { ok: true, changed: true, broadcast: store.broadcast() };
 }
 
-// The record is best effort: without it, Remove still takes out the exact entry.
+// An old record must never outlive this Add, so Add stops before writing PATH when it cannot clear one. A failed write of the new
+// record leaves none, and Remove then takes out the exact entry.
 export function addAveToUserPath(store: UserPathStore, expand: Expand, records?: UserPathRecordFile): UserPathResult {
+  if (records && !clearRecord(records)) return { ok: false, error: "path-record-failed" };
   let before = { value: null } as UserPathValue;
+  let planned = { kind: "unchanged" } as UserPathPlan;
   const result = applyUserPathChange(store, (current) => {
     before = current;
-    return planUserPathAdd(current, expand);
+    planned = planUserPathAdd(current, expand);
+    return planned;
   }, expand);
-  if (result.ok && result.changed && records) {
-    const { entry, type } = addedEntry(before, expand);
+  if (result.ok && result.changed && records && planned.kind === "write") {
     const record: UserPathRecord = {
-      entry,
-      written: type,
-      before: before.value === null ? null : { type: before.type, trailingSeparator: before.value.endsWith(";") },
+      before: before.value === null ? null : { value: before.value, type: before.type },
+      after: { value: planned.value, type: planned.type },
     };
     try {
       records.writeText(JSON.stringify(record));
     } catch {
-      // Remove falls back to the exact entry.
+      // The cleared record stays empty.
     }
   }
   return result;
+}
+
+function clearRecord(records: UserPathRecordFile): boolean {
+  try {
+    if (records.readText() === null) return true;
+  } catch {
+    // Unreadable: overwrite it.
+  }
+  try {
+    records.writeText("null");
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function removeAveFromUserPath(store: UserPathStore, expand: Expand, records?: UserPathRecordFile): UserPathResult {
@@ -167,7 +185,7 @@ export function removeAveFromUserPath(store: UserPathStore, expand: Expand, reco
     try {
       records.remove();
     } catch {
-      // A leftover record no longer matches and is ignored.
+      // A leftover record no longer equals the value and is cleared by the next Add.
     }
   }
   return result;

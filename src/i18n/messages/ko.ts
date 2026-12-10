@@ -3770,6 +3770,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "localApiSurfaces.cliErrorWriteFailed": "PATH 를 업데이트하지 못했습니다.",
   "localApiSurfaces.cliErrorTooLong": "PATH 가 길이 한도에 도달해 명령 폴더를 추가하지 못했습니다.",
   "localApiSurfaces.cliErrorShimFailed": "명령 파일을 쓰거나 지우지 못했습니다.",
+  "localApiSurfaces.cliErrorPathRecord": "PATH 변경 기록을 갱신하지 못해 PATH를 바꾸지 않았습니다.",
   "localApiSurfaces.a2aLoopbackLabel": "에이전트 간 경로",
   "localApiSurfaces.a2aLoopbackHint": "같은 루프백 서버에서 A2A 경로군을 제공합니다. 위의 로컬 API 와는 별개이며, 둘 중 하나만 켜도 서버가 시작됩니다.",
   "localApiSurfaces.a2aRemoteRoutingLabel": "외부로 보내는 에이전트 요청",
