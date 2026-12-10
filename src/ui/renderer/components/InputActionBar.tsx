@@ -157,7 +157,8 @@ export function InputActionBar({
       className="flex min-w-0 flex-nowrap items-center gap-1.5 px-3 py-2"
     >
       {/* The command menu includes the persona selector. */}
-      <div className="flex shrink-0 flex-nowrap items-center gap-0.5" data-testid="iab-leading">
+      {/* The same gap as between attach and the context ring, and inside the trailing cluster: one even row of controls. */}
+      <div className="flex shrink-0 flex-nowrap items-center gap-1.5" data-testid="iab-leading">
         <SlashPicker
           personas={rolePresets}
           activePersonaId={activePresetId}
@@ -262,6 +263,7 @@ function TurnControl({ showStop, disabled, onClick, label, disabledReason }: {
       type="button"
       /* Quiet whenever it cannot act: a disabled SOLID button is a near-black disc at 50% opacity, which reads as a broken grey blob rather than "waiting". Inert it borrows the leading cluster's outline treatment, so an idle composer shows one calm row of controls; it goes solid the instant the button can actually do something. */
       variant={disabled ? "outline" : "default"}
+      size="icon-sm"
       onClick={onClick}
       disabled={disabled}
       data-testid={showStop ? "composer-cancel-button" : "composer-send-button"}
@@ -269,7 +271,7 @@ function TurnControl({ showStop, disabled, onClick, label, disabledReason }: {
       aria-label={label}
       aria-description={disabledReason}
       className={
-        "inline-flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-full p-0 " +
+        "rounded-full " +
         (disabled
           ? "text-input-bar-action"
           : "")
@@ -316,11 +318,11 @@ export function AttachButton({
   return (
     <Button
       variant="outline"
-      size="sm"
+      size="icon-sm"
       onClick={() => void onAttach()}
       disabled={disabled}
       data-testid="iab-attach-button"
-      className="h-[26px] w-[26px] shrink-0 p-0 text-input-bar-action hover:text-input-bar-action"
+      className="text-input-bar-action hover:text-input-bar-action"
       title={label}
       aria-label={label}
     >
@@ -1079,10 +1081,10 @@ export function ShortcutsButton({ open, onOpenChange, children, busyEnterMode }:
             <Button
               type="button"
               variant="ghost"
-              size="icon"
+              size="icon-sm"
               data-testid="composer-shortcuts-button"
               aria-label={label}
-              className="h-[26px] w-[26px] shrink-0 text-input-bar-action hover:bg-input-bar-subtle hover:text-input-bar-action"
+              className="text-input-bar-action hover:bg-input-bar-subtle hover:text-input-bar-action"
             >
               <HelpCircle className="h-3.5 w-3.5" />
             </Button>

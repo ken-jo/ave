@@ -32,6 +32,8 @@ const buttonVariants = cva(
         lg: "h-11 rounded-md px-8",
         icon: "h-10 w-10",
         "icon-xs": "h-6 w-6 rounded p-0.5",
+        // The composer action row's one control box: command, attach, the context ring, help and send/stop.
+        "icon-sm": "h-[26px] w-[26px] shrink-0 p-0",
       },
     },
     compoundVariants: [

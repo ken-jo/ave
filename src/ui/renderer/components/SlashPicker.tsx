@@ -131,8 +131,7 @@ export function SlashPicker({
         <Button
           ref={triggerRef}
           variant="outline"
-          size="sm"
-          className="h-7 w-7 shrink-0 p-0"
+          size="icon-sm"
           aria-label={t("slashPicker.ariaLabel", { shortcut: paletteHint })}
           aria-haspopup="menu"
           data-testid={TEST_IDS.slashPickerTrigger}

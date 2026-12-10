@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Button } from "../../../components/ui/button.js";
 import { Popover, PopoverContent, PopoverTrigger } from "../../../components/ui/popover.js";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../../../components/ui/tooltip.js";
 import { useTranslation } from "../../../i18n/react.js";
@@ -55,7 +56,8 @@ export function TokenProgressRing({
       : undefined;
   const isTpmBound = typeof tpmLimit === "number" && tpmLimit > 0 && tpmLimit < (contextBudget ?? Number.POSITIVE_INFINITY);
 
-  const radius = 9;
+  // In the 26-unit view box drawn at icon size (h-3.5): about the stroke weight of the lucide icons beside it.
+  const radius = 10;
   const strokeWidth = 2.5;
   const size = 26;
   const cx = size / 2;
@@ -70,9 +72,11 @@ export function TokenProgressRing({
         : "hsl(var(--destructive))";
 
   const ring = (
-    <button
+    // A peer of the command and attach buttons beside it: the same outline plate and box, the ring drawn at icon size.
+    <Button
       type="button"
-      className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-md bg-input-bar hover:bg-muted/(--opacity-strong) transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground focus-visible:ring-offset-1"
+      variant="outline"
+      size="icon-sm"
       data-testid="token-progress-ring"
       title={t("tokenProgressRing.projectedInputTitle")}
       aria-label={t("tokenProgressRing.projectedInputAriaLabel", { pct: String(pct) })}
@@ -80,8 +84,7 @@ export function TokenProgressRing({
       tabIndex={0}
     >
       <svg
-        width={size}
-        height={size}
+        className="h-3.5 w-3.5"
         viewBox={`0 0 ${size} ${size}`}
         style={{ transform: "rotate(-90deg)" }}
         aria-hidden
@@ -110,7 +113,7 @@ export function TokenProgressRing({
           style={{ transition: "stroke-dashoffset var(--motion-slow) var(--motion-ease-standard)" }}
         />
       </svg>
-    </button>
+    </Button>
   );
 
   return (
