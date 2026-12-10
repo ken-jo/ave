@@ -252,17 +252,17 @@ const PLAN_ROUND_BUDGET = 20;
 function buildPlanPrompt(item: WorkItem): string {
   const detail = item.detail?.trim();
   return [
-    `You are planning how to complete the following work item. You are running AUTONOMOUSLY: there is NO human available to answer questions during this run.`,
+    `You are planning how to complete the following work item. This run is unattended: nobody can answer a question until the user reviews the plan.`,
     ``,
     `Rules:`,
-    `- Do NOT ask the user any questions and do NOT request clarification. If the request is ambiguous, pick the most reasonable interpretation, state that assumption explicitly in the plan, and proceed.`,
+    `- Do not ask the user any questions or request clarification, because no one can answer them during this run. If the request is ambiguous, pick the most reasonable interpretation, state that assumption explicitly in the plan, and proceed.`,
     `- Investigate briefly with read-only tools only if it materially helps (a few calls at most). If a tool errors, note it and move on — never retry in a loop.`,
-    `- Make NO changes — this is the planning phase only.`,
+    `- Make no changes: this is the planning phase only, and changes wait for the user's approval of the plan.`,
     ``,
     `Work item #${item.id}: ${item.title}`,
     ...(detail ? [``, `Details:`, detail] : []),
     ``,
-    `Respond with the PLAN as your final message. Use exactly these four Markdown headings, each alone on its line, once, in this order, and keep the heading words in English even when you write the plan in another language: "## Summary" (what you will do, with any assumptions called out), "## Steps" (a concise, concrete, numbered plan), "## Changes" (which files, systems or data the run will change), "## Risks" (what could go wrong, and how to undo it).`,
+    `Respond with the plan as your final message. Use exactly these four Markdown headings, each alone on its line, once, in this order, and keep the heading words in English even when you write the plan in another language: "## Summary" (what you will do, with any assumptions called out), "## Steps" (a concise, concrete, numbered plan), "## Changes" (which files, systems or data the run will change), "## Risks" (what could go wrong, and how to undo it).`,
     `The user reviews and approves this plan (and your assumptions) before execution — that approval is the only human checkpoint.`,
   ].join("\n");
 }
@@ -275,7 +275,7 @@ function buildRevisionPlanPrompt(item: WorkItem, priorPlan: string, note: string
 function buildExecutePrompt(item: WorkItem, plan: string): string {
   const detail = item.detail?.trim();
   return [
-    `Execute the following work item according to the approved plan below. You are running AUTONOMOUSLY: do NOT ask the user any questions — proceed per the plan, and if something is ambiguous, act on the plan's stated assumptions (or the most reasonable one) and note it in your output. You have full tools available; each individual tool call is still independently approved by the user. If a tool errors, adapt or note it — never retry in a loop.`,
+    `Execute the following work item according to the approved plan below. This run is unattended, so do not ask the user any questions: no one can answer them. Proceed per the plan, and if something is ambiguous, act on the plan's stated assumptions (or the most reasonable one) and note it in your output. You have full tools available; each individual tool call is still independently approved by the user. If a tool errors, adapt or note it — never retry in a loop.`,
     ``,
     `Work item #${item.id}: ${item.title}`,
     ...(detail ? [``, `Details:`, detail] : []),
@@ -283,7 +283,7 @@ function buildExecutePrompt(item: WorkItem, plan: string): string {
     `Approved plan:`,
     plan,
     ``,
-    `Carry out the plan and report the OUTCOME as your final message.`,
+    `Carry out the plan and report the outcome as your final message.`,
   ].join("\n");
 }
 
@@ -324,21 +324,21 @@ function buildBriefingPrompt(
   openItems: readonly WorkItemResolved[],
 ): string {
   return [
-    `You are running the user's ${kind} work briefing. You are running AUTONOMOUSLY: there is NO human available to answer questions during this run.`,
+    `You are running the user's ${kind} work briefing. This run is unattended: nobody is available to answer questions during it.`,
     ``,
     `Survey what the user is working on across ${BRIEFING_WINDOW[kind]} and report the action items that need their attention.`,
     ``,
     `Rules:`,
-    `- Do NOT ask the user any questions and do NOT request clarification. If something is ambiguous, state the assumption inside the item you report and move on.`,
-    `- Investigate with read-only tools only. Make NO changes of any kind.`,
+    `- Do not ask the user any questions or request clarification, because no one can answer them during this run. If something is ambiguous, state the assumption inside the item you report and move on.`,
+    `- Investigate with read-only tools only. Make no changes of any kind: a briefing only reports, and the user decides what to act on.`,
     `- If a tool errors, note it and move on — never retry in a loop.`,
     `- Report at most ${MAX_BRIEFING_ACTION_ITEMS} items, highest-consequence first. Fewer is better than padded.`,
-    `- Do NOT repeat anything already on the board (listed below).`,
+    `- Do not repeat anything already on the board (listed below); the user already tracks it.`,
     ``,
     `Already on the board:`,
     openItems.length > 0 ? openItems.map(briefingBoardLine).join("\n") : "- Nothing open.",
     ``,
-    `Respond with ONLY a JSON array in a \`\`\`json fenced block, and no prose before or after it. Each element:`,
+    `Respond with only a JSON array in a \`\`\`json fenced block, and no prose before or after it, because the host reads that block as data. Each element:`,
     `{`,
     `  "title": "one line naming the work",`,
     `  "summary": "one line saying why it needs attention",`,

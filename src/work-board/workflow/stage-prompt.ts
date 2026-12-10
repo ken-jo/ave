@@ -63,9 +63,9 @@ export function buildStagePrompt(a: {
   const detail = item.detail?.trim();
   const readOnly = stage.toolScope === "read";
   const lines = [
-    `You are running one stage of a workflow for the work item below. You are running AUTONOMOUSLY: do NOT ask the user any questions. If something is ambiguous, pick the most reasonable reading, state the assumption, and proceed.`,
+    `You are running one stage of a workflow for the work item below. This run is unattended, so do not ask the user any questions: no one can answer them. If something is ambiguous, pick the most reasonable reading, state the assumption, and proceed.`,
     readOnly
-      ? `This stage is read-only: investigate with read-only tools and make NO changes.`
+      ? `This stage is read-only: investigate with read-only tools and make no changes.`
       : `Work only inside your working folder; it is this stage's own copy of the project.`,
     `Working folder: ${JSON.stringify(a.workspaceRoot)}`,
     ...(a.gitLfsPointerFiles ? [``, GIT_LFS_POINTER_FILES_INSTRUCTION] : []),
@@ -97,7 +97,7 @@ export function buildStagePrompt(a: {
     );
   }
   if (a.gateSuffix) lines.push(``, a.gateSuffix);
-  lines.push(``, `Report this stage's RESULT as your final message.`);
+  lines.push(``, `Report this stage's result as your final message.`);
   // The quoted earlier result is an input like any other: what its attempt read carries into this one.
   const taint = a.inputs.some(input => input.taint === "file-content") || a.revision?.taint !== undefined ? "file-content" as const : undefined;
   return { instructions: lines.join("\n"), ...(taint ? { taint } : {}), truncated };
