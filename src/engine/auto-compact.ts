@@ -13,7 +13,7 @@ import {
   estimateUserMessageTokens,
 } from "../shared/multimodal-token-estimate.js";
 import { estimateTokens } from "../shared/token-estimate.js";
-import { dropToolResultImage } from "./conversation-history.js";
+import { dropToolResultImage, type ConversationHistory } from "./conversation-history.js";
 import { PREVIOUS_IMAGE_PLACEHOLDER } from "./wire-serialize.js";
 
 export { countHangul, estimateTokens } from "../shared/token-estimate.js";
@@ -217,6 +217,25 @@ export function withholdOldestImages(
     return { ...msg, meta: { ...(msg.meta ?? {}), withheldImages: already + more } };
   });
   return { messages: withheld > 0 ? out : messages, withheld };
+}
+
+/** Apply the request image bound to a live history. A user row records its withheld count in place, as a metadata-only
+ * patch, so it keeps its identity and with it any user quotation evidence; only tool results are rewritten, through the
+ * declared `image-placeholder` restore. Returns how many images are withheld. */
+export function applyRequestImageBound(history: ConversationHistory, excess: number): number {
+  const rows = history.getMessages();
+  const { messages, withheld } = withholdOldestImages(rows, excess);
+  const next = messages.map((row, index) => {
+    const held = rows[index];
+    if (row === held || held?.role !== "user") return row;
+    history.updateRowMeta(held, { withheldImages: row.meta?.withheldImages });
+    return held;
+  });
+  if (next.some((row, index) => row !== rows[index])) {
+    history.clear();
+    history.restore(next, "image-placeholder");
+  }
+  return withheld;
 }
 
 /** Project withheld user images: the first `withheldImages` image parts of a user row go out as the placeholder.

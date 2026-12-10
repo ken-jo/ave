@@ -31,8 +31,8 @@ export interface HistoryAppendProvenance {
 
 /** A host transform that rewrites rows the history already holds, declared by the transform itself, never inferred from the rows.
  * `image-placeholder`: a tool result becomes exactly what {@link dropToolResultImage} makes of the committed row (its image
- * dropped, so the wire sends a placeholder), or a user row records a larger `withheldImages` count and nothing else; any
- * other change under the same ids is new content.
+ * dropped, so the wire sends a placeholder); any other change under the same ids is new content. A user row's withheld
+ * image count is a metadata-only patch made in place, never part of this restore.
  * `metadata-only`: only row metadata changes; role, content, tool structure and provenance are as committed. */
 export type DeclaredHistoryTransform = "image-placeholder" | "metadata-only";
 
@@ -357,12 +357,6 @@ function isDeclaredRewrite(prior: CommittedRow, current: CommittedRow, declared:
   if (prior.full === current.full) return true;
   if (declared === "metadata-only") return prior.bare === current.bare;
   if (declared === "image-placeholder") {
-    // A user row may only record more withheld images; its parts and every other field are as committed.
-    if (prior.row.role === "user" && current.row.role === "user") {
-      const withheld = current.row.meta?.withheldImages;
-      if (withheld === undefined || withheld <= (prior.row.meta?.withheldImages ?? 0)) return false;
-      return rowDigests({ ...prior.row, meta: { ...prior.row.meta, withheldImages: withheld } }).full === current.full;
-    }
     if (prior.row.role !== "tool_result" || current.row.role !== "tool_result") return false;
     // Rebuild what the host rewrite makes of the committed row with the change the current row shows; only an exact match is exempt.
     const expected = dropToolResultImage(prior.row, { dropImage: current.row.image === undefined });

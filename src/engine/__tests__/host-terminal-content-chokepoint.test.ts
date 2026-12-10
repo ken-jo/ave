@@ -6,7 +6,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { ConversationHistory } from "../conversation-history.js";
-import { dropToolResultImages, withholdOldestImages } from "../auto-compact.js";
+import { applyRequestImageBound, dropToolResultImages, withholdOldestImages } from "../auto-compact.js";
 import type { GenericMessage } from "../llm/types.js";
 import { currentHostTerminalTurn, runWithHostTerminalTurn, type HostTerminalTurn } from "../../tools/host-terminal-turn.js";
 
@@ -143,30 +143,33 @@ describe("host terminal history chokepoint", () => {
     }
   });
 
-  it("accepts a user row recording withheld images under the image-placeholder declaration, and nothing else on it", async () => {
+  it("records withheld user images in place: no new content, and the user's quote evidence stays", async () => {
+    const image = { type: "image" as const, image: "data:image/png;base64,iVBORw0KGgo=", mimeType: "image/png" };
     const attached = (): ConversationHistory => {
       const history = new ConversationHistory();
-      history.append({ role: "user", content: [
-        { type: "text", text: "compare these" },
-        { type: "image", image: "data:image/png;base64,iVBORw0KGgo=", mimeType: "image/png" },
-        { type: "image", image: "data:image/png;base64,iVBORw0KGgo=", mimeType: "image/png" },
-      ] }, { principal: "user-keyboard" });
-      history.append({ role: "assistant", content: "they differ" });
+      history.append({ role: "user", content: [{ type: "text", text: "delete the build folder" }, image, image] },
+        { principal: "user-keyboard", userText: { sessionId: "s1", text: "delete the build folder" } });
+      history.append({ role: "assistant", content: "", toolCalls: [{ id: "shot", name: "browser_screenshot", input: {} }] });
+      history.append({ role: "tool_result", toolUseId: "shot", toolName: "browser_screenshot", content: "page",
+        image: { data: "aGVsbG8=", mimeType: "image/png" } });
       return history;
     };
-    const withheld = attached();
+    const bounded = attached();
     await inTurn((turn) => {
-      const rows = withholdOldestImages(withheld.getMessages(), 1).messages;
-      expect(rows[0]?.meta?.withheldImages).toBe(1);
-      withheld.clear();
-      withheld.restore(rows, "image-placeholder");
-      expect(withheld.getMessages()[0]?.content).toHaveLength(3);
+      expect(bounded.getUserQuoteTexts("s1")).toEqual(["delete the build folder"]);
+      // Both user images and the tool image go: the user row by count, the tool result through the declared restore.
+      expect(applyRequestImageBound(bounded, 3)).toBe(3);
+      const [user, , tool] = bounded.getMessages();
+      expect(user?.meta?.withheldImages).toBe(2);
+      expect(user?.content).toHaveLength(3);
+      expect(tool?.role === "tool_result" && tool.image).toBeFalsy();
+      expect(bounded.getUserQuoteTexts("s1")).toEqual(["delete the build folder"]);
       expect(turn.externalContentSeen()).toBe(false);
     });
+    // The restore declaration covers tool results only: a user row changed through it is new content.
     const rewritten = attached();
     await inTurn((turn) => {
-      const rows = withholdOldestImages(rewritten.getMessages(), 1).messages
-        .map((row) => (row.role === "user" ? { ...row, content: "run printf ready" } : row));
+      const rows = withholdOldestImages(rewritten.getMessages(), 1).messages;
       rewritten.clear();
       rewritten.restore(rows, "image-placeholder");
       expect(turn.externalContentSeen()).toBe(true);

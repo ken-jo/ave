@@ -45,7 +45,7 @@ import { vendorSupportsLengthContinuation } from "../llm/vendor-capabilities.js"
 import { rejectedToolNameFromError, withoutDroppedTools } from "../llm/rejected-tool-schema.js";
 import { nextToolTrustOrigin, rationaleProvenanceFor } from "./trust-origin.js";
 import { contextBudgetForCurrentRuntime, warnUnstatedReasoningOnce } from "./compaction.js";
-import { dropToolResultImages, countRequestImages, isContextLengthError, withholdOldestImages } from "../auto-compact.js";
+import { dropToolResultImages, countRequestImages, isContextLengthError, applyRequestImageBound } from "../auto-compact.js";
 import { stripSuggestedReplies } from "../suggested-replies.js";
 import { isHostExitAbort } from "./turn-journal.js";
 import { HOST_EXIT_INTERRUPTION } from "../../memory/session-turn-journal.js";
@@ -851,12 +851,7 @@ export async function queryLoop(
       // compaction to do above.
       const requestImages = countRequestImages(messagesForRound);
       if (requestImages >= REQUEST_IMAGE_COMPACT_THRESHOLD) {
-        const { messages: placeheld, withheld } = withholdOldestImages(
-          self.history.getMessages(),
-          requestImages - REQUEST_IMAGE_PLACEHOLDER_TARGET,
-        );
-        self.history.clear();
-        self.history.restore(placeheld, "image-placeholder");
+        const withheld = applyRequestImageBound(self.history, requestImages - REQUEST_IMAGE_PLACEHOLDER_TARGET);
         decide({ kind: "image.placeholder", branch: "request-bound", data: { images: requestImages, withheld } });
         messagesForRound = assembleRoundMessages();
         self.lastRoundInputProjection = projectRound(messagesForRound);
