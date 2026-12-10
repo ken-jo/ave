@@ -443,8 +443,8 @@ export type StreamEvent =
   | {
       type: "error";
       error: string;
-      /** A host capability refusal, translated by the stream collector. */
-      code?: "image-input-unsupported";
+      /** A host capability refusal or a provider's policy decline, translated by the stream collector. */
+      code?: "image-input-unsupported" | "provider-refusal";
       classification?: string;
       providerError?: ProviderErrorDiagnostics;
     };

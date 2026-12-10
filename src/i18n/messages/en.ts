@@ -1391,6 +1391,7 @@ export const en = {
   "be_streamCollector.runtimeReleaseMetadataUnavailable": "The subscription runtime release could not be verified: on Linux, Ave checks Anthropic's signed release manifest from downloads.claude.ai, and that host could not be reached. Allow HTTPS access to downloads.claude.ai (directly or through the system proxy), then check again. Verification has no offline bypass.",
   "be_streamCollector.nativeRuntimeRequired": "This subscription runtime requires a native installation. Run claude install or use the official native installer, then remove the npm-installed copy and check again.",
   "be_streamCollector.imageInputUnsupported": "Images in this conversation cannot be sent to the selected model. Switch to an image-capable model, or start a new conversation without images.",
+  "be_streamCollector.providerRefusal": "The model declined to answer this request, so nothing from this response was kept. Rephrase the request or start a new conversation to try again.",
   "be_streamCollector.streamError": "Error: {userMessage}",
   "be_streamCollector.streamEndedWithoutCompletion": "Error: Model stream ended without a completion signal. Please try again.",
 

@@ -1393,6 +1393,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "be_streamCollector.runtimeReleaseMetadataUnavailable": "구독 실행 환경의 릴리스를 확인하지 못했습니다. Linux에서는 downloads.claude.ai에서 Anthropic이 서명한 릴리스 매니페스트를 받아 확인하는데, 이 호스트에 연결할 수 없었습니다. downloads.claude.ai로의 HTTPS 연결(직접 또는 시스템 프록시 경유)을 허용한 뒤 다시 확인하세요. 오프라인으로 확인을 건너뛰는 방법은 없습니다.",
   "be_streamCollector.nativeRuntimeRequired": "이 구독 실행 환경은 네이티브 설치가 필요합니다. claude install 또는 공식 네이티브 설치 프로그램으로 설치한 다음 npm으로 설치한 복사본을 제거하고 다시 확인하세요.",
   "be_streamCollector.imageInputUnsupported": "대화에 포함된 이미지를 선택한 모델로 보낼 수 없습니다. 이미지를 받는 모델로 바꾸거나, 이미지가 없는 새 대화를 시작해 주세요.",
+  "be_streamCollector.providerRefusal": "모델이 이 요청에 대한 답변을 거절해 이번 응답은 저장하지 않았습니다. 다시 시도하려면 요청을 바꿔 쓰거나 새 대화를 시작해 주세요.",
   "be_streamCollector.streamError": "오류: {userMessage}",
   "be_streamCollector.streamEndedWithoutCompletion": "오류: 모델 응답이 완료 신호 없이 종료되었습니다. 다시 시도해 주세요.",
 

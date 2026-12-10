@@ -339,4 +339,21 @@ describe("provider stream completion", () => {
     ]), "openai-compatible"));
     expect(events).toEqual([{ type: "message_complete", stopReason, usage: undefined }]);
   });
+
+  it.each([
+    ["before any output", []],
+    ["after partial output", [{ type: "text-delta", id: "t1", text: "partial" }]],
+  ] as const)("fails a declined claude round %s instead of completing it", async (_when, before) => {
+    const events: StreamEvent[] = await collect(fullStreamToStreamEvent(streamFromArray([
+      ...before,
+      { type: "finish", finishReason: "content-filter" },
+    ]), "claude"));
+    expect(events.at(-1)).toEqual({
+      type: "error",
+      error: expect.any(String),
+      code: "provider-refusal",
+      classification: "model",
+    });
+    expect(events.some((event) => event.type === "message_complete")).toBe(false);
+  });
 });
