@@ -397,6 +397,14 @@ describe("app command runner — settings", () => {
     expect(applySettingsPatchFromMain).not.toHaveBeenCalled();
   });
 
+  it("refuses idle memory consolidation from outside: it starts paid model calls that send memories out", async () => {
+    const api = createLocalApi({ ipc: settingsIpc(), conversationCommandPort, settings: settingsPort });
+    const result = await api.run({ command: "settings.set", args: { key: "features.idleMemoryConsolidation", value: true }, origin: "cli" });
+    expect(result).toMatchObject({ ok: false, error: "change-in-app" });
+    expect(result.ok ? "" : result.where).toMatch(/Settings › Chat.*background model calls/);
+    expect(applySettingsPatchFromMain).not.toHaveBeenCalled();
+  });
+
   it("passes the Settings pipeline's own refusal through", async () => {
     const api = createLocalApi({ ipc: settingsIpc(), conversationCommandPort, settings: settingsPort });
     applySettingsPatchFromMain.mockResolvedValueOnce({ ok: false, error: "invalid-input" });
