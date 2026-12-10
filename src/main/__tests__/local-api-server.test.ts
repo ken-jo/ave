@@ -835,7 +835,7 @@ describe("app command card text", () => {
       { command: "plugin.uninstall", targets: [{ plugin: "notes-sync", name: "Notes Sync" }], consequence: { kind: "uninstall-plugin" } },
       undefined,
     );
-    expect(reason.startsWith("플러그인 \"Notes Sync\"을(를) 제거할까요?")).toBe(true);
+    expect(reason.startsWith("확장 \"Notes Sync\"을(를) 제거할까요?")).toBe(true);
     expect(reason).toContain("외부 요청(CLI/API).");
     expect(reason.endsWith("대상: \"Notes Sync\" (\"notes-sync\").")).toBe(true);
     expect(reason).not.toContain("External request");
