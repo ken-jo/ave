@@ -1,0 +1,132 @@
+// The command table is the external allowlist: unknown ids, app-only rows and bad arguments are refused before any handler.
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { configureHostResources } from "../../main/host-resources.js";
+import { createTmpDirTracker } from "../../__tests__/support/tmp-dir-teardown.js";
+import { answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
+import { createLocalApi, type ExternalMutationApprover } from "../local-api.js";
+import type { ConversationCommandPort } from "../../main/conversation-command-port.js";
+import type { IpcDeps } from "../../ipc/types.js";
+import { PERMISSIONS } from "../../contract/app-contract.js";
+
+const temporaryDirectories = createTmpDirTracker();
+
+beforeEach(() => {
+  configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
+  vi.stubEnv("AVE_HOME", temporaryDirectories.track(mkdtempSync(join(tmpdir(), "app-command-home-"))));
+});
+
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  await temporaryDirectories.cleanup();
+});
+
+const conversationCommandPort: ConversationCommandPort = {
+  execute: async () => ({ ok: false, error: "not-exercised" }),
+};
+
+function makeIpc(overrides: Record<string, unknown> = {}): IpcDeps {
+  return {
+    conversationLoop: { getSessionId: () => "session-1", permissionManager: { getMode: () => "acceptEdits" } },
+    memoryManager: { sessions: { listSessionsPage: () => [] } },
+    ...overrides,
+  } as unknown as IpcDeps;
+}
+
+describe("app command runner — allowlist", () => {
+  it("refuses an id that is not a row, even a real channel name", async () => {
+    const api = createLocalApi({ ipc: makeIpc(), conversationCommandPort });
+    expect(await api.run({ command: "ave:chat:session-delete", origin: "local-api" })).toEqual({ ok: false, error: "command-unknown" });
+    expect(await api.run({ command: "permission.add-rule", origin: "local-api" })).toEqual({ ok: false, error: "command-unknown" });
+  });
+
+  it("refuses an app-only row with the place in Ave", async () => {
+    const api = createLocalApi({ ipc: makeIpc(), conversationCommandPort });
+    const result = await api.run({ command: "routine.list", origin: "cli" });
+    expect(result).toMatchObject({ ok: false, error: "change-in-app" });
+    expect(result.ok ? "" : result.where).toMatch(/Routines/);
+  });
+
+  it("refuses unknown, missing and mistyped arguments before the handler", async () => {
+    const getMode = vi.fn(() => "plan");
+    const api = createLocalApi({ ipc: makeIpc({ conversationLoop: { getSessionId: () => "s", permissionManager: { getMode } } }), conversationCommandPort });
+    expect(await api.run({ command: "permission.mode", args: { verbose: true }, origin: "cli" }))
+      .toEqual({ ok: false, error: "invalid-args", message: "unknown argument: verbose" });
+    expect(await api.run({ command: "conversation.show", args: {}, origin: "cli" }))
+      .toEqual({ ok: false, error: "invalid-args", message: "missing argument: id" });
+    expect(await api.run({ command: "conversation.list", args: { limit: "5" }, origin: "cli" }))
+      .toEqual({ ok: false, error: "invalid-args", message: "limit must be a number" });
+    expect(await api.run({ command: "permission.mode", args: [], origin: "cli" }))
+      .toEqual({ ok: false, error: "invalid-args", message: "args must be an object" });
+    expect(getMode).not.toHaveBeenCalled();
+  });
+
+  it("refuses a smuggled renderer origin", async () => {
+    const api = createLocalApi({ ipc: makeIpc(), conversationCommandPort });
+    expect(await api.run({ command: "permission.mode", origin: "renderer" as never })).toEqual({ ok: false, error: "origin-unsupported" });
+  });
+});
+
+describe("app command runner — reads", () => {
+  it("lists conversations with the declared filters mapped onto the sidebar query", async () => {
+    const listSessionsPage = vi.fn(() => []);
+    const api = createLocalApi({ ipc: makeIpc({ memoryManager: { sessions: { listSessionsPage } } }), conversationCommandPort });
+    const result = await api.run({ command: "conversation.list", args: { limit: 3, project: "/work/app" }, origin: "cli" });
+    expect(result).toEqual({ ok: true, data: { current: "session-1", sessions: [] } });
+    expect(listSessionsPage).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows a conversation as text messages only", async () => {
+    const loadSession = vi.fn(() => [
+      { role: "user", content: "hello", meta: { createdAt: Date.UTC(2026, 0, 2) } },
+      { role: "assistant", content: "hi" },
+      { role: "tool_result", content: "secret file body", toolUseId: "t1" },
+    ]);
+    const api = createLocalApi({
+      ipc: makeIpc({ memoryManager: { sessions: { loadSession, loadSessionMetadata: () => ({ title: "Greeting" }) } } }),
+      conversationCommandPort,
+    });
+    const result = await api.run({ command: "conversation.show", args: { id: "0f2c1a3e-1b2c-4d5e-8f90-a1b2c3d4e5f6" }, origin: "cli" });
+    expect(result.ok).toBe(true);
+    const data = (result as { data: { messages: { role: string; text: string }[] } }).data;
+    expect(data.messages.map((message) => message.role)).toEqual(["user", "assistant"]);
+    expect(JSON.stringify(data)).not.toContain("secret file body");
+  });
+
+  it("answers not-found for a conversation that does not exist", async () => {
+    const api = createLocalApi({
+      ipc: makeIpc({ memoryManager: { sessions: { loadSession: () => null } } }),
+      conversationCommandPort,
+    });
+    expect(await api.run({ command: "conversation.show", args: { id: "0f2c1a3e-1b2c-4d5e-8f90-a1b2c3d4e5f6" }, origin: "cli" }))
+      .toEqual({ ok: false, error: "not-found" });
+  });
+});
+
+describe("app command runner — approval-card command", () => {
+  it("hands the caller claim and the caller's liveness to the approver", async () => {
+    const approver = vi.fn<ExternalMutationApprover>(async () => ({ approved: false, outcome: "denied" }));
+    const ipc = makeIpc({
+      approvalGate: { requestAndWait: answeringRequestAndWait(() => ({ requestId: "x", choice: "allow-once" })) },
+    });
+    const api = createLocalApi({ ipc, conversationCommandPort, externalMutationApprover: approver });
+    const gone = new AbortController();
+    const result = await api.run({
+      command: "permission.set-mode",
+      args: { mode: "auto" },
+      origin: "local-api",
+      caller: { agent: "claude-code", title: "speed up", via: "cli" },
+      signal: gone.signal,
+    });
+    expect(result).toEqual({ ok: false, error: "external-mutation-denied", approvalOutcome: "denied" });
+    expect(approver).toHaveBeenCalledWith({
+      channel: PERMISSIONS.setMode,
+      args: { mode: "auto" },
+      origin: "local-api",
+      caller: { agent: "claude-code", title: "speed up", via: "cli" },
+      signal: gone.signal,
+    });
+  });
+});

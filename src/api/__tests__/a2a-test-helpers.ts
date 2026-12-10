@@ -1,8 +1,8 @@
 import { vi } from "vitest";
-import type { LocalApi } from "../local-api.js";
+import type { AppCommandApi } from "../app-command-runner.js";
 
-export function makeStubLocalApi(): LocalApi {
-  return { dispatch: vi.fn(async () => ({ ok: true, data: {} })) };
+export function makeStubLocalApi(): AppCommandApi {
+  return { run: vi.fn(async () => ({ ok: true, data: {} })) };
 }
 
 // Freeze time so persisted timestamps compare exactly across suites.

@@ -2,7 +2,8 @@
 // reading the body and again before exact-replay execution.
 import type { AppServices } from "../boot.js";
 import { isCanonicalA2APublicHttpsOrigin } from "../shared/a2a-public-origin.js";
-import type { LocalApi } from "../api/local-api.js";
+import type { AppCommandApi } from "../api/app-command-runner.js";
+import { APP_COMMAND_UNKNOWN } from "../contract/app-commands.js";
 import {
   startLocalApiHttpServer,
   type LocalApiHttpServer,
@@ -25,8 +26,8 @@ import {
 
 export const A2A_REMOTE_RECEIVER_TASK_FEATURE = "a2a-remote-receiver-tasks";
 
-const unreachableLocalApi: LocalApi = Object.freeze({
-  dispatch: async () => ({ ok: false as const, error: "channel-not-public" as const }),
+const unreachableLocalApi: AppCommandApi = Object.freeze({
+  run: async () => ({ ok: false as const, error: APP_COMMAND_UNKNOWN }),
 });
 
 export interface RemoteA2AReceiverServer {

@@ -384,7 +384,7 @@ describe("local-api-server", () => {
           authorization: `Bearer ${info.secret}`,
           "content-type": "application/json",
         },
-        body: JSON.stringify({ channel: PERMISSIONS.setMode, args: { mode: "auto" } }),
+        body: JSON.stringify({ command: "permission.set-mode", args: { mode: "auto" } }),
       });
 
       expect(localMutation.status).toBe(403);
@@ -516,7 +516,7 @@ describe("local-api-server", () => {
           authorization: `Bearer ${info.secret}`,
           "content-type": "application/json",
         },
-        body: JSON.stringify({ channel: "ave:permission:get-mode" }),
+        body: JSON.stringify({ command: "permission.mode" }),
       });
       expect(res.status).toBe(200);
       expect(await res.json()).toEqual({ ok: true, data: { mode: "acceptEdits" } });
@@ -593,6 +593,25 @@ describe("local-api-server", () => {
       expect(req.reason as string).toMatch(/permission-mode change/);
       // The gate owns `requireExplicit` (derived from policy) — the caller must NOT set it on the request (signature is Omit<ApprovalRequest,"requireExplicit">).
       expect(req.requireExplicit).toBeUndefined();
+    });
+
+    it("names the caller's claim on the card and retracts the card when the caller goes away", async () => {
+      const requestAndWait = answeringRequestAndWait(() => ({ choice: "allow-once" }));
+      const approver = buildExternalMutationApprover({ requestAndWait } as unknown as ApprovalGate, () => {});
+      const gone = new AbortController();
+      expect(approver).toBeDefined();
+      await approver?.({
+        channel: PERMISSIONS.setMode,
+        args: { mode: "auto" },
+        origin: "local-api",
+        caller: { agent: "claude-code", title: "speed up review", via: "mcp" },
+        signal: gone.signal,
+      });
+      const req = requestAndWait.mock.calls[0][0] as Record<string, unknown>;
+      expect(req.reason).toBe(
+        "An external caller (an MCP client, claiming to be claude-code, for \"speed up review\") requested a permission-mode change. Do you want to allow it?",
+      );
+      expect(req.abortSignal).toBe(gone.signal);
     });
 
     it("deny-once → false", async () => {
@@ -725,7 +744,7 @@ describe("local-api-server", () => {
   });
 
   describe("HTTP passthrough — approval-denied set-mode", () => {
-    it.each(["denied", "rejected", "expired", "unavailable", "cancelled"] as const)("logs the mode approval outcome before returning the public 403 (%s)", async (outcome) => {
+    it.each(["denied", "rejected", "expired", "unavailable", "cancelled"] as const)("logs the mode approval outcome and returns it with the public 403 (%s)", async (outcome) => {
       process.env.AVE_LOCAL_API = "1";
       const surface = {
         isDestroyed: () => false,
@@ -753,11 +772,12 @@ describe("local-api-server", () => {
           authorization: `Bearer ${info.secret}`,
           "content-type": "application/json",
         },
-        body: JSON.stringify({ channel: PERMISSIONS.setMode, args: { mode: "auto" } }),
+        body: JSON.stringify({ command: "permission.set-mode", args: { mode: "auto" } }),
       });
 
       expect(res.status).toBe(403);
-      expect(await res.json()).toEqual({ ok: false, error: EXTERNAL_MUTATION_DENIED });
+      // The caller learns how the card ended (declined, expired, no surface) so a CLI can say "try again" or "declined".
+      expect(await res.json()).toEqual({ ok: false, error: EXTERNAL_MUTATION_DENIED, approvalOutcome: outcome });
       expect(requestAndWait).toHaveBeenCalledTimes(1);
       expect(permissionEvents()).toContainEqual(expect.objectContaining({ event: "external_permission_refused", channel: PERMISSIONS.setMode, outcome }));
     });

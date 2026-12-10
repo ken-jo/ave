@@ -7,7 +7,7 @@
  * `runCommand` test below cover its real logic. That boundary is intentional:
  * do NOT add a subprocess smoke of the entry to this suite.
  *
- *   1. `createHttpLocalApi` against a REAL `startLocalApiHttpServer` on port 0
+ *   1. `createHttpAppCommandApi` against a REAL `startLocalApiHttpServer` on port 0
  *      with a stub dispatcher: public read passthrough, gesture-gated 403
  *      passthrough, wrong-secret 401, and a closed server → server-unavailable.
  *   2. `readLocalApiConnection` with a per-test AVE_HOME temp override: missing
@@ -29,7 +29,7 @@ import {
 } from "../../api/http-server.js";
 import { createStreamBroadcaster } from "../../api/stream-broadcaster.js";
 import { createLocalApi } from "../../api/local-api.js";
-import type { LocalApi, LocalApiRequest, LocalApiResult } from "../../api/local-api.js";
+import type { AppCommandApi, AppCommandRequest, AppCommandResult } from "../../api/app-command-runner.js";
 import type { ConversationCommandPort } from "../../main/conversation-command-port.js";
 import type { IpcDeps } from "../../ipc/types.js";
 import { openFeatureNamespace } from "../../main/storage/feature-namespace.js";
@@ -37,10 +37,10 @@ import { LOCAL_API_INFO_FILE, type LocalApiServerInfoFile } from "../../main/loc
 import { makeDeepProxy } from "../../__tests__/support/deep-proxy.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { createAveClient } from "../../sdk/index.js";
-import { CHANNELS, PERMISSIONS } from "../../contract/app-contract.js";
 import {
   CLI_SERVER_UNAVAILABLE,
-  createHttpLocalApi,
+  CLI_TIMEOUT,
+  createHttpAppCommandApi,
   readLocalApiConnection,
   type CliConnection,
 } from "../http-client.js";
@@ -48,18 +48,14 @@ import {
 const TRANSPORT_SECRET = "cli-transport-secret-abcdef0123456789";
 const LOCAL_API_FEATURE = "local-api";
 
-/** Dispatcher stub whose result depends on the requested channel (per-test wire). */
-function channelSwitchedApi(): LocalApi {
-  const dispatch = async (req: LocalApiRequest): Promise<LocalApiResult> => {
-    if (req.channel === PERMISSIONS.getMode) {
-      return { ok: true, data: { mode: "plan" } };
-    }
-    if (req.channel === CHANNELS.plugins.cards) {
-      return { ok: false, error: "gesture-required-origin-unsupported" };
-    }
-    return { ok: false, error: "channel-not-public" };
+/** Runner stub whose result depends on the requested command (per-test wire). */
+function commandSwitchedApi(): AppCommandApi {
+  const run = async (req: AppCommandRequest): Promise<AppCommandResult> => {
+    if (req.command === "permission.mode") return { ok: true, data: { mode: "plan" } };
+    if (req.command === "permission.set-mode") return { ok: false, error: "external-mutation-denied", approvalOutcome: "denied" };
+    return { ok: false, error: "command-unknown" };
   };
-  return { dispatch };
+  return { run };
 }
 
 let liveServers: LocalApiHttpServer[] = [];
@@ -68,7 +64,7 @@ beforeEach(() => {
 });
 
 /** Boot a tracked loopback server over `api`, resolving its bound connection. */
-async function bootServer(api: LocalApi, secret = TRANSPORT_SECRET): Promise<CliConnection> {
+async function bootServer(api: AppCommandApi, secret = TRANSPORT_SECRET): Promise<CliConnection> {
   const broadcaster = createStreamBroadcaster();
   const server = await startLocalApiHttpServer({ api, secret, broadcaster, port: 0 });
   liveServers.push(server);
@@ -83,37 +79,48 @@ afterEach(async () => {
   }
 });
 
-describe("createHttpLocalApi — dispatch over a real loopback server", () => {
-  it("passes a public read success (200) through verbatim", async () => {
-    const conn = await bootServer(channelSwitchedApi());
-    const httpApi = createHttpLocalApi(conn);
-    const result = await httpApi.dispatch({ channel: PERMISSIONS.getMode, origin: "cli" });
+describe("createHttpAppCommandApi — commands over a real loopback server", () => {
+  it("passes a read success (200) through verbatim", async () => {
+    const conn = await bootServer(commandSwitchedApi());
+    const result = await createHttpAppCommandApi(conn).run({ command: "permission.mode", origin: "cli" });
     expect(result).toEqual({ ok: true, data: { mode: "plan" } });
   });
 
-  it("passes a gesture-gated rejection (403) through verbatim", async () => {
-    const conn = await bootServer(channelSwitchedApi());
-    const httpApi = createHttpLocalApi(conn);
-    const result = await httpApi.dispatch({ channel: CHANNELS.plugins.cards, origin: "cli" });
-    expect(result).toEqual({ ok: false, error: "gesture-required-origin-unsupported" });
+  it("passes a declined approval (403) through with its outcome", async () => {
+    const conn = await bootServer(commandSwitchedApi());
+    const result = await createHttpAppCommandApi(conn).run({ command: "permission.set-mode", args: { mode: "auto" }, origin: "cli" });
+    expect(result).toEqual({ ok: false, error: "external-mutation-denied", approvalOutcome: "denied" });
   });
 
   it("maps a wrong secret (401) to the unauthorized code", async () => {
-    const conn = await bootServer(channelSwitchedApi());
-    const httpApi = createHttpLocalApi({ port: conn.port, secret: "the-wrong-secret" });
-    const result = await httpApi.dispatch({ channel: PERMISSIONS.getMode, origin: "cli" });
+    const conn = await bootServer(commandSwitchedApi());
+    const result = await createHttpAppCommandApi({ port: conn.port, secret: "the-wrong-secret" })
+      .run({ command: "permission.mode", origin: "cli" });
     expect(result).toEqual({ ok: false, error: "unauthorized" });
   });
 
   it("returns server-unavailable when the server is closed (network error, no throw)", async () => {
-    const conn = await bootServer(channelSwitchedApi());
-    const httpApi = createHttpLocalApi(conn);
-    // Close the only tracked server, then dispatch into the dead port.
+    const conn = await bootServer(commandSwitchedApi());
     const [server] = liveServers;
     liveServers = [];
     await server.close();
-    const result = await httpApi.dispatch({ channel: PERMISSIONS.getMode, origin: "cli" });
+    const result = await createHttpAppCommandApi(conn).run({ command: "permission.mode", origin: "cli" });
     expect(result).toEqual({ ok: false, error: CLI_SERVER_UNAVAILABLE });
+  });
+
+  it("gives up after its own timeout and closes the request, which aborts the host side", async () => {
+    let hostSignal: AbortSignal | undefined;
+    const conn = await bootServer({
+      run: async (req) => {
+        hostSignal = req.signal;
+        await new Promise<void>((resolve) => req.signal?.addEventListener("abort", () => resolve(), { once: true }));
+        return { ok: false, error: "external-mutation-denied", approvalOutcome: "cancelled" };
+      },
+    });
+    const result = await createHttpAppCommandApi(conn, { timeoutMs: 50 })
+      .run({ command: "permission.set-mode", args: { mode: "auto" }, origin: "cli" });
+    expect(result).toEqual({ ok: false, error: CLI_TIMEOUT });
+    await vi.waitFor(() => expect(hostSignal?.aborted).toBe(true));
   });
 });
 
@@ -191,7 +198,7 @@ describe("runCommand over the real transport (cli origin, end-to-end)", () => {
     }) as unknown as IpcDeps;
 
     const conn = await bootServer(createLocalApi({ ipc, conversationCommandPort: inertConversationCommandPort }));
-    const client = createAveClient(createHttpLocalApi(conn), "cli");
+    const client = createAveClient(createHttpAppCommandApi(conn), "cli");
 
     const { runCommand } = await import("../commands.js");
     const result = await runCommand(["permission:mode"], client);
@@ -240,7 +247,7 @@ describe("permission:set-mode over the real transport (approval-mediated externa
         externalMutationApprover: async () => ({ approved: true }),
       }),
     );
-    const client = createAveClient(createHttpLocalApi(conn), "cli");
+    const client = createAveClient(createHttpAppCommandApi(conn), "cli");
 
     const { runCommand } = await import("../commands.js");
     const result = await runCommand(["permission:set-mode", "auto"], client);
@@ -259,15 +266,16 @@ describe("permission:set-mode over the real transport (approval-mediated externa
         externalMutationApprover: async () => ({ approved: false, outcome: "denied" }),
       }),
     );
-    const httpApi = createHttpLocalApi(conn);
+    const httpApi = createHttpAppCommandApi(conn);
 
-    const direct = await httpApi.dispatch({ channel: PERMISSIONS.setMode, args: { mode: "auto" }, origin: "cli" });
-    expect(direct).toEqual({ ok: false, error: "external-mutation-denied" });
+    const direct = await httpApi.run({ command: "permission.set-mode", args: { mode: "auto" }, origin: "cli" });
+    expect(direct).toEqual({ ok: false, error: "external-mutation-denied", approvalOutcome: "denied" });
 
     const client = createAveClient(httpApi, "cli");
     await expect(client.setPermissionMode("auto")).rejects.toMatchObject({
       code: "external-mutation-denied",
-      channel: PERMISSIONS.setMode,
+      command: "permission.set-mode",
+      detail: { approvalOutcome: "denied" },
     });
   });
 
@@ -279,18 +287,18 @@ describe("permission:set-mode over the real transport (approval-mediated externa
         externalMutationApprover: async () => ({ approved: false, outcome: "denied" }),
       }),
     );
-    const client = createAveClient(createHttpLocalApi(conn), "cli");
+    const client = createAveClient(createHttpAppCommandApi(conn), "cli");
 
     const { runCommand } = await import("../commands.js");
     await expect(runCommand(["permission:set-mode", "auto"], client)).rejects.toMatchObject({
       code: "external-mutation-denied",
-      channel: PERMISSIONS.setMode,
+      command: "permission.set-mode",
     });
   });
 
   it("runCommand with no <mode> argument short-circuits as usage-error (maps to CLI exit 2, dispatcher never reached)", async () => {
-    const dispatch = vi.fn(async () => ({ ok: true, data: {} }));
-    const client = createAveClient({ dispatch }, "cli");
+    const run = vi.fn(async () => ({ ok: true as const, data: {} }));
+    const client = createAveClient({ run }, "cli");
 
     const { runCommand } = await import("../commands.js");
     const result = await runCommand(["permission:set-mode"], client);
@@ -300,6 +308,6 @@ describe("permission:set-mode over the real transport (approval-mediated externa
       command: "permission:set-mode",
       message: "permission:set-mode requires a <mode> argument",
     });
-    expect(dispatch).not.toHaveBeenCalled();
+    expect(run).not.toHaveBeenCalled();
   });
 });

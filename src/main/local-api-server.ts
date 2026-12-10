@@ -18,6 +18,7 @@ import {
   type ConversationSurfaceRuntime,
 } from "../engine/conversation-surface-runtime.js";
 import { createLocalApi, type ExternalMutationApprover } from "../api/local-api.js";
+import type { AppCommandCaller } from "../contract/app-commands.js";
 import type { A2AHttpRouter } from "../api/a2a-router.js";
 import { A2A_PROTOCOL_VERSION } from "../shared/a2a-wire.js";
 import {
@@ -259,16 +260,27 @@ function getBootAgentActionApprover(
   return bootAgentActionApprover;
 }
 
+// The caller's name and task are its own claim: the card says so, and never treats them as who is asking.
+function externalRequesterLabel(caller: AppCommandCaller | undefined): string {
+  const via = caller?.via === "mcp" ? "an MCP client" : caller?.via === "sdk" ? "the SDK" : "the CLI/API";
+  const claims = [
+    caller?.agent ? `claiming to be ${caller.agent}` : undefined,
+    caller?.title ? `for "${caller.title}"` : undefined,
+  ].filter(Boolean);
+  return `An external caller (${[via, ...claims].join(", ")})`;
+}
+
 function buildExternalMutationApproverFromAgentAction(
   approve: AgentActionApprover | undefined,
 ): ExternalMutationApprover | undefined {
   if (!approve) return undefined;
 
-  return ({ channel, args, origin }) => approve({
+  return ({ channel, args, origin, caller, signal }) => approve({
     toolName: channel,
     args,
-    reason: "An external CLI/API requested a permission-mode change. Do you want to allow it?",
+    reason: `${externalRequesterLabel(caller)} requested a permission-mode change. Do you want to allow it?`,
     trustOrigin: origin,
+    ...(signal ? { abortSignal: signal } : {}),
   });
 }
 

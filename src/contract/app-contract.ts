@@ -877,11 +877,11 @@ export const ASK_USER_QUESTION_TIMEOUT_CHANNEL = CHANNELS.askUserQuestion.timeou
 // ─── Versioned public contract ──────────────────────────────────────────────
 
 /**
- * Wire-contract version. Bump when the public surface (PUBLIC_CHANNELS, gesture
- * classification, or a public channel's payload shape) changes in a way an
- * external SDK/CLI must react to. Read-first callers pin this.
+ * Wire-contract version. Bump when the public surface (the app command table in `app-commands.ts`, PUBLIC_CHANNELS,
+ * gesture classification, or a public payload shape) changes in a way an external SDK/CLI must react to. Read-first
+ * callers pin this. 3.0.0: `/v1/dispatch` takes `{ command, args, caller }` instead of `{ channel, args }`.
  */
-export const CONTRACT_VERSION = "2.1.0";
+export const CONTRACT_VERSION = "3.0.0";
 
 /**
  * The versioned allowlist of channels an external surface (SDK / CLI / local

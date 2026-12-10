@@ -13,6 +13,8 @@ import {
 } from "../contract/app-contract.js";
 import { isExternalOrigin, type ExternalOrigin } from "../contract/trust-origin.js";
 import type { IpcDeps } from "../ipc/types.js";
+import type { AppCommandCaller } from "../contract/app-commands.js";
+import { createAppCommandRunner, type AppCommandApi } from "./app-command-runner.js";
 import type { AgentActionApprovalFailure, AgentActionApprovalResult } from "../permissions/agent-action-approver.js";
 import {
   LOOPBACK_CONVERSATION_ACTOR,
@@ -31,7 +33,7 @@ export const LOCAL_API_CHANNEL_NOT_PUBLIC = "channel-not-public";
 export const LOCAL_API_GESTURE_REQUIRED = "gesture-required-origin-unsupported";
 export const LOCAL_API_ORIGIN_UNSUPPORTED = "origin-unsupported";
 
-export type LocalApiErrorCode =
+type LocalApiErrorCode =
   | typeof LOCAL_API_CHANNEL_NOT_PUBLIC
   | typeof LOCAL_API_GESTURE_REQUIRED
   | typeof LOCAL_API_ORIGIN_UNSUPPORTED
@@ -54,6 +56,10 @@ export type ExternalMutationApprover = (req: {
   channel: ExternalMutationChannel;
   args: unknown;
   origin: ExternalOrigin;
+  /** The caller's own claim, shown on the card and audited; never an authority input. */
+  caller?: AppCommandCaller;
+  /** Aborted when the caller goes away, so the card is retracted instead of outliving it. */
+  signal?: AbortSignal;
 }) => Promise<{ readonly approved: true } | Extract<AgentActionApprovalResult, { approved: false }>>;
 
 export interface LocalApiDeps {
@@ -67,15 +73,24 @@ export interface LocalApiDeps {
   externalMutationApprover?: ExternalMutationApprover;
 }
 
-export interface LocalApi<E extends string = LocalApiErrorCode> {
+interface LocalApi<E extends string = LocalApiErrorCode> {
   dispatch(req: LocalApiRequest): Promise<LocalApiResult<E>>;
 }
+
+/** Extra context a command carries into the channel dispatch: the caller's claim and its liveness. */
+export interface ChannelDispatchContext {
+  caller?: AppCommandCaller;
+  signal?: AbortSignal;
+}
+
+/** The in-process dispatcher: channel routing plus the app-control command runner over it. */
+export type LocalAppApi = LocalApi & AppCommandApi;
 
 function isExternalMutationChannel(channel: string): channel is ExternalMutationChannel {
   return (EXTERNAL_MUTATION_CHANNELS as readonly string[]).includes(channel);
 }
 
-export function createLocalApi(deps: LocalApiDeps): LocalApi {
+export function createLocalApi(deps: LocalApiDeps): LocalAppApi {
   const { ipc, conversationCommandPort, externalMutationApprover } = deps;
 
   // External consent bypasses only the duplicate prompt; changes remain session-scoped and cannot select allow mode.
@@ -129,7 +144,7 @@ export function createLocalApi(deps: LocalApiDeps): LocalApi {
     }
   }
 
-  async function dispatch(req: LocalApiRequest): Promise<LocalApiResult> {
+  async function dispatch(req: LocalApiRequest, context: ChannelDispatchContext = {}): Promise<LocalApiResult> {
     const { channel, args, origin } = req;
 
     // Validate origins at runtime; a bad cast must not smuggle renderer authority into this boundary.
@@ -142,7 +157,7 @@ export function createLocalApi(deps: LocalApiDeps): LocalApi {
       if (isExternalMutationChannel(channel) && externalMutationApprover) {
         let approval: Awaited<ReturnType<ExternalMutationApprover>>;
         try {
-          approval = await externalMutationApprover({ channel, args, origin });
+          approval = await externalMutationApprover({ channel, args, origin, ...context });
         } catch {
           approval = { approved: false, outcome: "rejected" };
         }
@@ -175,5 +190,6 @@ export function createLocalApi(deps: LocalApiDeps): LocalApi {
     }
   }
 
-  return { dispatch };
+  const run = createAppCommandRunner({ ipc, dispatchChannel: dispatch });
+  return { dispatch: (req) => dispatch(req), run };
 }

@@ -1,7 +1,7 @@
 // Keep dispatch in runCommand and transport in http-client; this entry only wires the CLI.
 // Exit codes: 0 success/help, 2 discovery/usage error, 1 rejected dispatch.
 import { CLI_COMMANDS, runCommand } from "../src/cli/commands.js";
-import { createHttpLocalApi, readLocalApiConnection } from "../src/cli/http-client.js";
+import { createHttpAppCommandApi, readLocalApiConnection } from "../src/cli/http-client.js";
 import { createAveClient, AveClientError } from "../src/sdk/index.js";
 
 function usageText(): string {
@@ -39,7 +39,7 @@ async function main(): Promise<number> {
   }
 
   // Use the shared client contract with the cli origin.
-  const httpApi = createHttpLocalApi(conn);
+  const httpApi = createHttpAppCommandApi(conn);
   const client = createAveClient(httpApi, "cli");
 
   try {
@@ -53,7 +53,7 @@ async function main(): Promise<number> {
     return 0;
   } catch (err) {
     if (err instanceof AveClientError) {
-      console.error(`error: ${err.code} (channel: ${err.channel})`);
+      console.error(`error: ${err.code} (command: ${err.command})`);
       return 1;
     }
     console.error(`error: ${err instanceof Error ? err.message : String(err)}`);
