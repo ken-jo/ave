@@ -338,6 +338,25 @@ describe("request history is append-only", () => {
     expect(JSON.stringify(provider.requests[80]?.messages)).toContain(PREVIOUS_IMAGE_PLACEHOLDER);
   });
 
+  it("sends a full turn-context block when only skill memory was written before", async () => {
+    const repository = new SessionRepository({ aveDir: dir });
+    const provider = new RecordingProvider();
+    const loop = makeLoop(repository, provider);
+    await loop.resetAndResume(SESSION_ID);
+    // Skill memory shares the host context state, but no turn-context item was ever sent.
+    loop.history.restore([
+      { role: "user", content: "load the skill", meta: { hostContextState: { skillMemory: "<ave-skill-memory>\nold\n</ave-skill-memory>" } } },
+      { role: "assistant", content: "loaded" },
+    ]);
+    provider.script.push(answer("done"));
+
+    await loop.runTurn("what changed?", undefined, undefined, { ...userKeyboardTurn() });
+
+    const sent = JSON.stringify(provider.requests[0]?.messages);
+    expect(sent).toContain("<turn-context>");
+    expect(sent).not.toContain("Only items that changed");
+  });
+
   it("writes turn context for new input only: the first request and injected guidance, not a tool or nudge round", async () => {
     const repository = new SessionRepository({ aveDir: dir });
     const provider = new RecordingProvider();

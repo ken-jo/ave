@@ -3,7 +3,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { projectScheduleRunHistory } from "./turn/schedule-run-context.js";
 import { normalizeToolOutputArtifactInfo } from "../shared/tool-output-artifact.js";
 
-import { hostContextBaseline, projectHostParts, withPendingHostParts } from "./turn/host-parts.js";
+import { hostContextBaseline, projectHostParts, turnContextBaseline, withPendingHostParts } from "./turn/host-parts.js";
 import { projectWithheldImages } from "./auto-compact.js";
 import { renderTurnContext, type TurnContextItem } from "../prompts/turn-context.js";
 import { ConversationHistory } from "./conversation-history.js";
@@ -543,7 +543,7 @@ export class ConversationLoop {
 
   /** The turn-context block this turn would write, measured against the copies still in history. */
   pendingTurnContext(memoryQuery: string, originSource: string | null): string | undefined {
-    return renderTurnContext(this.turnContextItems(memoryQuery, originSource), hostContextBaseline(this.history.getMessages())).text;
+    return renderTurnContext(this.turnContextItems(memoryQuery, originSource), turnContextBaseline(hostContextBaseline(this.history.getMessages()))).text;
   }
 
   /** The rows a request carries. `hostParts: false` leaves out host text, for the compaction summary's input. */

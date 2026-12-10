@@ -54,6 +54,16 @@ export function hostContextBaseline(rows: readonly GenericMessage[]): Record<str
   return baseline;
 }
 
+/** Host context state key under which written skill memory is recorded, so it is written again only when it changes. */
+export const SKILL_MEMORY_KEY = "skillMemory";
+
+/** The baseline for turn-context items alone: skill memory shares the state map but is not a turn-context item, so a
+ * turn context never sent before must not read as a partial update because skill memory was. */
+export function turnContextBaseline(baseline: Readonly<Record<string, string>>): Record<string, string> {
+  const { [SKILL_MEMORY_KEY]: _skillMemory, ...items } = baseline;
+  return items;
+}
+
 /** The metadata patch that stores `texts` (and their emitted item values) after `row`'s existing host parts. */
 export function hostPartsPatch(
   row: GenericMessage,

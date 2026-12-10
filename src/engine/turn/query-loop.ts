@@ -6,7 +6,7 @@ import {
   subscriptionRuntimeDescriptor,
 } from "../../shared/subscription-runtime.js";
 import type { ToolOutputCapture } from "../../shared/tool-output-artifact.js";
-import { hostContextBaseline, hostPartsPatch } from "./host-parts.js";
+import { hostContextBaseline, hostPartsPatch, SKILL_MEMORY_KEY, turnContextBaseline } from "./host-parts.js";
 import { renderTurnContext } from "../../prompts/turn-context.js";
 import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 import { randomUUID } from "node:crypto";
@@ -112,8 +112,6 @@ const REQUEST_IMAGE_COMPACT_THRESHOLD = 80;
 // The bound itself does not depend on compaction: when compaction cannot run or leaves the request at the threshold, the
 // oldest images become the placeholder down to this count, one declared prefix break that leaves room for 10 more.
 const REQUEST_IMAGE_PLACEHOLDER_TARGET = 70;
-// Turn-context state key under which written skill memory is recorded, so it is written again only when it changes.
-const SKILL_MEMORY_KEY = "skillMemory";
 
 export async function queryLoop(
   self: LoopContext,
@@ -749,7 +747,7 @@ export async function queryLoop(
         if (lastRow?.role === "user" && carriesInput) {
           const rendered = renderTurnContext(
             self.turnContextItems(bounds.memoryQuery ?? "", stagedOrigin, turnMemoryUse),
-            baseline,
+            turnContextBaseline(baseline),
           );
           if (rendered.text !== undefined) texts.push(rendered.text);
           emitted = rendered.emitted;
