@@ -655,6 +655,7 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
     held: queueHeld,
     paused: queuePaused,
     notice: queueNotice,
+    queueDraftOverLimit,
     refusedDrafts,
     canRestoreDraft,
     restoreRefusedDraft,
@@ -968,6 +969,7 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
         queueHeld={queueHeld}
         queuePaused={queuePaused}
         queueNotice={queueNotice}
+        queueDraftOverLimit={queueDraftOverLimit}
         refusedDrafts={refusedDrafts}
         canRestoreDraft={canRestoreDraft && !sessionChangePending}
         onRestoreDraft={restoreRefusedDraft}

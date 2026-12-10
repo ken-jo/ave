@@ -2,10 +2,13 @@
 
 import type { TranslateFn } from "../i18n/translate.js";
 
-/** Accept epoch milliseconds from live events and ISO strings from stored records. */
-export function formatHhMm(value: number | string | undefined): string | null {
+/**
+ * Accept epoch milliseconds from live events and ISO strings from stored records. The words around the digits (AM/PM,
+ * 오전/오후) follow the app's UI locale, not the OS locale, so an English UI never shows a Korean clock.
+ */
+export function formatHhMm(value: number | string | undefined, locale: string): string | null {
   if (value === undefined) return null;
-  return new Date(value).toLocaleTimeString(undefined, {
+  return new Date(value).toLocaleTimeString(locale, {
     hour: "2-digit",
     minute: "2-digit",
   });

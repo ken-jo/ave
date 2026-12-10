@@ -76,7 +76,7 @@ export function useConversationInput({
   command, subscribe, composerRef, currentSessionId, question, appSource, draftIdentity, attachments, attachmentNCounter, busyEnterMode = "steer",
   setQuestion, setAttachments, restoreAppDraft, onAsk, guide, onAbort, onQueueInterrupt, interceptSubmit, chatSubmitBlocked, registerQueueTestSeam,
 }: ConversationInputParams) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const [snapshot, setState] = useState<ConversationInputState>();
   const state = snapshot?.sessionId === currentSessionId ? snapshot : undefined;
   const stateRef = useRef<ConversationInputState>(undefined);
@@ -193,6 +193,18 @@ export function useConversationInput({
   }, []);
   const streaming = state?.running === true;
   const held = state?.held === true;
+  // Mid-turn, the draft goes through the queue, whose rows hold at most CONVERSATION_INPUT_MAX_CHARS. Measure it the way
+  // enqueue does, live, so the limit shows (and the queue actions disable) before a send is refused, not after.
+  const queueDraftLength = useMemo(
+    () => streaming ? augmentFileReferenceMarkers(question, attachments).length : 0,
+    [streaming, question, attachments],
+  );
+  const queueDraftOverLimit = queueDraftLength > CONVERSATION_INPUT_MAX_CHARS
+    ? t("messageQueuePanel.tooLongCount", {
+      count: new Intl.NumberFormat(locale).format(queueDraftLength),
+      max: new Intl.NumberFormat(locale).format(CONVERSATION_INPUT_MAX_CHARS),
+    })
+    : undefined;
   const isSubmitBlocked = useCallback(() => chatSubmitBlocked || stateRef.current?.held === true, [chatSubmitBlocked]);
 
   const clearSubmittedDraft = useCallback((submitted: typeof draftRef.current, clearAttachments = false) => {
@@ -385,9 +397,11 @@ export function useConversationInput({
     hasQueueSelection: rows.some(row => row.selected),
     streaming,
     held,
-    notice: typeof notice === "object"
+    notice: queueDraftOverLimit ?? (typeof notice === "object"
       ? (notice.draft === draftRef.current ? queueRefusalMessage("too-long") : undefined)
-      : notice,
+      : notice),
+    /** Why the queue actions are disabled: the mid-turn draft is over the row limit (the live count); else undefined. */
+    queueDraftOverLimit,
     refusedDrafts,
     canRestoreDraft,
     restoreRefusedDraft,

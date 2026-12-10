@@ -27,21 +27,31 @@ afterEach(() => {
 
 describe("formatHhMm", () => {
   it("returns null when no time was recorded", () => {
-    expect(formatHhMm(undefined)).toBeNull();
+    expect(formatHhMm(undefined, "en")).toBeNull();
   });
 
   it("renders the host-zone hour, not a fixed zone", () => {
     process.env.TZ = "UTC";
-    expect(formatHhMm(INSTANT)).toContain("04:26");
+    expect(formatHhMm(INSTANT, "en")).toContain("04:26");
     process.env.TZ = "Asia/Seoul";
-    expect(formatHhMm(INSTANT)).toContain("01:26");
+    expect(formatHhMm(INSTANT, "en")).toContain("01:26");
     process.env.TZ = "America/Los_Angeles";
-    expect(formatHhMm(INSTANT)).toContain("08:26");
+    expect(formatHhMm(INSTANT, "en")).toContain("08:26");
   });
 
   it("accepts an ISO string as well as epoch milliseconds", () => {
     process.env.TZ = "UTC";
-    expect(formatHhMm(new Date(INSTANT).toISOString())).toBe(formatHhMm(INSTANT));
+    expect(formatHhMm(new Date(INSTANT).toISOString(), "en")).toBe(formatHhMm(INSTANT, "en"));
+  });
+
+  it("words the clock in the app's UI locale, whatever the OS locale is", () => {
+    process.env.TZ = "Asia/Seoul";
+    const en = formatHhMm(INSTANT, "en");
+    const ko = formatHhMm(INSTANT, "ko");
+    expect(en).toMatch(/PM/);
+    expect(en).not.toMatch(/오후/);
+    expect(ko).toMatch(/오후/);
+    expect(ko).not.toMatch(/PM/);
   });
 });
 

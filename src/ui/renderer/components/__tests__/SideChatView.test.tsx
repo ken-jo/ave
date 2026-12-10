@@ -18,6 +18,7 @@ import { pinPaneChatImageTarget } from "../../preview/composer-targets.js";
 import { makeMockAveNamespace } from "../../../../../test/renderer/mock-ave-api.js";
 import { TEST_IDS } from "../../../../shared/test-ids.js";
 import { getUsableContext } from "../../../../shared/context-budget.js";
+import { CONVERSATION_INPUT_MAX_CHARS } from "../../../../shared/conversation-input-limits.js";
 import { t } from "../../../../i18n/runtime.js";
 import type { ApprovalRequest, AskUserQuestionRequest } from "../../types.js";
 import { clearComposerDrafts } from "../../state/composer-draft-store.js";
@@ -633,6 +634,34 @@ describe("SideChatView — the main composer's input system", () => {
 
     await act(async () => { fireEvent.change(textarea, { target: { value: "" } }); });
     expect(release).toHaveBeenCalledExactlyOnceWith([path]);
+  });
+
+  it("shows the live count and disables the queue actions while a mid-turn draft is over the limit", async () => {
+    const { api, acceptTurn } = makeApi();
+    renderView(api, { hasApiKey: true });
+    await startTurn("side turn");
+    await acceptTurn(1);
+    const { textarea, view } = sideComposer();
+    await act(async () => { fireEvent.change(textarea, { target: { value: "x".repeat(CONVERSATION_INPUT_MAX_CHARS + 1) } }); });
+
+    const count = t("messageQueuePanel.tooLongCount", { count: "8,001", max: "8,000" });
+    expect(view.getByTestId("message-queue-notice")).toHaveTextContent(count);
+    expect(view.getByTestId("composer-busy-enter-other")).toBeDisabled();
+    expect(view.getByTestId("composer-busy-enter-other-wrapper")).toHaveAttribute("title", count);
+    expect(view.getByTestId("composer-send-button")).toBeDisabled();
+    expect(view.getByTestId("composer-send-button-disabled-reason")).toHaveAttribute("title", count);
+
+    await act(async () => { fireEvent.change(textarea, { target: { value: "short" } }); });
+    expect(view.queryByTestId("message-queue-notice")).toBeNull();
+    expect(view.getByTestId("composer-busy-enter-other")).toBeEnabled();
+    expect(view.getByTestId("composer-send-button")).toBeEnabled();
+  });
+
+  it("keeps Korean words whole in the empty side chat text", () => {
+    const { api } = makeApi();
+    renderView(api);
+    expect(screen.getByTestId("side-chat-empty")).toHaveClass("break-keep");
+    expect(screen.getByTestId("side-chat-empty")).toHaveTextContent(t("chatPreviewRail.sideChat.empty"));
   });
 
   it.each(["rail", "pane"] as const)("isolates a recovered draft when New replaces the %s chat", async (surface) => {

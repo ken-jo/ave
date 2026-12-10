@@ -326,9 +326,17 @@ describe("main chat busy Enter mode", () => {
 
     const longDraft = "x".repeat(CONVERSATION_INPUT_MAX_CHARS + 1);
     type(longDraft);
+    // The live count shows before any send, and the main composer's queue actions are off with it as their tooltip.
+    const count = t("messageQueuePanel.tooLongCount", { count: "8,001", max: "8,000" });
+    expect(byTestId(main, "message-queue-notice")).toHaveTextContent(count);
+    expect(byTestId<HTMLButtonElement>(main, "composer-busy-enter-other").disabled).toBe(true);
+    expect(byTestId(main, "composer-busy-enter-other-wrapper").getAttribute("title")).toBe(count);
+    expect(byTestId<HTMLButtonElement>(main, "composer-send-button").disabled).toBe(true);
+    expect(byTestId(main, "composer-send-button-disabled-reason").getAttribute("title")).toBe(count);
     sendAfter();
-    expect(byTestId(main, "message-queue-notice")).toHaveTextContent(t("messageQueuePanel.tooLong"));
+    expect(byTestId(main, "message-queue-notice")).toHaveTextContent(count);
     type(longDraft.slice(1));
+    expect(byTestId<HTMLButtonElement>(main, "composer-send-button").disabled).toBe(false);
     const noticeAfterTrim = within(main).queryByTestId("message-queue-notice");
 
     await act(async () => { fireEvent.click(byTestId(main, "composer-cancel-button")); });
@@ -426,7 +434,7 @@ describe("busy Enter setting across chat surfaces", () => {
     expect(view.querySelectorAll('[data-testid="message-queue-row-mode"]')).toHaveLength(3);
     type("x".repeat(CONVERSATION_INPUT_MAX_CHARS + 1));
     fireEvent.keyDown(textarea, { key: "Enter" });
-    expect(byTestId(view, "message-queue-notice")).toHaveTextContent(t("messageQueuePanel.tooLong"));
+    expect(byTestId(view, "message-queue-notice")).toHaveTextContent(t("messageQueuePanel.tooLongCount", { count: "8,001", max: "8,000" }));
     type("");
     const noticeAfterClear = within(view).queryByTestId("message-queue-notice");
     await act(async () => { fireEvent.click(byTestId(view, "composer-cancel-button")); });

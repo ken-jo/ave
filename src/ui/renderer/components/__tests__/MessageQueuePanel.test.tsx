@@ -210,6 +210,38 @@ describe("MessageQueuePanel colour contract", () => {
     fireEvent.click(sendNow);
     expect(onSendNow).not.toHaveBeenCalled();
   });
+
+  // Hover is a cue of its own: a line and the stronger hover surface, since actions are always shown in wide panels.
+  it("draws a visible hover line on an editable row, and none on a delivering one", () => {
+    const { queue, reserve, update } = renderQueuePanel();
+    const claim = reserve(new Set(queue.snapshot().rows.slice(0, 1).map(row => row.id)));
+    act(() => update(() => queue.handOff(claim.requestId, "delivering")));
+    const [locked, pending] = screen.getAllByTestId("message-queue-row");
+    expect(pending).toHaveClass("border", "border-transparent", "hover:border-ui-line", "hover:bg-accent");
+    expect(pending).not.toHaveClass("hover:bg-muted");
+    expect(locked!.className).not.toMatch(/hover:/);
+  });
+});
+
+describe("MessageQueuePanel Send now while a response runs", () => {
+  it("marks Send now with the stop glyph mid-turn and keeps the stop wording in its name", () => {
+    renderQueuePanel(false, ["queued message"], true);
+    const send = screen.getByTestId("message-queue-row-send-now-button");
+    const glyph = within(send).getByTestId("message-queue-row-send-now-stop-glyph");
+    expect(glyph).toHaveAttribute("aria-hidden", "true");
+    expect(glyph).toHaveClass("lucide-square", "fill-current");
+    // The glyph comes before the visible label.
+    expect(send.firstElementChild).toBe(glyph);
+    expect(send).toHaveAccessibleName("지금 보내기 (진행 중인 응답 중지): queued message");
+    expect(send).toHaveAttribute("title", "지금 보내기 (진행 중인 응답 중지): queued message");
+  });
+
+  it("shows no stop glyph when idle", () => {
+    renderQueuePanel(false, ["queued message"], false);
+    const send = screen.getByTestId("message-queue-row-send-now-button");
+    expect(within(send).queryByTestId("message-queue-row-send-now-stop-glyph")).toBeNull();
+    expect(send.querySelector("svg.lucide-send")).not.toBeNull();
+  });
 });
 
 describe("MessageQueuePanel guide reservation", () => {
@@ -342,6 +374,12 @@ describe("MessageQueuePanel row modes and pause", () => {
     const modes = screen.getAllByTestId("message-queue-row-mode");
     expect(modes.map(mode => [mode.getAttribute("data-mode"), mode.textContent])).toEqual([["steer", "반영"], ["queue", "끝난 뒤"]]);
     expect(modes[0]).toHaveAttribute("title", "진행 중인 응답에 반영됩니다.");
+    // Below the narrow threshold the chip yields width to the row text: a glyph shows, and the name stays for assistive tech.
+    for (const mode of modes) {
+      expect(within(mode).getByTestId("message-queue-row-mode-icon")).toHaveClass("hidden", "@max-[360px]:block");
+      expect(within(mode).getByTestId("message-queue-row-mode-icon")).toHaveAttribute("aria-hidden", "true");
+      expect(mode.querySelector("span")).toHaveClass("@max-[360px]:sr-only");
+    }
     expect(screen.queryByTestId("message-queue-paused-notice")).toBeNull();
   });
 

@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
-import { Check, ChevronDown, ChevronRight, ChevronUp, MessageSquarePlus, Pencil, Send, X } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, ChevronUp, CornerDownRight, ListEnd, MessageSquarePlus, Pencil, Send, Square, X } from "lucide-react";
 import { Badge } from "../../../components/ui/badge.js";
 import { Input } from "../../../components/ui/input.js";
 import { Kbd } from "../../../components/ui/kbd.js";
@@ -218,6 +218,7 @@ function MessageQueueRow({
   const selected = !locked && item.selected;
   const editing = !locked && draft !== undefined;
   const modeKey = item.mode === "steer" ? "messageQueuePanel.modeSteer" : "messageQueuePanel.modeQueue";
+  const ModeIcon = item.mode === "steer" ? CornerDownRight : ListEnd;
   const deliveryTitle = sending ? t("messageQueuePanel.handoffInProgressTitle")
     : delivering ? t("messageQueuePanel.handedOffTitle") : t("messageQueuePanel.pausedTitle");
   const sendNowLabel = t(running ? "messageQueuePanel.sendNowRunningAriaLabel" : "messageQueuePanel.sendNowAriaLabel", { text: item.text });
@@ -278,7 +279,7 @@ function MessageQueueRow({
   return (
     <li
       ref={rowRef}
-      className={`group col-span-4 grid grid-cols-subgrid items-center rounded border border-transparent px-2 py-1 ${FOCUS_RING} ${selected ? "bg-info/(--opacity-subtle)" : locked ? "" : "hover:bg-muted"}`}
+      className={`group col-span-4 grid grid-cols-subgrid items-center rounded border border-transparent px-2 py-1 ${FOCUS_RING} ${selected ? "bg-info/(--opacity-subtle) hover:border-info" : locked ? "" : "hover:border-ui-line hover:bg-accent"}`}
       data-testid="message-queue-row"
       data-selected={selected ? "true" : "false"}
       aria-label={item.text}
@@ -340,12 +341,14 @@ function MessageQueueRow({
           {item.mode && (
             <Badge
               variant="outline"
-              className={`col-start-3 justify-self-end px-1.5 py-0 text-tiny ${selected ? "border-info" : "border-ui-line"}`}
+              className={`col-start-3 justify-self-end px-1.5 py-0 text-tiny @max-[360px]:px-1 @max-[360px]:py-0.5 ${selected ? "border-info" : "border-ui-line"}`}
               title={t(item.mode === "steer" ? "messageQueuePanel.modeSteerTitle" : "messageQueuePanel.modeQueueTitle")}
               data-testid="message-queue-row-mode"
               data-mode={item.mode}
             >
-              {t(modeKey)}
+              {/* A narrow panel gives the row text the width: the chip keeps its name for assistive tech and shows a glyph. */}
+              <ModeIcon className="hidden size-3 @max-[360px]:block" aria-hidden="true" data-testid="message-queue-row-mode-icon" />
+              <span className="@max-[360px]:sr-only">{t(modeKey)}</span>
             </Badge>
           )}
           <div className="col-start-4 flex flex-col items-end">
@@ -386,7 +389,11 @@ function MessageQueueRow({
                   title={sendNowLabel}
                   data-testid="message-queue-row-send-now-button"
                 >
-                  <Send className="size-3" aria-hidden="true" />
+                  {/* Mid-turn, Send now stops the running response first: the glyph is the composer's stop mark, so the
+                      button says so without a tooltip, and the narrow icon-only form keeps the cue. */}
+                  {running
+                    ? <Square className="size-2.5 fill-current" strokeWidth={0} aria-hidden="true" data-testid="message-queue-row-send-now-stop-glyph" />
+                    : <Send className="size-3" aria-hidden="true" />}
                   <span className="@max-[560px]:hidden">{t("messageQueuePanel.sendNowLabel")}</span>
                 </button>
                 <button

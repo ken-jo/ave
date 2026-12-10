@@ -168,7 +168,7 @@ export function TranscriptRenderer({
   onPreviewTarget,
   renderAfterUserMessage,
 }: SharedTranscriptProps): React.ReactElement {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const terminalObservation = useTerminalObservation(currentSessionId, observeTerminal, entries.length);
   const openNativeContextMenu = useNativeContextMenu();
 
@@ -376,7 +376,7 @@ export function TranscriptRenderer({
           : entry.injectHint === "interrupt" ? "chatView.sentNow"
           : entry.injectHint === "queue" || entry.origin === "queue-auto" ? "chatView.sentAfterResponse" : undefined;
         const origin = !entry.origin?.startsWith("queue-") ? entry.origin : undefined;
-        const sentAtLabel = formatHhMm(entry.createdAt);
+        const sentAtLabel = formatHhMm(entry.createdAt, locale);
         rendered.push(
           <div
             key={idx}
@@ -849,6 +849,7 @@ export function TranscriptRenderer({
   }, [
     activeVendor,
     currentSessionId,
+    locale,
     debugStreamEnabled,
     editBusy,
     editingEntryIdx,

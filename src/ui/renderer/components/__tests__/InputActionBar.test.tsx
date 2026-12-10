@@ -336,6 +336,30 @@ describe("InputActionBar (unified bar)", () => {
     expect(onSend).toHaveBeenCalledTimes(1);
   });
 
+  it("disables mid-turn Send with its reason as the tooltip, and leaves Stop alone", () => {
+    const onCancel = vi.fn();
+    const onSend = vi.fn();
+    const reason = "too long: 8,001 / 8,000";
+    const { getByTestId } = renderBar({
+      isBusy: true,
+      hasDraft: true,
+      isSendDisabled: false,
+      sendDisabledReason: reason,
+      onCancel,
+      onSend,
+    });
+    const send = getByTestId("composer-send-button");
+    expect(send).toBeDisabled();
+    expect(send).toHaveAttribute("aria-description", reason);
+    // The disabled button takes no pointer events, so the wrapper carries the tooltip.
+    const wrapper = getByTestId("composer-send-button-disabled-reason");
+    expect(wrapper).toContainElement(send);
+    expect(wrapper).toHaveAttribute("title", reason);
+    fireEvent.click(send);
+    expect(onSend).not.toHaveBeenCalled();
+    expect(getByTestId("composer-cancel-button")).toBeEnabled();
+  });
+
   it("the turn control carries no text label — icon plus accessible name only", () => {
     const { getByTestId } = renderBar({ hasDraft: true, isSendDisabled: false });
     const send = getByTestId("composer-send-button");

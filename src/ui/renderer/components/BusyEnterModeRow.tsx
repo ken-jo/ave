@@ -9,10 +9,12 @@ interface BusyEnterModeRowProps {
   mode: BusyEnterMode;
   onSendOtherMode: () => void;
   disabled: boolean;
+  /** Why the action is unavailable beyond the plain draft state, such as the draft being over the queue limit. Disables it. */
+  disabledReason?: string;
   hasQueueSelection?: boolean;
 }
 
-export function BusyEnterModeRow({ mode, onSendOtherMode, disabled, hasQueueSelection }: BusyEnterModeRowProps) {
+export function BusyEnterModeRow({ mode, onSendOtherMode, disabled, disabledReason, hasQueueSelection }: BusyEnterModeRowProps) {
   const { t } = useTranslation();
   const enterHint = useShortcutHint("composer.send");
   const otherHint = useShortcutHint("composer.sendOtherMode");
@@ -35,19 +37,23 @@ export function BusyEnterModeRow({ mode, onSendOtherMode, disabled, hasQueueSele
           {t("composerBusyEnter.sendNow")}
         </span>
       )}
-      <Button
-        type="button"
-        variant="secondary"
-        size="compact"
-        onClick={onSendOtherMode}
-        disabled={disabled}
-        aria-label={otherLabel}
-        aria-keyshortcuts={otherBinding ?? undefined}
-        data-testid="composer-busy-enter-other"
-      >
-        {otherLabel}
-        {otherHint && <Kbd tone="inherit">{otherHint}</Kbd>}
-      </Button>
+      {/* A disabled button takes no pointer events, so the reason's tooltip sits on a wrapper that does. */}
+      <span className="inline-flex" title={disabledReason} data-testid="composer-busy-enter-other-wrapper">
+        <Button
+          type="button"
+          variant="secondary"
+          size="compact"
+          onClick={onSendOtherMode}
+          disabled={disabled || disabledReason !== undefined}
+          aria-label={otherLabel}
+          aria-description={disabledReason}
+          aria-keyshortcuts={otherBinding ?? undefined}
+          data-testid="composer-busy-enter-other"
+        >
+          {otherLabel}
+          {otherHint && <Kbd tone="inherit">{otherHint}</Kbd>}
+        </Button>
+      </span>
     </div>
   );
 }

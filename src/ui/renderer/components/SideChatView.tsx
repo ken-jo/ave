@@ -132,7 +132,7 @@ export function SideChatView({ api, openRequest, onSessionsChanged, shown = true
   if (!sideChat) {
     return (
       <div
-        className="p-4 text-micro text-muted-foreground"
+        className="break-keep p-4 text-micro text-muted-foreground"
         data-testid="chat-side-panel-side-chat-unavailable"
       >
         {t("chatPreviewRail.sideChat.unavailable")}
@@ -468,6 +468,7 @@ function SideChatSession({
     held: queueHeld,
     paused: queuePaused,
     notice: queueNotice,
+    queueDraftOverLimit,
     refusedDrafts,
     canRestoreDraft,
     restoreRefusedDraft,
@@ -596,7 +597,8 @@ function SideChatSession({
           <div className="text-micro text-destructive" role="alert" data-testid="side-chat-pane-error">{paneError}</div>
         ) : null}
         {entries.length === 0 ? (
-          <EmptyState align="center" className="p-0 pt-6" title={t("chatPreviewRail.sideChat.empty")} />
+          // keep-all: Korean wraps between words, not inside one, in the narrow rail.
+          <EmptyState align="center" className="break-keep p-0 pt-6" title={t("chatPreviewRail.sideChat.empty")} data-testid="side-chat-empty" />
         ) : (
           <TranscriptRenderer
             observeTerminal={shown && !tileHidden && sessionOwned}
@@ -709,6 +711,7 @@ function SideChatSession({
               onSendOtherMode={sendOtherMode}
               hasQueueSelection={hasQueueSelection}
               disabled={composerSendDisabled || queueHeld || approvalHead !== null || draft.trim().length === 0}
+              {...(queueDraftOverLimit === undefined ? {} : { disabledReason: queueDraftOverLimit })}
             />
           ) : null}
           {/* Compact action row: the shared attach + shortcuts + turn control,
@@ -744,6 +747,7 @@ function SideChatSession({
                 isBusy={composerStreaming}
                 hasDraft={hasDraft}
                 isSendDisabled={composerSendDisabled || !hasDraft}
+                {...(queueDraftOverLimit === undefined ? {} : { sendDisabledReason: queueDraftOverLimit })}
                 onSend={handleBottomSend}
                 busyEnterMode={busyEnterMode}
                 isStopDisabled={queueHeld || approvalHead !== null}

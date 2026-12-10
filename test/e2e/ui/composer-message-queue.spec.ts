@@ -136,6 +136,79 @@ test('queue reorder keeps row focus and updates accessible positions', async ({ 
   await expect(texts).toHaveText(["second queued", "first queued", "third queued"]);
 });
 
+test('focused composer outline stays inside the queue panel edges, and a narrow queue keeps its row text', async ({ mainWindow }) => {
+  await mainWindow.waitForFunction(
+    () => typeof (window as unknown as { __ave_message_queue_store__?: { add?: unknown } })
+      .__ave_message_queue_store__?.add === "function",
+  );
+  await mainWindow.evaluate(async () => {
+    const store = (window as unknown as { __ave_message_queue_store__: { add: (text: string) => Promise<boolean> } })
+      .__ave_message_queue_store__;
+    await store.add("BEFORE lunch, summarise the open review threads");
+    await store.add("BEFORE dinner, list the failing checks");
+  });
+  const panel = mainWindow.locator(`${MAIN}[data-testid="message-queue-panel"]`);
+  const texts = panel.locator('[data-testid="message-queue-row-text"]');
+  await expect(texts).toHaveCount(2);
+
+  // The focus outline is inset: its outer edge is the frame's own edge, which lines up with the queue panel above it.
+  await mainWindow.locator(`${MAIN}${testIdSelector(TEST_IDS.composerTextarea)}`).focus();
+  const outline = await mainWindow.evaluate((main) => {
+    const frame = document.querySelector<HTMLElement>(`${main}[data-testid="composer-frame"]`);
+    const queue = document.querySelector<HTMLElement>(`${main}[data-testid="message-queue-panel"]`);
+    if (!frame || !queue) throw new Error("composer frame or queue panel not rendered");
+    const style = getComputedStyle(frame);
+    const f = frame.getBoundingClientRect();
+    const q = queue.getBoundingClientRect();
+    const offset = parseFloat(style.outlineOffset);
+    const width = parseFloat(style.outlineWidth);
+    return {
+      focused: frame.matches(':focus-within'),
+      style: style.outlineStyle,
+      width,
+      outerLeft: f.left - (offset + width),
+      outerRight: f.right + (offset + width),
+      queueLeft: q.left,
+      queueRight: q.right,
+    };
+  }, MAIN);
+  expect(outline.focused).toBe(true);
+  expect(outline.style).not.toBe('none');
+  expect(outline.width).toBe(2);
+  expect(Math.abs(outline.outerLeft - outline.queueLeft)).toBeLessThanOrEqual(0.5);
+  expect(Math.abs(outline.outerRight - outline.queueRight)).toBeLessThanOrEqual(0.5);
+
+  // A four-tile layout leaves the composer about 235 px. The panel is a size container, so constrain the dock column
+  // to that width and measure the real layout: the mode chip drops to its glyph and the text keeps the width.
+  await mainWindow.evaluate((main) => {
+    const dock = document.querySelector<HTMLElement>(`${main}[data-testid="composer-queue-dock"]`);
+    if (!dock) throw new Error("composer queue dock not rendered");
+    dock.style.width = '235px';
+  }, MAIN);
+  await expect.poll(() => panel.evaluate((node) => Math.round(node.getBoundingClientRect().width))).toBeLessThanOrEqual(235);
+  const narrow = await panel.evaluate((node) => [...node.querySelectorAll('[data-testid="message-queue-row"]')].map((row) => {
+    const text = row.querySelector<HTMLElement>('[data-testid="message-queue-row-text"]');
+    const chip = row.querySelector<HTMLElement>('[data-testid="message-queue-row-mode"]');
+    const icon = chip?.querySelector<SVGElement>('[data-testid="message-queue-row-mode-icon"]');
+    if (!text || !chip || !icon) throw new Error("queue row text, mode chip or its glyph not rendered");
+    return {
+      textWidth: text.getBoundingClientRect().width,
+      chipWidth: chip.getBoundingClientRect().width,
+      iconShown: getComputedStyle(icon).display !== 'none',
+      chipName: chip.textContent,
+      chipTitle: chip.getAttribute('title'),
+    };
+  }));
+  expect(narrow).toHaveLength(2);
+  for (const row of narrow) {
+    expect(row.iconShown).toBe(true);
+    expect(row.chipWidth).toBeLessThanOrEqual(24);
+    expect(row.textWidth).toBeGreaterThan(row.chipWidth * 3);
+    expect(row.chipName).toBeTruthy();
+    expect(row.chipTitle).toBeTruthy();
+  }
+});
+
 const QUEUE_CASES = {
   queue: 'queue sends after the response and labels the delivered message',
   steer: "busy Enter steers verbatim and renders the reply in the running turn",
