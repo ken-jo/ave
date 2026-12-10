@@ -53,4 +53,4 @@ description: 메일·공문 톤 정리 skill — 받는 사람·목적·요청·
 - 누락 보강 필요: [확인 필요 항목]
 ```
 
-마지막 줄에 현재 한국시간 `YYYY-MM-DD HH:MM KST` 표기.
+마지막 줄에 현재 현지 시각을 `YYYY-MM-DD HH:MM ±HH:MM` (UTC 오프셋 포함) 으로 표기.

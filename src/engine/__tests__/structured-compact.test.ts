@@ -14,6 +14,7 @@ import {
 } from "../structured-compact.js";
 import type { GenericMessage } from "../llm/types.js";
 import { genericToModelMessages } from "../llm/vercel/adapter.js";
+import { t } from "../../i18n/runtime.js";
 import { estimateMessagesTokens, estimateTokens, markStaleToolResults } from "../auto-compact.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 
@@ -142,12 +143,13 @@ describe("SUMMARY_TEMPLATE_PROMPT_V1 placeholders", () => {
     }
   });
 
-  it("references the 5 procedural rules (P4 GPT-5 prompting)", () => {
-    expect(SUMMARY_TEMPLATE_PROMPT_V1).toContain("context-gathering budget");
-    expect(SUMMARY_TEMPLATE_PROMPT_V1).toContain("early stop");
-    expect(SUMMARY_TEMPLATE_PROMPT_V1).toContain("done criteria");
-    expect(SUMMARY_TEMPLATE_PROMPT_V1).toContain("persistence stop condition");
-    expect(SUMMARY_TEMPLATE_PROMPT_V1).toContain("unsafe pending action");
+  it("states the parser's every-section contract and the approval-pending list", () => {
+    // The template is resolved in the suite's pinned Korean locale.
+    expect(SUMMARY_TEMPLATE_PROMPT_V1).toContain("대화에 나온 사실만 사용하세요");
+    expect(SUMMARY_TEMPLATE_PROMPT_V1).toContain("\"(미정)\"");
+    expect(SUMMARY_TEMPLATE_PROMPT_V1).toContain("섹션이 빠지거나 비어 있는 요약은 host 가 받지 않습니다");
+    expect(SUMMARY_TEMPLATE_PROMPT_V1).toContain("아직 사용자 승인이 필요한 액션");
+    expect(SUMMARY_TEMPLATE_PROMPT_V1).not.toContain("persistence stop condition");
   });
 });
 
@@ -470,7 +472,7 @@ describe("compactWithBoundary — recap reviewer integration", () => {
     expect(result.status).toBe("summarized");
     expect(reviewCall?.task).toBe("recap");
     expect(reviewCall?.prompt).toContain("[user]");
-    expect(reviewCall?.options?.systemPrompt).toContain("summary");
+    expect(reviewCall?.options?.systemPrompt).toBe(t("be_structuredCompact.callSummarySystemPrompt"));
   });
 
   it("returns NOOP status when nothing to compact (preserveRecentTokens covers all)", async () => {
