@@ -78,3 +78,15 @@ it("picks the priority on the segmented value track: a recess, the chosen one on
   fireEvent.keyDown(option("low"), { key: "ArrowLeft" });
   expect(checked()).toEqual(["medium"]);
 });
+
+// The hint says an empty date means no deadline, so the date starts empty and an untouched form adds no deadline.
+it("adds no deadline when the person leaves the date untouched", async () => {
+  const addWorkBoardItem = vi.fn(async (_input: unknown) => ({ status: "invalid" as const, reason: "stop" }));
+  render(<WorkItemCreateDialog api={{ addWorkBoardItem } as unknown as AveApi} onClose={vi.fn()} onCreated={vi.fn()} />);
+  expect((screen.getByTestId("work-board-create-due") as HTMLInputElement).value).toBe("");
+  fireEvent.change(screen.getByTestId("work-board-create-title"), { target: { value: "Work" } });
+  fireEvent.click(screen.getByTestId("work-board-create-submit"));
+  await screen.findByTestId("work-board-create-error");
+  expect(addWorkBoardItem).toHaveBeenCalledTimes(1);
+  expect(addWorkBoardItem.mock.calls[0]?.[0]).not.toHaveProperty("due_at");
+});

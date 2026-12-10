@@ -258,6 +258,18 @@ export function registerWorkBoardHandlers(deps: IpcDeps): void {
     return scoped;
   });
 
+  // The user's delete removes the task's own stage records too; the sidebar would otherwise keep rows that open nothing.
+  // Best-effort: a failure, thrown or rejected, keeps the sessions, is logged, and never changes the delete's result.
+  const deleteStageSessions = async (itemId: number): Promise<void> => {
+    const remove = async () => {
+      const runner = deps.getSubAgentRunner?.();
+      if (runner) await runner.deleteWorkBoardItemSessions(itemId);
+    };
+    await remove().catch((error: unknown) => {
+      log.warn({ err: error }, "Stage sessions of a deleted work item were kept");
+    });
+  };
+
   const broadcastItemChanged = (
     itemId: number | undefined,
     change: WorkItemChangedEventPayload["change"],
@@ -480,7 +492,14 @@ export function registerWorkBoardHandlers(deps: IpcDeps): void {
         : runRecord ? await workBoardStore.discardUnreadableRun(runRecord, (entry, rows) => runRecordVerdict(entry, rows, deps.workflowTemplateStore))
         : undefined;
       if (result === undefined) return { ok: false, error: "invalid-input" };
-      if (result.status === "deleted") broadcastItemChanged(result.itemId, "removed");
+      if (result.status === "deleted") {
+        // An invalid row's id is file content: a listed twin may carry it, and that task's stages are not this row's to delete.
+        // A run-record discard names no task (no itemId).
+        if (row && result.itemId !== undefined && (await workBoardStore.get(result.itemId)).status === "not_found") {
+          await deleteStageSessions(result.itemId);
+        }
+        broadcastItemChanged(result.itemId, "removed");
+      }
       return result;
     }
     const existing = await loadAuthorizedItem(id);
@@ -489,7 +508,10 @@ export function registerWorkBoardHandlers(deps: IpcDeps): void {
     const revision = hasExactly(target, ["revision"]) ? target.revision : undefined;
     if (typeof revision !== "string" || !PLAN_HASH_PATTERN.test(revision)) return { status: "invalid", itemId: id, reason: "work-item-changed" };
     const result = await workBoardStore.remove(id, revision);
-    if (result.status === "deleted") broadcastItemChanged(result.itemId, "removed");
+    if (result.status === "deleted") {
+      await deleteStageSessions(result.itemId);
+      broadcastItemChanged(result.itemId, "removed");
+    }
     return result;
   });
 

@@ -1536,10 +1536,13 @@ describe("ChatView", () => {
           await user.click(menu());
           await act(async () => { chooseNativeMenuCommand("project.new-chat"); });
           break;
-        case "composer selector":
+        case "composer selector": {
           await user.click(source.getByTestId("composer-project-selector-trigger"));
-          await user.click(body.getByTestId("composer-project-selector-item"));
+          const named = body.getAllByTestId("composer-project-selector-item").find((item) => item.textContent !== "기본 프로젝트");
+          if (!named) throw new Error("Missing named project item");
+          await user.click(named);
           break;
+        }
       }
       expect(group.chatNew).toHaveBeenCalledOnce();
       expect(input).toHaveAttribute("readonly");

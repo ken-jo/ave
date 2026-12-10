@@ -1962,6 +1962,11 @@ export function registerChatHandlers(deps: IpcDeps): void {
     const [firstId] = requestedIds;
     if (!isValidSessionId(firstId) || !requestedIds.every(isValidSessionId)) return { ok: false, error: "invalid-session" };
     const sessionIds = new Set(requestedIds);
+    // Name the one conversation being deleted, as the sidebar shows it, so the user can check the target before confirming.
+    const deleteConversationMessage = (sessionId: string) => {
+      const title = memoryManager.sessions.getSessionListEntry(sessionId)?.title;
+      return title ? t("mainDialog.deleteNamedConversationMessage", { title }) : t("mainDialog.deleteConversationMessage");
+    };
     const linked = new Map([...sessionIds].map((id) => [id, deps.routinesStore?.listChatScheduleIds(id) ?? []]));
     const linkedCount = new Set([...linked.values()].flat()).size;
     // The choice comes from main's confirmation. Only the schedules covered by that confirmation can be removed.
@@ -1973,7 +1978,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
         : [t("mainDialog.cancelButton"), t("mainDialog.deleteConversationConfirm")],
       defaultId: 0,
       cancelId: 0,
-      message: bulk ? t("mainDialog.deleteConversationsMessage", { count: sessionIds.size }) : t("mainDialog.deleteConversationMessage"),
+      message: bulk ? t("mainDialog.deleteConversationsMessage", { count: sessionIds.size }) : deleteConversationMessage(firstId),
       detail: linkedCount > 0
         ? t("mainDialog.deleteChatSchedulesDetail", { count: linkedCount })
         : t("mainDialog.deleteConversationDetail"),

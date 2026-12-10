@@ -77,6 +77,8 @@ export function confirmationsFor(stored: StoredConfirmations | undefined, identi
 
 export interface SourceState {
   pinnedCommit: string | null;
+  /** The pin this source moved from. Pruning keeps its snapshot, so the content absence proof must know it is the syncer's own. */
+  previousPin?: string;
   /** Hiding disables browsing and installs; bound packages keep syncing. */
   enabled: boolean;
   lastSync?: { at: string; result: "ok" | MarketplaceErrorCode; detail?: MarketplaceErrorDetail; candidate?: string; retainedArchive?: true };
@@ -152,7 +154,7 @@ export interface NewFolderSource {
 }
 
 const ENTRY_KEYS = new Set(["id", "origin", "url", "path", "ref", "subdir", "auth", "addedAt", "label", "acknowledged"]);
-const STATE_KEYS = new Set(["pinnedCommit", "enabled", "lastSync", "pendingRewrite", "acknowledged", "folder"]);
+const STATE_KEYS = new Set(["pinnedCommit", "previousPin", "enabled", "lastSync", "pendingRewrite", "acknowledged", "folder"]);
 const DECIMAL = /^(?:0|[1-9][0-9]*)$/u;
 
 class RegistryShapeError extends Error {}
@@ -283,6 +285,8 @@ function checkState(raw: unknown, platform: NodeJS.Platform): SourceState {
   knownKeys(raw, STATE_KEYS, "state");
   const isPin = (value: unknown) => typeof value === "string" && (GIT_COMMIT_RE.test(value) || FOLDER_REVISION_RE.test(value));
   shape(raw.pinnedCommit === null || isPin(raw.pinnedCommit), "pinnedCommit must be null, a commit id or a folder revision");
+  shape(raw.previousPin === undefined || isPin(raw.previousPin) && raw.previousPin !== raw.pinnedCommit,
+    "previousPin must be a commit id or a folder revision other than pinnedCommit");
   shape(typeof raw.enabled === "boolean", "enabled must be true or false");
   let state = raw;
   if (raw.lastSync !== undefined) {
@@ -330,11 +334,13 @@ export function parseSourceState(text: string, platform: NodeJS.Platform): Sourc
 function transportProblem(source: Pick<ResolvedSource, "transport">, state: SourceState): string | null {
   if (source.transport === "folder") {
     if (state.pinnedCommit !== null && !FOLDER_REVISION_RE.test(state.pinnedCommit)) return "a folder source's pin must be a folder revision";
+    if (state.previousPin !== undefined && !FOLDER_REVISION_RE.test(state.previousPin)) return "a folder source's previous pin must be a folder revision";
     if (state.pendingRewrite !== undefined || state.lastSync?.candidate !== undefined) return "a folder source has no history rule";
     if (state.lastSync?.retainedArchive !== undefined) return "a folder source has no repository archive";
     return null;
   }
   if (state.pinnedCommit !== null && !GIT_COMMIT_RE.test(state.pinnedCommit)) return "a git source's pin must be a commit id";
+  if (state.previousPin !== undefined && !GIT_COMMIT_RE.test(state.previousPin)) return "a git source's previous pin must be a commit id";
   if (state.folder !== undefined) return "a git source has no folder identity";
   return null;
 }
@@ -895,7 +901,7 @@ export class SourceRegistry {
 
   /** Repair moves only source-local data aside, preserving a readable pin and switches.
      * Failed moves or pin writes must not lose the readable history boundary. */
-  async resetLocalData(id: string, kept: Pick<SourceState, "pinnedCommit" | "enabled" | "folder"> | null, retainedCommits?: RetainedCommits): Promise<void> {
+  async resetLocalData(id: string, kept: Pick<SourceState, "pinnedCommit" | "enabled" | "folder" | "previousPin"> | null, retainedCommits?: RetainedCommits): Promise<void> {
     return this.exclusive(async () => {
       await this.sweep(retainedCommits);
       const source = this.get(id);
@@ -923,8 +929,9 @@ export class SourceRegistry {
       const writeKept = async () => {
         if (!kept) return;
         try {
-          // Preserve folder identity so repair cannot hide a moved source.
-          await this.writeState(id, { pinnedCommit: kept.pinnedCommit, enabled: kept.enabled, ...(kept.folder ? { folder: kept.folder } : {}) });
+          // Preserve folder identity so repair cannot hide a moved source; snapshots stay, so does the previous pin that accounts for one.
+          await this.writeState(id, { pinnedCommit: kept.pinnedCommit, enabled: kept.enabled, ...(kept.folder ? { folder: kept.folder } : {}),
+            ...(kept.previousPin !== undefined ? { previousPin: kept.previousPin } : {}) });
         } catch (error) {
           throw damaged("repair-write-failed", error);
         }

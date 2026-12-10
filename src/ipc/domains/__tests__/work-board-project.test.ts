@@ -380,6 +380,69 @@ describe("listed row delete", () => {
   });
 });
 
+describe("listed row delete removes the row's stage sessions", () => {
+  it("deletes the deleted item's stage sessions, and none for a refused delete", async () => {
+    const store = new WorkBoardStore(join(root, "board.json"));
+    const created = await store.create({ title: "Export notes", projectRoot: workspace });
+    if (created.status !== "created") throw new Error("Create failed");
+    const deleteWorkBoardItemSessions = vi.fn(async (_itemId: number) => []);
+    registerWorkBoardHandlers({
+      workBoardStore: store, getMainWindow: () => null, getAppWindows: () => [],
+      getSubAgentRunner: () => ({ deleteWorkBoardItemSessions }),
+    } as unknown as IpcDeps);
+    const remove = registeredHandler(WORK_BOARD.remove);
+    await remove({}, created.itemId, { revision: "unknown" });
+    expect(deleteWorkBoardItemSessions).not.toHaveBeenCalled();
+    await expect(remove({}, created.itemId, { revision: created.item.mutationRevision })).resolves.toMatchObject({ status: "deleted" });
+    expect(deleteWorkBoardItemSessions).toHaveBeenCalledWith(created.itemId);
+  });
+});
+
+describe("a failing stage-session cleanup never changes a delete's result", () => {
+  it.each([
+    ["rejects", async (): Promise<string[]> => { throw new Error("cleanup rejected"); }],
+    ["throws", (): Promise<string[]> => { throw new Error("cleanup threw"); }],
+  ] as const)("reports the delete when the cleanup %s", async (_how, deleteWorkBoardItemSessions) => {
+    const store = new WorkBoardStore(join(root, "board.json"));
+    const created = await store.create({ title: "Export notes", projectRoot: workspace });
+    if (created.status !== "created") throw new Error("Create failed");
+    registerWorkBoardHandlers({
+      workBoardStore: store, getMainWindow: () => null, getAppWindows: () => [],
+      getSubAgentRunner: () => ({ deleteWorkBoardItemSessions }),
+    } as unknown as IpcDeps);
+    await expect(registeredHandler(WORK_BOARD.remove)({}, created.itemId, { revision: created.item.mutationRevision }))
+      .resolves.toMatchObject({ status: "deleted", itemId: created.itemId });
+  });
+});
+
+describe("invalid row delete removes the row's stage sessions", () => {
+  it("deletes the stage sessions of an invalid row's id, unless a listed row still carries that id", async () => {
+    const path = join(root, "board.json");
+    const valid = { id: 1, title: "kept", status: "planned", priority: "medium", created_at: "x", updated_at: "x" };
+    const twin = { id: 1, title: 5, projectRoot: workspace };
+    const alone = { id: 2, title: 5, projectRoot: workspace };
+    writeFileSync(path, JSON.stringify({ version: 1, nextId: 3, items: [valid, twin, alone] }));
+    const store = new WorkBoardStore(path);
+    const deleteWorkBoardItemSessions = vi.fn(async (_itemId: number) => []);
+    registerWorkBoardHandlers({
+      workBoardStore: store, getMainWindow: () => null, getAppWindows: () => [],
+      getSubAgentRunner: () => ({ deleteWorkBoardItemSessions }),
+    } as unknown as IpcDeps);
+    const remove = registeredHandler(WORK_BOARD.remove);
+    const card = async (entry: unknown) => {
+      const listed = await store.list();
+      const hash = createHash("sha256").update(JSON.stringify(entry)).digest("hex");
+      const found = listed.status === "ok" ? listed.unreadableRows?.find((row) => row.hash === hash) : undefined;
+      if (!found) throw new Error("no card");
+      return { invalidRow: { position: found.position, hash: found.hash } };
+    };
+    await expect(remove({}, null, await card(twin))).resolves.toEqual({ status: "deleted", itemId: 1 });
+    expect(deleteWorkBoardItemSessions).not.toHaveBeenCalled();
+    await expect(remove({}, null, await card(alone))).resolves.toEqual({ status: "deleted", itemId: 2 });
+    expect(deleteWorkBoardItemSessions.mock.calls).toEqual([[2]]);
+  });
+});
+
 describe("invalid row delete", () => {
   it("deletes an entry that does not validate only as its invalid card names it, by its place and content, and only while the project it names is authorized", async () => {
     const path = join(root, "board.json");

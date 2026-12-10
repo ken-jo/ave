@@ -30,17 +30,21 @@ describe("resolveConversationTitle", () => {
     }, t)).toBe("그래 두개 진행해보자");
   });
 
-  it("preserves the list's most recent user title while ignoring host resume instructions", () => {
-    const title = "최근 질문 ".repeat(30);
+  // The title is fixed by the first exchange, so the sidebar row does not rename itself every turn (VS Code's chat sessions keep
+  // the title of their first request).
+  it("keeps the first user message as the title through later turns, host resume instructions and compaction", () => {
+    const first = "첫 질문 ".repeat(30);
     expect(resolveConversationTitle({
       sessionId: "conversation-1",
       messages: [
-        { role: "user", content: "첫 질문" },
-        { role: "user", content: title },
-        { role: "assistant", content: "답변" },
         { role: "user", content: "Host resume instruction", meta: { resumesInterruptedTurn: true } },
+        { role: "user", content: "[Compacted conversation summary]", meta: { compactBoundary: true } },
+        { role: "user", content: first },
+        { role: "assistant", content: "답변" },
+        { role: "user", content: "두 번째 질문" },
+        { role: "assistant", content: "답변 2" },
       ],
-    }, t)).toBe(title.trim().slice(0, 80));
+    }, t)).toBe(first.trim().slice(0, 80));
   });
 
   it("names a template prompt turn by its prompt name, never by its provenance envelope", () => {

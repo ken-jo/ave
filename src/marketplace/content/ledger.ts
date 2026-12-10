@@ -756,7 +756,9 @@ function unaccountedSourceEvidence(root: string, inventoryEstablished: boolean):
     }
     const state = parseSourceState(input.bytes.toString("utf8"), process.platform);
     if (snapshots.some((file) => !file.isFile() || !file.name.endsWith(".json") || !isSourcePin(file.name.slice(0, -5)))) return true;
-    if (!inventoryEstablished && (state.pendingRewrite || snapshots.some((file) => file.name !== `${state.pinnedCommit}.json`)
+    // Pruning keeps the previous pin beside the pin; only an unrecorded snapshot can be history an install retained.
+    const expected = [state.pinnedCommit, state.previousPin].map((pin) => `${pin}.json`);
+    if (!inventoryEstablished && (state.pendingRewrite || snapshots.some((file) => !expected.includes(file.name))
       || state.pinnedCommit !== null && !snapshots.some((file) => file.name === `${state.pinnedCommit}.json`))) return true;
   }
   return false;

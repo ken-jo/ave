@@ -76,7 +76,7 @@ describe("content inventory loss", () => {
   describe("settings startup without a ledger", () => {
     const options = () => ({ userDataPath: fixture.root, encryption: unavailableSecretEncryption, sealLegacyMarketplace: true });
     const packages = () => join(fixture.root, "packages");
-    const backups = async () => (await fs.readdir(fixture.root)).filter((name) => name.includes(".corrupt-") && name.endsWith(".bak"));
+    const backups = async () => (await fs.readdir(fixture.root)).filter((name) => name.startsWith("ave-settings.json.") && name.endsWith(".bak"));
     const persistedMarker = () => JSON.parse(readFileSync(settingsFilePath(fixture.root), "utf8")).marketplaceContentRecoveryRequired;
     const skippedDefault = async () => (await AppliedDefaults.open(join(packages(), HOST_PACKAGE_RECORDS.defaultInstalls)))
       .record(DEFAULT_INSTALLS[0], "skipped", new Date(), "source ave is neither official nor managed");
@@ -106,6 +106,42 @@ describe("content inventory loss", () => {
       expect(persistedMarker()).toBeUndefined();
       expect(settings.getSavedMarketplaceContentSelection().status).toBe("verified");
       expect(() => settings.assertMarketplaceContentSelectionChange("provider", "fixture-router")).not.toThrow();
+    }));
+
+    // A source update keeps the previous pin's snapshot on purpose (SourceSyncer.prune), so the syncer's own record of it is not
+    // lost-inventory evidence. An unrecorded extra snapshot still is: see "preserves source history with a missing ledger".
+    it("keeps marketplace selection verified beside the previous pin a source update kept", () => withHome(async () => {
+      await writeSettings({});
+      await skippedDefault();
+      const source = join(fixture.root, "marketplaces", "fixture-source");
+      const current = "c".repeat(40);
+      const previous = "a".repeat(40);
+      await fs.mkdir(join(source, "snapshots"), { recursive: true });
+      await writeAuthorityFileAtomicAtPath(join(source, "state.json"), JSON.stringify({ enabled: true, pinnedCommit: current, previousPin: previous }));
+      await writeAuthorityFileAtomicAtPath(join(source, "snapshots", `${current}.json`), "{}");
+      await writeAuthorityFileAtomicAtPath(join(source, "snapshots", `${previous}.json`), "{}");
+      const settings = new SettingsService(options());
+      expect(settings.getSavedMarketplaceContentSelection().status).toBe("verified");
+      await settings.patch({ features: { onboardingCompleted: false } });
+      expect(await backups()).toEqual([]);
+      expect(persistedMarker()).toBeUndefined();
+    }));
+
+    it("names the backup of a readable settings file for recovery, not corruption", () => withHome(async () => {
+      await writeSettings({});
+      await skippedDefault();
+      const original = readFileSync(settingsFilePath(fixture.root));
+      // An unrecorded historical snapshot is retained evidence, so this readable file is held and backed up before the marker.
+      const source = join(fixture.root, "marketplaces", "fixture-source");
+      await fs.mkdir(join(source, "snapshots"), { recursive: true });
+      await writeAuthorityFileAtomicAtPath(join(source, "state.json"), JSON.stringify({ enabled: true, pinnedCommit: "c".repeat(40) }));
+      await writeAuthorityFileAtomicAtPath(join(source, "snapshots", `${"c".repeat(40)}.json`), "{}");
+      await writeAuthorityFileAtomicAtPath(join(source, "snapshots", `${"a".repeat(40)}.json`), "{}");
+      const settings = new SettingsService(options());
+      await settings.patch({ features: { onboardingCompleted: false } });
+      const names = await backups();
+      expect(names).toEqual([expect.stringMatching(/^ave-settings\.json\.recovery-[0-9a-f-]{36}\.bak$/)]);
+      expect(readFileSync(join(fixture.root, String(names[0])))).toEqual(original);
     }));
 
     it.each(["payload", "unnamed payload", "unknown file", "identity", "selection"] as const)("keeps a recovery marker beside a retained %s", (evidence) => withHome(async () => {

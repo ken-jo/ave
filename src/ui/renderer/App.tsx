@@ -1400,15 +1400,18 @@ export function App() {
     void refreshStarred();
   }, [refreshSessions, refreshStarred, searchOpen]);
 
-  // Refresh the conversation list when work-board runs start or end.
+  // Refresh the conversation list when work-board runs start or end, or an item is deleted.
   useEffect(() => {
     const unsubscribeStarted = api.onWorkBoardRunStarted(() => void refreshSessions());
     const unsubscribeFinished = api.onWorkBoardRunFinished(() => void refreshSessions());
     const unsubscribeFailed = api.onWorkBoardRunFailed(() => void refreshSessions());
+    // A deleted item's stage sessions are deleted with it (main), so its rows leave the list.
+    const unsubscribeRemoved = api.onWorkBoardItemChanged(({ change }) => { if (change === "removed") void refreshSessions(); });
     return () => {
       unsubscribeStarted();
       unsubscribeFinished();
       unsubscribeFailed();
+      unsubscribeRemoved();
     };
   }, [api, refreshSessions]);
 
@@ -2247,6 +2250,7 @@ export function App() {
     approvalSentenceInterceptSubmit: interceptApprovalSentence,
     activeProject: activeProject ?? defaultWorkspaceProject,
     workspaceProjects,
+    projectName: projectDisplayName,
     onNewChatForProject,
     onProjectError: handleProjectError,
     pendingAnswers,
@@ -2266,7 +2270,7 @@ export function App() {
     handleExport, handleImport, pluginEntries, handleViewSelectWithDoctor,
     commandActions, slashPickerOpen,
     interceptApprovalSentence,
-    activeProject, defaultWorkspaceProject, workspaceProjects,
+    activeProject, defaultWorkspaceProject, workspaceProjects, projectDisplayName,
     onNewChatForProject, handleProjectError,
     pendingAnswers,
   ]);

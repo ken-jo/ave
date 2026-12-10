@@ -878,16 +878,11 @@ interface CreateDialogProps {
   onCreated: () => void;
 }
 
-function defaultDueIso(): string {
-  const d = new Date();
-  d.setDate(d.getDate() + 7);
-  return localDateKey(d);
-}
-
 export function WorkItemCreateDialog({ api, project, onClose, onCreated }: CreateDialogProps) {
   const [title, setTitle] = useState("");
   const [detail, setDetail] = useState("");
-  const [dueDate, setDueDate] = useState(defaultDueIso());
+  // Starts empty: the form's hint promises that an empty date means no deadline.
+  const [dueDate, setDueDate] = useState("");
   const [noDeadline, setNoDeadline] = useState(false);
   const [priority, setPriority] = useState<WorkItemPriority>(DEFAULT_PRIORITY);
   const [submitting, setSubmitting] = useState(false);
@@ -1118,11 +1113,12 @@ function PlanDecisionPanel({ api, item, onDecided }: { api: AveApi; item: WorkIt
   );
 }
 
-const STATUS_LABEL: Record<WorkItemResolved["status_resolved"], string> = {
+/** The detail states the column its card sits in (workBoardStage), so a planned row awaiting review reads 검토, as on the board. */
+const STAGE_LABEL: Record<WorkBoardStage, string> = {
   planned: "columnPlanned",
   in_progress: "columnInProgress",
+  review: "columnReview",
   completed: "columnCompleted",
-  overdue: "overdueBadge",
 };
 
 //
@@ -1461,7 +1457,8 @@ function WorkItemDetailDialog({ api, itemId, run, openLatestRun, onClose, onChan
             </Label>
             <div className="flex flex-wrap items-center justify-between gap-1 text-dense text-muted-foreground">
               <span>
-                {t("workBoard.statusLabel")}: <strong>{t(`workBoard.${STATUS_LABEL[item.status_resolved]}`)}</strong>
+                {t("workBoard.statusLabel")}: <strong>{t(`workBoard.${STAGE_LABEL[workBoardStage(item)]}`)}</strong>
+                {item.status_resolved === "overdue" && <> · <strong>{t("workBoard.overdueBadge")}</strong></>}
               </span>
               <span>
                 {t("workBoard.metaCreated", { date: isoToLocalDate(item.created_at) })} ·{" "}
@@ -1496,6 +1493,8 @@ function WorkItemDetailDialog({ api, itemId, run, openLatestRun, onClose, onChan
               className="text-destructive"
               disabled={busy}
               onClick={() => void runLifecycle("delete")}
+              aria-label={t("workBoard.deleteTaskWithStagesLabel")}
+              title={t("workBoard.deleteTaskWithStagesLabel")}
               data-testid="work-board-detail-delete"
             >
               {t("workBoard.deleteButton")}
