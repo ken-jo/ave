@@ -74,7 +74,8 @@ export function createAppMcpServer(options: AppMcpServerOptions): McpServer {
       }, options.progressIntervalMs ?? PROGRESS_INTERVAL_MS);
       try {
         const result = await api.run({ command: tool.spec.id, args, origin: "cli", caller, signal });
-        // The client's cancel ends the HTTP request, which the client sees as its own timeout: say what happened instead.
+        // After a cancel the MCP spec sends no response, so this result is not delivered; what the cancel guarantees is that
+        // the aborted request to Ave withdraws its card (the socket-close test). Do not report it as the CLI's own timeout.
         return toolResult(tool.spec, signal.aborted ? CANCELLED_RESULT : result);
       } finally {
         clearInterval(ticker);
