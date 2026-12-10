@@ -3092,10 +3092,10 @@ describe("SettingsService system locale detection", () => {
     expect(service.get("appearance").language).toBe("ko");
   });
 
-  it("does not seed an existing settings file whose language is absent", () => {
-    writeFileSync(join(userDataPath, "ave-settings.json"), currentSettingsJson({}), "utf-8");
+  it("uses the system locale when an existing appearance has no saved language", () => {
+    writeFileSync(join(userDataPath, "ave-settings.json"), currentSettingsJson({ appearance: { schemaVersion: 3, mode: "dark" } }), "utf-8");
     const service = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath, systemLocale: "ko-KR" });
-    expect(service.get("appearance").language).toBe("en");
+    expect(service.get("appearance")).toMatchObject({ language: "ko", mode: "dark" });
   });
 });
 

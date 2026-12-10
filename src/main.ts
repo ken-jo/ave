@@ -4,7 +4,7 @@ import { app, net, powerMonitor } from "electron";
 import { applyAppZoomLevel, configureAppZoom } from "./main/app-zoom.js";
 import { desktopSecretEncryption } from "./main/desktop-secret-encryption.js";
 import { writeSync } from "node:fs";
-import { onLocaleChange, t } from "./i18n/index.js";
+import { onLocaleChange } from "./i18n/index.js";
 import { registerIpcHandlers } from "./ipc-bridge.js";
 import { broadcastSettingsSnapshot } from "./ipc/domains/settings.js";
 import { installHtmlPreviewPartitionBlock } from "./main/html-preview-partition.js";
@@ -39,6 +39,7 @@ import {
   getAppWindows,
   loadMainInterface,
   showMainWindow,
+  showStartupSplash,
 } from "./main/main-window.js";
 import { refreshApplicationMenu } from "./main/app-menu.js";
 import { ensureTray, openNewMainWindow, refreshTrayMenu, showOrCreateMainWindow, showOrCreatePrimaryMainWindow } from "./main/app-tray.js";
@@ -191,15 +192,17 @@ async function main() {
       refreshApplicationMenu();
       refreshTrayMenu();
     });
-    createWindow({ headless: bootLaunch === "headless" });
-    updateSplashStatus(t("be_main.splashCheckingCerts"));
+    const win = createWindow({ headless: bootLaunch === "headless" });
+    if (win) await showStartupSplash(win);
+    if (isAppQuitRequested()) return null;
+    updateSplashStatus("be_main.splashCheckingCerts");
     return loadMainStartupDependencies(
       () => import("./desktop-boot.js"),
       // The settings file is read synchronously here because injection has to
       // happen before the first outbound request, which is well before
       // `bootstrap()` constructs SettingsService.
       () => ensureCorporateCaInjected(readPersistedCorpCaConfigSync(app.getPath("userData"))),
-      () => updateSplashStatus(t("be_main.splashLoadingSettings")),
+      () => updateSplashStatus("be_main.splashLoadingSettings"),
     );
   };
   let initializedServices: AppServices | undefined;
@@ -236,7 +239,7 @@ async function main() {
     refreshTrayMenu();
   });
 
-  updateSplashStatus(t("be_main.splashOpeningWorkspace"));
+  updateSplashStatus("be_main.splashOpeningWorkspace");
 
   // `--plugin-smoke=<id,...>` exits early after verifying that the
   // named plugins mounted + initialized. Boot already awaited
@@ -551,7 +554,7 @@ async function main() {
   // 실 UI 로드 — 이 시점부터 렌더러의 IPC 호출이 항상 handler와 매칭됨
   const mainWindow = getMainWindow();
   if (mainWindow) {
-    if (!isPendingRendererReload()) await waitForMinimumBootstrapSplash();
+    if (!isPendingRendererReload()) await waitForMinimumBootstrapSplash(mainWindow);
     await loadMainInterface(mainWindow, isPendingRendererReload() ? "bootstrap-recovery" : "bootstrap-complete");
     // Hidden auto-launch: loadMainInterface shows the window; hide it back so
     // the app starts in the tray. A user-initiated launch (launchedHidden
