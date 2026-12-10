@@ -1409,7 +1409,18 @@ reasoning is bound to the bytes before it, and providers cache by prefix, so a
 host edit to a row the model has already seen invalidates both from that row
 on. Two breaks are allowed and nothing else breaks the prefix: compaction (see
 below), and the turn boundary at which images from earlier turns become a text
-placeholder.
+placeholder. `src/engine/__tests__/request-history-append-only.test.ts` holds the
+contract: it runs a multi-turn conversation (turn context, a progress
+notification, a memory-note change, skill memory, a capped tool result, an image
+and its turn boundary, a resume from disk, and compaction) through the real loop,
+replays every request through the API adapter on the Claude and the
+OpenAI-compatible wire, and fails on any break other than those two.
+
+One known exception is still open: recorded schedule runs are projected into the
+request as a window of the newest 20 (at most 6,400 characters) after an
+"earlier results omitted" row. Below that cap a new run only appends. Once a
+session holds more, each new run drops the oldest projected run and rewrites the
+omission count, so the request after it is not a prefix of the one before.
 
 On the Claude route the adapter places four cache breakpoints, as VS Code
 Copilot does: the last tool, the system block, and the last cacheable block of

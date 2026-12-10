@@ -16,6 +16,7 @@ import { createRequestAnchor } from "../../../tools/pipeline/rationale-control.j
 import { ToolRegistry } from "../../../tools/registry.js";
 import { backgroundShellManager } from "../../../tools/shell-tools.js";
 import { userKeyboardTurn } from "../../../__tests__/support/user-keyboard-turn.js";
+import { toolCallRound } from "../../__tests__/conversation-loop-test-helpers.js";
 
 class RecordingProvider implements LLMProvider {
   readonly vendor = "openai" as const;
@@ -108,12 +109,7 @@ function makeHarness(
   return { executeConversationBatch, loop, permissionContexts, provider };
 }
 
-const toolRound = (
-  id: string,
-  name: "read_file" | "bash"): StreamEvent[] => [
-  { type: "tool_call", id, name, input: {} },
-  { type: "message_complete", stopReason: "tool_use" },
-];
+const toolRound = (id: string, name: "read_file" | "bash"): StreamEvent[] => toolCallRound(id, name);
 
 const endRound: StreamEvent[] = [
   { type: "text_delta", text: "done" },

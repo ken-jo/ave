@@ -165,3 +165,11 @@ export function endTurnScript(text: string): StreamEvent[][] {
     ],
   ];
 }
+
+/** One provider round that asks for a single tool call with no input. */
+export function toolCallRound(id: string, name: string): StreamEvent[] {
+  return [
+    { type: "tool_call", id, name, input: {} },
+    { type: "message_complete", stopReason: "tool_use" },
+  ];
+}
