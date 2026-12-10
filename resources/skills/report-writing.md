@@ -21,6 +21,6 @@ response with the four-part SARR template:
 Format guidelines:
 - Use Markdown headings for each of the four sections.
 - Lead each bullet with a strong verb.
-- Length budget: 200–400 words for a standard daily report.
+- Keep a daily report short enough to read in a couple of minutes; let the amount of real data set the length.
 - If the underlying data is thin, say so explicitly under "Result" rather
   than padding with filler.
