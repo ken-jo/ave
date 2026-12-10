@@ -1663,6 +1663,18 @@ describe("LlmRiskClassifier — retry policy (#865)", () => {
     expect(provider.complete).toHaveBeenCalledTimes(1);
   });
 
+  it("does NOT retry a request the provider declined", async () => {
+    // The message mentions nothing transient-looking or 4xx; only the code makes it terminal.
+    const declined = Object.assign(new Error("reviewer provider error: declined"), { code: "provider-refusal" });
+    const provider: LlmReviewerProvider = { complete: vi.fn(async () => { throw declined; }) };
+    const c = new LlmRiskClassifier(provider, "gpt-4o-mini", "deny", {}, {
+      maxAttempts: 5, baseDelayMs: 1, jitterPct: 0,
+    });
+    const v = await c.classify(ctx({ category: "read", finalInput: { path: "/Users/example/work/x.md" } }));
+    expect(v.level).toBe("high");
+    expect(provider.complete).toHaveBeenCalledTimes(1);
+  });
+
   it("exhausts maxAttempts on persistent transient errors → falls back", async () => {
     const provider = makeFlapProvider(99, "ETIMEDOUT network unreachable");
     const c = new LlmRiskClassifier(provider, "gpt-4o-mini", "deny", {}, {

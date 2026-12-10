@@ -22,7 +22,7 @@ import {
   type ReviewerSettingsBlock,
   type PermissionSettingsFile,
 } from "../../permissions/permission-settings-store.js";
-import type { LLMProvider, LLMVendor } from "../../engine/llm/types.js";
+import type { LLMProvider, LLMVendor, StreamEvent } from "../../engine/llm/types.js";
 import type { SubscriptionRuntimeId } from "../../shared/subscription-runtime.js";
 import { createLogger } from "../../lib/logger.js";
 import {
@@ -32,6 +32,16 @@ import {
 } from "../../permissions/reviewer/rationale-scope-reviewer.js";
 
 const log = createLogger("reviewer-wiring");
+
+type StreamErrorCode = Extract<StreamEvent, { type: "error" }>["code"];
+
+/** A stream error event raised to the reviewer; `code` carries the provider's terminal reason, such as a decline, to the retry policy. */
+export class ReviewerProviderError extends Error {
+  constructor(message: string, readonly code: StreamErrorCode) {
+    super(message);
+    this.name = "ReviewerProviderError";
+  }
+}
 
 /** Collect text and final usage from the streaming provider into one buffered reviewer response. */
 export class LlmReviewerProviderAdapter implements LlmReviewerProvider {
@@ -67,7 +77,7 @@ export class LlmReviewerProviderAdapter implements LlmReviewerProvider {
           }
           break;
         case "error":
-          throw new Error(`reviewer provider error: ${event.error}`);
+          throw new ReviewerProviderError(`reviewer provider error: ${event.error}`, event.code);
         default:
           // reasoning_delta / tool_call ignored; reviewer prompt never asks for tools and reasoning text is not used.
           break;
