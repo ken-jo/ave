@@ -5,6 +5,8 @@ import { HEADLESS_CHILD_ENTRY_POINTS } from "./headless-bundle-boundary.mjs";
 export const MAIN_ENTRY_POINTS = Object.freeze({
   main: "src/main.ts",
   headless: "src/headless.ts",
+  // The installed `ave` command runs this file as Node; scripts/lib/cli-bundle-boundary.mjs keeps the desktop out of it.
+  "ave-cli": "src/cli/ave-cli-main.ts",
   ...HEADLESS_CHILD_ENTRY_POINTS,
   "subscription-grok-tool-policy-hook": "src/main/subscription-grok-tool-policy-hook.ts",
   "subscription-tool-mcp-server": "src/main/subscription-tool-mcp-server.ts",

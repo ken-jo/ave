@@ -20,6 +20,7 @@ import {
 } from "./lib/main-bundle-budget.mjs";
 import { assertHeadlessBundleBoundary, HEADLESS_CHILD_ENTRY_POINTS } from "./lib/headless-bundle-boundary.mjs";
 import { MAIN_ENTRY_POINTS } from "./lib/main-entry-points.mjs";
+import { assertCliBundleBoundary } from "./lib/cli-bundle-boundary.mjs";
 import { readBuildSourceIdentity } from "./lib/build-source-identity.mjs";
 import { MAIN_BUNDLE_EXTERNALS } from "./lib/main-bundle-externals.mjs";
 import { mxcVerificationBuild, mxcVerificationEntries } from "./lib/mxc-verification-build.mjs";
@@ -145,6 +146,7 @@ if (watchMode) {
     writeFileSync(path, contents);
   }
 
+  assertCliBundleBoundary(result.metafile);
   const headlessManifest = assertHeadlessBundleBoundary(result.metafile, "src/headless.ts", Object.values(HEADLESS_CHILD_ENTRY_POINTS));
   headlessManifest.source = readBuildSourceIdentity(repoRoot);
   if (JSON.stringify(sourceBeforeBuild) !== JSON.stringify(headlessManifest.source)) {

@@ -18,7 +18,7 @@ import {
   LOCAL_API_INFO_FILE,
   type LocalApiServerInfoFile,
   LOCAL_API_FEATURE,
-} from "../main/local-api-server.js";
+} from "../shared/local-api-discovery.js";
 import { openFeatureNamespace } from "../main/storage/feature-namespace.js";
 
 /** Transport failure: the loopback server could not be reached, or went away mid-flight. */

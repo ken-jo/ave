@@ -8,6 +8,7 @@ const LEGACY_SINGLE_MAIN_BUNDLE_BYTES = 10_828_547;
 export const MAIN_BUNDLE_ROOT_FILES = Object.freeze([
   "main.js",
   "headless.js",
+  "ave-cli.js",
   ...Object.keys(HEADLESS_CHILD_ENTRY_POINTS).map((name) => `${name}.js`),
   "subscription-grok-tool-policy-hook.js",
   "subscription-tool-mcp-server.js",

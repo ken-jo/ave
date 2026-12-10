@@ -50,27 +50,9 @@ import { errorMessage } from "../shared/error-message.js";
 
 const log = createLogger("local-api");
 
-// Feature namespace id — resolves to `~/.ave/local-api/`; the CLI reads the same namespace.
-export const LOCAL_API_FEATURE = "local-api";
+import { LOCAL_API_FEATURE, LOCAL_API_INFO_FILE, type LocalApiServerInfoFile } from "../shared/local-api-discovery.js";
 
-// The discovery file the CLI reads to find the running server.
-export const LOCAL_API_INFO_FILE = "server.json";
-
-// Discovery info persisted after the server is listening. `secret` is a local capability token protected only by the 0o600 file mode (see module doc) —
-// treat it exactly like an SSH private key.
-export interface LocalApiServerInfoFile {
-  // The actual bound loopback port (ephemeral; never 0 once listening).
-  port: number;
-  // Per-boot bearer secret (64 hex chars). NEVER logged.
-  secret: string;
-  // The main-process pid, so a CLI can detect a stale file after a crash.
-  pid: number;
-  // Additive A2A discovery, present only when that route family is active.
-  a2a?: {
-    protocolVersion: string;
-    agentCardPaths: string[];
-  };
-}
+export { LOCAL_API_FEATURE, LOCAL_API_INFO_FILE, type LocalApiServerInfoFile };
 
 // Blank discovery atomically on stop so stale bearer/port data cannot survive; the namespace exposes atomic writes rather than deletion.
 const LOCAL_API_TOMBSTONE: LocalApiServerInfoFile = { port: 0, secret: "", pid: 0 };

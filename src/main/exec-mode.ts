@@ -1,5 +1,4 @@
-// One-shot headless actions use normal host services and shutdown; retained turns wait for explicit release. Keep heavy imports dynamic because the
-// logger imports execModeRequested during module initialization.
+// One-shot headless actions use normal host services and shutdown; retained turns wait for explicit release. Keep heavy imports dynamic.
 import { statSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import type { EventEmitter } from "node:events";
@@ -96,22 +95,7 @@ export interface ExecDeps {
   readonly flushTelemetry?: () => Promise<void>;
 }
 
-// The logger reads raw argv at import time; even malformed headless requests must send diagnostics to stderr.
-export function execModeRequested(argv: readonly string[]): boolean {
-  return argv.some(
-    (arg) =>
-      arg === "--exec"
-      || arg.startsWith("--exec=")
-      || arg === "--exec-operator-attestation"
-      || arg.startsWith("--exec-operator-attestation=")
-      || arg === "--exec-workload-broker"
-      || arg.startsWith("--exec-workload-broker=")
-      || arg === "--exec-workload-capability"
-      || arg.startsWith("--exec-workload-capability=")
-      || arg === "--set-secret"
-      || arg.startsWith("--set-secret="),
-  );
-}
+export { execModeRequested } from "./exec-mode-request.js";
 
 // Turn detection excludes secret-writing mode, which has no model, prompt, or conversation.
 export function execTurnRequested(argv: readonly string[]): boolean {
