@@ -1,5 +1,8 @@
 export const NOTIFICATION_HISTORY_LIMIT = 50;
 
+/** Main caps a notification body at this many code points and appends "…" when it cuts. Every surface shows that text as sent. */
+export const NOTIFICATION_BODY_MAX_CHARS = 80;
+
 export type NotificationKind = "turn-end" | "routine" | "ask-user" | "approval" | "plugin" | "alert" | "system";
 
 export interface NotificationContextRef {
