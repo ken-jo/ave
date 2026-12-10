@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   APP_COMMANDS,
+  APP_SETTING_KEYS,
   APPROVAL_COMMANDS,
   appCommandToolName,
   findAppCommand,
@@ -53,6 +54,27 @@ describe("app command table", () => {
 
   it("derives the approval-card list from the table", () => {
     expect(APPROVAL_COMMANDS).toEqual(["permission.set-mode"]);
+  });
+
+  // The card-less surface is pinned row by row: adding a row to `write` or `send`, or a writable settings key, must
+  // change this test, so a risky row cannot slip into a no-card class unreviewed.
+  it("pins every card-less command and every writable settings key", () => {
+    const ids = (cls: string) => APP_COMMANDS.filter((spec) => spec.class === cls).map((spec) => spec.id).sort();
+    expect(ids("write")).toEqual([
+      "conversation.mark-read", "conversation.mark-unread", "conversation.pin", "conversation.rename", "conversation.unarchive",
+      "conversation.unpin", "project.edit", "project.pin", "project.unarchive", "project.unpin", "settings.set",
+    ]);
+    expect(ids("send")).toEqual(["conversation.send"]);
+    expect(ids("read")).toEqual([
+      "conversation.list", "conversation.show", "permission.mode", "plugin.list", "plugin.skills", "project.list",
+      "settings.get", "settings.keys", "usage.range", "usage.summary",
+    ]);
+    expect(ids("approval")).toEqual(["permission.set-mode"]);
+    expect(APP_SETTING_KEYS.filter((entry) => entry.valid).map((entry) => entry.key).sort()).toEqual([
+      "appearance.darkScheme", "appearance.language", "appearance.lightScheme", "appearance.mode", "appearance.zoomLevel",
+      "chat.autoCompact", "chat.busyEnterMode", "chat.processingDisplayLevel", "llm.model",
+    ]);
+    expect(APP_SETTING_KEYS.filter((entry) => entry.condition).map((entry) => entry.key)).toEqual(["llm.model"]);
   });
 
   it("knows nothing outside the table", () => {
