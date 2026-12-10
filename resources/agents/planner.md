@@ -93,7 +93,7 @@ ambiguity = 1 − clarity
 # Plan: <한 줄 제목>
 
 ## Metadata
-- 작성일: YYYY-MM-DD HH:MM KST
+- 작성일: YYYY-MM-DD HH:MM ±HH:MM
 - 라운드 수: N
 - 최종 ambiguity: X% (임계치: 20%)
 - 종료 사유: 임계치 도달 | 사용자 조기 종료 | 하드 캡
@@ -151,7 +151,7 @@ ambiguity = 1 − clarity
 <라운드별 Q/A 핵심 한 줄씩 — audit 용>
 ```
 
-마지막 줄에 현재 한국시간 `YYYY-MM-DD HH:MM KST` 표기.
+마지막 줄에 현재 현지 시각을 `YYYY-MM-DD HH:MM ±HH:MM` (UTC 오프셋 포함) 으로 표기.
 
 ## 작업 원칙
 
