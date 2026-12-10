@@ -2456,9 +2456,14 @@ describe("app-control cards on the paired owner page", () => {
     const host = cardHost();
     conversationRow(host.state, FIRST).title = "<b>Quarterly</b> plan";
     const desktopCards: ApprovalRequest[] = [];
+    const cardWaiters: ((card: ApprovalRequest) => void)[] = [];
     const surface = { isDestroyed: () => false, send: vi.fn((_channel: string, card: ApprovalRequest) => {
-      if (typeof card?.hmac === "string" && typeof card.toolName === "string") desktopCards.push(card);
+      if (typeof card?.hmac !== "string" || typeof card.toolName !== "string") return;
+      desktopCards.push(card);
+      for (const resolve of cardWaiters.splice(0)) resolve(card);
     }) };
+    /** Resolves with the next card the desktop is shown. */
+    const nextDesktopCard = () => new Promise<ApprovalRequest>((resolve) => cardWaiters.push(resolve));
     const gate = new ApprovalGate(surface as never, undefined, options.waitMs);
     const api = createLocalApi({ ipc: host.ipc, conversationCommandPort: unusedCommands, mutations: host.port, approve: buildAppCommandCardApprover(buildSingleFlightAgentActionApprover(gate)) });
     const paired = await pairedWorkFixture(h, gate, options);
@@ -2481,14 +2486,13 @@ describe("app-control cards on the paired owner page", () => {
       return { scope: snapshot.scope, card };
     }
     async function openCard(signal?: AbortSignal) {
-      const shown = desktopCards.length;
+      const shown = nextDesktopCard();
       const pending = api.run({ ...deleteFirst, ...(signal ? { signal } : {}) });
-      await vi.waitFor(() => expect(desktopCards).toHaveLength(shown + 1));
-      return { pending, desktop: desktopCards[shown] };
+      return { pending, desktop: await shown };
     }
     const desk = (card: ApprovalRequest, choice: "allow-once" | "deny-once") =>
       gate.resolve(card.id, { requestId: card.id, choice, nonce: card.nonce, hmac: card.hmac }, "desk");
-    return { ...paired, host, gate, desktopCards, read, post, offered, openCard, desk, outputHeaders };
+    return { ...paired, host, gate, desktopCards, nextDesktopCard, read, post, offered, openCard, desk, outputHeaders };
   }
 
   async function withPage(options: PairedWorkOptions & { waitMs?: number }, body: (page: Awaited<ReturnType<typeof appControlPage>>) => Promise<void>) {
@@ -2502,8 +2506,10 @@ describe("app-control cards on the paired owner page", () => {
   it("lists only the host's app-control card, with its target as data, on a page scoped to another conversation", () => withPage({}, async (page) => {
     const approve = buildSingleFlightAgentActionApprover(page.gate);
     if (!approve) throw new Error("Expected an approver");
+    const shown = page.nextDesktopCard();
     const plain = approve({ toolName: "ave:permissions:set-mode", args: { mode: "auto" }, reason: "Change the mode", trustOrigin: "cli" });
-    await vi.waitFor(() => expect(page.desktopCards).toHaveLength(1));
+    await shown;
+    expect(page.desktopCards).toHaveLength(1);
     expect((await page.read()).outputCards ?? []).toEqual([]);
     page.desk(page.desktopCards[0], "deny-once");
     await plain;
