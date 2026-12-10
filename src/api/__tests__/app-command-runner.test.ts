@@ -560,6 +560,27 @@ describe("app command runner — chat model writes", () => {
     expect(applySettingsPatchFromMain).not.toHaveBeenCalled();
   });
 
+  // Each case is otherwise a write the gate admits: a separate, available reviewer on another provider and a target the
+  // Models page offers. Only the condition named in the case stands between it and the Settings pipeline.
+  it.each<[string, Partial<LLMSettings>, { reviewer?: string; value?: string }, Record<string, unknown>]>([
+    ["a selected reviewer model that is no longer offered", {}, { reviewer: "openai/no-such-reviewer-model" },
+      { error: "change-in-app", message: expect.stringMatching(/reviewer model is not available/) }],
+    ["a model the Models page does not offer", {}, { value: "not-a-listed-model" },
+      { error: "invalid-args", message: expect.stringMatching(/must be one of the models offered for claude/) }],
+    ["a retired chat provider", { retiredProvider: "copilot" }, {},
+      { error: "change-in-app", message: expect.stringMatching(/provider is retired/) }],
+    ["a chat on a marketplace provider preset", { provider: "openai-compatible", marketplaceProviderPresetId: "house-gateway" }, {},
+      { error: "change-in-app", message: expect.stringMatching(/marketplace provider/) }],
+  ])("refuses the chat model write for %s and sends nothing", async (_name, llmOverrides, { reviewer, value }, refusal) => {
+    const { ipc, llm } = chatModelIpc(llmOverrides);
+    pinReviewer(reviewer ?? `openai/${offeredFor(llm(), "openai")[0]}`);
+    const target = value ?? offeredFor(llm(), "claude").find((model) => model !== getLlmVendorSettings(llm().vendors, "claude").model) as string;
+    const api = createLocalApi({ ipc, conversationCommandPort, settings: settingsPort });
+    expect(await api.run({ command: "settings.set", args: { key: "llm.model", value: target }, origin: "cli" }))
+      .toMatchObject({ ok: false, ...refusal });
+    expect(applySettingsPatchFromMain).not.toHaveBeenCalled();
+  });
+
   it("refuses while the chat runs on a subscription, or the settings cannot be read", async () => {
     const subscription = chatModelIpc({ activeChatRuntime: { kind: "subscription", provider: "claude-code" } });
     pinReviewer(`openai/${offeredFor(subscription.llm(), "openai")[0]}`);
