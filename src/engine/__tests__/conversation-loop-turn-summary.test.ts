@@ -477,6 +477,42 @@ describe("ConversationLoop onTurnSummary", () => {
     expect(sent.modelSettings).not.toHaveProperty("tools");
   });
 
+  it("does not offer an image-only tool to a model that cannot take image input", async () => {
+    const toolRegistry = new ToolRegistry();
+    const readOnlyTool = (name: string) => createDynamicTool({
+      name,
+      description: name,
+      source: "builtin",
+      category: "read",
+      jsonSchema: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+      isReadOnly: () => true,
+      execute: async () => ({ output: "contents", isError: false }),
+    });
+    toolRegistry.register(readOnlyTool("read_file"));
+    toolRegistry.register(Object.assign(readOnlyTool("view_image"), { requiresImageInput: true as const }));
+    const sentToolsFor = async (model: string) => {
+      const sentTools: Array<string[] | undefined> = [];
+      const provider: LLMProvider = {
+        vendor: "openai",
+        async *streamTurn(params) {
+          sentTools.push(params.tools?.map((tool) => tool.name));
+          yield { type: "text_delta", text: "answer" };
+          yield { type: "message_complete", stopReason: "end_turn", usage: { inputTokens: 60, outputTokens: 10 } };
+        },
+      };
+      const loop = createLoopWithRegistry(provider, toolRegistry, {
+        settingsService: { get: () => fakeLlmSettings({ provider: "openai", model }), getSecret: () => "test-key" },
+      } as never);
+      await loop.runTurn("질문", {}, undefined, { ...userKeyboardTurn() });
+      return sentTools[0];
+    };
+
+    const textOnly = await sentToolsFor("gpt-4");
+    expect(textOnly).toContain("read_file");
+    expect(textOnly).not.toContain("view_image");
+    expect(await sentToolsFor("gpt-5.4-mini")).toEqual(expect.arrayContaining(["read_file", "view_image"]));
+  });
+
   it("carries named route capabilities on every round alongside the recorded tool omission", async () => {
     const settings = fakeLlmSettings({ provider: "openai", model: "gpt-4.1" });
     settings.vendors.openai.catalogModel = "openai/gpt-3.5-turbo";

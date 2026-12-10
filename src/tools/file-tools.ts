@@ -731,6 +731,7 @@ export class ViewImageTool extends FileTool<typeof ViewImageInputSchema> {
   readonly name = "view_image";
   readonly unattendedEffect = "safe";
   override readonly awaitCancellationSettlement = true as const;
+  override readonly requiresImageInput = true as const;
   readonly description =
     "Read and validate a local PNG, JPEG, GIF or WebP image and return a resized visual copy. " +
     "The source is unchanged. The first frame is shown with orientation corrected. " +
