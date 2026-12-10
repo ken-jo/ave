@@ -643,28 +643,57 @@ test(PICKER_CASES[kase], async ({ mainWindow: page }, testInfo) => {
     const newCell = page.locator(`[data-testid^="pane-cell:"]:not([data-testid="${aCellId}"])`);
     const newComposer = newCell.locator(`${MAIN}${testIdSelector(TEST_IDS.composerTextarea)}`);
     const focusIsInNewComposer = () => newComposer.evaluate((node) => document.activeElement === node).catch(() => false);
+    // Time the hold against the page's own clock: when the new composer took focus (the hold starts there) and when each
+    // press arrived. The runner's clock would charge its own latency to the window.
+    type PickerClock = { focusAt?: number; presses: number[] };
+    await page.evaluate(([aCell, composerSelector]) => {
+      const clock: PickerClock = { presses: [] };
+      (window as unknown as { pickerClock: PickerClock }).pickerClock = clock;
+      document.addEventListener("focusin", (event) => {
+        const target = event.target as Element;
+        if (clock.focusAt === undefined && target.matches(composerSelector) && !target.closest(`[data-testid="${aCell}"]`)) {
+          clock.focusAt = performance.now();
+        }
+      }, true);
+      document.addEventListener("pointerdown", () => { clock.presses.push(performance.now()); }, true);
+    }, [aCellId, testIdSelector(TEST_IDS.composerTextarea)] as const);
+    const readClock = () => page.evaluate(() => (window as unknown as { pickerClock: PickerClock }).pickerClock);
+
     const started = Date.now();
     await page.mouse.click(x, y);
     if (kase === "doubleClick") {
       await page.waitForTimeout(80);
-      timings.secondClick = Date.now() - started;
-      await page.mouse.click(x, y, { clickCount: 2 });
+      // The first click's chat already holds focus, so the second click goes through the hold rather than past it.
+      expect(await focusIsInNewComposer(), "the new composer is focused before the second click").toBe(true);
+      // A double-click's second press: one press, counted as the second of the pair.
+      await page.mouse.down({ clickCount: 2 });
+      await page.mouse.up({ clickCount: 2 });
     } else {
       // The picker has finished closing and the new composer holds focus; the click lands on the empty rail beneath.
       await expect(picker).toBeHidden();
       await expect.poll(focusIsInNewComposer).toBe(true);
-      timings.focused = Date.now() - started;
-      await page.waitForTimeout(Math.max(0, 400 - (Date.now() - started)));
+      const sinceFocus = await page.evaluate(() => {
+        const clock = (window as unknown as { pickerClock: PickerClock }).pickerClock;
+        return clock.focusAt === undefined ? Number.NaN : performance.now() - clock.focusAt;
+      });
+      await page.waitForTimeout(Math.max(0, 300 - sinceFocus));
       const hit = await page.evaluate(([px, py]) => {
         const element = document.elementFromPoint(px, py) as HTMLElement | null;
         return { inRail: Boolean(element?.closest('[data-testid="sidebar-sections"]')), focusable: (element?.tabIndex ?? -1) >= 0 };
       }, [x, y] as const);
       expect(hit).toEqual({ inRail: true, focusable: false });
-      timings.secondClick = Date.now() - started;
       await page.mouse.click(x, y);
     }
-    // The hold starts when the composer takes focus, after `started`; a second click this late would test nothing.
-    expect(timings.secondClick, `second click at ${timings.secondClick} ms`).toBeLessThan(NEW_CHAT_FOCUS_SETTLE_MS);
+    const clock = await readClock();
+    const { focusAt, presses: [firstPress, secondPress, ...extra] } = clock;
+    if (focusAt === undefined || firstPress === undefined || secondPress === undefined || extra.length > 0) {
+      throw new Error(`Expected a focused composer and two presses, got ${JSON.stringify(clock)}`);
+    }
+    timings.focused = focusAt - firstPress;
+    timings.secondPressAfterFocus = secondPress - focusAt;
+    // The second press must land inside the hold for the case to test it.
+    expect(timings.secondPressAfterFocus, JSON.stringify(timings)).toBeGreaterThan(0);
+    expect(timings.secondPressAfterFocus, JSON.stringify(timings)).toBeLessThan(NEW_CHAT_FOCUS_SETTLE_MS);
 
     await page.waitForTimeout(Math.max(0, 500 - (Date.now() - started)));
     timings.check500 = Date.now() - started;

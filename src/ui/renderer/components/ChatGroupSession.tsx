@@ -476,7 +476,10 @@ export function ChatGroupSession({
   // cannot drop it (new-chat-focus-hold.ts). It outlives the request below, which settles as soon as focus arrives.
   const newChatFocusHold = useRef<(() => void) | null>(null);
   const newChatFocusTarget = useRef({ focused, hidden, sessionId: currentSessionId });
-  newChatFocusTarget.current = { focused, hidden, sessionId: currentSessionId };
+  // Declared before the effect that reads it, so the same commit updates it first.
+  useLayoutEffect(() => {
+    newChatFocusTarget.current = { focused, hidden, sessionId: currentSessionId };
+  }, [currentSessionId, focused, hidden]);
   useEffect(() => () => {
     newChatFocusHold.current?.();
     newChatFocusHold.current = null;
@@ -497,10 +500,14 @@ export function ChatGroupSession({
       return;
     }
     const { sessionId } = newChatFocus;
-    newChatFocusHold.current = holdNewChatFocus(textarea, () => {
-      const target = newChatFocusTarget.current;
-      return target.focused && !target.hidden && target.sessionId === sessionId
-        && composerRef.current?.textarea() === textarea;
+    newChatFocusHold.current = holdNewChatFocus(textarea, {
+      canRestore: () => {
+        const target = newChatFocusTarget.current;
+        return target.focused && !target.hidden && target.sessionId === sessionId
+          && composerRef.current?.textarea() === textarea;
+      },
+      // The transcript log ends with `chatEndRef`: a press in it may start a text selection, which the hold must not undo.
+      pressReleasesWithin: () => chatEndRef.current?.closest('[role="log"]'),
     });
     newChatFocus.onFocused();
   }, [currentSessionId, focused, hidden, newChatFocus, sessionChangePending]);

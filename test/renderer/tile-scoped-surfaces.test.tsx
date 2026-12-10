@@ -26,7 +26,6 @@ import type { AveApi } from "../../src/ui/renderer/types.js";
 import { A2ATaskState } from "../../src/shared/a2a.js";
 import { SUGGESTIONS_SESSION_ID } from "../../src/shared/suggestions-session.js";
 import { requestNewChatDraft } from "../../src/ui/renderer/chat-draft-request.js";
-import { NEW_CHAT_FOCUS_SETTLE_MS } from "../../src/ui/renderer/components/new-chat-focus-hold.js";
 import { t } from "../../src/i18n/runtime.js";
 
 // Advance frames after committed layout when proving surface ownership and focus.
@@ -1832,10 +1831,12 @@ describe("opening a conversation while another is mid-turn", () => {
       await finish();
     });
 
-    it("after the settle window, focus that falls to the body is left there", async () => {
-      const { composer, finish } = await openWhileBusy();
-      await act(async () => { await new Promise((resolve) => setTimeout(resolve, NEW_CHAT_FOCUS_SETTLE_MS + 50)); });
-      expect(document.activeElement).toBe(composer);
+    it("a press in its own transcript ends the hold, so a text selection there keeps going", async () => {
+      const { container, composer, finish } = await openWhileBusy();
+      const adopted = collectTiles(container).find(({ chatGroupId }) => chatGroupId !== MAIN_CHAT_GROUP_ID);
+      const transcript = adopted?.element.querySelector<HTMLElement>('[data-testid="chat-transcript-log"]');
+      if (!transcript) throw new Error("Expected the new chat's transcript");
+      await act(async () => { fireEvent.pointerDown(transcript); });
       await dropFocus(composer);
       expect(document.activeElement).toBe(document.body);
       await finish();
