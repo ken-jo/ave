@@ -1,3 +1,4 @@
+import { createChatGroupLifecycle } from "../../../boot/chat-group-lifecycle.js";
 import { EventEmitter } from "node:events";
 import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -124,7 +125,7 @@ describe("cached primary conversation adoption", () => {
     const resolveOtherLoop = vi.fn(() => { throw new Error("Adoption must reuse the cached primary loop"); });
     registerChatHandlers({
       ...deps, conversationLoop: loop, getMainWindow, getAppWindows: getMainWindows,
-      resolveChatGroupLoop: resolveOtherLoop, releaseChatGroupLoop: () => undefined,
+      chatGroupLifecycle: createChatGroupLifecycle(resolveOtherLoop),
     } as unknown as Parameters<typeof registerChatHandlers>[0]);
     registerPermissionsHandlers({
       ...deps, conversationLoop: loop, approvalGate: gate, toolRegistry: registry, getMainWindow, getAppWindows: getMainWindows,
@@ -144,7 +145,7 @@ describe("cached primary conversation adoption", () => {
     expect(approvalSurfaceRegistry.resolve(sessionId)).toBeNull();
     const replacement = primarySurface(32);
     registerMainWindow(replacement.window, "primary");
-    expect(callNative(CHANNELS.chat.getHistory, replacement.event, MAIN_CHAT_GROUP_ID)).toMatchObject({ sessionId, messages: [] });
+    expect(await callNative(CHANNELS.chat.getHistory, replacement.event, MAIN_CHAT_GROUP_ID)).toMatchObject({ sessionId, messages: [] });
     expect(loop.getSessionId()).toBe(sessionId);
     expect(resolveOtherLoop).not.toHaveBeenCalled();
 

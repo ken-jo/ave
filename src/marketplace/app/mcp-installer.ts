@@ -1,4 +1,5 @@
 import { removeMarketplacePath } from "../content/removal.js";
+import { HOST_PACKAGE_RECORDS } from "../content/ledger.js";
 /** Owns recorded servers only; unreadable provenance stops changes.
  * Config and file swaps roll back on failure; updates retain the separate data directory. */
 import { assertAveHomeAcceptsInstalls, AveHomeConfigurationRefusedWriteError, WindowsAveHomeDaclRefusedError } from "../../shared/ave-home.js";
@@ -143,7 +144,7 @@ async function readLegacyMcpRecordBytes(path: string): Promise<Buffer | undefine
 }
 
 function legacyMcpRecordsPath(home: string): string {
-  return join(home, "packages", "mcp-installs.json");
+  return join(home, "packages", HOST_PACKAGE_RECORDS.mcpInstalls);
 }
 
 function recordsDigest(bytes: Buffer): string {
@@ -366,7 +367,7 @@ export async function verifyInstalledMcpFiles(
   try { installDir = join(root, assertSafeArtifactSlug(serverId)); }
   catch { return; }
   const serverFiles = join(installDir, SERVER_FILES_DIRECTORY);
-  const recordsPath = join(home, "packages", "mcp-installs.json");
+  const recordsPath = join(home, "packages", HOST_PACKAGE_RECORDS.mcpInstalls);
   const input = await readAveHomeInput(recordsPath);
   if (input.status === "untrusted") {
     if (await exists(serverFiles)) throw new McpInstalledFilesError(serverId, "its install record is waiting for review in Settings > Permissions");

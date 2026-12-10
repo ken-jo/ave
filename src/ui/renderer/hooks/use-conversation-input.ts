@@ -15,7 +15,7 @@ import { blockingSurfaceCovers } from "../components/permissions/ApprovalDock.js
 import { captureComposerKeyboardIntent, type ComposerHandle } from "../components/Composer.js";
 import type { Attachment } from "../types/attachments.js";
 import type { MessageQueueItem, MessageQueueView } from "../state/message-queue-store.js";
-import { getRefusedDrafts, subscribeToRefusedDrafts, takeRefusedDraft, trackQueueDraft } from "../state/refused-conversation-drafts.js";
+import { getRefusedDrafts, hasPendingQueueDraft, subscribeToRefusedDrafts, takeRefusedDraft, trackQueueDraft } from "../state/refused-conversation-drafts.js";
 import { augmentFileReferenceMarkers } from "../utils/compose.js";
 import type { ComposerSendOptions } from "./use-send-message.js";
 import { matchesShortcut } from "./use-shortcuts.js";
@@ -71,6 +71,8 @@ interface ConversationInputParams {
   /** True when `interceptSubmit` takes the current draft (the caller's own routing predicate), so it never reaches the queue. */
   draftInterceptedOnSubmit?: boolean;
   chatSubmitBlocked?: boolean;
+  isSubmitLocked?: () => boolean;
+  isDepartureLocked?: () => boolean;
 }
 
 /** A mid-turn draft over the queue row limit: the live figure, and why the queue actions are disabled. */
@@ -82,12 +84,15 @@ export interface QueueDraftOverLimit {
 /** The view mirrors the host; only user actions invoke commands. */
 export function useConversationInput({
   command, subscribe, composerRef, currentSessionId, question, appSource, draftIdentity, attachments, attachmentNCounter, busyEnterMode = "steer",
-  setQuestion, setAttachments, restoreAppDraft, onAsk, guide, onAbort, onQueueInterrupt, interceptSubmit, draftInterceptedOnSubmit = false, chatSubmitBlocked, registerQueueTestSeam,
+  setQuestion, setAttachments, restoreAppDraft, onAsk, guide, onAbort, onQueueInterrupt, interceptSubmit, draftInterceptedOnSubmit = false, chatSubmitBlocked,
+  isSubmitLocked, isDepartureLocked, registerQueueTestSeam,
 }: ConversationInputParams) {
   const { t, locale } = useTranslation();
   const [snapshot, setState] = useState<ConversationInputState>();
   const state = snapshot?.sessionId === currentSessionId ? snapshot : undefined;
   const stateRef = useRef<ConversationInputState>(undefined);
+  const acceptedQueueRevision = useRef(0);
+  const renderedQueueRevision = useRef(0);
   const attachmentRef = useRef<{ sessionId: string }>(null);
   const draftRef = useRef({ currentSessionId, draftIdentity, appSource, attachments, question });
   const [notice, setNotice] = useState<string | { draft: typeof draftRef.current }>();
@@ -101,6 +106,7 @@ export function useConversationInput({
   const canRestoreDraft = !question && attachments.length === 0 && Boolean(currentSessionId);
 
   const restoreRefusedDraft = useCallback((id: number) => {
+    if (isSubmitLocked?.()) return;
     const current = draftRef.current;
     if (!current.currentSessionId || current.question || current.attachments.length) return;
     const draft = takeRefusedDraft(current.currentSessionId, id, restoreAppDraft !== undefined);
@@ -118,13 +124,15 @@ export function useConversationInput({
     });
     draft.releaseAttachments();
     composerRef.current?.focus();
-  }, [attachmentNCounter, composerRef, restoreAppDraft, setAttachments, setQuestion]);
+  }, [attachmentNCounter, composerRef, isSubmitLocked, restoreAppDraft, setAttachments, setQuestion]);
 
   // Reset the shortcut's target before input can reach the newly committed composer.
   useLayoutEffect(() => {
     const attachment = { sessionId: currentSessionId };
     attachmentRef.current = attachment;
     stateRef.current = undefined;
+    acceptedQueueRevision.current = 0;
+    renderedQueueRevision.current = 0;
     setState(undefined);
     setNotice(undefined);
     const apply = (next: ConversationInputState) => {
@@ -141,7 +149,10 @@ export function useConversationInput({
     };
   }, [currentSessionId, command, subscribe]);
 
+  useLayoutEffect(() => { renderedQueueRevision.current = state?.revision ?? 0; }, [state]);
+
   const mutate = useCallback(async (mutation: ConversationInputMutation, intent?: UserKeyboardIntentSnapshot, onRefusal?: (error: string) => boolean) => {
+    if (mutation.kind !== "clear" && isSubmitLocked?.()) return false;
     const generation = stateRef.current?.snapshot.generation;
     const attachment = attachmentRef.current;
     const refuse = (error: string) => {
@@ -157,6 +168,9 @@ export function useConversationInput({
       if (!sameAttachment && !(mutation.kind === "add" && mutation.mode === "queue")) return false;
       if (!reply.ok) return refuse(reply.error);
       if (!sameAttachment || reply.sessionId !== attachment?.sessionId) return true;
+      if (mutation.kind === "add") {
+        acceptedQueueRevision.current = Math.max(acceptedQueueRevision.current, reply.revision);
+      }
       if (reply.revision > (stateRef.current?.revision ?? 0)) {
         stateRef.current = reply;
         setState(reply);
@@ -165,7 +179,7 @@ export function useConversationInput({
     } catch {
       return refuse("send-failed");
     }
-  }, [command]);
+  }, [command, isSubmitLocked]);
 
   // The dev test seam submits through the same guarded command as the composer.
   useEffect(() => {
@@ -201,6 +215,13 @@ export function useConversationInput({
   }, []);
   const streaming = state?.running === true;
   const held = state?.held === true;
+  const hasUnsentQueueInput = useCallback(() => {
+    const sessionId = draftRef.current.currentSessionId;
+    return Boolean(stateRef.current?.snapshot.rows.length)
+      || hasPendingQueueDraft(sessionId)
+      || acceptedQueueRevision.current > renderedQueueRevision.current
+      || getRefusedDrafts(sessionId).length > 0;
+  }, []);
   // Mid-turn, the draft goes through the queue, whose rows hold at most CONVERSATION_INPUT_MAX_CHARS. Measure it the way
   // enqueue does, live, so the limit shows (and the queue actions disable) before a send is refused, not after. A draft
   // that interceptSubmit takes is routed before enqueue (as handleComposerSend and submitOtherMode do), so no limit applies.
@@ -218,7 +239,7 @@ export function useConversationInput({
     // `count` is the live figure shown beside the notice; `reason` is the tooltip and description of the disabled actions.
     return { count: t("messageQueuePanel.draftCount", vars), reason: t("messageQueuePanel.tooLongCount", vars) };
   }, [queueDraftLength, locale, t]);
-  const isSubmitBlocked = useCallback(() => chatSubmitBlocked || stateRef.current?.held === true, [chatSubmitBlocked]);
+  const isSubmitBlocked = useCallback(() => isSubmitLocked?.() || chatSubmitBlocked || stateRef.current?.held === true, [chatSubmitBlocked, isSubmitLocked]);
 
   const clearSubmittedDraft = useCallback((submitted: typeof draftRef.current, clearAttachments = false) => {
     if (draftRef.current !== submitted) return;
@@ -279,15 +300,17 @@ export function useConversationInput({
   }, [isSubmitBlocked, command, mutate, clearSubmittedDraft, queueIsFull]);
 
   const submitOtherMode = useCallback(() => {
+    if (isSubmitLocked?.()) return;
     const draft = draftRef.current;
     if (submittedDrafts.current.has(draft)) return;
     if (draft.appSource === undefined && interceptSubmit?.(draft.question)) {
       submittedDrafts.current.add(draft);
       clearSubmittedDraft(draft);
     } else enqueue(busyEnterMode === "steer" ? "queue" : "steer");
-  }, [enqueue, busyEnterMode, interceptSubmit, clearSubmittedDraft]);
+  }, [isSubmitLocked, enqueue, busyEnterMode, interceptSubmit, clearSubmittedDraft]);
 
   const handleComposerSend = useCallback((intent: UserKeyboardIntentSnapshot) => {
+    if (isSubmitLocked?.()) return;
     const draft = draftRef.current;
     if (submittedDrafts.current.has(draft) || (!draft.question.trim() && draft.attachments.length === 0)) return;
     if (draft.appSource === undefined && interceptSubmit?.(draft.question)) {
@@ -303,9 +326,10 @@ export function useConversationInput({
     } else {
       sendDraft(draft, undefined, { appSource: draft.appSource });
     }
-  }, [interceptSubmit, isSubmitBlocked, enqueue, busyEnterMode, sendDraft, clearSubmittedDraft]);
+  }, [isSubmitLocked, interceptSubmit, isSubmitBlocked, enqueue, busyEnterMode, sendDraft, clearSubmittedDraft]);
 
   const interrupt = useCallback((ids: string[], includeDraft = false) => {
+    if (isSubmitLocked?.()) return;
     const draft = draftRef.current;
     const running = stateRef.current?.running === true;
     if (includeDraft && submittedDrafts.current.has(draft)) return;
@@ -345,7 +369,7 @@ export function useConversationInput({
       if (accepted && text) clearSubmittedDraft(draft);
       if (!accepted && text) submittedDrafts.current.delete(draft);
     });
-  }, [interceptSubmit, clearSubmittedDraft, isSubmitBlocked, sendDraft, mutate, onQueueInterrupt, queueIsFull, t]);
+  }, [isSubmitLocked, interceptSubmit, clearSubmittedDraft, isSubmitBlocked, sendDraft, mutate, onQueueInterrupt, queueIsFull, t]);
 
   const selectedRowIds = useCallback(() => stateRef.current?.snapshot.rows.filter(row => row.selected
     && (row.delivery.state === "pending" || row.delivery.state === "paused")).map(row => row.id) ?? [], []);
@@ -357,13 +381,13 @@ export function useConversationInput({
       interrupt(selectedRowIds(), true);
       return true;
     }
-    if (!matchesShortcut("composer.stop", event)) return false;
+    if (!matchesShortcut("composer.stop", event) || isSubmitLocked?.()) return false;
     const selected = selectedRowIds();
     if (!selected.length) return false;
     event.preventDefault();
     for (const id of selected) void mutate({ kind: "select", id, selected: false });
     return true;
-  }, [interrupt, mutate, selectedRowIds]);
+  }, [interrupt, isSubmitLocked, mutate, selectedRowIds]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -371,7 +395,7 @@ export function useConversationInput({
       if (handleQueueShortcut(event) || blockingSurfaceCovers(event.target)) return;
       if (stateRef.current?.running && matchesShortcut("composer.stop", event)) {
         event.preventDefault();
-        if (!isSubmitBlocked()) void onAbort();
+        if (!isSubmitBlocked() || (isDepartureLocked?.() && stateRef.current?.held !== true)) void onAbort();
       } else if (guide && !event.isComposing && matchesShortcut("composer.guide", event)) {
         const draft = draftRef.current;
         if (!draft.question.trim() || isSubmitBlocked()) return;
@@ -403,10 +427,11 @@ export function useConversationInput({
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [composerRef, guide, isSubmitBlocked, handleQueueShortcut, clearSubmittedDraft, onAbort]);
+  }, [composerRef, guide, isSubmitBlocked, isDepartureLocked, handleQueueShortcut, clearSubmittedDraft, onAbort]);
 
   return {
     store,
+    hasUnsentQueueInput,
     hasQueueSelection: rows.some(row => row.selected),
     streaming,
     held,

@@ -1,17 +1,19 @@
-import { existsSync, promises as fs } from "node:fs";
+import { existsSync, promises as fs, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { registerSupplementalMutationAdmissionFixture, reopenRecovery, stagedMessaging } from "../../../__tests__/support/mutation-admission-fixture.js";
+import { registerSupplementalMutationAdmissionFixture, reopenRecovery, retainProvider, stagedMessaging } from "../../../__tests__/support/mutation-admission-fixture.js";
 import { deferred } from "../../../__tests__/support/deferred.js";
 import { hasInstalledStateMutationInFlight } from "../../../main/installed-state-mutation.js";
 import { EMPTY_MARKETPLACE_POLICY } from "../../sources/policy.js";
 import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { unavailableSecretEncryption } from "../../../__tests__/support/host-runtime.js";
-import { SettingsService } from "../../../data/settings-store.js";
+import { SettingsService, settingsFilePath } from "../../../data/settings-store.js";
+import { AppliedDefaults } from "../../boot-installs/applied.js";
+import { DEFAULT_INSTALLS } from "../../boot-installs/default-installs.js";
 import { writeAuthorityFileAtomicAtPath } from "../../../main/storage/feature-namespace.js";
 import { retainedCommitsFrom } from "../../sources/retained.js";
 import { SourceSyncer, type SourceSyncOptions } from "../../sources/sync.js";
-import { contentLedgerOrigins } from "../ledger.js";
+import { contentLedgerOrigins, HOST_PACKAGE_RECORDS, updateRecoveryIdentities } from "../ledger.js";
 import { emptyUpdateHistory, UPDATE_HISTORY_FILE, updateHistoryStore } from "../../updates/history.js";
 import { SERVICE_MOVE_RECORD_FILES } from "../../service/client.js";
 import { MarketplaceError } from "../../errors.js";
@@ -39,14 +41,17 @@ describe("content inventory loss", () => {
     }
   });
 
-  // The scheduler writes its update history beside the sources before a first content install seals the ledger.
+  // The scheduler writes its update history beside the sources, and boot defaults their record beside the ledger,
+  // before a first content install seals the ledger.
   it.each([
-    ["no host record", null, "installed"],
-    ["update history", UPDATE_HISTORY_FILE, "installed"],
-    ["service move record", SERVICE_MOVE_RECORD_FILES.production, "installed"],
-    ["staging move record", SERVICE_MOVE_RECORD_FILES.staging, "installed"],
-    ["stray file", "notes.json", "withheld"],
-  ] as const)("installs into a legacy-sealed ledger beside %s", async (_label, file, expected) => {
+    ["no host record", "marketplaces", null, "installed"],
+    ["update history", "marketplaces", UPDATE_HISTORY_FILE, "installed"],
+    ["service move record", "marketplaces", SERVICE_MOVE_RECORD_FILES.production, "installed"],
+    ["staging move record", "marketplaces", SERVICE_MOVE_RECORD_FILES.staging, "installed"],
+    ["stray file", "marketplaces", "notes.json", "withheld"],
+    ...Object.values(HOST_PACKAGE_RECORDS).map((file) => [`packages ${file}`, "packages", file, "installed"] as const),
+    ["packages stray file", "packages", "notes.json", "withheld"],
+  ] as const)("installs into a legacy-sealed ledger beside %s", async (_label, directory, file, expected) => {
     if (process.platform === "win32") await fixture.bootStore();
     else vi.stubEnv("AVE_HOME", fixture.root);
     try {
@@ -54,7 +59,10 @@ describe("content inventory loss", () => {
       await fs.mkdir(root, { recursive: true });
       await writeAuthorityFileAtomicAtPath(join(fixture.root, "packages", "ledger.json"), JSON.stringify({ version: 1, packages: [], legacySettings: {} }));
       if (file === UPDATE_HISTORY_FILE) await updateHistoryStore(join(root, file)).save(emptyUpdateHistory());
-      else if (file) await writeAuthorityFileAtomicAtPath(join(root, file), "{}");
+      else if (file) {
+        const body = file === HOST_PACKAGE_RECORDS.recoveryIdentities ? JSON.stringify({ version: 1, keys: [] }) : "{}";
+        await writeAuthorityFileAtomicAtPath(join(fixture.root, directory, file), body);
+      }
       const outcome = await fixture.store.install(fixture.staged()).then(() => "installed", (error: unknown) => {
         if (!(error instanceof MarketplaceError)) throw error;
         return `${error.code}: ${error.message}`;
@@ -63,6 +71,64 @@ describe("content inventory loss", () => {
     } finally {
       if (process.platform !== "win32") vi.unstubAllEnvs();
     }
+  });
+
+  describe("settings startup without a ledger", () => {
+    const options = () => ({ userDataPath: fixture.root, encryption: unavailableSecretEncryption, sealLegacyMarketplace: true });
+    const packages = () => join(fixture.root, "packages");
+    const backups = async () => (await fs.readdir(fixture.root)).filter((name) => name.includes(".corrupt-") && name.endsWith(".bak"));
+    const persistedMarker = () => JSON.parse(readFileSync(settingsFilePath(fixture.root), "utf8")).marketplaceContentRecoveryRequired;
+    const skippedDefault = async () => (await AppliedDefaults.open(join(packages(), HOST_PACKAGE_RECORDS.defaultInstalls)))
+      .record(DEFAULT_INSTALLS[0], "skipped", new Date(), "source ave is neither official nor managed");
+    const writeSettings = async (document: Record<string, unknown>) => {
+      await writeAuthorityFileAtomicAtPath(settingsFilePath(fixture.root), JSON.stringify({
+        appliedMigrations: ["system-app-mode-removed", "built-in-default-models-cleared"],
+        features: { onboardingCompleted: true, pluginWorkerConfinement: false }, ...document,
+      }));
+    };
+    const withHome = async (body: () => Promise<void>) => {
+      if (process.platform === "win32") await fixture.bootStore();
+      else vi.stubEnv("AVE_HOME", fixture.root);
+      try {
+        await body();
+      } finally {
+        if (process.platform !== "win32") vi.unstubAllEnvs();
+      }
+    };
+
+    it("keeps marketplace selection verified beside a skipped default-installs record", () => withHome(async () => {
+      await writeSettings({});
+      await skippedDefault();
+      expect(existsSync(join(packages(), "ledger.json"))).toBe(false);
+      const settings = new SettingsService(options());
+      await settings.patch({ features: { onboardingCompleted: false } });
+      expect(await backups()).toEqual([]);
+      expect(persistedMarker()).toBeUndefined();
+      expect(settings.getSavedMarketplaceContentSelection().status).toBe("verified");
+      expect(() => settings.assertMarketplaceContentSelectionChange("provider", "fixture-router")).not.toThrow();
+    }));
+
+    it.each(["payload", "unnamed payload", "unknown file", "identity", "selection"] as const)("keeps a recovery marker beside a retained %s", (evidence) => withHome(async () => {
+      await writeSettings({
+        marketplaceContentRecoveryRequired: true,
+        ...(evidence === "selection" && { marketplace: { contentSelections: { "provider:fixture-router": null } } }),
+      });
+      await skippedDefault();
+      if (evidence === "payload") await retainProvider(packages(), "fixture-router");
+      if (evidence === "unnamed payload") await retainProvider(packages(), "Invalid Name");
+      if (evidence === "unknown file") await writeAuthorityFileAtomicAtPath(join(packages(), "notes.json"), "{}");
+      if (evidence === "identity") expect(updateRecoveryIdentities(join(packages(), "ledger.json"), { add: ["provider:fixture-router"] })?.size).toBe(1);
+      // Retained evidence holds the whole selection; a named identity is withheld on its own. A nameable key stays in the marker.
+      const keyed = evidence === "payload" || evidence === "identity" || evidence === "selection";
+      const held = (settings: SettingsService) => !keyed || evidence === "payload"
+        ? expect(settings.getSavedMarketplaceContentSelection()).toMatchObject({ status: "unavailable", retainedPayload: true })
+        : expect(settings.getSavedMarketplaceContentSelection()).toMatchObject({ repair: new Map([["provider:fixture-router", null]]) });
+      const settings = new SettingsService(options());
+      held(settings);
+      await settings.patch({ features: { onboardingCompleted: false } });
+      expect(persistedMarker()).toEqual(keyed ? { "provider:fixture-router": null } : true);
+      held(new SettingsService(options()));
+    }));
   });
 
   it.each(["missing", "legacy seal", "unselected revision"] as const)("preserves source history with a %s ledger", async (authority) => {

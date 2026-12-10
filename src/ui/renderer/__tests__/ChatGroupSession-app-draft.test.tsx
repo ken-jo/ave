@@ -6,7 +6,6 @@ import { renderApp } from "../../../../test/renderer/render-app.js";
 import { TEST_IDS, testIdSelector } from "../../../shared/test-ids.js";
 import { MAIN_CHAT_GROUP_ID } from "../../../contract/app-contract.js";
 import { ChatGroupSessionRegistry } from "../components/chat-group-session-registry.js";
-import { takeComposerDraft } from "../state/composer-draft-store.js";
 import { t } from "../../../i18n/runtime.js";
 
 function suggestion(text: string, serverId = "fixture") {
@@ -79,7 +78,7 @@ describe("conversation app draft suggestions", () => {
     expect(container.querySelector('[data-testid="app-draft-banner"]')).toBeNull();
   });
 
-  it("parks the previous conversation draft before opening a new app-authored draft", async () => {
+  it("refuses a tile-targeted opening with unsent input and preserves app provenance in an eligible tile", async () => {
     const published = vi.spyOn(ChatGroupSessionRegistry.prototype, "publish");
     const { container, api } = await renderApp({ hasApiKey: true,
       currentSession: "previous", history: { sessionId: "previous", messages: [{ index: 0, role: "user", content: "Earlier turn" }] },
@@ -89,9 +88,15 @@ describe("conversation app draft suggestions", () => {
     fireEvent.change(textarea, { target: { value: "Keep previous draft" } });
     api.chatGetHistory.mockResolvedValue({ sessionId: "next", messages: [] });
     const handle = published.mock.calls.filter(([group]) => group === MAIN_CHAT_GROUP_ID).at(-1)![1];
-    await act(async () => { await handle.startNewChat(undefined, { draft: "New app draft", appSource: "app:fixture" }); });
+    const opening = { draft: "New app draft", appSource: "app:fixture" };
+    await act(async () => { await expect(handle.startNewChat(undefined, opening)).resolves.toBe(false); });
+    expect(textarea).toHaveValue("Keep previous draft");
+    expect(api.chatNew).not.toHaveBeenCalled();
+    fireEvent.change(textarea, { target: { value: "" } });
+    await act(async () => { await expect(handle.startNewChat(undefined, opening)).resolves.toBe(true); });
     await waitFor(() => expect(textarea.value).toBe("New app draft"));
-    expect(takeComposerDraft("previous")).toEqual({ text: "Keep previous draft" });
+    await act(async () => { fireEvent.keyDown(textarea, { key: "Enter", code: "Enter" }); });
+    expect(api.chatSend.mock.lastCall?.[0]).toContain('<app-message source="app:fixture">');
     expect(container.querySelector('[data-testid="app-draft-banner"]')).toBeNull();
   });
 });

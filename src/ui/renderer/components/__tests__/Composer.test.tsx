@@ -33,7 +33,7 @@ const STABLE_SELECT_PLUGIN = () => {};
 const SURFACES: ComposerSurface[] = ["main", "side"];
 let harnessSurface: ComposerSurface = "main";
 
-const mockSave = vi.fn(async () => ({
+const SAVED_CLIPBOARD_IMAGE = {
   ok: true,
   path: "/tmp/ave-clip-1.png",
   width: 100,
@@ -41,7 +41,8 @@ const mockSave = vi.fn(async () => ({
   bytes: 1024,
   mimeType: "image/png",
   dataUrl: "data:image/png;base64,xxx",
-}));
+};
+const mockSave = vi.fn(async () => SAVED_CLIPBOARD_IMAGE);
 
 function Harness({
   initialText = "",
@@ -353,6 +354,29 @@ describe.each(SURFACES)("Composer [%s]", (surface) => {
     });
     expect(textarea.value).toBe("");
     expect(screen.queryByTestId("attachment-chip")).toBeNull();
+  });
+
+  it("inserts a saved clipboard image at the current caret without losing newly typed text", async () => {
+    let resolveSave!: (value: Awaited<ReturnType<typeof mockSave>>) => void;
+    const pendingSave = new Promise<Awaited<ReturnType<typeof mockSave>>>((resolve) => {
+      resolveSave = resolve;
+    });
+    mockSave.mockClear();
+    mockSave.mockImplementationOnce(() => pendingSave);
+    render(<Harness imagesEnabled />);
+    const textarea = screen.getByTestId<HTMLTextAreaElement>(TEST_IDS.composerTextarea);
+
+    fireEvent.paste(
+      textarea,
+      { clipboardData: imageClipboardData(new File(["image"], "clip.png", { type: "image/png" })) },
+    );
+    await waitFor(() => expect(mockSave).toHaveBeenCalledOnce());
+    fireEvent.change(textarea, { target: { value: "Keep this draft" } });
+    textarea.setSelectionRange(5, 5);
+    await act(async () => { resolveSave(SAVED_CLIPBOARD_IMAGE); });
+
+    expect(textarea).toHaveValue("Keep [Image #1] this draft");
+    expect(screen.getByTestId("attachment-chip")).toBeInTheDocument();
   });
 
   it("releases a saved clipboard image when the runtime rejects it before async commit", async () => {

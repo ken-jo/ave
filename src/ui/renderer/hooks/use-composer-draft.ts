@@ -40,21 +40,26 @@ export function useComposerDraft() {
 }
 
 /** A new chat's opening text, followed by any unsent text that came along with it, so neither is lost. */
-function withOpeningText(opening: string, carried: string): string {
-  return carried.trim() ? `${opening}${carried}` : opening;
-}
+type ComposerDraftOpening = { sessionId: string; text: string; appSource?: string };
 
 /** Keep text with its session and reclaim attachments when the active composer leaves it. */
-export function useSessionComposerDraft(sessionId: string, ownerToken?: symbol) {
+export function useSessionComposerDraft(sessionId: string, ownerToken?: symbol, initialOpening?: ComposerDraftOpening) {
   const composer = useComposerDraft();
   const { draftRef: composerDraftRef, setDraft: setComposerDraft, setQuestion, stageAppMessage } = composer;
-  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [attachments, updateAttachments] = useState<Attachment[]>([]);
+  const attachmentsRef = useRef(attachments);
+  const setAttachments: Dispatch<SetStateAction<Attachment[]>> = useCallback((update) => {
+    const next = typeof update === "function" ? update(attachmentsRef.current) : update;
+    if (next === attachmentsRef.current) return;
+    attachmentsRef.current = next;
+    updateAttachments(next);
+  }, []);
   const draftOwnerRef = useRef<{ sessionId: string; token?: symbol } | null>(null);
   // Set by a new chat started from a conversation with no entries (the composer's project selector does this): that
   // conversation is being replaced, not left, so its text belongs to the one that replaces it.
   const draftCarryFromRef = useRef<string | null>(null);
   // Text a new chat opens with (startNewChat's `opening.draft`), waiting for the tile to switch to that conversation.
-  const newChatDraftRef = useRef<{ sessionId: string; text: string; appSource?: string } | null>(null);
+  const newChatDraftRef = useRef<ComposerDraftOpening | null>(initialOpening ?? null);
   useLayoutEffect(() => {
     const restoreDraft = () => {
       const draft = takeComposerDraft(sessionId);
@@ -85,7 +90,7 @@ export function useSessionComposerDraft(sessionId: string, ownerToken?: symbol) 
         setQuestion(opening.text);
       } else {
         // Text typed into the conversation being replaced arrives with it, as on the ordinary path, after the opening text.
-        setQuestion(withOpeningText(opening.text, composerDraftRef.current.text));
+        setQuestion(opening.text + composerDraftRef.current.text);
       }
       return;
     }
@@ -99,12 +104,12 @@ export function useSessionComposerDraft(sessionId: string, ownerToken?: symbol) 
     }
     if (previous) parkComposerDraft(previous, composerDraftRef.current.text, composerDraftRef.current.appSource, composerDraftRef.current.pendingAppDrafts);
     restoreDraft();
-  }, [sessionId, ownerToken, composerDraftRef, setComposerDraft, setQuestion, stageAppMessage]);
+  }, [sessionId, ownerToken, composerDraftRef, setAttachments, setComposerDraft, setQuestion, stageAppMessage]);
   useEffect(() => () => {
     const owner = draftOwnerRef.current;
     if (owner) parkComposerDraft(owner.sessionId, composerDraftRef.current.text, composerDraftRef.current.appSource, composerDraftRef.current.pendingAppDrafts);
     draftOwnerRef.current = null;
   }, [composerDraftRef]);
 
-  return { ...composer, attachments, setAttachments, draftCarryFromRef, newChatDraftRef };
+  return { ...composer, attachments, attachmentsRef, setAttachments, draftCarryFromRef, newChatDraftRef };
 }

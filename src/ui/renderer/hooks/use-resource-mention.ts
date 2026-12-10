@@ -1,3 +1,4 @@
+import { stageWithoutSession, type TrackAttachmentStaging } from "./use-attachment-picker.js";
 /** Resource acceptance attaches server-authored content instead of composer text. Use host-projected catalogs; templates
  * open a required-field dialog and main expands the URI. */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -62,6 +63,8 @@ export interface ResourceMentionItem {
 }
 
 export interface UseResourceMentionArgs {
+  isAttachmentLocked?: () => boolean;
+  trackStaging?: TrackAttachmentStaging;
   text: string;
   caret: number;
   enabled: boolean;
@@ -153,6 +156,8 @@ function basenameOf(p: string): string {
 }
 
 export function useResourceMention({
+  isAttachmentLocked,
+  trackStaging = stageWithoutSession,
   text,
   caret,
   enabled,
@@ -380,9 +385,10 @@ export function useResourceMention({
       return;
     }
     attachingRef.current = true;
-    void (async () => {
+    void trackStaging(async (canCommit) => {
       try {
         const result = await read();
+        if (!canCommit()) return;
         if (!result.ok) {
           // Use the shared IPC error table so actionable refusals such as rate-limited retain their distinct meaning.
           const mapped = resolveIpcErrorKey(result.error);
@@ -412,10 +418,11 @@ export function useResourceMention({
       } finally {
         attachingRef.current = false;
       }
-    })();
-  }, [allocateN, onAttach, onError, t]);
+    });
+  }, [allocateN, onAttach, onError, t, trackStaging]);
 
   const accept = useCallback((index?: number) => {
+    if (isAttachmentLocked?.()) return;
     // Guarded per KIND, not on `attachResource` for both. A surface exposing only one of
     // the two channels would otherwise make the other kind's rows silently inert — the
     // menu accepts the keypress and nothing happens, which reads as a broken app rather
@@ -500,11 +507,12 @@ export function useResourceMention({
       { serverId: item.serverId, label: item.label, uri, range, mentionToken },
       () => attachResource(item.serverId, uri),
     );
-  }, [trigger, triggerKey, items, activeIndex, mcp, resourceCount, chipCount, allocateN, onAttachFile, onError, runAttach, t, text]);
+  }, [trigger, triggerKey, items, activeIndex, isAttachmentLocked, mcp, resourceCount, chipCount, allocateN, onAttachFile, onError, runAttach, t, text]);
 
   const cancelTemplate = useCallback(() => setPendingTemplate(null), []);
 
   const submitTemplate = useCallback((values: Record<string, string>) => {
+    if (isAttachmentLocked?.()) return;
     const pending = pendingTemplate;
     const attachTemplate = mcp?.attachResourceTemplate;
     if (!pending || !attachTemplate) return;
@@ -527,7 +535,7 @@ export function useResourceMention({
       },
       () => attachTemplate(pending.serverId, pending.uriTemplate, values),
     );
-  }, [mcp, onError, pendingTemplate, resourceCount, runAttach, t]);
+  }, [isAttachmentLocked, mcp, onError, pendingTemplate, resourceCount, runAttach, t]);
 
   return {
     open,
