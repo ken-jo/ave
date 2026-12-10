@@ -8,6 +8,7 @@ import { mintHostDecisionProof } from "../workflow-template-decision.js";
 import { WorkflowTemplateStore } from "../workflow-template-store.js";
 import { canonicalTemplateGraph, graphHashOf } from "../../work-board/template-graph.js";
 import type { StageEnvelope, WorkflowTemplateDraftInput } from "../../shared/workflow-template-types.js";
+import { STAGE_REPORT_FAILURE_TOOL } from "../../shared/workflow-template-types.js";
 const envelope = (): StageEnvelope => ({ tools: ["read_file"], writePaths: [], readRoots: [], network: [], commands: [], mcpReadOnlyTools: [], mcpGenerationTools: [], pluginGenerationTools: [], outputs: [], budget: { rounds: 5, minutes: 10, costUsd: 1 } });
 const input = (): WorkflowTemplateDraftInput => ({ name: "Daily report", scope: { kind: "all" }, stages: [{ id: "research", name: "Research", goal: "Gather sources", inputs: [], toolScope: "read", allowSubAgents: false, gate: { type: "human" }, envelope: envelope(), requestedOutputs: [] }], edges: [], setupCommands: [] });
 const actor = { who: "user", origin: "local-desktop" } as const;
@@ -68,7 +69,7 @@ it("keeps attachment creation out of every routine write path", async () => {
 
 it("uses empty network and declared tool defaults and explicit write/output defaults", () => {
   const a = input(); a.stages[0].envelope = { budget: { rounds: 1, minutes: 1, costUsd: 0 } } as StageEnvelope;
-  expect(canonicalTemplateGraph(a).stages[0].envelope).toEqual({ tools: [], writePaths: ["**"], readRoots: [], network: [], commands: [], mcpReadOnlyTools: [], mcpGenerationTools: [], pluginGenerationTools: [], outputs: ["branch"], budget: { rounds: 1, minutes: 1, costUsd: 0 } });
+  expect(canonicalTemplateGraph(a).stages[0].envelope).toEqual({ tools: [STAGE_REPORT_FAILURE_TOOL], writePaths: ["**"], readRoots: [], network: [], commands: [], mcpReadOnlyTools: [], mcpGenerationTools: [], pluginGenerationTools: [], outputs: ["branch"], budget: { rounds: 1, minutes: 1, costUsd: 0 } });
 });
 it.each([0, -1, 65536, 1.5, "443"])("rejects invalid domain port %s", port => { const a = input(); requiredValue(a.stages[0].envelope).network = [{ host: "example.com", port } as never]; expect(() => graphHashOf(a)).toThrow(); });
 it("requires a data disclosure flag and a bounded budget on generation declarations", () => {

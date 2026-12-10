@@ -142,6 +142,8 @@ export interface WorkItemResolved extends WorkItem {
   /** Where the row's template run stands, told by the host from the run file and its own state. resuming: a restart left the run and
    * the host has not taken it over yet. Never persisted; a value a board row carries is dropped. */
   templateRunState?: "running" | "awaiting_review" | "awaiting_retry" | "attempts_exhausted" | "resuming";
+  /** The current run's stage that ended as a reported failure, with the model's masked reason, for the board row. Never persisted. */
+  reportedFailure?: { stageId: string; what: string };
   /** Host-issued snapshot revision for conditional lifecycle mutations; never persisted. */
   mutationRevision?: string;
   status_resolved: WorkItemStatusResolved;

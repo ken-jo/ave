@@ -1,7 +1,7 @@
 import { isRecord } from "../shared/is-record.js";
 import { canonicalWorkflowJson } from "../shared/workflow-template-output.js";
 import { isWorktreeSeedFailure } from "../shared/worktree-seed-failure.js";
-import { GIT_LFS_SCAN_WARNING, ISOLATION_UNPROVEN_REASONS, MAX_STAGE_TOOLCHAIN_ROOTS, STAGE_TOOL_CALLS_REFUSED, WORKSPACE_REFUSALS, type IsolationUnproven, type WorkflowRunRecord } from "../shared/workflow-template-types.js";
+import { GIT_LFS_SCAN_WARNING, ISOLATION_UNPROVEN_REASONS, MAX_STAGE_TOOLCHAIN_ROOTS, STAGE_REPORT_EVIDENCE_MAX, STAGE_REPORT_WHAT_MAX, STAGE_TOOL_CALLS_REFUSED, WORKSPACE_REFUSALS, type IsolationUnproven, type WorkflowRunRecord } from "../shared/workflow-template-types.js";
 import { hasTemplateKeys, parseRequestedOutputDecl, isGraphHash, isStageId, isTemplateId, isTemplateVersion, isWorkspaceGlob, requireTemplate, WorkflowTemplateError } from "./template-graph.js";
 import { MAX_LANE_DENIALS_PER_STAGE } from "./workflow/run-budget.js";
 const STAGE_STATUSES = ["waiting", "running", "awaiting_gate", "passed", "failed", "cancelled", "rejected"];
@@ -58,7 +58,11 @@ function validStage(value: unknown): boolean {
   for (const key of ["startedAt", "endedAt", "childSessionId", "output"]) if (value[key] !== undefined && typeof value[key] !== "string") return false;
   if (typeof value.output === "string" && value.output.length > 48_000) throw new WorkflowTemplateError("invalid-template-run", "Stage output exceeds 48000 characters");
   if (!optional(value, "resultHash", isGraphHash) || "outputHash" in value) return false;
-  if (!optional(value, "failure", v => ["error", "gate", "interrupted", "denied-tool", "workspace-lost", "workspace-revoked", "budget", "seed"].includes(v as string))
+  // A reported failure carries the model's reason, and only a reported failure does.
+  if ((value.failure === "reported") !== (value.reportedFailure !== undefined) || (value.reportedFailure !== undefined && value.status !== "failed")
+    || !optional(value, "reportedFailure", v => hasTemplateKeys(v, ["what", "evidence"]) && text(v.what, STAGE_REPORT_WHAT_MAX)
+      && optional(v, "evidence", evidence => text(evidence, STAGE_REPORT_EVIDENCE_MAX)))) return false;
+  if (!optional(value, "failure", v => ["error", "gate", "interrupted", "denied-tool", "workspace-lost", "workspace-revoked", "budget", "seed", "reported"].includes(v as string))
     || !optional(value, "failureReason", v => value.status === "failed" && (
       (v === STAGE_TOOL_CALLS_REFUSED && value.failure === "error")
       || WORKSPACE_REFUSALS.some(code => v === `reasonCodes.${code}` && value.failure === (code.startsWith("seed") ? "seed" : "error"))))

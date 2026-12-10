@@ -18,6 +18,7 @@ import { MemoryCaptureService } from "../memory/memory-capture-service.js";
 import { execTurnRequested } from "../main/exec-mode.js";
 import { ToolRegistry } from "../tools/registry.js";
 import { createFileTools } from "../tools/file-tools.js";
+import { createStageReportFailureTool } from "../tools/stage-report-failure.js";
 import { createReadToolResultChunkTool } from "../tools/tool-result-chunk.js";
 import { createMemoryWriteTool } from "../tools/memory-write.js";
 import { createMemoryRecallTools } from "../tools/memory-recall.js";
@@ -182,6 +183,8 @@ export async function bootstrapCoreServices(mainWindow: MainWindow | null, host:
   toolRegistry.register(new BashTool());
   toolRegistry.register(new PowerShellTool());
   toolRegistry.register(createReadToolResultChunkTool());
+  // Hidden and refusing here; an unattended stage gets its own bound, visible copy (see SubAgentRunner.buildChildDeps).
+  toolRegistry.register(createStageReportFailureTool());
   for (const tool of createFileTools()) {
     toolRegistry.register(tool);
   }

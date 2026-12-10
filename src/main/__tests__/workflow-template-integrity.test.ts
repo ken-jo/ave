@@ -9,6 +9,7 @@ import { resultHashOf } from "../../shared/workflow-template-output.js";
 import { graphHashOf } from "../../work-board/template-graph.js";
 import { assertWorkflowRunRecord } from "../../work-board/template-run-fields.js";
 import type { WorkflowTemplateDraftInput, WorkflowTemplateRecord } from "../../shared/workflow-template-types.js";
+import { STAGE_REPORT_FAILURE_TOOL } from "../../shared/workflow-template-types.js";
 const graph = (): WorkflowTemplateDraftInput => ({ name: "Read", scope: { kind: "all" }, stages: [{ id: "a", name: "A", goal: "Read", inputs: [], toolScope: "read", allowSubAgents: false, gate: { type: "human" } }], edges: [] });
 const actor = { who: "user", origin: "local-desktop" } as const;
 function shown(record: WorkflowTemplateRecord) {
@@ -76,7 +77,7 @@ it.each(["generate", "fetch"] as const)("accepts declared %s tools with an expli
   const store = new WorkflowTemplateStore(join(dir, "templates.json")); const input = graph(); input.stages[0].toolScope = "all";
   input.stages[0].envelope = { tools: [], writePaths: [], readRoots: [], network: [], commands: [], mcpReadOnlyTools: [], mcpGenerationTools: [{ name: "media.render", effect, dataSent: true }], pluginGenerationTools: [{ name: "sources.lookup", effect, dataSent: false }], outputs: [], budget: { rounds: 1, minutes: 1, costUsd: 0 } };
   const draft = await store.draft(null, input);
-  expect(await store.confirmDraft(draft.template.id, shown(draft), actor, unknownToolEffects).then(({ version }) => version)).toMatchObject({ stages: [{ envelope: input.stages[0].envelope }] });
+  expect(await store.confirmDraft(draft.template.id, shown(draft), actor, unknownToolEffects).then(({ version }) => version)).toMatchObject({ stages: [{ envelope: { ...input.stages[0].envelope, tools: [STAGE_REPORT_FAILURE_TOOL] } }] });
 });
 
 it("persists the stage result hash in the run record", async () => {

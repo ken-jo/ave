@@ -16,6 +16,8 @@ import { openFeatureNamespace } from "../../main/storage/feature-namespace.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { createDynamicTool } from "../../tools/base.js";
 import { createReadToolResultChunkTool } from "../../tools/tool-result-chunk.js";
+import { createStageReportFailureTool } from "../../tools/stage-report-failure.js";
+import { STAGE_REPORT_FAILURE_TOOL } from "../../shared/workflow-template-types.js";
 import { OpenDocumentTool, ReadDocumentTool, ReadFileTool, WriteFileTool } from "../../tools/file-tools.js";
 import { sessionAuthorityWithheld } from "../../shared/turn-extension-policy.js";
 import { BROWSER_TOOL } from "../../shared/browser-tools.js";
@@ -3849,4 +3851,69 @@ it("advertises only safe declared tools from a scheduled stage envelope", async 
     refreshProviderSpy.mockRestore();
     await cleanupTmpDir(dir);
   }
+});
+
+describe("SubAgentRunner — host run-failure report tool", () => {
+  const reportEnvelope: UnattendedStageEntry["envelope"] = {
+    tools: ["read_file", STAGE_REPORT_FAILURE_TOOL], readRoots: [], writePaths: [], commands: [], network: [],
+    mcpReadOnlyTools: [], mcpGenerationTools: [], pluginGenerationTools: [], outputs: [], budget: { rounds: 4, minutes: 5, costUsd: 0 },
+  };
+  async function runReportScript(options: { unattended: boolean; readOnly: boolean }) {
+    const dir = mkdtempSync(join(tmpdir(), "ave-stage-report-"));
+    const registry = new ToolRegistry();
+    registry.register(new ReadFileTool());
+    registry.register(createStageReportFailureTool());
+    const permissionManager = new PermissionManager(join(dir, "permissions.json"));
+    permissionManager.setUnattendedToolEffectResolver(createToolEffectResolver(registry));
+    const reports: unknown[] = [];
+    const stageTool = createStageReportFailureTool(failure => { reports.push(failure); return true; });
+    const provider = new ScriptedProvider([
+      [{ type: "tool_call", id: "report", name: STAGE_REPORT_FAILURE_TOOL, input: { what: "input.txt is missing", evidence: "read_file: not found" } },
+        { type: "message_complete", stopReason: "tool_use" }],
+      ...endTurnScript("Stopped"),
+    ]);
+    const runner = new SubAgentRunner({
+      parentDeps: buildLoopDeps(registry, { permissionManager }), toolRegistry: registry, subAgentMemoryManager: fakeSubAgentMemoryManager(),
+    });
+    const { hasProviderSpy, refreshProviderSpy } = patchLoopProvider(provider);
+    let sessionId: string | undefined;
+    try {
+      const result = await runner.spawn({
+        title: "Scheduled report", instructions: "Read report input",
+        toolScope: options.readOnly ? exactToolScope(["read_file"]) : PARENT_ALL_TOOL_SCOPE,
+        projectRoot: dir, originSessionId: workBoardOriginSessionId(97), stageFailureTool: stageTool,
+        ...(options.unattended ? { unattendedStage: { runKey: "report-run", stageId: "report" } } : {}),
+      }, {
+        onLinked: ({ childSessionId }) => {
+          sessionId = childSessionId;
+          if (!options.unattended) return;
+          registerUnattendedStage(childSessionId, {
+            runKey: "report-run", stageId: "report", workspaceRoot: dir, envelope: reportEnvelope,
+            ...(options.readOnly ? { readOnly: true, isolation: { proven: false } } : { isolation: { proven: true } }),
+          });
+        },
+      });
+      return { result, reports, provider };
+    } finally {
+      if (sessionId) endUnattendedStage(sessionId);
+      hasProviderSpy.mockRestore();
+      refreshProviderSpy.mockRestore();
+      await cleanupTmpDir(dir);
+    }
+  }
+
+  it.each([{ readOnly: true }, { readOnly: false }])("an unattended stage sees and can call it (readOnly=$readOnly)", async ({ readOnly }) => {
+    const { reports, provider } = await runReportScript({ unattended: true, readOnly });
+    expect(provider.observedToolNames[0]).toContain(STAGE_REPORT_FAILURE_TOOL);
+    expect(reports).toEqual([{ what: "input.txt is missing", evidence: "read_file: not found" }]);
+  });
+
+  it("an attended stage or chat child never gets it, even when a copy is offered", async () => {
+    const { reports, provider } = await runReportScript({ unattended: false, readOnly: false });
+    expect(provider.observedToolNames[0]).not.toContain(STAGE_REPORT_FAILURE_TOOL);
+    expect(reports).toEqual([]);
+    expect(provider.observedMessages[1]).toContainEqual(expect.objectContaining({
+      role: "tool_result", toolUseId: "report", content: t("be_executor.toolNotFound", { name: STAGE_REPORT_FAILURE_TOOL }), isError: true,
+    }));
+  });
 });

@@ -89,6 +89,15 @@ export interface WorkflowTemplateDraftInput extends TemplateGraph {
   basedOn?: number;
 }
 export const STAGE_REQUEST_OUTPUT_TOOL = "stage_request_output";
+/** The host's run-failure report tool (permission tree, "Unattended lane"): the host adds it to every stage envelope, and an
+ * unattended stage may call it to end its own stage as a reported failure with the model's reason. Matched by identity only. */
+export const STAGE_REPORT_FAILURE_TOOL = "stage_report_failure";
+export const STAGE_REPORT_WHAT_MAX = 500;
+export const STAGE_REPORT_EVIDENCE_MAX = 2000;
+export interface StageReportedFailure { what: string; evidence?: string }
+export function isStageReportFailureTool(tool: { readonly source: string; readonly name: string }): boolean {
+  return tool.source === "builtin" && tool.name === STAGE_REPORT_FAILURE_TOOL;
+}
 export const WORKFLOW_TEMPLATE_PROPOSE_TOOL = "workflow_template_propose";
 
 /** An in-memory draft that can be saved only through template confirmation. */
@@ -144,7 +153,9 @@ export interface WorkItemStageRun {
   stageId: string;
   attempt: number;
   status: "waiting" | "running" | "awaiting_gate" | "passed" | "failed" | "cancelled" | "rejected";
-  failure?: "error" | "gate" | "interrupted" | "denied-tool" | "workspace-lost" | "workspace-revoked" | "budget" | "seed";
+  failure?: "error" | "gate" | "interrupted" | "denied-tool" | "workspace-lost" | "workspace-revoked" | "budget" | "seed" | "reported";
+  /** Present only with `failure: "reported"`: what the stage model said is broken, masked and capped by the host. */
+  reportedFailure?: StageReportedFailure;
   failureReason?: typeof STAGE_TOOL_CALLS_REFUSED | `reasonCodes.${WorkspaceRefusal}`;
   taint?: "file-content" | "agent-message";
   workspace?: StageWorkspace & { sealCommit?: string; manifest?: OutputFile[] };

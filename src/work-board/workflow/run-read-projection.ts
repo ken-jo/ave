@@ -21,6 +21,7 @@ export const maskWorkflowText = (value: string): string => redactHomePathsInText
 export function withoutWorkflowProjection<T extends WorkItemResolved>(item: T): T {
   const clean = { ...item };
   delete clean.templateRunState;
+  delete clean.reportedFailure;
   delete clean.runPin;
   delete clean.workflowRunPins;
   delete clean.scheduledRunIds;
@@ -146,6 +147,10 @@ export function projectWorkflowRun(
         })) }),
         ...(stage.blocked && { blocked: { ...stage.blocked } }),
         ...(stage.failureReason !== undefined && { failureReason: stage.failureReason }),
+        ...(stage.reportedFailure && { reportedFailure: {
+          what: maskWorkflowText(stage.reportedFailure.what),
+          ...(stage.reportedFailure.evidence !== undefined && { evidence: maskWorkflowText(stage.reportedFailure.evidence) }),
+        } }),
         ...(stage.workspace?.gitLfsScanWarning && { gitLfsScanWarning: stage.workspace.gitLfsScanWarning }),
         ...(stage.deniedCalls?.length ? { deniedCalls: stage.deniedCalls.map(({ toolName, code }) => ({ toolName: maskWorkflowText(toolName), code })) } : {}),
         ...(output !== undefined && { result: maskWorkflowText(output) }), resultHash, ...sessionFacts?.(stage),

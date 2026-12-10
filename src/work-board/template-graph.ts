@@ -6,7 +6,7 @@ import { withLocalityDecision } from "../shared/local-path-io.js";
 import { isSensitivePath, protectedControlEntryFor } from "../permissions/sensitive-paths.js";
 import { hasOnlyKeys, isPlainRecord, isRecord } from "../shared/is-record.js";
 
-import type { EnvelopeToolRef, UnattendedQualification } from "../shared/workflow-template-types.js";
+import { STAGE_REPORT_FAILURE_TOOL, type EnvelopeToolRef, type UnattendedQualification } from "../shared/workflow-template-types.js";
 import type { ToolEffectResolver } from "../permissions/tool-effect-evidence.js";
 
 export { isStageId };
@@ -95,7 +95,8 @@ function canonicalEnvelope(raw: unknown): StageEnvelope {
   requireTemplate(outputs.every(kind => kind === "branch" || REQUESTED_OUTPUT_KINDS.includes(kind as RequestedOutputKind)));
   const writePaths = stringList(raw.writePaths, ["**"]);
   requireTemplate(writePaths.every(isWorkspaceGlob));
-  return { tools: stringList(raw.tools), writePaths, readRoots: stringList(raw.readRoots), network: uniqueNetwork, commands: stringList(raw.commands), mcpReadOnlyTools: stringList(raw.mcpReadOnlyTools), mcpGenerationTools: generationTools(raw.mcpGenerationTools), pluginGenerationTools: generationTools(raw.pluginGenerationTools), outputs: outputs as StageEnvelope["outputs"], budget: { rounds: budget.rounds as number, minutes: budget.minutes, costUsd: budget.costUsd } };
+  // The host adds its run-failure report tool to every envelope (permission tree, "Unattended lane"); authors never list it.
+  return { tools: stringList([...stringList(raw.tools), STAGE_REPORT_FAILURE_TOOL]), writePaths, readRoots: stringList(raw.readRoots), network: uniqueNetwork, commands: stringList(raw.commands), mcpReadOnlyTools: stringList(raw.mcpReadOnlyTools), mcpGenerationTools: generationTools(raw.mcpGenerationTools), pluginGenerationTools: generationTools(raw.pluginGenerationTools), outputs: outputs as StageEnvelope["outputs"], budget: { rounds: budget.rounds as number, minutes: budget.minutes, costUsd: budget.costUsd } };
 }
 
 // This route uses host read tools and requires no shell isolation.
@@ -119,6 +120,8 @@ export function qualifyUnattended(graph: TemplateGraph, effects: ToolEffectResol
     for (const [collection, entries] of collections) {
       for (const entry of entries) {
         const name = typeof entry === "string" ? entry : entry.name;
+        // The host's own report tool: its effect is fixed by the host and the lane admits it by identity.
+        if (collection === "tools" && name === STAGE_REPORT_FAILURE_TOOL) continue;
         const evidence = effects?.effectOf({ collection, name });
         if (evidence !== "safe") return {
           ok: false,
@@ -227,7 +230,7 @@ export function validateStageForConfirm(stage: TemplateStage, template: Template
     else throw error;
   }
   if (stage.toolScope === "all" && (template.setupCommands ?? []).some(command => !envelope.commands.some(prefix => command === prefix || command.startsWith(`${prefix} `) || command.startsWith(`${prefix}\t`)))) refusals.push("setup-outside-commands");
-  if (stage.toolScope === "read" && (envelope.tools.some(tool => !READ_ENVELOPE_TOOLS.has(tool)) || envelope.mcpGenerationTools.length > 0 || envelope.pluginGenerationTools.length > 0)) refusals.push("tools-broader-than-scope");
+  if (stage.toolScope === "read" && (envelope.tools.some(tool => !READ_ENVELOPE_TOOLS.has(tool) && tool !== STAGE_REPORT_FAILURE_TOOL) || envelope.mcpGenerationTools.length > 0 || envelope.pluginGenerationTools.length > 0)) refusals.push("tools-broader-than-scope");
   if (envelope.tools.some(tool => ["host_shell", "host_bash", "host_powershell"].includes(tool))) refusals.push("host-shell");
   if (envelope.tools.some(tool => tool.startsWith("browser_") || tool.startsWith("terminal_"))) refusals.push("user-owned-surface");
   return withLocalityDecision(() => {

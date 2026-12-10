@@ -58,6 +58,7 @@ export const BUILTIN_APPROVAL_ACTIONS = {
   agent_guide: { title: "toolApprovalDialog.guideAgentActionTitle", kind: "fields", fields: ["childSessionId"], context: "toolApprovalDialog.actionContext_conversation" },
   agent_list: { title: "toolApprovalDialog.listAgentsActionTitle", kind: "fields", fields: ["status"], context: "toolApprovalDialog.actionContext_conversation" },
   agent_send: { title: "toolApprovalDialog.sendAgentActionTitle", kind: "fields", fields: ["to"], context: "toolApprovalDialog.actionContext_conversation" },
+  stage_report_failure: { title: "toolApprovalDialog.reportStageFailureActionTitle", kind: "fields", fields: ["what"], context: "toolApprovalDialog.actionContext_conversation" },
   terminal_read: { title: "toolApprovalDialog.readTerminalActionTitle", kind: "fields", fields: ["terminalSessionId","tabId","blockId"], context: "toolApprovalDialog.actionContext_conversation" },
   browser_tabs: { title: "toolApprovalDialog.tabsActionTitle", kind: "fields", fields: ["select","scope"], context: "toolApprovalDialog.actionContext_browser" },
   browser_snapshot: { title: "toolApprovalDialog.snapshotActionTitle", kind: "fields", fields: ["tabId"], context: "toolApprovalDialog.actionContext_browser" },

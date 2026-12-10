@@ -2,7 +2,7 @@ import { logPermissionEvent, permissionLogId, permissionLogReasonCode } from "..
 /** Spawn isolated child history with scoped tools, a host-assigned round budget, labeled approval prompts, and streamed status.
  * Only an opted-in workflow stage can expose agent_spawn inside a child loop. */
 import { rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
-import { STAGE_REQUEST_OUTPUT_TOOL } from "../shared/workflow-template-types.js";
+import { isStageReportFailureTool, STAGE_REPORT_FAILURE_TOOL, STAGE_REQUEST_OUTPUT_TOOL } from "../shared/workflow-template-types.js";
 import type { ListSessionsOptions, RestoredSubAgentSession, SessionListEntry } from "../memory/session-repository.js";
 import {
   SUBAGENT_MAX_ROUNDS_DEFAULT,
@@ -232,6 +232,8 @@ export interface SubAgentSpawnInput {
   unattendedStage?: { runKey: string; stageId: string };
   /** Host-only stage intake, scoped to this child and never inherited. */
   stageOutputTool?: Tool;
+  /** Host-only run-failure report tool bound to this stage. Offered only to an unattended stage whose linked envelope lists it. */
+  stageFailureTool?: Tool;
   /** Host-only lifetime and policy binding for descendants of an opted-in stage. */
   stageSubAgents?: { stageName: string; runKey: string; max: number };
 }
@@ -669,6 +671,7 @@ const STAGE_SUB_AGENT_TOOLS = ["agent_spawn", "agent_status", "agent_interrupt"]
 /** Only opted-in stage loops can control their own descendants. */
 const SUB_AGENT_TOOL_BLOCKLIST = new Set<string>([
   STAGE_REQUEST_OUTPUT_TOOL,
+  STAGE_REPORT_FAILURE_TOOL,
   ...STAGE_SUB_AGENT_TOOLS,
   // Parent-only: `agent_guide` addresses the caller's OWN children, and a sub-agent has none. Its execute() already refuses a
   // non-root caller; the blocklist keeps it out of the child's registry so the refusal is never a tool the child can see and try.
@@ -2432,6 +2435,7 @@ export class SubAgentRunner {
     unattendedEnvelope?: StageEnvelope;
     unattendedReadOnly?: boolean;
     stageOutputTool?: Tool;
+    stageFailureTool?: Tool;
     stageSpawnEnabled?: boolean;
     parentStage?: { registry: ToolRegistry; activePluginIds: ReadonlySet<string> };
   }): {
@@ -2478,6 +2482,11 @@ export class SubAgentRunner {
     const recoveryTool = createReadToolResultChunkTool();
     if (args.parentStage === undefined && scopedRegistry.size > 0 && !scopedRegistry.findByName(recoveryTool.name)
       && allowedByLane(recoveryTool)) scopedRegistry.register(recoveryTool);
+    // The tree's named exception: an unattended stage may report its task as broken. Only the stage's own bound copy is offered,
+    // and only when the linked envelope lists it; the main-registry entry stays hidden and refusing.
+    const failureTool = args.stageFailureTool;
+    if (failureTool && args.unattendedStage && args.parentStage === undefined && envelope?.tools.includes(failureTool.name)
+      && isStageReportFailureTool(failureTool)) scopedRegistry.register({ ...failureTool, modelVisible: true });
     if (exposeAgentSend) {
       const agentSend = this.deps.toolRegistry.findByName("agent_send");
       if (agentSend) scopedRegistry.register({ ...agentSend, modelVisible: true });
@@ -2912,6 +2921,7 @@ export class SubAgentRunner {
           unattendedEnvelope: linkedLane && (linkedLane.readOnly || linkedLane.isolation.proven) ? linkedLane.envelope : undefined,
           unattendedReadOnly: linkedLane?.readOnly,
           stageOutputTool: input.stageOutputTool,
+          stageFailureTool: input.stageFailureTool,
           stageSpawnEnabled: stageAuthority !== undefined,
           ...(stageParent ? { parentStage: { registry: stageParent.stage.child.deps.toolRegistry, activePluginIds: stageParent.activePluginIds } } : {}),
           approvalProvenance: stageParent ? null : buildSubAgentApprovalProvenance({

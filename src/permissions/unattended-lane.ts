@@ -2,7 +2,7 @@ import { isAbsolute, relative, resolve, sep } from "node:path";
 import { globMatch } from "../lib/glob-matcher.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
 import { relativeNativePath, tryNativeRealpath } from "../shared/shell-filesystem-path.js";
-import type { StageGenerationTool } from "../shared/workflow-template-types.js";
+import { isStageReportFailureTool, type StageGenerationTool } from "../shared/workflow-template-types.js";
 import type { PermissionDecisionRequest, PermissionPipelineDecision } from "./decision-pipeline.js";
 import { decideHeadlessContainedShell, decideHeadlessProjectWrite, isNativeShellRequest } from "./headless-decisions.js";
 import type { UnattendedStageEntry } from "./unattended-lane-registry.js";
@@ -28,6 +28,12 @@ function insideEnvelope(request: PermissionDecisionRequest, entry: UnattendedSta
   const { envelope, workspaceRoot } = entry;
   const { source, name, kind } = request.tool;
   const connection = request.unattendedNetwork;
+  // The tree's one named exception (Unattended lane): the host run-failure report tool, on both routes, matched by identity. It
+  // still needs its envelope entry and safe evidence, and it names no path and opens no connection.
+  if (isStageReportFailureTool(request.tool)) {
+    return envelope.tools.includes(name) && request.unattendedEffect === "safe" && connection === undefined && !request.paths?.length
+      ? { inside: true } : { inside: false, why: "The report tool takes no path or connection and must be in the envelope." };
+  }
   if (entry.readOnly && (source !== "builtin" || kind !== "read" || connection !== undefined
       || request.paths?.some(path => path.effect === "write"))) {
     return { inside: false, why: "The stage permits only local reads." };

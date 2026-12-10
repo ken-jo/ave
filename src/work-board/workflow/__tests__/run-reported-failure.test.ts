@@ -1,0 +1,81 @@
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { expect, it } from "vitest";
+import { STAGE_REPORT_FAILURE_TOOL } from "../../../shared/workflow-template-types.js";
+import { autoStageOf, emptyStageEnvelope, stageOf } from "./stage-fixtures.js";
+import { stageRunHarness } from "./stage-run-harness.js";
+
+const secretPath = join(homedir(), "private", "notes.txt");
+
+it("ends a scheduled stage as a reported failure, shows the reason on the row and raises the retry notice", async () => {
+  // The fake child stays live when interrupted, so the test can end its turn normally after the report.
+  const h = await stageRunHarness({ observeRunWork: true, interruptChild: () => undefined });
+  await h.runThenEnd(async () => {
+    const version = await h.confirm([autoStageOf("a", { envelope: emptyStageEnvelope() })]);
+    expect(version.stages[0].envelope?.tools).toContain(STAGE_REPORT_FAILURE_TOOL);
+    const { source } = await h.attach(version);
+    if (source.kind !== "schedule-attachment") throw new Error("Expected a schedule source");
+    const started = await h.engine.startScheduledTemplate(source, "Scheduled work");
+    if (!started.ok) throw new Error(started.code);
+    const id = started.itemId;
+    const [child] = await h.untilLive(1, id);
+    const tool = child.input.stageFailureTool;
+    expect(tool?.name).toBe(STAGE_REPORT_FAILURE_TOOL);
+    expect(tool?.modelVisible).toBe(true);
+    const recorded = await tool?.execute({ what: `The input ${secretPath} is missing`, evidence: "read_file said not found" }, {} as never);
+    expect(recorded).toMatchObject({ isError: false });
+    // A second report in the same attempt is refused: the stage is already ending.
+    expect(await tool?.execute({ what: "again" }, {} as never)).toMatchObject({ isError: true });
+    // The model ending its turn normally does not turn the report into a pass.
+    child.finish({ ok: true, summary: "done", stopReason: "end_turn" });
+    await h.drainRunWork();
+
+    const stage = await h.stageRun(id, "a");
+    expect(stage).toMatchObject({ status: "failed", failure: "reported", reportedFailure: { evidence: "read_file said not found" } });
+    expect(stage?.reportedFailure?.what).toContain("is missing");
+    expect(stage?.reportedFailure?.what).not.toContain(homedir());
+
+    const item = await h.item(id);
+    if (!item.record) throw new Error("Expected the saved run record");
+    expect(item.record.settled).toBeUndefined();
+    expect(await h.engine.readScheduledOutcome(item.record)).toBe("failed");
+    await expect(started.result).resolves.toMatchObject({ status: "awaiting_approval", reasonCode: "stage-failed" });
+    expect(h.events.filter(event => event.reasonCode === "stage-retry-needed")).toHaveLength(1);
+    const [shown] = await h.engine.projectTemplateRuns([item]);
+    expect(shown).toMatchObject({
+      templateRunState: "awaiting_retry",
+      reportedFailure: { stageId: "a", what: stage?.reportedFailure?.what },
+    });
+
+    // A retry clears the report from the new attempt and from the row.
+    expect(await h.engine.retryStage(id, { runId: item.record.runId, stageId: "a", attempt: 1 })).toEqual({ ok: true });
+    const [retry] = await h.untilLive(1, id);
+    const rerun = await h.stageRun(id, "a");
+    expect(rerun).toMatchObject({ status: "running", attempt: 2 });
+    expect(rerun?.reportedFailure).toBeUndefined();
+    const [running] = await h.engine.projectTemplateRuns([await h.item(id)]);
+    expect(running.reportedFailure).toBeUndefined();
+    h.engine.cancelRun(id);
+    retry.finish();
+    await h.drainRunWork();
+  });
+});
+
+it("does not hand the report tool to an attended stage", async () => {
+  const h = await stageRunHarness({ observeRunWork: true });
+  try {
+    const version = await h.confirm([stageOf("a", { envelope: emptyStageEnvelope() })]);
+    const id = await h.addItem(version);
+    const started = h.start(id, h.local(version));
+    const [child] = await h.untilLive(1, id);
+    expect(child.input.stageFailureTool).toBeUndefined();
+    h.engine.cancelRun(id);
+    child.finish();
+    await started;
+    await h.drainRunWork();
+  } finally {
+    for (const child of h.live()) child.finish();
+    await h.drainRunWork();
+    await h.cleanup();
+  }
+});
