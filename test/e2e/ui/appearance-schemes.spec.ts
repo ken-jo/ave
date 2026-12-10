@@ -32,7 +32,7 @@ test('appearance mode and schemes update painted UI', async ({ app, mainWindow }
     }
   }
   await page.getByTestId('appearance-mode-system').click();
-  await expect(page.locator('[data-scheme-id]')).toHaveCount(12);
+  await expect(page.locator('[data-scheme-id]')).toHaveCount(SCHEMES.length);
 });
 
 test('the dark glass wash follows the live tint and accessibility settings', async ({ app, mainWindow }) => {

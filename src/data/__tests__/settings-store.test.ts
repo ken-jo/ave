@@ -3011,6 +3011,19 @@ describe("SettingsService appearance", () => {
     await vi.waitFor(() => expect(JSON.parse(readFileSync(join(userDataPath, "ave-settings.json"), "utf8")).appearance).toEqual(expected));
     expect(new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath }).get("appearance")).toEqual(expected);
   });
+
+  it.each([
+    ["darkScheme", "solarized-dark", "github-dark"],
+    ["lightScheme", "gruvbox-light", "github-light"],
+  ] as const)("loads a saved %s of the removed %s as %s and writes the default back", async (field, removed, fallback) => {
+    const saved = { ...DEFAULT_APPEARANCE, mode: "dark", darkScheme: "nord", lightScheme: "one-light", language: "ko" };
+    writeFileSync(join(userDataPath, "ave-settings.json"), currentSettingsJson({ appearance: { ...saved, [field]: removed } }));
+    const service = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath });
+    const expected = { ...saved, [field]: fallback };
+    expect(service.get("appearance")).toEqual(expected);
+    await vi.waitFor(() => expect(JSON.parse(readFileSync(join(userDataPath, "ave-settings.json"), "utf8")).appearance).toEqual(expected));
+    expect(new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath }).get("appearance")).toEqual(expected);
+  });
 });
 
 describe("SettingsService system locale detection", () => {
