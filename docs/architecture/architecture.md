@@ -1421,10 +1421,13 @@ after it was sent.
 Recorded schedule runs follow the same rule. Each run enters the request once, in
 recorded order among the transcript rows, as a bounded data row, and stays there
 until compaction covers it; no window drops older runs and no count is rewritten.
-Compaction summarizes the runs recorded before the preserved tail even when no
-transcript row is old enough, which is what bounds a short conversation that
-has collected many runs. A boundary saved while the former rolling window was in
-use keeps its omitted-run cutoff.
+Compaction summarizes every run older than the last compacted row, and bounds
+runs by recency among themselves too: the newest 20 stay verbatim and every
+older run is summarized wherever it sits, also after the last answer or after an
+earlier boundary. Runs left out of the summary to fit its input budget are still
+covered by the boundary, so none returns. Recovery from a context overflow keeps
+no run verbatim. A boundary saved while the former rolling window was in use
+keeps its omitted-run cutoff.
 
 A turn that fails or is stopped keeps what the model has seen. The history notes
 every row a dispatched request carried; a host-injected row of that turn

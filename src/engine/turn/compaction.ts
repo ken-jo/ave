@@ -740,6 +740,8 @@ export async function runPreflightGuard(
         preserveRecentTurns: DEFAULT_PRESERVE_RECENT_TURNS,
         // In-turn preservation counts tool rounds; a user-turn floor would prevent all reduction.
         ...(options?.intraTurn ? { preserveUnit: "tool-rounds" as const } : {}),
+        // Recovery from an overflow keeps no schedule run verbatim, so a conversation held up by runs can still shrink.
+        ...(forceRecover ? { keepRecentScheduleRuns: 0 } : {}),
         compactNum: self.compactNum + 1,
         sessionId,
         preflightTokens: preflight,
