@@ -6,7 +6,7 @@ https://github.com/hebbianai/dure
 Licensed under the Apache License, Version 2.0; see LICENSE-APACHE.
 Palette catalog curated from src/lib/theme/bundledThemes.ts at 4d4fbfd.
 OKLCH conversion, interpolation and contrast-bisection algorithms adapted from the same revision.
-Changes: selected twelve palettes, adapted interfaces and derivation to host semantic tokens and surfaces.
+Changes: selected ten palettes, adapted interfaces and derivation to host semantic tokens and surfaces.
 
 iTerm2-Color-Schemes
 https://github.com/mbadolato/iTerm2-Color-Schemes

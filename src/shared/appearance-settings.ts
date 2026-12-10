@@ -2,8 +2,8 @@ import { isZoomLevel, normalizeZoomLevel } from "./app-zoom.js";
 import { normalizeLocale, type Locale } from "../i18n/locale.js";
 import { FONT_SIZE_SCALE_VALUES, isValidFontFamilyOverride, type FontSizeScale, type AppearanceFontSettings } from "./appearance-font.js";
 
-export const DARK_SCHEME_IDS = ["github-dark", "gruvbox-dark", "catppuccin-mocha", "tokyo-night", "nord", "solarized-dark"] as const;
-export const LIGHT_SCHEME_IDS = ["github-light", "gruvbox-light", "catppuccin-latte", "one-light", "solarized-light", "tokyo-night-day"] as const;
+export const DARK_SCHEME_IDS = ["github-dark", "gruvbox-dark", "catppuccin-mocha", "tokyo-night", "nord"] as const;
+export const LIGHT_SCHEME_IDS = ["github-light", "catppuccin-latte", "one-light", "solarized-light", "tokyo-night-day"] as const;
 export type DarkSchemeId = (typeof DARK_SCHEME_IDS)[number];
 export type LightSchemeId = (typeof LIGHT_SCHEME_IDS)[number];
 export type AppearanceMode = "system" | "dark" | "light";

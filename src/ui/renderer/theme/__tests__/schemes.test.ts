@@ -105,9 +105,7 @@ const PINNED_DANGER_AND_APPROVAL: Record<string, readonly string[]> = {
   "catppuccin-mocha": ["#f38ba8", "#111111", "#f9e2af", "#111111", "#ffd4dd", "#111111", "#f9e2af", "#111111"],
   "tokyo-night": ["#f7768e", "#111111", "#e0af68", "#111111", "#ffd1d6", "#111111", "#ffd69c", "#111111"],
   "nord": ["#f6939a", "#111111", "#ebcb8b", "#111111", "#ffe6e6", "#111111", "#ffeabf", "#111111"],
-  "solarized-dark": ["#ff6459", "#111111", "#bd9116", "#111111", "#ffd7d1", "#111111", "#ffdc8d", "#111111"],
   "github-light": ["#cb1b2a", "#ffffff", "#4d2d00", "#ffffff", "#ac001b", "#ffffff", "#4d2d00", "#ffffff"],
-  "gruvbox-light": ["#c21412", "#ffffff", "#835900", "#ffffff", "#a60005", "#ffffff", "#6d4a00", "#ffffff"],
   "catppuccin-latte": ["#c80034", "#ffffff", "#8e5700", "#ffffff", "#a50029", "#ffffff", "#754600", "#ffffff"],
   "one-light": ["#c4201e", "#ffffff", "#7b6128", "#ffffff", "#aa000b", "#ffffff", "#684f13", "#ffffff"],
   "solarized-light": ["#cd1f22", "#ffffff", "#866400", "#ffffff", "#aa0010", "#ffffff", "#6a4e00", "#ffffff"],
@@ -536,7 +534,7 @@ describe("curated color schemes", () => {
     });
     it(`${scheme.id} keeps a structural divider visible on the plane, the main panel and the window`, () => {
       // `divider` is the base border stepped per scheme where a plane or the main panel sits too close to it (the 10%
-      // base step alone is 1.001:1 on solarized-dark's plane).
+      // base step alone is 1.08:1 on nord's plane).
       const { tokens, surfaces } = resolveTheme(scheme);
       const divider = (tokens as Record<string, string | undefined>).divider;
       expect(divider, "divider is resolved").toBeDefined();

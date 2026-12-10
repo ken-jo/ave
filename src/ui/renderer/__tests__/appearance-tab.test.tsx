@@ -52,7 +52,7 @@ describe("Appearance settings", () => {
   it("limits the picker to the chosen mode and applies a scheme immediately", async () => {
     const { container, getByTestId } = renderAppearance();
     fireEvent.click(getByTestId("appearance-mode-dark"));
-    expect(container.querySelectorAll("[data-scheme-id]")).toHaveLength(6);
+    expect(container.querySelectorAll("[data-scheme-id]")).toHaveLength(5);
     const card = container.querySelector('[data-scheme-id="nord"]');
     assertPresent(card);
     fireEvent.click(card);
@@ -117,7 +117,7 @@ it("moves one tab stop through mode, scheme and font radio groups with the keybo
   const scheme = container.querySelector('[data-scheme-id="github-dark"]') as HTMLButtonElement;
   scheme.focus();
   fireEvent.keyDown(scheme, { key: "End" });
-  const last = container.querySelector('[data-scheme-id="solarized-dark"]');
+  const last = container.querySelector('[data-scheme-id="nord"]');
   expect(last).toHaveFocus();
   expect(last).toHaveAttribute("aria-checked", "true");
   assertPresent(last);

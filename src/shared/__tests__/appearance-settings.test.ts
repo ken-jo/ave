@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { DEFAULT_APPEARANCE, DEFAULT_GLASS_TINT, DEFAULT_TERMINAL_BEHAVIOR, glassTintAlpha, isGlassTint, mergeTerminalBehavior, normalizeAppearance, isTerminalScrollback, isTerminalShellPath } from "../appearance-settings.js";
+import { DEFAULT_APPEARANCE, DEFAULT_GLASS_TINT, DEFAULT_TERMINAL_BEHAVIOR, glassTintAlpha, isDarkSchemeId, isGlassTint, isLightSchemeId, mergeTerminalBehavior, normalizeAppearance, isTerminalScrollback, isTerminalShellPath } from "../appearance-settings.js";
 
 describe("appearance persistence normalization", () => {
   it.each(["moonstone", "gallery"])("preserves the released light shell for %s", (bundleId) => {
@@ -25,6 +25,19 @@ describe("appearance persistence normalization", () => {
     const warn = vi.fn();
     const initial = { ...DEFAULT_APPEARANCE, mode: "dark", darkScheme: "nord", lightScheme: "one-light" };
     expect(normalizeAppearance({ ...initial, [field]: value }, warn)).toEqual({ ...initial, [field]: expected });
+    expect(warn).toHaveBeenCalledExactlyOnceWith(field);
+  });
+  it.each([
+    ["darkScheme", "solarized-dark", "github-dark"],
+    ["lightScheme", "gruvbox-light", "github-light"],
+  ] as const)("moves a saved %s of the removed %s to that mode's default %s", (field, removed, fallback) => {
+    // The owner dropped these two schemes; a settings file that still names one lands on its mode's default and keeps
+    // the rest of the selection, and the removed id is no longer a scheme anywhere.
+    expect(DEFAULT_APPEARANCE[field]).toBe(fallback);
+    expect(isDarkSchemeId(removed) || isLightSchemeId(removed)).toBe(false);
+    const warn = vi.fn();
+    const saved = { ...DEFAULT_APPEARANCE, mode: "light", darkScheme: "nord", lightScheme: "one-light", [field]: removed };
+    expect(normalizeAppearance(saved, warn)).toEqual({ ...saved, [field]: fallback });
     expect(warn).toHaveBeenCalledExactlyOnceWith(field);
   });
   it("keeps a valid glass tint and drops an invalid one with a warning", () => {
