@@ -7,6 +7,7 @@ import {
   APP_COMMAND_INVALID_ARGS,
   APP_COMMAND_UNKNOWN,
   APP_SETTING_KEYS,
+  appCommandToolName,
   findAppCommand,
   findAppSettingKey,
   type AppSettingKey,
@@ -20,7 +21,7 @@ import { conversationRowFields } from "../ipc/handlers/chat.js";
 import type { IpcDeps } from "../ipc/types.js";
 import { broadcastToAppWindows } from "../ipc/window-fanout.js";
 import { t } from "../i18n/index.js";
-import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
+import { logPermissionEvent, permissionLogDigestId, permissionLogId } from "../lib/permission-log.js";
 import type { SkillCatalogEntry } from "../main/skill-store.js";
 import { PermissionSettingsUnreadableError, readJudgeStoredModels } from "../permissions/permission-settings-store.js";
 import { judgeModelCatalogFrom } from "../permissions/judge/judge-model-catalog.js";
@@ -406,21 +407,46 @@ function fromChannelResult(result: LocalApiResult): AppCommandResult {
   return { ok: false, error: result.error, ...(result.approvalOutcome ? { approvalOutcome: result.approvalOutcome } : {}) };
 }
 
+/** Which object a command names, for the audit row: an allowlisted key, or a redacted id. Never a title, label or value. */
+type AuditTarget = { settingKey: string } | { sessionId: string | undefined } | { projectKey: string | undefined } | Record<string, never>;
+
+function auditTarget(spec: AppCommandSpec, args: unknown): AuditTarget {
+  const record = typeof args === "object" && args !== null && !Array.isArray(args) ? args as Record<string, unknown> : {};
+  if (spec.id === "settings.set") {
+    if (typeof record.key !== "string") return {};
+    // The key a caller sent is logged only when it is a row of the allowlist; anything else is caller text.
+    return { settingKey: findAppSettingKey(record.key)?.key ?? "unlisted" };
+  }
+  if (spec.domain === "conversation" && typeof record.id === "string") return { sessionId: permissionLogId(record.id, "session") };
+  if (spec.domain === "project" && typeof record.root === "string") {
+    const key = projectRootKey(record.root);
+    return { projectKey: key ? permissionLogDigestId(key) : undefined };
+  }
+  return {};
+}
+
 /**
- * Every write and approval command leaves one audit row: command id, origin, how it came (`via`) and the result code. The
- * caller's agent name is kept only when it is a plain token; titles and arguments never reach the log.
+ * Every command that is not a plain read leaves one audit row: the command id (or, for an id that is not a row, the id
+ * when it is a plain token), origin, how it came (`via`), the claimed agent when it is a plain token, which object it
+ * named, and the result code. A route that throws leaves an `internal-error` row before the error goes on.
  */
-function audited(spec: AppCommandSpec, origin: ExternalOrigin, caller: AppCommandCaller | undefined, result: AppCommandResult): AppCommandResult {
-  if (spec.class !== "write" && spec.class !== "approval") return result;
-  logPermissionEvent(result.ok ? "external_command_applied" : "external_command_refused", {
-    command: spec.id,
+function audit(
+  command: { id: string } | { requested: string },
+  origin: ExternalOrigin,
+  caller: AppCommandCaller | undefined,
+  outcome: AppCommandResult | "internal-error",
+  target: AuditTarget = {},
+): void {
+  const ok = outcome !== "internal-error" && outcome.ok;
+  logPermissionEvent(ok ? "external_command_applied" : "external_command_refused", {
+    ...("id" in command ? { command: command.id } : { requestedCommand: permissionLogId(appCommandToolName(command.requested)) }),
     origin,
     via: caller?.via,
     claimedAgent: permissionLogId(caller?.claimedAgent),
-    outcome: result.ok ? "ok" : result.error,
-    ...(result.ok || !result.approvalOutcome ? {} : { approvalOutcome: result.approvalOutcome }),
-  }, result.ok ? "info" : "warn");
-  return result;
+    ...target,
+    outcome: outcome === "internal-error" ? outcome : outcome.ok ? "ok" : outcome.error,
+    ...(outcome === "internal-error" || outcome.ok || !outcome.approvalOutcome ? {} : { approvalOutcome: outcome.approvalOutcome }),
+  }, ok ? "info" : "warn");
 }
 
 export function createAppCommandRunner(deps: {
@@ -432,10 +458,20 @@ export function createAppCommandRunner(deps: {
     // A bad cast must not smuggle renderer authority into this boundary.
     if (!isExternalOrigin(origin)) return { ok: false, error: "origin-unsupported" };
     const spec = findAppCommand(command);
-    if (!spec) return { ok: false, error: APP_COMMAND_UNKNOWN };
-    if (spec.class === "app-only") return { ok: false, error: APP_COMMAND_CHANGE_IN_APP, ...(spec.where ? { where: spec.where } : {}) };
+    if (!spec) {
+      const refused: AppCommandResult = { ok: false, error: APP_COMMAND_UNKNOWN };
+      audit({ requested: command }, origin, caller, refused);
+      return refused;
+    }
+    const audited = spec.class !== "read";
+    const target = auditTarget(spec, args);
+    const finish = (result: AppCommandResult): AppCommandResult => {
+      if (audited) audit(spec, origin, caller, result, target);
+      return result;
+    };
+    if (spec.class === "app-only") return finish({ ok: false, error: APP_COMMAND_CHANGE_IN_APP, ...(spec.where ? { where: spec.where } : {}) });
     const parsed = parseAppCommandArgs(spec, args);
-    if (!parsed.ok) return audited(spec, origin, caller, { ok: false, error: APP_COMMAND_INVALID_ARGS, message: parsed.message });
+    if (!parsed.ok) return finish({ ok: false, error: APP_COMMAND_INVALID_ARGS, message: parsed.message });
     const route = ROUTES[spec.id as RoutedId];
     const context: RouteContext = {
       ipc: deps.ipc,
@@ -444,6 +480,13 @@ export function createAppCommandRunner(deps: {
         await deps.dispatchChannel({ channel, args: channelArgs, origin }, { caller, signal }),
       ),
     };
-    return audited(spec, origin, caller, await route(parsed.args, context));
+    let result: AppCommandResult;
+    try {
+      result = await route(parsed.args, context);
+    } catch (error) {
+      if (audited) audit(spec, origin, caller, "internal-error", target);
+      throw error;
+    }
+    return finish(result);
   };
 }

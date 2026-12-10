@@ -8,6 +8,7 @@ import { createTmpDirTracker } from "../../__tests__/support/tmp-dir-teardown.js
 import { answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
 import { createLocalApi, type ExternalMutationApprover } from "../local-api.js";
 import { trackPermissionEvents } from "../../__tests__/support/permission-events.js";
+import { permissionLogDigestId } from "../../lib/permission-log.js";
 import type { ConversationCommandPort } from "../../main/conversation-command-port.js";
 import type { IpcDeps } from "../../ipc/types.js";
 import { CHANNELS, PERMISSIONS } from "../../contract/app-contract.js";
@@ -235,10 +236,29 @@ describe("app command runner — conversation writes", () => {
     await api.run({ command: "permission.mode", origin: "cli" });
     const rows = permissionEvents().filter((row) => row.event.startsWith("external_command_"));
     expect(rows).toEqual([
-      expect.objectContaining({ event: "external_command_applied", command: "conversation.rename", origin: "local-api", via: "mcp", claimedAgent: "claude-code", outcome: "ok" }),
-      expect.objectContaining({ event: "external_command_refused", command: "conversation.rename", origin: "cli", via: "cli", claimedAgent: undefined, outcome: "empty-title" }),
+      expect.objectContaining({ event: "external_command_applied", command: "conversation.rename", origin: "local-api", via: "mcp", claimedAgent: "claude-code", sessionId: CONVERSATION, outcome: "ok" }),
+      expect.objectContaining({ event: "external_command_refused", command: "conversation.rename", origin: "cli", via: "cli", claimedAgent: undefined, sessionId: CONVERSATION, outcome: "empty-title" }),
     ]);
     expect(JSON.stringify(rows)).not.toMatch(/Quarterly|tidy the sidebar|two words/);
+  });
+
+  it("audits refusals before any route, and a route that throws", async () => {
+    const { ipc, updateSessionRowFields } = conversationIpc();
+    updateSessionRowFields.mockRejectedValueOnce(new Error("disk full"));
+    const api = createLocalApi({ ipc, conversationCommandPort });
+    await api.run({ command: "plugin.enable", origin: "cli" });
+    await api.run({ command: "project.add", origin: "cli" });
+    await api.run({ command: "conversation.delete-all", origin: "cli" });
+    await api.run({ command: "not a token/../x", origin: "cli" });
+    await expect(api.run({ command: "conversation.mark-read", args: { id: CONVERSATION }, origin: "cli" })).rejects.toThrow("disk full");
+    const rows = permissionEvents().filter((row) => row.event.startsWith("external_command_"));
+    expect(rows).toEqual([
+      expect.objectContaining({ event: "external_command_refused", command: "plugin.enable", outcome: "change-in-app" }),
+      expect.objectContaining({ event: "external_command_refused", command: "project.add", outcome: "change-in-app" }),
+      expect.objectContaining({ event: "external_command_refused", requestedCommand: "conversation_delete_all", outcome: "command-unknown" }),
+      expect.objectContaining({ event: "external_command_refused", requestedCommand: undefined, outcome: "command-unknown" }),
+      expect.objectContaining({ event: "external_command_refused", command: "conversation.mark-read", sessionId: CONVERSATION, outcome: "internal-error" }),
+    ]);
   });
 
   it("touches only sidebar conversations", async () => {
@@ -294,6 +314,17 @@ describe("app command runner — project preference writes", () => {
     await api.run({ command: "project.unpin", args: { root: path }, origin: "cli" });
     expect(read().pinnedProjectRoots).toEqual([]);
     expect(read().localApiServer).toBe(true);
+  });
+
+  it("audits which project a write named, as a digest, never the path or label", async () => {
+    const [{ path }] = registeredWorkspaceRoots();
+    const { ipc } = projectIpc({ projectLabels: {} });
+    const api = createLocalApi({ ipc, conversationCommandPort, settings: settingsPort });
+    await api.run({ command: "project.edit", args: { root: path, label: "Secret client" }, origin: "cli" });
+    const rows = permissionEvents().filter((row) => row.event.startsWith("external_command_"));
+    expect(rows).toEqual([expect.objectContaining({ command: "project.edit", projectKey: permissionLogDigestId(projectRootKey(path) as string), outcome: "ok" })]);
+    expect(JSON.stringify(rows)).not.toContain("Secret client");
+    expect(JSON.stringify(rows)).not.toContain(path);
   });
 
   it("refuses a folder that is not a registered project", async () => {
@@ -403,6 +434,18 @@ describe("app command runner — settings", () => {
     expect(result).toMatchObject({ ok: false, error: "change-in-app" });
     expect(result.ok ? "" : result.where).toMatch(/Settings › Chat.*background model calls/);
     expect(applySettingsPatchFromMain).not.toHaveBeenCalled();
+  });
+
+  it("audits the allowlisted key a settings write named, never its value or an unlisted key", async () => {
+    const api = createLocalApi({ ipc: settingsIpc(), conversationCommandPort, settings: settingsPort });
+    await api.run({ command: "settings.set", args: { key: "appearance.mode", value: "dark" }, origin: "cli" });
+    await api.run({ command: "settings.set", args: { key: "chat.systemPromptSecretish", value: "x" }, origin: "cli" });
+    const rows = permissionEvents().filter((row) => row.event.startsWith("external_command_"));
+    expect(rows).toEqual([
+      expect.objectContaining({ command: "settings.set", settingKey: "appearance.mode", outcome: "ok" }),
+      expect.objectContaining({ command: "settings.set", settingKey: "unlisted", outcome: "change-in-app" }),
+    ]);
+    expect(JSON.stringify(rows)).not.toMatch(/dark|systemPromptSecretish/);
   });
 
   it("passes the Settings pipeline's own refusal through", async () => {
