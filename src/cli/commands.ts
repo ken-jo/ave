@@ -218,6 +218,7 @@ const APPROVAL_OUTCOME_TEXT: Record<string, string> = {
   expired: "the approval card in Ave expired without an answer",
   unavailable: "Ave could not show an approval card",
   cancelled: "the approval card was withdrawn",
+  concurrent: "another request is waiting for an answer in Ave; try again after it",
 };
 
 function refusalText(command: string, result: Exclude<AppCommandResult<string>, { ok: true }>): string {

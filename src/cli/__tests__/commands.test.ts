@@ -100,6 +100,7 @@ describe("runCli", () => {
       ["denied", "declined in Ave"],
       ["rejected", "did not accept the answer"],
       ["expired", "expired without an answer"],
+      ["concurrent", "another request is waiting"],
     ] as const) {
       const { connect } = fakeApi(() => ({ ok: false, error: "external-mutation-denied", approvalOutcome: outcome }));
       const out = await runCli(["permission", "set-mode", "auto"], { connect });
