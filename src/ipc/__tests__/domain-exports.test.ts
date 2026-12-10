@@ -123,6 +123,8 @@ describe("IPC domain runtime named-export lock", () => {
           "sweepLeftoverClipboardImages",
         ],
         "chat": [
+          "deleteConversations",
+          "isConversationHeldByTurn",
           "registerChatHandlers",
         ],
         "dev": [
@@ -145,6 +147,8 @@ describe("IPC domain runtime named-export lock", () => {
           "publishHostThemeChanged",
           "recordValidatedTheme",
           "registerPluginsHandlers",
+          "setPluginEnabledState",
+          "uninstallPluginAndBroadcast",
           "validateThemePayload",
         ],
         "prompts": [

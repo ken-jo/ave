@@ -474,6 +474,31 @@ function restorableRewindInput(
   return { ok: true, text: userContentText(message.content) };
 }
 
+/** Which linked schedules go with each deleted conversation; a conversation not in the map keeps its schedules. */
+export interface ConversationDeleteOptions {
+  readonly schedulesToDelete?: ReadonlyMap<string, readonly string[]>;
+}
+
+export type ConversationDeleteResults = Array<{ sessionId: string } & ChatSessionDeleteResult>;
+
+let conversationDeleter: ((ids: readonly string[], options: ConversationDeleteOptions) => Promise<ConversationDeleteResults>) | undefined;
+let conversationTurnHolder: ((id: string) => boolean) | undefined;
+
+/**
+ * Delete conversations through the same guards as the sidebar's Delete, after the caller has its own consent: each one is
+ * refused while a turn holds it, and its shell tasks, session-scoped permissions and input queue end with it.
+ */
+export async function deleteConversations(ids: readonly string[], options: ConversationDeleteOptions = {}): Promise<ConversationDeleteResults> {
+  if (!conversationDeleter) throw new Error("chat handlers are not registered");
+  return conversationDeleter(ids, options);
+}
+
+/** Whether a running turn holds the conversation, by the same test Delete refuses it with. */
+export function isConversationHeldByTurn(id: string): boolean {
+  if (!conversationTurnHolder) throw new Error("chat handlers are not registered");
+  return conversationTurnHolder(id);
+}
+
 export function registerChatHandlers(deps: IpcDeps): void {
   const {
     conversationLoop,
@@ -1941,6 +1966,54 @@ export function registerChatHandlers(deps: IpcDeps): void {
     return { ok: true };
   });
 
+  // Guard each deletion against the loop holding that conversation. Unrelated sessions need no turn lease.
+  const deleteConversationsCore = async (ids: readonly string[], { schedulesToDelete }: ConversationDeleteOptions): Promise<ConversationDeleteResults> => {
+    const deleteConversation = async (sessionId: string, holder: ChatGroupContext | undefined) => {
+      try {
+        await endShellSession(sessionId, { forDeletion: true });
+      } catch (error) {
+        if (error instanceof ShellSessionCleanupError) return { ok: false as const, error: error.code };
+        throw error;
+      }
+      const schedules = schedulesToDelete?.get(sessionId);
+      await memoryManager.sessions.deleteSession(sessionId, schedulesToDelete ? new Set(schedules) : undefined);
+      // Its "This session" rules, approvals and network hosts end with it.
+      const { endSessionScopedPermissions } = await import("../../permissions/session-scope-end.js");
+      endSessionScopedPermissions(sessionId, conversationLoop.permissionManager);
+      if (holder) {
+        holder.inputQueue?.retire();
+        holder.inputQueue = undefined;
+      }
+      if (isSuggestionsSession(sessionId)) ensureSuggestionsSession(memoryManager);
+      return { ok: true as const, wasLoaded: holder !== undefined };
+    };
+    const deleteOne = async (sessionId: string) => {
+      const holder = groupHolding(sessionId);
+      const loop = holder?.loop ?? conversationLoop;
+      if (loop.deps.sessionHeldElsewhere?.(sessionId, holder === undefined)) return { ok: false as const, error: STREAMING_ACTIVE };
+      const remove = () => memoryManager.sessions.tryTrackSessionDeletion(sessionId, () => deleteConversation(sessionId, holder));
+      const mutation = holder ? holder.turns.trackSessionMutation(remove) : remove();
+      return (await mutation) ?? { ok: false as const, error: STREAMING_ACTIVE };
+    };
+    const results: ConversationDeleteResults = [];
+    for (const sessionId of ids) {
+      try {
+        results.push({ sessionId, ...await deleteOne(sessionId) });
+      } catch (err) {
+        log.warn("Conversation delete failed: %s", errorMessage(err));
+        results.push({ sessionId, ok: false, error: "session-delete-failed" });
+      }
+    }
+    return results;
+  };
+  conversationDeleter = deleteConversationsCore;
+  conversationTurnHolder = (sessionId) => {
+    const holder = groupHolding(sessionId);
+    const loop = holder?.loop ?? conversationLoop;
+    return loop.deps.sessionHeldElsewhere?.(sessionId, holder === undefined) === true
+      || (holder !== undefined && holder.surfaceRuntime.activity.isBusy());
+  };
+
   ipcMain.handle(CHANNELS.chat.sessionDelete, async (e, payload: unknown): Promise<ChatSessionDeleteResult | ChatSessionBulkDeleteResult> => {
     if (!admitHostRendererSender(e, CHANNELS.chat.sessionDelete)) return { ok: false, error: UNAUTHORIZED_FRAME.error };
     const request = payload as { sessionId?: unknown; sessionIds?: unknown } | null;
@@ -1976,45 +2049,10 @@ export function registerChatHandlers(deps: IpcDeps): void {
     const deleteSchedules = linkedCount > 0 && confirmation?.response === 2;
     if (confirmation?.response !== 1 && !deleteSchedules) return { ok: false, canceled: true };
 
-    // Guard each deletion against the loop holding that conversation. Unrelated sessions need no turn lease.
-    const deleteConversation = async (sessionId: string, holder: ChatGroupContext | undefined) => {
-      try {
-        await endShellSession(sessionId, { forDeletion: true });
-      } catch (error) {
-        if (error instanceof ShellSessionCleanupError) return { ok: false as const, error: error.code };
-        throw error;
-      }
-      await memoryManager.sessions.deleteSession(sessionId, deleteSchedules ? new Set(linked.get(sessionId)) : undefined);
-      // Its "This session" rules, approvals and network hosts end with it.
-      const { endSessionScopedPermissions } = await import("../../permissions/session-scope-end.js");
-      endSessionScopedPermissions(sessionId, conversationLoop.permissionManager);
-      if (holder) {
-        holder.inputQueue?.retire();
-        holder.inputQueue = undefined;
-      }
-      if (isSuggestionsSession(sessionId)) ensureSuggestionsSession(memoryManager);
-      return { ok: true as const, wasLoaded: holder !== undefined };
-    };
-    const deleteOne = async (sessionId: string) => {
-      const holder = groupHolding(sessionId);
-      const loop = holder?.loop ?? conversationLoop;
-      if (loop.deps.sessionHeldElsewhere?.(sessionId, holder === undefined)) return { ok: false as const, error: STREAMING_ACTIVE };
-      const remove = () => memoryManager.sessions.tryTrackSessionDeletion(sessionId, () => deleteConversation(sessionId, holder));
-      const mutation = holder ? holder.turns.trackSessionMutation(remove) : remove();
-      return (await mutation) ?? { ok: false as const, error: STREAMING_ACTIVE };
-    };
-    const deleteWithResult = async (sessionId: string): Promise<ChatSessionDeleteResult> => {
-      try {
-        return await deleteOne(sessionId);
-      } catch (err) {
-        log.warn("Conversation delete failed: %s", errorMessage(err));
-        return { ok: false, error: "session-delete-failed" };
-      }
-    };
-    if (!bulk) return await deleteWithResult(firstId);
-    const results: Array<{ sessionId: string } & ChatSessionDeleteResult> = [];
-    for (const sessionId of sessionIds) {
-      results.push({ sessionId, ...await deleteWithResult(sessionId) });
+    const results = await deleteConversationsCore([...sessionIds], deleteSchedules ? { schedulesToDelete: linked } : {});
+    if (!bulk) {
+      const { sessionId: _sessionId, ...result } = results[0]!;
+      return result;
     }
     return { ok: true, results };
   });
