@@ -370,8 +370,8 @@ export function createTailnetWorkDecisions(services: Partial<TailnetWorkDecision
     async outputSnapshot(evidence) {
       const page = outputPage(evidence);
       if (!page || !gate) return;
-      const items = await board.readApprovalItems();
-      if (!items) return;
+      // App-control cards do not depend on the work board, so a board with nothing to read still lists them.
+      const items = await board.readApprovalItems() ?? [];
       const runs = await board.runs.view();
       const outputRetries: NonNullable<TailnetWorkReviewSnapshot["outputRetries"]>[number][] = [];
       for (const item of items) {

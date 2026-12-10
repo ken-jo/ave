@@ -7,7 +7,11 @@ import { setProcessPlatform } from "../../__tests__/support/process-platform.js"
 import { parseTailnetWorkDecision } from "../../api/tailnet-work-decision-input.js";
 import { DEFAULT_SETTINGS } from "../../data/settings-defaults.js";
 import * as allowedDirectories from "../../permissions/allowed-directories.js";
-import { ApprovalGate } from "../../permissions/approval-gate.js";
+import { buildSingleFlightAgentActionApprover } from "../../permissions/agent-action-approver.js";
+import { ApprovalGate, type ApprovalRequest } from "../../permissions/approval-gate.js";
+import { cardHost, FIRST } from "../../api/__tests__/app-command-card-fixtures.js";
+import { createLocalApi } from "../../api/local-api.js";
+import { buildAppCommandCardApprover } from "../local-api-server.js";
 import { foldCanonicalPathSeparators } from "../../permissions/sensitive-paths.js";
 import type { TailnetRequestedOutputDecision, TailnetWorkDecisionRequest } from "../../shared/tailnet-work-decisions.js";
 import { watchPermissionEvents } from "../../__tests__/support/permission-events.js";
@@ -481,5 +485,33 @@ it.each(["stage", "requested-output"] as const)("commits a reviewed %s before it
       execution.resolve("done");
       gate.disposeAll();
     }
+  });
+});
+
+it("lists an app-control card on the owner page while the work board cannot be read", async () => {
+  const cards: ApprovalRequest[] = [];
+  const surface = { isDestroyed: () => false, send: (_channel: string, card: ApprovalRequest) => {
+    if (typeof card?.hmac === "string" && typeof card.toolName === "string") cards.push(card);
+  } };
+  const gate = new ApprovalGate(surface as never);
+  const approve = buildSingleFlightAgentActionApprover(gate);
+  if (!approve) throw new Error("Expected an approver");
+  const { h, runtime } = await fixture({}, gate);
+  const host = cardHost();
+  const api = createLocalApi({ ipc: host.ipc, conversationCommandPort: { execute: async () => ({ ok: false, error: "not-exercised" }) },
+    mutations: host.port, approve: buildAppCommandCardApprover(approve) });
+  const pageEvidence: RemoteWorkDecisionEvidence = { ...evidence, outputPage: { id: "owner-page", controller: {
+    kind: "tailnet-controller", actorId: "tailnet:owner", pairedShare: { pairingId: "pair", pairingEpoch: 1, shareId: "share", shareEpoch: 1, scope: base.scope },
+    pairedShareGuard: { isCurrent: () => true, refreshCurrent: async () => true },
+  } } };
+  await h.runThenEnd(async () => {
+    vi.spyOn(h.board, "readApprovalItems").mockResolvedValue(undefined);
+    const pending = api.run({ command: "conversation.delete", args: { ids: [FIRST] }, origin: "cli" });
+    await vi.waitFor(() => expect(cards).toHaveLength(1));
+    const snapshot = await runtime.outputSnapshot(pageEvidence);
+    expect(snapshot?.().outputCards).toEqual([expect.objectContaining({ requestId: cards[0].id, content: expect.objectContaining({ kind: "app-control" }) })]);
+    gate.resolve(cards[0].id, { requestId: cards[0].id, choice: "deny-once", nonce: cards[0].nonce, hmac: cards[0].hmac }, "desk");
+    await pending;
+    expect(host.port.deleteConversations).not.toHaveBeenCalled();
   });
 });

@@ -31,7 +31,12 @@ import * as fetchLoopback from "../../shared/fetch-loopback-listener.js";
 import { openEgressRelay, startEgressRelayService, stopEgressRelayService } from "../../permissions/egress-relay/relay.js";
 import { openEgressInvocation } from "../../permissions/egress-invocations.js";
 import { openInvocationProxyListener } from "../../permissions/egress-invocation-listener.js";
-import { ApprovalGate } from "../../permissions/approval-gate.js";
+import { ApprovalGate, type ApprovalRequest } from "../../permissions/approval-gate.js";
+import { buildSingleFlightAgentActionApprover } from "../../permissions/agent-action-approver.js";
+import { buildAppCommandCardApprover } from "../../main/local-api-server.js";
+import { EXTERNAL_MUTATION_DENIED } from "../../contract/app-contract.js";
+import { createLocalApi } from "../local-api.js";
+import { cardHost, conversationRow, FIRST } from "./app-command-card-fixtures.js";
 import * as allowedDirectories from "../../permissions/allowed-directories.js";
 import { TAILNET_OUTPUT_CARD_HEADER, TAILNET_WORK_DECISION_PATH, type TailnetWorkDecisionRequest, type TailnetWorkDecisionResponse, type TailnetWorkReview, type TailnetWorkReviewSnapshot } from "../../shared/tailnet-work-decisions.js";
 import type { TemplateGraph } from "../../shared/workflow-template-types.js";
@@ -175,6 +180,7 @@ const PAIRED_SHARE = Object.freeze({
 
 function pairedSharing(options: Readonly<{ observe: boolean; control: boolean; expiresAt?: number }>) {
   let active = true;
+  let nextRefresh: (() => Promise<boolean>) | undefined;
   const listeners = new Set<() => void>();
   const pairedShareGuard = {
     isCurrent(binding: typeof PAIRED_SHARE): boolean {
@@ -186,6 +192,9 @@ function pairedSharing(options: Readonly<{ observe: boolean; control: boolean; e
         && binding.scope === PAIRED_SHARE.scope;
     },
     async refreshCurrent(binding: typeof PAIRED_SHARE): Promise<boolean> {
+      const hook = nextRefresh;
+      nextRefresh = undefined;
+      if (hook && !await hook()) return false;
       return pairedShareGuard.isCurrent(binding);
     },
   };
@@ -220,6 +229,8 @@ function pairedSharing(options: Readonly<{ observe: boolean; control: boolean; e
       active = false;
       for (const listener of [...listeners]) listener();
     },
+    /** Runs `hook` inside the next share refresh; a false result fails that refresh only. */
+    onNextRefresh: (hook: () => Promise<boolean>) => { nextRefresh = hook; },
   };
 }
 
@@ -2330,7 +2341,13 @@ it("refuses the live listener through an agent egress relay while the paired Web
   }
 });
 
-async function pairedWorkFixture(h: Awaited<ReturnType<typeof stageRunHarness>>, approvalGate?: ApprovalGate) {
+interface PairedWorkOptions {
+  readonly verifyServeTarget?: () => Promise<boolean>;
+  readonly probeOwnerIdentity?: FixtureOptions["probeOwnerIdentity"];
+  readonly ownerIdentityError?: FixtureOptions["ownerIdentityError"];
+}
+
+async function pairedWorkFixture(h: Awaited<ReturnType<typeof stageRunHarness>>, approvalGate?: ApprovalGate, options: PairedWorkOptions = {}) {
   if (process.platform === "win32") {
     const home = aveHome();
     protectAveHomeFixture(home);
@@ -2349,7 +2366,9 @@ async function pairedWorkFixture(h: Awaited<ReturnType<typeof stageRunHarness>>,
   const list = vi.fn(runtime.list);
   const { server } = await fixture({
     pairedSharing: sharing.authorizer,
-    web: { origin: WEB_ORIGIN, workDecisions: { ...runtime, list, verifyServeTarget: async () => true, receipts: createReceiptStore() } },
+    ...(options.probeOwnerIdentity ? { probeOwnerIdentity: options.probeOwnerIdentity } : {}),
+    ...(options.ownerIdentityError ? { ownerIdentityError: options.ownerIdentityError } : {}),
+    web: { origin: WEB_ORIGIN, workDecisions: { ...runtime, list, verifyServeTarget: options.verifyServeTarget ?? (async () => true), receipts: createReceiptStore() } },
   });
   const snapshot = url(server, "/tailnet/v2/web/snapshot");
   const session = await openWebSession(server);
@@ -2427,6 +2446,131 @@ it.each(["project access is revoked", "the approval settles"])(
     });
   },
 );
+
+describe("app-control cards on the paired owner page", () => {
+  const unusedCommands: ConversationCommandPort = { execute: async () => ({ ok: false, error: "not-exercised" }) };
+  const deleteFirst = { command: "conversation.delete", args: { ids: [FIRST] }, origin: "cli" as const, caller: { claimedAgent: "<img src=x>", via: "cli" as const } };
+  type OutputCard = NonNullable<TailnetWorkReviewSnapshot["outputCards"]>[number];
+
+  async function appControlPage(h: Awaited<ReturnType<typeof stageRunHarness>>, options: PairedWorkOptions & { waitMs?: number } = {}) {
+    const host = cardHost();
+    conversationRow(host.state, FIRST).title = "<b>Quarterly</b> plan";
+    const desktopCards: ApprovalRequest[] = [];
+    const surface = { isDestroyed: () => false, send: vi.fn((_channel: string, card: ApprovalRequest) => {
+      if (typeof card?.hmac === "string" && typeof card.toolName === "string") desktopCards.push(card);
+    }) };
+    const gate = new ApprovalGate(surface as never, undefined, options.waitMs);
+    const api = createLocalApi({ ipc: host.ipc, conversationCommandPort: unusedCommands, mutations: host.port, approve: buildAppCommandCardApprover(buildSingleFlightAgentActionApprover(gate)) });
+    const paired = await pairedWorkFixture(h, gate, options);
+    const outputHeaders = { ...paired.headers, [TAILNET_OUTPUT_CARD_HEADER]: "1" };
+    async function read(headers: Record<string, string> = outputHeaders): Promise<TailnetWorkReviewSnapshot> {
+      const response = await fetch(paired.snapshot, { headers });
+      expect(response.status).toBe(200);
+      return (await response.json()).snapshot;
+    }
+    function post(scope: string, handle: string, choice: "allow-once" | "deny-once", headers: Record<string, string> = outputHeaders): Promise<Response> {
+      return fetch(url(paired.server, "/tailnet/v2/web/work-decisions"), {
+        method: "POST", headers: { ...headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ id: crypto.randomUUID(), scope, kind: "output-execution-card", input: { handle, choice } }),
+      });
+    }
+    async function offered(): Promise<{ scope: string; card: Extract<OutputCard, { handle: string }> }> {
+      const snapshot = await read();
+      const card = snapshot.outputCards?.find((view): view is Extract<OutputCard, { handle: string }> => "handle" in view);
+      if (!card) throw new Error("Expected an offered app-control card");
+      return { scope: snapshot.scope, card };
+    }
+    async function openCard(signal?: AbortSignal) {
+      const shown = desktopCards.length;
+      const pending = api.run({ ...deleteFirst, ...(signal ? { signal } : {}) });
+      await vi.waitFor(() => expect(desktopCards).toHaveLength(shown + 1));
+      return { pending, desktop: desktopCards[shown] };
+    }
+    const desk = (card: ApprovalRequest, choice: "allow-once" | "deny-once") =>
+      gate.resolve(card.id, { requestId: card.id, choice, nonce: card.nonce, hmac: card.hmac }, "desk");
+    return { ...paired, host, gate, desktopCards, read, post, offered, openCard, desk, outputHeaders };
+  }
+
+  async function withPage(options: PairedWorkOptions & { waitMs?: number }, body: (page: Awaited<ReturnType<typeof appControlPage>>) => Promise<void>) {
+    const h = await stageRunHarness();
+    await h.runThenEnd(async () => {
+      const page = await appControlPage(h, options);
+      try { await body(page); } finally { page.gate.disposeAll(); }
+    });
+  }
+
+  it("lists only the host's app-control card, with its target as data, on a page scoped to another conversation", () => withPage({}, async (page) => {
+    const approve = buildSingleFlightAgentActionApprover(page.gate);
+    if (!approve) throw new Error("Expected an approver");
+    const plain = approve({ toolName: "ave:permissions:set-mode", args: { mode: "auto" }, reason: "Change the mode", trustOrigin: "cli" });
+    await vi.waitFor(() => expect(page.desktopCards).toHaveLength(1));
+    expect((await page.read()).outputCards ?? []).toEqual([]);
+    page.desk(page.desktopCards[0], "deny-once");
+    await plain;
+
+    const { pending, desktop } = await page.openCard();
+    expect(FIRST).not.toBe(CONVERSATION_ID);
+    const { card } = await page.offered();
+    expect(card.requestId).toBe(desktop.id);
+    expect(card.content).toEqual({ kind: "app-control", toolName: "conversation.delete", reason: desktop.reason, argsText: expect.stringContaining("<b>Quarterly</b> plan") });
+    expect("reason" in card.content && card.content.reason).toContain("<img src=x>");
+    expect((await page.read(page.headers)).outputCards).toBeUndefined();
+    page.desk(desktop, "deny-once");
+    await pending;
+  }));
+
+  it("runs the core once after the page's Allow and shows who answered", () => withPage({}, async (page) => {
+    const { pending } = await page.openCard();
+    const { scope, card } = await page.offered();
+    const response = await page.post(scope, card.handle, "allow-once");
+    expect(await response.json()).toEqual({ ok: true, kind: "output-execution-card" });
+    expect(await pending).toMatchObject({ ok: true });
+    expect(page.host.port.deleteConversations).toHaveBeenCalledTimes(1);
+    expect((await page.read()).outputCards).toEqual([{ requestId: card.requestId, resolvedBy: "tailnet-surface" }]);
+    const again = await page.post(scope, card.handle, "allow-once");
+    expect((await again.json()).ok).toBe(false);
+    expect(page.host.port.deleteConversations).toHaveBeenCalledTimes(1);
+  }));
+
+  it.each(["the page's Deny", "expiry", "the caller leaving", "a desktop answer"] as const)("never runs the core after %s", (way) =>
+    withPage(way === "expiry" ? { waitMs: 1_500 } : {}, async (page) => {
+      const gone = new AbortController();
+      const { pending, desktop } = await page.openCard(gone.signal);
+      const { scope, card } = await page.offered();
+      if (way === "the page's Deny") expect((await (await page.post(scope, card.handle, "deny-once")).json()).ok).toBe(true);
+      if (way === "the caller leaving") gone.abort();
+      if (way === "a desktop answer") page.desk(desktop, "deny-once");
+      expect(await pending).toEqual({ ok: false, error: EXTERNAL_MUTATION_DENIED });
+      if (way !== "the page's Deny") expect((await (await page.post(scope, card.handle, "allow-once")).json()).ok).toBe(false);
+      if (way === "a desktop answer") expect((await page.read()).outputCards).toEqual([{ requestId: card.requestId, resolvedBy: "desk" }]);
+      expect(page.host.port.deleteConversations).not.toHaveBeenCalled();
+    }));
+
+  it("refuses a page Allow whose target changed after the card", () => withPage({}, async (page) => {
+    const { pending } = await page.openCard();
+    const { scope, card } = await page.offered();
+    conversationRow(page.host.state, FIRST).title = "Renamed elsewhere";
+    expect((await (await page.post(scope, card.handle, "allow-once")).json()).ok).toBe(true);
+    expect(await pending).toMatchObject({ ok: false });
+    expect(page.host.port.deleteConversations).not.toHaveBeenCalled();
+  }));
+
+  it.each(["another page's session", "a revoked share"] as const)("refuses the answer from %s", (way) => withPage({}, async (page) => {
+    const { pending, desktop } = await page.openCard();
+    const { scope, card } = await page.offered();
+    let headers = page.outputHeaders;
+    if (way === "another page's session") {
+      const other = await openWebSession(page.server);
+      headers = { ...webSessionHeaders(other.cookieToken, other.csrfToken, ["observer", "controller", "work-decision"]), [TAILNET_OUTPUT_CARD_HEADER]: "1" };
+    } else page.sharing.revoke();
+    const response = await page.post(scope, card.handle, "allow-once", headers);
+    expect(response.status).not.toBe(200);
+    expect((await response.json()).ok).toBe(false);
+    page.desk(desktop, "deny-once");
+    expect(await pending).toEqual({ ok: false, error: EXTERNAL_MUTATION_DENIED });
+    expect(page.host.port.deleteConversations).not.toHaveBeenCalled();
+  }));
+});
 
 it("posts a real plan binding from the paired snapshot and withholds reviews after revocation", async () => {
   const h = await stageRunHarness();
@@ -3162,6 +3306,26 @@ describe("phone work reviews", () => {
       expect(projection).toHaveBeenCalledWith(expect.objectContaining({ outputPage: expect.objectContaining({ id: expect.any(String) }) }));
       await waitForPhoneDom(browser, () => expect(card?.textContent).toContain("Resolved by phone"));
       expect(card?.querySelector("button, pre")).toBeNull();
+    } finally { browser.window.close(); }
+  });
+
+  it("shows an app-control card as text with only the allow-once and deny-once choices", async () => {
+    const requestId = crypto.randomUUID();
+    const handle = `${requestId}.${Date.now() + 30_000}.${"c".repeat(64)}`;
+    const content = { kind: "app-control" as const, toolName: "<i>conversation.delete</i>", reason: "Delete <img src=x> \u202Eevil", argsText: '{"title":"<b>Quarterly</b>"}' };
+    const projection = vi.fn(async (): Promise<TailnetOutputSnapshot> => () => ({ outputCards: [{ requestId, handle, content }] }));
+    const { browser, received, waitForDecisions } = await openPhoneReviews([], () => ({ ok: true, kind: "output-execution-card" }), "en", roles, projection);
+    try {
+      const card = browser.window.document.querySelector("#output-execution-cards article");
+      expect(card?.querySelector("h3")?.textContent).toBe("<i>conversation.delete</i>");
+      expect(card?.querySelector("p")?.textContent).toBe("Delete <img src=x> ⟨U+202E⟩evil");
+      expect(card?.querySelector("pre")?.textContent).toBe(content.argsText);
+      expect(card?.querySelector("i, img, b, dl")).toBeNull();
+      const buttons = [...(card?.querySelectorAll<HTMLButtonElement>("button") ?? [])];
+      expect(buttons.map(button => [button.dataset.workAction, button.textContent])).toEqual([["approve", "Allow once"], ["deny", "Deny"]]);
+      buttons[1]?.click();
+      await waitForDecisions(1);
+      expect(received[0]).toMatchObject({ kind: "output-execution-card", input: { handle, choice: "deny-once" } });
     } finally { browser.window.close(); }
   });
 
