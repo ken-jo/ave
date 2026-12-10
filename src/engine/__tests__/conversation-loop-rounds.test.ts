@@ -64,6 +64,20 @@ class SubscriptionRecordingPromptProvider extends RecordingPromptProvider {
   }
 }
 
+/** One read-only `probe` tool that always succeeds. */
+function probeRegistry(): ToolRegistry {
+  const toolRegistry = new ToolRegistry();
+  toolRegistry.register(createDynamicTool({
+    name: "probe",
+    description: "Probe",
+    source: "builtin",
+    category: "read",
+    jsonSchema: { type: "object", properties: {} },
+    execute: async () => ({ output: "ok", isError: false }),
+  }));
+  return toolRegistry;
+}
+
 function withoutRuntimeMeta(messages: ReadonlyArray<GenericMessage>) {
   return messages.map((message) => {
     const { meta, ...rest } = message;
@@ -1590,23 +1604,10 @@ describe("reasoning-only round is not a finished turn", () => {
     });
   });
 
-  function probeTools(): ToolRegistry {
-    const toolRegistry = new ToolRegistry();
-    toolRegistry.register(createDynamicTool({
-      name: "probe",
-      description: "Probe",
-      source: "builtin",
-      category: "read",
-      jsonSchema: { type: "object", properties: {} },
-      execute: async () => ({ output: "ok", isError: false }),
-    }));
-    return toolRegistry;
-  }
-
   function expectAlternatingWire(rows: GenericMessage[]): void {
     const wire = genericToModelMessages(rows, "openai");
     for (let i = 1; i < wire.length; i++) {
-      expect(`${i}:${wire[i]!.role}`).not.toBe(`${i}:${wire[i - 1]!.role}`);
+      expect(`${i}:${wire[i]?.role}`).not.toBe(`${i}:${wire[i - 1]?.role}`);
     }
     for (const message of wire) {
       expect(JSON.stringify(message.content)).not.toBe("[]");
@@ -1657,8 +1658,8 @@ describe("reasoning-only round is not a finished turn", () => {
     const nudgeRows = persisted.filter((message) =>
       message.role === "user" && message.meta?.reasoningNudge === true);
     expect(nudgeRows).toHaveLength(1);
-    expect(nudgeRows[0]!.content).toBe(rePrompt);
-    expect(nudgeRows[0]!.meta?.requestOnlyParts).toBeUndefined();
+    expect(nudgeRows[0]?.content).toBe(rePrompt);
+    expect(nudgeRows[0]?.meta?.requestOnlyParts).toBeUndefined();
     // The re-prompt round sends the stored rows as stored, with no request-only text on the re-prompt row.
     const secondRound = provider.messages[1]!;
     expect(secondRound.at(-2)).toEqual(reasoningRow);
@@ -1696,7 +1697,7 @@ describe("reasoning-only round is not a finished turn", () => {
       ]);
       const loop = new ConversationLoop(makeBasicConversationLoopDeps({
         disableSessionPersistence: true,
-        toolRegistry: probeTools(),
+        toolRegistry: probeRegistry(),
       }));
       (loop as { provider: LLMProvider | null }).provider = provider;
 
@@ -1936,19 +1937,6 @@ describe("ConversationLoop progress notification", () => {
     ]);
   }
 
-  function probeRegistry() {
-    const toolRegistry = new ToolRegistry();
-    toolRegistry.register(createDynamicTool({
-      name: "probe",
-      description: "Probe",
-      source: "builtin",
-      category: "read",
-      jsonSchema: { type: "object", properties: {} },
-      execute: async () => ({ output: "ok", isError: false }),
-    }));
-    return toolRegistry;
-  }
-
   it("injects a wire-only notification on the cadence and records the decision", async () => {
     const provider = loopingProvider();
     const loop = new ConversationLoop(makeBasicConversationLoopDeps({
@@ -2074,8 +2062,8 @@ describe("ConversationLoop progress notification", () => {
     expect(appended.meta?.requestOnlyParts).toBe(1);
     const parts = appended.content as Array<{ type: string; text: string }>;
     expect(parts.map((part) => part.type)).toEqual(["text", "text"]);
-    expect(parts[0]!.text).toBe(rePrompt);
-    expect(parts[1]!.text).toContain(NUDGE_HEADER);
+    expect(parts[0]?.text).toBe(rePrompt);
+    expect(parts[1]?.text).toContain(NUDGE_HEADER);
     expect(secondRound.at(-2)!.role).toBe("assistant");
     expect(secondRound.at(-2)!.content).toBe("");
     expect(decisions).toContain("progress.nudge");

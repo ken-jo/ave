@@ -36,7 +36,7 @@ const log = createLogger("reviewer-wiring");
 type StreamErrorCode = Extract<StreamEvent, { type: "error" }>["code"];
 
 /** A stream error event raised to the reviewer; `code` carries the provider's terminal reason, such as a decline, to the retry policy. */
-export class ReviewerProviderError extends Error {
+class ReviewerProviderError extends Error {
   constructor(message: string, readonly code: StreamErrorCode) {
     super(message);
     this.name = "ReviewerProviderError";
