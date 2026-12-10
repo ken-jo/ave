@@ -65,6 +65,7 @@ main/work-board-store.ts#fileBriefingProposals: this.readProposals(), this.write
 main/work-board-store.ts#finishProvisionalWorkspaceRecovery: withInProcessFileQueue(), this.readBoard(), this.commit()
 main/work-board-store.ts#get: this.ensureLoaded(), this.runs.view()
 main/work-board-store.ts#getRun: this.ensureLoaded(), this.runs.get()
+main/work-board-store.ts#heldItemIds: readBoardOnDisk()
 main/work-board-store.ts#landedAnyway: readAveHomeInput().catch()
 main/work-board-store.ts#legacyCopyHolds: this.runs.pendingLegacyBoardCopy().catch(), copyLegacyPluginBoard().catch(), this.readBoard().then(), this.runs.pendingLegacyBoardCopy().catch(), readFile(), this.runs.finishLegacyBoardCopy().catch()
 main/work-board-store.ts#list: this.ensureLoaded(), this.runs.view().catch()
