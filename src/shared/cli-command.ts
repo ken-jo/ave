@@ -8,7 +8,7 @@ export interface CliCommandStatus {
   readonly pathLine?: string;
 }
 
-export type CliCommandError = "user-keyboard-required" | "unsupported" | "occupied" | "read-failed" | "write-failed" | "too-long" | "shim-failed" | "unusable-path";
+export type CliCommandError = "user-keyboard-required" | "cli-command-unsupported" | "occupied" | "read-failed" | "write-failed" | "too-long" | "shim-failed" | "unusable-path";
 
 export type CliCommandResult =
   | { ok: true; broadcast: boolean; status: CliCommandStatus }

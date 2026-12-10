@@ -92,7 +92,7 @@ export function cliCommandStatus(deps: CliCommandDeps): CliCommandStatus {
 
 export function installCliCommand(deps: CliCommandDeps): CliCommandResult {
   const found = target(deps);
-  if (!found) return { ok: false, error: "unsupported", status: UNSUPPORTED };
+  if (!found) return { ok: false, error: "cli-command-unsupported", status: UNSUPPORTED };
   if ("unusable" in found) return { ok: false, error: "unusable-path", status: unusableStatus(deps, found) };
   const text = deps.fs.readText(found.shimPath);
   if (text !== null && !isOwnedCliShim(text)) return { ok: false, error: "occupied", status: statusOf(deps, found) };
@@ -111,7 +111,7 @@ export function installCliCommand(deps: CliCommandDeps): CliCommandResult {
 
 export function removeCliCommand(deps: CliCommandDeps): CliCommandResult {
   const found = target(deps);
-  if (!found) return { ok: false, error: "unsupported", status: UNSUPPORTED };
+  if (!found) return { ok: false, error: "cli-command-unsupported", status: UNSUPPORTED };
   const shimPath = "unusable" in found ? found.unusable : found.shimPath;
   const status = () => ("unusable" in found ? unusableStatus(deps, found) : statusOf(deps, found));
   let broadcast = false;

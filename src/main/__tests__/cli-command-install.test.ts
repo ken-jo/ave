@@ -152,8 +152,8 @@ describe("ave command install on Windows", () => {
 
   it("refuses without a store or a location", () => {
     const { deps, disk } = windows();
-    expect(installCliCommand({ ...deps, userPath: undefined })).toMatchObject({ ok: false, error: "unsupported" });
-    expect(installCliCommand({ ...deps, shimDir: "" })).toMatchObject({ ok: false, error: "unsupported" });
+    expect(installCliCommand({ ...deps, userPath: undefined })).toMatchObject({ ok: false, error: "cli-command-unsupported" });
+    expect(installCliCommand({ ...deps, shimDir: "" })).toMatchObject({ ok: false, error: "cli-command-unsupported" });
     expect(disk.ops).toEqual([]);
   });
 });
@@ -188,7 +188,7 @@ describe("ave command install elsewhere", () => {
   it("is unsupported on other platforms", () => {
     const { deps, disk } = mac();
     expect(cliCommandStatus({ ...deps, platform: "linux" })).toEqual({ state: "unsupported", location: "" });
-    expect(installCliCommand({ ...deps, platform: "linux" })).toMatchObject({ ok: false, error: "unsupported" });
+    expect(installCliCommand({ ...deps, platform: "linux" })).toMatchObject({ ok: false, error: "cli-command-unsupported" });
     expect(disk.ops).toEqual([]);
   });
 });

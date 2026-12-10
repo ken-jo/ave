@@ -43,7 +43,7 @@ export function registerCliCommandHandlers(createDeps: () => Promise<CliCommandD
       if (!hasUserKeyboardIntent(intentOf(payload)) || !securitySettingsGestures.consume(event.sender, { channel, payload: null })) {
         return USER_KEYBOARD_REQUIRED;
       }
-      return withDeps<CliCommandResult>(run, { ok: false, error: "unsupported", status: UNSUPPORTED });
+      return withDeps<CliCommandResult>(run, { ok: false, error: "cli-command-unsupported", status: UNSUPPORTED });
     });
   };
   mutation(CHANNELS.cliCommand.install, installCliCommand);

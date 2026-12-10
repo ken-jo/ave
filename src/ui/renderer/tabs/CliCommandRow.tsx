@@ -25,7 +25,7 @@ function stateText(status: CliCommandStatus, t: (key: string, vars?: Record<stri
 
 const ERROR_KEYS: Record<CliCommandError, string> = {
   "user-keyboard-required": "localApiSurfaces.cliErrorGesture",
-  unsupported: "localApiSurfaces.cliErrorUnsupported",
+  "cli-command-unsupported": "localApiSurfaces.cliErrorUnsupported",
   occupied: "localApiSurfaces.cliErrorOccupied",
   "read-failed": "localApiSurfaces.cliErrorReadFailed",
   "write-failed": "localApiSurfaces.cliErrorWriteFailed",
@@ -35,7 +35,7 @@ const ERROR_KEYS: Record<CliCommandError, string> = {
 };
 
 function errorText(error: CliCommandError, t: (key: string) => string): string {
-  return t(ERROR_KEYS[error] ?? ERROR_KEYS.unsupported);
+  return t(ERROR_KEYS[error] ?? ERROR_KEYS["cli-command-unsupported"]);
 }
 
 export function CliCommandRow() {
@@ -72,7 +72,7 @@ export function CliCommandRow() {
         await read();
       }
     } catch {
-      setError(errorText("unsupported", t));
+      setError(errorText("cli-command-unsupported", t));
     } finally {
       setBusy(false);
     }

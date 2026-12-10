@@ -408,6 +408,7 @@ export const COMMON_IPC_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   "install-failed": "formatIpcError.installFailed",
   "linux-socket-filter-unavailable": "documentEngine.linuxSocketFilterUnavailable",
   "unsupported-platform": "documentEngine.unsupported",
+  "cli-command-unsupported": "localApiSurfaces.cliErrorUnsupported",
   "uninstall-failed": "formatIpcError.uninstallFailed",
   // Uninstall refusals from the `ave://` deep link (#1967). Both used to be
   // broadcast as English sentences with no `message` half, so the toast fell

@@ -106,7 +106,7 @@ describe("CliCommandRow", () => {
   it("names each refusal in words rather than its code", async () => {
     const keys = {
       "too-long": "cliErrorTooLong", "read-failed": "cliErrorReadFailed", "write-failed": "cliErrorWriteFailed",
-      "shim-failed": "cliErrorShimFailed", occupied: "cliErrorOccupied", unsupported: "cliErrorUnsupported",
+      "shim-failed": "cliErrorShimFailed", occupied: "cliErrorOccupied", "cli-command-unsupported": "cliErrorUnsupported",
       "unusable-path": "cliStateUnusablePath",
     } as const;
     for (const [error, key] of Object.entries(keys)) {
