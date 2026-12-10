@@ -48,13 +48,24 @@ export interface AppCommandRequest {
 interface AppCommandFailure<E extends string = string> {
   ok: false;
   error: E;
-  approvalOutcome?: AgentActionApprovalFailure;
   /** For `change-in-app`: where in Ave the user makes the change. */
   where?: string;
   message?: string;
 }
 
 export type AppCommandResult<E extends string = string> = { ok: true; data: unknown } | AppCommandFailure<E>;
+
+/**
+ * What a route answers inside the runner. A refused approval card also says how it ended; that goes to the audit row only,
+ * and `run` hands every transport the bare result, so no caller can tell a denial from a timeout or an absent user.
+ */
+type RouteResult = { ok: true; data: unknown } | (AppCommandFailure & { approvalOutcome?: AgentActionApprovalFailure });
+
+function publicResult(result: RouteResult): AppCommandResult {
+  if (result.ok) return result;
+  const { approvalOutcome: _auditOnly, ...bare } = result;
+  return bare;
+}
 
 export interface AppCommandApi<E extends string = string> {
   run(req: AppCommandRequest): Promise<AppCommandResult<E>>;
@@ -78,10 +89,10 @@ export interface AppCommandSettingsPort {
 interface RouteContext {
   ipc: IpcDeps;
   settings?: AppCommandSettingsPort;
-  channel(channel: string, args?: unknown): Promise<AppCommandResult>;
+  channel(channel: string, args?: unknown): Promise<RouteResult>;
 }
 
-type Route = (args: CommandArgs, context: RouteContext) => Promise<AppCommandResult>;
+type Route = (args: CommandArgs, context: RouteContext) => Promise<RouteResult>;
 
 /** Validate wire arguments against the row: a plain object, only declared names, required ones present, declared types. */
 function parseAppCommandArgs(
@@ -409,7 +420,7 @@ const ROUTES: Record<RoutedId, Route> = {
   "usage.range": (args, { channel }) => channel(CHANNELS.usage.range, { dateFrom: args.from, dateTo: args.to }),
 };
 
-function fromChannelResult(result: LocalApiResult): AppCommandResult {
+function fromChannelResult(result: LocalApiResult): RouteResult {
   if (result.ok) return result;
   return { ok: false, error: result.error, ...(result.approvalOutcome ? { approvalOutcome: result.approvalOutcome } : {}) };
 }
@@ -441,7 +452,7 @@ function audit(
   command: { id: string } | { requested: string },
   origin: ExternalOrigin,
   caller: AppCommandCaller | undefined,
-  outcome: AppCommandResult | "internal-error",
+  outcome: RouteResult | "internal-error",
   target: AuditTarget = {},
 ): void {
   const ok = outcome !== "internal-error" && outcome.ok;
@@ -472,9 +483,9 @@ export function createAppCommandRunner(deps: {
     }
     const audited = spec.class !== "read";
     const target = auditTarget(spec, args);
-    const finish = (result: AppCommandResult): AppCommandResult => {
+    const finish = (result: RouteResult): AppCommandResult => {
       if (audited) audit(spec, origin, caller, result, target);
-      return result;
+      return publicResult(result);
     };
     if (spec.class === "app-only") return finish({ ok: false, error: APP_COMMAND_CHANGE_IN_APP, ...(spec.where ? { where: spec.where } : {}) });
     const parsed = parseAppCommandArgs(spec, args);
@@ -487,7 +498,7 @@ export function createAppCommandRunner(deps: {
         await deps.dispatchChannel({ channel, args: channelArgs, origin }, { caller, signal }),
       ),
     };
-    let result: AppCommandResult;
+    let result: RouteResult;
     try {
       result = await route(parsed.args, context);
     } catch (error) {

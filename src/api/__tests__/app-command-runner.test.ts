@@ -613,7 +613,11 @@ describe("app command runner — approval-card command", () => {
       caller: { claimedAgent: "claude-code", claimedTitle: "speed up", via: "cli" },
       signal: gone.signal,
     });
-    expect(result).toEqual({ ok: false, error: "external-mutation-denied", approvalOutcome: "denied" });
+    // How the card ended is for the audit row only: every transport gets the bare refusal from the runner itself.
+    expect(result).toEqual({ ok: false, error: "external-mutation-denied" });
+    expect(permissionEvents().filter((row) => row.event === "external_command_refused")).toEqual([
+      expect.objectContaining({ command: "permission.set-mode", origin: "local-api", via: "cli", outcome: "external-mutation-denied", approvalOutcome: "denied" }),
+    ]);
     expect(approver).toHaveBeenCalledWith({
       channel: PERMISSIONS.setMode,
       args: { mode: "auto" },
