@@ -540,8 +540,13 @@ export class ConversationLoop {
     return renderTurnContext(this.turnContextItems(memoryQuery, originSource), hostContextBaseline(this.history.getMessages())).text;
   }
 
-  buildProviderMessages(history: GenericMessage[], sessionId = this.sessionId): GenericMessage[] {
-    const rows = projectHostParts(history);
+  /** The rows a request carries. `hostParts: false` leaves out host text, for the compaction summary's input. */
+  buildProviderMessages(
+    history: GenericMessage[],
+    sessionId = this.sessionId,
+    { hostParts = true }: { hostParts?: boolean } = {},
+  ): GenericMessage[] {
+    const rows = hostParts ? projectHostParts(history) : history;
     if (this.deps.disableSessionPersistence || sessionId !== this.sessionId) return rows;
     const records = this.deps.memoryManager.sessions.listScheduleRunRecords?.(sessionId) ?? [];
     return records.length === 0 ? rows : projectScheduleRunHistory(rows, records);

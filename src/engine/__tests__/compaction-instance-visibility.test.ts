@@ -113,6 +113,28 @@ describe("hidden compaction instance persistence", () => {
     expect(recovered.removedCount).toBe(0);
   });
 
+  it("summarizes the transcript without host parts and counts only real rows as removed", async () => {
+    const loop = new ConversationLoop(makeConversationLoopDeps());
+    const turn = (index: number): GenericMessage[] => [
+      { role: "user", content: `question ${index}`, meta: { createdAt: index * 10, hostParts: [`<turn-context>host ${index}</turn-context>`] } },
+      { role: "assistant", content: `answer ${index}`, meta: { createdAt: index * 10 + 1, hostParts: [`<progress>notice ${index}</progress>`] } },
+    ];
+    const messages = [1, 2, 3].flatMap(turn);
+    const review = summaryReview();
+    const result = await compactWithBoundary({
+      messages, buildProviderMessages: (rows) => loop.buildProviderMessages(rows, loop.getSessionId(), { hostParts: false }),
+      memoryReviewer: { review }, preserveRecentTurns: 1, preserveRecentTokens: 0, preflightTokens: 8192,
+      compactNum: 1, sessionId: "host-free-summary",
+    });
+    expect(result.status).toBe(CompressionStatus.SUMMARIZED);
+    const prompt = String(requiredFixture(review.mock.calls[0])[1]);
+    expect(prompt).toContain("question 1");
+    expect(prompt).not.toMatch(/host 1|notice 1|turn-context|progress>/);
+    // Two turns were summarized: four real rows, no synthetic host rows.
+    expect(result.removedCount).toBe(4);
+    expect(result.newHistory[0]?.meta?.checkpointMeta?.removedMessages).toBe(4);
+  });
+
   it("bounds each projected field of long failure records and summarizes them through compaction", async () => {
     const messages: GenericMessage[] = [{ role: "user", content: "Check the schedule", meta: { createdAt: 31 } }];
     const text = "<section>".repeat(55);

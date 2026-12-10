@@ -227,6 +227,7 @@ export interface CompactRecapReviewer {
 
 export interface CompactWithBoundaryArgs {
   messages: GenericMessage[];
+  /** The transcript plus schedule runs, without host parts: the summarizer must not read host text as the user's. */
   buildProviderMessages: (messages: GenericMessage[]) => GenericMessage[];
   memoryReviewer: CompactRecapReviewer;
 

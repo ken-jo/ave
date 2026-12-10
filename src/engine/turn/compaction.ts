@@ -360,7 +360,7 @@ export async function manualCompact(self: ConversationLoop, callbacks?: ManualCo
       const compactNum = self.compactNum + 1;
       const result = await compactWithBoundary({
         messages: messagesBefore,
-        buildProviderMessages: (messages) => self.buildProviderMessages(messages, sessionId),
+        buildProviderMessages: (messages) => self.buildProviderMessages(messages, sessionId, { hostParts: false }),
         memoryReviewer,
         preserveRecentTokens,
         preserveRecentTurns: DEFAULT_PRESERVE_RECENT_TURNS,
@@ -734,7 +734,7 @@ export async function runPreflightGuard(
       const tokensBefore = estimated;
       const compactResult = await compactWithBoundary({
         messages: messagesBefore,
-        buildProviderMessages: (messages) => self.buildProviderMessages(messages, sessionId),
+        buildProviderMessages: (messages) => self.buildProviderMessages(messages, sessionId, { hostParts: false }),
         memoryReviewer,
         preserveRecentTokens,
         preserveRecentTurns: DEFAULT_PRESERVE_RECENT_TURNS,
