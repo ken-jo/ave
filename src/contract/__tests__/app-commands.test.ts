@@ -4,6 +4,7 @@ import {
   APP_SETTING_KEYS,
   APPROVAL_COMMANDS,
   appCommandToolName,
+  type AppCommandSpec,
   findAppCommand,
   sanitizeAppCommandCaller,
 } from "../app-commands.js";
@@ -38,6 +39,24 @@ describe("app command table", () => {
       const where = "where" in spec ? spec.where : undefined;
       if (spec.class === "app-only") expect(where, spec.id).toMatch(/Ave/);
       else expect(where, spec.id).toBeUndefined();
+    }
+  });
+
+  it("documents every runnable row with a paragraph, and every row with a fixed `data` shape with a JSON example", () => {
+    const rows: readonly AppCommandSpec[] = APP_COMMANDS;
+    for (const spec of rows) {
+      if (spec.class === "app-only") {
+        expect(spec.doc, spec.id).toBeUndefined();
+        expect(spec.example, spec.id).toBeUndefined();
+        continue;
+      }
+      expect(spec.doc, spec.id).toMatch(/\S.*\.$/s);
+      if (spec.output.startsWith("`{")) expect(spec.example, spec.id).toBeDefined();
+      if (spec.example === undefined) continue;
+      const example = JSON.parse(spec.example) as Record<string, unknown>;
+      // The example names the fields the shape names, and no others.
+      const named = [...spec.output.matchAll(/[{,]\s*([a-zA-Z]+)\??(?=[,:}\s])/g)].map((match) => match[1]);
+      for (const key of Object.keys(example)) expect(named, `${spec.id} ${key}`).toContain(key);
     }
   });
 
