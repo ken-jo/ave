@@ -185,6 +185,7 @@ export class ConversationLoop {
     if (this.manualCompactionAbortController) this.abortCurrentTurn(new Error("session changed"));
     updateApprovalSurface({ kind: "move", previousSessionId: this.approvalSessionId, sessionId });
     this.approvalSessionId = sessionId;
+    this.deletedSessionId = null;
     this.sessionEpochValue += 1;
     this.projectWorkRevoked = false;
   }
@@ -198,6 +199,7 @@ export class ConversationLoop {
   sessionStartFiredFor: string | null = null;
   // The session this loop is loading, from the held check until the load ends; other loops count it as held (sessionHeldElsewhere).
   sessionLoadTarget: string | null = null;
+  private deletedSessionId: string | null = null;
   sessionSource: "startup" | "resume" | "clear" = "startup";
 
   tracer: ConversationTracer;
@@ -743,6 +745,18 @@ export class ConversationLoop {
     return this.history;
   }
 
+  /** The held conversation was deleted: drop its transcript so leaving it writes nothing back, and refuse turns until it leaves. */
+  discardDeletedSession(sessionId: string): void {
+    if (this.sessionId !== sessionId) return;
+    this.history.clear();
+    this.deletedSessionId = sessionId;
+  }
+
+  /** True while the loop is still on a conversation that was deleted; a turn now would write it back. */
+  holdsDeletedSession(): boolean {
+    return typeof this.deletedSessionId === "string" && this.deletedSessionId === this.sessionId;
+  }
+
   /** Clear runtime session activations when discarding a loop without a session reset. */
   cleanupSession(lease?: SessionTransitionLease): Promise<void> {
     const cleanup = async (ownedLease: SessionTransitionLease): Promise<void> => {
@@ -980,6 +994,8 @@ export class ConversationLoop {
     if (this.activeSessionTransition !== null) {
       throw new Error("conversation-loop:session-transition-in-progress");
     }
+    // Every turn starter lands here: a turn on a deleted conversation would write it back.
+    if (this.holdsDeletedSession()) throw new Error("session-changed");
     if (this.projectWorkRevoked) {
       return { text: "", toolCalls: [], route: "general", stopReason: "interrupted", projectWorkRevoked: true };
     }

@@ -268,7 +268,8 @@ exit 97
   });
 });
 
-describe("POSIX install step", () => {
+// The action runs this step only when `runner.os != 'Windows'`; a Windows runner's bash may lack the unzip it uses.
+describe.skipIf(process.platform === "win32")("POSIX install step", () => {
   const steps: { name?: string; run?: string }[] = parse(readFileSync(resolve(".github/actions/setup-bun/action.yml"), "utf8")).runs.steps;
   const install = steps.find((step) => step.name === "Install the pinned bun release");
   if (!install?.run) throw new Error("action.yml has no POSIX install step");
@@ -297,10 +298,10 @@ describe("POSIX install step", () => {
     const result = runBash(["-c", installRun], env.CACHE_HIT !== "true");
     expect(result.status, result.stderr).toBe(0);
     const bin = join(root, "bun-home", ".bun", "bin");
-    expect(readFileSync(join(root, "github-path"), "utf8").replace(/\\/g, "/")).toBe(`${bin.replace(/\\/g, "/")}\n`);
+    expect(readFileSync(join(root, "github-path"), "utf8")).toBe(`${bin}\n`);
     for (const tool of ["bun", "bunx"]) {
       expect(readFileSync(join(bin, tool), "utf8")).toBe(fixtureBun);
-      if (process.platform !== "win32") expect(statSync(join(bin, tool)).mode & 0o777).toBe(0o755);
+      expect(statSync(join(bin, tool)).mode & 0o777).toBe(0o755);
       const executed = runBash([join(bin, tool)]);
       expect(executed.status, executed.stderr).toBe(0);
       expect(executed.stdout).toBe("fixture-bun\n");
