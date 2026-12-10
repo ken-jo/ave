@@ -8,7 +8,7 @@ import { CHANNELS } from "../contract/app-contract.js";
 import { createLogger } from "../lib/logger.js";
 import { stripMarkdown } from "../shared/strip-markdown.js";
 import { errorMessage } from "../shared/error-message.js";
-import { NOTIFICATION_HISTORY_LIMIT } from "../shared/notification-types.js";
+import { NOTIFICATION_BODY_MAX_CHARS, NOTIFICATION_HISTORY_LIMIT } from "../shared/notification-types.js";
 import type { NotificationKind, NotificationContextRef, NotificationToastPayload as ToastPayload } from "../shared/notification-types.js";
 export type { NotificationKind, NotificationContextRef } from "../shared/notification-types.js";
 const log = createLogger("ave");
@@ -48,7 +48,7 @@ export const IPC_NOTIFICATION_CLICKED = CHANNELS.notification.clicked;
 
 // Output cap — applied to BOTH body (toast / OS / audit) and title (audit). Body and title share the same 80-char limit; the constant name is retained
 // for API stability but is now a single output cap rather than a body-only cap.
-const BODY_MAX_CHARS = 80;
+const BODY_MAX_CHARS = NOTIFICATION_BODY_MAX_CHARS;
 const ELLIPSIS = "…";
 
 // Cooldowns reset on restart and bound bursts; zero-cooldown lifecycle kinds always fire.

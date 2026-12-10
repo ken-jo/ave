@@ -849,6 +849,36 @@ describe("WorkBoardEngine — plan decisions (work approvals)", () => {
     }
   });
 
+  it("tells the plan and execute children their unattended rules in plain words, with the reasons", async () => {
+    const { store, cleanup } = tempBoard();
+    try {
+      const created = await store.create({ title: "wording" });
+      if (created.status !== "created") throw new Error("setup failed");
+      const { runner, calls } = recordingRunner();
+      const engine = createWorkBoardEngine({ store, getRunner: () => runner, emitProgress: () => {} });
+      expect((await engine.runItem(created.itemId)).status).toBe("awaiting_approval");
+      const got = await store.get(created.itemId);
+      if (got.status !== "found" || got.item.runId === undefined || got.item.planApproval === undefined) throw new Error("missing plan");
+      const decided = await engine.decidePlan(created.itemId, { runId: got.item.runId, planHash: got.item.planApproval.planHash, decision: "approve" });
+      expect(decided.result).toEqual({ ok: true, status: "approved" });
+      await decided.continuation;
+      expect(calls.map(call => call.input.profileMode)).toEqual(["plan", "execute"]);
+      const plan = String(calls[0]?.input.instructions);
+      expect(plan).toContain("This run is unattended: no one can answer a question while you plan.");
+      expect(plan).toContain("- Do not ask the user any questions or request clarification, because no one can answer them during this run.");
+      expect(plan).toContain("state that assumption explicitly in the plan, and proceed. Do not put open questions in the plan either: the user approves the plan or sends it back, and does not answer questions inside it.");
+      expect(plan).toContain("- Make no changes: this is the planning phase only, and changes wait for the user's approval of the plan.");
+      expect(plan).toContain("Respond with the plan as your final message.");
+      const execute = String(calls[1]?.input.instructions);
+      expect(execute).toContain("This run is unattended, so do not ask the user any questions: no one can answer them. Proceed per the plan,");
+      expect(execute).toContain("Carry out the plan and report the outcome as your final message.");
+      // The recorded plan child's summary ("PLAN v1") is quoted into the execute prompt as the approved plan; only host wording is checked.
+      for (const text of [plan, execute.replace("PLAN v1", "")]) expect(text).not.toMatch(/\b(?:AUTONOMOUSLY|NOT|NO|PLAN|OUTCOME)\b/);
+    } finally {
+      await cleanup();
+    }
+  });
+
   it("re-plans the same run on request_changes with the note as fenced data, without changing the plan child's grant", async () => {
     const { store, cleanup } = tempBoard();
     try {

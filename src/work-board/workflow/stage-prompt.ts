@@ -1,7 +1,7 @@
 import { formatStageInputDirective } from "../../engine/parent-directive.js";
 import type { WorkItem } from "../../shared/work-board-types.js";
 import type { WorkflowStageInputView } from "../../shared/workflow-run-view.js";
-import type { TemplateStage, TemplateVersion, WorkItemStageRun } from "../../shared/workflow-template-types.js";
+import { STAGE_REPORT_FAILURE_TOOL, type TemplateStage, type TemplateVersion, type WorkItemStageRun } from "../../shared/workflow-template-types.js";
 
 // Portions adapted from microsoft/vscode src/vs/platform/agentHost/node/chatContributions/worktreeGitLfs/worktreeGitLfsContribution.ts @ 0b25cc730fb3ae93e9a3d113634217fe28e4bafd, Copyright (c) Microsoft Corporation, MIT License.
 const GIT_LFS_POINTER_FILES_INSTRUCTION = `<git_lfs_pointer_files>
@@ -42,6 +42,9 @@ export function boundedStageInputs(inputs: readonly StageInput[]): WorkflowStage
   });
 }
 
+/** Ambiguity is resolved by an assumption; a stage that cannot be done as given ends as a reported failure instead of a guess. */
+export const STAGE_REPORT_FAILURE_INSTRUCTION = `If the stage cannot be done as given, for example its instructions contradict each other or a required input or tool is missing, do not guess: call ${STAGE_REPORT_FAILURE_TOOL} with what is broken and how you noticed it. That ends the stage as a reported failure, and the user reads your reason on the work board.`;
+
 /** One stage child's instructions. Host text, the stage goal and the item go in as instructions; every earlier output goes in only as
  * fenced data, bounded per input and in total. Setup commands are host text for an all-tools stage and never reach a read-scope one. */
 export function buildStagePrompt(a: {
@@ -51,6 +54,8 @@ export function buildStagePrompt(a: {
   revision?: { priorOutput: string; note: string; taint?: "file-content" | "agent-message" };
   setupCommands?: readonly string[];
   gateSuffix?: string;
+  /** Set only when the stage child is offered the run-failure report tool (unattended lane, tool in the confirmed envelope). */
+  reportFailureTool?: true;
 }): { instructions: string; taint?: StageTaint; truncated: string[] } {
   const { item, stage } = a;
   const truncated: string[] = [];
@@ -63,9 +68,10 @@ export function buildStagePrompt(a: {
   const detail = item.detail?.trim();
   const readOnly = stage.toolScope === "read";
   const lines = [
-    `You are running one stage of a workflow for the work item below. You are running AUTONOMOUSLY: do NOT ask the user any questions. If something is ambiguous, pick the most reasonable reading, state the assumption, and proceed.`,
+    `You are running one stage of a workflow for the work item below. No one can answer a question from you while this stage runs, so do not ask the user any questions. If something is ambiguous, pick the most reasonable reading, state the assumption, and proceed.`,
+    ...(a.reportFailureTool ? [STAGE_REPORT_FAILURE_INSTRUCTION] : []),
     readOnly
-      ? `This stage is read-only: investigate with read-only tools and make NO changes.`
+      ? `This stage is read-only: investigate with read-only tools and make no changes.`
       : `Work only inside your working folder; it is this stage's own copy of the project.`,
     `Working folder: ${JSON.stringify(a.workspaceRoot)}`,
     ...(a.gitLfsPointerFiles ? [``, GIT_LFS_POINTER_FILES_INSTRUCTION] : []),
@@ -97,7 +103,7 @@ export function buildStagePrompt(a: {
     );
   }
   if (a.gateSuffix) lines.push(``, a.gateSuffix);
-  lines.push(``, `Report this stage's RESULT as your final message.`);
+  lines.push(``, `Report this stage's result as your final message.`);
   // The quoted earlier result is an input like any other: what its attempt read carries into this one.
   const taint = a.inputs.some(input => input.taint === "file-content") || a.revision?.taint !== undefined ? "file-content" as const : undefined;
   return { instructions: lines.join("\n"), ...(taint ? { taint } : {}), truncated };

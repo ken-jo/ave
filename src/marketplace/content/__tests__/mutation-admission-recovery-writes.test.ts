@@ -251,7 +251,7 @@ describe("installed content mutation admission", () => {
       return hold(dir);
     });
     const backupWriter = vi.spyOn(featureNamespace, "writeAuthorityFileAtomicAtPath").mockImplementation((...args) => {
-      if (args[0].startsWith(`${path}.corrupt-`) && phase === "backup") return Promise.reject(failure);
+      if ((args[0].startsWith(`${path}.corrupt-`) || args[0].startsWith(`${path}.recovery-`)) && phase === "backup") return Promise.reject(failure);
       return backup(...args);
     });
     let stagePath: string | undefined;

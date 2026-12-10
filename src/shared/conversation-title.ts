@@ -4,28 +4,45 @@ import { sessionDisplayTitle } from "./suggestions-session.js";
 /** A transcript-derived conversation name is at most this many code points. */
 export const CONVERSATION_TITLE_MAX_CHARS = 80;
 
-/** The conversation list and approval surfaces share stored-title and transcript naming rules. */
+/** The conversation list and approval surfaces share stored-title and transcript naming rules. A transcript-derived title is the
+ * first user message, so it is fixed by the first exchange and does not change every turn; host-written rows (resume
+ * instructions, injections, sub-agent reports, compaction boundaries) never name a conversation. */
 export function resolveConversationTitle(
   session: { sessionId: string; title?: string; messages?: readonly unknown[] | null; routineTitle?: string },
   translate: (key: string, params?: Record<string, string>) => string,
 ): string {
-  let lastUser = "";
-  let lastContent = "";
-  for (const message of session.messages ?? []) {
+  const transcriptTitle = transcriptConversationTitle(session.messages, translate);
+  return sessionDisplayTitle(session.sessionId,
+    session.title || transcriptTitle || session.routineTitle
+      || translate("be_memoryManager.sessionTitleShort", { id: session.sessionId.slice(0, 8) }), translate);
+}
+
+/** The title a transcript gives a conversation: its first user message, else its first content; "" when it has neither. Compaction
+ * removes the first request from the transcript, so the repository stores this as the conversation's title before it does. */
+export function transcriptConversationTitle(
+  messages: readonly unknown[] | null | undefined,
+  translate: (key: string, params?: Record<string, string>) => string,
+): string {
+  let firstUser = "";
+  let firstContent = "";
+  for (const message of messages ?? []) {
     if (message === null || typeof message !== "object") continue;
     const { role, content, meta } = message as Record<string, unknown>;
     if (typeof content !== "string" || !content.trim()) continue;
     if (meta !== null && typeof meta === "object") {
       const metadata = meta as Record<string, unknown>;
-      if (metadata.resumesInterruptedTurn === true || metadata.hostInjectionId !== undefined || metadata.subAgentReport !== undefined) continue;
+      if (metadata.resumesInterruptedTurn === true || metadata.hostInjectionId !== undefined || metadata.subAgentReport !== undefined
+        || metadata.compactBoundary === true) continue;
     }
-    lastContent = ownWords(unwrapStagedText(content, translate)).replace(/\s+/g, " ").trim();
-    if (role === "user") lastUser = lastContent;
+    const text = ownWords(unwrapStagedText(content, translate)).replace(/\s+/g, " ").trim();
+    if (!text) continue;
+    if (!firstContent) firstContent = text;
+    if (role === "user") {
+      firstUser = text;
+      break;
+    }
   }
-  const transcriptTitle = truncateCodePoints(lastUser || lastContent, CONVERSATION_TITLE_MAX_CHARS);
-  return sessionDisplayTitle(session.sessionId,
-    session.title || transcriptTitle || session.routineTitle
-      || translate("be_memoryManager.sessionTitleShort", { id: session.sessionId.slice(0, 8) }), translate);
+  return truncateCodePoints(firstUser || firstContent, CONVERSATION_TITLE_MAX_CHARS);
 }
 
 // The composer writes each paste as this header, exactly as many lines as it counts, then the end marker.

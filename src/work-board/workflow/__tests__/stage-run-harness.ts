@@ -262,6 +262,7 @@ export async function stageRunHarness(opts: {
     notify();
     return done;
   }
+  const stageSessionDeletes: number[] = [];
   const runner = {
     spawn: (input: SubAgentSpawnInput, hooks?: Parameters<SubAgentRunner["spawn"]>[1]) => spawnChild(generation, input, hooks),
     interruptRun(id: string) {
@@ -279,6 +280,8 @@ export async function stageRunHarness(opts: {
       child.steers.push(text);
       return { ok: true, messageId: `m-${child.steers.length}` };
     },
+    // A deleted or rolled-back row's stage sessions; this fake keeps no sessions to delete.
+    deleteWorkBoardItemSessions: async (itemId: number) => { stageSessionDeletes.push(itemId); return [] as string[]; },
     getRunStatus: (id: string) => activities.get(id) ?? null,
     listRunStatuses: (originSessionId: string) => opts.descendants?.(originSessionId) ?? [],
     parentToolRegistry: () => registry,
@@ -760,7 +763,7 @@ export async function stageRunHarness(opts: {
   }
 
   return {
-    dir, boardPath, get board() { return board; }, templates, get engine() { return engine; }, makeEngine, editRow, runOf, events, children, interrupts, unauthorised, workspaceCalls, sweeps, sweptProjects,
+    dir, boardPath, get board() { return board; }, templates, get engine() { return engine; }, makeEngine, editRow, runOf, events, children, interrupts, stageSessionDeletes, unauthorised, workspaceCalls, sweeps, sweptProjects,
     confirm: confirmTemplate, pinOf, addItem, local, attach, detach, item, stageRun, until, untilStage, untilLive, untilSpawned, settleEvent, waitForLive, waitForProgress, untilRunFile, untilObserved, untilWorkspaceCalls, live, decide, statusOf, start,
     drainRunWork, drainAllRunWork, runThenEnd, cleanup,
     /** Child, progress, item and assertion waits still pending. */

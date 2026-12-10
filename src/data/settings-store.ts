@@ -797,6 +797,11 @@ type SettingsRecovery = {
   absentLedger?: "retained" | "unidentified";
 };
 
+/** The settings source the store read (parsed bytes, or none) as a recovery: a readable file is backed up under the `.recovery-` name. */
+function recoveryFromSource(source: Pick<SettingsRecovery, "bytes" | "directory">): SettingsRecovery {
+  return { ...source, needsBackup: source.bytes !== undefined, source: source.bytes === undefined ? "missing" : "readable" };
+}
+
 function recoveryMarker(repair: ReadonlyMap<string, string | null>, global: boolean) {
   return repair.size ? Object.fromEntries(repair) : global ? true : undefined;
 }
@@ -2499,8 +2504,7 @@ export class SettingsService {
                 if (hold) this.marketplaceSelection = "unavailable";
                 this.saved.marketplace = this.visibleMarketplace(this.saved.marketplace, hold ? { status: "unavailable" } : undefined);
                 if (!recovery && this.settingsSource) {
-                  recovery = { ...this.settingsSource, needsBackup: this.settingsSource.bytes !== undefined,
-                    source: this.settingsSource.bytes === undefined ? "missing" : "readable" };
+                  recovery = recoveryFromSource(this.settingsSource);
                 }
                 if (recovery) {
                   recovery.absentLedger = hold;
@@ -2526,7 +2530,7 @@ export class SettingsService {
                   for (const key of unresolved) repair.set(key, null);
                   this.contentRepair = repair;
                   if (!recovery && this.settingsSource) {
-                    recovery = { ...this.settingsSource, needsBackup: this.settingsSource.bytes !== undefined };
+                    recovery = recoveryFromSource(this.settingsSource);
                     this.settingsRecovery = recovery;
                   }
                 }
@@ -2557,7 +2561,8 @@ export class SettingsService {
           }
           if (recovery?.needsBackup && recovery.bytes) {
             if (!this.settingsRecoverySourceMatches(recovery.bytes)) throw new Error("Settings changed during recovery");
-            const backup = `${this.settingsPath}.corrupt-${randomUUID()}.bak`;
+            // A readable file is held for marketplace content recovery, not because it is damaged.
+            const backup = `${this.settingsPath}.${recovery.source === "readable" ? "recovery" : "corrupt"}-${randomUUID()}.bak`;
             await writeAuthorityFileAtomicAtPath(backup, recovery.bytes, {
               validate: () => {
                 if (isWindows() && !profile?.isHeld()) throw new Error("Recovery directory could not be verified");

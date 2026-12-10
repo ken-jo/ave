@@ -3,7 +3,7 @@ import { mergeScheduleRunRecords, scheduleRunKey, type RoutineRun, type Schedule
 import { closeSync, constants, fchmodSync, fstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, utimesSync, writeFileSync, unlinkSync, rmSync } from "node:fs";
 import { rm, stat } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
-import { resolveConversationTitle, unwrapStagedText } from "../shared/conversation-title.js";
+import { resolveConversationTitle, transcriptConversationTitle, unwrapStagedText } from "../shared/conversation-title.js";
 import { stripStagedEnvelopeTags } from "../shared/staged-origins.js";
 import { readBoundedTextWindow } from "../shared/bounded-tool-output.js";
 import { ToolOutputArtifactStore } from "./tool-output-artifact-store.js";
@@ -1484,6 +1484,16 @@ export class SessionRepository {
       };
     });
     return changed ? hydrated : messages;
+  }
+
+  /** Before compaction drops the first request from the transcript, store the title that request gave an untitled conversation, so
+   * its name does not move to a later message at each compaction. A stored or sub-agent title already names it and is kept. */
+  async keepTranscriptTitle(sessionId: string, messagesBefore: readonly unknown[]): Promise<void> {
+    if (isSuggestionsSession(sessionId)) return;
+    const metadata = this.loadSessionMetadata(sessionId);
+    if (metadata?.title || metadata?.subAgentTitle) return;
+    const title = transcriptConversationTitle(messagesBefore, t);
+    if (title) await this.updateSessionRowFields(sessionId, { title });
   }
 
   // Read-modify-write row fields so whole-sidecar persistence preserves unrelated metadata.

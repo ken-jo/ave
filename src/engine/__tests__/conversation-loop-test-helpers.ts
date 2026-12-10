@@ -45,6 +45,7 @@ export function makeConversationLoopMemoryManager(
       appendCheckpoint: vi.fn((_meta: unknown, cp: unknown) => ({ checkpoints: [cp],
       })),
       saveCheckpointSnapshot: vi.fn(),
+      keepTranscriptTitle: vi.fn(),
     },
     getMemoryIndex: () => "",
     getUserPreferences: () => "",

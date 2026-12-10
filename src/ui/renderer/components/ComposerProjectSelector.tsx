@@ -27,6 +27,8 @@ export interface ComposerProjectSelectorProps {
   /** Switch the active project — the SAME handler wired to the sidebar's project rows (`onNewChatForProject`), so selecting
    * here behaves identically to clicking a project in the sidebar. */
   onSelectProject: (project: { projectRoot?: string; projectName?: string }) => void | Promise<void>;
+  /** The name every project surface shows (App's `projectDisplayName`: user label, else 기본 프로젝트, else the folder name). */
+  projectName?: (project: ProjectIdentity) => string;
   /** Surface a refused add — the same App-level toast the sidebar's project context menu reports its own failures through. */
   onProjectError?: ProjectErrorReporter;
   /** Controls the dropdown's open state so the caller (ChatView) can force-close it when the conversation stops being empty
@@ -40,6 +42,7 @@ export function ComposerProjectSelector({
   activeProject,
   projects,
   onSelectProject,
+  projectName,
   onProjectError,
   open,
   onOpenChange,
@@ -48,17 +51,13 @@ export function ComposerProjectSelector({
   const { pendingWarning, addFolder, confirmPendingFolder, cancelPendingFolder } = useAddProjectFolder();
   const [busy, setBusy] = useState(false);
 
-  // The default/base-directory binding is never a "selected project" for
-  // display purposes — only an explicit (non-default) project counts.
-  // Imperative label, matching the prevailing convention for this control: a
-  // "Select project" CTA until the user actually picks one; the real directory
-  // name only appears once chosen. The default binding itself is untouched
-  // internally (still used for tool/file access) — this is display-only.
-  const hasRealSelection = Boolean(activeProject && activeProject.isDefault !== true);
-  const label = hasRealSelection ? activeProject!.projectName : t("composerProjectSelector.selectProjectPlaceholder");
-  // The default binding is not a pickable list entry — the dropdown only offers real, user-added projects (+ "Add new
-  // project").
-  const namedProjects = projects.filter((project) => project.isDefault !== true);
+  // Project-first shell (owner pick, 2026-11-03): every chat belongs to a project, and the sidebar shows the default one as
+  // 기본 프로젝트. The chip and its menu name and list projects exactly as the sidebar does; the placeholder remains only
+  // while the project list has not resolved an active project.
+  const nameOf = (project: ProjectIdentity) =>
+    projectName?.(project) ?? (project.isDefault ? t("sidebar.defaultProject") : project.projectName);
+  const hasSelection = Boolean(activeProject);
+  const label = activeProject ? nameOf(activeProject) : t("composerProjectSelector.selectProjectPlaceholder");
 
   const handleSelect = (project: ProjectIdentity) => {
     onOpenChange(false);
@@ -112,13 +111,13 @@ export function ComposerProjectSelector({
           aria-label={t("composerProjectSelector.triggerAriaLabel")}
           data-new-chat-launcher=""
           data-testid="composer-project-selector-trigger"
-          data-selected={hasRealSelection ? "true" : "false"}
+          data-selected={hasSelection ? "true" : "false"}
         >
-          <Folder className={`h-3 w-3 shrink-0 ${hasRealSelection ? "text-input-bar-action" : "text-input-bar-placeholder"}`} />
+          <Folder className={`h-3 w-3 shrink-0 ${hasSelection ? "text-input-bar-action" : "text-input-bar-placeholder"}`} />
           <span
             className={[
               "max-w-[12rem] truncate",
-              hasRealSelection ? "text-input-bar-foreground" : "italic text-input-bar-placeholder",
+              hasSelection ? "text-input-bar-foreground" : "italic text-input-bar-placeholder",
             ].join(" ")}
           >
             {label}
@@ -140,13 +139,13 @@ export function ComposerProjectSelector({
         data-new-chat-launcher=""
         data-testid="composer-project-selector-menu"
       >
-        {namedProjects.length > 0 ? (
+        {projects.length > 0 ? (
           <div className="px-2 py-1.5 text-caption font-semibold uppercase tracking-wider text-muted-foreground">
             {t("composerProjectSelector.projectsHeading")}
           </div>
         ) : null}
-        {namedProjects.map((project) => {
-          const isActive = hasRealSelection && projectRootEquals(project.projectRoot, activeProject?.projectRoot);
+        {projects.map((project) => {
+          const isActive = hasSelection && projectRootEquals(project.projectRoot, activeProject?.projectRoot);
           return (
             <DropdownMenuItem
               key={project.projectRoot}
@@ -156,11 +155,11 @@ export function ComposerProjectSelector({
               onSelect={() => handleSelect(project)}
             >
               <Folder className="h-3.5 w-3.5 shrink-0" />
-              <span className="min-w-0 flex-1 truncate">{project.projectName}</span>
+              <span className="min-w-0 flex-1 truncate">{nameOf(project)}</span>
             </DropdownMenuItem>
           );
         })}
-        {namedProjects.length > 0 ? <DropdownMenuSeparator /> : null}
+        {projects.length > 0 ? <DropdownMenuSeparator /> : null}
         {pendingWarning ? (
           <div
             data-testid="composer-project-selector-root-warning"

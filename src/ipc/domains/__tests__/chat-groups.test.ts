@@ -234,6 +234,7 @@ async function registerWithGroups(
       pruneCheckpointsDiscardedByRewind: vi.fn(async () => undefined),
       listSessions: vi.fn(() => []),
       tryTrackSessionDeletion: (_id: string, remove: () => Promise<unknown>) => remove(),
+      getSessionListEntry: vi.fn(() => null),
       deleteSession: vi.fn(async () => undefined),
     },
   };

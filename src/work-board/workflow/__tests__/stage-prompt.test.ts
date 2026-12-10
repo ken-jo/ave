@@ -2,7 +2,7 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { formatStageInputDirective } from "../../../engine/parent-directive.js";
 import type { WorkItem } from "../../../shared/work-board-types.js";
-import { buildStagePrompt, STAGE_INPUT_MAX_CHARS, STAGE_INPUTS_TOTAL_MAX_CHARS, type StageInput } from "../stage-prompt.js";
+import { buildStagePrompt, STAGE_INPUT_MAX_CHARS, STAGE_REPORT_FAILURE_INSTRUCTION, STAGE_INPUTS_TOTAL_MAX_CHARS, type StageInput } from "../stage-prompt.js";
 import { graphOf, stageOf } from "./stage-fixtures.js";
 
 const workspaceRoot = resolve("stage-workspace");
@@ -72,5 +72,18 @@ describe("stage prompt", () => {
     const prompts = Object.fromEntries(graph.stages.map(stage => [stage.id, buildStagePrompt({ item, workspaceRoot, stage, inputs: [], setupCommands: graph.setupCommands }).instructions]));
     expect(prompts.build).toContain("make deps");
     expect(prompts.plan).not.toContain("make deps");
+  });
+
+  it("resolves ambiguity by an assumption and names the report tool only when the stage is offered it", () => {
+    const plain = buildStagePrompt({ item, workspaceRoot, stage: stageOf("a"), inputs: [] }).instructions;
+    const offered = buildStagePrompt({ item, workspaceRoot, stage: stageOf("a"), inputs: [], reportFailureTool: true }).instructions;
+    const rule = "No one can answer a question from you while this stage runs, so do not ask the user any questions. If something is ambiguous, pick the most reasonable reading, state the assumption, and proceed.";
+    expect(plain).toContain(rule);
+    expect(plain).toContain("This stage is read-only: investigate with read-only tools and make no changes.");
+    expect(plain).toContain("Report this stage's result as your final message.");
+    expect(plain).not.toContain("stage_report_failure");
+    expect(STAGE_REPORT_FAILURE_INSTRUCTION).toBe("If the stage cannot be done as given, for example its instructions contradict each other or a required input or tool is missing, do not guess: call stage_report_failure with what is broken and how you noticed it. That ends the stage as a reported failure, and the user reads your reason on the work board.");
+    expect(offered.split("\n").slice(0, 2)).toEqual([expect.stringContaining(rule), STAGE_REPORT_FAILURE_INSTRUCTION]);
+    for (const text of [plain, offered]) expect(text).not.toMatch(/\b(?:AUTONOMOUSLY|NOT|NO|RESULT)\b/);
   });
 });

@@ -85,4 +85,18 @@ describe("PermissionsTab recently denied history", () => {
     expect(screen.getByRole("button", { name: "다시 실행" })).toBeDisabled();
     expect(permission.recentlyDeniedRerun).not.toHaveBeenCalled();
   });
+
+  // The settings nav badge counts these entries, so they are the first thing the page shows, not a section far below.
+  it("shows the denied entries the nav badge counts before every other section", async () => {
+    installAveApi();
+    render(<PermissionsTab />);
+    const panel = await screen.findByTestId("recently-denied-panel");
+    await waitFor(() => expect(panel).toHaveTextContent("write_file"));
+    const sections = [...document.querySelectorAll("[data-settings-section]")];
+    expect(sections.length).toBeGreaterThan(0);
+    for (const section of sections) {
+      expect(panel.compareDocumentPosition(section) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
+    expect(screen.getAllByTestId("recently-denied-panel")).toHaveLength(1);
+  });
 });
