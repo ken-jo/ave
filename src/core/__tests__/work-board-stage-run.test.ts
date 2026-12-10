@@ -48,8 +48,11 @@ it("spawns only the pinned version's stages with the stage's tool scope", () => 
   expect(a.input.title).toContain("Stage a");
   expect(a.input.toolScope).toEqual({ kind: "exactly", names: ["read_file", "grep_files", "sample_lookup"] });
   expect(a.input.profileMode).toBe("plan");
-  expect(a.input.instructions).toContain("This run is unattended, so do not ask the user any questions");
+  expect(a.input.instructions).toContain("No one can answer a question from you while this stage runs, so do not ask the user any questions.");
   expect(a.input.instructions).toContain(`Working folder: ${JSON.stringify(a.input.projectRoot)}`);
+  // An attended stage is not offered the run-failure report tool, so its instructions do not name it.
+  expect(a.input.stageFailureTool).toBeUndefined();
+  expect(a.input.instructions).not.toContain("stage_report_failure");
   a.finish();
   // The launch call settles once the run waits at its first gate; nothing is decided before it has.
   expect(await run).toMatchObject({ status: "awaiting_approval" });
@@ -61,7 +64,7 @@ it("spawns only the pinned version's stages with the stage's tool scope", () => 
   expect(b.input.title).toContain("Stage b");
   expect(b.input.toolScope.kind).toBe("parent-all");
   expect(b.input.profileMode).toBe("execute");
-  expect(b.input.instructions).toContain("This run is unattended, so do not ask the user any questions");
+  expect(b.input.instructions).toContain("No one can answer a question from you while this stage runs, so do not ask the user any questions.");
   expect(b.input.instructions).toContain("output of child-1");
   b.finish();
   await h.untilStage(id, "b", "awaiting_gate");
@@ -119,7 +122,7 @@ it.each([
       ]);
       expect(memory?.sessions.loadSessionMetadata(sessionId)).toMatchObject({ profileMode: agentType });
       expect(prompts).toHaveLength(2);
-      expect(prompts[0]).toContain("This run is unattended, so do not ask the user any questions");
+      expect(prompts[0]).toContain("No one can answer a question from you while this stage runs, so do not ask the user any questions.");
       expect(prompts[0]).not.toContain("<ave-agent-mode-posture>");
       expect(prompts[0]).not.toContain("<ave-agent-mode-skills>");
       expect(prompts[1]).toContain("Revise the stage result.");

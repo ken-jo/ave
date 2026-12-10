@@ -2,6 +2,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { STAGE_REPORT_FAILURE_TOOL } from "../../../shared/workflow-template-types.js";
+import { STAGE_REPORT_FAILURE_INSTRUCTION } from "../stage-prompt.js";
 import { autoStageOf, emptyStageEnvelope, stageOf } from "./stage-fixtures.js";
 import { stageRunHarness } from "./stage-run-harness.js";
 
@@ -22,6 +23,7 @@ it("ends a scheduled stage as a reported failure, shows the reason on the row an
     const tool = child.input.stageFailureTool;
     expect(tool?.name).toBe(STAGE_REPORT_FAILURE_TOOL);
     expect(tool?.modelVisible).toBe(true);
+    expect(child.input.instructions).toContain(STAGE_REPORT_FAILURE_INSTRUCTION);
     const recorded = await tool?.execute({ what: `The input ${secretPath} is missing`, evidence: "read_file said not found" }, {} as never);
     expect(recorded).toMatchObject({ isError: false });
     // A second report in the same attempt is refused: the stage is already ending.

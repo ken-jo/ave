@@ -252,10 +252,10 @@ const PLAN_ROUND_BUDGET = 20;
 function buildPlanPrompt(item: WorkItem): string {
   const detail = item.detail?.trim();
   return [
-    `You are planning how to complete the following work item. This run is unattended: nobody can answer a question until the user reviews the plan.`,
+    `You are planning how to complete the following work item. This run is unattended: no one can answer a question while you plan.`,
     ``,
     `Rules:`,
-    `- Do not ask the user any questions or request clarification, because no one can answer them during this run. If the request is ambiguous, pick the most reasonable interpretation, state that assumption explicitly in the plan, and proceed.`,
+    `- Do not ask the user any questions or request clarification, because no one can answer them during this run. If the request is ambiguous, pick the most reasonable interpretation, state that assumption explicitly in the plan, and proceed. Do not put open questions in the plan either: the user approves the plan or sends it back, and does not answer questions inside it.`,
     `- Investigate briefly with read-only tools only if it materially helps (a few calls at most). If a tool errors, note it and move on — never retry in a loop.`,
     `- Make no changes: this is the planning phase only, and changes wait for the user's approval of the plan.`,
     ``,

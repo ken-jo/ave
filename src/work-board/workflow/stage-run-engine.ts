@@ -1532,8 +1532,10 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
         ? { priorOutput: run.output, note: run.gate.note, ...(run.taint ? { taint: run.taint } : {}) }
         : undefined;
       const gateSuffix = stage.gate.type === "auto" ? deps.passConditions.promptSuffix(stage.gate.pass.kind) : undefined;
+      // The prompt names the report tool only when the child is offered it (failureTool below).
+      const offersFailureTool = lane === "unattended" && stage.envelope?.tools.includes(STAGE_REPORT_FAILURE_TOOL) === true;
       const prompt = buildStagePrompt({
-        item, stage, workspaceRoot: stageRoot, inputs: stageInputsOf(version, stage, record.stageRuns),
+        item, stage, workspaceRoot: stageRoot, inputs: stageInputsOf(version, stage, record.stageRuns), ...(offersFailureTool ? { reportFailureTool: true as const } : {}),
         gitLfsPointerFiles: prepared.workspace.gitLfsPointerFiles,
         ...(revision ? { revision } : {}), ...(version.setupCommands ? { setupCommands: version.setupCommands } : {}), ...(gateSuffix ? { gateSuffix } : {}),
       });
@@ -1551,7 +1553,7 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
 
       // The tree's named exception: an unattended stage whose confirmed envelope lists the report tool may end itself as a reported
       // failure. The first report of this attempt wins; it is masked and capped here, then the child is stopped.
-      const failureTool = lane === "unattended" && stage.envelope?.tools.includes(STAGE_REPORT_FAILURE_TOOL)
+      const failureTool = offersFailureTool
         ? createStageReportFailureTool(report => {
           if (!attemptOpen || reportedFailure !== undefined || budgetFailure !== undefined || halted(state, stageId)) return false;
           const evidence = report.evidence === undefined ? undefined : maskWorkflowText(report.evidence).slice(0, STAGE_REPORT_EVIDENCE_MAX);
