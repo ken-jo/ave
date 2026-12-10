@@ -13,7 +13,7 @@ import {
   estimateUserMessageTokens,
 } from "../shared/multimodal-token-estimate.js";
 import { estimateTokens } from "../shared/token-estimate.js";
-import { staleToolResultRewrite } from "./conversation-history.js";
+import { dropToolResultImage } from "./conversation-history.js";
 
 export { countHangul, estimateTokens } from "../shared/token-estimate.js";
 
@@ -185,7 +185,7 @@ export function dropToolResultImages(messages: GenericMessage[]): { messages: Ge
   const out = messages.map((msg) => {
     if (msg.role !== "tool_result" || msg.image === undefined) return msg;
     dropped += 1;
-    return staleToolResultRewrite(msg, { dropImage: true });
+    return dropToolResultImage(msg, { dropImage: true });
   });
   return { messages: dropped > 0 ? out : messages, dropped };
 }

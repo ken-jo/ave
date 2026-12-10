@@ -30,10 +30,10 @@ export interface HistoryAppendProvenance {
 }
 
 /** A host transform that rewrites rows the history already holds, declared by the transform itself, never inferred from the rows.
- * `stale-tool-result-truncation`: a tool result becomes exactly what {@link staleToolResultRewrite} makes of the committed row (its image
- * dropped at the turn boundary); any other change under the same ids is new content.
+ * `image-placeholder`: a tool result becomes exactly what {@link dropToolResultImage} makes of the committed row (its image
+ * dropped, so the wire sends a placeholder); any other change under the same ids is new content.
  * `metadata-only`: only row metadata changes; role, content, tool structure and provenance are as committed. */
-export type DeclaredHistoryTransform = "stale-tool-result-truncation" | "metadata-only";
+export type DeclaredHistoryTransform = "image-placeholder" | "metadata-only";
 
 /** How rows enter: a live append (a model reply, a tool result, injected guidance) or a host transform (restore after compaction,
  * eviction, reload or wire input; a removal), which may declare what kind of rewrite it is. */
@@ -331,8 +331,8 @@ export class ConversationHistory {
 
 /** The one host rewrite of a held tool result: drop its image at the turn boundary. Content, call id, tool name, error state and
  * metadata (including the imageShown mark the wire turns into a placeholder) are kept. A restore declared
- * `stale-tool-result-truncation` is accepted only when each changed row is this function applied to what was committed. */
-export function staleToolResultRewrite(
+ * `image-placeholder` is accepted only when each changed row is this function applied to what was committed. */
+export function dropToolResultImage(
   row: Extract<GenericMessage, { role: "tool_result" }>,
   change: { dropImage?: boolean },
 ): Extract<GenericMessage, { role: "tool_result" }> {
@@ -352,10 +352,10 @@ function rowDigests(row: GenericMessage): { full: string; bare: string } {
 function isDeclaredRewrite(prior: CommittedRow, current: CommittedRow, declared: DeclaredHistoryTransform | undefined): boolean {
   if (prior.full === current.full) return true;
   if (declared === "metadata-only") return prior.bare === current.bare;
-  if (declared === "stale-tool-result-truncation") {
+  if (declared === "image-placeholder") {
     if (prior.row.role !== "tool_result" || current.row.role !== "tool_result") return false;
     // Rebuild what the host rewrite makes of the committed row with the change the current row shows; only an exact match is exempt.
-    const expected = staleToolResultRewrite(prior.row, { dropImage: current.row.image === undefined });
+    const expected = dropToolResultImage(prior.row, { dropImage: current.row.image === undefined });
     return rowDigests(expected).full === current.full;
   }
   return false;

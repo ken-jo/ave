@@ -528,7 +528,7 @@ export async function queryLoop(
       const { messages: withoutImages, dropped } = dropToolResultImages(self.history.getMessages());
       if (dropped > 0) {
         self.history.clear();
-        self.history.restore(withoutImages, "stale-tool-result-truncation");
+        self.history.restore(withoutImages, "image-placeholder");
         decide({ kind: "image.placeholder", branch: "turn-boundary", data: { images: dropped } });
       }
     }
