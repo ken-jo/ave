@@ -4,7 +4,8 @@ import { createRequire } from "node:module";
 import type * as Ffi from "koffi";
 import type { UserPathStore, UserPathType, UserPathValue } from "./user-path.js";
 
-const HKEY_CURRENT_USER = 0x80000001;
+// (HKEY)(LONG)0x80000001: the predefined key is a sign-extended handle, 0xFFFFFFFF80000001 on 64-bit.
+const HKEY_CURRENT_USER = -0x7fffffff;
 const KEY_QUERY_VALUE = 0x0001;
 const KEY_SET_VALUE = 0x0002;
 const ERROR_SUCCESS = 0;
@@ -14,7 +15,9 @@ const REG_EXPAND_SZ = 2;
 const HWND_BROADCAST = 0xffff;
 const WM_SETTINGCHANGE = 0x001a;
 const SMTO_ABORTIFHUNG = 0x0002;
-const BROADCAST_TIMEOUT_MS = 5_000;
+// The broadcast runs on the main thread and the timeout applies per window: hung windows are skipped and a slow one costs at
+// most this long. Programs that miss it still see the new PATH on their next start.
+const BROADCAST_TIMEOUT_MS = 200;
 
 interface Registry {
   open(access: number): bigint;
