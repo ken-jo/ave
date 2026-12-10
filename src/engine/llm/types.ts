@@ -67,6 +67,17 @@ export interface MessageMeta {
   /** Host-minted nonce for rollbackable injected rows across history cloning. */
   hostInjectionId?: string;
   /**
+   * A host-injected row of a turn that failed or was stopped after a request carrying it was sent. The model has seen it,
+   * so it stays in history (the next request repeats the last one); a row that was never sent is removed instead.
+   */
+  failedTurn?: true;
+  /**
+   * What a host-injected user row is, stamped where it is written, so a reload renders it as the live view did:
+   * `guidance` (queued or initial guidance, hook context), `agent-message` (the input of a turn an agent started), or
+   * `stop-hook-feedback` (a stop hook's reason the turn continues with; never shown in the transcript).
+   */
+  hostInputKind?: "guidance" | "agent-message" | "stop-hook-feedback";
+  /**
    * The host's re-prompt after a round that ended with reasoning only. It is
    * stored so later requests repeat it; it is not the user's words, so the
    * transcript does not show it and turn context never attaches to it.
@@ -132,23 +143,40 @@ export interface MessageMeta {
 
   compactedAt?: string;
   /**
-   * The row exists only in the request being sent (per-turn context, a round
-   * nudge): it is never appended to history, so it is not part of the prefix
-   * the next request repeats. Transports that mark a reusable prefix stop the
-   * prefix before these rows.
+   * The tool result carried an image when it was appended. Once the image is gone (the turn boundary, or a reload,
+   * which never stores image bytes), the wire sends a text placeholder in its place, the same either way.
+   */
+  imageShown?: true;
+  /**
+   * How many of this user row's leading images the request sends as the text placeholder instead, because the
+   * request reached its image bound. Metadata only: the row keeps its parts, the projection replaces them.
+   */
+  withheldImages?: number;
+  /**
+   * The row is projected into the request from records outside the history
+   * (stored schedule runs); it is never appended to history.
    */
   requestOnly?: true;
   /** Identity of a stored schedule run projected into a provider request. */
   scheduleRunId?: string;
-  /** Last stored record suppressed by the projection limit, in transcript append order. */
+  /** On a compaction boundary from a session that used the former rolling window: the last run that window left out. */
   omittedScheduleRunsThrough?: string;
   /**
-   * The last N content parts of this user row exist only in the request being
-   * sent (the turn context, a round nudge). The row's own content precedes
-   * them, so a transport marking a reusable prefix ends it before these parts
-   * and the row repeats byte-identical without them next request.
+   * Host-written text sent after this row (turn context, a progress
+   * notification, skill memory). It is written once, before the first request
+   * that carries the row, and every later request repeats it unchanged, so the
+   * history stays append-only. It lives in metadata, not content: the
+   * transcript, titles and quote evidence see only what the row's author wrote.
+   * On a user row the texts follow its own parts; after any other row they form
+   * one host user row. See projectHostParts.
    */
-  requestOnlyParts?: number;
+  hostParts?: string[];
+  /**
+   * The value of each turn-context item this row's hostParts emitted, by item
+   * key. A later turn emits an item only when it differs from the latest copy
+   * still in history, so a compacted-away copy is emitted again.
+   */
+  hostContextState?: Record<string, string>;
   /** Compact boundary marker (idempotency + revert anchor) */
   compactBoundary?: boolean;
   /** Schedule run IDs supplied to this recap or carried forward from an earlier recap. */

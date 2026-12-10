@@ -3,7 +3,7 @@ import { afterEach, describe, it, expect, expectTypeOf, vi } from "vitest";
 import { SystemPromptBuilder, type SystemPromptBuilderDeps } from "../system-prompt-builder.js";
 import type { MemoryManager, PromptMemorySource } from "../../memory/memory-manager.js";
 import { ToolRegistry } from "../../tools/registry.js";
-import { makePromptMemorySource, makeSystemPromptBuilder } from "./test-helpers.js";
+import { makePromptMemorySource, makeSystemPromptBuilder, turnContextText } from "./test-helpers.js";
 import { getLocale, setLocale, t } from "../../i18n/index.js";
 
 function makeMemoryBuilder(memoryIndex: string): SystemPromptBuilder {
@@ -59,7 +59,7 @@ describe("SystemPromptBuilder — Conversation Continuity Guard", () => {
       toolRegistry: new ToolRegistry(),
     });
 
-    const turnContext = builder.buildTurnContext("release budget", null);
+    const turnContext = turnContextText(builder, "release budget", null);
 
     expect(selectRelevantMemories).toHaveBeenCalledWith("release budget", undefined);
     expect(turnContext).toContain("<ave-user-memory>");
@@ -106,7 +106,7 @@ describe("SystemPromptBuilder — Conversation Continuity Guard", () => {
     expect(defaultPrompt.split("</ave-long-term-memory-overview>").length - 1).toBe(1);
 
     expect(defaultPrompt).not.toContain("RAW-MEMORY-NOTES");
-    const turnContext = builder.buildTurnContext("", null);
+    const turnContext = turnContextText(builder, "", null);
     expect(turnContext).toContain("<ave-user-memory>");
     expect(turnContext).toContain("RAW-MEMORY-NOTES");
     expect(selectRelevantMemories).toHaveBeenLastCalledWith("", {
@@ -342,7 +342,7 @@ describe("SystemPromptBuilder — Conversation Continuity Guard", () => {
   it("injects current session title when set", () => {
     const builder = makeSystemPromptBuilder();
     builder.setSessionTitle("메일 조회");
-    const prompt = builder.buildTurnContext("", null);
+    const prompt = turnContextText(builder, "", null);
     expect(prompt).toContain('현재 세션 제목: "메일 조회"');
     // Keep titles in turn context so the system prompt remains byte-stable.
     expect(builder.build()).not.toContain("메일 조회");
@@ -351,32 +351,32 @@ describe("SystemPromptBuilder — Conversation Continuity Guard", () => {
   it("omits session title line when title is null", () => {
     const builder = makeSystemPromptBuilder();
     builder.setSessionTitle(null);
-    const prompt = builder.buildTurnContext("", null);
+    const prompt = turnContextText(builder, "", null);
     expect(prompt).not.toContain("현재 세션 제목:");
   });
 
   it("omits session title line when title is empty string (normalised to null)", () => {
     const builder = makeSystemPromptBuilder();
     builder.setSessionTitle("");
-    const prompt = builder.buildTurnContext("", null);
+    const prompt = turnContextText(builder, "", null);
     expect(prompt).not.toContain("현재 세션 제목:");
   });
 
   it("updates session title between turns", () => {
     const builder = makeSystemPromptBuilder();
     builder.setSessionTitle("첫 번째 제목");
-    expect(builder.buildTurnContext("", null)).toContain('현재 세션 제목: "첫 번째 제목"');
+    expect(turnContextText(builder, "", null)).toContain('현재 세션 제목: "첫 번째 제목"');
     builder.setSessionTitle("두 번째 제목 — 업데이트");
-    expect(builder.buildTurnContext("", null)).toContain('현재 세션 제목: "두 번째 제목 — 업데이트"');
-    expect(builder.buildTurnContext("", null)).not.toContain("첫 번째 제목");
+    expect(turnContextText(builder, "", null)).toContain('현재 세션 제목: "두 번째 제목 — 업데이트"');
+    expect(turnContextText(builder, "", null)).not.toContain("첫 번째 제목");
   });
 
   it("clears session title when set back to null", () => {
     const builder = makeSystemPromptBuilder();
     builder.setSessionTitle("어떤 제목");
-    expect(builder.buildTurnContext("", null)).toContain("현재 세션 제목:");
+    expect(turnContextText(builder, "", null)).toContain("현재 세션 제목:");
     builder.setSessionTitle(null);
-    expect(builder.buildTurnContext("", null)).not.toContain("현재 세션 제목:");
+    expect(turnContextText(builder, "", null)).not.toContain("현재 세션 제목:");
     expect(builder.build()).toContain("## 대화 연속성 출력 규칙");
   });
 });
@@ -385,7 +385,7 @@ describe("SystemPromptBuilder — sanitizeTitle via setSessionTitle", () => {
   it("strips newline characters (\\n, \\r) from title", () => {
     const builder = makeSystemPromptBuilder();
     builder.setSessionTitle("제목\n주입\r시도");
-    const prompt = builder.buildTurnContext("", null);
+    const prompt = turnContextText(builder, "", null);
     expect(prompt).not.toContain("제목\n주입");
     expect(prompt).not.toContain("제목\r주입");
     expect(prompt).toContain("현재 세션 제목:");
@@ -394,7 +394,7 @@ describe("SystemPromptBuilder — sanitizeTitle via setSessionTitle", () => {
   it("strips double-quote characters from title", () => {
     const builder = makeSystemPromptBuilder();
     builder.setSessionTitle('메일 "이메일" 조회');
-    const prompt = builder.buildTurnContext("", null);
+    const prompt = turnContextText(builder, "", null);
     expect(prompt).not.toContain('"메일 "이메일"');
     expect(prompt).toContain("현재 세션 제목:");
   });
@@ -402,7 +402,7 @@ describe("SystemPromptBuilder — sanitizeTitle via setSessionTitle", () => {
   it("strips backslash characters from title", () => {
     const builder = makeSystemPromptBuilder();
     builder.setSessionTitle("C:\\Users\\test 파일");
-    const prompt = builder.buildTurnContext("", null);
+    const prompt = turnContextText(builder, "", null);
     expect(prompt).not.toContain("C:\\Users");
     expect(prompt).toContain("현재 세션 제목:");
   });
@@ -410,7 +410,7 @@ describe("SystemPromptBuilder — sanitizeTitle via setSessionTitle", () => {
   it("strips angle brackets (<>) to prevent prompt-template injection", () => {
     const builder = makeSystemPromptBuilder();
     builder.setSessionTitle("<script>악의적 태그</script>");
-    const prompt = builder.buildTurnContext("", null);
+    const prompt = turnContextText(builder, "", null);
     expect(prompt).not.toContain("<script>");
     expect(prompt).not.toContain("</script>");
     expect(prompt).toContain("현재 세션 제목:");
@@ -420,7 +420,7 @@ describe("SystemPromptBuilder — sanitizeTitle via setSessionTitle", () => {
     const builder = makeSystemPromptBuilder();
     const longTitle = "가".repeat(60);
     builder.setSessionTitle(longTitle);
-    const prompt = builder.buildTurnContext("", null);
+    const prompt = turnContextText(builder, "", null);
     expect(prompt).toContain("현재 세션 제목:");
     expect(prompt).not.toContain("가".repeat(51));
   });
@@ -428,14 +428,14 @@ describe("SystemPromptBuilder — sanitizeTitle via setSessionTitle", () => {
   it("whitespace-only title after sanitize is normalised to null (no injection)", () => {
     const builder = makeSystemPromptBuilder();
     builder.setSessionTitle("   ");
-    const prompt = builder.buildTurnContext("", null);
+    const prompt = turnContextText(builder, "", null);
     expect(prompt).not.toContain("현재 세션 제목:");
   });
 
   it("title with only dangerous chars normalised to null after strip+trim", () => {
     const builder = makeSystemPromptBuilder();
     builder.setSessionTitle("<>\r\n<>");
-    const prompt = builder.buildTurnContext("", null);
+    const prompt = turnContextText(builder, "", null);
     expect(prompt).not.toContain("현재 세션 제목:");
   });
 });

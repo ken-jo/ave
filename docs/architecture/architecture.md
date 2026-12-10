@@ -1394,27 +1394,146 @@ Smaller purpose-specific limits stay with the internal/background
 their own output-control contract. A provider-reported `max_tokens` completion
 uses the existing length-continuation path without a second truncation branch. From
 the other side, every `chat.progressNudgeRounds` assistant rounds (and early when
-tool errors pile up) the loop sends a wire-only progress notification carrying
+tool errors pile up) the loop sends a progress notification carrying
 the round count, elapsed time and tool call/error totals, and two instructions:
 verify once when the work is done, with the smallest check that proves each
 change rather than on a schedule, and change approach when the current one is
 not converging. The cadence counts assistant rounds, not loop iterations —
 schema-drop retries and length continuations reuse the iteration without
 advancing the round — so a notification always falls on an ordinary round and
-never on a continuation, whose request must end with the assistant prefill. It
-is never written to history, because its numbers are true only for the round
-that sent it; the `progress.nudge` decision is where the cause is recorded
-instead. `0` turns it off.
+never on a continuation, whose request must end with the assistant prefill. Its
+text says which round it describes, so it stays true in history; the
+`progress.nudge` decision records the cause. `0` turns it off.
 
-It reaches the wire through the round's single assembly point: every
-request-only instruction for a round is appended to the last user row (a stored
-reasoning-only re-prompt included), because a second consecutive user row is what
-a chat template asserting role alternation rejects. Where an omitted empty
-assistant row leaves two stored user rows adjacent, the API adapter joins them
-into one wire message; the join depends only on the rows, so later requests
-repeat it. The assembly point is also where each instruction's bookkeeping is
-spent, so a recorded notification always corresponds to one the model was
-actually handed.
+### Append-only request history
+
+Within one conversation every request is an exact prefix of the next one: the
+next request repeats each content block the previous one sent, in order, and
+adds blocks after them. Cache markers are not content and may move. Signed
+reasoning is bound to the bytes before it, and providers cache by prefix, so a
+host edit to a row the model has already seen invalidates both from that row
+on. The prefix breaks only at these known points, each one deliberate:
+
+- **Compaction** (see below) replaces older rows, and the runs it covers, with
+  its summary.
+- **Images:** at the turn boundary, images from earlier turns become a text
+  placeholder; inside a turn, the request image bound (below) replaces the
+  oldest images with the same placeholder when compaction could not bring the
+  count down.
+- **The tool set changes:** a `tool_search` promotion, a plugin activation, or
+  a tool schema the provider refused rebuilds the tool list, which is the first
+  block of the request. The harness keeps the tool list fixed.
+- **Retry:** retrying a turn truncates history to the turn's start and sends it
+  again.
+
+`src/engine/__tests__/request-history-append-only.test.ts` holds the contract:
+it runs a multi-turn conversation (turn context, a progress notification, a
+memory-note change, skill memory, a capped tool result, an image and its turn
+boundary, a resume from disk, and compaction) through the real loop, replays
+every request through the API adapter on the Claude and the OpenAI-compatible
+wire, and fails on any break other than compaction and the image placeholder. It
+also covers a session that collects 25 schedule runs, a turn whose request fails
+after it was sent, and a screenshot turn that reaches the image bound with
+compaction off or ineffective.
+
+Recorded schedule runs follow the same rule. Each run enters the request once, in
+recorded order among the transcript rows, as a bounded data row, and stays there
+until compaction covers it; no window drops older runs and no count is rewritten.
+Compaction summarizes every run older than the last compacted row, and bounds
+runs by recency among themselves too: the newest 20 stay verbatim and every
+older run is summarized wherever it sits, also after the last answer or after an
+earlier boundary. Runs left out of the summary to fit its input budget are still
+covered by the boundary, so none returns. Recovery from a context overflow keeps
+no run verbatim. A boundary saved while the former rolling window was in use
+keeps its omitted-run cutoff.
+
+A turn that fails or is stopped keeps what the model has seen. The history notes
+the rows each dispatched request carried (marks survive the clear and refill of
+compaction or an image rewrite); a host-injected row of that turn (initial
+guidance, an agent message's input, guidance delivered in the failed round)
+stays, marked `failedTurn`, when a request carried it, and is removed only when
+it was never sent. A row that stays counts as delivered: guidance is not queued
+again, and the parent mailbox acknowledges the sub-agent reports such a row
+carries, so they are not delivered a second time. So the next turn's request
+extends the failed one. After a reload these rows render as their live frames
+did (a delivered-guidance badge, an agent-message origin badge, or the sub-agent
+report box) with an "Unanswered" mark.
+
+On the Claude route the adapter places four cache breakpoints, as VS Code
+Copilot does: the last tool, the system block, and the last cacheable block of
+each of the two newest provider messages (adjacent tool-result and user rows are
+one provider message; thinking blocks and a trailing assistant prefill are never
+marked). The tail mark extends the cache every round, and the older one keeps a
+hit covering everything before it when the tail misses, for example after the
+cache TTL expires during a slow tool call. The `openai` and `azure-foundry`
+slots cache automatically by `promptCacheKey` and get no markers.
+
+Host text for a round (the turn context, a progress notification, skill
+memory) is written into history before the first request that carries it, in
+the `hostParts` metadata of the round's last row, and every later request
+repeats it unchanged. This follows VS Code Copilot, which freezes each turn's
+rendered context into the turn's history. It is metadata, so the transcript,
+titles, search and quote evidence see only what the row's author wrote, and the
+history treats the write as metadata-only rather than as new content. On a user
+row the texts follow its own parts; after a tool result or an assistant row they
+form one host user row, which the API adapter joins with an adjacent user
+message as it does any two adjacent user rows, so roles keep alternating. The
+projection is one pure function of the stored rows, applied where history
+becomes a request and where a request is measured.
+
+The turn context (date, session title, staged-origin warning, ranked memory
+notes, the host-shell note) goes with new input: the turn's first request
+(whether it opens on the user's row, initial guidance, hook context or an agent
+message), a round in which guidance was injected, or a row of the user's own. A
+round that follows a tool result, the reasoning re-prompt or stop-hook feedback
+carries none. Following Codex
+CLI's world-state rendering, a turn writes only the items whose value differs
+from the latest copy still in history, and writes nothing when nothing changed.
+The baseline is read from the stored rows (`hostContextState`), so a resumed
+session computes the same one, and an item whose copy compaction removed is
+written again. An item that no longer applies is replaced by a line saying so.
+The staged-origin warning describes the turn's own input and is written on every
+turn that has it. The clock is the local date with its UTC offset, not the
+minute, so the date item changes once a day. Skill memory is written when the
+recall for the skills loaded in the turn changes. Each write is spent at the
+round's single assembly point, so a recorded notification always corresponds to
+one the model was actually handed.
+
+Tool results are capped once, when they enter history, and never change after
+that. A result over `MAX_TOOL_RESULT_TOKENS` (2,000 tokens) is marked
+`truncated` at append, and every request sends the same bounded head/tail stub
+with its original size and `toolUseId`; the full text stays recoverable through
+`read_tool_result_chunk` (below). VS Code Copilot caps a result at 50% of the
+window because it has no recovery path; Ave's cap is the existing preview budget
+because the chunk reader recovers the rest, and a small fixed cap keeps one
+large result from crowding out the turn. There is no later stubbing of older
+results inside a turn. Session files saved before this rule can hold
+`compactedAt` rows; they still serialize as the stub they were saved as, so a
+reload sends the same bytes.
+
+Compaction is the only other way history shrinks. It starts once the measured
+request reaches the preflight threshold, 0.8 of the usable window (the same
+fill as VS Code's ~0.80 background-summarization threshold), runs through the
+existing structured compact path, and re-arms only after a quarter of the
+threshold of new growth when a pass could not shrink the request. There is no
+second summarizer and no pass below that threshold. The summarizer reads the
+transcript and schedule runs without host parts, so host text is never
+summarized as something the user said.
+
+Images follow VS Code Copilot. A tool-produced image stays in history for the
+whole turn that produced it; there is no age- or round-based eviction inside a
+turn. At the next turn boundary every image still in history is dropped, and the
+row's `imageShown` mark makes the wire send `[Image was previously shown to
+you.]` after its text instead. Session files never store image bytes, so a
+reloaded row sends the same placeholder. Inside a turn, a request whose image
+count reaches 80 first compacts through the in-turn compaction path even below
+the token threshold (trigger `image-count`). The bound does not depend on that
+compaction: when it is off, unavailable or leaves the count at 80 or more, the
+oldest images become the placeholder down to 70 (a tool result drops its image;
+a user row records how many of its leading images are withheld, and the request
+projection sends the placeholder in their place). So no request reaches the
+smallest documented per-request image limit (100 for Claude models with a
+200k-token window), and the prefix breaks once per ten further images.
 
 Tool-produced images remain tool-result data in stored history. The API adapter
 owns their wire representation. A route with text-only tool output sends the

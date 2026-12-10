@@ -1246,11 +1246,16 @@ export function registerChatHandlers(deps: IpcDeps): void {
             abortSignal,
             approvalReasonPrefix: mailboxTurn.approvalReasonPrefix,
             displayText: mailboxTurn.displayText,
+            hostInjectionId: mailboxTurn.hostInjectionId,
             subAgentReport: mailboxTurn.childTitle === undefined
               ? {}
               : { title: mailboxTurn.childTitle },
           },
-        );
+        ).catch(async (error: unknown) => {
+          // A turn that threw may still have kept the row carrying the reports.
+          await acknowledgeParentMailboxAfterTurn(deps, mailboxTurn, null);
+          throw error;
+        });
         if (conversationLoop.getSessionId() !== parentSessionId) return result;
         await acknowledgeParentMailboxAfterTurn(deps, mailboxTurn, result);
         await markMainActiveAfterTurn(deps, mailboxTurn.initialGuidance, "agent-message");

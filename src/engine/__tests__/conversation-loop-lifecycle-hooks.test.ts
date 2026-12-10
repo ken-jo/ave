@@ -1,4 +1,6 @@
 // SessionStart and Stop are observe-only; dispatch denial must not change control flow.
+import { historyToEntries } from "../../ui/renderer/utils/history.js";
+import { serializeHistoryMessage } from "../../shared/chat-history.js";
 import { describe, expect, it, vi } from "vitest";
 
 import { ConversationLoop } from "../conversation-loop.js";
@@ -221,7 +223,10 @@ describe("ConversationLoop — Stop hook continuation", () => {
     expect(stops).toHaveLength(2);
     const feedback = loop.history.getMessages().filter((m) => m.meta?.displayText === "Run the focused tests first.");
     expect(feedback).toHaveLength(1);
-    expect(feedback[0]).toMatchObject({ role: "user", meta: { hostInjectionId: expect.any(String) } });
+    expect(feedback[0]).toMatchObject({ role: "user", meta: { hostInjectionId: expect.any(String), hostInputKind: "stop-hook-feedback" } });
+    // A reload hides the feedback as the live view does; the user's own request stays.
+    const reloaded = historyToEntries(loop.history.getMessages().map((row, index) => serializeHistoryMessage(row, index)));
+    expect(reloaded.flatMap((entry) => entry.kind === "user" ? [entry.text] : [])).toEqual(["finish the change"]);
   });
 
   it("sets stopHookActive only while a continuation is in progress", async () => {

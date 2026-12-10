@@ -1,0 +1,461 @@
+// Within one conversation every request must be an exact prefix of the next one: the next request repeats every content block
+// the previous one sent, in order, and only adds blocks after them. Requests are recorded from the real query loop and replayed
+// through the real API adapter on both the Claude and the OpenAI-compatible wire. "Prefix" is judged on the flattened block
+// sequence with cache markers removed: markers are not content and move every request, and the SDK may join adjacent user
+// rows into one provider message. The only allowed breaks are compaction and the turn boundary after a request that carried an
+// image; the test asserts that every other pair holds.
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+vi.mock("../structured-compact.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../structured-compact.js")>();
+  return { ...actual, compactWithBoundary: vi.fn(actual.compactWithBoundary) };
+});
+
+import { compactWithBoundary } from "../structured-compact.js";
+import { ConversationLoop } from "../conversation-loop.js";
+import type { LLMProvider, LLMVendor, StreamEvent, StreamTurnParams } from "../llm/types.js";
+import type { TurnDecisionEvent } from "../turn/types.js";
+import { VercelUnifiedProvider } from "../llm/vercel/adapter.js";
+import { noRetirementEvidence } from "../llm/model-wire-gate.js";
+import { ToolRegistry } from "../../tools/registry.js";
+import { createDynamicTool } from "../../tools/base.js";
+import { PermissionManager } from "../../permissions/permission-manager.js";
+import { SessionRepository } from "../../memory/session-repository.js";
+import { SystemPromptBuilder } from "../../prompts/system-prompt-builder.js";
+import { makePromptMemorySource } from "../../prompts/__tests__/test-helpers.js";
+import {
+  makeConversationLoopDeps,
+  makeConversationLoopMemoryReviewer,
+  makeSyntheticCompactResult,
+  toolCallRound,
+} from "./conversation-loop-test-helpers.js";
+import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
+import { forbidAmbientFetch } from "../../__tests__/support/network-fetch-stubs.js";
+import { fakeLlmSettings } from "../../shared/__tests__/fake-llm-settings.js";
+import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { PREVIOUS_IMAGE_PLACEHOLDER } from "../wire-serialize.js";
+import { countRequestImages } from "../auto-compact.js";
+import { requiredFixture } from "../../__tests__/support/required-fixture.js";
+import { CompressionStatus } from "../../shared/compact-status.js";
+
+// Only the prompt-cache key; resuming an unknown id starts a fresh session with its own id.
+const SESSION_ID = "3f1c2a9e-7b4d-4e21-9c6a-5d8e0f1a2b3c";
+const LARGE_RESULT = "large result line\n".repeat(1_200);
+const IMAGE = { data: "iVBORw0KGgo=", mimeType: "image/png", width: 8, height: 8 };
+
+type Recorded = Pick<StreamTurnParams, "systemPrompt" | "messages" | "tools">;
+
+/** Plays a fixed script and records each request as it was handed over (a deep copy, so later in-place edits cannot hide). */
+class RecordingProvider implements LLMProvider {
+  readonly vendor = "claude" as const;
+  readonly requests: Recorded[] = [];
+  /** How many compactions had run when each request was sent. */
+  readonly compactionsBefore: number[] = [];
+  /** A `"fail"` entry receives the request, then fails it the way a dropped connection does. */
+  readonly script: Array<StreamEvent[] | "fail"> = [];
+
+  async *streamTurn(input: StreamTurnParams): AsyncIterable<StreamEvent> {
+    this.requests.push(structuredClone({ systemPrompt: input.systemPrompt, messages: input.messages, tools: input.tools }));
+    this.compactionsBefore.push(vi.mocked(compactWithBoundary).mock.calls.length);
+    const next = this.script.shift();
+    if (!next) throw new Error("script exhausted");
+    if (next === "fail") throw new Error("provider connection reset");
+    yield* next;
+  }
+}
+
+const toolCall = toolCallRound;
+const answer = (text: string): StreamEvent[] => [
+  { type: "text_delta", text },
+  { type: "message_complete", stopReason: "end_turn" },
+];
+
+let skillRecall = "";
+/** Runs inside the `guide` and `tick` tools, so a test can act while a tool round is in flight. */
+const toolHooks: { guide?: () => void; tick?: () => void } = {};
+
+function registry(): ToolRegistry {
+  const tools = new ToolRegistry();
+  const tool = (name: string, execute: () => Promise<{ output: string; isError: boolean; image?: typeof IMAGE }>) =>
+    tools.register(createDynamicTool({
+      name, description: name, source: "builtin", category: "read", isReadOnly: () => true,
+      jsonSchema: { type: "object", properties: {} }, execute,
+    }));
+  tool("probe", async () => ({ output: LARGE_RESULT, isError: false }));
+  tool("shot", async () => ({ output: "screenshot taken", isError: false, image: IMAGE }));
+  tool("skill", async () => {
+    skillRecall = "<ave-skill-memory>\nlesson for the loaded skill\n</ave-skill-memory>";
+    return { output: "skill loaded", isError: false };
+  });
+  tool("small", async () => ({ output: "ok", isError: false }));
+  tool("guide", async () => { toolHooks.guide?.(); return { output: "guided", isError: false }; });
+  tool("tick", async () => { toolHooks.tick?.(); return { output: "ticked", isError: false }; });
+  return tools;
+}
+
+function settings(autoCompact = true) {
+  return {
+    get: (key: string) => {
+      if (key === "chat") return { systemPrompt: "", autoCompact, progressNudgeRounds: 2 };
+      if (key === "llm") return fakeLlmSettings({ provider: "claude", model: "claude-sonnet-4-5" });
+      return {};
+    },
+    getAll: () => ({}),
+    patch: vi.fn(),
+    getSecret: () => null,
+    setSecret: vi.fn(),
+    deleteSecret: vi.fn(),
+  };
+}
+
+function makeLoop(repository: SessionRepository, provider: RecordingProvider, autoCompact = true): ConversationLoop {
+  const memory = {
+    ...makePromptMemorySource({
+      selectRelevantMemories: (query: string) => ({ entries: [], context: `note ranked for: ${query}`, usedTokens: 0 }),
+    }),
+    sessions: repository,
+    getMemoryIndex: () => "",
+    getUserPreferences: () => "",
+    listMemoryEntries: () => [],
+    getMemoryContext: () => "",
+  };
+  const builder = new SystemPromptBuilder({ memoryManager: memory as never, toolRegistry: registry() });
+  const loop = new ConversationLoop(makeConversationLoopDeps({
+    settingsService: settings(autoCompact) as never,
+    systemPromptBuilder: builder,
+    memoryManager: memory as never,
+    memoryReviewer: makeConversationLoopMemoryReviewer(),
+    toolRegistry: registry(),
+    permissionManager: new PermissionManager(),
+    skillMemory: { trackTurn: () => undefined, recallForCurrentTurn: () => skillRecall } as never,
+  }));
+  (loop as unknown as { provider: LLMProvider }).provider = provider;
+  return loop;
+}
+
+type Block = string;
+
+/** The request as an ordered list of content blocks, cache markers removed; tools and system come first. */
+async function wireBlocks(vendor: LLMVendor, request: Recorded): Promise<Block[]> {
+  const fetchResponse = vi.fn<typeof fetch>(async () => new Response("refused", { status: 400 }));
+  const baseUrl = vendor === "openai-compatible" ? "https://provider.invalid/v1" : undefined;
+  const model = vendor === "openai-compatible" ? "local-model" : "claude-sonnet-4-5";
+  const adapter = new VercelUnifiedProvider(vendor, "fixture-key", baseUrl, fetchResponse, { getRetiredModelId: noRetirementEvidence });
+  for await (const _event of adapter.streamTurn({
+    model, systemPrompt: request.systemPrompt, messages: request.messages, tools: request.tools,
+    enableThinking: false, promptCacheKey: SESSION_ID,
+    modelCapabilities: { inputModalities: { input: ["text", "image"], source: "provider-reported" } },
+  })) {
+    // The refused response ends the stream; only the request body matters.
+  }
+  expect(fetchResponse).toHaveBeenCalledTimes(1);
+  const body = JSON.parse(String(fetchResponse.mock.calls[0]?.[1]?.body)) as Record<string, unknown>;
+  const strip = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(strip);
+    if (value === null || typeof value !== "object") return value;
+    return Object.fromEntries(Object.entries(value).filter(([key]) => key !== "cache_control").map(([key, v]) => [key, strip(v)]));
+  };
+  const blocks: Block[] = [`tools:${JSON.stringify(strip(body.tools ?? null))}`, `system:${JSON.stringify(strip(body.system ?? null))}`];
+  for (const message of body.messages as Array<Record<string, unknown>>) {
+    const { content, ...rest } = message;
+    const role = String(message.role);
+    // A message's own fields (role, tool calls, call id) open it; its content parts follow one block each.
+    blocks.push(`${role}:${JSON.stringify(strip(rest))}`);
+    const parts = Array.isArray(content) ? content : content === undefined || content === null ? [] : [content];
+    for (const part of parts) blocks.push(`${role}>${JSON.stringify(strip(part))}`);
+  }
+  return blocks;
+}
+
+/** Index of the first block of `previous` that `next` does not repeat, or -1 when `previous` is an exact prefix. */
+function firstBreak(previous: Block[], next: Block[]): number {
+  // Merging adjacent user rows can append parts to the last message; compare its parts, not the message count.
+  for (let i = 0; i < previous.length; i++) if (previous[i] !== next[i]) return i;
+  return next.length > previous.length ? -1 : previous.length;
+}
+
+describe("request history is append-only", () => {
+  let dir: string;
+  beforeEach(() => {
+    forbidAmbientFetch();
+    dir = mkdtempSync(join(tmpdir(), "ave-append-only-"));
+    skillRecall = "";
+    toolHooks.guide = undefined;
+    toolHooks.tick = undefined;
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-10T10:00:00+09:00"));
+    // A summary in place of everything but the last two rows; the summarizer itself is not under test.
+    vi.mocked(compactWithBoundary).mockImplementation(async ({ messages }) => {
+      const result = makeSyntheticCompactResult(messages);
+      if (!result.boundary) throw new Error("synthetic compaction has a boundary");
+      return { ...result, boundary: { ...result.boundary, structuredSummary: { templateVersion: 1, sections: {}, raw: "summary of earlier work" } } };
+    });
+  });
+  afterEach(async () => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    delete process.env.AVE_DEV_PREFLIGHT_OVERRIDE;
+    vi.mocked(compactWithBoundary).mockReset();
+    await cleanupTmpDir(dir);
+  });
+
+  it.each(["claude", "openai-compatible"] as const)(
+    "repeats each request as an exact prefix of the next on the %s wire, breaking only at compaction and an image turn boundary",
+    async (vendor) => {
+      const repository = new SessionRepository({ aveDir: dir });
+      const provider = new RecordingProvider();
+      let loop = makeLoop(repository, provider);
+      await loop.resetAndResume(SESSION_ID);
+
+      const turnStart = new Set<number>();
+      const decisions: TurnDecisionEvent[] = [];
+      const runTurn = async (text: string, script: StreamEvent[][]) => {
+        turnStart.add(provider.requests.length);
+        provider.script.push(...script);
+        await loop.runTurn(text, { onDecision: (event) => decisions.push(event) }, undefined, { ...userKeyboardTurn() });
+        expect(provider.script).toEqual([]);
+      };
+
+      // Turn 1: turn context, a large tool result, skill memory, an image, and the progress notification (cadence 2).
+      await runTurn("plan the release", [
+        toolCall("toolu_probe", "probe"),
+        toolCall("toolu_skill", "skill"),
+        toolCall("toolu_shot", "shot"),
+        answer("planned"),
+      ]);
+      // Turn 2: the memory note changes with the query; the date does not. The image from turn 1 becomes a placeholder.
+      const imageBoundary = provider.requests.length;
+      await runTurn("now draft the changelog", [toolCall("toolu_small", "small"), answer("drafted")]);
+
+      // Resume: a new loop reads the session back from disk.
+      const sessionId = loop.sessionId;
+      loop = makeLoop(repository, provider);
+      await loop.resetAndResume(sessionId);
+      const resumed = provider.requests.length;
+      await runTurn("check the dates", [answer("checked")]);
+
+      // Compaction: a threshold below the conversation forces it on the next request.
+      process.env.AVE_DEV_PREFLIGHT_OVERRIDE = "200";
+      await runTurn("one more pass", [toolCall("toolu_small2", "small"), answer("done")]);
+
+      const requests = provider.requests;
+      expect(requests).toHaveLength(9);
+      expect(vi.mocked(compactWithBoundary)).toHaveBeenCalled();
+      expect(decisions).toContainEqual(expect.objectContaining({ kind: "image.placeholder", branch: "turn-boundary" }));
+      expect(decisions).toContainEqual(expect.objectContaining({ kind: "progress.nudge" }));
+
+      // What the requests carried: everything the cases above name actually reached the wire.
+      const all = JSON.stringify(requests);
+      expect(all).toContain("<turn-context>");
+      expect(all).toContain("note ranked for: now draft the changelog");
+      expect(all).toContain("lesson for the loaded skill");
+      expect(all).toContain("[tool_result truncated by host");
+      expect(all).toContain(PREVIOUS_IMAGE_PLACEHOLDER);
+      // After the resume the date was not written again: the baseline came back from disk.
+      const resumedLast = JSON.stringify(requests[resumed]?.messages.at(-1));
+      expect(resumedLast).toContain("note ranked for: check the dates");
+      expect(resumedLast).not.toContain("Date:");
+
+      const compactedBefore = (n: number) => (provider.compactionsBefore[n] ?? 0) > (provider.compactionsBefore[n - 1] ?? 0);
+      const compactionRequests = requests.flatMap((_, n) => (n > 0 && compactedBefore(n) ? [n] : []));
+      expect(compactionRequests.length).toBeGreaterThan(0);
+      expect(compactionRequests.every((n) => n > resumed)).toBe(true);
+      const wire = await Promise.all(requests.map((request) => wireBlocks(vendor, request)));
+      const wireAt = (n: number): Block[] => wire[n] ?? [];
+      const breaks: number[] = [];
+      for (let n = 0; n + 1 < wire.length; n++) {
+        const at = firstBreak(wireAt(n), wireAt(n + 1));
+        if (at >= 0) breaks.push(n + 1);
+        const allowed = compactedBefore(n + 1) || (n + 1 === imageBoundary && turnStart.has(n + 1));
+        expect({ request: n + 1, breaks: at >= 0, block: at >= 0 ? (wireAt(n)[at] ?? "").slice(0, 160) : null })
+          .toEqual({ request: n + 1, breaks: allowed, block: allowed ? expect.any(String) : null });
+      }
+      expect(breaks).toEqual([imageBoundary, ...compactionRequests]);
+      // The image break starts at the image's own tool result: everything before it is repeated.
+      const imageAt = firstBreak(wireAt(imageBoundary - 1), wireAt(imageBoundary));
+      expect(wireAt(imageBoundary - 1).slice(0, imageAt).join("\n")).not.toContain("screenshot taken");
+      expect(wireAt(imageBoundary).slice(imageAt, imageAt + 3).join("\n")).toContain("screenshot taken");
+    },
+  );
+
+  it("compacts a turn whose images reach the per-request bound, below the token threshold", async () => {
+    const repository = new SessionRepository({ aveDir: dir });
+    const provider = new RecordingProvider();
+    const loop = makeLoop(repository, provider);
+    await loop.resetAndResume(SESSION_ID);
+    const decisions: TurnDecisionEvent[] = [];
+    for (let i = 0; i < 81; i++) provider.script.push(toolCall(`toolu_shot_${i}`, "shot"));
+    provider.script.push(answer("seen them all"));
+
+    await loop.runTurn("look at every page", { onDecision: (event) => decisions.push(event) }, undefined, { ...userKeyboardTurn() });
+
+    // Every image stays inside the turn until the bound: the request before it carries all of them.
+    const images = (request: Recorded) => request.messages.filter((m) => m.role === "tool_result" && m.image !== undefined).length;
+    const fired = decisions.find((event) => event.kind === "compact.auto" && event.branch === "fired");
+    expect(fired?.data).toEqual(expect.objectContaining({ images: 80 }));
+    expect(Number(fired?.data?.projected)).toBeLessThan(Number(fired?.data?.threshold));
+    expect(vi.mocked(compactWithBoundary)).toHaveBeenCalledTimes(1);
+    expect(Math.max(...provider.requests.map(images))).toBeLessThan(80);
+    expect(provider.requests.map(images).slice(0, 80)).toEqual(Array.from({ length: 80 }, (_, i) => i));
+  });
+
+  it.each([
+    { mode: "automatic compaction is off", autoCompact: false, compaction: "unused" },
+    { mode: "compaction does not reduce the count", autoCompact: true, compaction: "noop" },
+  ] as const)("never sends a request at the image bound when $mode", async ({ autoCompact, compaction }) => {
+    if (compaction === "noop") {
+      vi.mocked(compactWithBoundary).mockImplementation(async ({ messages }) => ({
+        status: CompressionStatus.NOOP, boundary: null, newHistory: messages, removedCount: 0, estimatedAfter: 0, truncatedCount: 0,
+      }));
+    }
+    const repository = new SessionRepository({ aveDir: dir });
+    const provider = new RecordingProvider();
+    const loop = makeLoop(repository, provider, autoCompact);
+    await loop.resetAndResume(SESSION_ID);
+    const placeholderAt: number[] = [];
+    const onDecision = (event: TurnDecisionEvent) => {
+      if (event.kind === "image.placeholder" && event.branch === "request-bound") placeholderAt.push(provider.requests.length);
+    };
+    for (let i = 0; i < 100; i++) provider.script.push(toolCall(`toolu_shot_${i}`, "shot"));
+    provider.script.push(answer("seen them all"));
+
+    await loop.runTurn("look at every page", { onDecision }, undefined, { ...userKeyboardTurn() });
+
+    expect(provider.requests).toHaveLength(101);
+    const counts = provider.requests.map((request) => countRequestImages(request.messages));
+    expect(Math.max(...counts)).toBeLessThan(80);
+    if (compaction === "unused") expect(vi.mocked(compactWithBoundary)).not.toHaveBeenCalled();
+    else expect(vi.mocked(compactWithBoundary)).toHaveBeenCalled();
+    // Each time the turn reaches 80 images the oldest ten become the placeholder, and only those requests break.
+    expect(placeholderAt).toEqual([80, 90, 100]);
+    expect(counts.slice(78, 82)).toEqual([78, 79, 70, 71]);
+    const wire = await Promise.all(provider.requests.map((request) => wireBlocks("claude", request)));
+    const breaks = wire.slice(1).flatMap((next, n) => firstBreak(requiredFixture(wire[n]), next) === -1 ? [] : [n + 1]);
+    expect(breaks).toEqual(placeholderAt);
+    expect(JSON.stringify(provider.requests[80]?.messages)).toContain(PREVIOUS_IMAGE_PLACEHOLDER);
+  });
+
+  it("sends a full turn-context block when only skill memory was written before", async () => {
+    const repository = new SessionRepository({ aveDir: dir });
+    const provider = new RecordingProvider();
+    const loop = makeLoop(repository, provider);
+    await loop.resetAndResume(SESSION_ID);
+    // Skill memory shares the host context state, but no turn-context item was ever sent.
+    loop.history.restore([
+      { role: "user", content: "load the skill", meta: { hostContextState: { skillMemory: "<ave-skill-memory>\nold\n</ave-skill-memory>" } } },
+      { role: "assistant", content: "loaded" },
+    ]);
+    provider.script.push(answer("done"));
+
+    await loop.runTurn("what changed?", undefined, undefined, { ...userKeyboardTurn() });
+
+    const sent = JSON.stringify(provider.requests[0]?.messages);
+    expect(sent).toContain("<turn-context>");
+    expect(sent).not.toContain("Only items that changed");
+  });
+
+  it("writes turn context for new input only: the first request and injected guidance, not a tool or nudge round", async () => {
+    const repository = new SessionRepository({ aveDir: dir });
+    const provider = new RecordingProvider();
+    const loop = makeLoop(repository, provider);
+    await loop.resetAndResume(SESSION_ID);
+    // Each step moves the clock to a new day, so only a round allowed to carry turn context writes a new Date line.
+    toolHooks.guide = () => {
+      expect(loop.queueGuidance("also check the tests")).toBe("queued");
+      vi.setSystemTime(new Date("2026-12-11T10:00:00+09:00"));
+    };
+    toolHooks.tick = () => vi.setSystemTime(new Date("2026-12-12T10:00:00+09:00"));
+    provider.script.push(
+      toolCall("toolu_guide", "guide"),
+      toolCall("toolu_tick", "tick"),
+      [{ type: "reasoning_delta", text: "thinking it over" }, { type: "message_complete", stopReason: "end_turn" }],
+      answer("checked"),
+    );
+
+    // The turn's opening rows end with host-injected guidance, which is not a row of the user's own.
+    await loop.runTurn("review the plan", undefined, undefined, { ...userKeyboardTurn(), initialGuidance: "follow the release checklist" });
+
+    const [first, guided, ticked, nudged] = provider.requests.map((request) => JSON.stringify(request.messages.at(-1)));
+    expect(provider.requests).toHaveLength(4);
+    expect(first).toContain("follow the release checklist");
+    expect(first).toContain("Date: 2026-12-10");
+    expect(guided).toContain("also check the tests");
+    expect(guided).toContain("Date: 2026-12-11");
+    expect(ticked).not.toContain("<turn-context>");
+    expect(nudged).toContain("reasoningNudge");
+    expect(nudged).not.toContain("<turn-context>");
+    expect(JSON.stringify(provider.requests.at(-1)?.messages)).not.toContain("2026-12-12");
+  });
+
+  it.each(["claude", "openai-compatible"] as const)(
+    "keeps host rows a failed turn already sent, so the next turn extends the failed request on the %s wire",
+    async (vendor) => {
+      const repository = new SessionRepository({ aveDir: dir });
+      const provider = new RecordingProvider();
+      const loop = makeLoop(repository, provider);
+      await loop.resetAndResume(SESSION_ID);
+      toolHooks.guide = () => expect(loop.queueGuidance("also check the tests")).toBe("queued");
+      // The round after the tool carries the queued guidance, and its request fails once sent.
+      provider.script.push(toolCall("toolu_guide", "guide"), "fail");
+      await loop.runTurn("review the plan", undefined, undefined, { ...userKeyboardTurn(), initialGuidance: "follow the release checklist" });
+      const failed = provider.requests.length - 1;
+      expect(JSON.stringify(provider.requests[failed]?.messages)).toContain("also check the tests");
+
+      const kept = (loop as unknown as { history: { getMessages: () => Array<{ content: unknown; meta?: { failedTurn?: true } }> } })
+        .history.getMessages().filter((row) => row.meta?.failedTurn === true).map((row) => JSON.stringify(row.content));
+      expect(kept.join("\n")).toContain("follow the release checklist");
+      expect(kept.join("\n")).toContain("also check the tests");
+
+      provider.script.push(answer("reviewed"));
+      await loop.runTurn("try again", undefined, undefined, { ...userKeyboardTurn() });
+      expect(provider.script).toEqual([]);
+      const before = await wireBlocks(vendor, provider.requests[failed] as Recorded);
+      const after = await wireBlocks(vendor, provider.requests.at(-1) as Recorded);
+      expect({ breaksAt: firstBreak(before, after), block: before[firstBreak(before, after)]?.slice(0, 160) ?? null })
+        .toEqual({ breaksAt: -1, block: null });
+    },
+  );
+
+  it.each(["claude", "openai-compatible"] as const)(
+    "repeats each request as the next one's prefix while a session collects 25 schedule runs on the %s wire",
+    async (vendor) => {
+      const repository = new SessionRepository({ aveDir: dir });
+      const provider = new RecordingProvider();
+      const loop = makeLoop(repository, provider);
+      await loop.resetAndResume(SESSION_ID);
+      let clock = new Date("2026-12-10T10:00:00+09:00").getTime();
+      const recordRuns = async (count: number) => {
+        for (let i = 0; i < count; i++) {
+          clock += 60_000;
+          vi.setSystemTime(clock);
+          await repository.appendScheduleRunRecord(loop.sessionId, "Nightly digest", {
+            routineId: "digest", firedAt: new Date(clock).toISOString(), status: "done",
+          });
+        }
+        clock += 60_000;
+        vi.setSystemTime(clock);
+      };
+      const turn = async (text: string) => {
+        provider.script.push(toolCall(`toolu_${provider.requests.length}`, "small"), answer("done"));
+        await loop.runTurn(text, undefined, undefined, { ...userKeyboardTurn() });
+        expect(provider.script).toEqual([]);
+      };
+
+      await turn("summarize the nightly digest");
+      await recordRuns(12);
+      await turn("and the next ones");
+      await recordRuns(13);
+      await turn("now all of them");
+
+      const runRows = (request: Recorded | undefined) => request?.messages.filter((m) => m.meta?.scheduleRunId !== undefined).length;
+      expect(repository.listScheduleRunRecords(loop.sessionId)).toHaveLength(25);
+      expect(runRows(provider.requests.at(-1))).toBe(25);
+      const wire = await Promise.all(provider.requests.map((request) => wireBlocks(vendor, request)));
+      const breaks = wire.slice(1).flatMap((next, n) => (firstBreak(wire[n] ?? [], next) >= 0 ? [n + 1] : []));
+      expect(breaks).toEqual([]);
+    },
+  );
+});

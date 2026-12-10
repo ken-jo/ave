@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { ConversationInputAdmission } from "./conversation-input.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
 // Shared chat handlers remain transport-independent; wrappers own sender and gesture validation.
@@ -55,6 +56,8 @@ const ACKNOWLEDGING_STOP_REASON = "end_turn";
 export interface ParentMailboxTurn {
   parentSessionId: string;
   entryIds: string[];
+  /** The id the receiving turn stamps on the row carrying these reports; a row still held counts as delivered. */
+  hostInjectionId: string;
   initialGuidance: string;
   displayText: string;
   approvalReasonPrefix: string;
@@ -113,6 +116,7 @@ export async function prepareParentMailboxTurn(deps: IpcDeps): Promise<ParentMai
   return {
     parentSessionId,
     entryIds: entries.map((entry) => entry.id),
+    hostInjectionId: randomUUID(),
     // Wrap reports at consumption, never persistence, so each path adds one host instruction.
     initialGuidance: wrapChildReportForParentJudgment(
       entries.map((entry) => entry.formattedText).join("\n\n"),
@@ -123,17 +127,20 @@ export async function prepareParentMailboxTurn(deps: IpcDeps): Promise<ParentMai
   };
 }
 
+/** Acknowledge the reports a turn delivered: it ended normally, or history still holds the row that carried them (a
+ * failed turn keeps a row its sent request carried, so the model has seen the reports and must not get them again).
+ * `result` is null when the turn threw. */
 export async function acknowledgeParentMailboxAfterTurn(
   deps: IpcDeps,
   mailboxTurn: ParentMailboxTurn | null,
-  result: TurnResult,
+  result: TurnResult | null,
 ): Promise<void> {
-  if (
-    !mailboxTurn
-    || result.route === "command"
-    || result.stopReason !== ACKNOWLEDGING_STOP_REASON
-  ) return;
+  if (!mailboxTurn || result?.route === "command") return;
   if (deps.conversationLoop.getSessionId() !== mailboxTurn.parentSessionId) return;
+  if (
+    result?.stopReason !== ACKNOWLEDGING_STOP_REASON
+    && !deps.conversationLoop.holdsHostInjection(mailboxTurn.hostInjectionId)
+  ) return;
   const runner = getParentMailboxRunner(deps);
   if (!runner) return;
   try {
@@ -547,6 +554,7 @@ export async function handleChatSend(
             ? {
                 initialGuidance: mailboxTurn.initialGuidance,
                 initialGuidanceDisplayText: mailboxTurn.displayText,
+                hostInjectionId: mailboxTurn.hostInjectionId,
                 approvalReasonPrefix: mailboxTurn.approvalReasonPrefix,
                 subAgentReport: mailboxTurn.childTitle === undefined
                   ? {}
@@ -558,7 +566,11 @@ export async function handleChatSend(
             : {}),
           ...(abortSignal === undefined ? {} : { abortSignal }),
         },
-      );
+      ).catch(async (error: unknown) => {
+        // A turn that threw may still have kept the row carrying the reports.
+        await acknowledgeParentMailboxAfterTurn(deps, mailboxTurn, null);
+        throw error;
+      });
       await acknowledgeParentMailboxAfterTurn(deps, mailboxTurn, result);
       await markMainActiveAfterTurn(deps, sanitized.input, inputOrigin);
       return result;

@@ -1,3 +1,6 @@
+/*
+ * Portions adapted from microsoft/vscode extensions/copilot/src/extension/prompts/node/panel/toolCalling.tsx @ 916c9fa0604499ab53ea75c4794423f10933b9ab, Copyright (c) Microsoft Corporation, MIT License.
+ */
 import type { GenericMessage } from "./llm/types.js";
 import { buildToolResultStrippedStub, buildToolResultTruncatedStub, isToolResultStrippedStub } from "../shared/tool-result-stub.js";
 import type { ToolOutputArtifactInfo } from "../shared/tool-output-artifact.js";
@@ -15,6 +18,14 @@ function buildToolResultTruncatedStubForWire(
   outputArtifactUnavailable?: boolean,
 ): string {
   return buildToolResultTruncatedStub(toolUseId, toolName, info, content, { outputArtifact, artifactUnavailable, outputArtifactUnavailable });
+}
+
+/** What a tool result sends once its image is gone; the text of VS Code Copilot's replaceImagesWithPlaceholders (see the header). */
+export const PREVIOUS_IMAGE_PLACEHOLDER = "[Image was previously shown to you.]";
+
+/** The text a tool result sends: its content, then the placeholder when the image it carried has been dropped. */
+function toolResultWireText(msg: Extract<GenericMessage, { role: "tool_result" }>, content: string): string {
+  return msg.image === undefined && msg.meta?.imageShown === true ? `${content}\n${PREVIOUS_IMAGE_PLACEHOLDER}` : content;
 }
 
 // Compaction, size caps, and artifacts all replace tool-result content on wire.
@@ -66,12 +77,12 @@ export function prepareMarkedToolResultsForWire(messages: GenericMessage[]): Gen
         toolUseId: msg.toolUseId,
         toolName: msg.toolName,
         isError: msg.isError,
-        content: compactedResultText,
+        content: toolResultWireText(msg, compactedResultText),
       } as GenericMessage);
     } else {
       // Exclude host-only tool metadata from both request projection and provider payloads.
       const { meta: _meta, ...wireMessage } = msg;
-      out.push(wireMessage);
+      out.push({ ...wireMessage, content: toolResultWireText(msg, msg.content) } as GenericMessage);
     }
   }
   return out;

@@ -1,4 +1,5 @@
 // Rejected guidance must stay visible to the caller; capped turns report unapplied entries.
+import { requiredFixture } from "../../__tests__/support/required-fixture.js";
 import { describe, expect, it, vi } from "vitest";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -63,7 +64,7 @@ function makeLoop(
 }
 
 function getHistory(loop: ConversationLoop) {
-  return (loop as unknown as { history: { getMessages: () => Array<{ role: string; content: unknown }> };
+  return (loop as unknown as { history: { getMessages: () => Array<{ role: string; content: unknown; meta?: { failedTurn?: true } }> };
     }).history.getMessages();
 }
 
@@ -817,7 +818,7 @@ describe("ConversationLoop guidance queue + boundary inject", () => {
     ).toBe(false);
   });
 
-  it("acknowledges running guidance only after a successful provider round commit", async () => {
+  it("keeps running guidance a failed request carried, marked as the failed turn, and counts it delivered", async () => {
     const provider = new FakeProvider([
       [
         {
@@ -864,54 +865,68 @@ describe("ConversationLoop guidance queue + boundary inject", () => {
     await expect(failedTurn).resolves.toMatchObject({
       stopReason: "stream-error",
     });
-    expect(injected).not.toHaveBeenCalled();
-    expect(dropped).toHaveBeenCalledTimes(1);
-    expect(dropped).toHaveBeenCalledWith("turn-ended");
-    expect(rendererInjected).not.toHaveBeenCalled();
-    expect(rendererDropped).toHaveBeenCalledTimes(1);
-    expect(
-      getHistory(loop).some(
-        (message) =>
-          typeof message.content === "string" &&
-          message.content.includes("durable child result"),
-      ),
-    ).toBe(false);
-
-    const retriedTurn = loop.runTurn(
-      "second attempt",
-      { onGuidanceInjected: rendererInjected },
-      undefined,
-      { ...userKeyboardTurn() },
-    );
-    await Promise.resolve();
-    expect(
-      loop.queueGuidanceWithDisposition("durable child result", {
-        onInjected: injected,
-        onDropped: dropped,
-      }),
-    ).toBe("queued");
-    await expect(retriedTurn).resolves.toMatchObject({
-      stopReason: "end_turn",
-    });
-
+    // The failed request carried the guidance, so the model has seen it: it stays and is not queued again.
     expect(injected).toHaveBeenCalledTimes(1);
-    expect(dropped).toHaveBeenCalledTimes(1);
+    expect(dropped).not.toHaveBeenCalled();
     expect(rendererInjected).toHaveBeenCalledTimes(1);
-    // Live injection bubbles must identify the same row as a reloaded transcript.
     expect(rendererInjected).toHaveBeenCalledWith(
       "durable child result",
       { messageId: expect.any(String), roundBoundary: true },
     );
-    expect(
-      getHistory(loop).filter(
-        (message) =>
-          typeof message.content === "string" &&
-          message.content.includes("durable child result"),
-      ),
-    ).toHaveLength(1);
+    expect(rendererDropped).not.toHaveBeenCalled();
+    expect(loop.guidanceQueue).toEqual([]);
+    const kept = getHistory(loop).filter(
+      (message) => typeof message.content === "string" && message.content.includes("durable child result"),
+    );
+    expect(kept).toHaveLength(1);
+    expect(kept[0]?.meta?.failedTurn).toBe(true);
+
+    await expect(loop.runTurn(
+      "second attempt",
+      { onGuidanceInjected: rendererInjected },
+      undefined,
+      { ...userKeyboardTurn() },
+    )).resolves.toMatchObject({ stopReason: "end_turn" });
+    expect(injected).toHaveBeenCalledTimes(1);
+    expect(getHistory(loop).filter(
+      (message) => typeof message.content === "string" && message.content.includes("durable child result"),
+    )).toHaveLength(1);
   });
 
-  it("rolls back failed initialGuidance after an applied-compaction clone and retains one successful reinjection", async () => {
+  it("keeps sent guidance when compaction clears the history and the turn then fails", async () => {
+    const provider = new FakeProvider([
+      [
+        { type: "tool_call", id: "t1", name: "noop_tool", input: {} } as StreamEvent,
+        { type: "message_complete", stopReason: "tool_use" } as StreamEvent,
+      ],
+      [{ type: "error", error: "rate limited" } as StreamEvent],
+    ]);
+    const loop = makeLoop(provider);
+    const dropped = vi.fn();
+    vi.spyOn(loop, "shouldAutoCompactForRateLimit").mockReturnValue(true);
+    vi.spyOn(loop, "runPreflightGuard").mockImplementation(async (_ctx, _signal, _cb, options) => {
+      if (options?.forceReason !== "rate-limit") return false;
+      // Compaction clears and refills the history the way an applied boundary does, then fails.
+      const rows = loop.history.getMessages().map((message) => ({ ...message, meta: { ...message.meta } }));
+      loop.history.clear();
+      loop.history.restore(rows);
+      throw new Error("compaction failed after it rebuilt the history");
+    });
+    provider.beforeNextTurn = () => {
+      expect(loop.queueUserGuidance("guide the model saw")).toBe("queued");
+      requiredFixture(loop.guidanceQueue[0]).onDropped = dropped;
+    };
+
+    await loop.runTurn("start the agent turn", undefined, undefined, { ...userKeyboardTurn() }).catch(() => undefined);
+
+    expect(provider.requests).toHaveLength(2);
+    const seen = getHistory(loop).filter((message) => String(message.content).endsWith("guide the model saw"));
+    expect(seen.map((message) => message.meta?.failedTurn)).toEqual([true]);
+    expect(dropped).not.toHaveBeenCalled();
+    expect(loop.guidanceQueue).toEqual([]);
+  });
+
+  it("keeps failed initialGuidance a sent request carried across an applied-compaction clone, and the next turn repeats it", async () => {
     const provider = new FakeProvider([
       [
         {
@@ -938,31 +953,30 @@ describe("ConversationLoop guidance queue + boundary inject", () => {
         approvalReasonPrefix: "[Sub-Agent: Researcher]",
       }),
     ).resolves.toMatchObject({ stopReason: "stream-error" });
+    // The failed request carried it; the row stays as part of the failed turn.
     expect(
       getHistory(loop).filter(
         (message) =>
           typeof message.content === "string" &&
           message.content.includes("durable child result"),
-      ),
-    ).toHaveLength(0);
+      ).map((message) => message.meta?.failedTurn),
+    ).toEqual([true]);
 
+    // A kept row counts as delivered, so the mailbox does not hand the report over again; the next turn repeats it.
     await expect(
-      loop.runTurn("parent request", undefined, undefined, {
-        ...userKeyboardTurn(),
-        initialGuidance,
-        approvalReasonPrefix: "[Sub-Agent: Researcher]",
-      }),
+      loop.runTurn("parent request", undefined, undefined, { ...userKeyboardTurn() }),
     ).resolves.toMatchObject({ stopReason: "end_turn" });
+    expect(JSON.stringify(provider.requests.at(-1))).toContain("durable child result");
 
     const guidanceHistory = getHistory(loop).filter(
       (message) =>
         typeof message.content === "string" &&
         message.content.includes("durable child result"),
     );
-    expect(guidanceHistory).toHaveLength(1);
+    expect(guidanceHistory.map((message) => message.meta?.failedTurn)).toEqual([true]);
   });
 
-  it("rolls back a drained mid-turn guide after an applied-compaction clone", async () => {
+  it("keeps a drained mid-turn guide a failed request carried across an applied-compaction clone", async () => {
     // Compaction can replace the injected row before commit; removal must survive identity changes.
     const provider = new FakeProvider([
       [
@@ -997,9 +1011,9 @@ describe("ConversationLoop guidance queue + boundary inject", () => {
         (message) =>
           typeof message.content === "string" &&
           message.content.includes("guide across a compaction"),
-      ),
-    ).toHaveLength(0);
-    expect(dropped).toHaveBeenCalledTimes(1);
+      ).map((message) => message.meta?.failedTurn),
+    ).toEqual([true]);
+    expect(dropped).not.toHaveBeenCalled();
     expect(loop.guidanceQueue).toEqual([]);
     expect(loop.history.getUserQuoteTexts(loop.sessionId)).not.toContain("guide across a compaction");
   });
@@ -1039,7 +1053,7 @@ describe("ConversationLoop guidance queue + boundary inject", () => {
     }
   });
 
-  it("rolls back a failed agent-message input after an applied-compaction clone and retains one successful retry", async () => {
+  it("keeps a failed agent-message input a sent request carried across an applied-compaction clone, and commits one retry", async () => {
     const provider = new FakeProvider([
       [
         {
@@ -1071,8 +1085,8 @@ describe("ConversationLoop guidance queue + boundary inject", () => {
         (message) =>
           typeof message.content === "string" &&
           message.content.includes("durable autonomous wake result"),
-      ),
-    ).toHaveLength(0);
+      ).map((message) => message.meta?.failedTurn),
+    ).toEqual([true]);
 
     await expect(
       loop.runTurn(mailboxInput, undefined, undefined, {
@@ -1086,8 +1100,8 @@ describe("ConversationLoop guidance queue + boundary inject", () => {
         (message) =>
           typeof message.content === "string" &&
           message.content.includes("durable autonomous wake result"),
-      ),
-    ).toHaveLength(1);
+      ).map((message) => message.meta?.failedTurn),
+    ).toEqual([true, undefined]);
   });
 
   it.each([
@@ -1111,7 +1125,7 @@ describe("ConversationLoop guidance queue + boundary inject", () => {
       },
     },
   ])(
-    "durably rolls back $label when post-turn fails after saving the injected row",
+    "durably keeps $label, marked as the failed turn, when post-turn fails after the request carried it",
     async ({ input, injectedText, options }) => {
       const dir = mkdtempSync(join(tmpdir(), "ave-host-injection-rollback-"));
       const memoryManager = new MemoryManager({ aveDir: dir });
@@ -1148,23 +1162,12 @@ describe("ConversationLoop guidance queue + boundary inject", () => {
         ).rejects.toThrow("synthetic post-turn failure");
         expect(dirtySnapshotSaved).toBe(true);
 
-        const persisted = memoryManager.sessions.loadSession(loop.getSessionId()) ?? [];
-        expect(
-          persisted.some((message) => {
-            if (message === null || typeof message !== "object") return false;
-            const content = (message as { content?: unknown }).content;
-            return (
-              typeof content === "string" && content.includes(injectedText)
-            );
-          }),
-        ).toBe(false);
-        expect(
-          getHistory(loop).some(
-            (message) =>
-              typeof message.content === "string" &&
-              message.content.includes(injectedText),
-          ),
-        ).toBe(false);
+        // The model answered it, so the row stays; the saved transcript records it as part of the failed turn.
+        const persisted = (memoryManager.sessions.loadSession(loop.getSessionId()) ?? []) as GenericMessage[];
+        expect(persisted.filter((message) => typeof message.content === "string" && message.content.includes(injectedText))
+          .map((message) => message.meta?.failedTurn)).toEqual([true]);
+        expect(getHistory(loop).filter((message) => typeof message.content === "string" && message.content.includes(injectedText))
+          .map((message) => message.meta?.failedTurn)).toEqual([true]);
       } finally {
         await cleanupTmpDir(dir);
       }

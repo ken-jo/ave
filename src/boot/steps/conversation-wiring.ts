@@ -539,7 +539,13 @@ export async function wireConversation(
     messageBus: subAgentMessageBus,
     agentMessageBus,
     parentDirectiveMailbox,
+    // Stage sessions of a task the board no longer holds are deleted (item delete, run end, and the boot sweep below).
+    workBoardItemIds: () => workBoardStore.heldItemIds(),
   });
+  // Finish stage cleanup that a quit or a failed shell teardown cut short. In the background: boot does not wait on it.
+  void subAgentRunnerRef.fn.sweepDeletedWorkBoardStages().then((deleted) => {
+    if (deleted.length > 0) log.info("boot: deleted %d stage session(s) of removed work-board tasks", deleted.length);
+  }, (err: unknown) => log.warn("boot: work-board stage sweep failed (non-fatal): %s", (err as Error).message));
   // Skill bodies are tool results; skill_load records authorization for later skill_read calls.
 
   // Create the Work Board engine after its runner dependency exists.

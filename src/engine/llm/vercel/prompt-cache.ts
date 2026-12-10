@@ -1,7 +1,10 @@
-// Cache the last tool, one system block, and reusable conversation prefix; exclude request-only tails.
+/*
+ * Portions adapted from microsoft/vscode extensions/copilot/src/platform/endpoint/node/messagesApi.ts @ 916c9fa0604499ab53ea75c4794423f10933b9ab, Copyright (c) Microsoft Corporation, MIT License.
+ */
+// Cache the last tool, one system block, and the two newest conversation messages. Projected schedule runs are history
+// like any other row (append-only between compactions), so they are cached the same way.
 // Keep the system block whole so bounded lookback can reach earlier cached content.
 import type { ModelMessage, SystemModelMessage, tool } from "ai";
-import type { GenericMessage } from "../types.js";
 
 const EPHEMERAL_BREAKPOINT = { anthropic: { cacheControl: { type: "ephemeral" } } } as const;
 
@@ -28,67 +31,53 @@ export function withCachedToolList(
   };
 }
 
-// Split only trailing request-only rows to avoid reordering content inside the conversation.
-export function splitRequestOnlyTail(messages: GenericMessage[]): {
-  conversation: GenericMessage[];
-  requestOnlyTail: GenericMessage[];
-} {
-  let start = messages.length;
-  while (start > 0 && messages[start - 1]!.meta?.requestOnly === true) start -= 1;
-  return { conversation: messages.slice(0, start), requestOnlyTail: messages.slice(start) };
+type ContentPart = Exclude<ModelMessage["content"], string>[number];
+
+function isCacheablePart(part: ContentPart): boolean {
+  // Thinking blocks cannot carry cache_control.
+  return part.type !== "reasoning";
 }
 
-// Provider lookback includes the breakpoint block itself.
-const CACHE_LOOKBACK_BLOCKS = 20;
-
-function blockCount(message: ModelMessage): number {
-  return typeof message.content === "string" ? 1 : message.content.length;
-}
-
-function withMessageBreakpoint(message: ModelMessage): ModelMessage {
-  return {
-    ...message,
-    providerOptions: { ...(message.providerOptions ?? {}), ...EPHEMERAL_BREAKPOINT },
-  } as ModelMessage;
-}
-
-/** Mark user/tool content before request-only parts; reasoning-ending assistant rows cannot be marked.
- * Retain the previous breakpoint after large rounds, keeping the total at four or fewer. */
-export function withCachedConversationPrefix(
-  conversation: ModelMessage[],
-  requestOnlyTail: ModelMessage[],
-  requestOnlyParts = 0,
-): ModelMessage[] {
-  const isPrefixEnd = (m: ModelMessage) => m.role === "user" || m.role === "tool";
-  let target = conversation.length - 1;
-  while (target >= 0 && !isPrefixEnd(conversation[target]!)) target -= 1;
-  if (target < 0) return [...conversation, ...requestOnlyTail];
-
-  const out = conversation.slice();
-  const targetMessage = conversation[target]!;
-  const tailParts = target === conversation.length - 1 ? requestOnlyParts : 0;
-  let targetBlocks = blockCount(targetMessage);
-  if (tailParts > 0 && Array.isArray(targetMessage.content) && targetMessage.content.length > tailParts) {
-    const content = targetMessage.content.slice();
-    const at = content.length - 1 - tailParts;
-    const part = content[at]!;
+/** Mark the last cacheable block of a message, or return undefined when it has none. */
+function withLastBlockBreakpoint(message: ModelMessage): ModelMessage | undefined {
+  if (typeof message.content === "string") {
+    return { ...message, providerOptions: { ...(message.providerOptions ?? {}), ...EPHEMERAL_BREAKPOINT } } as ModelMessage;
+  }
+  const content = message.content.slice() as ContentPart[];
+  for (let j = content.length - 1; j >= 0; j--) {
+    const part = content[j]!;
+    if (!isCacheablePart(part)) continue;
     const partOptions = (part as { providerOptions?: Record<string, unknown> }).providerOptions;
-    content[at] = { ...part, providerOptions: { ...(partOptions ?? {}), ...EPHEMERAL_BREAKPOINT } } as typeof part;
-    out[target] = { ...targetMessage, content } as ModelMessage;
-    targetBlocks -= tailParts;
-  } else {
-    out[target] = withMessageBreakpoint(targetMessage);
+    content[j] = { ...part, providerOptions: { ...(partOptions ?? {}), ...EPHEMERAL_BREAKPOINT } } as ContentPart;
+    return { ...message, content } as ModelMessage;
   }
+  return undefined;
+}
 
-  // Find the previous reusable breakpoint before the assistant turn preceding this target.
-  let assistant = target - 1;
-  while (assistant >= 0 && conversation[assistant]!.role !== "assistant") assistant -= 1;
-  let previous = assistant - 1;
-  while (previous >= 0 && !isPrefixEnd(conversation[previous]!)) previous -= 1;
-  if (previous >= 0) {
-    let distance = targetBlocks;
-    for (let i = previous + 1; i < target; i++) distance += blockCount(conversation[i]!);
-    if (distance >= CACHE_LOOKBACK_BLOCKS) out[previous] = withMessageBreakpoint(conversation[previous]!);
+/**
+ * Mark the last cacheable block of the two most recent cacheable messages. With the tool and system breakpoints this is
+ * four, the provider's per-request limit. The tail mark extends the cache each round; the older one keeps a hit
+ * covering everything up to it when the tail misses. A trailing assistant message is a prefill and is not marked.
+ * Adapted from VS Code Copilot's addMessagesApiCacheControl (see the header).
+ */
+export function withCachedConversationPrefix(conversation: ModelMessage[]): ModelMessage[] {
+  const out = conversation.slice();
+  const isUserSide = (m: ModelMessage) => m.role === "user" || m.role === "tool";
+  let end = out.length - 1;
+  while (end >= 0 && out[end]!.role === "assistant") end -= 1;
+  let marked = 0;
+  while (end >= 0 && marked < 2) {
+    // Adjacent user and tool messages are one provider message; mark it once.
+    let start = end;
+    if (isUserSide(out[end]!)) while (start > 0 && isUserSide(out[start - 1]!)) start -= 1;
+    for (let i = end; i >= start; i--) {
+      const message = withLastBlockBreakpoint(out[i]!);
+      if (message === undefined) continue;
+      out[i] = message;
+      marked += 1;
+      break;
+    }
+    end = start - 1;
   }
-  return [...out, ...requestOnlyTail];
+  return out;
 }

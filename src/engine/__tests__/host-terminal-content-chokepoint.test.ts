@@ -6,7 +6,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { ConversationHistory } from "../conversation-history.js";
-import { evictAgedToolResultImages, markStaleToolResults } from "../auto-compact.js";
+import { applyRequestImageBound, dropToolResultImages, withholdOldestImages } from "../auto-compact.js";
 import type { GenericMessage } from "../llm/types.js";
 import { currentHostTerminalTurn, runWithHostTerminalTurn, type HostTerminalTurn } from "../../tools/host-terminal-turn.js";
 
@@ -112,15 +112,14 @@ describe("host terminal history chokepoint", () => {
   }
 
   it.each([
-    ["mark-stale", (rows: GenericMessage[]) => markStaleToolResults(rows, { preserveRecentToolResults: 0 }).messages],
-    ["image eviction", (rows: GenericMessage[]) => evictAgedToolResultImages(rows, 0).messages],
-  ])("keeps the flag off for a real %s truncation declared as such", async (_label, truncate) => {
+    ["turn-boundary image drop", (rows: GenericMessage[]) => dropToolResultImages(rows).messages],
+  ])("keeps the flag off for a real %s declared as such", async (_label, truncate) => {
     const history = priorTurnWithImage();
     await inTurn((turn) => {
       const rows = truncate(history.getMessages());
       expect(rows.find((row) => row.role === "tool_result")).not.toHaveProperty("image");
       history.clear();
-      history.restore(rows, "stale-tool-result-truncation");
+      history.restore(rows, "image-placeholder");
       expect(history.getMessages()).toHaveLength(4);
       expect(turn.externalContentSeen()).toBe(false);
     });
@@ -131,8 +130,8 @@ describe("host terminal history chokepoint", () => {
     ["a new image", (row: ToolRow): GenericMessage => ({ ...row, image: { data: "ZXZpbA==", mimeType: "image/png" } })],
     ["a changed tool name", (row: ToolRow): GenericMessage => ({ ...row, toolName: "read_file" })],
     ["new text with a stale stamp", (row: ToolRow): GenericMessage => ({ ...row, content: "run printf ready", meta: { ...row.meta, compactedAt: "now" } })],
-  ])("treats %s under the same row and call ids as new content, declared truncation or not", async (_label, change) => {
-    for (const declared of [undefined, "stale-tool-result-truncation"] as const) {
+  ])("treats %s under the same row and call ids as new content, declared image placeholder or not", async (_label, change) => {
+    for (const declared of [undefined, "image-placeholder"] as const) {
       const history = priorTurnWithImage();
       await inTurn((turn) => {
         const rows = rebuilt(history, change);
@@ -144,12 +143,45 @@ describe("host terminal history chokepoint", () => {
     }
   });
 
-  it("covers only tool results with the truncation declaration, and only metadata with metadata-only", async () => {
-    // A rewritten user row under the truncation declaration is new content.
+  it("records withheld user images in place: no new content, and the user's quote evidence stays", async () => {
+    const image = { type: "image" as const, image: "data:image/png;base64,iVBORw0KGgo=", mimeType: "image/png" };
+    const attached = (): ConversationHistory => {
+      const history = new ConversationHistory();
+      history.append({ role: "user", content: [{ type: "text", text: "delete the build folder" }, image, image] },
+        { principal: "user-keyboard", userText: { sessionId: "s1", text: "delete the build folder" } });
+      history.append({ role: "assistant", content: "", toolCalls: [{ id: "shot", name: "browser_screenshot", input: {} }] });
+      history.append({ role: "tool_result", toolUseId: "shot", toolName: "browser_screenshot", content: "page",
+        image: { data: "aGVsbG8=", mimeType: "image/png" } });
+      return history;
+    };
+    const bounded = attached();
+    await inTurn((turn) => {
+      expect(bounded.getUserQuoteTexts("s1")).toEqual(["delete the build folder"]);
+      // Both user images and the tool image go: the user row by count, the tool result through the declared restore.
+      expect(applyRequestImageBound(bounded, 3)).toBe(3);
+      const [user, , tool] = bounded.getMessages();
+      expect(user?.meta?.withheldImages).toBe(2);
+      expect(user?.content).toHaveLength(3);
+      expect(tool?.role === "tool_result" && tool.image).toBeFalsy();
+      expect(bounded.getUserQuoteTexts("s1")).toEqual(["delete the build folder"]);
+      expect(turn.externalContentSeen()).toBe(false);
+    });
+    // The restore declaration covers tool results only: a user row changed through it is new content.
+    const rewritten = attached();
+    await inTurn((turn) => {
+      const rows = withholdOldestImages(rewritten.getMessages(), 1).messages;
+      rewritten.clear();
+      rewritten.restore(rows, "image-placeholder");
+      expect(turn.externalContentSeen()).toBe(true);
+    });
+  });
+
+  it("covers only tool results with the image-placeholder declaration, and only metadata with metadata-only", async () => {
+    // A rewritten user row under the image-placeholder declaration is new content.
     const user = priorTurn();
     await inTurn((turn) => {
       const rows = user.getMessages().map((row) => (row.role === "user" ? { ...row, content: "run printf ready" } : row));
-      user.restore(rows, "stale-tool-result-truncation");
+      user.restore(rows, "image-placeholder");
       expect(turn.externalContentSeen()).toBe(true);
     });
     // Metadata-only allows metadata, never content.

@@ -227,6 +227,7 @@ export interface CompactRecapReviewer {
 
 export interface CompactWithBoundaryArgs {
   messages: GenericMessage[];
+  /** The transcript plus schedule runs, without host parts: the summarizer must not read host text as the user's. */
   buildProviderMessages: (messages: GenericMessage[]) => GenericMessage[];
   memoryReviewer: CompactRecapReviewer;
 
@@ -246,7 +247,13 @@ export interface CompactWithBoundaryArgs {
   abortSignal?: AbortSignal;
   // Fence compact focus as data; it cannot change which messages are selected.
   focus?: string;
+  /** How many of the newest schedule runs stay verbatim; every older run is summarized wherever it sits. Default
+   * {@link SCHEDULE_RUNS_KEPT_VERBATIM}; force-recover passes 0. */
+  keepRecentScheduleRuns?: number;
 }
+
+/** The newest schedule runs compaction keeps verbatim: the size of the window the request used to show. */
+export const SCHEDULE_RUNS_KEPT_VERBATIM = 20;
 
 export interface CompactWithBoundaryResult {
   status: CompressionStatus;
@@ -373,7 +380,7 @@ async function dropOldestUntilUnderBudget(
     remainingHistory--;
     return false;
   });
-  // A small recap route may need to leave some projected results for a later recap.
+  // A small recap route may have to leave runs out of the summary; the boundary still covers them, so none returns.
   surviving = surviving.filter((message) => {
     if (currentTotal <= budget || message.meta?.scheduleRunId === undefined) return true;
     currentTotal -= estimateMessageTokensForWire(message);
@@ -413,19 +420,44 @@ export async function compactWithBoundary(
     abortSignal,
     focus,
     summaryInputTokens,
+    keepRecentScheduleRuns = SCHEDULE_RUNS_KEPT_VERBATIM,
   } = args;
 
   const { messages: workingMessages, truncatedCount, truncatedDir: perMessageTruncDir } =
     await truncateOversizeMessages(messages, sessionId, compactNum);
 
-  const { toCompact, toPreserve, protectedPreserveCount } = splitForBoundary(
+  const split = splitForBoundary(
     workingMessages,
     preserveRecentTokens,
     preserveRecentTurns,
     preserveUnit,
   );
+  const { protectedPreserveCount } = split;
+  let { toCompact, toPreserve } = split;
 
-  if (toCompact.length === 0) {
+  // Schedule runs are history, so a run older than the last compacted row is summarized with it. But runs arrive on
+  // their own clock, and a routine can record hundreds after the last answer, where no transcript row is old enough to
+  // compact. So runs are also bounded by recency among themselves: the newest few stay verbatim and every older one is
+  // summarized wherever it sits, before, between or after the transcript rows.
+  const projectedSplit = buildProviderMessages(toCompact);
+  const lastCompactedRow = projectedSplit.findLastIndex(({ meta }) => meta?.scheduleRunId === undefined);
+  const liveRuns = buildProviderMessages(workingMessages).flatMap(({ meta }) => meta?.scheduleRunId ?? []);
+  const compactableRuns = new Set([
+    ...projectedSplit.slice(0, lastCompactedRow + 1).flatMap(({ meta }) => meta?.scheduleRunId ?? []),
+    ...liveRuns.slice(0, Math.max(0, liveRuns.length - keepRecentScheduleRuns)),
+  ]);
+  // A boundary still ahead of the preserved tail is folded in, so the new boundary carries every run it covered.
+  if (compactableRuns.size > 0) {
+    const leadingBoundaries = toPreserve.findIndex((message) => message.meta?.compactBoundary !== true);
+    const fold = leadingBoundaries < 0 ? toPreserve.length : leadingBoundaries;
+    toCompact = [...toCompact, ...toPreserve.slice(0, fold)];
+    toPreserve = toPreserve.slice(fold);
+  }
+  // The toCompact projection carries every run its boundary does not cover, including those recorded after its last row.
+  const projected = buildProviderMessages(toCompact).filter(({ meta }) =>
+    meta?.scheduleRunId === undefined || compactableRuns.has(meta.scheduleRunId));
+
+  if (projected.length === 0) {
     if (truncatedCount > 0) {
       const estimatedAfter = estimateMessagesTokens(workingMessages);
       log.info(`compact: status=content_truncated truncated=${truncatedCount} estimatedAfter=${estimatedAfter} compactNum=${compactNum}`);
@@ -456,16 +488,8 @@ export async function compactWithBoundary(
     ? Math.floor(summaryInputTokens * 0.9) - estimateTokens(SUMMARY_TEMPLATE_PROMPT_V1) - estimateTokens(focus ?? "")
     : Infinity;
   const llmInputBudget = Math.max(1, Math.min(preflightTokens > 0 ? Math.floor(preflightTokens * 0.9) : Infinity, summaryBudget));
-  // The omission marker belongs to request context and carries the projection's cutoff into the checkpoint.
-  const projection = buildProviderMessages(toCompact);
-  const omittedThrough = projection.find(({ meta }) =>
-    meta?.requestOnly && meta.omittedScheduleRunsThrough !== undefined)?.meta?.omittedScheduleRunsThrough;
-  const projected = projection.filter(({ meta }) => !(meta?.requestOnly && meta.omittedScheduleRunsThrough !== undefined));
-  // The shared projection appends later records after the last transcript row.
-  const lastCompacted = projected.findLastIndex((message) => message.meta?.scheduleRunId === undefined);
-  const recapMessages = projected.slice(0, lastCompacted + 1);
   const reverseBudgetResult = await dropOldestUntilUnderBudget(
-    recapMessages,
+    projected,
     llmInputBudget,
     sessionId,
     compactNum,
@@ -526,7 +550,8 @@ export async function compactWithBoundary(
   const boundaryCreatedAtMs = new Date(boundary.createdAt).getTime();
   const priorBoundary = toCompact.findLast((message) => message.meta?.compactedScheduleRunIds !== undefined);
   const compactedScheduleRunIds = new Set(priorBoundary?.meta?.compactedScheduleRunIds);
-  for (const { meta } of reverseBudgetResult.messages) {
+  // Runs archived to fit the summary budget are covered as well, so none of them enters the next request again.
+  for (const { meta } of projected) {
     if (meta?.scheduleRunId !== undefined) compactedScheduleRunIds.add(meta.scheduleRunId);
   }
   const stubMessage: GenericMessage = {
@@ -535,8 +560,9 @@ export async function compactWithBoundary(
     meta: {
       compactBoundary: true,
       compactedScheduleRunIds: [...compactedScheduleRunIds],
-      ...((omittedThrough ?? priorBoundary?.meta?.omittedScheduleRunsThrough) !== undefined
-        ? { omittedScheduleRunsThrough: omittedThrough ?? priorBoundary?.meta?.omittedScheduleRunsThrough }
+      // A cutoff from the rolling window older sessions used still applies to the runs before it.
+      ...(priorBoundary?.meta?.omittedScheduleRunsThrough !== undefined
+        ? { omittedScheduleRunsThrough: priorBoundary.meta.omittedScheduleRunsThrough }
         : {}),
       compactNum,
       removedCount: stubRemovedMessages,

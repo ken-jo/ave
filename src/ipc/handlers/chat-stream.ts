@@ -100,6 +100,7 @@ export async function runStreamedTurn(
     initialGuidance?: string;
     initialGuidanceDisplayText?: string;
     subAgentReport?: { title?: string };
+    hostInjectionId?: string;
     approvalReasonPrefix?: string;
     /** Host-owned remote-controller authority, never parsed from chat input. */
     remoteControllerAuthority?: RemoteControllerAuthority;
@@ -363,6 +364,7 @@ export async function runStreamedTurn(
       ...(options.initialGuidance ? { initialGuidance: options.initialGuidance } : {}),
       ...(options.initialGuidanceDisplayText !== undefined ? { initialGuidanceDisplayText: options.initialGuidanceDisplayText } : {}),
       ...(options.subAgentReport ? { subAgentReport: options.subAgentReport } : {}),
+      ...(options.hostInjectionId !== undefined ? { hostInjectionId: options.hostInjectionId } : {}),
       ...(options.approvalReasonPrefix
         ? { approvalReasonPrefix: options.approvalReasonPrefix }
         : {}),

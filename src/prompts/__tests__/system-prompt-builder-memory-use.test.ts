@@ -5,7 +5,7 @@ import type { NoteEntry } from "../../memory/memory-manager.js";
 import type { MemoryUseEvent } from "../../memory/memory-usage-log.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { SystemPromptBuilder, type TurnMemoryUse } from "../system-prompt-builder.js";
-import { makePromptMemorySource } from "./test-helpers.js";
+import { makePromptMemorySource, turnContextText } from "./test-helpers.js";
 
 const SESSION = "0f8fad5b-d9cb-469f-a165-70867728950e";
 
@@ -34,7 +34,7 @@ describe("SystemPromptBuilder memory use", () => {
   it("records each injected managed memory id once, with session and anchor, and never its text", () => {
     const { builder, events } = makeBuilder([note("Package manager", "mem-a"), note("Legacy note"), note("Reply language", "mem-b")]);
 
-    const text = builder.buildTurnContext("bun", null, turnUse());
+    const text = turnContextText(builder, "bun", null, turnUse());
 
     expect(text).toContain("<ave-user-memory>");
     expect(events).toEqual([
@@ -48,8 +48,8 @@ describe("SystemPromptBuilder memory use", () => {
     const { builder, events } = makeBuilder([note("Package manager", "mem-a")]);
     const use = turnUse();
 
-    builder.buildTurnContext("bun", null, use);
-    builder.buildTurnContext("bun", null, use);
+    turnContextText(builder, "bun", null, use);
+    turnContextText(builder, "bun", null, use);
 
     expect(events).toHaveLength(1);
     expect([...use.recorded]).toEqual(["mem-a"]);
@@ -57,15 +57,15 @@ describe("SystemPromptBuilder memory use", () => {
 
   it("does not record estimation-only builds that carry no turn use", () => {
     const { builder, memoryUsageLog } = makeBuilder([note("Package manager", "mem-a")]);
-    builder.buildTurnContext("bun", null);
+    turnContextText(builder, "bun", null);
     expect(memoryUsageLog.record).not.toHaveBeenCalled();
   });
 
   it("does not record when nothing was injected", () => {
     const { builder, memoryUsageLog } = makeBuilder([note("Package manager", "mem-a")], "");
-    builder.buildTurnContext("bun", null, turnUse());
+    turnContextText(builder, "bun", null, turnUse());
     const legacyOnly = makeBuilder([note("Legacy note")]);
-    legacyOnly.builder.buildTurnContext("bun", null, turnUse());
+    turnContextText(legacyOnly.builder, "bun", null, turnUse());
     expect(memoryUsageLog.record).not.toHaveBeenCalled();
     expect(legacyOnly.memoryUsageLog.record).not.toHaveBeenCalled();
   });
@@ -73,7 +73,7 @@ describe("SystemPromptBuilder memory use", () => {
   it("omits the anchor when the turn has none and marks namespaced child sessions as the sub-agent store", () => {
     const { builder, events } = makeBuilder([note("Package manager", "mem-a")]);
     const child = "sub-1a2b3c4d-0f8fad5b-d9cb-469f-a165-70867728950e";
-    builder.buildTurnContext("bun", null, { sessionId: child, recorded: new Set() });
+    turnContextText(builder, "bun", null, { sessionId: child, recorded: new Set() });
     expect(events).toEqual([{ memoryIds: ["mem-a"], via: "injected", sessionId: child, store: "subagent" }]);
   });
 
@@ -86,7 +86,7 @@ describe("SystemPromptBuilder memory use", () => {
       toolRegistry: new ToolRegistry(),
     });
 
-    expect(child.buildTurnContext("bun", null, turnUse())).toContain("child notes");
+    expect(turnContextText(child, "bun", null, turnUse())).toContain("child notes");
     expect(memoryUsageLog.record).not.toHaveBeenCalled();
     expect(child.memoryUsageRecorder).toBeUndefined();
     expect(builder.memoryUsageRecorder).toBe(memoryUsageLog);

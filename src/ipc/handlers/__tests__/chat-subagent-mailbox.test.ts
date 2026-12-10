@@ -7,6 +7,11 @@ import {
   acknowledgeParentMailboxAfterTurn,
   prepareParentMailboxTurn,
 } from "../chat.js";
+import { ConversationLoop } from "../../../engine/conversation-loop.js";
+import type { StreamEvent } from "../../../engine/llm/types.js";
+import { makeConversationLoopDeps } from "../../../engine/__tests__/conversation-loop-test-helpers.js";
+import { userKeyboardTurn } from "../../../__tests__/support/user-keyboard-turn.js";
+import { requiredFixture } from "../../../__tests__/support/required-fixture.js";
 
 function mailboxEntry(
   id: string,
@@ -17,7 +22,7 @@ function mailboxEntry(
   return { id, formattedText, approvalLabel, ...(childTitle ? { childTitle } : {}) };
 }
 
-function makeDeps(entries: Array<ReturnType<typeof mailboxEntry>>) {
+function makeDeps(entries: Array<ReturnType<typeof mailboxEntry>>, heldInjections: ReadonlySet<string> = new Set()) {
   let sessionId = "parent-1";
   const peekParentMailbox = vi.fn(async () => entries);
   const acknowledgeParentMailbox = vi.fn(async () => entries.length);
@@ -25,6 +30,7 @@ function makeDeps(entries: Array<ReturnType<typeof mailboxEntry>>) {
     conversationLoop: {
       getSessionKind: () => "main",
       getSessionId: () => sessionId,
+      holdsHostInjection: (id: string) => heldInjections.has(id),
     },
     getSubAgentRunner: () => ({ peekParentMailbox, acknowledgeParentMailbox }),
   } as unknown as IpcDeps;
@@ -50,6 +56,7 @@ describe("parent sub-agent mailbox turns", () => {
     await expect(prepareParentMailboxTurn(fixture.deps)).resolves.toEqual({
       parentSessionId: "parent-1",
       entryIds: ["message-1", "message-2"],
+      hostInjectionId: expect.any(String),
       initialGuidance: wrapChildReportForParentJudgment("child one\n\nchild two"),
       displayText: "child one\n\nchild two",
       approvalReasonPrefix: "[Sub-Agent: multiple sources]",
@@ -147,6 +154,67 @@ describe("parent sub-agent mailbox turns", () => {
       expect(fixture.acknowledgeParentMailbox).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    { label: "failed", result: { ...completedTurn, stopReason: "stream-error" } satisfies TurnResult },
+    { label: "threw", result: null },
+  ])("acknowledges a turn that $label but kept the row carrying the reports", async ({ result }) => {
+    const held = new Set<string>();
+    const fixture = makeDeps([mailboxEntry("message-1", "first", "[Sub-Agent: One]")], held);
+    const mailboxTurn = requiredFixture(await prepareParentMailboxTurn(fixture.deps));
+    held.add(mailboxTurn.hostInjectionId);
+
+    await acknowledgeParentMailboxAfterTurn(fixture.deps, mailboxTurn, result);
+
+    expect(fixture.acknowledgeParentMailbox).toHaveBeenCalledWith("parent-1", ["message-1"]);
+  });
+
+  it("delivers a report once when its turn fails after the request carried it", async () => {
+    const entries = [mailboxEntry("message-1", "child finished the audit", "[Sub-Agent: Auditor]", "Auditor")];
+    const provider = {
+      vendor: "openai" as const,
+      requests: 0,
+      async *streamTurn(): AsyncIterable<StreamEvent> {
+        this.requests += 1;
+        yield this.requests === 1
+          ? { type: "error", error: "connection reset" }
+          : { type: "message_complete", stopReason: "end_turn" };
+      },
+    };
+    const loop = new ConversationLoop(makeConversationLoopDeps());
+    loop.provider = provider;
+    const runner = {
+      peekParentMailbox: vi.fn(async () => entries),
+      acknowledgeParentMailbox: vi.fn(async (_session: string, ids: readonly string[]) => {
+        for (const id of ids) entries.splice(entries.findIndex((entry) => entry.id === id), 1);
+      }),
+    };
+    const deps = { conversationLoop: loop, getSubAgentRunner: () => runner } as unknown as IpcDeps;
+    const deliver = async (text: string) => {
+      const mailboxTurn = await prepareParentMailboxTurn(deps);
+      const result = await loop.runTurn(text, undefined, undefined, {
+        ...userKeyboardTurn(),
+        ...(mailboxTurn ? {
+          initialGuidance: mailboxTurn.initialGuidance,
+          initialGuidanceDisplayText: mailboxTurn.displayText,
+          approvalReasonPrefix: mailboxTurn.approvalReasonPrefix,
+          hostInjectionId: mailboxTurn.hostInjectionId,
+          subAgentReport: { title: "Auditor" },
+        } : {}),
+      });
+      await acknowledgeParentMailboxAfterTurn(deps, mailboxTurn, result);
+      return result;
+    };
+
+    await expect(deliver("what did the child find?")).resolves.toMatchObject({ stopReason: "stream-error" });
+    // The failed request carried the report: the row stays, so the mailbox counts it delivered.
+    expect(runner.acknowledgeParentMailbox).toHaveBeenCalledWith(loop.getSessionId(), ["message-1"]);
+    await expect(deliver("try again")).resolves.toMatchObject({ stopReason: "end_turn" });
+
+    const reports = loop.history.getMessages().filter((row) => JSON.stringify(row.content).includes("child finished the audit"));
+    expect(reports).toHaveLength(1);
+    expect(reports[0]?.meta?.failedTurn).toBe(true);
+  });
 
   it("does not acknowledge when a slash command short-circuits before guidance consumption", async () => {
     const fixture = makeDeps([mailboxEntry("message-1", "first", "[Sub-Agent: One]")]);

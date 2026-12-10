@@ -1,4 +1,4 @@
-import type { GenericMessage, LLMVendor } from "./llm/types.js";
+import type { GenericMessage, LLMVendor, UserContentPart } from "./llm/types.js";
 import { serializeMessageForEstimation } from "./llm/types.js";
 import { selectAssistantWireThinkingBlocks } from "./llm/assistant-wire-content.js";
 import { hostTpmDefault } from "../shared/model-host-policy.js";
@@ -13,8 +13,8 @@ import {
   estimateUserMessageTokens,
 } from "../shared/multimodal-token-estimate.js";
 import { estimateTokens } from "../shared/token-estimate.js";
-import { skillNameFromReadResult } from "../main/skill-overlay.js";
-import { staleToolResultRewrite } from "./conversation-history.js";
+import { dropToolResultImage, type ConversationHistory } from "./conversation-history.js";
+import { PREVIOUS_IMAGE_PLACEHOLDER } from "./wire-serialize.js";
 
 export { countHangul, estimateTokens } from "../shared/token-estimate.js";
 
@@ -176,144 +176,96 @@ function serializeMessageForWireEstimate(message: GenericMessage, vendor?: LLMVe
   });
 }
 
-// compactedAt marks serialization stubs; memory retains raw text and disk keeps a file-backed artifact.
+// Sessions saved before tool results stopped being stubbed in-turn can still hold compactedAt rows; the wire and the
+// estimate keep serializing them as stubs. Nothing marks new rows.
 
-export interface MarkStaleConfig {
-  preserveRecentToolResults: number;
-  // Results below this character threshold save too little to justify stubbing.
-  minStubThreshold?: number;
+/** Drop the image of every tool result: the turn boundary rewrite. The row keeps its `imageShown` mark, so the wire sends
+ * a text placeholder in the image's place, the same as for a row reloaded from disk, where image bytes are never stored. */
+export function dropToolResultImages(messages: GenericMessage[]): { messages: GenericMessage[]; dropped: number } {
+  let dropped = 0;
+  const out = messages.map((msg) => {
+    if (msg.role !== "tool_result" || msg.image === undefined) return msg;
+    dropped += 1;
+    return dropToolResultImage(msg, { dropImage: true });
+  });
+  return { messages: dropped > 0 ? out : messages, dropped };
 }
 
-export interface MarkStaleResult {
-  marked: boolean;
-  markedCount: number;
-  // Estimated UTF-16 code units freed, including dropped image content.
-  freedCharsOnSerialize: number;
-}
+const isImagePart = (part: UserContentPart): boolean =>
+  part.type === "image" || (part.type === "file" && part.mimeType.startsWith("image/"));
 
-const DEFAULT_MARK_STALE_CONFIG: MarkStaleConfig = {
-  preserveRecentToolResults: 8,
-  minStubThreshold: 200,
-};
-
-/** Mark without mutating raw content or input rows; skip recent, tiny, and already-marked results.
- * Preserve each skill latest successful read so its instructions remain available. */
-export function markStaleToolResults(
+/** The request bound on images: replace the oldest `excess` images still sent with the placeholder, oldest first. A tool
+ * result drops its image (the `image-placeholder` rewrite); a user row records how many of its leading images are
+ * withheld, so its own parts are never rewritten. */
+export function withholdOldestImages(
   messages: GenericMessage[],
-  config: MarkStaleConfig = DEFAULT_MARK_STALE_CONFIG,
-): { messages: GenericMessage[]; result: MarkStaleResult } {
-  const preserveCount = Math.max(0, config.preserveRecentToolResults);
-  const minStub = config.minStubThreshold ?? DEFAULT_MARK_STALE_CONFIG.minStubThreshold ?? 200;
-
-  const toolResultIndices: number[] = [];
-  for (let i = 0; i < messages.length; i++) {
-    if (messages[i].role === "tool_result") toolResultIndices.push(i);
-  }
-
-  if (toolResultIndices.length <= preserveCount) {
-    return {
-      messages,
-      result: { marked: false, markedCount: 0, freedCharsOnSerialize: 0 },
-    };
-  }
-
-  const markCandidates = toolResultIndices.slice(0, toolResultIndices.length - preserveCount);
-  const activeSkillReads = latestSkillReadIndices(messages, toolResultIndices);
-  const eligibleCandidates = markCandidates.filter((i) => {
-    const m = messages[i];
-    if (m.role !== "tool_result") return false;
-    if (m.meta?.compactedAt !== undefined) return false;
-    // Stubbing the latest skill body would silently drop active task instructions.
-    if (activeSkillReads.has(i)) return false;
-    // Image-only results need marking even when their text placeholder is below the size threshold.
-    return m.content.length >= minStub || m.image !== undefined;
+  excess: number,
+): { messages: GenericMessage[]; withheld: number } {
+  let withheld = 0;
+  const out = messages.map((msg) => {
+    if (withheld >= excess) return msg;
+    if (msg.role === "tool_result" && msg.image !== undefined) {
+      withheld += 1;
+      return dropToolResultImage(msg, { dropImage: true });
+    }
+    if (msg.role !== "user" || !Array.isArray(msg.content)) return msg;
+    const images = msg.content.filter(isImagePart).length;
+    const already = msg.meta?.withheldImages ?? 0;
+    const more = Math.min(images - already, excess - withheld);
+    if (more <= 0) return msg;
+    withheld += more;
+    return { ...msg, meta: { ...(msg.meta ?? {}), withheldImages: already + more } };
   });
-  if (eligibleCandidates.length === 0) {
-    return {
-      messages,
-      result: { marked: false, markedCount: 0, freedCharsOnSerialize: 0 },
-    };
-  }
-  const markCandidateIdxSet = new Set(eligibleCandidates);
-
-  let markedCount = 0;
-  let freedCharsOnSerialize = 0;
-  const nowIso = new Date().toISOString();
-
-  const out = messages.map((msg, i) => {
-    if (!markCandidateIdxSet.has(i)) return msg;
-    if (msg.role !== "tool_result") return msg;
-
-    const originalLength = msg.content.length;
-    // Measure the stripped stub; truncated stubs are longer and report different savings.
-    const strippedStubLength = buildToolResultStrippedStub(msg.toolName, originalLength).length;
-    freedCharsOnSerialize += Math.max(0, originalLength - strippedStubLength);
-    // Include dropped base64 siblings in freed size.
-    freedCharsOnSerialize += msg.image?.data.length ?? 0;
-    markedCount += 1;
-
-    // The raw content stays; compactedAt makes the wire serialize it as a stub, and the image goes.
-    return staleToolResultRewrite(msg, { dropImage: true, compactedAt: nowIso });
-  });
-
-  return {
-    messages: out,
-    result: {
-      marked: markedCount > 0,
-      markedCount,
-      freedCharsOnSerialize,
-    },
-  };
+  return { messages: withheld > 0 ? out : messages, withheld };
 }
 
-// Preserve the latest successful unmarked skill read; earlier duplicates remain eligible.
-function latestSkillReadIndices(messages: GenericMessage[], toolResultIndices: number[]): Set<number> {
-  const latestBySkill = new Map<string, number>();
-  for (const i of toolResultIndices) {
-    const m = messages[i];
-    if (m.role !== "tool_result" || m.toolName !== "skill_load" || m.isError) continue;
-    if (m.meta?.compactedAt !== undefined) continue;
-    const skillName = skillNameFromReadResult(m.content);
-    if (skillName) latestBySkill.set(skillName, i);
-  }
-  return new Set(latestBySkill.values());
-}
-
-export interface EvictImagesResult {
-  evicted: boolean;
-  evictedCount: number;
-  freedChars: number;
-}
-
-/** Evict aged images regardless of token pressure; preserve recent images and all text.
- * The protect window exceeds a round fan-out, so every image is sent before aging out. */
-export function evictAgedToolResultImages(
-  messages: GenericMessage[],
-  preserveRecent: number,
-): { messages: GenericMessage[]; result: EvictImagesResult } {
-  const preserve = Math.max(0, preserveRecent);
-  const toolResultIndices: number[] = [];
-  for (let i = 0; i < messages.length; i++) {
-    if (messages[i].role === "tool_result") toolResultIndices.push(i);
-  }
-  if (toolResultIndices.length <= preserve) {
-    return { messages, result: { evicted: false, evictedCount: 0, freedChars: 0 } };
-  }
-
-  const agedIdx = new Set(toolResultIndices.slice(0, toolResultIndices.length - preserve));
-  let evictedCount = 0;
-  let freedChars = 0;
-  const out = messages.map((msg, i) => {
-    if (!agedIdx.has(i) || msg.role !== "tool_result" || msg.image === undefined) return msg;
-    freedChars += msg.image.data.length;
-    evictedCount += 1;
-    return staleToolResultRewrite(msg, { dropImage: true });
+/** Apply the request image bound to a live history. A user row records its withheld count in place, as a metadata-only
+ * patch, so it keeps its identity and with it any user quotation evidence; only tool results are rewritten, through the
+ * declared `image-placeholder` restore. Returns how many images are withheld. */
+export function applyRequestImageBound(history: ConversationHistory, excess: number): number {
+  const rows = history.getMessages();
+  const { messages, withheld } = withholdOldestImages(rows, excess);
+  const next = messages.map((row, index) => {
+    const held = rows[index];
+    if (row === held || held?.role !== "user") return row;
+    history.updateRowMeta(held, { withheldImages: row.meta?.withheldImages });
+    return held;
   });
+  if (next.some((row, index) => row !== rows[index])) {
+    history.clear();
+    history.restore(next, "image-placeholder");
+  }
+  return withheld;
+}
 
-  return {
-    messages: out,
-    result: { evicted: evictedCount > 0, evictedCount, freedChars },
-  };
+/** Project withheld user images: the first `withheldImages` image parts of a user row go out as the placeholder.
+ * Idempotent: projected rows carry no count. */
+export function projectWithheldImages(rows: readonly GenericMessage[]): GenericMessage[] {
+  if (!rows.some((row) => (row.meta?.withheldImages ?? 0) > 0)) return [...rows];
+  return rows.map((row) => {
+    const limit = row.meta?.withheldImages ?? 0;
+    if (row.role !== "user" || limit <= 0 || !Array.isArray(row.content)) return row;
+    let seen = 0;
+    const content = row.content.map((part): UserContentPart =>
+      isImagePart(part) && seen++ < limit ? { type: "text", text: PREVIOUS_IMAGE_PLACEHOLDER } : part);
+    // The projected row no longer carries the count, so projecting it again changes nothing.
+    const { withheldImages: _withheld, ...meta } = row.meta ?? {};
+    return { ...row, content, meta };
+  });
+}
+
+/** Images a request carries: tool-result images and image parts of user messages. */
+export function countRequestImages(messages: readonly GenericMessage[]): number {
+  let count = 0;
+  for (const msg of messages) {
+    if (msg.role === "tool_result" && msg.image !== undefined) count += 1;
+    else if (msg.role === "user" && Array.isArray(msg.content)) {
+      for (const part of msg.content) {
+        if (isImagePart(part)) count += 1;
+      }
+    }
+  }
+  return count;
 }
 
 /** Match context-limit messages and Error codes; HTTP status and error.type are not inspected. */

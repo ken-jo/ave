@@ -1165,3 +1165,38 @@ describe("TranscriptRenderer — the user's bubbles are shadow-only plates (owne
     expect(chip.filter((token) => /ring-/.test(token) && token !== "focus-visible:outline-ring")).toEqual([]);
   });
 });
+
+describe("TranscriptRenderer checkpoint divider", () => {
+  const checkpoint = (removedMessages: number): ChatEntry => ({
+    kind: "checkpoint", trigger: "auto-compact", removedMessages, freedTokens: 100, compactNum: 1, compactStatus: "summarized",
+  });
+  it("shows how many messages a compaction removed", () => {
+    const { container } = renderCore(<TranscriptRenderer entries={[checkpoint(4)]} streaming={false} currentSessionId="s1" />);
+    expect(container.textContent).toContain(translate("checkpointDivider.messageCount", { count: 4 }));
+  });
+
+  it("omits the count when the compaction summarized only schedule runs", () => {
+    const { container } = renderCore(<TranscriptRenderer entries={[checkpoint(0)]} streaming={false} currentSessionId="s1" />);
+    expect(container.textContent).not.toContain(translate("checkpointDivider.messageCount", { count: 0 }));
+    expect(container.textContent).toContain(translate("checkpointDivider.checkpoint"));
+  });
+});
+
+describe("TranscriptRenderer failed-turn rows", () => {
+  const user = (extra: Partial<Extract<ChatEntry, { kind: "user" }>>): ChatEntry => ({ kind: "user", text: "host row", ...extra });
+  it.each([
+    { kind: "guidance", entry: user({ injectHint: "queue", failedTurn: true }), label: translate("chatView.sentAfterResponse") },
+    { kind: "an agent's turn input", entry: user({ origin: "agent-message", failedTurn: true }), label: translate("trustOriginLabel.agentMessage") },
+    { kind: "a sub-agent report", entry: user({ injectHint: "sub-agent", subAgentTitle: "Auditor", failedTurn: true }),
+      label: translate("chatView.subAgentReportLabelNamed", { title: "Auditor" }) },
+  ])("marks $kind a failed turn kept", ({ entry, label }) => {
+    const view = renderCore(<TranscriptRenderer entries={[entry]} streaming={false} currentSessionId="s1" />);
+    expect(view.getByTestId("failed-turn-mark").textContent).toBe(translate("chatView.failedTurnMark"));
+    expect(view.container.textContent).toContain(label);
+  });
+
+  it("shows no mark on a delivered row", () => {
+    const view = renderCore(<TranscriptRenderer entries={[user({ injectHint: "queue" })]} streaming={false} currentSessionId="s1" />);
+    expect(view.queryByTestId("failed-turn-mark")).toBeNull();
+  });
+});

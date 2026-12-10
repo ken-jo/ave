@@ -74,9 +74,10 @@ export type TurnDecisionKind =
   | "reasoning_only.continuation"
   | "tool_search"
   | "plugin.expansion"
-  | "compact.micro"
   | "progress.nudge"
-  // In-turn preflight invokes summary compaction; micro-compaction only stubs stale wire results.
+  // At a turn boundary, images from earlier turns become a text placeholder.
+  | "image.placeholder"
+  // In-turn preflight invokes summary compaction.
   | "compact.auto"
   | "early_exit";
 
@@ -188,6 +189,9 @@ export interface RunTurnOptions {
   initialGuidanceDisplayText?: string;
   // Stamp the row actually holding child reports so reload cannot misattribute them to the user.
   subAgentReport?: { title?: string };
+  /** Caller-chosen id for the turn's host-injected input row (initial guidance or an agent message), so the caller can
+   * ask afterwards whether the row stayed: committed, or kept by a failed turn that sent it. */
+  hostInjectionId?: string;
   a2aCausalContext?: A2AAgentCausalContext;
   inputOrigin: ChatInputOrigin;
   /** Required with `inputOrigin: "user-keyboard"` and spent by the turn; nothing else makes a turn the user's own. */
@@ -363,10 +367,11 @@ export interface RequestProjectionContext {
 export type ToolSourceCounts = Record<ToolSource, number>;
 
 export type CompactTriggerSource =
-  | "estimate" | "context-tokens" | "manual" | "force-recover" | "rate-limit";
+  | "estimate" | "context-tokens" | "manual" | "force-recover" | "rate-limit" | "image-count";
 
 export interface PreflightGuardOptions {
-  forceReason?: "rate-limit";
+  // `image-count`: the request holds too many images for a provider limit, whatever its token estimate.
+  forceReason?: "rate-limit" | "image-count";
   // Mid-turn preservation counts assistant tool rounds; user-turn floors would prevent active-turn reduction.
   intraTurn?: boolean;
 }
