@@ -1263,7 +1263,9 @@ them, the window is the 128K host fallback (source `fallback`), the price is unk
 images are refused and an OpenAI-family request sends no reasoning effort. Host-owned
 values live in `src/shared/model-host-policy.ts`: the 32,000 default output, the 128K
 fallback, the credible-window ceiling, TPM defaults, and request-control projection. A declared numeric reasoning budget
-selects numeric thinking; qualitative-only reasoning selects adaptive thinking.
+selects numeric thinking; qualitative-only reasoning selects adaptive thinking,
+which requests summarized reasoning text so the reasoning view and the
+reasoning-only re-prompt see what the model reasoned.
 Unknown entries carry no inferred control. Protocol selection reads reported
 controls or catalog reasoning support instead of model-version patterns.
 A model that is going away is in one of two tiers (`resolveModelRetirement`,

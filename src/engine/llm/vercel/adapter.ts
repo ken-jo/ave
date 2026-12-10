@@ -636,7 +636,10 @@ export class VercelUnifiedProvider implements LLMProvider {
       if (slot === "claude") {
         const anthropicOpts: Record<string, unknown> = {};
         if (reasoningPlan?.kind === "anthropic-adaptive") {
-          anthropicOpts.thinking = { type: "adaptive" };
+          // Adaptive reasoning may default to omitted text: signed blocks with an
+          // empty body. Summarized text is what the reasoning view shows and what
+          // the reasoning-only re-prompt reads; the beta "updates" form is not used.
+          anthropicOpts.thinking = { type: "adaptive", display: "summarized" };
           anthropicOpts.effort = reasoningPlan.effort;
         } else if (reasoningPlan?.kind === "anthropic-numeric") {
           anthropicOpts.thinking = { type: "enabled", budgetTokens: reasoningPlan.budgetTokens };

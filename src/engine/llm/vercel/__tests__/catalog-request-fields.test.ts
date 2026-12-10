@@ -73,7 +73,7 @@ describe("request fields the catalog decides", () => {
       expect(control === "reasoning" ? (body.reasoning as { effort: string }).effort : body.reasoning_effort).toBe(expected);
     }
     const adaptive = await sentBody("claude", "claude-opus-5-5", { thinkingBudgetTokens });
-    expect(adaptive.thinking).toMatchObject({ type: "adaptive" });
+    expect(adaptive.thinking).toMatchObject({ type: "adaptive", display: "summarized" });
     expect(adaptive.output_config).toMatchObject({ effort: expected });
     expect(adaptive.thinking).not.toHaveProperty("budget_tokens");
     const numeric = await sentBody("claude", "claude-haiku-4-5", { thinkingBudgetTokens, reasoningEffort: expected, outputTokenLimit: 100_000 });
@@ -356,7 +356,7 @@ describe("request fields the catalog decides", () => {
       },
     } as ModelCatalogDocument);
     const body = await sentBody("claude", "claude-sonnet-4-6", { thinkingBudgetTokens: 20_000 });
-    expect(body.thinking).toEqual({ type: "adaptive" });
+    expect(body.thinking).toEqual({ type: "adaptive", display: "summarized" });
     expect(body.output_config).toMatchObject({ effort: "medium" });
   });
 });
