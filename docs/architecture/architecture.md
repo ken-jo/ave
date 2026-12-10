@@ -1359,9 +1359,11 @@ their own output-control contract. A provider-reported `max_tokens` completion
 uses the existing length-continuation path without a second truncation branch. From
 the other side, every `chat.progressNudgeRounds` assistant rounds (and early when
 tool errors pile up) the loop sends a wire-only progress notification carrying
-the round count, elapsed time and tool call/error totals, with one instruction:
-verify a completion claim by actually running something, or change approach. The
-cadence counts assistant rounds, not loop iterations — schema-drop retries and
+the round count, elapsed time and tool call/error totals, and two instructions:
+verify once when the work is done, with the smallest check that proves each
+change rather than on a schedule, and change approach when the current one is
+not converging. The cadence counts assistant rounds, not loop iterations —
+schema-drop retries and
 length continuations reuse the iteration without advancing the round — so a
 notification always falls on an ordinary round and never on a continuation,
 whose request must end with the assistant prefill. It is never written to
