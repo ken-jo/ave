@@ -2629,7 +2629,7 @@ export class ApprovalGate {
     if (!entry) return null;
     const output = entry.requestedOutput;
     if (output ? (!output.appControl && !nativeRenderer && outputAnswer === undefined) || !output.invocation.canExecute() || Date.now() >= output.deadline
-      || (decision.choice !== "allow-once" && decision.choice !== "deny-once") || !verifyApprovalIntegrity(entry, decision)
+      || (decision.choice !== "allow-once" && decision.choice !== "deny-once") || (!output.appControl && !verifyApprovalIntegrity(entry, decision))
       : outputAnswer !== undefined) return null;
     if (nativeRenderer && !this.canAccessRendererRequest(requestId, responder, answeredBy)) {
       // Reject before integrity checks: a foreign response cannot settle or

@@ -4,6 +4,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { setupCommittedAveHome } from "../../__tests__/support/committed-ave-home.js";
 import { deferred } from "../../__tests__/support/deferred.js";
+import { trackPermissionEvents } from "../../__tests__/support/permission-events.js";
 import { EXTERNAL_MUTATION_DENIED } from "../../contract/app-contract.js";
 import { setLocale } from "../../i18n/index.js";
 import { buildAppCommandCardApprover } from "../../main/local-api-server.js";
@@ -16,6 +17,7 @@ import { createLocalApi } from "../local-api.js";
 import { cardHost, conversationRow, FIRST } from "./app-command-card-fixtures.js";
 
 setupCommittedAveHome("app-command-remote-cards-");
+const permissionEvents = trackPermissionEvents();
 beforeEach(() => setLocale("en"));
 
 const conversationCommandPort: ConversationCommandPort = { execute: async () => ({ ok: false, error: "not-exercised" }) };
@@ -143,6 +145,17 @@ describe("app-control cards on the Tailnet owner page", () => {
     release.resolve(true);
     await expect(answer).resolves.toBe("approval-already-resolved");
     expect(await pending).toEqual({ ok: false, error: EXTERNAL_MUTATION_DENIED });
+    expect(h.port.deleteConversations).not.toHaveBeenCalled();
+  });
+
+  it("denies the card and logs the mismatch when a desktop answer fails its integrity check, as for any other card", async () => {
+    const h = harness();
+    const pending = h.api.run(deleteFirst);
+    const card = await h.nextCard();
+    h.gate.resolve(card.id, { requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: "0".repeat(64) }, "desk");
+    expect(await pending).toEqual({ ok: false, error: EXTERNAL_MUTATION_DENIED });
+    expect(permissionEvents()).toContainEqual(expect.objectContaining({ event: "approval_nonce_mismatch", choice: "allow-once" }));
+    expect(h.gate.pendingCount).toBe(0);
     expect(h.port.deleteConversations).not.toHaveBeenCalled();
   });
 

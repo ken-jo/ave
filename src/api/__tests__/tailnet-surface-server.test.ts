@@ -2597,8 +2597,13 @@ describe("app-control cards on the paired owner page", () => {
       const { pending, desktop } = await page.openCard();
       const { scope, card } = await page.offered();
       await refuse(page, desktop);
+      // The refusing check stops the page's answer before the gate decides it.
+      const decide = vi.spyOn(page.gate as unknown as { resolveDecision: (...args: unknown[]) => unknown }, "resolveDecision");
       const response = await page.post(scope, card.handle, "allow-once");
-      expect(await response.json()).toMatchObject({ ok: false, error });
+      const body = await response.json();
+      expect(decide.mock.calls.filter(call => call[2] === "tailnet-surface")).toEqual([]);
+      expect(body).toMatchObject({ ok: false, error });
+      decide.mockRestore();
       if (page.gate.pendingCount > 0) page.desk(desktop, "deny-once");
       expect(await pending).toEqual({ ok: false, error: EXTERNAL_MUTATION_DENIED });
       expect(page.host.port.deleteConversations).not.toHaveBeenCalled();
