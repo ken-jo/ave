@@ -65,7 +65,7 @@ describe("check-depth-roles", () => {
       "src/ui/renderer/components/work-board/LiveRunPanel.tsx": `const steer = "bg-sink shadow-(--depth-sink)"; const waiting = "bg-signal-fill";\n`,
       "src/ui/renderer/components/sidebar/SelectionPlate.tsx": `const plate = "from-raise-top to-raise-bottom shadow-depth-raise";\n`,
       "src/components/ui/segmented.tsx": `const track = "bg-sink shadow-(--depth-sink)"; const thumb = "from-raise-top to-raise-bottom shadow-(--depth-raise)";\n`,
-      "src/ui/renderer/components/PaneFrame.tsx": `const dot = "bg-signal-fill shadow-(--signal-dot-ring)"; const label = "text-signal"; const badge = "text-signal-foreground"; const frame = "bg-surface-main shadow-(--depth-frost-edge)"; const asks = "shadow-[var(--depth-frost-edge),var(--signal-halo-gap)]";\n`,
+      "src/ui/renderer/components/PaneFrame.tsx": `const dot = "bg-signal-fill shadow-(--signal-dot-ring)"; const label = "text-signal"; const badge = "text-signal-foreground"; const frame = "bg-surface-main shadow-(--shell-card-edge)"; const asks = "shadow-[var(--shell-card-edge),var(--signal-halo-gap)]";\n`,
       "src/ui/renderer/App.tsx": `const main = "bg-canvas";\n`,
       "src/ui/renderer/components/CustomTitleBar.tsx": `const band = "bg-canvas";\n`,
       // A command-line flag and a word in a comment are not tokens.
@@ -98,7 +98,7 @@ describe("check-depth-roles", () => {
       "src/ui/renderer/components/PaneFrame.tsx": `const frame = "bg-surface-main shadow-(--depth-sink)";\n`,
       "src/ui/renderer/components/sidebar/Rail.tsx": `const current = "from-raise-top shadow-(--depth-raise)";\n`,
       "src/ui/renderer/components/Sidebar.tsx": `const card = "bg-surface-main";\n`,
-      "src/ui/renderer/components/ChatView.tsx": `const a = "bg-sink"; const b = "bg-signal text-signal"; const c = "shadow-(--depth-frost-edge)"; const d = "bg-canvas border-raise-top";\n`,
+      "src/ui/renderer/components/ChatView.tsx": `const a = "bg-sink"; const b = "bg-signal text-signal"; const c = "shadow-[var(--depth-primary)]"; const d = "bg-canvas border-raise-top";\n`,
       "src/components/ui/badge.tsx": `const a = "shadow-depth-raise"; const b = "shadow-[var(--depth-primary)]";\n`,
       "src/ui/renderer/components/Composer.tsx": `const a = "shadow-(--depth-sink-soft)"; const b = "shadow-(--signal-halo)"; const c = "shadow-(--signal-halo-gap)";\n`,
     });
@@ -115,7 +115,7 @@ describe("check-depth-roles", () => {
     expect(result.stderr).toContain("src/ui/renderer/components/Sidebar.tsx:1  bg-surface-main outside its roles (main-panel)");
     // The rows of a list stay flat: only the selection plate raises.
     expect(result.stderr).toContain("src/ui/renderer/components/sidebar/Rail.tsx:1  from-raise-top outside its roles (pressable, selected, hover-lift)");
-    for (const spelling of ["bg-sink", "bg-signal", "text-signal", "--depth-frost-edge", "bg-canvas", "border-raise-top"]) {
+    for (const spelling of ["bg-sink", "bg-signal", "text-signal", "--depth-primary", "bg-canvas", "border-raise-top"]) {
       expect(result.stderr).toContain(`src/ui/renderer/components/ChatView.tsx:1  ${spelling} outside its roles`);
     }
   });

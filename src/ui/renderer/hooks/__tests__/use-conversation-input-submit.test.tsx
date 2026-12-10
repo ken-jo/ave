@@ -8,8 +8,8 @@ import { CONVERSATION_INPUT_MAX_CHARS, CONVERSATION_INPUT_MAX_ROWS } from "../..
 import { NO_SHORTCUT_OVERRIDES } from "../../../../shared/shortcuts.js";
 import { t } from "../../../../i18n/runtime.js";
 import type { ConversationInputCommand, ConversationInputReply, ConversationInputState } from "../../../../shared/conversation-input-command.js";
-import { BusyEnterModeRow } from "../../components/BusyEnterModeRow.js";
-import { Composer, type ComposerHandle } from "../../components/Composer.js";
+import { TurnControlButton } from "../../components/InputActionBar.js";
+import { captureComposerKeyboardIntent, Composer, type ComposerHandle } from "../../components/Composer.js";
 import { MessageQueuePanel } from "../../components/MessageQueuePanel.js";
 import type { Attachment } from "../../types/attachments.js";
 import { __resetShortcutsForTest, rendererShortcutPlatform, setShortcutSettings } from "../use-shortcuts.js";
@@ -47,9 +47,10 @@ function BusyComposer({ command, subscribe, sessionId = "session", initialAppSou
         refusedDrafts={input.refusedDrafts} canRestoreDraft={input.canRestoreDraft} onRestoreDraft={input.restoreRefusedDraft}
       />
       {initialAppSource && <button type="button" onClick={() => restoreAppDraft("app draft", initialAppSource)}>Stage app draft</button>}
-      <BusyEnterModeRow
-        mode="steer" onSendOtherMode={input.sendOtherMode} disabled={!question.trim()}
-        {...(input.queueDraftOverLimit === undefined ? {} : { disabledReason: input.queueDraftOverLimit.reason })}
+      <TurnControlButton
+        isBusy hasDraft={question.trim().length > 0} isSendDisabled={!question.trim()} busyEnterMode="steer"
+        onSend={() => input.handleComposerSend(captureComposerKeyboardIntent())} onCancel={vi.fn()}
+        {...(input.queueDraftOverLimit === undefined ? {} : { sendDisabledReason: input.queueDraftOverLimit.reason })}
       />
       <Composer
         ref={composerRef}
@@ -256,15 +257,14 @@ describe("after-turn composer submissions", () => {
   });
 
 
-  it.each(["Alt+Enter", "Send after"] as const)("queues exact drafts when the next submission uses %s before the first reply", async action => {
+  it("queues exact drafts when the next submission uses Alt+Enter before the first reply", async () => {
     const pending = deferred<undefined>();
     const composer = await renderBusyComposer(() => pending.promise);
 
     composer.type("first queued draft");
     composer.sendAfter();
     composer.type("second queued draft");
-    if (action === "Alt+Enter") composer.sendAfter();
-    else fireEvent.click(screen.getByTestId("composer-busy-enter-other"));
+    composer.sendAfter();
     await act(async () => { pending.resolve(undefined); });
 
     expect(composer.rows()).toEqual(["first queued draft", "second queued draft"]);
@@ -371,36 +371,30 @@ describe("after-turn composer submissions", () => {
     expect(composer.textarea.value).toBe("First draft");
   });
 
-  it("shows the live count and disables Send after as soon as a mid-turn draft crosses the limit", async () => {
+  it("shows the live count and disables Send as soon as a mid-turn draft crosses the limit", async () => {
     const composer = await renderBusyComposer(async () => undefined);
     composer.type("x".repeat(CONVERSATION_INPUT_MAX_CHARS));
     expect(screen.queryByTestId("message-queue-notice")).toBeNull();
-    const other = screen.getByTestId("composer-busy-enter-other");
-    expect(other).toBeEnabled();
-    expect(other).not.toHaveClass("text-muted-foreground");
-    expect(screen.getByTestId("composer-busy-enter-mode")).not.toHaveClass("text-muted-foreground/(--opacity-half)");
-    expect(screen.getByTestId("composer-busy-enter-send-now")).not.toHaveClass("text-muted-foreground/(--opacity-half)");
-    expect(screen.getByTestId("composer-busy-enter-other-wrapper")).not.toHaveAttribute("title");
+    const send = screen.getByTestId("composer-send-button");
+    expect(send).toBeEnabled();
+    expect(send).not.toHaveAttribute("aria-description");
+    expect(send.parentElement).not.toHaveAttribute("title");
 
     composer.type("x");
     // Before any send is refused: the count, with locale digit grouping, and the action that would be refused is off.
     const reason = t("messageQueuePanel.tooLongCount", { count: "8,001", max: "8,000" });
     expect(screen.getByTestId("message-queue-notice")).toHaveTextContent(t("messageQueuePanel.tooLong"));
     expect(screen.getByTestId("message-queue-notice-count")).toHaveTextContent(t("messageQueuePanel.draftCount", { count: "8,001", max: "8,000" }));
-    expect(other).toBeDisabled();
-    expect(screen.getByTestId("composer-busy-enter-other-wrapper")).toHaveAttribute("title", reason);
-    expect(other).toHaveAttribute("aria-description", reason);
-    // The shared disabled secondary style only dashes the border, so the blocked action mutes its label and the Enter hint dims.
-    expect(other).toHaveClass("text-muted-foreground");
-    expect(screen.getByTestId("composer-busy-enter-mode")).toHaveClass("text-muted-foreground/(--opacity-half)");
-    // Send now with a draft is refused over the limit too, so its hint dims the same way.
-    expect(screen.getByTestId("composer-busy-enter-send-now")).toHaveClass("text-muted-foreground/(--opacity-half)");
+    // The one send control carries the reason as its tooltip and accessible description; the notice above announces it.
+    expect(send).toBeDisabled();
+    expect(send.parentElement).toHaveAttribute("title", reason);
+    expect(send).toHaveAttribute("aria-description", reason);
     composer.sendAfter();
     expect(composer.command.mock.calls.some(([input]) => input.kind === "add")).toBe(false);
 
     fireEvent.input(composer.field(), { target: { value: "short" } });
     expect(screen.queryByTestId("message-queue-notice")).toBeNull();
-    expect(other).toBeEnabled();
+    expect(send).toBeEnabled();
   });
 
   it("announces crossing the limit once, and keeps the changing count out of the live region", async () => {
@@ -428,16 +422,15 @@ describe("after-turn composer submissions", () => {
     const sentence = `/allow ${"x".repeat(CONVERSATION_INPUT_MAX_CHARS)}`;
     composer.type(sentence);
     expect(screen.queryByTestId("message-queue-notice")).toBeNull();
-    const other = screen.getByTestId("composer-busy-enter-other");
-    expect(other).toBeEnabled();
-    fireEvent.click(other);
+    expect(screen.getByTestId("composer-send-button")).toBeEnabled();
+    composer.sendAfter();
     expect(taken).toEqual([sentence]);
     expect(composer.command.mock.calls.some(([input]) => input.kind === "add")).toBe(false);
 
     // The same length that the interceptor does not take is queue-bound, so the limit applies.
     composer.type("x".repeat(CONVERSATION_INPUT_MAX_CHARS + 1));
     expect(screen.getByTestId("message-queue-notice")).toHaveTextContent(t("messageQueuePanel.tooLong"));
-    expect(screen.getByTestId("composer-busy-enter-other")).toBeDisabled();
+    expect(screen.getByTestId("composer-send-button")).toBeDisabled();
   });
 
   it("does not keep pending or refused drafts after the owning session is deleted", async () => {

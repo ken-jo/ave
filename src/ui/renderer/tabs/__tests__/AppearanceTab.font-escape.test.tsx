@@ -67,7 +67,7 @@ describe("Custom font input Escape semantics", () => {
 describe("appearance choices", () => {
   it("offers both scheme slots in system mode and applies selections", () => {
     const { container } = render(<AppearanceTab />);
-    expect(container.querySelectorAll("[data-scheme-id]")).toHaveLength(12);
+    expect(container.querySelectorAll("[data-scheme-id]")).toHaveLength(10);
     fireEvent.click(screen.getByTestId("appearance-mode-light"));
     expect(theme.setMode).toHaveBeenCalledWith("light");
     fireEvent.click(container.querySelector('[data-scheme-id="github-dark"]')!);

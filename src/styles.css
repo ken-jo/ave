@@ -201,6 +201,24 @@
   --radius-sm: calc(var(--radius) - 4px);
   /* A small control (h-7 select) takes the md corner but never rounder than 10px at a large font scale. */
   --radius-control-sm: min(var(--radius-md), 10px);
+  /* Concentric corners (docs/DESIGN.md, Shape): inner radius = outer radius − border − padding. The fixed steps above
+   * cannot say that: they drop a fixed 2px or 4px from a rem radius and ignore the padding, so a menu row or a tab
+   * came out rounder than the box around it, and more so at a larger type scale.
+   *
+   * A container that holds a rounded child declares its own corner as `--r-outer` and the border plus padding between
+   * its edge and the child as `--r-pad`; the child takes `rounded-nested`. Nothing defaults the two, and both inherit:
+   * a child takes the nearest declaring ancestor's values, and one with no such ancestor computes an invalid radius
+   * and draws square, which the concentric e2e catches. A portalled surface (menu, select) declares its own.
+   *
+   * The exception: when the gap reaches the outer radius the result is zero or less, and the child keeps a small corner
+   * of its own rather than going square. That floor is 1.5px: still a softened corner on a 1x display, and the largest
+   * floor that lifts any result of 0.5px or more by less than the 1px the concentric check tolerates (the rail's
+   * buttons come out at 0.75–1px at the 0.875 scale). The `min()` keeps a nested child never rounder than the md step a
+   * lone control takes. */
+  --radius-nested: min(var(--radius-md), max(1.5px, calc(var(--r-outer) - var(--r-pad))));
+  /* A shell card's header-band controls (`HEADER_BUTTON_CLASS`, the sidebar's collapse toggle): 24px buttons centred
+   * in the 36px band, so 6px from the card's edge at every type scale. The same rule, with the gap from the band. */
+  --radius-chrome-control: min(var(--radius-md), max(1.5px, calc(var(--shell-card-radius) - (var(--chrome-band-height) - var(--chrome-icon-button)) / 2)));
 
   /* Every `transition-*` utility without its own duration runs on the one
    * fast motion step (120ms), so hover, focus and surface swaps share a pace.
@@ -805,6 +823,8 @@
      * now that the plane is the ground's own colour (measured: 0.09-0.10 in
      * every light scheme). */
     --depth-a-edge: 0.10;
+    /* The focused pane's edge: the plane's edge ink, firmer, so the thicker ring also reads in dark. */
+    --depth-a-edge-focus: 0.20;
     --depth-a-ring: 0.07;
     --depth-a-raise: 0.07;
     --depth-a-raise-soft: 0.12;
@@ -817,11 +837,14 @@
     --depth-a-primary: 0.25;
     --depth-a-primary-soft: 0.40;
     --depth-a-primary-lip: 0.16;
-    --depth-a-frost: 0.6;
     --depth-a-hairline: 0.07;
+    /* The plane's 1px edge colour, one value for every card that draws it: the plane below and the shell cards
+     * (`--shell-card-edge`). */
+    --depth-edge: hsl(var(--depth-edge-ink) / var(--depth-a-edge));
+    --depth-edge-focus: hsl(var(--depth-edge-ink) / var(--depth-a-edge-focus));
     /* Plane: a card or panel sheet. Lift only, no bevel. */
     --depth-plane:
-      0 0 0 1px hsl(var(--depth-edge-ink) / var(--depth-a-edge)),
+      0 0 0 1px var(--depth-edge),
       0 1px 2px hsl(var(--shadow-ink) / var(--depth-a-contact)),
       0 10px 28px hsl(var(--shadow-ink) / var(--depth-a-ambient)),
       inset 0 0 0 0 transparent,
@@ -857,8 +880,6 @@
       inset 0 0 0 0 transparent;
     /* Flat edges: a record, a chip or a done card. */
     --depth-hairline: inset 0 0 0 1px hsl(var(--depth-edge-ink) / var(--depth-a-hairline));
-    /* The main session panel's light inner edge; the panel itself is flat. */
-    --depth-frost-edge: inset 0 0 0 1px hsl(var(--depth-lip) / var(--depth-a-frost));
     /* Needs you: a soft glow, never a ring edge, so it cannot read as focus. Glow only: it is drawn after the plane, whose
      * drop it keeps, so a card that needs you has one drop shadow. */
     --signal-halo: 0 0 18px 2px hsl(var(--signal-fill) / 0.26);
@@ -881,6 +902,7 @@
     --depth-a-contact: 0;
     --depth-a-ambient: 0.45;
     --depth-a-edge: 0.06;
+    --depth-a-edge-focus: 0.18;
     --depth-a-ring: 0.06;
     --depth-a-raise: 0.5;
     --depth-a-raise-soft: 0;
@@ -893,7 +915,6 @@
     --depth-a-primary: 0.5;
     --depth-a-primary-soft: 0.4;
     --depth-a-primary-lip: 0.16;
-    --depth-a-frost: 0.04;
     --depth-a-hairline: 0.09;
   }
 
@@ -1088,10 +1109,52 @@
     /* One corner for every shell card — the rail, the sidebar list, the chat
      * group's tiles and the docked side panel. px for the same reason as the
      * insets: the cards sit side by side and a corner that followed the type
-     * scale would round one card differently from the one beside it. 8px
-     * matches the 8px window gap, so every corner of every card is the same
-     * curve and the cards stay concentric with the window's own corner. */
-    --shell-card-radius: 8px;
+     * scale would round one card differently from the one beside it.
+     *
+     * The card is the inner element of the window, so its corner follows the
+     * concentric rule (docs/DESIGN.md, Shape): the window's corner less the
+     * card inset. Only the bottom corners actually nest in the window's; the
+     * top ones sit below the 36px window band, and share the curve so the
+     * card reads as one shape.
+     *
+     * `--window-radius` is the corner the OS draws, set per platform below:
+     * macOS 26 draws 16px on a window without a toolbar (26px with one, which
+     * Ave's has not; AppKit measurement 2026-12-10), so 16 − 8 = 8px. Windows
+     * 11 draws 8px, so 8 − 8 = 0: the exception, and the card keeps 4px of
+     * its own, Fluent's control corner. A Linux window is frameless and
+     * square, 0, so the same 4px. CSS cannot see the macOS version: macOS 15
+     * draws a 10px corner and still gets the macOS 26 value. */
+    --window-radius: 0px;
+    --shell-card-radius: max(4px, calc(var(--window-radius) - var(--shell-card-inset)));
+    /* The rail's buttons (`RAIL_CONTROL_SIZE_CLASS`, h-9) sit in its `py-2`
+     * and centred across its width; the nearer of the two is their gap from
+     * the rail card's corners, for `rounded-nested`. */
+    --shell-rail-pad: min(--spacing(2), calc((var(--shell-collapsed-rail-width) - --spacing(9)) / 2));
+    /* The sidebar card's project header: a `py-1` row of `text-body-sm`
+     * (1.25rem line) centred in the 36px band, `px-2` from the card's side. */
+    --sidebar-header-row-pad: min(--spacing(2), calc((var(--chrome-band-height) - --spacing(7)) / 2));
+    /* The composer box is derived outward from the button in its corner
+     * (owner, 2026-12-10): radius = the button's md corner + the box's 1px
+     * border + the gap between them, so the action row's first button is
+     * concentric with the box — about 16px, the macOS window's own corner.
+     * The gap is the action row's `py-2` plus the half of its status line's
+     * extra height that centres the 26px controls: 0.625rem, measured 8.75,
+     * 10 and 11.3px at the 0.875, 1 and 1.125 type scales. The concentric
+     * e2e measures it. */
+    --composer-corner-gap: --spacing(2.5);
+    --composer-pad: calc(1px + var(--composer-corner-gap));
+    --composer-radius: calc(var(--radius-md) + var(--composer-pad));
+    /* One edge for every shell card (owner, 2026-12-10): the plane's 1px ring in the plane's edge colour. The rail, the
+     * list card and a floating side panel are planes and draw it as the plane's first layer; a pane is flat and draws
+     * it alone. The focused pane among several draws the same ring thicker, in the same ink a step firmer
+     * (`--depth-edge-focus`): 2px of a 6% light line alone does not read on a dark ground. Both are outset rings in
+     * the box-shadow slot, so neither takes room and nothing moves when focus does: a pane's half gutter (`--shell-card-half-gap`,
+     * 2px) holds the thicker ring. Forced colours drop box shadows, so there the cards draw the same widths as
+     * outlines in system colours (`.ave-shell-card`, below). */
+    --shell-card-edge-width: 1px;
+    --shell-card-edge-focus-width: 2px;
+    --shell-card-edge: 0 0 0 var(--shell-card-edge-width) var(--depth-edge);
+    --shell-card-edge-focus: 0 0 0 var(--shell-card-edge-focus-width) var(--depth-edge-focus);
     /* What the content surface reserves on its leading edge for the rail. px,
      * like the insets above. `COLLAPSED_RAIL_RESERVE` in shell-geometry.ts is
      * the same number for the band's arithmetic;
@@ -1106,6 +1169,13 @@
     /* Content and its first cell each contribute half the inter-card gap. */
     --shell-collapsed-rail-edge: calc(var(--shell-card-inset) + var(--shell-collapsed-rail-width));
     --shell-content-lead: calc(var(--shell-collapsed-rail-edge) + var(--shell-card-half-gap));
+  }
+  /* The OS window corner `--shell-card-radius` is derived from (see above). The preload sets `data-platform`. */
+  html[data-platform="darwin"] {
+    --window-radius: 16px;
+  }
+  html[data-platform="win32"] {
+    --window-radius: 8px;
   }
   /* Content measures — how wide a column of prose gets to be, and how tall the
    * panels that hold a scrolling body are. rem, unlike the shell geometry
@@ -1455,17 +1525,19 @@ html[data-glass] body,
 html[data-glass] .ave-glass-clear {
   background-color: transparent;
 }
-/* Until the renderer mounts, the empty root matches the splash (bootstrap-splash.ts): clear over the material, as
- * every glass surface above is by default, and under reduced transparency the splash's opaque ground, so the handoff
- * shows no change of ground. */
+/* Until the renderer mounts, the root (empty, or holding index.html's static splash) matches the splash
+ * (bootstrap-splash.ts): clear over the material, as every glass surface above is by default, and under reduced
+ * transparency the splash's opaque ground, so the handoff shows no change of ground. */
 @media (prefers-reduced-transparency: reduce) {
-  html[data-glass] #root:empty:not([data-ave-native-branch]) {
+  html[data-glass] #root:empty:not([data-ave-native-branch]),
+  html[data-glass] #root:has(> [data-ave-boot-splash]):not([data-ave-native-branch]) {
     background-color: hsl(var(--background));
   }
 }
-/* Once content mounts on Windows dark, keep the black wash below the scheme tint, and clear it over live native pages. */
+/* Once content mounts on Windows dark, keep the black wash below the scheme tint, and clear it over live native pages.
+ * The static splash is not content: it stands on the bare material like the data: splash. */
 @media (forced-colors: none) and (prefers-reduced-transparency: no-preference) {
-  html[data-platform="win32"][data-glass][data-shell="dark"] #root:not(:empty):not([data-ave-native-branch]) {
+  html[data-platform="win32"][data-glass][data-shell="dark"] #root:not(:empty):not(:has(> [data-ave-boot-splash])):not([data-ave-native-branch]) {
     --glass-wash-ink: 0 0% 0%;
     background-color: hsl(var(--glass-wash-ink) / var(--glass-tint-alpha));
   }
@@ -1527,6 +1599,24 @@ html[data-glass] [data-sidebar-overlay="true"] .ave-glass-tint {
   html[data-platform="win32"][data-glass] .ave-glass-titlebar,
   html[data-glass] .ave-glass-tint {
     background-color: hsl(var(--surface));
+  }
+}
+
+/* Forced colours drop every box shadow, and with them the shell cards' edge (`--shell-card-edge`). Each card draws the
+ * same widths as an outline outside its box instead, in system colours: the edge in the text colour, the focused pane's
+ * in the highlight. Outside the rules' layers, so a card's own `outline-none` cannot erase it. */
+@media (forced-colors: active) {
+  .ave-shell-card {
+    outline: var(--shell-card-edge-width) solid CanvasText;
+    outline-offset: 0;
+  }
+  .ave-shell-card[data-shell-card-focus] {
+    outline-width: var(--shell-card-edge-focus-width);
+    outline-color: Highlight;
+  }
+  /* A side panel docked in its pane is part of that pane, whose edge is the one outer edge. */
+  [data-panel-mode="docked"] .ave-shell-card {
+    outline: none;
   }
 }
 

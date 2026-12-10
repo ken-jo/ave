@@ -65,6 +65,9 @@ export function applyInitialAppearance(initial: InitialWindowAppearance | null):
   const apply = () => {
     applyAppearance(initial.appearance);
     document.documentElement.setAttribute("data-platform", process.platform);
+    // The saved language, before the first paint: index.html's static splash shows its status line in `html[lang]`
+    // (bootstrap-splash-markup.ts). The renderer sets the same value again once its catalog is in.
+    if (initial.appearance.language) document.documentElement.lang = initial.appearance.language;
     // `data-glass` (material drawn) and `data-glass-capable` (this OS has one; the tint control is offered) are set once, here, and never by
     // applyAppearance: a scheme switch must not clear them.
     if (initial.glass === "on") document.documentElement.setAttribute("data-glass", "");

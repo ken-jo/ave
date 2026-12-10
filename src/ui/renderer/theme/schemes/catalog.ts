@@ -138,33 +138,6 @@ export const SCHEMES: readonly ColorScheme[] = [
     }
   },
   {
-    "id": "solarized-dark",
-    "name": "Solarized Dark",
-    "shell": "dark",
-    "terminal": {
-      "background": "#002b36",
-      "foreground": "#839496",
-      "cursor": "#839496",
-      "selectionBackground": "#04313c",
-      "black": "#073642",
-      "red": "#dc322f",
-      "green": "#859900",
-      "yellow": "#b58900",
-      "blue": "#268bd2",
-      "magenta": "#d33682",
-      "cyan": "#2aa198",
-      "white": "#eee8d5",
-      "brightBlack": "#335e69",
-      "brightRed": "#cb4b16",
-      "brightGreen": "#586e75",
-      "brightYellow": "#657b83",
-      "brightBlue": "#839496",
-      "brightMagenta": "#6c71c4",
-      "brightCyan": "#93a1a1",
-      "brightWhite": "#fdf6e3"
-    }
-  },
-  {
     "id": "github-light",
     "name": "GitHub Light",
     "shell": "light",
@@ -189,33 +162,6 @@ export const SCHEMES: readonly ColorScheme[] = [
       "brightMagenta": "#a475f9",
       "brightCyan": "#3192aa",
       "brightWhite": "#8c959f"
-    }
-  },
-  {
-    "id": "gruvbox-light",
-    "name": "Gruvbox Light",
-    "shell": "light",
-    "terminal": {
-      "background": "#fbf1c7",
-      "foreground": "#3c3836",
-      "cursor": "#3c3836",
-      "selectionBackground": "#9c957f",
-      "black": "#fbf1c7",
-      "red": "#cc241d",
-      "green": "#98971a",
-      "yellow": "#d79921",
-      "blue": "#458588",
-      "magenta": "#b16286",
-      "cyan": "#689d6a",
-      "white": "#7c6f64",
-      "brightBlack": "#928374",
-      "brightRed": "#9d0006",
-      "brightGreen": "#79740e",
-      "brightYellow": "#b57614",
-      "brightBlue": "#076678",
-      "brightMagenta": "#8f3f71",
-      "brightCyan": "#427b58",
-      "brightWhite": "#3c3836"
     }
   },
   {

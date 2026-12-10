@@ -114,7 +114,8 @@ export function WorkPanelCard({
     <aside
       data-testid={testId}
       className={[
-        "h-full w-full min-h-0 min-w-0 overflow-hidden rounded-(--shell-card-radius) bg-card shadow-(--depth-plane) backdrop-blur",
+        // A shell card: the plane's ring is every shell card's edge (`--shell-card-edge`), lifted.
+        "ave-shell-card h-full w-full min-h-0 min-w-0 overflow-hidden rounded-(--shell-card-radius) bg-card shadow-(--depth-plane) backdrop-blur",
         // Docked inside the pane, the pane's border is the one outer edge (DESIGN.md: no box-in-box), so the card drops its own
         // raised edge and corners and keeps a single hairline against the conversation.
         "group-data-[panel-mode=docked]/dock:rounded-none group-data-[panel-mode=docked]/dock:shadow-none",

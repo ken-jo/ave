@@ -432,7 +432,6 @@ export function useConversationInput({
   return {
     store,
     hasUnsentQueueInput,
-    hasQueueSelection: rows.some(row => row.selected),
     streaming,
     held,
     // Over the limit, the live-region notice is the fixed refusal, so it is announced once on crossing, not per keystroke;

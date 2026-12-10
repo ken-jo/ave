@@ -1,5 +1,6 @@
 import { forwardRef, useRef, type HTMLAttributes, type RefObject } from "react";
 import { useSelectionPlate } from "../../../../components/ui/motion/reorder.js";
+import { cn } from "../../../../lib/utils.js";
 
 /**
  * The convex selection of the rail and the sidebar (docs/DESIGN.md, Depth: a selection is convex). One plate per list
@@ -26,7 +27,7 @@ export const SelectionPlate = forwardRef<HTMLSpanElement, { className?: string }
       ref={ref}
       aria-hidden="true"
       data-selection-plate=""
-      className={`pointer-events-none invisible absolute rounded-md ${RAISE} ${className ?? ""}`}
+      className={cn("pointer-events-none invisible absolute rounded-md", RAISE, className)}
     />
   );
 });
@@ -36,13 +37,16 @@ export function useListPlate(listRef: RefObject<HTMLElement | null>, selectedId:
   return useSelectionPlate(listRef, selectedId) as RefObject<HTMLSpanElement | null>;
 }
 
-/** A plain list with its own plate: the project home row, the card footer, a nav flyout. */
-export function PlateList({ selectedId, className, children, ...rest }: HTMLAttributes<HTMLDivElement> & { selectedId: string | null }) {
+/**
+ * A plain list with its own plate: the project home row, the card footer, a nav flyout. `plateClassName` gives the plate
+ * the same corner as the list's rows when they do not take the md step.
+ */
+export function PlateList({ selectedId, className, plateClassName, children, ...rest }: HTMLAttributes<HTMLDivElement> & { selectedId: string | null; plateClassName?: string }) {
   const listRef = useRef<HTMLDivElement | null>(null);
   const plateRef = useListPlate(listRef, selectedId);
   return (
     <div ref={listRef} className={`relative ${className ?? ""}`} {...rest}>
-      <SelectionPlate ref={plateRef} />
+      <SelectionPlate ref={plateRef} {...(plateClassName === undefined ? {} : { className: plateClassName })} />
       {children}
     </div>
   );

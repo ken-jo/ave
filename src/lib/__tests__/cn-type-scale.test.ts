@@ -66,4 +66,16 @@ describe("cn — named radius tokens are radii", () => {
     expect(cn("rounded-control-sm", "rounded-none")).toBe("rounded-none");
     expect(cn("rounded-lg", "rounded-control-sm")).toBe("rounded-control-sm");
   });
+
+  it("merges the concentric radii with the stock steps, so a Button's md corner yields to them", () => {
+    expect(cn("rounded-md", "rounded-nested")).toBe("rounded-nested");
+    expect(cn("rounded-md", "rounded-chrome-control")).toBe("rounded-chrome-control");
+    expect(cn("rounded-nested", "rounded-full")).toBe("rounded-full");
+    expect(cn("rounded-md", "rounded-(--r-outer)")).toBe("rounded-(--r-outer)");
+  });
+
+  it("keeps a container's concentric declarations beside its own corner", () => {
+    const merged = cn("rounded-(--r-outer) [--r-outer:var(--radius-md)] [--r-pad:--spacing(1)]", "w-56");
+    expect(merged).toBe("rounded-(--r-outer) [--r-outer:var(--radius-md)] [--r-pad:--spacing(1)] w-56");
+  });
 });

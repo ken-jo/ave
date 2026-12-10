@@ -10,6 +10,10 @@ import {
 
 // The default expanded list is 232px wide; rendered header content includes the card's 1px border.
 const EXPECTED_RAIL_BAND_START = { darwin: 80, linux: 136, win32: 66 } as const;
+// The shell card corner is the window's corner less the 8px card inset (src/styles.css, --shell-card-radius): macOS 26
+// draws 16px, so 8px; a Windows 11 (8px) or square Linux window leaves nothing, and the card keeps its own 4px.
+const SHELL_CARD_RADIUS = process.platform === "darwin" ? "8px" : "4px";
+const CARD_RADII = [SHELL_CARD_RADIUS, SHELL_CARD_RADIUS, SHELL_CARD_RADIUS, SHELL_CARD_RADIUS];
 
 async function measureShell(page: Page, testInfo: TestInfo, name: string) {
   // Geometry is measured at rest: no transition and no one-shot motion (a tile rising in, 8e70e9a03) still moving a card.
@@ -124,8 +128,8 @@ for (const state of ["expanded", "rail"] as const) {
       expect({ left: geometry.rail.left, right: width - pane.right, bottom: height - pane.bottom })
         .toEqual({ left: 8, right: 8, bottom: 8 });
       for (const card of [geometry.rail, geometry.card]) if (card) expect(card.bottom).toBe(pane.bottom);
-      // Every shell card shares one 8px curve at every corner.
-      for (const card of [geometry.rail, geometry.card, pane]) if (card) expect(card.radii).toEqual(["8px", "8px", "8px", "8px"]);
+      // Every shell card shares one curve at every corner.
+      for (const card of [geometry.rail, geometry.card, pane]) if (card) expect(card.radii).toEqual(CARD_RADII);
     } finally {
       await teardownSeededElectron(context, { terminate: true });
     }
@@ -174,8 +178,8 @@ test("a docked work panel is flush with its pane, and an overlay card keeps the 
         // Docked, the panel is a region of the pane, edged by the pane alone (11fe4f19d): its column adds no air. Floating
         // over the conversation it is a raised card, the gap all round.
         expect(insets).toEqual(mode === "docked" ? [0, 0, 0, 0] : [gap, gap, gap, gap]);
-        // Docked, the pane's own 8px corner clips the panel; floating, the card carries the same 8px curve itself.
-        expect(radii).toEqual(mode === "docked" ? ["0px", "0px", "0px", "0px"] : ["8px", "8px", "8px", "8px"]);
+        // Docked, the pane's own corner clips the panel; floating, the card carries the same curve itself.
+        expect(radii).toEqual(mode === "docked" ? ["0px", "0px", "0px", "0px"] : CARD_RADII);
       }
     }
   } finally {

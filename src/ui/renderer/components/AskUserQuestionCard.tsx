@@ -270,7 +270,7 @@ export function AskUserQuestionCard({
       ref={cardRef}
       data-pip-reservation
       aria-label={t("askUserQuestionCard.cardAriaLabel")}
-      className={`${chatSurface({ elevation: "signal" })} w-full max-w-none text-input-bar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${className ?? ""}`}
+      className={`${chatSurface({ elevation: "signal", shape: "composer" })} w-full max-w-none text-input-bar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${className ?? ""}`}
       data-testid="ask-user-question-card"
       data-signal="answer"
       role="group"

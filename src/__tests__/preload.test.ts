@@ -181,14 +181,16 @@ describe("preload — plugin webview asset URLs", () => {
     const { applyInitialAppearance } = await import("../preload/internal-surface.js");
     // Preload runs before the page's DOM library exists; a bare root is all applyInitialAppearance touches.
     const attributes = new Map<string, string>();
-    const root = {
+    const root: { lang?: string; setAttribute: (name: string, value: string) => void; style: object } = {
       setAttribute: (name: string, value: string) => attributes.set(name, value),
       style: { setProperty: () => {}, removeProperty: () => {} },
     };
     vi.stubGlobal("document", { documentElement: root, defaultView: null });
     try {
-      applyInitialAppearance({ appearance: DEFAULT_APPEARANCE, glass });
+      applyInitialAppearance({ appearance: { ...DEFAULT_APPEARANCE, language: "ko" }, glass });
       expect(attributes.get("data-platform")).toBe(process.platform);
+      // The saved language, before the first paint, for index.html's static splash status line.
+      expect(root.lang).toBe("ko");
       expect(attributes.has("data-glass")).toBe(drawn);
       expect(attributes.has("data-glass-capable")).toBe(capable);
     } finally {

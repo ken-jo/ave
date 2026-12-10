@@ -78,14 +78,14 @@ describe("ChatTab busy Enter mode", () => {
     renderChatTab();
     expect(screen.getByRole("radiogroup", { name: "응답 중 Enter 동작" })).toBeTruthy();
     expect(screen.getByRole("radio", { name: "진행 중인 응답에 반영" }).getAttribute("aria-checked")).toBe("true");
-    expect(screen.getByRole("radio", { name: "응답이 끝난 뒤 보내기" }).getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByRole("radio", { name: "끝난 뒤 보내기" }).getAttribute("aria-checked")).toBe("false");
     expect(screen.getByTestId("busy-enter-mode-hint").textContent).toContain("다음 가능한 단계");
-    expect(screen.getByTestId("busy-enter-other-hint").textContent).toBe("다른 방식으로 보내기 Alt+Enter");
+    expect(screen.getByTestId("busy-enter-other-hint").textContent).toBe("끝난 뒤 보내기 Alt+Enter");
   });
 
   it("saves the after-turn choice immediately", () => {
     const { setBusyEnterMode, onImmediateChange } = renderChatTab();
-    fireEvent.click(screen.getByRole("radio", { name: "응답이 끝난 뒤 보내기" }));
+    fireEvent.click(screen.getByRole("radio", { name: "끝난 뒤 보내기" }));
     expect(setBusyEnterMode).toHaveBeenCalledWith("queue");
     expect(onImmediateChange).toHaveBeenCalledOnce();
   });
@@ -96,8 +96,9 @@ describe("ChatTab busy Enter mode", () => {
     try {
       renderChatTab({ busyEnterMode: "queue" });
       expect(screen.getByRole("radiogroup", { name: "Enter while a response is running" })).toBeTruthy();
-      expect(screen.getByRole("radio", { name: "Send after the response ends" }).getAttribute("aria-checked")).toBe("true");
+      expect(screen.getByRole("radio", { name: "Send after it finishes" }).getAttribute("aria-checked")).toBe("true");
       expect(screen.getByTestId("busy-enter-mode-hint").textContent).toContain("waits in the queue");
+      expect(screen.getByTestId("busy-enter-other-hint").textContent).toBe("Steer the running response Alt+Enter");
     } finally {
       setLocale(previous);
     }

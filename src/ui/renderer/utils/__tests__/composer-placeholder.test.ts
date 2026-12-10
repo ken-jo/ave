@@ -83,7 +83,7 @@ describe("computeComposerPlaceholder", () => {
     ).toContain("입력");
   });
 
-  it("suggested-replies 가 비어 있으면 기본 placeholder 노출 (macOS 는 Command)", () => {
+  it("suggested-replies 가 비어 있으면 기본 placeholder 노출 (macOS 는 단축키 가이드처럼 ⌘V)", () => {
     setPlatform(true);
     expect(
       computeComposerPlaceholder({
@@ -91,11 +91,11 @@ describe("computeComposerPlaceholder", () => {
         streaming: false,
         suggestedReplies: EMPTY,
       }),
-    ).toBe("입력, ⌘+V 또는 /");
+    ).toBe("입력, ⌘V 또는 /");
   });
 
   it("macOS 가 아닌 호스트에서는 붙여넣기 키가 Ctrl", () => {
-    // Windows/Linux 에는 Command 키가 없다. 두 문장을 따로 두지 않고 수식어만 치환하므로, 번역 카탈로그에는 문장 하나만 남는다.
+    // Windows/Linux 에는 Command 키가 없다. 붙여넣기 키는 단축키 레지스트리의 플랫폼 표기로 한 문장에 치환한다.
     setPlatform(false);
     expect(
       computeComposerPlaceholder({

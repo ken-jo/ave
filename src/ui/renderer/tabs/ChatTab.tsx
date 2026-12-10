@@ -37,8 +37,8 @@ const PROCESSING_DISPLAY_HINT_KEYS: Record<ProcessingDisplayLevel, string> = {
 
 const BUSY_ENTER_MODES: readonly BusyEnterMode[] = ["steer", "queue"];
 const BUSY_ENTER_LABEL_KEYS: Record<BusyEnterMode, string> = {
-  steer: "chatTab.busyEnterSteer",
-  queue: "chatTab.busyEnterQueue",
+  steer: "composerBusyEnter.steerAction",
+  queue: "composerBusyEnter.queueAction",
 };
 const BUSY_ENTER_HINT_KEYS: Record<BusyEnterMode, string> = {
   steer: "chatTab.busyEnterSteerHint",
@@ -163,7 +163,7 @@ export function ChatTab({
             {t(BUSY_ENTER_HINT_KEYS[busyEnterMode])}
           </p>
           <p className="text-dense text-muted-foreground" data-testid="busy-enter-other-hint">
-            {t("chatTab.busyEnterOtherHint")} {otherModeHint && <Kbd>{otherModeHint}</Kbd>}
+            {t(BUSY_ENTER_LABEL_KEYS[busyEnterMode === "steer" ? "queue" : "steer"])} {otherModeHint && <Kbd>{otherModeHint}</Kbd>}
           </p>
         </div>
       </SettingsSection>

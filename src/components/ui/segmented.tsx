@@ -95,7 +95,7 @@ export function Segmented<V extends string>({
       {...listRole}
       data-depth="sink"
       data-depth-role="track"
-      className={cn("relative inline-flex items-center gap-0.5 rounded-md bg-sink p-0.5 shadow-(--depth-sink)", fill ? "flex w-full" : "w-fit", wrap && "max-w-full flex-wrap", className)}
+      className={cn("relative inline-flex items-center gap-0.5 rounded-(--r-outer) bg-sink p-0.5 shadow-(--depth-sink) [--r-outer:var(--radius-md)] [--r-pad:--spacing(0.5)]", fill ? "flex w-full" : "w-fit", wrap && "max-w-full flex-wrap", className)}
       onKeyDown={handleKeyDown}
       {...rest}
     >
@@ -105,7 +105,7 @@ export function Segmented<V extends string>({
         data-selection-plate=""
         data-depth="raise"
         data-depth-role="selected"
-        className="pointer-events-none invisible absolute rounded-control-sm bg-linear-to-b from-raise-top to-raise-bottom shadow-(--depth-raise)"
+        className="pointer-events-none invisible absolute rounded-nested bg-linear-to-b from-raise-top to-raise-bottom shadow-(--depth-raise)"
       />
       {options.map((option) => {
         const checked = option.value === value;
@@ -127,7 +127,7 @@ export function Segmented<V extends string>({
             data-testid={option.testId}
             onClick={() => choose(option)}
             className={cn(
-              "relative inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-control-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring aria-disabled:cursor-not-allowed aria-disabled:opacity-50",
+              "relative inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-nested font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring aria-disabled:cursor-not-allowed aria-disabled:opacity-50",
               SIZE[size],
               fill && "min-w-0 flex-1 overflow-hidden",
               optionClassName,

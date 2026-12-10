@@ -49,6 +49,8 @@ describe("selection plate", () => {
     expect(current.querySelector(".w-0\\.5")).toBeNull();
     // The rail plate itself is a plane, borderless.
     expect(screen.getByTestId("sidebar-rail").className).toContain("shadow-(--depth-plane)");
+    // A shell card: forced colours give it the shared edge as an outline.
+    expect(screen.getByTestId("sidebar-rail").className).toContain("ave-shell-card");
     expect(screen.getByTestId("sidebar-rail").className).not.toContain("ave-surface-raised");
   });
 

@@ -2257,7 +2257,9 @@ describe("installer smoke and packaging discipline", () => {
     // local `bun run build` is where that drift has to surface. The protocol
     // schema check is the first kind: it regenerates from the contract and
     // wire sources the build compiles, and compares against the copy
-    // committed beside them. Pinned as an exact list so a check added to
+    // committed beside them. The boot-splash check is the same kind: it
+    // regenerates the inline splash from its source and compares it with the
+    // committed copy in index.html. Pinned as an exact list so a check added to
     // `build` fails here and has to be argued for, and so the count in
     // ci.yml's comment beside the trailing gates cannot drift away from the
     // composite it describes.
@@ -2272,6 +2274,7 @@ describe("installer smoke and packaging discipline", () => {
       "node scripts/check-generated-assets.mjs",
       "bun run check:plugin-host-protocol-schema",
       "bun run check:i18n-catalog",
+      "bun run check:boot-splash",
       "node scripts/check-no-tls-bypass.mjs",
       "node scripts/check-color-tokens.mjs",
       "node scripts/check-type-tokens.mjs",
@@ -2284,7 +2287,7 @@ describe("installer smoke and packaging discipline", () => {
       "bun run check:source-text-safe",
     ]);
 
-    // Of those fourteen, the five that a later command in the same composite
+    // Of those fifteen, the five that a later command in the same composite
     // compiles behind. ci.yml's comment states this number; this is where it
     // comes from.
     const lastCompile = commands.reduce(
@@ -2300,6 +2303,7 @@ describe("installer smoke and packaging discipline", () => {
       "node scripts/check-generated-assets.mjs",
       "bun run check:plugin-host-protocol-schema",
       "bun run check:i18n-catalog",
+      "bun run check:boot-splash",
     ]);
   });
 

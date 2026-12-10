@@ -429,8 +429,8 @@ export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
     // A code block's edge is the base border, stepped only where its own ground sits too close to it.
     "code-border": readableColor(border, [surfaceHex["code-bg"]], 1.1, dark, `${scheme.id}/code-border`),
     // A divider that carries structure (a header rule, a status bar's edge) is the base border stepped the same way where
-    // the plane, the main panel or the window background sits too close to it: the 10% base alone can vanish (1.001:1 on
-    // solarized-dark's plane).
+    // the plane, the main panel or the window background sits too close to it: the 10% base alone falls under 1.1:1 (1.08:1
+    // on nord's plane).
     divider: readableColor(border, [surfaceHex.card, surfaceHex["surface-main"], palette.background], 1.1, dark, `${scheme.id}/divider`),
     // Chart marks are non-text graphics (3:1 on every surface); action colours label text and badges (4.5:1). Both keep
     // their palette hue and move only in lightness, like the status colours.

@@ -1,5 +1,5 @@
 import { t } from "../../../i18n/runtime.js";
-import { isDarwin } from "../api-client.js";
+import { shortcutHint } from "../hooks/use-shortcuts.js";
 import type { SuggestedRepliesSnapshot } from "../hooks/use-suggested-replies.js";
 
 export function hasActiveSuggestedReplies(suggestedReplies: SuggestedRepliesSnapshot): boolean {
@@ -24,8 +24,9 @@ export function computeComposerPlaceholder(opts: {
   }
   if (opts.awaitingApproval) return t("composerPlaceholder.approvalHeldHint");
   if (opts.streaming) return t("composerPlaceholder.responding");
-  // Choose the paste modifier by platform, not locale; substitute it into one translatable sentence.
-  return t("composerPlaceholder.defaultHint", {
-    pasteModifier: isDarwin() ? "⌘" : "Ctrl",
-  });
+  // The paste key comes from the shortcut registry and its platform formatter ("⌘V" on macOS, "Ctrl+V" elsewhere), the
+  // same text the shortcut guide shows, substituted into one translatable sentence.
+  const pasteShortcut = shortcutHint("edit.paste");
+  if (pasteShortcut === null) throw new Error("edit.paste has no key on this platform");
+  return t("composerPlaceholder.defaultHint", { pasteShortcut });
 }

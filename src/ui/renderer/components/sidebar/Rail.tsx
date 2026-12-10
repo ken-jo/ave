@@ -30,7 +30,7 @@ export const RailButton = forwardRef<HTMLButtonElement, RailButtonProps>(functio
       aria-current={current ? "page" : undefined}
       {...(plateId ? plateRow(plateId) : {})}
       className={[
-        `ave-sidebar-label relative ${RAIL_CONTROL_SIZE_CLASS} aspect-square flex shrink-0 items-center justify-center rounded-md`,
+        `ave-sidebar-label relative ${RAIL_CONTROL_SIZE_CLASS} aspect-square flex shrink-0 items-center justify-center rounded-nested`,
         "transition-colors duration-(--motion-fast) ease-standard",
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50",
         // Current sits on the rail's convex plate (Depth: a selection is convex), so the button itself stays flat.
@@ -77,9 +77,9 @@ export function Rail({ project, launchers, views, footer, selectedId }: RailProp
       ref={listRef}
       aria-label={t("sidebar.railAriaLabel")}
       data-testid="sidebar-rail"
-      className="ave-glass-tint relative flex min-h-0 w-(--shell-collapsed-rail-width) shrink-0 flex-col items-center overflow-hidden rounded-(--shell-card-radius) bg-card py-2 shadow-(--depth-plane)"
+      className="ave-glass-tint ave-shell-card relative flex min-h-0 w-(--shell-collapsed-rail-width) shrink-0 flex-col items-center overflow-hidden rounded-(--shell-card-radius) bg-card py-2 shadow-(--depth-plane) [--r-outer:var(--shell-card-radius)] [--r-pad:var(--shell-rail-pad)]"
     >
-      <SelectionPlate ref={plateRef} />
+      <SelectionPlate ref={plateRef} className="rounded-nested" />
       <div className="flex flex-col items-center gap-1">{project}</div>
       <div className="mt-2 flex flex-col items-center gap-1" data-testid="sidebar-rail-launchers">{launchers}</div>
       <div className="my-2 h-px w-6 shrink-0 bg-border" aria-hidden="true" />

@@ -108,8 +108,8 @@ interface PaneFrameProps {
   trailing?: ReactNode;
   /** Whether this pane currently has focus — drives the border, see above. */
   focused?: boolean;
-  /** Whether the layout shows more than this one pane. The focus ring only tells panes apart, so a pane shown alone keeps
-   * its frost edge and draws no ring. */
+  /** Whether the layout shows more than this one pane. The thicker focus edge only tells panes apart, so a pane shown
+   * alone draws the shell cards' default edge. */
   amongSeveral?: boolean;
   /** The tile's id in its layout's `EnterScope`: a tile that arrives after the window is live rises in once. */
   enterId?: string;
@@ -195,7 +195,7 @@ interface PaneFrameProps {
  * without being a size or a colour apart from them.
  */
 export const HEADER_BUTTON_CLASS =
-  "h-(--chrome-icon-button) w-(--chrome-icon-button) aspect-square shrink-0 p-0 text-muted-foreground hover:text-foreground";
+  "h-(--chrome-icon-button) w-(--chrome-icon-button) aspect-square shrink-0 rounded-chrome-control p-0 text-muted-foreground hover:text-foreground";
 
 /**
  * The work panel is the frame's guest. It stands as tall as the tile —
@@ -323,10 +323,13 @@ export function PaneFrame({
     return splitFits && !splitFits(AXIS_OF[landed]) ? "center" : landed;
   };
 
+  const emphasised = Boolean(focused && amongSeveral);
+
   return (
     <section
       data-testid="pane"
       data-focused={focused ? "true" : undefined}
+      data-shell-card-focus={emphasised ? "" : undefined}
       data-attention={attention !== null ? "true" : undefined}
       data-drop-target={dropTarget ?? undefined}
       onDragOver={acceptsDrops ? (event) => {
@@ -368,22 +371,22 @@ export function PaneFrame({
         // `relative` so the drop indicator can cover the half the new tile would take, in the tile's own coordinates. A row: the
         // conversation column, then the work panel's slot beside it, as tall as the tile.
         // The main session panel is flat, not recessed (docs/DESIGN.md, Depth): `surface-main` between the planes and the
-        // canvas, edged by the frost's light inner 1px. No border: every edge below is a box shadow, so nothing shifts. The
-        // edge keeps its 1px as padding, so the header and its title stay on the shell's lines (the sidebar card's header
-        // centre, the title band's lead) where the old border put them.
-        "relative flex min-h-0 min-w-0 flex-1 flex-row overflow-hidden rounded-(--shell-card-radius) bg-surface-main p-px",
-        // Attention is "needs you" (docs/DESIGN.md, Signal): the signal glow around the frost edge. It is a glow with no ring
-        // edge, so it never reads as focus, and it sits in the shadow slot, so the focus cue below still composes. The pane
-        // sits in its half gutter inside a clipping column, so it takes the glow that fades out across that gutter, not the
-        // card halo the clip would cut.
-        attention !== null ? "shadow-[var(--depth-frost-edge),var(--signal-halo-gap)]" : "shadow-(--depth-frost-edge)",
+        // canvas. Its edge is every shell card's edge (`--shell-card-edge`, the plane's 1px ring), drawn without the plane's
+        // lift. No border: every edge below is a box shadow outside the box, so nothing shifts. The 1px padding keeps the
+        // header and its title on the shell's lines (the sidebar card's header centre, the title band's lead).
+        "ave-shell-card relative flex min-h-0 min-w-0 flex-1 flex-row overflow-hidden rounded-(--shell-card-radius) bg-surface-main p-px",
+        // Focus lives on the frame: the focused pane among several draws the same edge thicker
+        // (`--shell-card-edge-focus`). The ring grows outward into the pane's half gutter, so a pane never changes size or
+        // moves its content when focus moves to it. A pane shown alone has nothing to be told apart from and keeps the
+        // default edge, as the rail and the list card always do.
+        // Attention is "needs you" (docs/DESIGN.md, Signal): the signal glow around the edge. It is a glow with no ring
+        // edge, so it never reads as focus. The pane sits in its half gutter inside a clipping column, so it takes the glow
+        // that fades out across that gutter, not the card halo the clip would cut.
+        // Written out whole, so the class scanner sees every one.
+        emphasised
+          ? attention !== null ? "shadow-[var(--shell-card-edge-focus),var(--signal-halo-gap)]" : "shadow-(--shell-card-edge-focus)"
+          : attention !== null ? "shadow-[var(--shell-card-edge),var(--signal-halo-gap)]" : "shadow-(--shell-card-edge)",
         enters ? "ave-anim-slide-up" : "",
-        // Focus lives on the frame, and it is quiet: the focused group's inner
-        // 1px firms to a faint ink accent (primary at 15%), drawn as an inset
-        // ring over the frost edge, so a group never changes size when focus
-        // moves to it. The ring only tells panes apart, so a pane shown alone
-        // draws none.
-        focused && amongSeveral ? "inset-ring inset-ring-primary/(--opacity-soft)" : "",
       ].join(" ")}
     >
       {/* One approval scope per pane: the column that holds this pane's

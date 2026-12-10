@@ -27,6 +27,8 @@ const RETIRED = new Map<string, string>([
   ["--diff-add", "--diff-add-bg"], ["--diff-remove", "--diff-remove-bg"],
   // A resting card, plate or pane is the depth plane; a flat edge is the depth hairline (docs/DESIGN.md, Depth).
   ["--elevation-pane", "--depth-plane"], ["--elevation-raised", "--depth-plane"], ["--surface-hairline", "--depth-hairline"],
+  // The main panel's light inner edge gave way to the shell cards' one edge (owner, 2026-12-10).
+  ["--depth-frost-edge", "--shell-card-edge"], ["--depth-a-frost", "--depth-a-edge"],
 ]);
 
 /**
@@ -144,11 +146,33 @@ describe("CSS custom properties", () => {
 
   it("define the depth recipes, the signal layers and the run marks, with every alpha they read", () => {
     const recipes = ["--depth-plane", "--depth-raise", "--depth-sink", "--depth-sink-soft", "--depth-primary", "--depth-hairline",
-      "--depth-frost-edge", "--signal-halo", "--signal-dot-ring", "--mark-queued", "--mark-scheduled"];
+      "--signal-halo", "--signal-dot-ring", "--mark-queued", "--mark-scheduled"];
     for (const name of [...recipes, "--depth-edge-ink", "--glass-signal", "--glass-signal-fill", "--glass-signal-foreground"]) expect(defined.has(name), name).toBe(true);
     const alphas = new Set(reads.filter(({ name }) => name.startsWith("--depth-a-")).map(({ name }) => name));
     expect(alphas.size).toBeGreaterThan(10);
     for (const name of alphas) expect(defined.has(name), name).toBe(true);
+  });
+
+  it("give every shell card one edge: the plane's ring, and the same ink thicker and firmer for the focused pane", () => {
+    const css = readFileSync(join(ROOT, "src/styles.css"), "utf8");
+    const value = (name: string) => {
+      const match = new RegExp(`\\s${name}:\\s*([^;]+);`).exec(css);
+      if (!match) throw new Error(`${name} is not declared`);
+      return (match[1] ?? "").replace(/\s+/g, " ").trim();
+    };
+    expect(value("--depth-edge")).toBe("hsl(var(--depth-edge-ink) / var(--depth-a-edge))");
+    // The rail, the list card and a floating side panel are planes: the plane's first layer is the shell edge.
+    expect(value("--depth-plane").startsWith("0 0 0 1px var(--depth-edge),")).toBe(true);
+    expect(value("--shell-card-edge-width")).toBe("1px");
+    expect(value("--shell-card-edge-focus-width")).toBe("2px");
+    expect(value("--shell-card-edge")).toBe("0 0 0 var(--shell-card-edge-width) var(--depth-edge)");
+    // The focused pane's ring: the same ink, a step firmer.
+    expect(value("--depth-edge-focus")).toBe("hsl(var(--depth-edge-ink) / var(--depth-a-edge-focus))");
+    expect(value("--shell-card-edge-focus")).toBe("0 0 0 var(--shell-card-edge-focus-width) var(--depth-edge-focus)");
+    // Forced colours drop box shadows: the shell cards draw the same widths as outlines in system colours.
+    const forced = css.slice(css.indexOf("@media (forced-colors: active) {\n  .ave-shell-card"));
+    expect(forced).toMatch(/\.ave-shell-card \{\s*outline: var\(--shell-card-edge-width\) solid CanvasText;/);
+    expect(forced).toMatch(/\.ave-shell-card\[data-shell-card-focus\] \{\s*outline-width: var\(--shell-card-edge-focus-width\);\s*outline-color: Highlight;/);
   });
 
   it("do not use a retired name", () => {

@@ -11,8 +11,8 @@ test('composer placeholder renders one of the known hints at rest', async ({ mai
   const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const knownHints = new RegExp(
     [
-      // The renderer fills in the platform's paste modifier (utils/composer-placeholder.ts).
-      t('composerPlaceholder.defaultHint', { pasteModifier: process.platform === 'darwin' ? '⌘' : 'Ctrl' }),
+      // The renderer fills in the paste key in the shortcut guide's platform form (utils/composer-placeholder.ts).
+      t('composerPlaceholder.defaultHint', { pasteShortcut: process.platform === 'darwin' ? '⌘V' : 'Ctrl+V' }),
       t('composerPlaceholder.apiKeyMissing'),
       t('composerPlaceholder.responding'),
     ]

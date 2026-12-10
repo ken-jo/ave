@@ -167,7 +167,7 @@ describe("no full-foreground edge outside focus", () => {
   });
 
   it("structural dividers: a header rule or a status row's edge draws on the stepped divider, not the bare border", () => {
-    // The 10% base border can vanish on a plane (1.001:1 on solarized-dark), so a line that carries structure uses
+    // The 10% base border can fall under 1.1:1 on a plane (1.08:1 on nord), so a line that carries structure uses
     // `border-divider`, which the resolver steps to 1.1:1 against the plane, the main panel and the window.
     const header = readRepoFile("src/ui/renderer/components/TurnChangeDetail.tsx").split("\n")
       .find((line) => line.includes("<header ")) ?? "";

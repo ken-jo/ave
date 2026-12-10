@@ -237,10 +237,17 @@ describe("validateThemePayload", () => {
   });
 
   it("accepts curated scheme identities and rejects unknown names", () => {
-    for (const bundleId of ["github-light", "gruvbox-light"]) {
+    for (const bundleId of ["github-light", "solarized-light"]) {
       expect(validateThemePayload({ bundleId, shell: "light", tokens: { "--ave-bg": "#fff" } }).ok, bundleId).toBe(true);
     }
     expect(validateThemePayload({ bundleId: "package-theme", shell: "dark", tokens: { "--ave-bg": "#000" } }).ok).toBe(false);
+  });
+
+  it("never forwards a removed scheme identity to plugins", () => {
+    expect(validateThemePayload({ bundleId: "solarized-dark", shell: "dark", tokens: { "--ave-bg": "#000" } }))
+      .toEqual({ ok: false, error: "invalid-bundle-id" });
+    expect(validateThemePayload({ bundleId: "gruvbox-light", shell: "light", tokens: { "--ave-bg": "#fff" } }))
+      .toEqual({ ok: false, error: "invalid-bundle-id" });
   });
 
   it("accepts curated dark and light identities", () => {

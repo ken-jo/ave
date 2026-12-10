@@ -35,16 +35,16 @@ test("the boot splash leaves the whole window bare on glass, with no tint or car
         return {
           glass: document.documentElement.hasAttribute("data-glass"),
           grounds: ["html", "body", ".wrap"].map((selector) => style(selector).backgroundColor),
-          panel: style(".panel").backgroundColor,
-          panelRadius: style(".panel").borderRadius,
-          panelShadow: style(".panel").boxShadow,
+          panel: style(".ave-splash-panel").backgroundColor,
+          panelRadius: style(".ave-splash-panel").borderRadius,
+          panelShadow: style(".ave-splash-panel").boxShadow,
           version: style(".version").backgroundColor,
           versionOpacity: style(".version").opacity,
           versionShadow: style(".version").textShadow,
-          logoFilter: style(".logo").filter,
-          text: [style(".status").color, style(".version").color],
-          name: style(".name").color,
-          dot: style(".dot").backgroundColor,
+          logoFilter: style(".ave-splash-logo").filter,
+          text: [style(".ave-splash-status").color, style(".version").color],
+          name: style(".ave-splash-name").color,
+          dot: style(".ave-splash-dot").backgroundColor,
           foreground: resolve("color", "hsl(var(--foreground))"),
           background: resolve("color", "hsl(var(--background))"),
           muted: resolve("color", "hsl(var(--muted-foreground))"),
@@ -90,7 +90,8 @@ test("the boot splash leaves the whole window bare on glass, with no tint or car
       // Back to the app, whose preload carries the settings call the next shell needs.
       await withPageWindow(app, page, async (win, url) => { await win.webContents.loadURL(url); }, appUrl);
       await expect.poll(() => page.evaluate(() => typeof window.aveApi?.updateSettings)).toBe("function");
-      await expect.poll(() => page.evaluate(() => document.getElementById("root")?.childElementCount ?? 0)).toBeGreaterThan(0);
+      // Mounted means React's first commit: a child other than index.html's static splash.
+      await expect.poll(() => page.evaluate(() => [...document.getElementById("root")?.children ?? []].some((child) => !child.hasAttribute("data-ave-boot-splash")))).toBe(true);
       if (!clear.glass) continue;
 
       // The handoff: until React mounts, the app document's empty #root must leave the very ground the splash left,
@@ -113,11 +114,17 @@ test("the boot splash leaves the whole window bare on glass, with no tint or car
             live.style.setProperty("display", "none");
             empty.id = "root";
             live.before(empty);
-            let paint: string, native: string, rect: number[];
+            let paint: string, withSplash: string, native: string, rect: number[];
             try {
               const { left, top, width, height } = empty.getBoundingClientRect();
               rect = [left, top, width, height];
               paint = getComputedStyle(empty).backgroundColor;
+              // Holding index.html's static splash, before React's first commit: the same ground.
+              const splash = document.createElement("div");
+              splash.setAttribute("data-ave-boot-splash", "");
+              empty.append(splash);
+              withSplash = getComputedStyle(empty).backgroundColor;
+              splash.remove();
               empty.setAttribute("data-ave-native-branch", "");
               native = getComputedStyle(empty).backgroundColor;
             } finally {
@@ -128,6 +135,7 @@ test("the boot splash leaves the whole window bare on glass, with no tint or car
             try {
               return {
                 paint,
+                withSplash,
                 native,
                 rect,
                 viewport: [0, 0, window.innerWidth, window.innerHeight],
@@ -141,6 +149,7 @@ test("the boot splash leaves the whole window bare on glass, with no tint or car
           }, platform);
           const at = `${shell} ${platform} ${transparency}`;
           expect(probe.paint, `${at}: empty root matches the splash's ground`).toBe(splashGround);
+          expect(probe.withSplash, `${at}: root holding the static splash matches the splash's ground`).toBe(splashGround);
           expect(probe.rect, `${at}: empty root covers the window`).toEqual(probe.viewport);
           expect(probe.native, `${at}: a native branch stays clear`).toBe("rgba(0, 0, 0, 0)");
           // Mounted, the Windows dark wash is unchanged: black at the user's alpha; every other root stays clear.

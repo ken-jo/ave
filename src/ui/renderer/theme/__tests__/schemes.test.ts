@@ -105,9 +105,7 @@ const PINNED_DANGER_AND_APPROVAL: Record<string, readonly string[]> = {
   "catppuccin-mocha": ["#f38ba8", "#111111", "#f9e2af", "#111111", "#ffd4dd", "#111111", "#f9e2af", "#111111"],
   "tokyo-night": ["#f7768e", "#111111", "#e0af68", "#111111", "#ffd1d6", "#111111", "#ffd69c", "#111111"],
   "nord": ["#f6939a", "#111111", "#ebcb8b", "#111111", "#ffe6e6", "#111111", "#ffeabf", "#111111"],
-  "solarized-dark": ["#ff6459", "#111111", "#bd9116", "#111111", "#ffd7d1", "#111111", "#ffdc8d", "#111111"],
   "github-light": ["#cb1b2a", "#ffffff", "#4d2d00", "#ffffff", "#ac001b", "#ffffff", "#4d2d00", "#ffffff"],
-  "gruvbox-light": ["#c21412", "#ffffff", "#835900", "#ffffff", "#a60005", "#ffffff", "#6d4a00", "#ffffff"],
   "catppuccin-latte": ["#c80034", "#ffffff", "#8e5700", "#ffffff", "#a50029", "#ffffff", "#754600", "#ffffff"],
   "one-light": ["#c4201e", "#ffffff", "#7b6128", "#ffffff", "#aa000b", "#ffffff", "#684f13", "#ffffff"],
   "solarized-light": ["#cd1f22", "#ffffff", "#866400", "#ffffff", "#aa0010", "#ffffff", "#6a4e00", "#ffffff"],
@@ -536,7 +534,7 @@ describe("curated color schemes", () => {
     });
     it(`${scheme.id} keeps a structural divider visible on the plane, the main panel and the window`, () => {
       // `divider` is the base border stepped per scheme where a plane or the main panel sits too close to it (the 10%
-      // base step alone is 1.001:1 on solarized-dark's plane).
+      // base step alone is 1.08:1 on nord's plane).
       const { tokens, surfaces } = resolveTheme(scheme);
       const divider = (tokens as Record<string, string | undefined>).divider;
       expect(divider, "divider is resolved").toBeDefined();
@@ -715,20 +713,22 @@ describe("curated color schemes", () => {
     expect(rules.length).toBeGreaterThanOrEqual(3);
     for (const [selector, paint] of rules) expect(paint, selector).toMatch(/^hsl\(var\(--surface\)/);
   });
-  it("leaves the empty root clear on every glass platform, opaque under reduced transparency, then the Windows dark wash", () => {
+  it("leaves the empty or splash-holding root clear on every glass platform, opaque under reduced transparency, then the Windows dark wash", () => {
     const css = readRepoFile("src/styles.css");
     // Empty: no rule paints it outside reduced transparency, as the splash leaves its window bare; under reduced
     // transparency it takes the splash's opaque ground. The cascade against the splash is checked in bootstrap-splash.test.ts.
+    // Holding index.html's static splash counts as empty: the same ground, until React's first commit replaces it.
     expect(css).toMatch(new RegExp(/@media \(prefers-reduced-transparency: reduce\)\s*\{\s*/.source
-      + /html\[data-glass\] #root:empty:not\(\[data-ave-native-branch\]\)\s*\{\s*background-color: hsl\(var\(--background\)\);\s*\}\s*\}/.source));
+      + /html\[data-glass\] #root:empty:not\(\[data-ave-native-branch\]\),\s*/.source
+      + /html\[data-glass\] #root:has\(> \[data-ave-boot-splash\]\):not\(\[data-ave-native-branch\]\)\s*\{\s*background-color: hsl\(var\(--background\)\);\s*\}\s*\}/.source));
     expect(css.match(/#root:empty/g)).toHaveLength(1);
     expect(css).not.toContain("--glass-tint-floor");
     // Mounted on Windows dark: the black wash at the user's alpha, as before, and never over the empty root.
     const gate = /@media \(forced-colors: none\) and \(prefers-reduced-transparency: no-preference\)\s*\{\s*/;
-    const root = /html\[data-platform="win32"\]\[data-glass\]\[data-shell="dark"\] #root:not\(:empty\):not\(\[data-ave-native-branch\]\)\s*\{\s*/;
+    const root = /html\[data-platform="win32"\]\[data-glass\]\[data-shell="dark"\] #root:not\(:empty\):not\(:has\(> \[data-ave-boot-splash\]\)\):not\(\[data-ave-native-branch\]\)\s*\{\s*/;
     const wash = /--glass-wash-ink: 0 0% 0%;\s*background-color: hsl\(var\(--glass-wash-ink\) \/ var\(--glass-tint-alpha\)\);\s*\}\s*\}/;
     expect(css).toMatch(new RegExp(`${gate.source}${root.source}${wash.source}`));
-    expect(css.match(/#root/g)).toHaveLength(2);
+    expect(css.match(/#root/g)).toHaveLength(3);
   });
   it("keeps the macOS glass band clear and scopes the titlebar tint to Windows", () => {
     const css = readRepoFile("src/styles.css");

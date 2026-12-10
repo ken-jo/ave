@@ -82,7 +82,7 @@ export interface InputActionBarProps {
   isStopDisabled?: boolean;
 
   onCancel: () => void;
-  /** Accessible name of Send while a turn runs, naming what Enter does now. */
+  /** What Enter does while a turn runs: names Send and the guide's Enter and Alt+Enter rows. Absent when idle. */
   busyEnterMode?: "steer" | "queue";
 }
 
@@ -157,7 +157,8 @@ export function InputActionBar({
       className="flex min-w-0 flex-nowrap items-center gap-1.5 px-3 py-2"
     >
       {/* The command menu includes the persona selector. */}
-      <div className="flex shrink-0 flex-nowrap items-center gap-0.5" data-testid="iab-leading">
+      {/* The same gap as between attach and the context ring, and inside the trailing cluster: one even row of controls. */}
+      <div className="flex shrink-0 flex-nowrap items-center gap-1.5" data-testid="iab-leading">
         <SlashPicker
           personas={rolePresets}
           activePersonaId={activePresetId}
@@ -187,7 +188,7 @@ export function InputActionBar({
         className="ml-auto flex shrink-0 flex-nowrap items-center gap-1.5 overflow-hidden pr-2"
         data-testid="iab-trailing"
       >
-        {helpSlot ?? <ShortcutsButton />}
+        {helpSlot ?? <ShortcutsButton busyEnterMode={busyEnterMode} />}
         <TurnControlButton
           isBusy={isBusy}
           hasDraft={hasDraft}
@@ -232,7 +233,7 @@ export function TurnControlButton({
   const showStop = isBusy && !hasDraft;
   const stopLabel = t("bottomActionRow.cancelButton");
   const sendLabel = isBusy && busyEnterMode
-    ? t(busyEnterMode === "steer" ? "composerBusyEnter.steerActionAria" : "composerBusyEnter.queueActionAria")
+    ? t(busyEnterMode === "steer" ? "composerBusyEnter.steerAction" : "composerBusyEnter.queueAction")
     : t("bottomActionRow.sendButton");
   return (
     <>
@@ -262,14 +263,17 @@ function TurnControl({ showStop, disabled, onClick, label, disabledReason }: {
       type="button"
       /* Quiet whenever it cannot act: a disabled SOLID button is a near-black disc at 50% opacity, which reads as a broken grey blob rather than "waiting". Inert it borrows the leading cluster's outline treatment, so an idle composer shows one calm row of controls; it goes solid the instant the button can actually do something. */
       variant={disabled ? "outline" : "default"}
+      size="icon-sm"
       onClick={onClick}
       disabled={disabled}
       data-testid={showStop ? "composer-cancel-button" : "composer-send-button"}
       title={label}
       aria-label={label}
+      // Enter sends (or, while busy, takes the action the label names); the opposite busy action stays on the guide.
+      aria-keyshortcuts={showStop ? undefined : "Enter"}
       aria-description={disabledReason}
       className={
-        "inline-flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-full p-0 " +
+        "rounded-full " +
         (disabled
           ? "text-input-bar-action"
           : "")
@@ -316,11 +320,11 @@ export function AttachButton({
   return (
     <Button
       variant="outline"
-      size="sm"
+      size="icon-sm"
       onClick={() => void onAttach()}
       disabled={disabled}
       data-testid="iab-attach-button"
-      className="h-[26px] w-[26px] shrink-0 p-0 text-input-bar-action hover:text-input-bar-action"
+      className="text-input-bar-action hover:text-input-bar-action"
       title={label}
       aria-label={label}
     >
@@ -1052,12 +1056,24 @@ function stripVendorPrefix(vendorModel: string): string {
 }
 
 /** The fixed-size help trigger shares its label with the tooltip. */
-export function ShortcutsButton({ open, onOpenChange, children }: {
+/** The guide names the concrete action of Enter and Alt+Enter. While a turn runs they follow the busy Enter mode, one
+ * steering and the other queueing; while idle (`busyEnterMode` absent) the composer sends on both, so one Send row
+ * lists both keys. */
+export function ShortcutsButton({ open, onOpenChange, children, busyEnterMode }: {
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   children?: ReactNode;
+  busyEnterMode?: "steer" | "queue" | undefined;
 } = {}) {
   const { t } = useTranslation();
+  const sendRows = busyEnterMode === undefined
+    ? <ShortcutRow id="composer.send" alsoId="composer.sendOtherMode" label={t("bottomActionRow.shortcutSend")} />
+    : <>
+        <ShortcutRow id="composer.send"
+          label={t(busyEnterMode === "steer" ? "composerBusyEnter.steerAction" : "composerBusyEnter.queueAction")} />
+        <ShortcutRow id="composer.sendOtherMode"
+          label={t(busyEnterMode === "steer" ? "composerBusyEnter.queueAction" : "composerBusyEnter.steerAction")} />
+      </>;
   const label = t(children ? "bottomActionRow.shortcutsAndCommands" : "bottomActionRow.shortcuts");
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
@@ -1067,10 +1083,10 @@ export function ShortcutsButton({ open, onOpenChange, children }: {
             <Button
               type="button"
               variant="ghost"
-              size="icon"
+              size="icon-sm"
               data-testid="composer-shortcuts-button"
               aria-label={label}
-              className="h-[26px] w-[26px] shrink-0 text-input-bar-action hover:bg-input-bar-subtle hover:text-input-bar-action"
+              className="text-input-bar-action hover:bg-input-bar-subtle hover:text-input-bar-action"
             >
               <HelpCircle className="h-3.5 w-3.5" />
             </Button>
@@ -1082,8 +1098,7 @@ export function ShortcutsButton({ open, onOpenChange, children }: {
       <PopoverContent align="end" className="w-56 p-2" aria-label={label} data-testid="composer-shortcuts-popover">
         <div className="px-1 pb-1.5 text-caption font-medium text-muted-foreground">{label}</div>
         <div className="flex flex-col gap-0.5">
-          <ShortcutRow id="composer.send" label={t("bottomActionRow.shortcutSend")} />
-          <ShortcutRow id="composer.sendOtherMode" label={t("bottomActionRow.shortcutOtherMode")} />
+          {sendRows}
           <ShortcutRow id="composer.newline" label={t("bottomActionRow.shortcutNewline")} />
           <ShortcutRow id="composer.sendNow" label={t("bottomActionRow.shortcutSendNow")} />
           <ShortcutRow id="composer.stop" label={t("bottomActionRow.shortcutStop")} />
@@ -1095,7 +1110,9 @@ export function ShortcutsButton({ open, onOpenChange, children }: {
   );
 }
 
-export function ComposerShellTasksHelp(props: Parameters<typeof useShellTasks>[0]) {
+export function ComposerShellTasksHelp({ busyEnterMode, ...props }: Parameters<typeof useShellTasks>[0] & {
+  busyEnterMode?: "steer" | "queue" | undefined;
+}) {
   const { t } = useTranslation();
   const { open, handleOpenChange, list, actionError, working, handleAction, refresh, loadOutput } = useShellTasks(props);
   const tasks = list && list.status !== "failed" ? list.tasks : null;
@@ -1111,7 +1128,7 @@ export function ComposerShellTasksHelp(props: Parameters<typeof useShellTasks>[0
     <>
     {props.api.shellTasks && backgroundCount > 0 && <Button variant="ghost" size="sm"
       aria-expanded={open} onClick={() => handleOpenChange(!open)}>{t("shellTasks.runningCount", { count: backgroundCount })}</Button>}
-    <ShortcutsButton open={open} onOpenChange={handleOpenChange}>
+    <ShortcutsButton open={open} onOpenChange={handleOpenChange} busyEnterMode={busyEnterMode}>
       <div className="mt-1 min-w-0 border-t border-border pt-1">
         <ShortcutRow id="composer.backgroundCommand" label={t("shellTasks.moveBackground")} />
         <ComposerCommandDisclosure status={status}>
@@ -1147,12 +1164,15 @@ function ComposerCommandDisclosure({ status, children }: { status: string; child
 }
 
 /** One composer key, read from the shortcut registry so a rebind shows here too. */
-function ShortcutRow({ id, label }: { id: ShortcutId; label: string }) {
+/** One guide row: an action and its key, or two keys when both do the same thing. */
+function ShortcutRow({ id, alsoId, label }: { id: ShortcutId; alsoId?: ShortcutId; label: string }) {
   const hint = useShortcutHint(id);
-  const keys = hint === null ? [] : [hint];
+  const alsoHint = useShortcutHint(alsoId ?? id);
+  const keys = [hint, alsoId === undefined ? null : alsoHint].filter((key): key is string => key !== null);
   return (
-    <div className="flex items-center justify-between gap-3 rounded px-1 py-0.5 text-caption">
-      <span className="text-foreground">{label}</span>
+    <div className="flex items-center justify-between gap-3 rounded px-1 py-0.5 text-caption"
+      data-shortcut-ids={alsoId === undefined ? id : `${id} ${alsoId}`}>
+      <span className="text-foreground" data-testid="composer-shortcut-label">{label}</span>
       <span className="inline-flex items-center gap-1">
         {keys.map((k) => (
           <Kbd key={k}>{k}</Kbd>
