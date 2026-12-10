@@ -7,6 +7,7 @@ import { configureHostResources } from "../../main/host-resources.js";
 import { createTmpDirTracker } from "../../__tests__/support/tmp-dir-teardown.js";
 import { answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
 import { createLocalApi, type ExternalMutationApprover } from "../local-api.js";
+import { trackPermissionEvents } from "../../__tests__/support/permission-events.js";
 import type { ConversationCommandPort } from "../../main/conversation-command-port.js";
 import type { IpcDeps } from "../../ipc/types.js";
 import { CHANNELS, PERMISSIONS } from "../../contract/app-contract.js";
@@ -21,6 +22,7 @@ const applySettingsPatchFromMain = vi.fn(async (_partial: unknown): Promise<unkn
 const settingsPort = { applyPatch: applySettingsPatchFromMain, broadcast: broadcastSettingsSnapshot };
 
 const temporaryDirectories = createTmpDirTracker();
+const permissionEvents = trackPermissionEvents();
 
 beforeEach(() => {
   configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
@@ -215,6 +217,20 @@ describe("app command runner — conversation writes", () => {
     await api.run({ command: "conversation.unpin", args: { id: CONVERSATION }, origin: "cli" });
     expect(starred).toEqual([]);
     expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it("leaves one audit row per write, without titles or arguments", async () => {
+    const { ipc } = conversationIpc();
+    const api = createLocalApi({ ipc, conversationCommandPort });
+    await api.run({ command: "conversation.rename", args: { id: CONVERSATION, title: "Quarterly plan" }, origin: "local-api", caller: { agent: "claude-code", title: "tidy the sidebar", via: "mcp" } });
+    await api.run({ command: "conversation.rename", args: { id: CONVERSATION, title: " " }, origin: "cli", caller: { agent: "two words", via: "cli" } });
+    await api.run({ command: "permission.mode", origin: "cli" });
+    const rows = permissionEvents().filter((row) => row.event.startsWith("external_command_"));
+    expect(rows).toEqual([
+      expect.objectContaining({ event: "external_command_applied", command: "conversation.rename", origin: "local-api", via: "mcp", callerAgent: "claude-code", outcome: "ok" }),
+      expect.objectContaining({ event: "external_command_refused", command: "conversation.rename", origin: "cli", via: "cli", callerAgent: undefined, outcome: "empty-title" }),
+    ]);
+    expect(JSON.stringify(rows)).not.toMatch(/Quarterly|tidy the sidebar|two words/);
   });
 
   it("touches only sidebar conversations", async () => {

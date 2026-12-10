@@ -19,6 +19,7 @@ import { conversationRowFields } from "../ipc/handlers/chat.js";
 import type { IpcDeps } from "../ipc/types.js";
 import { broadcastToAppWindows } from "../ipc/window-fanout.js";
 import { t } from "../i18n/index.js";
+import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import type { SkillCatalogEntry } from "../main/skill-store.js";
 import { PermissionSettingsUnreadableError } from "../permissions/permission-settings-store.js";
 import { registeredWorkspaceRoots } from "../permissions/workspace-authorized-roots.js";
@@ -345,6 +346,23 @@ function fromChannelResult(result: LocalApiResult): AppCommandResult {
   return { ok: false, error: result.error, ...(result.approvalOutcome ? { approvalOutcome: result.approvalOutcome } : {}) };
 }
 
+/**
+ * Every write and approval command leaves one audit row: command id, origin, how it came (`via`) and the result code. The
+ * caller's agent name is kept only when it is a plain token; titles and arguments never reach the log.
+ */
+function audited(spec: AppCommandSpec, origin: ExternalOrigin, caller: AppCommandCaller | undefined, result: AppCommandResult): AppCommandResult {
+  if (spec.class !== "write" && spec.class !== "approval") return result;
+  logPermissionEvent(result.ok ? "external_command_applied" : "external_command_refused", {
+    command: spec.id,
+    origin,
+    via: caller?.via,
+    callerAgent: permissionLogId(caller?.agent),
+    outcome: result.ok ? "ok" : result.error,
+    ...(result.ok || !result.approvalOutcome ? {} : { approvalOutcome: result.approvalOutcome }),
+  }, result.ok ? "info" : "warn");
+  return result;
+}
+
 export function createAppCommandRunner(deps: {
   ipc: IpcDeps;
   settings?: AppCommandSettingsPort;
@@ -357,7 +375,7 @@ export function createAppCommandRunner(deps: {
     if (!spec) return { ok: false, error: APP_COMMAND_UNKNOWN };
     if (spec.class === "app-only") return { ok: false, error: APP_COMMAND_CHANGE_IN_APP, ...(spec.where ? { where: spec.where } : {}) };
     const parsed = parseAppCommandArgs(spec, args);
-    if (!parsed.ok) return { ok: false, error: APP_COMMAND_INVALID_ARGS, message: parsed.message };
+    if (!parsed.ok) return audited(spec, origin, caller, { ok: false, error: APP_COMMAND_INVALID_ARGS, message: parsed.message });
     const route = ROUTES[spec.id as RoutedId];
     const context: RouteContext = {
       ipc: deps.ipc,
@@ -366,6 +384,6 @@ export function createAppCommandRunner(deps: {
         await deps.dispatchChannel({ channel, args: channelArgs, origin }, { caller, signal }),
       ),
     };
-    return route(parsed.args, context);
+    return audited(spec, origin, caller, await route(parsed.args, context));
   };
 }
