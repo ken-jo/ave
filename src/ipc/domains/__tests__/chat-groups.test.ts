@@ -96,6 +96,7 @@ type FakeLoop = {
   hasProvider: ReturnType<typeof vi.fn>;
   abortCurrentTurn: ReturnType<typeof vi.fn>;
   newConversation: ReturnType<typeof vi.fn>;
+  discardDeletedSession: ReturnType<typeof vi.fn>;
   cleanupSession: ReturnType<typeof vi.fn>;
   runSessionTransition: ReturnType<typeof vi.fn>;
   isSessionTransitioning: () => boolean;
@@ -135,6 +136,7 @@ function fakeLoop(id: string, seed: unknown[] = []): FakeLoop {
     hasProvider: vi.fn(() => id !== MAIN_CHAT_GROUP_ID),
     abortCurrentTurn: vi.fn(),
     newConversation: vi.fn(async () => undefined),
+    discardDeletedSession: vi.fn(),
     cleanupSession: vi.fn(async () => undefined),
     runSessionTransition: vi.fn(async (_reason: string, operation: (lease: object) => unknown) => {
       if (transitioning) throw new Error("conversation-loop:session-transition-in-progress");
@@ -871,13 +873,17 @@ describe("ave:chat:* with chat groups", () => {
     const add = { kind: "add", mode: "queue", generation: snapshot.snapshot.generation, text: "Draft in the deleted conversation" };
     expect(invoke(CHANNELS.chat.queueInput, add, id)).toMatchObject({ ok: true, snapshot: { rows: [{ text: add.text }] } });
     memoryManager.sessions.deleteSession.mockRejectedValueOnce(new Error("Unable to delete"));
-    const remove = () => invoke(CHANNELS.chat.sessionDelete, { sessionId: main.getSessionId() });
+    const deleted = main.getSessionId();
+    const remove = () => invoke(CHANNELS.chat.sessionDelete, { sessionId: deleted });
 
     await expect(remove()).resolves.toEqual({ ok: false, error: "session-delete-failed" });
     expect(memoryManager.sessions.deleteSession).toHaveBeenCalledOnce();
+    expect(main.discardDeletedSession).not.toHaveBeenCalled();
     await expect(invoke(CHANNELS.chat.new, undefined, id)).resolves.toEqual({ ok: false, error: "queue-not-empty" });
 
     await expect(remove()).resolves.toEqual({ ok: true, wasLoaded: true });
+    // Nothing of the deleted conversation is left to save when the tile moves on.
+    expect(main.discardDeletedSession).toHaveBeenCalledExactlyOnceWith(deleted);
     expect(invoke(CHANNELS.chat.queueInput, add, id)).toEqual({ ok: false, error: "session-changed" });
     await expect(invoke(CHANNELS.chat.new, undefined, id)).resolves.toEqual({ ok: true });
   });

@@ -1,4 +1,5 @@
 import { ChatGroupAddressError, type ChatGroupRecord } from "../../boot/chat-group-lifecycle.js";
+import { registerConversationDeleteCore } from "../../main/conversation-delete-core.js";
 import { BrokerOwnedSessionCleanupError } from "../../engine/conversation-loop.js";
 import { redactTerminalText } from "../../observation/terminal-adapter.js";
 import { shellTaskOutputTarget } from "../../shared/shell-tasks.js";
@@ -1980,7 +1981,9 @@ export function registerChatHandlers(deps: IpcDeps): void {
       // Its "This session" rules, approvals and network hosts end with it.
       const { endSessionScopedPermissions } = await import("../../permissions/session-scope-end.js");
       endSessionScopedPermissions(sessionId, conversationLoop.permissionManager);
+      deps.sessionGoalStore?.forget(sessionId);
       if (holder) {
+        holder.loop.discardDeletedSession(sessionId);
         holder.inputQueue?.retire();
         holder.inputQueue = undefined;
       }
@@ -2007,6 +2010,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
     return results;
   };
   conversationDeleter = deleteConversationsCore;
+  registerConversationDeleteCore((ids) => deleteConversationsCore(ids, {}));
   conversationTurnHolder = (sessionId) => {
     const holder = groupHolding(sessionId);
     const loop = holder?.loop ?? conversationLoop;

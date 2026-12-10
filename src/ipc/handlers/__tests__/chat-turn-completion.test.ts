@@ -50,6 +50,18 @@ function completedEvents(sink: ReturnType<typeof vi.fn>) {
   return sink.mock.calls.filter(([event]) => (event as { kind?: unknown }).kind === "turn.completed");
 }
 
+describe("chat turn admission", () => {
+  it("refuses a turn while the loop still holds a conversation that was deleted", async () => {
+    const f = fixture(vi.fn(async () => undefined));
+    Object.assign(f.deps.conversationLoop, { holdsDeletedSession: () => true });
+
+    await expect(handleChatSend(f.deps, { input: "after the delete", inputOrigin: "user-keyboard", userActivation: true }, f.context))
+      .resolves.toEqual({ ok: false, error: "session-changed" });
+    expect(f.runTurn).not.toHaveBeenCalled();
+    expect(f.activity.isBusy()).toBe(false);
+  });
+});
+
 describe("chat turn completion ordering", () => {
   it("publishes completion after post-turn work so queue-auto can acquire the released turn", async () => {
     const postTurn = deferred<void>();

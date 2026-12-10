@@ -9,6 +9,19 @@ function eventsOf(sink: ReturnType<typeof vi.fn>): PlatformConversationEvent[] {
   return sink.mock.calls.map((call) => call[0] as PlatformConversationEvent);
 }
 
+describe("runStreamedTurn on a deleted conversation", () => {
+  it("refuses a host-started turn (goal revival) before announcing anything", async () => {
+    const { loop, runTurn } = makeLoop();
+    Object.assign(loop, { holdsDeletedSession: () => true });
+    const sink = vi.fn();
+
+    await expect(runStreamedTurn(loop, "Continue toward the goal", sink, { inputOrigin: "agent-message", hostSubmitted: true }))
+      .rejects.toThrow("session-changed");
+    expect(sink).not.toHaveBeenCalled();
+    expect(runTurn).not.toHaveBeenCalled();
+  });
+});
+
 describe("runStreamedTurn user.message emission", () => {
   it("publishes the turn input with its host-resolved origin right after turn.started", async () => {
     const { loop } = makeLoop();
