@@ -5,7 +5,10 @@ import {
   APP_COMMAND_CHANGE_IN_APP,
   APP_COMMAND_INVALID_ARGS,
   APP_COMMAND_UNKNOWN,
+  APP_SETTING_KEYS,
   findAppCommand,
+  findAppSettingKey,
+  type AppSettingKey,
   type APP_COMMANDS,
   type AppCommandCaller,
   type AppCommandSpec,
@@ -230,6 +233,46 @@ async function setProjectPreference(ipc: IpcDeps, requested: string, change: Pro
   return { ok: true, data };
 }
 
+const OTHER_SETTINGS_WHERE = "Only the keys `settings keys` lists can be read or changed from outside; change other settings in Settings in Ave.";
+
+function readSetting(ipc: IpcDeps, entry: AppSettingKey): unknown {
+  if (entry.section === "llm") {
+    const llm = ipc.settingsService.get("llm");
+    return entry.field === "provider" ? llm.provider : llm.vendors?.[llm.provider]?.model;
+  }
+  const section = ipc.settingsService.get(entry.section) as unknown as Record<string, unknown> | undefined;
+  return section?.[entry.field];
+}
+
+function readSettings(ipc: IpcDeps, key: string | undefined): AppCommandResult {
+  const entries = key === undefined ? APP_SETTING_KEYS : [findAppSettingKey(key)].filter((entry) => entry !== undefined);
+  if (entries.length === 0) return { ok: false, error: APP_COMMAND_CHANGE_IN_APP, where: OTHER_SETTINGS_WHERE };
+  return { ok: true, data: { settings: Object.fromEntries(entries.map((entry) => [entry.key, readSetting(ipc, entry)])) } };
+}
+
+/**
+ * Change one writable setting through the same pipeline as the Settings page. The patch is built here from the key's own
+ * section and field, so nothing else the caller sends can ride along, and the value is checked against the key's own rule
+ * because the shared pipeline does not type-check every leaf.
+ */
+async function writeSetting(ipc: IpcDeps, key: string, value: unknown): Promise<AppCommandResult> {
+  const entry = findAppSettingKey(key);
+  if (!entry) return { ok: false, error: APP_COMMAND_CHANGE_IN_APP, where: OTHER_SETTINGS_WHERE };
+  if (!entry.valid) return { ok: false, error: APP_COMMAND_CHANGE_IN_APP, ...(entry.where ? { where: entry.where } : {}) };
+  if (!entry.valid(value)) return { ok: false, error: APP_COMMAND_INVALID_ARGS, message: `${key} must be ${entry.values}` };
+  const { applySettingsPatchFromMain } = await import("../ipc/domains/settings.js");
+  const result = await applySettingsPatchFromMain({ [entry.section]: { [entry.field]: value } });
+  if (typeof result === "object" && result !== null && (result as { ok?: unknown }).ok === false) {
+    const refusal = result as { error?: unknown; message?: unknown };
+    return {
+      ok: false,
+      error: typeof refusal.error === "string" ? refusal.error : "settings-refused",
+      ...(typeof refusal.message === "string" ? { message: refusal.message } : {}),
+    };
+  }
+  return { ok: true, data: { key, value: readSetting(ipc, entry) } };
+}
+
 function skillSource(skill: SkillCatalogEntry): string {
   if (skill.pluginOwner) return `plugin:${skill.pluginOwner.pluginId}`;
   if (skill.mcpOrigin) return `mcp:${skill.mcpOrigin.serverId}`;
@@ -259,6 +302,15 @@ const ROUTES: Record<RoutedId, Route> = {
   "project.unpin": (args, { ipc }) => setProjectPreference(ipc, args.root as string, { pinned: false }),
   "project.unarchive": (args, { ipc }) => setProjectPreference(ipc, args.root as string, { archived: false }),
   "project.edit": (args, { ipc }) => setProjectPreference(ipc, args.root as string, { label: args.label as string }),
+  "settings.keys": async () => ({
+    ok: true,
+    data: {
+      readable: APP_SETTING_KEYS.map((entry) => entry.key),
+      writable: APP_SETTING_KEYS.filter((entry) => entry.valid).map((entry) => entry.key),
+    },
+  }),
+  "settings.get": async (args, { ipc }) => readSettings(ipc, args.key as string | undefined),
+  "settings.set": (args, { ipc }) => writeSetting(ipc, args.key as string, args.value),
   "permission.mode": (_args, { channel }) => channel(PERMISSIONS.getMode),
   "permission.set-mode": (args, { channel }) => channel(PERMISSIONS.setMode, { mode: args.mode }),
   "plugin.list": (_args, { channel }) => channel(CHANNELS.plugins.cards),

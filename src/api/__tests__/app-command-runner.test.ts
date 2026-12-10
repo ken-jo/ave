@@ -12,9 +12,14 @@ import type { IpcDeps } from "../../ipc/types.js";
 import { CHANNELS, PERMISSIONS } from "../../contract/app-contract.js";
 import { computeRoots } from "../../ipc/domains/workspace.js";
 import { projectRootKey } from "../../shared/project-identity.js";
+import { APP_SETTING_KEYS } from "../../contract/app-commands.js";
+import { containsSecuritySettings } from "../../shared/security-settings.js";
 
-const broadcastSettingsSnapshot = vi.hoisted(() => vi.fn(async () => undefined));
-vi.mock("../../ipc/domains/settings.js", () => ({ broadcastSettingsSnapshot }));
+const { broadcastSettingsSnapshot, applySettingsPatchFromMain } = vi.hoisted(() => ({
+  broadcastSettingsSnapshot: vi.fn(async () => undefined),
+  applySettingsPatchFromMain: vi.fn(async (_partial: unknown): Promise<unknown> => ({})),
+}));
+vi.mock("../../ipc/domains/settings.js", () => ({ broadcastSettingsSnapshot, applySettingsPatchFromMain }));
 
 const temporaryDirectories = createTmpDirTracker();
 
@@ -273,6 +278,89 @@ describe("app command runner — project preference writes", () => {
     const api = createLocalApi({ ipc, conversationCommandPort });
     expect(await api.run({ command: "project.pin", args: { root: "/definitely/not/a/project" }, origin: "cli" })).toEqual({ ok: false, error: "not-found" });
     expect(patch).not.toHaveBeenCalled();
+  });
+});
+
+describe("app command runner — settings", () => {
+  function settingsIpc() {
+    const sections: Record<string, Record<string, unknown>> = {
+      appearance: { mode: "system", language: "en", zoomLevel: 0 },
+      chat: { autoCompact: true, systemPrompt: "secret instructions" },
+      features: { automaticSkillMemory: true, osToolSandbox: true },
+      llm: { provider: "anthropic", vendors: { anthropic: { model: "claude-x" } } },
+      system: { localApiServer: true },
+    };
+    applySettingsPatchFromMain.mockReset();
+    applySettingsPatchFromMain.mockImplementation(async (partial: unknown) => {
+      for (const [section, fields] of Object.entries(partial as Record<string, Record<string, unknown>>)) {
+        sections[section] = { ...sections[section], ...fields };
+      }
+      return {};
+    });
+    return makeIpc({ settingsService: { get: (name: string) => sections[name] } });
+  }
+
+  it("lists readable and writable keys; the model and provider are readable only", async () => {
+    const api = createLocalApi({ ipc: settingsIpc(), conversationCommandPort });
+    const result = await api.run({ command: "settings.keys", origin: "cli" });
+    const data = (result as { data: { readable: string[]; writable: string[] } }).data;
+    expect(data.readable).toEqual(expect.arrayContaining(["appearance.mode", "llm.model", "features.automaticSkillMemory"]));
+    expect(data.writable).toContain("appearance.mode");
+    expect(data.writable).not.toContain("llm.model");
+    expect(data.writable).not.toContain("llm.provider");
+  });
+
+  it("never lists a security, permission, system or prompt setting", () => {
+    for (const entry of APP_SETTING_KEYS) {
+      expect(containsSecuritySettings({ [entry.section]: { [entry.field]: true } }), entry.key).toBe(false);
+      expect(["system", "permissions", "mcp", "pluginConfigs", "marketplace"]).not.toContain(entry.section);
+      expect(entry.key).not.toMatch(/systemPrompt|judge|apiKey|secret|sandbox|egress/i);
+    }
+  });
+
+  it("reads one key or all readable keys, and nothing else", async () => {
+    const api = createLocalApi({ ipc: settingsIpc(), conversationCommandPort });
+    expect(await api.run({ command: "settings.get", args: { key: "llm.model" }, origin: "cli" }))
+      .toEqual({ ok: true, data: { settings: { "llm.model": "claude-x" } } });
+    const all = await api.run({ command: "settings.get", origin: "cli" });
+    expect(Object.keys((all as { data: { settings: object } }).data.settings)).toEqual(APP_SETTING_KEYS.map((entry) => entry.key));
+    expect(JSON.stringify(all)).not.toContain("secret instructions");
+    expect(await api.run({ command: "settings.get", args: { key: "chat.systemPrompt" }, origin: "cli" }))
+      .toMatchObject({ ok: false, error: "change-in-app" });
+  });
+
+  it("writes one leaf through the Settings pipeline and returns the stored value", async () => {
+    const api = createLocalApi({ ipc: settingsIpc(), conversationCommandPort });
+    expect(await api.run({ command: "settings.set", args: { key: "appearance.mode", value: "dark" }, origin: "cli" }))
+      .toEqual({ ok: true, data: { key: "appearance.mode", value: "dark" } });
+    expect(await api.run({ command: "settings.set", args: { key: "features.automaticSkillMemory", value: false }, origin: "cli" }))
+      .toEqual({ ok: true, data: { key: "features.automaticSkillMemory", value: false } });
+    expect(applySettingsPatchFromMain.mock.calls.map(([partial]) => partial)).toEqual([
+      { appearance: { mode: "dark" } },
+      { features: { automaticSkillMemory: false } },
+    ]);
+  });
+
+  it("refuses bad values, read-only keys and unlisted keys without writing", async () => {
+    const api = createLocalApi({ ipc: settingsIpc(), conversationCommandPort });
+    expect(await api.run({ command: "settings.set", args: { key: "appearance.zoomLevel", value: 99 }, origin: "cli" }))
+      .toEqual({ ok: false, error: "invalid-args", message: "appearance.zoomLevel must be an integer from -8 to 8" });
+    expect(await api.run({ command: "settings.set", args: { key: "appearance.mode", value: { mode: "dark", extra: 1 } }, origin: "cli" }))
+      .toMatchObject({ ok: false, error: "invalid-args" });
+    expect(await api.run({ command: "settings.set", args: { key: "llm.model", value: "other" }, origin: "cli" }))
+      .toEqual({ ok: false, error: "change-in-app", where: "Change it in Settings › Models in Ave." });
+    for (const key of ["system.localApiServer", "features.osToolSandbox", "chat.systemPrompt", "permissions.mode", "appearance"]) {
+      expect(await api.run({ command: "settings.set", args: { key, value: false }, origin: "cli" }), key)
+        .toMatchObject({ ok: false, error: "change-in-app" });
+    }
+    expect(applySettingsPatchFromMain).not.toHaveBeenCalled();
+  });
+
+  it("passes the Settings pipeline's own refusal through", async () => {
+    const api = createLocalApi({ ipc: settingsIpc(), conversationCommandPort });
+    applySettingsPatchFromMain.mockResolvedValueOnce({ ok: false, error: "invalid-input" });
+    expect(await api.run({ command: "settings.set", args: { key: "appearance.language", value: "ko" }, origin: "cli" }))
+      .toEqual({ ok: false, error: "invalid-input" });
   });
 });
 

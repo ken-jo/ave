@@ -14,7 +14,11 @@
  *
  * Pure data: no host imports, so every consumer (CLI, MCP, docs generator) can load it without booting Ave.
  */
+import { DARK_SCHEME_IDS, isAppearanceMode, isDarkSchemeId, isLightSchemeId, LIGHT_SCHEME_IDS } from "../shared/appearance-settings.js";
+import { isZoomLevel, MAX_ZOOM_LEVEL, MIN_ZOOM_LEVEL } from "../shared/app-zoom.js";
+import { isLocale, SUPPORTED_LOCALES } from "../i18n/locale.js";
 import type { NativeContextMenuCommand } from "../shared/native-context-menu.js";
+import { isProcessingDisplayLevel, PROCESSING_DISPLAY_LEVELS } from "../shared/processing-display-level.js";
 
 const APP_COMMAND_DOMAINS = ["conversation", "project", "settings", "permission", "plugin", "usage", "work", "routine", "message"] as const;
 type AppCommandDomain = (typeof APP_COMMAND_DOMAINS)[number];
@@ -162,6 +166,28 @@ export const APP_COMMANDS = [
   })),
 
   // ── settings ─────────────────────────────────────────────────────────────
+  {
+    id: "settings.keys", domain: "settings", verb: "keys", class: "read",
+    summary: "List the settings keys this API can read, and the ones it can change.",
+    args: [],
+    output: "`{ readable: string[], writable: string[] }`",
+  },
+  {
+    id: "settings.get", domain: "settings", verb: "get", class: "read",
+    summary: "Read one readable setting, or all of them.",
+    args: [{ name: "key", type: "string", required: false, positional: true, summary: "A key from `settings keys`." }],
+    output: "`{ settings: { <key>: value } }`",
+  },
+  {
+    id: "settings.set", domain: "settings", verb: "set", class: "write",
+    summary: "Change one writable setting. Every other setting (security, permissions, credentials, models, MCP, plugins) is refused.",
+    args: [
+      { name: "key", type: "string", required: true, positional: true, summary: "A writable key from `settings keys`." },
+      { name: "value", type: "json", required: true, positional: true, summary: "The new value: JSON (`true`, `3`, `\"dark\"`); on the command line, text that is not JSON is taken as a string (`dark`)." },
+    ],
+    output: "`{ key, value }` as stored.",
+  },
+
   // ── permission ───────────────────────────────────────────────────────────
   {
     id: "permission.mode", domain: "permission", verb: "mode", class: "read",
@@ -274,4 +300,48 @@ export function sanitizeAppCommandCaller(raw: unknown): AppCommandCaller | undef
   const via = typeof body.via === "string" && CALLER_VIA.has(body.via) ? body.via as AppCommandCaller["via"] : undefined;
   if (!agent && !title && !via) return undefined;
   return { ...(agent ? { agent } : {}), ...(title ? { title } : {}), ...(via ? { via } : {}) };
+}
+
+// ── settings keys ──────────────────────────────────────────────────────────
+
+/**
+ * One setting the API may read, and maybe change. A leaf path, never a section: the host builds the patch from (key, value),
+ * so a caller can never send an object that carries a sibling field. A key is writable only when changing it cannot widen
+ * what Ave may do; everything else, and every key not listed, stays in Ave's Settings.
+ */
+export interface AppSettingKey {
+  readonly key: string;
+  readonly section: "appearance" | "chat" | "features" | "llm";
+  readonly field: string;
+  readonly summary: string;
+  /** Allowed values, for help text. */
+  readonly values: string;
+  /** Present only on writable keys. */
+  readonly valid?: (value: unknown) => boolean;
+  /** For read-only keys: where in Ave the user changes it. */
+  readonly where?: string;
+}
+
+const isBoolean = (value: unknown): value is boolean => typeof value === "boolean";
+const oneOf = (values: readonly string[]) => values.map((value) => `\`${value}\``).join(", ");
+
+export const APP_SETTING_KEYS: readonly AppSettingKey[] = [
+  { key: "appearance.mode", section: "appearance", field: "mode", summary: "Light, dark, or follow the system.", values: oneOf(["system", "light", "dark"]), valid: isAppearanceMode },
+  { key: "appearance.darkScheme", section: "appearance", field: "darkScheme", summary: "Colour scheme in dark mode.", values: oneOf(DARK_SCHEME_IDS), valid: isDarkSchemeId },
+  { key: "appearance.lightScheme", section: "appearance", field: "lightScheme", summary: "Colour scheme in light mode.", values: oneOf(LIGHT_SCHEME_IDS), valid: isLightSchemeId },
+  { key: "appearance.language", section: "appearance", field: "language", summary: "Interface language.", values: oneOf(SUPPORTED_LOCALES), valid: isLocale },
+  { key: "appearance.zoomLevel", section: "appearance", field: "zoomLevel", summary: "Interface zoom step.", values: `an integer from ${MIN_ZOOM_LEVEL} to ${MAX_ZOOM_LEVEL}`, valid: isZoomLevel },
+  { key: "chat.processingDisplayLevel", section: "chat", field: "processingDisplayLevel", summary: "How much of a turn's work the conversation shows.", values: oneOf(PROCESSING_DISPLAY_LEVELS), valid: isProcessingDisplayLevel },
+  { key: "chat.busyEnterMode", section: "chat", field: "busyEnterMode", summary: "What Enter does while a turn runs: steer it, or queue the message.", values: oneOf(["steer", "queue"]), valid: (value) => value === "steer" || value === "queue" },
+  { key: "chat.autoCompact", section: "chat", field: "autoCompact", summary: "Compact long conversations automatically.", values: "`true` or `false`", valid: isBoolean },
+  { key: "features.automaticSkillMemory", section: "features", field: "automaticSkillMemory", summary: "Improve skill memory automatically from your own input.", values: "`true` or `false`", valid: isBoolean },
+  { key: "features.idleMemoryConsolidation", section: "features", field: "idleMemoryConsolidation", summary: "Tidy memory while Ave is idle.", values: "`true` or `false`", valid: isBoolean },
+  // The chat model also runs the permission reviewer unless one is chosen for it, so changing it can change what reviews
+  // the agent's actions: readable here, changed only in Settings.
+  { key: "llm.provider", section: "llm", field: "provider", summary: "The provider the chat uses.", values: "a provider id", where: "Change it in Settings › Models in Ave." },
+  { key: "llm.model", section: "llm", field: "model", summary: "The model the chat uses on that provider.", values: "a model id", where: "Change it in Settings › Models in Ave." },
+];
+
+export function findAppSettingKey(key: string): AppSettingKey | undefined {
+  return APP_SETTING_KEYS.find((entry) => entry.key === key);
 }

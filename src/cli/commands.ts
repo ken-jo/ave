@@ -107,10 +107,11 @@ function coerce(arg: AppCommandArg, raw: string): { ok: true; value: unknown } |
     const value = Number(raw);
     return raw.trim() !== "" && Number.isFinite(value) ? { ok: true, value } : { ok: false, message: `${arg.name} must be a number` };
   }
+  // Typing `dark` is easier than `'"dark"'`: a word that is not JSON is the string itself. The host still checks the value.
   try {
     return { ok: true, value: JSON.parse(raw) as unknown };
   } catch {
-    return { ok: false, message: `${arg.name} must be JSON` };
+    return { ok: true, value: raw };
   }
 }
 

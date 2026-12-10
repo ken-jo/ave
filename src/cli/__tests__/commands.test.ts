@@ -31,6 +31,13 @@ describe("parseCliArgs", () => {
     });
   });
 
+  it("reads a JSON argument as JSON, and plain text as a string", () => {
+    expect(parseCliArgs(["settings", "set", "features.automaticSkillMemory", "false"])).toMatchObject({ args: { key: "features.automaticSkillMemory", value: false } });
+    expect(parseCliArgs(["settings", "set", "appearance.zoomLevel", "2"])).toMatchObject({ args: { value: 2 } });
+    expect(parseCliArgs(["settings", "set", "appearance.mode", "dark"])).toMatchObject({ args: { value: "dark" } });
+    expect(parseCliArgs(["settings", "set", "appearance.mode", "\"dark\""])).toMatchObject({ args: { value: "dark" } });
+  });
+
   it("keeps words after -- as positionals, even when they look like options", () => {
     expect(parseCliArgs(["conversation", "send", "--", "--json", "is", "literal"])).toMatchObject({
       kind: "run", args: { text: "--json is literal" }, json: false,
