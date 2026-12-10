@@ -349,7 +349,47 @@ export const APP_COMMANDS = [
   },
 ] as const satisfies readonly AppCommandSpec[];
 
-const BY_ID: ReadonlyMap<string, AppCommandSpec> = new Map(APP_COMMANDS.map((spec) => [spec.id, spec]));
+/** One skill doc of the app API: the table domains it covers, and when an agent should read it. */
+export interface AppApiDocTopic {
+  readonly name: string;
+  readonly title: string;
+  readonly domains: readonly AppCommandDomain[];
+  readonly description: string;
+}
+
+/** The skill docs, in the order the guide lists them; every table domain belongs to exactly one. */
+export const APP_API_DOC_TOPICS: readonly AppApiDocTopic[] = [
+  {
+    name: "conversation", title: "Conversations", domains: ["conversation", "message"],
+    description: "Use when the user asks you to find, read, rename, pin, archive or delete their Ave conversations, or to send a message to the conversation open in Ave.",
+  },
+  {
+    name: "project", title: "Projects", domains: ["project"],
+    description: "Use when the user asks you to list, label, pin, archive or remove projects in Ave.",
+  },
+  {
+    name: "settings", title: "Settings", domains: ["settings"],
+    description: "Use when the user asks you to read or change Ave's appearance or chat settings, or the chat model.",
+  },
+  {
+    name: "permission", title: "Permission mode", domains: ["permission"],
+    description: "Use when the user asks which permission mode Ave runs in, or asks you to change it.",
+  },
+  {
+    name: "plugin", title: "Extensions and agent skills", domains: ["plugin"],
+    description: "Use when the user asks which extensions are installed in Ave, asks you to turn one off or uninstall it, or asks which skills Ave's own agent can load.",
+  },
+  {
+    name: "work", title: "Work board and routines", domains: ["work", "routine"],
+    description: "Use when the user asks about Ave's work board or routines: both stay in Ave, and this says where.",
+  },
+  {
+    name: "usage", title: "Usage", domains: ["usage"],
+    description: "Use when the user asks how many tokens or how much money Ave has used.",
+  },
+];
+
+const BY_ID:ReadonlyMap<string, AppCommandSpec> = new Map(APP_COMMANDS.map((spec) => [spec.id, spec]));
 
 /** The row for `commandId`, or undefined when the API does not know it (fail-closed). */
 export function findAppCommand(commandId: string): AppCommandSpec | undefined {

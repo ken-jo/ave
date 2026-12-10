@@ -64,7 +64,8 @@ function argUsage(arg: AppCommandArg): string {
   return arg.required ? `--${arg.name} <${arg.type}>` : `[--${arg.name} <${arg.type}>]`;
 }
 
-function commandUsage(program: string, spec: AppCommandSpec): string {
+/** One command's usage line: `ave conversation rename <id> <title...>`. */
+export function commandUsage(program: string, spec: AppCommandSpec): string {
   return [program, cliWords(spec), ...spec.args.map(argUsage)].join(" ");
 }
 
