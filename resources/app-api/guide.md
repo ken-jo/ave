@@ -6,7 +6,7 @@ Prefer reads. Run a write only when the user asked for it. A card-gated change b
 
 ## Connect
 
-- Ave must be running with Settings › System › Local API server turned on. The API is off until the user turns it on.
+- Ave must be running with Settings › Remote surfaces › Local API server turned on. The API is off until the user turns it on.
 - The `ave` command finds the running Ave by itself. If Ave is not reachable it exits with 3: ask the user to start Ave and turn the server on.
 - `ave <domain> <verb> --help` shows one command; `ave guide <topic>` prints a topic's doc; `ave skills list` lists the topics.
 

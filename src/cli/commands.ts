@@ -13,7 +13,7 @@
  *   4  no answer: gave up waiting (`--timeout`), or the answer was not one Ave sends
  */
 import type { AppCommandApi, AppCommandResult } from "../api/app-command-runner.js";
-import { APP_COMMANDS, type AppCommandArg, type AppCommandCaller, type AppCommandSpec } from "../contract/app-commands.js";
+import { APP_COMMANDS, LOCAL_API_SETTING, type AppCommandArg, type AppCommandCaller, type AppCommandSpec } from "../contract/app-commands.js";
 import { APP_API_DOC_NAMES, type AppApiDocRead, appApiDocsRoot, listAppApiDocs, readAppApiDoc } from "./app-api-docs.js";
 
 export const CLI_EXIT_OK = 0;
@@ -123,7 +123,7 @@ export function cliHelp(program: string, domain?: string, verb?: string): string
     "",
     "Exit codes: 0 ran · 1 refused by Ave · 2 usage error · 3 Ave not reachable · 4 no answer (timed out or not understood).",
     "",
-    "Ave must be running with its local API on (Settings → System → Local API server).",
+    `Ave must be running with its local API on (${LOCAL_API_SETTING}).`,
   ].join("\n");
 }
 
@@ -265,7 +265,7 @@ function refusalText(command: string, result: Exclude<AppCommandResult<string>, 
     case "unexpected-response":
       return `${command}: Ave answered with something this CLI does not understand; are the CLI and Ave the same version?`;
     case "server-unavailable":
-      return "Ave is not reachable. Is it running with Settings → System → Local API server on?";
+      return `Ave is not reachable. Is it running with ${LOCAL_API_SETTING} on?`;
     case "unauthorized":
       return "Ave refused the connection secret. Restart Ave and try again.";
     default:

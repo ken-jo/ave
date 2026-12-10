@@ -3,6 +3,9 @@ import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { APP_API_DOC_TOPICS, APP_COMMANDS, type AppCommandSpec } from "../../src/contract/app-commands.js";
 import { APP_API_DOCS_DIR, CLASS_LABELS, generateAppApiDocs, PREFER_READS } from "../../scripts/lib/app-api-docs.js";
+import { cliHelp, runCli } from "../../src/cli/commands.js";
+import { en } from "../../src/i18n/messages/en.js";
+import { SETTINGS_TAB_LABEL_KEYS } from "../../src/shared/settings-tabs.js";
 
 const ROOT = resolve(import.meta.dirname, "../..");
 const ROWS: readonly AppCommandSpec[] = APP_COMMANDS;
@@ -19,6 +22,14 @@ describe("app API docs", () => {
       ...readdirSync(join(ROOT, APP_API_DOCS_DIR, "skills")).map((name) => `${APP_API_DOCS_DIR}/skills/${name}`),
     ].sort();
     expect(committed).toEqual(docs.map((doc) => doc.path).sort());
+  });
+
+  it("sends the user to the Settings place that turns the local API on, by the labels the app shows", async () => {
+    const place = `Settings › ${en[SETTINGS_TAB_LABEL_KEYS["remote-surfaces"] as keyof typeof en]} › ${en["localApiSurfaces.localApiLabel"]}`;
+    expect(read(`${APP_API_DOCS_DIR}/guide.md`)).toContain(place);
+    expect(cliHelp("ave")).toContain(place);
+    const unreachable = await runCli(["conversation", "list"], { connect: async () => null });
+    expect(unreachable.stderr).toContain(place);
   });
 
   it("puts every table domain in exactly one topic", () => {

@@ -19,8 +19,10 @@
 import { DARK_SCHEME_IDS, isAppearanceMode, isDarkSchemeId, isLightSchemeId, LIGHT_SCHEME_IDS } from "../shared/appearance-settings.js";
 import { isZoomLevel, MAX_ZOOM_LEVEL, MIN_ZOOM_LEVEL } from "../shared/app-zoom.js";
 import { isLocale, SUPPORTED_LOCALES } from "../i18n/locale.js";
+import { en, type MessageCatalogKey } from "../i18n/messages/en.js";
 import type { NativeContextMenuCommand } from "../shared/native-context-menu.js";
 import { isProcessingDisplayLevel, PROCESSING_DISPLAY_LEVELS } from "../shared/processing-display-level.js";
+import { SETTINGS_TAB_LABEL_KEYS, type SettingsTab } from "../shared/settings-tabs.js";
 
 const APP_COMMAND_DOMAINS = ["conversation", "project", "settings", "permission", "plugin", "usage", "work", "routine", "message"] as const;
 type AppCommandDomain = (typeof APP_COMMAND_DOMAINS)[number];
@@ -64,6 +66,15 @@ export interface AppCommandSpec {
    */
   readonly waitSeconds?: number;
 }
+
+/** A place in Settings by the English labels the app shows, so a renamed tab or section changes every text that names it. */
+export function settingsPlace(tab: SettingsTab, sectionKey?: MessageCatalogKey): string {
+  const tabLabel = en[SETTINGS_TAB_LABEL_KEYS[tab] as MessageCatalogKey];
+  return sectionKey === undefined ? `Settings › ${tabLabel}` : `Settings › ${tabLabel} › ${en[sectionKey]}`;
+}
+
+/** Where the user turns the local API on. */
+export const LOCAL_API_SETTING = settingsPlace("remote-surfaces", "localApiSurfaces.localApiLabel");
 
 /** At most this many conversations in one delete: every one of them is named on the card. */
 export const MAX_DELETE_CONVERSATIONS = 50;
