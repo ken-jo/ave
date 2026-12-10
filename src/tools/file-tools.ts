@@ -88,6 +88,8 @@ import { ReadDocumentInputSchema, OpenDocumentInputSchema, type ReadDocumentInpu
 import { requestDocumentPanel } from "./document-panel-access.js";
 import { readImageInput } from "./image-preparation-input.js";
 import { sniffComposerImageFormat } from "../shared/composer-image-input.js";
+import { imageInputRecoveryMessage } from "../shared/model-capability-settings.js";
+import { translate } from "../i18n/translate.js";
 import { documentToolFailure, formatDocumentToolOutput } from "./document-tool-output.js";
 import { PREVIEW_DOCUMENT_LIMITS, previewDocumentFormatOf } from "../shared/preview-document.js";
 import { previewPageFormatOf } from "../shared/preview-page-document.js";
@@ -736,8 +738,9 @@ async function imageRefusalGuidance(handle: FileHandle): Promise<string> {
   const format = sniffComposerImageFormat(head.subarray(0, bytesRead));
   if (!format || !VIEW_IMAGE_MIME_TYPES.has(format.mimeType)) return "";
   return `. It is a ${format.mimeType} image, and read_file reads text only. Use view_image to look at it.` +
-    " If view_image is not among your tools, the selected model does not accept image input;" +
-    " tell the user they can set Image input to Supported under Settings → Model → Image input if the model reads images.";
+    " If view_image is not among your tools, the selected model does not accept image input. Tell the user: " +
+    // Model-facing text stays English; the settings path comes from the same labels the composer and error use.
+    imageInputRecoveryMessage((key, vars) => translate("en", key, vars));
 }
 
 // Local images share read_file path gates and travel through ToolExecutionResult.image in the native visual channel.

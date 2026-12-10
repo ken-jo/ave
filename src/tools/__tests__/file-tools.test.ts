@@ -59,6 +59,8 @@ import {
 } from "../../permissions/permission-slash.js";
 import { parseJsonRecord as parse } from "../../__tests__/test-helpers.js";
 import { fileReadKey, recordFileRead, sha256Hex } from "../file-read-state.js";
+import { imageInputRecoveryMessage } from "../../shared/model-capability-settings.js";
+import { translate } from "../../i18n/translate.js";
 
 let workDir: string;
 let sessionId: string;
@@ -391,7 +393,7 @@ describe("file native tools", () => {
     expect(result.output).toContain("read_file reads text only");
     expect(result.output).toContain("view_image");
     expect(result.output).toContain("does not accept image input");
-    expect(result.output).toContain("Settings → Model → Image input");
+    expect(result.output).toContain(imageInputRecoveryMessage((key, vars) => translate("en", key, vars)));
     writeFileSync(join(workDir, "blob.bin"), Buffer.from([0, 1, 2, 3, 0, 0, 0xff]));
     const other = await new ReadFileTool().execute({ path: "blob.bin" }, ctx());
     expect(other.output).not.toContain("view_image");
