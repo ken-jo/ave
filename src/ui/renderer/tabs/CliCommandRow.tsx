@@ -80,6 +80,8 @@ export function CliCommandRow() {
 
   if (status === null || status.state === "unsupported") return null;
   const owned = status.state === "installed" || status.state === "not-on-path" || status.state === "stale";
+  // Remove needs no new shim, so it stays available when the app path can no longer carry one.
+  const canRemove = owned || status.state === "unusable-path";
   // A missing Windows PATH entry is Ave's to add: installing again retries it.
   const canInstall = status.state === "not-installed" || status.state === "stale" || status.state === "not-on-path";
 
@@ -93,7 +95,7 @@ export function CliCommandRow() {
               {t("localApiSurfaces.cliInstall")}
             </Button>
           ) : null}
-          {owned ? (
+          {canRemove ? (
             <Button size="sm" variant="outline" disabled={busy} onClick={() => void run("remove")} data-testid="cli-command-remove">
               {t("localApiSurfaces.cliRemove")}
             </Button>

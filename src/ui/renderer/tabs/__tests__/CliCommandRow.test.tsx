@@ -96,7 +96,11 @@ describe("CliCommandRow", () => {
     render(<CliCommandRow />);
     expect(await screen.findByTestId("cli-command-state")).toHaveTextContent(t("localApiSurfaces.cliStateUnusablePath"));
     expect(screen.queryByTestId("cli-command-install")).toBeNull();
-    expect(screen.queryByTestId("cli-command-remove")).toBeNull();
+    // A command installed before the path changed can still be taken out.
+    remove.mockResolvedValue({ ok: true, broadcast: true, status: { state: "unusable-path", location } });
+    fireEvent.click(screen.getByTestId("cli-command-remove"));
+    await waitFor(() => expect(remove).toHaveBeenCalledTimes(1));
+    expect(screen.queryByTestId("cli-command-error")).toBeNull();
   });
 
   it("names each refusal in words rather than its code", async () => {
