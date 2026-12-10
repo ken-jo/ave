@@ -124,6 +124,11 @@ export class SessionGoalStore {
     this.emit(sessionId, null);
   }
 
+  /** The conversation was deleted: drop the held goal so revival reads the (now absent) goal from disk. */
+  forget(sessionId: string): void {
+    this.sessions.delete(sessionId);
+  }
+
   onChange(listener: SessionGoalListener): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
