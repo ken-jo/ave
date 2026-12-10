@@ -4121,6 +4121,7 @@ export const en = {
   "messageQueuePanel.steeringFull": "The running response cannot accept more messages right now.",
   "messageQueuePanel.tooLong": "Too long to queue (8,000 characters max)",
   "messageQueuePanel.tooLongCount": "Too long to queue: {count} / {max} characters",
+  "messageQueuePanel.draftCount": "{count} / {max}",
   "messageQueuePanel.noRunningResponse": "There is no running response to steer.",
   "messageQueuePanel.steerFileReference": "A message with a file reference can be sent after the response.",
   "messageQueuePanel.sendFailed": "Could not send the message. Try again.",

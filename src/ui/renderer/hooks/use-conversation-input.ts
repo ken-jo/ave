@@ -68,13 +68,21 @@ interface ConversationInputParams {
   onAbort: () => void | Promise<void>;
   onQueueInterrupt?: (state: "requested" | "refused") => void;
   interceptSubmit?: (text: string) => boolean;
+  /** True when `interceptSubmit` takes the current draft (the caller's own routing predicate), so it never reaches the queue. */
+  draftInterceptedOnSubmit?: boolean;
   chatSubmitBlocked?: boolean;
+}
+
+/** A mid-turn draft over the queue row limit: the live figure, and why the queue actions are disabled. */
+export interface QueueDraftOverLimit {
+  count: string;
+  reason: string;
 }
 
 /** The view mirrors the host; only user actions invoke commands. */
 export function useConversationInput({
   command, subscribe, composerRef, currentSessionId, question, appSource, draftIdentity, attachments, attachmentNCounter, busyEnterMode = "steer",
-  setQuestion, setAttachments, restoreAppDraft, onAsk, guide, onAbort, onQueueInterrupt, interceptSubmit, chatSubmitBlocked, registerQueueTestSeam,
+  setQuestion, setAttachments, restoreAppDraft, onAsk, guide, onAbort, onQueueInterrupt, interceptSubmit, draftInterceptedOnSubmit = false, chatSubmitBlocked, registerQueueTestSeam,
 }: ConversationInputParams) {
   const { t, locale } = useTranslation();
   const [snapshot, setState] = useState<ConversationInputState>();
@@ -194,17 +202,22 @@ export function useConversationInput({
   const streaming = state?.running === true;
   const held = state?.held === true;
   // Mid-turn, the draft goes through the queue, whose rows hold at most CONVERSATION_INPUT_MAX_CHARS. Measure it the way
-  // enqueue does, live, so the limit shows (and the queue actions disable) before a send is refused, not after.
+  // enqueue does, live, so the limit shows (and the queue actions disable) before a send is refused, not after. A draft
+  // that interceptSubmit takes is routed before enqueue (as handleComposerSend and submitOtherMode do), so no limit applies.
+  const queueBound = streaming && !(appSource === undefined && interceptSubmit !== undefined && draftInterceptedOnSubmit);
   const queueDraftLength = useMemo(
-    () => streaming ? augmentFileReferenceMarkers(question, attachments).length : 0,
-    [streaming, question, attachments],
+    () => queueBound ? augmentFileReferenceMarkers(question, attachments).length : 0,
+    [queueBound, question, attachments],
   );
-  const queueDraftOverLimit = queueDraftLength > CONVERSATION_INPUT_MAX_CHARS
-    ? t("messageQueuePanel.tooLongCount", {
+  const queueDraftOverLimit = useMemo((): QueueDraftOverLimit | undefined => {
+    if (queueDraftLength <= CONVERSATION_INPUT_MAX_CHARS) return undefined;
+    const vars = {
       count: new Intl.NumberFormat(locale).format(queueDraftLength),
       max: new Intl.NumberFormat(locale).format(CONVERSATION_INPUT_MAX_CHARS),
-    })
-    : undefined;
+    };
+    // `count` is the live figure shown beside the notice; `reason` is the tooltip and description of the disabled actions.
+    return { count: t("messageQueuePanel.draftCount", vars), reason: t("messageQueuePanel.tooLongCount", vars) };
+  }, [queueDraftLength, locale, t]);
   const isSubmitBlocked = useCallback(() => chatSubmitBlocked || stateRef.current?.held === true, [chatSubmitBlocked]);
 
   const clearSubmittedDraft = useCallback((submitted: typeof draftRef.current, clearAttachments = false) => {
@@ -397,10 +410,12 @@ export function useConversationInput({
     hasQueueSelection: rows.some(row => row.selected),
     streaming,
     held,
-    notice: queueDraftOverLimit ?? (typeof notice === "object"
+    // Over the limit, the live-region notice is the fixed refusal, so it is announced once on crossing, not per keystroke;
+    // the changing figure is `queueDraftOverLimit.count`, drawn outside the live region.
+    notice: queueDraftOverLimit ? queueRefusalMessage("too-long") : (typeof notice === "object"
       ? (notice.draft === draftRef.current ? queueRefusalMessage("too-long") : undefined)
       : notice),
-    /** Why the queue actions are disabled: the mid-turn draft is over the row limit (the live count); else undefined. */
+    /** The mid-turn draft is over the row limit: the live count and the disabled actions' reason; else undefined. */
     queueDraftOverLimit,
     refusedDrafts,
     canRestoreDraft,

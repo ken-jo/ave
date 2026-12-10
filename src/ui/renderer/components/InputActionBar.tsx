@@ -288,9 +288,10 @@ function TurnControl({ showStop, disabled, onClick, label, disabledReason }: {
       </span>
     </Button>
   );
-  // A disabled button takes no pointer events, so the reason's tooltip sits on a wrapper that does.
-  return disabledReason === undefined ? button : (
-    <span className="inline-flex shrink-0" title={disabledReason} data-testid="composer-send-button-disabled-reason">
+  // A disabled button takes no pointer events, so the reason's tooltip sits on a wrapper that does. The wrapper is always
+  // there: swapping it in would remount the button and replay the send/stop crossfade as the draft crosses the limit.
+  return (
+    <span className="inline-flex shrink-0" title={disabledReason}>
       {button}
     </span>
   );

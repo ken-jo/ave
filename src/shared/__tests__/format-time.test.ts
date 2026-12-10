@@ -136,10 +136,19 @@ describe("host-zone locale styles", () => {
 
   it("formatClockTime and formatDateTime render in the host zone", () => {
     process.env.TZ = "UTC";
-    expect(formatClockTime(INSTANT)).toContain("4:26");
-    expect(formatDateTime(INSTANT)).toContain("2026");
-    expect(formatDateTime(INSTANT)).toContain("4:26");
-    expect(formatClockTime(new Date(INSTANT).toISOString())).toBe(formatClockTime(INSTANT));
+    expect(formatClockTime(INSTANT, "en")).toContain("4:26");
+    expect(formatDateTime(INSTANT, "en")).toContain("2026");
+    expect(formatDateTime(INSTANT, "en")).toContain("4:26");
+    expect(formatClockTime(new Date(INSTANT).toISOString(), "en")).toBe(formatClockTime(INSTANT, "en"));
+  });
+
+  it("formatClockTime and formatDateTime word the time in the app's UI locale, not the OS locale", () => {
+    process.env.TZ = "UTC";
+    expect(formatClockTime(INSTANT, "en")).toMatch(/AM/);
+    expect(formatClockTime(INSTANT, "ko")).toMatch(/오전/);
+    expect(formatDateTime(INSTANT, "en")).toMatch(/AM/);
+    expect(formatDateTime(INSTANT, "ko")).toMatch(/오전/);
+    expect(formatDateTime(INSTANT, "ko")).not.toMatch(/AM/);
   });
 
   it("formatMonthYear renders the month heading in the requested locale", () => {

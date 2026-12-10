@@ -76,14 +76,14 @@ export function formatLocalIsoWithOffset(date: Date): string {
     + `T${pad(date.getHours())}:${pad(date.getMinutes())}${offset}`;
 }
 
-/** Use seconds for settings status times, distinct from compact chat clocks. */
-export function formatClockTime(value: number | string): string {
-  return new Date(value).toLocaleTimeString();
+/** Use seconds for settings status times, distinct from compact chat clocks. Worded in the app's UI locale. */
+export function formatClockTime(value: number | string, locale: string): string {
+  return new Date(value).toLocaleTimeString(locale);
 }
 
 /** Use full local date and time for settings tables, distinct from medium/short moment labels. */
-export function formatDateTime(value: number | string): string {
-  return new Date(value).toLocaleString();
+export function formatDateTime(value: number | string, locale: string): string {
+  return new Date(value).toLocaleString(locale);
 }
 
 export function formatMonthYear(value: number | string | Date, locale: string): string {

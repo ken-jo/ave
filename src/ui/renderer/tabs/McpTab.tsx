@@ -225,7 +225,7 @@ type McpSnapshot = [McpServerState[], McpServerConfigDto[], string, McpManagemen
 const MCP_SNAPSHOT_CACHE_KEY = "mcp.snapshot";
 
 export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: string) => void; active?: boolean } = {}) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const notifySaved = useNotifySaved();
   const settingsEditor = useSettingsEditor();
   const editorRevisionRef = useRef(settingsEditor?.reloadEpoch);
@@ -761,7 +761,7 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
                         )}
                         {st?.connectedAt && (
                           <p className="mt-0.5 text-tiny text-muted-foreground">
-                            {t("mcpTab.connectedAtLabel")} {formatDateTime(st.connectedAt)}
+                            {t("mcpTab.connectedAtLabel")} {formatDateTime(st.connectedAt, locale)}
                           </p>
                         )}
                         {cfg?.transport === "stdio" && cfg.command && (

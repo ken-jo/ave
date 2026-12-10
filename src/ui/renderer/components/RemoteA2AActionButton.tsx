@@ -80,7 +80,7 @@ function remoteA2APollDelayMs(step: number): number {
 }
 
 export function RemoteA2AActionButton() {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const [targets, setTargets] = useState<Target[] | null>(null);
   const [selected, setSelected] = useState("");
   const [intent, setIntent] = useState("");
@@ -289,7 +289,7 @@ export function RemoteA2AActionButton() {
               >
                 {recent.map((entry) => (
                   <option key={entry.taskHandle} value={entry.taskHandle}>
-                    {`${entry.targetLabel ?? t("remoteA2aActionButton.remoteAgentFallback")} · ${new Date(entry.updatedAt).toLocaleTimeString()}`}
+                    {`${entry.targetLabel ?? t("remoteA2aActionButton.remoteAgentFallback")} · ${new Date(entry.updatedAt).toLocaleTimeString(locale)}`}
                   </option>
                 ))}
               </NativeSelect>

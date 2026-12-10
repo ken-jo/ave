@@ -62,7 +62,7 @@ function revokeTarget(grant: ListedEgressGrant): RevocableEgressGrant {
 }
 
 export function EgressGrantsList({ fetcher, revoker }: EgressGrantsListProps): ReactElement {
-  const { t: translate } = useTranslation();
+  const { t: translate, locale } = useTranslation();
   const [grants, setGrants] = useState<ListedEgressGrant[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -148,17 +148,17 @@ export function EgressGrantsList({ fetcher, revoker }: EgressGrantsListProps): R
                   {grant.scope === "always"
                     ? translate("permissionsTab.networkGrantScopeAlways", {
                         origin: translate(ORIGIN_LABEL_KEYS[grant.origin]),
-                        time: formatDateTime(grant.grantedAt),
+                        time: formatDateTime(grant.grantedAt, locale),
                       })
                     : grant.scope === "session"
                       ? translate("permissionsTab.networkGrantScopeSession", {
                           session: grant.sessionId,
-                          time: formatDateTime(grant.grantedAt),
+                          time: formatDateTime(grant.grantedAt, locale),
                         })
                         : translate("permissionsTab.networkGrantScopeProject", {
                             origin: translate(ORIGIN_LABEL_KEYS[grant.origin]),
                             project: grant.projectRoot ?? "",
-                            time: formatDateTime(grant.grantedAt),
+                            time: formatDateTime(grant.grantedAt, locale),
                           })}
                 </p>
               </div>

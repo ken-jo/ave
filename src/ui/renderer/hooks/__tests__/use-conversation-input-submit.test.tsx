@@ -19,11 +19,13 @@ import { discardDeletedSessionDrafts } from "../../state/refused-conversation-dr
 
 type QueueCommand = (command: ConversationInputCommand) => Promise<ConversationInputReply>;
 
-function BusyComposer({ command, subscribe, sessionId = "session", initialAppSource }: {
+function BusyComposer({ command, subscribe, sessionId = "session", initialAppSource, interceptSubmit, intercepts }: {
   command: QueueCommand;
   subscribe?: (listener: (state: ConversationInputState) => void) => () => void;
   sessionId?: string;
   initialAppSource?: string;
+  interceptSubmit?: (text: string) => boolean;
+  intercepts?: (text: string) => boolean;
 }) {
   const composerRef = useRef<ComposerHandle>(null);
   const { draft, setDraft, setQuestion } = useComposerDraft();
@@ -34,18 +36,20 @@ function BusyComposer({ command, subscribe, sessionId = "session", initialAppSou
     command, subscribe, composerRef, currentSessionId: sessionId, question, attachments,
     appSource: draft.appSource, draftIdentity: draft, restoreAppDraft,
     setQuestion, setAttachments, onAsk: vi.fn(), onAbort: vi.fn(),
+    ...(interceptSubmit ? { interceptSubmit, draftInterceptedOnSubmit: intercepts?.(question) === true } : {}),
   });
   return (
     <>
       <MessageQueuePanel
         store={input.store} onSendNow={input.sendNow} onQueueShortcut={input.handleQueueShortcut}
         heldByApproval={input.held} notice={input.notice}
+        {...(input.queueDraftOverLimit === undefined ? {} : { draftCount: input.queueDraftOverLimit.count })}
         refusedDrafts={input.refusedDrafts} canRestoreDraft={input.canRestoreDraft} onRestoreDraft={input.restoreRefusedDraft}
       />
       {initialAppSource && <button type="button" onClick={() => restoreAppDraft("app draft", initialAppSource)}>Stage app draft</button>}
       <BusyEnterModeRow
         mode="steer" onSendOtherMode={input.sendOtherMode} disabled={!question.trim()}
-        {...(input.queueDraftOverLimit === undefined ? {} : { disabledReason: input.queueDraftOverLimit })}
+        {...(input.queueDraftOverLimit === undefined ? {} : { disabledReason: input.queueDraftOverLimit.reason })}
       />
       <Composer
         ref={composerRef}
@@ -63,7 +67,10 @@ function BusyComposer({ command, subscribe, sessionId = "session", initialAppSou
 }
 
 async function renderBusyComposer(beforeAdd: (input: Extract<ConversationInputCommand, { kind: "add" }>) => Promise<ConversationInputReply | undefined>,
-  { queue = new ConversationInputQueue(), initialAppSource }: { queue?: ConversationInputQueue; initialAppSource?: string } = {}) {
+  { queue = new ConversationInputQueue(), initialAppSource, interceptSubmit, intercepts }: {
+    queue?: ConversationInputQueue; initialAppSource?: string;
+    interceptSubmit?: (text: string) => boolean; intercepts?: (text: string) => boolean;
+  } = {}) {
   let revision = 0;
   const command = vi.fn<QueueCommand>(async input => {
     if (input.kind === "add") {
@@ -74,7 +81,12 @@ async function renderBusyComposer(beforeAdd: (input: Extract<ConversationInputCo
     }
     return { ok: true, sessionId: "session", snapshot: queue.snapshot(), held: false, running: true, revision };
   });
-  const view = (sessionId: string) => <BusyComposer key={sessionId} sessionId={sessionId} command={command} initialAppSource={initialAppSource} />;
+  const view = (sessionId: string) => (
+    <BusyComposer
+      key={sessionId} sessionId={sessionId} command={command} initialAppSource={initialAppSource}
+      interceptSubmit={interceptSubmit} intercepts={intercepts}
+    />
+  );
   const mounted = render(view("session"));
   await act(async () => {});
   const field = () => screen.getByRole<HTMLTextAreaElement>("textbox");
@@ -347,7 +359,8 @@ describe("after-turn composer submissions", () => {
     expect(composer.textarea.value).toBe(longDraft);
     expect(composer.command.mock.calls.filter(([command]) => command.kind === "add")).toHaveLength(1);
     const notice = screen.getByTestId("message-queue-notice");
-    expect(notice).toHaveTextContent(t("messageQueuePanel.tooLongCount", { count: "8,001", max: "8,000" }));
+    expect(notice).toHaveTextContent(t("messageQueuePanel.tooLong"));
+    expect(screen.getByTestId("message-queue-notice-count")).toHaveTextContent(t("messageQueuePanel.draftCount", { count: "8,001", max: "8,000" }));
     expect(screen.queryByTestId("status-toast")).toBeNull();
     const restore = within(notice).getByRole("button", { name: t("messageQueuePanel.restoreDraft") });
     expect(restore).toBeDisabled();
@@ -368,17 +381,55 @@ describe("after-turn composer submissions", () => {
 
     composer.type("x");
     // Before any send is refused: the count, with locale digit grouping, and the action that would be refused is off.
-    const count = t("messageQueuePanel.tooLongCount", { count: "8,001", max: "8,000" });
-    expect(screen.getByTestId("message-queue-notice")).toHaveTextContent(count);
+    const reason = t("messageQueuePanel.tooLongCount", { count: "8,001", max: "8,000" });
+    expect(screen.getByTestId("message-queue-notice")).toHaveTextContent(t("messageQueuePanel.tooLong"));
+    expect(screen.getByTestId("message-queue-notice-count")).toHaveTextContent(t("messageQueuePanel.draftCount", { count: "8,001", max: "8,000" }));
     expect(other).toBeDisabled();
-    expect(screen.getByTestId("composer-busy-enter-other-wrapper")).toHaveAttribute("title", count);
-    expect(other).toHaveAttribute("aria-description", count);
+    expect(screen.getByTestId("composer-busy-enter-other-wrapper")).toHaveAttribute("title", reason);
+    expect(other).toHaveAttribute("aria-description", reason);
     composer.sendAfter();
     expect(composer.command.mock.calls.some(([input]) => input.kind === "add")).toBe(false);
 
     fireEvent.input(composer.field(), { target: { value: "short" } });
     expect(screen.queryByTestId("message-queue-notice")).toBeNull();
     expect(other).toBeEnabled();
+  });
+
+  it("announces crossing the limit once, and keeps the changing count out of the live region", async () => {
+    const composer = await renderBusyComposer(async () => undefined);
+    composer.type("x".repeat(CONVERSATION_INPUT_MAX_CHARS + 1));
+    const status = within(screen.getByTestId("message-queue-notice")).getByRole("status");
+    const announced = [...status.children];
+    expect(status).toHaveTextContent(t("messageQueuePanel.tooLong"));
+    expect(status).not.toContainElement(screen.getByTestId("message-queue-notice-count"));
+
+    composer.type("xx");
+    // Same nodes, same text: a polite region does not speak again while the user keeps typing.
+    const after = within(screen.getByTestId("message-queue-notice")).getByRole("status");
+    expect(after).toBe(status);
+    expect([...after.children]).toEqual(announced);
+    expect(after.textContent).toBe(t("messageQueuePanel.tooLong"));
+    expect(screen.getByTestId("message-queue-notice-count")).toHaveTextContent(t("messageQueuePanel.draftCount", { count: "8,003", max: "8,000" }));
+  });
+
+  it("applies no queue limit to a draft that the submit interceptor takes before enqueue", async () => {
+    const taken: string[] = [];
+    const intercepts = (text: string) => text.startsWith("/allow ");
+    const interceptSubmit = (text: string) => { if (!intercepts(text)) return false; taken.push(text); return true; };
+    const composer = await renderBusyComposer(async () => undefined, { interceptSubmit, intercepts });
+    const sentence = `/allow ${"x".repeat(CONVERSATION_INPUT_MAX_CHARS)}`;
+    composer.type(sentence);
+    expect(screen.queryByTestId("message-queue-notice")).toBeNull();
+    const other = screen.getByTestId("composer-busy-enter-other");
+    expect(other).toBeEnabled();
+    fireEvent.click(other);
+    expect(taken).toEqual([sentence]);
+    expect(composer.command.mock.calls.some(([input]) => input.kind === "add")).toBe(false);
+
+    // The same length that the interceptor does not take is queue-bound, so the limit applies.
+    composer.type("x".repeat(CONVERSATION_INPUT_MAX_CHARS + 1));
+    expect(screen.getByTestId("message-queue-notice")).toHaveTextContent(t("messageQueuePanel.tooLong"));
+    expect(screen.getByTestId("composer-busy-enter-other")).toBeDisabled();
   });
 
   it("does not keep pending or refused drafts after the owning session is deleted", async () => {

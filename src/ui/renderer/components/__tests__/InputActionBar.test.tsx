@@ -4,7 +4,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { act, render, fireEvent, waitFor } from "@testing-library/react";
 import { TooltipProvider } from "../../../../components/ui/tooltip.js";
 import { buildHostShellExecutionPlan, getHostShellExecutionPlanAuditProjection } from "../../../../permissions/host-shell-execution-plan.js";
-import { ComposerSandboxRow, ComposerStatusRow, InputActionBar } from "../InputActionBar.js";
+import { ComposerSandboxRow, ComposerStatusRow, InputActionBar, TurnControlButton } from "../InputActionBar.js";
 import { SessionGoalPanel } from "../SessionGoalPanel.js";
 import { SessionTasksPanel } from "../SessionTasksPanel.js";
 import { MAIN_WINDOW_MIN_WIDTH } from "../../../../shared/shell-geometry.js";
@@ -352,12 +352,30 @@ describe("InputActionBar (unified bar)", () => {
     expect(send).toBeDisabled();
     expect(send).toHaveAttribute("aria-description", reason);
     // The disabled button takes no pointer events, so the wrapper carries the tooltip.
-    const wrapper = getByTestId("composer-send-button-disabled-reason");
-    expect(wrapper).toContainElement(send);
-    expect(wrapper).toHaveAttribute("title", reason);
+    expect(send.parentElement).toHaveAttribute("title", reason);
     fireEvent.click(send);
     expect(onSend).not.toHaveBeenCalled();
     expect(getByTestId("composer-cancel-button")).toBeEnabled();
+  });
+
+  it("keeps the same Send button when the draft crosses the limit, so the send/stop crossfade does not replay", () => {
+    const props = { isBusy: true, hasDraft: true, isSendDisabled: false, onSend: vi.fn(), onCancel: vi.fn() };
+    const { getByTestId, rerender } = render(<TurnControlButton {...props} />);
+    const send = getByTestId("composer-send-button");
+    const glyph = send.firstElementChild;
+    expect(send.parentElement).not.toHaveAttribute("title");
+
+    rerender(<TurnControlButton {...props} sendDisabledReason="too long" />);
+    expect(getByTestId("composer-send-button")).toBe(send);
+    expect(send.firstElementChild).toBe(glyph);
+    expect(send).toBeDisabled();
+    expect(send.parentElement).toHaveAttribute("title", "too long");
+
+    rerender(<TurnControlButton {...props} />);
+    expect(getByTestId("composer-send-button")).toBe(send);
+    expect(send).toBeEnabled();
+    expect(send.parentElement).not.toHaveAttribute("title");
+    expect(send).not.toHaveAttribute("aria-description");
   });
 
   it("the turn control carries no text label — icon plus accessible name only", () => {
@@ -541,7 +559,8 @@ describe("InputActionBar (unified bar)", () => {
       control.focus();
       expect(control).toHaveFocus();
     }
-    expect(help.nextElementSibling).toBe(send);
+    // Each turn control sits in its tooltip wrapper (always rendered, so the button never remounts).
+    expect(help.nextElementSibling).toBe(send.parentElement);
     expect(help).toHaveClass("shrink-0");
     expect(send).toHaveClass("shrink-0");
     expect(taskChip.parentElement).toBe(row);

@@ -325,7 +325,7 @@ describe("SideChatView — New button gating during streaming", () => {
     const { view } = sideComposer();
     const trigger = view.getByTestId("composer-shortcuts-button");
     expect.soft(view.queryByTestId("shell-tasks-trigger")).not.toBeInTheDocument();
-    expect(trigger.nextElementSibling).toBe(view.getByTestId("composer-cancel-button"));
+    expect(trigger.nextElementSibling).toBe(view.getByTestId("composer-cancel-button").parentElement);
     trigger.focus();
     await user.keyboard("{Enter}");
     const help = within(await screen.findByTestId("composer-shortcuts-popover"));
@@ -645,11 +645,12 @@ describe("SideChatView — the main composer's input system", () => {
     await act(async () => { fireEvent.change(textarea, { target: { value: "x".repeat(CONVERSATION_INPUT_MAX_CHARS + 1) } }); });
 
     const count = t("messageQueuePanel.tooLongCount", { count: "8,001", max: "8,000" });
-    expect(view.getByTestId("message-queue-notice")).toHaveTextContent(count);
+    expect(view.getByTestId("message-queue-notice")).toHaveTextContent(t("messageQueuePanel.tooLong"));
+    expect(view.getByTestId("message-queue-notice-count")).toHaveTextContent(t("messageQueuePanel.draftCount", { count: "8,001", max: "8,000" }));
     expect(view.getByTestId("composer-busy-enter-other")).toBeDisabled();
     expect(view.getByTestId("composer-busy-enter-other-wrapper")).toHaveAttribute("title", count);
     expect(view.getByTestId("composer-send-button")).toBeDisabled();
-    expect(view.getByTestId("composer-send-button-disabled-reason")).toHaveAttribute("title", count);
+    expect(view.getByTestId("composer-send-button").parentElement).toHaveAttribute("title", count);
 
     await act(async () => { fireEvent.change(textarea, { target: { value: "short" } }); });
     expect(view.queryByTestId("message-queue-notice")).toBeNull();

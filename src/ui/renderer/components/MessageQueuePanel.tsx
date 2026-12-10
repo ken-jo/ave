@@ -24,6 +24,8 @@ interface MessageQueuePanelProps {
   paused?: boolean;
   running?: boolean;
   notice?: string;
+  /** The live figure of an over-limit draft, drawn beside the notice but outside its live region. */
+  draftCount?: string;
   refusedDrafts?: readonly RefusedConversationDraft[];
   canRestoreDraft?: boolean;
   onRestoreDraft?: (id: number) => void;
@@ -39,7 +41,7 @@ function displayOrder(items: readonly MessageQueueItem[]): readonly MessageQueue
 }
 
 export function MessageQueuePanel({
-  store, onSendNow, onQueueShortcut, heldByApproval, onResume, paused, running, notice, refusedDrafts, canRestoreDraft, onRestoreDraft,
+  store, onSendNow, onQueueShortcut, heldByApproval, onResume, paused, running, notice, draftCount, refusedDrafts, canRestoreDraft, onRestoreDraft,
 }: MessageQueuePanelProps) {
   const { t } = useTranslation();
   const headerId = useId();
@@ -113,6 +115,7 @@ export function MessageQueuePanel({
       </button>}
       <QueueNotice
         messages={messages}
+        {...(draftCount === undefined ? {} : { count: draftCount })}
         paused={items.length > 0 && paused}
         rowRefused={rowRefused}
         onResume={onResume}

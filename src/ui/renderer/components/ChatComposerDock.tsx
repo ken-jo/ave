@@ -22,6 +22,7 @@ import type { MessageQueueItem, MessageQueueView } from "../state/message-queue-
 import type { ApprovalRequest, AveApi } from "../types.js";
 import type { UserKeyboardIntentSnapshot } from "../../../shared/chat-origin.js";
 import type { SuggestedRepliesSnapshot } from "../hooks/use-suggested-replies.js";
+import type { QueueDraftOverLimit } from "../hooks/use-conversation-input.js";
 import type { QuickAction } from "./command-actions.js";
 import type { PluginEntry } from "../types.js";
 import type { ViewModeState } from "./ViewModeBanner.js";
@@ -55,8 +56,8 @@ export interface ChatComposerDockProps {
   queueHeld?: boolean;
   queuePaused?: boolean;
   queueNotice?: string;
-  /** Mid-turn draft over the queue row limit: the live count, which disables the queue actions and is their tooltip. */
-  queueDraftOverLimit?: string | undefined;
+  /** Mid-turn draft over the queue row limit: its live count, and the reason that disables the queue actions. */
+  queueDraftOverLimit?: QueueDraftOverLimit | undefined;
   refusedDrafts?: readonly RefusedConversationDraft[];
   canRestoreDraft?: boolean;
   onRestoreDraft?: (id: number) => void;
@@ -404,6 +405,7 @@ export function ChatComposerDock({
           paused={queuePaused}
           running={streaming}
           notice={queueNotice}
+          {...(queueDraftOverLimit === undefined ? {} : { draftCount: queueDraftOverLimit.count })}
           refusedDrafts={refusedDrafts}
           canRestoreDraft={canRestoreDraft}
           onRestoreDraft={onRestoreDraft}
@@ -508,7 +510,7 @@ export function ChatComposerDock({
             onSendOtherMode={onSendOtherMode}
             hasQueueSelection={hasQueueSelection}
             disabled={composerSendDisabled || question.trim().length === 0}
-            {...(queueDraftOverLimit === undefined ? {} : { disabledReason: queueDraftOverLimit })}
+            {...(queueDraftOverLimit === undefined ? {} : { disabledReason: queueDraftOverLimit.reason })}
           />
         ) : null}
         <InputActionBar
@@ -563,7 +565,7 @@ export function ChatComposerDock({
           isSendDisabled={
             composerSendDisabled || (question.trim().length === 0 && attachments.length === 0)
           }
-          {...(queueDraftOverLimit === undefined ? {} : { sendDisabledReason: queueDraftOverLimit })}
+          {...(queueDraftOverLimit === undefined ? {} : { sendDisabledReason: queueDraftOverLimit.reason })}
           onSend={onBottomSend}
           busyEnterMode={onSendOtherMode ? busyEnterMode : undefined}
           isStopDisabled={pendingApprovals.length > 0}

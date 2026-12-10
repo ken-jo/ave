@@ -649,6 +649,7 @@ function SideChatSession({
           paused={queuePaused}
           running={composerStreaming}
           notice={queueNotice}
+          {...(queueDraftOverLimit === undefined ? {} : { draftCount: queueDraftOverLimit.count })}
           refusedDrafts={refusedDrafts}
           canRestoreDraft={canRestoreDraft}
           onRestoreDraft={restoreRefusedDraft}
@@ -711,7 +712,7 @@ function SideChatSession({
               onSendOtherMode={sendOtherMode}
               hasQueueSelection={hasQueueSelection}
               disabled={composerSendDisabled || queueHeld || approvalHead !== null || draft.trim().length === 0}
-              {...(queueDraftOverLimit === undefined ? {} : { disabledReason: queueDraftOverLimit })}
+              {...(queueDraftOverLimit === undefined ? {} : { disabledReason: queueDraftOverLimit.reason })}
             />
           ) : null}
           {/* Compact action row: the shared attach + shortcuts + turn control,
@@ -747,7 +748,7 @@ function SideChatSession({
                 isBusy={composerStreaming}
                 hasDraft={hasDraft}
                 isSendDisabled={composerSendDisabled || !hasDraft}
-                {...(queueDraftOverLimit === undefined ? {} : { sendDisabledReason: queueDraftOverLimit })}
+                {...(queueDraftOverLimit === undefined ? {} : { sendDisabledReason: queueDraftOverLimit.reason })}
                 onSend={handleBottomSend}
                 busyEnterMode={busyEnterMode}
                 isStopDisabled={queueHeld || approvalHead !== null}

@@ -681,6 +681,7 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
     onAbort,
     onQueueInterrupt,
     interceptSubmit: sessionChangePending ? undefined : approvalSentenceInterceptSubmit,
+    draftInterceptedOnSubmit: canSubmitApprovalSentence,
     chatSubmitBlocked: sessionChangePending || chatSubmitBlocked,
   });
 
