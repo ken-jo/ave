@@ -65,6 +65,11 @@ function mac(files: Record<string, string> = {}, pathEnv = "/usr/bin:/bin") {
   return { deps, disk };
 }
 
+function storeOf(deps: CliCommandDeps): UserPathStore {
+  if (!deps.userPath) throw new Error("fixture has no PATH store");
+  return deps.userPath;
+}
+
 describe("ave command install on Windows", () => {
   it("writes the shim, then adds Ave's PATH entry and broadcasts, and reports the location", () => {
     const { deps, disk, userPath } = windows();
@@ -79,7 +84,7 @@ describe("ave command install on Windows", () => {
 
   it("keeps the shim and reports not-on-path when the PATH write fails", () => {
     const { deps, disk } = windows();
-    deps.userPath!.write = () => {
+    storeOf(deps).write = () => {
       throw new Error("denied");
     };
     expect(installCliCommand(deps)).toEqual({ ok: false, error: "write-failed", status: { state: "not-on-path", location: WIN_SHIM } });
@@ -88,7 +93,7 @@ describe("ave command install on Windows", () => {
 
   it("never writes the PATH after a failed read", () => {
     const { deps, disk } = windows();
-    deps.userPath!.read = () => {
+    storeOf(deps).read = () => {
       throw new Error("denied");
     };
     expect(installCliCommand(deps)).toMatchObject({ ok: false, error: "read-failed" });

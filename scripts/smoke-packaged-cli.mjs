@@ -154,11 +154,16 @@ function instancePids(marker) {
   return result.stdout.split(/\s+/u).filter(Boolean).map(Number).filter((pid) => pid !== process.pid);
 }
 
-function killInstance(child, marker) {
+// Kills only this run's instance (matched by its own profile path) and returns what could not be cleaned up.
+function cleanUp(child, marker, work) {
   if (child.pid) spawnSync("taskkill", ["/pid", String(child.pid), "/t", "/f"], { windowsHide: true });
   for (const pid of instancePids(marker)) spawnSync("taskkill", ["/pid", String(pid), "/t", "/f"], { windowsHide: true });
+  const problems = [];
   const left = instancePids(marker);
-  if (left.length > 0) throw new Error(`processes left after the smoke: ${left.join(", ")}`);
+  if (left.length > 0) problems.push(`processes left after the smoke: ${left.join(", ")}`);
+  rmSync(work, { recursive: true, force: true });
+  if (existsSync(work)) problems.push(`temporary folder left behind: ${work}`);
+  return problems;
 }
 
 async function main() {
@@ -180,6 +185,7 @@ async function main() {
   log(`launching ${executable}`);
   const app = spawn(executable, args, { env: appEnv, stdio: "ignore", windowsHide: true });
   let page = null;
+  let problems = [];
   try {
     await waitFor("the local API info file", READY_TIMEOUT_MS, () => readInfoFile(home));
     const cliEnv = { ...process.env, AVE_HOME: home, ELECTRON_RUN_AS_NODE: "1" };
@@ -204,10 +210,9 @@ async function main() {
     log("approval answered in the app window resolved the CLI call");
   } finally {
     page?.close();
-    killInstance(app, userData);
-    rmSync(work, { recursive: true, force: true });
-    if (existsSync(work)) throw new Error(`temporary folder left behind: ${work}`);
+    problems = cleanUp(app, userData, work);
   }
+  if (problems.length > 0) throw new Error(problems.join("; "));
   log("passed");
 }
 

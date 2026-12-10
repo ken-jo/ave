@@ -1,5 +1,5 @@
 // The `ave` command install state the Settings row shows. Probed on every read, never stored.
-export type CliCommandState = "installed" | "not-installed" | "not-on-path" | "stale" | "occupied" | "unsupported";
+type CliCommandState = "installed" | "not-installed" | "not-on-path" | "stale" | "occupied" | "unsupported";
 
 export interface CliCommandStatus {
   readonly state: CliCommandState;

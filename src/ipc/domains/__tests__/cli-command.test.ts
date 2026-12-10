@@ -126,8 +126,7 @@ describe("ave command install module graph", () => {
     const eager = new Set<string>();
     const pending = ["src/ipc/domains/cli-command.ts"];
     const lazy: string[] = [];
-    while (pending.length > 0) {
-      const current = pending.pop()!;
+    for (let current = pending.pop(); current !== undefined; current = pending.pop()) {
       if (eager.has(current)) continue;
       eager.add(current);
       for (const imported of inputs[current]?.imports ?? []) {

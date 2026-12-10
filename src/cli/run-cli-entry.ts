@@ -1,10 +1,11 @@
 // The `ave` command line: parsing, output and exit codes live in commands.ts; transport in http-client.ts; `ave mcp` in mcp-server.ts.
+import { errorMessage } from "../shared/error-message.js";
 import { runCli } from "./commands.js";
 import { createHttpAppCommandApi, readLocalApiConnection } from "./http-client.js";
 import { parseMcpArgs, serveAppMcp } from "./mcp-server.js";
 
 /** Runs one `ave` invocation; `argv` excludes the executable and script. */
-export async function runCliEntry(argv: readonly string[]): Promise<number> {
+async function runCliEntry(argv: readonly string[]): Promise<number> {
   if (argv[0] === "mcp") {
     const parsed = parseMcpArgs(argv.slice(1));
     if (parsed.kind === "serve") {
@@ -31,7 +32,7 @@ export async function runCliProcess(argv: readonly string[]): Promise<void> {
   try {
     process.exitCode = await runCliEntry(argv);
   } catch (err) {
-    process.stderr.write(`error: ${err instanceof Error ? err.message : String(err)}\n`);
+    process.stderr.write(`error: ${errorMessage(err)}\n`);
     process.exitCode = 1;
   }
 }
