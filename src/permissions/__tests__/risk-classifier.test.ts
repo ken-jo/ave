@@ -449,7 +449,10 @@ describe("RuleBasedRiskClassifier — disposable guest substrate", () => {
       for (const mode of ["strict", "auto", "allow"] as const) {
         manager.setMode(mode);
         const pending = manager.checkDetailed("bash", "builtin", "shell", null, context);
-        expect(pending).toMatchObject({ decision: "ask", reasonCode: floorCode, forceModal: true });
+        // On Windows a contained clone is refused before any card and points to the host request.
+        expect(pending).toMatchObject(process.platform === "win32" && command.startsWith("git clone")
+          ? { decision: "deny", reasonCode: "contained-host-required" }
+          : { decision: "ask", reasonCode: floorCode, forceModal: true });
         expect(pending.reviewer).toBeUndefined();
         const unattended = manager.checkDetailed("bash", "builtin", "shell", null, { ...context, headless: true });
         expect(unattended).toMatchObject({ decision: "deny", reasonCode: "no-approver", pipelineRequest: { floor: { code: floorCode } } });

@@ -1,4 +1,4 @@
-// Each shell command gets its own container, filesystem policy and kernel-bound proxy listener; deny/read-only entries outrank write grants, but missing read-only targets do not protect future paths. Killing the launcher tears down descendants, and containers cannot terminate host processes (docs/architecture/architecture.md).
+// Each shell command gets its own container, filesystem policy and kernel-bound proxy listener; deny/read-only entries outrank write grants, and a missing target is denied rather than held read-only, except the absent alternates names described at absentAlternatesName. Killing the launcher tears down descendants, and containers cannot terminate host processes (docs/architecture/architecture.md).
 // Use the signed CLI to relay stdio/exit while the embedded runtime lacks required native support. Plugin workers retain their separate sandbox because proxy mode forbids direct loopback control; terminals remain user-owned and need background descendants to survive.
 import { win32 as winPath } from "node:path";
 import { t } from "../i18n/index.js";
@@ -1085,7 +1085,7 @@ export function mxcPolicyRows(model: PolicyModel): MxcPolicyRows {
 
 // The same ranking over row spellings and caller-supplied lookups, with no admission. No launch uses it; its tests pin the ranking
 // and the pattern walk on simulated layouts.
-// Drop grants piercing protected floors except explicit history read exceptions; write denies downgrade grants to read-only. Missing write-deny targets must stay denied because read-only does not prevent creation. Preserve nested read denies, omit redundant denied ancestors, and drop nonexistent grants.
+// Drop grants piercing protected floors except explicit history read exceptions; write denies downgrade grants to read-only. Missing write-deny targets stay denied, except the absent alternates names held read-only and watched (absentAlternatesName). Preserve nested read denies, omit redundant denied ancestors, and drop nonexistent grants.
 export function rankMxcRowsBySpelling(
   model: PolicyModel,
   exists: (path: string) => boolean,
@@ -1134,10 +1134,14 @@ export function rankMxcRowsBySpelling(
 
   const readonlyOut: string[] = [...readGrants, ...demoted];
   const denied: string[] = [];
+  const heldAbsent: string[] = [];
   for (const deny of dedupe(denyWrite)) {
     if (!readwrite.some((grant) => strictlyUnder(deny, grant))) continue;
-    if (exists(deny) && !readDenied(deny)) readonlyOut.push(deny);
-    else denied.push(deny);
+    const absentHeld = !exists(deny) && absentAlternatesName(deny, exists(winPath.dirname(deny)));
+    if ((exists(deny) || absentHeld) && !readDenied(deny)) {
+      readonlyOut.push(deny);
+      if (absentHeld) heldAbsent.push(deny);
+    } else denied.push(deny);
   }
   const allGrants = [...readwrite, ...readonlyOut];
   const rules: MxcRule[] = [
@@ -1190,7 +1194,7 @@ export function rankMxcRowsBySpelling(
     readonly: dedupe(readonlyOut).filter((path) => !readwrite.some((grant) => foldPath(grant) === foldPath(path))).map(withoutTrailingSeparator),
     denied: dedupe(raised).filter((path, index, paths) =>
       !paths.some((parent, parentIndex) => parentIndex !== index && isWindowsPathAtOrUnder(path, parent))).map(withoutTrailingSeparator),
-    ...withWatched(dedupe(watched), raised, path => path),
+    ...withWatched(dedupe([...watched, ...heldAbsent]), raised, path => path),
   };
 }
 
@@ -1496,11 +1500,17 @@ function rankAdmittedMxcFilesystem(
   const reads = allows.filter(entry => !writes.includes(entry));
   const activeReadDenies = [...readDenies.filter(deny => allows.some(grant => inside(grant, deny))), ...patternDenies];
   const denied = [...activeReadDenies];
+  const heldAbsent: AdmittedObligation[] = [];
   for (const deny of writeDenies) {
     if (!writes.some(grant => inside(grant, deny))) continue;
     const denyDepth = Math.max(-1, ...activeReadDenies.filter(read => within(read, deny)).map(read => read.chain.length));
     const grantDepth = Math.max(-1, ...allows.filter(grant => within(grant, deny)).map(grant => grant.chain.length));
-    if (deny.kind === "missing" || denyDepth >= grantDepth) denied.push(deny);
+    if (deny.kind === "missing" && denyDepth < grantDepth
+      && absentAlternatesName(deny.target, foldPath(winPath.dirname(deny.target)) === foldPath(deny.anchorTarget))) {
+      reads.push(deny);
+      heldAbsent.push(deny);
+    }
+    else if (deny.kind === "missing" || denyDepth >= grantDepth) denied.push(deny);
     else reads.push(deny);
   }
   for (const deny of readDenies) {
@@ -1544,7 +1554,7 @@ function rankAdmittedMxcFilesystem(
     denied: dedupe(raised).filter((path, index, paths) =>
       !paths.some((parent, parentIndex) => parentIndex !== index && isWindowsPathAtOrUnder(path, parent)
         && !allows.some(grant => strictlyUnder(grant.target, parent) && isWindowsPathAtOrUnder(path, grant.target)))).map(withoutTrailingSeparator),
-    ...withWatched(watched.map(deny => ({ path: deny.target, anchor: deny.anchorTarget, volumeSerial: deny.anchor.volumeSerial, fileId: deny.anchor.fileId }))
+    ...withWatched([...watched, ...heldAbsent].map(deny => ({ path: deny.target, anchor: deny.anchorTarget, volumeSerial: deny.anchor.volumeSerial, fileId: deny.anchor.fileId }))
       .filter((row, index, rows) => rows.findIndex(other => foldPath(other.path) === foldPath(row.path)) === index), raised, row => row.path),
   };
   const exceptions: MxcDenyException[] = [
@@ -1568,6 +1578,17 @@ function rankAdmittedMxcFilesystem(
   }
   if (process.platform === "win32") rankedGrantIdentities.set(result, JSON.stringify(allows.map(entry => [entry.target, entry.identity])));
   return result;
+}
+
+// A deny row on an absent name refuses reads of it too, and git warns on every command that its alternates file is unreadable.
+// Measured on the current container runtime, for an absent alternates name directly under an existing objects\info: a read-only
+// row answers reads with not-found and blocks creating the name by Set-Content, rename, copy and hard link, and the folder
+// stays writable. The row is also watched: that is the fail-closed backstop if the runtime changes, so a created name ends the
+// run in a quarantine violation.
+function absentAlternatesName(target: string, parentExists: boolean): boolean {
+  const parent = winPath.dirname(target);
+  return parentExists && /^(?:http-)?alternates$/iu.test(winPath.basename(target))
+    && /^info$/iu.test(winPath.basename(parent)) && /^objects$/iu.test(winPath.basename(winPath.dirname(parent)));
 }
 
 // The MXC 1.1.0 one-shot request Ave launches. Only the fields Ave sets.

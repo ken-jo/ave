@@ -372,7 +372,7 @@ describe("implicit and unresolved shell mutation targets", () => {
     "git config -- core.hooksPath --get", "git config -- core.hooksPath --help",
     "git remote add origin https://example.test/repo", "git remote -v add origin https://example.test/repo",
     "git remote --verbose set-url origin https://example.test/repo", "git remote -- remove origin",
-    "git update-ref refs/heads/topic HEAD", "git symbolic-ref HEAD refs/heads/topic", "git init",
+    "git update-ref refs/heads/topic HEAD", "git symbolic-ref HEAD refs/heads/topic",
     "git branch topic", "git tag release", "git stash push", "git update-index --refresh",
     "git read-tree HEAD", "git pack-refs --all", "git reflog expire --all", "git worktree add ../worktree",
     "git submodule update", "git notes add -m note", "git --git-dir=../metadata config key value",
@@ -697,8 +697,24 @@ describe("shell target operand roles", () => {
     }
   });
 
-  it.each(["git clone https://example.test/repository.git target", "git clone https://example.test/repository.git", "git clone --bare https://example.test/repository.git target"])("retains the implicit repository creation mutation in %s", command => {
-    expect(inspectShellPermissionPaths(command, project).unknownProtectedWrite).toMatch(/protected repository control metadata/u);
+  it.each([
+    ["git init", () => `Creates a git repository (.git) at ${project}`],
+    ["git init nested", () => `Creates a git repository (.git) at ${join(project, "nested")}`],
+    ["git clone https://example.test/repository.git target", () => `Clones https://example.test/repository.git into ${join(project, "target")} (creates its .git)`],
+    ["git clone https://example.test/repository.git", () => `Clones https://example.test/repository.git into ${join(project, "repository")} (creates its .git)`],
+    ["git clone --bare https://example.test/repository.git target", () => `Clones https://example.test/repository.git into ${join(project, "target")} (creates its .git)`],
+  ] as const)("names the repository %s creates and keeps its write evidence", (command, reason) => {
+    const facts = inspectShellPermissionPaths(command, project);
+    expect(facts.unknownProtectedWrite).toBe(reason());
+    expect(facts.createsRepository).toBe(true);
+    expect(facts.paths.some((path) => path.effect === "write")).toBe(true);
+  });
+
+  it.each(["git init \"$d\"", "git -C \"$d\" init", "bash -c 'git init'", "sh -c 'git clone https://example.test/repository.git'",
+    "pwsh -Command 'git init'", "git clone --re x https://example.test/repository.git y"])("marks repository creation for %s even when its target is unresolved", (command) => {
+    const facts = inspectShellPermissionPaths(command, project);
+    expect(facts.createsRepository).toBe(true);
+    expect(facts.unknownProtectedWrite).toBeDefined();
   });
 
   it("keeps repository clone help outside mutation evidence", () => {

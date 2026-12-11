@@ -84,6 +84,7 @@ import {
   resolveHostShellWorkingDirectory,
 } from "../../permissions/host-shell-execution-permit.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
+import { SANDBOX_START_PENDING_SHELL_DENIAL } from "../../permissions/host-shell-execution-plan.js";
 import {
   __resetActiveSandboxCapabilityForTest,
   __resetSandboxRequestedAtBootForTest,
@@ -531,6 +532,75 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       } finally {
         gate.disposeAll();
         parse.mockRestore();
+      }
+    });
+  });
+
+  describe("while the container start check is pending", () => {
+    const publish = (mxc: Parameters<typeof windowsSubstrateFor>[0]["mxc"]) => setWindowsSandboxSubstrate(windowsSubstrateFor({
+      shellRequested: true, workerRequested: false, mxc, windowsBuild: null }, "proxy-only"), mxc.state === "available" ? mxcShellCapability() : undefined);
+    const policy = TOOL_TIMEOUT_POLICY as { windowsShellRouteSettleWaitMs: number };
+    const bound = policy.windowsShellRouteSettleWaitMs;
+    afterEach(() => { policy.windowsShellRouteSettleWaitMs = bound; });
+
+    const held = (mode: "strict" | "auto" | "allow") => {
+      partialWindowsSandbox();
+      publish({ state: "checking" });
+      const manager = new PermissionManager(join(testRoot, "permissions.json"));
+      manager.setMode(mode);
+      const tool = new PowerShellTool();
+      const execute = vi.spyOn(tool, "execute").mockResolvedValue({ output: "executed", isError: false });
+      const registry = new ToolRegistry();
+      registry.register(tool);
+      const { gate, send } = gateResolving("allow-once");
+      const events: string[] = [];
+      const run = (input: Record<string, unknown>, headless = false) => new ToolExecutor(registry, undefined, manager, undefined, gate).executeAll(
+        [{ id: "held", name: tool.name, input }],
+        { sessionId: "held-shell", executionCwd: testRoot, permissionContext: permissionContext(headless ? { headless: true } : {}), callbacks: {
+          onToolStart: () => events.push("start"),
+          onToolOutput: (_name, text) => events.push(`output:${text}`),
+          onToolEnd: () => events.push("end"),
+        } });
+      const cards = () => send.mock.calls.filter(([channel]) => channel === "ave:approval:request");
+      return { execute, gate, run, cards, events };
+    };
+
+    it.each(["strict", "auto", "allow"] as const)("holds a %s chat shell, shows that it waits, then runs it contained with no card", async (mode) => {
+      const h = held(mode);
+      try {
+        const pending = h.run({ command: "Get-Location" });
+        const waiting = `output:${t("shellExecution.sandboxStarting")}`;
+        await vi.waitFor(() => expect(h.events).toContain(waiting));
+        expect(h.execute).not.toHaveBeenCalled();
+        expect(h.cards()).toHaveLength(0);
+        publish({ state: "available" });
+        const [result] = await pending;
+        expect(result?.is_error === true, result?.content).toBe(false);
+        expect(h.cards()).toHaveLength(0);
+        expect(h.execute).toHaveBeenCalledOnce();
+        expect(h.execute.mock.calls[0]?.[1].hostShellExecutionPlan).toMatchObject({ sandboxed: true, substrate: "mxc" });
+        // The call's own start replaces the waiting row, so the notice does not outlive the hold.
+        expect(h.events.slice(h.events.indexOf(waiting) + 1)).toContain("start");
+      } finally {
+        h.gate.disposeAll();
+      }
+    });
+
+    it.each([
+      { origin: "chat", headless: false, input: { command: "Get-Location" } },
+      { origin: "headless", headless: true, input: { command: "Get-Location" } },
+      { origin: "chat explicit-host", headless: false, input: { command: "Get-Location", executionMode: "host", justification: "Needs the host" } },
+    ])("refuses a held $origin shell past the bound with the retry notice: no card, no spawn", async ({ headless, input }) => {
+      policy.windowsShellRouteSettleWaitMs = 50;
+      const h = held("allow");
+      try {
+        const [result] = await h.run(input, headless);
+        expect(result).toMatchObject({ is_error: true });
+        expect(result?.content).toContain(SANDBOX_START_PENDING_SHELL_DENIAL.reason);
+        expect(h.execute).not.toHaveBeenCalled();
+        expect(h.cards()).toHaveLength(0);
+      } finally {
+        h.gate.disposeAll();
       }
     });
   });

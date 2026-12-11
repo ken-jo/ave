@@ -15,7 +15,7 @@ import { createHostGit } from "../../work-board/workflow/host-git.js";
 import { bindStageWorkspace, unbindStageWorkspace } from "../../permissions/stage-workspace-binding.js";
 import type { PermissionManager } from "../../permissions/permission-manager.js";
 import { createRunScopeHooks } from "../../permissions/run-scope.js";
-import { getHostShellExecutionPlan, onSandboxStatusChanged } from "../../permissions/sandbox-capability.js";
+import { getHostShellExecutionPlan, waitForShellRouteSettled, onSandboxStatusChanged } from "../../permissions/sandbox-capability.js";
 import { getUnattendedPathReadRoots, protectedReadDenyMatcher } from "../../permissions/os-sandbox.js";
 import { proveUnattendedIsolation } from "../../permissions/unattended-isolation.js";
 import { policyHomeAnchors } from "../../shared/policy-home.js";
@@ -132,6 +132,8 @@ export function workflowEngineExtensions(store: WorkBoardStore, templates: Pick<
             ok: true,
             activate: () => activateUnattendedAdmission(runKey, stageId, { envelope, workspaceRoot }),
           };
+          // A pending container start check holds the proof (tree U3); past the bound its blocked plan proves nothing.
+          await waitForShellRouteSettled();
           let toolchainRoots: readonly string[] | undefined;
           const prove = () => {
             const plan = getHostShellExecutionPlan("default", "shell");

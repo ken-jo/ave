@@ -497,7 +497,7 @@ function createWindowsRuntimeRoot(host: MxcRuntimeHost): EstablishedRoot {
     let facts = windows.readFacts(root);
     // The single exception to "never a new descriptor": the exact older user-only shape gains SYSTEM, then is proved again.
     if (existing !== undefined && (isLegacyPrivateRoot(facts) || needsHomesReinherit(facts, existingHomesFacts(windows, root)))) {
-      windows.upgradeLegacyPrivateDirectory(root);
+      windows.upgradeLegacyPrivateDirectory(root, facts.elevated);
       facts = windows.readFacts(root);
     }
     failure = windowsRuntimeRootFailure(facts, root);
@@ -561,7 +561,7 @@ function requireWindowsRuntimeRoot(host: MxcRuntimeHost): string {
  *
  * On Windows it is `<local application data>\<app id>\mxc-runtime`: a real directory on an NTFS volume of this
  * machine, reached through no link or junction, created with a protected access control list that names this account
- * alone, and neither inside nor above the Ave home. It is host-only there too.
+ * and the system account, and neither inside nor above the Ave home. It is host-only there too.
  */
 export function establishMxcRuntimeRoot(host: MxcRuntimeHost = currentMxcRuntimeHost()): string {
   if (established.has(host.cacheHome)) return requireMxcRuntimeRoot(host);
@@ -731,8 +731,8 @@ export function requireMxcContainerStartRoot(host: MxcRuntimeHost = currentMxcRu
 
 /**
  * Sandbox start-up only: establish the runtime root by its proof and create `<runtime root>\homes`, beside `staging`,
- * where Windows sandbox HOMEs and their owner markers go. It inherits the root's access, so only this account reaches
- * it; a confined process is granted its own HOME inside it and nothing else, and the markers sit where no confined
+ * where Windows sandbox HOMEs and their owner markers go. It inherits the root's access, so only this account and the
+ * system account reach it; a confined process is granted its own HOME inside it and nothing else, and the markers sit where no confined
  * process is granted. POSIX container HOMEs live inside the individual run's staging directory.
  */
 export function establishMxcSandboxHomesParent(host: MxcRuntimeHost = currentMxcRuntimeHost()): string {

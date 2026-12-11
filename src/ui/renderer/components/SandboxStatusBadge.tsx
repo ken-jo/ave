@@ -40,7 +40,7 @@ export function SandboxStatusBadge({
 
   const containerUnavailable = capability?.containerShell?.state === "unavailable";
   const shellOff = plan !== undefined && !plan.sandboxed;
-  const shellBlocked = plan?.mode === "blocked";
+  const shellBlocked = plan?.mode === "blocked" && plan.fallbackReason !== "sandbox-start-pending";
   const shellChecking = shellOff && plan.requestedSandbox && capability?.windowsSubstrate?.mxc.state === "checking";
   if (!showAllStates && !statusQueryFailed && !containerUnavailable && !shellOff && !extensionWarning && !developerUnconfined) return null;
 
