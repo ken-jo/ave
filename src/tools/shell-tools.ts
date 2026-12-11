@@ -4907,8 +4907,8 @@ export function findPowerShellAstPathViolationInDecision(
       return null;
     }
     if (argument.kind !== "literal") {
-      // A write whose target is proven is refused as its literal form; only a truly unknown target takes the floor.
-      const target = effect === "write" ? knownPowerShellVariableTarget(argument.text, source) : null;
+      // An operand whose target is proven is refused as its literal form; only a truly unknown target takes the floor.
+      const target = knownPowerShellVariableTarget(argument.text, source);
       if (target !== null) {
         const violation = inspect({ kind: "literal", text: argument.text, value: target }, effect, literalPath, networkUrls);
         if (violation) return violation;
