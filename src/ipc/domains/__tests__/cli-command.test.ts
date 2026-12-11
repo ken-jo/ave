@@ -31,6 +31,8 @@ function fakeDeps(): CliCommandDeps {
         writes.push(`remove ${file}`);
         files.delete(file);
       },
+      isDirectory: () => true,
+      removeEmptyDir: () => {},
     },
     userPath: {
       read: () => ({ value: path, type: "REG_EXPAND_SZ" }),

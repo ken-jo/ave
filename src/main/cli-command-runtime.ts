@@ -1,6 +1,6 @@
 // The real dependencies of the `ave` command install. Built only when Settings asks; the registry binding is imported only here,
 // only on Windows, and only at that moment.
-import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, win32 } from "node:path";
 import type { CliCommandDeps, CliCommandFs } from "./cli-command-install.js";
@@ -8,7 +8,7 @@ import { writeUtf8FileAtomicSync } from "../lib/atomic-file.js";
 import type { UserPathRecordFile } from "./user-path.js";
 import { mainDir } from "./main-paths.js";
 
-const nodeFs: CliCommandFs = {
+export const nodeCliCommandFs: CliCommandFs = {
   readText(path) {
     try {
       return readFileSync(path, "utf8");
@@ -24,6 +24,12 @@ const nodeFs: CliCommandFs = {
   },
   remove(path) {
     rmSync(path, { force: true });
+  },
+  isDirectory(path) {
+    return statSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
+  },
+  removeEmptyDir(path) {
+    rmdirSync(path);
   },
 };
 
@@ -42,12 +48,12 @@ function pathRecordFile(): UserPathRecordFile | undefined {
   if (process.platform !== "win32" || !process.env.LOCALAPPDATA) return undefined;
   const path = win32.join(process.env.LOCALAPPDATA, "Ave", "cli-command-path.json");
   return {
-    readText: () => nodeFs.readText(path),
+    readText: () => nodeCliCommandFs.readText(path),
     writeText(text) {
       mkdirSync(dirname(path), { recursive: true });
       writeUtf8FileAtomicSync(path, text);
     },
-    remove: () => nodeFs.remove(path),
+    remove: () => nodeCliCommandFs.remove(path),
   };
 }
 
@@ -60,7 +66,7 @@ export async function desktopCliCommandDeps(): Promise<CliCommandDeps> {
     execPath: process.execPath,
     cliEntryPath: join(mainDir, "ave-cli.js"),
     shimDir: shimDir(),
-    fs: nodeFs,
+    fs: nodeCliCommandFs,
     userPath,
     pathRecord: pathRecordFile(),
     expand: expandEnvironment,
