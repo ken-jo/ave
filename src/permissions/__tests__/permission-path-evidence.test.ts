@@ -240,6 +240,18 @@ describe("permission path facts", () => {
     expect(inspectShellPermissionPaths("mkdir ordinary", project).paths.some((path) => path.deleteIntent)).toBe(false);
   });
 
+  it("binds every element of a PowerShell comma list to its operand", () => {
+    const removed = inspectPowerShellPermissionPaths("Remove-Item 'a', '.git'", project);
+    expect(removed.paths.some((path) => path.protectedControl === ".git" && path.deleteIntent)).toBe(true);
+    const whole = inspectPowerShellPermissionPaths("Remove-Item -Path a,.", project);
+    expect(whole.paths.some((path) => path.deleteIntent && criticalDeleteTargetFor(path, [project]) !== undefined)).toBe(true);
+    const created = inspectPowerShellPermissionPaths(String.raw`New-Item -ItemType Directory '이미지', '..\outside'`, project);
+    expect(created.paths.map((path) => path.projectEscape)).toEqual([false, true]);
+    const dynamic = inspectPowerShellPermissionPaths("Remove-Item 'a', $b", project);
+    expect(dynamic.unproven).toBe(true);
+    expect(dynamic.unknownProtectedWrite).toBeDefined();
+  });
+
   it("reports secret reads and protected endpoints from parsed shell bindings", () => {
     const copied = inspectShellPermissionPaths("cp .env ordinary", project);
     expect(copied.paths.find((path) => path.secret !== null)?.effect).toBe("read");

@@ -823,7 +823,8 @@ function permissionArgumentBinding(token: PsToken | undefined, environment: Read
 
 function filesystemArgumentBindings(stage: StaticStage, environment: Readonly<Record<string, string | undefined>>): {
   named: Map<string, FilesystemArgumentBinding[]>;
-  positional: FilesystemArgumentBinding[];
+  /** One slot per positional operand; a comma list fills one slot with every element. */
+  positional: FilesystemArgumentBinding[][];
   unproven: boolean;
   ambiguous: boolean;
   splat: boolean;
@@ -834,17 +835,32 @@ function filesystemArgumentBindings(stage: StaticStage, environment: Readonly<Re
     switch: specification.endsWith("?"),
   }));
   const named = new Map<string, FilesystemArgumentBinding[]>();
-  const positional: FilesystemArgumentBinding[] = [];
+  const positional: FilesystemArgumentBinding[][] = [];
   let unproven = false, ambiguous = false, splat = false;
   const bind = (index: number) => permissionArgumentBinding(stage.command.tokens[index], environment);
-  for (let index = 1; index < stage.visible.length; index += 1) {
+  const isComma = (index: number) => { const token = stage.command.tokens[index]; return token?.kind === "word" && !token.quoted && token.raw === ","; };
+  // An argument followed by commas is one array operand: every element binds to the same slot.
+  const listFrom = (first: FilesystemArgumentBinding | undefined): FilesystemArgumentBinding[] => {
+    const list = first ? [first] : [];
+    while (isComma(index + 1)) {
+      index += 2;
+      const element = index < stage.visible.length ? bind(index) : undefined;
+      if (element === undefined) { unproven = true; break; }
+      unproven ||= element.dynamic;
+      list.push(element);
+    }
+    return list;
+  };
+  let index = 1;
+  for (; index < stage.visible.length; index += 1) {
     const token = stage.command.tokens[index];
     splat ||= token?.kind === "word" && !token.quoted && /^@[A-Za-z_][A-Za-z0-9_]*$/.test(token.raw);
     const value = stage.visible[index];
-    if (value === undefined) { unproven = true; const binding = bind(index); if (binding) positional.push(binding); continue; }
+    if (value === undefined) { unproven = true; const list = listFrom(bind(index)); if (list.length) positional.push(list); continue; }
     const option = optionName(value);
     if (!option.startsWith("-") || /^["']/.test(stage.raw[index] ?? "")) {
-      const binding = bind(index); if (binding) { positional.push(binding); unproven ||= binding.dynamic; }
+      const binding = bind(index); if (binding) unproven ||= binding.dynamic;
+      const list = listFrom(binding); if (list.length) positional.push(list);
       continue;
     }
     const spelling = option.slice(1).split(":", 1)[0]!;
@@ -856,7 +872,7 @@ function filesystemArgumentBindings(stage: StaticStage, environment: Readonly<Re
     if (matches.length !== 1) {
       unproven = true;
       ambiguous = true;
-      if (colon >= 0 && colon + 1 < value.length) positional.push({ value: value.slice(colon + 1), dynamic: true });
+      if (colon >= 0 && colon + 1 < value.length) positional.push([{ value: value.slice(colon + 1), dynamic: true }]);
       continue;
     }
     const parameter = matches[0]!;
@@ -867,7 +883,7 @@ function filesystemArgumentBindings(stage: StaticStage, environment: Readonly<Re
     if (argument === undefined) { unproven = true; continue; }
     unproven ||= argument.dynamic;
     const values = named.get(parameter.name) ?? [];
-    values.push(argument);
+    values.push(...listFrom(argument));
     named.set(parameter.name, values);
   }
   return { named, positional, unproven, ambiguous, splat };
@@ -1534,14 +1550,15 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
         { parameters: ["path", "literalpath"], effect: sourceEffect },
         { parameters: stage.name === "expand-archive" ? ["destinationpath"] : ["destination"], effect: "write" as const },
       ].filter(slot => !slot.parameters.some(name => bindings.named.has(name)));
-      for (const [index, binding] of values.slice(0, slots.length).entries()) add(binding, slots[index]!.effect);
+      for (const [index, list] of values.slice(0, slots.length).entries()) for (const binding of list) add(binding, slots[index]!.effect);
     } else {
       const count = ["move-item", "rename-item"].includes(stage.name!) ? 2 : 1;
       const candidates = bindings.ambiguous ? values : values.slice(0, count);
-      for (const [index, binding] of candidates.entries()) add(binding, index === 0 ? sourceEffect : effect, stage.name === "remove-item");
+      for (const [index, list] of candidates.entries()) for (const binding of list) add(binding, index === 0 ? sourceEffect : effect, stage.name === "remove-item");
     }
     if (effects.includes("cwd-write")) {
-      const target = bindings.named.get("path")?.[0] ?? bindings.named.get("literalpath")?.[0] ?? bindings.positional[0];
+      const slot = bindings.positional[0];
+      const target = bindings.named.get("path")?.[0] ?? bindings.named.get("literalpath")?.[0] ?? (slot?.length === 1 ? slot[0] : undefined);
       if (!inspectHostFiles) {
         currentDirectory = null;
         unproven = true;
