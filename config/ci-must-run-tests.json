@@ -17,6 +17,7 @@
       "src/tools/__tests__/mxc-missing-deny-launch.integration.test.ts",
       "src/tools/__tests__/mxc-home-deny-targets.test.ts",
       "src/tools/__tests__/powershell-windows-pure-members.test.ts",
+      "src/tools/__tests__/mxc-utf8-output.integration.test.ts",
       "src/tools/__tests__/bash-sandbox-home-integration.test.ts",
       "src/tools/__tests__/session-read-shell.test.ts",
       "src/tools/__tests__/xlsx-edit-sandbox.integration.test.ts",
