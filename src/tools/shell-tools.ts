@@ -4629,6 +4629,31 @@ const POWERSHELL_BUILTIN_MODULES = new Set([
   "psreadline",
 ]);
 
+const POWERSHELL_SWITCH_PARAMETERS = new Set(["force", "recurse", "confirm", "whatif", "passthru", "verbose", "debug", "container",
+  "nonewline", "append", "noclobber", "usetransaction", "asbytestream"]);
+
+// The target is -Path or -LiteralPath (any unambiguous prefix or alias, colon form included) or the first positional
+// operand. Every other parameter that is not a switch consumes the next operand as its value.
+function hasPowerShellTargetOperand(args: PowerShellAstSummary["commands"][number]["arguments"]): boolean {
+  let pending: "path" | "value" | undefined;
+  for (const argument of args.slice(1)) {
+    if (argument.kind !== "parameter") {
+      if (pending !== "value") return true;
+      pending = undefined;
+      continue;
+    }
+    const name = argument.name.toLowerCase();
+    const target = ["pspath", "lp", "literalpath"].includes(name) || (name.length >= 3 && ("path".startsWith(name) || "literalpath".startsWith(name)));
+    if (argument.argument !== undefined) {
+      if (target) return true;
+      pending = undefined;
+    } else {
+      pending = target ? "path" : POWERSHELL_SWITCH_PARAMETERS.has(name) ? undefined : "value";
+    }
+  }
+  return false;
+}
+
 function effectPowerShellCommandName(name: string): string {
   const lowered = name.trim().toLowerCase();
   const separator = lowered.indexOf("\\");
@@ -4705,14 +4730,12 @@ function findPowerShellAstPathViolationInDecision(
     }
     const effect = ["get-content", "get-childitem", "get-item", "get-itemproperty", "test-path"].includes(name) ? "read" : "write";
     let positional = 0;
-    let pathOperand = false;
     for (let index = 1; index < command.arguments.length; index += 1) {
       const argument = command.arguments[index]!;
       if (argument.kind === "parameter" && argument.name.toLowerCase() === "literalpath" && FILESYSTEM_COMMANDS.has(name)) {
         const target = argument.argument ?? command.arguments[++index];
         if (!target || target.kind === "parameter") return { kind: "dynamic-path", reason: "PowerShell literal path argument is missing", candidate: argument.text };
         const violation = inspect(target, effect, true); if (violation) return violation;
-        pathOperand = true;
         continue;
       }
       if (argument.kind === "parameter" && ["value", "encoding", "itemtype", "type", "filter", "include", "exclude"].includes(argument.name.toLowerCase()) && FILESYSTEM_COMMANDS.has(name)) {
@@ -4724,10 +4747,9 @@ function findPowerShellAstPathViolationInDecision(
         if (["set-content", "add-content", "set-item", "set-itemproperty"].includes(name) && positional > 1) continue;
       }
       const violation = inspect(argument, index === 1 && runtimeReads.length > 0 ? "read" : effect, false, !FILESYSTEM_COMMANDS.has(name)); if (violation) return violation;
-      if (argument.kind !== "parameter" || argument.argument !== undefined) pathOperand = true;
     }
     // A write cmdlet with no path operand takes its target from the pipeline.
-    if (effect === "write" && FILESYSTEM_COMMANDS.has(name) && !pathOperand) {
+    if (effect === "write" && FILESYSTEM_COMMANDS.has(name) && !hasPowerShellTargetOperand(command.arguments)) {
       return { kind: "dynamic-path", reason: "PowerShell pipeline path is unresolved", candidate: command.text };
     }
   }

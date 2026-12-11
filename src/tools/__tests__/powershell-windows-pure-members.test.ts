@@ -114,6 +114,14 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
     `Import-Csv paths.csv | Remove-Item`,
     `$x | Set-Content`,
     `Get-ChildItem | Clear-Content`,
+    `Get-Content list.txt | Remove-Item -ErrorAction SilentlyContinue`,
+    `Get-Content list.txt | Remove-Item -ErrorAction:SilentlyContinue`,
+    `Get-Content list.txt | Remove-Item -Confirm:$false`,
+    `Get-Content list.txt | Remove-Item -Force:$true`,
+    `Get-Content list.txt | Rename-Item -NewName x`,
+    `Get-Content list.txt | Move-Item -Destination .\\in`,
+    `Get-Content list.txt | Copy-Item -Destination .\\in`,
+    `Get-Content list.txt | Set-ItemProperty -Name IsReadOnly -Value $true`,
   ])("refuses the pipeline-bound write %s", (command) => {
     expect(violation(command)).toMatchObject({ kind: "dynamic-path", reason: "PowerShell pipeline path is unresolved" });
   });
@@ -177,6 +185,8 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
 
   it.each([
     `Get-Content list.txt | Set-Content -Path out.txt`,
+    `Get-Content list.txt | Set-Content -Path:out.txt -ErrorAction SilentlyContinue`,
+    String.raw`Remove-Item -Force -ErrorAction SilentlyContinue .\old.txt`,
     String.raw`Remove-Item .\old.txt`,
   ])("admits the write with an explicit path %s", (command) => {
     expect(violation(command)).toBeNull();
