@@ -915,7 +915,7 @@ describe("ensureAveHomePrivate", () => {
     // SetSecurityInfo marks the DACL auto-inherited (AI). The managed reader may list SY first, and the built-in
     // Administrator renders as the LA alias.
     const access = sddl(dir, "Access");
-    const user = token.currentUserSid.endsWith("-500") ? ["LA", token.currentUserSid] : [token.currentUserSid];
+    const sid = token.currentUserSid ?? ""; const user = sid.endsWith("-500") ? ["LA", sid] : [sid];
     const aces = /^D:PAI\(A;OICI;FA;;;([^;)]+)\)\(A;OICI;FA;;;([^;)]+)\)$/.exec(access)?.slice(1) ?? [];
     expect(aces.filter((sid) => sid === "SY")).toHaveLength(1);
     expect(aces.filter((sid) => sid !== "SY").map((sid) => user.includes(sid))).toEqual([true]);
