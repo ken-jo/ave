@@ -237,20 +237,24 @@ public static class HomeDirectoryDacl {
   }
   // The one exception to proving the container runtime root as it is: a root of the exact older private shape (protected,
   // owned by the user, the user's inheritable full control alone) gains SYSTEM's entry, and its sandbox HOME parent
-  // re-inherits it. Any other shape is left for the caller's proof to refuse.
+  // re-inherits it. A root that already has both entries only re-inherits "homes", so an upgrade stopped between the two
+  // steps is finished on the next start. Any other shape is left for the caller's proof to refuse.
   public static string UpgradeLegacyRoot(string path, SecurityIdentifier user, bool elevated) {
     using (var handle = OpenHome(path, user, false)) {
       var raw = new RawSecurityDescriptor(ReadDescriptor(handle), 0);
       var dacl = raw.DiscretionaryAcl;
-      var only = dacl != null && dacl.Count == 1 ? dacl[0] as CommonAce : null;
-      if ((raw.ControlFlags & ControlFlags.DiscretionaryAclProtected) == 0 || raw.Owner == null || raw.Owner.Value != user.Value || only == null ||
-        only.AceQualifier != AceQualifier.AccessAllowed || only.IsCallback || only.SecurityIdentifier.Value != user.Value ||
-        only.AccessMask != ${WINDOWS_FILE_ALL_ACCESS} || only.AceFlags != (AceFlags.ObjectInherit | AceFlags.ContainerInherit)) return "unchanged";
-      AddSystem(handle, user, elevated);
+      if ((raw.ControlFlags & ControlFlags.DiscretionaryAclProtected) == 0 || raw.Owner == null || raw.Owner.Value != user.Value ||
+        dacl == null || dacl.Count < 1 || dacl.Count > 2 || !PrivateGrant(dacl[0], user) || (dacl.Count == 2 && !PrivateGrant(dacl[1], SystemSid))) return "unchanged";
+      if (dacl.Count == 1) AddSystem(handle, user, elevated);
       var homes = ReinheritChild(handle, "homes", user);
       if (homes == "left" || homes == "unavailable") throw new InvalidOperationException("Sandbox HOME parent inheritance could not be reset: " + homes);
       return "upgraded";
     }
+  }
+  private static bool PrivateGrant(GenericAce ace, SecurityIdentifier sid) {
+    var common = ace as CommonAce;
+    return common != null && common.AceQualifier == AceQualifier.AccessAllowed && !common.IsCallback && common.SecurityIdentifier.Value == sid.Value &&
+      common.AccessMask == ${WINDOWS_FILE_ALL_ACCESS} && common.AceFlags == (AceFlags.ObjectInherit | AceFlags.ContainerInherit);
   }
   private static byte[] Descriptor(SecurityIdentifier user) {
     var security = new RawSecurityDescriptor("O:" + user.Value + PrivateDacl(user));

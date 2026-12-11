@@ -1145,7 +1145,8 @@ export function createAveHomeIfAbsent(home = aveHome(), runtime: AveHomeCreateRu
   return "created";
 }
 
-/** Gives a private directory of the older user-only shape SYSTEM's entry and re-inherits its "homes" child; any other shape is left. */
+/** Gives a private directory of the older user-only shape SYSTEM's entry and re-inherits its "homes" child (only the latter when
+ * it already has both entries); any other shape is left. */
 export function upgradeLegacyPrivateDirectory(path: string): "upgraded" | "unchanged" {
   const script = `$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue';
     $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent();

@@ -12,10 +12,11 @@ import { renameDirectorySyncOnce } from "../lib/transient-fs-lock-retry.js";
 import { parseProcStat } from "../lib/proc-stat.js";
 import { aveHome } from "../shared/ave-home.js";
 import { AVE_HOME_ISOLATION_GUARD_ACTIVE } from "../shared/ave-home-test-guard.js";
+import type { WindowsDaclFacts } from "../shared/windows-path-facts.js";
 import { MxcProcessContractError } from "./mxc-extension-errors.js";
 import { assertMxcHolderStaging } from "./mxc-filesystem-ownership.js";
 import {
-  isLegacyPrivateRoot, isWindowsDrivePath, WINDOWS_RUNTIME_HOST, windowsLocalAppData, windowsRuntimeRootFailure, windowsRuntimeRootMoved, type MxcWindowsRuntimeHost,
+  isLegacyPrivateRoot, isWindowsDrivePath, needsHomesReinherit, WINDOWS_RUNTIME_HOST, windowsLocalAppData, windowsRuntimeRootFailure, windowsRuntimeRootMoved, type MxcWindowsRuntimeHost,
 } from "./mxc-runtime-root-windows.js";
 
 const log = createLogger("mxc-runtime-root");
@@ -646,6 +647,12 @@ function ensureWindowsDirectory(path: string, what: string): string {
   return path;
 }
 
+/** The existing `homes` child's facts, or undefined when it is absent or not a plain directory (its own proof refuses that). */
+function existingHomesFacts(windows: MxcWindowsRuntimeHost, root: string): WindowsDaclFacts | undefined {
+  const homes = winPath.join(root, "homes");
+  const entry = lstatSync(homes, { throwIfNoEntry: false });
+  return entry?.isDirectory() === true && !entry.isSymbolicLink() ? windows.readFacts(homes) : undefined;
+}
 function createWindowsRuntimeRoot(host: MxcRuntimeHost): EstablishedRoot {
   const windows = windowsRuntimeHost(host);
   const planned = plannedWindowsRuntimeRoot(host);
@@ -677,7 +684,7 @@ function createWindowsRuntimeRoot(host: MxcRuntimeHost): EstablishedRoot {
   try {
     let facts = windows.readFacts(root);
     // The single exception to "never a new descriptor": the exact older user-only shape gains SYSTEM, then is proved again.
-    if (existing !== undefined && isLegacyPrivateRoot(facts)) {
+    if (existing !== undefined && (isLegacyPrivateRoot(facts) || needsHomesReinherit(facts, existingHomesFacts(windows, root)))) {
       windows.upgradeLegacyPrivateDirectory(root);
       facts = windows.readFacts(root);
     }
