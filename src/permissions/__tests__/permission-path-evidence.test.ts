@@ -252,6 +252,20 @@ describe("permission path facts", () => {
     expect(dynamic.unknownProtectedWrite).toBeDefined();
   });
 
+  it("keeps a PowerShell comma list bound across the line breaks after its commas", () => {
+    for (const command of ["Remove-Item 'a',\n'.git'", "Remove-Item 'a',\r\n\r\n'.git'", "Remove-Item -Path 'a',\n'.git' -Recurse",
+      "Remove-Item a, # note\n.git"]) {
+      const removed = inspectPowerShellPermissionPaths(command, project);
+      expect(removed.paths.filter((path) => path.protectedControl === ".git" && path.deleteIntent), JSON.stringify(command)).toHaveLength(1);
+      expect(removed.paths.filter((path) => path.deleteIntent), JSON.stringify(command)).toHaveLength(2);
+      expect(removed.paths, JSON.stringify(command)).toHaveLength(2);
+    }
+    const written = inspectPowerShellPermissionPaths("Set-Content 'a',\n'.git\\config' 'x'", project);
+    expect(written.paths.filter((path) => path.protectedControl === ".git").map((path) => path.effect)).toEqual(["write"]);
+    const copied = inspectPowerShellPermissionPaths("Copy-Item 'x' 'a',\n'.git\\hooks'", project);
+    expect(copied.paths.filter((path) => path.protectedControl === ".git").map((path) => path.effect)).toEqual(["write"]);
+  });
+
   it("reports secret reads and protected endpoints from parsed shell bindings", () => {
     const copied = inspectShellPermissionPaths("cp .env ordinary", project);
     expect(copied.paths.find((path) => path.secret !== null)?.effect).toBe("read");

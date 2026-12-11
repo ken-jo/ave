@@ -219,6 +219,8 @@ class Lexer {
       if (char === " " || char === "\t") { this.index += 1; continue; }
       if (char === ",") { pushToken(word(",", ",", false, [])); this.index += 1; continue; }
       if (char === "`" && (next === "\n" || next === "\r")) { this.index += next === "\r" && src[this.index + 2] === "\n" ? 3 : 2; continue; }
+      // A comma continues its list across line breaks.
+      if ((char === "\n" || char === "\r") && tokens.at(-1)?.raw === "," && tokens.at(-1)?.quoted === false) { this.index += 1; continue; }
       if (char === "\n" || char === "\r" || char === ";") {
         endPipeline();
         this.index += 1;

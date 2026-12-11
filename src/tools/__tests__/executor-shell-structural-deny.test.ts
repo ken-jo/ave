@@ -216,6 +216,25 @@ describe.runIf(process.platform === "win32")("Windows PowerShell host preflight 
     for (const choice of viaVariable.cards[0]?.choices ?? []) expect(asLiteral.cards[0]?.choices ?? [choice]).toContain(choice);
   });
 
+  it.each([
+    ["Remove-Item 'a',\n'.git'", "Remove-Item", [literal("Remove-Item")]],
+    ["Remove-Item -Path 'a',\r\n'.git'", "Remove-Item", [literal("Remove-Item"), { kind: "parameter" as const, text: "-Path", name: "Path" }]],
+    ["Set-Content 'a',\n'.git\\config' 'x'", "Set-Content", [literal("Set-Content")]],
+    ["Copy-Item 'x' 'a',\n'.git\\hooks'", "Copy-Item", [literal("Copy-Item"), literal("x")]],
+  ] as const)("asks the protected card for a comma list continued on the next line: %j", async (command, name, head) => {
+    const elements = command.includes("hooks") ? ["a", ".git\\hooks"] : command.includes("config") ? ["a", ".git\\config"] : ["a", ".git"];
+    const list = { kind: "dynamic" as const, text: command.slice(command.indexOf("'a'")).replace(/ 'x'$/u, ""), elements };
+    parsedAs({ errors: [], redirections: [], unsupported: [], members: [], commands: [{ name, text: command,
+      arguments: [...head, list, ...(name === "Set-Content" ? [literal("x")] : [])] }] });
+    const execute = vi.fn();
+    const approvals = cardGate("deny-once");
+    await run(manager([{ pattern: "powershell", action: "allow" }]), approvals.gate, execute, command);
+    expect(execute).not.toHaveBeenCalled();
+    expect(approvals.cards()).toHaveLength(1);
+    expect(approvals.cards()[0]?.reason).toContain(".git");
+    expect(approvals.cards()[0]?.allowedChoices).toEqual(["allow-once", "deny-once"]);
+  });
+
   it("refuses a write to a home-rooted variable path before any card", async () => {
     parsedAs({ errors: [], redirections: [], unsupported: [], members: [], commands: [{ name: "Set-Content", text: 'Set-Content "$HOME/out.txt" x',
       arguments: [literal("Set-Content"), { kind: "dynamic", text: '"$HOME/out.txt"' }, literal("x")] }] });
