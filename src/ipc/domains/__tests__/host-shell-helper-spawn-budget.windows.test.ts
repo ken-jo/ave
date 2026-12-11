@@ -27,6 +27,7 @@ import { pinWindowsPaths } from "../../../shared/windows-path-facts.js";
 import { ToolExecutor } from "../../../tools/executor.js";
 import * as pathExtraction from "../../../tools/pipeline/path-extraction.js";
 import { ToolRegistry } from "../../../tools/registry.js";
+import * as shellTools from "../../../tools/shell-tools.js";
 import { BashTool, PowerShellTool } from "../../../tools/shell-tools.js";
 import { userPermissionContext } from "../../../tools/__tests__/tool-context-fixture.js";
 
@@ -88,6 +89,8 @@ function trackAdmissionDecisions(): void {
   vi.spyOn(pendingAnswers, "personAnswerStands").mockImplementation(trackDecision("pending-answer permission recheck", personAnswerStands));
   vi.spyOn(shellPermits, "mintHostShellExecutionPermit").mockImplementation(trackDecision("permit mint", mintHostShellExecutionPermit));
   vi.spyOn(shellPermits, "consumeHostShellExecutionPermitForSpawn").mockImplementation(trackDecision("permit consumption", consumeHostShellExecutionPermitForSpawn));
+  // The pre-card PowerShell parse starts its own contained parser; its cost is that launch's, not admission's.
+  vi.spyOn(shellTools, "parsePowerShellAstBeforeCard").mockResolvedValue(undefined);
 }
 
 afterEach(async () => {
