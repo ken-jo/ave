@@ -1,7 +1,7 @@
 /** Labels must preserve visible resource distinctions and stored order; write hostile characters as explicit escapes. */
 import { describe, expect, it } from "vitest";
 import {
-  displaySafeLabel, hasControlChars, hasHiddenCharacters, hasInvisibleOrReorderingChars, hasNonWhitespaceControlChars, revealHiddenCharacters,
+  displaySafeLabel, hasControlChars, hasHiddenCharacters, hasInvisibleOrReorderingChars, hasNonWhitespaceControlChars, revealHiddenCharacters, displayUrl, displayUrlSummary,
 } from "../display-safe-text.js";
 
 const cp = (value: number) => String.fromCodePoint(value);
@@ -141,5 +141,84 @@ describe("revealHiddenCharacters", () => {
     const value = "/Users/me/보고서 최종/notes v2.md";
     expect(revealHiddenCharacters(value, { lineBreaks: true })).toBe(value);
     expect(hasHiddenCharacters(value)).toBe(false);
+  });
+});
+
+describe("displayUrl", () => {
+  // Chromium url_formatter + base/strings/escape.cc: the host is the parser's, user info is omitted, and only path, query and
+  // fragment are decoded, never into a character that could pass for another address or hide.
+  it("decodes percent-encoded text but keeps encoded reserved characters", () => {
+    expect(displayUrl("https://ko.wikipedia.org/wiki/%EC%84%B8%EC%A2%85%2Fa?q=%26b")).toBe("https://ko.wikipedia.org/wiki/세종%2Fa?q=%26b");
+    expect(displayUrl("https://example.com/%41%7E?x=%3D#%EC%84%B8")).toBe("https://example.com/A~?x=%3D#세");
+  });
+  it("keeps an internationalized host in punycode", () => {
+    expect(displayUrl("https://exаmple.com/")).toBe("https://xn--exmple-4nf.com/");
+  });
+  it("omits user info so another host cannot appear first", () => {
+    expect(displayUrl("https://google.com%EF%BC%8Fsecure@evil.example/")).toBe("https://evil.example/");
+    expect(displayUrl("https://u:p@example.com:8443/%41")).toBe("https://example.com:8443/A");
+  });
+  it.each([
+    ["U+FF0F fullwidth solidus", "%EF%BC%8F"],
+    ["U+3164 hangul filler", "%E3%85%A4"],
+    ["U+034F combining grapheme joiner", "%CD%8F"],
+    ["U+FE0F variation selector", "%EF%B8%8F"],
+    ["U+180B Mongolian variation selector", "%E1%A0%8B"],
+    ["U+1F512 lock", "%F0%9F%94%92"],
+    ["U+1F50F lock with ink pen", "%F0%9F%94%8F"],
+    ["U+202E right-to-left override", "%E2%80%AE"],
+    ["U+200B zero width space", "%E2%80%8B"],
+    ["U+00A0 no-break space", "%C2%A0"],
+    ["U+3000 ideographic space", "%E3%80%80"],
+    ["space", "%20"],
+    ["U+2215 division slash", "%E2%88%95"],
+    ["U+2800 braille blank", "%E2%A0%80"],
+    ["U+1D159 musical null notehead", "%F0%9D%85%99"],
+    ["U+0338 combining long solidus overlay", "%CC%B8"],
+    ["U+3002 ideographic full stop", "%E3%80%82"],
+  ])("never unescapes %s", (_name, escaped) => {
+    for (const url of [`https://a.example/x${escaped}y`, `https://a.example/?q=${escaped}`, `https://a.example/#${escaped}`]) {
+      expect(displayUrl(url)).toBe(url);
+    }
+  });
+  it("keeps escaped a raw character the parser encoded", () => {
+    expect(displayUrl(`https://a.example/${String.fromCodePoint(0x1f512)}x`)).toBe("https://a.example/%F0%9F%94%92x");
+  });
+  it("keeps malformed escapes and invalid UTF-8 as written", () => {
+    expect(displayUrl("https://example.com/%E0%A4%A")).toBe("https://example.com/%E0%A4%A");
+    expect(displayUrl("https://example.com/%FF%C0%80")).toBe("https://example.com/%FF%C0%80");
+  });
+  it("keeps the whole query and fragment", () => {
+    const url = `https://api.example.com/v1/x?${"k=v&".repeat(20)}#frag`;
+    expect(displayUrl(url)).toBe(url);
+  });
+  it("shows an unparseable value as given, hidden characters spelled out", () => {
+    expect(displayUrl("not a url")).toBe("not a url");
+    expect(displayUrl(`bad ${String.fromCodePoint(0x202e)}url`)).toBe("bad ⟨U+202E⟩url");
+  });
+  it("formats other schemes the same way", () => {
+    expect(displayUrl("file:///tmp/%EC%84%B8%20x")).toBe("file:///tmp/세%20x");
+    expect(displayUrl("mailto:a@b.example")).toBe("mailto:a@b.example");
+  });
+});
+
+describe("displayUrlSummary", () => {
+  it("shortens a long query or fragment to host and path", () => {
+    expect(displayUrlSummary(`https://api.example.com/v1/x?${"k=v&".repeat(20)}`)).toBe("api.example.com/v1/x?…");
+    expect(displayUrlSummary(`https://api.example.com/v1/x#${"f".repeat(60)}`)).toBe("api.example.com/v1/x#…");
+    expect(displayUrlSummary("https://api.example.com/v1/x?a=1")).toBe("https://api.example.com/v1/x?a=1");
+  });
+  it("shows every scheme but https, and shortens only web addresses", () => {
+    const query = `?${"k=v&".repeat(20)}`;
+    expect(displayUrlSummary(`http://api.example.com/v1/x${query}`)).toBe("http://api.example.com/v1/x?…");
+    expect(displayUrlSummary(`https://api.example.com/v1/x${query}`)).toBe("api.example.com/v1/x?…");
+    expect(displayUrlSummary(`file:///etc/hosts${query}`)).toBe(`file:///etc/hosts${query}`);
+    const script = `javascript:alert(1)//${"x".repeat(60)}?${"a".repeat(60)}`;
+    expect(displayUrlSummary(script)).toBe(script);
+    expect(displayUrlSummary(script).startsWith("javascript:")).toBe(true);
+  });
+  it("keeps the same safety as the full form", () => {
+    expect(displayUrlSummary("https://google.com%EF%BC%8Fsecure@evil.example/")).toBe("https://evil.example/");
+    expect(displayUrlSummary("https://a.example/%F0%9F%94%92")).toBe("https://a.example/%F0%9F%94%92");
   });
 });

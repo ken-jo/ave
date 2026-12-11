@@ -55,7 +55,7 @@ describe("ToolApprovalContent allowed choices", () => {
       }),
     };
     renderApproval(request, onDecide);
-    expect(screen.getByTestId("allow-always-exact-scope")).toHaveTextContent("/workspace/project");
+    expect(screen.getByTestId("allow-always-exact-scope")).toHaveTextContent("'project' 폴더");
     // The lasting exact approval is the project one, selected from the allow dropdown.
     selectDecision("allow-project");
     const always = screen.getByTestId(TEST_IDS.allowSessionButton);
@@ -81,7 +81,7 @@ describe("ToolApprovalContent allowed choices", () => {
     renderApproval(makeOneShotPluginRequest(), onDecide);
 
     expect(screen.getByTestId(TEST_IDS.denyButton)).toHaveTextContent("거부");
-    expect(screen.getByTestId(TEST_IDS.allowSessionButton)).toHaveTextContent("이번 세션 동안 허용");
+    expect(screen.getByTestId(TEST_IDS.allowSessionButton)).toHaveTextContent("이번 대화 동안 허용");
     expect(screen.getByTestId(TEST_IDS.allowSessionButton)).toBeDisabled();
 
     const approve = screen.getByTestId(TEST_IDS.approveButton);

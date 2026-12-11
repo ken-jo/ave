@@ -146,7 +146,7 @@ test.describe("Sandbox approval flow", () => {
     await expect(dock).toBeVisible();
     await expect(dock.getByTestId("tool-approval-host-execution")).toContainText(t("shellExecution.hostWarning"));
     await expect(dock.getByTestId("tool-approval-execution-cwd")).toContainText("/workspace/project");
-    await expect(dock.getByTestId("tool-approval-shell-environment")).toContainText(t("shellExecution.hostHome"));
+    await expect(dock.getByTestId("tool-approval-shell-facts")).toContainText(t("shellExecution.hostHome"));
     await expect(dock.getByTestId(TEST_IDS.approvalReviewDetails)).toHaveAttribute("open", "");
     await expect(dock.getByTestId("tool-approval-input")).toHaveText(command);
     await expect(dock.getByTestId(TEST_IDS.allowSessionButton)).toBeDisabled();

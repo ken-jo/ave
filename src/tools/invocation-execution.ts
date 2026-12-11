@@ -6,17 +6,17 @@ import { unattendedApprovalDenial } from "../shared/turn-extension-policy.js";
 import { appendToolInvocationAudit, trackDetachedToolInvocation } from "./invocation-ledger.js";
 import { isHostExitAbort } from "../shared/host-exit-abort.js";
 import type { ToolAuditTerminationReason } from "./executor-contract.js";
-import { HEADLESS_HOST_RULE_REASON_CODE, HEADLESS_HOST_RULE_REQUIRED_CODE, RULE_ASK_NO_APPROVER_CODE } from "../permissions/decision-pipeline.js";
+import { HEADLESS_HOST_RULE_REASON_CODE, HEADLESS_HOST_RULE_REQUIRED_CODE, permissionFloorCode, RULE_ASK_NO_APPROVER_CODE } from "../permissions/decision-pipeline.js";
 import { type AnswerEpochs, answerEpochsOf, onlyMemoryRulesChangedSince, bindPendingAnswerRequest, openPendingAnswerCard, pendingQuestionStillAsked, personAnswerStands, saveStandingAnswerRule, standingAnswerFor, toolUseAction, type StandingAnswer, type StandingAnswerUse } from "../permissions/pending-answer-policy.js";
 import { dispatchReviewerForInteractiveAuto } from "./pipeline/reviewer-dispatch.js";
 import { userOwnedSurfaceCardFacts, resolveUserOwnedSurfaceApproval } from "./pipeline/user-owned-surface.js";
 import { EXACT_HOST_RULE_REASON_CODE, GIT_BASH_HOST_RULE_REASON_CODE, IN_PROJECT_READ_ONLY_REASON_CODE, NO_APPROVER_MESSAGE, offersFloorSessionAllow, SHELL_CONVERSATION_REASON_CODE, VERIFIED_HOST_READ_REASON_CODE } from "../permissions/decision-pipeline.js";
 import { checkReplayRootBinding, type ReplayRootBinding } from "../permissions/reviewer/replay-root-binding.js";
 import { attachSandboxBlock, sandboxBlockForResult, type SandboxBlock } from "../shared/sandbox-block.js";
-import { admitApprovalAnswer, ApprovalReceiptError, answeredApprovalProvenance, answeredRecordForAction, approvalReasonFields, approvalRequestTarget, HOST_PROVENANCE, isHostApprovalCancelledDecision, isHostApprovalRejectedDecision, provenanceTrustOrigin, RULE_PROVENANCE, type ApprovalDecision } from "../permissions/approval-gate.js";
+import { admitApprovalAnswer, ApprovalReceiptError, answeredApprovalProvenance, answeredRecordForAction, approvalReasonFields, approvalRequestTarget, approvalTargetAbsence, HOST_PROVENANCE, isHostApprovalCancelledDecision, isHostApprovalRejectedDecision, provenanceTrustOrigin, RULE_PROVENANCE, type ApprovalDecision } from "../permissions/approval-gate.js";
 import type { PermissionEvaluationContext } from "../permissions/evaluation-context.js";
 import type { ApprovalPurposeSuggestion } from "../shared/permission-review-status.js";
-import { classifyApprovalRuleVerdict } from "./pipeline/approval-memory-skip.js";
+import { approvalCardRuleVerdict, classifyApprovalRuleVerdict } from "./pipeline/approval-memory-skip.js";
 import { createPluginReadjudicationBasis } from "../permissions/plugin-readjudication-evidence.js";
 import { abortSupersedesApprovalDecision, answeredPermission, approvalFailureOutcome, BrowserApprovalError, browserApprovalErrorOf, hostShutdownDenial, isSettledRefusal, refusal } from "./pipeline/approval-outcome.js";
 import { hostTerminalApprovalFacts } from "./pipeline/host-terminal-approval.js";
@@ -1132,6 +1132,9 @@ export async function executeAuthorizedToolInvocation(
         });
     const ruleAssessment = permissionResult.reviewer?.verdict === undefined && permissionResult.forceModal !== true && !permissionResult.pipelineRequest?.userOwnedSurface
       ? classifyCurrentRule() : undefined;
+    // A forced card is graded for display only: it carries the verdict, never a rule basis.
+    const forcedCardVerdict = permissionResult.reviewer?.verdict === undefined && permissionResult.forceModal === true && !permissionResult.pipelineRequest?.userOwnedSurface
+      ? approvalCardRuleVerdict(classifyCurrentRule().verdict, true, permissionFloorCode(permissionResult.reasonCode)) : undefined;
     const readjudicationAssessment = source === "plugin" && context.pluginRuntimeInstance !== undefined &&
       permissionResult.forceModal !== true && !evaluationContext.headless &&
       !permissionResult.pipelineRequest?.userOwnedSurface &&
@@ -1158,7 +1161,9 @@ export async function executeAuthorizedToolInvocation(
       ...(permissionResult.forceModal ? { forceExplicit: true as const, allowedChoices: ["allow-once", "deny-once"] as const, durableApprovalRecordAllowed: false } : {}),
       ownerUnattended: invocationPermissionContext.ownerUnattended === true,
       ...(approvalRequestTarget(targetFilePath, linkedTargets, permissionResult.reasonCode) ? { target: approvalRequestTarget(targetFilePath, linkedTargets, permissionResult.reasonCode) } : {}),
-      ...approvalReasonFields(permissionResult, { fileTarget: targetFilePath !== undefined && invocationCategory !== "shell" }),
+          ...approvalTargetAbsence(toolUse.name, source, approvalRequestTarget(targetFilePath, linkedTargets, permissionResult.reasonCode), executionCwd),
+      ...approvalReasonFields(permissionResult, { fileTarget: targetFilePath !== undefined && invocationCategory !== "shell",
+        externalContentNote: hostTerminalFacts.hostTerminal?.afterExternalContent === true }),
       sensitivePathPattern, evaluationContext,
       ...(commandRoute === undefined ? {} : { commandRoute }),
       ...(approvalCacheKey ? { approvalCacheKey } : {}),
@@ -1172,6 +1177,7 @@ export async function executeAuthorizedToolInvocation(
       reviewerApprovalBasis: permissionResult.reviewer?.approvalBasis,
       ...(readjudicationBasis === undefined ? {} : { readjudicationBasis }),
       ...(ruleAssessment ? { ruleVerdict: ruleAssessment.verdict, approvalRuleBasis: ruleAssessment.basis } : {}),
+      ...(forcedCardVerdict ? { ruleVerdict: forcedCardVerdict } : {}),
       ...(hostShellExecutionPlanAudit && invocationPermissionContext.disposableSubstrate === undefined
         ? { executionPlan: hostShellExecutionPlanAudit }
         : { sandboxCapability: invocationPermissionContext.disposableSubstrate
@@ -1197,13 +1203,15 @@ export async function executeAuthorizedToolInvocation(
       permissionResult = services.permissionManager.recheckPermission(permissionResult);
       if (permissionResult.decision !== "ask") throw new Error(permissionResult.reason);
     }
+    // The host-terminal facts are read now, as the card is asked: external content may have reached the turn since it was prepared.
+    const lateHostTerminalFacts = hostTerminalApprovalFacts(tool, approvalMemory, finalInput.command);
     // The surface facts, the code of the decision that asked included, are the recheck's own: a card that is no longer a surface card carries none.
     const liveRequest: ApprovalRequestInput = { ...request, invocationToolUseId: toolUse.id,
       ...(hostShellExecutionPlan === undefined ? {} : { hostShellExecutionPlan }),
       userOwnedSurface: undefined, userOwnedSurfaceReviewFallback: undefined, reasonCode: undefined,
       ...browserApprovalCardFacts(tool, approvalMemory),
       reason: approvalReasonPrefix ? `${approvalReasonPrefix} ${permissionResult.reason}` : permissionResult.reason,
-      ...approvalReasonFields(permissionResult, { fileTarget: false }),
+      ...approvalReasonFields(permissionResult, { fileTarget: false, externalContentNote: lateHostTerminalFacts.hostTerminal?.afterExternalContent === true }),
       ...(permissionResult.forceModal ? {
         forceExplicit: true as const, allowedChoices: ["allow-once", "deny-once"] as const, durableApprovalRecordAllowed: false,
         ...(lateApprovalPolicyEpoch !== undefined && offersFloorSessionAllow(permissionResult)
@@ -1214,7 +1222,7 @@ export async function executeAuthorizedToolInvocation(
             }
           : {}),
       } : {}),
-      ...hostTerminalApprovalFacts(tool, approvalMemory, finalInput.command),
+      ...lateHostTerminalFacts,
       ...userOwnedSurfaceCardFacts(permissionResult),
     };
     const policyChanged = "Permission policy changed before execution.";

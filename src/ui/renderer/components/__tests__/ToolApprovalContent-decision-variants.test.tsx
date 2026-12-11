@@ -135,6 +135,9 @@ describe("folder-access card: the shared decision row", () => {
       expect(screen.getByTestId(`approval-choice-${choice}`)).toHaveAttribute("data-disabled");
       expect(screen.getByTestId(`approval-choice-${choice}-reason`)).toHaveTextContent(t("toolApprovalDialog.pathGrantOnlyFolder"));
     }
+    // The menu names the conversation the way its own "allow for this conversation" choice does.
+    expect(screen.getByTestId("approval-choice-allow-project-reason")).toHaveTextContent("이번 대화 동안");
+    expect(screen.getByTestId("approval-choice-allow-project-reason")).not.toHaveTextContent("세션");
     fireEvent.keyDown(screen.getByTestId("approval-choice-allow-everywhere"), { key: "Enter" });
     expect(screen.getByTestId("approval-rule-pattern")).toHaveTextContent("/Users/me/project");
     fireEvent.click(middle);
@@ -236,7 +239,7 @@ describe("Git Bash card: allow for this conversation", () => {
 
   it("saves the conversation allow and answers once", async () => {
     const { onDecide, record } = renderCard(gitBashRequest());
-    expect(screen.getByTestId(TEST_IDS.allowSessionButton)).toHaveTextContent(t("toolApprovalDialog.decisionAllowConversation"));
+    expect(screen.getByTestId(TEST_IDS.allowSessionButton)).toHaveTextContent(t("toolApprovalDialog.decisionAllowSession"));
     fireEvent.click(screen.getByTestId(TEST_IDS.allowSessionButton));
     expect(record).toHaveBeenCalledWith(expect.objectContaining({ requestId: "git-bash-1", decision: "allow", scope: "session",
       rule: { action: "allow", scope: "session" } }));

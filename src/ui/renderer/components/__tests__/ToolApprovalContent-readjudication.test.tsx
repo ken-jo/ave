@@ -172,7 +172,7 @@ describe("human evidence re-adjudication card", () => {
   it("describes exact input even when ordinary memory covers an entire tool", () => {
     show(request({ approvalMemory: { kind: "key", key: "whole-tool", scope: { kind: "mcp-tool", serverId: "fixture-server", toolName: "fixture_write" } } }));
     fireEvent.click(screen.getByTestId("approval-readjudication-opt-in"));
-    expect(screen.getByTestId("allow-always-exact-scope")).toHaveTextContent(t("toolApprovalDialog.exactPersistentScope", { path: "/workspace/project" }));
+    expect(screen.getByTestId("allow-always-exact-scope")).toHaveTextContent(t("toolApprovalDialog.exactPersistentScope", { path: "project" }));
     selectDecision("allow-everywhere");
     expect(screen.getByTestId("allow-always-exact-scope")).toHaveTextContent(t("toolApprovalDialog.exactScopeEverywhere"));
   });
