@@ -1,4 +1,4 @@
-import { WIN32_POWERSHELL_STARTUP_ARGS, POWERSHELL_STARTUP_ARGS } from "../shared/powershell-startup-policy.js";
+import { WIN32_POWERSHELL_STARTUP_ARGS, WIN32_POWERSHELL_UTF8_CONSOLE, POWERSHELL_STARTUP_ARGS } from "../shared/powershell-startup-policy.js";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ChildProcess } from "node:child_process";
@@ -74,8 +74,11 @@ export function preparePowerShellLaunch(
       env.PSModulePath = moduleSeed;
       args.push("-SettingsFile", settingsFile);
     }
-    const egressProxyPrelude = options.hostShell !== true && process.platform === "win32" ? POWERSHELL_EGRESS_PROXY_PRELUDE : "";
-    args.push("-Command", POWERSHELL_MODULE_PRELUDE + egressProxyPrelude + command);
+    const win32 = process.platform === "win32";
+    // A contained launch gets the console prelude from its container command line.
+    const consolePrelude = win32 && options.hostShell === true ? WIN32_POWERSHELL_UTF8_CONSOLE : "";
+    const egressProxyPrelude = win32 && options.hostShell !== true ? POWERSHELL_EGRESS_PROXY_PRELUDE : "";
+    args.push("-Command", consolePrelude + POWERSHELL_MODULE_PRELUDE + egressProxyPrelude + command);
     return { args, env, cleanup };
   } catch (error) {
     cleanup();
