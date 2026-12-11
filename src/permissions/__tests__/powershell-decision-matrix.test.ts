@@ -223,14 +223,23 @@ describe("Privilege-escalation wrappers on POSIX host routes", () => {
     // A text payload runs through the target account's shell.
     "sudo -s 'tar -xPf a.tar'", "sudo -i 'tar -xPf a.tar'", "su -c 'tar -xPf a.tar'", "su root -c 'tar -xPf a.tar'",
     // A target account's home directory is not known here, so the operand's writes are unresolved there.
-    "sudo -i touch notes.txt", "su - root -c 'touch notes.txt'", "run0 -i touch notes.txt"])("%s", command => {
+    "sudo -i touch notes.txt", "su - root -c 'touch notes.txt'", "run0 -i touch notes.txt",
+    // pkexec.c accepts -u; run0's sudo-mode parser (run.c) has --no-pager and the hidden -i alias --login.
+    "pkexec -u root tar -xPf a.tar", "run0 --no-pager tar -xPf a.tar", "run0 --login tar -xPf a.tar",
+    // pkexec starts in the target's home unless --keep-cwd; run0 -u/--area without -D starts in ~.
+    "pkexec tee .ssh/authorized_keys", "run0 -u x tee .ssh/authorized_keys", "run0 --area x tee notes",
+    // An option the grammar does not know still has its operand judged, from every word that could start it.
+    "pkexec --zzz tar -xPf a.tar", "run0 --zzz tar -xPf a.tar", "sudo --zzz tar -xPf a.tar", "su --zzz -c 'tar -xPf a.tar'"])("%s", command => {
     expect([...HOST_ROUTES(command), ...HOST_ROUTES(command, "bash")]).toEqual(Array(8).fill(PROTECTED));
   });
 
   // The operand runs in the directory the wrapper names, so its relative targets resolve there.
   it.each([
     ["sudo -D ../x touch notes.txt", "touch ../x/notes.txt"], ["run0 --chdir=../x cp a b", "cp ../x/a ../x/b"],
-    ["run0 -D /etc tar -xf a.tar", "tar -xf /etc/a.tar -C /etc"], ["pkexec --user x touch ../x", "touch ../x"],
+    ["run0 -D /etc tar -xf a.tar", "tar -xf /etc/a.tar -C /etc"], ["pkexec --keep-cwd --user x touch ../x", "touch ../x"],
+    ["pkexec --keep-cwd touch notes.txt", "touch notes.txt"], ["doas -u x touch ../x", "touch ../x"],
+    ["su root -c 'touch ../x'", "touch ../x"], ["runuser -u x -- touch notes.txt", "touch notes.txt"],
+    ["run0 -D /etc -u x touch notes.txt", "touch /etc/notes.txt"],
   ])("%s is judged as %s", (wrapped, bare) => {
     expect([...HOST_ROUTES(wrapped), ...HOST_ROUTES(wrapped, "bash")]).toEqual([...HOST_ROUTES(bare), ...HOST_ROUTES(bare, "bash")]);
   });

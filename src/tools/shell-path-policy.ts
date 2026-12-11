@@ -25,7 +25,7 @@ import { CURL_OPTION_TABLE, WGET_OPTION_TABLE, WGETRC_COMMAND_TABLE, type ShellO
 import { shellFloorParserBudgetExceeded } from "../permissions/rules/shell-floor-policy.js";
 import { MAX_SHELL_ANALYSIS_TOKENS } from "../shared/shell-analysis-limits.js";
 import { POWERSHELL_COMMAND_POLICIES } from "../permissions/rules/powershell-command-policy.js";
-import { wrapperCommand } from "../permissions/rules/shell-prefix-policy.js";
+import { wrapperCommand, wrapperOptions } from "../permissions/rules/shell-prefix-policy.js";
 import { shellQuote } from "../lib/shell-resolver.js";
 
 type ShellPathPolicyViolationKind =
@@ -1475,34 +1475,62 @@ const MULTI_CALL_BINARIES: ReadonlySet<string> = new Set(["busybox", "toybox"]);
 // and exact-action grants judge the whole command), so path evidence follows the operand separately, as the bare
 // command would get it.
 const PRIVILEGE_ESCALATION_COMMANDS: ReadonlySet<string> = new Set(["sudo", "doas", "su", "pkexec", "runuser", "run0"]);
+// A directory no real working directory resolves to, used only to tell which write targets depend on the start.
+const ESCALATION_PROBE_DIRECTORY = "/ave-unresolved-working-directory/0/1/2/3/4/5/6/7/8/9/a/b/c/d/e/f";
 
-/** The shell text an escalation wrapper runs for its operand, or undefined when the wrapper grammar cannot prove it. */
-function escalatedOperand(argv: readonly (string | undefined)[], words: readonly ShellWord[]): {
-  text: string; directory?: string; homeDirectory: boolean;
-} | undefined {
-  const inner = wrapperCommand(argv);
-  if (inner.ordinaryAsk !== undefined || inner.candidateRange !== undefined) return undefined;
-  const end = inner.code?.range.from ?? inner.index;
-  let viaShell = false;
-  let homeDirectory = false;
-  let directory: string | undefined;
-  for (let index = 1; index < end; index++) {
-    const option = argv[index];
-    if (option === undefined || !option.startsWith("-") || option === "--") continue;
-    // sudo -s/-i and run0 --via-shell/-i hand the operand to a shell.
-    viaShell ||= ["--shell", "--login", "--via-shell"].includes(option) || /^-[^-]*[si]/u.test(option);
-    // sudo -D and run0 -D/--chdir name the directory; sudo -i, su -/-l/--login and run0 -i start in the target's home.
-    const chdir = /^--chdir=(.*)$/u.exec(option)?.[1] ?? /^-[^-D]*D(.+)$/u.exec(option)?.[1]
-      ?? (option === "--chdir" || /^-[^-D]*D$/u.test(option) ? argv[index + 1] ?? "" : undefined);
-    if (chdir !== undefined) { if (chdir === "" || chdir.startsWith("~")) homeDirectory = true; else directory = chdir; }
-    homeDirectory ||= ["-", "--login"].includes(option) || /^-[^-D]*[il]/u.test(option);
+// The directory a wrapped command starts in is proven only for these spellings; every other wrapper, option set or
+// unknown option leaves it unresolved (sudo(8) -i/--login and -D, su(1)/runuser(1) -/-l/--login, polkit pkexec.c
+// chdir to the target's home unless --keep-cwd, systemd run.c parse_argv_sudo_mode ~ for -u/--area/-i/--login).
+function escalationDirectory(program: string, options: readonly { name: string; value?: string | undefined }[]): { directory?: string } | undefined {
+  const has = (...names: string[]) => options.some((option) => names.includes(option.name));
+  const chdir = (option: { value?: string | undefined } | undefined) =>
+    option === undefined ? {} : option.value === undefined || option.value === "" || option.value.startsWith("~") ? undefined : { directory: option.value };
+  switch (program) {
+    case "doas": return {};
+    case "su": case "runuser": return has("-", "-l", "--login") ? undefined : {};
+    case "pkexec": return has("--keep-cwd") ? {} : undefined;
+    case "sudo": return has("-i", "--login") ? undefined : chdir(options.findLast((option) => ["-D", "--chdir"].includes(option.name)));
+    case "run0": {
+      if (has("--machine")) return undefined;
+      const last = options.findLast((option) => ["-D", "--chdir", "-i", "--login"].includes(option.name));
+      if (last !== undefined) return ["-i", "--login"].includes(last.name) ? undefined : chdir(last);
+      return has("-u", "--user", "--area") ? undefined : {};
+    }
+    default: return undefined;
   }
-  const operand = argv.slice(inner.index);
-  const text = inner.code !== undefined ? argv[inner.code.range.from]
-    : operand.length === 0 ? undefined
-    : operand.length === 1 && viaShell ? operand[0]
-    : operand.map((value, index) => value === undefined ? words[inner.index + index]?.source.raw ?? "" : shellQuote(value)).join(" ");
-  return text === undefined ? undefined : { text, ...(directory === undefined ? {} : { directory }), homeDirectory };
+}
+
+/**
+ * The shell texts an escalation wrapper may run, with the directory they start in when the wrapper grammar proves it.
+ * A wrapper the grammar cannot prove yields every word that could start its command, so a missing option fails closed.
+ */
+function escalatedOperands(argv: readonly (string | undefined)[], words: readonly ShellWord[]): { texts: string[]; directory?: string; unresolvedDirectory: boolean } {
+  const render = (from: number) => argv.slice(from).map((value, index) => value === undefined ? words[from + index]?.source.raw ?? "" : shellQuote(value)).join(" ");
+  const inner = wrapperCommand(argv);
+  const options = inner.ordinaryAsk === undefined && inner.candidateRange === undefined
+    ? wrapperOptions(argv, inner.code === undefined ? inner.index : argv.length) : undefined;
+  if (options === undefined) {
+    const texts: string[] = [];
+    for (let index = 1; index < argv.length; index++) {
+      const word = argv[index];
+      if (word?.startsWith("-") === true) continue;
+      texts.push(render(index));
+      // A word with shell syntax may be a -c or -s payload.
+      if (word !== undefined && /[\s;&|<>]/u.test(word)) texts.push(word);
+    }
+    return { texts, unresolvedDirectory: true };
+  }
+  const place = escalationDirectory(commandName(argv[0] ?? ""), options);
+  const where = place === undefined ? { unresolvedDirectory: true } : { ...place, unresolvedDirectory: false };
+  if (inner.code !== undefined) {
+    const text = argv[inner.code.range.from];
+    return { texts: text === undefined ? [] : [text], ...where };
+  }
+  if (inner.index >= argv.length) return { texts: [], ...where };
+  // sudo -s/-i and run0 --via-shell/-i/--login hand a single operand to a shell.
+  const viaShell = options.some((option) => ["-s", "-i", "--shell", "--login", "--via-shell"].includes(option.name));
+  const only = argv[inner.index];
+  return { texts: [viaShell && inner.index === argv.length - 1 && only !== undefined ? only : render(inner.index)], ...where };
 }
 
 /** A long option spelled as any prefix, of at least `minimum` characters, of one of the given names. */
@@ -2088,19 +2116,25 @@ function findShellPathPolicyViolationInDecision(
           && event.effective.wrappers.length === 0 && !event.fromPipe && event.activeFunctions.length === 0 && event.definedFunctions.length === 0;
       }
       if (evidence && PRIVILEGE_ESCALATION_COMMANDS.has(commandName(verb))) {
-        // Only an operand the wrapper grammar proves; an uncertain option stays with the layers that already judge the
-        // wrapper (reviewer, grants). The operand runs in the wrapper's directory; a target's home is not known here.
-        const operand = escalatedOperand(argv, words);
-        if (operand !== undefined) {
-          const base = projectedCwd ?? cwd;
-          const directory = operand.directory === undefined ? base : isAbsolute(operand.directory) ? operand.directory : join(base, operand.directory);
-          const nested = inspectPosixShellPermissionPaths(operand.text, directory, facts, undefined, { tokens: literalBudget.tokens, depth: literalBudget.depth + 1 }, inspectPowerShellBody, undefined, observeDirectory);
-          if (operand.homeDirectory && nested.paths.some((path) => path.effect === "write")) {
-            onUnknownWrite?.("The wrapped command starts in the target account's home directory, so its write targets are unresolved.");
+        // Path evidence only: the wrapper stays visible to the reviewer, grants and the bash validator. The operand
+        // starts in the directory the grammar proves; otherwise a write whose target depends on it is unresolved.
+        const operand = escalatedOperands(argv, words);
+        const base = projectedCwd ?? cwd;
+        const directory = operand.directory === undefined ? base : isAbsolute(operand.directory) ? operand.directory : join(base, operand.directory);
+        const budget = { tokens: literalBudget.tokens, depth: literalBudget.depth + 1 };
+        for (const text of operand.texts) {
+          const nested = inspectPosixShellPermissionPaths(text, directory, facts, undefined, budget, inspectPowerShellBody, undefined, observeDirectory);
+          if (nested.unproven?.kind === "analysis-limit") throw new ShellExecutionError("Shell analysis total token limit exceeded");
+          if (operand.unresolvedDirectory) {
+            // The same text from another directory: a write that moves with it is relative to the unknown start.
+            const elsewhere = inspectPosixShellPermissionPaths(text, ESCALATION_PROBE_DIRECTORY, facts, undefined, budget, inspectPowerShellBody);
+            const writes = new Set(nested.paths.filter((path) => path.effect === "write").map((path) => path.canonical));
+            if (elsewhere.paths.some((path) => path.effect === "write" && !writes.has(path.canonical))) {
+              onUnknownWrite?.("The wrapped command's working directory is not proven, so its relative write targets are unresolved.");
+            }
           }
           evidence.push(...nested.paths);
           if (nested.unknownProtectedWrite) onUnknownWrite?.(nested.unknownProtectedWrite);
-          if (nested.unproven?.kind === "analysis-limit") throw new ShellExecutionError("Shell analysis total token limit exceeded");
           if (nested.unproven) unresolvedEvidence ??= nested.unproven;
         }
       }
