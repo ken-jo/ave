@@ -18,6 +18,8 @@ export interface ShellRedirect {
   target?: ShellWord;
   data?: ShellWord;
   descriptor: boolean;
+  /** For a descriptor duplication or close, its literal target: an fd number, optionally followed by `-`, or `-`. */
+  descriptorTarget?: string;
   fileDescriptor?: number;
   heredocQuoted?: boolean;
   literalDataBytes?: number;
@@ -315,7 +317,7 @@ function lowerRedirect(node: ShellSyntaxNode, source: ShellSource): ShellRedirec
   const descriptor = [">&", "<&"].includes(operator) && target !== undefined && /^(?:\d+-?|-)$/.test(target);
   if ([">&", "<&"].includes(operator) && target === undefined) throw new ShellAnalysisError("Unresolved descriptor redirect");
   return { source: location, effect: operator.startsWith("<") && operator !== "<>" ? "read" : "write",
-    descriptor, ...(fileDescriptor === undefined ? {} : { fileDescriptor }), ...(descriptor ? {} : { target: word }) };
+    descriptor, ...(fileDescriptor === undefined ? {} : { fileDescriptor }), ...(descriptor ? { descriptorTarget: target } : { target: word }) };
 }
 type WordContext = "unquoted" | "double" | "assignment" | "heredoc" | "literal";
 function lowerWord(node: ShellSyntaxNode, source: ShellSource, context: WordContext = "unquoted"): ShellWord {

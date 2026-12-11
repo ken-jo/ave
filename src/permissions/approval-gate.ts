@@ -71,10 +71,11 @@ import {
 import { isCurrentIssuedHostShellExecutionPlan } from "./host-shell-execution-plan-issuance.js";
 import type { FloorSessionGrant } from "./permission-manager.js";
 
-import { resolve as pathResolve } from "node:path";
+import { isWindowsNetworkOrDevicePath } from "../shared/windows-path-spelling.js";
+import { posix, resolve as pathResolve, win32 } from "node:path";
 import { caseFoldForMatch, foldCanonicalPathSeparators } from "./sensitive-paths.js";
 import { isEgressGrantScope, type EgressGrantNetwork, type EgressGrantScope } from "../shared/egress-grant-scopes.js";
-import { judgeOrRefuse, withLocalityDecision } from "../shared/local-path-io.js";
+import { admitLocalRoute, isLocalityFailure, judgeOrRefuse, localFs, rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
 import { captureShellWorkingDirectoryIdentity, matchesShellWorkingDirectoryIdentity, type ShellWorkingDirectoryIdentity } from "./shell-working-directory-identity.js";
 import type { ApprovalPersistenceGuard } from "./approval-persistence-guard.js";
 import { HOST_PROVENANCE, RULE_PROVENANCE, type HostProvenance, type RuleProvenance } from "./decision-provenance.js";
@@ -134,18 +135,24 @@ export interface ApprovalRequestTarget {
 }
 
 // The tree stages whose card reason the renderer words itself; any other stage keeps the host's reason text.
-const APPROVAL_REASON_CODES = ["protected-path", "project-escape", "secret-read", "file-write", "shell-analysis-limit"] as const;
+const APPROVAL_REASON_CODES = ["protected-path", "project-escape", "secret-read", "file-write", "shell-analysis-limit", "other-principal"] as const;
 
 // File reasons use a target. The analysis-limit reason applies to the entire shell command.
 export function approvalReasonFields(
   result: { readonly reasonCode?: string; readonly pipelineRequest?: Pick<PermissionDecisionRequest, "pathFacts" | "shellAnalysisLimited"> },
-  card: { readonly fileTarget: boolean; readonly folderCard?: true },
+  card: {
+    readonly fileTarget: boolean; readonly folderCard?: true;
+    /** The card states its own external-content provenance (a host-terminal card after external content), so the other-principal code would repeat it. */
+    readonly externalContentNote?: boolean;
+  },
 ): Pick<ApprovalRequest, "reasonCode" | "reasonDetail" | "shellAnalysisLimited"> {
   const analysis = result.pipelineRequest?.shellAnalysisLimited ? { shellAnalysisLimited: true as const } : {};
   if (result.reasonCode === "shell-analysis-limit") return { ...analysis, reasonCode: result.reasonCode };
-  if (!card.fileTarget) return analysis;
+  // The other-principal floor's host reason is an English audit literal; the code lets the card word it on any card kind.
+  const otherPrincipal = result.reasonCode === "other-principal" && card.externalContentNote !== true ? "other-principal" as const : undefined;
+  if (!card.fileTarget) return otherPrincipal === undefined ? analysis : { ...analysis, reasonCode: otherPrincipal };
   const reasonCode = APPROVAL_REASON_CODES.find((code) => code === result.reasonCode
-    && (card.folderCard === undefined || code === "protected-path" || code === "project-escape"));
+    && (card.folderCard === undefined || code === "protected-path" || code === "project-escape")) ?? otherPrincipal;
   const facts = result.pipelineRequest?.pathFacts;
   const protectedEntry = reasonCode === "protected-path" ? facts?.protectedEntry : undefined;
   const secretPattern = facts?.secretPattern;
@@ -180,6 +187,34 @@ export function approvalRequestTarget(
   return targetFilePath ? { filePath: targetFilePath } : undefined;
 }
 
+/**
+ * Whether a built-in `write_file` card writes a file that does not exist yet. Display only (the card's title): nothing
+ * decides on it, and the file may appear before the answer (time of check to time of use), so the card never relies on
+ * it for overwrite safety. Only "no such file" counts as absent; any other outcome of the check leaves the card with its
+ * "change this file" wording. The lookup goes through the locality boundary: a walk that meets a share (a mapped drive,
+ * a junction to \\host\share) is refused before anything is opened, so no SMB connection precedes the answer.
+ */
+export function approvalTargetAbsence(
+  toolName: string, source: string, target: ApprovalRequestTarget | undefined, cwd: string, platform: NodeJS.Platform = process.platform,
+): Pick<ApprovalRequest, "targetAbsent"> {
+  if (source !== "builtin" || toolName !== "write_file" || target?.filePath === undefined) return {};
+  // A share or device spelling reaches a card for its policy decision; looking it up would open that namespace before the answer.
+  if (isWindowsNetworkOrDevicePath(target.filePath, platform)) return {};
+  const path = (platform === "win32" ? win32 : posix).resolve(cwd, target.filePath);
+  try {
+    return withLocalityDecision(() => {
+      const route = admitLocalRoute(path, { platform, projectMissing: true });
+      return localFs.lstat(route.verdict) === undefined ? { targetAbsent: true as const } : {};
+    });
+  } catch (error) {
+    // Display only and no decision reads it: a failed drive query leaves the fact unknown (the card keeps its "change"
+    // wording) instead of failing the call. Any other failure inside an enclosing failed decision still propagates.
+    if (isLocalityFailure(error)) return {};
+    rethrowLocalityFailure(error);
+    return {};
+  }
+}
+
 export interface PendingApprovalSummary {
   toolName: string;
   target: string;
@@ -204,6 +239,8 @@ export interface ApprovalRequest {
   reasonCode?: string;
   // Display-only evidence that the shell analysis budget ran out.
   shellAnalysisLimited?: true;
+  // Display fact: a built-in write_file target was not there when the card was built, so the card asks to create a file, not change one.
+  targetAbsent?: true;
   userOwnedSurface?: UserOwnedSurface;
   userOwnedSurfaceReviewFallback?: true;
   // Display-only projection of the host terminal's current-turn provenance; never an approval capability.
@@ -2036,7 +2073,7 @@ export class ApprovalGate {
       ...(userOwnedSurface !== undefined && requestedSurfaceReviewFallback === true ? { userOwnedSurfaceReviewFallback: true as const } : {}),
       // Only the card a code belongs to is sent it. A surface card shows its own sentence for the decision that asked; a card that stopped being one here
       // (forced, a child's, not a tool card), or a review fallback the ordinary card draws, shows the host's reason and gets no surface code. Any other
-      // card gets only a file reason, which the ordinary card words itself.
+      // card gets only a code the ordinary card words itself (a file reason, the analysis limit, or the other-principal floor).
       ...(requestedReasonCode !== undefined && (userOwnedSurface !== undefined
         ? requestedSurfaceReviewFallback !== true
         : APPROVAL_REASON_CODES.some((code) => code === requestedReasonCode))

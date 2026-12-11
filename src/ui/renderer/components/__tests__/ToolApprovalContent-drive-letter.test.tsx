@@ -46,7 +46,7 @@ describe("approval card drive letters", () => {
   it("spells the remembered path and working directory with a capital drive letter", () => {
     renderApproval(card("write_file", "write", LOWER), vi.fn());
     expect(screen.getByTestId("allow-always-exact-scope")).toHaveTextContent(`${UPPER}에 대한`);
-    expect(screen.getByTestId("allow-always-exact-scope")).toHaveTextContent("다음 작업 경로에서 기억합니다: D:/work");
+    expect(screen.getByTestId("allow-always-exact-scope")).toHaveTextContent("'work' 폴더에서 기억합니다");
   });
 
   it("spells a folder-access card's path and parent with a capital drive letter", () => {

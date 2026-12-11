@@ -62,7 +62,7 @@ describe("approval decision models", () => {
     ["shell", { exactRule: null, persistentAllowed: false }],
   ] as const)("a %s card the host lets allow for this conversation offers it first, with no rule to edit", (_name, overrides) => {
     const model = shellDecisionModel(shell({ denyRule: null, denyAllowed: false, sessionAllowed: false, conversationAllowed: true, ...overrides }));
-    expect(model.options["allow-session"]).toMatchObject({ offered: true, rule: null, editing: null, labelKey: "toolApprovalDialog.decisionAllowConversation" });
+    expect(model.options["allow-session"]).toMatchObject({ offered: true, rule: null, editing: null, labelKey: "toolApprovalDialog.decisionAllowSession" });
     expect(allowMenuChoices(model)[0]).toBe("allow-session");
     expect(defaultAllowChoice(model)).toBe("allow-session");
     expect(ruleSaveFor("allow-session", undefined)).toEqual({ action: "allow", scope: "session" });

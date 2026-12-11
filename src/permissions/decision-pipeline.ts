@@ -8,7 +8,13 @@ import { decideCheckpointedProjectWrite, decideContainedShell, decideHeadlessCon
 export { NO_APPROVER_MESSAGE } from "./headless-decisions.js";
 
 export type PermissionPipelineOutcome = "allow" | "sandbox-auto" | "ask" | "ask-forced" | "deny";
-export type PermissionFloorCode = "protected-path" | "critical-delete" | "project-escape" | "other-principal" | "sandbox-unavailable" | "shell-analysis-limit";
+const PERMISSION_FLOOR_CODES = ["protected-path", "critical-delete", "project-escape", "other-principal", "sandbox-unavailable", "shell-analysis-limit"] as const;
+export type PermissionFloorCode = typeof PERMISSION_FLOOR_CODES[number];
+
+/** A result's reason code when it names a floor; other reason codes (rule asks, file-write …) are not floors. */
+export function permissionFloorCode(reasonCode: string | undefined): PermissionFloorCode | undefined {
+  return (PERMISSION_FLOOR_CODES as readonly string[]).includes(reasonCode ?? "") ? reasonCode as PermissionFloorCode : undefined;
+}
 
 export interface PermissionDecisionRequest {
   tool: { name: string; source: ToolSource; kind: ToolCategory | "mcp" | "file-write"; readOnlyHint?: boolean };

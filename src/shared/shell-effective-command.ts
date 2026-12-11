@@ -1,5 +1,5 @@
 import { sep } from "node:path";
-import { displayShellWord, literalWord, staticShellWord, type ShellAssignment, type ShellCommand, type ShellWord, type ShellWordPart } from "./shell-analysis.js";
+import { displayShellWord, literalWord, staticShellWord, type ShellAssignment, type ShellCommand, type ShellRedirect, type ShellWord, type ShellWordPart } from "./shell-analysis.js";
 
 export interface EffectiveShellCommand {
   words: readonly ShellWord[];
@@ -153,6 +153,8 @@ export interface ShellLeaf {
   redirectTargets: string[];
   inputRedirectTargets: string[];
   hasOutputRedirect: boolean;
+  /** An output redirect other than a duplication onto fd 0–2 or a close (`2>&1`, `>&2`, `2>&-`), which names no file (owner card 2026-12-11). */
+  hasFileOutputRedirect: boolean;
   hasInputRedirect: boolean;
   hasCommandSubstitution: boolean;
   hasProcessSubstitution: boolean;
@@ -166,6 +168,11 @@ export interface ShellLeaf {
 function wordParts(word: ShellWord): ShellWordPart[] {
   return word.parts.flatMap((part) => part.kind === "parameter-choice" ? [part, ...wordParts(part.operand)] : [part]);
 }
+/** Duplicating onto stdin, stdout or stderr, or closing a descriptor. A launcher may hand the child control pipes at fd 3
+ * and above, so a duplication onto one of those, or a move (`>&1-`), is not proven harmless (owner card 2026-12-11). */
+function standardDescriptorDuplication(redirect: ShellRedirect): boolean {
+  return redirect.descriptor && redirect.descriptorTarget !== undefined && /^(?:[012]|-)$/u.test(redirect.descriptorTarget);
+}
 export function commandLeaf(command: ShellCommand, effective = effectiveShellCommand(command)): ShellLeaf {
   const allWords = [...command.words, ...command.assignments.flatMap((assignment) => [assignment.value, ...(assignment.elements ?? [])]),
     ...command.redirects.flatMap((redirect) => [...(redirect.target ? [redirect.target] : []), ...(redirect.data ? [redirect.data] : [])])];
@@ -174,6 +181,7 @@ export function commandLeaf(command: ShellCommand, effective = effectiveShellCom
     redirectTargets: command.redirects.filter((redirect) => redirect.effect === "write" && redirect.target).map((redirect) => displayShellWord(redirect.target!)),
     inputRedirectTargets: command.redirects.filter((redirect) => redirect.effect === "read" && redirect.target).map((redirect) => displayShellWord(redirect.target!)),
     hasOutputRedirect: command.redirects.some((redirect) => redirect.effect === "write"),
+    hasFileOutputRedirect: command.redirects.some((redirect) => redirect.effect === "write" && !standardDescriptorDuplication(redirect)),
     hasInputRedirect: command.redirects.some((redirect) => redirect.effect === "read"),
     hasCommandSubstitution: allWords.some((word) => wordParts(word).some((part) => part.kind === "substitution" && !part.process)),
     hasProcessSubstitution: allWords.some((word) => wordParts(word).some((part) => part.kind === "substitution" && part.process)),
