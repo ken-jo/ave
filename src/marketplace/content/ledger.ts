@@ -757,7 +757,8 @@ function unaccountedSourceEvidence(root: string, inventoryEstablished: boolean):
     const state = parseSourceState(input.bytes.toString("utf8"), process.platform);
     if (snapshots.some((file) => !file.isFile() || !file.name.endsWith(".json") || !isSourcePin(file.name.slice(0, -5)))) return true;
     // Pruning keeps the previous pin beside the pin; only an unrecorded snapshot can be history an install retained.
-    const expected = [state.pinnedCommit, state.previousPin].map((pin) => `${pin}.json`);
+    // The syncer names the revision it is publishing before writing its snapshot (SourceSyncer.prepareSnapshotPublication).
+    const expected = [state.pinnedCommit, state.previousPin, state.publishing].map((pin) => `${pin}.json`);
     if (!inventoryEstablished && (state.pendingRewrite || snapshots.some((file) => !expected.includes(file.name))
       || state.pinnedCommit !== null && !snapshots.some((file) => file.name === `${state.pinnedCommit}.json`))) return true;
   }
@@ -1639,6 +1640,12 @@ export function agentPluginDataUnreachable(path: string, storageName: string, se
   const proof = proveContentAbsence(path, { purpose: "inventory", settings });
   return proof.complete && !proof.missing && !proof.synthesized
     && !proof.entries.some(({ kind, name }) => kind === "agent-plugin" && agentPluginStorageName(name) === storageName);
+}
+
+/** Only an established, complete inventory lets the retained set vouch that an unpinned source snapshot is no install's history. */
+export function contentInventoryEstablished(ledgerPath: string): boolean {
+  const proof = proveContentAbsence(ledgerPath, { purpose: "inventory" });
+  return proof.complete && !proof.missing && !proof.synthesized;
 }
 
 export function sourceHasNoRetainedContent(ledgerPath: string, sourceId: string): boolean {

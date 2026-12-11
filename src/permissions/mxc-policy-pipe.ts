@@ -12,6 +12,7 @@ const MAX_POLICY_BYTES = 4 * 1024 * 1024;
 const SYNCHRONIZE = 0x00100000;
 const PROCESS_DUP_HANDLE = 0x40;
 const DUPLICATE_SAME_ACCESS = 2;
+const WAIT_OBJECT_0 = 0;
 const WAIT_TIMEOUT = 258;
 const INVALID_FILE_ATTRIBUTES = 0xffff_ffff;
 const FILE_ATTRIBUTE_DIRECTORY_OR_REPARSE_POINT = 0x410;
@@ -37,6 +38,11 @@ function loadPolicyWriter() {
 
 let policyWriter: ReturnType<typeof loadPolicyWriter> | undefined;
 
+/** A zero-timeout wait on the reader: signaled means it exited, a timeout means it runs; anything else proves neither. */
+export function policyReaderState(wait: number): "exited" | "running" | "unknown" {
+  return wait === WAIT_OBJECT_0 ? "exited" : wait === WAIT_TIMEOUT ? "running" : "unknown";
+}
+
 function writePolicyUnderAdmission(bytes: Buffer, gate: string, helperPid: number, clientPid: number,
   source: bigint, deadline: bigint, assertLive: () => void): void {
   const refusal = new Error("Windows sandbox policy write was refused");
@@ -57,7 +63,12 @@ function writePolicyUnderAdmission(bytes: Buffer, gate: string, helperPid: numbe
         commitUnderAdmission(assertLive, () => {
           const attributes = api.attributes(gate);
           if (attributes === INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY_OR_REPARSE_POINT) !== 0
-            || api.wait(helper, 0) !== WAIT_TIMEOUT || api.wait(client, 0) !== WAIT_TIMEOUT || BigInt(api.tick()) >= deadline) throw refusal;
+            || api.wait(helper, 0) !== WAIT_TIMEOUT || BigInt(api.tick()) >= deadline) throw refusal;
+          // A reader that exited after the offer holds no end of this pipe, so nothing can receive the policy: the same
+          // outcome as a disconnected one. The helper may serve its read before its existence check.
+          const reader = policyReaderState(api.wait(client, 0));
+          if (reader === "exited") return;
+          if (reader !== "running") throw refusal;
           if (!api.clientPid(pipe, count)) {
             if (PIPE_DISCONNECTED_ERRORS.has(api.lastError())) return;
             throw refusal;

@@ -138,7 +138,7 @@ describe("content package store", () => {
     const marketplaces = mkdtempSync(join(root, "marketplaces-"));
     const registry = await SourceRegistry.open({ root: marketplaces, policy, official: UNREACHABLE_OFFICIAL });
     await registry.add({ id: sourceId, origin: "custom", url: server.url(repoName), auth: { kind: "none" } });
-    const syncer = new SourceSyncer({ registry, gate, runner, root: marketplaces, now: () => new Date(AT), retainedCommits: async () => new Set(), folders: nodeFolders() });
+    const syncer = new SourceSyncer({ registry, gate, runner, root: marketplaces, now: () => new Date(AT), contentInventoryEstablished: () => false, retainedCommits: async () => new Set(), folders: nodeFolders() });
     return syncer;
   }
 
