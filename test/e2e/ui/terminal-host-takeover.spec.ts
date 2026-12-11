@@ -137,7 +137,7 @@ if (process.platform !== "win32") test("the user takes over an approved host com
     // The pane's one header row: the host chip names the exposure, its tooltip states it in full.
     // The chip is portaled into the pane's header row, which sits above the surface pane.
     const chip = page.locator('[data-testid="pane-header"]').getByTestId("terminal-pane-host-chip");
-    await expect(chip).toHaveText("Host · conversation permissions");
+    await expect(chip).toHaveText("My terminal · agent follows this chat's permission");
     await expect(chip).toHaveAttribute("title", /My terminal \(host\) · Agent access follows this conversation/);
     await expect(pane.locator(".xterm")).toBeVisible();
     const terminalPage = page;

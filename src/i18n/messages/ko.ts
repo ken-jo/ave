@@ -5172,7 +5172,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "providerSettingsError.detail": "설정 파일에 올바르지 않은 필드가 있습니다.\n\n파일: {path}\n필드: {field}\n\n이 필드를 수정한 뒤 Ave를 다시 시작하세요. 파일은 변경되지 않았습니다.",
 
   // ptyTerminal
-  "ptyTerminal.hostChip": "호스트",
+  "ptyTerminal.hostChip": "내 터미널",
   "ptyTerminal.stickyCommandTitle": "이 명령으로 스크롤",
   "ptyTerminal.menuCopy": "복사",
   "ptyTerminal.menuPaste": "붙여넣기",
@@ -5194,7 +5194,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "ptyTerminal.outputNotSavedTitle": "터미널",
   "ptyTerminal.closedOutputNotRemoved": "닫은 터미널 탭에 저장된 출력을 삭제하지 못했습니다.",
   "ptyTerminal.closedOutputNotRemovedTitle": "터미널",
-  "ptyTerminal.hostChipApproval": "대화별 사용 권한",
+  "ptyTerminal.hostChipApproval": "에이전트는 대화 권한대로 사용",
   "ptyTerminal.hostChipNoAgentInput": "에이전트 입력 없음",
   "ptyTerminal.hostChipAgentless": "에이전트 접근 없음",
   "ptyTerminal.integrationUnsupportedShell": "이 인터프리터는 셸 통합을 지원하지 않습니다. 셸은 계속 사용할 수 있습니다.",

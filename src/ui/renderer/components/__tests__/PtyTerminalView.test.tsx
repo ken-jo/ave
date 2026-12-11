@@ -12,7 +12,7 @@ import { TooltipProvider } from "../../../../components/ui/tooltip.js";
 import { makeMockAveApi, makeMockAveNamespace } from "../../../../../test/renderer/mock-ave-api.js";
 import { useState, type ReactElement } from "react";
 import { useWorkspaceTabs } from "../../preview/workspace-tabs.js";
-import { t } from "../../../../i18n/index.js";
+import { getLocale, t } from "../../../../i18n/index.js";
 import { resetMainLayoutRestoreForTest, stageRestoredLayout, terminalCwd } from "../../preview/main-layout-restore.js";
 import { surfaceMountLocation } from "../../preview/surface-mounts.js";
 import { disposeLiveTerminal, requestTerminalFocus, stageTerminalCommand } from "../../preview/live-terminal-registry.js";
@@ -578,6 +578,10 @@ describe("PtyTerminalView host control strip", () => {
     expect(terminal.spawn).toHaveBeenCalledWith(expect.objectContaining({ lane: "manual", purpose: "workspace" }));
     // The header chip names the exposure; its tooltip carries the full statement.
     expect(screen.getByTestId("terminal-pane-host-chip").textContent).toBe(`${t("ptyTerminal.hostChip")} · ${t("ptyTerminal.hostChipApproval")}`);
+    // The chip reads as plain words for a person who does not know what a "host" or a permission scope is.
+    expect(screen.getByTestId("terminal-pane-host-chip").textContent).toBe(getLocale() === "ko"
+      ? "내 터미널 · 에이전트는 대화 권한대로 사용"
+      : "My terminal · agent follows this chat's permission");
     expect(screen.getByTestId("terminal-pane-host-chip").getAttribute("title")).toContain(t("ptyTerminal.hostBadgeWorkspace"));
     expect(screen.getByTestId("terminal-pane-host-chip").getAttribute("title")).toContain(t("ptyTerminal.workspaceEnvironment"));
     const session = terminalSessionFixture("terminal:21", "manual");

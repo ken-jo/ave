@@ -5170,7 +5170,7 @@ export const en = {
   "providerSettingsError.detail": "The settings file contains an invalid field.\n\nFile: {path}\nField: {field}\n\nCorrect this field and restart Ave. The file has not been changed.",
 
   // ptyTerminal
-  "ptyTerminal.hostChip": "Host",
+  "ptyTerminal.hostChip": "My terminal",
   "ptyTerminal.stickyCommandTitle": "Scroll to this command",
   "ptyTerminal.menuCopy": "Copy",
   "ptyTerminal.menuPaste": "Paste",
@@ -5192,7 +5192,7 @@ export const en = {
   "ptyTerminal.outputNotSavedTitle": "Terminal",
   "ptyTerminal.closedOutputNotRemoved": "Saved output of closed terminal tabs couldn't be deleted.",
   "ptyTerminal.closedOutputNotRemovedTitle": "Terminal",
-  "ptyTerminal.hostChipApproval": "conversation permissions",
+  "ptyTerminal.hostChipApproval": "agent follows this chat's permission",
   "ptyTerminal.hostChipNoAgentInput": "no agent input",
   "ptyTerminal.hostChipAgentless": "no agent access",
   "ptyTerminal.integrationUnsupportedShell": "Shell integration is unavailable for this interpreter. Your shell remains usable.",
