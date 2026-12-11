@@ -167,7 +167,7 @@ describe("Default in-folder work in routine turns", () => {
 });
 
 describe("ordered admission, floors and explicit rules", () => {
-  const floors: readonly PermissionFloorCode[] = ["protected-path", "project-escape", "other-principal"];
+  const floors: readonly PermissionFloorCode[] = ["protected-path", "critical-delete", "project-escape", "other-principal"];
   for (const mode of MODES) {
     for (const code of floors) {
       for (const headless of [false, true]) {
