@@ -711,7 +711,7 @@ describe("shell target operand roles", () => {
   });
 
   it.each(["git init \"$d\"", "git -C \"$d\" init", "bash -c 'git init'", "sh -c 'git clone https://example.test/repository.git'",
-    "pwsh -Command 'git init'"])("marks repository creation for %s even when its target is unresolved", (command) => {
+    "pwsh -Command 'git init'", "git clone --re x https://example.test/repository.git y"])("marks repository creation for %s even when its target is unresolved", (command) => {
     const facts = inspectShellPermissionPaths(command, project);
     expect(facts.createsRepository).toBe(true);
     expect(facts.unknownProtectedWrite).toBeDefined();

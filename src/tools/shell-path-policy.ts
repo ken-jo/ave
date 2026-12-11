@@ -1429,10 +1429,60 @@ const IMPLICIT_GIT_WRITE_TARGETS: Readonly<Record<string, string>> = Object.free
   prune: "objects", worktree: "worktrees", submodule: "config", reflog: "logs",
   notes: "refs/notes", replace: "refs/replace", bisect: "BISECT_LOG",
 });
-// Options of git clone that take the next word as their value.
-const GIT_CLONE_VALUE_OPTIONS = new Set(["-o", "--origin", "-b", "--branch", "-u", "--upload-pack", "--reference", "--reference-if-able",
-  "--depth", "-c", "--config", "--template", "--filter", "-j", "--jobs", "--server-option", "--shallow-since", "--shallow-exclude",
-  "--bundle-uri", "--ref-format", "--revision"]);
+// Options of git clone and git init: long options that take a value, long flags, and short letters mapped to their long option.
+interface GitOptionTable { values: readonly string[]; flags: readonly string[]; short: Readonly<Record<string, string>> }
+const GIT_CLONE_OPTIONS: GitOptionTable = {
+  values: ["origin", "branch", "upload-pack", "reference", "reference-if-able", "depth", "config", "template", "filter", "jobs", "server-option",
+    "shallow-since", "shallow-exclude", "bundle-uri", "ref-format", "revision", "separate-git-dir"],
+  flags: ["local", "no-local", "no-hardlinks", "shared", "dissociate", "quiet", "verbose", "progress", "no-progress", "checkout", "no-checkout",
+    "reject-shallow", "no-reject-shallow", "bare", "mirror", "sparse", "also-filter-submodules", "single-branch", "no-single-branch", "tags", "no-tags",
+    "recurse-submodules", "recursive", "shallow-submodules", "no-shallow-submodules", "remote-submodules", "no-remote-submodules", "ipv4", "ipv6"],
+  short: { o: "origin", b: "branch", u: "upload-pack", c: "config", j: "jobs", l: "local", s: "shared", q: "quiet", v: "verbose", n: "no-checkout" },
+};
+const GIT_INIT_OPTIONS: GitOptionTable = {
+  values: ["template", "separate-git-dir", "object-format", "ref-format", "initial-branch"],
+  flags: ["quiet", "bare", "shared"],
+  short: { q: "quiet", b: "initial-branch" },
+};
+
+// Reads options as git does (unique long prefixes, bundled short letters); undefined when a word could be read more than one way.
+function parseGitOptions(args: readonly (string | undefined)[], table: GitOptionTable): { options: Map<string, string | undefined>; operands: string[] } | undefined {
+  const options = new Map<string, string | undefined>(), operands: string[] = [];
+  const take = (name: string, inline: string | undefined, next: () => string | undefined): boolean => {
+    if (!table.values.includes(name)) { options.set(name, undefined); return true; }
+    const value = inline ?? next();
+    options.set(name, value);
+    return value !== undefined;
+  };
+  for (let cursor = 0; cursor < args.length; cursor++) {
+    const arg = args[cursor];
+    if (arg === undefined) return undefined;
+    if (arg === "--") {
+      const rest = args.slice(cursor + 1);
+      if (rest.includes(undefined)) return undefined;
+      operands.push(...rest as string[]);
+      break;
+    }
+    const next = () => args[++cursor];
+    if (arg.startsWith("--")) {
+      const [written = "", ...value] = arg.slice(2).split("=");
+      const known = [...table.values, ...table.flags];
+      const matches = known.includes(written) ? [written] : known.filter((name) => name.startsWith(written));
+      if (written === "" || matches.length !== 1 || !take(matches[0] ?? "", value.length > 0 ? value.join("=") : undefined, next)) return undefined;
+    } else if (arg.startsWith("-") && arg.length > 1) {
+      for (let letter = 1; letter < arg.length; letter++) {
+        const name = table.short[arg[letter] ?? ""];
+        if (name === undefined) return undefined;
+        if (table.values.includes(name)) {
+          if (!take(name, letter + 1 < arg.length ? arg.slice(letter + 1) : undefined, next)) return undefined;
+          break;
+        }
+        options.set(name, undefined);
+      }
+    } else operands.push(arg);
+  }
+  return { options, operands };
+}
 
 // git clone's default directory: the source's last path part without a trailing .git (a bare clone keeps .git).
 function cloneDirectoryName(source: string, bare: boolean): string {
@@ -1644,26 +1694,11 @@ export function inspectImplicitGitWriteTargets(
     return query ? undefined : "The command mutates protected repository configuration.";
   }
   if (verb === "clone") {
-    const operands: string[] = [];
-    for (let cursor = 0; cursor < args.length; cursor++) {
-      const arg = args[cursor];
-      if (arg === undefined) return "The new repository write target is unresolved.";
-      if (arg === "--") {
-        const rest = args.slice(cursor + 1);
-        if (rest.includes(undefined)) return "The new repository write target is unresolved.";
-        operands.push(...rest as string[]);
-        break;
-      }
-      if (GIT_CLONE_VALUE_OPTIONS.has(arg)) { cursor++; continue; }
-      if (arg === "--bare" || arg === "--mirror") { bare = true; continue; }
-      if (arg === "--separate-git-dir") return "The new repository control directory is unresolved.";
-      if (arg.startsWith("-")) {
-        if (arg.startsWith("--separate-git-dir=")) return "The new repository control directory is unresolved.";
-        continue;
-      }
-      operands.push(arg);
-    }
-    const [source, named] = operands;
+    const parsed = parseGitOptions(args, GIT_CLONE_OPTIONS);
+    if (parsed === undefined) return "The new repository write target is unresolved.";
+    if (parsed.options.has("separate-git-dir")) return "The new repository control directory is unresolved.";
+    bare ||= parsed.options.has("bare") || parsed.options.has("mirror");
+    const [source, named] = parsed.operands;
     if (source === undefined || directory === null) return "The new repository write target is unresolved.";
     const destination = resolveDirectory(named ?? cloneDirectoryName(source, bare), directory);
     checkPath(bare ? destination : joinPath(destination, ".git"), "new repository control directory", directory, "write");
@@ -1704,20 +1739,12 @@ export function inspectImplicitGitWriteTargets(
   if (verb === "bisect" && ["log", "terms", "visualize", "view"].includes(args[0] ?? "")) return undefined;
   if (directory === null || unknownGitDirectory) return "The implicit repository write target is unresolved.";
   if (verb === "init") {
-    let destination = directory;
-    for (let cursor = 0; cursor < args.length; cursor++) {
-      const arg = args[cursor];
-      if (arg === undefined) return "The new repository write target is unresolved.";
-      if (arg === "--bare") { bare = true; continue; }
-      if (arg === "--separate-git-dir") {
-        gitDirectory = args[++cursor];
-        if (gitDirectory === undefined) return "The new repository control directory is unresolved.";
-        continue;
-      }
-      if (arg.startsWith("--separate-git-dir=")) { gitDirectory = arg.slice(19); continue; }
-      if (["--template", "--initial-branch", "-b", "--object-format", "--ref-format"].includes(arg)) { cursor++; continue; }
-      if (!arg.startsWith("-") && arg !== "--") destination = resolveDirectory(arg, directory);
-    }
+    const parsed = parseGitOptions(args, GIT_INIT_OPTIONS);
+    if (parsed === undefined) return "The new repository write target is unresolved.";
+    bare ||= parsed.options.has("bare");
+    gitDirectory = parsed.options.has("separate-git-dir") ? parsed.options.get("separate-git-dir") : gitDirectory;
+    const named = parsed.operands.at(-1);
+    const destination = named === undefined ? directory : resolveDirectory(named, directory);
     const base = gitDirectory === undefined ? bare ? destination : joinPath(destination, ".git") : resolveDirectory(gitDirectory, directory);
     checkPath(joinPath(base, "hooks"), "implicit repository hooks write", directory, "write");
     return `Creates a git repository (.git) at ${destination}`;

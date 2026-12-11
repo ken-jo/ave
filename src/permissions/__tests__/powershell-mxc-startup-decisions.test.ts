@@ -299,6 +299,30 @@ describe("repository creation on the contained route", () => {
     expect(decide(command, HOST_PLAN)).toMatchObject({ decision: "ask", forceModal: true });
   });
 
+  it.each([
+    ["git clone --orig o https://example.test/repository.git ..\\x", "x"],
+    ["git clone --dep 1 https://example.test/repository.git ..\\x", "x"],
+    ["git clone -nb main https://example.test/repository.git ..\\x", "x"],
+    ["git clone -nbmain https://example.test/repository.git ..\\x", "x"],
+    ["git clone --branch=main https://example.test/repository.git ..\\x", "x"],
+  ])("names the destination of %s after option prefixes and bundles", (command, name) => {
+    const result = decide(command, HOST_PLAN);
+    expect(result.reason).toBe(`Clones https://example.test/repository.git into ${join(root, name)} (creates its .git)`);
+    expect(result.pipelineRequest?.paths?.map(path => path.lexical)).toContain(join(root, name, ".git"));
+  });
+
+  it("checks the control directory of git init --sep", () => {
+    const result = decide("git init --sep ..\\g sub", HOST_PLAN);
+    expect(result.reason).toBe(`Creates a git repository (.git) at ${join(project, "sub")}`);
+    expect(result.pipelineRequest?.paths?.map(path => path.lexical)).toContain(join(root, "g", "hooks"));
+  });
+
+  it.each(["git clone --re x https://example.test/repository.git y", "git clone --zz https://example.test/repository.git x", "git clone -nZ https://example.test/repository.git x",
+    "git init --s ..\\g sub"])("keeps the generic floor for an option it cannot resolve: %s", command => {
+    expect(decide(command, HOST_PLAN)).toMatchObject({ decision: "ask", forceModal: true,
+      reason: expect.stringMatching(/unresolved/u) });
+  });
+
   it("keeps other contained git commands off the host requirement", () => {
     for (const command of ["git status", "git init --help", "git clone --help"]) {
       expect(decide(command, MXC_PLAN).reasonCode).not.toBe("contained-host-required");
