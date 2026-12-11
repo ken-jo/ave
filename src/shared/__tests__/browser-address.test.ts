@@ -86,6 +86,15 @@ describe("browserAddressForDisplay", () => {
     expect(browserAddressForDisplay("https://user:pa%EC%84%B8ss@example.com/%EC%84%B8")).toBe("https://example.com/세");
   });
 
+  it("agrees with displayUrl's vectors (display-safe-text.test.ts)", () => {
+    expect(browserAddressForDisplay("https://ko.wikipedia.org/wiki/%EC%84%B8%EC%A2%85%2Fa?q=%26b"))
+      .toBe("https://ko.wikipedia.org/wiki/세종%2Fa?q=%26b");
+    expect(browserAddressForDisplay("https://exаmple.com/")).toBe("https://xn--exmple-4nf.com/");
+    expect(browserAddressForDisplay("not a url")).toBe("not a url");
+    expect(browserAddressForDisplay("https://example.com/%E0%A4%A")).toBe("https://example.com/%E0%A4%A");
+    expect(browserAddressForDisplay("https://u:p@example.com/%41")).toBe("https://example.com/%41");
+  });
+
   it("never unescapes in the host", () => {
     expect(browserAddressForDisplay("https://xn--3e0b707e.example/")).toBe("https://xn--3e0b707e.example/");
   });

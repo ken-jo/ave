@@ -107,6 +107,9 @@ function unescapeForDisplay(part: string): string {
  * before an `@` can never make the address read as another site. An address the URL parser rejects is shown as given.
  * Every decoded letter is non-ASCII, which the parser escapes again byte for byte, so entering the shown text opens the
  * same page (without the omitted credentials).
+ *
+ * Must match `displayUrl` in display-safe-text.ts (the approval cards' address display): both follow the same Chromium
+ * rules and their tests share the same vectors, until one imports the other.
  */
 export function browserAddressForDisplay(url: string): string {
   let parsed: URL;
