@@ -2533,6 +2533,7 @@ async function runToolInvocationAttempt(
             !isWindows || hostShellExecutionPlan?.mode !== "plain") break;
           if (shellPathViolation.unresolvedOperand) {
             invocationPermissionContext.shellAnalysisLimited = true;
+            invocationPermissionContext.shellUnresolvedOperand = true;
             break;
           }
         }

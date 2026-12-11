@@ -21,7 +21,7 @@ import type { PermissionRule } from "../../permissions/permission-manager.js";
 import type { ToolExecutionContext } from "../types.js";
 import { runWithToolExecutionCwd } from "../execution-context.js";
 import { cardGate, probe } from "../../__tests__/support/forced-shell-card.js";
-import { NO_APPROVER_MESSAGE } from "../../permissions/decision-pipeline.js";
+import { NO_APPROVER_MESSAGE, SHELL_UNRESOLVED_OPERAND_REASON } from "../../permissions/decision-pipeline.js";
 import { SHELL_RULE_CANONICAL_VERSION } from "../../shared/shell-rule-version.js";
 
 beforeEach(() => {
@@ -257,6 +257,14 @@ describe.runIf(process.platform === "win32")("Windows PowerShell host preflight 
     expect(approvals.cards()).toHaveLength(0);
     expect(execute).not.toHaveBeenCalled();
     expect(result[0]?.is_error).toBe(true);
+  });
+
+  it("names an unknown read operand as the floor's cause, not an analysis budget", async () => {
+    parsedAs({ errors: [], redirections: [], unsupported: [], members: [],
+      commands: [{ name: "Get-Content", text: "Get-Content $x", arguments: [literal("Get-Content"), { kind: "dynamic", text: "$x" }] }] });
+    const approvals = cardGate("deny-once");
+    await run(manager([{ pattern: "powershell", action: "allow" }]), approvals.gate, vi.fn(), "Get-Content $x");
+    expect(approvals.cards().map((card) => [card.shellAnalysisLimited, card.reason])).toEqual([[true, SHELL_UNRESOLVED_OPERAND_REASON]]);
   });
 
   it("raises an unknown operand on the host to the analysis-limit floor, once and never saved", async () => {
