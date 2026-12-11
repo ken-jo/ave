@@ -175,8 +175,9 @@ describe("Drive-relative write targets on the Windows host route", () => {
   it.each(["touch C:xout", "cp a C:xout", "tar -xf bar.tar -CC:xout", "tar -xf bar.tar -C C:xout", String.raw`tar -xfbar.tar -CC:\x\out`])("%s", command => {
     expect(WIN_HOST(command)).toEqual([PROTECTED, PROTECTED]);
   });
-  it("keeps an ordinary project write ordinary", () => {
-    expect(WIN_HOST("touch notes.txt")).toEqual(["ask/shell-approval/-/ask", "allow/allow-mode/-/allow"]);
+  // Only writes depend on the per-drive directory being resolved; reads and project writes stay ordinary.
+  it.each(["touch notes.txt", "cat C:x", "ls C:", "cat < C:x"])("keeps %s ordinary", command => {
+    expect(WIN_HOST(command)).toEqual(["ask/shell-approval/-/ask", "allow/allow-mode/-/allow"]);
   });
 });
 
