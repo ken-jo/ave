@@ -8,11 +8,7 @@ import { readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { CHANNELS } from "../../contract/app-contract.js";
 import { UNAUTHORIZED_FRAME, admitHostRendererSender } from "../gated.js";
-import {
-  buildDiagnosticsBundle,
-  listCrashDumps,
-  type CrashDumpMeta,
-} from "../../audit/diagnostics-bundle.js";
+import type { CrashDumpMeta } from "../../audit/diagnostics-bundle.js";
 import { redactForLLM, scrubSecretsForLLM } from "../../audit/dlp-filter.js";
 import { utcDateKey } from "../../shared/local-date.js";
 import { byLogAge, parseLogFileDate, parseLogSeq } from "../../lib/log-file-sink.js";
@@ -115,6 +111,7 @@ export function registerDiagnosticsHandlers(deps: IpcDeps): void {
         // Persisted crash-dump consent is authoritative; renderer arguments may narrow it, never widen it.
         const includeCrashDumps =
           settings.diagnostics.includeCrashDumps === true && opts?.includeCrashDumps !== false;
+        const { buildDiagnosticsBundle } = await import("../../audit/diagnostics-bundle.js");
         const buffer = await buildDiagnosticsBundle({
           windowsSandbox: getWindowsSandboxSubstrate(),
           settings,
@@ -152,6 +149,7 @@ export function registerDiagnosticsHandlers(deps: IpcDeps): void {
   ipcMain.handle(CHANNELS.diagnostics.crashList, async (e) => {
     if (!admitHostRendererSender(e, CHANNELS.diagnostics.crashList)) return UNAUTHORIZED_FRAME;
     try {
+      const { listCrashDumps } = await import("../../audit/diagnostics-bundle.js");
       const dumps: CrashDumpMeta[] = listCrashDumps(await crashDumpsDir());
       return { ok: true as const, dumps };
     } catch (err) {
