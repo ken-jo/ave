@@ -255,7 +255,6 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
     `Remove-Item $x`,
     `$p = 'a.txt'; Remove-Item $p`,
     String.raw`$p = 'C:\Windows\x'; $p = 'a.txt'; Remove-Item $p`,
-    String.raw`$p = 'C:\Windows\x'; Get-Content -LiteralPath $p`,
     String.raw`$p = 'C:\Windows\x'; Set-Variable p 'a.txt'; Remove-Item $p`,
     String.raw`$p = 'C:\Windows\x'; sv -Name p -Value 'a.txt'; Remove-Item $p`,
     String.raw`$p = 'C:\Windows\x'; New-Variable p 'a.txt' -Force; Remove-Item $p`,
@@ -268,6 +267,11 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
     String.raw`$p = 'C:\Windows\x'; [string]$p = 'a.txt'; Remove-Item $p`,
   ])("keeps %s on the one-time floor", (command) => {
     expect(findPowerShellAstPathViolation(parse(command), project, project, [], true, command)).toMatchObject({ kind: "dynamic-path", unresolvedOperand: true });
+  });
+
+  it("refuses a read through a proven variable target as its literal form", () => {
+    const command = String.raw`$p = 'C:\Windows\x'; Get-Content -LiteralPath $p`;
+    expect(findPowerShellAstPathViolation(parse(command), project, project, [], true, command)?.kind).toBe("sandbox-boundary");
   });
 
   it("refuses a variable-drive write instead of trusting an earlier assignment", () => {
