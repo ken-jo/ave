@@ -25,9 +25,10 @@ function reportedPage(tool: ToolEntry): { tabId: string; url: string; title: str
  * turn's page too. `browser_tab_new` starts a new page under its handle.
  *
  * Tab handles restart at tab-1 with each app start, and a restored page can get a handle an earlier run used, so a call
- * is chained only when its turn was sent after `runStartedAt` (this window's start; the app's run is at least as old).
- * A turn's time is its latest dated message. A call from before, or from a turn with no date, is left out: its line
- * follows the page only within its own turn.
+ * is chained only when it belongs to this window's run (`runStartedAt`; the app's run is at least as old). A call takes
+ * its run verdict from the latest dated user or assistant message before it: at or after `runStartedAt` is this run.
+ * Undated messages (a staged turn) leave the previous verdict in place, and calls before any dated message are not this
+ * run's. A call left out follows its page only within its own turn.
  */
 export function browserPageTrail(entries: readonly ChatEntry[], runStartedAt: number): ReadonlyMap<string, string> {
   const trail = new Map<string, string>();
