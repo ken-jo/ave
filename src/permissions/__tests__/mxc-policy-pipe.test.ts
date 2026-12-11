@@ -11,7 +11,7 @@ import { deferred } from "../../__tests__/support/deferred.js";
 import * as helperPath from "../../main/windows-path-kind-launcher.js";
 import * as managedChildren from "../../main/managed-child-processes.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
-import { openMxcPolicyPipe } from "../mxc-policy-pipe.js";
+import { openMxcPolicyPipe, policyReaderState } from "../mxc-policy-pipe.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { requireMxcPolicyPipeHelper } from "../../__tests__/support/mxc-capability.js";
 import { createPolicyPipeHelper } from "../../__tests__/support/policy-pipe-helper.js";
@@ -57,6 +57,11 @@ function readerExit(go: string, pid: () => number | undefined): () => void {
 function helperChild() {
   return createPolicyPipeHelper(new childProcess.ChildProcess());
 }
+
+// Only a signaled reader skips the write; a failed or abandoned wait refuses it.
+it.each([[0, "exited"], [0x102, "running"], [0xffff_ffff, "unknown"], [0x80, "unknown"]] as const)("reads wait result %i as %s", (wait, state) => {
+  expect(policyReaderState(wait)).toBe(state);
+});
 
 beforeEach(() => {
   vi.spyOn(helperPath, "withWindowsPathKindHelper").mockImplementation(launch => launch(String.raw`C:\Ave\ave-path-kind.exe`));

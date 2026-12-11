@@ -38,6 +38,11 @@ function loadPolicyWriter() {
 
 let policyWriter: ReturnType<typeof loadPolicyWriter> | undefined;
 
+/** A zero-timeout wait on the reader: signaled means it exited, a timeout means it runs; anything else proves neither. */
+export function policyReaderState(wait: number): "exited" | "running" | "unknown" {
+  return wait === WAIT_OBJECT_0 ? "exited" : wait === WAIT_TIMEOUT ? "running" : "unknown";
+}
+
 function writePolicyUnderAdmission(bytes: Buffer, gate: string, helperPid: number, clientPid: number,
   source: bigint, deadline: bigint, assertLive: () => void): void {
   const refusal = new Error("Windows sandbox policy write was refused");
@@ -61,9 +66,9 @@ function writePolicyUnderAdmission(bytes: Buffer, gate: string, helperPid: numbe
             || api.wait(helper, 0) !== WAIT_TIMEOUT || BigInt(api.tick()) >= deadline) throw refusal;
           // A reader that exited after the offer holds no end of this pipe, so nothing can receive the policy: the same
           // outcome as a disconnected one. The helper may serve its read before its existence check.
-          const reader = api.wait(client, 0);
-          if (reader === WAIT_OBJECT_0) return;
-          if (reader !== WAIT_TIMEOUT) throw refusal;
+          const reader = policyReaderState(api.wait(client, 0));
+          if (reader === "exited") return;
+          if (reader !== "running") throw refusal;
           if (!api.clientPid(pipe, count)) {
             if (PIPE_DISCONNECTED_ERRORS.has(api.lastError())) return;
             throw refusal;
