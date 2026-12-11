@@ -2062,6 +2062,10 @@ export class PermissionManager {
     const gitBashVerifiedHost = gitBashHost && requestedRuleSubject?.dialect === "bash" && requestedRuleSubject.hostTerminal === undefined &&
       !context.disposableShellRoute && !context.shellExecution?.runsSandboxed && isVerifiedGitBashReadPlan(hostPlan);
     const ownerAwayTurn = context.ownerUnattended === true || turnPolicy?.withholdSessionAuthority === true;
+    // A routine-authored instruction to a live child withholds the child's id while the child loop keeps its chat turn's
+    // async context, so the id check is what marks that turn routine (owner decision 2026-12-11, "대화 턴만").
+    const routineTurn = ownerAwayTurn ||
+      !!context.sessionId && sessionAuthorityWithheld(context.sessionId, approvalConversationRoot(context.sessionId));
     const headlessOwnerRun = context.headless === true || approvalUnavailable && ownerAwayTurn;
     const nativeShell = isNativeShellRequest({ kind: category, name: toolName, source });
     const headlessShellExecution = headlessOwnerRun && context.nativeToolLaunch === true && nativeShell && !context.disposableShellRoute;
@@ -2483,7 +2487,7 @@ export class PermissionManager {
           : command !== undefined && unattendedPowerShell?.ok && unattendedPowerShell.opaque === null && unattendedPowerShell.commands.length === 1
             ? [command] : undefined,
       } : {}),
-      headless, ownerAway: context.ownerUnattended, ...(ownerAwayTurn ? { routineTurn: true as const } : {}),
+      headless, ownerAway: context.ownerUnattended, ...(routineTurn ? { routineTurn: true as const } : {}),
       ...(gitBashHost && headless && exactRulePassesUnsandboxedShellAsk(hostPlan)
         ? { headlessGitBashHost: true as const } : {}),
       paths: [...(context.paths ?? []), ...(shellPaths?.paths ?? []), ...(powerShellPaths?.paths ?? [])].map(({ lexical, canonical, runtimePath, effect }) => ({

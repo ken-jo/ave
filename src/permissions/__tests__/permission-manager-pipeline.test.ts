@@ -18,7 +18,7 @@ import { setReviewerForTest, wireJudgeForTest } from "../../__tests__/support/re
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { withLocalityDecision } from "../../shared/local-path-io.js";
-import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
+import { turnExtensionPolicyContext, withholdSessionAuthorityFor } from "../../shared/turn-extension-policy.js";
 import * as windowsPathFacts from "../../shared/windows-path-facts.js";
 import { admitWindowsLookupPaths } from "../admitted-obligation.js";
 import { ProjectRuleScopes } from "../rules/rule-scopes.js";
@@ -331,13 +331,27 @@ describe("permission manager pipeline integration", () => {
     expect(manager.checkDetailed("write_file", "builtin", "write", undefined, { floor: { code: "other-principal", reason: "Remote origin" } })).toMatchObject({ decision: "deny", reasonCode: "rule-deny" });
   });
 
-  // Owner decision 2026-12-11: Default (strict) runs restorable in-folder writes without a card, as Allow writes does.
-  it("keeps attended in-project checkpoint writes automatic in Default and Allow writes", () => {
+  // Owner decision 2026-12-11: Default (strict) runs restorable in-folder writes without a card in a chat turn.
+  it("keeps attended in-project checkpoint writes automatic in Default", () => {
     const context: PermissionCheckContext = { fileWritePolicy: { insideProject: true, checkpointAvailable: true, directoryApproved: false } };
     manager.setMode("strict");
     expect(manager.checkDetailed("write_file", "builtin", "write", undefined, context)).toMatchObject({ decision: "allow", requiresCodeCheckpoint: true });
+  });
+
+  // Owner decision 2026-12-11 ("대화 턴만 (권장)"): a child told what to do by a routine turn keeps its chat turn's async
+  // context, but its session id is withheld (subagent-runner). That turn is routine, so Default asks for in-folder work.
+  it("asks for an in-project checkpoint write in Default when the session's authority is withheld by id", () => {
+    const sessionId = `withheld-child-${Math.random().toString(36).slice(2)}`;
+    const context: PermissionCheckContext = {
+      sessionId, approvalSurface: "interactive",
+      fileWritePolicy: { insideProject: true, checkpointAvailable: true, directoryApproved: false },
+    };
     manager.setMode("strict");
-    expect(manager.checkDetailed("write_file", "builtin", "write", undefined, context)).toMatchObject({ decision: "allow", requiresCodeCheckpoint: true });
+    expect(manager.checkDetailed("write_file", "builtin", "write", undefined, context)).toMatchObject({ decision: "allow" });
+    const release = withholdSessionAuthorityFor(sessionId);
+    onTestFinished(release);
+    expect(manager.checkDetailed("write_file", "builtin", "write", undefined, context))
+      .toMatchObject({ decision: "ask", pipelineRequest: { routineTurn: true } });
   });
 
   it.each(["multi_edit", "apply_patch"])("requires a W3 grant and clear targets for %s", async (tool) => {
