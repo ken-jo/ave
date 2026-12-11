@@ -712,8 +712,8 @@ check (`assertMxcHolderStaging`) take the staging parent from it.
     macOS, compared by errno too because Node names 102 only "Unknown system
     error"; on Linux `SQLITE_NOLFS`, a SQLite lock I/O error, or a lock that is
     busy on a file only this process knows, which is how SQLite reports
-    `ENOLCK` from an NFS mount whose server refuses locks; the lock files made
-    for it are removed) refuses the root for as long as Ave runs, with its own reason
+    `ENOLCK` from an NFS mount whose server refuses locks; the lock file a failed
+    start made is removed on every failure) refuses the root for as long as Ave runs, with its own reason
     (`container-runtime-unsupported-filesystem`) and plain-language result: the
     cache folder's disk does not support file locks, and a restart does not
     change that.
@@ -738,11 +738,18 @@ check (`assertMxcHolderStaging`) take the staging parent from it.
     instance's root (`mxcRuntimeRootsArea`): the read floor denies the shared
     parent, and a shell's working directory, grants and read denies are judged
     against the shared parent, not this process's root alone.
-  - No host file tool opens anything in it either: the runtime floor is
-    admission-denied for every effect (read, list, search, write, edit, move,
-    delete), and the renderer preview and document observation check it too.
-    These run in the main process, and on Linux opening and closing this
-    process's lock file there would release its lock.
+  - Nothing in the main process opens anything in it either. On macOS and
+    Linux the runtime floor is part of admission (`isAdmissionDeniedPath`),
+    so a tool call or shell path naming it is refused before any approval
+    card. Host file tools refuse it for every effect (read, list, search,
+    write, edit, move, delete) on every platform. The shared read check
+    behind the renderer preview, folder listing, workspace reads, document
+    open and observation (`assertReadableFilePath`) refuses it too. On Linux,
+    opening and closing this process's lock file there would release its
+    lock. On Windows admission does not name it, because the sandbox HOMEs live
+    there and an invocation's own HOME stays readable under the shell policy.
+    The floor's path lives in a leaf module (`mxc-runtime-floor.ts`), so the
+    path policy can name it without an import cycle.
   - On Linux the placeholder journal (`shell-placeholders.json`) and holder
     markers (`holder-markers`) are coordination every instance shares, so they
     stay in the shared parent, where the single root kept them: runs of
