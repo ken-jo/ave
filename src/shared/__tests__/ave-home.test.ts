@@ -910,11 +910,11 @@ describe("ensureAveHomePrivate", () => {
     const [after] = readWindowsDirectoryDacls([dir]);
     expect(after.ownerSid).toBe(token.currentUserSid);
     expect(after.protected).toBe(true);
-    expect(after.rules).toEqual([expect.objectContaining({ ...OWNER_RULE, sid: token.currentUserSid })]);
+    expect(after.rules).toEqual([token.currentUserSid, "S-1-5-18"].map((sid) => expect.objectContaining({ ...OWNER_RULE, sid })));
     expect(after.rules?.some(({ sid }) => sid === "S-1-5-32-545")).toBe(false);
-    // SetSecurityInfo marks the DACL auto-inherited (AI); the SID may render as an alias such as LA, so match one OI|CI FullControl allow.
+    // SetSecurityInfo marks the DACL auto-inherited (AI); the user's SID may render as an alias such as LA.
     const access = sddl(dir, "Access");
-    expect(access).toMatch(/^D:PAI\(A;OICI;FA;;;[^;)]+\)$/);
+    expect(access).toMatch(/^D:PAI\(A;OICI;FA;;;[^;)]+\)\(A;OICI;FA;;;SY\)$/);
     expect(ensureAveHomePrivate(dir)).toMatchObject({ enforcement: "win32-dacl" });
     expect(sddl(dir, "Access")).toBe(access);
   });
