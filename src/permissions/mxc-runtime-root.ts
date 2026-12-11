@@ -124,6 +124,9 @@ export function currentMxcRuntimeHost(): MxcRuntimeHost {
   };
 }
 
+/** The refusal of a directory that is not the one start-up established: kept as it is by every caller that words a refusal. */
+const REPLACED = "Container runtime root is no longer the directory established when the sandbox started";
+
 function refuse(message: string, cause?: unknown): never {
   throw new MxcRuntimeRootError(message, cause === undefined ? undefined : { cause });
 }
@@ -319,7 +322,8 @@ const established = new Map<string, EstablishedRoot | null>();
 /** Why start-up could not establish the root, per cache directory. */
 const establishFailures = new Map<string, string>();
 
-function createRuntimeRoot(host: MxcRuntimeHost): EstablishedRoot {
+/** `again`: the root was established before and has since been seen absent, so only creating it can establish it. */
+function createRuntimeRoot(host: MxcRuntimeHost, again = false): EstablishedRoot {
   const uid = posixUid(host);
   const planned = plannedRuntimeRoot(host);
   // Before anything is created.
@@ -348,6 +352,15 @@ function createRuntimeRoot(host: MxcRuntimeHost): EstablishedRoot {
   }
   if (entry.isSymbolicLink() || !entry.isDirectory() || entry.uid !== uid || (entry.mode & 0o022) !== 0) {
     refuse("The app's cache directory is a link, not a directory, not this account's, or writable by other accounts");
+  }
+  if (again) {
+    try {
+      mkdirSync(posixPath.join(appDirectory, "mxc-runtime"), { mode: 0o700 });
+    } catch (error) {
+      // A directory that took the removed root's place is another's, however private it is.
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") refuse(REPLACED);
+      refuse("Container runtime root could not be created", error);
+    }
   }
   const root = ensurePrivateDirectory(posixPath.join(appDirectory, "mxc-runtime"), uid, "Container runtime root");
   // The cache directory was created or replaced between planning and creation: the checked placement is not this one.
@@ -543,8 +556,9 @@ function reestablishAbsentMacRuntimeRoot(host: MxcRuntimeHost, absent: unknown):
   }
   let root: EstablishedRoot;
   try {
-    root = createRuntimeRoot(host);
+    root = createRuntimeRoot(host, true);
   } catch (error) {
+    if (error instanceof MxcRuntimeRootError && error.message === REPLACED) throw error;
     return refuse("Container runtime root is no longer there and could not be created again", error);
   }
   established.set(host.cacheHome, root);
