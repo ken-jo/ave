@@ -316,6 +316,9 @@ function writeCleanupDiagnostics(lines, diagnostic) {
  * writer and a new complete writer scan agrees. A root with more entries or files
  * than that inspection covers refuses with the rename error, as does the last
  * rename failure; any removal failure refuses with its error.
+ * Residual: the holder lookup covers files only, so a directory handle held under
+ * the root by an outside process (a watcher, say) is not seen before a rename
+ * retry; that retry fails again and refuses with the rename error.
  * Residual: a DCOM-launched process that holds only data files under the root
  * with delete sharing, and has no image, cwd or argument reference there, is
  * not detected; nor is a sandbox payload that outlives its runner while its
