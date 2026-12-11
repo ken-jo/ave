@@ -29,6 +29,12 @@ function sidebarBoundSessionId(surface: Pick<MainSurface, "kind" | "tabId">, own
     (surface.kind === "browser" ? binding.browserTabIds : binding.terminalTabIds).includes(surface.tabId))?.sessionId;
 }
 
+/** Main's durable creator, restored with the layout and known before the page binds; the live control entry otherwise. */
+function creatorOf(tabId: string, live: BrowserSessionActor | null | undefined, bindings: SessionTabBindingsState | null): { creator?: BrowserSessionActor } {
+  const creator = bindings?.creators?.find((each) => each.tabId === tabId)?.owner ?? live ?? undefined;
+  return creator ? { creator } : {};
+}
+
 /** Read the existing surface stores, guest metadata and main-owned session bindings. */
 export function useSidebarItems(mainSurfaces: readonly MainSurface[], chatGroupIds: readonly string[], browserTabs: BrowserTabsApi | undefined, sessionIds: ReadonlySet<string>): { surfaces: SidebarSurface[]; bindingsLoaded: boolean } {
   const [, refresh] = useReducer((revision: number) => revision + 1, 0);
@@ -55,7 +61,7 @@ export function useSidebarItems(mainSurfaces: readonly MainSurface[], chatGroupI
       url,
       ...(browser ? { title: browser.title } : {}),
       ...(sessionId ? { sessionId } : {}),
-      ...(browser?.owner ? { creator: browser.owner } : {}),
+      ...creatorOf(surface.tabId, browser?.owner, bindings),
       faviconDataUrl: guestFaviconSource(webSurfaceFavicon(surface.tabId)),
     });
   }

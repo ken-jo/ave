@@ -3110,6 +3110,17 @@ describe("Sidebar surfaces under the conversation that created them", () => {
     } finally { act(() => control.unregister()); view.restore(); }
   });
 
+  it("files a restored page under its creator before the page binds, from main's durable creator", async () => {
+    const control = withControl([]);
+    const browserTabs = { ...control.browserTabs, getSessionBindings: async () => ({ revision: 1, nativeBrowserTabIds: [], bindings: [],
+      creators: [{ tabId: "browser:a1", owner: { sessionId: "conv-a" } }] }) } as unknown as NonNullable<AveApi["browserTabs"]>;
+    const view = renderSidebar({ ...inProject, sessions: [a, b], mainSurfaces: [page("browser:a1"), page("browser:user")], currentSessionId: "conv-a" }, { browserTabs });
+    try {
+      await waitFor(() => expect(view.getByTestId("sidebar-surface-tree-browser:a1")).toHaveAttribute("aria-level", "2"));
+      expect(view.getByTestId("sidebar-surface-tree-browser:user")).toHaveAttribute("aria-level", "1");
+    } finally { act(() => control.unregister()); view.restore(); }
+  });
+
   it("counts only the root rows toward the recent five", async () => {
     const control = withControl(Array.from({ length: 6 }, (_, index) => owned(`browser:many${index}`, { sessionId: "conv-a" })));
     const others = [1, 2, 3, 4].map((index) => sessionRow({ id: `conv-${index}`, title: `S${index}`, modifiedAt: ago(index) }));
@@ -3120,6 +3131,20 @@ describe("Sidebar surfaces under the conversation that created them", () => {
       expect(rows(view.container).filter((row) => row.getAttribute("aria-level") === "1")).toHaveLength(5);
       expect(rows(view.container).filter((row) => row.getAttribute("aria-level") === "2")).toHaveLength(6);
       expect(view.queryByTestId("sidebar-tree-more-project")).toBeNull();
+    } finally { act(() => control.unregister()); view.restore(); }
+  });
+
+  it("keeps a conversation past the five while a page under it is on screen", async () => {
+    const control = withControl([owned("browser:old", { sessionId: "conv-old" })]);
+    const others = [1, 2, 3, 4, 5].map((index) => sessionRow({ id: `conv-${index}`, title: `S${index}`, modifiedAt: ago(index) }));
+    const older = sessionRow({ id: "conv-old", title: "Old", modifiedAt: ago(60) });
+    const view = renderSidebar({ ...inProject, sessions: [...others, older], currentSessionId: "conv-1", mainSurfaces: [page("browser:old")],
+      isSurfaceVisible: (tabId) => tabId === "browser:old" }, { browserTabs: control.browserTabs });
+    try {
+      await waitFor(() => expect(view.getByTestId("sidebar-surface-tree-browser:old")).toHaveAttribute("aria-level", "2"));
+      expect(view.getByTestId("sidebar-row-session-conv-old")).toHaveAttribute("aria-expanded", "true");
+      // The sixth root, past the five, stays for the page on screen below it.
+      expect(rows(view.container).filter((row) => row.getAttribute("aria-level") === "1").map(keyOf).at(-1)).toBe("session:conv-old");
     } finally { act(() => control.unregister()); view.restore(); }
   });
 

@@ -792,10 +792,18 @@ function sidebarSessionRows(
     : projectRoot ?? query.defaultProjectRoot ?? "";
   // A page or terminal a conversation created is listed under it (owner decision 2026-12-11): under the creator, else the
   // creator's parent, when listed in the same project; never under a chain that runs back through its own pane chat.
+  // An archived conversation is not listed (unless shown), so a surface it created stays a root and stays reachable.
+  const archivedBranch = (id: string): boolean => {
+    for (let current: string | undefined = id; current !== undefined; current = parentOf.get(current)) {
+      if (byId.get(current)?.archivedAt) return true;
+    }
+    return false;
+  };
   const surfaceParent = new Map<string, string>();
   for (const surface of query.surfaces ?? []) {
     const creator = surface.creator;
-    const parent = [creator?.sessionId, creator?.directParentSessionId].find((id) => id !== undefined && byId.has(id));
+    const parent = [creator?.sessionId, creator?.directParentSessionId]
+      .find((id) => id !== undefined && byId.has(id) && (query.showArchived || !archivedBranch(id)));
     if (parent !== undefined && projectKey(byId.get(parent)?.projectRoot) === projectKey(surface.projectRoot)) {
       surfaceParent.set(surface.id, parent);
     }

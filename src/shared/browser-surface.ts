@@ -126,10 +126,13 @@ export interface SessionTabBindingsState {
   readonly revision: number;
   readonly bindings: readonly SessionTabBinding[];
   readonly nativeBrowserTabIds: readonly string[];
+  /** The durable creator of each open tab that has one (renderer slot id), restored with the layout, so it is known before the
+   * tab's page binds. A tab the user opened has none. */
+  readonly creators?: readonly { readonly tabId: string; readonly owner: BrowserSessionActor }[];
 }
 
 export function parseSessionTabBindingsState(value: unknown): SessionTabBindingsState | null {
-  if (!isRecord(value) || !hasOnlyKeys(value, ["revision", "bindings", "nativeBrowserTabIds"])
+  if (!isRecord(value) || !hasOnlyKeys(value, ["revision", "bindings", "nativeBrowserTabIds", "creators"])
     || !Number.isSafeInteger(value.revision) || (value.revision as number) < 0 || !Array.isArray(value.bindings)
     || !Array.isArray(value.nativeBrowserTabIds) || !value.nativeBrowserTabIds.every(id => typeof id === "string" && id.length > 0)
     || new Set(value.nativeBrowserTabIds).size !== value.nativeBrowserTabIds.length) return null;
@@ -144,7 +147,21 @@ export function parseSessionTabBindingsState(value: unknown): SessionTabBindings
     sessions.add(item.sessionId);
     bindings.push({ sessionId: item.sessionId, browserTabIds: [...item.browserTabIds], terminalTabIds: [...item.terminalTabIds] });
   }
-  return { revision: value.revision as number, bindings, nativeBrowserTabIds: [...value.nativeBrowserTabIds] as string[] };
+  const creators: Array<{ tabId: string; owner: BrowserSessionActor }> = [];
+  if (value.creators !== undefined) {
+    if (!Array.isArray(value.creators)) return null;
+    for (const item of value.creators) {
+      if (!isRecord(item) || !hasOnlyKeys(item, ["tabId", "owner"]) || typeof item.tabId !== "string" || item.tabId.length === 0
+        || creators.some((each) => each.tabId === item.tabId)) return null;
+      const owner = parseBrowserSessionActor(item.owner);
+      if (!owner) return null;
+      creators.push({ tabId: item.tabId, owner });
+    }
+  }
+  return {
+    revision: value.revision as number, bindings, nativeBrowserTabIds: [...value.nativeBrowserTabIds] as string[],
+    ...(value.creators === undefined ? {} : { creators }),
+  };
 }
 
 export interface BrowserControlLease {

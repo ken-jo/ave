@@ -925,6 +925,21 @@ describe("authoritative sidebar projection", () => {
     expect(oversizedMembership.sidebar?.rows.some((row) => row.id === side.id)).toBe(false);
   });
 
+  it("keeps a page whose creator is archived as a root, so it stays reachable", async () => {
+    const { deps, stop, archiveParent } = fixture();
+    stop();
+    archiveParent();
+    const page = { id: "archived-page", projectRoot: "/default", modifiedAt: "2026-11-10T00:00:00.000Z", creator: { sessionId: root.id } };
+    const sidebar = { rootLimit: 100, expandedParentIds: [], defaultProjectRoot: "/default", surfaces: [page] };
+    const hidden = await handleChatSessions(deps, { families: ["main", "subagent"], limit: 100, sidebar });
+    expect(hidden.sidebar?.rows.map((row) => row.id)).not.toContain(root.id);
+    expect(hidden.sidebar?.visibleSurfaceIds).toEqual(["archived-page"]);
+    // Shown with the archive, the conversation is listed and the page goes back under it.
+    const shown = await handleChatSessions(deps, { families: ["main", "subagent"], limit: 100, sidebar: { ...sidebar, showArchived: true } });
+    expect(shown.sidebar?.rows.map((row) => row.id)).toContain(root.id);
+    expect(shown.sidebar?.visibleSurfaceIds).toEqual(["archived-page"]);
+  });
+
   it("keeps a page its own pane chat created as a root, never under that chat", async () => {
     const side = { ...root, paneTabId: "pane" };
     const deps = {

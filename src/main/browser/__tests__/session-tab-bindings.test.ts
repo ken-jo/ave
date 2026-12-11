@@ -229,6 +229,8 @@ describe("durable session tab bindings", () => {
       { sessionId: PANE_SESSION, browserTabIds: [], terminalTabIds: [TERMINAL_TAB] },
     ]);
     expect(restarted.registry.conversationSurface(9, PANE_SESSION)).toEqual({ kind: "terminal", tabId: TERMINAL_TAB });
+    // The creator is known before the page binds, for the sidebar to file the tab under it; a pane's own chat is no creator.
+    expect(restarted.registry.sessionBindingsState(9).creators).toEqual([{ tabId: BROWSER_TAB, owner: { sessionId: MAIN_SESSION } }]);
     restarted.registry.setActiveSurface(9, { kind: "terminal", tabId: "terminal:0000000a-99" });
     expect(restarted.registry.conversationSurface(9, PANE_SESSION)).toEqual({ kind: "terminal", tabId: TERMINAL_TAB });
     restarted.registry.guestAttached(guest(52), 9);
