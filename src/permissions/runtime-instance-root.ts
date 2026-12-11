@@ -5,13 +5,18 @@
  * process can take proves the root's owner gone. Nothing here decides where the parent lives or proves it private; the
  * platform module does that and hands this module a parent that already passed every check.
  *
- * Platform specifics sit behind `InstanceLockAdapter`: how a lock file is created and held, and how another process's
- * lock is claimed. What has to be reconciled before an exited process's root may go is the caller's: it claims stale
- * roots here, reconciles each, and removes or releases it.
+ * Platform specifics sit behind `InstanceRootPlatform`: how a lock file is created and held, how another process's lock
+ * is claimed (`InstanceLockAdapter`), how paths are joined, and how a directory is made private to this account and
+ * proved so (POSIX: mode 0700 and the account's uid; Windows would prove its ACL instead). What has to be reconciled
+ * before an exited process's root may go is the caller's: it claims stale roots here, reconciles each, and removes or
+ * releases it.
  */
 import { randomBytes } from "node:crypto";
 import { chmodSync, lstatSync, mkdirSync, readdirSync, rmdirSync, unlinkSync, type Stats } from "node:fs";
 import { posix as posixPath } from "node:path";
+import { createLogger } from "../lib/logger.js";
+
+const log = createLogger("runtime-instance-root");
 
 /** No owned, private, non-link runtime root outside the Ave home could be established. The start is refused: nothing a
  * container needs is ever placed under the Ave home instead. */
@@ -51,15 +56,54 @@ export interface HeldInstanceLock {
   release(): void;
 }
 
-/** How a platform creates, holds and claims instance locks. */
+/** How a platform creates, holds and claims instance locks, for one account. */
 export interface InstanceLockAdapter {
   /** Create `path` exclusively and lock it for this process's life. Undefined when the name is taken, the lock is
    * busy, or the file left the name before its lock was taken (another start-up's sweep claimed it first).
    * `MxcRuntimeRootUnsupportedFilesystemError` when the filesystem cannot hold the lock. */
-  create(path: string, uid: number): HeldInstanceLock | undefined;
-  /** Take an existing lock without waiting: undefined while another live process holds it. Throws for a link, or for
-   * anything but this account's plain file. */
-  claim(path: string, uid: number): HeldInstanceLock | undefined;
+  create(path: string): HeldInstanceLock | undefined;
+  /** Take an existing lock without waiting: undefined while another live process holds it, or once the file left the
+   * name. Throws for a link, or for anything but this account's plain file. */
+  claim(path: string): HeldInstanceLock | undefined;
+}
+
+/** Everything platform-specific about per-process roots: locks, path spelling, and the privacy of a directory. */
+export interface InstanceRootPlatform {
+  readonly locks: InstanceLockAdapter;
+  join(parent: string, name: string): string;
+  /** Create `path` as a directory open to this account alone, exclusively: `EEXIST` when the name is taken. */
+  makePrivateDirectory(path: string): void;
+  /** Refuse (`MxcRuntimeRootError`) unless `path` is a directory, not a link, this account's and open to no other. */
+  provePrivateDirectory(path: string): void;
+  /** Remove the tree a claimed name holds, when it is this account's directory, never following a link or entering
+   * another filesystem. Absent is done. */
+  removeOwnTree(path: string): void;
+}
+
+/** POSIX: mode 0700, owned by `uid`, links refused. */
+export function posixInstanceRootPlatform(uid: number, locks: InstanceLockAdapter): InstanceRootPlatform {
+  return {
+    locks,
+    join: (parent, name) => posixPath.join(parent, name),
+    makePrivateDirectory: (path) => { mkdirSync(path, { mode: 0o700 }); },
+    provePrivateDirectory: (path) => {
+      let entry: Stats;
+      try {
+        entry = lstatSync(path);
+      } catch (error) {
+        return refuse("Container runtime root could not be inspected", error);
+      }
+      if (entry.isSymbolicLink() || !entry.isDirectory() || entry.uid !== uid || (entry.mode & 0o077) !== 0) {
+        refuse("Container runtime root is a link, not a directory, not this account's, or open to other accounts");
+      }
+    },
+    removeOwnTree: (path) => {
+      const entry = lstatSync(path, { throwIfNoEntry: false });
+      if (entry === undefined) return;
+      if (!entry.isDirectory() || entry.uid !== uid) throw new Error("the locked name is not this account's directory");
+      removeTreeWithoutFollowingLinks(path, entry.dev);
+    },
+  };
 }
 
 const INSTANCE_LOCK_SUFFIX = ".lock";
@@ -74,27 +118,34 @@ export interface HeldInstanceRoot {
   readonly lock: HeldInstanceLock;
 }
 
-/** The instance ids under `parent` that have a lock file beside them. */
+/** The instance ids under `parent` that have a lock file beside them; none, with a warning, when it cannot be listed. */
 function instanceIdsUnder(parent: string): string[] {
-  return readdirSync(parent).filter((name) => name.endsWith(INSTANCE_LOCK_SUFFIX))
+  let names: string[];
+  try {
+    names = readdirSync(parent);
+  } catch (error) {
+    log.warn(`container runtime roots under ${parent} could not be listed: ${(error as Error).message}`);
+    return [];
+  }
+  return names.filter((name) => name.endsWith(INSTANCE_LOCK_SUFFIX))
     .map((name) => name.slice(0, -INSTANCE_LOCK_SUFFIX.length)).filter((id) => INSTANCE_ID.test(id));
 }
 
 /**
- * Create this process's root under `parent`, mode 0700 and this account's. With `own`, re-establish it: this process's
- * root at the same path, never a new name, its lock created again only when the cache was emptied with it. Only
- * creating establishes a root: a directory already at the name is another's. At start-up such a name is given up and
- * another tried; re-establishing refuses it as a replaced root.
+ * Create this process's root under `parent`, private to this account. With `own`, re-establish it: this process's root
+ * at the same path, never a new name, its lock created again only when the cache was emptied with it. Only creating
+ * establishes a root: a directory already at the name is another's. At start-up such a name is given up and another
+ * tried; re-establishing refuses it as a replaced root. A refusal releases any lock this call took.
  */
-export function createInstanceRoot(parent: string, uid: number, locks: InstanceLockAdapter, own?: HeldInstanceRoot): HeldInstanceRoot {
+export function createInstanceRoot(parent: string, platform: InstanceRootPlatform, own?: HeldInstanceRoot): HeldInstanceRoot {
   for (let attempt = 0; attempt < INSTANCE_ATTEMPTS; attempt += 1) {
     const id = own?.id ?? randomBytes(4).toString("hex");
-    const path = posixPath.join(parent, `${id}${INSTANCE_LOCK_SUFFIX}`);
+    const path = platform.join(parent, `${id}${INSTANCE_LOCK_SUFFIX}`);
     let lock = own?.lock;
     if (lock === undefined || !lock.isAtPath()) {
       let created: HeldInstanceLock | undefined;
       try {
-        created = locks.create(path, uid);
+        created = platform.locks.create(path);
       } catch (error) {
         if (error instanceof MxcRuntimeRootError) throw error;
         return refuse("Container runtime root could not be locked as this process's", error);
@@ -106,29 +157,29 @@ export function createInstanceRoot(parent: string, uid: number, locks: InstanceL
       own?.lock.release();
       lock = created;
     }
-    const root = posixPath.join(parent, id);
+    const taken = lock;
+    const isNew = own === undefined || taken !== own.lock;
+    const root = platform.join(parent, id);
     try {
-      mkdirSync(root, { mode: 0o700 });
+      platform.makePrivateDirectory(root);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "EEXIST") {
         // The name's new lock goes with it; a re-established one's old lock was already released for it.
-        if (own === undefined || lock !== own.lock) lock.remove();
+        if (isNew) taken.remove();
         if (own !== undefined) refuse(RUNTIME_ROOT_REPLACED);
         continue;
       }
-      if (own === undefined || lock !== own.lock) lock.release();
+      if (isNew) taken.release();
       return refuse("Container runtime root could not be created", error);
     }
-    let entry: Stats;
     try {
-      entry = lstatSync(root);
+      platform.provePrivateDirectory(root);
     } catch (error) {
-      return refuse("Container runtime root could not be inspected", error);
+      // Kept locked by nobody: a later start-up's sweep removes the name and its lock.
+      taken.release();
+      throw error;
     }
-    if (entry.isSymbolicLink() || !entry.isDirectory() || entry.uid !== uid || (entry.mode & 0o077) !== 0) {
-      refuse("Container runtime root is a link, not a directory, not this account's, or open to other accounts");
-    }
-    return { id, root, lock };
+    return { id, root, lock: taken };
   }
   return refuse("Container runtime root could not be given a free name");
 }
@@ -136,17 +187,17 @@ export function createInstanceRoot(parent: string, uid: number, locks: InstanceL
 /**
  * The roots under `parent` whose owner is provably gone, each with its lock now held by this process. A root with no
  * lock file, or one another process holds, is never returned; nothing else under the parent is touched. `except` is
- * this process's own id. A lock that cannot be read is skipped with `onSkip`.
+ * this process's own id: its lock file is never opened. A lock that cannot be read is skipped with `onSkip`.
  */
 export function claimStaleInstanceRoots(
-  parent: string, uid: number, locks: InstanceLockAdapter, except: string | undefined, onSkip: (id: string, error: unknown) => void,
+  parent: string, platform: InstanceRootPlatform, except: string | undefined, onSkip: (id: string, error: unknown) => void,
 ): HeldInstanceRoot[] {
   const claimed: HeldInstanceRoot[] = [];
   for (const id of instanceIdsUnder(parent)) {
     if (id === except) continue;
     try {
-      const lock = locks.claim(posixPath.join(parent, `${id}${INSTANCE_LOCK_SUFFIX}`), uid);
-      if (lock !== undefined) claimed.push({ id, root: posixPath.join(parent, id), lock });
+      const lock = platform.locks.claim(platform.join(parent, `${id}${INSTANCE_LOCK_SUFFIX}`));
+      if (lock !== undefined) claimed.push({ id, root: platform.join(parent, id), lock });
     } catch (error) {
       onSkip(id, error);
     }
@@ -157,37 +208,22 @@ export function claimStaleInstanceRoots(
 /**
  * Remove the roots under `parent` whose owner is provably gone: each only while this process holds its lock, and only
  * when `keep` does not keep it (state a later recovery must read). A root that cannot be removed is reported to `warn`
- * and kept; nothing ever blocks a start.
+ * and kept, its lock released; nothing ever blocks a start.
  */
 export function removeExitedInstanceRoots(
-  parent: string, uid: number, locks: InstanceLockAdapter, except: string | undefined,
+  parent: string, platform: InstanceRootPlatform, except: string | undefined,
   keep: (root: string) => boolean, warn: (id: string, error: unknown) => void,
 ): void {
-  for (const claimed of claimStaleInstanceRoots(parent, uid, locks, except, warn)) {
+  for (const claimed of claimStaleInstanceRoots(parent, platform, except, warn)) {
     try {
-      if (lstatSync(claimed.root, { throwIfNoEntry: false }) !== undefined && keep(claimed.root)) {
-        claimed.lock.release();
-        continue;
-      }
-      removeClaimedInstanceRoot(claimed, uid);
+      if (lstatSync(claimed.root, { throwIfNoEntry: false }) !== undefined && keep(claimed.root)) continue;
+      platform.removeOwnTree(claimed.root);
+      claimed.lock.remove();
     } catch (error) {
       warn(claimed.id, error);
+    } finally {
+      claimed.lock.release();
     }
-  }
-}
-
-/** Remove a claimed root (never following a link or entering another filesystem), then its lock, still held. */
-function removeClaimedInstanceRoot(claimed: HeldInstanceRoot, uid: number): void {
-  try {
-    const entry = lstatSync(claimed.root, { throwIfNoEntry: false });
-    if (entry !== undefined) {
-      if (!entry.isDirectory() || entry.uid !== uid) throw new Error("the locked name is not this account's directory");
-      removeTreeWithoutFollowingLinks(claimed.root, entry.dev);
-    }
-    claimed.lock.remove();
-  } catch (error) {
-    claimed.lock.release();
-    throw error;
   }
 }
 

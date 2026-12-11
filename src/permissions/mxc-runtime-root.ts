@@ -14,10 +14,10 @@ import { aveHome } from "../shared/ave-home.js";
 import { AVE_HOME_ISOLATION_GUARD_ACTIVE } from "../shared/ave-home-test-guard.js";
 import { MxcProcessContractError } from "./mxc-extension-errors.js";
 import {
-  claimStaleInstanceRoots, createInstanceRoot, MxcRuntimeRootError, MxcRuntimeRootUnsupportedFilesystemError, removeExitedInstanceRoots,
-  removeTreeWithoutFollowingLinks, RUNTIME_ROOT_REPLACED, type HeldInstanceRoot, type InstanceLockAdapter,
+  claimStaleInstanceRoots, createInstanceRoot, MxcRuntimeRootError, MxcRuntimeRootUnsupportedFilesystemError, posixInstanceRootPlatform,
+  removeExitedInstanceRoots, removeTreeWithoutFollowingLinks, RUNTIME_ROOT_REPLACED, type HeldInstanceRoot, type InstanceRootPlatform,
 } from "./runtime-instance-root.js";
-import { FLOCK_INSTANCE_LOCKS, SQLITE_INSTANCE_LOCKS } from "./runtime-instance-locks.js";
+import { flockInstanceLocks, sqliteInstanceLocks } from "./runtime-instance-locks.js";
 import { assertMxcHolderStaging } from "./mxc-filesystem-ownership.js";
 import {
   isWindowsDrivePath, WINDOWS_RUNTIME_HOST, windowsLocalAppData, windowsRuntimeRootFailure, windowsRuntimeRootMoved, type MxcWindowsRuntimeHost,
@@ -326,10 +326,12 @@ const ownInstances = new Map<string, HeldInstanceRoot>();
 /** Each process's own root below a shared parent, on the platforms that have one. */
 const perInstancePlatform = (platform: NodeJS.Platform): boolean => platform === "darwin" || platform === "linux";
 
-function instanceLocksFor(platform: NodeJS.Platform): InstanceLockAdapter {
-  if (platform === "darwin") return FLOCK_INSTANCE_LOCKS;
-  if (platform === "linux") return SQLITE_INSTANCE_LOCKS;
-  return refuse(`Container runtime roots are not per process on ${platform}`);
+/** The per-process root platform for this host: its lock (macOS `flock`, Linux a SQLite record lock) and POSIX privacy. */
+function instancePlatformFor(host: MxcRuntimeHost): InstanceRootPlatform {
+  const uid = posixUid(host);
+  if (host.platform === "darwin") return posixInstanceRootPlatform(uid, flockInstanceLocks(uid));
+  if (host.platform === "linux") return posixInstanceRootPlatform(uid, sqliteInstanceLocks(uid));
+  return refuse(`Container runtime roots are not per process on ${host.platform}`);
 }
 
 /**
@@ -342,12 +344,11 @@ function instanceLocksFor(platform: NodeJS.Platform): InstanceLockAdapter {
  */
 function createRuntimeRoot(host: MxcRuntimeHost, reestablish = false): EstablishedRoot {
   const parent = createRuntimeRootParent(host);
-  const uid = posixUid(host);
-  const locks = instanceLocksFor(host.platform);
+  const platform = instancePlatformFor(host);
   const own = ownInstances.get(host.cacheHome);
   if (reestablish && own === undefined) refuse("Container runtime root was not established when the sandbox started");
-  if (!reestablish && host.platform === "darwin") sweepStaleMacRoots(parent, uid);
-  const created = createInstanceRoot(parent, uid, locks, reestablish ? own : undefined);
+  if (!reestablish && host.platform === "darwin") sweepStaleMacRoots(parent, platform);
+  const created = createInstanceRoot(parent, platform, reestablish ? own : undefined);
   ownInstances.set(host.cacheHome, created);
   return markedRoot(created.root, host);
 }
@@ -373,8 +374,8 @@ export function holdsMxcBackgroundShellStaging(root: string): boolean {
  * The macOS start-up sweep of other processes' roots: removed only while this process holds the lock beside it, and
  * only while it holds no shell staging. Failure only warns.
  */
-function sweepStaleMacRoots(parent: string, uid: number): void {
-  removeExitedInstanceRoots(parent, uid, FLOCK_INSTANCE_LOCKS, undefined, holdsMxcBackgroundShellStaging,
+function sweepStaleMacRoots(parent: string, platform: InstanceRootPlatform): void {
+  removeExitedInstanceRoots(parent, platform, undefined, holdsMxcBackgroundShellStaging,
     (id, error) => log.warn(`stale container runtime root ${id} not removed: ${(error as Error).message}`));
 }
 
@@ -382,11 +383,11 @@ function sweepStaleMacRoots(parent: string, uid: number): void {
  * The shared parent of the per-process roots, and the lock adapter, for a platform's sweep after start-up: Linux
  * reconciles each exited process's root before it removes it (`sweepMxcLinuxPlaceholders`).
  */
-export function mxcInstanceRootsOf(host: MxcRuntimeHost = currentMxcRuntimeHost()): { parent: string; uid: number; ownId: string; locks: InstanceLockAdapter } {
+export function mxcInstanceRootsOf(host: MxcRuntimeHost = currentMxcRuntimeHost()): { parent: string; ownId: string; platform: InstanceRootPlatform } {
   const own = requireMxcContainerStartRoot(host);
   const ownId = ownInstances.get(host.cacheHome)?.id;
   if (ownId === undefined) refuse("Container runtime root was not established when the sandbox started");
-  return { parent: posixPath.dirname(own), uid: posixUid(host), ownId, locks: instanceLocksFor(host.platform) };
+  return { parent: posixPath.dirname(own), ownId, platform: instancePlatformFor(host) };
 }
 
 /**
@@ -396,8 +397,8 @@ export function mxcInstanceRootsOf(host: MxcRuntimeHost = currentMxcRuntimeHost(
  */
 export function mxcRetainedRuntimeRoots(host: MxcRuntimeHost = currentMxcRuntimeHost()): string[] {
   if (!perInstancePlatform(host.platform)) return [];
-  const { parent, uid, ownId, locks } = mxcInstanceRootsOf(host);
-  const kept = claimStaleInstanceRoots(parent, uid, locks, ownId, () => { /* unreadable: not provably exited */ })
+  const { parent, ownId, platform } = mxcInstanceRootsOf(host);
+  const kept = claimStaleInstanceRoots(parent, platform, ownId, () => { /* unreadable: not provably exited */ })
     .filter((claimed) => {
       claimed.lock.release();
       return lstatSync(claimed.root, { throwIfNoEntry: false })?.isDirectory() === true;

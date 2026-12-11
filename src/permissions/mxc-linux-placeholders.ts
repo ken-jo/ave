@@ -293,8 +293,8 @@ export async function sweepMxcLinuxPlaceholders(
  * no background shell staging (recovery evidence, `sweepMxcBackgroundShells`). Failure only warns.
  */
 function removeExitedInstanceRoots(host: MxcRuntimeHost): void {
-  const { parent, uid, ownId, locks } = mxcInstanceRootsOf(host);
-  removeExitedInstanceRootsUnder(parent, uid, locks, ownId, holdsMxcBackgroundShellStaging,
+  const { parent, ownId, platform } = mxcInstanceRootsOf(host);
+  removeExitedInstanceRootsUnder(parent, platform, ownId, holdsMxcBackgroundShellStaging,
     (id, error) => log.warn("Exited container runtime root %s not removed: %s", id, (error as Error).message));
 }
 

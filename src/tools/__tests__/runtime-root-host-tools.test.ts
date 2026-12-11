@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { mxcRuntimeRootFloorPath } from "../../permissions/mxc-runtime-root.js";
 import { getHostReadDenyFloor, protectedReadDenyMatcher } from "../../permissions/os-sandbox.js";
-import { SQLITE_INSTANCE_LOCKS } from "../../permissions/runtime-instance-locks.js";
+import { sqliteInstanceLocks } from "../../permissions/runtime-instance-locks.js";
 import { ensureFileAccess } from "../file-access-policy.js";
 import { DeleteFileTool, GrepFilesTool, ListFilesTool, MoveFileTool, ReadFileTool, WriteFileTool } from "../file-tools.js";
 
@@ -75,7 +75,7 @@ describe("host file tools and the container runtime root", () => {
 
   it.runIf(process.platform === "linux")("leave this process's Linux instance lock held after a refused read", async () => {
     rmSync(lock);
-    const held = SQLITE_INSTANCE_LOCKS.create(lock, uid);
+    const held = sqliteInstanceLocks(uid).create(lock);
     expect(held).toBeDefined();
     try {
       expect(anotherProcessCanLock(lock)).toBe(false);
