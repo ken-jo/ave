@@ -15,7 +15,7 @@ import { getHostReadDenyFloor, protectedReadDenyMatcher } from "../../permission
 import { sqliteInstanceLocks } from "../../permissions/runtime-instance-locks.js";
 import { ensureFileAccess } from "../file-access-policy.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
-import { isAdmissionDeniedPath } from "../../permissions/sensitive-paths.js";
+import { canonicalizePathForMatch, createAveRuntimeAreaMatcher, isAdmissionDeniedPath } from "../../permissions/sensitive-paths.js";
 import { validateShellCommandPathPolicy } from "../shell-path-policy.js";
 import { DeleteFileTool, GrepFilesTool, ListFilesTool, MoveFileTool, ReadFileTool, WriteFileTool } from "../file-tools.js";
 
@@ -72,6 +72,28 @@ describe("host file tools and the container runtime root", () => {
     const above = join(floor, "..");
     expect(validateShellCommandPathPolicy(`cat ${lock}`, above, above, [], false)).toMatch(/sensitive|protected|denied/iu);
     expect(validateShellCommandPathPolicy(`cat ${join(above, "other.txt")}`, above, above, [], false)).toBeNull();
+  });
+
+  it("resolve the floor once per matcher once it exists, and again on each call until it does", () => {
+    const seen: string[] = [];
+    const counting = (path: string) => { seen.push(path); return canonicalizePathForMatch(path); };
+    const paths = Array.from({ length: 50 }, (_, index) => join(floor, "..", `file-${index}.txt`));
+    const settled = createAveRuntimeAreaMatcher(counting);
+    for (const path of paths) expect(settled(path)).toBeNull();
+    expect(settled(lock)).toBe(floor);
+    expect(seen.filter((path) => path === floor)).toHaveLength(1);
+
+    rmSync(floor, { recursive: true, force: true });
+    seen.length = 0;
+    const early = createAveRuntimeAreaMatcher(counting);
+    expect(early(paths[0] as string)).toBeNull();
+    expect(early(paths[1] as string)).toBeNull();
+    // Absent, the floor is not settled: no stale answer is kept for when it appears.
+    expect(seen.filter((path) => path === floor)).toHaveLength(2);
+    mkdirSync(join(floor, "0123abcd"), { recursive: true, mode: 0o700 });
+    expect(early(lock)).toBe(floor);
+    expect(early(paths[2] as string)).toBeNull();
+    expect(seen.filter((path) => path === floor)).toHaveLength(3);
   });
 
   it("pass over the runtime root in a search started above it", async () => {

@@ -468,20 +468,42 @@ export function createAdmissionDeniedPathMatcher(effect: PathEffect = "write", s
   // policy's private-root matcher (decision tree, container runtime root); host file tools refuse the root there
   // themselves (`file-access-policy.ts`).
   if (process.platform === "win32") return match;
-  return (absPath) => match(absPath) ?? aveRuntimeAreaCovering(absPath, canonicalize);
+  const runtimeArea = createAveRuntimeAreaMatcher(canonicalize);
+  return (absPath) => match(absPath) ?? runtimeArea(absPath);
 }
 
 /**
- * The runtime floor when `path` is at or under it: every Ave process's container runtime root (on macOS and Linux the
- * shared parent of the per-process roots, on Windows the one root). It is Ave's own state, admitted to nothing, and no
- * main-process read opens a file there: on Linux an open and close of this process's instance lock file releases its
- * POSIX lock, after which another instance's start-up sweep may remove a live root.
+ * A matcher naming the runtime floor when a path is at or under it: every Ave process's container runtime root (on macOS
+ * and Linux the shared parent of the per-process roots, on Windows the one root). It is Ave's own state, admitted to
+ * nothing, and no main-process read opens a file there: on Linux an open and close of this process's instance lock file
+ * releases its POSIX lock, after which another instance's start-up sweep may remove a live root.
+ *
+ * The floor is resolved and canonicalized once per matcher, not once per path, once it exists. Until then it is
+ * resolved again on each call: a floor created later (or a cache directory that appears) can canonicalize differently.
  */
-export function aveRuntimeAreaCovering(path: string, canonicalize: (path: string) => string = canonicalizePathForMatch): string | null {
-  const floor = mxcRuntimeRootFloorPath();
-  const base = caseFoldForMatch(canonicalize(floor)).replace(/\/+$/u, "");
-  const target = caseFoldForMatch(canonicalize(path)).replace(/\/+$/u, "");
-  return target === base || target.startsWith(`${base}/`) ? floor : null;
+/** Whether the floor is there now; a lookup that cannot be proved local counts as absent, so nothing is settled. */
+function floorExists(floor: string): boolean {
+  try {
+    return localFs.lstat(admitLocalRoute(floor).verdict) !== undefined;
+  } catch {
+    return false;
+  }
+}
+
+export function createAveRuntimeAreaMatcher(canonicalize: (path: string) => string = canonicalizePathForMatch): (path: string) => string | null {
+  let settled: { floor: string; base: string } | undefined;
+  const floorNow = (): { floor: string; base: string } => {
+    if (settled !== undefined) return settled;
+    const floor = mxcRuntimeRootFloorPath();
+    const current = { floor, base: caseFoldForMatch(canonicalize(floor)).replace(/\/+$/u, "") };
+    if (floorExists(floor)) settled = current;
+    return current;
+  };
+  return (path) => {
+    const { floor, base } = floorNow();
+    const target = caseFoldForMatch(canonicalize(path)).replace(/\/+$/u, "");
+    return target === base || target.startsWith(`${base}/`) ? floor : null;
+  };
 }
 
 // Public helpers

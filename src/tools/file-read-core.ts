@@ -10,7 +10,7 @@ import { withLocalityDecision } from "../shared/local-path-io.js";
 import { isLexicallyWithinSandbox, physicalReadTarget, pinSandboxLookups, validateSandboxPath } from "../sandbox/path-validator.js";
 import { windowsObligationsApply } from "../permissions/admitted-obligation.js";
 import {
-  aveRuntimeAreaCovering,
+  createAveRuntimeAreaMatcher,
   canonicalizePathForMatch,
   createSensitivePathMatcher,
   foldCanonicalPathSeparators,
@@ -73,6 +73,12 @@ export function assertReadableFilePath(
   return withLocalityDecision(() => assertReadableInDecision(inputPath, cwd, extraAllowed, audience));
 }
 
+/** The runtime floor covering either spelling of one read, with the floor resolved once for both. */
+function runtimeAreaOf(lexical: string, resolved: string): string | null {
+  const runtimeArea = createAveRuntimeAreaMatcher();
+  return runtimeArea(lexical) ?? runtimeArea(resolved);
+}
+
 function assertReadableInDecision(
   inputPath: string,
   cwd: string,
@@ -99,7 +105,7 @@ function assertReadableInDecision(
   const canonical = canonicalizePathForMatch(resolved);
   // Every Ave process's runtime root is Ave's own state: a preview, workspace or document read opens nothing there.
   const sensitive = isSensitivePath(lexical, "read", audience)
-    ?? isSensitivePath(resolved, "read", audience) ?? aveRuntimeAreaCovering(lexical) ?? aveRuntimeAreaCovering(resolved);
+    ?? isSensitivePath(resolved, "read", audience) ?? runtimeAreaOf(lexical, resolved);
   if (sensitive) return { ok: false, error: "sensitive-path" };
   if (isConfiguredSessionReadPath(canonical)) return { ok: true, resolved };
   const check = validateSandboxPath(resolved, cwd, [...extraAllowed]);
