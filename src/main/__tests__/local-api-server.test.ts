@@ -809,10 +809,16 @@ describe("local-api-server", () => {
 
 describe("app command card text", () => {
   const hostLocale = getLocale();
-  beforeEach(() => setLocale("en"));
-  afterEach(() => setLocale(hostLocale));
-
-  const JUST_NOW = new Date().toISOString();
+  // The card renders each target's last-active time when it is built, so the clock is held where the targets were made.
+  const JUST_NOW = "2026-12-10T12:00:00.000Z";
+  beforeEach(() => {
+    setLocale("en");
+    vi.useFakeTimers({ now: new Date(JUST_NOW), toFake: ["Date"] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    setLocale(hostLocale);
+  });
   const deleteCard = {
     command: "conversation.delete",
     targets: [{ id: "c1", title: "Quarterly plan", modifiedAt: JUST_NOW }, { id: "c2", title: "Release \u202enotes\n", modifiedAt: JUST_NOW }],
