@@ -8,7 +8,7 @@ import {
   isIssuedHostShellExecutionPlanAuditProjection,
   isOrdinaryHostShellPlan,
   requiresExplicitHostShellApproval,
-  isHomePrivacyHelperUnavailablePlan,
+  blockedShellPlanDenial,
   requiresUnsandboxedShellAsk,
   usesWindowsGitBashHost,
 } from "../host-shell-execution-plan.js";
@@ -641,7 +641,7 @@ describe("host shell execution plan — Windows under a boot home-privacy failur
     }
     expect(plan).toMatchObject({ mode: "blocked", sandboxed: false, fallbackReason: "home-privacy-helper-unavailable", requiresExplicitUserApproval: false,
       executionRequest: "executionMode" in branch ? branch.executionMode : "default" });
-    expect(isHomePrivacyHelperUnavailablePlan(plan)).toBe(true);
+    expect(blockedShellPlanDenial(plan)?.code).toBe("home-privacy-helper-unavailable");
     expect(requiresExplicitHostShellApproval(plan)).toBe(false);
     expect(plan.capability.reason).toContain("Restart Ave; if it persists, reinstall Ave.");
   });

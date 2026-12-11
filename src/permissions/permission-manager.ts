@@ -89,8 +89,7 @@ import {
   isOrdinaryHostShellPlan,
   requiresUnsandboxedShellAsk,
   exactRulePassesUnsandboxedShellAsk,
-  isHomePrivacyHelperUnavailablePlan,
-  HOME_PRIVACY_HELPER_UNAVAILABLE_SHELL_DENIAL,
+  blockedShellPlanDenial,
   type HostShellExecutionPlan,
 } from "./host-shell-execution-plan.js";
 import { isGitBashHostPlan, isVerifiedGitBashReadPlan } from "../shared/unsandboxed-shell-ask.js";
@@ -2039,7 +2038,7 @@ export class PermissionManager {
       }, context);
     }
     // Wins over every other stage, headless and session grants included: no approval may run this shell.
-    let admissionDenial = isHomePrivacyHelperUnavailablePlan(context.hostShellExecutionPlan) ? HOME_PRIVACY_HELPER_UNAVAILABLE_SHELL_DENIAL : context.admissionDenial;
+    let admissionDenial = blockedShellPlanDenial(context.hostShellExecutionPlan) ?? context.admissionDenial;
     // Raised after the other floors are known (it still wins over them, as before): only a sandbox-unavailable floor with nothing behind it may offer "This session".
     const sandboxUnavailableAsk = (gitBashHost || !isGitBashHostPlan(context.hostShellExecutionPlan)) && requiresUnsandboxedShellAsk(context.hostShellExecutionPlan);
     let exfiltration = context.exfiltration;

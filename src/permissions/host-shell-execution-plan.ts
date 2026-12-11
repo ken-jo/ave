@@ -34,7 +34,9 @@ export type HostShellFallbackReason =
   | "requested-sandbox-unavailable"
   | "active-sandbox-not-shell-contained"
   // Boot got no answer from the home privacy helper: every unconfined shell is denied until a restart.
-  | "home-privacy-helper-unavailable";
+  | "home-privacy-helper-unavailable"
+  // The container start check is still running (tree U3): no route yet, so callers wait for it or refuse with a retry notice.
+  | "sandbox-start-pending";
 
 // Host packages whose installation restores the requested sandbox. Display only; no decision reads it.
 type SandboxInstallHint = "bubblewrap";
@@ -242,11 +244,15 @@ export function buildHostShellExecutionPlan(input: WindowsGitBashHostInputs & {
   unconfinedShellDenied?: boolean;
   // Boot published a positive Ave home privacy result. Only then may an exact saved rule pass the no-confinement floor (tree T:151); absent means unverified.
   homePrivacyVerified?: boolean;
+  // The container start check that decides the shell route has not settled.
+  shellStartPending?: boolean;
 }): HostShellExecutionPlan {
-  if (input.unconfinedShellDenied === true) {
-    const route = buildHostShellExecutionPlan({ ...input, unconfinedShellDenied: false });
+  const blocked = input.unconfinedShellDenied === true ? HOME_PRIVACY_HELPER_UNAVAILABLE_SHELL_DENIAL
+    : input.shellStartPending === true ? SANDBOX_START_PENDING_SHELL_DENIAL : undefined;
+  if (blocked !== undefined) {
+    const route = buildHostShellExecutionPlan({ ...input, unconfinedShellDenied: false, shellStartPending: false });
     if (route.sandboxed) return route;
-    const fallbackReason: HostShellFallbackReason = "home-privacy-helper-unavailable";
+    const fallbackReason: HostShellFallbackReason = blocked.code;
     return Object.freeze({
       version: HOST_SHELL_EXECUTION_PLAN_VERSION,
       platform: route.platform,
@@ -256,7 +262,7 @@ export function buildHostShellExecutionPlan(input: WindowsGitBashHostInputs & {
       sandboxed: false,
       substrate: "none" as const,
       egressProtocolCoverage: egressProtocolCoverageFor("none"),
-      capability: noneCapability(route.platform, HOME_PRIVACY_HELPER_UNAVAILABLE_SHELL_DENIAL.reason),
+      capability: noneCapability(route.platform, blocked.reason),
       fallbackReason,
       requiresExplicitUserApproval: false,
       identity: `${HOST_SHELL_EXECUTION_PLAN_VERSION}:${route.platform}:${route.executionRequest === "host" ? "explicit-host" : "default"}:${fallbackReason}`,
@@ -399,14 +405,23 @@ export function buildHostShellExecutionPlan(input: WindowsGitBashHostInputs & {
   });
 }
 
-// The deny for a "home-privacy-helper-unavailable" plan: shells, hooks and their tool results all carry this restart notice.
+// The restart notice a "home-privacy-helper-unavailable" plan carries.
 export const HOME_PRIVACY_HELPER_UNAVAILABLE_SHELL_DENIAL = Object.freeze({
   code: "home-privacy-helper-unavailable",
   reason: en["shellExecution.homePrivacyHelperUnavailable"],
-});
+} as const);
 
-export function isHomePrivacyHelperUnavailablePlan(plan: Pick<HostShellExecutionPlan, "mode" | "fallbackReason"> | undefined): boolean {
-  return plan?.mode === "blocked" && plan.fallbackReason === "home-privacy-helper-unavailable";
+export const SANDBOX_START_PENDING_SHELL_DENIAL = Object.freeze({
+  code: "sandbox-start-pending",
+  reason: en["shellExecution.sandboxStartPending"],
+} as const);
+
+// The deny a blocked plan carries to every consumer: shells, hooks, terminal commands and their tool results.
+export function blockedShellPlanDenial(plan: Pick<HostShellExecutionPlan, "mode" | "fallbackReason"> | undefined):
+  typeof HOME_PRIVACY_HELPER_UNAVAILABLE_SHELL_DENIAL | typeof SANDBOX_START_PENDING_SHELL_DENIAL | undefined {
+  if (plan?.mode !== "blocked") return undefined;
+  return plan.fallbackReason === "home-privacy-helper-unavailable" ? HOME_PRIVACY_HELPER_UNAVAILABLE_SHELL_DENIAL
+    : plan.fallbackReason === "sandbox-start-pending" ? SANDBOX_START_PENDING_SHELL_DENIAL : undefined;
 }
 
 // An unpinned native parser needs one-shot authority before startup. Existing

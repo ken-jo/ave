@@ -701,6 +701,25 @@ describe("explicit host execution permit from a matching exact allow rule (unsan
     expect(floorDecision()).toMatchObject({ decision: "ask", reasonCode: "sandbox-unavailable" });
   });
 
+  it("denies a plan issued while the start check is pending before any card, and a held session grant does not answer it", () => {
+    const pending = buildHostShellExecutionPlan({
+      platform: "win32",
+      requestedSandbox: true,
+      executionMode: "default",
+      activeCapability: { kind: "none", confidence: "verified", platform: "win32", reason: "checking" },
+      shellStartPending: true,
+    });
+    expect(pending).toMatchObject({ mode: "blocked", fallbackReason: "sandbox-start-pending", requiresExplicitUserApproval: false });
+    pm.setMode("allow");
+    pm.addFloorSessionGrant("pending-session", { code: "sandbox-unavailable" });
+    const result = pm.checkDetailed("powershell", "builtin", "shell", null, {
+      ruleSubject: { kind: "shell", dialect: "powershell", command: "Get-Date", cwd: join(directory, "subdir") },
+      hostShellExecutionPlan: pending, shellExecution: HOST_ROUTE_ON_SANDBOX_HOST, sessionId: "pending-session",
+    });
+    expect(result).toMatchObject({ decision: "deny" });
+    expect(JSON.stringify(result)).toContain("sandbox-start-pending");
+  });
+
   it("refuses a floor session grant without its conversation or for another floor", () => {
     expect(() => pm.addFloorSessionGrant("", { code: "sandbox-unavailable" })).toThrow();
     expect(() => pm.addFloorSessionGrant("floor-session", { code: "protected-path" as never })).toThrow();
