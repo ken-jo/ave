@@ -544,6 +544,21 @@ describe("remembered decisions keyed on the tool's opted-in memory scope", () =>
       expect(execute).toHaveBeenCalledTimes(5);
     });
 
+    // Owner decision 2026-12-11 ("브라우저 수준"): the site grant is a person's browsing consent, so a headless fetch never uses it.
+    it("never lets a headless web_fetch use the site grant", async () => {
+      const { tool, execute } = webFetch();
+      const { cards, run, runBatch, manager } = harness([tool], () => "allow-once");
+      manager.browserSites.allow("memory-scope", "https://a.example", "this-site");
+      const headless = await runBatch("web_fetch", { url: "https://a.example/x" }, { headless: true, approvalSurface: "unavailable" });
+      expect(headless).toMatchObject({ is_error: true });
+      expect(execute).not.toHaveBeenCalled();
+      expect(cards).toHaveLength(0);
+      // Control: the same fetch with a person present uses the grant and runs without a card.
+      await run("web_fetch", { url: "https://a.example/x" });
+      expect(cards).toHaveLength(0);
+      expect(execute).toHaveBeenCalledTimes(1);
+    });
+
     it("does not let the any-site browser grant or another conversation's grant answer web_fetch", async () => {
       const { tool } = webFetch();
       const { cards, run, manager } = harness([tool], () => "allow-once");
