@@ -79,11 +79,13 @@ export function bucketEntries(
 
 /** The listed conversation a surface goes under: the one that created it, else (a sub-agent's page whose sub-agent is not
  * listed) that creator's parent, the same fallback as sub-agent nesting. A surface the user opened has no creator. */
-function surfaceParentSessionId(surface: Pick<SidebarSurface, "creator">, listed: (sessionId: string) => boolean): string | undefined {
+/** Its creator when listed, else the creator's parent, else the conversation whose work panel holds it (owner decision
+ * 2026-12-11: the panel belongs to the conversation). So a sub-agent's page in its parent's panel stays under the sub-agent. */
+function surfaceParentSessionId(surface: Pick<SidebarSurface, "creator" | "panelOwner">, listed: (sessionId: string) => boolean): string | undefined {
   const creator = surface.creator;
-  if (!creator) return undefined;
-  if (listed(creator.sessionId)) return creator.sessionId;
-  return creator.directParentSessionId !== undefined && listed(creator.directParentSessionId) ? creator.directParentSessionId : undefined;
+  if (creator && listed(creator.sessionId)) return creator.sessionId;
+  if (creator?.directParentSessionId !== undefined && listed(creator.directParentSessionId)) return creator.directParentSessionId;
+  return surface.panelOwner !== undefined && listed(surface.panelOwner) ? surface.panelOwner : undefined;
 }
 
 /**

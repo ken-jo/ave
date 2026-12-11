@@ -47,20 +47,27 @@ export function buildMainLayoutSnapshot(input: {
   contentById: Readonly<Record<string, ViewLocation>>;
   /** The main-area surface a pane shows, by its tab id, stamped with its project. */
   surfaceOf: (tabId: string) => SavedMainSurface | null;
-  /** A pane's terminal and browser side tabs. */
-  sideTabsOf: (paneId: string) => SavedSurface[];
+  /** Each conversation's work-panel terminals and pages, by session id: the panel a pane shows and the parked ones. */
+  panels: () => Record<string, SavedSurface[]>;
+  /** Version 2 side tabs still waiting for their pane's conversation (`assignPaneSideTabs`), by pane. */
+  pendingSideTabs?: Readonly<Record<string, SavedSurface[]>>;
   /** Every first-class surface's tab id in sidebar order, including those no pane shows. */
   openSurfaceIds: readonly string[];
 }): MainLayoutSnapshot {
   const panes = leafIds(input.tree);
   const surfaces: Record<string, SavedMainSurface> = {};
-  const sideTabs: Record<string, SavedSurface[]> = {};
   for (const paneId of panes) {
     const tabId = input.contentById[paneId]?.surface;
     const surface = tabId ? input.surfaceOf(tabId) : null;
     if (surface) surfaces[paneId] = surface;
-    const tabs = input.sideTabsOf(paneId);
-    if (tabs.length > 0) sideTabs[paneId] = tabs;
+  }
+  const panels = Object.fromEntries(Object.entries(input.panels()).filter(([, tabs]) => tabs.length > 0));
+  // A pane that closed before showing a conversation has nobody to give its waiting tabs to: they are not saved, and said so.
+  const sideTabs: Record<string, SavedSurface[]> = {};
+  for (const [paneId, tabs] of Object.entries(input.pendingSideTabs ?? {})) {
+    if (tabs.length === 0) continue;
+    if (panes.includes(paneId)) sideTabs[paneId] = [...tabs];
+    else console.warn(`[main-layout] not saving ${tabs.length} version 2 side tab(s) of pane ${paneId}: it closed before showing a conversation`);
   }
   return {
     version: MAIN_LAYOUT_VERSION,
@@ -69,6 +76,7 @@ export function buildMainLayoutSnapshot(input: {
     surfaces,
     panelOpenIds: input.panelOpenIds.filter((id) => panes.includes(id)),
     thumbnailOpenIds: input.thumbnailOpenIds.filter((id) => panes.includes(id)),
+    panels,
     sideTabs,
     openSurfaces: input.openSurfaceIds.flatMap((tabId) => input.surfaceOf(tabId) ?? []),
   };

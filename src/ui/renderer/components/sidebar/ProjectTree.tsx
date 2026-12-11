@@ -679,7 +679,7 @@ export function ProjectTree({
     showArchived,
     defaultProjectRoot: projects.find((project) => project.isDefault)?.projectRoot,
     projectRoots: projects.map((project) => project.projectRoot),
-    surfaces: surfaces.map((surface) => ({ id: surface.tabId, projectRoot: surfaceRoot(surface), modifiedAt: new Date(surfaceUsedAt(surface.tabId, now)).toISOString(), boundSessionIds: [...surface.boundSessionIds], ...(surface.creator ? { creator: { ...surface.creator } } : {}) })),
+    surfaces: surfaces.map((surface) => ({ id: surface.tabId, projectRoot: surfaceRoot(surface), modifiedAt: new Date(surfaceUsedAt(surface.tabId, now)).toISOString(), boundSessionIds: [...surface.boundSessionIds], ...(surface.creator ? { creator: { ...surface.creator } } : {}), ...(surface.panelOwner ? { panelOwner: surface.panelOwner } : {}) })),
   } satisfies NonNullable<SessionListQuery["sidebar"]>);
   useEffect(() => {
     onSessionListOptionsChange?.(JSON.parse(sessionListOptions));

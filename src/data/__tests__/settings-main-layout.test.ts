@@ -11,7 +11,7 @@ describe("normalizeMainLayout", () => {
   it("logs why a saved layout was refused, never the layout itself", () => {
     const secret = "https://example.com/callback?token=s3cr3t";
     const layout = {
-      version: 2,
+      version: 3, panels: {},
       tree: { kind: "leaf", chatGroupId: "main" },
       focusedId: "group-9",
       surfaces: {},

@@ -4395,7 +4395,7 @@ describe("SettingsService llm.modelCatalogRefresh", () => {
 describe("SettingsService system — main window layout", () => {
   let userDataPath: string;
   const layout = {
-    version: 2,
+    version: 3, panels: {},
     tree: {
       kind: "split",
       axis: "row",

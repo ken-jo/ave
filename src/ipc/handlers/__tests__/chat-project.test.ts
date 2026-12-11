@@ -925,6 +925,22 @@ describe("authoritative sidebar projection", () => {
     expect(oversizedMembership.sidebar?.rows.some((row) => row.id === side.id)).toBe(false);
   });
 
+  it("lists a work panel's tab with the conversation that owns the panel, after its creator", async () => {
+    const { deps, stop } = fixture();
+    stop();
+    const at = "2026-11-10T00:00:00.000Z";
+    const sidebar = { rootLimit: 1, expandedParentIds: [], defaultProjectRoot: "/default", surfaces: [
+      { id: "panel-terminal", projectRoot: "/default", modifiedAt: at, panelOwner: newest.id },
+      // A creator that is listed wins over the panel holding the tab.
+      { id: "created-in-other-panel", projectRoot: "/default", modifiedAt: at, creator: { sessionId: newest.id }, panelOwner: root.id },
+      // An owner that names no session is a root: older than the conversation, it is past the one place.
+      { id: "unowned-panel", projectRoot: "/default", modifiedAt: "2020-01-01T00:00:00.000Z", panelOwner: "not a session id" },
+    ] };
+    const result = await handleChatSessions(deps, { families: ["main", "subagent"], limit: 100, sidebar });
+    expect(result.sidebar?.rows.map((row) => row.id)).toEqual([newest.id]);
+    expect(result.sidebar?.visibleSurfaceIds).toEqual(["panel-terminal", "created-in-other-panel"]);
+  });
+
   it("keeps a page whose creator is archived as a root, so it stays reachable", async () => {
     const { deps, stop, archiveParent } = fixture();
     stop();

@@ -51,6 +51,7 @@ import { subscribeMainLayoutChange } from "./preview/main-layout-restore.js";
 import { SurfacePane, surfacePaneChatGroup } from "./components/MainSurfacePanels.js";
 import type { SideChatOpenRequest, SideChatRuntime } from "./components/SideChatView.js";
 import { SURFACE_KIND_OF_VIEW, VIEW_OF_SURFACE_KIND, isToolMainSurface, useMainSurfaces, type ToolMainSurface } from "./preview/main-surfaces.js";
+import { endConversationPanel, parkedPanelOwner, parkedPanels, removeParkedTab, selectParkedTab, subscribeParkedPanels } from "./preview/conversation-panels.js";
 import { SurfaceMovesContext, activateSideTab, getSideTabsSink, isMovableTabKind, type SurfaceDragPayload, type SurfaceMoves } from "./preview/surface-moves.js";
 import { latestUnreadTerminal, markTerminalRead, useTerminalAttentionWatcher } from "./preview/terminal-attention.js";
 import { forgetActiveSurface, showActiveSurface, subscribeSurfaceClosed, updateActiveSurface, useReportActiveSurface, type ActiveSurface } from "./preview/active-surface.js";
@@ -490,6 +491,9 @@ export function App() {
     return true;
   }, [adoptGroupBeside, chatGroupSessions, focusTileHolding, tileSessions]);
 
+  const reachSessionRef = useRef(reachSession);
+  reachSessionRef.current = reachSession;
+
   const handleLoadSessionAndRefresh = useCallback(
     // Picking a conversation never asks for a split; only a drop onto the canvas does.
     (sessionId: string) => reachSession(sessionId, chatGroupsRef.current.focusedId, "alone"),
@@ -693,6 +697,13 @@ export function App() {
       return true;
     }
     const groupId = activateSideTab(tabId);
+    // A tab in a conversation's parked panel: show that conversation, which brings its panel back on this tab.
+    const parkedOwner = groupId ? undefined : parkedPanelOwner(tabId);
+    if (parkedOwner !== undefined) {
+      selectParkedTab(tabId, true);
+      void reachSessionRef.current(parkedOwner, groups.focusedId, "alone");
+      return true;
+    }
     if (groupId) {
       groups.setPaneContent(groupId, PANE_HOME);
       groups.focus(groupId);
@@ -772,7 +783,12 @@ export function App() {
     },
   }), [openPaneChat, t]);
   const [paneChatLayoutRevision, setPaneChatLayoutRevision] = useState(0);
-  useEffect(() => subscribeMainLayoutChange(() => setPaneChatLayoutRevision((revision) => revision + 1)), []);
+  useEffect(() => {
+    const bump = () => setPaneChatLayoutRevision((revision) => revision + 1);
+    const offLayout = subscribeMainLayoutChange(bump);
+    const offPanels = subscribeParkedPanels(bump);
+    return () => { offLayout(); offPanels(); };
+  }, []);
   useEffect(() => {
     if (!api.sideChat) return;
     const sideChat = api.sideChat;
@@ -780,6 +796,8 @@ export function App() {
     const liveTabIds = new Set([
       ...surfaces.surfaces.map((surface) => surface.tabId),
       ...groups.groups.flatMap((group) => getSideTabsSink(group.id)?.snapshot().map((tab) => tab.tabId) ?? []),
+      // A parked panel's tabs are still open: their conversation is just not on screen.
+      ...[...parkedPanels().values()].flatMap((panel) => panel.tabs.map((tab) => tab.tabId)),
     ]);
     prunePaneChats(sideChat, liveTabIds);
     setPaneChatOpenTabIds((current) => {
@@ -2055,6 +2073,25 @@ export function App() {
   // composer: refused, or at the pane ceiling, it changes nothing in the conversation on screen.
   useEffect(() => onNewChatDraft((draft) => { void handleNewChatRef.current?.(undefined, { draft }); }), []);
 
+  /** Close a tab of a parked panel: its shell ends, its page goes. */
+  const closeParkedPanelTab = useCallback((tab: { tabId: string; kind: "terminal" | "browser" }) => {
+    forgetActiveSurface(tab.tabId);
+    if (tab.kind !== "terminal") return;
+    void api.terminal?.kill(tab.tabId);
+    disposeLiveTerminal(tab.tabId);
+  }, [api]);
+  // Agent tab ops on a parked panel's page: select changes what it shows when it comes back; close closes it. Neither puts
+  // anything on screen.
+  useEffect(() => registerBrowserTabHost(api, {
+    sessionId: () => null,
+    hasTab: (tabId) => parkedPanelOwner(tabId) !== undefined,
+    selectTab: (tabId) => { selectParkedTab(tabId, false); },
+    closeTab: (tabId) => {
+      const tab = removeParkedTab(tabId);
+      if (tab) closeParkedPanelTab(tab);
+    },
+  }), [api, closeParkedPanelTab]);
+
   // After a delete, from the sidebar or from outside: drop its drafts and restart the idle tile that held it.
   const handleDeletedSession = useCallback(async (sessionId: string, result: Awaited<ReturnType<typeof api.chatSessionDelete>>) => {
     if (!result.ok) {
@@ -2062,6 +2099,8 @@ export function App() {
       return;
     }
     discardDeletedSessionDrafts(sessionId);
+    // Its work panel closes with it, parked or parked later by the pane that showed it.
+    endConversationPanel(sessionId, closeParkedPanelTab);
     if (!result.wasLoaded) return;
     // Restart the deleted conversation’s idle holder under its current project.
     const holder = tileHoldingSession(tileSessions, sessionId);
@@ -2072,7 +2111,7 @@ export function App() {
     const started = await tile.startNewChat(scoped, undefined, { repair: true });
     if (!started && scoped) await tile.startNewChat(undefined, undefined, { repair: true });
     if (holder.chatGroupId === chatGroupsRef.current.focusedId) setActiveView("home");
-  }, [tileSessions, chatGroupSessions, setActiveView, statusPushToast, t]);
+  }, [tileSessions, chatGroupSessions, setActiveView, statusPushToast, t, closeParkedPanelTab]);
 
   // Conversations deleted from outside (the app-control API): each window repairs what showed them.
   useEffect(() => api.onChatSessionsDeleted(({ sessions: deleted }) => {

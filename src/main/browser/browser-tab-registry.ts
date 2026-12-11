@@ -15,7 +15,7 @@ import type {
   PaneChatSurface,
   SessionTabBindingsState,
 } from "../../shared/browser-surface.js";
-import { isSavedTerminalOrPage, type MainLayoutSnapshot, type SavedMainSurface, type SavedSurface } from "../../shared/main-layout.js";
+import { isSavedTerminalOrPage, savedPanelTabs, type MainLayoutSnapshot, type SavedMainSurface, type SavedSurface } from "../../shared/main-layout.js";
 import { createLogger } from "../../lib/logger.js";
 import type { BrowserTabOpener } from "../../shared/permissions-events.js";
 import { browserOrigin } from "../../shared/browser-tools.js";
@@ -125,7 +125,7 @@ function layoutTabs(layout: MainLayoutSnapshot): SavedSurface[] {
   const tabs: SavedSurface[] = [];
   // Only terminals and pages carry session bindings.
   const main = [...Object.values(layout.surfaces), ...layout.openSurfaces].filter(isSavedTerminalOrPage);
-  for (const surface of [...main, ...Object.values(layout.sideTabs).flat()]) {
+  for (const surface of [...main, ...savedPanelTabs(layout)]) {
     if (seen.has(surface.tabId)) continue;
     seen.add(surface.tabId);
     tabs.push(surface);
@@ -392,6 +392,7 @@ export class BrowserTabRegistry<G extends BrowserGuest> {
     };
     return { ...layout,
       surfaces: Object.fromEntries(Object.entries(layout.surfaces).map(([id, surface]) => [id, decorate(surface)])),
+      panels: Object.fromEntries(Object.entries(layout.panels).map(([id, surfaces]) => [id, surfaces.map(decorate)])),
       sideTabs: Object.fromEntries(Object.entries(layout.sideTabs).map(([id, surfaces]) => [id, surfaces.map(decorate)])),
       openSurfaces: layout.openSurfaces.map(decorate),
     };
@@ -443,7 +444,8 @@ export class BrowserTabRegistry<G extends BrowserGuest> {
   private recordPlacements(windowId: number, layout: MainLayoutSnapshot): boolean {
     const next = new Map<string, "workspace" | "side-panel">();
     for (const surface of Object.values(layout.surfaces)) next.set(windowTabKey(windowId, surface.tabId), "workspace");
-    for (const surface of Object.values(layout.sideTabs).flat()) next.set(windowTabKey(windowId, surface.tabId), "side-panel");
+    // A parked conversation panel is still that conversation's side panel: its agent keeps working in it while no pane shows it.
+    for (const surface of savedPanelTabs(layout)) next.set(windowTabKey(windowId, surface.tabId), "side-panel");
     let changed = false;
     for (const [key, placement] of this.placements) {
       if (!key.startsWith(`${windowId}\u0000`)) continue;

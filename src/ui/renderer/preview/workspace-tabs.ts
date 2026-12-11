@@ -45,6 +45,9 @@ export interface WorkspaceTab {
 }
 
 /** Whether a chat's panel lists this tab: another chat's agent tab stays mounted but unlisted. */
+/** A tab moving into a store: its id, kind and number, and, for a record that left a store in this window, the rest of it. */
+export type AdoptedTab = Pick<WorkspaceTab, "id" | "kind" | "ordinal"> & Partial<Pick<WorkspaceTab, "mode" | "content" | "agentRequestId" | "agentSessionId">>;
+
 export function tabVisibleTo(tab: WorkspaceTab, sessionId: string | null | undefined, owners?: ReadonlySet<string>): boolean {
   return tab.agentSessionId === undefined || tab.agentSessionId === sessionId || owners?.has(tab.agentSessionId) === true;
 }
@@ -92,8 +95,9 @@ export interface WorkspaceTabsStore {
    * id wherever it lands. */
   releaseTab: (id: string) => WorkspaceTab | undefined;
   /** Take in a tab that moved here (from the main area), as a pinned container tab with its id and number unchanged, and make
-   * it the active one. A browser tab's page keeps its address through `url`. */
-  adoptTab: (tab: Pick<WorkspaceTab, "id" | "kind" | "ordinal">, url: string | null) => void;
+   * it the active one. A browser tab's page keeps its address through `url`. A whole record (a conversation's panel coming
+   * back, `conversation-panels.ts`) keeps its mode, content and agent facts. */
+  adoptTab: (tab: AdoptedTab, url: string | null) => void;
   /** Whether this store holds `id` now (read from the latest state, not a render). */
   hasTab: (id: string) => boolean;
   /** Open a NEW pinned browser tab for the agent (`browser_tab_new`) and activate it. Never reuses a tab showing the same
@@ -388,14 +392,18 @@ export function useWorkspaceTabs(): WorkspaceTabsStore {
 
   const hasTab = useCallback((id: string) => stateRef.current.tabs.some((tab) => tab.id === id), []);
 
-  const adoptTab = useCallback((incoming: Pick<WorkspaceTab, "id" | "kind" | "ordinal">, url: string | null) => {
+  const adoptTab = useCallback((incoming: AdoptedTab, url: string | null) => {
     releasedTabIdsRef.current.delete(incoming.id);
     // A tab that keeps its number here must not see a later tab of its kind take it again.
     if (incoming.kind !== "terminal" && nextOrdinalRef.current[incoming.kind] <= incoming.ordinal) nextOrdinalRef.current[incoming.kind] = incoming.ordinal + 1;
     setState((prev) => {
       if (prev.tabs.some((tab) => tab.id === incoming.id)) return { ...prev, activeTabId: incoming.id };
       const ordinal = incoming.kind === "terminal" ? terminalOrdinal(incoming.id, incoming.ordinal) : incoming.ordinal;
-      const tab: WorkspaceTab = { id: incoming.id, kind: incoming.kind, ordinal, mode: "pinned", content: null };
+      const tab: WorkspaceTab = {
+        id: incoming.id, kind: incoming.kind, ordinal, mode: incoming.mode ?? "pinned", content: incoming.content ?? null,
+        ...(incoming.agentRequestId === undefined ? {} : { agentRequestId: incoming.agentRequestId }),
+        ...(incoming.agentSessionId === undefined ? {} : { agentSessionId: incoming.agentSessionId }),
+      };
       return {
         tabs: [...prev.tabs, tab],
         activeTabId: tab.id,

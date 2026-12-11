@@ -139,6 +139,8 @@ export interface SessionSidebarQuery {
     modifiedAt: string;
     boundSessionIds?: string[];
     creator?: { sessionId: string; directParentSessionId?: string };
+    /** The conversation whose work panel holds this side tab; the surface nests under it when no creator is listed. */
+    panelOwner?: string;
   }[];
   defaultProjectRoot?: string;
   projectRoots?: string[];

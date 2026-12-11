@@ -1,12 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
-import { parseMainLayout, type MainLayoutSnapshot } from "../main-layout.js";
+import { assignPaneSideTabs, parseMainLayout, savedPanelTabs, type MainLayoutSnapshot } from "../main-layout.js";
 
 const LIMITS = { maxPanes: 4, primaryPaneId: "main" };
 const ROOT = "/Users/example/.ave/workspace";
 
 function layout(): MainLayoutSnapshot {
   return {
-    version: 2,
+    version: 3,
     tree: {
       kind: "split",
       axis: "row",
@@ -17,6 +17,7 @@ function layout(): MainLayoutSnapshot {
     surfaces: { "group-3": { kind: "terminal", tabId: "terminal:0000000a-4", ordinal: 2, cwd: "/work/repo", url: null, projectRoot: ROOT } },
     panelOpenIds: ["main"],
     thumbnailOpenIds: ["group-3"],
+    panels: {},
     sideTabs: { main: [{ kind: "browser", tabId: "browser:0000000a-5", ordinal: 1, cwd: null, url: "https://example.com/a" }] },
     openSurfaces: [{ kind: "terminal", tabId: "terminal:0000000a-4", ordinal: 2, cwd: "/work/repo", url: null, projectRoot: ROOT }],
   };
@@ -57,7 +58,7 @@ describe("parseMainLayout", () => {
 
   it("refuses a layout whole, naming the rule it broke", () => {
     expect(parseMainLayout("nope")).toEqual({ ok: false, reason: "the layout is not an object" });
-    expect(refused((raw) => { raw.version = 1; })).toBe("version 1 is not 2");
+    expect(refused((raw) => { raw.version = 1; })).toBe("version 1 is not 3 or 2");
     expect(refused((raw) => { raw.tree.sizes = [0.7, 0.7]; })).toMatch(/sizes sum to 1\.4/);
     expect(refused((raw) => { raw.tree.sizes = [1]; })).toMatch(/one size per child/);
     expect(refused((raw) => { raw.tree.axis = "diagonal"; })).toMatch(/axis "diagonal"/);
@@ -151,6 +152,48 @@ describe("parseMainLayout", () => {
     raw.sideTabs = {};
     expect(parseMainLayout(raw).ok).toBe(true);
     expect(parseMainLayout(raw, LIMITS)).toEqual({ ok: false, reason: "the tree has no main pane" });
+  });
+
+  it("keeps each conversation's work panel under its session id, and refuses a bad key or a tab kept twice", () => {
+    const panelTerminal = { kind: "terminal", tabId: "terminal:0000000a-11", ordinal: 4, cwd: "/work/b", url: null } as const;
+    const saved: MainLayoutSnapshot = { ...layout(), panels: { "session-b": [panelTerminal] } };
+    expect(parseMainLayout(saved, LIMITS)).toEqual({ ok: true, layout: saved });
+    expect(savedPanelTabs(saved).map((tab) => tab.tabId)).toEqual(["terminal:0000000a-11", "browser:0000000a-5"]);
+    expect(refused((raw) => { raw.panels = []; })).toBe("panels is not an object");
+    expect(refused((raw) => { delete raw.panels; })).toBe("panels is not an object");
+    expect(refused((raw) => { raw.panels = { "": [] }; })).toBe('panels key "" is not a session id');
+    expect(refused((raw) => { raw.panels = { "a\nb": [] }; })).toMatch(/panels key .* is not a session id/);
+    expect(refused((raw) => { raw.panels = { "session-b": [{ ...panelTerminal, tabId: "terminal:0000000a-4" }] }; })).toMatch(/terminal:0000000a-4 is used twice/);
+    expect(refused((raw) => { raw.panels = { "session-b": [{ ...panelTerminal, projectRoot: ROOT }] }; })).toMatch(/panels.session-b\[0\].projectRoot/);
+  });
+
+  it("reads a version 2 layout as version 3: its pane side tabs wait for their pane's conversation", () => {
+    // A layout as version 2 wrote it (the shape this file's fixture had on main before version 3).
+    const v2 = {
+      version: 2,
+      tree: { kind: "split", axis: "row", children: [{ kind: "leaf", chatGroupId: "main" }, { kind: "leaf", chatGroupId: "group-3" }], sizes: [0.5, 0.5] },
+      focusedId: "group-3",
+      surfaces: { "group-3": { kind: "terminal", tabId: "terminal:0000000a-4", ordinal: 2, cwd: "/work/repo", url: null, projectRoot: ROOT } },
+      panelOpenIds: ["main"],
+      thumbnailOpenIds: ["group-3"],
+      sideTabs: {
+        main: [{ kind: "browser", tabId: "browser:0000000a-5", ordinal: 1, cwd: null, url: "https://example.com/a" }],
+        "group-3": [{ kind: "terminal", tabId: "terminal:0000000a-6", ordinal: 3, cwd: "/work/repo", url: null }],
+      },
+      openSurfaces: [{ kind: "terminal", tabId: "terminal:0000000a-4", ordinal: 2, cwd: "/work/repo", url: null, projectRoot: ROOT }],
+    };
+    const parsed = parseMainLayout(v2, LIMITS);
+    if (!parsed.ok) throw new Error(parsed.reason);
+    expect(parsed.layout).toEqual({ ...v2, version: 3, panels: {} });
+    expect(parseMainLayout({ ...v2, panels: {} }, LIMITS)).toEqual({ ok: false, reason: "a version 2 layout has no panels" });
+    // The migration: the main pane shows conversation A, group-3 has not shown one yet.
+    const { panels, unresolved } = assignPaneSideTabs(parsed.layout.sideTabs, (paneId) => paneId === "main" ? "session-a" : undefined);
+    expect(panels).toEqual({ "session-a": v2.sideTabs.main });
+    expect(unresolved).toEqual({ "group-3": v2.sideTabs["group-3"] });
+    // Once group-3 shows conversation A too, its tabs follow A's own panel; nothing is dropped.
+    expect(assignPaneSideTabs(unresolved, () => "session-a", panels).panels).toEqual({ "session-a": [...v2.sideTabs.main, ...v2.sideTabs["group-3"]] });
+    // An empty session id is not a conversation.
+    expect(assignPaneSideTabs(unresolved, () => "").unresolved).toEqual(unresolved);
   });
 
   it("refuses more panes than the canvas holds", () => {

@@ -1071,7 +1071,7 @@ describe("a restored tab's earlier output", () => {
 
   it("asks for it, draws it first, and says below it that the shell is new", async () => {
     const tabId = "terminal:51";
-    stageRestoredLayout({ sideTabs: {}, terminals: [{ kind: "terminal", tabId, ordinal: 1, cwd: "/work", url: null }] });
+    stageRestoredLayout({ panels: {}, sideTabs: {}, terminals: [{ kind: "terminal", tabId, ordinal: 1, cwd: "/work", url: null }] });
     const { api } = makeMockAveApi();
     const terminal = terminalApi();
     const session = terminalSessionFixture(tabId, "manual", "restored-shell");
@@ -1096,7 +1096,7 @@ describe("a restored tab's earlier output", () => {
     ["retries at the root once the saved directory cannot be used", "spawn-failed", 2, "ptyTerminal.manualUnavailable"],
   ] as const)("%s", async (_case, reason, spawns, notice) => {
     const tabId = "terminal:53";
-    stageRestoredLayout({ sideTabs: {}, terminals: [{ kind: "terminal", tabId, ordinal: 1, cwd: "/work", url: null }] });
+    stageRestoredLayout({ panels: {}, sideTabs: {}, terminals: [{ kind: "terminal", tabId, ordinal: 1, cwd: "/work", url: null }] });
     const { api } = makeMockAveApi();
     const terminal = terminalApi();
     terminal.spawn.mockResolvedValue({ ok: false, reason, message: "refused" } as never);

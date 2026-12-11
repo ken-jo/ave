@@ -1835,8 +1835,11 @@ project's conversations and every open surface in one flat list.
   Today only an agent's `browser_tab_new` records one; a terminal has no creator.
 - **Placement.** A created surface sits under its creator when that conversation is
   listed in the same project. Otherwise it sits under the creator's parent, the
-  same fallback as sub-agent nesting. A surface the user opened stays at the project
-  root, as does one whose creator is not listed.
+  same fallback as sub-agent nesting. Otherwise a work-panel tab sits under the
+  conversation whose panel holds it (`panelOwner`, below). A main-area surface the
+  user opened stays at the project root, as does one with no listed creator or
+  panel owner. An archived conversation is not listed unless the archive is shown,
+  so its surfaces stay roots until then.
 - **Cycle guard.** A surface whose parent chain runs back through its own pane chat
   also stays at the root. This covers a pane chat that loaded its own blank page.
 - **Paging.** A nested surface is not a root. It takes no place among the recent
@@ -1851,6 +1854,31 @@ project's conversations and every open surface in one flat list.
 - **Recency.** A surface counts as used when it is shown, and when an agent starts
   acting in it: a browser action, or an agent taking a terminal. So a root-level
   surface the user opened rises when an agent works in it.
+- **Work panels.** A conversation's work panel (its side-panel terminals and pages)
+  belongs to the conversation, not to the pane. Owner decision, 2026-12-11: "작업패널
+  소유는 대화입니다. 칸을따라가는건 오동작임".
+  - *Switch.* When a pane switches from conversation B to A, B's terminals and pages
+    leave the pane's tab store for B's parked panel (`conversation-panels.ts`), and
+    A's parked panel comes in. Records move; shells and guests do not. A parked
+    terminal keeps its shell, and the registry keeps a parked page's guest live.
+  - *Return and other panes.* Returning to B brings back the same tab ids, the
+    selected tab and the panel's open state. A pane always takes its conversation's
+    parked panel, so a conversation opened in another pane brings its panel there.
+    A pane that closes parks its conversation's panel.
+  - *What stays.* A pane's own file, preview and launcher tabs stay with the pane.
+  - *Sidebar.* A sidebar click on a parked tab opens its conversation on that tab.
+  - *Agent ops.* An agent's select of a parked page changes only what the panel
+    shows when it comes back, and its close closes the page. Neither puts anything
+    on screen.
+  - *Ending.* Deleting a conversation closes its panel: parked tabs at once, and any
+    a pane parks for it later. An archived conversation keeps its panel parked.
+  - *Main.* Main treats parked tabs as side-panel tabs (placement `side-panel`)
+    while no pane shows them.
+  - *Persistence.* The saved layout (version 3) keeps `panels` by session id. A
+    version 2 layout is read as version 3. Its pane-keyed `sideTabs` wait until
+    that pane shows a conversation, then become that conversation's panel
+    (`assignPaneSideTabs`). Tabs of a pane that shows none are saved back as they
+    were.
 - **ARIA.** Every tree row carries `aria-level`, `aria-setsize` and `aria-posinset`,
   counted among the rows under the same parent, as VS Code's `abstractTree` and
   `listView` set them. Section captions are not rows. The roving tab stop is the row

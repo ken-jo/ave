@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { buildMainLayoutSnapshot, savedFolderOf, savedSurfaceOf } from "../main-layout-snapshot.js";
 import { parseMainLayout, type MainLayoutSnapshot, type SavedMainSurface } from "../../../../shared/main-layout.js";
 import { restorableLayout, restoredMainSurface } from "../main-layout-restore.js";
@@ -18,8 +18,10 @@ describe("savedSurfaceOf", () => {
 });
 
 describe("buildMainLayoutSnapshot", () => {
-  it("records panes, the surfaces they show, open panels and side tabs — and passes its own rules", () => {
+  it("records panes, the surfaces they show, open panels and each conversation's panel — and passes its own rules", () => {
     const tree = splitLeaf(leaf("main"), "main", "right", "group-2");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    onTestFinished(() => warn.mockRestore());
     const snapshot = buildMainLayoutSnapshot({
       tree,
       focusedId: "group-2",
@@ -27,12 +29,16 @@ describe("buildMainLayoutSnapshot", () => {
       thumbnailOpenIds: ["group-2", "group-9"],
       contentById: { main: { view: "home" }, "group-2": { view: "terminal", surface: "terminal:0000000a-3" } },
       surfaceOf: (tabId) => (tabId === "terminal:0000000a-3" ? { ...savedSurfaceOf({ tabId, kind: "terminal", ordinal: 1 }, "/work", null), projectRoot: "/work" } : null),
-      sideTabsOf: (paneId) => (paneId === "main" ? [savedSurfaceOf({ tabId: "browser:0000000a-4", kind: "browser", ordinal: 1 }, null, "https://example.com/")] : []),
+      panels: () => ({ "session-a": [savedSurfaceOf({ tabId: "browser:0000000a-4", kind: "browser", ordinal: 1 }, null, "https://example.com/")], "session-empty": [] }),
+      // A version 2 pane's tabs still waiting for its conversation are saved as they were; a pane gone from the tree is not.
+      pendingSideTabs: { "group-2": [savedSurfaceOf({ tabId: "terminal:0000000a-6", kind: "terminal", ordinal: 2 }, "/work", null)], "group-7": [savedSurfaceOf({ tabId: "terminal:0000000a-7", kind: "terminal", ordinal: 3 }, null, null)] },
       openSurfaceIds: ["terminal:0000000a-3"],
     });
     expect(snapshot.surfaces).toEqual({ "group-2": { kind: "terminal", tabId: "terminal:0000000a-3", ordinal: 1, cwd: "/work", url: null, projectRoot: "/work" } });
-    expect(snapshot.version).toBe(2);
-    expect(snapshot.sideTabs).toEqual({ main: [{ kind: "browser", tabId: "browser:0000000a-4", ordinal: 1, cwd: null, url: "https://example.com/" }] });
+    expect(snapshot.version).toBe(3);
+    expect(snapshot.panels).toEqual({ "session-a": [{ kind: "browser", tabId: "browser:0000000a-4", ordinal: 1, cwd: null, url: "https://example.com/" }] });
+    expect(snapshot.sideTabs).toEqual({ "group-2": [{ kind: "terminal", tabId: "terminal:0000000a-6", ordinal: 2, cwd: "/work", url: null }] });
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("pane group-7"));
     // A panel id the tree no longer has is not carried.
     expect(snapshot.panelOpenIds).toEqual(["main"]);
     expect(snapshot.thumbnailOpenIds).toEqual(["group-2"]);
@@ -51,7 +57,7 @@ describe("buildMainLayoutSnapshot", () => {
       thumbnailOpenIds: [],
       contentById: { main: { view: "terminal", surface: "terminal:0000000a-3" } },
       surfaceOf: (tabId) => surfaces[tabId] ?? null,
-      sideTabsOf: () => [],
+      panels: () => ({}),
       openSurfaceIds: ["browser:0000000a-5", "terminal:0000000a-3", "browser:0000000a-9"],
     });
     expect(snapshot.openSurfaces).toEqual([surfaces["browser:0000000a-5"], surfaces["terminal:0000000a-3"]]);
@@ -64,7 +70,7 @@ describe("restorableLayout", () => {
   const page: SavedMainSurface = { kind: "browser", tabId: "browser:0000000a-4", ordinal: 1, cwd: null, url: "https://example.com/", projectRoot: "C:\\Gone" };
   const plugin: SavedMainSurface = { kind: "plugin", tabId: "plugin:0000000a-5", ordinal: 1, pluginId: "notes", viewId: "board", title: "Notes", projectRoot: "/work" };
   const saved: MainLayoutSnapshot = {
-    version: 2,
+    version: 3, panels: {},
     tree: splitLeaf(leaf("main"), "main", "right", "group-2") as MainLayoutSnapshot["tree"],
     focusedId: "group-2",
     surfaces: { main: page, "group-2": terminal },
@@ -128,7 +134,7 @@ describe("folder views in the saved layout", () => {
       contentById: { main: { view: "home" }, "group-2": { view: "folder", surface: folderTab } },
       surfaceOf: (tabId) => (tabId === folderTab
         ? savedFolderOf({ tabId, ordinal: 1, projectRoot: "/work", folder: { path: "/work/src", selection: "/work/src/a.ts" } }) : null),
-      sideTabsOf: () => [],
+      panels: () => ({}),
       openSurfaceIds: [folderTab],
     });
     const parsed = parseMainLayout(JSON.parse(JSON.stringify(snapshot)));

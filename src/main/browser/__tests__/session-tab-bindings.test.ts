@@ -24,7 +24,7 @@ const TERMINAL_TAB = "terminal:0000000a-2";
 
 function layout(): MainLayoutSnapshot {
   return {
-    version: 2, tree: { kind: "leaf", chatGroupId: "main" }, focusedId: "main", surfaces: {}, panelOpenIds: ["main"], thumbnailOpenIds: [], openSurfaces: [],
+    version: 3, panels: {}, tree: { kind: "leaf", chatGroupId: "main" }, focusedId: "main", surfaces: {}, panelOpenIds: ["main"], thumbnailOpenIds: [], openSurfaces: [],
     sideTabs: { main: [
       { kind: "browser", tabId: BROWSER_TAB, ordinal: 1, cwd: null, url: "https://example.com/" },
       { kind: "terminal", tabId: TERMINAL_TAB, ordinal: 1, cwd: "/work", url: null },
@@ -105,6 +105,11 @@ describe("durable session tab bindings", () => {
     registry.prepareLayoutBindings(1, layout());
     expect(registry.surfacePlacement(1, TERMINAL_TAB)).toBe("side-panel");
     expect(announced.length).toBeGreaterThan(afterMove);
+    // A conversation's parked panel is still its side panel: its tabs keep that placement while no pane shows it.
+    const parked: MainLayoutSnapshot = { ...layout(), sideTabs: {}, panels: { [MAIN_SESSION]: layout().sideTabs.main ?? [] } };
+    registry.prepareLayoutBindings(1, parked);
+    expect(registry.surfacePlacement(1, TERMINAL_TAB)).toBe("side-panel");
+    expect(registry.surfacePlacement(1, BROWSER_TAB)).toBe("side-panel");
     // Another window's record says nothing about this one, and a released window keeps none.
     expect(registry.surfacePlacement(2, TERMINAL_TAB)).toBeUndefined();
     registry.releaseWindow(1);

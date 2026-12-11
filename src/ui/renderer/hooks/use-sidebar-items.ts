@@ -5,11 +5,13 @@ import { guestFaviconSource } from "../preview/favicon-source.js";
 import { isToolMainSurface, type MainSurface, type ToolMainSurface } from "../preview/main-surfaces.js";
 import { subscribeMainLayoutChange } from "../preview/main-layout-restore.js";
 import { getSideTabsSink } from "../preview/surface-moves.js";
+import { parkedPanels, subscribeParkedPanels } from "../preview/conversation-panels.js";
+import type { SavedSurface } from "../../../shared/main-layout.js";
 import { subscribeWebSurfaces, subscribeWebSurfaceLocations, webSurfaceFavicon, webSurfaceLocation } from "../preview/web-surfaces.js";
 import { useSessionTabBindings } from "../preview/session-browser-tabs.js";
 
-/** A terminal or web surface in the main area, or a side tab. A side tab has no project of its own: it belongs to its pane's
- * conversation. */
+/** A terminal or web surface in the main area, or a side tab. A side tab has no project of its own: it belongs to the
+ * conversation whose work panel holds it. */
 export interface SidebarSurface extends Omit<ToolMainSurface, "projectRoot"> {
   projectRoot?: string;
   title?: string;
@@ -19,6 +21,9 @@ export interface SidebarSurface extends Omit<ToolMainSurface, "projectRoot"> {
   /** The agent session that created the surface (main's durable owner); absent for one the user opened. The tree nests the
    * surface under it (`surfaceParentSessionId`). */
   creator?: BrowserSessionActor;
+  /** The conversation whose work panel holds this side tab, shown in a pane or parked (`conversation-panels.ts`); absent
+   * for a main-area surface. The tree nests a panel tab under it when the tab has no listed creator. */
+  panelOwner?: string;
   faviconDataUrl: string | null;
 }
 
@@ -43,15 +48,27 @@ export function useSidebarItems(mainSurfaces: readonly MainSurface[], chatGroupI
     const unsubscribeLayout = subscribeMainLayoutChange(refresh);
     const unsubscribeLocations = subscribeWebSurfaceLocations(refresh);
     const unsubscribeSurfaces = subscribeWebSurfaces(refresh);
-    return () => { unsubscribeLayout(); unsubscribeLocations(); unsubscribeSurfaces(); };
+    const unsubscribePanels = subscribeParkedPanels(refresh);
+    return () => { unsubscribeLayout(); unsubscribeLocations(); unsubscribeSurfaces(); unsubscribePanels(); };
   }, []);
   const control = useBrowserControlState();
   const surfaces = new Map<string, SidebarSurface>();
   // Folder views have no project-tree row: the rail's folder launcher opens one, and a pane shows it.
-  const existing = [...mainSurfaces.filter(isToolMainSurface), ...chatGroupIds.flatMap((id) => getSideTabsSink(id)?.snapshot() ?? [])];
+  // Side tabs are listed with the conversation whose panel holds them: the one a pane shows, or a parked panel's.
+  const panelTabs: { surface: SavedSurface; owner: string | null }[] = [
+    ...chatGroupIds.flatMap((id) => {
+      const sink = getSideTabsSink(id);
+      const owner = sink?.owner() ?? null;
+      return (sink?.snapshot() ?? []).map((surface) => ({ surface, owner }));
+    }),
+    ...[...parkedPanels()].flatMap(([owner, panel]) => panel.tabs.map((surface) => ({ surface, owner }))),
+  ];
+  const panelOwnerOf = new Map(panelTabs.flatMap(({ surface, owner }) => owner ? [[surface.tabId, owner] as const] : []));
+  const existing = [...mainSurfaces.filter(isToolMainSurface), ...panelTabs.map(({ surface }) => surface)];
   for (const surface of existing) {
     const browser = surface.kind === "browser" ? control.tabs.find((tab) => tab.rendererTabId === surface.tabId) : undefined;
-    const sessionId = sidebarBoundSessionId(surface, browser?.owner, bindings, sessionIds);
+    const panelOwner = panelOwnerOf.get(surface.tabId);
+    const sessionId = sidebarBoundSessionId(surface, browser?.owner, bindings, sessionIds) ?? panelOwner;
     const url = surface.kind === "browser" ? webSurfaceLocation(surface.tabId) ?? browser?.url ?? surface.url : surface.url;
     surfaces.set(surface.tabId, {
       ...surface,
@@ -62,6 +79,7 @@ export function useSidebarItems(mainSurfaces: readonly MainSurface[], chatGroupI
       ...(browser ? { title: browser.title } : {}),
       ...(sessionId ? { sessionId } : {}),
       ...creatorOf(surface.tabId, browser?.owner, bindings),
+      ...(panelOwner ? { panelOwner } : {}),
       faviconDataUrl: guestFaviconSource(webSurfaceFavicon(surface.tabId)),
     });
   }

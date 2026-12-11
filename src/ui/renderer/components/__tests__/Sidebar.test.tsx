@@ -23,6 +23,7 @@ import { registerBrowserTabHost } from "../../preview/agent-browser-bridge.js";
 import { forgetWebSurfaceLocation, noteWebSurfaceFavicon, noteWebSurfaceLocation } from "../../preview/web-surfaces.js";
 import { emitMainLayoutChange } from "../../preview/main-layout-restore.js";
 import { registerSideTabsSink } from "../../preview/surface-moves.js";
+import { parkPanel, resetConversationPanelsForTest } from "../../preview/conversation-panels.js";
 import type {
   DynamicNativeMenuAction,
   DynamicNativeMenuPayload,
@@ -517,7 +518,7 @@ describe("Sidebar stacked sections", () => {
   it("tracks side-panel tab snapshots without a second tab store", () => {
     let tabs = [{ tabId: "terminal:side", kind: "terminal" as const, ordinal: 4, url: null, cwd: null }];
     const unregister = registerSideTabsSink("group-1", {
-      adopt: vi.fn(), release: vi.fn(), open: vi.fn(), activate: vi.fn(), snapshot: () => tabs,
+      owner: () => null, adopt: vi.fn(), release: vi.fn(), open: vi.fn(), activate: vi.fn(), snapshot: () => tabs,
     });
     const { getByTestId, queryByTestId, restore } = renderSidebar({ chatGroupIds: ["group-1"] });
     try {
@@ -2811,7 +2812,7 @@ describe("Sidebar project tree (cases 05, 18, 19, 20)", () => {
   it("offers a side panel's tab only to open, with no close, move or split", () => {
     const tabs = [{ tabId: "terminal:0000000b-4", kind: "terminal" as const, ordinal: 4, url: null, cwd: null }];
     const unregister = registerSideTabsSink("group-tree", {
-      adopt: vi.fn(), release: vi.fn(), open: vi.fn(), activate: vi.fn(), snapshot: () => tabs,
+      owner: () => null, adopt: vi.fn(), release: vi.fn(), open: vi.fn(), activate: vi.fn(), snapshot: () => tabs,
     });
     const view = renderSidebar({ ...inProject(DEFAULT_PROJECT), chatGroupIds: ["group-tree"], onCloseSurface: vi.fn(), onMoveSurface: vi.fn(), onOpenSurfaceBeside: vi.fn() });
     try {
@@ -3108,6 +3109,27 @@ describe("Sidebar surfaces under the conversation that created them", () => {
         ["session:conv-b", "1"], ["session:conv-sub", "2"], ["surface:browser:sub", "3"],
       ]);
     } finally { act(() => control.unregister()); view.restore(); }
+  });
+
+  it("files a work panel's tabs under the conversation that owns the panel, shown in a pane or parked", async () => {
+    const control = withControl([owned("browser:sub", { sessionId: "conv-sub", directParentSessionId: "conv-b" })]);
+    const shown = [{ tabId: "terminal:b1", kind: "terminal" as const, ordinal: 1, url: null, cwd: null }, { tabId: "browser:sub", kind: "browser" as const, ordinal: 1, url: null, cwd: null }];
+    const unregister = registerSideTabsSink("group-1", {
+      owner: () => "conv-b", adopt: vi.fn(), release: vi.fn(), open: vi.fn(), activate: vi.fn(), snapshot: () => shown,
+    });
+    act(() => parkPanel("conv-a", { tabs: [{ kind: "terminal", tabId: "terminal:a1", ordinal: 2, cwd: null, url: null }], activeTabId: null, open: false }));
+    const view = renderSidebar({ ...inProject, sessions: [a, b, sub], chatGroupIds: ["group-1"], currentSessionId: "elsewhere" }, { browserTabs: control.browserTabs });
+    try {
+      await waitFor(() => expect(rows(view.container).map(keyOf)).toEqual(["session:conv-a", "session:conv-b"]));
+      fireEvent.click(view.getByTestId("sidebar-session-toggle-conv-a"));
+      fireEvent.click(view.getByTestId("sidebar-session-toggle-conv-b"));
+      fireEvent.click(view.getByTestId("sidebar-session-toggle-conv-sub"));
+      // The panel owner places a tab with no listed creator; a sub-agent's page in its parent's panel stays under the sub-agent.
+      expect(rows(view.container).map((row) => [keyOf(row), row.getAttribute("aria-level")])).toEqual([
+        ["session:conv-a", "1"], ["surface:terminal:a1", "2"],
+        ["session:conv-b", "1"], ["surface:terminal:b1", "2"], ["session:conv-sub", "2"], ["surface:browser:sub", "3"],
+      ]);
+    } finally { act(() => { control.unregister(); unregister(); resetConversationPanelsForTest(); }); view.restore(); }
   });
 
   it("files a restored page under its creator before the page binds, from main's durable creator", async () => {

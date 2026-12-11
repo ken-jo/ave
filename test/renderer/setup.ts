@@ -2,6 +2,7 @@
 import "@testing-library/jest-dom/vitest";
 import { afterEach, vi } from "vitest";
 import { cleanup, configure } from "@testing-library/react";
+import { resetConversationPanelsForTest } from "../../src/ui/renderer/preview/conversation-panels.js";
 import { _clearTerminalFileReviewForTest } from "../../src/ui/renderer/preview/terminal-file-review.js";
 import { resetLiveTerminalsForTest } from "../../src/ui/renderer/preview/live-terminal-registry.js";
 import { clearComposerDrafts } from "../../src/ui/renderer/state/composer-draft-store.js";
@@ -50,6 +51,8 @@ afterEach(() => {
   _clearTerminalFileReviewForTest();
   // Clear parked drafts so unmounting one test cannot seed the next composer.
   clearComposerDrafts();
+  // Unmounting parks each pane's conversation panel; a test ends the window those panels belonged to.
+  resetConversationPanelsForTest();
   intersectionStates.clear();
   containerWidths = { shellWidth: Infinity, canvasWidth: Infinity };
 });
