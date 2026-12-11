@@ -15,12 +15,19 @@ describe("container launcher backend cause", () => {
   afterEach(() => setLocale("en"));
 
   it("reads only the HRESULT of the launcher's backend error", () => {
-    expect(mxcLauncherBackendHresult(4294967295, launcherRefusal("0x80070005"))).toBe("0x80070005");
-    expect(mxcLauncherBackendHresult(4294967295, launcherRefusal("0x80070003"))).toBe("0x80070003");
-    expect(mxcLauncherBackendHresult(0, launcherRefusal("0x80070005"))).toBeUndefined();
-    expect(mxcLauncherBackendHresult(1, "HRESULT = 0x80070005")).toBeUndefined();
-    expect(mxcLauncherBackendHresult(1, '{"error":{"code":"other","message":"x (HRESULT = 0x80070005)"}}')).toBeUndefined();
-    expect(mxcLauncherBackendHresult(1, '{"error":{"code":"backend_error","message":"C:\\\\x (HRESULT = 0x8007)"}}')).toBeUndefined();
+    expect(mxcLauncherBackendHresult(4294967295, launcherRefusal("0x80070005"), 0)).toBe("0x80070005");
+    expect(mxcLauncherBackendHresult(-1, launcherRefusal("0x80070003"), 0)).toBe("0x80070003");
+    expect(mxcLauncherBackendHresult(0, launcherRefusal("0x80070005"), 0)).toBeUndefined();
+    expect(mxcLauncherBackendHresult(4294967295, "HRESULT = 0x80070005", 0)).toBeUndefined();
+    expect(mxcLauncherBackendHresult(4294967295, '{"error":{"code":"other","message":"x (HRESULT = 0x80070005)"}}', 0)).toBeUndefined();
+    expect(mxcLauncherBackendHresult(4294967295, '{"error":{"code":"backend_error","message":"C:\\\\x (HRESULT = 0x8007)"}}', 0)).toBeUndefined();
+  });
+
+  it("ignores a backend error line that a started workload could have written", () => {
+    expect(mxcLauncherBackendHresult(1, launcherRefusal("0x80070005"), 0)).toBeUndefined();
+    expect(mxcLauncherBackendHresult(4294967295, launcherRefusal("0x80070005"), 3)).toBeUndefined();
+    expect(mxcLauncherBackendHresult(4294967295, `started\n${launcherRefusal("0x80070005")}`, 0)).toBeUndefined();
+    expect(mxcLauncherBackendHresult(4294967295, launcherRefusal("0x80070005").repeat(2), 0)).toBeUndefined();
   });
 
   it("names a fixed cause in each language", () => {

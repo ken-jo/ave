@@ -157,19 +157,18 @@ export function mayIndicateMxcShellStartupFailure(code: number | null, diagnosti
   return (code >>> 0) === 0xc0000142 || outputLines("", diagnostics).some(isBaseContainerStartDiagnostic);
 }
 
-// The launcher's own refusal is one JSON line naming a backend error; only its HRESULT is read, never its text.
-export function mxcLauncherBackendHresult(code: number | null, diagnostics: string): string | undefined {
-  if (code === null || code === 0) return undefined;
-  for (const line of outputLines("", diagnostics)) {
-    if (!line.startsWith("{")) continue;
-    let parsed: unknown;
-    try { parsed = JSON.parse(line); } catch { continue; }
-    const error = (parsed as { error?: { code?: unknown; message?: unknown } } | null)?.error;
-    if (error?.code !== "backend_error" || typeof error.message !== "string") continue;
-    const hresult = /\(HRESULT = 0x([0-9a-f]{8})\)$/iu.exec(error.message)?.[1];
-    if (hresult !== undefined) return `0x${hresult.toUpperCase()}`;
-  }
-  return undefined;
+// The launcher's own refusal comes before any workload exists: launcher exit 0xFFFFFFFF, no stdout, and stderr is
+// that one JSON line naming a backend error. Anything else may be workload output. Only the HRESULT is read.
+export function mxcLauncherBackendHresult(code: number | null, diagnostics: string, stdoutBytes: number): string | undefined {
+  if (code === null || (code >>> 0) !== 0xffffffff || stdoutBytes !== 0) return undefined;
+  const line = diagnostics.trim();
+  if (!line.startsWith("{") || /[\r\n]/u.test(line)) return undefined;
+  let parsed: unknown;
+  try { parsed = JSON.parse(line); } catch { return undefined; }
+  const error = (parsed as { error?: { code?: unknown; message?: unknown } } | null)?.error;
+  if (error?.code !== "backend_error" || typeof error.message !== "string") return undefined;
+  const hresult = /\(HRESULT = 0x([0-9a-f]{8})\)$/iu.exec(error.message)?.[1];
+  return hresult === undefined ? undefined : `0x${hresult.toUpperCase()}`;
 }
 
 // A fixed cause for the launcher's backend HRESULT.

@@ -5207,6 +5207,7 @@ async function spawnPowerShellInMxc(
     };
     let lifetime: ReturnType<typeof watchShellLifetime> | undefined;
     let shellDiagnostics = "";
+    let stdoutBytes = 0;
     let closed: Promise<void> | undefined;
     let unstartedLauncher: Error | undefined;
     const finishSpawnFailure = async (err: Error, pin?: WindowsHoldVerdict): Promise<void> => {
@@ -5250,6 +5251,7 @@ async function spawnPowerShellInMxc(
       const outputCollector = createOutputCollector(spawned, { captureFactory: outputCaptureFactory, progress, observation });
       collector = outputCollector;
       spawned.stdout.on("data", parserResponse === undefined ? outputCollector.collect : parserResponse.collect);
+      spawned.stdout.on("data", (chunk: Buffer) => { stdoutBytes += chunk.length; });
       spawned.stderr.on("data", (chunk: Buffer) => {
         if (shellDiagnostics.length < 4096) shellDiagnostics += chunk.toString().slice(0, 4096 - shellDiagnostics.length);
         if (parserResponse === undefined) outputCollector.collectStderr(chunk);
@@ -5284,7 +5286,7 @@ async function spawnPowerShellInMxc(
         const failures = await runReleaseSteps([
           async () => {
             const artifactMetadata = await output.finish(watch.timedOut || watch.aborted || exitSignal !== null);
-            const backendHresult = watch.aborted || watch.timedOut ? undefined : mxcLauncherBackendHresult(code, shellDiagnostics);
+            const backendHresult = watch.aborted || watch.timedOut ? undefined : mxcLauncherBackendHresult(code, shellDiagnostics, stdoutBytes);
             const backendCause = backendHresult === undefined ? "" : `${mxcLauncherBackendCause(backendHresult)}\n`;
             if (parserResponse !== undefined) {
               completed = { output: backendCause + powerShellParserEnding(watch.aborted, watch.timedOut, timeoutSeconds, code),
