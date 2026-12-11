@@ -2,7 +2,7 @@ import type { CommandRoute } from "../shared/agent-observation.js";
 import { observeRefusedShellCommand } from "./agent-terminal-observation.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { commitTerminalRow, type TerminalDenialLifecycle, type TerminalDenyKind } from "./invocation-ledger.js";
-import { isDirectRuleAsk, isProjectFileEdit } from "../permissions/decision-pipeline.js";
+import { isDirectRuleAsk, isProjectFileEdit, permissionFloorCode } from "../permissions/decision-pipeline.js";
 import { approvalCardRuleVerdict, classifyApprovalRuleVerdict } from "./pipeline/approval-memory-skip.js";
 import { resolveOwnerPluginSandboxRoot } from "../plugins/plugin-storage-layout.js";
 import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
@@ -2000,7 +2000,7 @@ async function runToolInvocationAttempt(
               context: invocationPermissionContext,
               sandboxAttestation: { ...(ownerPluginSandboxRoot ? { ownerPluginSandboxRoot } : {}) },
               mcpServerId: tool.mcpServerId, workerId: tool.workerId, pluginId: tool.pluginId, hostShellExecutionPlan,
-            }).verdict, dirLayerResult.forceModal === true, dirLayerResult.reasonCode)
+            }).verdict, dirLayerResult.forceModal === true, permissionFloorCode(dirLayerResult.reasonCode))
           : undefined;
         const approvalRequest = {
           ...(commandRoute === undefined ? {} : { commandRoute }),

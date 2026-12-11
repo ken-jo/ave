@@ -9,11 +9,15 @@ describe("approvalCardRuleVerdict", () => {
   it("leaves an unforced card at the rule classifier's grade", () => {
     expect(approvalCardRuleVerdict(low, false, "protected-path").level).toBe("low");
   });
-  it.each(["protected-path", "critical-delete"])("keeps a %s floor card at least high", (floor) => {
+  it.each(["protected-path", "critical-delete"] as const)("keeps a %s floor card at least high", (floor) => {
     expect(approvalCardRuleVerdict(low, true, floor).level).toBe("high");
     expect(approvalCardRuleVerdict({ level: "high", reason: "x" }, true, floor)).toEqual({ level: "high", reason: "x" });
   });
-  it.each(["project-escape", "other-principal", "sandbox-unavailable", undefined])("keeps other forced cards (%s) at least medium", (floor) => {
+  it("accepts only a known floor code", () => {
+    // @ts-expect-error a misspelled or renamed floor code is a compile error, not a silent medium
+    expect(approvalCardRuleVerdict(low, true, "protected-paths").level).toBe("medium");
+  });
+  it.each(["project-escape", "other-principal", "sandbox-unavailable", undefined] as const)("keeps other forced cards (%s) at least medium", (floor) => {
     expect(approvalCardRuleVerdict(low, true, floor).level).toBe("medium");
   });
 });

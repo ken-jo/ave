@@ -1,4 +1,5 @@
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
+import type { PermissionFloorCode } from "../../permissions/decision-pipeline.js";
 /** Remembered approval shares finalized-input identity with recorded requests; one-shot choices never persist.
  * Target-wide changes retain risk checks except an explicitly granted external tool whose scope covers every argument. */
 import { matchesMcpToolApprovalMemory } from "../../shared/mcp-tool-approval.js";
@@ -78,12 +79,12 @@ export function classifyApprovalRuleVerdict(input: {
 type ApprovalRuleVerdict = ReturnType<typeof classifyApprovalRuleVerdict>["verdict"];
 
 /** Floors whose card never reads below HIGH (lead decision): a protected path or a critical delete. */
-const HIGH_FLOOR_CODES: ReadonlySet<string> = new Set(["protected-path", "critical-delete"]);
+const HIGH_FLOOR_CODES: ReadonlySet<PermissionFloorCode> = new Set<PermissionFloorCode>(["protected-path", "critical-delete"]);
 
 /** The risk a card shows when no reviewer graded it. Display only. A forced (once-only, human-only) card is raised by a floor, so it never reads LOW
  * whatever the command looks like, and a protected-path or critical-delete floor card never reads below HIGH; it carries no rule basis, because
  * nothing on a forced card is remembered. */
-export function approvalCardRuleVerdict(verdict: ApprovalRuleVerdict, forced: boolean, floorCode: string | undefined): ApprovalRuleVerdict {
+export function approvalCardRuleVerdict(verdict: ApprovalRuleVerdict, forced: boolean, floorCode: PermissionFloorCode | undefined): ApprovalRuleVerdict {
   if (!forced) return verdict;
   return maxVerdict({ level: floorCode !== undefined && HIGH_FLOOR_CODES.has(floorCode) ? "high" : "medium", reason: verdict.reason }, verdict);
 }
