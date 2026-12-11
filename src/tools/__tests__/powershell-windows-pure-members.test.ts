@@ -167,6 +167,26 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
     `Get-CimInstance -ClassName $class`,
     String.raw`Get-CimInstance CIM_DataFile -Filter "Name='C:\\outside\\x.txt'"`,
     `Get-CimInstance -Query 'SELECT * FROM Win32_Directory'`,
+    `$PSDefaultParameterValues['Get-CimInstance:ComputerName'] = 'srv'; Get-CimInstance Win32_OperatingSystem`,
+    `$PSDefaultParameterValues = @{ 'Get-CimInstance:CimSession' = $s }; Get-CimInstance Win32_OperatingSystem`,
+    String.raw`$PSDefaultParameterValues = @{ 'Copy-Item:Destination' = 'C:\outside\x' }; Copy-Item .\a.txt`,
+    String.raw`$global:PSDefaultParameterValues.Add('Move-Item:Destination', 'C:\outside'); Move-Item .\a.txt`,
+    `$script:PSDefaultParameterValues = @{}`,
+    `\${PSDefaultParameterValues}`,
+    String.raw`$x = $PSDefaultParameterValues; $x['Copy-Item:Destination'] = 'C:\outside'`,
+    `Set-Variable -Name PSDefaultParameterValues -Value @{}`,
+    `New-Variable PSDefaultParameterValues @{} -Force`,
+    `Get-Variable PSDefaultParameterValues -ValueOnly`,
+    `sv PSDefaultParameterValues @{}`,
+    `Set-Variable -Name ('PSDefault' + 'ParameterValues') -Value @{}`,
+    `Get-Variable | Where-Object Name -Like 'PSD*'`,
+    `Get-Variable PSD*`,
+    String.raw`Get-Item variable:\PSDefaultParameterValues`,
+    "Get-ChildItem variable:\\",
+    `dir variable:`,
+    `$PSModuleAutoLoadingPreference = 'All'`,
+    `Set-Variable PSModuleAutoLoadingPreference All`,
+    `$ExecutionContext.SessionState.LanguageMode`,
   ])("refuses the remote CIM read or binding change %s", (command) => {
     expect(violation(command)).not.toBeNull();
   });
@@ -174,6 +194,8 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
   it.each([
     `Get-CimInstance -Query 'SELECT * FROM Win32_LogicalDisk'`,
     `Get-CimInstance Win32_OperatingSystem -Namespace root/cimv2 -Property Caption`,
+    `Set-Variable -Name count -Value 3; Get-Variable count -ValueOnly`,
+    `$ErrorActionPreference = 'Stop'; Write-Output ok`,
     `Get-Content a.txt | Out-File -FilePath out.txt -Encoding utf8`,
   ])("admits %s", (command) => {
     expect(violation(command)).toBeNull();

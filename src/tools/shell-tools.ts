@@ -4081,6 +4081,12 @@ const POWERSHELL_ALIASES = new Map<string, string>([
   ["gwmi", "get-wmiobject"],
   ["icim", "invoke-cimmethod"],
   ["gcim", "get-ciminstance"],
+  ["gv", "get-variable"],
+  ["sv", "set-variable"],
+  ["set", "set-variable"],
+  ["nv", "new-variable"],
+  ["clv", "clear-variable"],
+  ["rv", "remove-variable"],
   ["gcls", "get-cimclass"],
   ["gcai", "get-cimassociatedinstance"],
   ["ncim", "new-ciminstance"],
@@ -4559,6 +4565,10 @@ export function validatePowerShellAstStructure(ast: PowerShellAstSummary): strin
       const refused = cimReadRefusal(command.arguments);
       if (refused) return refused;
     }
+    if (names.some((name) => POWERSHELL_VARIABLE_COMMANDS.has(name))) {
+      const variable = powerShellOperand(command.arguments, (name) => "name".startsWith(name));
+      if (variable?.kind !== "literal" || /[*?[\]]/u.test(variable.value)) return "a variable must be named literally";
+    }
     if (parameters.some((parameter) => ENCODED_COMMAND_FLAGS.has("-" + parameter.name.toLowerCase()))) {
       return "encoded commands are not allowed";
     }
@@ -4669,6 +4679,8 @@ function hasPowerShellTargetOperand(args: PowerShellCommandArguments): boolean {
     || (name.length >= 2 && "filepath".startsWith(name))) !== undefined;
 }
 
+const POWERSHELL_VARIABLE_COMMANDS = new Set(["get-variable", "set-variable", "new-variable", "clear-variable", "remove-variable"]);
+
 // CIM classes that describe files and directories by path.
 const CIM_FILE_CLASS = /cim_(?:datafile|directory|logicalfile)|win32_(?:directory|subdirectory|shortcutfile|codecfile|nteventlogfile|logicalfile)/iu;
 
@@ -4759,7 +4771,7 @@ function findPowerShellAstPathViolationInDecision(
     }
     if (["write-output", "echo", "write-host", "write-error", "write-warning", "write-verbose", "write-debug", "write-information", "start-sleep", "select-object", "measure-object", "format-list", "format-table", "out-string"].includes(name)) continue;
     // Property names, filters and script blocks only; each block's own commands and members are checked where they appear.
-    if (["group-object", "sort-object", "where-object", "get-ciminstance", "get-cimclass"].includes(name)) continue;
+    if (["group-object", "sort-object", "where-object", "get-ciminstance", "get-cimclass", ...POWERSHELL_VARIABLE_COMMANDS].includes(name)) continue;
     if (name === "foreach-object") {
       const invocation = foreachObjectMemberInvocation(command.arguments);
       if (invocation) return { kind: "dynamic-path", reason: "PowerShell ForEach-Object member invocation is unresolved", candidate: invocation.text };

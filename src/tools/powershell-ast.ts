@@ -132,6 +132,12 @@ function Test-ImpureConversion($node) {
   if ($node.Operator -ne 'As') { return -not $constant -or $null -eq $node.Right.TypeName.GetReflectionType() }
   -not $constant -or -not (Test-PureType $node.Right.TypeName)
 }
+# Variables that change how later commands bind or run; a string naming one reaches it through the variable cmdlets or drive.
+$bindingVariables = '(?i)psdefaultparametervalues|psmoduleautoloadingpreference|executioncontext|psemailserver'
+function Test-BindingVariable($node) {
+  ($node -is [System.Management.Automation.Language.VariableExpressionAst] -and $node.VariablePath.UserPath -match $bindingVariables) -or
+  ($node -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $node.Value -match $bindingVariables)
+}
 function Test-MemberTarget($node) {
   $null -ne $node -and $node.Find({ param($inner) $inner -is [System.Management.Automation.Language.MemberExpressionAst] }, $true)
 }
@@ -141,6 +147,7 @@ $unsupported = @(
     $node -is [System.Management.Automation.Language.UsingStatementAst] -or
     $node -is [System.Management.Automation.Language.TypeDefinitionAst] -or
     (Test-ImpureConversion $node) -or
+    (Test-BindingVariable $node) -or
     ($node -is [System.Management.Automation.Language.AssignmentStatementAst] -and (Test-MemberTarget $node.Left)) -or
     ($node -is [System.Management.Automation.Language.UnaryExpressionAst] -and
       $node.TokenKind -in @('PlusPlus', 'MinusMinus', 'PostfixPlusPlus', 'PostfixMinusMinus') -and (Test-MemberTarget $node.Child))
