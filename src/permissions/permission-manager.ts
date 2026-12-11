@@ -405,6 +405,7 @@ export interface ReviewerDispatchResult {
 }
 
 type ReviewerAssessmentResult = Omit<ReviewerDispatchResult, "judge">;
+const CONTAINED_REPOSITORY_CREATION_REASON = "The isolated shell cannot create a git repository (git init or git clone). Resend with executionMode: \"host\" and a justification.";
 const REVIEWER_RECONFIGURATION_ERROR = "Permission reviewer reconfiguration did not complete; automatic review is unavailable.";
 
 interface JudgeDispatchResult {
@@ -2242,6 +2243,11 @@ export class PermissionManager {
     const credentialStore = powerShellPaths?.credentialStore;
     if (credentialStore) admissionDenial ??= { code: "credential-store", reason: credentialStore };
     const unknownProtectedWrite = shellPaths?.unknownProtectedWrite ?? powerShellPaths?.unknownProtectedWrite;
+    // The isolated shell cannot create a repository's control folder; the host route asks with the card that names it.
+    if ((shellPaths?.createsRepository || powerShellPaths?.createsRepository) && process.platform === "win32" && shellExecution.runsSandboxed
+      && !brokerGuestRoute && context.disposableSubstrate === undefined && !headless && !unattended && hostPlan?.executionRequest !== "host") {
+      admissionDenial ??= { code: "contained-host-required", reason: CONTAINED_REPOSITORY_CREATION_REASON };
+    }
     if (unknownProtectedWrite) floor ??= { code: "protected-path", reason: unknownProtectedWrite };
     const hostBoundWriteTargets = shellExecution.environmentSnapshot !== undefined && shellPaths?.resolvedWriteTargetsOnly === true;
     const headlessGitBashFloor = gitBashHost && headless && sandboxUnavailableAsk;

@@ -5,7 +5,7 @@ import { saveApprovalCardRule } from "../approval-rule-save.js";
 import { buildPermissionEvaluationContext } from "../evaluation-context.js";
 import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { isPowerShellStartupPinned } from "../../shared/powershell-startup-policy.js";
@@ -246,5 +246,88 @@ describe("in-project PowerShell pwd and echo (owner decision 2026-12-07)", () =>
     expect(inProject("pwd", undefined)).toBeUndefined();
     expect(inProject("pwd", MXC_PLAN, root)).toBeUndefined();
     expect(inProject("pwd", MXC_PLAN, project, { trustOrigin: "agent-message" })).toBeUndefined();
+  });
+});
+
+describe("repository creation on the contained route", () => {
+  beforeEach(() => setProcessPlatform("win32"));
+  const HOST_PLAN = buildHostShellExecutionPlan({ platform: "win32", requestedSandbox: true, executionMode: "host", shellSubstrate: "mxc", activeCapability: CAPABILITY });
+  // The destination resolves on the host path module, so the parent step is spelled with the host separator.
+  const up = `..${sep}`;
+  const cases = [
+    ["git init", () => `Creates a git repository (.git) at ${project}`],
+    ["git clone https://example.test/repository.git target", () => `Clones https://example.test/repository.git into ${join(project, "target")} (creates its .git)`],
+    [`git clone https://example.test/repository.git ${up}outside`, () => `Clones https://example.test/repository.git into ${join(root, "outside")} (creates its .git)`],
+  ] as const;
+
+  function decide(command: string, plan: HostShellExecutionPlan, extra: Record<string, unknown> = {}) {
+    const manager = new PermissionManager(join(root, "permissions.json"));
+    manager.setMode("strict");
+    return manager.checkDetailed("powershell", "builtin", "shell", null, {
+      ...extra, ruleSubject: { kind: "shell", dialect: "powershell", command, cwd: project },
+      hostShellExecutionPlan: plan, shellExecution: { runsSandboxed: plan.sandboxed, environmentSnapshot: {} },
+    });
+  }
+
+  it.each(cases)("refuses %s before any card and points to the host request", command => {
+    const result = decide(command, MXC_PLAN);
+    expect(result).toMatchObject({ decision: "deny", reasonCode: "contained-host-required" });
+    expect(result.reason).toContain('Resend with executionMode: "host"');
+    expect(result.pipelineRequest && decidePermission(result.pipelineRequest).outcome).toBe("deny");
+  });
+
+  it.each(cases)("asks once on the host route for %s with a card naming the repository it creates", (command, reason) => {
+    const result = decide(command, HOST_PLAN);
+    expect(result).toMatchObject({ decision: "ask", reasonCode: "protected-path", reason: reason(), forceModal: true });
+    expect(result.pipelineRequest?.floor).toEqual({ code: "protected-path", reason: reason() });
+  });
+
+  it.each(cases)("leaves a headless %s to the no-approver refusal on either route", command => {
+    for (const plan of [MXC_PLAN, HOST_PLAN]) {
+      expect(decide(command, plan, { headless: true })).toMatchObject({ decision: "deny", reasonCode: "no-approver" });
+    }
+  });
+
+  const unresolvedOrNested = ["git init $d", "git -C $d init", "cmd /c git init", "powershell -Command 'git init'",
+    "Invoke-Expression 'git init'", "bash -c 'git init'", "cmd /c 'git clone https://example.test/repository.git'"];
+
+  it.each(unresolvedOrNested)("refuses %s before any card", command => {
+    const result = decide(command, MXC_PLAN);
+    expect(result).toMatchObject({ decision: "deny", reasonCode: "contained-host-required" });
+    expect(result.pipelineRequest && decidePermission(result.pipelineRequest).outcome).toBe("deny");
+  });
+
+  it.each(unresolvedOrNested)("keeps one card on the host route for %s", command => {
+    expect(decide(command, HOST_PLAN)).toMatchObject({ decision: "ask", forceModal: true });
+  });
+
+  it.each([
+    [`git clone --orig o https://example.test/repository.git ${up}x`, "x"],
+    [`git clone --dep 1 https://example.test/repository.git ${up}x`, "x"],
+    [`git clone -nb main https://example.test/repository.git ${up}x`, "x"],
+    [`git clone -nbmain https://example.test/repository.git ${up}x`, "x"],
+    [`git clone --branch=main https://example.test/repository.git ${up}x`, "x"],
+  ])("names the destination of %s after option prefixes and bundles", (command, name) => {
+    const result = decide(command, HOST_PLAN);
+    expect(result.reason).toBe(`Clones https://example.test/repository.git into ${join(root, name)} (creates its .git)`);
+    expect(result.pipelineRequest?.paths?.map(path => path.lexical)).toContain(join(root, name, ".git"));
+  });
+
+  it("checks the control directory of git init --sep", () => {
+    const result = decide(`git init --sep ${up}g sub`, HOST_PLAN);
+    expect(result.reason).toBe(`Creates a git repository (.git) at ${join(project, "sub")}`);
+    expect(result.pipelineRequest?.paths?.map(path => path.lexical)).toContain(join(root, "g", "hooks"));
+  });
+
+  it.each(["git clone --re x https://example.test/repository.git y", "git clone --zz https://example.test/repository.git x", "git clone -nZ https://example.test/repository.git x",
+    "git init --s ..\\g sub"])("keeps the generic floor for an option it cannot resolve: %s", command => {
+    expect(decide(command, HOST_PLAN)).toMatchObject({ decision: "ask", forceModal: true,
+      reason: expect.stringMatching(/unresolved/u) });
+  });
+
+  it("keeps other contained git commands off the host requirement", () => {
+    for (const command of ["git status", "git init --help", "git clone --help"]) {
+      expect(decide(command, MXC_PLAN).reasonCode).not.toBe("contained-host-required");
+    }
   });
 });
