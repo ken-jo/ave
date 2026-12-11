@@ -1,4 +1,5 @@
 import { ConversationShellRouteChangedError } from "../permissions/host-shell-execution-plan-issuance.js";
+import { POWERSHELL_PROVIDER_VARIABLE_REASON } from "../permissions/rules/powershell-exfiltration.js";
 import { redactTerminalOutput, redactTerminalText } from "../observation/terminal-adapter.js";
 import { TERMINAL_OBSERVATION_LIMITS } from "../shared/agent-observation.js";
 import type { CommandNotRunReason, CommandRoute } from "../shared/agent-observation.js";
@@ -4571,6 +4572,7 @@ export async function validatePowerShellCommandStructure(
 }
 
 export function validatePowerShellAstStructure(ast: PowerShellAstSummary): string | null {
+  if (ast.unsupported.includes("ProviderVariable")) return POWERSHELL_PROVIDER_VARIABLE_REASON;
   if (ast.errors.length > 0) {
     return `parse error: ${ast.errors[0]}`;
   }

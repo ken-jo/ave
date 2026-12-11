@@ -1811,3 +1811,98 @@ export function mayTraversePowerShellRecursively(input: PowerShellCommandInput):
   if (parsed.analysisLimited || parsed.syntax.pipelines === null) return true;
   return someTraversalStage(parsed, stageMayTraverse);
 }
+
+export const POWERSHELL_PROVIDER_VARIABLE_REASON = "PowerShell variable-path notation (${drive:path}, $alias:…, $function:…) isn't supported; use Set-Content, Get-Content or the matching cmdlet instead.";
+
+// Scope modifiers and env; workflow parses as a drive outside a workflow, so it refuses.
+const ORDINARY_VARIABLE_QUALIFIERS = new Set(["env", "variable", "global", "local", "script", "private", "using"]);
+// A drive mapped or removed anywhere in the script can point env: at a filesystem; matched in any spelling or quoting.
+const POWERSHELL_DRIVE_MUTATION = /(?<![\w-])(?:new-psdrive|remove-psdrive|ndr|rdr|mount)(?![\w-])/iu;
+const PS_SINGLE_QUOTES = "'\u2018\u2019\u201a\u201b";
+const PS_DOUBLE_QUOTES = "\"\u201c\u201d\u201e";
+
+function providerVariableAt(source: string, index: number, mutatesDrive: boolean): string | undefined {
+  const rest = source.slice(index + 1);
+  const qualified = rest.startsWith("{") ? /^\{((?:[^`}]|`.)*?):/su.exec(rest) : /^([\p{L}\p{Nd}_?]+):(?!:)/u.exec(rest);
+  const qualifier = qualified?.[1]?.toLowerCase();
+  if (qualifier === undefined || (ORDINARY_VARIABLE_QUALIFIERS.has(qualifier) && !(mutatesDrive && qualifier === "env"))) return undefined;
+  return `${qualified![0]}`;
+}
+
+/**
+ * The first `${X:…}` or `$X:…` variable whose qualifier X names a drive or provider. Only single-quoted text and an
+ * escaped `$` are skipped, so a spelling this scan cannot place refuses rather than passes.
+ */
+export function powerShellProviderVariable(source: string): string | undefined {
+  const mutatesDrive = POWERSHELL_DRIVE_MUTATION.test(source);
+  let double = false;
+  let comment: "line" | "block" | undefined;
+  for (let index = 0; index < source.length; index += 1) {
+    const char = source[index]!;
+    if (char === "`") { index += 1; continue; }
+    if (char === "$") {
+      const found = providerVariableAt(source, index, mutatesDrive);
+      if (found !== undefined) return found;
+      continue;
+    }
+    if (comment === "line") { if (char === "\n" || char === "\r") comment = undefined; continue; }
+    if (comment === "block") { if (char === "#" && source[index + 1] === ">") comment = undefined; continue; }
+    if (PS_DOUBLE_QUOTES.includes(char)) { double = !double; continue; }
+    if (double) continue;
+    if (char === "#" && (index === 0 || /[\s;|&(){}]/u.test(source[index - 1]!))) { comment = "line"; continue; }
+    if (char === "<" && source[index + 1] === "#") { comment = "block"; continue; }
+    // A here-string runs to a quote and `@` at the start of a line; only the single-quoted one is literal.
+    if (char === "@" && (PS_SINGLE_QUOTES + PS_DOUBLE_QUOTES).includes(source[index + 1] ?? "")) {
+      const literal = PS_SINGLE_QUOTES.includes(source[index + 1]!);
+      const end = new RegExp(`\\r?\\n[${literal ? PS_SINGLE_QUOTES : PS_DOUBLE_QUOTES}]@`, "u").exec(source.slice(index + 2));
+      const close = end === null ? source.length : index + 2 + end.index + end[0].length;
+      if (!literal) {
+        for (let inner = index + 2; inner < close; inner += 1) {
+          if (source[inner] === "`") { inner += 1; continue; }
+          const found = source[inner] === "$" ? providerVariableAt(source, inner, mutatesDrive) : undefined;
+          if (found !== undefined) return found;
+        }
+      }
+      index = close - 1;
+      continue;
+    }
+    if (PS_SINGLE_QUOTES.includes(char)) {
+      let close = index + 1;
+      while (close < source.length) {
+        if (PS_SINGLE_QUOTES.includes(source[close]!)) {
+          if (!PS_SINGLE_QUOTES.includes(source[close + 1] ?? "")) break;
+          close += 2;
+        } else close += 1;
+      }
+      index = close;
+    }
+  }
+  return undefined;
+}
+
+export const POWERSHELL_DRIVE_MAPPING_REASON = "Dynamic drive mapping isn't supported; use the literal path with the matching cmdlet.";
+export const POWERSHELL_DRIVE_REMOVAL_REASON = "Removing a PowerShell drive can unmap a persisted network drive outside this session.";
+const DRIVE_MAPPING_NAMES = new Set(["new-psdrive", "ndr", "mount"]);
+const DRIVE_REMOVAL_NAMES = new Set(["remove-psdrive", "rdr"]);
+export const POWERSHELL_ALIAS_DEFINITION_REASON = "Defining a PowerShell alias isn't supported; call the command by its own name.";
+// An alias can rename any command, including the drive cmdlets, past every name check.
+const ALIAS_DEFINITION_NAMES = new Set(["set-alias", "new-alias", "import-alias", "sal", "nal", "ipal"]);
+
+/**
+ * A command element that defines an alias, maps a drive or removes one, in any case, module qualification or literal
+ * `&`/`.` call; unparsed input that names one counts as mapping.
+ */
+export function powerShellDriveMutation(input: PowerShellCommandInput): "alias" | "map" | "remove" | undefined {
+  const parsed = asPowerShellCommand(input);
+  if (parsed.analysisLimited || parsed.syntax.pipelines === null) return POWERSHELL_DRIVE_MUTATION.test(parsed.command) ? "map" : undefined;
+  let found: "alias" | "map" | "remove" | undefined;
+  someTraversalStage(parsed, (stage) => {
+    if (stage.name === undefined) return false;
+    if (ALIAS_DEFINITION_NAMES.has(stage.name)) found = "alias";
+    else if (DRIVE_MAPPING_NAMES.has(stage.name)) found = found ?? "map";
+    else if (DRIVE_REMOVAL_NAMES.has(stage.name) && found === undefined) found = "remove";
+    else return false;
+    return found === "alias";
+  });
+  return found;
+}

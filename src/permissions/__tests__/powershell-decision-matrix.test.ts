@@ -99,7 +99,7 @@ beforeAll(() => {
 afterEach(() => setProcessPlatform(originalPlatform));
 afterAll(async () => { vi.unstubAllEnvs(); await cleanupTmpDir(root); });
 
-function classify(command: string, platform: "win32" | "darwin", mode: "strict" | "allow", sandboxed: boolean | "explicit-host" = true): string {
+function classify(command: string, platform: "win32" | "darwin", mode: "strict" | "auto" | "allow", sandboxed: boolean | "explicit-host" = true): string {
   setProcessPlatform(platform);
   const plan = __issueHostShellExecutionPlanForTest(buildHostShellExecutionPlan(sandboxed === "explicit-host"
     ? { platform, requestedSandbox: true, executionMode: "host", activeCapability: CAPABILITY(platform) }
@@ -144,8 +144,6 @@ describe("PowerShell backslash parent paths on an unsandboxed POSIX route", () =
 // ASK/ALLOW for the backslash spelling of all of them, and for the slash spelling of the dot-sourced ones.
 describe("PowerShell indirect cmdlet parent paths on POSIX host routes", () => {
   const commands = [
-    "Set-Alias z Remove-Item; z {x}",
-    "Set-Alias z Compress-Archive; z -Path a -DestinationPath {x}",
     "function f { Compress-Archive -Path a -DestinationPath $args[0] }; f {x}",
     ". Remove-Item {x}",
     ". Compress-Archive -Path a -DestinationPath {x}",
@@ -157,9 +155,63 @@ describe("PowerShell indirect cmdlet parent paths on POSIX host routes", () => {
 });
 
 // The common-parameter grammar belongs to cmdlets; on an archive program it read `-d` as -Debug and dropped the target.
+// An alias definition refuses before any card, ahead of the path it would reach.
+describe("PowerShell alias definitions on POSIX host routes", () => {
+  it.each(["Set-Alias z Remove-Item; z ../x", "Set-Alias z Compress-Archive; z -Path a -DestinationPath ../x"])("%s", command => {
+    expect([false, "explicit-host"].flatMap(route => (["strict", "allow"] as const).map(mode => classify(command, "darwin", mode, route as false | "explicit-host"))))
+      .toEqual(Array(4).fill("deny/powershell-alias-definition/project-escape/deny"));
+  });
+});
+
 describe("PowerShell archive program options on POSIX host routes", () => {
   it.each(["unzip a.zip -d ../x", String.raw`unzip a.zip -d ..\x`])("%s", command => {
     expect([false, "explicit-host"].flatMap(route => (["strict", "allow"] as const).map(mode => classify(command, "darwin", mode, route as false | "explicit-host"))))
       .toEqual([ESCAPE, ESCAPE, ESCAPE, ESCAPE]);
+  });
+});
+
+// Provider-qualified variable notation reads or writes through a drive or provider with no path the policy sees, so admission
+// refuses it before any card. main gave ASK, the reviewer and ALLOW on every route, with no floor.
+describe("PowerShell provider-qualified variables on Windows", () => {
+  const ROUTES = [true, false, "explicit-host"] as const;
+  const MODES = ["strict", "auto", "allow"] as const;
+  const DENIED = "deny/powershell-provider-variable/-/deny";
+  const REVIEWED = "ask/review-required/-/ask";
+  it.each(["${D:/x} = 'a'", "$C:x = 'a'", "${C:x} += 'a'", "${alias:Get-Content} = 'Remove-Item'; Get-Content .git/config", "${function:Get-Content} = { 'x' }",
+    "$HKCU:x = 'a'", "${workflow:x} = 'a'", "Remove-PSDrive env; New-PSDrive env FileSystem D:/; ${env:x} = 'a'", "${env:x} = 'a'; ndr env FileSystem D:/", "Microsoft.PowerShell.Management\\New-PSDrive env FileSystem D:/; $env:x = 'a'",
+    "& 'new-psdrive' env FileSystem D:/; $env:x = 'a'", "mount env FileSystem D:/ -Scope Global -Persist; $env:x = 'a'",
+    "NEW-PSDRIVE workflow FileSystem D:/; ${workflow:x} = 'a'",  "New-PSDrive -Name workflow -PSProvider FileSystem -Root D:/; ${workflow:x} = 'a'", "$x = ${C:x}", "Write-Output ${D:/outside/secret}", "Write-Output \"$C:x\""])("%s", command => {
+    expect(ROUTES.flatMap(route => MODES.map(mode => classify(command, "win32", mode, route)))).toEqual(Array(9).fill(DENIED));
+  });
+  it.each([
+    ["$x = 1", [ASK, REVIEWED, ALLOW]], ["$script:x = 1", [ASK, REVIEWED, ALLOW]], ["$global:y", [ASK, REVIEWED, ALLOW]],
+    ["Write-Output $using:x", [ASK, REVIEWED, ALLOW]], ["Write-Output $env:PATH", [ASK, REVIEWED, ALLOW]], ["$env:FOO = '1'", [ASK, REVIEWED, ALLOW]],
+    ["Set-Content -Path ../outside.txt -Value y", [ESCAPE, ESCAPE, ESCAPE]],
+    // main: ASK, REVIEWED, ALLOW for the drive-relative targets
+    ["md C:y", [PROTECTED, PROTECTED, PROTECTED]], ["md -Path C:y", [PROTECTED, PROTECTED, PROTECTED]],
+    ["mkdir C:y", [PROTECTED, PROTECTED, PROTECTED]], ["mkdir -Path C:y", [PROTECTED, PROTECTED, PROTECTED]],
+    // Removing a drive may unmap a persisted network drive; main: ASK, REVIEWED, ALLOW
+    ...["Remove-PSDrive x", "rdr x -Scope Global", "REMOVE-PSDRIVE x", "Microsoft.PowerShell.Management\\Remove-PSDrive x", "& 'Remove-PSDrive' x"]
+      .map(command => [command, [PROTECTED, PROTECTED, PROTECTED]] as const),
+  ] as const)("%s", (command, expected) => {
+    expect(ROUTES.flatMap(route => MODES.map(mode => classify(command, "win32", mode, route)))).toEqual([...expected, ...expected, ...expected]);
+  });
+  // A removal alone takes the floor; with any drive-qualified variable the script refuses.
+  it.each([". 'Remove-PSDrive' env; $env:x", "rdr env; Write-Output $env:PATH", "Remove-PSDrive env; ${env:x} = 'a'"])("%s", command => {
+    expect(ROUTES.flatMap(route => MODES.map(mode => classify(command, "win32", mode, route)))).toEqual(Array(9).fill("deny/powershell-provider-variable/protected-path/deny"));
+  });
+  it.each(["mkdir d", "md d"])("%s stays a contained in-project write", command => {
+    expect(ROUTES.flatMap(route => MODES.map(mode => classify(command, "win32", mode, route))))
+      .toEqual([...Array(3).fill(SANDBOX), ASK, REVIEWED, ALLOW, ASK, REVIEWED, ALLOW]);
+  });
+  // The tool maps no drive and defines no alias, so admission refuses both before any card; main: ASK, REVIEWED, ALLOW
+  it.each([
+    ...["New-PSDrive x FileSystem D:/", "NEW-PSDRIVE x FileSystem D:/", "Microsoft.PowerShell.Management\\New-PSDrive x FileSystem D:/", "& 'new-psdrive' x FileSystem D:/",
+      ". \"ndr\" x FileSystem D:/", "mount x FileSystem D:/ -Persist", "Remove-PSDrive variable; New-PSDrive variable FileSystem D:/; ${variable:x} = 'a'"]
+      .map(command => [command, "deny/powershell-drive-mapping/-/deny"] as const),
+    ...["Set-Alias x New-PSDrive; x y FileSystem D:/", "sal y Remove-PSDrive; y env", "New-Alias y Remove-PSDrive; y env", "nal y rdr; y env",
+      "Microsoft.PowerShell.Utility\\Set-Alias y rdr; y env"].map(command => [command, "deny/powershell-alias-definition/-/deny"] as const),
+  ])("%s", (command, expected) => {
+    expect(ROUTES.flatMap(route => MODES.map(mode => classify(command, "win32", mode, route)))).toEqual(Array(9).fill(expected));
   });
 });

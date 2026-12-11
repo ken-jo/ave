@@ -40,6 +40,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { makeRecentlyDeniedStore } from "../../__tests__/support/recently-denied.js";
 import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
+import * as shellTools from "../shell-tools.js";
+import { POWERSHELL_PROVIDER_VARIABLE_REASON } from "../../permissions/rules/powershell-exfiltration.js";
 
 const childProcessMock = vi.hoisted(() => ({
   execFileSync: vi.fn(),
@@ -322,6 +324,63 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     } finally {
       gate.disposeAll();
     }
+  });
+
+  describe("provider-qualified PowerShell variables", () => {
+    const DENIED = ["${C:x} = 'a'", "$C:x = 'a'", "${C:x} += 'a'", "${D:/x} = 'a'", "${alias:Get-Content} = 'Remove-Item'; Get-Content .git/config",
+      "${function:Get-Content} = { 'x' }", "$HKCU:x = 'a'", "${workflow:x} = 'a'", "$x = ${C:x}",
+      "Remove-PSDrive env; New-PSDrive env FileSystem D:/; ${env:x} = 'a'", "Microsoft.PowerShell.Management\\New-PSDrive env FileSystem D:/; $env:x = 'a'"];
+    const ORDINARY = ["$x = 1", "$script:x = 1", "$global:y"];
+    const ROUTES = ["contained", "host", "explicit host"] as const;
+
+    async function outcome(command: string, route: typeof ROUTES[number], mode: "strict" | "auto" | "allow") {
+      if (route === "host") explicitlySandboxOff("win32");
+      else {
+        partialWindowsSandbox();
+        setWindowsSandboxSubstrate(windowsSubstrateFor({ shellRequested: true, workerRequested: false, mxc: { state: "available" }, windowsBuild: null }, "proxy-only"),
+          mxcShellCapability());
+      }
+      // The contained parser tags the variable as the real parse does; the decision refuses it whether or not that parse ran.
+      const parse = vi.spyOn(shellTools, "parsePowerShellAstBeforeCard").mockImplementation(async (text, cwd, plan) => ({ command: text, cwd, plan,
+        ast: { errors: [], members: [], redirections: [], commands: [], unsupported: DENIED.includes(text) ? ["ProviderVariable"] : [] } }));
+      const manager = new PermissionManager(join(testRoot, "permissions.json"));
+      manager.setMode(mode);
+      if (mode === "auto") {
+        setReviewerForTest(manager, { classifier: {} as never, cache: {} as never, recentlyDenied: makeRecentlyDeniedStore(join(testRoot, "recently-denied.json")) });
+        manager.dispatchReviewer = vi.fn(async () => ({ verdict: { level: "low" as const, reason: "reviewed" }, cacheReason: "miss-not-found" as const,
+          outcome: "fresh" as const, judge: reviewerJudgeOutcomeForTest("allow", "reviewed") })) as never;
+      }
+      const tool = new PowerShellTool();
+      const execute = vi.spyOn(tool, "execute").mockResolvedValue({ output: "executed", isError: false });
+      const registry = new ToolRegistry();
+      registry.register(tool);
+      let gate: ApprovalGate;
+      const send = vi.fn((channel: string, request: ApprovalRequest) => {
+        if (channel === "ave:approval:request") gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "allow-once", nonce: request.nonce, hmac: request.hmac }, webContents as never);
+      });
+      const webContents = { isDestroyed: () => false, send };
+      gate = new ApprovalGate(webContents as never);
+      vi.spyOn(gate, "hasToolApprovalRecipient").mockReturnValue(true);
+      try {
+        const input = route === "explicit host" ? { command, executionMode: "host", justification: "Use the host execution environment" } : { command };
+        const [result] = await new ToolExecutor(registry, undefined, manager, undefined, gate).executeAll([{ id: "provider-variable", name: tool.name, input }],
+          { sessionId: `provider-variable-${mode}`, executionCwd: testRoot, permissionContext: permissionContext({}) });
+        const cards = send.mock.calls.filter(([channel]) => channel === "ave:approval:request").length;
+        const refused = String(result?.content).includes(POWERSHELL_PROVIDER_VARIABLE_REASON) ? " provider-variable" : "";
+        return `${cards > 0 ? `card${cards}+` : ""}${execute.mock.calls.length > 0 ? "run" : `deny${refused}`}`;
+      } finally {
+        gate.disposeAll();
+        parse.mockRestore();
+      }
+    }
+
+    it.runIf(ORIGINAL_PLATFORM === "win32").each(ROUTES.flatMap((route) => (["strict", "auto", "allow"] as const).map((mode) => [route, mode] as const)))(
+      "refuses a provider-qualified variable before any card, %s route in %s mode, and leaves scoped variables ordinary", async (route, mode) => {
+        for (const command of DENIED) expect(`${command}: ${await outcome(command, route, mode)}`).toBe(`${command}: deny provider-variable`);
+        const ordinary = await outcome(ORDINARY[0]!, route, mode);
+        expect(ordinary).not.toContain("provider-variable");
+        for (const command of ORDINARY.slice(1)) expect(`${command}: ${await outcome(command, route, mode)}`).toBe(`${command}: ${ordinary}`);
+      });
   });
 
   describe("while the container start check is pending", () => {

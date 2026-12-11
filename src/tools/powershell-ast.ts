@@ -150,6 +150,20 @@ function Test-BindingVariable($node) {
   ($node -is [System.Management.Automation.Language.VariableExpressionAst] -and $node.VariablePath.UserPath -match $bindingVariables) -or
   ($node -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $node.Value -match $bindingVariables)
 }
+# A drive- or provider-qualified variable ($C:x, $alias:x, $function:x, braced or not) reads or writes through that provider.
+# Scope modifiers are not drive-qualified, so only env stays ordinary here and any other drive or new provider refuses.
+# workflow: parses as a drive outside a workflow, and a drive of that name can be mapped.
+$ordinaryVariableQualifiers = @('env', 'variable', 'global', 'local', 'script', 'private', 'using')
+# A script that maps or removes a drive anywhere can point env: at a filesystem, so there every drive-qualified variable refuses.
+$driveMutations = @('new-psdrive', 'remove-psdrive', 'ndr', 'rdr', 'mount')
+$mutatesDrive = $null -ne $ast.Find({ param($node)
+  $node -is [System.Management.Automation.Language.CommandAst] -and $null -ne $node.GetCommandName() -and
+    $node.GetCommandName().Substring($node.GetCommandName().LastIndexOf('\\') + 1) -in $driveMutations
+}, $true)
+function Test-ProviderVariable($node) {
+  $node -is [System.Management.Automation.Language.VariableExpressionAst] -and $node.VariablePath.IsDriveQualified -and
+    ($mutatesDrive -or $node.VariablePath.DriveName -notin $ordinaryVariableQualifiers)
+}
 function Test-MemberTarget($node) {
   $null -ne $node -and $node.Find({ param($inner) $inner -is [System.Management.Automation.Language.MemberExpressionAst] }, $true)
 }
@@ -160,10 +174,11 @@ $unsupported = @(
     $node -is [System.Management.Automation.Language.TypeDefinitionAst] -or
     (Test-ImpureConversion $node) -or
     (Test-BindingVariable $node) -or
+    (Test-ProviderVariable $node) -or
     ($node -is [System.Management.Automation.Language.AssignmentStatementAst] -and (Test-MemberTarget $node.Left)) -or
     ($node -is [System.Management.Automation.Language.UnaryExpressionAst] -and
       $node.TokenKind -in @('PlusPlus', 'MinusMinus', 'PostfixPlusPlus', 'PostfixMinusMinus') -and (Test-MemberTarget $node.Child))
-  }, $true) | ForEach-Object { $_.GetType().Name }
+  }, $true) | ForEach-Object { if (Test-ProviderVariable $_) { 'ProviderVariable' } else { $_.GetType().Name } }
 )
 $members = @(
   $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.InvokeMemberExpressionAst] }, $true) |

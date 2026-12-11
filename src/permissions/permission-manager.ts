@@ -51,7 +51,8 @@ import { parseShellFloorCommand } from "./rules/shell-exfiltration.js";
 import { inspectShellCommand } from "./rules/literal-shell-inspection.js";
 import { ShellFloorContext, shellFloorInputExceeded, shellFloorParserBudgetExceeded } from "./rules/shell-floor-policy.js";
 import { prepareShellFloorInput, type ShellFloorInput } from "./rules/shell-literal-data.js";
-import { inspectPowerShellCommand, inspectPowerShellPermissionPaths, isLiteralPowerShellPwdOrEcho, parsePowerShellCommand, powerShellRuleShape } from "./rules/powershell-exfiltration.js";
+import { inspectPowerShellCommand, inspectPowerShellPermissionPaths, isLiteralPowerShellPwdOrEcho, parsePowerShellCommand, POWERSHELL_PROVIDER_VARIABLE_REASON,
+  powerShellProviderVariable, powerShellRuleShape, POWERSHELL_ALIAS_DEFINITION_REASON, POWERSHELL_DRIVE_MAPPING_REASON, POWERSHELL_DRIVE_REMOVAL_REASON, powerShellDriveMutation } from "./rules/powershell-exfiltration.js";
 import { isActiveBrokerGuestSubstrate, type DisposablePathPolicyRelaxation } from "./execution-router.js";
 import { getActiveWorkloadBrokerProjection, isWorkloadBrokerActive } from "../workload/runtime.js";
 import { analyzeShellForRules } from "./rules/shell-rule-matcher.js";
@@ -2206,6 +2207,10 @@ export class PermissionManager {
     const networkScreen = scopedSubject?.kind === "webfetch" ? screenEgressRequest({ url: scopedSubject.url, allowPrivateNetwork: scopedSubject.privateNetwork }) : undefined;
     if (networkScreen?.outcome === "screened") exfiltration ??= { reason: `Network request carries an exfiltration signal: ${networkScreen.signal}` };
     const command = ruleSubject?.command;
+    // Unsupported tool structure, refused before any card; the tool's own parse refuses it again after consent.
+    if (command !== undefined && ruleSubject?.dialect === "powershell" && powerShellProviderVariable(command) !== undefined) {
+      admissionDenial ??= { code: "powershell-provider-variable", reason: POWERSHELL_PROVIDER_VARIABLE_REASON };
+    }
     let floorInput: ShellFloorInput | null | undefined;
     const ruleProofLimited = command !== undefined && command.length > MAX_LITERAL_COMMAND_LENGTH;
     let analysisLimited = false;
@@ -2223,6 +2228,11 @@ export class PermissionManager {
     const parsedPowerShell = command !== undefined && ruleSubject?.dialect === "powershell" && !analysisLimited
       ? bound && "syntax" in bound ? bound : parsePowerShellCommand(command) : undefined;
     analysisLimited ||= parsed !== undefined && !parsed.analysis.ok && shellFloorParserBudgetExceeded(parsed.analysis.reason) || parsedPowerShell?.analysisLimited === true;
+    // The tool never maps a drive or defines an alias, so those refuse before any card; removal can unmap a persisted drive, so it always asks.
+    const driveMutation = command !== undefined && ruleSubject?.dialect === "powershell" ? powerShellDriveMutation(parsedPowerShell ?? command) : undefined;
+    if (driveMutation === "alias") admissionDenial ??= { code: "powershell-alias-definition", reason: POWERSHELL_ALIAS_DEFINITION_REASON };
+    if (driveMutation === "map") admissionDenial ??= { code: "powershell-drive-mapping", reason: POWERSHELL_DRIVE_MAPPING_REASON };
+    if (driveMutation === "remove") floor ??= { code: "protected-path", reason: POWERSHELL_DRIVE_REMOVAL_REASON };
     const analysisCwd = brokerGuestRoute ? context.guestCwd : ruleSubject?.cwd;
     const shellSignals = !analysisLimited && parsed ? inspectShellCommand(parsed, analysisCwd,
       brokerGuestRoute ? new ShellFloorContext("bash", { inspectHostFiles: false }) : undefined)

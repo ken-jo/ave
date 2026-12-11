@@ -10,7 +10,8 @@ import { configureHostResources } from "../../main/host-resources.js";
 import { normalizePowerShellAstSummary, POWER_SHELL_AST_PARSER } from "../powershell-ast.js";
 import { POWERSHELL_MODULE_PRELUDE, preparePowerShellLaunch } from "../powershell-launch.js";
 import { buildSafeChildEnv } from "../safe-env.js";
-import { findPowerShellAstPathViolation, validatePowerShellAst } from "../shell-tools.js";
+import { findPowerShellAstPathViolation, validatePowerShellAst, validatePowerShellAstStructure } from "../shell-tools.js";
+import { POWERSHELL_PROVIDER_VARIABLE_REASON, powerShellProviderVariable } from "../../permissions/rules/powershell-exfiltration.js";
 
 const powerShell = join(process.env.SystemRoot ?? String.raw`C:\Windows`, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
 const utf8Console = "[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false); [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false);\n";
@@ -444,4 +445,29 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
     expect(violation(String.raw`Import-Csv t.csv | New-Item -Path . -Name j -Value '..\..\outside'`)).not.toBeNull();
     expect(violation("Get-Item a.txt | New-Item -Path . -Name z -ItemType File")).toBeNull();
   });
+
+  // The decision's text scan must find every variable the parser tags, so its pre-card refusal covers the tool's.
+  const PROVIDER_VARIABLES = ["${C:x} = 'a'", "$C:x = 'a'", "${C:x} += 'a'", "${D:/x} = 'a'", "$x = ${C:x}", "Write-Output ${D:/outside/secret}", "Write-Output \"$C:x\"",
+    "Write-Output \"it's ${C:x}\"", "${alias:Get-Content} = 'Remove-Item'; Get-Content .git/config", "${function:Get-Content} = { 'x' }", "$HKCU:x = 'a'", "${cert:x}",
+    "$Alias:gc = 'x'", "Remove-PSDrive env; New-PSDrive env FileSystem D:/; ${env:x} = 'a'", "${env:x} = 'a'; ndr env FileSystem D:/", "Microsoft.PowerShell.Management\\New-PSDrive env FileSystem D:/; $env:x = 'a'",
+    "& 'new-psdrive' env FileSystem D:/; $env:x = 'a'", ". 'Remove-PSDrive' env; $env:x", "mount env FileSystem D:/ -Scope Global -Persist; $env:x = 'a'", "rdr env; Write-Output $env:PATH",
+    "NEW-PSDRIVE workflow FileSystem D:/; ${workflow:x} = 'a'", "${workflow:x} = 'a'", "$Workflow:x", "Write-Output @\"\n$C:x\n\"@", "# it's\n${C:x} = 'a'"];
+  const ORDINARY_VARIABLES = ["$x = 1", "$script:x = 1", "$global:y", "$local:z = 1", "$private:p = 1", "Invoke-Command -ScriptBlock { $using:x }", "Write-Output $env:PATH",
+    "$env:X = 'a'", "$env:FOO = '1'", "${env:X} = 'a'", "New-PSDrive x FileSystem D:/", "Remove-PSDrive x; $variable:v", "$variable:v", "$sCript:x = 1", "Write-Output '$C:x'", "Write-Output @'\n$C:x\n'@", "$x::y"];
+  it.each(PROVIDER_VARIABLES)("refuses the provider-qualified variable in %s as unsupported structure", (command) => {
+    const ast = parse(command);
+    expect(ast.unsupported).toContain("ProviderVariable");
+    expect(validatePowerShellAstStructure(ast)).toBe(POWERSHELL_PROVIDER_VARIABLE_REASON);
+    expect(powerShellProviderVariable(command)).toBeDefined();
+  });
+  it.each(ORDINARY_VARIABLES)("keeps %s an ordinary variable", (command) => {
+    expect(parse(command).unsupported).not.toContain("ProviderVariable");
+    expect(powerShellProviderVariable(command)).toBeUndefined();
+  });
+  // The tool refuses alias definitions, drive mapping and computed command names after consent.
+  it.each(["Set-Alias x New-PSDrive; x y FileSystem D:/", "sal y Remove-PSDrive; y env", "nal y rdr; y env", "& (Get-Command New-PSDrive) y FileSystem D:/",
+    "& (Get-Command Remove-PSDrive) env", "New-PSDrive y FileSystem D:/", "Microsoft.PowerShell.Management\\New-PSDrive y FileSystem D:/", "& 'ndr' y FileSystem D:/"])(
+    "refuses %s after consent", (command) => {
+      expect(violation(command)).not.toBeNull();
+    });
 });
