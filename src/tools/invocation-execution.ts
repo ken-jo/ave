@@ -1134,7 +1134,7 @@ export async function executeAuthorizedToolInvocation(
       ? classifyCurrentRule() : undefined;
     // A forced card is graded for display only: it carries the verdict, never a rule basis.
     const forcedCardVerdict = permissionResult.reviewer?.verdict === undefined && permissionResult.forceModal === true && !permissionResult.pipelineRequest?.userOwnedSurface
-      ? approvalCardRuleVerdict(classifyCurrentRule().verdict, true) : undefined;
+      ? approvalCardRuleVerdict(classifyCurrentRule().verdict, true, permissionResult.reasonCode) : undefined;
     const readjudicationAssessment = source === "plugin" && context.pluginRuntimeInstance !== undefined &&
       permissionResult.forceModal !== true && !evaluationContext.headless &&
       !permissionResult.pipelineRequest?.userOwnedSurface &&

@@ -796,8 +796,8 @@ describe("native invocation permission evidence", () => {
     expect(resolveUserApprovalVerdict(card)).toBe("low");
   });
 
-  // A floor card keeps the floor's own reason and never reads "low risk", but a reversible command is not "high" either.
-  it("grades a forced floor card no lower than medium", async () => {
+  // A protected-path or critical-delete floor card stays at least "high" (lead decision); other forced cards read at least medium.
+  it("grades a protected-path floor card no lower than high", async () => {
     registry.register(new BashTool());
     await mkdir(join(project, ".git"));
     const [result] = await run(executor(), "bash", { command: "echo changed > .git/config" });
@@ -806,7 +806,7 @@ describe("native invocation permission evidence", () => {
     if (requests.length !== 1 || card === undefined) throw new Error(`expected one card, got ${requests.length}`);
     expect(card).toMatchObject({ forceExplicit: true });
     expect(card.approvalRuleBasis).toBeUndefined();
-    expect(resolveUserApprovalVerdict(card)).toBe("medium");
+    expect(resolveUserApprovalVerdict(card)).toBe("high");
   });
 
   // The other-principal floor's host reason is an English audit literal; the card gets its code so it can word it.

@@ -2000,7 +2000,7 @@ async function runToolInvocationAttempt(
               context: invocationPermissionContext,
               sandboxAttestation: { ...(ownerPluginSandboxRoot ? { ownerPluginSandboxRoot } : {}) },
               mcpServerId: tool.mcpServerId, workerId: tool.workerId, pluginId: tool.pluginId, hostShellExecutionPlan,
-            }).verdict, dirLayerResult.forceModal === true)
+            }).verdict, dirLayerResult.forceModal === true, dirLayerResult.reasonCode)
           : undefined;
         const approvalRequest = {
           ...(commandRoute === undefined ? {} : { commandRoute }),

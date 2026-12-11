@@ -1013,7 +1013,7 @@ export async function authorizeToolInvocation(
           ? classifyCurrentRule() : undefined;
         // A forced card is graded for display only: it carries the verdict, never a rule basis.
         const forcedCardVerdict = permissionResult.reviewer?.verdict === undefined && permissionResult.forceModal === true && !isDirectRuleAsk(permissionResult.reasonCode) && !permissionResult.pipelineRequest?.userOwnedSurface
-          ? approvalCardRuleVerdict(classifyCurrentRule().verdict, true) : undefined;
+          ? approvalCardRuleVerdict(classifyCurrentRule().verdict, true, permissionResult.reasonCode) : undefined;
         const approvalRequestId = context.cardRequestId ?? randomUUID();
         const approvalCard = services.permissionManager ? openPendingAnswerCard(services.permissionManager, permissionResult,
           () => checkCurrentPermission?.() ?? { decision: "deny", reason: "Permission manager is unavailable" }, "stale-refused",

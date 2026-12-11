@@ -77,10 +77,15 @@ export function classifyApprovalRuleVerdict(input: {
 
 type ApprovalRuleVerdict = ReturnType<typeof classifyApprovalRuleVerdict>["verdict"];
 
-/** The risk a card shows when no reviewer graded it. A forced (once-only, human-only) card is raised by a floor such as a protected path, so it never
- * reads LOW whatever the command looks like; it carries no rule basis, because nothing on a forced card is remembered. */
-export function approvalCardRuleVerdict(verdict: ApprovalRuleVerdict, forced: boolean): ApprovalRuleVerdict {
-  return forced ? maxVerdict({ level: "medium", reason: verdict.reason }, verdict) : verdict;
+/** Floors whose card never reads below HIGH (lead decision): a protected path or a critical delete. */
+const HIGH_FLOOR_CODES: ReadonlySet<string> = new Set(["protected-path", "critical-delete"]);
+
+/** The risk a card shows when no reviewer graded it. Display only. A forced (once-only, human-only) card is raised by a floor, so it never reads LOW
+ * whatever the command looks like, and a protected-path or critical-delete floor card never reads below HIGH; it carries no rule basis, because
+ * nothing on a forced card is remembered. */
+export function approvalCardRuleVerdict(verdict: ApprovalRuleVerdict, forced: boolean, floorCode: string | undefined): ApprovalRuleVerdict {
+  if (!forced) return verdict;
+  return maxVerdict({ level: floorCode !== undefined && HIGH_FLOOR_CODES.has(floorCode) ? "high" : "medium", reason: verdict.reason }, verdict);
 }
 
 export async function tryUserApprovalMemorySkip(
