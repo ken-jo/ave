@@ -2,7 +2,7 @@ import "./setup.js";
 import { describe, it, expect, vi, afterEach, onTestFinished } from "vitest";
 import { act, fireEvent, waitFor } from "@testing-library/react";
 import { renderApp } from "./render-app.js";
-import { endAnimation } from "./helpers.js";
+import { endAnimation, submitChatMessage } from "./helpers.js";
 import { MOCK_DEFAULT_SESSION_ID } from "./mock-ave-api.js";
 import { TEST_IDS, testIdSelector } from "../../src/shared/test-ids.js";
 import { SUGGESTIONS_SESSION_ID } from "../../src/shared/suggestions-session.js";
@@ -80,6 +80,23 @@ describe("App smoke (Phase 1 infra)", () => {
     await act(async () => {
       emitChatStream({ type: "tool_start", sessionId: MOCK_DEFAULT_SESSION_ID, toolName: "browser_tab_new", toolUseId: "t-1" });
     });
+    expect(api.chatSessions).not.toHaveBeenCalled();
+  });
+
+  it("spends nothing on another pane's turn while this pane's own turn runs", async () => {
+    // Two turns run at once: this pane's (stream 1) and another pane's (stream 2). Frames that name no conversation carry
+    // their stream; only this pane's own stream may spend this pane's re-reads.
+    const { container, api, emitChatStream } = await renderApp();
+    await waitFor(() => expect(api.getSettings).toHaveBeenCalled());
+    api.chatSend.mockImplementationOnce(() => new Promise(() => undefined));
+    await submitChatMessage(container, "ask");
+    await waitFor(() => expect(api.chatSend).toHaveBeenCalled());
+    await act(async () => { emitChatStream({ type: "text_delta", streamId: 1, text: "a" }); });
+    await act(async () => { await Promise.resolve(); });
+    api.chatSessions.mockClear();
+    for (let index = 0; index < 4; index++) {
+      await act(async () => { emitChatStream({ type: "tool_start", streamId: 2, toolName: "browser_tab_new", toolUseId: `other-${index}` }); });
+    }
     expect(api.chatSessions).not.toHaveBeenCalled();
   });
 

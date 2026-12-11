@@ -828,10 +828,14 @@ export function useChatState(
     [api],
   );
 
+  /** The stream this chat's running turn adopted, null when it runs none: a frame of another stream is another chat's. */
+  const ownStreamId = useCallback(() => activeStreamIdRef.current, []);
+
   return {
     entries,
     streaming,
     isStreaming,
+    ownStreamId,
     setStreaming,
     isCompacting,
     compactTriggerSource,

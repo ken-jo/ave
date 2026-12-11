@@ -368,7 +368,7 @@ export function ChatGroupSession({
   }, [upsertTileNotice]);
 
   const {
-    entries, streaming, isStreaming, isCompacting, compactTriggerSource, isRecoveryExhausted,
+    entries, streaming, isStreaming, ownStreamId, isCompacting, compactTriggerSource, isRecoveryExhausted,
     beginStreamingRequest, finishStreamingRequest, captureHostStreamOwnership, markLastAssistantInterrupted, unmarkLastAssistantInterrupted,
     editingEntryIdx, setEditingEntryIdx, editBusy,
     handleEditSave, handleRetryEffort, handleContinueFromLastUser,
@@ -696,18 +696,18 @@ export function ChatGroupSession({
   // few reads per conversation), so the header and the sidebar name it while the turn runs instead of saying 새 대화 until it
   // ends. A read that lands before acceptance is followed by the next frame's; a conversation the list never shows (a kind it
   // leaves out) stops asking after the cap, and asking stops as soon as it is listed.
-  const listingRef = useRef({ sessionId: currentSessionId, listed: false, refresh: env.refreshSessions, running: isStreaming, reading: false, reads: 0 });
+  const listingRef = useRef({ sessionId: currentSessionId, listed: false, refresh: env.refreshSessions, ownStream: ownStreamId, reading: false, reads: 0 });
   if (listingRef.current.sessionId !== currentSessionId) listingRef.current.reads = 0;
   listingRef.current.sessionId = currentSessionId;
   listingRef.current.listed = env.sessions.some((session) => session.id === currentSessionId);
   listingRef.current.refresh = env.refreshSessions;
-  listingRef.current.running = isStreaming;
+  listingRef.current.ownStream = ownStreamId;
   useEffect(() => api.onChatStream((ev) => {
     const listing = listingRef.current;
     if (listing.listed || listing.reading || listing.reads >= MID_TURN_LIST_READS || !listing.sessionId || ev.type === "done") return;
-    // A frame names its conversation, or (most frames) belongs to the turn this chat is running; a chat running no turn is
-    // not the owner of an unnamed frame and spends none of its reads on it.
-    if (ev.sessionId !== undefined ? ev.sessionId !== listing.sessionId : !listing.running()) return;
+    // A frame names its conversation, or (most frames) carries only its stream: then it is this chat's only when it is the
+    // stream of this chat's running turn, so another pane's turn spends none of this chat's reads.
+    if (ev.sessionId !== undefined ? ev.sessionId !== listing.sessionId : ev.streamId === undefined || ev.streamId !== listing.ownStream()) return;
     listing.reading = true;
     listing.reads += 1;
     void Promise.resolve(listing.refresh())
