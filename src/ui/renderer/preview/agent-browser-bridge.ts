@@ -19,6 +19,13 @@ export interface BrowserTabHost {
   /** Open a user's browser tab at `url` beside `openerTabId`. Absent for a host whose pages are not tabs in a strip. */
   openLinkTab?: (url: string, openerTabId: string, active: boolean) => void;
   selectTab: (tabId: string) => void;
+  /**
+   * Bring a tab into view. `forSessionId` null is the user's own request (페이지 보기), which always shows it; a conversation's
+   * id is the agent's select of its own page, shown only when this host's chat on screen is that conversation. Absent for a
+   * host that has no chat of its own on screen: the user's request falls back to `selectTab` and the agent's changes
+   * nothing.
+   */
+  showTab?: (tabId: string, forSessionId: string | null) => void;
   closeTab: (tabId: string) => void;
 }
 
@@ -37,7 +44,8 @@ const hosts: BrowserTabHost[] = [];
 export function showBrowserTab(tabId: string): boolean {
   const host = hosts.find((candidate) => candidate.hasTab(tabId));
   if (!host) return false;
-  host.selectTab(tabId);
+  if (host.showTab) host.showTab(tabId, null);
+  else host.selectTab(tabId);
   return true;
 }
 
@@ -233,7 +241,8 @@ export function routeBrowserTabOp(request: BrowserTabOpRequest, candidates: read
   }
   const host = candidates.find((candidate) => candidate.hasTab(request.tabId));
   if (!host) return;
-  if (request.op === "select") host.selectTab(request.tabId);
+  if (request.op === "show") host.showTab?.(request.tabId, request.sessionId);
+  else if (request.op === "select") host.selectTab(request.tabId);
   else host.closeTab(request.tabId);
 }
 

@@ -31,8 +31,9 @@ conversation ownership and privacy rules below.
 1. Ask the pane chat to work with the displayed page, or name a tab from
    `browser_tabs`. The agent can also create a tab; new agent tabs open in the
    background by default. While the agent works, a preview card shows the page.
-   Afterwards, a line below the turn names the page with **Show page**, and
-   asking the agent to show a page opens it in the side panel.
+   Afterwards, a line below the turn names the page with **Show page** while
+   that page is still open, and asking the agent to show a page opens it in
+   the chat's side panel when you are looking at that chat.
 2. Review any origin approval. An origin identifies the site's scheme, host,
    and port. Permission for the current origin does not approve a different
    popup origin, grant camera access, or create a complete

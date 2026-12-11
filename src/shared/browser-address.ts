@@ -76,21 +76,19 @@ export function resolveAddressBarInput(value: string, engine: AddressSearchEngin
   return url === null ? search() : { kind: "url", url };
 }
 
-/** Characters an address bar keeps escaped even inside a decoded run: they render invisibly, reorder the text around them,
- * or read as a different separator, so showing them raw would let an address look like another (Chrome's
- * `UnescapeRule::NORMAL` keeps the same classes). */
-const UNSAFE_DISPLAY_CHARACTER = /[\p{Cc}\p{Cf}\p{Z}\p{Co}\p{Cn}\p{Cs}]/u;
+/** Characters a displayed address keeps escaped: Chromium's `ShouldUnescapeCodePoint` (base/strings/escape.cc) refuses
+ * these because they are invisible, reorder text, read as spacing, or could pass for the page's security state. Controls
+ * and format characters (Cc, Cf, which hold the bidi controls), separators and whitespace (Z), private-use, unassigned and
+ * surrogate code points, every default-ignorable code point (U+3164, U+034F, U+FE0F, U+180B, …), and the lock emoji
+ * U+1F50F–U+1F513. */
+const UNSAFE_DISPLAY_CHARACTER = /[\p{Cc}\p{Cf}\p{Z}\p{Co}\p{Cn}\p{Cs}\p{Default_Ignorable_Code_Point}\u{1F50F}-\u{1F513}]/u;
 const UTF8 = new TextDecoder("utf-8", { fatal: true });
 
-/**
- * The address as a person reads it: runs of percent-escaped UTF-8 that spell letters are shown as those letters
- * (`%EC%84%B8` → `세`). Display only; the page's real address is unchanged. ASCII escapes (`%2F`, `%3F`, `%25`, `%20`) stay
- * escaped because decoding them would change what the address names, and so do malformed sequences and invisible,
- * reordering or space characters. Every decoded letter is non-ASCII, which the URL parser escapes again byte for byte,
- * so entering the shown text opens the same address.
- */
-export function browserAddressForDisplay(url: string): string {
-  return url.replace(/(?:%[89A-Fa-f][0-9A-Fa-f])+/g, (run) => {
+/** Show runs of percent-escaped UTF-8 that spell visible letters as those letters (`%EC%84%B8` → `세`). ASCII escapes
+ * (`%2F`, `%3F`, `%25`, `%20`) stay escaped because decoding them would change what the address names, and so do malformed
+ * sequences and the characters above. */
+function unescapeForDisplay(part: string): string {
+  return part.replace(/(?:%[89A-Fa-f][0-9A-Fa-f])+/g, (run) => {
     const bytes = Uint8Array.from(run.slice(1).split("%"), (hex) => Number.parseInt(hex, 16));
     let text: string;
     try { text = UTF8.decode(bytes); } catch { return run; }
@@ -100,4 +98,19 @@ export function browserAddressForDisplay(url: string): string {
     }
     return shown;
   });
+}
+
+/**
+ * The address as a person reads it, for display only; the page's real address is unchanged. Following Chromium's
+ * url_formatter, only the path, query and fragment are unescaped, the host is shown exactly as the parser serializes it
+ * (punycode stays punycode), and the username and password are left out (`kFormatUrlOmitUsernamePassword`), so text
+ * before an `@` can never make the address read as another site. An address the URL parser rejects is shown as given.
+ * Every decoded letter is non-ASCII, which the parser escapes again byte for byte, so entering the shown text opens the
+ * same page (without the omitted credentials).
+ */
+export function browserAddressForDisplay(url: string): string {
+  let parsed: URL;
+  try { parsed = new URL(url); } catch { return url; }
+  const authority = parsed.host !== "" || url.slice(parsed.protocol.length).startsWith("//") ? `//${parsed.host}` : "";
+  return `${parsed.protocol}${authority}${unescapeForDisplay(parsed.pathname)}${unescapeForDisplay(parsed.search)}${unescapeForDisplay(parsed.hash)}`;
 }

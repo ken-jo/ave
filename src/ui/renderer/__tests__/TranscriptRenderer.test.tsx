@@ -1206,7 +1206,7 @@ describe("pages the agent opened", () => {
     const { act } = await import("@testing-library/react");
     const { fenceBrowserContent } = await import("../../../tools/browser-tools-execute.js");
     const { registerBrowserTabHost, __resetBrowserTabBridgeForTest } = await import("../preview/agent-browser-bridge.js");
-    const state = { revision: 1, tabs: [{ tabId: "tab-2", rendererTabId: "browser:7", kind: "embedded", mode: "human",
+    const state = { revision: 1, tabs: [{ tabId: "tab-2", rendererTabId: "browser:7", kind: "embedded", mode: "human", url: "https://a.example/",
       owner: { sessionId: "s1" }, lease: null, generation: 1, openerTabId: null }] };
     const selectTab = vi.fn();
     registerBrowserTabHost({ browserTabs: { onTabOp: () => () => undefined, onControl: () => () => undefined, getState: async () => state } } as never,

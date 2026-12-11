@@ -504,8 +504,21 @@ describe("BrowserTabRegistry", () => {
     const opened = await opening;
     if (!opened.ok) throw new Error("Missing owned page");
     await expect(registry.requestTabOp(1, { op: "select", tabId: opened.tabId, actor: ACTOR })).resolves.toEqual({ ok: true, tabId: opened.tabId });
-    expect(ops.at(-1)?.request).toMatchObject({ op: "select", tabId: "shown-page" });
+    expect(ops.at(-1)?.request).toEqual({ requestId: expect.any(String), op: "show", tabId: "shown-page", sessionId: ACTOR.sessionId });
     expect(registry.defaultBrowserTab(1, ACTOR.sessionId)).toEqual({ ok: true, handle: opened.tabId });
+  });
+
+  it("lets a delegated child's select of its own page pick its working tab without asking the window to show anything", async () => {
+    const { registry, ops } = setup();
+    const child = { sessionId: "child-1", directParentSessionId: ACTOR.sessionId } as typeof ACTOR;
+    const opening = registry.requestTabOp(1, { op: "new", url: "https://a.example/", actor: child });
+    attachTab(registry, { tabId: "child-page", webContentsId: 96, requestId: ops.at(-1)?.request.requestId }, 1, "about:blank");
+    const opened = await opening;
+    if (!opened.ok) throw new Error("Missing child page");
+    const sent = ops.length;
+    await expect(registry.requestTabOp(1, { op: "select", tabId: opened.tabId, actor: child })).resolves.toEqual({ ok: true, tabId: opened.tabId });
+    expect(ops.slice(sent).map((op) => op.request.op)).toEqual([]);
+    expect(registry.defaultBrowserTab(1, child.sessionId)).toEqual({ ok: true, handle: opened.tabId });
   });
 
   it("keeps explicit root owner selection authoritative over the visible tab", async () => {
@@ -1518,6 +1531,12 @@ describe("native popup lifecycle", () => {
 
 describe("strict browser chrome contracts", () => {
   it("rejects missing presentation intent and malformed hosting identity", () => {
+    expect(parseBrowserTabOpRequest({ requestId: "r", op: "show", tabId: "browser:1", sessionId: "s1" }))
+      .toEqual({ requestId: "r", op: "show", tabId: "browser:1", sessionId: "s1" });
+    // A show names whose page it is; one without that, or with anything else, is not one.
+    expect(parseBrowserTabOpRequest({ requestId: "r", op: "show", tabId: "browser:1" })).toBeNull();
+    expect(parseBrowserTabOpRequest({ requestId: "r", op: "show", tabId: "browser:1", sessionId: "" })).toBeNull();
+    expect(parseBrowserTabOpRequest({ requestId: "r", op: "show", tabId: "browser:1", sessionId: "s1", url: "x" })).toBeNull();
     expect(parseBrowserTabOpRequest({ requestId: "r", op: "new", url: "about:blank" })).toBeNull();
     expect(parseBrowserTabOpRequest({ requestId: "r", op: "new", url: "about:blank", active: false, sessionId: 7 })).toBeNull();
     expect(parseBrowserTabOpRequest({ requestId: "r", op: "new", url: "about:blank", active: false }))

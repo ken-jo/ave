@@ -244,7 +244,7 @@ export function TranscriptRenderer({
   };
   // Pages the agent opened stay reachable below the turn's work, which folds away when the turn ends.
   const pushBrowserPages = (groups: ChatEntry[], key: string): void => {
-    if (groups.some((entry) => entry.kind === "tool_group")) rendered.push(<BrowserToolPageLines key={key} groups={groups} />);
+    if (groups.some((entry) => entry.kind === "tool_group")) rendered.push(<BrowserToolPageLines key={key} groups={groups} sessionId={currentSessionId} />);
   };
   // Reasoning, permission-review and tool-group rows draw the same whether the entry is the live tail of a turn or an
   // unclassified straggler.

@@ -139,8 +139,13 @@ describe("main-area terminal and web panels", () => {
     const panel = () => container.querySelector('[data-testid="chat-side-panel-motion"]');
     // Opened in the background: the panel stays as the user left it.
     expect(panel()?.getAttribute("aria-hidden")).not.toBe("false");
-    // browser_tabs({ select }) is the agent showing the page because the user asked to see it.
-    await act(async () => browser.browserTabs.emitBrowserTabOp({ requestId: "show-page", op: "select", tabId: page }));
+    // Another conversation's show (a chat running in the background, or the one this pane showed before switching) changes
+    // nothing here: the panel stays closed.
+    await act(async () => browser.browserTabs.emitBrowserTabOp({ requestId: "other-show", op: "show", tabId: page, sessionId: "another-conversation" }));
+    await act(async () => { await Promise.resolve(); });
+    expect(panel()?.getAttribute("aria-hidden")).not.toBe("false");
+    // browser_tabs({ select }) by this chat's own conversation is the agent showing the page because the user asked to see it.
+    await act(async () => browser.browserTabs.emitBrowserTabOp({ requestId: "show-page", op: "show", tabId: page, sessionId: MOCK_DEFAULT_SESSION_ID }));
     await waitFor(() => expect(panel()?.getAttribute("aria-hidden")).toBe("false"));
     expect(getActiveSurface()?.tabId).toBe(page);
   });

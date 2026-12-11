@@ -584,10 +584,17 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, acceptsPend
       browserTabHostRef.current.workspaceTabs.openAgentBrowserTab(url, requestId, active, owner);
     },
     openLinkTab: (url, openerTabId, active) => browserTabHostRef.current.workspaceTabs.openBrowserTabAt(url, openerTabId, active),
-    // Selecting is how the agent shows a page (browser_tabs select): like the window's own activate, it opens a closed panel.
     selectTab: (tabId) => {
       browserTabHostRef.current.workspaceTabs.setActiveTabId(tabId);
-      browserTabHostRef.current.onSidePanelOpenChange(true);
+    },
+    // Showing selects the page and opens a closed panel, like the window's own activate, without moving focus. The agent's
+    // show (its select of its own page) applies only while this chat is that conversation, so a conversation running in the
+    // background never changes what this pane shows.
+    showTab: (tabId, forSessionId) => {
+      const host = browserTabHostRef.current;
+      if (forSessionId !== null && forSessionId !== host.currentSessionId) return;
+      host.workspaceTabs.setActiveTabId(tabId);
+      host.onSidePanelOpenChange(true);
     },
     closeTab: (tabId) => browserTabHostRef.current.workspaceTabs.closeTab(tabId),
   }), [api]);

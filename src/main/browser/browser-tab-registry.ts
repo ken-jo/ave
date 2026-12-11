@@ -1440,10 +1440,10 @@ export class BrowserTabRegistry<G extends BrowserGuest> {
         if (op.op === "select" && target.targetKind === "embedded" && target.owner?.sessionId === actor.sessionId) {
           this.selectedOwnedTabs.set(windowTabKey(windowId, actor.sessionId), target.handle);
           // A conversation's select of its own page is also how it shows the user that page, so the window is asked to
-          // show it; the selection does not wait on the view. A delegated child's select only picks its working tab, so
-          // concurrent children never move the user's view.
+          // show it where that conversation is the chat on screen (the renderer checks; a background conversation changes
+          // nothing); the selection does not wait on the view. A delegated child's select only picks its working tab.
           if (actor.directParentSessionId === undefined && target.rendererTabId !== null) {
-            this.link?.sendTabOp(windowId, { requestId: `browser-show-${this.nextRequest++}`, op: "select", tabId: target.rendererTabId });
+            this.link?.sendTabOp(windowId, { requestId: `browser-show-${this.nextRequest++}`, op: "show", tabId: target.rendererTabId, sessionId: actor.sessionId });
           }
           return Promise.resolve({ ok: true, tabId: target.handle });
         }

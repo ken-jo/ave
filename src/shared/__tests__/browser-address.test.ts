@@ -80,6 +80,28 @@ describe("browserAddressForDisplay", () => {
     expect(browserAddressForDisplay(url)).toBe(url);
   });
 
+  it("never lets text before an @ make the address read as another site", () => {
+    // U+FF0F (fullwidth solidus) decoded into the userinfo would read as google.com/secure on evil.example.
+    expect(browserAddressForDisplay("https://google.com%EF%BC%8Fsecure@evil.example/")).toBe("https://evil.example/");
+    expect(browserAddressForDisplay("https://user:pa%EC%84%B8ss@example.com/%EC%84%B8")).toBe("https://example.com/세");
+  });
+
+  it("never unescapes in the host", () => {
+    expect(browserAddressForDisplay("https://xn--3e0b707e.example/")).toBe("https://xn--3e0b707e.example/");
+  });
+
+  it.each([
+    ["U+3164 HANGUL FILLER", "%E3%85%A4"],
+    ["U+034F COMBINING GRAPHEME JOINER", "%CD%8F"],
+    ["U+FE0F VARIATION SELECTOR-16", "%EF%B8%8F"],
+    ["U+180B MONGOLIAN FREE VARIATION SELECTOR", "%E1%A0%8B"],
+    ["U+1F512 LOCK", "%F0%9F%94%92"],
+    ["U+1F50F LOCK WITH INK PEN", "%F0%9F%94%8F"],
+  ])("keeps %s escaped", (_name, escaped) => {
+    const url = `https://example.com/a${escaped}b`;
+    expect(browserAddressForDisplay(url)).toBe(url);
+  });
+
   it("decodes the safe letters around an escape it keeps", () => {
     expect(browserAddressForDisplay("https://example.com/%ED%95%9C%E2%80%AE%EA%B8%80"))
       .toBe("https://example.com/한%E2%80%AE글");
