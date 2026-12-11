@@ -4706,14 +4706,19 @@ function hasNamedNewItemValue(args: PowerShellCommandArguments): boolean {
  * so only a literal prefix of File or Directory is known not to link.
  */
 function newItemMayLink(args: PowerShellCommandArguments): boolean {
-  const index = args.findIndex((argument, at) => at > 0 && argument.kind === "parameter"
-    && (argument.name.toLowerCase() === "type" || (argument.name.length >= 2 && "itemtype".startsWith(argument.name.toLowerCase()))));
+  const index = newItemTypeParameter(args);
   const parameter = args[index];
   if (parameter?.kind !== "parameter") return false;
   const value = parameter.argument ?? args[index + 1];
   if (value?.kind !== "literal") return true;
   const type = value.value.toLowerCase();
   return type === "" || !("file".startsWith(type) || "directory".startsWith(type));
+}
+
+/** Where New-Item's -ItemType or its -Type alias is given, or -1. */
+function newItemTypeParameter(args: PowerShellCommandArguments): number {
+  return args.findIndex((argument, at) => at > 0 && argument.kind === "parameter"
+    && (argument.name.toLowerCase() === "type" || (argument.name.length >= 2 && "itemtype".startsWith(argument.name.toLowerCase()))));
 }
 
 interface NewItemNameOperand { readonly indices: readonly number[]; readonly value: PowerShellArgument | undefined }
@@ -4883,7 +4888,12 @@ function findPowerShellAstPathViolationInDecision(
     }
     const effect = ["get-content", "get-childitem", "get-item", "get-itemproperty", "test-path"].includes(name) ? "read" : "write";
     const itemName = name === "new-item" ? newItemNameOperand(command.arguments) : undefined;
-    const linkTarget = name === "new-item" && newItemMayLink(command.arguments);
+    // Pipeline input binds New-Item's -Path and -ItemType by property name wherever the command leaves them unset.
+    const piped = name === "new-item" && command.piped === true;
+    if (piped && powerShellOperand(command.arguments.filter((_, index) => !itemName?.indices.includes(index)), isPowerShellTargetParameter) === undefined) {
+      return { kind: "dynamic-path", reason: "PowerShell pipeline path is unresolved", candidate: command.text };
+    }
+    const linkTarget = name === "new-item" && (newItemMayLink(command.arguments) || (piped && newItemTypeParameter(command.arguments) < 0));
     if (linkTarget && !hasNamedNewItemValue(command.arguments)) {
       return { kind: "dynamic-path", reason: "PowerShell New-Item link target is unresolved", candidate: command.text };
     }

@@ -306,4 +306,20 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
     const found = violation(command);
     expect(typeof found === "string" ? "dynamic-path" : found?.kind).toBe("dynamic-path");
   });
+
+  it.each([
+    "Import-Csv p.csv | New-Item -Name z1 -ItemType File",
+    String.raw`[pscustomobject]@{Path='..\outside'} | New-Item -Name z2 -ItemType File -Value x`,
+    String.raw`Import-Csv t.csv | New-Item -Name j10 -Value '..\..\outside'`,
+    "Get-Item sub | New-Item -Name z3 -ItemType File",
+    "Import-Csv p.csv | New-Item -Name .git",
+  ])("asks when pipeline input may bind New-Item's path or type: %s", (command) => {
+    const found = violation(command);
+    expect(typeof found === "string" ? "dynamic-path" : found?.kind).toBe("dynamic-path");
+  });
+
+  it("checks -Value as a link target when pipeline input may bind the type", () => {
+    expect(violation(String.raw`Import-Csv t.csv | New-Item -Path . -Name j -Value '..\..\outside'`)).not.toBeNull();
+    expect(violation("Get-Item a.txt | New-Item -Path . -Name z -ItemType File")).toBeNull();
+  });
 });

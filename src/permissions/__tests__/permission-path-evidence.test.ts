@@ -279,6 +279,21 @@ describe("permission path facts", () => {
     expect(written.some((path) => path.projectEscape)).toBe(true);
   });
 
+  it.each([
+    "Import-Csv p.csv | New-Item -Name z1 -ItemType File",
+    "[pscustomobject]@{Path='../outside'} | New-Item -Name z2 -ItemType File -Value x",
+    "Import-Csv t.csv | New-Item -Name j10 -Value '../../outside'",
+    "Get-Item sub | New-Item -Name z3 -ItemType File",
+    "Import-Csv p.csv | New-Item -Name .git",
+  ])("marks a New-Item write pipeline input may redirect: %s", (command) => {
+    expect(inspectPowerShellPermissionPaths(command, project).unknownProtectedWrite).not.toBeNull();
+  });
+
+  it("binds a piped New-Item's -Value as a link target when the type is not given", () => {
+    const written = inspectPowerShellPermissionPaths("Import-Csv t.csv | New-Item -Path . -Name j -Value '../outside'", project).paths.filter((path) => path.effect === "write");
+    expect(written.some((path) => path.projectEscape)).toBe(true);
+  });
+
   it("reports secret reads and protected endpoints from parsed shell bindings", () => {
     const copied = inspectShellPermissionPaths("cp .env ordinary", project);
     expect(copied.paths.find((path) => path.secret !== null)?.effect).toBe("read");
