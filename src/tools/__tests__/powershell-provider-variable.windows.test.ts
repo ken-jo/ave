@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, realpathSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -18,10 +18,17 @@ describe.runIf(process.platform === "win32")("provider-qualified PowerShell vari
     if (directory !== undefined) await cleanupTmpDir(directory);
   });
 
-  it.each(["$" + "{C:x} = 'a'", "$" + "{alias:Get-Content} = 'Remove-Item'; Get-Content .git/config", "$x = $" + "{C:x}", "Remove-PSDrive env; $" + "{env:x} = 'a'"])(
-    "refuses %s on an approved host plan without running it", async (command) => {
+  const variable = (target: string) => ["$", "{", target.replaceAll("\\", "/"), "}"].join("");
+  it.each([
+    ["an absolute drive path write", (target: string) => `${variable(target)} = 'a'`],
+    ["an alias rebinding", () => "$" + "{alias:Get-Content} = 'Remove-Item'; Get-Content .git/config"],
+    ["an absolute drive path read", (target: string) => `$x = ${variable(target)}`],
+    ["an env drive remap", () => "Remove-PSDrive env; $" + "{env:x} = 'a'"],
+  ] as const)("refuses %s on an approved host plan without running it", async (_label, form) => {
       configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
       directory = realpathSync(mkdtempSync(join(tmpdir(), "ave-provider-variable-")));
+      const target = join(directory, "x");
+      const command = form(target);
       __resetActiveSandboxCapabilityForTest();
       setShellSandboxRequestedAtBoot(false);
       const plan = getHostShellExecutionPlan();
@@ -38,6 +45,7 @@ describe.runIf(process.platform === "win32")("provider-qualified PowerShell vari
         hostShellExecutionPlan: plan, hostShellExecutionPermit: permit });
       expect(result.isError).toBe(true);
       expect(result.output).toContain(POWERSHELL_PROVIDER_VARIABLE_REASON);
+      expect(existsSync(target)).toBe(false);
       expect(readdirSync(directory)).toEqual([]);
     });
 });
