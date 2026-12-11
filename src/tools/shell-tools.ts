@@ -4695,6 +4695,12 @@ function hasPowerShellTargetOperand(args: PowerShellCommandArguments): boolean {
 
 const isNewItemValueParameter = (name: string): boolean => name === "target" || (name.length >= 2 && "value".startsWith(name));
 
+/** Whether -Value or -Target names the link target in the command itself; New-Item never takes it by position. */
+function hasNamedNewItemValue(args: PowerShellCommandArguments): boolean {
+  return args.some((argument, index) => index > 0 && argument.kind === "parameter" && isNewItemValueParameter(argument.name.toLowerCase())
+    && (argument.argument !== undefined || (args[index + 1] !== undefined && args[index + 1]!.kind !== "parameter")));
+}
+
 /**
  * Whether New-Item may create a link, whose -Value or -Target is then a path. The provider matches -ItemType by prefix,
  * so only a literal prefix of File or Directory is known not to link.
@@ -4878,7 +4884,7 @@ function findPowerShellAstPathViolationInDecision(
     const effect = ["get-content", "get-childitem", "get-item", "get-itemproperty", "test-path"].includes(name) ? "read" : "write";
     const itemName = name === "new-item" ? newItemNameOperand(command.arguments) : undefined;
     const linkTarget = name === "new-item" && newItemMayLink(command.arguments);
-    if (linkTarget && powerShellOperand(command.arguments, isNewItemValueParameter) === undefined) {
+    if (linkTarget && !hasNamedNewItemValue(command.arguments)) {
       return { kind: "dynamic-path", reason: "PowerShell New-Item link target is unresolved", candidate: command.text };
     }
     let positional = 0;

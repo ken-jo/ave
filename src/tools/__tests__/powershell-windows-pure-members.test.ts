@@ -297,8 +297,13 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
     expect(violation(command)).toBeNull();
   });
 
-  it("asks for a link whose target comes from the pipeline", () => {
-    const found = violation(String.raw`'C:\Windows' | New-Item -Name j -ItemType Junction`);
+  it.each([
+    String.raw`'C:\Windows' | New-Item -Name j -ItemType Junction`,
+    String.raw`'C:\Windows' | New-Item .\j -ItemType Junction`,
+    String.raw`'C:\Windows' | New-Item sub -Name j -ItemType Junction`,
+    String.raw`'C:\Windows' | New-Item -Path .\j -ItemType SymbolicLink -Force`,
+  ])("asks for a link whose target comes from the pipeline: %s", (command) => {
+    const found = violation(command);
     expect(typeof found === "string" ? "dynamic-path" : found?.kind).toBe("dynamic-path");
   });
 });
