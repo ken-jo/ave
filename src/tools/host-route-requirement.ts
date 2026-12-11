@@ -3,7 +3,7 @@ import { getHostShellExecutionPlan } from "../permissions/sandbox-capability.js"
 import { isWindowsContainerShell } from "../shared/container-platform.js";
 
 // A fact only the host can read. The contained prelude stays pinned, so a contained run would show a wrong value instead of failing.
-export interface HostRouteRequirement {
+interface HostRouteRequirement {
   readonly reason: string;
 }
 
@@ -14,7 +14,7 @@ const SAFE_PROPERTY = /^(?!free$|used$)[a-z_][a-z0-9_]*$/iu;
  * Get-PSDrive reads FileSystem Free and Used through modules that load only on the host.
  * Every Get-PSDrive needs the host unless the command is proven not to show either value.
  */
-export function powerShellHostRouteRequirement(command: string): HostRouteRequirement | null {
+function powerShellHostRouteRequirement(command: string): HostRouteRequirement | null {
   const occurrences = [...command.matchAll(PS_DRIVE)];
   if (occurrences.length === 0) return null;
   if (occurrences.length === 1 && psDriveShowsNoSpace(command)) return null;
