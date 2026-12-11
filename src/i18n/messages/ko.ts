@@ -5749,6 +5749,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "shellExecution.conversationHostEgress": "이 명령에는 외부 통신 프록시가 적용되지 않습니다.",
   "shellExecution.conversationHostContext": "사용자가 이 대화의 격리를 껐습니다. 명령은 호스트에서 실행되며 승인 규칙은 계속 적용됩니다.",
   "shellExecution.defaultRoute": "기본 셸 실행 경로에 대한 설명입니다. 각 호출의 최종 실행 계획이 실제 환경을 결정합니다.",
+  "shellExecution.hostFactDriveSpace": "디스크 남은 용량은 격리 셸에서 읽을 수 없어 호스트 실행 승인이 필요합니다",
   "shellExecution.hostRequest": "호스트 실행이 필요한 지원 명령은 executionMode=host와 justification으로 요청하세요. 사용자의 허용 규칙이 명령과 일치할 때만 묻지 않고 실행되며, 그렇지 않으면 매번 데스크톱에서 한 번 허용해야 합니다. 헤드리스나 원격 제어에서는 요청할 수 없고, 민감 경로·자격 증명 업로드·금지 명령의 차단은 해제되지 않습니다.",
   "shellExecution.hostRequestFloor": "호스트에서 실행해야 하는 지원 명령은 executionMode=host와 실행 이유(justification)를 지정해 요청하세요. 데스크톱에서 이번 요청만 승인하거나 이 세션 동안 샌드박스 승인을 면제할 수 있습니다. 이 승인은 규칙으로 저장되지 않습니다. 헤드리스나 원격 제어에서는 호스트 실행을 요청할 수 없습니다. 민감 경로 접근, 자격 증명 업로드 및 금지 명령에 대한 차단은 계속 적용됩니다.",
   "shellExecution.hostRequestExactRule": "셸을 격리할 수 있는 백엔드가 없고 시작 시 홈 폴더 보호가 확인되었다면, 다른 승인 요건이 없을 때 명령 전체와 정확히 일치하는 저장된 호스트 규칙으로 이 승인을 대신할 수 있습니다.",

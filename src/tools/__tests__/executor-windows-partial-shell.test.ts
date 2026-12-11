@@ -324,6 +324,67 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
   });
 
   it.each([
+    { command: "Get-PSDrive", host: true },
+    { command: "Get-PSDrive C", host: true },
+    { command: "Get-PSDrive -PSProvider FileSystem | Select-Object Name, @{n='FreeGB';e={[math]::Round($_.Free/1GB,1)}}", host: true },
+    { command: "(Get-PSDrive C).Free", host: true },
+    { command: "$d = Get-PSDrive C; $d.Used", host: true },
+    { command: "Get-PSDrive | Select-Object *", host: true },
+    { command: "Get-PSDrive | Select-Object -First 1", host: true },
+    { command: "gdr C | Format-Table Name, Free", host: true },
+    { command: "Get-PSDrive | Select-Object Name, Root", host: false },
+    { command: "Get-PSDrive -PSProvider Registry", host: false },
+  ])("sends $command to the host card only when it can show drive space", async ({ command, host }) => {
+    partialWindowsSandbox();
+    setWindowsSandboxSubstrate(windowsSubstrateFor({ shellRequested: true, workerRequested: false, mxc: { state: "available" }, windowsBuild: null }, "proxy-only"),
+      mxcShellCapability());
+    const manager = new PermissionManager(join(testRoot, "permissions.json"));
+    manager.setMode("strict");
+    const tool = new PowerShellTool();
+    const execute = vi.spyOn(tool, "execute").mockResolvedValue({ output: "C 0", isError: false });
+    const registry = new ToolRegistry();
+    registry.register(tool);
+    // A host request asks for an explicit choice, which only the desktop renderer can give.
+    let gate: ApprovalGate;
+    const send = vi.fn((channel: string, request: ApprovalRequest) => {
+      if (channel !== "ave:approval:request") return;
+      gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "allow-once", nonce: request.nonce, hmac: request.hmac }, nativeWebContents as never);
+    });
+    const nativeWebContents = { isDestroyed: () => false, send };
+    gate = new ApprovalGate(nativeWebContents as never);
+    const executor = new ToolExecutor(registry, undefined, manager, undefined, gate);
+    try {
+      for (const headless of [false, true]) {
+        execute.mockClear();
+        send.mockClear();
+        const [result] = await executor.executeAll([{ id: `drive-${headless}`, name: tool.name, input: { command } }], {
+          sessionId: "drive-space", executionCwd: testRoot, permissionContext: permissionContext({ headless }),
+        });
+        const cards = send.mock.calls.filter(([channel]) => channel === "ave:approval:request");
+        if (!host) {
+          if (headless) continue;
+          expect(cards.every(([, request]) => request.executionPlan?.executionRequest === "default")).toBe(true);
+          expect(execute.mock.calls[0]?.[1].hostShellExecutionPlan).toMatchObject({ sandboxed: true, substrate: "mxc" });
+          continue;
+        }
+        // A contained run reads zero for every drive, so that output must never reach the user.
+        expect(execute.mock.calls.every(([, ctx]) => ctx.hostShellExecutionPlan?.substrate !== "mxc")).toBe(true);
+        if (headless) {
+          expect(cards).toHaveLength(0);
+          expect(result?.is_error).toBe(true);
+          expect(execute).not.toHaveBeenCalled();
+          continue;
+        }
+        expect(cards).toHaveLength(1);
+        expect(cards[0]?.[1]).toMatchObject({ executionPlan: { executionRequest: "host", mode: "plain" } });
+        expect(JSON.stringify(cards[0]?.[1])).toContain(t("shellExecution.hostFactDriveSpace"));
+      }
+    } finally {
+      gate.disposeAll();
+    }
+  });
+
+  it.each([
     { scenario: "denied", context: {} },
     { scenario: "headless", context: { headless: true } },
     { scenario: "remote", context: { trustOrigin: "tailnet-surface" as const } },

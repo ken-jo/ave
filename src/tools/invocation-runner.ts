@@ -157,6 +157,7 @@ import { issueAuthorizationRequiredControl } from "../shared/authorization-requi
 // LOW/MEDIUM-risk helpers. Authorization and execution/finalization are
 // delegated to their named stages below.
 import { extractTargetFilePaths, shellPathPolicyViolation, withPathFieldDefaults } from "./pipeline/path-extraction.js";
+import { withHostRouteRequirement } from "./host-route-requirement.js";
 import { canonicalFilePathEffect, scopedRuleSubjectFor } from "./pipeline/scoped-rule-subject.js";
 import { hasShellCommandArgument } from "../shared/shell-command-fields.js";
 import { buildApprovalPurposeSuggestion } from "./pipeline/approval-purpose.js";
@@ -978,7 +979,8 @@ async function runToolInvocationAttempt(
     const rewrittenInput = preResult.action === "modify" && preResult.updatedInput
       ? preResult.updatedInput
       : sessionInput;
-    const finalInput = withPathFieldDefaults(tool, normalizeMcpResourceReadInput(tool, rewrittenInput));
+    const defaultedInput = withPathFieldDefaults(tool, normalizeMcpResourceReadInput(tool, rewrittenInput));
+    const finalInput = isCanonicalPowerShellTool(tool) ? withHostRouteRequirement(defaultedInput) : defaultedInput;
     let resolvedPluginOperation: ResolvedPluginOperation | undefined;
     let pluginOperationPrincipal: PluginOperationPrincipal | undefined;
     if (tool.operationPolicy) {
