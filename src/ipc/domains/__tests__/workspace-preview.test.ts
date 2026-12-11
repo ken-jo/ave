@@ -75,6 +75,7 @@ import { getWorkspaceRootLifecycle } from "../../../permissions/workspace-root-l
 import { canonicalizePathForMatch, caseFoldForMatch, isSensitivePath, resolvePathForPolicy } from "../../../permissions/sensitive-paths.js";
 import { ReadFileTool } from "../../../tools/file-tools.js";
 import { mxcRuntimeRootFloorPath } from "../../../permissions/mxc-runtime-root.js";
+import { useOwnRuntimeCache } from "../../../__tests__/support/own-runtime-cache.js";
 import * as previewInput from "../../../tools/preview-document-input.js";
 
 function withSandboxRuntime(value: unknown): never {
@@ -231,6 +232,7 @@ describe("preview:read-file handler", () => {
 
   it("refuses to read or list anything in Ave's runtime root, even inside an allowed folder", async () => {
     // Opening an instance lock file there in the main process would release this process's lock on Linux.
+    const restoreCache = useOwnRuntimeCache("workspace-preview");
     const floor = mxcRuntimeRootFloorPath();
     const cache = resolve(floor, "..", "..");
     mkdirSync(join(floor, "0123abcd"), { recursive: true });
@@ -244,8 +246,7 @@ describe("preview:read-file handler", () => {
       expect(await invoke(CHANNELS.workspace.listDir, OK_FRAME, floor)).toMatchObject({ ok: false, error: "sensitive-path" });
       expect(await invoke(CHANNELS.preview.readFile, OK_FRAME, outside)).toMatchObject({ ok: true });
     } finally {
-      rmSync(floor, { recursive: true, force: true });
-      rmSync(outside, { force: true });
+      restoreCache();
     }
   });
 

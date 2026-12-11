@@ -5,12 +5,13 @@
  * instance's start-up sweep may then remove a live root.
  */
 import { spawnSync } from "node:child_process";
-import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { configureHostResources } from "../../main/host-resources.js";
+import { useOwnRuntimeCache } from "../../__tests__/support/own-runtime-cache.js";
 
 import { mxcRuntimeRootFloorPath } from "../../permissions/mxc-runtime-root.js";
 import { getHostReadDenyFloor, protectedReadDenyMatcher } from "../../permissions/os-sandbox.js";
@@ -28,28 +29,20 @@ let floor: string;
 let lock: string;
 const ctx = () => ({ cwd: join(floor, ".."), extraAllowedDirectories: [], metadata: {} });
 
-let sharedBase: string | undefined;
-let ownBase: string;
+let restoreCache: () => void;
 
 // Admission pins Windows paths through the native path helper, which the composition root configures in the app.
 beforeAll(() => configureHostResources({ resourcePath: resolve("resources"), isPackaged: false }));
 
-// Each test plants and removes a runtime floor, so it gets a cache of its own: the run's shared floor holds the live
-// roots of other test files (on Windows it is the one established root), and removing it under them breaks them.
+// Each test plants and removes a runtime floor, in a cache of its own.
 beforeEach(() => {
-  sharedBase = process.env.AVE_TEST_SANDBOX_BASE;
-  if (sharedBase === undefined) throw new Error("the test run sets AVE_TEST_SANDBOX_BASE");
-  ownBase = mkdtempSync(join(sharedBase, "runtime-root-host-tools-"));
-  process.env.AVE_TEST_SANDBOX_BASE = ownBase;
+  restoreCache = useOwnRuntimeCache("runtime-root-host-tools");
   floor = mxcRuntimeRootFloorPath();
   mkdirSync(join(floor, "0123abcd"), { recursive: true, mode: 0o700 });
   lock = join(floor, "0123abcd.lock");
   writeFileSync(lock, "", { mode: 0o600 });
 });
-afterEach(() => {
-  process.env.AVE_TEST_SANDBOX_BASE = sharedBase;
-  rmSync(ownBase, { recursive: true, force: true });
-});
+afterEach(() => restoreCache());
 
 describe("host file tools and the container runtime root", () => {
   it.each(["read", "write"] as const)("refuse the %s of anything in any instance's runtime root", (effect) => {
