@@ -84,10 +84,34 @@ describe("missing deny parents", () => {
     const required = [...alternates, hooks];
     const rows = { ...policy([]), denyWrite: required, requiredWriteDenies: required };
     const repository = (path: string) => exists(path) || isWindowsPathAtOrUnder(info, path);
-    expect(rankMxcLists(rows, repository)).toEqual({ readwrite: [root], readonly: alternates, denied: [hooks] });
+    expect(rankMxcLists(rows, repository)).toEqual({ readwrite: [root], readonly: alternates, denied: [hooks], watched: alternates });
     expect(rankMxcLists(rows, (path) => repository(path) && path !== info).readonly).toEqual([]);
     const marker = { ...policy([]), denyWrite: [store], requiredWriteDenies: [store] };
     expect(rankMxcLists(marker, exists)).toEqual({ readwrite: [root], readonly: [], denied: [store] });
+  });
+
+  it.runIf(process.platform === "win32")("ends in a quarantine violation when a run creates an alternates file the ranking held read-only", async () => {
+    const workspace = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-alternates-")));
+    try {
+      const info = join(workspace, ".git", "objects", "info");
+      mkdirSync(info, { recursive: true });
+      const alternates = [join(info, "alternates"), join(info, "http-alternates")];
+      const rows = { ...policy([]), allowWrite: [workspace], denyWrite: alternates, requiredWriteDenies: alternates };
+      const grants = rankAdmittedMxcLists(rows);
+      expect(grants.readonly).toEqual(alternates);
+      expect(grants.denied).toEqual([]);
+      expect(grants.watched).toEqual(alternates.map(watchedUnder(info)));
+      const claim = claimMxcWatchedRows(grants.watched ?? [], { commandId: "alternates-created" });
+      claim.start();
+      // A runtime that lets the read-only name be created, as a launcher stub.
+      writeFileSync(alternates[0]!, String.raw`C:\Users\alice\objects`);
+      const notice = await claim.release();
+      expect(notice).toContain(WATCHED_ROW_VIOLATION);
+      expect(existsSync(alternates[0]!)).toBe(false);
+      expect(listWatchedQuarantine().map(entry => entry.original)).toContain(alternates[0]);
+    } finally {
+      rmSync(workspace, { recursive: true, force: true });
+    }
   });
 
   it.runIf(process.platform === "win32")("records a watched name with its anchor's identity through admission, and holds the outcome to that identity", () => {
