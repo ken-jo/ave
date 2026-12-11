@@ -12,6 +12,7 @@ const MAX_POLICY_BYTES = 4 * 1024 * 1024;
 const SYNCHRONIZE = 0x00100000;
 const PROCESS_DUP_HANDLE = 0x40;
 const DUPLICATE_SAME_ACCESS = 2;
+const WAIT_OBJECT_0 = 0;
 const WAIT_TIMEOUT = 258;
 const INVALID_FILE_ATTRIBUTES = 0xffff_ffff;
 const FILE_ATTRIBUTE_DIRECTORY_OR_REPARSE_POINT = 0x410;
@@ -57,7 +58,12 @@ function writePolicyUnderAdmission(bytes: Buffer, gate: string, helperPid: numbe
         commitUnderAdmission(assertLive, () => {
           const attributes = api.attributes(gate);
           if (attributes === INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY_OR_REPARSE_POINT) !== 0
-            || api.wait(helper, 0) !== WAIT_TIMEOUT || api.wait(client, 0) !== WAIT_TIMEOUT || BigInt(api.tick()) >= deadline) throw refusal;
+            || api.wait(helper, 0) !== WAIT_TIMEOUT || BigInt(api.tick()) >= deadline) throw refusal;
+          // A reader that exited after the offer holds no end of this pipe, so nothing can receive the policy: the same
+          // outcome as a disconnected one. The helper may serve its read before its existence check.
+          const reader = api.wait(client, 0);
+          if (reader === WAIT_OBJECT_0) return;
+          if (reader !== WAIT_TIMEOUT) throw refusal;
           if (!api.clientPid(pipe, count)) {
             if (PIPE_DISCONNECTED_ERRORS.has(api.lastError())) return;
             throw refusal;

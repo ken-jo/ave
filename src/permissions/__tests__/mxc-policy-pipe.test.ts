@@ -1,6 +1,6 @@
 import childProcess from "node:child_process";
 import { dirname, join, resolve } from "node:path";
-import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import type { Duplex } from "node:stream";
 import { randomBytes } from "node:crypto";
@@ -86,6 +86,66 @@ describe.skipIf(process.platform !== "win32")("native policy pipe EOF", () => {
       finally { if (root !== undefined) rmSync(root, { recursive: true, force: true }); }
     }
   });
+  it("accepts an offer whose reader exited after it read the policy, and leaves nothing behind", async (context) => {
+    vi.restoreAllMocks();
+    configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
+    requireMxcPolicyPipeHelper(context.skip);
+    const payload = Buffer.from("policy-".repeat(1_000));
+    const pipe = String.raw`\\.\pipe\ave-mxc-${randomBytes(16).toString("hex")}`;
+    const root = mkdtempSync(join(tmpdir(), "mxc-policy-gate-"));
+    const go = join(root, "..", `${randomBytes(8).toString("hex")}.go`);
+    const acl = () => childProcess.execFileSync("icacls", [root], { encoding: "utf8" });
+    const aclBefore = acl();
+    let reader: childProcess.ChildProcess | undefined;
+    let offers = 0;
+    // The reader reads the policy, then holds a second (existence-check) connection; its offer reaches the host only after
+    // the reader has exited, as when the helper serves the read before the check and the command finishes first.
+    const exitReaderBeforeSecondWrite = () => {
+      offers += 1;
+      if (offers !== 2 || reader?.pid === undefined) return;
+      writeFileSync(go, "");
+      const bound = Date.now() + TOOL_TIMEOUT_POLICY.mxcRequestTransportMs;
+      const pause = new Int32Array(new SharedArrayBuffer(4));
+      for (;;) {
+        try { process.kill(reader.pid, 0); } catch { return; }
+        if (Date.now() > bound) throw new Error("reader did not exit");
+        Atomics.wait(pause, 0, 0, 10);
+      }
+    };
+    let transport: Awaited<ReturnType<typeof openMxcPolicyPipe>> | undefined;
+    try {
+      const owned = await openMxcPolicyPipe(payload, pipe, {
+        root, signal: new AbortController().signal, assertStillValid: () => {}, assertBeforeRelease: exitReaderBeforeSecondWrite,
+      });
+      transport = owned;
+      const result = await new Promise<{ error: Error | null; stdout: string }>((resolveResult) => {
+        reader = childProcess.execFile(process.execPath, ["-e", `
+          const fs = require("node:fs");
+          const [pipe, go] = process.argv.slice(1);
+          const fd = fs.openSync(pipe, "r");
+          const chunks = [];
+          const buffer = Buffer.alloc(1024);
+          for (let count; (count = fs.readSync(fd, buffer, 0, buffer.length, null)) > 0;) chunks.push(Buffer.from(buffer.subarray(0, count)));
+          fs.closeSync(fd);
+          const check = fs.openSync(pipe, "r");
+          const waitForGo = () => { if (fs.existsSync(go)) { fs.closeSync(check); process.stdout.write(String(Buffer.concat(chunks).length)); } else setTimeout(waitForGo, 10); };
+          waitForGo();
+        `, pipe, go], { windowsHide: true, timeout: TOOL_TIMEOUT_POLICY.mxcRequestTransportMs, env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" } },
+        (error, stdout) => resolveResult({ error, stdout }));
+        owned.bindChild(reader);
+      });
+      expect(result).toEqual({ error: null, stdout: String(payload.length) });
+      expect(offers).toBe(2);
+      await expect(owned.release()).resolves.toBeUndefined();
+      expect(readdirSync(root)).toEqual([]);
+      expect(acl()).toBe(aclBefore);
+      expect(existsSync(pipe)).toBe(false);
+    } finally {
+      try { await transport?.release(); }
+      finally { rmSync(root, { recursive: true, force: true }); rmSync(go, { force: true }); }
+    }
+  });
+
   for (const withdraw of ["lifecycle", "proof", "granted proof"] as const) it(`refuses a held native read after ${withdraw} withdrawal`, async (context) => {
     vi.restoreAllMocks();
     configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
