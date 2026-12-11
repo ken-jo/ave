@@ -1343,7 +1343,9 @@ export class BrowserTabRegistry<G extends BrowserGuest> {
     if (ownerSessionId !== sessionId) return lastOwned ? { ok: true, handle: lastOwned.handle } : { ok: false, error: NO_SHOWN_BROWSER_TAB };
     const bound = this.conversationSurface(windowId, sessionId);
     if (bound === undefined) {
-      const explicit = owned.find((tab) => tab.handle === selected);
+      // The tab this conversation selected last: its own, or a user's page it may act on.
+      const selectedTab = selected === undefined ? undefined : this.liveTabInWindow(selected, windowId);
+      const explicit = selectedTab !== undefined && (selectedTab.owner === null || selectedTab.owner.sessionId === ownerSessionId) ? selectedTab : undefined;
       if (explicit) return { ok: true, handle: explicit.handle };
       const active = this.activeBrowserTab(windowId);
       const activeOwner = active === undefined ? undefined : this.tabs.get(active)?.owner;
@@ -1437,11 +1439,13 @@ export class BrowserTabRegistry<G extends BrowserGuest> {
       if (actor) {
         try { this.assertActorAccess(target, actor); }
         catch { return Promise.resolve({ ok: false, error: "not-authorized" }); }
-        if (op.op === "select" && target.targetKind === "embedded" && target.owner?.sessionId === actor.sessionId) {
+        if (op.op === "select" && target.targetKind === "embedded") {
+          // An agent's select picks the tab its later calls act on, its own page or a page of the user's (access was
+          // checked above); it never focuses, maximizes or replaces what the user is looking at. It also asks the window
+          // to show the page where that conversation is the chat on screen (the renderer checks; a background
+          // conversation, or a host that holds no chat such as the main area, changes nothing); the selection does not wait
+          // on the view. A delegated child's select only picks its working tab.
           this.selectedOwnedTabs.set(windowTabKey(windowId, actor.sessionId), target.handle);
-          // A conversation's select of its own page is also how it shows the user that page, so the window is asked to
-          // show it where that conversation is the chat on screen (the renderer checks; a background conversation changes
-          // nothing); the selection does not wait on the view. A delegated child's select only picks its working tab.
           if (actor.directParentSessionId === undefined && target.rendererTabId !== null) {
             this.link?.sendTabOp(windowId, { requestId: `browser-show-${this.nextRequest++}`, op: "show", tabId: target.rendererTabId, sessionId: actor.sessionId });
           }

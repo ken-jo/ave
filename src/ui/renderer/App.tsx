@@ -818,6 +818,9 @@ export function App() {
     // A pane chat's own blank page takes the agent's page in place of a new tab.
     loadAgentTab: (tabId, url, requestId) => mainBrowserHostRef.current.mainSurfaces.loadAgent(tabId, url, requestId),
     selectTab: openWorkspaceSurface,
+    // The main area holds no chat of its own, so an agent's show never changes it: focusing a pane or putting the page in
+    // the focused pane would move the user's view. The user's own 페이지 보기 opens it.
+    showTab: (tabId, forSessionId) => { if (forSessionId === null) openWorkspaceSurface(tabId); },
     closeTab: (tabId) => {
       const { chatGroups: groups, mainSurfaces: surfaces } = mainBrowserHostRef.current;
       for (const [paneId, content] of Object.entries(groups.contentById)) {

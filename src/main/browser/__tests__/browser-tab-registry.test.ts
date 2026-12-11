@@ -521,6 +521,22 @@ describe("BrowserTabRegistry", () => {
     expect(registry.defaultBrowserTab(1, child.sessionId)).toEqual({ ok: true, handle: opened.tabId });
   });
 
+  it.each([
+    ["a background root conversation", ACTOR, ["show"]],
+    ["a delegated child", { sessionId: "child-1", directParentSessionId: ACTOR.sessionId } as typeof ACTOR, []],
+  ])("lets %s select a user's page only as its working tab, never selecting it in the window", async (_name, actor, sentOps) => {
+    // The user's page may sit in the main area; a window-level select would focus its pane or put it in the focused pane.
+    const { registry, ops } = setup();
+    attachTab(registry, { tabId: "user-page", webContentsId: 97 }, 1, "https://user.example/");
+    const userTab = registry.liveTabInWindow("tab-1", 1);
+    if (userTab?.rendererTabId !== "user-page" || userTab.owner !== null) throw new Error("Missing user page");
+    const sent = ops.length;
+    await expect(registry.requestTabOp(1, { op: "select", tabId: userTab.handle, actor })).resolves.toEqual({ ok: true, tabId: userTab.handle });
+    expect(ops.slice(sent).map((op) => op.request.op)).toEqual(sentOps);
+    if (sentOps.length > 0) expect(ops.at(-1)?.request).toEqual({ requestId: expect.any(String), op: "show", tabId: "user-page", sessionId: actor.sessionId });
+    if (sentOps.length > 0) expect(registry.defaultBrowserTab(1, actor.sessionId)).toEqual({ ok: true, handle: userTab.handle });
+  });
+
   it("keeps explicit root owner selection authoritative over the visible tab", async () => {
     const { registry, ops } = setup();
     for (const [index, tabId] of ["first", "second"].entries()) {

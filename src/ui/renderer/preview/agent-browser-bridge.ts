@@ -21,9 +21,9 @@ export interface BrowserTabHost {
   selectTab: (tabId: string) => void;
   /**
    * Bring a tab into view. `forSessionId` null is the user's own request (페이지 보기), which always shows it; a conversation's
-   * id is the agent's select of its own page, shown only when this host's chat on screen is that conversation. Absent for a
-   * host that has no chat of its own on screen: the user's request falls back to `selectTab` and the agent's changes
-   * nothing.
+   * id is an agent's select, shown only when this host's chat on screen is that conversation, and never by focusing,
+   * maximizing or replacing a pane. A host with no chat of its own (the main area) shows only for the user. Absent, the
+   * user's request falls back to `selectTab` and the agent's changes nothing.
    */
   showTab?: (tabId: string, forSessionId: string | null) => void;
   closeTab: (tabId: string) => void;

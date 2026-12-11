@@ -2,6 +2,7 @@
 import "./setup.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, waitFor } from "@testing-library/react";
+import { showBrowserTab } from "../../src/ui/renderer/preview/agent-browser-bridge.js";
 import { renderApp } from "./render-app.js";
 import { clickSidebarNavRow, deferred, emitAgentTabNew, splitIntoTwoTiles, submitChatMessage, openWindowNotice } from "./helpers.js";
 import * as mainSurfaceStore from "../../src/ui/renderer/preview/main-surfaces.js";
@@ -125,6 +126,21 @@ describe("main-area terminal and web panels", () => {
     await act(async () => browser.browserTabs.emitBrowserTabOp({ requestId: "select-main-page", op: "select", tabId: page }));
     expect(shownSurfaces(container)[0]!.tabId).toBe(page);
     expect(browser.setActiveSurface).toHaveBeenLastCalledWith({ kind: "browser", tabId: page });
+  });
+
+  it("never changes the main area for an agent's show, while the user's 페이지 보기 still opens the page", async () => {
+    // An agent may pick a user's main-area page as its working tab; that must not focus its pane or put it in the focused one.
+    const { container, api } = await renderApp({ hasApiKey: true, browserTabs: true });
+    const browser = api as unknown as { browserTabs: { emitBrowserTabOp: (request: unknown) => void } };
+    await clickSidebarNavRow("features", "sidebar-web");
+    const page = shownSurfaces(container)[0]!.tabId!;
+    await clickSidebarNavRow("features", "sidebar-terminal");
+    const terminal = shownSurfaces(container)[0]!.tabId!;
+    expect(terminal).not.toBe(page);
+    await act(async () => browser.browserTabs.emitBrowserTabOp({ requestId: "agent-show", op: "show", tabId: page, sessionId: MOCK_DEFAULT_SESSION_ID }));
+    expect(shownSurfaces(container).map((surface) => surface.tabId)).toEqual([terminal]);
+    await act(async () => { showBrowserTab(page); });
+    expect(shownSurfaces(container)[0]!.tabId).toBe(page);
   });
 
   it("shows a background agent page in the closed side panel when the agent selects it", async () => {

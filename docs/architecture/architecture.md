@@ -1988,23 +1988,28 @@ lease, so a late cleanup cannot release a newer controller.
 
 Agent-created tabs open in the background by default and remain for human
 handoff after a turn. `browser_tabs` `select` is how the agent shows a page.
-A top-level conversation's select of its own page records it as its working
-tab, does not wait for the view, and asks the window to show it: a chat-panel
-host selects the tab and opens its side panel if it is closed, without moving
-keyboard focus, but only while the chat it shows is that conversation. A
-conversation in the background, a chat the pane has switched away from, and a
-page in the main area (a pane chat's page included) change nothing on screen:
-no panel opens, no pane gains focus or maximize, and no pane's content is
-replaced. A delegated child's select of its own page only records its working
-tab. Below a turn's folded work, each page its `browser_tab_new` or
-`browser_navigate` calls opened is named once; its control to show the page is
-offered only while a tab with that handle is still owned by the conversation
-and still at the address the call reported, because handles restart at
-`tab-1` on every app start. The address field and these lines show the
-address the way Chromium's url_formatter does, for display only: the path,
-query and fragment show percent-escaped UTF-8 letters decoded, except
-invisible, reordering, spacing, default-ignorable and lock-emoji characters;
-the host is never unescaped and the username and password are not shown.
+An agent's select of a page, its own or a user's page it may act on, records
+that page as its working tab and does not wait for the view; it never focuses,
+maximizes or replaces what the user is looking at. A top-level conversation's
+select also asks the window to show the page: a chat-panel host selects the
+tab and opens its side panel if it is closed, without moving keyboard focus,
+but only while the chat it shows is that conversation. A conversation in the
+background, a chat the pane has switched away from, and a page in the main
+area (a pane chat's page included, which is already the page in that chat's
+pane) change nothing on screen: no panel opens, no pane gains focus or
+maximize, and no pane's content is replaced. A delegated child's select only
+records its working tab. Below a turn's folded work, each page its
+`browser_tab_new` or `browser_navigate` calls opened is named once; its
+control to show the page is offered only while a tab with that handle is
+still owned by the conversation and still at the address its latest browser
+call reported (a click that moved the page counts), because handles restart
+at `tab-1` on every app start. The address field and these lines show the
+address with the approval cards' `displayUrl` rules, which follow Chromium's
+url_formatter, for display only: the host is never unescaped, the username
+and password are not shown, and the path, query and fragment decode only
+unreserved ASCII and visible characters, never an invisible, reordering,
+spacing, default-ignorable or lock-emoji character, a slash lookalike, or a
+character whose NFKC form is ASCII punctuation.
 An explicit agent close destroys only a creator-owned tab
 within that authorized one-step relationship. Closing a borrowed tab
 through the tool releases its association and reports that the page was retained.
