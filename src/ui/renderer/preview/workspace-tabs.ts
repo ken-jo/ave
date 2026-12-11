@@ -212,7 +212,11 @@ export function useWorkspaceTabs(): WorkspaceTabsStore {
   const liveBrowserKey = state.tabs.filter((tab) => tab.kind === "browser").map((tab) => tab.id).join("\n");
   // Pages adopted since the last commit. Another source (a parked panel) lets go of them as it hands them over, so this store
   // lists them at once rather than after its commit: the web-surface layer must never see them in no source.
-  const adoptedPagesRef = useRef(new Map<string, WorkspaceTab>());
+  const adoptedPagesRef = useRef(new Map<string, { tab: WorkspaceTab; adoption: number }>());
+  // Counts adoptions. A render reads it as it starts: every adoption counted by then has its state update in that render, so
+  // the commit after it settles that page, held or already let go (closed, pruned, replaced) in the same tick.
+  const adoptionsRef = useRef(0);
+  const adoptionsSeen = adoptionsRef.current;
   // Publish what this store holds now: its committed pages, plus those adopted since and not let go. Called as a page comes or
   // goes between commits, since a commit that ends with the same pages it started with publishes nothing.
   const publishHeldPages = useCallback((without?: string) => {
@@ -220,10 +224,11 @@ export function useWorkspaceTabs(): WorkspaceTabsStore {
     publishLiveWebTabs(liveSource, new Set([...held, ...adoptedPagesRef.current.keys()]));
   }, [liveSource]);
   useEffect(() => {
-    // Adopted pages this commit shows are held now; one adopted after it still waits for the next.
-    for (const tab of state.tabs) adoptedPagesRef.current.delete(tab.id);
+    // Pages adopted before this render are settled by this commit: held if it shows them, gone if something removed them in the
+    // same tick. One adopted after the render started still waits for the next commit.
+    for (const [id, { adoption }] of adoptedPagesRef.current) if (adoption <= adoptionsSeen) adoptedPagesRef.current.delete(id);
     publishLiveWebTabs(liveSource, new Set([...(liveBrowserKey ? liveBrowserKey.split("\n") : []), ...adoptedPagesRef.current.keys()]));
-  }, [liveSource, liveBrowserKey, state.tabs]);
+  }, [liveSource, liveBrowserKey, adoptionsSeen]);
   useEffect(() => () => withdrawLiveWebTabs(liveSource), [liveSource]);
 
   const setActiveTabId = useCallback((id: string) => {
@@ -395,7 +400,7 @@ export function useWorkspaceTabs(): WorkspaceTabsStore {
 
   const releaseTab = useCallback((id: string) => {
     // A page adopted since the last commit is in no committed list yet, and is released all the same.
-    const adopted = adoptedPagesRef.current.get(id);
+    const adopted = adoptedPagesRef.current.get(id)?.tab;
     const tab = stateRef.current.tabs.find((each) => each.id === id) ?? adopted;
     if (!tab) return undefined;
     releasedTabIdsRef.current.add(id);
@@ -413,8 +418,10 @@ export function useWorkspaceTabs(): WorkspaceTabsStore {
   const adoptTab = useCallback((incoming: AdoptedTab, url: string | null) => {
     releasedTabIdsRef.current.delete(incoming.id);
     if (incoming.kind === "browser") {
+      adoptionsRef.current += 1;
       adoptedPagesRef.current.set(incoming.id, {
-        id: incoming.id, kind: incoming.kind, ordinal: incoming.ordinal, mode: incoming.mode ?? "pinned", content: incoming.content ?? null,
+        tab: { id: incoming.id, kind: incoming.kind, ordinal: incoming.ordinal, mode: incoming.mode ?? "pinned", content: incoming.content ?? null },
+        adoption: adoptionsRef.current,
       });
       publishHeldPages();
     }

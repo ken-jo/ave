@@ -159,6 +159,28 @@ describe("a page handed in and out again before a commit, outside act", () => {
     expect(live(page)).toBe(false);
   });
 
+  it("is not kept live by a side store that adopted and closed it in one tick", async () => {
+    const { side } = await mountStores();
+    const page = "browser:0000beef-3";
+    setWebSurfaceUrl(page, "https://example.com/z");
+    side.adoptTab({ id: page, kind: "browser", ordinal: 8 }, "https://example.com/z");
+    side.closeTab(page);
+    await settle();
+    expect(retired).toEqual([page]);
+    expect(live(page)).toBe(false);
+  });
+
+  it("is not kept live by a side store that adopted it and closed its blank page in one tick", async () => {
+    const { side } = await mountStores();
+    const page = "browser:0000beef-4";
+    setWebSurfaceUrl(page, "https://example.com/w");
+    side.adoptTab({ id: page, kind: "browser", ordinal: 9 }, "https://example.com/w");
+    side.closeContainerTab("browser");
+    await settle();
+    expect(retired).toEqual([page]);
+    expect(live(page)).toBe(false);
+  });
+
   it("is not kept live by the main store that adopted and closed it in one tick", async () => {
     const { main } = await mountStores();
     const page = "browser:0000beef-2";
