@@ -5,6 +5,7 @@ import { build, type Metafile, type OutputFile } from "esbuild";
 import { describe, expect, it } from "vitest";
 import {
   MAIN_BUNDLE_BUDGETS,
+  accountWorstPlatformPinBanner,
   analyzeMainBundleMetafile,
   assertMainBundleBudget,
   createMainBundleBudgets,
@@ -15,6 +16,8 @@ import {
   isSafeMainBundleManifestPath,
 } from "../../scripts/lib/main-bundle-budget.mjs";
 import { MAIN_BUNDLE_EXTERNALS } from "../../scripts/lib/main-bundle-externals.mjs";
+import { macosHolderSweepBundlePinDeclaration } from "../../scripts/lib/macos-holder-sweep-package.mjs";
+import { windowsPathKindBundlePinDeclaration } from "../../scripts/lib/windows-path-kind-package.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -361,6 +364,63 @@ describe("main bundle budget", () => {
       initialBytes: Number.MAX_SAFE_INTEGER,
       totalBytes: Number.MAX_SAFE_INTEGER,
     })).toThrow(/boot entry remains statically reachable/);
+  });
+
+  it("measures every build host as the one with the longest platform pin banner", () => {
+    const linux = analyzeMainBundleMetafile(syntheticMetafile, {
+      entryPoint: "/repo/src/main.ts",
+      requiredAsyncEntryPoint: "/repo/src/boot.ts",
+    });
+    const pin = "0".repeat(64);
+    const banners = [
+      "",
+      `${windowsPathKindBundlePinDeclaration(pin)}\n`,
+      `${macosHolderSweepBundlePinDeclaration(pin)}\n`,
+    ].map((banner) => Buffer.byteLength(banner));
+    const worst = Math.max(...banners);
+    // The same commit on each host: every emitted file carries that host's banner.
+    const accounted = banners.map((banner) => accountWorstPlatformPinBanner({
+      ...linux,
+      entryBytes: linux.entryBytes + banner,
+      initialBytes: linux.initialBytes + (banner * linux.initialFiles),
+      totalBytes: linux.totalBytes + (banner * linux.totalFiles),
+    }, { emittedPinBannerBytes: banner, worstPinBannerBytes: worst }));
+    for (const measurement of accounted) {
+      expect(measurement.entryBytes).toBe(linux.entryBytes + worst);
+      expect(measurement.initialBytes).toBe(linux.initialBytes + (worst * linux.initialFiles));
+      expect(measurement.totalBytes).toBe(linux.totalBytes + (worst * linux.totalFiles));
+      expect(measurement.asyncBytes).toBe(measurement.totalBytes - measurement.initialBytes);
+    }
+    expect(accounted[0].host).toEqual({
+      entryBytes: linux.entryBytes,
+      initialBytes: linux.initialBytes,
+      totalBytes: linux.totalBytes,
+      pinBannerBytesPerFile: 0,
+    });
+    expect(formatMainBundleBudget(accounted[0])).toContain(
+      `initial=${linux.initialBytes + (worst * linux.initialFiles)} `,
+    );
+    expect(formatMainBundleBudget(accounted[0])).toContain(`host-initial=${linux.initialBytes} `);
+    expect(formatMainBundleSummary(accounted[0], MAIN_BUNDLE_BUDGETS)).toContain("Measured as the worst build host");
+    // A Linux pass must not hide a macOS or Windows overrun.
+    expect(() => assertMainBundleBudget(accounted[0], {
+      entryBytes: 1_000,
+      initialBytes: linux.initialBytes + (worst * linux.initialFiles) - 1,
+      totalBytes: 10_000,
+    })).toThrow(/initialBytes .* exceeds/);
+  });
+
+  it("rejects a pin banner longer than the worst host's or not a byte count", () => {
+    const measurement = analyzeMainBundleMetafile(syntheticMetafile, {
+      entryPoint: "/repo/src/main.ts",
+      requiredAsyncEntryPoint: "/repo/src/boot.ts",
+    });
+    expect(() => accountWorstPlatformPinBanner(measurement, { emittedPinBannerBytes: 102, worstPinBannerBytes: 101 }))
+      .toThrow(/exceeds the worst platform pin banner/);
+    expect(() => accountWorstPlatformPinBanner(measurement, { emittedPinBannerBytes: -1, worstPinBannerBytes: 101 }))
+      .toThrow(/emittedPinBannerBytes is not a non-negative integer/);
+    expect(() => accountWorstPlatformPinBanner(measurement, { emittedPinBannerBytes: 0, worstPinBannerBytes: 1.5 }))
+      .toThrow(/worstPinBannerBytes is not a non-negative integer/);
   });
 
   it("reports the measured legacy initial-load reduction", () => {
