@@ -2393,7 +2393,8 @@ export function absentGitMarkerNote(output: string, exitCode: number | null | un
   if (exitCode === 0 || exitCode === null || exitCode === undefined) return undefined;
   const denied = new Set(deniedMarkers.filter(path => /[\\/]\.git$/iu.test(path)).map(path => win32.resolve(path).toLowerCase()));
   for (const match of output.matchAll(/^fatal: error reading '([^'\r\n]+)'\r?$/gmu)) {
-    const marker = win32.resolve(match[1]!);
+    const [, reported = ""] = match;
+    const marker = win32.resolve(reported);
     if (denied.has(marker.toLowerCase()) && !exists(marker)) return t("sandboxPolicy.absentGitMarker");
   }
   return undefined;

@@ -95,7 +95,8 @@ describe("missing deny parents", () => {
     try {
       const info = join(workspace, ".git", "objects", "info");
       mkdirSync(info, { recursive: true });
-      const alternates = [join(info, "alternates"), join(info, "http-alternates")];
+      const planted = join(info, "alternates");
+      const alternates = [planted, join(info, "http-alternates")];
       const rows = { ...policy([]), allowWrite: [workspace], denyWrite: alternates, requiredWriteDenies: alternates };
       const grants = rankAdmittedMxcLists(rows);
       expect(grants.readonly).toEqual(alternates);
@@ -104,11 +105,11 @@ describe("missing deny parents", () => {
       const claim = claimMxcWatchedRows(grants.watched ?? [], { commandId: "alternates-created" });
       claim.start();
       // A runtime that lets the read-only name be created, as a launcher stub.
-      writeFileSync(alternates[0]!, String.raw`C:\Users\alice\objects`);
+      writeFileSync(planted, String.raw`C:\Users\alice\objects`);
       const notice = await claim.release();
       expect(notice).toContain(WATCHED_ROW_VIOLATION);
-      expect(existsSync(alternates[0]!)).toBe(false);
-      expect(listWatchedQuarantine().map(entry => entry.original)).toContain(alternates[0]);
+      expect(existsSync(planted)).toBe(false);
+      expect(listWatchedQuarantine().map(entry => entry.original)).toContain(planted);
     } finally {
       rmSync(workspace, { recursive: true, force: true });
     }

@@ -271,7 +271,7 @@ describe("repository creation on the contained route", () => {
     const result = decide(command, MXC_PLAN);
     expect(result).toMatchObject({ decision: "deny", reasonCode: "contained-host-required" });
     expect(result.reason).toContain('Resend with executionMode: "host"');
-    expect(decidePermission(result.pipelineRequest!).outcome).toBe("deny");
+    expect(result.pipelineRequest && decidePermission(result.pipelineRequest).outcome).toBe("deny");
   });
 
   it.each(cases)("asks once on the host route for %s with a card naming the repository it creates", (command, reason) => {

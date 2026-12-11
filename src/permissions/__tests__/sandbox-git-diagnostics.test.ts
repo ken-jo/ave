@@ -49,7 +49,7 @@ describe("absent repository marker note", () => {
   const project = "C:\\work\\alice\\project";
   const marker = `${project}\\.git`;
   const fatal = "fatal: error reading 'C:/work/alice/project/.git'";
-  const absent = () => false;
+  const absent = (): boolean => false;
 
   it("adds one Ave note when git could not read the absent marker this launch denied", () => {
     const previous = getLocale();
@@ -62,7 +62,7 @@ describe("absent repository marker note", () => {
   });
 
   it.each([
-    ["the marker exists on the host", fatal, 128, [marker], () => true],
+    ["the marker exists on the host", fatal, 128, [marker], (): boolean => true],
     ["the marker was not denied", fatal, 128, [`${project}\\.vscode`], absent],
     ["another marker was unreadable", "fatal: error reading 'C:/work/alice/other/.git'", 128, [marker], absent],
     ["the exit code is unknown", fatal, undefined, [marker], absent],
