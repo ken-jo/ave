@@ -329,3 +329,19 @@ it.each([String.raw`tar -xf a.tar -C ..\x`, String.raw`unzip a.zip -d ..\x`, Str
     expect(result.paths.some(path => path.canonical === join(root, "x") && path.projectEscape)).toBe(true);
   },
 );
+
+// An alias or function defined in the same command, and a dot-sourced cmdlet, reach the same provider paths.
+const INDIRECT_PARENT_WRITES = [
+  "Set-Alias z Remove-Item; z {x}",
+  "Set-Alias z Compress-Archive; z -Path a -DestinationPath {x}",
+  "New-Alias z Remove-Item; z {x}",
+  "function f { Compress-Archive -Path a -DestinationPath $args[0] }; f {x}",
+  ". Remove-Item {x}",
+  ". Compress-Archive -Path a -DestinationPath {x}",
+];
+it.each(INDIRECT_PARENT_WRITES.flatMap(template => ["../x", String.raw`..\x`].map(parent => template.replace("{x}", parent))))(
+  "binds an indirect cmdlet's parent operand outside the project in %s", (command) => {
+    const result = inspectPowerShellPermissionPaths(command, project);
+    expect(result.paths.some(path => path.canonical === join(root, "x") && path.projectEscape)).toBe(true);
+  },
+);

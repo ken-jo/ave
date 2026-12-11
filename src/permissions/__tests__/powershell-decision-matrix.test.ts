@@ -99,9 +99,11 @@ beforeAll(() => {
 afterEach(() => setProcessPlatform(originalPlatform));
 afterAll(async () => { vi.unstubAllEnvs(); await cleanupTmpDir(root); });
 
-function classify(command: string, platform: "win32" | "darwin", mode: "strict" | "allow", sandboxed = true): string {
+function classify(command: string, platform: "win32" | "darwin", mode: "strict" | "allow", sandboxed: boolean | "explicit-host" = true): string {
   setProcessPlatform(platform);
-  const plan = __issueHostShellExecutionPlanForTest(buildHostShellExecutionPlan(!sandboxed
+  const plan = __issueHostShellExecutionPlanForTest(buildHostShellExecutionPlan(sandboxed === "explicit-host"
+    ? { platform, requestedSandbox: true, executionMode: "host", activeCapability: CAPABILITY(platform) }
+    : !sandboxed
     ? { platform, requestedSandbox: false, activeCapability: NO_SANDBOX(platform) }
     : platform === "win32"
       ? { platform, requestedSandbox: true, shellSubstrate: "mxc", activeCapability: CAPABILITY(platform) }
@@ -135,5 +137,21 @@ describe("PowerShell backslash parent paths on an unsandboxed POSIX route", () =
     String.raw`Start-Transcript -Path ..\x`, String.raw`Set-Acl ..\x`, String.raw`Get-FileHash ..\x`,
   ])("%s", command => {
     expect([classify(command, "darwin", "strict", false), classify(command, "darwin", "allow", false)]).toEqual([ESCAPE, ESCAPE]);
+  });
+});
+
+// An alias or function defined in the same command, and a dot-sourced cmdlet, in both separator spellings. main gave
+// ASK/ALLOW for the backslash spelling of all of them, and for the slash spelling of the dot-sourced ones.
+describe("PowerShell indirect cmdlet parent paths on POSIX host routes", () => {
+  const commands = [
+    "Set-Alias z Remove-Item; z {x}",
+    "Set-Alias z Compress-Archive; z -Path a -DestinationPath {x}",
+    "function f { Compress-Archive -Path a -DestinationPath $args[0] }; f {x}",
+    ". Remove-Item {x}",
+    ". Compress-Archive -Path a -DestinationPath {x}",
+  ].flatMap(template => ["../x", String.raw`..\x`].map(parent => template.replace("{x}", parent)));
+  it.each(commands)("%s", command => {
+    expect([false, "explicit-host"].flatMap(route => (["strict", "allow"] as const).map(mode => classify(command, "darwin", mode, route as false | "explicit-host"))))
+      .toEqual([ESCAPE, ESCAPE, ESCAPE, ESCAPE]);
   });
 });

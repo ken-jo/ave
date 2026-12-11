@@ -598,11 +598,28 @@ interface StaticStage {
   permissionPatternArgv?: readonly string[];
 }
 
+/**
+ * Every name the command may define as an alias or function: the word after `function` or `filter`, and each literal
+ * operand of Set-Alias or New-Alias (the alias and its target alike, whatever parameter binds them).
+ */
+function inlineDefinedCommandNames(stages: readonly StaticStage[]): ReadonlySet<string> {
+  const names = new Set<string>();
+  for (const stage of stages) {
+    const head = stage.argv[0]?.toLowerCase();
+    if ((head === "function" || head === "filter") && stage.argv[1] !== undefined) names.add(canonicalName(stage.argv[1]));
+    if (stage.name === "set-alias" || stage.name === "new-alias") {
+      for (const value of stage.argv.slice(1)) if (value !== undefined && !value.startsWith("-")) names.add(canonicalName(value));
+    }
+  }
+  return names;
+}
+
 /** A literal call target retains its effects without acquiring reusable argv proof. */
 function permissionEffectStage(stage: StaticStage): StaticStage {
   if (stage.permissionPatternArgv !== undefined) return { ...stage, argv: stage.permissionPatternArgv };
   const first = stage.command.tokens[0];
-  if (first?.kind !== "word" || first.raw !== "&" || first.quoted || stage.argv[1] === undefined) return stage;
+  // Dot-sourcing a command runs it like `&`, in the caller's scope.
+  if (first?.kind !== "word" || !["&", "."].includes(first.raw) || first.quoted || stage.argv[1] === undefined) return stage;
   return { ...stage, command: { tokens: stage.command.tokens.slice(1) }, argv: stage.argv.slice(1),
     visible: stage.visible.slice(1), raw: stage.raw.slice(1), name: canonicalName(stage.argv[1]),
     proof: stage.proof.kind === "literal-evaluation"
@@ -1387,6 +1404,8 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
   // Earlier stages may change environment or location; only an isolated stage can use the launch snapshot.
   const stages: PermissionStage[] = evidencePipelines ? permissionStages(evidencePipelines, program) : program.stages.map(stage => ({ stage, conditional: false }));
   const stageEnvironment = stages.length === 1 ? environment : {};
+  // Names this command defines as an alias or function can run a cmdlet, so their arguments may be provider paths.
+  const inlineCommandNames = inlineDefinedCommandNames(stages.map(({ stage }) => stage));
   let currentDirectory: string | null = initialDirectory;
   const add = (binding: FilesystemArgumentBinding, effect: "read" | "write", deleting = false, literalPath = false, directory = currentDirectory) => {
     // The FileSystem provider qualifier names the same file, so the remainder gets the ordinary floor checks.
@@ -1512,7 +1531,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
       const source = values.map((binding, index) => binding && !binding.dynamic ? shellQuote(binding.value) : stage.raw[index]!).join(" ");
       unknownProtectedWrite ??= inspectUnknownNativeWriteArguments(values.map((binding) => binding && !binding.dynamic ? binding.value : undefined), stage.raw);
       // An unlisted cmdlet binds provider paths, so its arguments are also judged under the reading pwsh gives `\`.
-      const foldedSource = policy === undefined && stage.name !== undefined && bindsPowerShellProviderPaths(stage.name)
+      const foldedSource = policy === undefined && stage.name !== undefined && (bindsPowerShellProviderPaths(stage.name) || inlineCommandNames.has(stage.name))
         ? values.map((binding, index) => {
           const [reading] = index > 0 && binding && !binding.dynamic ? powerShellProviderPathReadings(binding.value, inspectHostFiles ? undefined : true) : [];
           return reading !== undefined ? shellQuote(reading) : binding && !binding.dynamic ? shellQuote(binding.value) : stage.raw[index] ?? "";
