@@ -650,9 +650,17 @@ describe("shell-path-policy", () => {
   });
 
   // star(1) spells its output directory `C=dir` as well as `-C dir`.
-  it.each(["star -x -f a.tar C=../x", "star -x -f a.tar C=/etc"])("checks star's C= output directory: %s", (command) => {
+  it.each(["star -x -f a.tar C=../x", "star -x -f a.tar C=../../etc"])("checks star's C= output directory: %s", (command) => {
     withRoot((root) => {
       expect(validateShellCommandPathPolicy(command, root, root, [])).toContain("Sandbox:");
+    });
+  });
+
+  // `/etc` is outside the project on POSIX; on Windows it is root-relative, so its drive is unresolved and still refused.
+  it("refuses star's absolute C= output directory", () => {
+    withRoot((root) => {
+      expect(validateShellCommandPathPolicy("star -x -f a.tar C=/etc", root, root, []))
+        .toContain(process.platform === "win32" ? "filesystem namespace is unresolved: C=/etc" : "Sandbox:");
     });
   });
 
