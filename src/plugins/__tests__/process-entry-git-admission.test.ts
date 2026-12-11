@@ -277,7 +277,7 @@ function createAdmissionFixture(name: string, zip: Buffer) {
     await mkdir(marketplaces, { recursive: true });
     const registry = await SourceRegistry.open({ root: marketplaces, policy, official: UNREACHABLE_OFFICIAL });
     await registry.add({ id: "acme", origin, url: server.url(REPO_NAME), auth: { kind: "none" } });
-    const syncer = new SourceSyncer({ registry, gate, runner: git.runner, root: marketplaces, now: () => new Date(AT), retainedCommits: async () => new Set(), folders: nodeFolders() });
+    const syncer = new SourceSyncer({ registry, gate, runner: git.runner, root: marketplaces, now: () => new Date(AT), contentInventoryEstablished: () => false, retainedCommits: async () => new Set(), folders: nodeFolders() });
     await phase(`client-sync:${origin}`, async () => {
       expect(await syncer.sync("acme")).toMatchObject({ status: "ok" });
     });

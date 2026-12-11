@@ -87,7 +87,7 @@ export async function folderService(options: {
   const marketplaces = join(options.root, "marketplaces");
   const now = options.now ?? (() => new Date("2026-10-02T00:00:00.000Z"));
   const registry = await SourceRegistry.open({ root: marketplaces, policy, now, platform: options.folders.platform });
-  const syncer = new SourceSyncer({ registry, gate, runner: git, root: marketplaces, now, retainedCommits: options.retainedCommits ?? (async () => new Set()), folders: options.folders });
+  const syncer = new SourceSyncer({ registry, gate, runner: git, root: marketplaces, now, retainedCommits: options.retainedCommits ?? (async () => new Set()), contentInventoryEstablished: () => false, folders: options.folders });
   const plugins: StagedPluginArtifact[] = [];
   const content: StagedContent[] = [];
   const installed = new Map<string, InstalledFixturePlugin>();

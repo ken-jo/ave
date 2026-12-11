@@ -25,7 +25,7 @@ import { MarketplaceService } from "../../marketplace/app/service.js";
 import { AppliedDefaults } from "../../marketplace/boot-installs/applied.js";
 import { DEFAULT_INSTALLS } from "../../marketplace/boot-installs/default-installs.js";
 import { loadInstallationId } from "../../marketplace/catalog/installation-id.js";
-import { contentLedgerOrigins, HOST_PACKAGE_RECORDS } from "../../marketplace/content/ledger.js";
+import { contentInventoryEstablished, contentLedgerOrigins, HOST_PACKAGE_RECORDS } from "../../marketplace/content/ledger.js";
 import { isSettingsContentKey } from "../../shared/marketplace-content-key.js";
 import { MarketplaceError, scrubMarketplaceErrorDetail, scrubMarketplaceStrings } from "../../marketplace/errors.js";
 import { MarketplaceGit } from "../../marketplace/git/marketplace-git.js";
@@ -353,6 +353,7 @@ async function createGitMarketplaceService(
     runner: git.commands,
     root,
     retainedCommits,
+    contentInventoryEstablished: () => contentInventoryEstablished(join(packagesRoot, "ledger.json")),
     onCatalogChanged: events.onCatalogChanged,
     folders,
   });

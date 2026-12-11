@@ -243,7 +243,7 @@ describe("resolveMcpPackage", () => {
     const marketplaces = mkdtempSync(join(root, "m-"));
     const registry = await SourceRegistry.open({ root: marketplaces, policy, official: UNREACHABLE_OFFICIAL });
     await registry.add({ id: "acme", origin: "custom", url: server.url(name), auth: { kind: "none" } });
-    const syncer = new SourceSyncer({ registry, gate, runner, root: marketplaces, now: () => new Date(AT), retainedCommits: async () => new Set(), folders: nodeFolders() });
+    const syncer = new SourceSyncer({ registry, gate, runner, root: marketplaces, now: () => new Date(AT), contentInventoryEstablished: () => false, retainedCommits: async () => new Set(), folders: nodeFolders() });
     expect(await syncer.sync("acme")).toMatchObject({ status: "ok" });
     const snapshot = (await syncer.readSnapshot("acme"))!;
     expect(snapshot.diagnostics).toEqual([]);

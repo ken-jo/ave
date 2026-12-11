@@ -213,7 +213,7 @@ describe("MarketplaceService", () => {
       runner,
       root: marketplaces,
       now: () => now,
-      retainedCommits: async () => {
+      contentInventoryEstablished: () => false, retainedCommits: async () => {
         await takeHold("prune");
         return new Set();
       },
