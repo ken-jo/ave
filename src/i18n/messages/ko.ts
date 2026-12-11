@@ -6865,6 +6865,8 @@ export const ko: Record<MessageCatalogKey, string> = {
   "toolApprovalDialog.sandboxPartial": "⚠ OS 격리 부분적 — 일부 제한만 적용됩니다",
   "toolApprovalDialog.sandboxFsOnly": "ℹ 파일시스템만 격리 — 네트워크 접근은 제한되지 않습니다",
   "toolApprovalDialog.sandboxNone": "⚠ 이 작업은 따로 격리되지 않고 내 계정 권한으로 바로 실행됩니다",
+  "toolApprovalDialog.sandboxNoneNeutral": "⚠ Ave가 이 작업을 따로 격리하지 않습니다",
+  "toolApprovalDialog.sandboxUnverified": "⚠ 격리 여부를 확인하지 못했습니다",
   "toolApprovalDialog.sandboxActive": "OS 격리 활성",
   "toolApprovalDialog.sandboxNetworkOnly": "⚠ OS 격리 부분적 — 격리 항목: [net:{net} fs:{fs} proc:{proc}]",
   "toolApprovalDialog.rowSandbox": "보안 격리",

@@ -6863,6 +6863,8 @@ export const en = {
   "toolApprovalDialog.sandboxPartial": "⚠ OS isolation partial — only some restrictions apply",
   "toolApprovalDialog.sandboxFsOnly": "ℹ Filesystem-only isolation — network access is not restricted",
   "toolApprovalDialog.sandboxNone": "⚠ This is not isolated: it runs directly with your account's permissions",
+  "toolApprovalDialog.sandboxNoneNeutral": "⚠ Ave does not isolate this action",
+  "toolApprovalDialog.sandboxUnverified": "⚠ Isolation could not be confirmed",
   "toolApprovalDialog.sandboxActive": "OS isolation active",
   "toolApprovalDialog.sandboxNetworkOnly": "⚠ Partial OS isolation — confined dimensions: [net:{net} fs:{fs} proc:{proc}]",
   "toolApprovalDialog.rowSandbox": "Security isolation",

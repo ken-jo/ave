@@ -1716,8 +1716,11 @@ function approvalSandboxSummary(request: ApprovalRequest): ReviewBasisRow | null
     value = t("toolApprovalDialog.sandboxPartial");
   } else if (cap?.kind === "fs-only") {
     value = t("toolApprovalDialog.sandboxFsOnly");
-  } else if (cap?.kind === "none" || cap?.confidence === "assumed") {
-    value = t("toolApprovalDialog.sandboxNone");
+  } else if (cap?.kind === "none") {
+    // "Runs with your account" holds for a local host process; an MCP server may run on another machine.
+    value = t(request.source === "mcp" ? "toolApprovalDialog.sandboxNoneNeutral" : "toolApprovalDialog.sandboxNone");
+  } else if (cap?.confidence === "assumed") {
+    value = t("toolApprovalDialog.sandboxUnverified");
   } else if (cap?.kind === "disposable-container") {
     value = t("commandRoute.disposableGuest");
   } else if (
