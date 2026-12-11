@@ -286,6 +286,19 @@ describe("repository creation on the contained route", () => {
     }
   });
 
+  const unresolvedOrNested = ["git init $d", "git -C $d init", "cmd /c git init", "powershell -Command 'git init'",
+    "Invoke-Expression 'git init'", "bash -c 'git init'", "cmd /c 'git clone https://example.test/repository.git'"];
+
+  it.each(unresolvedOrNested)("refuses %s before any card", command => {
+    const result = decide(command, MXC_PLAN);
+    expect(result).toMatchObject({ decision: "deny", reasonCode: "contained-host-required" });
+    expect(result.pipelineRequest && decidePermission(result.pipelineRequest).outcome).toBe("deny");
+  });
+
+  it.each(unresolvedOrNested)("keeps one card on the host route for %s", command => {
+    expect(decide(command, HOST_PLAN)).toMatchObject({ decision: "ask", forceModal: true });
+  });
+
   it("keeps other contained git commands off the host requirement", () => {
     for (const command of ["git status", "git init --help", "git clone --help"]) {
       expect(decide(command, MXC_PLAN).reasonCode).not.toBe("contained-host-required");

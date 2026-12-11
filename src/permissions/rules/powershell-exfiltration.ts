@@ -1427,7 +1427,8 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
   if (fallback && (parsed.syntax.readable ?? []).length === 0) {
     return { paths: fallback.paths, unproven: true, credentialStore: null,
       ...(fallback.unknownProtectedWrite ? { unknownProtectedWrite: fallback.unknownProtectedWrite } : {}),
-      ...(fallback.unproven?.kind === "analysis-limit" ? { evidenceLimitExceeded: true as const } : {}) };
+      ...(fallback.unproven?.kind === "analysis-limit" ? { evidenceLimitExceeded: true as const } : {}),
+      ...(fallback.createsRepository ? { createsRepository: true as const } : {}) };
   }
   if (fallback) paths.push(...fallback.paths);
   // Evidence-only redirection lexing never creates a reusable argv or read-only proof.
@@ -1443,7 +1444,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
   let credentialStore: string | null = null;
   let unknownProtectedWrite: string | undefined = fallback?.unknownProtectedWrite;
   let evidenceLimitExceeded = fallback?.unproven?.kind === "analysis-limit";
-  let createsRepository = false;
+  let createsRepository = fallback?.createsRepository === true;
   // Earlier stages may change environment or location; only an isolated stage can use the launch snapshot.
   const stages: PermissionStage[] = evidencePipelines ? permissionStages(evidencePipelines, program) : program.stages.map(stage => ({ stage, conditional: false }));
   const stageEnvironment = stages.length === 1 ? environment : {};
@@ -1552,12 +1553,14 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
         credentialStore ??= nested.credentialStore;
         unknownProtectedWrite ??= nested.unknownProtectedWrite;
         evidenceLimitExceeded ||= nested.evidenceLimitExceeded === true;
+        createsRepository ||= nested.createsRepository === true;
       } else {
         const nested = inspectPosixShellPermissionPaths(body.text, currentDirectory ?? (inspectHostFiles ? cwd : ""), shellFacts(currentDirectory, stageEnvironment), undefined, childBudget, inspectPowerShellPermissionPaths);
         paths.push(...nested.paths);
         unproven ||= nested.unproven !== null;
         unknownProtectedWrite ??= nested.unknownProtectedWrite;
         evidenceLimitExceeded ||= nested.unproven?.kind === "analysis-limit";
+        createsRepository ||= nested.createsRepository === true;
       }
     }
     const policy = stage.name === undefined ? undefined : POWERSHELL_COMMAND_POLICIES[stage.name];
@@ -1587,6 +1590,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
         unproven ||= native.unproven !== null;
         evidenceLimitExceeded ||= native.unproven?.kind === "analysis-limit";
         unknownProtectedWrite ??= native.unknownProtectedWrite;
+        createsRepository ||= native.createsRepository === true;
       }
       if (currentDirectory === null) unknownProtectedWrite ??= inspectUnknownNativeWriteLocation(values.map((binding) => binding && !binding.dynamic ? binding.value : undefined), stage.raw);
       continue;

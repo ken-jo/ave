@@ -1607,6 +1607,7 @@ export function inspectImplicitGitWriteTargets(
   const separator = args.indexOf("--");
   const options = separator < 0 ? args : args.slice(0, separator);
   if (options.includes("--help") || options.includes("-h")) return undefined;
+  if (verb === "init" || verb === "clone") inspectionOptions.onRepositoryCreation?.(verb);
   if (verb === "config") {
     const operands: Array<string | undefined> = [];
     for (let cursor = 0; cursor < args.length; cursor++) {
@@ -1643,7 +1644,6 @@ export function inspectImplicitGitWriteTargets(
     return query ? undefined : "The command mutates protected repository configuration.";
   }
   if (verb === "clone") {
-    inspectionOptions.onRepositoryCreation?.("clone");
     const operands: string[] = [];
     for (let cursor = 0; cursor < args.length; cursor++) {
       const arg = args[cursor];
@@ -1720,7 +1720,6 @@ export function inspectImplicitGitWriteTargets(
     }
     const base = gitDirectory === undefined ? bare ? destination : joinPath(destination, ".git") : resolveDirectory(gitDirectory, directory);
     checkPath(joinPath(base, "hooks"), "implicit repository hooks write", directory, "write");
-    inspectionOptions.onRepositoryCreation?.("init");
     return `Creates a git repository (.git) at ${destination}`;
   }
   const base = gitDirectory === undefined ? joinPath(directory, ".git") : resolveDirectory(gitDirectory, directory);
