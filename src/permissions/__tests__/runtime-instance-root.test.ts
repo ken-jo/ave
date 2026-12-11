@@ -8,8 +8,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 
+import { MxcRuntimeRootError } from "../mxc-runtime-floor.js";
 import {
-  claimStaleInstanceRoots, createInstanceRoot, MxcRuntimeRootError, posixInstanceRootPlatform, removeExitedInstanceRoots,
+  claimStaleInstanceRoots, createInstanceRoot, posixInstanceRootPlatform, removeExitedInstanceRoots,
   type HeldInstanceLock, type InstanceLockAdapter, type InstanceRootPlatform,
 } from "../runtime-instance-root.js";
 

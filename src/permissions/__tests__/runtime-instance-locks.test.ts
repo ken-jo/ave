@@ -11,7 +11,8 @@ import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { flockInstanceLocks, sqliteInstanceLocks } from "../runtime-instance-locks.js";
-import { MxcRuntimeRootUnsupportedFilesystemError, type InstanceLockAdapter } from "../runtime-instance-root.js";
+import { MxcRuntimeRootUnsupportedFilesystemError } from "../mxc-runtime-floor.js";
+import type { InstanceLockAdapter } from "../runtime-instance-root.js";
 
 const uid = process.getuid?.() ?? -1;
 const sqlite = createRequire(import.meta.url).resolve("better-sqlite3");

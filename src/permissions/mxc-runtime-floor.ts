@@ -8,7 +8,36 @@ import { homedir } from "node:os";
 import { posix as posixPath, win32 as winPath } from "node:path";
 import { isPackagedElectronProcess } from "../boot/dev-flags.js";
 import { AVE_HOME_ISOLATION_GUARD_ACTIVE } from "../shared/ave-home-test-guard.js";
-import { MxcRuntimeRootError } from "./runtime-instance-root.js";
+
+/** No owned, private, non-link runtime root outside the Ave home could be established. The start is refused: nothing a
+ * container needs is ever placed under the Ave home instead. */
+export class MxcRuntimeRootError extends Error {
+  readonly code: string = "mxc-runtime-root-unavailable";
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "MxcRuntimeRootError";
+  }
+}
+
+/** The cache directory's filesystem cannot hold the lock a runtime root needs. A restart does not change that. */
+export class MxcRuntimeRootUnsupportedFilesystemError extends MxcRuntimeRootError {
+  override readonly code = "mxc-runtime-root-unsupported-filesystem";
+  constructor(message = "The cache directory's filesystem does not support file locks, so no container runtime root can be held there", options?: ErrorOptions) {
+    super(message, options);
+    this.name = "MxcRuntimeRootUnsupportedFilesystemError";
+  }
+}
+
+/** On Linux this process's root was removed while Ave ran (a cache cleaner, a person emptying the cache folder). It is
+ * not created again: a bubblewrap holder already running would read the new directory, because removing the folder
+ * detached its mask. Ave refuses until it restarts (owner decision 2026-12-11, "거부 유지 + 재시작 안내"). */
+export class MxcRuntimeRootRemovedError extends MxcRuntimeRootError {
+  override readonly code = "mxc-runtime-root-removed";
+  constructor(options?: ErrorOptions) {
+    super("Container runtime root was removed while Ave ran; restart Ave to run isolated commands again", options);
+    this.name = "MxcRuntimeRootRemovedError";
+  }
+}
 
 /** The electron-builder `appId` (package.json `build.appId`), which names the app's per-user directories. */
 export const AVE_APP_ID = "ai.agent-connector.ave";

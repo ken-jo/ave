@@ -15,7 +15,8 @@ import { createRequire } from "node:module";
 import { constants as osConstants } from "node:os";
 import { posix as posixPath } from "node:path";
 import type Database from "better-sqlite3";
-import { MxcRuntimeRootUnsupportedFilesystemError, type HeldInstanceLock, type InstanceLockAdapter } from "./runtime-instance-root.js";
+import { MxcRuntimeRootUnsupportedFilesystemError } from "./mxc-runtime-floor.js";
+import type { HeldInstanceLock, InstanceLockAdapter } from "./runtime-instance-root.js";
 
 interface FileIdentity { readonly dev: number; readonly ino: number }
 

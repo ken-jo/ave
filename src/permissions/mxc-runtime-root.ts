@@ -14,8 +14,7 @@ import { aveHome } from "../shared/ave-home.js";
 import { AVE_HOME_ISOLATION_GUARD_ACTIVE } from "../shared/ave-home-test-guard.js";
 import { MxcProcessContractError } from "./mxc-extension-errors.js";
 import {
-  claimStaleInstanceRoots, createInstanceRoot, MxcRuntimeRootError, MxcRuntimeRootRemovedError, MxcRuntimeRootUnsupportedFilesystemError,
-  posixInstanceRootPlatform,
+  claimStaleInstanceRoots, createInstanceRoot, posixInstanceRootPlatform,
   removeExitedInstanceRoots, removeTreeWithoutFollowingLinks, RUNTIME_ROOT_REPLACED, type HeldInstanceRoot, type InstanceRootPlatform,
 } from "./runtime-instance-root.js";
 import { flockInstanceLocks, sqliteInstanceLocks } from "./runtime-instance-locks.js";
@@ -30,9 +29,10 @@ export {
   AVE_APP_ID, canonicalWhereItExists, mxcCacheHome, mxcRuntimeRootFloorPath,
 } from "./mxc-runtime-floor.js";
 import {
-  AVE_APP_ID, canonicalWhereItExists, currentCacheHome, isWindowsDrivePath, mxcCacheHome, mxcRuntimeRootFloorPath, rootUnder,
+  AVE_APP_ID, canonicalWhereItExists, currentCacheHome, isWindowsDrivePath, mxcCacheHome, mxcRuntimeRootFloorPath, MxcRuntimeRootError,
+  MxcRuntimeRootRemovedError, MxcRuntimeRootUnsupportedFilesystemError, rootUnder,
 } from "./mxc-runtime-floor.js";
-export { MxcRuntimeRootError, MxcRuntimeRootRemovedError, MxcRuntimeRootUnsupportedFilesystemError } from "./runtime-instance-root.js";
+export { MxcRuntimeRootError, MxcRuntimeRootRemovedError, MxcRuntimeRootUnsupportedFilesystemError } from "./mxc-runtime-floor.js";
 
 /** What the selector reads from the host. Production uses `currentMxcRuntimeHost()`; a test replaces single fields. */
 export interface MxcRuntimeHost {
