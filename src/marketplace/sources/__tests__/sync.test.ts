@@ -27,7 +27,7 @@ import type { PolicyLoad } from "../policy.js";
 import { SourceRegistry } from "../registry.js";
 import { SourceSyncer, shouldSyncSource, type SyncResult } from "../sync.js";
 import { retainedCommitsFrom } from "../retained.js";
-import { contentLedgerOrigins } from "../../content/ledger.js";
+import { contentInventoryEstablished, contentLedgerOrigins } from "../../content/ledger.js";
 import { sourceStatus } from "../../app/views.js";
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 import { gitFixtureEnv } from "../../../__tests__/support/git-fixture-env.mjs";
@@ -149,7 +149,7 @@ describe("SourceSyncer", () => {
     return { repo, name };
   }
 
-  async function setup(options: { policy?: PolicyLoad; official?: OfficialMarketplace; retained?: string[]; runner?: typeof fixtureGit } = {}) {
+  async function setup(options: { policy?: PolicyLoad; official?: OfficialMarketplace; retained?: string[]; runner?: typeof fixtureGit; established?: boolean } = {}) {
     const policy = policySource(options.policy ?? policyWith({}));
     const registry = await SourceRegistry.open({ root, policy, ...(options.official ? { official: options.official } : {}) });
     const changed: string[] = [];
@@ -160,7 +160,7 @@ describe("SourceSyncer", () => {
       runner: options.runner ?? fixtureGit,
       root,
       now: () => new Date(AT),
-      retainedCommits: async () => new Set(options.retained ?? []),
+      contentInventoryEstablished: () => options.established ?? false, retainedCommits: async () => new Set(options.retained ?? []),
       onCatalogChanged: (id) => changed.push(id),
     });
     return { registry, syncer, changed };
@@ -272,6 +272,73 @@ describe("SourceSyncer", () => {
     await syncer.resetLocalData("acme");
     expect(await registry.readState("acme")).toMatchObject({ pinnedCommit, publishing: OTHER_COMMIT });
     expect(snapshotFiles("acme")).toContain(`${OTHER_COMMIT}.json`);
+  });
+
+  describe("an interrupted publication beside an established content inventory", () => {
+    const orphan = (commit: string) => writeFileSync(join(root, "acme", "snapshots", `${commit}.json`), "{}\n");
+    const writeState = (state: Record<string, unknown>) => writeFileSync(join(root, "acme", "state.json"), `${JSON.stringify(state)}\n`);
+
+    async function moved(options: { retainInterrupted?: boolean }) {
+      const { repo, name } = fixture();
+      const interrupted = repo.commit({ "marketplace.json": index("acme", []) }, "first");
+      const next = repo.commit({ "marketplace.json": index("acme", [{ kind: "skill", name: "alpha", path: "skills/alpha" }]), "skills/alpha/ave-package.json": skill("alpha") }, "second");
+      const context = await setup({ retained: options.retainInterrupted ? [interrupted] : [], established: true });
+      await context.registry.add({ id: "acme", origin: "custom", url: server.url(name), auth: { kind: "none" } });
+      mkdirSync(join(root, "acme", "snapshots"), { recursive: true });
+      writeState({ pinnedCommit: null, enabled: true, publishing: interrupted });
+      orphan(interrupted);
+      return { ...context, interrupted, next };
+    }
+
+    it("recovers after the remote moves to another commit, removing the unclaimed snapshot", async () => {
+      const { registry, syncer, interrupted, next } = await moved({});
+      expect(await syncer.sync("acme")).toEqual({ status: "ok", pinnedCommit: next, changed: true });
+      expect(await registry.readState("acme")).toEqual({ pinnedCommit: next, enabled: true, lastSync: { at: AT, result: "ok" } });
+      expect(snapshotFiles("acme")).toEqual([`${next}.json`]);
+      expect(snapshotFiles("acme")).not.toContain(`${interrupted}.json`);
+    });
+
+    // An install retains the interrupted commit (for example after a rewrite away and back), so its claim accounts for the
+    // file: the name is dropped and the snapshot stays, instead of blocking every later sync.
+    it("drops the name of a snapshot an install retains and keeps the file", async () => {
+      const { registry, syncer, interrupted, next } = await moved({ retainInterrupted: true });
+      expect(await syncer.sync("acme")).toEqual({ status: "ok", pinnedCommit: next, changed: true });
+      expect(await registry.readState("acme")).not.toHaveProperty("publishing");
+      expect(snapshotFiles("acme")).toEqual([`${interrupted}.json`, `${next}.json`].sort());
+    });
+
+    it("drops the name of the previous pin's snapshot on a sync that reuses the pin, keeping the file", async () => {
+      const { repo, name } = fixture();
+      const previous = repo.commit({ "marketplace.json": index("acme", []) }, "first");
+      const { registry, syncer } = await setup({ established: true });
+      await registry.add({ id: "acme", origin: "custom", url: server.url(name), auth: { kind: "none" } });
+      await syncer.sync("acme");
+      const pinned = repo.commit({ "marketplace.json": index("acme", [{ kind: "skill", name: "alpha", path: "skills/alpha" }]), "skills/alpha/ave-package.json": skill("alpha") }, "second");
+      await syncer.sync("acme");
+      writeState({ pinnedCommit: pinned, previousPin: previous, enabled: true, publishing: previous });
+
+      expect(await syncer.sync("acme")).toEqual({ status: "ok", pinnedCommit: pinned, changed: false });
+      expect(await registry.readState("acme")).toEqual({ pinnedCommit: pinned, previousPin: previous, enabled: true, lastSync: { at: AT, result: "ok" } });
+      expect(snapshotFiles("acme")).toEqual([`${previous}.json`, `${pinned}.json`].sort());
+    });
+
+    it("removes an unclaimed snapshot on a sync that reuses the pin", async () => {
+      const { registry, syncer } = await emptySourceEstablished();
+      const { pinnedCommit } = await syncer.sync("acme");
+      writeState({ pinnedCommit, enabled: true, publishing: OTHER_COMMIT });
+      orphan(OTHER_COMMIT);
+      expect(await syncer.sync("acme")).toEqual({ status: "ok", pinnedCommit, changed: false });
+      expect(await registry.readState("acme")).not.toHaveProperty("publishing");
+      expect(snapshotFiles("acme")).toEqual([`${pinnedCommit}.json`]);
+    });
+
+    async function emptySourceEstablished() {
+      const { repo, name } = fixture();
+      repo.commit({ "marketplace.json": index("acme", []) }, "first");
+      const context = await setup({ established: true });
+      await context.registry.add({ id: "acme", origin: "custom", url: server.url(name), auth: { kind: "none" } });
+      return context;
+    }
   });
 
   it("re-proves ancestry from a fresh fetch when the local repository is lost", async () => {
@@ -830,7 +897,7 @@ describe("SourceSyncer", () => {
       runner: git.runner,
       root,
       now: () => new Date(AT),
-      retainedCommits: async () => new Set(),
+      contentInventoryEstablished: () => false, retainedCommits: async () => new Set(),
       onCatalogChanged: () => undefined,
     });
 
@@ -1146,7 +1213,7 @@ describe("SourceSyncer", () => {
         runner: fixtureGit,
         root: marketplaces,
         now: () => new Date(AT),
-        retainedCommits: retainedCommitsFrom([contentLedgerOrigins(ledger, undefined, "retained")]),
+        contentInventoryEstablished: () => contentInventoryEstablished(ledger), retainedCommits: retainedCommitsFrom([contentLedgerOrigins(ledger, undefined, "retained")]),
       });
       const source = (id: string) => join(marketplaces, id);
       const writeState = (id: string, state: Record<string, unknown>) => {
@@ -1207,24 +1274,24 @@ describe("SourceSyncer", () => {
       expect(context.snapshots("acme")).toContain(`${orphaned}.json`);
     });
 
-    // The syncer names one publication at a time. When the remote moves on before an interrupted publication was pinned, its
-    // snapshot is discarded before the new name replaces it, so it never lingers unnamed beside the new pin.
-    it("recovers an interrupted publication after the remote moves to another commit", async () => {
+    // Beside an unestablished inventory the retained set cannot vouch for the named snapshot, so it is never removed: a
+    // remote that moved on is refused until the same commit is synced again (see "recovers ... on a re-sync of that commit").
+    it("keeps refusing an interrupted publication after the remote moves on, keeping its snapshot and name", async () => {
       const { repo, name } = fixture();
       const interrupted = repo.commit({ "marketplace.json": index("acme", []) }, "first");
-      const moved = repo.commit({ "marketplace.json": index("acme", [{ kind: "skill", name: "alpha", path: "skills/alpha" }]), "skills/alpha/ave-package.json": skill("alpha") }, "second");
+      repo.commit({ "marketplace.json": index("acme", [{ kind: "skill", name: "alpha", path: "skills/alpha" }]), "skills/alpha/ave-package.json": skill("alpha") }, "second");
       const context = await homeSetup();
       home = context.home;
       await context.registry.add({ id: "acme", origin: "custom", url: server.url(name), auth: { kind: "none" } });
       context.writeState("acme", { pinnedCommit: null, enabled: true, publishing: interrupted });
       context.orphan("acme", interrupted);
 
-      expect(await context.syncer.sync("acme")).toEqual({ status: "ok", pinnedCommit: moved, changed: true });
-      expect(await context.registry.readState("acme")).toEqual({ pinnedCommit: moved, enabled: true, lastSync: { at: AT, result: "ok" } });
-      expect(context.snapshots("acme")).toEqual([`${moved}.json`]);
+      await expect(context.syncer.sync("acme")).rejects.toThrow("Content provenance unavailable");
+      expect(await context.registry.readState("acme")).toMatchObject({ pinnedCommit: null, publishing: interrupted });
+      expect(context.snapshots("acme")).toEqual([`${interrupted}.json`]);
     });
 
-    it("settles an interrupted publication when the remote returns to the pin", async () => {
+    it("holds an interrupted publication beside an unestablished inventory when the remote returns to the pin", async () => {
       const { repo, name } = fixture();
       const pinned = repo.commit({ "marketplace.json": index("acme", []) }, "first");
       const context = await homeSetup();
@@ -1235,8 +1302,9 @@ describe("SourceSyncer", () => {
       context.orphan("acme", OTHER_COMMIT);
 
       expect(await context.syncer.sync("acme")).toEqual({ status: "ok", pinnedCommit: pinned, changed: false });
-      expect(await context.registry.readState("acme")).toEqual({ pinnedCommit: pinned, enabled: true, lastSync: { at: AT, result: "ok" } });
-      expect(context.snapshots("acme")).toEqual([`${pinned}.json`]);
+      // Unestablished: the name keeps accounting for the snapshot it cannot prove unclaimed.
+      expect(await context.registry.readState("acme")).toEqual({ pinnedCommit: pinned, enabled: true, publishing: OTHER_COMMIT, lastSync: { at: AT, result: "ok" } });
+      expect(context.snapshots("acme")).toEqual([`${OTHER_COMMIT}.json`, `${pinned}.json`].sort());
     });
 
     it("drops the publication name when writing its snapshot fails", async () => {
@@ -1250,6 +1318,23 @@ describe("SourceSyncer", () => {
 
       await expect(context.syncer.sync("acme")).rejects.toThrow("disk full");
       expect(await context.registry.readState("acme")).not.toHaveProperty("publishing");
+      expect(await context.syncer.sync("acme")).toEqual({ status: "ok", pinnedCommit: commit, changed: true });
+    });
+
+    it("keeps the publication name when a failed write left its snapshot behind", async () => {
+      const { repo, name } = fixture();
+      const commit = repo.commit({ "marketplace.json": index("acme", []) }, "first");
+      const context = await homeSetup();
+      home = context.home;
+      await context.registry.add({ id: "acme", origin: "custom", url: server.url(name), auth: { kind: "none" } });
+      vi.spyOn(context.syncer as unknown as { publishSnapshot: () => Promise<void> }, "publishSnapshot").mockImplementationOnce(async () => {
+        mkdirSync(join(context.home, "marketplaces", "acme", "snapshots"), { recursive: true });
+        context.orphan("acme", commit);
+        throw new Error("interrupted after the bytes landed");
+      });
+
+      await expect(context.syncer.sync("acme")).rejects.toThrow("interrupted after the bytes landed");
+      expect(await context.registry.readState("acme")).toMatchObject({ pinnedCommit: null, publishing: commit });
       expect(await context.syncer.sync("acme")).toEqual({ status: "ok", pinnedCommit: commit, changed: true });
     });
   });
@@ -1321,7 +1406,7 @@ describe("SourceSyncer and source auth", () => {
       runner: git.runner,
       root,
       now: () => new Date(AT),
-      retainedCommits: async () => new Set(),
+      contentInventoryEstablished: () => false, retainedCommits: async () => new Set(),
       onCatalogChanged: () => undefined,
     });
     return { registry, syncer };

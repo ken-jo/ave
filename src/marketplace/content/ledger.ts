@@ -1642,6 +1642,12 @@ export function agentPluginDataUnreachable(path: string, storageName: string, se
     && !proof.entries.some(({ kind, name }) => kind === "agent-plugin" && agentPluginStorageName(name) === storageName);
 }
 
+/** Only an established, complete inventory lets the retained set vouch that an unpinned source snapshot is no install's history. */
+export function contentInventoryEstablished(ledgerPath: string): boolean {
+  const proof = proveContentAbsence(ledgerPath, { purpose: "inventory" });
+  return proof.complete && !proof.missing && !proof.synthesized;
+}
+
 export function sourceHasNoRetainedContent(ledgerPath: string, sourceId: string): boolean {
   const proof = proveContentAbsence(ledgerPath, { purpose: "prune" });
   return proof.complete && !proof.missing && !proof.synthesized

@@ -156,7 +156,7 @@ describe("plugin artifact ladder (design §6.2)", () => {
       runner,
       root: marketplaces,
       now: () => new Date(AT),
-      retainedCommits: async () => new Set(),
+      contentInventoryEstablished: () => false, retainedCommits: async () => new Set(),
     });
     return { gate, syncer };
   }

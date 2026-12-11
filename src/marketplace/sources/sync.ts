@@ -32,6 +32,8 @@ export interface SourceSyncOptions {
   now?: () => Date;
   /** Never prune commits still referenced by installed origins. */
   retainedCommits: (sourceId: string) => Promise<ReadonlySet<string>>;
+  /** Whether the content ledger is an established inventory, so the retained set can vouch for an unpinned snapshot. */
+  contentInventoryEstablished: () => boolean;
   onCatalogChanged?: (sourceId: string) => void;
   /** All folder access uses the supplied filesystem fence and package ceilings. */
   folders: { fs: FolderFs; platform: NodeJS.Platform; limits: ExportLimits };
@@ -221,12 +223,12 @@ export class SourceSyncer {
     const revision = built.snapshot.commit;
     const identity = folderIdentityState(tree.root);
     const reusable = revision === pin && (await this.hasReusableSnapshot(source.id, revision, built.snapshot));
-    if (reusable) await this.discardStalePublication(source.id, revision);
+    const held = reusable ? await this.settleOnPin(source.id, revision) : {};
     const retained = reusable ? new Set<string>() : await this.prepareSnapshotPublication(source.id, revision);
     if (!reusable) await this.publishNamedSnapshot(source.id, built.snapshot);
     await this.options.registry.updateState(source.id, (current) => {
       const { publishing: _published, ...pinned } = current;
-      if (reusable) return { ...pinned, pinnedCommit: revision, folder: identity, lastSync: { at: this.now(), result: "ok" } };
+      if (reusable) return { ...pinned, ...held, pinnedCommit: revision, folder: identity, lastSync: { at: this.now(), result: "ok" } };
       const { previousPin: _replaced, ...rest } = pinned;
       return { ...rest, pinnedCommit: revision, ...previousPinRecord(revision, pin, retained), folder: identity, lastSync: { at: this.now(), result: "ok" } };
     });
@@ -244,7 +246,9 @@ export class SourceSyncer {
    * snapshot of any other revision is still refused. Recording the pin clears the name.
    */
   private async prepareSnapshotPublication(id: string, revision: string): Promise<ReadonlySet<string>> {
-    await this.discardStalePublication(id, revision);
+    if (await this.settleStalePublication(id, revision) === "held") {
+      throw new Error("Content provenance unavailable: an interrupted source publication cannot be proven unclaimed");
+    }
     await this.options.registry.updateState(id, (current) => {
       const { publishing: _replaced, ...rest } = current;
       return current.pinnedCommit === revision ? rest : { ...rest, publishing: revision };
@@ -253,26 +257,40 @@ export class SourceSyncer {
   }
 
   /**
-   * The state names one publication at a time. Before a name for another revision replaces it (or a sync settles on the
-   * pin), remove the named snapshot while the name still accounts for it, so it never lingers unnamed. Only a snapshot that
-   * is neither the pin nor the previous pin and that no install retains is removed; otherwise the sync fails and the name
-   * stays.
+   * The state names one publication at a time. Before a name for another revision replaces it, or a sync settles on the
+   * pin, settle the named snapshot while the name still accounts for it:
+   * - absent: nothing to account for;
+   * - claimed (the pin, the previous pin, or retained by an install): the claim accounts for the file, which stays;
+   * - otherwise it is removed, but only beside an established content inventory, where the retained set can vouch that no
+   *   install depends on it. Beside an unestablished one the snapshot may be history nothing else records, so it is "held":
+   *   the file and its name stay.
    */
-  private async discardStalePublication(id: string, revision: string): Promise<void> {
+  private async settleStalePublication(id: string, revision: string): Promise<"none" | "settled" | "held"> {
     const state = await this.options.registry.readState(id);
     const stale = state.publishing;
-    if (stale === undefined || stale === revision || stale === state.previousPin) return;
+    if (stale === undefined || stale === revision) return "none";
     const path = this.snapshotPath(id, stale);
-    if (!existsSync(path)) return;
-    const unclaimed = async () => {
+    if (!existsSync(path)) return "settled";
+    const claimed = async (current: SourceState) => current.pinnedCommit === stale || current.previousPin === stale
+      || (await this.options.retainedCommits(id)).has(stale);
+    if (await claimed(state)) return "settled";
+    if (!this.options.contentInventoryEstablished()) return "held";
+    const proof = await proveRemoval({ kind: "tree", path }, async () => {
       const current = await readSourceState(this.options.root, id);
-      return current.publishing === stale && current.pinnedCommit !== stale && current.previousPin !== stale
-        && !(await this.options.retainedCommits(id)).has(stale);
-    };
-    const proof = await unclaimed() ? await proveRemoval({ kind: "tree", path }, unclaimed) : null;
-    if (!proof) throw new Error(`Source snapshot ${stale} of an interrupted publication is retained`);
+      return current.publishing === stale && !(await claimed(current)) && this.options.contentInventoryEstablished();
+    });
+    if (!proof) return "held";
     await removeContent(proof);
     forgetAveHomeInputSync(path);
+    return "settled";
+  }
+
+  /** Settle a stale name on a sync that reuses the pin; a held name stays with its snapshot. */
+  private async settleOnPin(id: string, pin: string): Promise<Pick<SourceState, "publishing">> {
+    const outcome = await this.settleStalePublication(id, pin);
+    if (outcome !== "held") return {};
+    const { publishing } = await this.options.registry.readState(id);
+    return publishing === undefined ? {} : { publishing };
   }
 
   /** A name with no snapshot behind it accounts for nothing, so a failed write drops it; bytes that did land keep their name. */
@@ -373,10 +391,10 @@ export class SourceSyncer {
 
     if (candidate === pin) {
       if (await this.hasReusableSnapshot(id, pin)) {
-        await this.discardStalePublication(id, pin);
+        const held = await this.settleOnPin(id, pin);
         await this.options.registry.updateState(id, (current) => {
           const { pendingRewrite: _cleared, publishing: _settled, ...rest } = current;
-          return { ...rest, lastSync: { at: this.now(), result: "ok" } };
+          return { ...rest, ...held, lastSync: { at: this.now(), result: "ok" } };
         });
         return { status: "ok", pinnedCommit: pin, changed: false };
       }
