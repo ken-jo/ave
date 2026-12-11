@@ -345,3 +345,11 @@ it.each(INDIRECT_PARENT_WRITES.flatMap(template => ["../x", String.raw`..\x`].ma
     expect(result.paths.some(path => path.canonical === join(root, "x") && path.projectEscape)).toBe(true);
   },
 );
+
+// A program the table binds by parameter is not a cmdlet, so `-d` and `-v` are its own options, not -Debug or -Verbose.
+it.each(["unzip a.zip -d ../x", String.raw`unzip a.zip -d ..\x`, "unzip a.zip -d ../x -v", "tar -xf a.tar -v -C ../x", "7z x a.7z -v ../x"])(
+  "keeps every operand of the archive program in %s", (command) => {
+    const result = inspectPowerShellPermissionPaths(command, project);
+    expect(result.paths.some(path => path.canonical === join(root, "x") && path.projectEscape)).toBe(true);
+  },
+);

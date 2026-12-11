@@ -8,6 +8,7 @@ import { literalShellBodies, literalShellFlow, recordLiteralShellFlow, type Lite
 import {
   bindsPowerShellProviderPaths,
   canonicalPowerShellName,
+  hasPowerShellCmdletShape,
   POWERSHELL_COMMAND_POLICIES,
   POWERSHELL_ANALYSIS_LIMITS,
   PowerShellAnalysisContext,
@@ -862,7 +863,10 @@ function filesystemArgumentBindings(stage: StaticStage, environment: Readonly<Re
     name: specification.replace(/[?*]$/, "").toLowerCase(),
     switch: specification.endsWith("?"),
   }));
-  const parameters = policy === undefined ? declared
+  // Common parameters belong to cmdlets. A program the table binds by parameter (tar, unzip, 7z) keeps `-d` and `-v`
+  // as its own options, which name or precede its operands.
+  const cmdlet = policy !== undefined && stage.name !== undefined && hasPowerShellCmdletShape(stage.name);
+  const parameters = !cmdlet ? declared
     : [...declared, ...COMMON_PARAMETERS.filter((common) => !declared.some((parameter) => parameter.name === common.name))];
   const named = new Map<string, FilesystemArgumentBinding[]>();
   const positional: FilesystemArgumentBinding[] = [];
@@ -879,7 +883,7 @@ function filesystemArgumentBindings(stage: StaticStage, environment: Readonly<Re
       continue;
     }
     const spelling = option.slice(1).split(":", 1)[0]!;
-    const alias = policy === undefined ? undefined : COMMON_PARAMETER_ALIASES.get(spelling);
+    const alias = !cmdlet ? undefined : COMMON_PARAMETER_ALIASES.get(spelling);
     const exact = parameters.find((parameter) => parameter.name === (alias ?? spelling));
     const aliasesRecurse = stage.name === "get-childitem" && spelling === "s";
     const matches = exact ? [exact] : aliasesRecurse ? parameters.filter((parameter) => parameter.name === "recurse")

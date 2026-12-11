@@ -358,6 +358,11 @@ export function canonicalPowerShellName(text: string): string {
 // Verb-Noun is the shape of every cmdlet and advanced function name.
 const CMDLET_SHAPE = /^[a-z]+-[a-z][a-z0-9]*$/i;
 
+/** Whether a canonical command name has cmdlet shape; the table's archive programs (tar, unzip, 7z) do not. */
+export function hasPowerShellCmdletShape(name: string): boolean {
+  return CMDLET_SHAPE.test(name);
+}
+
 /**
  * Whether a command binds its path arguments through a PowerShell provider, which reads `\` as a separator on every
  * host. A command the table lists as a native program receives its arguments as spelled. The table also binds some
@@ -368,7 +373,7 @@ const CMDLET_SHAPE = /^[a-z]+-[a-z][a-z0-9]*$/i;
 export function bindsPowerShellProviderPaths(name: string): boolean {
   const canonical = canonicalPowerShellName(name.trim());
   const policy = POWERSHELL_COMMAND_POLICIES[canonical];
-  return policy !== undefined ? policy.native === undefined : CMDLET_SHAPE.test(canonical);
+  return policy !== undefined ? policy.native === undefined : hasPowerShellCmdletShape(canonical);
 }
 
 export const POWERSHELL_ANALYSIS_LIMITS = Object.freeze({ inputChars: 8_000, depth: 16, expressionDepth: 24 });

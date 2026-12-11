@@ -155,3 +155,11 @@ describe("PowerShell indirect cmdlet parent paths on POSIX host routes", () => {
       .toEqual([ESCAPE, ESCAPE, ESCAPE, ESCAPE]);
   });
 });
+
+// The common-parameter grammar belongs to cmdlets; on an archive program it read `-d` as -Debug and dropped the target.
+describe("PowerShell archive program options on POSIX host routes", () => {
+  it.each(["unzip a.zip -d ../x", String.raw`unzip a.zip -d ..\x`])("%s", command => {
+    expect([false, "explicit-host"].flatMap(route => (["strict", "allow"] as const).map(mode => classify(command, "darwin", mode, route as false | "explicit-host"))))
+      .toEqual([ESCAPE, ESCAPE, ESCAPE, ESCAPE]);
+  });
+});
