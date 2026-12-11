@@ -8,6 +8,7 @@ import {
   approvalAnswererAuditToken,
   consumeHostApprovedOneShotExecutionBinding,
   approvalReasonFields,
+  approvalTargetAbsence,
   IPC_APPROVAL_SETTLED,
   isHostApprovalCancelledDecision,
   isHostApprovalRejectedDecision,
@@ -120,6 +121,12 @@ function makeAuditingGate(): {
 }
 
 describe("ApprovalGate", () => {
+  // The new-file fact never opens a share or device namespace before the person answers.
+  it.each(["\\\\server\\share\\new.txt", "//server/share/new.txt", "\\\\?\\UNC\\server\\share\\new.txt"])(
+    "reports no new-file fact for the Windows share or device spelling %s", (filePath) => {
+      expect(approvalTargetAbsence("write_file", "builtin", { filePath }, "C:\\work", "win32")).toEqual({});
+    });
+
   // A secret-read fact on a file card stays when the other-principal floor is the stage that asked.
   it("keeps a file card's secret pattern under the other-principal floor", () => {
     expect(approvalReasonFields(

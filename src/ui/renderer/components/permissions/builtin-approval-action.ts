@@ -120,7 +120,8 @@ export function builtinApprovalAction(request: ApprovalRequest, t: TranslateFn):
   }
   const fallback = t(descriptor.context);
   const scope = request.approvalMemory?.kind === "key" ? request.approvalMemory.scope : undefined;
-  let title = t(descriptor.title);
+  // The host says when a whole-file write lands where no file is yet; "change this file" would describe the wrong action.
+  let title = request.toolName === "write_file" && request.targetAbsent === true ? t("toolApprovalDialog.fileCreateTitle") : t(descriptor.title);
   let primary = descriptor.fields.map(field => fieldText(args, field)).filter(Boolean).join(" · ") || fallback;
   if (descriptor.kind === "path") {
     const path = request.target?.filePath ?? request.outOfAllowedDir?.candidatePath;

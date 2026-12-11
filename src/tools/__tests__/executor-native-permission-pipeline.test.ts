@@ -821,6 +821,19 @@ describe("native invocation permission evidence", () => {
     expect(requests[0]).toMatchObject({ forceExplicit: true, reasonCode: "other-principal" });
   });
 
+  // "새 파일을 만들어도 될까요?" needs the host's word that the file is not there yet; the renderer cannot look.
+  it.each([[false, "notes.txt"], [true, "existing.txt"]])("tells the card whether a write_file target exists (exists=%s)", async (exists, name) => {
+    const path = join(project, name);
+    if (exists) await writeFile(path, "old");
+    const [result] = await executor().executeAll([{ id: randomUUID(), name: "write_file", input: { path, content: "x" } }], {
+      sessionId, executionCwd: project,
+      permissionContext: { trustOrigin: "file-content", additionalDirectories: [], otherPrincipal: true },
+    });
+    expect(result.is_error).toBe(true);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.targetAbsent).toBe(exists ? undefined : true);
+  });
+
   it("sends no real target for a write whose spelling is its location", async () => {
     const path = join(project, "plain.txt");
     const [result] = await run(executor(), "write_file", { path, content: "changed" });

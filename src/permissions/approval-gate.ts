@@ -71,6 +71,8 @@ import {
 import { isCurrentIssuedHostShellExecutionPlan } from "./host-shell-execution-plan-issuance.js";
 import type { FloorSessionGrant } from "./permission-manager.js";
 
+import { lstatSync } from "node:fs";
+import { isWindowsNetworkOrDevicePath } from "../shared/windows-path-spelling.js";
 import { resolve as pathResolve } from "node:path";
 import { caseFoldForMatch, foldCanonicalPathSeparators } from "./sensitive-paths.js";
 import { isEgressGrantScope, type EgressGrantNetwork, type EgressGrantScope } from "../shared/egress-grant-scopes.js";
@@ -182,6 +184,25 @@ export function approvalRequestTarget(
   return targetFilePath ? { filePath: targetFilePath } : undefined;
 }
 
+/**
+ * Whether a built-in `write_file` card writes a file that does not exist yet. Display only (the card's title): nothing
+ * decides on it, and the file may appear before the answer. Only "no such file" counts as absent; any other outcome of the
+ * check leaves the card with its "change this file" wording.
+ */
+export function approvalTargetAbsence(
+  toolName: string, source: string, target: ApprovalRequestTarget | undefined, cwd: string, platform: NodeJS.Platform = process.platform,
+): Pick<ApprovalRequest, "targetAbsent"> {
+  if (source !== "builtin" || toolName !== "write_file" || target?.filePath === undefined) return {};
+  // A share or device spelling reaches a card for its policy decision; looking it up would open that namespace before the answer.
+  if (isWindowsNetworkOrDevicePath(target.filePath, platform)) return {};
+  try {
+    lstatSync(pathResolve(cwd, target.filePath));
+    return {};
+  } catch (error) {
+    return error instanceof Error && "code" in error && error.code === "ENOENT" ? { targetAbsent: true } : {};
+  }
+}
+
 export interface PendingApprovalSummary {
   toolName: string;
   target: string;
@@ -206,6 +227,8 @@ export interface ApprovalRequest {
   reasonCode?: string;
   // Display-only evidence that the shell analysis budget ran out.
   shellAnalysisLimited?: true;
+  // Display fact: a built-in write_file target was not there when the card was built, so the card asks to create a file, not change one.
+  targetAbsent?: true;
   userOwnedSurface?: UserOwnedSurface;
   userOwnedSurfaceReviewFallback?: true;
   // Display-only projection of the host terminal's current-turn provenance; never an approval capability.

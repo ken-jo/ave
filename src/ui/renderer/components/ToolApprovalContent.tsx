@@ -60,7 +60,7 @@ import {
 import { displayHostPath, displayUrl, hasHiddenCharacters, revealHiddenCharacters } from "../../../shared/display-safe-text.js";
 import { isRecord } from "../../../shared/is-record.js";
 import { approvalActionSummary } from "../../../shared/approval-action-summary.js";
-import { ApprovalEditDiff } from "./permissions/ApprovalEditDiff.js";
+import { ApprovalEditDiff, ApprovalWritePreview } from "./permissions/ApprovalEditDiff.js";
 import { approvalAction } from "./permissions/approval-action.js";
 import { TEST_IDS } from "../../../shared/test-ids.js";
 import type { RiskLevel, ToolCategory } from "../../../shared/permission-review-status.js";
@@ -120,14 +120,15 @@ function isBoilerplateApprovalReason(value: string): boolean {
 
 /** The host's reason for asking, worded from its code. A protected entry is a list name (`.git`) or one of two host namespaces. */
 function approvalAskReason(
-  request: Pick<ApprovalRequest, "reasonCode" | "reasonDetail" | "target">,
+  request: Pick<ApprovalRequest, "reasonCode" | "reasonDetail" | "target" | "targetAbsent">,
   translate: typeof t,
 ): string | null {
   switch (request.reasonCode) {
     // The floor covers a link that leads out and an operand that walks out with parent segments; only the first has a second location.
     case "project-escape": return translate(request.target?.canonicalPath ? "toolApprovalDialog.reasonProjectEscape" : "toolApprovalDialog.reasonProjectEscapeOperand");
     case "secret-read": return translate("toolApprovalDialog.reasonSecretRead");
-    case "file-write": return translate("toolApprovalDialog.reasonFileWrite");
+    // A write where no file is yet creates one; "change" would contradict the card title.
+    case "file-write": return translate(request.targetAbsent === true ? "toolApprovalDialog.reasonFileCreate" : "toolApprovalDialog.reasonFileWrite");
     case "shell-analysis-limit": return translate("toolApprovalDialog.reasonShellAnalysisLimit");
     case "other-principal": return translate("toolApprovalDialog.reasonOtherPrincipal");
     case "protected-path": {
@@ -1236,6 +1237,7 @@ export function ToolApprovalContent({
 
             {/* An edit is approved by reading it, so the change sits on the card, not inside the collapsed input. */}
             <ApprovalEditDiff request={request} />
+            <ApprovalWritePreview request={request} />
 
             <details
               className="group min-w-0 overflow-hidden rounded-lg bg-muted/(--opacity-light) shadow-(--depth-hairline)"

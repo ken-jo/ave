@@ -124,6 +124,31 @@ describe("approval card default view in plain words", () => {
     expect(detailsText()).toContain("https://ko.wikipedia.org/wiki/세종?action=render");
   });
 
+  it("asks to create a new file and previews what it will hold", () => {
+    renderCard({
+      id: "plain-new-file", category: "tool", kind: "tool", toolName: "write_file", toolCategory: "write", source: "builtin",
+      trustOrigin: "llm-tool-arg", args: { path: "/tmp/project/report.md", content: `# 분기 보고\n${"매출 요약 줄\n".repeat(40)}끝-마커` },
+      reason: "User confirmation required", reasonCode: "file-write", createdAt: 0, requireExplicit: false, targetAbsent: true,
+    } as ApprovalRequest);
+    const shown = defaultViewText();
+    expect(shown).toContain("새 파일을 만들어도 될까요?");
+    expect(shown).not.toContain("수정해도");
+    expect(screen.getByTestId("approval-ask-reason")).toHaveTextContent("이 파일을 만들려면 승인이 필요합니다.");
+    const preview = screen.getByTestId("approval-content-preview");
+    expect(preview).toHaveTextContent("# 분기 보고");
+    expect(preview.textContent).not.toContain("끝-마커");
+  });
+
+  it("keeps the change wording for a file that already exists", () => {
+    renderCard({
+      id: "plain-overwrite", category: "tool", kind: "tool", toolName: "write_file", toolCategory: "write", source: "builtin",
+      trustOrigin: "llm-tool-arg", args: { path: "/tmp/project/report.md", content: "new" },
+      reason: "User confirmation required", createdAt: 0, requireExplicit: false,
+    } as ApprovalRequest);
+    expect(defaultViewText()).toContain("이 파일을 수정해도 될까요?");
+    expect(screen.getByTestId("approval-content-preview")).toHaveTextContent("new");
+  });
+
   // The usability run showed "이 프로젝트: /private/tmp/w1/cx5/ptmeasure/scratch-project": the active project's real path, a detail.
   it("names the project a shell rule is saved for by its folder and keeps the path in the details", () => {
     const root = "/private/tmp/w1/cx5/ptmeasure/scratch-project";
