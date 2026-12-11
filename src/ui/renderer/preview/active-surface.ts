@@ -82,6 +82,29 @@ export function surfaceUsedAt(tabId: string, now: number = Date.now()): number {
   return now;
 }
 
+const usedListeners = new Set<() => void>();
+let usedRevision = 0;
+
+/** An agent began acting in a terminal or page (an agent-driven browser action, an agent command in a terminal): it counts as
+ * used now, so a surface the user opened and an agent then works in rises in the list as a shown one does. */
+export function noteAgentUsedSurface(tabId: string, now: number = Date.now()): void {
+  usedAt.set(tabId, now);
+  usedRevision += 1;
+  for (const listener of [...usedListeners]) listener();
+}
+
+function subscribeSurfaceUsed(listener: () => void): () => void {
+  usedListeners.add(listener);
+  return () => {
+    usedListeners.delete(listener);
+  };
+}
+
+/** Re-render on each `noteAgentUsedSurface`; the times themselves are read with `surfaceUsedAt`. */
+export function useSurfaceUsedRevision(): number {
+  return useSyncExternalStore(subscribeSurfaceUsed, () => usedRevision);
+}
+
 /** The recorded time, if any, without recording one: what the layout saves. */
 export function knownSurfaceUsedAt(tabId: string): number | undefined {
   return usedAt.get(tabId);

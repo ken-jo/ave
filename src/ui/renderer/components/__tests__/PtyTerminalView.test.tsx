@@ -21,6 +21,7 @@ import { terminalClipboardAction } from "../terminal-keys.js";
 import { ThemeProvider, useTheme } from "../../theme/ThemeProvider.js";
 import { DEFAULT_APPEARANCE } from "../../../../shared/appearance-settings.js";
 import { requireScheme } from "../../theme/schemes/index.js";
+import { knownSurfaceUsedAt, restoreSurfaceUsedAt } from "../../preview/active-surface.js";
 
 /** The app renders every terminal under its root TooltipProvider; the terminal's header chip needs one. */
 const render = (ui: ReactElement) => renderUnwrapped(ui, { wrapper: ({ children }) => <ThemeProvider initialAppearance={DEFAULT_APPEARANCE}><TooltipProvider>{children}</TooltipProvider></ThemeProvider> });
@@ -603,6 +604,26 @@ describe("PtyTerminalView host control strip", () => {
     // Another incarnation's announcement does not change this view.
     act(() => announce!({ ...session, terminalSessionId: "other", control: { mode: "agent", generation: 9, agentInput: "supported", command: "rm -rf x" } }));
     expect(screen.queryByTestId("terminal-agent-control")).toBeNull();
+  });
+
+  it("counts an agent taking the terminal as use for the sidebar's recency, once per hand-over", async () => {
+    const { api } = makeMockAveApi();
+    const terminal = terminalApi();
+    let announce: ((event: TerminalControlEvent) => void) | undefined;
+    terminal.onControl.mockImplementation((handler: (event: TerminalControlEvent) => void) => { announce = handler; return () => { announce = undefined; }; });
+    render(<PtyTerminalView api={{ ...api, terminal } as never} location="pane:a" tabId="terminal:22" tabLabel="Terminal 22" />);
+    await waitFor(() => expect(terminal.control).toHaveBeenCalledWith(expect.objectContaining({ tabId: "terminal:22" }), "get"));
+    const session = terminalSessionFixture("terminal:22", "manual");
+    const now = vi.spyOn(Date, "now");
+    try {
+      restoreSurfaceUsedAt([{ tabId: "terminal:22", usedAt: 1 }]);
+      now.mockReturnValue(5_000);
+      act(() => announce?.({ ...session, control: { mode: "agent", generation: 1, agentInput: "supported", command: "ls" } }));
+      expect(knownSurfaceUsedAt("terminal:22")).toBe(5_000);
+      now.mockReturnValue(6_000);
+      act(() => announce?.({ ...session, control: { mode: "agent", generation: 1, agentInput: "supported", command: "ls", typed: true } }));
+      expect(knownSurfaceUsedAt("terminal:22")).toBe(5_000);
+    } finally { now.mockRestore(); }
   });
 
   it("keeps the side panel terminal private and without agent controls, even after a take-over moved it there", async () => {

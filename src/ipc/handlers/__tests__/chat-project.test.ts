@@ -773,6 +773,33 @@ describe("authoritative sidebar projection", () => {
     expect(kept.sidebar?.hiddenRoots).toEqual({ "/default": (paged.sidebar?.hiddenRoots["/default"] ?? 0) - 2 });
   });
 
+  // Owner decision 2026-12-11: a page or terminal a conversation created is listed under it, not as a root of its own.
+  it("lists a created surface with its conversation, outside the page, and keeps the user's surfaces as roots", async () => {
+    const { deps, stop } = fixture();
+    stop();
+    const at = "2026-11-10T00:00:00.000Z";
+    const userPage = { id: "user-page", projectRoot: "/default", modifiedAt: at };
+    const sidebar = { rootLimit: 2, expandedParentIds: [], defaultProjectRoot: "/default", surfaces: [userPage] };
+    const baseline = await handleChatSessions(deps, { families: ["main", "subagent"], limit: 100, sidebar });
+    const created = { ...sidebar, surfaces: [
+      userPage,
+      { id: "newest-page", projectRoot: "/default", modifiedAt: at, creator: { sessionId: newest.id } },
+      { id: "root-page", projectRoot: "/default", modifiedAt: at, creator: { sessionId: root.id } },
+      // The sub-agent is not listed while its branch is closed: its page goes under the parent.
+      { id: "sub-page", projectRoot: "/default", modifiedAt: at, creator: { sessionId: child.id, directParentSessionId: root.id } },
+      { id: "orphan-page", projectRoot: "/default", modifiedAt: "2020-01-01T00:00:00.000Z", creator: { sessionId: "cccccccc-1111-4111-8111-111111111111" } },
+    ] };
+    const result = await handleChatSessions(deps, { families: ["main", "subagent"], limit: 100, sidebar: created });
+    expect(result.sidebar?.rows.map((row) => row.id)).toEqual([newest.id]);
+    expect(result.sidebar?.visibleSurfaceIds).toEqual(["user-page", "newest-page"]);
+    // The created pages take no place; the one whose creator is gone is a root again and counts.
+    expect(result.sidebar?.hiddenRoots).toEqual({ "/default": (baseline.sidebar?.hiddenRoots["/default"] ?? 0) + 1 });
+    // A page on screen keeps the conversation it sits under, as a kept sub-agent keeps its parent.
+    const kept = await handleChatSessions(deps, { families: ["main", "subagent"], limit: 100, sidebar: { ...created, keptSurfaceIds: ["sub-page"] } });
+    expect(kept.sidebar?.rows.map((row) => row.id)).toContain(root.id);
+    expect(kept.sidebar?.visibleSurfaceIds).toEqual(expect.arrayContaining(["root-page", "sub-page"]));
+  });
+
   describe("a kept conversation older than the listed page", () => {
     const older = { families: ["main", "subagent"], limit: 2 };
     const sidebar = { rootLimit: 1, expandedParentIds: [] };
@@ -896,6 +923,26 @@ describe("authoritative sidebar projection", () => {
     expect(unbound.sidebar?.rows.some((row) => row.id === side.id)).toBe(false);
     const oversizedMembership = await handleChatSessions(deps, { ...options, sidebar: { ...sidebar, rootLimit: 100, surfaces: [{ ...surface, boundSessionIds: [...Array.from({ length: 100 }, () => "invalid"), side.id] }] } });
     expect(oversizedMembership.sidebar?.rows.some((row) => row.id === side.id)).toBe(false);
+  });
+
+  it("keeps a page its own pane chat created as a root, never under that chat", async () => {
+    const side = { ...root, paneTabId: "pane" };
+    const deps = {
+      conversationLoop: { getSessionId: () => "elsewhere" },
+      memoryManager: { sessions: { listSessionsPage: () => [newest], getSessionListEntry: () => null } },
+      sideChatMemoryManager: { sessions: { listSessionsPage: () => [side], getSessionListEntry: (id: string) => id === side.id ? side : null } },
+      getSubAgentRunner: () => ({
+        listSubAgentSessions: () => [], listSubAgentSessionParents: () => [], getSessionListEntry: () => null,
+        getSessionActivitySnapshot: () => ({ sequence: 1, sessions: [] }),
+      }),
+    } as unknown as IpcDeps;
+    const surface = { id: "pane", modifiedAt: root.modifiedAt.toISOString(), boundSessionIds: [side.id], creator: { sessionId: side.id } };
+    const options = { families: ["main", "subagent", "side-chat"], limit: 100 };
+    const paged = await handleChatSessions(deps, { ...options, sidebar: { rootLimit: 1, expandedParentIds: [], surfaces: [surface] } });
+    expect(paged.sidebar?.hiddenRoots).toEqual({ "": 1 });
+    const all = await handleChatSessions(deps, { ...options, sidebar: { rootLimit: 2, expandedParentIds: [], surfaces: [surface] } });
+    expect(all.sidebar?.visibleSurfaceIds).toEqual(["pane"]);
+    expect(all.sidebar?.rows.map((row) => row.id)).toEqual(expect.arrayContaining([newest.id, side.id]));
   });
 
   it("removes a deleted parent while keeping its surviving running child reachable", async () => {

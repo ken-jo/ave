@@ -484,7 +484,11 @@ describe("Sidebar stacked sections", () => {
       act(() => noteWebSurfaceFavicon("browser:project", BROWSER_FAVICON_DATA_URL));
       const project = getByTestId("sidebar-project-group-projects-example");
       const general = getByTestId("sidebar-project-group-ws");
-      await waitFor(() => expect(project.contains(getByTestId("sidebar-surface-browser:project"))).toBe(true));
+      // The pages project-chat's agents created sit under it, a sub-agent's under it too when the sub-agent is not listed.
+      await waitFor(() => expect(getByTestId("sidebar-row-session-project-chat")).toHaveAttribute("aria-expanded", "false"));
+      fireEvent.click(getByTestId("sidebar-session-toggle-project-chat"));
+      expect(project.contains(getByTestId("sidebar-surface-browser:project"))).toBe(true);
+      expect(getByTestId("sidebar-surface-tree-browser:child")).toHaveAttribute("aria-level", "3");
       expect(project.contains(getByTestId("sidebar-session-project-chat"))).toBe(true);
       expect(project.contains(getByTestId("sidebar-surface-terminal:project"))).toBe(true);
       expect(project.contains(getByTestId("sidebar-surface-browser:child"))).toBe(true);
@@ -3054,5 +3058,107 @@ describe("Sidebar session list motion (Motion row 7)", () => {
         restore();
       }
     });
+  });
+});
+
+// Owner decision 2026-12-11 ("대화 아래 중첩"): project → conversation → its sub-agents and the pages and terminals it created.
+describe("Sidebar surfaces under the conversation that created them", () => {
+  const ROOT = "C:\\Users\\example\\workspace\\ave-project\\ave";
+  const PROJECT: ProjectIdentity = { projectRoot: ROOT, projectName: "ave", isDefault: true };
+  const inProject = { projectSelection: { kind: "root" as const, root: ROOT }, selectedProject: PROJECT };
+  const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+  const rows = (container: HTMLElement) => [...container.querySelectorAll<HTMLElement>('[role="tree"] [role="treeitem"]')];
+  const keyOf = (row: Element) => row.getAttribute("data-tree-key");
+  const page = (tabId: string): MainSurface => ({ tabId, kind: "browser", ordinal: 1, url: `https://${tabId.replace(":", "-")}.example/`, projectRoot: ROOT });
+  const owned = (rendererTabId: string, owner: { sessionId: string; directParentSessionId?: string }) => ({
+    tabId: `host-${rendererTabId}`, rendererTabId, url: "https://x.example/", title: rendererTabId, mode: "human" as const,
+    owner, lease: null, generation: 1, kind: "embedded" as const, openerTabId: null,
+  });
+  const withControl = (tabs: BrowserTabControlState["tabs"]) => {
+    const state: BrowserTabControlState = { revision: 1, tabs };
+    const browserTabs = {
+      getState: async () => state, onControl: () => () => {}, onTabOp: () => () => {},
+      getSessionBindings: async () => ({ revision: 1, nativeBrowserTabIds: [], bindings: [] }), onSessionBindingsChanged: () => () => {},
+    } as unknown as NonNullable<AveApi["browserTabs"]>;
+    const unregister = registerBrowserTabHost({ browserTabs } as unknown as AveApi, { sessionId: () => null, hasTab: () => false, selectTab: vi.fn(), closeTab: vi.fn() });
+    return { browserTabs, unregister };
+  };
+  const a = sessionRow({ id: "conv-a", title: "A", modifiedAt: ago(10) });
+  const b = sessionRow({ id: "conv-b", title: "B", modifiedAt: ago(20) });
+  const sub = sessionRow({ id: "conv-sub", title: "Sub", modifiedAt: ago(15), family: "subagent", sessionKind: "subagent", originSessionId: "conv-b" });
+  const scenario = () => withControl([
+    owned("browser:a1", { sessionId: "conv-a" }), owned("browser:a2", { sessionId: "conv-a" }),
+    owned("browser:sub", { sessionId: "conv-sub", directParentSessionId: "conv-b" }),
+  ]);
+  const surfaces = [page("browser:a1"), page("browser:a2"), page("browser:sub"), page("browser:user")];
+
+  it("nests the agent's pages under their conversation and a sub-agent's under the sub-agent, and keeps the user's at the root", async () => {
+    const control = scenario();
+    const view = renderSidebar({ ...inProject, sessions: [a, b, sub], mainSurfaces: surfaces, currentSessionId: "elsewhere" }, { browserTabs: control.browserTabs });
+    try {
+      await waitFor(() => expect(view.queryByTestId("sidebar-surface-tree-browser:a1")).toBeNull());
+      expect(rows(view.container).map(keyOf)).toEqual(["surface:browser:user", "session:conv-a", "session:conv-b"]);
+      expect(view.getByTestId("sidebar-row-session-conv-a")).toHaveAttribute("aria-expanded", "false");
+      fireEvent.click(view.getByTestId("sidebar-session-toggle-conv-a"));
+      fireEvent.click(view.getByTestId("sidebar-session-toggle-conv-b"));
+      fireEvent.click(view.getByTestId("sidebar-session-toggle-conv-sub"));
+      expect(rows(view.container).map((row) => [keyOf(row), row.getAttribute("aria-level")])).toEqual([
+        ["surface:browser:user", "1"],
+        ["session:conv-a", "1"], ["surface:browser:a1", "2"], ["surface:browser:a2", "2"],
+        ["session:conv-b", "1"], ["session:conv-sub", "2"], ["surface:browser:sub", "3"],
+      ]);
+    } finally { act(() => control.unregister()); view.restore(); }
+  });
+
+  it("counts only the root rows toward the recent five", async () => {
+    const control = withControl(Array.from({ length: 6 }, (_, index) => owned(`browser:many${index}`, { sessionId: "conv-a" })));
+    const others = [1, 2, 3, 4].map((index) => sessionRow({ id: `conv-${index}`, title: `S${index}`, modifiedAt: ago(index) }));
+    const view = renderSidebar({ ...inProject, sessions: [...others, a], currentSessionId: "conv-a",
+      mainSurfaces: Array.from({ length: 6 }, (_, index) => page(`browser:many${index}`)) }, { browserTabs: control.browserTabs });
+    try {
+      await waitFor(() => expect(view.getByTestId("sidebar-row-session-conv-a")).toHaveAttribute("aria-expanded", "true"));
+      expect(rows(view.container).filter((row) => row.getAttribute("aria-level") === "1")).toHaveLength(5);
+      expect(rows(view.container).filter((row) => row.getAttribute("aria-level") === "2")).toHaveLength(6);
+      expect(view.queryByTestId("sidebar-tree-more-project")).toBeNull();
+    } finally { act(() => control.unregister()); view.restore(); }
+  });
+
+  it("opens the branches down to a page the window shows", async () => {
+    const control = scenario();
+    const view = renderSidebar({ ...inProject, sessions: [a, b, sub], mainSurfaces: surfaces, currentSessionId: "elsewhere",
+      isSurfaceVisible: (tabId) => tabId === "browser:sub" }, { browserTabs: control.browserTabs });
+    try {
+      await waitFor(() => expect(view.getByTestId("sidebar-surface-tree-browser:sub")).toHaveAttribute("aria-level", "3"));
+      expect(view.getByTestId("sidebar-row-session-conv-b")).toHaveAttribute("aria-expanded", "true");
+      expect(view.getByTestId("sidebar-row-session-conv-sub")).toHaveAttribute("aria-expanded", "true");
+      expect(view.getByTestId("sidebar-row-session-conv-a")).toHaveAttribute("aria-expanded", "false");
+    } finally { act(() => control.unregister()); view.restore(); }
+  });
+
+  it("says each row's place among its siblings, as VS Code's tree does", async () => {
+    const control = scenario();
+    const view = renderSidebar({ ...inProject, sessions: [a, b, sub], mainSurfaces: surfaces, currentSessionId: "conv-a" }, { browserTabs: control.browserTabs });
+    try {
+      await waitFor(() => expect(view.getByTestId("sidebar-surface-tree-browser:a2")).toBeTruthy());
+      expect(rows(view.container).map((row) => [keyOf(row), row.getAttribute("aria-posinset"), row.getAttribute("aria-setsize")])).toEqual([
+        ["surface:browser:user", "1", "3"],
+        ["session:conv-a", "2", "3"], ["surface:browser:a1", "1", "2"], ["surface:browser:a2", "2", "2"],
+        ["session:conv-b", "3", "3"],
+      ]);
+    } finally { act(() => control.unregister()); view.restore(); }
+  });
+
+  it("puts the tab stop on the selected row: an open sub-agent, and a selection made after the tree lost focus", async () => {
+    const view = renderSidebar({ ...inProject, sessions: [a, b, sub], currentSessionId: "conv-b", activeSubAgentSessionId: "conv-sub" });
+    try {
+      const tabStop = () => rows(view.container).filter((row) => row.tabIndex === 0).map(keyOf);
+      expect(tabStop()).toEqual(["session:conv-sub"]);
+      view.rerenderSidebar({ activeSubAgentSessionId: undefined, currentSessionId: "conv-a" });
+      const rowA = view.getByTestId("sidebar-row-session-conv-a");
+      act(() => rowA.focus());
+      act(() => rowA.blur());
+      view.rerenderSidebar({ currentSessionId: "conv-b" });
+      await waitFor(() => expect(tabStop()).toEqual(["session:conv-b"]));
+    } finally { view.restore(); }
   });
 });

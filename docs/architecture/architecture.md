@@ -1823,6 +1823,40 @@ Main slices conversation and open-surface roots per project while retaining bran
 attention or selected descendants. Running and attention flags are read after
 the asynchronous structure reads and returned with the rows.
 
+The tree is project → conversation → the conversation's sub-agents and the
+terminals and pages it created. Owner decision, 2026-12-11 (card answer "대화 아래
+중첩 (권장)"): "프로젝트 → 대화 → [그 대화의 서브에이전트 대화 + 그 대화가 만든
+페이지/터미널]". It revises the 2026-11-05 layout (commit 64ed41100), which put a
+project's conversations and every open surface in one flat list.
+
+- **Creator.** A surface's creator is main's durable owner of the tab: the agent
+  session that opened it, and that session's direct parent for a sub-agent's tab.
+  The renderer sends it with each surface in the sidebar query as `creator`.
+  Today only an agent's `browser_tab_new` records one; a terminal has no creator.
+- **Placement.** A created surface sits under its creator when that conversation is
+  listed in the same project. Otherwise it sits under the creator's parent, the
+  same fallback as sub-agent nesting. A surface the user opened stays at the project
+  root, as does one whose creator is not listed.
+- **Cycle guard.** A surface whose parent chain runs back through its own pane chat
+  also stays at the root. This covers a pane chat that loaded its own blank page.
+- **Paging.** A nested surface is not a root. It takes no place among the recent
+  rows (`TREE_RECENT_LIMIT`) or main's page, and is listed whenever its conversation
+  is. A kept nested surface (on screen, asking for attention, or exited) keeps that
+  conversation in the list, as a running sub-agent keeps its parent.
+- **Expansion.** A conversation's branch follows the sub-agent rule. It is open while
+  the conversation is selected or the user opened it. It is also open while a row
+  below it is selected or running, or is a terminal or page the window shows.
+- **Pane chats.** A surface's pane chat stays under that surface wherever the surface
+  sits.
+- **Recency.** A surface counts as used when it is shown, and when an agent starts
+  acting in it: a browser action, or an agent taking a terminal. So a root-level
+  surface the user opened rises when an agent works in it.
+- **ARIA.** Every tree row carries `aria-level`, `aria-setsize` and `aria-posinset`,
+  counted among the rows under the same parent, as VS Code's `abstractTree` and
+  `listView` set them. Section captions are not rows. The roving tab stop is the row
+  keyboard focus last stood on. A selection made while no row holds focus moves the
+  tab stop to the selected row, which is the open sub-agent when there is one.
+
 Activity, start and completion events are re-query hints. Session hydration
 starts the first query; title and deletion handlers request the same refresh.
 The renderer coalesces them into at most one query in flight and one pending

@@ -2,7 +2,8 @@ import { projectRootEquals } from "../../../../shared/project-identity.js";
 import type { SessionSummary } from "../../hooks/use-sessions.js";
 import type { SidebarSurface } from "../../hooks/use-sidebar-items.js";
 
-/** How many recent rows a project's list shows before its "더 보기" row (case 18). Surfaces count like conversations; pinned
+/** How many recent rows a project's list shows before its "더 보기" row (case 18). A surface the user opened counts like a
+ * conversation; one a conversation created sits under it and takes no place (owner decision 2026-12-11), nor do sub-agents. Pinned
  * conversations have their own section above and take none of these places. A selected, running or waiting row past them still
  * shows. The list caps itself: main still projects a full page, which the window's other readers of the list (pane titles,
  * the project chats view, search) rely on. */
@@ -76,8 +77,24 @@ export function bucketEntries(
   return out;
 }
 
-/** Group only listed parents in the same project. Missing parents and invalid cycles remain reachable roots. */
-export function nestSessionEntries(entries: readonly TreeEntry[]): TreeEntry[] {
+/** The listed conversation a surface goes under: the one that created it, else (a sub-agent's page whose sub-agent is not
+ * listed) that creator's parent, the same fallback as sub-agent nesting. A surface the user opened has no creator. */
+function surfaceParentSessionId(surface: Pick<SidebarSurface, "creator">, listed: (sessionId: string) => boolean): string | undefined {
+  const creator = surface.creator;
+  if (!creator) return undefined;
+  if (listed(creator.sessionId)) return creator.sessionId;
+  return creator.directParentSessionId !== undefined && listed(creator.directParentSessionId) ? creator.directParentSessionId : undefined;
+}
+
+/**
+ * Group only listed parents in the same project: a sub-agent under the conversation that started it, and a page or terminal
+ * under the conversation that created it (owner decision 2026-12-11). Missing parents and invalid cycles remain reachable
+ * roots; so does a surface whose parent chain runs back through its own pane chat (`paneSurfaceOf`).
+ */
+export function nestSessionEntries(
+  entries: readonly TreeEntry[],
+  { paneSurfaceOf }: { paneSurfaceOf?: (session: SessionSummary) => string | undefined } = {},
+): TreeEntry[] {
   const sessions = new Map(entries.flatMap((entry) => entry.kind === "session" ? [[entry.session.id, entry] as const] : []));
   const parentOf = new Map<string, string>();
   for (const [id, entry] of sessions) {
@@ -94,18 +111,44 @@ export function nestSessionEntries(entries: readonly TreeEntry[]): TreeEntry[] {
       next = parentOf.get(next);
     }
   }
+  // A surface's parent, once the chain above it is known not to come back to it through a pane chat.
+  const surfaceEntries = new Map(entries.flatMap((entry) => entry.kind === "surface" ? [[entry.surface.tabId, entry] as const] : []));
+  const surfaceParent = new Map<string, string>();
+  for (const [tabId, entry] of surfaceEntries) {
+    const parent = surfaceParentSessionId(entry.surface, (id) => sessions.has(id));
+    if (parent !== undefined) surfaceParent.set(tabId, parent);
+  }
+  const reachesSurface = (sessionId: string, target: string): boolean => {
+    const seen = new Set<string>();
+    for (let current: string | undefined = sessionId; current !== undefined && !seen.has(current);) {
+      seen.add(current);
+      const entry = sessions.get(current);
+      const pane = entry ? paneSurfaceOf?.(entry.session) : undefined;
+      if (pane !== undefined) {
+        if (pane === target) return true;
+        if (seen.has(`surface:${pane}`)) return false;
+        seen.add(`surface:${pane}`);
+        current = surfaceParent.get(pane);
+      } else current = parentOf.get(current);
+    }
+    return false;
+  };
+  for (const [tabId, parent] of [...surfaceParent]) {
+    if (reachesSurface(parent, tabId)) surfaceParent.delete(tabId);
+  }
   const children = new Map<string, TreeEntry[]>();
   for (const entry of entries) {
-    const parent = entry.kind === "session" ? parentOf.get(entry.session.id) : undefined;
+    const parent = entry.kind === "session" ? parentOf.get(entry.session.id) : surfaceParent.get(entry.surface.tabId);
     if (parent) children.set(parent, [...(children.get(parent) ?? []), entry]);
   }
   const nest = (entry: TreeEntry): TreeEntry => entry.kind === "session"
     ? { ...entry, children: (children.get(entry.session.id) ?? []).map(nest) }
     : entry;
-  return entries.filter((entry) => entry.kind !== "session" || !parentOf.has(entry.session.id)).map(nest);
+  return entries.filter((entry) => entry.kind === "session" ? !parentOf.has(entry.session.id) : !surfaceParent.has(entry.surface.tabId)).map(nest);
 }
 
-/** The rows under an entry: a conversation's sub-agents. A surface's side chats are the caller's to name (`below`). */
+/** The rows under an entry: a conversation's sub-agents and the surfaces it created. A surface's side chats are the caller's
+ * to name (`below`). */
 const sessionChildren = (entry: TreeEntry): readonly TreeEntry[] => entry.kind === "session" ? entry.children ?? [] : [];
 
 /** The entry is, or holds somewhere below it, a row that `isActive` names. */
@@ -117,8 +160,17 @@ export function entryHoldsActive(
   return isActive(entry) || below(entry).some((child) => entryHoldsActive(child, isActive, below));
 }
 
-/** A selected or running descendant must remain visible through every ancestor. */
-export function sessionBranchExpanded(entry: Extract<TreeEntry, { kind: "session" }>, selectedId: string | undefined, isRunning: (id: string) => boolean, requested?: boolean): boolean {
-  const active = (each: TreeEntry) => each.kind === "session" && (each.session.id === selectedId || isRunning(each.session.id));
-  return (entry.children ?? []).some((child) => entryHoldsActive(child, active)) || (requested ?? entry.session.id === selectedId);
+/** A selected or running descendant, or a page or terminal below that is shown now, must remain visible through every ancestor. */
+export function sessionBranchExpanded(
+  entry: Extract<TreeEntry, { kind: "session" }>,
+  selectedId: string | undefined,
+  isRunning: (id: string) => boolean,
+  requested?: boolean,
+  surfaceShown: (tabId: string) => boolean = () => false,
+  below: (entry: TreeEntry) => readonly TreeEntry[] = sessionChildren,
+): boolean {
+  const active = (each: TreeEntry) => each.kind === "session"
+    ? each.session.id === selectedId || isRunning(each.session.id)
+    : surfaceShown(each.surface.tabId);
+  return below(entry).some((child) => entryHoldsActive(child, active, below)) || (requested ?? entry.session.id === selectedId);
 }

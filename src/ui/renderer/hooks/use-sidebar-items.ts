@@ -16,6 +16,9 @@ export interface SidebarSurface extends Omit<ToolMainSurface, "projectRoot"> {
   /** Main-owned binding membership, independent of the surface creator. */
   boundSessionIds: readonly string[];
   sessionId?: string;
+  /** The agent session that created the surface (main's durable owner); absent for one the user opened. The tree nests the
+   * surface under it (`surfaceParentSessionId`). */
+  creator?: BrowserSessionActor;
   faviconDataUrl: string | null;
 }
 
@@ -52,6 +55,7 @@ export function useSidebarItems(mainSurfaces: readonly MainSurface[], chatGroupI
       url,
       ...(browser ? { title: browser.title } : {}),
       ...(sessionId ? { sessionId } : {}),
+      ...(browser?.owner ? { creator: browser.owner } : {}),
       faviconDataUrl: guestFaviconSource(webSurfaceFavicon(surface.tabId)),
     });
   }
