@@ -13,6 +13,7 @@ vi.mock("../../permissions/sandbox-process-home.js", () => ({ createSandboxProce
 
 import { POWERSHELL_EGRESS_PROXY_PRELUDE, POWERSHELL_MODULE_PRELUDE, preparePowerShellLaunch, retainPowerShellLaunchUntilExit } from "../powershell-launch.js";
 import type { SandboxProcessHome } from "../../permissions/sandbox-process-home.js";
+import { WIN32_POWERSHELL_UTF8_CONSOLE } from "../../shared/powershell-startup-policy.js";
 
 const originalPlatform = process.platform;
 const profiles: SandboxProcessHome[] = [];
@@ -169,7 +170,7 @@ describe("controlled shell startup", () => {
     const sandboxed = preparePowerShellLaunch("Invoke-WebRequest https://example.com", { HOME: "retained-home" }, newProfile());
     expect(sandboxed.args.at(-1)).toBe(POWERSHELL_MODULE_PRELUDE + POWERSHELL_EGRESS_PROXY_PRELUDE + "Invoke-WebRequest https://example.com");
     const host = preparePowerShellLaunch("Get-Date", { HOME: "retained-home" }, undefined, { hostShell: true });
-    expect(host.args.at(-1)).toBe(POWERSHELL_MODULE_PRELUDE + "Get-Date");
+    expect(host.args.at(-1)).toBe(WIN32_POWERSHELL_UTF8_CONSOLE + POWERSHELL_MODULE_PRELUDE + "Get-Date");
     sandboxed.cleanup();
     host.cleanup();
   });

@@ -4,6 +4,9 @@ import { isCurrentIssuedHostShellExecutionPlan } from "../permissions/host-shell
 
 export const POWERSHELL_STARTUP_ARGS = Object.freeze(["-NoLogo", "-NoProfile", "-NonInteractive"]);
 export const WIN32_POWERSHELL_STARTUP_ARGS = Object.freeze([...POWERSHELL_STARTUP_ARGS, "-ExecutionPolicy", "RemoteSigned"]);
+// Windows PowerShell starts on the OEM code page; Ave reads its output, and native commands its pipes, as UTF-8.
+// Only .NET members and an automatic variable, so it may run before the module prelude.
+export const WIN32_POWERSHELL_UTF8_CONSOLE = "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $OutputEncoding = [Console]::OutputEncoding;\n";
 
 // The container route uses the fixed startup argv above, proven only by a
 // plan the host provider issued under the live capability generation. Other Windows paths remain unproven; supported POSIX hosts also isolate configuration at startup.
