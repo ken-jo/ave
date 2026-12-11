@@ -43,7 +43,7 @@ public static class WindowsOwnerClaim {
       claimant.GetBinaryForm(sid, 0);
       byte[] access = null;
       if (directory) {
-        RawAcl acl = new RawSecurityDescriptor("D:P(A;OICI;FA;;;" + claimant.Value + ")").DiscretionaryAcl;
+        RawAcl acl = new RawSecurityDescriptor("D:P(A;OICI;FA;;;" + claimant.Value + ")(A;OICI;FA;;;SY)").DiscretionaryAcl;
         access = new byte[acl.BinaryLength];
         acl.GetBinaryForm(access, 0);
       }

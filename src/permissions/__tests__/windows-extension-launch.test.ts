@@ -843,13 +843,13 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
         expect(capture.pluginRoot.startsWith(`${cacheRoot}\\`)).toBe(true);
         expect(dirname(dirname(boundPath))).toBe(dirname(dirname(capture.pluginRoot)));
         expect(sealDirectory).toHaveBeenCalledWith(boundPath, boundPath, 0o500);
-        // The host cache inherits the owner-only grant from the protected home.
+        // The host cache inherits the private grants (the user's and SYSTEM's) from the protected home.
         const [homeDacl] = homeDaclReads.find(rows => rows?.length) ?? [];
         expect(homeDacl?.dacl).toMatchObject({
           owner: homeDacl?.currentUserSid,
           protected: true,
           nullDacl: false,
-          aces: [{ type: 0, flags: 3, mask: 0x1f01ff, sid: homeDacl?.currentUserSid }],
+          aces: [homeDacl?.currentUserSid, "S-1-5-18"].map((sid) => ({ type: 0, flags: 3, mask: 0x1f01ff, sid })),
         });
 
         const ownerPipe = new PassThrough();

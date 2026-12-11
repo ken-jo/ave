@@ -22,6 +22,7 @@ import {
 const windows = process.platform === "win32";
 const ACCOUNT = "S-1-5-21-1-2-3-1001";
 const FULL_CONTROL = 0x1f01ff;
+const SYSTEM = "S-1-5-18";
 
 /** What the OS reports for a root this account created private, on an NTFS volume, under no link. */
 function privateFacts(path: string, overrides: Partial<WindowsDaclFacts> = {}): WindowsDaclFacts {
@@ -74,6 +75,11 @@ describe("what makes a directory the runtime root", () => {
     expect(windowsRuntimeRootFailure(privateFacts(ROOT, { canonical: `\\\\?\\${ROOT.toUpperCase()}` }), ROOT)).toBeUndefined();
   });
 
+  it("accepts the system account's inheritable full control beside the account's", () => {
+    const withSystem = { ...dacl, aces: [...dacl.aces, { type: 0, flags: 3, mask: FULL_CONTROL, sid: SYSTEM }] };
+    expect(windowsRuntimeRootFailure(privateFacts(ROOT, { dacl: withSystem }), ROOT)).toBeUndefined();
+  });
+
   it("accepts the sandbox account's deny on it: a deny opens nothing", () => {
     const stamped = { ...dacl, aces: [{ type: 1, flags: 3, mask: FULL_CONTROL, sid: "S-1-5-21-1-2-3-2002" }, ...dacl.aces] };
     expect(windowsRuntimeRootFailure(privateFacts(ROOT, { dacl: stamped }), ROOT)).toBeUndefined();
@@ -113,7 +119,8 @@ describe("what makes a directory the runtime root", () => {
     ["inherited access", { dacl: { ...dacl, protected: false } }, /inherits/u],
     ["another account's directory", { dacl: { ...dacl, owner: "S-1-5-21-1-2-3-1002" } }, /another account/u],
     ["a second account let in", { dacl: { ...dacl, aces: [...dacl.aces, { type: 0, flags: 3, mask: 0x1200a9, sid: "S-1-5-32-545" }] } }, /open to other accounts/u],
-    ["the system account let in", { dacl: { ...dacl, aces: [...dacl.aces, { type: 0, flags: 3, mask: FULL_CONTROL, sid: "S-1-5-18" }] } }, /open to other accounts/u],
+    ["the system account let in for less than full control", { dacl: { ...dacl, aces: [...dacl.aces, { type: 0, flags: 3, mask: 0x1200a9, sid: SYSTEM }] } }, /open to other accounts/u],
+    ["the system account and the administrators let in", { dacl: { ...dacl, aces: [...dacl.aces, { type: 0, flags: 3, mask: FULL_CONTROL, sid: SYSTEM }, { type: 0, flags: 3, mask: FULL_CONTROL, sid: "S-1-5-32-544" }] } }, /open to other accounts/u],
     ["access its children do not inherit", { dacl: { ...dacl, aces: [{ type: 0, flags: 0, mask: FULL_CONTROL, sid: ACCOUNT }] } }, /open to other accounts/u],
     ["less than full control for the account", { dacl: { ...dacl, aces: [{ type: 0, flags: 3, mask: 0x1200a9, sid: ACCOUNT }] } }, /open to other accounts/u],
     ["an entry of an unknown kind", { dacl: { ...dacl, aces: [...dacl.aces, { type: 9, flags: 0, mask: 1, sid: ACCOUNT }] } }, /unknown kind/u],
@@ -206,20 +213,20 @@ describe.runIf(windows)("Windows runtime root", () => {
   });
 
   describe("created by the OS helpers", () => {
-    it("is this account's alone: a protected descriptor with one inheritable full-control entry", () => {
+    it("is this account's and SYSTEM's alone: a protected descriptor with their inheritable full control", () => {
       const root = establishMxcRuntimeRoot(nativeHost());
       const row = WINDOWS_RUNTIME_HOST.readFacts(root);
       expect(row.fileSystemName).toBe("NTFS");
       expect(row.dacl?.protected).toBe(true);
       // An elevated run's new objects may be owned by the Administrators group instead.
       expect(row.elevated ? [row.currentUserSid, "S-1-5-32-544"] : [row.currentUserSid]).toContain(row.dacl?.owner);
-      expect(windowsGrantingRules(windowsOwnerRules(daclOf(row)))).toEqual([expect.objectContaining({
-        sid: row.currentUserSid, accessControlType: 0, fileSystemRights: 2032127, inheritanceFlags: 3, propagationFlags: 0, isInherited: false,
-      })]);
+      expect(windowsGrantingRules(windowsOwnerRules(daclOf(row)))).toEqual([row.currentUserSid, SYSTEM].map((sid) => expect.objectContaining({
+        sid, accessControlType: 0, fileSystemRights: 2032127, inheritanceFlags: 3, propagationFlags: 0, isInherited: false,
+      })));
       expect(windowsRuntimeRootFailure(row, root)).toBeUndefined();
-      // The staging parent inherits the same single entry and nothing from above the root.
+      // The staging parent inherits the same entries and nothing from above the root.
       const staging = WINDOWS_RUNTIME_HOST.readFacts(mxcStagingParent("win32", nativeHost()));
-      expect(windowsGrantingRules(windowsOwnerRules(daclOf(staging))).map((rule) => [rule.sid, rule.isInherited])).toEqual([[row.currentUserSid, true]]);
+      expect(windowsGrantingRules(windowsOwnerRules(daclOf(staging))).map((rule) => [rule.sid, rule.isInherited])).toEqual([[row.currentUserSid, true], [SYSTEM, true]]);
     });
 
     it("refuses a root that is already there with inherited access, and leaves it as it was", () => {

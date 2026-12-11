@@ -239,7 +239,12 @@ describe("ensureAveHomePrivate", () => {
       ? { path, category: "owner-claim-failed", error: reason } : descriptor(path)) }))
       .toEqual({ enforcement: "none", home: dir, failedPath: runtimeRoot, category: "owner-claim-failed", reason });
   });
-  it.each(["S-1-5-18", "S-1-5-32-544", "S-1-1-0"])("rejects an extra well-known principal %s", (sid) => {
+  it("admits SYSTEM's inheritable full control beside the user's and nothing less", () => {
+    expect(check((entry) => ({ ...entry, rules: [OWNER_RULE, { ...OWNER_RULE, sid: "S-1-5-18" }] })).result).toMatchObject({ enforcement: "win32-dacl" });
+    const { result, dir } = check((entry) => ({ ...entry, rules: [OWNER_RULE, { ...OWNER_RULE, sid: "S-1-5-18", fileSystemRights: 0x1200a9 }] }));
+    expect(result).toMatchObject({ enforcement: "none", failedPath: dir, category: "extra-principals", extraPrincipals: [{ sid: "S-1-5-18" }] });
+  });
+  it.each(["S-1-5-32-544", "S-1-1-0"])("rejects an extra well-known principal %s", (sid) => {
     const { result, dir } = check((entry) => ({ ...entry, rules: [OWNER_RULE, { ...OWNER_RULE, sid }] }));
     expect(result).toMatchObject({ enforcement: "none", failedPath: dir, category: "extra-principals", extraPrincipals: [{ sid }] });
   });
@@ -924,9 +929,7 @@ describe("ensureAveHomePrivate", () => {
     console.info(`Verified relocated private directory DACL JSON: ${JSON.stringify(descriptors)}`);
     for (const entry of descriptors) {
       expect(entry.path).toContain(dir);
-      expect(entry).toMatchObject({ protected: true, rules: [expect.objectContaining({
-        ...OWNER_RULE, sid: (result as { sid: string }).sid,
-      })] });
+      expect(entry).toMatchObject({ protected: true, rules: [(result as { sid: string }).sid, "S-1-5-18"].map((sid) => expect.objectContaining({ ...OWNER_RULE, sid })) });
       // Creation sets current-user ownership even on an elevated token.
       expect(entry.ownerSid).toBe(entry.currentUserSid);
     }

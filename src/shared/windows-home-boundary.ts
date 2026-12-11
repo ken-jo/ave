@@ -1,4 +1,4 @@
-import { isOwnerOnlyDacl, mapWindowsGenericRights, WINDOWS_ADMINISTRATORS_SID, WINDOWS_FILE_ALL_ACCESS, WINDOWS_FILE_GENERIC_MAPPING, windowsGrantingRules, windowsOwnerRules, type WindowsDaclFacts } from "./windows-path-facts.js";
+import { isOwnerOnlyDacl, isWindowsPrivateSystemRule, mapWindowsGenericRights, WINDOWS_ADMINISTRATORS_SID, WINDOWS_FILE_ALL_ACCESS, WINDOWS_FILE_GENERIC_MAPPING, windowsGrantingRules, windowsOwnerRules, type WindowsDaclFacts } from "./windows-path-facts.js";
 
 // FILE_GENERIC_READ | FILE_GENERIC_EXECUTE (including SYNCHRONIZE), with no mutating rights.
 export const WINDOWS_HOME_ROOT_READ_ONLY_RIGHTS = 0x1200a9;
@@ -29,9 +29,9 @@ export function isWindowsHomeRootSafe(facts: WindowsDaclFacts): boolean {
   if (!facts.dacl?.protected) return false;
   // Deny entries (a sandbox account's FILE_DELETE_CHILD deny among them) remove rights and never grant any.
   const rules = windowsGrantingRules(windowsOwnerRules(facts.dacl));
-  return isOwnerOnlyDacl({ ownerSid: facts.dacl.owner, elevated: facts.elevated,
-    rules: rules.filter(rule => rule.sid === facts.currentUserSid) }, facts.currentUserSid)
-    && rules.every(rule => rule.sid === facts.currentUserSid || isWindowsHomeRootForeignTraversal(rule));
+  const privateRules = rules.filter(rule => rule.sid === facts.currentUserSid || isWindowsPrivateSystemRule(rule));
+  return isOwnerOnlyDacl({ ownerSid: facts.dacl.owner, elevated: facts.elevated, rules: privateRules }, facts.currentUserSid)
+    && rules.every(rule => privateRules.includes(rule) || isWindowsHomeRootForeignTraversal(rule));
 }
 
 /** Host-managed executables (uv, Python installs, venvs, the uv cache). A protected boundary that Repair never copies into: a
@@ -156,9 +156,10 @@ public static class HomeDirectoryDacl {
       }
       RefuseAccountProfile(home, identity.Token);
       var descriptor = ReadHomeDescriptor(home);
-      var before = ForeignAllows(descriptor, identity.User);
+      bool system;
+      var before = ForeignAllows(descriptor, identity.User, out system);
       removed = -2;
-      if (before == null || before.Count > 0) {
+      if (before == null || before.Count > 0 || !system) {
         // Acquire WRITE_DAC only for a supported dirty root, through the retained parent.
         if (before == null && !LegacyRootRepairable(descriptor, identity.User)) {
           VerifyBootPath(handles, ids, drive, device);
@@ -204,8 +205,38 @@ public static class HomeDirectoryDacl {
       return bytes;
     } finally { LocalFree(descriptor); }
   }
+  // The user's inheritable full control and SYSTEM's: the container backend runs as SYSTEM and must see a path to deny it.
+  public static string PrivateDacl(SecurityIdentifier user) { return "D:P(A;OICI;FA;;;" + user.Value + ")(A;OICI;FA;;;SY)"; }
+  private static readonly SecurityIdentifier SystemSid = new SecurityIdentifier("S-1-5-18");
+  private static bool PrivateSystem(FileSystemAccessRule rule) {
+    return rule.IdentityReference.Value == "S-1-5-18" && rule.AccessControlType == AccessControlType.Allow &&
+      (int)rule.FileSystemRights == ${WINDOWS_FILE_ALL_ACCESS} && (int)rule.InheritanceFlags == 3 && (int)rule.PropagationFlags == 0 && !rule.IsInherited;
+  }
+  private static bool PrivateSystemAce(CommonAce ace) {
+    return ace.SecurityIdentifier == SystemSid && ace.AceQualifier == AceQualifier.AccessAllowed && !ace.IsCallback &&
+      ace.AccessMask == ${WINDOWS_FILE_ALL_ACCESS} && ace.AceFlags == (AceFlags.ObjectInherit | AceFlags.ContainerInherit);
+  }
+  private static bool GrantsSystem(RawAcl acl) {
+    if (acl == null) return false;
+    foreach (GenericAce entry in acl) { var ace = entry as CommonAce; if (ace != null && PrivateSystemAce(ace)) return true; }
+    return false;
+  }
+  // A private directory written before SYSTEM was part of the private DACL gains SYSTEM's entry in place; its other entries stay.
+  private static void AddSystem(SafeFileHandle handle, SecurityIdentifier user, bool elevated) {
+    var raw = new RawSecurityDescriptor(ReadDescriptor(handle), 0);
+    if (GrantsSystem(raw.DiscretionaryAcl)) return;
+    var dacl = raw.DiscretionaryAcl;
+    dacl.InsertAce(dacl.Count, new CommonAce(AceFlags.ObjectInherit | AceFlags.ContainerInherit, AceQualifier.AccessAllowed, ${WINDOWS_FILE_ALL_ACCESS}, SystemSid, false, null));
+    var replacement = new RawSecurityDescriptor(ControlFlags.DiscretionaryAclPresent | ControlFlags.DiscretionaryAclProtected | ControlFlags.SelfRelative |
+      (raw.ControlFlags & ControlFlags.DiscretionaryAclAutoInherited), null, null, null, dacl);
+    byte[] bytes = new byte[replacement.BinaryLength];
+    replacement.GetBinaryForm(bytes, 0);
+    Check(NtSetSecurityObject(handle, 4u, bytes), "Private directory SYSTEM entry could not be added");
+    if (!OwnerOnly(Read(handle), user, elevated) || !GrantsSystem(new RawSecurityDescriptor(ReadDescriptor(handle), 0).DiscretionaryAcl))
+      throw new InvalidOperationException("Private directory SYSTEM entry protection is unverified");
+  }
   private static byte[] Descriptor(SecurityIdentifier user) {
-    var security = new RawSecurityDescriptor("O:" + user.Value + "D:P(A;OICI;FA;;;" + user.Value + ")");
+    var security = new RawSecurityDescriptor("O:" + user.Value + PrivateDacl(user));
     byte[] bytes = new byte[security.BinaryLength];
     security.GetBinaryForm(bytes, 0);
     return bytes;
@@ -314,31 +345,34 @@ public static class HomeDirectoryDacl {
     return owner == user.Value || (elevated && owner == "${WINDOWS_ADMINISTRATORS_SID}");
   }
   // A deny entry never grants access (a sandbox confines its account with them), so both shapes evaluate allow entries alone.
+  private static bool PrivateUser(FileSystemAccessRule rule, SecurityIdentifier user) {
+    return rule.IdentityReference.Value == user.Value && rule.AccessControlType == AccessControlType.Allow &&
+      (int)rule.FileSystemRights == ${WINDOWS_FILE_ALL_ACCESS} && (int)rule.InheritanceFlags == 3 && (int)rule.PropagationFlags == 0 && !rule.IsInherited;
+  }
   public static bool OwnerOnly(DirectorySecurity security, SecurityIdentifier user, bool elevated) {
     if (!OwnerValid(security, user, elevated) || !security.AreAccessRulesProtected) return false;
-    FileSystemAccessRule rule = null;
-    int granting = 0;
+    int own = 0, system = 0;
     foreach (FileSystemAccessRule entry in security.GetAccessRules(true, true, typeof(SecurityIdentifier))) {
       if (entry.AccessControlType == AccessControlType.Deny) continue;
-      granting++;
-      rule = entry;
+      if (entry.IdentityReference.Value == user.Value) { if (!PrivateUser(entry, user)) return false; own++; }
+      else if (PrivateSystem(entry)) system++;
+      else return false;
     }
-    return granting == 1 && rule.IdentityReference.Value == user.Value && rule.AccessControlType == AccessControlType.Allow &&
-      (int)rule.FileSystemRights == ${WINDOWS_FILE_ALL_ACCESS} && (int)rule.InheritanceFlags == 3 && (int)rule.PropagationFlags == 0 && !rule.IsInherited;
+    return own == 1 && system <= 1;
   }
   public static bool RootSafe(DirectorySecurity security, SecurityIdentifier user, bool elevated, int readMask) {
     if (!OwnerValid(security, user, elevated) || !security.AreAccessRulesProtected) return false;
-    int ownRules = 0;
+    int ownRules = 0, system = 0;
     foreach (FileSystemAccessRule rule in security.GetAccessRules(true, true, typeof(SecurityIdentifier))) {
       if (rule.AccessControlType == AccessControlType.Deny) continue;
       if (rule.IdentityReference.Value == user.Value) {
         ownRules++;
-        if (rule.AccessControlType != AccessControlType.Allow || (int)rule.FileSystemRights != ${WINDOWS_FILE_ALL_ACCESS} ||
-          (int)rule.InheritanceFlags != 3 || (int)rule.PropagationFlags != 0 || rule.IsInherited) return false;
-      } else if (rule.AccessControlType != AccessControlType.Allow || (int)rule.InheritanceFlags != 0 ||
+        if (!PrivateUser(rule, user)) return false;
+      } else if (PrivateSystem(rule)) system++;
+      else if (rule.AccessControlType != AccessControlType.Allow || (int)rule.InheritanceFlags != 0 ||
         (MapFileGenericRights((int)rule.FileSystemRights) & ~readMask) != 0) return false;
     }
-    return ownRules == 1;
+    return ownRules == 1 && system <= 1;
   }
   private static int MapFileGenericRights(int mask) {
     uint rights = unchecked((uint)mask);
@@ -597,7 +631,7 @@ public static class HomeDirectoryDacl {
       if (owner != "S-1-5-32-544") throw new InvalidOperationException("Directory is owned by another account");
       byte[] sid = new byte[user.BinaryLength];
       user.GetBinaryForm(sid, 0);
-      RawAcl acl = new RawSecurityDescriptor("D:P(A;OICI;FA;;;" + user.Value + ")").DiscretionaryAcl;
+      RawAcl acl = new RawSecurityDescriptor(PrivateDacl(user)).DiscretionaryAcl;
       byte[] access = new byte[acl.BinaryLength];
       acl.GetBinaryForm(access, 0);
       uint result = SetSecurityInfo(handle, 1, 0x80000005u, sid, IntPtr.Zero, access, IntPtr.Zero);
@@ -605,7 +639,9 @@ public static class HomeDirectoryDacl {
       if (!OwnerOnly(Read(handle), user, false)) throw new InvalidOperationException("Runtime ownership claim protection is unverified");
     }
   }
-  private static System.Collections.Generic.List<int> ForeignAllows(RawSecurityDescriptor descriptor, SecurityIdentifier user) {
+  // The allows other than the user's own and one SYSTEM private entry; system says whether that entry is there.
+  private static System.Collections.Generic.List<int> ForeignAllows(RawSecurityDescriptor descriptor, SecurityIdentifier user, out bool system) {
+    system = false;
     if (descriptor.Owner != user || descriptor.DiscretionaryAcl == null ||
         (descriptor.ControlFlags & ControlFlags.DiscretionaryAclProtected) == 0) return null;
     var foreign = new System.Collections.Generic.List<int>();
@@ -615,7 +651,11 @@ public static class HomeDirectoryDacl {
       if (ace == null || ace.IsCallback || ((int)ace.AceFlags & ~0x1f) != 0) return null;
       if (ace.AceType == AceType.AccessDenied) continue;
       if (ace.AceType != AceType.AccessAllowed || ace.IsInherited) return null;
-      if (ace.SecurityIdentifier != user) { foreign.Add(i); continue; }
+      if (ace.SecurityIdentifier != user) {
+        if (!system && PrivateSystemAce(ace)) system = true;
+        else foreign.Add(i);
+        continue;
+      }
       if (ownerGrant || ace.AccessMask != 0x1f01ff || ace.AceFlags != (AceFlags.ObjectInherit | AceFlags.ContainerInherit)) return null;
       ownerGrant = true;
     }
@@ -641,8 +681,9 @@ public static class HomeDirectoryDacl {
   }
   private static int RepairRoot(SafeFileHandle home, SecurityIdentifier user) {
     var previous = ReadHomeDescriptor(home);
-    var foreign = ForeignAllows(previous, user);
-    if (foreign != null && foreign.Count == 0) return -2;
+    bool system;
+    var foreign = ForeignAllows(previous, user, out system);
+    if (foreign != null && foreign.Count == 0 && system) return -2;
     var dacl = previous.DiscretionaryAcl;
     int removed;
     if (foreign == null) {
@@ -653,6 +694,7 @@ public static class HomeDirectoryDacl {
     } else {
       removed = foreign.Count;
       for (int i = foreign.Count - 1; i >= 0; i--) dacl.RemoveAce(foreign[i]);
+      if (!system) dacl.InsertAce(dacl.Count, new CommonAce(AceFlags.ObjectInherit | AceFlags.ContainerInherit, AceQualifier.AccessAllowed, ${WINDOWS_FILE_ALL_ACCESS}, SystemSid, false, null));
     }
     var flags = ControlFlags.DiscretionaryAclPresent | ControlFlags.DiscretionaryAclProtected | ControlFlags.SelfRelative;
     if (foreign == null || (previous.ControlFlags & ControlFlags.DiscretionaryAclAutoInherited) != 0) flags |= ControlFlags.DiscretionaryAclAutoInherited;
@@ -662,10 +704,12 @@ public static class HomeDirectoryDacl {
     // Changing only the DACL with this API leaves existing descendants untouched.
     Check(NtSetSecurityObject(home, 4u, bytes), "Home root repair failed");
     var current = ReadHomeDescriptor(home);
-    var remaining = ForeignAllows(current, user);
-    if (remaining == null || remaining.Count != 0 || previous.Group != current.Group || !SameAces(dacl, current.DiscretionaryAcl))
+    bool systemAfter;
+    var remaining = ForeignAllows(current, user, out systemAfter);
+    if (remaining == null || remaining.Count != 0 || !systemAfter || previous.Group != current.Group || !SameAces(dacl, current.DiscretionaryAcl))
       throw new InvalidOperationException("Home root repair protection is unverified");
-    return removed;
+    // Adding only SYSTEM's entry removed nothing: it is no repair to report.
+    return foreign != null && removed == 0 ? -2 : removed;
   }
   private static bool SameAces(RawAcl expected, RawAcl actual) {
     if (expected.Count != actual.Count) return false;
@@ -696,7 +740,10 @@ public static class HomeDirectoryDacl {
       catch (Win32Exception) { return "unavailable"; }
       if ((raw.ControlFlags & ControlFlags.DiscretionaryAclProtected) != 0 || raw.DiscretionaryAcl == null) return "left";
       if (raw.Owner == null || raw.Owner.Value != user.Value) return "left";
-      if (!StaleInheritance(raw.DiscretionaryAcl, user)) return "clean";
+      bool system;
+      try { system = GrantsSystem(new RawSecurityDescriptor(ReadDescriptor(home), 0).DiscretionaryAcl); }
+      catch (Win32Exception) { return "unavailable"; }
+      if (!StaleInheritance(raw.DiscretionaryAcl, user, system)) return "clean";
       var acl = new RawAcl(GenericAcl.AclRevision, raw.DiscretionaryAcl.Count + 1);
       int index = 0;
       // Explicit entries are kept in order, and so is an inherited deny (a sandbox deny on the root flows here): a deny is
@@ -704,14 +751,16 @@ public static class HomeDirectoryDacl {
       foreach (GenericAce ace in raw.DiscretionaryAcl) {
         if ((ace.AceFlags & AceFlags.Inherited) == 0 || InheritedDeny(ace)) acl.InsertAce(index++, ace.Copy());
       }
-      acl.InsertAce(index, new CommonAce(AceFlags.ObjectInherit | AceFlags.ContainerInherit | AceFlags.Inherited,
+      acl.InsertAce(index++, new CommonAce(AceFlags.ObjectInherit | AceFlags.ContainerInherit | AceFlags.Inherited,
         AceQualifier.AccessAllowed, 0x1f01ff, user, false, null));
+      if (system) acl.InsertAce(index, new CommonAce(AceFlags.ObjectInherit | AceFlags.ContainerInherit | AceFlags.Inherited,
+        AceQualifier.AccessAllowed, 0x1f01ff, SystemSid, false, null));
       var descriptor = new RawSecurityDescriptor(ControlFlags.DiscretionaryAclPresent | ControlFlags.DiscretionaryAclAutoInherited |
         ControlFlags.SelfRelative, null, null, null, acl);
       byte[] bytes = new byte[descriptor.BinaryLength];
       descriptor.GetBinaryForm(bytes, 0);
       Check(NtSetSecurityObject(handle, 4u, bytes), "Workspace inheritance reset failed");
-      if (StaleInheritance(new RawSecurityDescriptor(ReadDescriptor(handle), 0).DiscretionaryAcl, user)) {
+      if (StaleInheritance(new RawSecurityDescriptor(ReadDescriptor(handle), 0).DiscretionaryAcl, user, system)) {
         throw new InvalidOperationException("Workspace inheritance reset is unverified");
       }
       return "rewritten";
@@ -721,18 +770,21 @@ public static class HomeDirectoryDacl {
     var common = ace as CommonAce;
     return (ace.AceFlags & AceFlags.Inherited) != 0 && common != null && common.AceQualifier == AceQualifier.AccessDenied;
   }
-  // True unless the only inherited allow entry is the one a RootSafe root passes down to a child directory. An inherited deny is
-  // not stale: RootSafe evaluates allow entries alone, so a safe root may pass one down.
-  public static bool StaleInheritance(RawAcl acl, SecurityIdentifier user) {
-    int inherited = 0;
+  // True unless the inherited allow entries are exactly the ones a RootSafe root passes down to a child directory: the user's and,
+  // when the root grants it, SYSTEM's. An inherited deny is not stale: RootSafe evaluates allow entries alone, so a safe root may
+  // pass one down.
+  public static bool StaleInheritance(RawAcl acl, SecurityIdentifier user, bool system) {
+    bool own = false, seenSystem = false;
     foreach (GenericAce ace in acl) {
       if ((ace.AceFlags & AceFlags.Inherited) == 0 || InheritedDeny(ace)) continue;
-      inherited++;
       var common = ace as CommonAce;
-      if (common == null || common.AceQualifier != AceQualifier.AccessAllowed || common.SecurityIdentifier.Value != user.Value ||
+      if (common == null || common.AceQualifier != AceQualifier.AccessAllowed || common.IsCallback ||
         common.AccessMask != 0x1f01ff || ace.AceFlags != (AceFlags.ObjectInherit | AceFlags.ContainerInherit | AceFlags.Inherited)) return true;
+      if (common.SecurityIdentifier.Value == user.Value && !own) own = true;
+      else if (system && common.SecurityIdentifier == SystemSid && !seenSystem) seenSystem = true;
+      else return true;
     }
-    return inherited != 1;
+    return !own || seenSystem != system;
   }
   // The entries one parent entry passes down to a child, as the system computes inheritance: a file takes an OI entry, a
   // directory a CI entry (with OI and CI kept unless NP) or an OI-only entry as inherit-only (none with NP). CREATOR OWNER and
@@ -1077,10 +1129,11 @@ public static class HomeDirectoryDacl {
       bool valid = OwnerOnly(security, user, elevated);
       if (finished != null) {
         if (!valid) throw new InvalidOperationException("Completed repair has no protected live directory");
+        step = "system"; AddSystem(live, user, elevated);
         bool noticePending = HasMarker(live, NoticeMarker, user);
         step = "delete"; Cleanup(finished, System.IO.Path.Combine(path, complete), user); return noticePending ? 0 : -1;
       }
-      if (aside == null && valid) return HasMarker(live, NoticeMarker, user) ? 0 : -1;
+      if (aside == null && valid) { step = "system"; AddSystem(live, user, elevated); return HasMarker(live, NoticeMarker, user) ? 0 : -1; }
       if (aside == null) {
         step = "rename"; Rename(live, home, pending); aside = live; live = null;
         step = "create"; live = OpenRelative(home, name, user, 2, true, true, true);
