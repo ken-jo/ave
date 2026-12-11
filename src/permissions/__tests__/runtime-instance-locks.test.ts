@@ -106,8 +106,13 @@ describe.runIf(posix)("the SQLite instance lock's races and limits", () => {
     expect(readdirSync(scratch)).toEqual([]);
   });
 
-  it("maps a SQLite lock that the filesystem cannot take to unsupported", () => {
-    const failing = sqliteInstanceLocks(uid, () => { throw Object.assign(new Error("no LFS"), { code: "SQLITE_NOLFS" }); });
-    expect(() => failing.create(join(scratch, "0000beef.lock"))).toThrow(MxcRuntimeRootUnsupportedFilesystemError);
+  it.each([
+    ["SQLITE_NOLFS", MxcRuntimeRootUnsupportedFilesystemError],
+    ["SQLITE_IOERR_LOCK", MxcRuntimeRootUnsupportedFilesystemError],
+    ["SQLITE_IOERR", Error],
+  ] as const)("leaves no lock file behind when taking a new lock fails with %s", (code, kind) => {
+    const failing = sqliteInstanceLocks(uid, () => { throw Object.assign(new Error(code), { code }); });
+    expect(() => failing.create(join(scratch, "0000beef.lock"))).toThrow(kind);
+    expect(readdirSync(scratch)).toEqual([]);
   });
 });

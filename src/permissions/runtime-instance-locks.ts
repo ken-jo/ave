@@ -184,18 +184,30 @@ export function sqliteInstanceLocks(uid: number, open: OpenLockDatabase = openLo
       let identity: FileIdentity;
       try {
         identity = fstatSync(fd);
-      } finally {
-        // No lock is held on the file yet, so closing this descriptor drops nothing.
+      } catch (error) {
         closeSync(fd);
+        unlinkIfPresent(path);
+        throw error;
       }
-      const held = sqliteHold(open, path, identity);
-      if (held !== BUSY) return held;
-      // Busy on a file this call just made: another start-up's sweep holds it for a moment, or locks do not work here.
-      if (!sameFileAt(path, identity) || sqliteLocksWork(open, posixPath.dirname(path))) return undefined;
-      if (sameFileAt(path, identity)) {
+      // No lock is held on the file yet, so closing this descriptor drops nothing.
+      closeSync(fd);
+      // A file this call made and could not hold goes with every failure: no start leaves an orphan behind.
+      const discard = (): void => {
+        if (!sameFileAt(path, identity)) return;
         unlinkIfPresent(`${path}-journal`);
         unlinkIfPresent(path);
+      };
+      let held: ReturnType<typeof sqliteHold>;
+      try {
+        held = sqliteHold(open, path, identity);
+        if (held !== BUSY) return held;
+        // Busy on a file this call just made: another start-up's sweep holds it for a moment, or locks do not work here.
+        if (!sameFileAt(path, identity) || sqliteLocksWork(open, posixPath.dirname(path))) return undefined;
+      } catch (error) {
+        discard();
+        throw error;
       }
+      discard();
       throw new MxcRuntimeRootUnsupportedFilesystemError();
     },
     claim: (path) => {
