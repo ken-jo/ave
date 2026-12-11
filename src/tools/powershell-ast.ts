@@ -111,6 +111,25 @@ $redirections = @(
   $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.FileRedirectionAst] }, $true) |
     ForEach-Object { Describe-Argument $_.Location }
 )
+$pureTypes = @(
+  'System.SByte', 'System.Byte', 'System.Int16', 'System.UInt16', 'System.Int32', 'System.UInt32', 'System.Int64', 'System.UInt64',
+  'System.Single', 'System.Double', 'System.Decimal', 'System.Numerics.BigInteger', 'System.String', 'System.Boolean', 'System.Char',
+  'System.DateTime', 'System.TimeSpan', 'System.Guid', 'System.Version', 'System.Text.RegularExpressions.Regex', 'System.Array',
+  'System.Object', 'System.Collections.Hashtable', 'System.Collections.Specialized.OrderedDictionary',
+  'System.Management.Automation.PSObject', 'System.Management.Automation.PSCustomObject', 'System.Void'
+)
+function Test-PureType($typeName) {
+  if ($typeName.FullName -eq 'ordered') { return $true }
+  $resolved = $typeName.GetReflectionType()
+  while ($null -ne $resolved -and $resolved.IsArray) { $resolved = $resolved.GetElementType() }
+  $null -ne $resolved -and $pureTypes -contains $resolved.FullName
+}
+function Test-ImpureConversion($node) {
+  if ($node -is [System.Management.Automation.Language.TypeConstraintAst]) { return -not (Test-PureType $node.TypeName) }
+  if ($node -isnot [System.Management.Automation.Language.BinaryExpressionAst] -or $node.Operator -notin @('As', 'Is', 'IsNot')) { return $false }
+  if ($node.Right -is [System.Management.Automation.Language.TypeExpressionAst]) { return -not (Test-PureType $node.Right.TypeName) }
+  $node.Operator -eq 'As'
+}
 function Test-MemberTarget($node) {
   $null -ne $node -and $node.Find({ param($inner) $inner -is [System.Management.Automation.Language.MemberExpressionAst] }, $true)
 }
@@ -119,6 +138,7 @@ $unsupported = @(
     $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -or
     $node -is [System.Management.Automation.Language.UsingStatementAst] -or
     $node -is [System.Management.Automation.Language.TypeDefinitionAst] -or
+    (Test-ImpureConversion $node) -or
     ($node -is [System.Management.Automation.Language.AssignmentStatementAst] -and (Test-MemberTarget $node.Left)) -or
     ($node -is [System.Management.Automation.Language.UnaryExpressionAst] -and
       $node.TokenKind -in @('PlusPlus', 'MinusMinus', 'PostfixPlusPlus', 'PostfixMinusMinus') -and (Test-MemberTarget $node.Child))
