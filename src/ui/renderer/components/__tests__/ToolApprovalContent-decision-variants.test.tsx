@@ -228,7 +228,7 @@ describe("Git Bash card: allow for this conversation", () => {
 
   it("saves the conversation allow and answers once", async () => {
     const { onDecide, record } = renderCard(gitBashRequest());
-    expect(screen.getByTestId(TEST_IDS.allowSessionButton)).toHaveTextContent(t("toolApprovalDialog.decisionAllowConversation"));
+    expect(screen.getByTestId(TEST_IDS.allowSessionButton)).toHaveTextContent(t("toolApprovalDialog.decisionAllowSession"));
     fireEvent.click(screen.getByTestId(TEST_IDS.allowSessionButton));
     expect(record).toHaveBeenCalledWith(expect.objectContaining({ requestId: "git-bash-1", decision: "allow", scope: "session",
       rule: { action: "allow", scope: "session" } }));

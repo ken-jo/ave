@@ -37,7 +37,7 @@ describe("EgressHostApprovalCard", () => {
     expect(screen.getByTestId("egress-approval-card").textContent).toContain("Conversation: Fix the build");
     expect(screen.getByTestId("egress-approval-card").textContent).toContain("Settings → Permissions → Network");
     expect([TEST_IDS.denyButton, TEST_IDS.allowSessionButton, TEST_IDS.approveButton].map((testId) =>
-      screen.getByTestId(testId).textContent)).toEqual(["Deny", "Allow for session", "Allow once"]);
+      screen.getByTestId(testId).textContent)).toEqual(["Deny", "Allow for this conversation", "Allow once"]);
     expect(openDecisionMenu("allow-project").textContent).toBe("Always allow in this project");
     fireEvent.keyDown(screen.getByTestId("approval-choice-allow-project"), { key: "Escape" });
     fireEvent.click(screen.getByTestId(TEST_IDS.denyButton));

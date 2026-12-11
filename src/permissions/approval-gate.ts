@@ -134,7 +134,7 @@ export interface ApprovalRequestTarget {
 }
 
 // The tree stages whose card reason the renderer words itself; any other stage keeps the host's reason text.
-const APPROVAL_REASON_CODES = ["protected-path", "project-escape", "secret-read", "file-write", "shell-analysis-limit"] as const;
+const APPROVAL_REASON_CODES = ["protected-path", "project-escape", "secret-read", "file-write", "shell-analysis-limit", "other-principal"] as const;
 
 // File reasons use a target. The analysis-limit reason applies to the entire shell command.
 export function approvalReasonFields(
@@ -143,9 +143,11 @@ export function approvalReasonFields(
 ): Pick<ApprovalRequest, "reasonCode" | "reasonDetail" | "shellAnalysisLimited"> {
   const analysis = result.pipelineRequest?.shellAnalysisLimited ? { shellAnalysisLimited: true as const } : {};
   if (result.reasonCode === "shell-analysis-limit") return { ...analysis, reasonCode: result.reasonCode };
-  if (!card.fileTarget) return analysis;
+  // The other-principal floor's host reason is an English audit literal; the code lets the card word it on any card kind.
+  const otherPrincipal = result.reasonCode === "other-principal" ? "other-principal" as const : undefined;
+  if (!card.fileTarget) return otherPrincipal === undefined ? analysis : { ...analysis, reasonCode: otherPrincipal };
   const reasonCode = APPROVAL_REASON_CODES.find((code) => code === result.reasonCode
-    && (card.folderCard === undefined || code === "protected-path" || code === "project-escape"));
+    && (card.folderCard === undefined || code === "protected-path" || code === "project-escape")) ?? otherPrincipal;
   const facts = result.pipelineRequest?.pathFacts;
   const protectedEntry = reasonCode === "protected-path" ? facts?.protectedEntry : undefined;
   const secretPattern = facts?.secretPattern;
@@ -2036,7 +2038,7 @@ export class ApprovalGate {
       ...(userOwnedSurface !== undefined && requestedSurfaceReviewFallback === true ? { userOwnedSurfaceReviewFallback: true as const } : {}),
       // Only the card a code belongs to is sent it. A surface card shows its own sentence for the decision that asked; a card that stopped being one here
       // (forced, a child's, not a tool card), or a review fallback the ordinary card draws, shows the host's reason and gets no surface code. Any other
-      // card gets only a file reason, which the ordinary card words itself.
+      // card gets only a code the ordinary card words itself (a file reason, the analysis limit, or the other-principal floor).
       ...(requestedReasonCode !== undefined && (userOwnedSurface !== undefined
         ? requestedSurfaceReviewFallback !== true
         : APPROVAL_REASON_CODES.some((code) => code === requestedReasonCode))

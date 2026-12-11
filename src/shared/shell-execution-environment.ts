@@ -69,6 +69,12 @@ const INSTALL_HINT_NAMES = { bubblewrap: "bubblewrap (bwrap)" } as const;
 
 /** Public descriptions of the selected child, never the host's environment values. */
 export function shellExecutionEnvironmentLines(plan: ShellEnvironmentPlan, options?: { sessionOffered: boolean }): readonly string[] {
+  if (plan.fallbackReason === "git-bash-host" || plan.mode === "blocked") return shellExecutionEnvironmentNotices(plan, options);
+  return [...shellExecutionEnvironmentNotices(plan, options), ...shellExecutionEnvironmentFacts(plan)];
+}
+
+/** What the person must know before answering: why this command leaves the sandbox or cannot run. A card shows these in its default view. */
+export function shellExecutionEnvironmentNotices(plan: ShellEnvironmentPlan, options?: { sessionOffered: boolean }): readonly string[] {
   if (plan.fallbackReason === "git-bash-host") return [t("shellExecution.gitBashHostApproval"), t("shellExecution.currentUser")];
   if (plan.mode === "blocked") return [t(plan.fallbackReason === "home-privacy-helper-unavailable" ? "shellExecution.homePrivacyHelperUnavailable" : "shellExecution.blocked")];
   return [
@@ -83,6 +89,13 @@ export function shellExecutionEnvironmentLines(plan: ShellEnvironmentPlan, optio
         : plan.fallbackReason === "active-sandbox-not-shell-contained"
           ? [t(options?.sessionOffered === false ? "shellExecution.shellNotContainedOneTime" : "shellExecution.shellNotContainedAsk")] : []),
     ...(plan.fallbackReason === "disabled-for-conversation" ? [t("shellExecution.conversationHostEgress")] : []),
+  ];
+}
+
+/** Where and as whom the command runs (platform, HOME, sign-ins, account). Technical detail: a card keeps it behind its details disclosure. */
+export function shellExecutionEnvironmentFacts(plan: ShellEnvironmentPlan): readonly string[] {
+  if (plan.fallbackReason === "git-bash-host" || plan.mode === "blocked") return [];
+  return [
     t("shellExecution.location", { platform: plan.platform }),
     plan.mode === "os-sandbox" ? t("shellExecution.temporaryHome") : t("shellExecution.hostHome"),
     plan.mode === "os-sandbox" ? t("shellExecution.isolatedAuthentication") : t("shellExecution.hostAuthentication"),

@@ -241,6 +241,8 @@ test('approval dock floats over the route without changing its layout', async ({
   await expect(panel).toBeFocused();
   await expect(dock.locator('input, textarea, [contenteditable="true"], [role="textbox"]'))
     .toHaveCount(0);
+  // The tool id is a technical detail: it stays inside the closed review details.
+  await expect(dock.getByTestId('approval-tool-identity')).toBeHidden();
   await expect(dock.getByTestId('approval-tool-identity')).toContainText('read_file');
   await expect(dock.getByTestId('approval-impact-summary')).toBeVisible();
   await expect(dock.getByTestId(TEST_IDS.approvalReviewDetails)).not.toHaveAttribute('open', '');

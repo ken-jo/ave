@@ -7,6 +7,7 @@ import {
   ApprovalGate,
   approvalAnswererAuditToken,
   consumeHostApprovedOneShotExecutionBinding,
+  approvalReasonFields,
   IPC_APPROVAL_SETTLED,
   isHostApprovalCancelledDecision,
   isHostApprovalRejectedDecision,
@@ -119,6 +120,27 @@ function makeAuditingGate(): {
 }
 
 describe("ApprovalGate", () => {
+  // A secret-read fact on a file card stays when the other-principal floor is the stage that asked.
+  it("keeps a file card's secret pattern under the other-principal floor", () => {
+    expect(approvalReasonFields(
+      { reasonCode: "other-principal", pipelineRequest: { pathFacts: { secretPattern: "**/.env" } } },
+      { fileTarget: true },
+    )).toEqual({ reasonCode: "other-principal", reasonDetail: { secretPattern: "**/.env" } });
+    expect(approvalReasonFields({ reasonCode: "other-principal" }, { fileTarget: false })).toEqual({ reasonCode: "other-principal" });
+  });
+
+  // The other-principal floor's host reason is an English audit literal; the card is sent its code so it can word it, on any card kind.
+  it.each(["bash", "write_file"])("sends the other-principal reason code to the renderer on a %s card", async (toolName) => {
+    const wc = makeMockWebContents();
+    const gate = new ApprovalGate(wc as never, undefined, 1_000);
+    void gate.requestAndWait(makeRequest({
+      id: `other-principal-${toolName}`, toolName, reasonCode: "other-principal", forceExplicit: true,
+      reason: "another principal's request requires local allow-once approval",
+    })).catch(() => undefined);
+    const card = sentApprovalCards<ApprovalRequest>(wc).at(-1);
+    expect(card?.reasonCode).toBe("other-principal");
+  });
+
   it.each(["ko", "en"] as const)("notifies an outside write with write wording in %s", async (locale) => {
     await loadLocaleMessages(locale);
     setLocale(locale);

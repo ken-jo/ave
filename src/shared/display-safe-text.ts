@@ -89,3 +89,29 @@ export function revealHiddenCharacters(value: string, options: { lineBreaks: boo
 export function displayHostPath(path: string): string {
   return /^[a-z]:[\\/]/.test(path) ? path.charAt(0).toUpperCase() + path.slice(1) : path;
 }
+
+/** Queries longer than this are shortened to host and path in a summary line; the full address stays in the details. */
+const SHORT_URL_QUERY_LIMIT = 40;
+
+function decodeUrlPart(part: string): string {
+  // decodeURI keeps reserved characters (`/ ? # & =` …) encoded, so the decoded text still names the same resource.
+  try { return decodeURI(part); } catch { return part; }
+}
+
+/**
+ * A web address for display only: percent-encoded text decoded, the host left as the URL parser spells it (an internationalized
+ * host stays in punycode, so a lookalike cannot pass as another site), and hidden characters spelled out. `short` drops a long
+ * query or fragment and marks that it was there. A value that is not an http(s) address without user info is shown as given.
+ */
+export function displayUrl(raw: string): { readonly full: string; readonly short: string } {
+  let url: URL;
+  try { url = new URL(raw); } catch { return { full: revealHiddenCharacters(raw, { lineBreaks: true }), short: revealHiddenCharacters(raw, { lineBreaks: true }) }; }
+  if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username !== "" || url.password !== "") {
+    return { full: revealHiddenCharacters(raw, { lineBreaks: true }), short: revealHiddenCharacters(raw, { lineBreaks: true }) };
+  }
+  const base = `${url.host}${decodeUrlPart(url.pathname)}`;
+  const tail = `${decodeUrlPart(url.search)}${decodeUrlPart(url.hash)}`;
+  const full = `${url.protocol}//${base}${tail}`;
+  const short = tail.length > SHORT_URL_QUERY_LIMIT ? `${base}${url.search ? "?…" : "#…"}` : full;
+  return { full: revealHiddenCharacters(full, { lineBreaks: true }), short: revealHiddenCharacters(short, { lineBreaks: true }) };
+}

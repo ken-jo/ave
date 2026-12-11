@@ -57,14 +57,14 @@ import {
   type ElicitationEnumValue,
   type ElicitationFieldKind as ElicitationSchemaFieldKind,
 } from "../../../shared/mcp-elicitation-schema.js";
-import { displayHostPath, hasHiddenCharacters, revealHiddenCharacters } from "../../../shared/display-safe-text.js";
+import { displayHostPath, displayUrl, hasHiddenCharacters, revealHiddenCharacters } from "../../../shared/display-safe-text.js";
 import { isRecord } from "../../../shared/is-record.js";
 import { approvalActionSummary } from "../../../shared/approval-action-summary.js";
 import { ApprovalEditDiff } from "./permissions/ApprovalEditDiff.js";
 import { approvalAction } from "./permissions/approval-action.js";
 import { TEST_IDS } from "../../../shared/test-ids.js";
 import type { RiskLevel, ToolCategory } from "../../../shared/permission-review-status.js";
-import { commandRouteBackendDetail, commandRouteLabel, shellExecutionEnvironmentLines } from "../../../shared/shell-execution-environment.js";
+import { commandRouteBackendDetail, commandRouteLabel, shellExecutionEnvironmentFacts, shellExecutionEnvironmentNotices } from "../../../shared/shell-execution-environment.js";
 import { terminalCommandLookalikes } from "../../../shared/terminal-command-lookalikes.js";
 import { ApprovalDecisionBar, decisionSlotsDisabled, useApprovalDecisionState } from "./permissions/ApprovalDecisionBar.js";
 import {
@@ -129,6 +129,7 @@ function approvalAskReason(
     case "secret-read": return translate("toolApprovalDialog.reasonSecretRead");
     case "file-write": return translate("toolApprovalDialog.reasonFileWrite");
     case "shell-analysis-limit": return translate("toolApprovalDialog.reasonShellAnalysisLimit");
+    case "other-principal": return translate("toolApprovalDialog.reasonOtherPrincipal");
     case "protected-path": {
       const entry = request.reasonDetail?.protectedEntry;
       if (entry === undefined) return translate("toolApprovalDialog.reasonProtectedPathGeneric");
@@ -334,6 +335,11 @@ function ReviewerSuggestionBand({ suggestion }: { suggestion: ReviewerSuggestion
   );
 }
 
+function folderName(path: string): string {
+  const trimmed = path.replace(/[\\/]+$/u, "");
+  return trimmed.slice(Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\")) + 1) || path;
+}
+
 /** What "remember" on this card will actually cover. Read only from the host-derived `approvalMemory` on the
  * request; never inferred from args; so the copy cannot promise a narrower scope than the store will apply. */
 function rememberScopeText(
@@ -344,7 +350,8 @@ function rememberScopeText(
   const memory = request.approvalMemory;
   // The sentence states what a remembered answer will cover, so every path in it is spelled as it is written.
   const shown = (value: string) => revealHiddenCharacters(value, { lineBreaks: true });
-  const path = shown(displayHostPath(workingDirectory));
+  // The folder's name, not its path: the full path is listed under the card's details.
+  const path = shown(folderName(displayHostPath(workingDirectory)));
   if (memory?.kind !== "key") return t("toolApprovalDialog.exactPersistentScope", { path });
   const toolName = request.toolName;
   const pathToolName = memory.scope.kind === "path" && request.source === "builtin"
@@ -1019,6 +1026,11 @@ export function ToolApprovalContent({
   const shownCandidatePath = revealHiddenCharacters(displayHostPath(outOfDirCandidatePath), { lineBreaks: true });
   const shownSuggestedParent = outOfDirSuggestedParent === null ? null : revealHiddenCharacters(displayHostPath(outOfDirSuggestedParent), { lineBreaks: true });
   const requestArgs = isRecord(request.args) ? request.args : {};
+  // The summary line shows a web address decoded and maybe shortened; the details keep all of it.
+  const fullUrl = typeof requestArgs.url === "string" && requestArgs.url.trim() ? displayUrl(requestArgs.url.trim()).full : null;
+  // The remember note names the folder; its full path is a detail.
+  const rememberScopeFolder = request.persistentApprovalCwd
+    ? revealHiddenCharacters(displayHostPath(request.persistentApprovalCwd), { lineBreaks: true }) : null;
   const shownRealTarget = request.target?.canonicalPath ? revealHiddenCharacters(displayHostPath(request.target.canonicalPath), { lineBreaks: true }) : null;
   const pathHasHiddenCharacters = [
     request.target?.filePath, request.target?.canonicalPath, outOfDirCandidatePath, outOfDirSuggestedParent, selectedFolderScope?.path, requestArgs.path, requestArgs.filePath,
@@ -1090,13 +1102,6 @@ export function ToolApprovalContent({
                       {isSurfaceReviewFallback ? <span data-testid="approval-logical-review-fallback">{tHook("toolApprovalDialog.surfaceReviewNeedsConfirmation")}</span>
                         : riskLevelKoLabel(finalVerdict as RiskLevel)}
                     </Badge>
-                    <code
-                      className="min-w-0 flex-1 break-all font-mono text-tiny text-muted-foreground"
-                      data-testid="approval-tool-identity"
-                    >
-                      {sourceToolToken(request)}
-                    </code>
-
                   </div>
                   <div className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-tiny text-muted-foreground">
                     <span>{request.sourcePluginId ?? sourceBadge}</span>
@@ -1207,9 +1212,10 @@ export function ToolApprovalContent({
                       {sandboxSummary.value}
                     </p>
                   ) : null}
-                  {request.executionPlan && request.commandRoute?.kind !== "disposable" ? (
+                  {request.executionPlan && request.commandRoute?.kind !== "disposable"
+                    && shellExecutionEnvironmentNotices(request.executionPlan, { sessionOffered: offersFloorSessionWaiver(request.shellRule) }).length > 0 ? (
                     <div className="mt-1 space-y-0.5 text-micro text-muted-foreground" data-testid="tool-approval-shell-environment">
-                      {shellExecutionEnvironmentLines(request.executionPlan, { sessionOffered: offersFloorSessionWaiver(request.shellRule) }).map((line) => <p key={line}>{line}</p>)}
+                      {shellExecutionEnvironmentNotices(request.executionPlan, { sessionOffered: offersFloorSessionWaiver(request.shellRule) }).map((line) => <p key={line}>{line}</p>)}
                     </div>
                   ) : null}
                   {requiresHostConsent ? (
@@ -1225,11 +1231,6 @@ export function ToolApprovalContent({
                         </p>
                       </> : null}
                     </div>
-                  ) : null}
-                  {showsHighRiskReason ? (
-                    <p className="mt-0.5 text-tiny text-muted-foreground">
-                      {tHook("toolApprovalDialog.highRiskExplicitApproval")}
-                    </p>
                   ) : null}
                 </div>
 
@@ -1257,11 +1258,44 @@ export function ToolApprovalContent({
               </summary>
               <div className="space-y-3 border-t p-3">
                 <p className="break-all text-tiny text-muted-foreground">
+                  {tHook("toolApprovalDialog.rowTool")}:{" "}
+                  <code className="font-mono" data-testid="approval-tool-identity">{sourceToolToken(request)}</code>
+                </p>
+                <p className="break-all text-tiny text-muted-foreground">
                   {tHook("approvalAttribution.rowConversation")}:{" "}
                   <code className="font-mono" data-testid="approval-conversation-id">
                     {request.sessionId ?? tHook("approvalAttribution.unattributed")}
                   </code>
                 </p>
+                {rememberScopeFolder ? (
+                  <p className="break-all text-tiny text-muted-foreground" data-testid="approval-remember-folder">
+                    {tHook("toolApprovalDialog.rowRememberFolder")}:{" "}
+                    <code className="font-mono">{rememberScopeFolder}</code>
+                  </p>
+                ) : null}
+                {request.reasonCode === "other-principal" && request.reason.trim() ? (
+                  <p className="break-all text-tiny text-muted-foreground" data-testid="approval-host-reason">
+                    {tHook("toolApprovalDialog.rowHostReason")}:{" "}
+                    <code className="font-mono">{revealHiddenCharacters(request.reason.trim(), { lineBreaks: true })}</code>
+                  </p>
+                ) : null}
+                {request.shellRule ? (
+                  <p className="break-all text-tiny text-muted-foreground" data-testid="approval-shell-project-root">
+                    {tHook("toolApprovalDialog.rowProjectFolder")}:{" "}
+                    <code className="font-mono">{revealHiddenCharacters(displayHostPath(request.shellRule.projectRoot), { lineBreaks: true })}</code>
+                  </p>
+                ) : null}
+                {fullUrl ? (
+                  <p className="break-all text-tiny text-muted-foreground" data-testid="approval-full-url">
+                    {tHook("toolApprovalDialog.rowFullUrl")}:{" "}
+                    <code className="font-mono">{fullUrl}</code>
+                  </p>
+                ) : null}
+                {request.executionPlan && request.commandRoute?.kind !== "disposable" ? (
+                  <div className="space-y-0.5 text-tiny text-muted-foreground" data-testid="tool-approval-shell-facts">
+                    {shellExecutionEnvironmentFacts(request.executionPlan).map((line) => <p key={line}>{line}</p>)}
+                  </div>
+                ) : null}
                 {isOutOfDir ? (
                   <div
                     className={`min-w-0 overflow-hidden rounded-md ${reviewClassName}`}
@@ -1468,7 +1502,7 @@ export function ToolApprovalContent({
                   <p className="text-dense text-muted-foreground" data-testid="approval-shell-outside-sandbox">{tHook("toolApprovalDialog.shellOutsideSandbox")}</p>
                 ) : null}
                 <p className="break-all text-tiny text-muted-foreground" data-testid="approval-shell-rule-scope-target">
-                    {tHook("toolApprovalDialog.shellScopeProjectTarget", { root: displayHostPath(shellRule.projectRoot) })}
+                    {tHook("toolApprovalDialog.shellScopeProjectTarget", { root: folderName(displayHostPath(shellRule.projectRoot)) })}
                   </p>
                 {/* An -EncodedCommand payload is shown as the script it runs; the host checked that text, and no rule covers it. */}
                 {shellRule.decodedCommands?.map((decoded, index) => (
@@ -1587,7 +1621,7 @@ export function ToolApprovalContent({
                     ? tHook("toolApprovalDialog.rememberScopeMcpToolGlobal", { serverId: request.approvalMemory.scope.serverId, toolName: request.approvalMemory.scope.toolName })
                     : tHook("toolApprovalDialog.exactScopeEverywhere")
                   : readjudicateSelected
-                    ? tHook("toolApprovalDialog.exactPersistentScope", { path: displayHostPath(request.persistentApprovalCwd) })
+                    ? tHook("toolApprovalDialog.exactPersistentScope", { path: folderName(displayHostPath(request.persistentApprovalCwd)) })
                     : rememberScopeText(tHook, request, request.persistentApprovalCwd)}
               </p>
             ) : null}

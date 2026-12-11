@@ -73,7 +73,7 @@ describe("shell approval card: the shared decision row", () => {
     expect(screen.queryByTestId("approval-rule-row")).toBeNull();
     expect(screen.queryByTestId("approval-edit-rule")).toBeNull();
     expect(screen.queryByRole("textbox")).toBeNull();
-    expect(screen.getByTestId("approval-shell-rule-scope-target")).toHaveTextContent(t("toolApprovalDialog.shellScopeProjectTarget", { root: "/workspace/project" }));
+    expect(screen.getByTestId("approval-shell-rule-scope-target")).toHaveTextContent(t("toolApprovalDialog.shellScopeProjectTarget", { root: "project" }));
   });
 
   it("does not show host-rule guidance for a sandboxed command", () => {
@@ -83,7 +83,7 @@ describe("shell approval card: the shared decision row", () => {
     renderApproval(shellRequest({ executionPlan }), vi.fn());
     expect(screen.queryByTestId("approval-shell-outside-sandbox")).toBeNull();
     expect(screen.getByTestId("approval-shell-rule-context").textContent).not.toContain(OUTSIDE_SANDBOX_COPY.en);
-    expect(screen.getByTestId("approval-shell-rule-scope-target")).toHaveTextContent(t("toolApprovalDialog.shellScopeProjectTarget", { root: "/workspace/project" }));
+    expect(screen.getByTestId("approval-shell-rule-scope-target")).toHaveTextContent(t("toolApprovalDialog.shellScopeProjectTarget", { root: "project" }));
   });
 
   // An -EncodedCommand payload is shown as the script it runs; no allow rule covers it, so the host sends no exact rule.

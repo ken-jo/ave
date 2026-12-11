@@ -1,6 +1,6 @@
 import type { MessageCatalogKey } from "../../../../i18n/messages/en.js";
 import type { TranslateFn } from "../../../../i18n/translate.js";
-import { displayHostPath, revealHiddenCharacters } from "../../../../shared/display-safe-text.js";
+import { displayHostPath, displayUrl, revealHiddenCharacters } from "../../../../shared/display-safe-text.js";
 import { isRecord } from "../../../../shared/is-record.js";
 import { parsePatchEnvelope, patchOperationPaths } from "../../../../shared/patch-envelope.js";
 import type { ApprovalRequest } from "../../types.js";
@@ -85,6 +85,13 @@ export const BUILTIN_APPROVAL_ACTIONS = {
   tool_search: { title: "toolApprovalDialog.searchToolsActionTitle", kind: "fields", fields: ["query"], context: "toolApprovalDialog.actionContext_conversation" },
 } as const satisfies Record<string, BuiltinAction>;
 
+/** An argument as the card's summary line shows it; a web address is decoded and a long query shortened (the details keep the full address). */
+function fieldText(args: Record<string, unknown>, field: string): string | undefined {
+  const value = args[field];
+  if (field === "url" && typeof value === "string" && value.trim()) return displayUrl(value.trim()).short;
+  return displayValue(value);
+}
+
 function displayValue(value: unknown): string | undefined {
   if (typeof value === "string") return value.trim() || undefined;
   if (typeof value === "number" || typeof value === "boolean") return String(value);
@@ -108,13 +115,13 @@ export function builtinApprovalAction(request: ApprovalRequest, t: TranslateFn):
     ? BUILTIN_APPROVAL_ACTIONS[request.toolName as keyof typeof BUILTIN_APPROVAL_ACTIONS] : undefined;
   if (!descriptor) {
     const subject = ["effect", "methodPath", "target", "action", "url", "path", "name", "id", "title"]
-      .map(field => displayValue(args[field])).filter(Boolean).join(" · ");
+      .map(field => fieldText(args, field)).filter(Boolean).join(" · ");
     return { title: t("toolApprovalDialog.builtinActionTitle"), primary: revealHiddenCharacters(subject || request.toolName, { lineBreaks: false }) };
   }
   const fallback = t(descriptor.context);
   const scope = request.approvalMemory?.kind === "key" ? request.approvalMemory.scope : undefined;
   let title = t(descriptor.title);
-  let primary = descriptor.fields.map(field => displayValue(args[field])).filter(Boolean).join(" · ") || fallback;
+  let primary = descriptor.fields.map(field => fieldText(args, field)).filter(Boolean).join(" · ") || fallback;
   if (descriptor.kind === "path") {
     const path = request.target?.filePath ?? request.outOfAllowedDir?.candidatePath;
     if (path) primary = [hostPathText(path), ...descriptor.fields.filter(field => field !== "path" && field !== "filePath").map(field => displayValue(args[field]))].filter(Boolean).join(" · ");

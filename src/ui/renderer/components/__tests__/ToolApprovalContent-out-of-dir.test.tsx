@@ -227,9 +227,9 @@ describe("ToolApprovalContent out-of-allowed-dir — one frame, one decision row
     renderCard(makeRequest({ allowedChoices: ["allow-once", "deny-once"] }));
     const always = screen.getByTestId(TEST_IDS.allowSessionButton);
     expect(always).toBeDisabled();
-    expect(always).toHaveAttribute("title", "호스트가 이 요청을 일회성 결정으로 제한했습니다.");
+    expect(always).toHaveAttribute("title", "이 요청은 기억할 수 없어 한 번씩만 허용할 수 있습니다.");
     expect(screen.getByTestId("allow-always-unavailable-reason"))
-      .toHaveTextContent("호스트가 이 요청을 일회성 결정으로 제한했습니다.");
+      .toHaveTextContent("이 요청은 기억할 수 없어 한 번씩만 허용할 수 있습니다.");
   });
 
   it("a proposed choice fills the form without deciding", async () => {
@@ -250,7 +250,7 @@ describe("ToolApprovalContent out-of-allowed-dir — one frame, one decision row
       await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
     });
     const session = screen.getByTestId(TEST_IDS.allowSessionButton);
-    expect(session).toHaveTextContent("세션");
+    expect(session).toHaveTextContent("이번 대화");
     expect(document.activeElement).toBe(session);
     expect(targetLine()).toContain(PARENT);
     expect(onDecide).not.toHaveBeenCalled();
@@ -262,7 +262,7 @@ describe("ToolApprovalContent out-of-allowed-dir — one frame, one decision row
     const { onDecide } = renderCard(makeRequest({ allowedChoices: ["allow-once", "allow-session", "deny-once"] }));
     const session = screen.getByTestId(TEST_IDS.allowSessionButton);
     expect(session).toBeEnabled();
-    expect(session).toHaveTextContent("세션");
+    expect(session).toHaveTextContent("이번 대화");
     fireEvent.focus(session);
     expect(targetLine()).toContain(PARENT);
     await act(async () => { fireEvent.click(session); });

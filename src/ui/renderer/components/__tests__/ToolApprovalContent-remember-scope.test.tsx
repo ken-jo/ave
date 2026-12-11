@@ -38,7 +38,7 @@ describe("ToolApprovalContent remember scope", () => {
 
   it("says exact arguments in args mode and when no memory is attached", () => {
     expect(scopeLine(request("routine_schedule", { kind: "args" })))
-      .toBe("이 도구와 동일한 인자만 다음 작업 경로에서 기억합니다: /workspace/project");
+      .toBe("이 도구와 동일한 인자만 'project' 폴더에서 기억합니다");
     cleanup();
     expect(scopeLine(request("routine_schedule", undefined))).toContain("동일한 인자만");
   });
@@ -58,7 +58,7 @@ describe("ToolApprovalContent remember scope", () => {
     const line = scopeLine(request(toolName, {
       kind: "key", key: "file-write-path:k", scope: { kind: "path", path: "/workspace/project/notes.md" },
     }));
-    expect(line).toContain("/workspace/project/notes.md에 대한 write_file, edit_file, multi_edit, apply_patch 작업을 다음 작업 경로에서 기억합니다: /workspace/project");
+    expect(line).toContain("/workspace/project/notes.md에 대한 write_file, edit_file, multi_edit, apply_patch 작업을 'project' 폴더에서 기억합니다");
     expect(line).toContain("내용이 다르면 먼저 위험도를 확인하고");
   });
 
@@ -109,7 +109,7 @@ describe("ToolApprovalContent remember scope", () => {
       kind: "key", key: "tool-memory", scope: { kind: "mcp-tool", serverId: "catalog", toolName: "update" },
     }), source: "mcp" });
     expect(line).toContain("catalog 서버의 이 도구(update)를 모든 인자에 대해");
-    expect(line).toContain("/workspace/project");
+    expect(line).toContain("'project' 폴더");
     expect(line).toContain("한 번 허용은 현재 호출에만 적용");
     expect(line).toContain("거부·확인 규칙과 필수 승인은 유지");
     expect(line).not.toContain("동일한 인자만");

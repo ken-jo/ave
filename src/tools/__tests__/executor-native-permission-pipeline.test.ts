@@ -809,6 +809,18 @@ describe("native invocation permission evidence", () => {
     expect(resolveUserApprovalVerdict(card)).toBe("medium");
   });
 
+  // The other-principal floor's host reason is an English audit literal; the card gets its code so it can word it.
+  it("sends the other-principal reason code with the card", async () => {
+    const path = join(project, "notes.txt");
+    const [result] = await executor().executeAll([{ id: randomUUID(), name: "write_file", input: { path, content: "x" } }], {
+      sessionId, executionCwd: project,
+      permissionContext: { trustOrigin: "file-content", additionalDirectories: [], otherPrincipal: true },
+    });
+    expect(result.is_error).toBe(true);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({ forceExplicit: true, reasonCode: "other-principal" });
+  });
+
   it("sends no real target for a write whose spelling is its location", async () => {
     const path = join(project, "plain.txt");
     const [result] = await run(executor(), "write_file", { path, content: "changed" });

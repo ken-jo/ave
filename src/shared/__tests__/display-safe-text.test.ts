@@ -1,7 +1,7 @@
 /** Labels must preserve visible resource distinctions and stored order; write hostile characters as explicit escapes. */
 import { describe, expect, it } from "vitest";
 import {
-  displaySafeLabel, hasControlChars, hasHiddenCharacters, hasInvisibleOrReorderingChars, hasNonWhitespaceControlChars, revealHiddenCharacters,
+  displaySafeLabel, hasControlChars, hasHiddenCharacters, hasInvisibleOrReorderingChars, hasNonWhitespaceControlChars, revealHiddenCharacters, displayUrl,
 } from "../display-safe-text.js";
 
 const cp = (value: number) => String.fromCodePoint(value);
@@ -141,5 +141,24 @@ describe("revealHiddenCharacters", () => {
     const value = "/Users/me/보고서 최종/notes v2.md";
     expect(revealHiddenCharacters(value, { lineBreaks: true })).toBe(value);
     expect(hasHiddenCharacters(value)).toBe(false);
+  });
+});
+
+describe("displayUrl", () => {
+  it("decodes percent-encoded text but keeps encoded reserved characters", () => {
+    expect(displayUrl("https://ko.wikipedia.org/wiki/%EC%84%B8%EC%A2%85%2Fa?q=%26b").full).toBe("https://ko.wikipedia.org/wiki/세종%2Fa?q=%26b");
+  });
+  it("keeps an internationalized host in punycode", () => {
+    expect(displayUrl("https://exаmple.com/").full).toBe("https://xn--exmple-4nf.com/");
+  });
+  it("shortens a long query to host and path", () => {
+    expect(displayUrl(`https://api.example.com/v1/x?${"k=v&".repeat(20)}`).short).toBe("api.example.com/v1/x?…");
+    expect(displayUrl("https://api.example.com/v1/x?a=1").short).toBe("https://api.example.com/v1/x?a=1");
+  });
+  it("shows malformed, non-web or credential-bearing values as given, hidden characters spelled out", () => {
+    expect(displayUrl("not a url").full).toBe("not a url");
+    expect(displayUrl("https://u:p@example.com/%41").full).toBe("https://u:p@example.com/%41");
+    expect(displayUrl("https://example.com/%E2%80%AEtxt").full).toBe("https://example.com/⟨U+202E⟩txt");
+    expect(displayUrl("https://example.com/%E0%A4%A").full).toBe("https://example.com/%E0%A4%A");
   });
 });

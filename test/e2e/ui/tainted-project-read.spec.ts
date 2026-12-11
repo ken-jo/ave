@@ -55,7 +55,7 @@ test("an explain-the-repo turn reads inside the project without cards and asks o
     await expect(dock.getByTestId(TEST_IDS.approveButton)).toBeVisible({ timeout: 90_000 });
     await expect(dock.getByTestId("approval-action-primary")).toContainText("notes.txt");
     await expect(dock.getByTestId(TEST_IDS.allowSessionButton)).toBeDisabled();
-    await expect(dock.getByText("This request is restricted to a one-time decision by the host.")).toBeVisible();
+    await expect(dock.getByText("This request can only be allowed one time; Ave will not remember it.")).toBeVisible();
     const inProject = model.toolResults();
     expect(inProject).toHaveLength(4);
     expect(inProject[1]).toContain("main.ts");
