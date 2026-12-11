@@ -189,6 +189,33 @@ export function analyzeMainBundleMetafile(metafile, { entryPoint, requiredAsyncE
   };
 }
 
+const PIN_SHA256 = /^[a-f0-9]{64}$/u;
+const SAMPLE_PIN_SHA256 = "0".repeat(64);
+
+/**
+ * The banner every emitted main output starts with: one declaration line per platform pin this host built (`sha256`
+ * not null). `pins` is the build's single list of `{ platform, sha256, declaration }`.
+ */
+export function mainBundlePlatformPinBanner(pins) {
+  return pins.filter((pin) => pin.sha256 !== null).map((pin) => {
+    if (typeof pin.sha256 !== "string" || !PIN_SHA256.test(pin.sha256)) {
+      throw new Error(`platform pin for ${pin.platform} is not a SHA-256`);
+    }
+    return `${pin.declaration(pin.sha256)}\n`;
+  }).join("");
+}
+
+/** The longest banner any build host emits from the same list: per platform, the sum of its pins' declaration lines. */
+export function worstMainBundlePlatformPinBannerBytes(pins) {
+  const byPlatform = new Map();
+  for (const pin of pins) {
+    const line = Buffer.byteLength(`${pin.declaration(SAMPLE_PIN_SHA256)}\n`);
+    byPlatform.set(pin.platform, (byPlatform.get(pin.platform) ?? 0) + line);
+  }
+  if (byPlatform.size === 0) throw new Error("no main bundle platform pins");
+  return Math.max(...byPlatform.values());
+}
+
 /**
  * Every emitted main output starts with the build host's platform pin banner (build-main-esbuild.mjs): the Windows
  * path helper's digest on Windows, the macOS holder helper's on macOS, none on Linux. The line repeats in each file,

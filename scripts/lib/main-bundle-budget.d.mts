@@ -44,6 +44,13 @@ export function analyzeMainBundleMetafile(
   metafile: { outputs: Readonly<Record<string, AnalyzedBundleOutput>> },
   options: { entryPoint: string; requiredAsyncEntryPoint: string },
 ): BundleMeasurement;
+interface MainBundlePlatformPin {
+  readonly platform: NodeJS.Platform;
+  readonly sha256: string | null;
+  readonly declaration: (imageSha256: string) => string;
+}
+export function mainBundlePlatformPinBanner(pins: readonly MainBundlePlatformPin[]): string;
+export function worstMainBundlePlatformPinBannerBytes(pins: readonly MainBundlePlatformPin[]): number;
 export function accountWorstPlatformPinBanner(
   measurement: BundleMeasurement,
   options: { emittedPinBannerBytes: number; worstPinBannerBytes: number },

@@ -7,6 +7,8 @@ import {
   MAIN_BUNDLE_BUDGETS,
   accountWorstPlatformPinBanner,
   analyzeMainBundleMetafile,
+  mainBundlePlatformPinBanner,
+  worstMainBundlePlatformPinBannerBytes,
   assertMainBundleBudget,
   createMainBundleBudgets,
   createMainBundleManifest,
@@ -421,6 +423,43 @@ describe("main bundle budget", () => {
       .toThrow(/emittedPinBannerBytes is not a non-negative integer/);
     expect(() => accountWorstPlatformPinBanner(measurement, { emittedPinBannerBytes: 0, worstPinBannerBytes: 1.5 }))
       .toThrow(/worstPinBannerBytes is not a non-negative integer/);
+  });
+
+  it("builds the banner and the worst-host length from one pin list", () => {
+    const pin = "b".repeat(64);
+    const pins = [
+      { platform: "win32" as const, sha256: null, declaration: windowsPathKindBundlePinDeclaration },
+      { platform: "darwin" as const, sha256: null, declaration: macosHolderSweepBundlePinDeclaration },
+    ];
+    const [windowsLine, macosLine] = pins.map(({ declaration }) => `${declaration(pin)}\n`) as [string, string];
+    const lines = [windowsLine, macosLine];
+    expect(mainBundlePlatformPinBanner(pins)).toBe("");
+    expect(worstMainBundlePlatformPinBannerBytes(pins)).toBe(Math.max(...lines.map((line) => Buffer.byteLength(line))));
+    pins.forEach((_, index) => {
+      const host = pins.map((entry, at) => (at === index ? { ...entry, sha256: pin } : entry));
+      expect(mainBundlePlatformPinBanner(host)).toBe(lines[index]);
+      expect(Buffer.byteLength(mainBundlePlatformPinBanner(host))).toBeLessThanOrEqual(worstMainBundlePlatformPinBannerBytes(host));
+    });
+    // A second pin on one platform adds to that platform's banner, and so to the worst host.
+    const twoOnMac = [...pins, { platform: "darwin" as const, sha256: pin, declaration: windowsPathKindBundlePinDeclaration }];
+    expect(worstMainBundlePlatformPinBannerBytes(twoOnMac)).toBe(Buffer.byteLength(macosLine) + Buffer.byteLength(windowsLine));
+    expect(() => mainBundlePlatformPinBanner([{ ...pins[0], sha256: "not-a-digest" }])).toThrow(/is not a SHA-256/);
+    expect(() => worstMainBundlePlatformPinBannerBytes([])).toThrow(/no main bundle platform pins/);
+  });
+
+  it("keeps every platform pin of the build in the one list the banner and the budget read", () => {
+    const buildSource = readFileSync(resolve("scripts/build-main-esbuild.mjs"), "utf8");
+    const list = /const MAIN_BUNDLE_PLATFORM_PINS = Object\.freeze\(\[([\s\S]*?)\]\);/u.exec(buildSource)?.[1] ?? "";
+    expect(list).not.toBe("");
+    // Each pin define the bundle compiles in has its declaration in the list, and nothing outside the list calls one.
+    const defines = buildSource.match(/__AVE_[A-Z_]+_SHA256__:/gu) ?? [];
+    const entries = list.match(/declaration: [A-Za-z]+BundlePinDeclaration \}/gu) ?? [];
+    expect(entries).toHaveLength(defines.length);
+    expect(buildSource.match(/[A-Za-z]+BundlePinDeclaration\(/gu)).toBeNull();
+    expect(buildSource).toContain("const platformPinBanner = mainBundlePlatformPinBanner(MAIN_BUNDLE_PLATFORM_PINS);");
+    expect(buildSource).toContain("worstPinBannerBytes: worstMainBundlePlatformPinBannerBytes(MAIN_BUNDLE_PLATFORM_PINS),");
+    expect(buildSource).toContain("emittedPinBannerBytes: Buffer.byteLength(platformPinBanner),");
+    expect(buildSource).toMatch(/js:\s*\n\s*platformPinBanner \+/u);
   });
 
   it("reports the measured legacy initial-load reduction", () => {

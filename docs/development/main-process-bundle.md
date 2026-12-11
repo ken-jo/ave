@@ -64,8 +64,9 @@ macOS builds that ship.
 
 The budget therefore measures every host as the worst host.
 `accountWorstPlatformPinBanner` swaps the banner the host emitted, per file, for
-the longest banner any host emits. The length is derived from the two pin
-declaration helpers, never a literal. The enforced and printed `entry`,
+the longest banner any host emits. The build keeps every platform pin in one
+list (`MAIN_BUNDLE_PLATFORM_PINS`); the emitted banner and the worst-host length
+are both computed from it, so a pin cannot reach the banner uncounted. The enforced and printed `entry`,
 `initial` and `total` are those accounted figures, and the build also prints the
 raw host figures as `host-entry`, `host-initial` and `host-total`.
 
