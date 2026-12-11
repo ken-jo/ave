@@ -6641,7 +6641,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "terminalObservation.terminalSessionScope": "터미널 세션 · 하위 프로세스가 공유",
 
   // tokenCostBadge
-  "tokenCostBadge.ariaLabelNoPricing": "fresh + output 토큰 (비용 표시 비활성 — 가격 정보 없음)",
+  "tokenCostBadge.ariaLabelNoPricing": "이번 응답에 쓴 토큰 수 (이 모델의 가격을 몰라 비용은 알 수 없음)",
   "tokenCostBadge.ariaLabelCostMode": "추정 비용 (클릭: 토큰 표시)",
   "tokenCostBadge.ariaLabelTokenMode": "fresh + output 토큰 (클릭: 비용 표시)",
   "tokenCostBadge.ariaLabelSubscriptionUsage": "구독 토큰 사용량",
@@ -6659,7 +6659,8 @@ export const ko: Record<MessageCatalogKey, string> = {
   "tokenCostBadge.projectedNextInputLabel": "다음 입력 예측:",
   "tokenCostBadge.estimatedCostLabel": "≈ 비용:",
   "tokenCostBadge.costLabel": "비용:",
-  "tokenCostBadge.pricingUnknownLabel": "가격 정보 없음",
+  "tokenCostBadge.pricingUnknownLabel": "비용 알 수 없음",
+  "tokenCostBadge.tokenCount": "{count} 토큰",
 
   // tokenProgressRing
   "tokenProgressRing.projectedInputTitle": "다음 요청 입력 예측",

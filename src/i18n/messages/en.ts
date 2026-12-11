@@ -6639,7 +6639,7 @@ export const en = {
   "terminalObservation.terminalSessionScope": "terminal session; shared by child processes",
 
   // tokenCostBadge
-  "tokenCostBadge.ariaLabelNoPricing": "fresh + output tokens (cost display disabled — no pricing info)",
+  "tokenCostBadge.ariaLabelNoPricing": "Tokens this reply used (the cost is unknown because this model has no price)",
   "tokenCostBadge.ariaLabelCostMode": "estimated cost (click: show tokens)",
   "tokenCostBadge.ariaLabelTokenMode": "fresh + output tokens (click: show cost)",
   "tokenCostBadge.ariaLabelSubscriptionUsage": "subscription token usage",
@@ -6657,7 +6657,8 @@ export const en = {
   "tokenCostBadge.projectedNextInputLabel": "projected next input:",
   "tokenCostBadge.estimatedCostLabel": "≈ cost:",
   "tokenCostBadge.costLabel": "cost:",
-  "tokenCostBadge.pricingUnknownLabel": "pricing unknown",
+  "tokenCostBadge.pricingUnknownLabel": "cost unknown",
+  "tokenCostBadge.tokenCount": "{count} tokens",
 
   // tokenProgressRing
   "tokenProgressRing.projectedInputTitle": "Projected input for next request",
