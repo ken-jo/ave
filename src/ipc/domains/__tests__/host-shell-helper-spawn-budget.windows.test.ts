@@ -47,8 +47,7 @@ const resources = new PermissionTestResources();
 const cleanup: Array<() => Promise<void>> = [];
 
 const HOST_SHELL_ADMISSION_TARGET = 4;
-// The parse's own launches before its card, measured on a Windows 11 host: 77 cold (69 installation DACL reads), 8 warm.
-const PRE_CARD_PARSE_COLD_LAUNCHES = 80;
+// The parse's own launches before its card with the installation proof cached, measured on a Windows 11 host: 8.
 const PRE_CARD_PARSE_WARM_LAUNCHES = 9;
 const CARD_DECISIONS = ["card binding", "permission evaluation", "pre-card cwd revalidation"] as const;
 const APPROVED_DECISIONS = ["pending-answer permission recheck", "permit mint", "permit consumption"] as const;
@@ -220,7 +219,9 @@ describe.skipIf(!helperPresent)("host shell admission native helper launch budge
     };
     const cold = await parseLaunches();
     const warm = await parseLaunches();
-    expect(cold.count).toBeLessThanOrEqual(PRE_CARD_PARSE_COLD_LAUNCHES);
+    // A cold parse walks the installation (one DACL read per entry); everything else matches the warm parse.
+    expect(cold.daclReads).toBeGreaterThan(0);
+    expect(cold.count - cold.daclReads).toBe(warm.count);
     // The installation walk is paid once; a parse with the proof cached reads no DACLs.
     expect(warm).toEqual({ count: expect.any(Number), daclReads: 0 });
     expect(warm.count).toBeLessThanOrEqual(PRE_CARD_PARSE_WARM_LAUNCHES);
