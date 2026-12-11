@@ -922,17 +922,17 @@ describe("execution router", () => {
       redirections: [],
       commands: [{
         name: "Set-Content",
-        text: "Set-Content $HOME/out.txt data",
+        text: "Set-Content $folder/out.txt data",
         arguments: [
           { kind: "literal", text: "Set-Content", value: "Set-Content" },
-          { kind: "dynamic", text: "$HOME/out.txt" },
+          { kind: "dynamic", text: "$folder/out.txt" },
           { kind: "literal", text: "data", value: "data" },
         ],
       }],
     }, root, root, [], true);
     expect(violation).toEqual({
       kind: "dynamic-path",
-      reason: "PowerShell command blocked: dynamic path argument is not allowed: $HOME/out.txt",
+      reason: "PowerShell command blocked: dynamic path argument is not allowed: $folder/out.txt",
       unresolvedOperand: true,
     });
   });

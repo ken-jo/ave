@@ -42,7 +42,7 @@ describe("native PowerShell AST facts", () => {
   });
 
   it("checks actual dynamic arguments without guessing their expanded path", () => {
-    expect(check(command("Set-Content", [{ kind: "dynamic", text: '"$HOME/file.txt"' }, literal("data")]))?.reason).toContain("dynamic path argument");
+    expect(check(command("Set-Content", [{ kind: "dynamic", text: '"$folder/file.txt"' }, literal("data")]))?.reason).toContain("dynamic path argument");
   });
 
   it("checks redirect values independently of a data-only command", () => {

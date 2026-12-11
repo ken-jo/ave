@@ -4790,6 +4790,22 @@ export function findPowerShellAstPathViolation(...args: Parameters<typeof findPo
   return withLocalityDecision(() => findPowerShellAstPathViolationInDecision(...args));
 }
 
+/**
+ * What a variable operand names when the script proves it: "~" (refused as home) for a home or environment root, or
+ * the path when the variable is assigned one literal once in the same script. Null when anything about it is unknown.
+ */
+function knownPowerShellVariableTarget(text: string, source: string | undefined): string | null {
+  const operand = /^"([^"`]*)"$/u.exec(text)?.[1] ?? text;
+  if (/^\$(?:home|\{home\})(?![\w:])/iu.test(operand) || /^\$\{?env:/iu.test(operand)) return "~";
+  const variable = /^\$(?:([a-z_]\w*)|\{([a-z_]\w*)\})(?![\w:])([^$`]*)$/iu.exec(operand);
+  const name = variable?.[1] ?? variable?.[2];
+  if (name === undefined || source === undefined) return null;
+  const assignments = source.match(new RegExp(`\\$(?:${name}|\\{${name}\\})\\s*[-+*/]?=(?!=)`, "giu")) ?? [];
+  const literal = new RegExp(`(?:^|[;\\n])\\s*\\$(?:${name}|\\{${name}\\})\\s*=\\s*(?:'([^']*)'|"([^"$\`]*)")\\s*(?=;|\\r?\\n|$)`, "iu").exec(source);
+  if (assignments.length !== 1 || !literal) return null;
+  return (literal[1] ?? literal[2] ?? "") + (variable?.[3] ?? "");
+}
+
 function findPowerShellAstPathViolationInDecision(
   ast: PowerShellAstSummary, cwd: string, sandboxRoot: string, extraAllowedDirectories: readonly string[],
   blockReadsOutsideWorkingDirectories: boolean,
@@ -4816,6 +4832,12 @@ function findPowerShellAstPathViolationInDecision(
       return null;
     }
     if (argument.kind !== "literal") {
+      // A write whose target is proven is refused as its literal form; only a truly unknown target takes the floor.
+      const target = effect === "write" ? knownPowerShellVariableTarget(argument.text, source) : null;
+      if (target !== null) {
+        const violation = inspect({ kind: "literal", text: argument.text, value: target }, effect, literalPath, networkUrls);
+        if (violation) return violation;
+      }
       unresolved ??= { kind: "dynamic-path", reason: "PowerShell path argument is unresolved", candidate: argument.text, unresolvedOperand: true };
       return null;
     }

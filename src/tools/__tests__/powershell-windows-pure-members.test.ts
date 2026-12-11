@@ -238,6 +238,28 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
     expect(found?.unresolvedOperand).toBeUndefined();
   });
 
+  it.each([
+    [String.raw`$p = 'C:\Windows\ave-outside'; Remove-Item $p`, "sandbox-boundary"],
+    [String.raw`$p = "C:\Windows"; Set-Content "$p\ave-outside.txt" x`, "sandbox-boundary"],
+    [`Set-Content "$HOME/out.txt" x`, "dynamic-path"],
+    [String.raw`Remove-Item $HOME\ave-outside`, "dynamic-path"],
+    [`New-Item -ItemType File -Path "$env:APPDATA/ave-outside.txt"`, "dynamic-path"],
+    [`Set-Content "\${env:TEMP}/out.txt" x`, "dynamic-path"],
+  ])("treats a write through %s, whose target is proven outside the project, as its literal form", (command, kind) => {
+    const found = findPowerShellAstPathViolation(parse(command), project, project, [], true, command);
+    expect(found).toMatchObject({ kind });
+    expect(found?.unresolvedOperand).toBeUndefined();
+  });
+
+  it.each([
+    `Remove-Item $x`,
+    `$p = 'a.txt'; Remove-Item $p`,
+    String.raw`$p = 'C:\Windows\x'; $p = 'a.txt'; Remove-Item $p`,
+    String.raw`$p = 'C:\Windows\x'; Get-Content -LiteralPath $p`,
+  ])("keeps %s on the one-time floor", (command) => {
+    expect(findPowerShellAstPathViolation(parse(command), project, project, [], true, command)).toMatchObject({ kind: "dynamic-path", unresolvedOperand: true });
+  });
+
   it.each([`Remove-Item $p`, `Get-Content $p, 'a.txt'`, `$p = 'a.txt'; Get-Content -LiteralPath $p`])("reports %s as only an unknown operand", (command) => {
     expect(findPowerShellAstPathViolation(parse(command), project, project, [], true, command)).toMatchObject({ kind: "dynamic-path", unresolvedOperand: true });
   });

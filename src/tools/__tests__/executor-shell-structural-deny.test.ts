@@ -167,10 +167,12 @@ describe.runIf(process.platform === "win32")("Windows PowerShell host preflight 
   afterEach(() => rmSync(project, { recursive: true, force: true }));
 
   const parsedAs = (summary: PowerShellAstSummary) => vi.mocked(shellTools.findPowerShellCommandPathViolation)
-    .mockImplementation(async (_command, cwd, root, allowed, blockReads) => shellTools.findPowerShellAstPathViolation(summary, cwd, root, allowed, blockReads));
+    .mockImplementation(async (command, cwd, root, allowed, blockReads) => shellTools.findPowerShellAstPathViolation(summary, cwd, root, allowed, blockReads, command));
   const literal = (text: string) => ({ kind: "literal" as const, value: text, text });
   const removeVariable: PowerShellAstSummary = { errors: [], redirections: [], unsupported: [], members: [],
     commands: [{ name: "Remove-Item", text: "Remove-Item $x", arguments: [literal("Remove-Item"), { kind: "dynamic", text: "$x" }] }] };
+  const removeAssigned: PowerShellAstSummary = { errors: [], redirections: [], unsupported: [], members: [],
+    commands: [{ name: "Remove-Item", text: "Remove-Item $p", arguments: [literal("Remove-Item"), { kind: "dynamic", text: "$p" }] }] };
   const parseError: PowerShellAstSummary = { errors: ["Missing closing '}' in statement block"], redirections: [], unsupported: [], members: [], commands: [] };
   const manager = (rules: PermissionRule[] = []) => {
     const pm = new PermissionManager(join(project, "permissions.json"));
@@ -192,6 +194,37 @@ describe.runIf(process.platform === "win32")("Windows PowerShell host preflight 
     expect(execute).not.toHaveBeenCalled();
     expect(result[0]?.is_error).toBe(true);
     expect(String(result[0]?.content)).toContain("PowerShell command blocked: parse error: Missing closing '}'");
+  });
+
+  it("gives a delete through a variable assigned an outside path its literal form's outcome, not the floor", async () => {
+    const outcome = async (summary: PowerShellAstSummary, command: string) => {
+      parsedAs(summary);
+      const execute = vi.fn();
+      const approvals = cardGate("deny-once");
+      const result = await run(manager([{ pattern: "powershell", action: "allow" }]), approvals.gate, execute, command);
+      expect(execute).not.toHaveBeenCalled();
+      return { error: result[0]?.is_error, cards: approvals.cards().map((card) => ({ choices: card.allowedChoices, limited: card.shellAnalysisLimited === true })) };
+    };
+    const literalRemove: PowerShellAstSummary = { ...removeAssigned, commands: [{ name: "Remove-Item", text: String.raw`Remove-Item 'C:\Windows\ave-outside'`,
+      arguments: [literal("Remove-Item"), literal(String.raw`C:\Windows\ave-outside`)] }] };
+    const viaVariable = await outcome(removeAssigned, String.raw`$p = 'C:\Windows\ave-outside'; Remove-Item $p`);
+    const asLiteral = await outcome(literalRemove, String.raw`Remove-Item 'C:\Windows\ave-outside'`);
+    // The same outside-directory card, never the floor; the unproven operand may only narrow its choices.
+    expect(viaVariable.error).toBe(asLiteral.error);
+    expect(viaVariable.cards.map((card) => card.limited)).toEqual([false]);
+    expect(asLiteral.cards.map((card) => card.limited)).toEqual([false]);
+    for (const choice of viaVariable.cards[0]?.choices ?? []) expect(asLiteral.cards[0]?.choices ?? [choice]).toContain(choice);
+  });
+
+  it("refuses a write to a home-rooted variable path before any card", async () => {
+    parsedAs({ errors: [], redirections: [], unsupported: [], members: [], commands: [{ name: "Set-Content", text: 'Set-Content "$HOME/out.txt" x',
+      arguments: [literal("Set-Content"), { kind: "dynamic", text: '"$HOME/out.txt"' }, literal("x")] }] });
+    const execute = vi.fn();
+    const approvals = cardGate("allow-once");
+    const result = await run(manager([{ pattern: "powershell", action: "allow" }]), approvals.gate, execute, 'Set-Content "$HOME/out.txt" x');
+    expect(approvals.cards()).toHaveLength(0);
+    expect(execute).not.toHaveBeenCalled();
+    expect(String(result[0]?.content)).toContain("home or wildcard path requires an explicit ordinary path");
   });
 
   it.each([
