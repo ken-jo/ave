@@ -127,8 +127,10 @@ function Test-PureType($typeName) {
 function Test-ImpureConversion($node) {
   if ($node -is [System.Management.Automation.Language.TypeConstraintAst]) { return -not (Test-PureType $node.TypeName) }
   if ($node -isnot [System.Management.Automation.Language.BinaryExpressionAst] -or $node.Operator -notin @('As', 'Is', 'IsNot')) { return $false }
-  if ($node.Right -is [System.Management.Automation.Language.TypeExpressionAst]) { return -not (Test-PureType $node.Right.TypeName) }
-  $node.Operator -eq 'As'
+  $constant = $node.Right -is [System.Management.Automation.Language.TypeExpressionAst]
+  # -is and -isnot only test a constant, resolved type; -as converts, so its type must be a value type.
+  if ($node.Operator -ne 'As') { return -not $constant -or $null -eq $node.Right.TypeName.GetReflectionType() }
+  -not $constant -or -not (Test-PureType $node.Right.TypeName)
 }
 function Test-MemberTarget($node) {
   $null -ne $node -and $node.Find({ param($inner) $inner -is [System.Management.Automation.Language.MemberExpressionAst] }, $true)

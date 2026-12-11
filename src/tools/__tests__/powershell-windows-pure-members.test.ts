@@ -89,6 +89,7 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
   it.each([
     `[int]'5' + ('6' -as [int]) + [double]'1.5'`,
     `$v = [ordered]@{ a = [timespan]'00:01:00'; b = [regex]'a+'; c = [version]'1.2' }; [void]($v.Count -is [int])`,
+    `Get-ChildItem | Where-Object { $_ -is [IO.FileInfo] -and $_ -isnot [IO.DirectoryInfo] }`,
     `[int[]]@(1, 2) | ForEach-Object { [pscustomobject]@{ n = [string]$_; d = [datetime]'2026-01-02' } }`,
   ])("admits the value cast in %s", (command) => {
     expect(violation(command)).toBeNull();
@@ -101,7 +102,8 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
     String.raw`[IO.DirectoryInfo]'C:\outside'`,
     `$t = 'System.IO.StreamWriter'; 'p' -as $t`,
     String.raw`[IO.StreamWriter]$w = 'C:\outside\x.txt'`,
-    `'x' -is [IO.FileInfo]`,
+    `'x' -is $t`,
+    `'x' -is [NoSuchType]`,
     `[NoSuchType]'x'`,
   ])("refuses the conversion %s as an unsupported execution state", (command) => {
     expect(validatePowerShellAst(parse(command))).toMatch(/^unsupported PowerShell execution state: (?:TypeConstraintAst|BinaryExpressionAst)$/u);
