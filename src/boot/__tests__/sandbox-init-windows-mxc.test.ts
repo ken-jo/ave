@@ -132,7 +132,8 @@ vi.mock("../../permissions/os-sandbox.js", async () => {
   };
 });
 
-import { __resetBootMxcReleaseGateForTest, initSandboxGate } from "../steps/sandbox-init.js";
+import { __resetBootMxcReleaseGateForTest, initSandboxGate, warmContainedPowerShellParser } from "../steps/sandbox-init.js";
+import { WINDOWS_INSTALLATION_PROOF_TIMEOUT_MS } from "../../permissions/rules/windows-installation-proof-client.js";
 import { isMxcExtensionBackendSelected } from "../../sandbox/wrap-bundled-command.js";
 import { HOST_CONTAINER_ABSENCE_PROBE } from "../../__tests__/support/mxc-probe-report.js";
 import { DEFAULT_SETTINGS } from "../../data/settings-defaults.js";
@@ -925,6 +926,24 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     expect(h.provenPowerShell).toHaveBeenCalledOnce();
     expect(h.adoptProof).not.toHaveBeenCalled();
     expect(h.resolvePowerShell).not.toHaveBeenCalled();
+  });
+
+  it("stops waiting for a proof still pending past the proof timeout", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "Date", "performance"] });
+    try {
+      h.proofState.mockReturnValue({ state: "pending" });
+      h.provenPowerShell.mockResolvedValue(null);
+      const warming = warmContainedPowerShellParser();
+      await vi.advanceTimersByTimeAsync(WINDOWS_INSTALLATION_PROOF_TIMEOUT_MS + 1_000);
+      expect(h.logger.debug).toHaveBeenCalledWith({ elapsedMs: expect.any(Number), proven: false }, "boot: PowerShell parser warm-up finished");
+      await warming;
+      const calls = h.provenPowerShell.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(h.provenPowerShell).toHaveBeenCalledTimes(calls);
+      expect(h.adoptProof).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("makes no installation proof when shells settle outside containers", async () => {
