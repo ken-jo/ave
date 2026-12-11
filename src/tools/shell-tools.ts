@@ -4756,10 +4756,16 @@ function inspectNewItemTarget(
 ): ShellPathPolicyViolation | null {
   if (name.kind !== "literal") return inspect(name, "write");
   const parent = powerShellOperand(args.filter((_, index) => !nameIndices.includes(index)), isPowerShellTargetParameter);
-  if (parent !== undefined && parent.kind !== "literal") return inspect(parent, "write");
-  const joined = parent === undefined ? name.value : `${parent.value.replace(/[\\/]+$/u, "")}${process.platform === "win32" ? "\\" : "/"}${name.value}`;
+  // A constant list names one parent per element; any other dynamic parent stays unresolved.
+  const parents = parent === undefined ? undefined
+    : parent.kind === "literal" ? [parent.value]
+    : parent.kind === "dynamic" && parent.elements !== undefined && parent.partial !== true ? parent.elements
+    : null;
+  if (parents === null) return parent === undefined ? null : inspect(parent, "write");
+  const separator = process.platform === "win32" ? "\\" : "/";
+  const joined = parents === undefined ? [name.value] : parents.map(value => `${value.replace(/[\\/]+$/u, "")}${separator}${name.value}`);
   const rooted = isAbsolute(name.value) || /^[\\/]/u.test(name.value) || /^[a-z]:/iu.test(name.value);
-  for (const value of rooted && parent !== undefined ? [joined, name.value] : [joined]) {
+  for (const value of rooted && parents !== undefined ? [...joined, name.value] : joined) {
     const violation = inspect({ kind: "literal", text: name.text, value }, "write"); if (violation) return violation;
   }
   return null;

@@ -365,6 +365,7 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
     String.raw`New-Item -Path .\sub -Name 'notes.txt'`,
     String.raw`New-Item .\sub -Name '..\notes.txt'`,
     `ni -N 'notes.txt'`,
+    "New-Item -Path 'a','sub' -Name 'notes.txt'",
   ])("binds New-Item's -Name under its -Path or the working directory: %s", (command) => {
     expect(violation(command)).toBeNull();
   });
@@ -376,6 +377,12 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
     [String.raw`New-Item -Name 'C:\outside\x.txt'`, "sandbox-boundary"],
     ["New-Item -Name $n", "dynamic-path"],
     ["New-Item -Path $p -Name 'x.txt'", "dynamic-path"],
+    [String.raw`New-Item -Path 'a','sub' -Name '..\..\outside' -ItemType File`, "sandbox-boundary"],
+    [String.raw`New-Item 'a','sub' -Name '..\..\outside' -ItemType File`, "sandbox-boundary"],
+    [String.raw`New-Item -Path 'sub' -Name '..\..\outside' -ItemType File`, "sandbox-boundary"],
+    ["New-Item -Path @('sub') -Name 'x.txt'", "dynamic-path"],
+    ["New-Item -Path ('a','sub') -Name 'x.txt'", "dynamic-path"],
+    ["New-Item -Path $d -Name 'x.txt'", "dynamic-path"],
     ["New-Item -Name", "dynamic-path"],
   ])("checks New-Item's joined target %s", (command, kind) => {
     const found = violation(command);
