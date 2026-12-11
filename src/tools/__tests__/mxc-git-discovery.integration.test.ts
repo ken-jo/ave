@@ -105,4 +105,43 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
     expect(sibling.isError, sibling.output).toBe(true);
     expect(existsSync(join(repo, ".git", "objects", "info", "other"))).toBe(false);
   });
+
+  async function expectNotRepository(project: string): Promise<void> {
+    const version = await run(project, "git --version");
+    expect(version.isError, version.output).toBe(false);
+    const status = await run(project, "git status");
+    expect(status.isError, status.output).toBe(true);
+    expect(status.output).toMatch(/^fatal: error reading '[^']+[\\/]\.git'$/mu);
+    expect(status.output).toContain("Ave: this folder is not a git repository");
+    expect(status.output).not.toContain(HINT);
+  }
+
+  it("notes a project with no repository nested under a parent repository", timeout, async (testContext) => {
+    await ready(testContext.skip);
+    const parent = join(base, "parent");
+    mkdirSync(join(parent, "project"), { recursive: true });
+    git(parent, "init", "-q");
+    await expectNotRepository(join(parent, "project"));
+  });
+
+  it("notes a plain project with no repository", timeout, async (testContext) => {
+    await ready(testContext.skip);
+    let nested = true;
+    try { git(base, "rev-parse", "--git-dir"); } catch { nested = false; }
+    if (nested) testContext.skip("the temp root is inside a repository");
+    const project = join(base, "plain");
+    mkdirSync(project);
+    await expectNotRepository(project);
+  });
+
+  it("refuses creating a repository or writing .git in a project with none", timeout, async (testContext) => {
+    await ready(testContext.skip);
+    const project = join(base, "fresh");
+    mkdirSync(project);
+    const init = await run(project, "git init");
+    expect(init.isError, init.output).toBe(true);
+    const write = await run(project, "Set-Content -LiteralPath .git\\x -Value x");
+    expect(write.isError, write.output).toBe(true);
+    expect(existsSync(join(project, ".git"))).toBe(false);
+  });
 });

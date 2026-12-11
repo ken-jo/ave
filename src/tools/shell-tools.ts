@@ -42,7 +42,7 @@ import { win32SystemBinary, windowsSystemRoot } from "../shared/windows-system-p
 
 import { spawn, type ChildProcess, type ChildProcessByStdio, type SpawnOptions } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve as pathResolve, win32 as win32Path } from "node:path";
 import type { Readable, Writable } from "node:stream";
@@ -95,7 +95,7 @@ import { isPowerShellStartupPinned, POWERSHELL_STARTUP_UNPROVEN_REASON } from ".
 import {
   validateShellWorkingDirectory,
 } from "./shell-path-policy.js";
-import { annotateWithSandboxViolations, getBuiltinShellReadPolicy, getDefaultSensitiveWriteDenyPaths, runWithSandboxWritePreflight } from "../permissions/os-sandbox.js";
+import { absentGitMarkerNote, annotateWithSandboxViolations, getBuiltinShellReadPolicy, getDefaultSensitiveWriteDenyPaths, runWithSandboxWritePreflight } from "../permissions/os-sandbox.js";
 import { createAveHomeBoundarySnapshot } from "../permissions/ave-home-boundary-snapshot.js";
 import { openEgressInvocation, type ShellEgressContext } from "../permissions/egress-invocations.js";
 import { isWindowsPathAtOrUnder, mayIndicateMxcShellStartupFailure, mxcLauncherBackendCause, mxcLauncherBackendHresult, MXC_BASH_UNAVAILABLE_MESSAGE, powerShellMxcCommandLine } from "../permissions/mxc-windows.js";
@@ -5469,6 +5469,7 @@ async function spawnPowerShellInMxc(
   let backendObservation: WindowsBackendObservation;
   let held: HeldWindowsRun | undefined;
   let policyNotices: readonly string[];
+  let deniedWriteRows: readonly string[] = [];
   const cwd = cwdIdentity.realpath;
   const assertWorkingDirectory = (): void => {
     if (!matchesShellWorkingDirectoryIdentity(requestedCwd, cwdIdentity)) throw new HostShellDirectoryHoldError();
@@ -5510,6 +5511,7 @@ async function spawnPowerShellInMxc(
     const sensitiveDenyWrite = await runWithSandboxWritePreflight(signal, () => withLocalityDecision(getDefaultSensitiveWriteDenyPaths));
     markParserTiming?.("sensitive-write-floor-ready");
     const mandatory = withLocalityDecision(() => buildMandatorySandboxWritePolicy(sandboxWritePaths, undefined, sensitiveDenyWrite));
+    deniedWriteRows = mandatory.denyWrite.map((entry) => typeof entry === "string" ? entry : entry.path);
     if (parserResponse === undefined) markTiming?.("write-policy-ready");
     else markParserTiming?.("write-policy-ready");
     launch = await boundarySnapshot.run(() => prepareMxcShellLaunch({
@@ -5758,9 +5760,12 @@ async function spawnPowerShellInMxc(
               return;
             }
             // The refusals recorded under this call's token outlive its release.
-            const text = await annotateWithSandboxViolations(egressToken, watch.output(output.format(
-              watch.timedOut || watch.aborted || failedPin(pin) ? undefined : { code, signal: exitSignal },
-            )), undefined, policyNotices, watch.timedOut || watch.aborted || failedPin(pin) || exitSignal !== null ? undefined : code);
+            const exitCode = watch.timedOut || watch.aborted || failedPin(pin) || exitSignal !== null ? undefined : code;
+            const formatted = watch.output(output.format(
+              watch.timedOut || watch.aborted || failedPin(pin) ? undefined : { code, signal: exitSignal }));
+            const gitNote = absentGitMarkerNote(formatted, exitCode, deniedWriteRows, path => lstatSync(path, { throwIfNoEntry: false }) !== undefined);
+            const text = await annotateWithSandboxViolations(egressToken, formatted, undefined,
+              gitNote === undefined ? policyNotices : [...policyNotices, gitNote], exitCode);
             completed = {
               output: watch.timedOut
                 ? `PowerShell command timed out after ${resolveShellTimeoutMs(timeoutSeconds) / 1000} seconds. ${TERMINAL_TAB_HINT}\n${text}`

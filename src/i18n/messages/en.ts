@@ -5458,6 +5458,7 @@ export const en = {
   "sandboxPolicy.containerShellCancelled": "Shell command cancelled.",
   "sandboxPolicy.containerShellTimedOut": "Shell command timed out after {seconds} seconds.",
   "sandboxPolicy.containerShellNoExitCode": "The shell ended by a signal or before it started, so it reported no exit code.",
+  "sandboxPolicy.absentGitMarker": "Ave: this folder is not a git repository, and the isolated shell cannot look above it for one. `git init` or `git clone` here runs outside the sandbox after approval.",
   "sandboxPolicy.containerStartRefused": "The macOS sandbox container refused to start the shell command.",
   "sandboxPolicy.linuxContainerStartRefused": "The Linux sandbox container refused to start the shell command.",
   "sandboxPolicy.linuxContainerRunFailed": "The command started in the Linux sandbox container, then the container launcher failed (container-run-failed). Its output so far is above; it may have run only in part.",

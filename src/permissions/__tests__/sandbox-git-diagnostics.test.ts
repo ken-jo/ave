@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 
-import { annotateWithSandboxViolations } from "../os-sandbox.js";
+import { getLocale, setLocale } from "../../i18n/index.js";
+import { absentGitMarkerNote, annotateWithSandboxViolations } from "../os-sandbox.js";
 
 describe("protected Git metadata diagnostics", () => {
   it("preserves quarantine and narrowed-grant notices through the existing annotator", async () => {
@@ -41,5 +42,33 @@ describe("protected Git metadata diagnostics", () => {
 
   it.each(["git status succeeded",".git/HEAD changed", "ordinary: Permission denied"])("preserves unrelated output: %s", async message => {
     expect(await annotateWithSandboxViolations("command", message)).toBe(message);
+  });
+});
+
+describe("absent repository marker note", () => {
+  const project = "C:\\work\\alice\\project";
+  const marker = `${project}\\.git`;
+  const fatal = "fatal: error reading 'C:/work/alice/project/.git'";
+  const absent = () => false;
+
+  it("adds one Ave note when git could not read the absent marker this launch denied", () => {
+    const previous = getLocale();
+    setLocale("en");
+    try {
+      expect(absentGitMarkerNote(`${fatal}\n`, 128, [marker, `${project}\\.vscode`], absent)).toBe(
+        "Ave: this folder is not a git repository, and the isolated shell cannot look above it for one. "
+        + "`git init` or `git clone` here runs outside the sandbox after approval.");
+    } finally { setLocale(previous); }
+  });
+
+  it.each([
+    ["the marker exists on the host", fatal, 128, [marker], () => true],
+    ["the marker was not denied", fatal, 128, [`${project}\\.vscode`], absent],
+    ["another marker was unreadable", "fatal: error reading 'C:/work/alice/other/.git'", 128, [marker], absent],
+    ["the exit code is unknown", fatal, undefined, [marker], absent],
+    ["the command succeeded", fatal, 0, [marker], absent],
+    ["the line is not git's own", `echo ${fatal}x`, 128, [marker], absent],
+  ] as const)("adds nothing when %s", (_case, output, code, denied, exists) => {
+    expect(absentGitMarkerNote(output, code, denied, exists)).toBeUndefined();
   });
 });
