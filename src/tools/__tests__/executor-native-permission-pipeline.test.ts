@@ -32,6 +32,7 @@ import { buildApprovalScopeOptions } from "../../permissions/approval-scope-opti
 import type { ApprovalRequestInput } from "../../permissions/approval-gate.js";
 import { approvalCacheKeyIdentity, captureApprovalWorkingDirectory, recordApproval, __resetSessionStoreForTest } from "../../permissions/user-approval-store.js";
 import { canonicalStringify } from "../../shared/canonical-json.js";
+import { resolveUserApprovalVerdict } from "../../shared/permissions-events.js";
 import { modelShellPath } from "../../shared/shell-native-path.js";
 import { HostExitAbortError } from "../../shared/host-exit-abort.js";
 import { ToolExecutor } from "../executor.js";
@@ -780,6 +781,57 @@ describe("native invocation permission evidence", () => {
     expect(requests[0]).toMatchObject({ forceExplicit: true, reason: ".git" });
     expect(requests[0]?.reasonCode).toBeUndefined();
     expect(requests[0]?.reasonDetail).toBeUndefined();
+  });
+
+  // The card's risk level comes from the host's rule classifier, not from "it is a shell": `ls … 2>&1` outside the folders is not riskier than a proven read.
+  it("grades an outside-folder shell card with the rule classifier", async () => {
+    registry.register(new BashTool());
+    const outside = join(root, "outside");
+    await mkdir(outside);
+    const [result] = await run(executor(), "bash", { command: "ls -la 2>&1 | head -20", cwd: outside });
+    expect(result.is_error).toBe(true);
+    const card = requests.find(request => request.kind === "out-of-allowed-dir");
+    if (card === undefined) throw new Error("expected an out-of-dir card");
+    expect(card.ruleVerdict?.level).toBe("low");
+    expect(resolveUserApprovalVerdict(card)).toBe("low");
+  });
+
+  // A protected-path or critical-delete floor card stays at least "high" (lead decision); other forced cards read at least medium.
+  it("grades a protected-path floor card no lower than high", async () => {
+    registry.register(new BashTool());
+    await mkdir(join(project, ".git"));
+    const [result] = await run(executor(), "bash", { command: "echo changed > .git/config" });
+    expect(result.is_error).toBe(true);
+    const [card] = requests;
+    if (requests.length !== 1 || card === undefined) throw new Error(`expected one card, got ${requests.length}`);
+    expect(card).toMatchObject({ forceExplicit: true });
+    expect(card.approvalRuleBasis).toBeUndefined();
+    expect(resolveUserApprovalVerdict(card)).toBe("high");
+  });
+
+  // The other-principal floor's host reason is an English audit literal; the card gets its code so it can word it.
+  it("sends the other-principal reason code with the card", async () => {
+    const path = join(project, "notes.txt");
+    const [result] = await executor().executeAll([{ id: randomUUID(), name: "write_file", input: { path, content: "x" } }], {
+      sessionId, executionCwd: project,
+      permissionContext: { trustOrigin: "file-content", additionalDirectories: [], otherPrincipal: true },
+    });
+    expect(result.is_error).toBe(true);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({ forceExplicit: true, reasonCode: "other-principal" });
+  });
+
+  // "파일을 만들어도 될까요?" needs the host's word that the file is not there yet; the renderer cannot look.
+  it.each([[false, "notes.txt"], [true, "existing.txt"]])("tells the card whether a write_file target exists (exists=%s)", async (exists, name) => {
+    const path = join(project, name);
+    if (exists) await writeFile(path, "old");
+    const [result] = await executor().executeAll([{ id: randomUUID(), name: "write_file", input: { path, content: "x" } }], {
+      sessionId, executionCwd: project,
+      permissionContext: { trustOrigin: "file-content", additionalDirectories: [], otherPrincipal: true },
+    });
+    expect(result.is_error).toBe(true);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.targetAbsent).toBe(exists ? undefined : true);
   });
 
   it("sends no real target for a write whose spelling is its location", async () => {

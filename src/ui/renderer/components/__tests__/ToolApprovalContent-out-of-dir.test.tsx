@@ -79,6 +79,16 @@ describe("ToolApprovalContent out-of-allowed-dir — one frame, one decision row
     expect(summary).not.toHaveTextContent(locale === "ko" ? "읽으려" : "trying to read");
   });
 
+  // A shell the read-only classifier could not prove is not thereby a write: `ls … 2>&1` and `awk` only read. The card says what is known.
+  it.each([['ko', '읽기만 하는지 확인할 수 없습니다'], ['en', 'cannot confirm']] as const)("does not call an unproven shell command a write in %s", async (locale, unproven) => {
+    await loadLocaleMessages(locale);
+    setLocale(locale);
+    renderCard(makeRequest({ toolName: "bash", toolCategory: "shell", args: { command: "ls -la /Users/me/Downloads 2>&1 | head -20" } }));
+    const summary = screen.getByTestId("approval-impact-summary");
+    expect(summary).toHaveTextContent(unproven);
+    expect(summary).not.toHaveTextContent(locale === "ko" ? "쓰기" : "write");
+  });
+
   it("keeps what will be granted on screen as the selection moves", () => {
     renderCard();
     // Fail-closed default selection is Reject, which grants nothing.
@@ -217,9 +227,9 @@ describe("ToolApprovalContent out-of-allowed-dir — one frame, one decision row
     renderCard(makeRequest({ allowedChoices: ["allow-once", "deny-once"] }));
     const always = screen.getByTestId(TEST_IDS.allowSessionButton);
     expect(always).toBeDisabled();
-    expect(always).toHaveAttribute("title", "호스트가 이 요청을 일회성 결정으로 제한했습니다.");
+    expect(always).toHaveAttribute("title", "이 요청은 기억할 수 없어 한 번씩만 허용할 수 있습니다.");
     expect(screen.getByTestId("allow-always-unavailable-reason"))
-      .toHaveTextContent("호스트가 이 요청을 일회성 결정으로 제한했습니다.");
+      .toHaveTextContent("이 요청은 기억할 수 없어 한 번씩만 허용할 수 있습니다.");
   });
 
   it("a proposed choice fills the form without deciding", async () => {
@@ -240,7 +250,7 @@ describe("ToolApprovalContent out-of-allowed-dir — one frame, one decision row
       await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
     });
     const session = screen.getByTestId(TEST_IDS.allowSessionButton);
-    expect(session).toHaveTextContent("세션");
+    expect(session).toHaveTextContent("이번 대화");
     expect(document.activeElement).toBe(session);
     expect(targetLine()).toContain(PARENT);
     expect(onDecide).not.toHaveBeenCalled();
@@ -252,7 +262,7 @@ describe("ToolApprovalContent out-of-allowed-dir — one frame, one decision row
     const { onDecide } = renderCard(makeRequest({ allowedChoices: ["allow-once", "allow-session", "deny-once"] }));
     const session = screen.getByTestId(TEST_IDS.allowSessionButton);
     expect(session).toBeEnabled();
-    expect(session).toHaveTextContent("세션");
+    expect(session).toHaveTextContent("이번 대화");
     fireEvent.focus(session);
     expect(targetLine()).toContain(PARENT);
     await act(async () => { fireEvent.click(session); });

@@ -185,7 +185,7 @@ describe("ToolApprovalContent sandbox confines label", () => {
         reason: "gate off",
       }),
     );
-    expect(summary?.textContent).toContain("OS 격리 없음");
+    expect(summary?.textContent).toContain("격리되지 않고 내 계정 권한으로");
   });
   it.each(["read_file", "list_files", "grep_files"])("a built-in %s card carries no OS isolation row; a write card keeps it", (toolName) => {
     const inProcess = { kind: "none", confidence: "verified", platform: "win32", reason: "in-process builtin tool" } as const;
@@ -194,7 +194,7 @@ describe("ToolApprovalContent sandbox confines label", () => {
     expect(screen.getByTestId("approval-decision-bar")).toBeInTheDocument();
     read.container.remove();
     const write = renderSandboxSummary({ ...makeRequest(inProcess), toolName: "write_file", toolCategory: "write", args: { path: "D:\\work\\a.txt", content: "x" } });
-    expect(write.summary?.textContent).toContain("OS 격리 없음");
+    expect(write.summary?.textContent).toContain("격리되지 않고 내 계정 권한으로");
   });
   it("uses the safe host execution plan instead of a contradictory process capability", () => {
     const request = makeRequest({
@@ -230,7 +230,7 @@ describe("ToolApprovalContent sandbox confines label", () => {
 
     const { container, summary } = renderSandboxSummary(request);
     expect(summary).toHaveAttribute("data-testid", "tool-approval-execution-plan");
-    expect(summary?.textContent).toContain("OS 격리 없음");
+    expect(summary?.textContent).toContain("격리되지 않고 내 계정 권한으로");
     expect(summary?.textContent).toContain("한 번만 허용");
     expect(container.querySelector('[data-testid="tool-approval-sandbox"]')).toBeNull();
     expect(summary?.textContent).not.toContain("HOST-ONLY-binding");
@@ -267,7 +267,7 @@ describe("ToolApprovalContent sandbox confines label", () => {
 
     const { summary } = renderSandboxSummary(request);
     expect(summary).toHaveAttribute("data-testid", "tool-approval-execution-plan");
-    expect(summary?.textContent).toContain("OS 격리 없음");
+    expect(summary?.textContent).toContain("격리되지 않고 내 계정 권한으로");
     expect(summary?.textContent).toContain("한 번만 허용");
     expect(summary?.textContent).not.toContain("HOST-ONLY-requested-unavailable-reason");
   });

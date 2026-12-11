@@ -83,7 +83,7 @@ describe("explicit host execution approval", () => {
     expect(warning?.textContent).toContain(t("shellExecution.hostWarning"));
     expect(warning?.textContent).toContain("Use the configured host client");
     expect(container.querySelector('[data-testid="tool-approval-execution-cwd"]')?.textContent).toContain("/workspace/project");
-    expect(container.querySelector('[data-testid="tool-approval-shell-environment"]')?.textContent).toContain(t("shellExecution.hostHome"));
+    expect(container.querySelector('[data-testid="tool-approval-shell-facts"]')?.textContent).toContain(t("shellExecution.hostHome"));
     expect(container.querySelector("details")?.open).toBe(true);
     expect(container.textContent).toContain("-final-marker");
   });
@@ -91,7 +91,7 @@ describe("explicit host execution approval", () => {
   it("does not derive the host execution warning from model-provided arguments", () => {
     const { container } = renderApproval(request(false), () => undefined);
     expect(container.querySelector('[data-testid="tool-approval-host-execution"]')).toBeNull();
-    expect(container.querySelector('[data-testid="tool-approval-shell-environment"]')?.textContent).toContain(t("shellExecution.temporaryHome"));
+    expect(container.querySelector('[data-testid="tool-approval-shell-facts"]')?.textContent).toContain(t("shellExecution.temporaryHome"));
   });
 
   it.each([
