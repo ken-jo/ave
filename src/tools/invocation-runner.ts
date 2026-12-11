@@ -2523,7 +2523,8 @@ async function runToolInvocationAttempt(
             && registeredUnattendedStageOf(sessionId) === undefined
             && inspectPowerShellPermissionPaths(finalInput.command, resolvedCwd, {}).unproven) {
             // The tool refuses a dynamic path operand after consent on this route, so an attended request is refused before its card.
-            const parsed = await parsePowerShellAstBeforeCard(finalInput.command, resolvedCwd, hostShellExecutionPlan, sessionId, abortSignal);
+            // The approved run takes this parse instead of launching its own.
+            const parsed = preCardPowerShellParse = await parsePowerShellAstBeforeCard(finalInput.command, resolvedCwd, hostShellExecutionPlan, sessionId, abortSignal);
             const violation = parsed === undefined ? null : withLocalityDecision(() => findPowerShellAstPathViolationInDecision(
               parsed.ast, resolvedCwd, executionCwd, invocationRuntimeAllowedDirectories, blockReadsOutsideWorkingDirectories, parsed.command));
             if (violation?.kind === "dynamic-path" && violation.parserFailed !== true) {

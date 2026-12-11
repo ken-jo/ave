@@ -89,6 +89,7 @@ import { BashTool, PowerShellTool } from "../shell-tools.js";
 import { runWithAgentObservationInvocation, runWithAgentObservationTurn } from "../agent-observation-context.js";
 import { setAgentTerminalObservationSink, type AgentTerminalObservationSink } from "../agent-terminal-observation.js";
 import { MAX_POWERSHELL_PARSER_RESPONSE_BYTES } from "../powershell-parser-response.js";
+import { normalizePowerShellAstSummary } from "../powershell-ast.js";
 import type { ToolExecutionContext } from "../types.js";
 import { MXC_BASH_UNAVAILABLE_MESSAGE } from "../../permissions/mxc-windows.js";
 import { rankAdmittedMxcLists } from "../../__tests__/support/mxc-policy-rows.js";
@@ -559,6 +560,28 @@ describe("builtin shell — Windows MXC containers", () => {
       }
       expect(bindEgress).toHaveBeenCalledExactlyOnceWith(mxcLaunchMock.prepare.mock.calls[1][0].egressToken);
     } finally { rmSync(cwd, { recursive: true, force: true }); }
+  });
+
+  it.each([
+    ["the same text", "Write-Output hi", 1],
+    ["another text", "Write-Output other", 2],
+  ])("takes the parse made before the card for %s instead of launching the parser again", async (_label, parsedText, launches) => {
+    bootMxcShells();
+    const cwd = realpathSync(mkdtempSync(join(tmpdir(), "ave-mxc-workspace-")));
+    const ctx = { ...context("pre-card-parse"), cwd };
+    const plan = ctx.hostShellExecutionPlan;
+    if (plan === undefined) throw new Error("Expected the container plan");
+    ctx.preCardPowerShellParse = { command: parsedText, cwd, plan, ast: normalizePowerShellAstSummary({
+      errors: [], redirections: [], unsupported: [], members: [],
+      commands: [{ name: "Write-Output", text: parsedText, arguments: [
+        { kind: "literal", text: "Write-Output", value: "Write-Output" }, { kind: "literal", text: parsedText.split(" ")[1], value: parsedText.split(" ")[1] },
+      ] }],
+    }) };
+    const result = await executePowerShell(ctx).finally(() => rmSync(cwd, { recursive: true, force: true }));
+    expect(result).toMatchObject({ isError: false, metadata: { sandboxed: true } });
+    expect(mxcLaunchMock.prepare).toHaveBeenCalledTimes(launches);
+    expect(isParserLaunch(mxcLaunchMock.prepare.mock.calls[0]?.[0] as { commandLine: string })).toBe(launches === 2);
+    expect(ctx.preCardPowerShellParse).toBeUndefined();
   });
 
   it("runs a PowerShell command through wxc-exec with this invocation's token and closes its listener after", async () => {

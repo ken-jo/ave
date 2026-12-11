@@ -4415,10 +4415,11 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
     let commandAst: PowerShellAstSummary;
     try {
       if (parsesInMxc && mxcCwdIdentity == null) return mxcSpawnFailure("working directory admission is unavailable");
-      const parsed = mxcCwdIdentity != null
-        ? await parsePowerShellAstInMxc(input.command, resolvedCwd, mxcCwdIdentity, ctx, input.timeoutSeconds, hostShellPlan, markMxcTiming)
-        : takePreCardPowerShellParse(ctx, input.command, resolvedCwd, hostShellPlan)
-          ?? await parsePowerShellAst(input.command, startupPinned || hostSpawnAuthorization !== undefined);
+      // The parser's summary depends only on the text, so a pre-card parse of the same text, cwd and plan stands in for a second launch.
+      const parsed = takePreCardPowerShellParse(ctx, input.command, resolvedCwd, hostShellPlan)
+        ?? (mxcCwdIdentity != null
+          ? await parsePowerShellAstInMxc(input.command, resolvedCwd, mxcCwdIdentity, ctx, input.timeoutSeconds, hostShellPlan, markMxcTiming)
+          : await parsePowerShellAst(input.command, startupPinned || hostSpawnAuthorization !== undefined));
       if ("failure" in parsed) return parsed.failure;
       commandAst = parsed;
     } catch (error) {

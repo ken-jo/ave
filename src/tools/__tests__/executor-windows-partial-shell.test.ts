@@ -506,6 +506,33 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
         parse.mockRestore();
       }
     });
+
+    it("hands the run it admits the parse made before its card, so the parser launches once", async () => {
+      partialWindowsSandbox();
+      setWindowsSandboxSubstrate(windowsSubstrateFor({ shellRequested: true, workerRequested: false, mxc: { state: "available" }, windowsBuild: null }, "proxy-only"),
+        mxcShellCapability());
+      const parse = vi.spyOn(shellTools, "parsePowerShellAstBeforeCard").mockImplementation(async (command, cwd, plan) => ({ command, cwd, plan, ast: ROWS.pipe.ast }));
+      const manager = new PermissionManager(join(testRoot, "permissions.json"));
+      manager.setMode("allow");
+      const tool = new PowerShellTool();
+      const execute = vi.spyOn(tool, "execute").mockResolvedValue({ output: "executed", isError: false });
+      const registry = new ToolRegistry();
+      registry.register(tool);
+      const { gate } = gateResolving("allow-once");
+      try {
+        const [result] = await new ToolExecutor(registry, undefined, manager, undefined, gate).executeAll(
+          [{ id: "handed", name: tool.name, input: { command: ROWS.pipe.command } }],
+          { sessionId: "dynamic-handed", executionCwd: testRoot, permissionContext: permissionContext() });
+        expect(result?.is_error).toBeUndefined();
+        expect(parse).toHaveBeenCalledOnce();
+        const ctx = execute.mock.calls[0]?.[1];
+        expect(ctx?.preCardPowerShellParse).toMatchObject({ command: ROWS.pipe.command, plan: { substrate: "mxc" }, ast: ROWS.pipe.ast });
+        expect(ctx?.preCardPowerShellParse?.plan).toBe(ctx?.hostShellExecutionPlan);
+      } finally {
+        gate.disposeAll();
+        parse.mockRestore();
+      }
+    });
   });
 
   it.each([
