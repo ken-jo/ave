@@ -2527,7 +2527,8 @@ async function runToolInvocationAttempt(
           }
           // On the host the tool repeats this parse after consent. An unknown operand takes the
           // analysis-limit floor, which admits it; any other unresolved shape is refused before a card.
-          if (hostShellToolName !== "powershell" || executionRoutePlan?.route === "disposable-container" || shellPathViolation.parserFailed) break;
+          if (hostShellToolName !== "powershell" || executionRoutePlan?.route === "disposable-container" || shellPathViolation.parserFailed ||
+            !isWindows || hostShellExecutionPlan?.mode !== "plain") break;
           if (shellPathViolation.unresolvedOperand) {
             invocationPermissionContext.shellAnalysisLimited = true;
             break;

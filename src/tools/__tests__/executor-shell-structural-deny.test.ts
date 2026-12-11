@@ -99,7 +99,7 @@ describe("ToolExecutor shell admission and normal opaque-command approval", () =
     expect(wc.send).not.toHaveBeenCalled();
   });
 
-  it("refuses a process launch the host tool would block before any card", async () => {
+  it.runIf(process.platform === "win32")("refuses a process launch the Windows host tool would block before any card", async () => {
     const { executor, dialect, requestAndWait } = askingExecutor("powershell");
 
     const results = await executor.executeAll(
@@ -161,7 +161,7 @@ describe("ToolExecutor shell admission and normal opaque-command approval", () =
 
 });
 
-describe("PowerShell host preflight before the card", () => {
+describe.runIf(process.platform === "win32")("Windows PowerShell host preflight before the card", () => {
   let project: string;
   beforeEach(() => { project = realpathSync(mkdtempSync(join(tmpdir(), "ps-preflight-"))); });
   afterEach(() => rmSync(project, { recursive: true, force: true }));

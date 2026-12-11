@@ -4433,7 +4433,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
         : undefined,
     );
     // The host preflight raised an unknown operand or analysis limit to the floor, and the user admitted it.
-    const floorAdmitted = !parsesInMxc && ctx.shellAnalysisLimitAdmitted === true &&
+    const floorAdmitted = hostShellPlan.mode === "plain" && hostShellPlan.platform === "win32" && ctx.shellAnalysisLimitAdmitted === true &&
       (commandPathViolation?.kind === "analysis-limit" || commandPathViolation?.unresolvedOperand === true);
     if (
       commandPathViolation && !floorAdmitted &&
