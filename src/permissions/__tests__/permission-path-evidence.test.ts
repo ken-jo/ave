@@ -274,6 +274,11 @@ describe("permission path facts", () => {
     expect(written.map((path) => path.lexical.replaceAll("\\", "/"))).toEqual([`${project.replaceAll("\\", "/")}/hooks/pre-commit`]);
   });
 
+  it.each(["-ErrorAction SilentlyContinue", "-ea 0", "-OutVariable o"])("keeps New-Item's bare -Name when %s may take the parent's place", (extra) => {
+    const written = inspectPowerShellPermissionPaths(`New-Item -Name '../outside' ${extra}`, project).paths.filter((path) => path.effect === "write");
+    expect(written.some((path) => path.projectEscape)).toBe(true);
+  });
+
   it("reports secret reads and protected endpoints from parsed shell bindings", () => {
     const copied = inspectShellPermissionPaths("cp .env ordinary", project);
     expect(copied.paths.find((path) => path.secret !== null)?.effect).toBe("read");

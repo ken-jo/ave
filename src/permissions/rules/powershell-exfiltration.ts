@@ -1533,13 +1533,17 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
       }
     }
     // New-Item creates -Name under its -Path, or under the working directory without one.
-    const itemParent = stage.name === "new-item" ? bindings.named.get("path")?.[0] ?? bindings.named.get("literalpath")?.[0] ?? bindings.positional[0] : undefined;
+    const namedParent = bindings.named.get("path")?.[0] ?? bindings.named.get("literalpath")?.[0];
+    const itemParent = stage.name === "new-item" ? namedParent ?? bindings.positional[0] : undefined;
+    // An unknown parameter's value may be the first positional, so the bare -Name stays a candidate too.
+    const parentIsGuess = itemParent !== undefined && namedParent === undefined && bindings.ambiguous;
     for (const name of pathParameters) {
       for (const binding of bindings.named.get(name) ?? []) {
         const joined = name === "name" && itemParent !== undefined
           ? { value: `${itemParent.value.replace(/[\\/]+$/u, "")}${process.platform === "win32" ? "\\" : "/"}${binding.value}`, dynamic: itemParent.dynamic || binding.dynamic }
           : binding;
         add(joined, ["path", "literalpath"].includes(name) ? sourceEffect : effect, stage.name === "remove-item", name === "literalpath");
+        if (name === "name" && parentIsGuess) add(binding, effect);
       }
     }
     for (const binding of bindings.named.get("outfile") ?? []) add(binding, "write");
