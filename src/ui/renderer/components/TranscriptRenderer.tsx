@@ -243,7 +243,7 @@ export function TranscriptRenderer({
     if (commands.length > 0) rendered.push(<TerminalObservationCommands key={key} observation={terminalObservation} commands={commands} />);
   };
   // Pages the agent opened stay reachable below the turn's work, which folds away when the turn ends.
-  const pageTrail = browserPageTrail(activeEntries);
+  const pageTrail = browserPageTrail(activeEntries, performance.timeOrigin);
   const pushBrowserPages = (groups: ChatEntry[], key: string): void => {
     if (groups.some((entry) => entry.kind === "tool_group")) rendered.push(<BrowserToolPageLines key={key} groups={groups} sessionId={currentSessionId} trail={pageTrail} />);
   };

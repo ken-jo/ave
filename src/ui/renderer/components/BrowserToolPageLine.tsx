@@ -20,16 +20,22 @@ function reportedPage(tool: ToolEntry): { tabId: string; url: string; title: str
 }
 
 /**
- * Where each page the agent opened is now, across the whole transcript: for each opening call (by tool use id), the
- * address the latest browser call on that page reported. A later turn's click or navigation moves an earlier turn's
- * page too. `browser_tab_new` starts a new page under its handle, so after an app restart a reused handle never moves
- * an older page's line.
+ * Where each page the agent opened is now, for calls made in this window's run: for each opening call (by tool use id),
+ * the address the latest browser call on that page reported, so a later turn's click or navigation moves an earlier
+ * turn's page too. `browser_tab_new` starts a new page under its handle.
+ *
+ * Tab handles restart at tab-1 with each app start, and a restored page can get a handle an earlier run used, so a call
+ * is chained only when its turn was sent after `runStartedAt` (this window's start; the app's run is at least as old).
+ * A turn's time is its latest dated message. A call from before, or from a turn with no date, is left out: its line
+ * follows the page only within its own turn.
  */
-export function browserPageTrail(entries: readonly ChatEntry[]): ReadonlyMap<string, string> {
+export function browserPageTrail(entries: readonly ChatEntry[], runStartedAt: number): ReadonlyMap<string, string> {
   const trail = new Map<string, string>();
   const openersByTab = new Map<string, string[]>();
+  let inThisRun = false;
   for (const entry of entries) {
-    if (entry.kind !== "tool_group") continue;
+    if ((entry.kind === "user" || entry.kind === "assistant") && typeof entry.createdAt === "number") inThisRun = entry.createdAt >= runStartedAt;
+    if (entry.kind !== "tool_group" || !inThisRun) continue;
     for (const tool of entry.tools) {
       const page = reportedPage(tool);
       if (!page) continue;
@@ -48,13 +54,13 @@ export function browserPageTrail(entries: readonly ChatEntry[]): ReadonlyMap<str
  *
  * Tab handles (`tab-N`) restart at tab-1 on every app start, so a handle alone can name another conversation's page. The
  * action is offered only while a tab with that handle is still owned by this conversation and still at the address the
- * `trail` says the page is at now (a later click or navigation, in any turn, counts); otherwise the line keeps naming the
- * page, without the action.
+ * `trail` says the page is at now (a later click or navigation in this run counts; see browserPageTrail), else at the
+ * address this turn's calls last reported; otherwise the line keeps naming the page, without the action.
  */
 export function BrowserToolPageLines({ groups, sessionId, trail }: { groups: readonly ChatEntry[]; sessionId: string; trail: ReadonlyMap<string, string> }) {
   const { t } = useTranslation();
   const control = useBrowserControlState();
-  const reported = new Map<string, { url: string; title: string }>();
+  const reported = new Map<string, { opener: string; url: string; title: string }>();
   for (const entry of groups) {
     if (entry.kind !== "tool_group") continue;
     for (const tool of entry.tools) {
@@ -62,17 +68,19 @@ export function BrowserToolPageLines({ groups, sessionId, trail }: { groups: rea
       if (!page) continue;
       if (PAGE_TOOLS.has(tool.name)) {
         reported.delete(page.tabId);
-        reported.set(page.tabId, { url: trail.get(tool.toolUseId) ?? page.url, title: page.title ?? browserAddressForDisplay(page.url) });
+        reported.set(page.tabId, { opener: tool.toolUseId, url: page.url, title: page.title ?? browserAddressForDisplay(page.url) });
       } else {
-        // A click or another action inside an opened page may rename it; where it is now comes from the trail.
+        // A click or another action inside an opened page reports where it is now, and may rename it.
         const listed = reported.get(page.tabId);
-        if (listed && page.title !== null) reported.set(page.tabId, { ...listed, title: page.title });
+        if (listed) reported.set(page.tabId, { ...listed, url: page.url, title: page.title ?? listed.title });
       }
     }
   }
   if (reported.size === 0) return null;
   const pages = [...reported].map(([tabId, page]) => {
-    const live = control.tabs.find((tab) => tab.tabId === tabId && tab.owner?.sessionId === sessionId && tab.url === page.url);
+    // Later turns of this run may have moved the page on; the trail knows. Otherwise where this turn left it.
+    const url = trail.get(page.opener) ?? page.url;
+    const live = control.tabs.find((tab) => tab.tabId === tabId && tab.owner?.sessionId === sessionId && tab.url === url);
     return { key: tabId, rendererTabId: live?.rendererTabId ?? null, title: page.title };
   });
   return (
