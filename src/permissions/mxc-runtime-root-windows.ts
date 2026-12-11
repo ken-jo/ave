@@ -8,7 +8,7 @@ import {
 
 /** How the Windows runtime root is created and proved. Production uses `WINDOWS_RUNTIME_HOST`; a test replaces either. */
 export interface MxcWindowsRuntimeHost {
-  /** Create `path` with a protected descriptor that names this account alone. A directory already there is left as it is. */
+  /** Create `path` with a protected descriptor that names this account and the system account. A directory already there is left as it is. */
   createPrivateDirectory(path: string): void;
   /** Give a root of the exact older user-only shape SYSTEM's entry and re-inherit its "homes" child (only the latter when the
    * root already has both entries); any other shape is left. */
@@ -59,8 +59,8 @@ export function needsHomesReinherit(facts: WindowsDaclFacts, homes: WindowsDaclF
 /**
  * Why the directory at `planned` cannot be the runtime root, or undefined when it can: a real directory on an NTFS
  * volume, reached through no link or junction, whose path is the planned one (a mapped drive or a share reports
- * another), owned by this account, with a protected descriptor whose only granting entry is this account's inheritable
- * full control. Deny entries grant nothing and are ignored: the sandbox account's read deny is stamped on this root.
+ * another), owned by this account, with a protected descriptor whose granting entries are this account's inheritable
+ * full control and, optionally, the system account's. Deny entries grant nothing and are ignored: the sandbox account's read deny is stamped on this root.
  */
 export function windowsRuntimeRootFailure(facts: WindowsDaclFacts, planned: string): string | undefined {
   if (facts.exists !== true || !facts.directory) return "it is not a directory";
