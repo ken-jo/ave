@@ -1573,16 +1573,18 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
       }
     }
     // New-Item creates -Name under its -Path, or under the working directory without one.
-    const namedParent = bindings.named.get("path")?.[0] ?? bindings.named.get("literalpath")?.[0];
-    const itemParent = stage.name === "new-item" ? namedParent ?? bindings.positional[0] : undefined;
+    const namedParents = bindings.named.get("path") ?? bindings.named.get("literalpath");
+    const itemParents = stage.name === "new-item" ? namedParents ?? bindings.positional[0] ?? [] : [];
     // An unknown parameter's value may be the first positional, so the bare -Name stays a candidate too.
-    const parentIsGuess = itemParent !== undefined && namedParent === undefined && bindings.ambiguous;
+    const parentIsGuess = itemParents.length > 0 && namedParents === undefined && bindings.ambiguous;
     for (const name of pathParameters) {
       for (const binding of bindings.named.get(name) ?? []) {
-        const joined = name === "name" && itemParent !== undefined
-          ? { value: `${itemParent.value.replace(/[\\/]+$/u, "")}${process.platform === "win32" ? "\\" : "/"}${binding.value}`, dynamic: itemParent.dynamic || binding.dynamic }
-          : binding;
-        add(joined, ["path", "literalpath"].includes(name) ? sourceEffect : effect, stage.name === "remove-item", name === "literalpath");
+        const joined = name === "name" && itemParents.length > 0
+          ? itemParents.map(parent => ({
+            value: `${parent.value.replace(/[\\/]+$/u, "")}${process.platform === "win32" ? "\\" : "/"}${binding.value}`, dynamic: parent.dynamic || binding.dynamic,
+          }))
+          : [binding];
+        for (const target of joined) add(target, ["path", "literalpath"].includes(name) ? sourceEffect : effect, stage.name === "remove-item", name === "literalpath");
         if (name === "name" && parentIsGuess) add(binding, effect);
       }
     }

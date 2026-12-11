@@ -273,6 +273,10 @@ describe("permission path facts", () => {
     expect(written("New-Item -Path 'sub' -Name '../notes.txt'").map((path) => path.projectEscape)).toEqual([false, false]);
     expect(written("New-Item -Name '../notes.txt'").map((path) => path.projectEscape)).toEqual([true]);
     expect(inspectPowerShellPermissionPaths("New-Item -Name $n", project).unproven).toBe(true);
+    for (const command of ["New-Item -Path 'a', 'sub' -Name '.git'", "New-Item 'a', 'sub' -Name '.git'"]) {
+      expect(written(command).filter((path) => path.protectedControl === ".git").map((path) => path.lexical.endsWith(join("sub", ".git"))), command)
+        .toEqual([false, true]);
+    }
   });
 
   it("binds a New-Item link's -Value or -Target as a write target", () => {
