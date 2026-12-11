@@ -7,16 +7,16 @@ import { showBrowserTab, useBrowserControlState } from "../preview/agent-browser
 
 type ToolEntry = Extract<ChatEntry, { kind: "tool_group" }>["tools"][number];
 
-/** Tools whose result is a page the agent now has open. */
+/** Tools whose result is a page the agent now has open: only these create a line. */
 const PAGE_TOOLS: ReadonlySet<string> = new Set([BROWSER_TOOL.tabNew, BROWSER_TOOL.navigate]);
+const BROWSER_TOOLS: ReadonlySet<string> = new Set(Object.values(BROWSER_TOOL));
 
-/** The page a finished tool call left open: the tool's own tab handle, the address it reported and the name to show. */
-function openedPage(tool: ToolEntry): { tabId: string; url: string; title: string } | null {
-  if (!PAGE_TOOLS.has(tool.name) || tool.status !== "done" || typeof tool.result !== "string") return null;
+/** The page a finished browser tool call reported: the tool's own tab handle, the address it is at and the name to show. */
+function reportedPage(tool: ToolEntry): { tabId: string; url: string; title: string | null } | null {
+  if (!BROWSER_TOOLS.has(tool.name) || tool.status !== "done" || typeof tool.result !== "string") return null;
   const header = browserToolResultHeader(tool.result);
   if (!header || typeof header.tabId !== "string" || typeof header.url !== "string") return null;
-  const title = typeof header.title === "string" && header.title.trim() ? header.title : browserAddressForDisplay(header.url);
-  return { tabId: header.tabId, url: header.url, title };
+  return { tabId: header.tabId, url: header.url, title: typeof header.title === "string" && header.title.trim() ? header.title : null };
 }
 
 /**
@@ -25,27 +25,38 @@ function openedPage(tool: ToolEntry): { tabId: string; url: string; title: strin
  * obvious way back to what the agent was looking at. A page is listed once, under its latest name.
  *
  * Tab handles (`tab-N`) restart at tab-1 on every app start, so a handle alone can name another conversation's page. The
- * action is offered only while a tab with that handle is still owned by this conversation and still at the address the
- * call reported; otherwise the line keeps naming the page, without the action.
+ * action is offered only while a tab with that handle is still owned by this conversation and still at the address its
+ * latest browser call reported (a click that moved the page counts); otherwise the line keeps naming the page, without
+ * the action.
  */
 export function BrowserToolPageLines({ groups, sessionId }: { groups: readonly ChatEntry[]; sessionId: string }) {
   const { t } = useTranslation();
   const control = useBrowserControlState();
-  const pages = new Map<string, { key: string; rendererTabId: string | null; title: string }>();
+  const reported = new Map<string, { url: string; title: string }>();
   for (const entry of groups) {
     if (entry.kind !== "tool_group") continue;
     for (const tool of entry.tools) {
-      const page = openedPage(tool);
+      const page = reportedPage(tool);
       if (!page) continue;
-      const live = control.tabs.find((tab) => tab.tabId === page.tabId && tab.owner?.sessionId === sessionId && tab.url === page.url);
-      pages.delete(page.tabId);
-      pages.set(page.tabId, { key: page.tabId, rendererTabId: live?.rendererTabId ?? null, title: page.title });
+      const title = page.title ?? browserAddressForDisplay(page.url);
+      if (PAGE_TOOLS.has(tool.name)) {
+        reported.delete(page.tabId);
+        reported.set(page.tabId, { url: page.url, title });
+      } else {
+        // A click or another action inside an opened page reports where that page is now.
+        const listed = reported.get(page.tabId);
+        if (listed) reported.set(page.tabId, { url: page.url, title: page.title ?? listed.title });
+      }
     }
   }
-  if (pages.size === 0) return null;
+  if (reported.size === 0) return null;
+  const pages = [...reported].map(([tabId, page]) => {
+    const live = control.tabs.find((tab) => tab.tabId === tabId && tab.owner?.sessionId === sessionId && tab.url === page.url);
+    return { key: tabId, rendererTabId: live?.rendererTabId ?? null, title: page.title };
+  });
   return (
     <div className="min-w-0 space-y-1">
-      {[...pages.values()].map(({ key, rendererTabId, title }) => (
+      {pages.map(({ key, rendererTabId, title }) => (
         <div key={key} className="flex min-w-0 items-center gap-2 rounded-md border px-2 py-1 text-micro">
           <Globe className="h-3.5 w-3.5 shrink-0" aria-hidden />
           <span className="min-w-0 flex-1 truncate" data-testid="browser-tool-page-line">{title}</span>

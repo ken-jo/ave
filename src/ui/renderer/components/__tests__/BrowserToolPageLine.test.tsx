@@ -42,6 +42,23 @@ describe("BrowserToolPageLines", () => {
     expect(selectTab).toHaveBeenCalledWith("browser:7");
   });
 
+  it("follows the page as the agent moves inside it, so 페이지 보기 stays", async () => {
+    // A click or another page action reports the address the page is at now; the line still comes only from the call
+    // that opened the page, but expects the tab at the latest reported address.
+    const selectTab = await windowWithTab("browser:7");
+    const clicked = fenceBrowserContent({ tabId: "tab-2", url: MOVED_URL, title: "한글" });
+    render(<BrowserToolPageLines sessionId="s1" groups={turn({ name: "browser_tab_new", result: OPENED }, { name: "browser_click", result: clicked })} />);
+    expect(screen.getAllByTestId("browser-tool-page-line").map((line) => line.textContent)).toEqual(["한글"]);
+    fireEvent.click(screen.getByRole("button", { name: "페이지 보기" }));
+    expect(selectTab).toHaveBeenCalledWith("browser:7");
+  });
+
+  it("does not list a page only a non-opening action reported", async () => {
+    await windowWithTab("browser:7");
+    const view = render(<BrowserToolPageLines sessionId="s1" groups={turn({ name: "browser_click", result: fenceBrowserContent({ tabId: "tab-2", url: MOVED_URL }) })} />);
+    expect(view.queryByTestId("browser-tool-page-line")).toBeNull();
+  });
+
   it("keeps naming a page that is closed or is no longer this conversation's, without the action", async () => {
     // Tab handles restart at tab-1 on every app start, so an id alone can name another conversation's page, or this
     // conversation's later page at another address. Only the owner and the address together say it is still that page.
