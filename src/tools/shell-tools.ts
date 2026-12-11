@@ -4691,8 +4691,11 @@ function hasPowerShellTargetOperand(args: PowerShellCommandArguments): boolean {
 
 const POWERSHELL_VARIABLE_COMMANDS = new Set(["get-variable", "set-variable", "new-variable", "clear-variable", "remove-variable"]);
 
-// CIM classes that name files, directories, shares or loaded images by path.
-const CIM_FILE_CLASS = /cim_(?:datafile|directory|logicalfile|processexecutable)|win32_(?:directory|subdirectory|shortcutfile|codecfile|nteventlogfile|logicalfile|sharetodirectory)/iu;
+// The root/cimv2 classes whose instances Get-CimInstance may read: disk, volume, memory, processor, firmware, network
+// configuration and system facts. Any other class, a superclass included, is refused by construction.
+const CIM_READ_CLASSES = new Set(["win32_logicaldisk", "win32_operatingsystem", "win32_computersystem", "win32_processor", "win32_volume",
+  "win32_diskdrive", "win32_physicalmemory", "win32_bios", "win32_networkadapterconfiguration"]);
+const CIM_READ_QUERY = /^\s*select\s+(?:\*|[a-z_][a-z0-9_]*(?:\s*,\s*[a-z_][a-z0-9_]*)*)\s+from\s+([a-z_][a-z0-9_]*)(?:\s+where\s[\s\S]*)?$/iu;
 
 // The named parameters an admitted local CIM read may bind (true: a switch), beyond the common ones below.
 const CIM_READ_PARAMETERS: Readonly<Record<"get-ciminstance" | "get-cimclass", ReadonlyMap<string, boolean>>> = {
@@ -4708,7 +4711,8 @@ const CIM_COMMON_ALIASES = new Map([["ea", "erroraction"], ["wa", "warningaction
 // The admitted CIM reads stay on this computer and off the file system. Only the named parameters above bind, each by an
 // unambiguous prefix and at most once; one positional operand, the class name, is admitted and every other positional is
 // refused (Get-CimClass binds its second to -Namespace). Every operand is a literal; none is a UNC or device spelling,
-// the namespace is a local one, a query never walks associations, and no operand names a class that describes files.
+// the namespace is root/cimv2, and Get-CimInstance reads only an allowlisted class, by name or as the one class a plain WQL
+// SELECT names. Get-CimClass reads class definitions only, never instances.
 function cimReadRefusal(name: "get-ciminstance" | "get-cimclass", args: PowerShellCommandArguments): string | null {
   const isRemote = (parameter: string): boolean => parameter === "cn" || ["computername", "servername", "cimsession", "resourceuri"].some((remote) => remote.startsWith(parameter));
   const known = new Map([...CIM_READ_PARAMETERS[name], ...CIM_COMMON_PARAMETERS]);
@@ -4742,9 +4746,17 @@ function cimReadRefusal(name: "get-ciminstance" | "get-cimclass", args: PowerShe
     if (value.kind !== "literal") return "CIM read operands must be literal";
     if (/^[\\/]{2}/u.test(value.value)) return "remote CIM access is not allowed";
     if (parameter === "namespace" && !/^[a-z0-9_]+(?:[\\/][a-z0-9_]+)*$/iu.test(value.value)) return "remote CIM access is not allowed";
+    if (parameter === "namespace" && !/^root[\\/]cimv2$/iu.test(value.value)) return "a CIM read stays in the root/cimv2 namespace";
     if (parameter === "query" && /\b(?:associators|references)\s+of\b/iu.test(value.value)) return "CIM association queries are not allowed";
-    if (CIM_FILE_CLASS.test(value.value)) return "CIM file and directory classes are not allowed";
+    if (parameter === "querydialect" && value.value.toLowerCase() !== "wql") return "a CIM query is plain WQL";
   }
+  if (name === "get-cimclass") return null;
+  const classValue = bound.get("classname");
+  const queryValue = bound.get("query");
+  const className = classValue?.kind === "literal" ? classValue.value
+    : queryValue?.kind === "literal" ? CIM_READ_QUERY.exec(queryValue.value)?.[1] : undefined;
+  if (classValue !== undefined && queryValue !== undefined) return "a CIM read names its class once";
+  if (className === undefined || !CIM_READ_CLASSES.has(className.toLowerCase())) return "only disk, memory, processor and system CIM classes may be read";
   return null;
 }
 

@@ -132,8 +132,8 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
   it.each([
     `Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = 'notepad.exe' }`,
     `New-CimInstance -ClassName Win32_Environment -Property @{ Name = 'A' }`,
-    `Get-CimInstance Win32_Environment | Set-CimInstance -Property @{ VariableValue = '1' }`,
-    `Get-CimInstance Win32_Environment | Remove-CimInstance`,
+    `Get-CimInstance Win32_OperatingSystem | Set-CimInstance -Property @{ Description = '1' }`,
+    `Get-CimInstance Win32_OperatingSystem | Remove-CimInstance`,
     `ncim Win32_Environment`,
     `rcim -InputObject $x`,
     `New-CimSession -ComputerName host1`,
@@ -202,6 +202,30 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
     `$ExecutionContext.SessionState.LanguageMode`,
   ])("refuses the remote CIM read or binding change %s", (command) => {
     expect(violation(command)).not.toBeNull();
+  });
+
+  it.each([
+    `Get-CimInstance CIM_LogicalElement`,
+    `Get-CimInstance Win32_PageFile`,
+    `Get-CimInstance Win32_Process`,
+    `Get-CimInstance -ClassName CIM_LogicalFile -Filter "Drive='C:'"`,
+    `Get-CimInstance -Query 'SELECT * FROM CIM_LogicalElement'`,
+    `Get-CimInstance -Query 'SELECT Name FROM Win32_PageFile'`,
+    `Get-CimInstance -Query 'SELECT * FROM Win32_LogicalDisk' -QueryDialect CQL`,
+    `Get-CimInstance Win32_LogicalDisk -Query 'SELECT * FROM Win32_PageFile'`,
+    `Get-CimInstance Win32_OperatingSystem -Namespace root/default`,
+    `Get-CimInstance -Filter "Name='x'"`,
+  ])("reads only allowlisted CIM classes, refusing %s", (command) => {
+    expect(violation(command)).not.toBeNull();
+  });
+
+  it.each([
+    `Get-CimInstance Win32_Volume | Select-Object DriveLetter, Capacity`,
+    `Get-CimInstance -Query 'select Caption, Version from win32_operatingsystem where Version like "10%"'`,
+    `gcim Win32_PhysicalMemory -Property Capacity`,
+    String.raw`Get-CimInstance Win32_NetworkAdapterConfiguration -Namespace root\cimv2 -Filter "IPEnabled=TRUE"`,
+  ])("admits the allowlisted CIM read %s", (command) => {
+    expect(violation(command)).toBeNull();
   });
 
   it.each([
