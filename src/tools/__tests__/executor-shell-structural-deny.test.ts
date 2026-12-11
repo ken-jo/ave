@@ -235,6 +235,18 @@ describe.runIf(process.platform === "win32")("Windows PowerShell host preflight 
     expect(approvals.cards()[0]?.allowedChoices).toEqual(["allow-once", "deny-once"]);
   });
 
+  it("still raises the floor after an approved outside-directory card for a variable write", async () => {
+    const outside = realpathSync(mkdtempSync(join(tmpdir(), "ps-outside-")));
+    try {
+      const command = `$p = '${outside}'; Remove-Item $p`;
+      parsedAs({ ...removeAssigned, commands: [{ ...removeAssigned.commands[0]!, text: "Remove-Item $p" }] });
+      const execute = vi.fn();
+      const approvals = cardGate("allow-once");
+      await run(manager([{ pattern: "powershell", action: "allow" }]), approvals.gate, execute, command);
+      expect(approvals.cards().map((card) => card.shellAnalysisLimited === true)).toEqual([false, true]);
+    } finally { rmSync(outside, { recursive: true, force: true }); }
+  });
+
   it("refuses a write to a home-rooted variable path before any card", async () => {
     parsedAs({ errors: [], redirections: [], unsupported: [], members: [], commands: [{ name: "Set-Content", text: 'Set-Content "$HOME/out.txt" x',
       arguments: [literal("Set-Content"), { kind: "dynamic", text: '"$HOME/out.txt"' }, literal("x")] }] });

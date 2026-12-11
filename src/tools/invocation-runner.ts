@@ -2534,6 +2534,7 @@ async function runToolInvocationAttempt(
           if (shellPathViolation.unresolvedOperand) {
             invocationPermissionContext.shellAnalysisLimited = true;
             invocationPermissionContext.shellUnresolvedOperand = true;
+            if (directoryAuthorization?.permission.pipelineRequest?.shellAnalysisLimited !== true) directoryAuthorization = undefined;
             break;
           }
         }
