@@ -148,13 +148,14 @@ describe("remembered decisions keyed on the tool's opted-in memory scope", () =>
       input: Record<string, unknown>,
       trustOrigin: ToolTrustOrigin = "user-keyboard",
       executionCwd = dir,
+      permissionOverrides: Parameters<typeof userPermissionContext>[0] = {},
     ) => {
       const [result] = await executor.executeAll(
         [{ id: `call-${seq += 1}`, name, input }],
         {
           sessionId: "memory-scope",
           executionCwd,
-          permissionContext: userPermissionContext({ trustOrigin, additionalDirectories: [executionCwd] }),
+          permissionContext: userPermissionContext({ trustOrigin, additionalDirectories: [executionCwd], ...permissionOverrides }),
         },
       );
       await Promise.all(recordings);
@@ -557,6 +558,16 @@ describe("remembered decisions keyed on the tool's opted-in memory scope", () =>
       await run("web_fetch", { url: "https://a.example/x" });
       expect(cards).toHaveLength(0);
       expect(execute).toHaveBeenCalledTimes(1);
+    });
+
+    it("never lets a headless single-call web_fetch use the site grant", async () => {
+      const { tool, execute } = webFetch();
+      const { cards, run, manager } = harness([tool], () => "allow-once");
+      manager.browserSites.allow("memory-scope", "https://a.example", "this-site");
+      const headless = await run("web_fetch", { url: "https://a.example/x" }, "user-keyboard", dir, { headless: true, approvalSurface: "unavailable" });
+      expect(headless).toMatchObject({ is_error: true });
+      expect(execute).not.toHaveBeenCalled();
+      expect(cards).toHaveLength(0);
     });
 
     it("does not let the any-site browser grant or another conversation's grant answer web_fetch", async () => {
