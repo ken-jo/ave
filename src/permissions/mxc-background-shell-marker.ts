@@ -10,7 +10,7 @@ import type { BackgroundShellHandle, BackgroundShellRecovery } from "../shared/s
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { UUID_PATTERN } from "../shared/uuid.js";
 import { removeLinuxLauncherStateDir } from "./mxc-linux-raw-ip.js";
-import { currentMxcRuntimeHost, establishMxcRuntimeRoot, mxcRuntimeRootFloorPath, requireMxcContainerStartRoot, type MxcRuntimeHost } from "./mxc-runtime-root.js";
+import { currentMxcRuntimeHost, establishMxcRuntimeRoot, mxcRetainedRuntimeRoots, mxcRuntimeRootFloorPath, requireMxcContainerStartRoot, type MxcRuntimeHost } from "./mxc-runtime-root.js";
 
 const log = createLogger("mxc-background-shell-marker");
 const MARKER_NAME = "background-owner.json";
@@ -128,34 +128,44 @@ export async function sweepMxcBackgroundShells(
   const existing = mxcRuntimeRootFloorPath(host.cacheHome, host.platform);
   if (!lstatSync(existing, { throwIfNoEntry: false })) return;
   establishMxcRuntimeRoot(host);
-  const root = requireMxcContainerStartRoot(host);
-  for (const name of await readdir(root)) {
-    if (!STAGING_NAME.test(name)) continue;
-    const staging = join(root, name);
-    const path = join(staging, MARKER_NAME);
+  // On macOS each process has its own root: an exited process's root that start-up kept for its shells is read too.
+  for (const root of [requireMxcContainerStartRoot(host), ...mxcRetainedRuntimeRoots(host)]) {
+    let names: string[];
     try {
-      if (!privateOwned(staging, "directory", host) || !privateOwned(path, "file", host)) continue;
-      const { owner, runner, executable, handle, exitVerified } = Marker.parse(JSON.parse(readFileSync(path, "utf8")));
-      if (!exitVerified && (onlyVerifiedExits || mayStillBeLive(owner, host))) continue;
-      let recovery: BackgroundShellRecovery = exitVerified ? "exit-confirmed" : "exit-unverified";
-      // An absent macOS supervisor cannot prove that its native workload is gone.
-      if (!exitVerified && host.platform === "linux") {
-        try {
-          await verifyLinuxShellExit(staging, runner, executable, host);
-          recovery = "exit-confirmed";
-        } catch (err) {
-          log.warn({ staging: name, err }, "Linux background shell recovery could not be confirmed");
-        }
-      }
-      if (handle) {
-        if (publishRecovery === undefined) continue;
-        await publishRecovery(handle, recovery);
-      }
-      if (recovery === "exit-confirmed") await rm(staging, { recursive: true });
-      else log.warn({ staging: name }, "Background shell recovery evidence retained");
+      names = await readdir(root);
     } catch (error) {
-      if (!isMissingPathError(error) || lstatSync(path, { throwIfNoEntry: false })) {
-        log.warn({ staging: name, err: error }, "Background shell recovery was not confirmed");
+      // One root that cannot be listed (another start-up removed it, or it is unreadable) leaves the others' recovery.
+      if (!isMissingPathError(error)) log.warn({ err: error }, "Background shell recovery could not list a runtime root");
+      continue;
+    }
+    for (const name of names) {
+      if (!STAGING_NAME.test(name)) continue;
+      const staging = join(root, name);
+      const path = join(staging, MARKER_NAME);
+      try {
+        if (!privateOwned(staging, "directory", host) || !privateOwned(path, "file", host)) continue;
+        const { owner, runner, executable, handle, exitVerified } = Marker.parse(JSON.parse(readFileSync(path, "utf8")));
+        if (!exitVerified && (onlyVerifiedExits || mayStillBeLive(owner, host))) continue;
+        let recovery: BackgroundShellRecovery = exitVerified ? "exit-confirmed" : "exit-unverified";
+        // An absent macOS supervisor cannot prove that its native workload is gone.
+        if (!exitVerified && host.platform === "linux") {
+          try {
+            await verifyLinuxShellExit(staging, runner, executable, host);
+            recovery = "exit-confirmed";
+          } catch (err) {
+            log.warn({ staging: name, err }, "Linux background shell recovery could not be confirmed");
+          }
+        }
+        if (handle) {
+          if (publishRecovery === undefined) continue;
+          await publishRecovery(handle, recovery);
+        }
+        if (recovery === "exit-confirmed") await rm(staging, { recursive: true });
+        else log.warn({ staging: name }, "Background shell recovery evidence retained");
+      } catch (error) {
+        if (!isMissingPathError(error) || lstatSync(path, { throwIfNoEntry: false })) {
+          log.warn({ staging: name, err: error }, "Background shell recovery was not confirmed");
+        }
       }
     }
   }

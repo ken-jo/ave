@@ -233,7 +233,8 @@ export function TerminalObservationCommands({ observation, commands = observatio
         {!error ? <span aria-hidden="true" className={cn("h-1.5 w-1.5 shrink-0 rounded-full bg-current", running && "ave-working-pulse")} /> : null}
         <span className="shrink-0 font-medium" data-testid="terminal-observation-status">
           {error ? t(error === "resync-required" ? "terminalObservation.resyncRequired" : "terminalObservation.error")
-            : t(running ? "terminalObservation.running" : "terminalObservation.completed")}
+            : t(running ? "terminalObservation.running"
+              : latest?.status === "not-run" ? "terminalObservation.notRun" : "terminalObservation.completed")}
         </span>
         {!error && latest ? <>
           <span aria-hidden="true">·</span>

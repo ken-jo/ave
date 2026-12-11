@@ -4,7 +4,7 @@ import {
   chmodSync, closeSync, constants as fsConstants, fstatSync, futimesSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync,
   rmdirSync, unlinkSync, writeFileSync, type BigIntStats, type Stats,
 } from "node:fs";
-import { homedir, userInfo } from "node:os";
+import { constants as osConstants, homedir, userInfo } from "node:os";
 import { posix as posixPath, win32 as winPath } from "node:path";
 import { isPackagedElectronProcess } from "../boot/dev-flags.js";
 import { createLogger } from "../lib/logger.js";
@@ -23,10 +23,19 @@ const log = createLogger("mxc-runtime-root");
 /** No owned, private, non-link runtime root outside the Ave home could be established. The start is refused: nothing a
  * container needs is ever placed under the Ave home instead. */
 export class MxcRuntimeRootError extends Error {
-  readonly code = "mxc-runtime-root-unavailable";
+  readonly code: string = "mxc-runtime-root-unavailable";
   constructor(message: string, options?: ErrorOptions) {
     super(message, options);
     this.name = "MxcRuntimeRootError";
+  }
+}
+
+/** The cache directory's filesystem cannot hold the lock a runtime root needs. A restart does not change that. */
+export class MxcRuntimeRootUnsupportedFilesystemError extends MxcRuntimeRootError {
+  override readonly code = "mxc-runtime-root-unsupported-filesystem";
+  constructor(message = "The cache directory's filesystem does not support file locks, so no container runtime root can be held there", options?: ErrorOptions) {
+    super(message, options);
+    this.name = "MxcRuntimeRootUnsupportedFilesystemError";
   }
 }
 
@@ -123,6 +132,9 @@ export function currentMxcRuntimeHost(): MxcRuntimeHost {
     windows: platform === "win32" ? WINDOWS_RUNTIME_HOST : undefined,
   };
 }
+
+/** The refusal of a directory that is not the one start-up established: kept as it is by every caller that words a refusal. */
+const REPLACED = "Container runtime root is no longer the directory established when the sandbox started";
 
 function refuse(message: string, cause?: unknown): never {
   throw new MxcRuntimeRootError(message, cause === undefined ? undefined : { cause });
@@ -318,8 +330,232 @@ function holdsMark(known: EstablishedRoot, uid: number): boolean {
 const established = new Map<string, EstablishedRoot | null>();
 /** Why start-up could not establish the root, per cache directory. */
 const establishFailures = new Map<string, string>();
+/** Cache directories whose filesystem start-up found unable to hold a runtime root's lock. */
+const unsupportedFilesystems = new Set<string>();
 
-function createRuntimeRoot(host: MxcRuntimeHost): EstablishedRoot {
+/** This process's own runtime root on macOS, by cache directory: its id and the lock it holds for its life. */
+const ownInstances = new Map<string, { readonly id: string; fd: number }>();
+const INSTANCE_ID = /^[0-9a-f]{8}$/u;
+const LOCK_SUFFIX = ".lock";
+/** Eight hex digits keep socket paths below the root short; a name already taken is skipped, never shared. */
+const INSTANCE_ATTEMPTS = 8;
+/** `O_EXLOCK` from macOS `<sys/fcntl.h>`: `open` takes an exclusive `flock` in the same call. Node does not export it.
+ * The kernel releases the lock when the process exits, however it exits, so a lock that can be taken proves its owner
+ * gone. The file exists before the lock is taken, so a creator re-checks that the name is still the file it locked. */
+const O_EXLOCK = 0x20;
+const LOCK_FLAGS = fsConstants.O_RDWR | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK | O_EXLOCK;
+
+/**
+ * Take the lock at `path` without waiting: its descriptor, or undefined while another process holds it. A link, or
+ * anything but this account's plain file with one name, is refused.
+ */
+function tryLock(path: string, uid: number, create: boolean): number | undefined {
+  let fd: number;
+  try {
+    fd = openSync(path, LOCK_FLAGS | (create ? fsConstants.O_CREAT | fsConstants.O_EXCL : 0), 0o600);
+  } catch (error) {
+    const { code, errno } = error as NodeJS.ErrnoException;
+    if (code === "EAGAIN") return undefined;
+    // No `flock` on this filesystem: no root can be held here, now or after a restart. Node names errno 102
+    // (`EOPNOTSUPP`) on macOS only "Unknown system error -102", so the number is compared too.
+    if (code === "ENOTSUP" || code === "EOPNOTSUPP" || errno === -osConstants.errno.EOPNOTSUPP) throw new MxcRuntimeRootUnsupportedFilesystemError(undefined, { cause: error });
+    throw error;
+  }
+  const entry = fstatSync(fd);
+  // Removed between the open and its lock (another start-up's sweep took it first): there is nothing at the name to hold.
+  if (entry.nlink === 0) {
+    closeSync(fd);
+    return undefined;
+  }
+  if (!entry.isFile() || entry.uid !== uid || entry.nlink !== 1) {
+    closeSync(fd);
+    throw new Error("the lock is not this account's plain file");
+  }
+  return fd;
+}
+
+/**
+ * On macOS the runtime root is per process: `<cache home>/<app id>/mxc-runtime/<id>`, beside `<id>.lock`, which this
+ * process creates exclusively with an exclusive lock and holds for its life. The shared parent keeps every check the
+ * single root had and is what the read floor denies. A second instance therefore never shares or re-creates another's
+ * root, and the start-up sweep removes only roots whose lock it can take. Re-establishing (`ownId`) creates this
+ * process's own root again at the same path and never adopts a directory that is there.
+ */
+function createRuntimeRoot(host: MxcRuntimeHost, ownId?: string): EstablishedRoot {
+  const parent = createRuntimeRootParent(host);
+  if (host.platform !== "darwin") return markedRoot(parent, host);
+  const uid = posixUid(host);
+  if (ownId === undefined) sweepStaleInstanceRoots(parent, uid);
+  for (let attempt = 0; attempt < INSTANCE_ATTEMPTS; attempt += 1) {
+    const id = ownId ?? randomBytes(4).toString("hex");
+    const lock = posixPath.join(parent, `${id}${LOCK_SUFFIX}`);
+    const held = ownInstances.get(host.cacheHome);
+    if (ownId === undefined || !holdsLockAt(held, lock)) {
+      let fd: number | undefined;
+      try {
+        fd = tryLock(lock, uid, true);
+      } catch (error) {
+        if (error instanceof MxcRuntimeRootUnsupportedFilesystemError) throw error;
+        // A name that is already there is another process's lock.
+        if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+          if (ownId !== undefined) refuse(REPLACED);
+          continue;
+        }
+        return refuse("Container runtime root could not be locked as this process's", error);
+      }
+      // Another start-up's sweep locked the new file first (EAGAIN), or locked it, found no root and removed it before
+      // this open's lock was taken: the lock held is then on a file no longer at the name. Neither is this process's.
+      if (fd !== undefined && !holdsLockAt({ fd }, lock)) {
+        closeSync(fd);
+        fd = undefined;
+      }
+      if (fd === undefined) {
+        if (ownId !== undefined) refuse(REPLACED);
+        continue;
+      }
+      if (held !== undefined) {
+        try { closeSync(held.fd); } catch { /* the lock on the removed file goes with it */ }
+      }
+      ownInstances.set(host.cacheHome, { id, fd });
+    }
+    const root = posixPath.join(parent, id);
+    try {
+      mkdirSync(root, { mode: 0o700 });
+    } catch (error) {
+      // A directory that is already there is another's, however private it is: never this process's. At start-up
+      // the name is given up (its new lock removed while still held) and another is tried; re-establishing refuses.
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+        if (ownId !== undefined) refuse(REPLACED);
+        releaseOwnLock(host.cacheHome, lock);
+        continue;
+      }
+      return refuse("Container runtime root could not be created", error);
+    }
+    let entry: Stats;
+    try {
+      entry = lstatSync(root);
+    } catch (error) {
+      return refuse("Container runtime root could not be inspected", error);
+    }
+    assertPrivateDirectory(entry, uid, "Container runtime root");
+    return markedRoot(root, host);
+  }
+  return refuse("Container runtime root could not be given a free name");
+}
+
+/** Remove this process's lock file under `lock` while still holding it, then release it. */
+function releaseOwnLock(cacheHome: string, lock: string): void {
+  const own = ownInstances.get(cacheHome);
+  ownInstances.delete(cacheHome);
+  if (own === undefined) return;
+  try {
+    if (holdsLockAt(own, lock)) unlinkSync(lock);
+  } finally {
+    closeSync(own.fd);
+  }
+}
+
+/** Whether `lock` is still the file this process holds locked. */
+function holdsLockAt(held: { fd: number } | undefined, lock: string): boolean {
+  if (held === undefined) return false;
+  try {
+    const open = fstatSync(held.fd);
+    const named = lstatSync(lock, { throwIfNoEntry: false });
+    return named?.isFile() === true && named.dev === open.dev && named.ino === open.ino;
+  } catch {
+    return false;
+  }
+}
+
+function markedRoot(root: string, host: MxcRuntimeHost): EstablishedRoot {
+  const mark = markEstablished(root, host);
+  try {
+    const identity = lstatSync(root);
+    return { root, dev: identity.dev, ino: identity.ino, mark };
+  } catch (error) {
+    return refuse("Container runtime root could not be inspected", error);
+  }
+}
+
+/**
+ * The macOS start-up sweep of other processes' roots. A root is removed only while this process holds the lock beside
+ * it, which only a process that has exited releases, and only while it holds no shell staging: a background shell's
+ * marker there is recovery evidence (`sweepMxcBackgroundShells`), removed by that recovery. A root with no lock, a lock
+ * another process holds, or recovery evidence is kept, and nothing else under the parent is touched. Failure only warns.
+ */
+function sweepStaleInstanceRoots(parent: string, uid: number): void {
+  for (const id of instanceIds(parent)) {
+    const root = posixPath.join(parent, id);
+    const lock = `${root}${LOCK_SUFFIX}`;
+    let fd: number | undefined;
+    try {
+      fd = tryLock(lock, uid, false);
+      if (fd === undefined) continue;
+      const entry = lstatSync(root, { throwIfNoEntry: false });
+      if (entry !== undefined) {
+        if (!entry.isDirectory() || entry.uid !== uid) throw new Error("the locked name is not this account's directory");
+        if (readdirSync(root).some((name) => SHELL_STAGING_NAME.test(name))) continue;
+        removeTreeWithoutFollowingLinks(root, entry.dev);
+      }
+      // Last, while still held: a process that takes the name later finds neither.
+      unlinkSync(lock);
+    } catch (error) {
+      log.warn(`stale container runtime root not removed: ${(error as Error).message}`);
+    } finally {
+      if (fd !== undefined) closeSync(fd);
+    }
+  }
+}
+
+const SHELL_STAGING_NAME = /^shell-[a-zA-Z0-9]{6}$/u;
+
+/** The instance ids under `parent` that have a lock beside them. */
+function instanceIds(parent: string): string[] {
+  try {
+    return readdirSync(parent).filter((name) => name.endsWith(LOCK_SUFFIX))
+      .map((name) => name.slice(0, -LOCK_SUFFIX.length)).filter((id) => INSTANCE_ID.test(id));
+  } catch (error) {
+    log.warn(`stale container runtime roots not listed: ${(error as Error).message}`);
+    return [];
+  }
+}
+
+/**
+ * macOS: where background shell staging of exited processes may still be, for its recovery to read: the roots
+ * start-up kept because they hold such staging (their lock is free), and the shared parent, where versions before
+ * per-process roots kept it. Empty elsewhere: Linux shares one root.
+ */
+export function mxcRetainedRuntimeRoots(host: MxcRuntimeHost = currentMxcRuntimeHost()): string[] {
+  if (host.platform !== "darwin") return [];
+  const uid = posixUid(host);
+  const own = requireMxcContainerStartRoot(host);
+  const parent = posixPath.dirname(own);
+  const kept = instanceIds(parent).map((id) => posixPath.join(parent, id)).filter((root) => {
+    if (root === own || lstatSync(root, { throwIfNoEntry: false })?.isDirectory() !== true) return false;
+    let fd: number | undefined;
+    try {
+      fd = tryLock(`${root}${LOCK_SUFFIX}`, uid, false);
+      return fd !== undefined;
+    } catch {
+      return false;
+    } finally {
+      if (fd !== undefined) closeSync(fd);
+    }
+  });
+  return [...kept, parent];
+}
+
+/**
+ * What no sandboxed process may be granted, start in or read: every process's runtime root. On macOS that is the
+ * shared parent of the per-process roots, so another instance's root is kept out as this process's own is; on Linux
+ * and Windows it is the one root.
+ */
+export function mxcRuntimeRootsArea(root: string, platform: NodeJS.Platform = process.platform): string {
+  return platform === "darwin" ? posixPath.dirname(root) : root;
+}
+
+/** The single root on Linux, the shared parent of the per-process roots on macOS: every check the root ever had. */
+function createRuntimeRootParent(host: MxcRuntimeHost): string {
   const uid = posixUid(host);
   const planned = plannedRuntimeRoot(host);
   // Before anything is created.
@@ -352,13 +588,7 @@ function createRuntimeRoot(host: MxcRuntimeHost): EstablishedRoot {
   const root = ensurePrivateDirectory(posixPath.join(appDirectory, "mxc-runtime"), uid, "Container runtime root");
   // The cache directory was created or replaced between planning and creation: the checked placement is not this one.
   if (root !== planned) refuse("The account's cache directory changed while the container runtime root was established");
-  const mark = markEstablished(root, host);
-  try {
-    const identity = lstatSync(root);
-    return { root, dev: identity.dev, ino: identity.ino, mark };
-  } catch (error) {
-    return refuse("Container runtime root could not be inspected", error);
-  }
+  return root;
 }
 
 const windowsAtOrUnder = (child: string, parent: string): boolean =>
@@ -491,8 +721,9 @@ function requireWindowsRuntimeRoot(host: MxcRuntimeHost): string {
 }
 
 /**
- * Establish the one directory everything a container needs lives under. On macOS and Linux: `<cache home>/<app id>/
- * mxc-runtime`, mode 0700, owned by this account, never a link or below one in the app's own directory, below only
+ * Establish the one directory everything a container needs lives under. On Linux: `<cache home>/<app id>/
+ * mxc-runtime`; on macOS this process's own `<cache home>/<app id>/mxc-runtime/<id>` below that shared parent
+ * (`createRuntimeRoot`). Each is mode 0700, owned by this account, never a link or below one in the app's own directory, below only
  * directories held by this account or the system, and neither inside nor above the Ave home. The Ave home is a denied
  * directory, and the macOS sandbox lets a deny override every allow, so a grant nested inside it cannot work there.
  * The root itself is host-only: a container is granted its own run directory beneath it and nothing above that.
@@ -511,11 +742,13 @@ export function establishMxcRuntimeRoot(host: MxcRuntimeHost = currentMxcRuntime
   if (established.has(host.cacheHome)) return requireMxcRuntimeRoot(host);
   established.set(host.cacheHome, null);
   establishFailures.delete(host.cacheHome);
+  unsupportedFilesystems.delete(host.cacheHome);
   let root: EstablishedRoot;
   try {
     root = host.platform === "win32" ? createWindowsRuntimeRoot(host) : createRuntimeRoot(host);
   } catch (error) {
     if (error instanceof MxcRuntimeRootError) establishFailures.set(host.cacheHome, error.message);
+    if (error instanceof MxcRuntimeRootUnsupportedFilesystemError) unsupportedFilesystems.add(host.cacheHome);
     throw error;
   }
   established.set(host.cacheHome, root);
@@ -526,24 +759,61 @@ export function establishMxcRuntimeRoot(host: MxcRuntimeHost = currentMxcRuntime
 export function _forgetMxcRuntimeRootForTest(cacheHome: string): void {
   established.delete(cacheHome);
   establishFailures.delete(cacheHome);
+  unsupportedFilesystems.delete(cacheHome);
+  const own = ownInstances.get(cacheHome);
+  if (own !== undefined) closeSync(own.fd);
+  ownInstances.delete(cacheHome);
   homesParents.clear();
 }
 
 /**
- * The runtime root a run may be created under: the one sandbox start-up established, still the same directory. It
- * creates nothing. A root that was not established at start-up, was removed or replaced since, or is no longer this
- * account's private directory refuses the run.
+ * On macOS, a root start-up established that is now absent is established again, with the whole start-up proof
+ * (ancestors held, private directory, outside the Ave home, a fresh mark). The root lives in the account's cache
+ * directory, which cache cleaners and people empty while Ave runs; without this one removal refused every container
+ * start until Ave restarted. Only an absent root is re-established: a root that is there but is not the one
+ * established (another directory, or this process's mark gone) still refuses. Linux keeps refusing an absent root:
+ * its placeholder journal and holder markers live in the root and are reconciled only at start-up.
+ */
+function reestablishAbsentMacRuntimeRoot(host: MxcRuntimeHost, absent: unknown): EstablishedRoot {
+  if (host.platform !== "darwin" || (absent as NodeJS.ErrnoException | undefined)?.code !== "ENOENT") {
+    return refuse("Container runtime root is no longer there", absent);
+  }
+  let root: EstablishedRoot;
+  try {
+    // This process's own path again, never a new name: what was granted and denied by path stays the same.
+    const ownId = ownInstances.get(host.cacheHome)?.id;
+    if (ownId === undefined) refuse("Container runtime root was not established when the sandbox started");
+    root = createRuntimeRoot(host, ownId);
+  } catch (error) {
+    if (error instanceof MxcRuntimeRootUnsupportedFilesystemError || (error instanceof MxcRuntimeRootError && error.message === REPLACED)) throw error;
+    return refuse("Container runtime root is no longer there and could not be created again", error);
+  }
+  established.set(host.cacheHome, root);
+  log.warn("container runtime root was removed while Ave ran; established it again");
+  return root;
+}
+
+/**
+ * The runtime root a run may be created under: the one sandbox start-up established, still the same directory. A root
+ * that was not established at start-up, was replaced since, or is no longer this account's private directory refuses
+ * the run. A removed one refuses too, except on macOS, where it is established again (`reestablishAbsentMacRuntimeRoot`).
  */
 export function requireMxcRuntimeRoot(host: MxcRuntimeHost = currentMxcRuntimeHost()): string {
   if (host.platform === "win32") return requireWindowsRuntimeRoot(host);
   const uid = posixUid(host);
-  const known = established.get(host.cacheHome);
+  let known = established.get(host.cacheHome);
+  if (unsupportedFilesystems.has(host.cacheHome)) throw new MxcRuntimeRootUnsupportedFilesystemError();
   if (known === undefined || known === null) refuse("Container runtime root was not established when the sandbox started");
   let entry: Stats;
   try {
     entry = lstatSync(known.root);
   } catch (error) {
-    return refuse("Container runtime root is no longer there", error);
+    known = reestablishAbsentMacRuntimeRoot(host, error);
+    try {
+      entry = lstatSync(known.root);
+    } catch (again) {
+      return refuse("Container runtime root could not be inspected", again);
+    }
   }
   let marked: boolean;
   try {
@@ -561,8 +831,10 @@ export function requireMxcRuntimeRoot(host: MxcRuntimeHost = currentMxcRuntimeHo
 const STAGING_PARENT_NAME = "staging";
 const STAGING_PARENT_LABEL = "Container staging parent";
 
-/** The staging path for diagnostics that must not allocate directories. */
+/** The staging path for diagnostics that must not allocate directories. On macOS, where each process has its own
+ * root, it is the shared parent: every process's staging lies under it. */
 export function mxcStagingParentPath(): string {
+  if (process.platform === "darwin") return mxcRuntimeRootFloorPath();
   const flavor = process.platform === "win32" ? winPath : posixPath;
   return flavor.join(mxcRuntimeRootFloorPath(), STAGING_PARENT_NAME);
 }
@@ -620,8 +892,9 @@ function rootOfThisTestRun(host: MxcRuntimeHost): string | undefined {
 }
 
 /**
- * The private runtime root established at sandbox start-up, still the same directory. Windows tests may use the
- * root proved by the test runner. A root that was refused, never established, removed or replaced refuses the start.
+ * The private runtime root established at sandbox start-up, still the same directory (`requireMxcRuntimeRoot`). Windows
+ * tests may use the root proved by the test runner. A root that was refused, never established or replaced refuses
+ * the start; a removed one refuses too, except on macOS, where this process's own root is established again.
  */
 export function requireMxcContainerStartRoot(host: MxcRuntimeHost = currentMxcRuntimeHost()): string {
   if (host.platform === "win32") return rootOfThisTestRun(host) ?? requireMxcRuntimeRoot(host);
@@ -995,9 +1268,9 @@ export function createMxcRunStaging(host: MxcRuntimeHost = currentMxcRuntimeHost
 }
 
 /** A socket path inside the run's socket directory, refused when the platform could not bind it. On macOS the path
- * is `<home>/Library/Caches/<app id>/mxc-runtime/s/<8 hex>/<name>` within 103 bytes: 62 of them are fixed, so a name
- * may be as long as 41 bytes less the home directory's length (31 for `/Users/you`, 15 for a 20-character account
- * name). A longer one is refused here, by name and byte count, before anything tries to bind it. */
+ * is `<home>/Library/Caches/<app id>/mxc-runtime/<8 hex>/s/<8 hex>/<name>` within 103 bytes: 71 of them are fixed, so
+ * a name may be as long as 32 bytes less the home directory's length (22 for `/Users/you`, 9 for a 16-character
+ * account name). A longer one is refused here, by name and byte count, before anything tries to bind it. */
 export function mxcRunSocketPath(run: MxcRunStaging, name: string, platform: NodeJS.Platform = process.platform): string {
   if (!/^[A-Za-z0-9_-][A-Za-z0-9._-]*$/u.test(name)) throw new MxcProcessContractError("Container socket name must be one plain file name");
   const path = posixPath.join(run.socketDirectory(), name);

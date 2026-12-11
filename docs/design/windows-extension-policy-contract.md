@@ -619,7 +619,7 @@ check (`assertMxcHolderStaging`) take the staging parent from it.
 
 | Platform | Runtime root | Staging parent |
 |---|---|---|
-| macOS | `~/Library/Caches/ai.agent-connector.ave/mxc-runtime` | `<runtime root>/staging` |
+| macOS | `~/Library/Caches/ai.agent-connector.ave/mxc-runtime/<instance id>`, one per app process | `<runtime root>/staging` |
 | Linux | `$XDG_CACHE_HOME/ai.agent-connector.ave/mxc-runtime`, with `~/.cache` when the variable is unset or not absolute | `<runtime root>/staging` |
 | Windows | `%LOCALAPPDATA%\ai.agent-connector.ave\mxc-runtime`, with `<profile>\AppData\Local` when the variable is unset or not a drive path | `<runtime root>\staging` |
 
@@ -659,13 +659,78 @@ check (`assertMxcHolderStaging`) take the staging parent from it.
     directory the inode of one just removed. A process removes its own mark
     when it exits and never another's: a pid names a process only inside one
     pid namespace, so it cannot prove another instance gone. A crash leaves an
-    empty file. Nothing on the run path creates the root.
+    empty file. On Linux and Windows nothing on the run path creates the root.
   - A root that start-up could not establish stays refused until the app
-    restarts, even if it becomes creatable. So does a root that was removed or
-    replaced mid-session.
+    restarts, even if it becomes creatable. So does a root that was replaced
+    mid-session, and on Linux and Windows a root that was removed.
+- **One root per app process on macOS.**
+  - Owner decision 2026-12-11. Each app process has its own root,
+    `<shared parent>/<instance id>`, where the shared parent is
+    `~/Library/Caches/ai.agent-connector.ave/mxc-runtime` and keeps every check
+    above (ancestors held, 0700, this account's, outside the Ave home, no link).
+    The id is 8 lowercase hex digits; a name already taken is skipped, never
+    shared, so two instances never use or re-create each other's root.
+  - A sibling `<instance id>.lock` is created exclusively and opened with an
+    exclusive lock (`O_EXLOCK`, taken in the same `open` call) before the root
+    is created, and the process holds it for its life, as Codex holds its lock.
+    The file exists before its lock is taken, so another start-up's sweep can
+    lock and remove it first: the creator then finds the lock busy, or holds it
+    on a file no longer at the name (it re-checks the name's device and inode),
+    and tries another id either way, so no root is left without a held lock.
+    The kernel releases it when the process exits, however it exits, so a lock
+    that can be taken proves its owner gone without a pid. The root itself is
+    created exclusively: an existing directory under the name is never adopted.
+    At start-up such a name is given up (its new lock removed while held) and
+    another id is tried; re-establishing refuses it as a replaced root.
+  - A filesystem without file locks (`ENOTSUP`/`EOPNOTSUPP` from the open)
+    refuses the root for as long as Ave runs, with its own reason
+    (`container-runtime-unsupported-filesystem`) and plain-language result: the
+    cache folder's disk does not support file locks, and a restart does not
+    change that.
+  - Start-up sweeps the shared parent before creating its own root. A root is
+    removed only while the sweep holds its lock, and only when it holds no
+    background shell staging; the lock file goes last, still held. A root with
+    no lock file, a lock another process holds, or such staging is kept, and
+    nothing else under the parent is touched, so what a version before
+    per-process roots left there (its `staging`, `s`, shells and marks) stays.
+    Background shell recovery reads the kept roots of exited processes and the
+    shared parent too (`mxcRetainedRuntimeRoots`); a later start-up removes an
+    emptied root. A sweep failure only warns.
+  - What keeps a confined process out of a root keeps it out of every
+    instance's root (`mxcRuntimeRootsArea`): the read floor denies the shared
+    parent, and a shell's working directory, grants and read denies are judged
+    against the shared parent, not this process's root alone.
+  - Linux and Windows keep the one shared root for now. On Linux the
+    placeholder journal and holder markers live in the root and only start-up
+    reconciles them, so a dead instance's journal would have to be reconciled
+    before its root could be removed; on Windows the sandbox HOMEs parent, the
+    deny stamps and the test-run root proof name the one root.
+  - On macOS a root that start-up established and that is later absent is
+    established again by the next run, at this process's own path and never a
+    new one, with the whole start-up proof and a new mark
+    (`requireMxcRuntimeRoot`). Only creating it establishes it again: a
+    directory that took its place is refused as a replaced root. The root lives in `~/Library/Caches`,
+    which cache cleaners and people empty while Ave runs; before this, one
+    removal refused every isolated command until restart. Every macOS start
+    asks for the root before it ranks its policy, so the run's own wrap is
+    built with the root present, and a Seatbelt deny matches the path whether
+    or not it exists, so a process wrapped earlier keeps its deny. Linux keeps
+    refusing: its placeholder journal and holder markers live in the root and
+    only start-up reconciles them, and Bubblewrap omits a deny for a path that
+    does not exist. A root that cannot be established again refuses the run
+    with the plain-language `sandboxPolicy.containerRuntimeUnavailable`
+    result: what happened, that nothing ran without isolation, and that a
+    restart usually fixes it. It promises no more: a restart cannot fix a cache
+    directory that another account can write.
+  - Re-establishing covers the next run only. Per-run staging already fails
+    closed: a run's directories are created exclusively, under the root just
+    required, and a run whose staging is removed while it runs is never
+    re-created or moved, and nothing falls back to the host or into the Ave
+    home.
 - **Read floor.** The run directories are Ave-private data, as they were under
   the Ave home, and the move does not open them.
-  - The runtime root is one of the confined processes' private roots
+  - The runtime root (on macOS the shared parent of every process's root) is
+    one of the confined processes' private roots
     (`appOwnedSandboxPrivateRoots`), so the sandbox read floor denies it to
     every process on the sandbox route, and a read grant inside it is withheld
     like one inside the other private roots.
@@ -698,10 +763,11 @@ check (`assertMxcHolderStaging`) take the staging parent from it.
     A sibling `<8 digits>.owner` names the run it belongs to; a directory
     already there is another run's and refuses this one. Granting the
     directory is the backend's decision.
-  - A socket address holds 104 bytes on macOS and 108 on Linux. On macOS 62
-    bytes of the path are fixed below the home directory, so a socket name may
-    be as long as 41 bytes less the home directory's length: 31 for
-    `/Users/you`, 15 for a 20-character account name. A longer path is refused
+  - A socket address holds 104 bytes on macOS and 108 on Linux. On macOS 71
+    bytes of the path are fixed below the home directory (the instance id
+    included), so a socket name may be as long as 32 bytes less the home
+    directory's length: 22 for `/Users/you`, 9 for a 16-character account
+    name. No production caller binds one there yet. A longer path is refused
     with its byte count before anything binds it.
   - The runtime root, the staging parent and the socket parent are host-only.
 - **Cleanup.**
@@ -719,8 +785,9 @@ check (`assertMxcHolderStaging`) take the staging parent from it.
     filesystem cannot be told apart this way, so a backend that binds host
     directories must do it inside the container's own mount namespace, where
     the host never sees them.
-  - The runtime root is per account: every Ave home and every running instance
-    of the account shares it. The first run under a staging parent sweeps what
+  - On Linux and Windows the runtime root is per account: every Ave home and
+    every running instance of the account shares it. On macOS each process
+    sweeps only its own root's staging parent. The first run under a staging parent sweeps what
     earlier runs left. A tree is removed only when its marker is a plain file
     of this account that names a process that is provably gone, or this copy of
     the module in this process for a run it already released. An entry with no
