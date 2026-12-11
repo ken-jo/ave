@@ -220,7 +220,7 @@ class Lexer {
       if (char === ",") { pushToken(word(",", ",", false, [])); this.index += 1; continue; }
       if (char === "`" && (next === "\n" || next === "\r")) { this.index += next === "\r" && src[this.index + 2] === "\n" ? 3 : 2; continue; }
       // A comma continues its list across line breaks.
-      if ((char === "\n" || char === "\r") && tokens.at(-1)?.raw === "," && tokens.at(-1)?.quoted === false) { this.index += 1; continue; }
+      if ((char === "\n" || char === "\r") && isListComma(tokens.at(-1))) { this.index += 1; continue; }
       if (char === "\n" || char === "\r" || char === ";") {
         endPipeline();
         this.index += 1;
@@ -445,6 +445,10 @@ class Lexer {
     if (next === "\r" && this.source[this.index] === "\n") this.index += 1;
     return next === "\r" || next === "\n" ? "" : CONTROL_ESCAPES[next] ?? next;
   }
+}
+
+function isListComma(token: PsToken | undefined): boolean {
+  return token?.kind === "word" && !token.quoted && token.raw === ",";
 }
 
 function word(raw: string, text: string, quoted: boolean, nested: PsPipeline[][]): PsWord {
