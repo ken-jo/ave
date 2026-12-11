@@ -1085,7 +1085,7 @@ export function mxcPolicyRows(model: PolicyModel): MxcPolicyRows {
 
 // The same ranking over row spellings and caller-supplied lookups, with no admission. No launch uses it; its tests pin the ranking
 // and the pattern walk on simulated layouts.
-// Drop grants piercing protected floors except explicit history read exceptions; write denies downgrade grants to read-only. Missing write-deny targets must stay denied because read-only does not prevent creation. Preserve nested read denies, omit redundant denied ancestors, and drop nonexistent grants.
+// Drop grants piercing protected floors except explicit history read exceptions; write denies downgrade grants to read-only. Missing write-deny targets must stay denied because read-only does not prevent creation, except an absent alternates name (absentAlternatesName). Preserve nested read denies, omit redundant denied ancestors, and drop nonexistent grants.
 export function rankMxcRowsBySpelling(
   model: PolicyModel,
   exists: (path: string) => boolean,
@@ -1136,7 +1136,7 @@ export function rankMxcRowsBySpelling(
   const denied: string[] = [];
   for (const deny of dedupe(denyWrite)) {
     if (!readwrite.some((grant) => strictlyUnder(deny, grant))) continue;
-    if (exists(deny) && !readDenied(deny)) readonlyOut.push(deny);
+    if ((exists(deny) || absentAlternatesName(deny, exists(winPath.dirname(deny)))) && !readDenied(deny)) readonlyOut.push(deny);
     else denied.push(deny);
   }
   const allGrants = [...readwrite, ...readonlyOut];
@@ -1500,7 +1500,9 @@ function rankAdmittedMxcFilesystem(
     if (!writes.some(grant => inside(grant, deny))) continue;
     const denyDepth = Math.max(-1, ...activeReadDenies.filter(read => within(read, deny)).map(read => read.chain.length));
     const grantDepth = Math.max(-1, ...allows.filter(grant => within(grant, deny)).map(grant => grant.chain.length));
-    if (deny.kind === "missing" || denyDepth >= grantDepth) denied.push(deny);
+    if (deny.kind === "missing" && denyDepth < grantDepth
+      && absentAlternatesName(deny.target, foldPath(winPath.dirname(deny.target)) === foldPath(deny.anchorTarget))) reads.push(deny);
+    else if (deny.kind === "missing" || denyDepth >= grantDepth) denied.push(deny);
     else reads.push(deny);
   }
   for (const deny of readDenies) {
@@ -1568,6 +1570,15 @@ function rankAdmittedMxcFilesystem(
   }
   if (process.platform === "win32") rankedGrantIdentities.set(result, JSON.stringify(allows.map(entry => [entry.target, entry.identity])));
   return result;
+}
+
+// A deny row on an absent name refuses reads of it too, and git warns on every command that its alternates file is unreadable.
+// A read-only row on the absent name, directly under an existing objects\info folder, answers reads with not-found and still
+// refuses creating, renaming, copying or linking a file to that name (measured on real containers); the folder stays writable.
+function absentAlternatesName(target: string, parentExists: boolean): boolean {
+  const parent = winPath.dirname(target);
+  return parentExists && /^(?:http-)?alternates$/iu.test(winPath.basename(target))
+    && /^info$/iu.test(winPath.basename(parent)) && /^objects$/iu.test(winPath.basename(winPath.dirname(parent)));
 }
 
 // The MXC 1.1.0 one-shot request Ave launches. Only the fields Ave sets.

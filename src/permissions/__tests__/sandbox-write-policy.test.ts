@@ -8,7 +8,6 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { configureHostResources } from "../../main/host-resources.js";
 import * as windowsPathFacts from "../../shared/windows-path-facts.js";
-import { isWindowsPathAtOrUnder } from "../../shared/windows-path-containment.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { assertSandboxWritePolicySize, buildMandatorySandboxWritePolicy, buildSeatbeltSandboxWritePolicy, compactSandboxWriteDenies, findNonRepositoryWriteRoots, isGrantPathWithin, isSandboxGitMetadataEntry, SANDBOX_GIT_SCAN_DEPTH, snapshotSandboxGitControls } from "../sandbox-write-policy.js";
 import { buildSeatbeltShellRequest } from "../mxc-macos.js";
@@ -766,46 +765,6 @@ describe("mandatory sandbox control-file writes", () => {
       expect(nativeDenyRows(policy.denyWrite)).toContain(join(marker, entry));
     }
     expect(nativeDenyRows(policy.denyWrite)).not.toContain("/**/.[gG][iI][tT]");
-  });
-
-  describe.runIf(process.platform === "win32")("absent alternates under an existing objects/info folder", () => {
-    const CONTROLS = ["hooks", "config", "config.worktree", "commondir", "gitdir", "remotes", "branches"];
-    const ALTERNATES = ["objects/info/alternates", "objects/info/http-alternates"];
-    const repository = (alternates: boolean, info = true): string => {
-      const marker = join(root, ".git");
-      mkdirSync(join(marker, info ? "objects/info" : "objects"), { recursive: true });
-      writeFileSync(join(marker, "HEAD"), "ref: refs/heads/main\n");
-      if (alternates) writeFileSync(join(marker, "objects/info/alternates"), "existing control");
-      return marker;
-    };
-
-    it("denies the folder in place of the two absent names and leaves every other row as it was", () => {
-      const marker = repository(false);
-      const rows = nativeDenyRows(buildMandatorySandboxWritePolicy([root]).denyWrite);
-      expect(rows).toContain(join(marker, "objects/info"));
-      for (const entry of ALTERNATES) {
-        expect(rows).not.toContain(join(marker, entry));
-        expect(isWindowsPathAtOrUnder(join(marker, entry), join(marker, "objects/info"))).toBe(true);
-      }
-      for (const entry of CONTROLS) expect(rows).toContain(join(marker, entry));
-      for (const entry of ["", "objects", "refs", "HEAD"]) expect(rows).not.toContain(join(marker, entry));
-    });
-
-    it.each([
-      ["an alternates file exists", true, true],
-      ["objects/info is absent", false, false],
-    ])("keeps the named rows when %s", (_case, alternates, info) => {
-      const marker = repository(alternates, info);
-      const rows = nativeDenyRows(buildMandatorySandboxWritePolicy([root]).denyWrite);
-      expect(rows).not.toContain(join(marker, "objects/info"));
-      for (const entry of [...ALTERNATES, ...CONTROLS]) expect(rows).toContain(join(marker, entry));
-    });
-
-    it("keeps the absent marker denied in a folder that is not a repository", () => {
-      const rows = nativeDenyRows(buildMandatorySandboxWritePolicy([root]).denyWrite);
-      expect(rows).toContain(join(root, ".git"));
-      expect(rows.filter(row => isWindowsPathAtOrUnder(row, join(root, ".git")) && row !== join(root, ".git"))).toEqual([]);
-    });
   });
 
   it("protects existing module and worktree controls without freezing metadata directories", () => {

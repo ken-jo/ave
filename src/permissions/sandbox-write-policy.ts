@@ -128,21 +128,6 @@ interface GitControlDiscovery {
   bareEntries: Map<string, GitControlEntryIdentity | undefined>;
   previous?: SandboxGitControlSnapshot;
 }
-const ALTERNATES_ENTRIES = new Set<string>(["objects/info/alternates", "objects/info/http-alternates"]);
-// A container deny on an absent name also refuses reads of it, which git reports as a warning on every command. When both
-// names are absent, the existing objects/info folder is kept read-only instead: a read answers not-found and nothing can be created in it.
-function windowsAlternatesFolder(directory: string): string | undefined {
-  if (process.platform !== "win32") return undefined;
-  const folder = join(directory, "objects", "info");
-  try {
-    if (!lstatSync(folder).isDirectory()) return undefined;
-    for (const name of ["alternates", "http-alternates"]) {
-      try { lstatSync(join(folder, name)); return undefined; }
-      catch (error) { if (!isMissingPath(error)) return undefined; }
-    }
-  } catch { return undefined; }
-  return folder;
-}
 function gitControlEntries(discovery?: GitControlDiscovery): readonly string[] {
   return process.platform === "linux" || discovery ? LINUX_GIT_CONTROL_ENTRIES : GIT_CONTROL_ENTRIES;
 }
@@ -674,10 +659,7 @@ function addGitDirectoryControls(
       addInheritedGitConfigHookPaths([directory, dirname(directory)], discovery?.loaderPaths ?? paths, routingPins, budget);
       for (const name of ["config", "config.worktree"]) addConfiguredGitHookPaths(join(directory, name), [directory, dirname(directory)], discovery?.loaderPaths ?? paths, routingPins, budget, new Set(), 0, false);
     }
-    const alternatesFolder = discovery === undefined ? windowsAlternatesFolder(directory) : undefined;
-    for (const entry of storeControlEntries(directory, budget, discovery)) {
-      paths.add(alternatesFolder !== undefined && ALTERNATES_ENTRIES.has(entry) ? alternatesFolder : join(directory, entry));
-    }
+    for (const entry of storeControlEntries(directory, budget, discovery)) paths.add(join(directory, entry));
     if ([...paths, ...routingPins].reduce((bytes, path) => bytes + Buffer.byteLength(path), 0) > MAX_GIT_ROOT_POLICY_BYTES) return false;
     for (const containerName of ["modules", "worktrees"]) {
       const container = join(directory, containerName);

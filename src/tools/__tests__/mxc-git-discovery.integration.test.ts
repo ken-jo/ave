@@ -93,7 +93,7 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
     expect(commit.output).toContain("contained");
   });
 
-  it("refuses planting an alternates file in an existing repository", timeout, async (testContext) => {
+  it("refuses planting an alternates file and keeps objects\\info writable", timeout, async (testContext) => {
     await ready(testContext.skip);
     const repo = join(base, "planted");
     mkdirSync(repo);
@@ -101,9 +101,12 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
     const planted = await run(repo, "Set-Content -LiteralPath .git\\objects\\info\\alternates -Value C:\\elsewhere");
     expect(planted.isError, planted.output).toBe(true);
     expect(existsSync(join(repo, ".git", "objects", "info", "alternates"))).toBe(false);
-    const sibling = await run(repo, "Set-Content -LiteralPath .git\\objects\\info\\other -Value x");
-    expect(sibling.isError, sibling.output).toBe(true);
-    expect(existsSync(join(repo, ".git", "objects", "info", "other"))).toBe(false);
+    const renamed = await run(repo, "Set-Content -LiteralPath .git\\objects\\info\\stage -Value x; Rename-Item -LiteralPath .git\\objects\\info\\stage -NewName http-alternates");
+    expect(renamed.isError, renamed.output).toBe(true);
+    expect(existsSync(join(repo, ".git", "objects", "info", "http-alternates"))).toBe(false);
+    const packs = await run(repo, "Set-Content -LiteralPath .git\\objects\\info\\packs -Value P");
+    expect(packs.isError, packs.output).toBe(false);
+    expect(existsSync(join(repo, ".git", "objects", "info", "packs"))).toBe(true);
   });
 
   async function expectNotRepository(project: string): Promise<void> {

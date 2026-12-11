@@ -76,6 +76,20 @@ describe("missing deny parents", () => {
     });
   });
 
+  it("holds absent alternates under an existing objects\\info read-only and keeps every other absent name denied", () => {
+    const store = win32.join(root, ".git");
+    const info = win32.join(store, "objects", "info");
+    const alternates = [win32.join(info, "alternates"), win32.join(info, "http-alternates")];
+    const hooks = win32.join(store, "hooks");
+    const required = [...alternates, hooks];
+    const rows = { ...policy([]), denyWrite: required, requiredWriteDenies: required };
+    const repository = (path: string) => exists(path) || isWindowsPathAtOrUnder(info, path);
+    expect(rankMxcLists(rows, repository)).toEqual({ readwrite: [root], readonly: alternates, denied: [hooks] });
+    expect(rankMxcLists(rows, (path) => repository(path) && path !== info).readonly).toEqual([]);
+    const marker = { ...policy([]), denyWrite: [store], requiredWriteDenies: [store] };
+    expect(rankMxcLists(marker, exists)).toEqual({ readwrite: [root], readonly: [], denied: [store] });
+  });
+
   it.runIf(process.platform === "win32")("records a watched name with its anchor's identity through admission, and holds the outcome to that identity", () => {
     withMxcWorkspace((workspace) => {
       const carrier = join(workspace, ".ave");
