@@ -4,13 +4,25 @@ useConfigurationOwner();
 
 import { canCreateSymlinks } from "../../__tests__/support/symlink-capability.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, unlinkSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ensureAveHomePrivate } from "../../shared/ave-home.js";
 import { setFixtureOwner } from "../../__tests__/support/fixture-owner.js";
 
 // The exclusive broker route is process state owned by the workload runtime; the resolver only asks it two questions, so those are all the fixture answers.
+// Whether the tmp volume folds case (default APFS does); the case-alias acceptance tests only mean something there.
+function tmpVolumeFoldsCase(): boolean {
+  const probe = mkdtempSync(join(tmpdir(), "ave-case-probe-"));
+  try {
+    mkdirSync(join(probe, "lower"));
+    return existsSync(join(probe, "LOWER"));
+  } finally {
+    rmSync(probe, { recursive: true, force: true });
+  }
+}
+const caseFolding = tmpVolumeFoldsCase();
+
 const broker = vi.hoisted(() => ({
   active: false,
   cwd: "/app",
@@ -29,7 +41,21 @@ vi.mock("../../workload/runtime.js", () => ({
   isActiveWorkloadBrokerCwd: (cwd: string) => broker.active && cwd === broker.cwd,
 }));
 
-import { writePermissionSettings } from "../../permissions/permission-settings-store.js";
+// Wraps the real identity capture so a test can see which roots the identity pass touched.
+const identityCapture = vi.hoisted(() => ({ roots: [] as string[] }));
+vi.mock("../../permissions/directory-identity.js", async (importActual) => {
+  const actual = await importActual<typeof import("../../permissions/directory-identity.js")>();
+  return {
+    ...actual,
+    capturePosixDirectoryIdentity: (cwd: string) => {
+      identityCapture.roots.push(cwd);
+      return actual.capturePosixDirectoryIdentity(cwd);
+    },
+  };
+});
+
+import { readPermissionSettings, writePermissionSettings } from "../../permissions/permission-settings-store.js";
+import { sanitizeRuntimeAllowedDirectories } from "../../permissions/allowed-directories.js";
 import {
   defaultWorkspaceProject,
   isAuthorizedWorkspaceProjectRoot,
@@ -150,6 +176,121 @@ describe("project root authorization", () => {
     expect(resolution.project).not.toBeNull();
     if (!resolution.project) throw new Error("expected authorized project");
     expect(projectRootEquals(resolution.project.projectRoot, leftRoot)).toBe(true);
+  });
+});
+
+describe("project root authorization of a same-folder spelling", () => {
+  // Build the alias by string: realpathSync would hand back the on-disk case and make the test vacuous.
+  // `held` is the spelling the settings store keeps for the root (on Windows a lower-case drive and forward slashes), which is
+  // what resolution must hand back; `stored` is the native spelling written to settings.
+  async function authorizeTeamRepo(): Promise<{ stored: string; held: string; alias: string }> {
+    mkdirSync(join(root, "team", "repo"), { recursive: true });
+    const stored = join(realpathSync(root), "team", "repo");
+    await writePermissionSettings({ additionalDirectories: [stored] });
+    const held = sanitizeRuntimeAllowedDirectories(readPermissionSettings().permissions.additionalDirectories);
+    expect(held).toHaveLength(1);
+    return { stored, held: held[0], alias: join(realpathSync(root), "Team", "repo") };
+  }
+
+  it.runIf(caseFolding && process.platform !== "win32")("accepts a case variant of an authorized root on a case-folding volume and keeps the stored spelling", async () => {
+    const { stored, held, alias } = await authorizeTeamRepo();
+    expect(projectRootEquals(stored, alias)).toBe(false);
+    expect(isAuthorizedWorkspaceProjectRoot(alias)).toBe(true);
+    expect(resolveAuthorizedWorkspaceProject(alias)).toEqual({
+      authorized: true,
+      project: { projectRoot: held, projectName: "repo" },
+    });
+    expect(sessionBoundProjectRootMatches(stored, alias)).toBe(true);
+  });
+
+  it.runIf(process.platform !== "win32")("refuses a distinct sibling folder", async () => {
+    const { stored } = await authorizeTeamRepo();
+    const sibling = join(realpathSync(root), "team", "other");
+    mkdirSync(sibling);
+    expect(isAuthorizedWorkspaceProjectRoot(sibling)).toBe(false);
+    expect(resolveAuthorizedWorkspaceProject(sibling)).toEqual({ authorized: false, project: null });
+    expect(sessionBoundProjectRootMatches(stored, sibling)).toBe(false);
+  });
+
+  it.runIf(process.platform !== "win32")("refuses a requested root that does not exist", async () => {
+    const { stored, alias } = await authorizeTeamRepo();
+    rmSync(stored, { recursive: true });
+    expect(isAuthorizedWorkspaceProjectRoot(alias)).toBe(false);
+    expect(resolveAuthorizedWorkspaceProject(alias)).toEqual({ authorized: false, project: null });
+    expect(sessionBoundProjectRootMatches(stored, alias)).toBe(false);
+    const missing = join(realpathSync(root), "team", "missing");
+    expect(isAuthorizedWorkspaceProjectRoot(missing)).toBe(false);
+  });
+
+  // A deleted folder has no identity, so these matches can only come from the string comparison.
+  it("keeps the equal-string fast path without needing the folder", async () => {
+    const { stored, held } = await authorizeTeamRepo();
+    rmSync(stored, { recursive: true });
+    expect(isAuthorizedWorkspaceProjectRoot(`${stored}/`)).toBe(true);
+    expect(resolveAuthorizedWorkspaceProject(`${stored}/`)).toEqual({
+      authorized: true,
+      project: { projectRoot: held, projectName: "repo" },
+    });
+    expect(sessionBoundProjectRootMatches(stored, `${stored}/`)).toBe(true);
+  });
+
+  it.skipIf(!canCreateSymlinks() || process.platform === "win32")("accepts a symlink that resolves to an authorized root as that root", async () => {
+    const { stored, held } = await authorizeTeamRepo();
+    const link = join(realpathSync(root), "repo-link");
+    symlinkSync(stored, link);
+    expect(resolveAuthorizedWorkspaceProject(link)).toEqual({
+      authorized: true,
+      project: { projectRoot: held, projectName: "repo" },
+    });
+  });
+
+  // APFS keeps the on-disk normalization: a folder created with an NFD name realpaths to NFD while settings hold the NFC spelling.
+  it.runIf(caseFolding && process.platform === "darwin")("accepts the NFD realpath of a folder authorized by its NFC spelling", async () => {
+    const nfc = "\uD55C\uAE00";
+    const nfd = nfc.normalize("NFD");
+    mkdirSync(join(root, nfd));
+    const onDisk = realpathSync.native(join(root, nfc));
+    expect(onDisk.endsWith(nfd)).toBe(true);
+    const stored = join(realpathSync(root), nfc);
+    await writePermissionSettings({ additionalDirectories: [stored] });
+    expect(projectRootEquals(stored, onDisk)).toBe(false);
+    expect(isAuthorizedWorkspaceProjectRoot(onDisk)).toBe(true);
+    expect(resolveAuthorizedWorkspaceProject(onDisk)).toEqual({
+      authorized: true,
+      project: { projectRoot: stored, projectName: nfc },
+    });
+    expect(sessionBoundProjectRootMatches(stored, onDisk)).toBe(true);
+  });
+
+  it.runIf(process.platform !== "win32")("never probes an authorized root that cannot be the requested folder", async () => {
+    const { stored } = await authorizeTeamRepo();
+    const unrelated = join(realpathSync(root), "unrelated");
+    mkdirSync(unrelated);
+    await writePermissionSettings({ additionalDirectories: [stored, unrelated] });
+    const sibling = join(realpathSync(root), "team", "other");
+    mkdirSync(sibling);
+    identityCapture.roots.length = 0;
+    expect(isAuthorizedWorkspaceProjectRoot(sibling)).toBe(false);
+    expect(identityCapture.roots).toContain(sibling);
+    expect(identityCapture.roots).not.toContain(unrelated);
+    expect(identityCapture.roots).not.toContain(stored);
+  });
+
+  it.skipIf(!canCreateSymlinks() || process.platform === "win32")("refuses a symlink to a folder outside every authorized root", async () => {
+    await authorizeTeamRepo();
+    const outside = join(realpathSync(root), "outside");
+    mkdirSync(outside);
+    const link = join(realpathSync(root), "team", "outside-link");
+    symlinkSync(outside, link);
+    expect(isAuthorizedWorkspaceProjectRoot(link)).toBe(false);
+    expect(resolveAuthorizedWorkspaceProject(link)).toEqual({ authorized: false, project: null });
+  });
+
+  it.runIf(caseFolding && process.platform !== "win32")("does not match a case alias to a bound root while the broker is active", async () => {
+    const { stored, alias } = await authorizeTeamRepo();
+    expect(sessionBoundProjectRootMatches(stored, alias)).toBe(true);
+    broker.active = true;
+    expect(sessionBoundProjectRootMatches(stored, alias)).toBe(false);
   });
 });
 

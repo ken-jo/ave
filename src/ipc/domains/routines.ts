@@ -20,7 +20,7 @@ import { AttachedTemplateRoutineError, isRoutineExecution, isRoutineTrigger, isV
 import { MAX_ROUTINE_SOURCE_LENGTH } from "../../shared/routines-types.js";
 import { isValidSessionId } from "../../shared/session-id.js";
 import { projectRootEquals } from "../../shared/project-identity.js";
-import { defaultWorkspaceProject } from "../../main/project-root-authorization.js";
+import { defaultWorkspaceProject, resolveAuthorizedWorkspaceProject } from "../../main/project-root-authorization.js";
 
 // The month grid spans at most six weeks; a little slack keeps a range that starts mid-day valid.
 const MAX_OCCURRENCE_RANGE_MS = 43 * 24 * 60 * 60 * 1000;
@@ -211,16 +211,20 @@ export function registerRoutineHandlers(deps: IpcDeps): void {
       if (typeof input.projectRoot !== "string" || !input.projectRoot.trim()) return { ok: false, error: "project-required" };
       const fields = input as unknown as Record<string, unknown>;
       if (!hasValidFieldTypes(fields, false) || !hasValidAddFields(fields)) return { ok: false, error: "invalid-input" };
+      // Store the authorized root's stored spelling, so a case or symlink spelling of the same folder never keys a second project.
+      const resolved = resolveAuthorizedWorkspaceProject(input.projectRoot);
+      if (!resolved.authorized || !resolved.project) return { ok: false, error: "invalid-input" };
+      const projectRoot = resolved.project.projectRoot;
       if (input.targetSessionId !== undefined) {
         if (!isValidSessionId(input.targetSessionId)) return { ok: false, error: "invalid-input" };
-        const linkError = chatLinkError(input.targetSessionId, input.projectRoot);
+        const linkError = chatLinkError(input.targetSessionId, projectRoot);
         if (linkError) return { ok: false, error: linkError };
       }
       try {
         // The renderer form is the user's own action; only the host's tool path may record an agent as creator.
         const ownerTypedPrompt = ownerTyped === true && typeof input.prePrompt === "string" && isAttendedSkillMemoryOwner(e)
           && securitySettingsGestures.consume(e.sender, { channel: ROUTINES.add, payload: input.prePrompt }) !== null;
-        const addInput = { ...input, createdBy: "user" as const };
+        const addInput = { ...input, projectRoot, createdBy: "user" as const };
         const record = await (ownerTypedPrompt ? routinesStore.add(addInput, undefined, true) : routinesStore.add(addInput));
         return { ok: true, routine: record };
       } catch (err) {
