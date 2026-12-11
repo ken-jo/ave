@@ -39,7 +39,8 @@ struct Authorization {
 }
 
 impl Authorization {
-    fn handoff(&self, pipe: Raw, delivery: &Delivery, client: &Handle) -> Result<(), u32> {
+    // The host decides at delivery whether the reader is still there, so an exit before then is not a helper failure.
+    fn handoff(&self, pipe: Raw, delivery: &Delivery) -> Result<(), u32> {
         let Ok(replies) = self.replies.lock() else {
             return Err(0);
         };
@@ -52,7 +53,6 @@ impl Authorization {
             },
             || unsafe { GetFileAttributesW(self.gate.as_ptr()) },
         ) || delivery.remaining() == 0
-            || unsafe { WaitForSingleObject(client.raw(), 0) } != WAIT_TIMEOUT
         {
             return Err(0);
         }
@@ -137,9 +137,9 @@ fn may_offer_pipe(request: impl FnOnce() -> bool, attributes: impl FnOnce() -> u
     request() && gate_allows_write(attributes())
 }
 
-fn send(pipe: Raw, delivery: &Delivery, client: &Handle) -> bool {
+fn send(pipe: Raw, delivery: &Delivery) -> bool {
     let written = match &delivery.authorization {
-        Some(authorization) => authorization.handoff(pipe, delivery, client),
+        Some(authorization) => authorization.handoff(pipe, delivery),
         None => write(pipe, &delivery.policy).and_then(|count| {
             if count == delivery.policy.len() {
                 Ok(())
@@ -197,7 +197,7 @@ fn serve(pipe: Arc<Handle>, delivery: &Delivery) {
             }
             return;
         }
-        if !send(pipe, delivery, client) {
+        if !send(pipe, delivery) {
             return delivery.fail();
         }
         unsafe {
