@@ -4,7 +4,7 @@ import {
   closeSync, constants as fsConstants, fstatSync, futimesSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync,
   rmdirSync, unlinkSync, writeFileSync, type BigIntStats, type Stats,
 } from "node:fs";
-import { homedir, userInfo } from "node:os";
+import { userInfo } from "node:os";
 import { posix as posixPath, win32 as winPath } from "node:path";
 import { isPackagedElectronProcess } from "../boot/dev-flags.js";
 import { createLogger } from "../lib/logger.js";
@@ -21,11 +21,17 @@ import {
 import { flockInstanceLocks, sqliteInstanceLocks } from "./runtime-instance-locks.js";
 import { assertMxcHolderStaging } from "./mxc-filesystem-ownership.js";
 import {
-  isWindowsDrivePath, WINDOWS_RUNTIME_HOST, windowsLocalAppData, windowsRuntimeRootFailure, windowsRuntimeRootMoved, type MxcWindowsRuntimeHost,
+  WINDOWS_RUNTIME_HOST, windowsRuntimeRootFailure, windowsRuntimeRootMoved, type MxcWindowsRuntimeHost,
 } from "./mxc-runtime-root-windows.js";
 
 const log = createLogger("mxc-runtime-root");
 
+export {
+  AVE_APP_ID, canonicalWhereItExists, mxcCacheHome, mxcRuntimeRootFloorPath,
+} from "./mxc-runtime-floor.js";
+import {
+  AVE_APP_ID, canonicalWhereItExists, currentCacheHome, isWindowsDrivePath, mxcCacheHome, mxcRuntimeRootFloorPath, rootUnder,
+} from "./mxc-runtime-floor.js";
 export { MxcRuntimeRootError, MxcRuntimeRootRemovedError, MxcRuntimeRootUnsupportedFilesystemError } from "./runtime-instance-root.js";
 
 /** What the selector reads from the host. Production uses `currentMxcRuntimeHost()`; a test replaces single fields. */
@@ -78,35 +84,8 @@ function darwinProcessStart(pid: number): string | null {
   }
 }
 
-/** The electron-builder `appId` (package.json `build.appId`), which names the app's per-user directories. */
-export const AVE_APP_ID = "ai.agent-connector.ave";
 
-/**
- * The account's cache directory. It is per-user, so no other account can occupy a name in it; it is on disk, so a
- * HOME's worth of files fits; and nothing ages files out of it, as macOS does from the per-user temp directory after
- * days without a read. A `$XDG_CACHE_HOME` that is not absolute is ignored, as its specification says.
- */
-export function mxcCacheHome(platform: NodeJS.Platform, env: Readonly<Record<string, string | undefined>>, home: string): string {
-  if (platform === "darwin") return posixPath.join(home, "Library", "Caches");
-  const xdg = env.XDG_CACHE_HOME;
-  return xdg !== undefined && posixPath.isAbsolute(xdg) ? xdg : posixPath.join(home, ".cache");
-}
 
-/** Under the test runner the root lives in the run's own directory, never in the account's cache. */
-function currentCacheHome(): string {
-  const platform = process.platform;
-  if (AVE_HOME_ISOLATION_GUARD_ACTIVE && !isPackagedElectronProcess()) {
-    const flavor = platform === "win32" ? winPath : posixPath;
-    const base = process.env.AVE_TEST_SANDBOX_BASE;
-    // Test setup uses the host's path spelling, while callers can simulate another platform.
-    if (!base || !(posixPath.isAbsolute(base) || winPath.isAbsolute(base))) {
-      refuse("Container runtime tests require an absolute AVE_TEST_SANDBOX_BASE");
-    }
-    return flavor.join(base, "mxc-cache");
-  }
-  if (platform === "win32") return windowsLocalAppData(process.env, homedir());
-  return mxcCacheHome(platform, process.env, homedir());
-}
 
 export function currentMxcRuntimeHost(): MxcRuntimeHost {
   const platform = process.platform;
@@ -166,19 +145,6 @@ function assertPrivateDirectory(entry: Stats, uid: number, what: string): void {
 const atOrUnder = (child: string, parent: string): boolean =>
   child === parent || child.startsWith(parent.endsWith("/") ? parent : `${parent}/`);
 
-/** `path` with its deepest existing ancestor resolved, so the result is canonical wherever it can be. Throws what the
- * filesystem raised for anything but an absent entry. */
-export function canonicalWhereItExists(path: string, flavor: typeof posixPath = posixPath): string {
-  const missing: string[] = [];
-  for (let current = path; ; current = flavor.dirname(current)) {
-    try {
-      return flavor.join(realpathSync.native(current), ...missing);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT" || flavor.dirname(current) === current) throw error;
-      missing.unshift(flavor.basename(current));
-    }
-  }
-}
 
 function assertIsolatedMacCache(cacheHome: string, platform: NodeJS.Platform): void {
   if (platform !== "darwin" || !(AVE_HOME_ISOLATION_GUARD_ACTIVE || process.env.AVE_HOME_ISOLATION_GUARD_ACTIVE === "1") || isPackagedElectronProcess()) return;
@@ -198,23 +164,7 @@ function assertIsolatedMacCache(cacheHome: string, platform: NodeJS.Platform): v
   }
 }
 
-const rootUnder = (cacheHome: string, flavor: typeof posixPath = posixPath): string => flavor.join(cacheHome, AVE_APP_ID, "mxc-runtime");
 
-/**
- * The path the sandbox read floor denies (`appOwnedSandboxPrivateRoots`): the runtime root, `<cache home>/<app id>/
- * mxc-runtime` (on Windows `<local application data>\<app id>\mxc-runtime`), whether or not it exists. The run directories are Ave-private data, as they were under the Ave home,
- * so every confined process that is not granted its own run directory is denied the whole root. A cache directory
- * that cannot be resolved refuses container starts only. With the cache directory resolved the path is canonical, as the macOS sandbox matches real
- * paths; otherwise it is the path as spelled, and a deny on a path nothing can be created under costs nothing.
- */
-export function mxcRuntimeRootFloorPath(cacheHome: string = currentCacheHome(), platform: NodeJS.Platform = process.platform): string {
-  const flavor = platform === "win32" ? winPath : posixPath;
-  try {
-    return rootUnder(canonicalWhereItExists(cacheHome, flavor), flavor);
-  } catch {
-    return rootUnder(cacheHome, flavor);
-  }
-}
 
 /** The container backend's own state: the runtime root, whose staging and run directories are host-created per holder.
  * As spelled; write admission resolves it strictly. */
