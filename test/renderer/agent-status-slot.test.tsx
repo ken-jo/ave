@@ -4,12 +4,7 @@ import "./setup.js";
 import { describe, it, expect } from "vitest";
 import { act, waitFor } from "@testing-library/react";
 import { renderApp } from "./render-app.js";
-import { submitChatMessage } from "./helpers.js";
-
-function required<T extends Element>(element: T | null, what: string): T {
-  if (element === null) throw new Error(`missing ${what}`);
-  return element;
-}
+import { required, submitChatMessage } from "./helpers.js";
 
 describe("agent status slot — chat tile header", () => {
   it("shows the glyph at rest, the loader while a turn runs, and the glyph again when it ends", async () => {

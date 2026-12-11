@@ -1,5 +1,5 @@
 import { useCallback, type ReactNode } from "react";
-import { Check, FolderPlus, House, LayoutGrid } from "lucide-react";
+import { Check, FolderMinus, FolderPlus, House, LayoutGrid } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "../../../../components/ui/popover.js";
 import { useTranslation } from "../../../../i18n/react.js";
 import {
@@ -34,6 +34,8 @@ export interface ProjectMenuModel {
   onSelectAll: () => void;
   /** Add a folder as a project (the OS folder dialog); the caller switches to it. */
   onAddProject: () => void;
+  /** Remove a project from Ave: the same preview-and-confirm flow as the project's context menu. */
+  onRemoveProject?: (project: ProjectIdentity) => void;
 }
 
 /**
@@ -90,6 +92,10 @@ function ProjectMenuList({ model, close }: { model: ProjectMenuModel; close: () 
         onPick: pick(() => model.onSelectRoot(project.projectRoot)),
       };
     };
+    // The viewed project can be removed from here as well as from its context menu, which a pointer-only user may never find.
+    // The 기본 프로젝트 cannot be removed.
+    const viewed = selectedRoot === undefined ? undefined : findWorkspaceProject(model.projects, selectedRoot);
+    const removable = viewed && !viewed.isDefault && model.onRemoveProject ? { project: viewed, remove: model.onRemoveProject } : undefined;
     const filtered = orderedProjects(model.projects, model.isProjectPinned)
       .filter((project) => projectMatches(query, model.projectName(project), project.projectRoot));
     const browsing = query.trim().length === 0;
@@ -122,6 +128,17 @@ function ProjectMenuList({ model, close }: { model: ProjectMenuModel; close: () 
           onPick: pick(model.onAddProject),
         }],
       },
+      ...(browsing && removable ? [{
+        key: "remove",
+        options: [{
+          key: "remove",
+          testId: "project-menu-remove",
+          label: t("sidebar.projectMenuRemove"),
+          icon: <FolderMinus className="h-4 w-4" aria-hidden="true" />,
+          detail: model.projectName(removable.project),
+          onPick: pick(() => removable.remove(removable.project)),
+        }],
+      }] : []),
     ];
   }, [model, selectedRoot, close, t]);
   return (

@@ -5,7 +5,7 @@ import "./setup.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, waitFor, within } from "@testing-library/react";
 import { renderApp } from "./render-app.js";
-import { openWindowNotice } from "./helpers.js";
+import { openWindowNotice, required } from "./helpers.js";
 import { MOCK_DEFAULT_SETTINGS } from "./mock-ave-api.js";
 import { clearActiveSurface } from "../../src/ui/renderer/preview/active-surface.js";
 import { resetMainLayoutRestoreForTest } from "../../src/ui/renderer/preview/main-layout-restore.js";
@@ -120,6 +120,25 @@ describe("sidebar projects", () => {
     const order = [...menu.querySelectorAll<HTMLElement>('[role="option"]')].map((option) => option.dataset.testid);
     expect(order).toEqual(["project-menu-all", "project-menu-recent-ws-shop", "project-menu-project-ws", "project-menu-project-ws-shop", "project-menu-add"]);
     expect(byTestId("project-menu-project-ws")?.getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("offers 프로젝트 제거 for the viewed project in the menu, and not for the 기본 프로젝트", async () => {
+    await renderInProject({ kind: "root", root: "/ws/shop" });
+    await act(async () => { fireEvent.click(required(byTestId("sidebar-project-button"), "project button")); });
+    const remove = await waitFor(() => required(byTestId("project-menu-remove"), "프로젝트 제거"));
+    expect(remove.textContent).toContain("프로젝트 제거");
+    // Picking it runs the same preview-and-confirm flow as the project's context menu; with nothing to lose it removes at once.
+    await act(async () => { fireEvent.click(remove); });
+    const workspaceApi = () => (window as unknown as { ave: { workspace: Record<string, ReturnType<typeof vi.fn>> } }).ave.workspace;
+    await waitFor(() => expect(workspaceApi().previewRemoveRoot).toHaveBeenCalledWith("/ws/shop"));
+    await waitFor(() => expect(workspaceApi().removeRoot).toHaveBeenCalledWith("/ws/shop"));
+  });
+
+  it("offers no 프로젝트 제거 while the 기본 프로젝트 is viewed", async () => {
+    await renderInProject({ kind: "root", root: "/ws" });
+    await act(async () => { fireEvent.click(required(byTestId("sidebar-project-button"), "project button")); });
+    await waitFor(() => expect(byTestId("project-menu")).not.toBeNull());
+    expect(byTestId("project-menu-remove")).toBeNull();
   });
 
   it("opens the project home with Cmd+0, and only then marks the home row current", async () => {
