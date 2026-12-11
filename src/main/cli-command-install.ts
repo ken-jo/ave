@@ -5,7 +5,15 @@
 import { posix, win32 } from "node:path";
 import { isOwnedCliShim, macCliShim, windowsCliShim } from "./cli-command-shim.js";
 import type { CliCommandResult, CliCommandStatus } from "../shared/cli-command.js";
-import { addAveToUserPath, planUserPathAdd, planUserPathRemove, removeAveFromUserPath, type UserPathRecordFile, type UserPathStore } from "./user-path.js";
+import {
+  addAveToUserPath,
+  planUserPathAdd,
+  planUserPathRemove,
+  recordedShimDirCreated,
+  removeAveFromUserPath,
+  type UserPathRecordFile,
+  type UserPathStore,
+} from "./user-path.js";
 
 export interface CliCommandFs {
   /** The file's text, or null when it does not exist. */
@@ -13,6 +21,9 @@ export interface CliCommandFs {
   /** Creates missing parent folders. */
   writeText(path: string, text: string, mode: number): void;
   remove(path: string): void;
+  isDirectory(path: string): boolean;
+  /** Removes the folder only when it is empty; never recursive. */
+  removeEmptyDir(path: string): void;
 }
 
 export interface CliCommandDeps {
@@ -109,6 +120,8 @@ export function installCliCommand(deps: CliCommandDeps): CliCommandResult {
   if ("unusable" in found) return { ok: false, error: "unusable-path", status: unusableStatus(deps, found) };
   const text = deps.fs.readText(found.shimPath);
   if (text !== null && !isOwnedCliShim(text)) return { ok: false, error: "occupied", status: statusOf(deps, found) };
+  // macOS: ~/.local/bin is shared with other tools, so only the Windows folder is Ave's to create and remove.
+  const createdShimDir = found.userPath !== null && text === null && !deps.fs.isDirectory(deps.shimDir);
   if (text !== found.shim) {
     try {
       deps.fs.writeText(found.shimPath, found.shim, 0o755);
@@ -117,7 +130,7 @@ export function installCliCommand(deps: CliCommandDeps): CliCommandResult {
     }
   }
   if (!found.userPath) return { ok: true, broadcast: false, status: statusOf(deps, found) };
-  const change = addAveToUserPath(found.userPath, deps.expand, deps.pathRecord);
+  const change = addAveToUserPath(found.userPath, deps.expand, deps.pathRecord, createdShimDir);
   if (!change.ok) return { ok: false, error: change.error, status: statusOf(deps, found) };
   return { ok: true, broadcast: change.broadcast, status: statusOf(deps, found) };
 }
@@ -128,6 +141,7 @@ export function removeCliCommand(deps: CliCommandDeps): CliCommandResult {
   const shimPath = "unusable" in found ? found.unusable : found.shimPath;
   const status = () => ("unusable" in found ? unusableStatus(deps, found) : statusOf(deps, found));
   let broadcast = false;
+  const ownsShimDir = found.userPath !== null && recordedShimDirCreated(deps.pathRecord);
   if (found.userPath) {
     const change = removeAveFromUserPath(found.userPath, deps.expand, deps.pathRecord);
     if (!change.ok) return { ok: false, error: change.error, status: status() };
@@ -139,6 +153,13 @@ export function removeCliCommand(deps: CliCommandDeps): CliCommandResult {
       deps.fs.remove(shimPath);
     } catch {
       return { ok: false, error: "shim-failed", status: status() };
+    }
+  }
+  if (ownsShimDir) {
+    try {
+      deps.fs.removeEmptyDir(deps.shimDir);
+    } catch {
+      // A folder that still holds anything, or is already gone, stays as it is.
     }
   }
   return { ok: true, broadcast, status: status() };

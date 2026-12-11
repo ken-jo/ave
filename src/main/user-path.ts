@@ -70,6 +70,8 @@ interface UserPathRecord {
   /** null: there was no Path value. */
   readonly before: StoredValue | null;
   readonly after: StoredValue;
+  /** The command folder did not exist before this Add; an older record without it leaves the folder in place. */
+  readonly createdShimDir?: true;
 }
 
 /** Where the record is kept, outside the registry. `writeText` replaces the whole file atomically. */
@@ -91,7 +93,7 @@ function parseRecord(text: string | null): UserPathRecord | null {
   try {
     const record = JSON.parse(text) as Partial<UserPathRecord> | null;
     if (!isStoredValue(record?.after) || (record.before !== null && !isStoredValue(record.before))) return null;
-    return { before: record.before, after: record.after };
+    return { before: record.before, after: record.after, ...(record.createdShimDir === true ? { createdShimDir: true } : {}) };
   } catch {
     return null;
   }
@@ -136,7 +138,12 @@ export function applyUserPathChange(
 
 // An old record must never outlive this Add, so Add stops before writing PATH when it cannot clear one. A failed write of the new
 // record leaves none, and Remove then takes out the exact entry.
-export function addAveToUserPath(store: UserPathStore, expand: Expand, records?: UserPathRecordFile): UserPathResult {
+export function addAveToUserPath(
+  store: UserPathStore,
+  expand: Expand,
+  records?: UserPathRecordFile,
+  createdShimDir = false,
+): UserPathResult {
   if (records && !clearRecord(records)) return { ok: false, error: "path-record-failed" };
   let before = { value: null } as UserPathValue;
   let planned = { kind: "unchanged" } as UserPathPlan;
@@ -149,6 +156,7 @@ export function addAveToUserPath(store: UserPathStore, expand: Expand, records?:
     const record: UserPathRecord = {
       before: before.value === null ? null : { value: before.value, type: before.type },
       after: { value: planned.value, type: planned.type },
+      ...(createdShimDir ? { createdShimDir: true } : {}),
     };
     try {
       records.writeText(JSON.stringify(record));
@@ -189,4 +197,13 @@ export function removeAveFromUserPath(store: UserPathStore, expand: Expand, reco
     }
   }
   return result;
+}
+
+/** Whether the last recorded Add created the command folder. */
+export function recordedShimDirCreated(records?: UserPathRecordFile): boolean {
+  try {
+    return parseRecord(records?.readText() ?? null)?.createdShimDir === true;
+  } catch {
+    return false;
+  }
 }

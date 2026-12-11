@@ -11,21 +11,32 @@ const MAC_HOME_BIN = "/Users/alice/.local/bin";
 const MAC_EXE = "/Applications/Ave.app/Contents/MacOS/Ave";
 const MAC_CLI = "/Applications/Ave.app/Contents/Resources/app.asar/dist/src/main/ave-cli.js";
 
-function fakeFs(files: Record<string, string> = {}) {
+const parentOf = (path: string) => path.slice(0, Math.max(path.lastIndexOf("\\"), path.lastIndexOf("/")));
+
+function fakeFs(files: Record<string, string> = {}, folders: string[] = []) {
   const store = new Map(Object.entries(files));
+  const dirs = new Set([...Object.keys(files).map(parentOf), ...folders]);
   const ops: string[] = [];
   return {
     store,
     ops,
+    dirs,
     fs: {
       readText: (path: string) => store.get(path) ?? null,
       writeText: (path: string, text: string, mode: number) => {
         ops.push(`write ${path} ${mode.toString(8)}`);
+        dirs.add(parentOf(path));
         store.set(path, text);
       },
       remove: (path: string) => {
         ops.push(`remove ${path}`);
         store.delete(path);
+      },
+      isDirectory: (path: string) => dirs.has(path),
+      removeEmptyDir: (path: string) => {
+        ops.push(`rmdir ${path}`);
+        if ([...store.keys()].some((file) => parentOf(file) === path)) throw Object.assign(new Error("not empty"), { code: "ENOTEMPTY" });
+        dirs.delete(path);
       },
     },
   };
@@ -64,8 +75,8 @@ function fakeRecord() {
   };
 }
 
-function windows(files: Record<string, string> = {}, path: UserPathValue = { value: "C:\\tools", type: "REG_EXPAND_SZ" }) {
-  const disk = fakeFs(files);
+function windows(files: Record<string, string> = {}, path: UserPathValue = { value: "C:\\tools", type: "REG_EXPAND_SZ" }, folders: string[] = []) {
+  const disk = fakeFs(files, folders);
   const userPath = fakeUserPath(path, disk.ops);
   const deps: CliCommandDeps = {
     platform: "win32", execPath: WIN_EXE, cliEntryPath: WIN_CLI, shimDir: `${LOCAL}\\Ave\\bin`, fs: disk.fs,
@@ -188,6 +199,41 @@ describe("ave command install on Windows", () => {
     expect(disk.ops).toEqual([]);
   });
 
+  const WIN_BIN = `${LOCAL}\\Ave\\bin`;
+
+  it("removes the command folder it created once it is empty", () => {
+    const { deps, disk } = windows();
+    installCliCommand(deps);
+    expect(removeCliCommand(deps)).toMatchObject({ ok: true });
+    expect(disk.ops).toContain(`rmdir ${WIN_BIN}`);
+    expect(disk.dirs.has(WIN_BIN)).toBe(false);
+  });
+
+  it("keeps the command folder while it holds another file, and Remove still succeeds", () => {
+    const { deps, disk } = windows();
+    installCliCommand(deps);
+    disk.store.set(`${WIN_BIN}\\other.exe`, "x");
+    expect(removeCliCommand(deps)).toMatchObject({ ok: true, status: { state: "not-installed" } });
+    expect(disk.dirs.has(WIN_BIN)).toBe(true);
+    expect(disk.store.has(`${WIN_BIN}\\other.exe`)).toBe(true);
+  });
+
+  it("keeps a command folder it did not create, or one an older record does not vouch for", () => {
+    const existing = windows({}, undefined, [WIN_BIN]);
+    installCliCommand(existing.deps);
+    removeCliCommand(existing.deps);
+    expect(existing.disk.ops.some((op) => op.startsWith("rmdir"))).toBe(false);
+    const older = windows();
+    installCliCommand(older.deps);
+    const record = older.deps.pathRecord;
+    if (!record) throw new Error("fixture has no record");
+    const { createdShimDir: _created, ...rest } = JSON.parse(record.readText() ?? "{}") as Record<string, unknown>;
+    record.writeText(JSON.stringify(rest));
+    removeCliCommand(older.deps);
+    expect(older.disk.ops.some((op) => op.startsWith("rmdir"))).toBe(false);
+    expect(older.disk.dirs.has(WIN_BIN)).toBe(true);
+  });
+
   it("refuses without a store or a location", () => {
     const { deps, disk } = windows();
     expect(installCliCommand({ ...deps, userPath: undefined })).toMatchObject({ ok: false, error: "cli-command-unsupported" });
@@ -219,6 +265,16 @@ describe("ave command install on macOS", () => {
     } finally {
       process.env.PATH = saved;
     }
+  });
+});
+
+describe("ave command install on macOS keeps the shared folder", () => {
+  it("never removes ~/.local/bin", () => {
+    const { deps, disk } = mac();
+    installCliCommand(deps);
+    removeCliCommand(deps);
+    expect(disk.ops.some((op) => op.startsWith("rmdir"))).toBe(false);
+    expect(disk.dirs.has(MAC_HOME_BIN)).toBe(true);
   });
 });
 
