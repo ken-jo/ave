@@ -1,9 +1,9 @@
-import { mkdirSync, mkdtempSync, realpathSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { configureHostResources } from "../../main/host-resources.js";
-import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { cleanupTmpDir, removeLinkOnly } from "../../__tests__/support/tmp-dir-teardown.js";
 import { inspectShellPermissionPaths } from "../../permissions/rules/literal-shell-inspection.js";
 
 // Pin the per-check probe name so a link can be planted under it; the existence guard must hold on its own.
@@ -17,8 +17,14 @@ beforeAll(() => {
   root = realpathSync.native(mkdtempSync(join(tmpdir(), "escalation-probe-")));
   project = join(root, "project");
   mkdirSync(project);
+  writeFileSync(join(project, "sentinel"), "");
 });
-afterAll(async () => { await cleanupTmpDir(root); });
+// The link is removed itself before the recursive teardown, which must never walk into its target.
+afterAll(async () => {
+  removeLinkOnly(join(project, `ave-unresolved-start-${PINNED}`));
+  expect(existsSync(join(project, "sentinel"))).toBe(true);
+  await cleanupTmpDir(root);
+});
 
 it("keeps an unproven start unknown when its probe directory already exists", () => {
   symlinkSync(project, join(project, `ave-unresolved-start-${PINNED}`), process.platform === "win32" ? "junction" : "dir");

@@ -1,8 +1,8 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { cleanupTmpDir, removeLinkOnly } from "../../__tests__/support/tmp-dir-teardown.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { decidePermission } from "../decision-pipeline.js";
 import { buildHostShellExecutionPlan } from "../host-shell-execution-plan.js";
@@ -275,9 +275,14 @@ describe("Privilege-escalation wrappers on POSIX host routes", () => {
 describe("Escalation start directories with planted links", () => {
   const planted = ["ave-unresolved-working-directory", ..."0123456789abcdef"];
   beforeAll(() => {
+    writeFileSync(join(project, "planted-links-sentinel"), "");
     for (const name of planted) symlinkSync(project, join(project, name), process.platform === "win32" ? "junction" : "dir");
   });
-  afterAll(() => { for (const name of planted) rmSync(join(project, name), { force: true }); });
+  // Remove each link itself (a junction is a directory reparse point); a recursive removal would delete the project.
+  afterAll(() => {
+    for (const name of planted) removeLinkOnly(join(project, name));
+    expect(existsSync(join(project, "planted-links-sentinel"))).toBe(true);
+  });
   it.each(["sudo -i touch notes.txt", "run0 -i touch notes.txt", "su - root -c 'touch notes.txt'", 'sudo -D "$X" touch notes.txt',
     "pkexec tee .ssh/authorized_keys"])("%s", command => {
     expect([...HOST_ROUTES(command), ...HOST_ROUTES(command, "bash")]).toEqual(Array(8).fill(PROTECTED));
