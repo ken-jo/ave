@@ -92,7 +92,7 @@ for (const [width, height] of [[1243, 800], [1243, 600], [360, 800], [360, 600]]
       await composer.fill("Open three local pages for the browser task."); await composer.press("Enter");
       approvals = (async () => {
         while (approving) {
-          const site = page.getByTestId("browser-site-approval-card").getByRole("button", { name: /^(Allow this site|이 사이트만 허용)$/ }).first();
+          const site = page.getByTestId("browser-site-approval-card").getByRole("button", { name: /^(Allow this site for this conversation \(open and fetch\)|이 사이트를 이번 대화 동안 허용 \(열기·가져오기\))$/ }).first();
           if (await site.isVisible()) await site.click();
           const toolApproval = page.getByTestId(TEST_IDS.approvalDock).getByTestId(TEST_IDS.approveButton).first();
           if (!holdApproval && await toolApproval.isVisible()) await toolApproval.click();
@@ -305,7 +305,7 @@ test("keeps the overflow chip above a native browser guest and opens its first h
     await composer.fill("Open twelve local pages."); await composer.press("Enter");
     approvals = (async () => {
       while (approving) {
-        const site = page.getByTestId("browser-site-approval-card").getByRole("button", { name: /^(Allow this site|이 사이트만 허용)$/ }).first();
+        const site = page.getByTestId("browser-site-approval-card").getByRole("button", { name: /^(Allow this site for this conversation \(open and fetch\)|이 사이트를 이번 대화 동안 허용 \(열기·가져오기\))$/ }).first();
         if (await site.isVisible()) await site.click();
         const approval = page.getByTestId(TEST_IDS.approvalDock).getByTestId(TEST_IDS.approveButton).first();
         if (await approval.isVisible()) await approval.click();

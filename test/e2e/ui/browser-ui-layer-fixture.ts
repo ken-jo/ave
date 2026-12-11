@@ -146,7 +146,7 @@ export async function launchUiLayerFixture(width: number, options: {
     const composer = page.getByTestId("pane-cell:main").getByTestId("composer-textarea");
     await composer.fill("Open the fixture page and prepare its Page action.");
     await composer.press("Enter");
-    await page.getByTestId("browser-site-approval-card").getByRole("button", { name: /^(Allow this site|이 사이트만 허용)$/ }).click();
+    await page.getByTestId("browser-site-approval-card").getByRole("button", { name: /^(Allow this site for this conversation \(open and fetch\)|이 사이트를 이번 대화 동안 허용 \(열기·가져오기\))$/ }).click();
     await expect.poll(() => releaseClick !== undefined).toBe(true);
     assert.match(buttonRef, /^e\d+$/);
     const toggle = page.getByTestId("pane-panel-toggle");

@@ -1812,6 +1812,15 @@ can be recorded. An adapter signal cannot extend the command's lease lifetime.
 Sensitive input, irreversible-submit guards, explicit rules and human
 exfiltration consent remain in force.
 
+One site grant covers opening and fetching (owner decision 2026-12-11, "fetch 는
+두개를 묶도록하자. 그게맞겠다"). A this-site answer on the site card lets
+`web_fetch` in the same conversation reach that exact origin at node R, the
+remembered-approval step, after rules, floors and the exfiltration and egress
+screens. A `web_fetch` conversation allow remembered by origin lets the agent
+browser open that origin. Any-site stays browser-only, allow-once grants
+nothing, and revoking the site in the browser ends both. Redirects, private
+network targets and headless requests keep their own checks.
+
 ### User-owned surface choices
 
 The [decision tree's resolved browser and host-terminal contracts](permission-decision-tree.md#resolved-conflicts-with-existing-invariants-lead-decision-2026-10-30-from-inventory-review) govern user-owned browser tabs and the user's host terminal. Being a user-owned surface does not itself create a forced one-shot floor. The first eligible agent action offers one shared card:

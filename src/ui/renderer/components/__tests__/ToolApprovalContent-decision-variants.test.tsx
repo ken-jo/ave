@@ -41,6 +41,14 @@ afterEach(() => { vi.unstubAllGlobals(); });
 
 // Owner 2026-10-25 (unified approval card): the same row on an exact tool approval and on a folder-access card, each mapped onto its own store.
 describe("exact tool approval: the shared decision row", () => {
+  // Owner decision 2026-12-11: a web_fetch conversation allow by origin also lets the agent browser open that site.
+  it("says a web_fetch conversation allow covers opening and fetching the site", () => {
+    renderCard(exactRequest({ toolName: "web_fetch", toolCategory: "network", args: { url: "https://a.example/x" },
+      approvalMemory: { kind: "key", key: "web_fetch:origin", scope: { kind: "origin", origin: "https://a.example:443" } } }));
+    openDecisionMenu("allow-session");
+    expect(screen.getByTestId("approval-choice-allow-session")).toHaveTextContent(t("toolApprovalDialog.siteAllow"));
+  });
+
   it("offers session, project and everywhere, and draws no rule editor", () => {
     renderCard(exactRequest());
     expect(screen.getByTestId("approval-decision-bar")).toHaveAttribute("data-approval-variant", "exact");

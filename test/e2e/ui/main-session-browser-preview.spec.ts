@@ -231,7 +231,7 @@ async function exerciseParkedClick(deviceScale: number, appZoom: number, guestZo
     await composer.fill("Read the static example source."); await composer.press("Enter");
     approvals = (async () => {
       while (approving) {
-        const site = page.getByTestId("browser-site-approval-card").getByRole("button", { name: /^(Allow this site|이 사이트만 허용)$/ }).first();
+        const site = page.getByTestId("browser-site-approval-card").getByRole("button", { name: /^(Allow this site for this conversation \(open and fetch\)|이 사이트를 이번 대화 동안 허용 \(열기·가져오기\))$/ }).first();
         if (await site.isVisible()) await site.click();
         const button = page.getByTestId(TEST_IDS.approvalDock).getByTestId(TEST_IDS.approveButton).first();
         if (await button.isVisible()) await button.click();

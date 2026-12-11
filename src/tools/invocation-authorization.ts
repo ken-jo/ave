@@ -37,7 +37,7 @@ import { preparedShellFacts, type PreparedShellInvocation } from "./prepared-she
 import { isCanonicalTerminalRunTool, terminalCommandScopeOf, type HostTerminalCommandScope } from "./terminal-run.js";
 import { scopedRuleSubjectFor } from "./pipeline/scoped-rule-subject.js";
 import { approvalCacheKeyIdentity, canonicalStringify, getUserApprovalGeneration, lookupUserDecision } from "../permissions/user-approval-store.js";
-import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
+import { sessionAuthorityWithheld, turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
 import { classifyApprovalRuleVerdict } from "./pipeline/approval-memory-skip.js";
 import { createPluginReadjudicationBasis } from "../permissions/plugin-readjudication-evidence.js";
 import { hostTerminalApprovalFacts } from "./pipeline/host-terminal-approval.js";
@@ -96,6 +96,8 @@ import { exactRulePassesUnsandboxedShellAsk, isGitBashHostPlan } from "../shared
 import { EXACT_HOST_RULE_REASON_CODE, GIT_BASH_HOST_RULE_REASON_CODE, NO_APPROVER_MESSAGE, offersFloorSessionAllow, type PermissionDecisionRequest } from "../permissions/decision-pipeline.js";
 import { completeVerifiedShellRepositoryProbe } from "../permissions/verified-shell-command.js";
 import { issueAuthorizationRequiredControl } from "../shared/authorization-required.js";
+import { screenEgressRequest } from "../permissions/reviewer/risk-classifier.js";
+import { isCanonicalWebFetchTool } from "./web-fetch.js";
 
 const log = createLogger("executor");
 
@@ -627,6 +629,13 @@ export async function authorizeToolInvocation(
       );
       if (memorySkip) {
         permissionResult = services.permissionManager.resolveRememberedPermission(permissionResult, memorySkip.reason);
+      } else if (sessionId !== undefined && ordinaryRequest.headless === false && !ordinaryRequest.exfiltration && isCanonicalWebFetchTool(tool)
+          && invocationPermissionContext.approvalMemory?.kind === "key" && invocationPermissionContext.approvalMemory.scope.kind === "origin"
+          && typeof finalInput.url === "string" && screenEgressRequest({ url: finalInput.url, allowPrivateNetwork: false }).outcome !== "screened"
+          && !sessionAuthorityWithheld(sessionId) && services.permissionManager.browserSites.allowsExactOrigin(sessionId, finalInput.url)) {
+        // One site grant covers opening and fetching (owner decision 2026-12-11): the agent-browser card's "this site" answer for this
+        // conversation answers web_fetch on that exact origin, at the same remembered-approval step and with the same screens the browser applies.
+        permissionResult = services.permissionManager.resolveRememberedPermission(permissionResult, "agent browser site grant for this conversation");
       }
     }
     if (
