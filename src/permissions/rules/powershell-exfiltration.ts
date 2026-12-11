@@ -1605,7 +1605,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
     const bindings = filesystemArgumentBindings(stage, stageEnvironment);
     unproven ||= bindings.unproven;
     if (writes && bindings.splat) unknownProtectedWrite ??= "Runtime splatting may replace the shell write destination.";
-    const pathParameters = new Set(["path", "literalpath", "filepath", "destination", "destinationpath", "newname", "workingdirectory", ...(stage.name === "new-item" ? ["name"] : []), ...(destination?.parameters ?? [])]);
+    const pathParameters = new Set(["path", "literalpath", "filepath", "destination", "destinationpath", "newname", "workingdirectory", ...(stage.name === "new-item" || stage.name === "mkdir" ? ["name"] : []), ...(destination?.parameters ?? [])]);
     // A link's -Value or -Target is the path it points to; only a literal File or Directory prefix keeps it content.
     if (stage.name === "new-item") {
       const type = bindings.named.get("itemtype")?.[0] ?? bindings.named.get("type")?.[0];
@@ -1622,7 +1622,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
     }
     // New-Item creates -Name under its -Path, or under the working directory without one.
     const namedParents = bindings.named.get("path") ?? bindings.named.get("literalpath");
-    const itemParents = stage.name === "new-item" ? namedParents ?? bindings.positional[0] ?? [] : [];
+    const itemParents = stage.name === "new-item" || stage.name === "mkdir" ? namedParents ?? bindings.positional[0] ?? [] : [];
     // An unknown parameter's value may be the first positional, so the bare -Name stays a candidate too.
     const parentIsGuess = itemParents.length > 0 && namedParents === undefined && bindings.ambiguous;
     for (const name of pathParameters) {
