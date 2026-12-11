@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 
 
 import { getLocale, setLocale } from "../../i18n/index.js";
-import { absentGitMarkerNote, annotateWithSandboxViolations } from "../os-sandbox.js";
+import { annotateWithSandboxViolations } from "../os-sandbox.js";
+import { absentGitMarkerNote } from "../absent-git-marker-note.js";
 
 describe("protected Git metadata diagnostics", () => {
   it("preserves quarantine and narrowed-grant notices through the existing annotator", async () => {
