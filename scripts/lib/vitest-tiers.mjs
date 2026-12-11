@@ -8,6 +8,7 @@ export const NATIVE_TIER_TESTS = [
   "src/permissions/__tests__/mxc-runtime-root-floor.test.ts",
   "src/permissions/__tests__/mxc-runtime-root.test.ts",
   "src/permissions/__tests__/mxc-macos-boundary.native.test.ts",
+  "src/permissions/__tests__/mxc-runtime-root-session.native.test.ts",
   "src/permissions/__tests__/mxc-linux-boundary.native.test.ts",
   "src/permissions/__tests__/mxc-linux-filter-helper.native.test.ts",
   "src/permissions/__tests__/mxc-linux-holder-boundary.native.test.ts",

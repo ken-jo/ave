@@ -55,9 +55,11 @@ describe.runIf(host === "darwin" || host === "linux")("a refused POSIX container
     setProcessPlatform("darwin");
     root = realpathSync.native(mkdtempSync(join(tmpdir(), "ave-posix-refusal-")));
     cwd = join(root, "workspace");
-    runtimeRoot = join(root, "runtime");
+    // One instance's root inside the shared runtime parent, as at runtime: the area every instance's root shares
+    // (the parent) is disjoint from the workspace, so the launch reaches the refusal each case is about.
+    runtimeRoot = join(root, "cache", "mxc-runtime", "0123abcd");
     mkdirSync(cwd);
-    mkdirSync(runtimeRoot);
+    mkdirSync(runtimeRoot, { recursive: true });
     harness.readRoute.mockReset().mockReturnValue(harness.route);
     harness.requireRoot.mockReset().mockReturnValue(runtimeRoot);
     harness.startSupervisor.mockReset();
@@ -89,6 +91,16 @@ describe.runIf(host === "darwin" || host === "linux")("a refused POSIX container
       ...options,
     }, lifecycle);
   const authorize = async (grant: () => boolean) => grant();
+
+  it("refuses a working directory inside another instance's runtime root", async () => {
+    const other = join(runtimeRoot, "..", "fedc4321");
+    mkdirSync(other);
+    await expect(prepareMxcPosixShellLaunch({
+      cwd: other, egressToken: invocation.token, commandLine: "printf control", env: { PATH: "/usr/bin:/bin" },
+      allowRead: [cwd], allowWrite: [cwd], denyRead: [], floorPierces: [], timeoutMs: 0,
+    }, lifecycle)).rejects.toThrow("Container shell working directory is inside the sandbox runtime root");
+    expect(harness.startSupervisor).not.toHaveBeenCalled();
+  });
 
   it("refuses when the container probe has no usable route", async () => {
     harness.readRoute.mockReturnValue(undefined);

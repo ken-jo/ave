@@ -58,7 +58,7 @@ import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
 import { assertMxcHolderLifetimeAdmissionOpen, assertMxcHolderReplacementScopeAvailable, onMxcHolderLifetimeAdmissionSealed, registerMxcHolderLifetime } from "./mxc-holder-lifetime.js";
 import { runLinuxCleanup } from "./mxc-linux-cleanup.js";
 import { requireLinuxOnlineHolderLaunchReadiness } from "./mxc-linux-launch-readiness.js";
-import { requireMxcContainerStartRoot } from "./mxc-runtime-root.js";
+import { mxcRuntimeRootsArea, requireMxcContainerStartRoot } from "./mxc-runtime-root.js";
 import { assertIssuedContainerHomeInPlace, heldIssuedContainerHome, isIssuedContainerHome, issuedContainerHome } from "./sandbox-home-registry.js";
 import { assertWriteGrantsOutsideConfinementState, declaredConfinementStatePaths } from "./confinement-state-paths.js";
 import { assertMxcHolderPrivateDirectories, type MxcExtensionFilesystemOwnership } from "./mxc-filesystem-ownership.js";
@@ -370,7 +370,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
       || (paths.atOrUnder(spec.home, spec.stagingRoot) && !paths.atOrUnder(spec.stagingRoot, spec.home)));
     const homeTarget = paths.targets([spec.home]).get(spec.home);
     if (homeTarget === undefined) throw new MxcProcessContractError("Container filesystem footprint could not be admitted");
-    if (!staged && [paths.normalize(spec.home), homeTarget].some((form) => paths.atOrUnder(form, runtimeRoot))) {
+    if (!staged && [paths.normalize(spec.home), homeTarget].some((form) => paths.atOrUnder(form, mxcRuntimeRootsArea(runtimeRoot)))) {
       throw new MxcProcessContractError("Container HOME inside the sandbox runtime root is not the one issued to this start");
     }
     // macOS and Linux declare no confinement state paths; their floors deny them.
@@ -385,7 +385,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
     if (posixHolder) {
       const cwdTarget = paths.targets([spec.cwd]).get(spec.cwd);
       if (cwdTarget === undefined) throw new MxcProcessContractError("Container filesystem footprint could not be admitted");
-      if ([paths.normalize(spec.cwd), cwdTarget].some((form) => paths.atOrUnder(form, runtimeRoot)) && !isIssuedContainerHome(spec.cwd, spec.home)) {
+      if ([paths.normalize(spec.cwd), cwdTarget].some((form) => paths.atOrUnder(form, mxcRuntimeRootsArea(runtimeRoot))) && !isIssuedContainerHome(spec.cwd, spec.home)) {
         throw new MxcProcessContractError("Container working directory is inside the sandbox runtime root");
       }
       return undefined;
