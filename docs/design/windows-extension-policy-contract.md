@@ -711,6 +711,11 @@ check (`assertMxcHolderStaging`) take the staging parent from it.
     result: what happened, that nothing ran without isolation, and that a
     restart usually fixes it. It promises no more: a restart cannot fix a cache
     directory that another account can write.
+  - Re-establishing covers the next run only. Per-run staging already fails
+    closed: a run's directories are created exclusively, under the root just
+    required, and a run whose staging is removed while it runs is never
+    re-created or moved, and nothing falls back to the host or into the Ave
+    home.
 - **Read floor.** The run directories are Ave-private data, as they were under
   the Ave home, and the move does not open them.
   - The runtime root (on macOS the shared parent of every process's root) is
