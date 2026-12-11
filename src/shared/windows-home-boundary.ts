@@ -236,17 +236,18 @@ public static class HomeDirectoryDacl {
       throw new InvalidOperationException("Private directory SYSTEM entry protection is unverified");
   }
   // The one exception to proving the container runtime root as it is: a root of the exact older private shape (protected,
-  // owned by the user, the user's inheritable full control alone) gains SYSTEM's entry, and its sandbox HOME parent
+  // owned by the user or, on an elevated run, Administrators; the user's inheritable full control alone) gains SYSTEM's entry, and its sandbox HOME parent
   // re-inherits it. A root that already has both entries only re-inherits "homes", so an upgrade stopped between the two
   // steps is finished on the next start. Any other shape is left for the caller's proof to refuse.
   public static string UpgradeLegacyRoot(string path, SecurityIdentifier user, bool elevated) {
     using (var handle = OpenHome(path, user, false)) {
       var raw = new RawSecurityDescriptor(ReadDescriptor(handle), 0);
       var dacl = raw.DiscretionaryAcl;
-      if ((raw.ControlFlags & ControlFlags.DiscretionaryAclProtected) == 0 || raw.Owner == null || raw.Owner.Value != user.Value ||
+      if ((raw.ControlFlags & ControlFlags.DiscretionaryAclProtected) == 0 || raw.Owner == null ||
+        (raw.Owner.Value != user.Value && !(elevated && raw.Owner.Value == "${WINDOWS_ADMINISTRATORS_SID}")) ||
         dacl == null || dacl.Count < 1 || dacl.Count > 2 || !PrivateGrant(dacl[0], user) || (dacl.Count == 2 && !PrivateGrant(dacl[1], SystemSid))) return "unchanged";
       if (dacl.Count == 1) AddSystem(handle, user, elevated);
-      var homes = ReinheritChild(handle, "homes", user);
+      var homes = ReinheritChild(handle, "homes", user, elevated);
       if (homes == "left" || homes == "unavailable") throw new InvalidOperationException("Sandbox HOME parent inheritance could not be reset: " + homes);
       return "upgraded";
     }
@@ -749,8 +750,8 @@ public static class HomeDirectoryDacl {
   // with full sharing: a request that could include DELETE is a sharing violation against the process's own cwd handle (CI run
   // 41469456420). A link, a non-directory, a protected DACL or a foreign owner is "left"; one that cannot be opened or read is
   // "unavailable", which the boot reports. The boot that repaired the root also re-inherits the other descendants (ReinheritHome).
-  public static string ReinheritWorkspace(SafeFileHandle home, SecurityIdentifier user) { return ReinheritChild(home, "workspace", user); }
-  private static string ReinheritChild(SafeFileHandle home, string name, SecurityIdentifier user) {
+  public static string ReinheritWorkspace(SafeFileHandle home, SecurityIdentifier user) { return ReinheritChild(home, "workspace", user, false); }
+  private static string ReinheritChild(SafeFileHandle home, string name, SecurityIdentifier user, bool elevated) {
     SafeFileHandle handle;
     try { handle = OpenRelative(home, name, user, 1, true, true, false, false, 7u, 0x00160080u); }
     catch (InvalidOperationException) { return "left"; }
@@ -761,7 +762,7 @@ public static class HomeDirectoryDacl {
       try { raw = new RawSecurityDescriptor(ReadDescriptor(handle), 0); }
       catch (Win32Exception) { return "unavailable"; }
       if ((raw.ControlFlags & ControlFlags.DiscretionaryAclProtected) != 0 || raw.DiscretionaryAcl == null) return "left";
-      if (raw.Owner == null || raw.Owner.Value != user.Value) return "left";
+      if (raw.Owner == null || (raw.Owner.Value != user.Value && !(elevated && raw.Owner.Value == "${WINDOWS_ADMINISTRATORS_SID}"))) return "left";
       bool system;
       try { system = GrantsSystem(new RawSecurityDescriptor(ReadDescriptor(home), 0).DiscretionaryAcl); }
       catch (Win32Exception) { return "unavailable"; }

@@ -29,10 +29,16 @@ export const WINDOWS_RUNTIME_HOST: MxcWindowsRuntimeHost = Object.freeze({
 });
 
 /** The private shape before SYSTEM joined it: protected, owned by the user, the user's inheritable full control alone. */
+// An elevated run's directories are owned by the Administrators group, as the root proof accepts.
+function ownedByThisAccount(facts: WindowsDaclFacts): boolean {
+  const owner = facts.dacl?.owner;
+  return owner === facts.currentUserSid || (facts.elevated && owner === "S-1-5-32-544");
+}
+
 export function isLegacyPrivateRoot(facts: WindowsDaclFacts): boolean {
   const dacl = facts.dacl;
   const [only] = dacl?.aces ?? [];
-  return dacl?.protected === true && !dacl.nullDacl && dacl.owner === facts.currentUserSid && dacl.aces.length === 1
+  return dacl?.protected === true && !dacl.nullDacl && ownedByThisAccount(facts) && dacl.aces.length === 1
     && only !== undefined && only.type === 0 && only.flags === 3 && only.mask === 0x1f01ff && only.sid === facts.currentUserSid;
 }
 
@@ -45,7 +51,7 @@ export function needsHomesReinherit(facts: WindowsDaclFacts, homes: WindowsDaclF
   const [user, system] = dacl?.aces ?? [];
   const grant = (ace: typeof user, sid: string): boolean =>
     ace !== undefined && ace.type === 0 && ace.flags === 3 && ace.mask === 0x1f01ff && ace.sid === sid;
-  return dacl?.protected === true && !dacl.nullDacl && dacl.owner === facts.currentUserSid && dacl.aces.length === 2
+  return dacl?.protected === true && !dacl.nullDacl && ownedByThisAccount(facts) && dacl.aces.length === 2
     && grant(user, facts.currentUserSid) && grant(system, "S-1-5-18") && homes?.dacl !== undefined && homes.dacl !== null
     && !homes.dacl.aces.some(ace => ace.type === 0 && ace.sid === "S-1-5-18" && ace.mask === 0x1f01ff && ace.flags === 0x13);
 }

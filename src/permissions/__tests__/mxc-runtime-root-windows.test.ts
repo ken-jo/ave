@@ -20,7 +20,7 @@ import {
   mxcRuntimeRootFloorPath, mxcSandboxHomesParent, mxcStagingParent, requireMxcRuntimeRoot, type MxcRuntimeHost,
 } from "../mxc-runtime-root.js";
 import {
-  isWindowsDrivePath, WINDOWS_RUNTIME_HOST, windowsLocalAppData, windowsRuntimeRootFailure, type MxcWindowsRuntimeHost,
+  isLegacyPrivateRoot, isWindowsDrivePath, needsHomesReinherit, WINDOWS_RUNTIME_HOST, windowsLocalAppData, windowsRuntimeRootFailure, type MxcWindowsRuntimeHost,
 } from "../mxc-runtime-root-windows.js";
 
 const windows = process.platform === "win32";
@@ -91,6 +91,17 @@ describe("what makes a directory the runtime root", () => {
 
   it("accepts an elevated process's root owned by the administrators group", () => {
     expect(windowsRuntimeRootFailure(privateFacts(ROOT, { elevated: true, dacl: { ...dacl, owner: "S-1-5-32-544" } }), ROOT)).toBeUndefined();
+  });
+
+  it("upgrades the older user-only shape an elevated run created, owned by the administrators group", () => {
+    const admins = { ...dacl, owner: "S-1-5-32-544" };
+    const withSystem = { ...admins, aces: [...admins.aces, { type: 0, flags: 3, mask: FULL_CONTROL, sid: SYSTEM }] };
+    const homes = privateFacts(`${ROOT}\\homes`, { dacl: { ...admins, protected: false, aces: [{ type: 0, flags: 0x13, mask: FULL_CONTROL, sid: ACCOUNT }] } });
+    expect(isLegacyPrivateRoot(privateFacts(ROOT, { elevated: true, dacl: admins }))).toBe(true);
+    expect(needsHomesReinherit(privateFacts(ROOT, { elevated: true, dacl: withSystem }), homes)).toBe(true);
+    // A normal run never takes an Administrators-owned root as its own.
+    expect(isLegacyPrivateRoot(privateFacts(ROOT, { dacl: admins }))).toBe(false);
+    expect(needsHomesReinherit(privateFacts(ROOT, { dacl: withSystem }), homes)).toBe(false);
   });
 
   it.each(["en", "ko"] as const)("names the folder and what to do about it when a normal run finds an elevated run's root (%s)", (locale) => {
