@@ -14,6 +14,8 @@
       "src/permissions/__tests__/mxc-linux-placeholders.test.ts",
       "src/tools/__tests__/mxc-shell-source.test.ts",
       "src/tools/__tests__/powershell-windows-utf8.test.ts",
+      "src/tools/__tests__/mxc-missing-deny-launch.integration.test.ts",
+      "src/tools/__tests__/mxc-home-deny-targets.test.ts",
       "src/tools/__tests__/powershell-windows-pure-members.test.ts",
       "src/tools/__tests__/bash-sandbox-home-integration.test.ts",
       "src/tools/__tests__/session-read-shell.test.ts",

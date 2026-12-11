@@ -1,7 +1,7 @@
 import { lstatSync, realpathSync } from "node:fs";
 import { win32 as winPath } from "node:path";
 import { t } from "../i18n/index.js";
-import { createAveHomeIfAbsent } from "../shared/ave-home.js";
+import { createAveHomeIfAbsent, upgradeLegacyPrivateDirectory } from "../shared/ave-home.js";
 import {
   admitWindowsReparse, isOwnerOnlyDacl, readWindowsDacls, windowsOwnerRules, windowsPathKey, type WindowsDaclFacts,
 } from "../shared/windows-path-facts.js";
@@ -10,6 +10,9 @@ import {
 export interface MxcWindowsRuntimeHost {
   /** Create `path` with a protected descriptor that names this account alone. A directory already there is left as it is. */
   createPrivateDirectory(path: string): void;
+  /** Give a root of the exact older user-only shape SYSTEM's entry and re-inherit its "homes" child (only the latter when the
+   * root already has both entries); any other shape is left. */
+  upgradeLegacyPrivateDirectory(path: string): void;
   /** What the OS reports for `path` on a retained handle: identity, filesystem, every component's link state, descriptor. */
   readFacts(path: string): WindowsDaclFacts;
 }
@@ -17,6 +20,7 @@ export interface MxcWindowsRuntimeHost {
 export const WINDOWS_RUNTIME_HOST: MxcWindowsRuntimeHost = Object.freeze({
   // The Ave home's create-only step: the owner-only protected descriptor is part of the creation, and it is read back.
   createPrivateDirectory: (path: string): void => { createAveHomeIfAbsent(path); },
+  upgradeLegacyPrivateDirectory: (path: string): void => { upgradeLegacyPrivateDirectory(path); },
   readFacts: (path: string): WindowsDaclFacts => {
     const [facts] = readWindowsDacls([path]);
     if (facts === undefined) throw new Error("The OS reported nothing for the path");
@@ -24,7 +28,33 @@ export const WINDOWS_RUNTIME_HOST: MxcWindowsRuntimeHost = Object.freeze({
   },
 });
 
+// An elevated run's directories are owned by the Administrators group, as the root proof accepts.
+function ownedByThisAccount(facts: WindowsDaclFacts): boolean {
+  const owner = facts.dacl?.owner;
+  return owner === facts.currentUserSid || (facts.elevated && owner === "S-1-5-32-544");
+}
 
+/** The private shape before SYSTEM joined it: protected, owned by the user, the user's inheritable full control alone. */
+export function isLegacyPrivateRoot(facts: WindowsDaclFacts): boolean {
+  const dacl = facts.dacl;
+  const [only] = dacl?.aces ?? [];
+  return dacl?.protected === true && !dacl.nullDacl && ownedByThisAccount(facts) && dacl.aces.length === 1
+    && only !== undefined && only.type === 0 && only.flags === 3 && only.mask === 0x1f01ff && only.sid === facts.currentUserSid;
+}
+
+/**
+ * A root that is private to the user and SYSTEM, protected, whose existing `homes` child lacks SYSTEM's inherited entry:
+ * an upgrade that stopped after the root gained SYSTEM. Re-inheriting `homes` finishes it.
+ */
+export function needsHomesReinherit(facts: WindowsDaclFacts, homes: WindowsDaclFacts | undefined): boolean {
+  const dacl = facts.dacl;
+  const [user, system] = dacl?.aces ?? [];
+  const grant = (ace: typeof user, sid: string): boolean =>
+    ace !== undefined && ace.type === 0 && ace.flags === 3 && ace.mask === 0x1f01ff && ace.sid === sid;
+  return dacl?.protected === true && !dacl.nullDacl && ownedByThisAccount(facts) && dacl.aces.length === 2
+    && grant(user, facts.currentUserSid) && grant(system, "S-1-5-18") && homes?.dacl !== undefined && homes.dacl !== null
+    && !homes.dacl.aces.some(ace => ace.type === 0 && ace.sid === "S-1-5-18" && ace.mask === 0x1f01ff && ace.flags === 0x13);
+}
 
 /**
  * Why the directory at `planned` cannot be the runtime root, or undefined when it can: a real directory on an NTFS

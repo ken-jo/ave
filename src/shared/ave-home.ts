@@ -8,7 +8,7 @@ import { promisify } from "node:util";
 import { checkResolvedAveHome } from "./ave-home-test-guard.js";
 import { windowsPowerShellEnv } from "./windows-powershell-env.js";
 import { isWindowsPathKindHelperUnavailable } from "../main/windows-path-kind-launcher.js";
-import { admitWindowsReparse, isOwnerOnlyDacl, pinWindowsPaths, readWindowsDacls, windowsGrantingRules, windowsObjectKey, windowsOwnerRules, type WindowsDaclFacts } from "./windows-path-facts.js";
+import { admitWindowsReparse, isOwnerOnlyDacl, isWindowsPrivateSystemRule, WINDOWS_SYSTEM_SID, pinWindowsPaths, readWindowsDacls, windowsGrantingRules, windowsObjectKey, windowsOwnerRules, type WindowsDaclFacts } from "./windows-path-facts.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
 import { win32SystemBinary, windowsSystemRoot } from "./windows-system-path.js";
 export { win32SystemBinary } from "./windows-system-path.js";
@@ -176,15 +176,18 @@ function isStrictWindowsHomeRoot(root: WindowsDaclFacts): boolean {
   const dacl = root.dacl;
   if (!dacl?.protected || dacl.nullDacl || dacl.owner !== root.currentUserSid) return false;
   const allows = dacl.aces.filter(ace => ace.type === 0);
-  const grant = allows[0];
-  return allows.length === 1 && grant?.sid === root.currentUserSid && grant.flags === 3 && grant.mask === 0x1f01ff
+  const own = allows.filter(ace => ace.sid === root.currentUserSid);
+  const others = allows.filter(ace => ace.sid !== root.currentUserSid);
+  const [mine] = own;
+  return own.length === 1 && mine !== undefined && mine.flags === 3 && mine.mask === 0x1f01ff
+    && others.length <= 1 && others.every(ace => ace.sid === WINDOWS_SYSTEM_SID && ace.flags === 3 && ace.mask === 0x1f01ff)
     && dacl.aces.every(ace => (ace.type === 0 || ace.type === 1) && ace.sid !== null && (ace.flags & ~0x1f) === 0);
 }
 
 function collectForeignHomePrincipals(rules: readonly ReturnType<typeof windowsOwnerRules>[number][], ownerSid: string): AveHomePrincipal[] {
   const principals = new Map<string, AveHomePrincipal>();
   for (const rule of rules) {
-    if (rule.sid === ownerSid) continue;
+    if (rule.sid === ownerSid || isWindowsPrivateSystemRule(rule)) continue;
     const account = rule.account ?? principals.get(rule.sid)?.account;
     principals.set(rule.sid, { sid: rule.sid, ...(account ? { account } : {}),
       ...(!rule.isInherited || principals.get(rule.sid)?.explicit ? { explicit: true } : {}) });
@@ -1142,6 +1145,26 @@ export function createAveHomeIfAbsent(home = aveHome(), runtime: AveHomeCreateRu
   return "created";
 }
 
+/** Gives a private directory of the older user-only shape SYSTEM's entry and re-inherits its "homes" child (only the latter when
+ * it already has both entries); any other shape is left. */
+export function upgradeLegacyPrivateDirectory(path: string): "upgraded" | "unchanged" {
+  const script = `$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue';
+    $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent();
+    $elevated = ([System.Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator);
+    Add-Type -TypeDefinition @'
+${WINDOWS_HOME_BOUNDARY_SOURCE}
+'@;
+    [HomeDirectoryDacl]::UpgradeLegacyRoot($env:AVE_DACL_TARGET, $identity.User, $elevated)`;
+  const bootstrap = "$s=[Console]::In.ReadToEnd(); & ([ScriptBlock]::Create($s))";
+  const output = runWindowsNative(() => execFileSync(win32SystemBinary("WindowsPowerShell/v1.0/powershell"), [
+    "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(bootstrap, "utf16le").toString("base64"),
+  ], { input: script, encoding: "utf-8", windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
+    timeout: TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs + TOOL_TIMEOUT_POLICY.windowsAclRequestMs,
+    env: windowsPowerShellEnv({ ...process.env, AVE_DACL_TARGET: path }) })).trim();
+  if (output !== "upgraded" && output !== "unchanged") throw new Error("Private directory upgrade reported an unexpected result");
+  return output;
+}
+
 /** Create-only: OpenHome with the create disposition and the owner-only descriptor, then a read-only RootSafe check. */
 function windowsHomeCreateRequest(home: string) {
   const script = `$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue';
@@ -1313,8 +1336,8 @@ export function ensureAveHomePrivate(
       if (descriptor.protected !== true) {
         return { enforcement: "none", home, failedPath: path, category: "not-protected", reason: "Directory DACL is not protected against inheritance" };
       }
-      const readOnlyPrincipals = path === home ? rules.filter((rule) => rule.sid !== sid) : [];
-      const ownerDescriptor = path === home ? { ...descriptor, rules: descriptor.rules.filter((rule) => rule.sid === sid) } : descriptor;
+      const readOnlyPrincipals = path === home ? rules.filter((rule) => rule.sid !== sid && !isWindowsPrivateSystemRule(rule)) : [];
+      const ownerDescriptor = path === home ? { ...descriptor, rules: descriptor.rules.filter((rule) => rule.sid === sid || isWindowsPrivateSystemRule(rule)) } : descriptor;
       if (!isOwnerOnlyDacl(ownerDescriptor, sid)) {
         return { enforcement: "none", home, failedPath: path, category: "invalid-owner-grant", reason: "Directory DACL is not owner-only FullControl with object and container inheritance" };
       }

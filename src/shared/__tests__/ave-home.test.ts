@@ -239,7 +239,12 @@ describe("ensureAveHomePrivate", () => {
       ? { path, category: "owner-claim-failed", error: reason } : descriptor(path)) }))
       .toEqual({ enforcement: "none", home: dir, failedPath: runtimeRoot, category: "owner-claim-failed", reason });
   });
-  it.each(["S-1-5-18", "S-1-5-32-544", "S-1-1-0"])("rejects an extra well-known principal %s", (sid) => {
+  it("admits SYSTEM's inheritable full control beside the user's and nothing less", () => {
+    expect(check((entry) => ({ ...entry, rules: [OWNER_RULE, { ...OWNER_RULE, sid: "S-1-5-18" }] })).result).toMatchObject({ enforcement: "win32-dacl" });
+    const { result, dir } = check((entry) => ({ ...entry, rules: [OWNER_RULE, { ...OWNER_RULE, sid: "S-1-5-18", fileSystemRights: 0x1200a9 }] }));
+    expect(result).toMatchObject({ enforcement: "none", failedPath: dir, category: "extra-principals", extraPrincipals: [{ sid: "S-1-5-18" }] });
+  });
+  it.each(["S-1-5-32-544", "S-1-1-0"])("rejects an extra well-known principal %s", (sid) => {
     const { result, dir } = check((entry) => ({ ...entry, rules: [OWNER_RULE, { ...OWNER_RULE, sid }] }));
     expect(result).toMatchObject({ enforcement: "none", failedPath: dir, category: "extra-principals", extraPrincipals: [{ sid }] });
   });
@@ -632,7 +637,8 @@ describe("ensureAveHomePrivate", () => {
   it("opens the workspace for its DACL only, with full sharing, since it is the process's own cwd", () => {
     // CI run 41469456420: a request that could include DELETE was a sharing violation against the cwd handle, so the check skipped.
     const script = (windowsDirectoryProtectionRequest([home()]).options as { input: string }).input;
-    expect(script).toContain('OpenRelative(home, "workspace", user, 1, true, true, false, false, 7u, 0x00160080u)');
+    expect(script).toContain('ReinheritChild(home, "workspace", user, false)');
+    expect(script).toContain("OpenRelative(home, name, user, 1, true, true, false, false, 7u, 0x00160080u)");
   });
   it("checks the workspace on every boot whose root passes RootSafe, not only after a root repair", () => {
     // A boot whose workspace rewrite failed leaves a D:P root that is never repairable again; this is what retries it.
@@ -904,11 +910,15 @@ describe("ensureAveHomePrivate", () => {
     const [after] = readWindowsDirectoryDacls([dir]);
     expect(after.ownerSid).toBe(token.currentUserSid);
     expect(after.protected).toBe(true);
-    expect(after.rules).toEqual([expect.objectContaining({ ...OWNER_RULE, sid: token.currentUserSid })]);
+    expect(after.rules).toEqual([token.currentUserSid, "S-1-5-18"].map((sid) => expect.objectContaining({ ...OWNER_RULE, sid })));
     expect(after.rules?.some(({ sid }) => sid === "S-1-5-32-545")).toBe(false);
-    // SetSecurityInfo marks the DACL auto-inherited (AI); the SID may render as an alias such as LA, so match one OI|CI FullControl allow.
+    // SetSecurityInfo marks the DACL auto-inherited (AI). The managed reader may list SY first, and the built-in
+    // Administrator renders as the LA alias.
     const access = sddl(dir, "Access");
-    expect(access).toMatch(/^D:PAI\(A;OICI;FA;;;[^;)]+\)$/);
+    const sid = token.currentUserSid ?? ""; const user = sid.endsWith("-500") ? ["LA", sid] : [sid];
+    const aces = /^D:PAI\(A;OICI;FA;;;([^;)]+)\)\(A;OICI;FA;;;([^;)]+)\)$/.exec(access)?.slice(1) ?? [];
+    expect(aces.filter((sid) => sid === "SY")).toHaveLength(1);
+    expect(aces.filter((sid) => sid !== "SY").map((sid) => user.includes(sid))).toEqual([true]);
     expect(ensureAveHomePrivate(dir)).toMatchObject({ enforcement: "win32-dacl" });
     expect(sddl(dir, "Access")).toBe(access);
   });
@@ -924,9 +934,7 @@ describe("ensureAveHomePrivate", () => {
     console.info(`Verified relocated private directory DACL JSON: ${JSON.stringify(descriptors)}`);
     for (const entry of descriptors) {
       expect(entry.path).toContain(dir);
-      expect(entry).toMatchObject({ protected: true, rules: [expect.objectContaining({
-        ...OWNER_RULE, sid: (result as { sid: string }).sid,
-      })] });
+      expect(entry).toMatchObject({ protected: true, rules: [(result as { sid: string }).sid, "S-1-5-18"].map((sid) => expect.objectContaining({ ...OWNER_RULE, sid })) });
       // Creation sets current-user ownership even on an elevated token.
       expect(entry.ownerSid).toBe(entry.currentUserSid);
     }
