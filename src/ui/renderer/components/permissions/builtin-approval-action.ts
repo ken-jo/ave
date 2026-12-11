@@ -1,6 +1,6 @@
 import type { MessageCatalogKey } from "../../../../i18n/messages/en.js";
 import type { TranslateFn } from "../../../../i18n/translate.js";
-import { displayHostPath, displayUrl, revealHiddenCharacters } from "../../../../shared/display-safe-text.js";
+import { displayHostPath, displayUrlSummary, revealHiddenCharacters } from "../../../../shared/display-safe-text.js";
 import { isRecord } from "../../../../shared/is-record.js";
 import { parsePatchEnvelope, patchOperationPaths } from "../../../../shared/patch-envelope.js";
 import type { ApprovalRequest } from "../../types.js";
@@ -88,7 +88,7 @@ export const BUILTIN_APPROVAL_ACTIONS = {
 /** An argument as the card's summary line shows it; a web address is decoded and a long query shortened (the details keep the full address). */
 function fieldText(args: Record<string, unknown>, field: string): string | undefined {
   const value = args[field];
-  if (field === "url" && typeof value === "string" && value.trim()) return displayUrl(value.trim()).short;
+  if (field === "url" && typeof value === "string" && value.trim()) return displayUrlSummary(value.trim());
   return displayValue(value);
 }
 

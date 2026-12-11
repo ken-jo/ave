@@ -1042,7 +1042,7 @@ export function ToolApprovalContent({
   const shownSuggestedParent = outOfDirSuggestedParent === null ? null : revealHiddenCharacters(displayHostPath(outOfDirSuggestedParent), { lineBreaks: true });
   const requestArgs = isRecord(request.args) ? request.args : {};
   // The summary line shows a web address decoded and maybe shortened; the details keep all of it.
-  const fullUrl = typeof requestArgs.url === "string" && requestArgs.url.trim() ? displayUrl(requestArgs.url.trim()).full : null;
+  const fullUrl = typeof requestArgs.url === "string" && requestArgs.url.trim() ? displayUrl(requestArgs.url.trim()) : null;
   // The remember note names the folder; its full path is a detail.
   const rememberScopeFolder = request.persistentApprovalCwd
     ? revealHiddenCharacters(displayHostPath(request.persistentApprovalCwd), { lineBreaks: true }) : null;

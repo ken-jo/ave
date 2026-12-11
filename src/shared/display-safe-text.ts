@@ -93,25 +93,88 @@ export function displayHostPath(path: string): string {
 /** Queries longer than this are shortened to host and path in a summary line; the full address stays in the details. */
 const SHORT_URL_QUERY_LIMIT = 40;
 
-function decodeUrlPart(part: string): string {
-  // decodeURI keeps reserved characters (`/ ? # & =` …) encoded, so the decoded text still names the same resource.
-  try { return decodeURI(part); } catch { return part; }
+// Only RFC 3986 unreserved ASCII is unescaped, so a decoded `%26` or `%3D` cannot read as a new query field; every
+// delimiter, `%`, control and space stays escaped.
+const URL_UNESCAPABLE_ASCII = /^[A-Za-z0-9\-._~]$/u;
+// Never unescaped (base/strings/escape.cc): controls, format and bidi characters, default-ignorables (U+034F, U+3164,
+// U+FE0F, U+180B …), whitespace, unassigned, private-use and surrogates, the lock emoji U+1F50F–1F513 that can fake a
+// secure indicator, and slashes that read as a path separator.
+const URL_NEVER_UNESCAPED = /[\p{Cc}\p{Cf}\p{Cn}\p{Co}\p{Cs}\p{Default_Ignorable_Code_Point}\p{White_Space}\u{1F50F}-\u{1F513}⁄∕╱⧸]/u;
+const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
+
+function unescapableCodePoint(character: string): boolean {
+  if (character.length === 1 && character.charCodeAt(0) < 0x80) return URL_UNESCAPABLE_ASCII.test(character);
+  if (URL_NEVER_UNESCAPED.test(character)) return false;
+  // A compatibility form of ASCII punctuation (U+FF0F fullwidth solidus, U+FF20 fullwidth at …) reads as a delimiter.
+  return !/[^\P{ASCII}A-Za-z0-9]/u.test(character.normalize("NFKC"));
+}
+
+function utf8SequenceLength(lead: number): number {
+  if (lead >= 0xc2 && lead <= 0xdf) return 2;
+  if (lead >= 0xe0 && lead <= 0xef) return 3;
+  if (lead >= 0xf0 && lead <= 0xf4) return 4;
+  return 0;
+}
+
+/** Decode one run of `%XX` escapes one UTF-8 sequence at a time, keeping any sequence that is invalid or not allowed. */
+function unescapeRun(run: string): string {
+  const escapes = run.match(/%[0-9A-Fa-f]{2}/gu) ?? [];
+  const bytes = escapes.map((sequence) => Number.parseInt(sequence.slice(1), 16));
+  let out = "";
+  for (let index = 0; index < bytes.length;) {
+    const lead = bytes[index] ?? 0;
+    const length = lead < 0x80 ? 1 : utf8SequenceLength(lead);
+    let character: string | undefined;
+    if (length > 0 && index + length <= bytes.length) {
+      try { character = UTF8_DECODER.decode(new Uint8Array(bytes.slice(index, index + length))); } catch { character = undefined; }
+    }
+    if (character !== undefined && unescapableCodePoint(character)) {
+      out += character;
+      index += length;
+    } else {
+      out += escapes[index];
+      index += 1;
+    }
+  }
+  return out;
+}
+
+function unescapeUrlPart(part: string): string {
+  return part.replace(/(?:%[0-9A-Fa-f]{2})+/gu, unescapeRun);
+}
+
+interface DisplayUrlParts { readonly origin: string; readonly host: string; readonly path: string; readonly tail: string; readonly search: boolean }
+
+function displayUrlParts(raw: string): DisplayUrlParts | null {
+  let url: URL;
+  try { url = new URL(raw); } catch { return null; }
+  // The serialized URL already percent-encodes every non-ASCII and hidden character, so only escapes are ever decoded.
+  const authority = url.href.slice(url.protocol.length).startsWith("//");
+  return {
+    origin: `${url.protocol}${authority ? "//" : ""}`,
+    host: url.host,
+    path: unescapeUrlPart(url.pathname),
+    tail: `${unescapeUrlPart(url.search)}${unescapeUrlPart(url.hash)}`,
+    search: url.search !== "",
+  };
 }
 
 /**
- * A web address for display only: percent-encoded text decoded, the host left as the URL parser spells it (an internationalized
- * host stays in punycode, so a lookalike cannot pass as another site), and hidden characters spelled out. `short` drops a long
- * query or fragment and marks that it was there. A value that is not an http(s) address without user info is shown as given.
+ * A web address for display, the single function every surface (approval cards, the address bar) uses. It follows
+ * Chromium's url_formatter: the host is exactly as the URL parser spells it (an internationalized host stays in
+ * punycode), user info is left out so `google.com／secure@evil.example` cannot show another host first, and only the
+ * path, query and fragment are decoded, never into a character that hides, reorders, reads as a delimiter or fakes a
+ * lock. The full query and fragment are kept. A value the parser rejects is shown as given, hidden characters spelled out.
  */
-export function displayUrl(raw: string): { readonly full: string; readonly short: string } {
-  let url: URL;
-  try { url = new URL(raw); } catch { return { full: revealHiddenCharacters(raw, { lineBreaks: true }), short: revealHiddenCharacters(raw, { lineBreaks: true }) }; }
-  if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username !== "" || url.password !== "") {
-    return { full: revealHiddenCharacters(raw, { lineBreaks: true }), short: revealHiddenCharacters(raw, { lineBreaks: true }) };
-  }
-  const base = `${url.host}${decodeUrlPart(url.pathname)}`;
-  const tail = `${decodeUrlPart(url.search)}${decodeUrlPart(url.hash)}`;
-  const full = `${url.protocol}//${base}${tail}`;
-  const short = tail.length > SHORT_URL_QUERY_LIMIT ? `${base}${url.search ? "?…" : "#…"}` : full;
-  return { full: revealHiddenCharacters(full, { lineBreaks: true }), short: revealHiddenCharacters(short, { lineBreaks: true }) };
+export function displayUrl(raw: string): string {
+  const parts = displayUrlParts(raw);
+  if (parts === null) return revealHiddenCharacters(raw, { lineBreaks: true });
+  return `${parts.origin}${parts.host}${parts.path}${parts.tail}`;
+}
+
+/** The summary-line form of displayUrl: a long query or fragment is dropped, and marked, leaving host and path. */
+export function displayUrlSummary(raw: string): string {
+  const parts = displayUrlParts(raw);
+  if (parts === null || parts.tail.length <= SHORT_URL_QUERY_LIMIT) return displayUrl(raw);
+  return `${parts.host}${parts.path}${parts.search ? "?…" : "#…"}`;
 }
