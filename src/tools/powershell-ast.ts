@@ -111,8 +111,8 @@ $unsupported = @(
 `;
 }
 
-// Reads the command from stdin as UTF-8 regardless of the console input code page.
-export const POWER_SHELL_AST_PARSER = powerShellAstParser("[System.IO.StreamReader]::new([Console]::OpenStandardInput(), [System.Text.UTF8Encoding]::new($false)).ReadToEnd()");
+// Reads stdin as UTF-8 regardless of the console code page, keeping a leading byte-order mark as command text.
+export const POWER_SHELL_AST_PARSER = powerShellAstParser("[System.IO.StreamReader]::new([Console]::OpenStandardInput(), [System.Text.UTF8Encoding]::new($false), $false).ReadToEnd()");
 
 // Only AST input is embedded; decoding never executes the supplied source.
 export function powerShellAstParserFor(command: string): string {

@@ -34,6 +34,14 @@ describe.runIf(process.platform === "win32")("Windows PowerShell host UTF-8 cont
     expect(ast.commands[0]?.arguments.at(-1)).toMatchObject({ kind: "literal", value: String.raw`.\사진 정리` });
   });
 
+  it("keeps a leading byte-order mark as command text on both parser inputs", () => {
+    const command = "\uFEFF#;Remove-Item x";
+    for (const stdout of [runHostPowerShell(POWER_SHELL_AST_PARSER, command), runHostPowerShell(powerShellAstParserFor(command))]) {
+      const ast = normalizePowerShellAstSummary(JSON.parse(stdout.toString("utf8")));
+      expect(ast.commands.map(({ name }) => name)).toContain("Remove-Item");
+    }
+  });
+
   it.each([
     ["Write-Output '한글 출력'", "한글 출력"],
     ["cmd /c echo 한글", "한글"],
