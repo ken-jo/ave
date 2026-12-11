@@ -1,0 +1,232 @@
+import { describe, expect, it } from "vitest";
+import { cliCommandStatus, installCliCommand, removeCliCommand, type CliCommandDeps } from "../cli-command-install.js";
+import { macCliShim, windowsCliShim } from "../cli-command-shim.js";
+import { AVE_USER_PATH_ENTRY, type UserPathStore, type UserPathValue } from "../user-path.js";
+
+const LOCAL = "C:\\Users\\alice\\AppData\\Local";
+const WIN_EXE = "C:\\Program Files\\Ave\\Ave.exe";
+const WIN_CLI = "C:\\Program Files\\Ave\\resources\\app.asar\\dist\\src\\main\\ave-cli.js";
+const WIN_SHIM = `${LOCAL}\\Ave\\bin\\ave.cmd`;
+const MAC_HOME_BIN = "/Users/alice/.local/bin";
+const MAC_EXE = "/Applications/Ave.app/Contents/MacOS/Ave";
+const MAC_CLI = "/Applications/Ave.app/Contents/Resources/app.asar/dist/src/main/ave-cli.js";
+
+function fakeFs(files: Record<string, string> = {}) {
+  const store = new Map(Object.entries(files));
+  const ops: string[] = [];
+  return {
+    store,
+    ops,
+    fs: {
+      readText: (path: string) => store.get(path) ?? null,
+      writeText: (path: string, text: string, mode: number) => {
+        ops.push(`write ${path} ${mode.toString(8)}`);
+        store.set(path, text);
+      },
+      remove: (path: string) => {
+        ops.push(`remove ${path}`);
+        store.delete(path);
+      },
+    },
+  };
+}
+
+function fakeUserPath(initial: UserPathValue, ops: string[]) {
+  let current = initial;
+  const store: UserPathStore = {
+    read: () => current,
+    write: (value, type) => {
+      ops.push(`path ${value}`);
+      current = { value, type };
+    },
+    remove: () => {
+      ops.push("path deleted");
+      current = { value: null };
+    },
+    broadcast: () => {
+      ops.push("broadcast");
+      return true;
+    },
+  };
+  return { store, current: () => current };
+}
+
+function fakeRecord() {
+  let text: string | null = null;
+  return {
+    readText: () => text,
+    writeText: (next: string) => {
+      text = next;
+    },
+    remove: () => {
+      text = null;
+    },
+  };
+}
+
+function windows(files: Record<string, string> = {}, path: UserPathValue = { value: "C:\\tools", type: "REG_EXPAND_SZ" }) {
+  const disk = fakeFs(files);
+  const userPath = fakeUserPath(path, disk.ops);
+  const deps: CliCommandDeps = {
+    platform: "win32", execPath: WIN_EXE, cliEntryPath: WIN_CLI, shimDir: `${LOCAL}\\Ave\\bin`, fs: disk.fs,
+    userPath: userPath.store, pathRecord: fakeRecord(), expand: (value) => value.replace(/%LOCALAPPDATA%/giu, LOCAL),
+  };
+  return { deps, disk, userPath };
+}
+
+function mac(files: Record<string, string> = {}) {
+  const disk = fakeFs(files);
+  const deps: CliCommandDeps = {
+    platform: "darwin", execPath: MAC_EXE, cliEntryPath: MAC_CLI, shimDir: MAC_HOME_BIN, fs: disk.fs, expand: (value) => value,
+  };
+  return { deps, disk };
+}
+
+function storeOf(deps: CliCommandDeps): UserPathStore {
+  if (!deps.userPath) throw new Error("fixture has no PATH store");
+  return deps.userPath;
+}
+
+describe("ave command install on Windows", () => {
+  it("writes the shim, then adds Ave's PATH entry and broadcasts, and reports the location", () => {
+    const { deps, disk, userPath } = windows();
+    expect(cliCommandStatus(deps)).toEqual({ state: "not-installed", location: WIN_SHIM });
+    expect(installCliCommand(deps)).toEqual({ ok: true, broadcast: true, status: { state: "installed", location: WIN_SHIM } });
+    expect(disk.ops).toEqual([`write ${WIN_SHIM} 755`, `path C:\\tools;${AVE_USER_PATH_ENTRY}`, "broadcast"]);
+    expect(disk.store.get(WIN_SHIM)).toBe(windowsCliShim(WIN_EXE, WIN_CLI));
+    expect(userPath.current()).toEqual({ value: `C:\\tools;${AVE_USER_PATH_ENTRY}`, type: "REG_EXPAND_SZ" });
+    expect(installCliCommand(deps)).toEqual({ ok: true, broadcast: false, status: { state: "installed", location: WIN_SHIM } });
+    expect(disk.ops).toHaveLength(3);
+  });
+
+  it("keeps the shim and reports not-on-path when the PATH write fails", () => {
+    const { deps, disk } = windows();
+    storeOf(deps).write = () => {
+      throw new Error("denied");
+    };
+    expect(installCliCommand(deps)).toEqual({ ok: false, error: "write-failed", status: { state: "not-on-path", location: WIN_SHIM } });
+    expect(disk.store.has(WIN_SHIM)).toBe(true);
+  });
+
+  it("never writes the PATH after a failed read", () => {
+    const { deps, disk } = windows();
+    storeOf(deps).read = () => {
+      throw new Error("denied");
+    };
+    expect(installCliCommand(deps)).toMatchObject({ ok: false, error: "read-failed" });
+    expect(removeCliCommand(deps)).toMatchObject({ ok: false, error: "read-failed" });
+    expect(disk.ops.filter((op) => op.startsWith("path") || op === "broadcast")).toEqual([]);
+  });
+
+  it("leaves a file it did not write in place", () => {
+    const { deps, disk } = windows({ [WIN_SHIM]: "@echo off\r\nnode other.js %*\r\n" });
+    expect(cliCommandStatus(deps)).toEqual({ state: "occupied", location: WIN_SHIM });
+    expect(installCliCommand(deps)).toEqual({ ok: false, error: "occupied", status: { state: "occupied", location: WIN_SHIM } });
+    expect(removeCliCommand(deps)).toEqual({ ok: true, broadcast: false, status: { state: "occupied", location: WIN_SHIM } });
+    expect(disk.ops).toEqual([]);
+  });
+
+  it("detects a shim that points at another executable and rewrites it on install", () => {
+    const old = windowsCliShim("D:\\Old\\Ave.exe", WIN_CLI);
+    const { deps, disk } = windows({ [WIN_SHIM]: old }, { value: AVE_USER_PATH_ENTRY, type: "REG_EXPAND_SZ" });
+    expect(cliCommandStatus(deps)).toEqual({ state: "stale", location: WIN_SHIM });
+    expect(installCliCommand(deps)).toMatchObject({ ok: true, status: { state: "installed" } });
+    expect(disk.ops).toEqual([`write ${WIN_SHIM} 755`]);
+  });
+
+  it("gives back the PATH it found, trailing separator and all, after install then remove", () => {
+    const before = { value: "C:\\tools;", type: "REG_EXPAND_SZ" } as const;
+    const { deps, userPath } = windows({}, before);
+    expect(installCliCommand(deps)).toMatchObject({ ok: true });
+    expect(removeCliCommand(deps)).toMatchObject({ ok: true });
+    expect(userPath.current()).toEqual(before);
+    const absent = windows({}, { value: null });
+    installCliCommand(absent.deps);
+    removeCliCommand(absent.deps);
+    expect(absent.userPath.current()).toEqual({ value: null });
+    expect(absent.disk.ops).toContain("path deleted");
+  });
+
+  it("removes Ave's PATH entry before its own shim and leaves the rest of the PATH alone", () => {
+    const { deps, disk, userPath } = windows({ [WIN_SHIM]: windowsCliShim(WIN_EXE, WIN_CLI) }, { value: `C:\\tools;${AVE_USER_PATH_ENTRY};%USERPROFILE%\\bin`, type: "REG_EXPAND_SZ" });
+    expect(cliCommandStatus(deps).state).toBe("installed");
+    expect(removeCliCommand(deps)).toEqual({ ok: true, broadcast: true, status: { state: "not-installed", location: WIN_SHIM } });
+    expect(disk.ops).toEqual(["path C:\\tools;%USERPROFILE%\\bin", "broadcast", `remove ${WIN_SHIM}`]);
+    expect(userPath.current()).toEqual({ value: "C:\\tools;%USERPROFILE%\\bin", type: "REG_EXPAND_SZ" });
+  });
+
+  it("reports an app path the shim cannot carry instead of failing, and writes nothing", () => {
+    const { deps, disk } = windows();
+    const odd = { ...deps, execPath: "C:\\Users\\example\\100%\\Ave\\Ave.exe" };
+    const unusable = { state: "unusable-path", location: WIN_SHIM, leftover: false };
+    expect(cliCommandStatus(odd)).toEqual(unusable);
+    expect(installCliCommand(odd)).toEqual({ ok: false, error: "unusable-path", status: unusable });
+    expect(removeCliCommand(odd)).toEqual({ ok: true, broadcast: false, status: unusable });
+    expect(disk.ops).toEqual([]);
+  });
+
+  it("still removes its own command and PATH entry when the app path became unusable", () => {
+    const { deps, disk, userPath } = windows({ [WIN_SHIM]: windowsCliShim(WIN_EXE, WIN_CLI) }, { value: `C:\\tools;${AVE_USER_PATH_ENTRY}`, type: "REG_EXPAND_SZ" });
+    const odd = { ...deps, execPath: "C:\\Users\\example\\100%\\Ave\\Ave.exe" };
+    expect(cliCommandStatus(odd)).toEqual({ state: "unusable-path", location: WIN_SHIM, leftover: true });
+    expect(removeCliCommand(odd)).toEqual({ ok: true, broadcast: true, status: { state: "unusable-path", location: WIN_SHIM, leftover: false } });
+    expect(disk.ops).toEqual(["path C:\\tools", "broadcast", `remove ${WIN_SHIM}`]);
+    expect(userPath.current()).toEqual({ value: "C:\\tools", type: "REG_EXPAND_SZ" });
+  });
+
+  it("offers removal on an unusable app path only while Ave's own PATH entry or command is there", () => {
+    const odd = (shim: Record<string, string>, value: string) => ({ ...windows(shim, { value, type: "REG_EXPAND_SZ" }).deps, execPath: "C:\\Users\\example\\100%\\Ave\\Ave.exe" });
+    expect(cliCommandStatus(odd({}, `C:\\tools;${AVE_USER_PATH_ENTRY}`))).toMatchObject({ leftover: true });
+    expect(cliCommandStatus(odd({}, "C:\\tools;%LOCALAPPDATA%\\Ave\\bin\\"))).toMatchObject({ leftover: false });
+    expect(cliCommandStatus(odd({ [WIN_SHIM]: windowsCliShim(WIN_EXE, WIN_CLI) }, "C:\\tools"))).toMatchObject({ leftover: true });
+  });
+
+  it("leaves a file it does not own when the app path is unusable", () => {
+    const { deps, disk } = windows({ [WIN_SHIM]: "@echo off\r\nnode other.js %*\r\n" });
+    const odd = { ...deps, execPath: "C:\\Users\\example\\100%\\Ave\\Ave.exe" };
+    expect(removeCliCommand(odd)).toEqual({ ok: true, broadcast: false, status: { state: "occupied", location: WIN_SHIM } });
+    expect(disk.ops).toEqual([]);
+  });
+
+  it("refuses without a store or a location", () => {
+    const { deps, disk } = windows();
+    expect(installCliCommand({ ...deps, userPath: undefined })).toMatchObject({ ok: false, error: "cli-command-unsupported" });
+    expect(installCliCommand({ ...deps, shimDir: "" })).toMatchObject({ ok: false, error: "cli-command-unsupported" });
+    expect(disk.ops).toEqual([]);
+  });
+});
+
+describe("ave command install on macOS", () => {
+  // The app's own PATH is launchd's for a Finder or Dock launch, so it says nothing about the user's terminals: no PATH probe,
+  // and the line to copy is offered with every installed state.
+  const pathLine = 'export PATH="$HOME/.local/bin:$PATH"';
+
+  it("writes an executable shim to ~/.local/bin and offers the PATH line", () => {
+    const { deps, disk } = mac();
+    expect(installCliCommand(deps)).toEqual({ ok: true, broadcast: false, status: { state: "installed", location: `${MAC_HOME_BIN}/ave`, pathLine } });
+    expect(disk.ops).toEqual([`write ${MAC_HOME_BIN}/ave 755`]);
+    expect(disk.store.get(`${MAC_HOME_BIN}/ave`)).toBe(macCliShim(MAC_EXE, MAC_CLI));
+  });
+
+  it("reports installed whatever this process's PATH is and removes only its own file", () => {
+    const saved = process.env.PATH;
+    process.env.PATH = "/usr/bin:/bin:/usr/sbin:/sbin";
+    try {
+      const { deps, disk } = mac({ [`${MAC_HOME_BIN}/ave`]: macCliShim(MAC_EXE, MAC_CLI) });
+      expect(cliCommandStatus(deps)).toEqual({ state: "installed", location: `${MAC_HOME_BIN}/ave`, pathLine });
+      expect(removeCliCommand(deps)).toEqual({ ok: true, broadcast: false, status: { state: "not-installed", location: `${MAC_HOME_BIN}/ave` } });
+      expect(disk.ops).toEqual([`remove ${MAC_HOME_BIN}/ave`]);
+    } finally {
+      process.env.PATH = saved;
+    }
+  });
+});
+
+describe("ave command install elsewhere", () => {
+  it("is unsupported on other platforms", () => {
+    const { deps, disk } = mac();
+    expect(cliCommandStatus({ ...deps, platform: "linux" })).toEqual({ state: "unsupported", location: "" });
+    expect(installCliCommand({ ...deps, platform: "linux" })).toMatchObject({ ok: false, error: "cli-command-unsupported" });
+    expect(disk.ops).toEqual([]);
+  });
+});

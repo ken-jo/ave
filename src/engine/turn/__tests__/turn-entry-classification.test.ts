@@ -366,6 +366,10 @@ const CLASSIFIED: Record<string, Classified> = {
     sites: { userKeyboardLiteral: 1 },
     classification: "side-chat hook: a claim the preload checks against the captured token",
   },
+  "ui/renderer/tabs/CliCommandRow.tsx": {
+    sites: { computedCall: 1 },
+    classification: "computed: a command install or remove action on its own API; no turn entry",
+  },
 };
 
 describe("turn entry points", () => {

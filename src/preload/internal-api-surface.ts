@@ -39,6 +39,7 @@ import { ipcUserKeyboardIntent } from "./gesture-intent.js";
 import { serializePermissionJudgeSettingsPatch, type PermissionJudgeSettings } from "../shared/permission-judge-settings.js";
 import { mcpApiSurface } from "./mcp-api-surface.js";
 import { buildTelegramConnectionApiSurface } from "./telegram-connection-api-surface.js";
+import { buildCliCommandApiSurface } from "./cli-command-api-surface.js";
 import { buildTailnetObserverApiSurface } from "./tailnet-observer-api-surface.js";
 import { buildGitMarketplaceApiSurface } from "./git-marketplace-api-surface.js";
 import { buildPluginStudioApiSurface } from "./plugin-studio-api-surface.js";
@@ -202,6 +203,7 @@ export function buildInternalApiSurface() {
   pluginStudio: buildPluginStudioApiSurface(),
   installedContent: buildInstalledContentApiSurface(),
   telegramConnection: buildTelegramConnectionApiSurface(),
+  cliCommand: buildCliCommandApiSurface(),
   documentEngine: buildDocumentEngineApiSurface(),
   onSubscriptionRuntimeStatusUpdated: (
     handler: (event: SubscriptionRuntimeStatusUpdatedEvent) => void,

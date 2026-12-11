@@ -7,6 +7,7 @@ import { Switch } from "../../../components/ui/switch.js";
 import { SettingsSection } from "../components/PageShell.js";
 import { EnvForcedNotice, useEnvForcedSettings } from "../components/EnvForcedNotice.js";
 import { getApi } from "../api-client.js";
+import { CliCommandRow } from "./CliCommandRow.js";
 import { isIpcErrorResult } from "../types.js";
 import type { AppSettings, DeepPartial } from "../types.js";
 
@@ -240,6 +241,8 @@ export function LocalApiSurfacesSection() {
           );
         })}
       </div>
+
+      <CliCommandRow />
 
       {receiverPort !== null ? (
         <p className="mt-4 text-micro text-muted-foreground" data-testid="local-api-surfaces-remote-a2a-receiver-port">

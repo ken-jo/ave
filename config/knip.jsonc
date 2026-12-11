@@ -31,6 +31,9 @@
       "entry": [
         // Standalone Node command emitted by build:main and invoked by the native launcher.
         "src/headless.ts",
+        // The app's main entry (package.json main names its built file) and the bundled `ave` command it hands off to.
+        "src/app-entry.ts",
+        "src/cli/ave-cli-main.ts",
         // Bundled by the native capture fixture and loaded by its host page.
         "test/e2e/ui/browser-capture-native/renderer.tsx",
         // Bundled separately and launched by the governed shell runtime.
@@ -55,6 +58,8 @@
         // Informational hook-matcher benchmark, run by hand (see its header).
         "scripts/bench-hook-matchers.ts",
         "scripts/smoke-live-app.mjs",
+        // Run by hand against a packaged Windows build.
+        "scripts/smoke-packaged-cli.mjs",
         // Loaded by the installer packager through build.beforePack.
         "scripts/electron-before-pack.cjs",
         // Loaded by the installer packager through build.afterSign.

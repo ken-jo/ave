@@ -4,7 +4,7 @@ import prettyStream from "pino-pretty";
 import { createAsyncLogDestination } from "./async-log-destination.js";
 import { createLogFileSink, type LogFileSink, type LogFileSinkOptions } from "./log-file-sink.js";
 import { isPackagedElectronProcess } from "../boot/dev-flags.js";
-import { execModeRequested } from "../main/exec-mode.js";
+import { execModeRequested } from "../main/exec-mode-request.js";
 
 const isPackagedElectron = isPackagedElectronProcess(process);
 const isTest = !isPackagedElectron

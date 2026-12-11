@@ -182,7 +182,7 @@ describe("main.ts — headless exec branch", () => {
 describe("logger.ts — console destination in exec mode", () => {
   it("asks the exec predicate which descriptor it may use", () => {
     expect(loggerSource).toContain(
-      'import { execModeRequested } from "../main/exec-mode.js"',
+      'import { execModeRequested } from "../main/exec-mode-request.js"',
     );
     expect(loggerSource).toContain("execModeRequested(process.argv)");
   });

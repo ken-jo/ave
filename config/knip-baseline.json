@@ -59,11 +59,6 @@
     },
     {
       "type": "exports",
-      "file": "scripts/lib/main-bundle-budget.mjs",
-      "name": "MAIN_BUNDLE_ROOT_FILES"
-    },
-    {
-      "type": "exports",
       "file": "scripts/packaged-runtime-assets.mjs",
       "name": "hostRuntimeAssetsForInstallerTarget"
     },

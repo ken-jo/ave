@@ -493,6 +493,11 @@ describe("preload contextBridge world shape lock", () => {
           "clearSessionGoal": "function",
           "clearSessionTasks": "function",
           "clearWorkBoardRun": "function",
+          "cliCommand": [
+            "install",
+            "remove",
+            "status",
+          ],
           "completeWorkBoardItem": "function",
           "confirmWorkflowTemplate": "function",
           "decideWorkJoin": "function",

@@ -72,6 +72,7 @@
       "src/data/__tests__/settings-store-shared-secret-lease.test.ts",
       "src/engine/__tests__/conversation-loop-kill-durability.test.ts",
       "src/engine/telemetry/__tests__/tracing.test.ts",
+      "src/ipc/domains/__tests__/cli-command.test.ts",
       "src/ipc/domains/__tests__/preview-document.test.ts",
       "src/main/__tests__/codex-conversation-runtime.test.ts",
       "src/main/__tests__/process-group-reaper.test.ts",
@@ -96,7 +97,9 @@
       "src/tools/__tests__/xlsx-edit-journal-open.test.ts",
       "src/tools/__tests__/xlsx-edit-skill.test.ts",
       "src/work-board/workflow/__tests__/stage-workspace-seal-crash.test.ts",
+      "test/scripts/app-entry.test.ts",
       "test/scripts/ave-home-guard-bundle.test.ts",
+      "test/scripts/cli-bundle-boundary.test.ts",
       "test/scripts/e2e-xlsx-publication-barrier.test.ts",
       "test/scripts/main-bundle-budget.test.ts",
       "test/scripts/preview-document-bundle.test.ts"
