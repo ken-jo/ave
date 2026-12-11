@@ -96,7 +96,7 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
   it.each([
     String.raw`[System.IO.StreamWriter]'C:\outside\x.txt'`,
     String.raw`[math]::Round([System.IO.StreamWriter]'C:\outside\x.txt')`,
-    String.raw`'x' -as [IO.FileInfo]`,
+    `'x' -as [IO.FileInfo]`,
     String.raw`[IO.DirectoryInfo]'C:\outside'`,
     `$t = 'System.IO.StreamWriter'; 'p' -as $t`,
     String.raw`[IO.StreamWriter]$w = 'C:\outside\x.txt'`,
