@@ -237,7 +237,8 @@ describe.skipIf(HOST_PLATFORM === "win32")("Linux document engine socket filter 
     publishShellRuntime();
     expect(isLinuxSocketFilterProven()).toBe(true);
     renameSync(runtimeRoot, `${runtimeRoot}-moved`);
-    expect(() => requireMxcContainerStartRoot()).toThrow("no longer there");
+    // Linux refuses a vanished root until Ave restarts (owner decision 2026-12-11), never creates it again.
+    expect(() => requireMxcContainerStartRoot()).toThrow("was removed while Ave ran; restart Ave");
     expect(isLinuxSocketFilterProven()).toBe(false);
   });
 
