@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { powerShellMxcCommandLine } from "../../permissions/mxc-windows.js";
 import { WIN32_POWERSHELL_UTF8_CONSOLE } from "../../shared/powershell-startup-policy.js";
 import { normalizePowerShellAstSummary, POWER_SHELL_AST_PARSER, powerShellAstParserFor } from "../powershell-ast.js";
-import { POWERSHELL_EGRESS_PROXY_PRELUDE, POWERSHELL_MODULE_PRELUDE, preparePowerShellLaunch } from "../powershell-launch.js";
+import { POWERSHELL_EGRESS_PROXY_PRELUDE, POWERSHELL_HOST_MODULE_PRELUDE, POWERSHELL_MODULE_PRELUDE, preparePowerShellLaunch } from "../powershell-launch.js";
 import { buildSafeChildEnv } from "../safe-env.js";
 
 const powerShell = join(process.env.SystemRoot ?? String.raw`C:\Windows`, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
@@ -67,7 +67,7 @@ describe("Windows PowerShell UTF-8 console prelude", () => {
 
   it("starts a host launch with the prelude once, ahead of module initialization", () => {
     const launch = onWindows(() => preparePowerShellLaunch("Get-Date", {}, undefined, { hostShell: true }));
-    expect(launch.args.at(-1)).toBe(`${WIN32_POWERSHELL_UTF8_CONSOLE}${POWERSHELL_MODULE_PRELUDE}Get-Date`);
+    expect(launch.args.at(-1)).toBe(`${WIN32_POWERSHELL_UTF8_CONSOLE}${POWERSHELL_HOST_MODULE_PRELUDE}Get-Date`);
   });
 
   it("starts a contained parser launch with the same prelude once and its input substituted", () => {

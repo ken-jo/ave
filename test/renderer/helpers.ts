@@ -208,6 +208,12 @@ export async function focusTile(tile: RenderedTile): Promise<void> {
 }
 
 // Address settings tabs by stable ids and scope away from unrelated tablists.
+/** The element a query found, or a clear failure naming what was missing. */
+export function required<T>(element: T | null, what: string): T {
+  if (element === null) throw new Error(`missing ${what}`);
+  return element;
+}
+
 export function endAnimation(element: Element): void {
   act(() => {
     element.dispatchEvent(new Event("webkitAnimationEnd", { bubbles: true }));

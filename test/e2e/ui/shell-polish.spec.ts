@@ -117,7 +117,7 @@ test('rail, recent section and bell badge hold in github light and dark, glass o
     // ── Item 3 runs once: it depends on the list, not on the scheme.
     await page.getByTestId('sidebar-project-home').click();
     const recent = page.getByTestId('sidebar-tree-header-recent');
-    await expect.soft(recent).toHaveText(/^(Recent|최근 대화)$/);
+    await expect.soft(recent).toHaveText(/^(Recent|최근 항목)$/);
     await expect.soft(page.locator('[data-testid^="sidebar-tree-header-"]')).toHaveCount(2);
     const section = (await recent.count()) === 0 ? { rows: [], more: null } : await recent.evaluate((header) => {
       const rows: string[] = [];

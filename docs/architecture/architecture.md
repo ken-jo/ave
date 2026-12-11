@@ -1029,7 +1029,8 @@ Workspace roots follow one host-owned lifecycle:
    not reattach a root after removal.
 5. Project lists are derived only from the current validated root registry.
    Session metadata cannot synthesize a removed project row. Detached and
-   intentionally unscoped sessions remain in the ungrouped Chats list; their
+   intentionally unscoped sessions are shown under the default project (the
+   sidebar's 기본 프로젝트), and the removal dialog says so; their
    stored identity is never reassigned by basename or silently rewritten to the
    default root. Clearing project metadata currently makes a detached session
    indistinguishable from a conversation that was unscoped from creation. This
@@ -1987,7 +1988,32 @@ still excludes a different caller. Release revokes only the matching
 lease, so a late cleanup cannot release a newer controller.
 
 Agent-created tabs open in the background by default and remain for human
-handoff after a turn. An explicit agent close destroys only a creator-owned tab
+handoff after a turn. `browser_tabs` `select` is how the agent shows a page.
+An agent's select of a page, its own or a user's page it may act on, records
+that page as its working tab and does not wait for the view; it never focuses,
+maximizes or replaces what the user is looking at. Later calls that name no tab
+act on the working tab, for a pane chat bound to another page and for a
+delegated child too, with the usual owner and lease checks on each call. A top-level conversation's
+select also asks the window to show the page: a chat-panel host selects the
+tab and opens its side panel if it is closed, without moving keyboard focus,
+but only while the chat it shows is that conversation. A conversation in the
+background, a chat the pane has switched away from, and a page in the main
+area (a pane chat's page included, which is already the page in that chat's
+pane) change nothing on screen: no panel opens, no pane gains focus or
+maximize, and no pane's content is replaced. A delegated child's select only
+records its working tab. Below a turn's folded work, each page its
+`browser_tab_new` or `browser_navigate` calls opened is named once; its
+control to show the page is offered only while a tab with that handle is
+still owned by the conversation and still at the address its latest browser
+call reported (a click that moved the page counts), because handles restart
+at `tab-1` on every app start. The address field and these lines show the
+address with the approval cards' `displayUrl` rules, which follow Chromium's
+url_formatter, for display only: the host is never unescaped, the username
+and password are not shown, and the path, query and fragment decode only
+unreserved ASCII and visible characters, never an invisible, reordering,
+spacing, default-ignorable or lock-emoji character, a slash lookalike, or a
+character whose NFKC form is ASCII punctuation.
+An explicit agent close destroys only a creator-owned tab
 within that authorized one-step relationship. Closing a borrowed tab
 through the tool releases its association and reports that the page was retained.
 User chrome close destroys the actual tab; window/app shutdown releases its

@@ -707,10 +707,13 @@ function ProjectRootsBrowser({
       {pendingWarning ? (
         <div
           data-testid="chat-side-panel-root-warning"
-          className="space-y-2 rounded-md border border-destructive bg-destructive/(--opacity-muted) p-2 text-dense"
+          // Only a folder with warnings is drawn as a danger; confirming a plain drop is an ordinary choice.
+          className={pendingWarning.warnings.length > 0
+            ? "space-y-2 rounded-md border border-destructive bg-destructive/(--opacity-muted) p-2 text-dense"
+            : "space-y-2 rounded-md border bg-muted/(--opacity-muted) p-2 text-dense"}
         >
           {/* A drop with no adjacency warning is still confirmed, since no dialog vouched for the path; it names that reason instead. */}
-          <div className="font-medium text-destructive">
+          <div className={pendingWarning.warnings.length > 0 ? "font-medium text-destructive" : "font-medium"}>
             {t(pendingWarning.warnings.length > 0 ? "chatPreviewRail.rootWarningTitle" : "chatPreviewRail.rootDropConfirmTitle")}
           </div>
           <div data-testid="chat-side-panel-root-warning-folder" className="[overflow-wrap:anywhere]" title={pendingWarning.path}>
@@ -729,7 +732,7 @@ function ProjectRootsBrowser({
             <Button
               type="button"
               size="sm"
-              variant="destructive"
+              variant={pendingWarning.warnings.length > 0 ? "destructive" : "default"}
               data-testid="chat-side-panel-root-warning-confirm"
               onClick={() => void confirmPendingFolder()}
             >

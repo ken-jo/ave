@@ -120,8 +120,9 @@ describe("TokenCostBadge — cost parity with shared computeCost", () => {
     expect(screen.queryByText(/^≈ \$/)).toBeNull();
     // The unknown-price state is stated in words (model-capability-catalog §6: "shown as unknown, never as $0") — the same
     // wording the breakdown uses, not a "TBD"/"미정" placeholder that reads as a price still to come.
-    expect(btn.textContent).toContain("가격 정보 없음");
-    expect(btn.textContent).not.toMatch(/TBD|미정/);
+    // Plain words for a person who does not know what a price table is: what the number counts, and that the cost is unknown.
+    expect(btn.textContent).toBe("🪙 1.0k 토큰비용 알 수 없음");
+    expect(btn.textContent).not.toMatch(/TBD|미정|가격 정보 없음/);
     // The label is longer than the placeholder was; in the action bar's flex row the chip keeps its width and one line instead
     // of wrapping.
     expect(btn.className).toMatch(/\bshrink-0\b/);
@@ -308,6 +309,6 @@ describe("TokenCostBadge \u2014 token counts come from the shared formatter", ()
     );
 
     const headline = screen.getByTestId(TEST_IDS.tokenCostBadge).querySelector("span");
-    expect(headline?.textContent?.trim()).toBe(`\u{1FA99} ${rendered}`);
+    expect(headline?.textContent?.trim()).toBe(`\u{1FA99} ${rendered} 토큰`);
   });
 });

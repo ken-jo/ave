@@ -3,7 +3,7 @@ import { createPowerShellParserResponse, MAX_POWERSHELL_PARSER_RESPONSE_BYTES } 
 
 describe("internal shell parser response", () => {
   it("retains JSON larger than the display preview in independent chunks", () => {
-    const source = JSON.stringify({ commands: Array.from({ length: 100 }, () => ({ name: "Write-Output", text: "Write-Output a", arguments: [{ kind: "literal", text: "Write-Output", value: "Write-Output" }, { kind: "literal", text: "a", value: "a" }] })), errors: [], redirections: [], unsupported: [] });
+    const source = JSON.stringify({ commands: Array.from({ length: 100 }, () => ({ name: "Write-Output", text: "Write-Output a", arguments: [{ kind: "literal", text: "Write-Output", value: "Write-Output" }, { kind: "literal", text: "a", value: "a" }] })), errors: [], redirections: [], unsupported: [], members: [] });
     expect(source.length).toBeGreaterThan(12_000);
     const response = createPowerShellParserResponse();
     const bytes = Buffer.from(source);

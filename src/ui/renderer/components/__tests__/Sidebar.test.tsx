@@ -2686,7 +2686,7 @@ describe("Sidebar project tree (cases 05, 18, 19, 20)", () => {
     }
   });
 
-  it("interleaves conversations and terminals by recency under one 최근 대화 caption, pinned under their own", () => {
+  it("interleaves conversations and terminals by recency under one 최근 항목 caption, pinned under their own", () => {
     const surfaceAt = Date.now();
     const { container, getByTestId, restore } = renderSidebar({
       ...inProject(DEFAULT_PROJECT),
@@ -2705,7 +2705,10 @@ describe("Sidebar project tree (cases 05, 18, 19, 20)", () => {
       const pinned = getByTestId("sidebar-tree-header-pinned");
       const recent = getByTestId("sidebar-tree-header-recent");
       expect(pinned.textContent).toBe("고정됨");
-      expect(recent.textContent).toBe("최근 대화");
+      // The section holds conversations, pages and terminals, so it is not called 최근 대화; a page or terminal row names its
+      // kind where a conversation row shows its age.
+      expect(recent.textContent).toBe("최근 항목");
+      expect(getByTestId("sidebar-surface-kind-terminal:0000000b-1").textContent).toBe("터미널");
       // Age no longer splits the list: nine days ago sits in the same section as a minute ago.
       expect(container.querySelectorAll('[data-testid^="sidebar-tree-header-"]')).toHaveLength(2);
       // A caption on the card, not a band: no fill of its own and nothing that pins it over the rows.

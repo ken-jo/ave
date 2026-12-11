@@ -1055,6 +1055,9 @@ describe("ChatSidePanel", () => {
     expect(screen.getByTestId("chat-side-panel-root-warning").textContent).toContain(t("chatPreviewRail.rootDropConfirmTitle"));
     expect(screen.getByTestId("chat-side-panel-root-warning").textContent).not.toContain(t("chatPreviewRail.rootWarningTitle"));
     expect(screen.getByTestId("chat-side-panel-root-drop-reason").textContent).toBe(t("chatPreviewRail.rootDropConfirmReason"));
+    // Adding a folder the user dropped is an ordinary choice: no danger red on the box or its confirm button.
+    expect(screen.getByTestId("chat-side-panel-root-warning").className).not.toContain("destructive");
+    expect(screen.getByTestId("chat-side-panel-root-warning-confirm").className).not.toContain("destructive");
     const projectAdded = vi.fn();
     onTestFinished(registerProjectAdded(projectAdded));
     // Confirming echoes the token and refreshes the app's project list, the one route the sidebar add uses too, and the

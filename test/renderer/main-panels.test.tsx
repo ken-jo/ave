@@ -2,6 +2,7 @@
 import "./setup.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, waitFor } from "@testing-library/react";
+import { showBrowserTab } from "../../src/ui/renderer/preview/agent-browser-bridge.js";
 import { renderApp } from "./render-app.js";
 import { clickSidebarNavRow, deferred, emitAgentTabNew, splitIntoTwoTiles, submitChatMessage, openWindowNotice } from "./helpers.js";
 import * as mainSurfaceStore from "../../src/ui/renderer/preview/main-surfaces.js";
@@ -125,6 +126,46 @@ describe("main-area terminal and web panels", () => {
     await act(async () => browser.browserTabs.emitBrowserTabOp({ requestId: "select-main-page", op: "select", tabId: page }));
     expect(shownSurfaces(container)[0]!.tabId).toBe(page);
     expect(browser.setActiveSurface).toHaveBeenLastCalledWith({ kind: "browser", tabId: page });
+  });
+
+  it("never changes the main area for an agent's show, while the user's 페이지 보기 still opens the page", async () => {
+    // An agent may pick a user's main-area page as its working tab; that must not focus its pane or put it in the focused one.
+    const { container, api } = await renderApp({ hasApiKey: true, browserTabs: true });
+    const browser = api as unknown as { browserTabs: { emitBrowserTabOp: (request: unknown) => void } };
+    await clickSidebarNavRow("features", "sidebar-web");
+    const page = shownSurfaces(container)[0]?.tabId;
+    if (!page) throw new Error("missing main-area page");
+    await clickSidebarNavRow("features", "sidebar-terminal");
+    const terminal = shownSurfaces(container)[0]?.tabId;
+    if (!terminal) throw new Error("missing terminal");
+    expect(terminal).not.toBe(page);
+    await act(async () => browser.browserTabs.emitBrowserTabOp({ requestId: "agent-show", op: "show", tabId: page, sessionId: MOCK_DEFAULT_SESSION_ID }));
+    expect(shownSurfaces(container).map((surface) => surface.tabId)).toEqual([terminal]);
+    await act(async () => { showBrowserTab(page); });
+    expect(shownSurfaces(container)[0]?.tabId).toBe(page);
+  });
+
+  it("shows a background agent page in the closed side panel when the agent selects it", async () => {
+    const { container, api } = await renderApp({ hasApiKey: true, browserTabs: true });
+    const browser = api as unknown as { browserTabs: { emitBrowserTabOp: (request: unknown) => void } };
+    await emitAgentTabNew(container, api, { requestId: "background-page", url: "about:blank" });
+    const page = await waitFor(() => {
+      const tabId = document.querySelector('[data-testid="chat-side-panel-browser-tab-host"]')?.getAttribute("data-tab-id");
+      if (!tabId) throw new Error("missing agent page");
+      return tabId;
+    });
+    const panel = () => container.querySelector('[data-testid="chat-side-panel-motion"]');
+    // Opened in the background: the panel stays as the user left it.
+    expect(panel()?.getAttribute("aria-hidden")).not.toBe("false");
+    // Another conversation's show (a chat running in the background, or the one this pane showed before switching) changes
+    // nothing here: the panel stays closed.
+    await act(async () => browser.browserTabs.emitBrowserTabOp({ requestId: "other-show", op: "show", tabId: page, sessionId: "another-conversation" }));
+    await act(async () => { await Promise.resolve(); });
+    expect(panel()?.getAttribute("aria-hidden")).not.toBe("false");
+    // browser_tabs({ select }) by this chat's own conversation is the agent showing the page because the user asked to see it.
+    await act(async () => browser.browserTabs.emitBrowserTabOp({ requestId: "show-page", op: "show", tabId: page, sessionId: MOCK_DEFAULT_SESSION_ID }));
+    await waitFor(() => expect(panel()?.getAttribute("aria-hidden")).toBe("false"));
+    expect(getActiveSurface()?.tabId).toBe(page);
   });
 
   it("clears the active report when the agent closes the last side page", async () => {

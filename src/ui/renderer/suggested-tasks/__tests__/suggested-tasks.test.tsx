@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { t } from "../../../../i18n/runtime.js";
 import { getLocale } from "../../../../i18n/runtime.js";
+import { translate } from "../../../../i18n/translate.js";
 import {
   mergeSuggestedTasksProviders,
   staticSuggestedTasksProvider,
@@ -27,6 +28,15 @@ describe("staticSuggestedTasksProvider", () => {
       expect(x.source).toBe("static");
       expect(x.title).not.toMatch(/^suggestedTasks\./);
       expect(x.prompt).not.toMatch(/^suggestedTasks\./);
+    }
+  });
+
+  it("offers starters any project folder can use, not only a code repository", async () => {
+    // The static set is shown before anything is known about the folder, and most folders are not code: no starter may
+    // depend on git, a test suite or source comments.
+    for (const locale of ["ko", "en"] as const) {
+      const tasks = await staticSuggestedTasksProvider.list({ ...request(), locale, t: (key, vars) => translate(locale, key, vars) });
+      for (const x of tasks) expect(`${x.title} ${x.prompt}`).not.toMatch(/git|테스트|\btests?\b|TODO|FIXME|코드|\bcode\b/i);
     }
   });
 });

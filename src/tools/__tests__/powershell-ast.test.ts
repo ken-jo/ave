@@ -8,7 +8,7 @@ import { findPowerShellAstPathViolation, validatePowerShellAst } from "../shell-
 import { powerShellLiteral as literal } from "../../__tests__/support/powershell-ast.js";
 
 const command = (name: string, args: PowerShellArgument[] = []): PowerShellAstSummary => ({
-  errors: [], unsupported: [], redirections: [], commands: [{ name, text: name, arguments: [literal(name), ...args] }],
+  errors: [], unsupported: [], members: [], redirections: [], commands: [{ name, text: name, arguments: [literal(name), ...args] }],
 });
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { force: true, recursive: true }); });
@@ -114,6 +114,8 @@ describe("native PowerShell AST facts", () => {
     {}, { errors: [], commands: [] },
     { ...command("Get-Content"), commands: [{ name: "Get-Content", text: "Get-Content", arguments: [{ kind: "literal", text: "x" }] }] },
     { ...command("Get-Content"), redirections: [null] },
+    { ...command("Get-Content"), members: [{ type: 1, member: "Round" }] },
+    { ...command("Get-Content"), members: {} },
     { ...command("Get-Content"), commands: [{ name: "Get-Content", text: "Get-Content", arguments: [{ kind: "parameter", text: "-Path", name: "Path", argument: { kind: "parameter", text: "-x", name: "x" } }] }] },
     { ...command("Get-Content"), commands: [{ name: "Get-Content", text: "Get-Content", arguments: [{ kind: "literal", text: "x", value: "x", start: 3 }] }] },
     { ...command("Get-Content"), commands: [{ name: "Get-Content", text: "Get-Content", arguments: [{ kind: "literal", text: "x", value: "x", start: 4, end: 3 }] }] },

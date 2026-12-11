@@ -2,7 +2,9 @@ import type { CommandRoute } from "../shared/agent-observation.js";
 import { observeRefusedShellCommand } from "./agent-terminal-observation.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { commitTerminalRow, type TerminalDenialLifecycle, type TerminalDenyKind } from "./invocation-ledger.js";
-import { isDirectRuleAsk, isProjectFileEdit } from "../permissions/decision-pipeline.js";
+import { isDirectRuleAsk, isProjectFileEdit, permissionFloorCode } from "../permissions/decision-pipeline.js";
+import { approvalCardRuleVerdict, classifyApprovalRuleVerdict } from "./pipeline/approval-memory-skip.js";
+import { resolveOwnerPluginSandboxRoot } from "../plugins/plugin-storage-layout.js";
 import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
 import { bindPendingAnswerRequest, openPendingAnswerCard, personAnswerStands, saveStandingAnswerRule, spendStandingAnswer, toolUseAction, type StandingAnswer, type StandingAnswerUse } from "../permissions/pending-answer-policy.js";
 import { agentBrowserScopeOf, browserApprovalCardFacts, userOwnedBrowserScopeOf } from "./browser-tools.js";
@@ -90,7 +92,7 @@ import {
   refreshApprovalPersistence,
 } from "../permissions/approval-persistence-guard.js";
 import { isRationaleEligible, RationaleHumanApprovalDeniedError } from "./pipeline/rationale-control.js";
-import { admitApprovalAnswer, answeredApprovalProvenance, approvalReasonFields, approvalTargetFor, HOST_PROVENANCE, isAnsweredApprovalDenial, isHostApprovalCancelledDecision, provenanceTrustOrigin, RULE_PROVENANCE, type ApprovalDecision, type DecisionProvenance } from "../permissions/approval-gate.js";
+import { admitApprovalAnswer, answeredApprovalProvenance, approvalReasonFields, approvalTargetFor, approvalTargetAbsence, HOST_PROVENANCE, isAnsweredApprovalDenial, isHostApprovalCancelledDecision, provenanceTrustOrigin, RULE_PROVENANCE, type ApprovalDecision, type DecisionProvenance } from "../permissions/approval-gate.js";
 import { answeredPermission, approvalFailureOutcome as getApprovalFailureOutcome, hostRefusalOfApproval, hostShutdownDenial, isSelectedRefusal, refusal, userAbortRefusal } from "./pipeline/approval-outcome.js";
 import {
   buildPermissionEvaluationContext,
@@ -1987,8 +1989,22 @@ async function runToolInvocationAttempt(
         };
         const denyCardGrant = (reason?: string) => denyDirectoryGrant(directorySignal, reason ?? (!cwdCurrent()
           ? "The shell working directory changed or could not be verified. Request authorization again." : undefined));
+        // The folder card shows the same rule-classifier grade as the tool card; with no grade the dock would fall back to "every shell is HIGH".
+        const ownerPluginSandboxRoot = tool.pluginId ? resolveOwnerPluginSandboxRoot(tool.pluginId) : undefined;
+        const directoryRuleVerdict = dirLayerResult.reviewer?.verdict === undefined && !isDirectRuleAsk(dirLayerResult.reasonCode) && !dirLayerResult.pipelineRequest?.userOwnedSurface
+          ? approvalCardRuleVerdict(classifyApprovalRuleVerdict({
+              toolName: toolUse.name, source: source as ToolSource, category: invocationCategory,
+              pathFields: tool.pathFields ?? [], finalInput, approvalCacheKey, executionCwd,
+              allowedDirectories: invocationAllowedScope.directories,
+              sensitivePathsAdjacent: requestSensitivePathPattern ? [requestSensitivePathPattern] : [],
+              context: invocationPermissionContext,
+              sandboxAttestation: { ...(ownerPluginSandboxRoot ? { ownerPluginSandboxRoot } : {}) },
+              mcpServerId: tool.mcpServerId, workerId: tool.workerId, pluginId: tool.pluginId, hostShellExecutionPlan,
+            }).verdict, dirLayerResult.forceModal === true, permissionFloorCode(dirLayerResult.reasonCode))
+          : undefined;
         const approvalRequest = {
           ...(commandRoute === undefined ? {} : { commandRoute }),
+          ...(directoryRuleVerdict === undefined ? {} : { ruleVerdict: directoryRuleVerdict }),
           id: directoryRequestId,
           invocationToolUseId: toolUse.id,
           ...(behavior === undefined ? {} : { onSettled: (answer: ApprovalDecision) => {
@@ -2022,6 +2038,7 @@ async function runToolInvocationAttempt(
           ...(source === "plugin" && tool.pluginId ? { sourcePluginId: tool.pluginId } : {}),
           createdAt: Date.now(),
           target: approvalTargetFor(outOfAllowedTarget.filePath, outOfAllowedTarget.realPath),
+          ...approvalTargetAbsence(toolUse.name, source, { filePath: outOfAllowedTarget.filePath }, executionCwd),
           ...approvalReasonFields(dirLayerResult, { fileTarget: invocationCategory !== "shell", folderCard: true }),
           ownerUnattended: invocationPermissionContext.ownerUnattended,
           ...(dirLayerResult.forceModal === true ? { forceExplicit: true as const } : {}),

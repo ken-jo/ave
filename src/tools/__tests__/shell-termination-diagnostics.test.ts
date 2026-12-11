@@ -131,7 +131,7 @@ it.runIf(HOST_PLATFORM === "linux" || HOST_PLATFORM === "darwin").each([
     if (args?.some((arg) => arg.endsWith(POWER_SHELL_AST_PARSER))) {
       const parser = childProcess();
       queueMicrotask(() => {
-        parser.stdout.end(JSON.stringify({ errors: [], commands: [], redirections: [], unsupported: [] }));
+        parser.stdout.end(JSON.stringify({ errors: [], commands: [], redirections: [], unsupported: [], members: [] }));
         close(parser, 0, null);
       });
       return parser;
@@ -171,7 +171,7 @@ describe("plain shell completion", () => {
         if (args?.some((arg) => arg.endsWith(POWER_SHELL_AST_PARSER))) {
           const parser = childProcess();
           queueMicrotask(() => {
-            parser.stdout.write(JSON.stringify({ errors: [], commands: [], redirections: [], unsupported: [] }));
+            parser.stdout.write(JSON.stringify({ errors: [], commands: [], redirections: [], unsupported: [], members: [] }));
             close(parser, 0, null);
           });
           return parser;
@@ -319,7 +319,7 @@ describe.each(["darwin", "linux"] as const)("%s container shell completion", (pl
       if (!args?.some((arg) => arg.endsWith(POWER_SHELL_AST_PARSER))) throw new Error("only the AST parser runs on the host");
       const parser = childProcess();
       queueMicrotask(() => {
-        parser.stdout.write(JSON.stringify({ errors: [], commands: [], redirections: [], unsupported: [] }));
+        parser.stdout.write(JSON.stringify({ errors: [], commands: [], redirections: [], unsupported: [], members: [] }));
         close(parser, 0, null);
       });
       return parser;
@@ -517,7 +517,7 @@ describe.runIf(HOST_PLATFORM !== "win32").each(["darwin", "linux"] as const)("%s
       if (!args?.some((arg) => arg.endsWith(POWER_SHELL_AST_PARSER))) throw new Error("only the AST parser runs on the host");
       const parser = childProcess();
       queueMicrotask(() => {
-        parser.stdout.write(JSON.stringify({ errors: [], commands: [], redirections: [], unsupported: [] }));
+        parser.stdout.write(JSON.stringify({ errors: [], commands: [], redirections: [], unsupported: [], members: [] }));
         close(parser, 0, null);
       });
       return parser;

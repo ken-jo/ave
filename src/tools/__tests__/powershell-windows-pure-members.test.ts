@@ -1,0 +1,257 @@
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdtempSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { configureHostResources } from "../../main/host-resources.js";
+import { normalizePowerShellAstSummary, POWER_SHELL_AST_PARSER } from "../powershell-ast.js";
+import { POWERSHELL_MODULE_PRELUDE, preparePowerShellLaunch } from "../powershell-launch.js";
+import { buildSafeChildEnv } from "../safe-env.js";
+import { findPowerShellAstPathViolation, validatePowerShellAst } from "../shell-tools.js";
+
+const powerShell = join(process.env.SystemRoot ?? String.raw`C:\Windows`, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+const utf8Console = "[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false); [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false);\n";
+
+function parse(command: string) {
+  const launch = preparePowerShellLaunch(utf8Console + POWER_SHELL_AST_PARSER, buildSafeChildEnv(), undefined, { hostShell: true });
+  try {
+    const result = spawnSync(powerShell, launch.args, { env: launch.env, input: Buffer.from(command, "utf8"), windowsHide: true, timeout: 60_000 });
+    expect(result.status, result.stderr.toString("utf8")).toBe(0);
+    return normalizePowerShellAstSummary(JSON.parse(result.stdout.toString("utf8")));
+  } finally {
+    launch.cleanup();
+  }
+}
+
+describe.runIf(process.platform === "win32")("Windows PowerShell pure members and pipeline cmdlets", () => {
+  const project = process.platform === "win32" ? realpathSync(mkdtempSync(join(tmpdir(), "ave-ps-pure-"))) : "";
+  beforeAll(() => configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false }));
+  afterAll(() => cleanupTmpDir(project));
+  const violation = (command: string) => {
+    const ast = parse(command);
+    return validatePowerShellAst(ast) ?? findPowerShellAstPathViolation(ast, project, project, [], true, command);
+  };
+
+  it.each([
+    `Get-PSDrive C | Select-Object Name, @{n='FreeGB';e={[math]::Round($_.Free/1GB,1)}}`,
+    `Get-CimInstance Win32_LogicalDisk | Select-Object DeviceID, @{n='FreeGB';e={[System.Math]::Round($_.FreeSpace/1GB,1)}}`,
+    `Import-Csv -LiteralPath 'sales.csv' | Group-Object dept | ForEach-Object { [pscustomobject]@{ dept = $_.Name; total = ($_.Group | Measure-Object amount -Sum).Sum } }`,
+    `Import-Csv -LiteralPath '매출.csv' | Group-Object 부서 | ForEach-Object { [pscustomobject]@{ 부서 = $_.Name; 합계 = ($_.Group | Measure-Object 금액 -Sum).Sum } }`,
+    String.raw`Import-Csv .\sales.csv | Where-Object { $_.amount -gt 10 } | Sort-Object { [double]$_.amount } -Descending | % -Process { [string]::Join(',', $_.dept, [Math]::Floor($_.amount)) }`,
+    `[timespan]::FromSeconds(90).TotalMinutes; [datetime]::Parse('2026-01-02').Year`,
+  ])("admits %s", (command) => {
+    expect(violation(command)).toBeNull();
+  });
+
+  it.each([
+    `[IO.File]::WriteAllText('x.txt', 'a')`,
+    `[Diagnostics.Process]::Start('notepad.exe')`,
+    `[Environment]::SetEnvironmentVariable('A', '1', 'User')`,
+  ])("refuses the member call %s as an unsupported execution state", (command) => {
+    expect(validatePowerShellAst(parse(command))).toBe("unsupported PowerShell execution state: InvokeMemberExpressionAst");
+  });
+
+  it.each([
+    `[IO.File]::WriteAllText('x.txt', 'a')`,
+    `[Diagnostics.Process]::Start('notepad.exe')`,
+    `[Environment]::SetEnvironmentVariable('A', '1', 'User')`,
+    `Add-Type -TypeDefinition 'public static class Math { public static int Round(double x) { return 0; } }'; [Math]::Round(1.5)`,
+    String.raw`Microsoft.PowerShell.Utility\Add-Type -Path .\m.dll; [System.Math]::Round(1.5)`,
+    String.raw`ipmo .\m.dll; [Math]::Round(1.5)`,
+    String.raw`Get-ChildItem | sort -o C:\outside\out.txt`,
+    `[math].Assembly.GetType('System.IO.File')`,
+    `[type]::GetType('System.IO.File')`,
+    `[string]::Format('{0}', 1)`,
+    `$t = [math]; $t::Round(1.5)`,
+    `[math]::('Ro' + 'und')(1.5)`,
+    `[NoSuchType]::Round(1.5)`,
+    `'abc'.Replace('a', 'b')`,
+    `Get-ChildItem | ForEach-Object Delete`,
+    `Get-ChildItem | ForEach-Object -MemberName Delete`,
+    `Get-ChildItem | ForEach-Object { $_.IsReadOnly = $true }`,
+    `Get-ChildItem | Where-Object { $_.Delete() }`,
+    `Get-ChildItem | Sort-Object { $_.Refresh() }`,
+    `Get-ChildItem | ForEach-Object { $_.Delete.Invoke() }`,
+    `Get-ChildItem | ForEach-Object { & $_.FullName }`,
+    `using namespace System.IO; [Math]::Round(1.5)`,
+    `class Math { static [int] Round([double] $x) { return 0 } }; [Math]::Round(1.5)`,
+    String.raw`Import-Csv -LiteralPath 'C:\outside\x.csv'`,
+    String.raw`Import-Csv -Unknown 'C:\outside\x.csv'`,
+    `Import-Csv sales.csv ',' extra`,
+    `Get-ChildItem | Where-Object { Remove-Item $_ }`,
+  ])("still refuses %s", (command) => {
+    expect(violation(command)).not.toBeNull();
+  });
+
+  it.each([
+    `[int]'5' + ('6' -as [int]) + [double]'1.5'`,
+    `$v = [ordered]@{ a = [timespan]'00:01:00'; b = [regex]'a+'; c = [version]'1.2' }; [void]($v.Count -is [int])`,
+    `Get-ChildItem | Where-Object { $_ -is [IO.FileInfo] -and $_ -isnot [IO.DirectoryInfo] }`,
+    `[int[]]@(1, 2) | ForEach-Object { [pscustomobject]@{ n = [string]$_; d = [datetime]'2026-01-02' } }`,
+  ])("admits the value cast in %s", (command) => {
+    expect(violation(command)).toBeNull();
+  });
+
+  it.each([
+    String.raw`[System.IO.StreamWriter]'C:\outside\x.txt'`,
+    String.raw`[math]::Round([System.IO.StreamWriter]'C:\outside\x.txt')`,
+    `'x' -as [IO.FileInfo]`,
+    String.raw`[IO.DirectoryInfo]'C:\outside'`,
+    `$t = 'System.IO.StreamWriter'; 'p' -as $t`,
+    String.raw`[IO.StreamWriter]$w = 'C:\outside\x.txt'`,
+    `'x' -is $t`,
+    `'x' -is [NoSuchType]`,
+    `[NoSuchType]'x'`,
+  ])("refuses the conversion %s as an unsupported execution state", (command) => {
+    expect(validatePowerShellAst(parse(command))).toMatch(/^unsupported PowerShell execution state: (?:TypeConstraintAst|BinaryExpressionAst)$/u);
+  });
+
+  it.each([
+    `Get-Content list.txt | Remove-Item`,
+    `Import-Csv paths.csv | Remove-Item`,
+    `$x | Set-Content`,
+    `Get-ChildItem | Clear-Content`,
+    `Get-Content list.txt | Remove-Item -ErrorAction SilentlyContinue`,
+    `Get-Content list.txt | Remove-Item -ErrorAction:SilentlyContinue`,
+    `Get-Content list.txt | Remove-Item -Confirm:$false`,
+    `Get-Content list.txt | Remove-Item -Force:$true`,
+    `Get-Content list.txt | Rename-Item -NewName x`,
+    `Get-Content list.txt | Move-Item -Destination .\\in`,
+    `Get-Content list.txt | Copy-Item -Destination .\\in`,
+    `Get-Content list.txt | Set-ItemProperty -Name IsReadOnly -Value $true`,
+    `Get-Content list.txt | Clear-Item`,
+    `Get-Content list.txt | Remove-ItemProperty -Name x`,
+    `Get-Content list.txt | Out-File -Encoding utf8`,
+  ])("refuses the pipeline-bound write %s", (command) => {
+    expect(violation(command)).toMatchObject({ kind: "dynamic-path", reason: "PowerShell pipeline path is unresolved" });
+  });
+
+  it.each([
+    `Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = 'notepad.exe' }`,
+    `New-CimInstance -ClassName Win32_Environment -Property @{ Name = 'A' }`,
+    `Get-CimInstance Win32_Environment | Set-CimInstance -Property @{ VariableValue = '1' }`,
+    `Get-CimInstance Win32_Environment | Remove-CimInstance`,
+    `ncim Win32_Environment`,
+    `rcim -InputObject $x`,
+    `New-CimSession -ComputerName host1`,
+    `New-CimSessionOption -Protocol Dcom`,
+    `Register-CimIndicationEvent -ClassName Win32_ProcessStartTrace`,
+    `Export-BinaryMiLog -Path x.log`,
+    `Import-BinaryMiLog -Path x.log`,
+    `Get-CimAssociatedInstance -InputObject $x`,
+    `Get-CimInstance Win32_OperatingSystem -ComputerName host1`,
+    `Get-CimInstance Win32_OperatingSystem -CimSession $s`,
+    `gcim Win32_OperatingSystem -cn host1`,
+    `Get-CimClass Win32_Process -Comp host1`,
+    `Get-CimInstance @p`,
+    `CimCmdlets\\Invoke-CimMethod -ClassName Win32_Process -MethodName Create`,
+    `gwmi Win32_OperatingSystem`,
+    `Get-WmiObject Win32_OperatingSystem -ComputerName host1`,
+    `Invoke-WmiMethod -Class Win32_Process -Name Create -ArgumentList notepad.exe`,
+    `Set-WmiInstance -Class Win32_Environment -Arguments @{ Name = 'A' }`,
+    `Remove-WmiObject -Class Win32_Environment`,
+    `Register-WmiEvent -Class Win32_ProcessStartTrace`,
+  ])("refuses the CIM or WMI command %s", (command) => {
+    expect(validatePowerShellAst(parse(command))).toMatch(/^(?:CIM|WMI) command invocation is not allowed$|^remote CIM access is not allowed$/u);
+  });
+
+  it.each([
+    `Get-CimInstance Win32_OperatingSystem -ServerName srv`,
+    `Get-CimClass Win32_Process -Serv srv`,
+    String.raw`Get-CimInstance Win32_OperatingSystem -Namespace \\srv\root\cimv2`,
+    `Get-CimInstance Win32_OperatingSystem -Namespace //srv/root/cimv2`,
+    `Get-CimInstance Win32_OperatingSystem -Namespace $ns`,
+    `Get-CimInstance -ClassName $class`,
+    String.raw`Get-CimInstance CIM_DataFile -Filter "Name='C:\\outside\\x.txt'"`,
+    `Get-CimInstance -Query 'SELECT * FROM Win32_Directory'`,
+    String.raw`Get-CimClass Win32_OperatingSystem '\\srv\root\cimv2'`,
+    `Get-CimClass Win32_OperatingSystem '//srv/root/cimv2'`,
+    `gcls Win32_OperatingSystem //srv/root/cimv2`,
+    `Get-CimClass Win32_OperatingSystem root/cimv2`,
+    `Get-CimInstance Win32_OperatingSystem -Namespace root/cimv2 -Namespace root/default`,
+    `Get-CimInstance -Namespace:root/cimv2 -Nam root/default Win32_OperatingSystem`,
+    `Get-CimInstance -Query "ASSOCIATORS OF {Win32_LogicalDisk.DeviceID='C:'}"`,
+    `Get-CimInstance -Query "references of {Win32_LogicalDisk.DeviceID='C:'}"`,
+    `Get-CimInstance CIM_ProcessExecutable`,
+    `Get-CimInstance Win32_ShareToDirectory`,
+    String.raw`Get-CimInstance -ClassName '\\srv\x'`,
+    `Get-CimInstance Win32_OperatingSystem -ResourceUri http://srv/x`,
+    `Get-CimInstance Win32_OperatingSystem -OutVariable PSDefaultParameterValues`,
+    `$PSDefaultParameterValues['Get-CimInstance:ComputerName'] = 'srv'; Get-CimInstance Win32_OperatingSystem`,
+    `$PSDefaultParameterValues = @{ 'Get-CimInstance:CimSession' = $s }; Get-CimInstance Win32_OperatingSystem`,
+    String.raw`$PSDefaultParameterValues = @{ 'Copy-Item:Destination' = 'C:\outside\x' }; Copy-Item .\a.txt`,
+    String.raw`$global:PSDefaultParameterValues.Add('Move-Item:Destination', 'C:\outside'); Move-Item .\a.txt`,
+    `$script:PSDefaultParameterValues = @{}`,
+    `\${PSDefaultParameterValues}`,
+    String.raw`$x = $PSDefaultParameterValues; $x['Copy-Item:Destination'] = 'C:\outside'`,
+    `Set-Variable -Name PSDefaultParameterValues -Value @{}`,
+    `New-Variable PSDefaultParameterValues @{} -Force`,
+    `Get-Variable PSDefaultParameterValues -ValueOnly`,
+    `sv PSDefaultParameterValues @{}`,
+    `Set-Variable -Name ('PSDefault' + 'ParameterValues') -Value @{}`,
+    `Get-Variable | Where-Object Name -Like 'PSD*'`,
+    `Get-Variable PSD*`,
+    String.raw`Get-Item variable:\PSDefaultParameterValues`,
+    "Get-ChildItem variable:\\",
+    `dir variable:`,
+    `$PSModuleAutoLoadingPreference = 'All'`,
+    `Set-Variable PSModuleAutoLoadingPreference All`,
+    `$ExecutionContext.SessionState.LanguageMode`,
+  ])("refuses the remote CIM read or binding change %s", (command) => {
+    expect(violation(command)).not.toBeNull();
+  });
+
+  it.each([
+    `Get-CimInstance -Query 'SELECT * FROM Win32_LogicalDisk'`,
+    `Get-CimInstance Win32_OperatingSystem -Namespace root/cimv2 -Property Caption`,
+    `Set-Variable -Name count -Value 3; Get-Variable count -ValueOnly`,
+    `$ErrorActionPreference = 'Stop'; Write-Output ok`,
+    `Get-Content a.txt | Out-File -FilePath out.txt -Encoding utf8`,
+  ])("admits %s", (command) => {
+    expect(violation(command)).toBeNull();
+  });
+
+  it.each([
+    `Get-CimInstance Win32_LogicalDisk | Select-Object DeviceID, FreeSpace`,
+    `gcim -ClassName Win32_OperatingSystem -Filter "Caption like '%Windows%'"`,
+    `Get-CimClass Win32_Process -Namespace root/cimv2`,
+    `Get-CimClass Win32_LogicalDisk`,
+    `Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='C:'"`,
+    `Get-CimInstance -ClassName Win32_LogicalDisk -KeyOnly -ErrorAction Stop`,
+  ])("admits the local CIM read %s", (command) => {
+    expect(violation(command)).toBeNull();
+  });
+
+  it("loads CimCmdlets on the host route only, so drive Free and Used are filled", () => {
+    const run = (hostShell: boolean) => {
+      const launch = preparePowerShellLaunch("[string]((Get-PSDrive C).Free -gt 0)", buildSafeChildEnv(), undefined, { hostShell });
+      try {
+        return spawnSync(powerShell, launch.args, { env: launch.env, windowsHide: true, timeout: 60_000 }).stdout.toString("utf8").trim();
+      } finally {
+        launch.cleanup();
+      }
+    };
+    expect(run(true)).toBe("True");
+    expect(createHash("sha256").update(POWERSHELL_MODULE_PRELUDE).digest("hex")).toBe("3a4175f1c823b3d472f01f37ca6e6509adeb3f7b1a9c1daf219381f1addd18d0");
+    const contained = preparePowerShellLaunch("", buildSafeChildEnv(), undefined, { hostShell: false });
+    try {
+      expect(contained.args.at(-1)?.startsWith(POWERSHELL_MODULE_PRELUDE)).toBe(true);
+      expect(contained.args.join(" ")).not.toContain("CimCmdlets");
+    } finally {
+      contained.cleanup();
+    }
+  });
+
+  it.each([
+    `Get-Content list.txt | Set-Content -Path out.txt`,
+    `Get-Content list.txt | Set-Content -Path:out.txt -ErrorAction SilentlyContinue`,
+    String.raw`Remove-Item -Force -ErrorAction SilentlyContinue .\old.txt`,
+    String.raw`Clear-Item .\old.txt`,
+    String.raw`Remove-Item .\old.txt`,
+  ])("admits the write with an explicit path %s", (command) => {
+    expect(violation(command)).toBeNull();
+  });
+});

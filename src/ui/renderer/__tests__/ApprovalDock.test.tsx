@@ -1188,9 +1188,28 @@ describe("ApprovalDock", () => {
     await waitFor(() => {
       const row = document.body.querySelector('[data-testid="tool-approval-sandbox"]');
       expect(row).toBeTruthy();
-      // Round-5 UX MAJOR; plain Korean copy; raw English `reason` field no longer leaks into UI. "OS 격리 없음" is the canonical weak-sandbox message.
+      // Round-5 UX MAJOR; plain Korean copy; raw English `reason` field no longer leaks into UI. toolApprovalDialog.sandboxNone is the canonical weak-sandbox message.
       expect(row!.textContent).toContain("⚠");
-      expect(row!.textContent).toContain("OS 격리 없음");
+      expect(row!.textContent).toContain("격리되지 않고 내 계정 권한으로");
+    });
+  });
+
+  // "Runs directly with your account" is true only for a local host process with no isolation; an assumed capability or an
+  // MCP server (which may run elsewhere) gets wording that claims no more than the card knows.
+  it.each([
+    ["an assumed capability", { source: "builtin" as const, sandboxCapability: { kind: "os-sandbox" as const, confidence: "assumed" as const, platform: "darwin" as const, reason: "x" } }, "격리 여부를 확인하지 못했습니다"],
+    ["an MCP tool without isolation", { source: "mcp" as const, toolName: "mcp_remote_fetch", sandboxCapability: { kind: "none" as const, confidence: "verified" as const, platform: "darwin" as const, reason: "x" } }, "Ave가 이 작업을 따로 격리하지 않습니다"],
+  ])("does not claim a direct account run for %s", async (_name, overrides, expected) => {
+    render(
+      <ApprovalDock conversationLabel="conversation"
+        queue={[makeRequest({ toolName: "bash", toolCategory: "shell", ...overrides })]}
+        onDecide={vi.fn()}
+      />,
+    );
+    await waitFor(() => {
+      const row = document.body.querySelector('[data-testid="tool-approval-sandbox"]');
+      expect(row?.textContent).toContain(expected);
+      expect(row?.textContent).not.toContain("내 계정 권한");
     });
   });
 
