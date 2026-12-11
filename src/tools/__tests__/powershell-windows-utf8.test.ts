@@ -1,0 +1,87 @@
+import { spawnSync } from "node:child_process";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+
+import { powerShellMxcCommandLine } from "../../permissions/mxc-windows.js";
+import { WIN32_POWERSHELL_UTF8_CONSOLE } from "../../shared/powershell-startup-policy.js";
+import { normalizePowerShellAstSummary, POWER_SHELL_AST_PARSER, powerShellAstParserFor } from "../powershell-ast.js";
+import { POWERSHELL_EGRESS_PROXY_PRELUDE, POWERSHELL_MODULE_PRELUDE, preparePowerShellLaunch } from "../powershell-launch.js";
+import { buildSafeChildEnv } from "../safe-env.js";
+
+const powerShell = join(process.env.SystemRoot ?? String.raw`C:\Windows`, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+
+function runHostPowerShell(command: string, input?: string): Buffer {
+  const launch = preparePowerShellLaunch(command, buildSafeChildEnv(), undefined, { hostShell: true });
+  try {
+    const result = spawnSync(powerShell, launch.args, {
+      env: launch.env, windowsHide: true, timeout: 60_000,
+      ...(input === undefined ? { stdio: ["ignore", "pipe", "pipe"] } : { input: Buffer.from(input, "utf8") }),
+    });
+    expect(result.status, result.stderr.toString("utf8")).toBe(0);
+    return result.stdout;
+  } finally {
+    launch.cleanup();
+  }
+}
+
+describe.runIf(process.platform === "win32")("Windows PowerShell host UTF-8 contract", () => {
+  it("parses non-ASCII literals from stdin and returns them intact", () => {
+    const command = String.raw`New-Item -ItemType Directory -Path '.\사진 정리'`;
+    const stdout = runHostPowerShell(POWER_SHELL_AST_PARSER, command);
+    const ast = normalizePowerShellAstSummary(JSON.parse(stdout.toString("utf8")));
+    expect(ast.errors).toEqual([]);
+    expect(ast.commands[0]?.text).toBe(command);
+    expect(ast.commands[0]?.arguments.at(-1)).toMatchObject({ kind: "literal", value: String.raw`.\사진 정리` });
+  });
+
+  it("keeps a leading byte-order mark as command text on both parser inputs", () => {
+    const command = "\uFEFF#;Remove-Item x";
+    for (const stdout of [runHostPowerShell(POWER_SHELL_AST_PARSER, command), runHostPowerShell(powerShellAstParserFor(command))]) {
+      const ast = normalizePowerShellAstSummary(JSON.parse(stdout.toString("utf8")));
+      expect(ast.commands.map(({ name }) => name)).toContain("Remove-Item");
+    }
+  });
+
+  it.each([
+    ["Write-Output '한글 출력'", "한글 출력"],
+    ["cmd /c echo 한글", "한글"],
+  ])("returns UTF-8 output from %s", (command, expected) => {
+    const stdout = runHostPowerShell(command);
+    expect(stdout.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf]))).toBe(false);
+    expect(stdout.toString("utf8").replace(/\r?\n$/u, "")).toBe(expected);
+  });
+});
+
+describe("Windows PowerShell UTF-8 console prelude", () => {
+  const originalPlatform = process.platform;
+  const occurrences = (text: string) => text.split(WIN32_POWERSHELL_UTF8_CONSOLE).length - 1;
+
+  function onWindows<T>(run: () => T): T {
+    Object.defineProperty(process, "platform", { configurable: true, value: "win32" });
+    try { return run(); } finally { Object.defineProperty(process, "platform", { configurable: true, value: originalPlatform }); }
+  }
+
+  it("sets only .NET console state before the module prelude", () => {
+    expect(WIN32_POWERSHELL_UTF8_CONSOLE).toBe("[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $OutputEncoding = [Console]::OutputEncoding;\n");
+  });
+
+  it("starts a host launch with the prelude once, ahead of module initialization", () => {
+    const launch = onWindows(() => preparePowerShellLaunch("Get-Date", {}, undefined, { hostShell: true }));
+    expect(launch.args.at(-1)).toBe(`${WIN32_POWERSHELL_UTF8_CONSOLE}${POWERSHELL_MODULE_PRELUDE}Get-Date`);
+  });
+
+  it("starts a contained parser launch with the same prelude once and its input substituted", () => {
+    const command = String.raw`New-Item -ItemType Directory -Path '.\사진 정리'`;
+    const parser = powerShellAstParserFor(command);
+    const launch = onWindows(() => preparePowerShellLaunch(parser, {}));
+    const line = powerShellMxcCommandLine("C:\\Windows", launch.args.at(-1) ?? "", String.raw`C:\example\alice`);
+    const script = Buffer.from(line.split(" ").at(-1) ?? "", "base64").toString("utf16le");
+    expect(script.startsWith(WIN32_POWERSHELL_UTF8_CONSOLE)).toBe(true);
+    expect(occurrences(script)).toBe(1);
+    expect(script.endsWith(POWERSHELL_MODULE_PRELUDE + POWERSHELL_EGRESS_PROXY_PRELUDE + parser)).toBe(true);
+    expect(parser).toContain(`FromBase64String('${Buffer.from(command, "utf8").toString("base64")}')`);
+    expect(parser).not.toContain("OpenStandardInput");
+    expect(parser).not.toContain("[Console]::In");
+    expect(parser.replace(/\$cmd = [^\n]*/u, "")).toBe(POWER_SHELL_AST_PARSER.replace(/\$cmd = [^\n]*/u, ""));
+  });
+});

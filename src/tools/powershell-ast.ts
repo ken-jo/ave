@@ -58,9 +58,10 @@ export function normalizePowerShellAstSummary(raw: unknown): PowerShellAstSummar
   };
 }
 
-export const POWER_SHELL_AST_PARSER = `
+function powerShellAstParser(source: string): string {
+  return `
 $ErrorActionPreference = 'Stop'
-$cmd = [Console]::In.ReadToEnd()
+$cmd = ${source}
 $tokens = $null
 $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseInput($cmd, [ref]$tokens, [ref]$errors)
@@ -108,3 +109,13 @@ $unsupported = @(
   unsupported = $unsupported
 } | ConvertTo-Json -Depth 16 -Compress
 `;
+}
+
+// Reads stdin as UTF-8 regardless of the console code page, keeping a leading byte-order mark as command text.
+export const POWER_SHELL_AST_PARSER = powerShellAstParser("[System.IO.StreamReader]::new([Console]::OpenStandardInput(), [System.Text.UTF8Encoding]::new($false), $false).ReadToEnd()");
+
+// Only AST input is embedded; decoding never executes the supplied source.
+export function powerShellAstParserFor(command: string): string {
+  const input = Buffer.from(command, "utf8").toString("base64");
+  return powerShellAstParser(`[System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${input}'))`);
+}
