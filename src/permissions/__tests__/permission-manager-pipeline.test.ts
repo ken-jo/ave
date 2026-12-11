@@ -331,9 +331,11 @@ describe("permission manager pipeline integration", () => {
     expect(manager.checkDetailed("write_file", "builtin", "write", undefined, { floor: { code: "other-principal", reason: "Remote origin" } })).toMatchObject({ decision: "deny", reasonCode: "rule-deny" });
   });
 
-  it("keeps in-project checkpoint writes automatic only outside strict mode", () => {
+  // Owner decision 2026-12-11: Default (strict) runs restorable in-folder writes without a card, as Allow writes does.
+  it("keeps attended in-project checkpoint writes automatic in Default and Allow writes", () => {
     const context: PermissionCheckContext = { fileWritePolicy: { insideProject: true, checkpointAvailable: true, directoryApproved: false } };
-    expect(manager.checkDetailed("write_file", "builtin", "write", undefined, context).decision).toBe("ask");
+    manager.setMode("strict");
+    expect(manager.checkDetailed("write_file", "builtin", "write", undefined, context)).toMatchObject({ decision: "allow", requiresCodeCheckpoint: true });
     manager.setMode("default");
     expect(manager.checkDetailed("write_file", "builtin", "write", undefined, context)).toMatchObject({ decision: "allow", requiresCodeCheckpoint: true });
   });
@@ -354,7 +356,9 @@ describe("permission manager pipeline integration", () => {
       fileWritePolicy: { insideProject: true, checkpointAvailable: true, directoryApproved: false },
     });
     manager.setMode("strict");
-    expect(check(targets, "interactive")).toMatchObject({ decision: "ask", pipelineRequest: { headless: false } });
+    // With a person present, Default runs the restorable write by mode (owner decision 2026-12-11); without one, W3 decides.
+    expect(check(targets, "interactive")).toMatchObject({ decision: "allow", requiresCodeCheckpoint: true, pipelineRequest: { headless: false } });
+    expect(check(targets)).toMatchObject({ decision: "deny", reasonCode: "no-approver" });
     manager.setMode("default");
     expect(check(targets)).toMatchObject({ decision: "deny", reasonCode: "no-approver" });
 

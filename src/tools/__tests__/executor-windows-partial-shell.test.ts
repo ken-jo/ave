@@ -306,9 +306,8 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
         });
         const [result] = await (origin.endsWith("routine")
           ? turnExtensionPolicyContext.run({ allowExternalHooks: true, withholdSessionAuthority: true }, run) : run());
-        const expectation = origin === "chat" ? attended
-          : origin === "live routine" ? attended === "runs" ? "cards" : attended
-          : headless;
+        // A live routine has a person present, so Default contains the command as chat does (owner decision 2026-12-11).
+        const expectation = origin === "chat" || origin === "live routine" ? attended : headless;
         expect(result?.is_error === true, result?.content).toBe(expectation !== "runs");
         expect(execute).toHaveBeenCalledTimes(expectation === "runs" ? 1 : 0);
         expect(send.mock.calls.filter(([channel]) => channel === "ave:approval:request")).toHaveLength(expectation === "cards" ? 1 : 0);
@@ -1060,7 +1059,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
   });
 
   // The other conversation's memory-only allow leaves the first card's answer standing.
-  it.each([false, true])("writes one terminal row per card that saves its own session rule (competing card: %s)", async (competing) => {
+  it.each([false, true])("writes one terminal row per card that saves its own session grant (competing card: %s)", async (competing) => {
     partialWindowsSandbox();
     setWindowsSandboxSubstrate(windowsSubstrateFor({ shellRequested: true, workerRequested: false,
       mxc: { state: "available" }, windowsBuild: null }, "proxy-only"), mxcShellCapability());
@@ -1097,16 +1096,18 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       new ToolExecutor(shellProbeRegistry(execute), undefined, pm, undefined, gate, undefined).executeAll(
         [{ id, name: "bash", input: { command } }],
         { sessionId: `session-${id}`, permissionContext: permissionContext({ trustOrigin: "llm-tool-arg" }) }));
-    const first = run("card-rule", "mkdir consent-output");
+    // Default contains a plain in-project command without a card (owner decision 2026-12-11); an environment read keeps
+    // the card, whose memory-only save is the conversation allow.
+    const first = run("card-rule", "mkdir consent-output; echo $HOME");
     await firstSave;
-    const second = competing ? await run("competing-card-rule", "mkdir competing-output") : [];
+    const second = competing ? await run("competing-card-rule", "mkdir competing-output; echo $HOME") : [];
     const [result] = await first;
     expect(saves).toEqual([
-      expect.objectContaining({ ok: true, scope: "session", pattern: "Bash(mkdir consent-output)" }),
-      ...(competing ? [expect.objectContaining({ ok: true, scope: "session", pattern: "Bash(mkdir competing-output)" })] : []),
+      expect.objectContaining({ ok: true, scope: "session", pattern: "conversation" }),
+      ...(competing ? [expect.objectContaining({ ok: true, scope: "session", pattern: "conversation" })] : []),
     ]);
-    expect(result?.is_error).toBeUndefined();
-    expect(second.map((entry) => entry.is_error)).toEqual(competing ? [undefined] : []);
+    expect(result?.is_error, String(result?.content)).toBeUndefined();
+    expect(second.map((entry) => entry.is_error), String(second[0]?.content)).toEqual(competing ? [undefined] : []);
     expect(execute).toHaveBeenCalledTimes(competing ? 2 : 1);
     const rows = (id: string) => capture.events.filter((entry) =>
       entry.correlationId === invocationCorrelationId(id) && entry.decision !== "ask");

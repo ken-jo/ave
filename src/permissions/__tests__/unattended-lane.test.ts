@@ -78,7 +78,8 @@ const network: PermissionDecisionRequest = {
 describe("unattended permission decisions", () => {
   it("applies the chat mode to a contained command in the envelope", () => {
     const strict = { ...shell, mode: "strict" as const };
-    expect(decidePermission({ ...strict, unattended: undefined }).outcome).toBe("ask");
+    // Chat Default contains the command with a person present (owner decision 2026-12-11); the unattended stage still denies it.
+    expect(decidePermission({ ...strict, unattended: undefined }).outcome).toBe("sandbox-auto");
     expect(decidePermission(strict)).toMatchObject({ outcome: "deny", reasonCode: "no-approver" });
     expect(decidePermission({ ...strict, shell: { ...requiredValue(shell.shell), readOnlyProven: true } })).toMatchObject({ outcome: "sandbox-auto" });
     for (const mode of ["default", "auto", "allow"] as const) {

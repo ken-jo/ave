@@ -73,14 +73,19 @@ describe("checkpointed project file writes", () => {
     const write = async (path: string, extra: Partial<NonNullable<ExecuteOptions["permissionContext"]>> = {}) =>
       (await turn(() => run("write_file", { path, content: "headless write" }, { permissionContext: { ...context, ...extra } })))[0];
 
-    it.each([true, false])("requires fresh approval for a Strict routine wake write (live recipient %s)", async live => {
+    // Default runs a restorable in-project write by mode (owner decision 2026-12-11), so the write here cannot be restored:
+    // only then does the withheld conversation approval decide whether a card opens.
+    it.each([true, false])("requires fresh approval for a Strict routine wake write the mode does not cover (live recipient %s)", async live => {
       manager.setMode("strict");
       hasToolApprovalRecipient.mockReturnValue(live);
       const path = join(project, "notes.txt");
       await remember(path, "session");
       const result = await turnExtensionPolicyContext.run({
         allowExternalHooks: true, withholdSessionAuthority: true, autonomousHostCommands: true,
-      }, () => write(path, { headless: false, approvalSurface: "interactive" }));
+      }, async () => (await turn(async () => {
+        await markCodeCheckpointUnavailable();
+        return run("write_file", { path, content: "headless write" }, { permissionContext: { ...context, headless: false, approvalSurface: "interactive" } });
+      }))[0]);
       if (live) {
         expect(requestAndWait).toHaveBeenCalledTimes(1);
         expect(result.is_error, String(result.content)).toBeFalsy();
@@ -411,7 +416,7 @@ describe("checkpointed project file writes", () => {
     });
   });
 
-  it.each(["default", "auto"] as const)("%s writes and rewinds without a card", async (mode) => {
+  it.each(["strict", "default", "auto"] as const)("%s writes and rewinds without a card", async (mode) => {
     manager.setMode(mode);
 
     const path = join(project, "source.txt");
@@ -487,7 +492,26 @@ describe("checkpointed project file writes", () => {
     });
   });
 
-  it("approves an outside write with exactly one directory card", async () => {
+  // Owner decision 2026-12-11 ("코덱스에 맞춤. 작업폴더로 이미 설정되었으니 추가권한문의 없이 수행할 것"): Default runs in-folder work without a card.
+  it("sorts eleven files into new folders in Default without a card and rewinds them", async () => {
+    manager.setMode("strict");
+    const names = ["a.heic", "b.heic", "c.icns", "d.icns", "e.pdf", "f.txt", "g.md", "h.csv", "i.txt", "j.heic", "k.heic"];
+    for (const name of names) await writeFile(join(project, name), name);
+    const moves = names.map((name) => ({
+      sourcePath: join(project, name),
+      destinationPath: join(project, /\.(heic|icns)$/.test(name) ? "images" : "docs", name),
+    }));
+    await turn(async () => {
+      for (const move of moves) expect((await run("move_file", move))[0].is_error).toBeFalsy();
+    });
+    expect(requestAndWait).not.toHaveBeenCalled();
+    for (const move of moves) expect(await readFile(move.destinationPath, "utf8")).toBe(move.sourcePath.split("/").at(-1));
+    expect(await restoreCodeCheckpoint(sessionId, "turn", { cwd: project, extraAllowedDirectories: [] })).toEqual({ ok: true });
+    for (const move of moves) expect(await readFile(move.sourcePath, "utf8")).toBe(move.sourcePath.split("/").at(-1));
+  });
+
+  it.each(["strict", "default"] as const)("approves a %s outside write with exactly one directory card", async (mode) => {
+    manager.setMode(mode);
     const path = join(root, "outside.txt");
     await turn(async () => expect((await run("write_file", { path, content: "ok" }))[0].is_error).toBeFalsy());
     expect(requestAndWait).toHaveBeenCalledTimes(1);
@@ -495,7 +519,8 @@ describe("checkpointed project file writes", () => {
     expect(await readFile(path, "utf8")).toBe("ok");
   });
 
-  it.each([".git/config", ".vscode/settings.json", ".husky/pre-commit", ".zshrc"])("keeps %s behind a forced modal", async (relative) => {
+  it.each([".git/config", ".vscode/settings.json", ".husky/pre-commit", ".zshrc"].flatMap((relative) => (["strict", "default"] as const).map((mode) => [relative, mode] as const)))("keeps %s behind a forced modal in %s", async (relative, mode) => {
+    manager.setMode(mode);
     const path = join(project, relative);
     const review = vi.spyOn(manager, "dispatchReviewer");
     await turn(() => run("write_file", { path, content: "ok" }));
@@ -531,8 +556,8 @@ describe("checkpointed project file writes", () => {
     await expect(readFile(templatePath)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
-  it.each(["strict", "ask-rule", "staged", "unavailable", "no-turn"])("still asks for %s", async (guard) => {
-    if (guard === "strict") manager.setMode("strict");
+  it.each(["ask-rule", "staged", "unavailable", "no-turn"].flatMap((guard) => (["strict", "default"] as const).map((mode) => [guard, mode] as const)))("still asks for %s in %s", async (guard, mode) => {
+    manager.setMode(mode);
     if (guard === "ask-rule") manager.setRules([{ pattern: "write_file", action: "ask" }]);
     const action = async () => {
       if (guard === "unavailable") await markCodeCheckpointUnavailable();

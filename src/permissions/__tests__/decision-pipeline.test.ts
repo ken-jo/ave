@@ -15,7 +15,8 @@ type ActionRow = {
   name: string;
   evidence: Partial<PermissionDecisionRequest>;
   expected: readonly [ExpectedAction, ExpectedAction, ExpectedAction, ExpectedAction];
-  headlessExpected?: ExpectedAction;
+  /** One outcome for every mode, or one per mode when headless differs by mode. */
+  headlessExpected?: ExpectedAction | readonly [ExpectedAction, ExpectedAction, ExpectedAction, ExpectedAction];
 };
 const READ = { name: "read_file", source: "builtin", kind: "read" } as const;
 const WRITE = { name: "write_file", source: "builtin", kind: "file-write" } as const;
@@ -32,10 +33,10 @@ const ACTION_ROWS: readonly ActionRow[] = [
   { name: "user host terminal ask", evidence: { userOwnedSurface: { kind: "host-terminal", choice: "ask" } }, expected: ["ask", "ask", "ask", "ask"], headlessExpected: "deny" },
   { name: "ordinary file read", evidence: {}, expected: ["allow", "allow", "allow", "allow"] },
   { name: "secret file read", evidence: { secretRead: true }, expected: QUESTION },
-  { name: "recoverable project write", evidence: { tool: WRITE, fileWrite: { insideProject: true, checkpointAvailable: true } }, expected: ["ask", "allow", "allow", "allow"] },
+  { name: "recoverable project write", evidence: { tool: WRITE, fileWrite: { insideProject: true, checkpointAvailable: true } }, expected: ["allow", "allow", "allow", "allow"], headlessExpected: ["ask", "allow", "allow", "allow"] },
   { name: "outside project write", evidence: { tool: WRITE, fileWrite: { insideProject: false, checkpointAvailable: true } }, expected: QUESTION },
   { name: "proven sandboxed read-only shell", evidence: { tool: SHELL, shell: SAFE_SHELL }, expected: ["allow", "allow", "allow", "allow"] },
-  { name: "mutating sandboxed shell", evidence: { tool: SHELL, shell: { ...SAFE_SHELL, readOnlyProven: false } }, expected: ["ask", "sandbox-auto", "sandbox-auto", "sandbox-auto"] },
+  { name: "mutating sandboxed shell", evidence: { tool: SHELL, shell: { ...SAFE_SHELL, readOnlyProven: false } }, expected: ["sandbox-auto", "sandbox-auto", "sandbox-auto", "sandbox-auto"], headlessExpected: ["ask", "sandbox-auto", "sandbox-auto", "sandbox-auto"] },
   { name: "unproven sandboxed shell", evidence: { tool: SHELL, shell: { ...SAFE_SHELL, unproven: true } }, expected: QUESTION },
   { name: "host shell", evidence: { tool: SHELL, shell: { ...SAFE_SHELL, sandboxed: false } }, expected: QUESTION },
   { name: "network action", evidence: { tool: { name: "web_fetch", source: "builtin", kind: "network" } }, expected: QUESTION },
@@ -134,7 +135,8 @@ describe("permission decision mode matrix", () => {
     for (const [index, mode] of MODES.entries()) {
       for (const headless of [false, true]) {
         it(`${row.name}, ${mode}, headless=${headless}`, () => {
-          const expected = headless ? row.headlessExpected ?? row.expected[index] : row.expected[index];
+          const headlessExpected = typeof row.headlessExpected === "string" ? row.headlessExpected : row.headlessExpected?.[index];
+          const expected = headless ? headlessExpected ?? row.expected[index] : row.expected[index];
           const decision = decidePermission(request({ ...row.evidence, mode, headless }));
           if (expected === "reviewer") {
             expect(decision).toMatchObject({ outcome: "ask", reviewRequired: true });

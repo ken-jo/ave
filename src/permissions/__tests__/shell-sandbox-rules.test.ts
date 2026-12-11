@@ -602,9 +602,8 @@ describe("protected write evidence budget", () => {
 describe("ordinary sandbox rows after literal screening", () => {
   it.each(["strict", "default", "auto", "allow"] as const)("preserves project redirection and repository inspection in %s", mode => {
     manager.setMode(mode);
-    expect(check("echo x > out.txt", true)).toMatchObject(mode === "strict"
-      ? { decision: "ask", reasonCode: "shell-approval" }
-      : { decision: "allow", reasonCode: "sandboxed-shell" });
+    // Default contains an in-project command like the other modes (owner decision 2026-12-11).
+    expect(check("echo x > out.txt", true)).toMatchObject({ decision: "allow", reasonCode: "sandboxed-shell" });
     expect(check("git status", true)).toMatchObject({ decision: "allow", reasonCode: "read-only-shell" });
   });
 });

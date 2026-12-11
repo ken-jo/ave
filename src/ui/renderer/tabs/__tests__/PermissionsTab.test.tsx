@@ -326,7 +326,7 @@ describe("PermissionsTab hook quarantine notice", () => {
     expect(screen.getByTestId(execModeTestId("default"))).toHaveTextContent("쓰기 허용");
     expect(screen.getByTestId(execModeTestId("default"))).toHaveTextContent("복구 가능한 프로젝트 파일 변경");
     expect(screen.getByTestId(execModeTestId("strict"))).toHaveTextContent("기본");
-    expect(screen.getByTestId(execModeTestId("strict"))).toHaveTextContent("일반 읽기와 읽기 전용으로 입증된 샌드박스 명령을 허용");
+    expect(screen.getByTestId(execModeTestId("strict"))).toHaveTextContent("작업 폴더 안의 복구 가능한 변경");
     expect(screen.getByTestId(execModeTestId("auto"))).toHaveTextContent(t("constants.execModeAutoLabel"));
     expect(screen.getByTestId(execModeTestId("auto"))).toHaveTextContent("나머지는 리뷰어가 검증");
     expect(screen.getByTestId(execModeTestId("allow"))).toHaveTextContent("허용");

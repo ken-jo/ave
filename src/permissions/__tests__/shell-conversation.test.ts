@@ -17,12 +17,13 @@ it.each(["guest directory", "workload"] as const)("asks when the broker %s chang
   broker.id = "a".repeat(64);
   const cwd = realpathSync.native(resources.makeTmpDir("ave-shell-conversation-"));
   const manager = new PermissionManager(join(cwd, "permissions.json"));
+  // A destructive command stays outside containment in every mode, so the conversation grant decides it.
   manager.setMode("strict");
   const sessionId = "broker-shell-session";
   const check = (guestCwd: string) => manager.checkDetailed("bash", "builtin", "shell", null, {
     sessionId,
     trustOrigin: "user-keyboard",
-    ruleSubject: { kind: "shell", dialect: "bash", command: "printf value > output.txt", cwd },
+    ruleSubject: { kind: "shell", dialect: "bash", command: "rm -r output", cwd },
     shellExecution: { runsSandboxed: true },
     disposableShellRoute: true,
     disposableSubstrate: { authority: "workload-broker", id: broker.id },

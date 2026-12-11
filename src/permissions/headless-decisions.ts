@@ -2,8 +2,17 @@ import type { PermissionDecisionRequest, PermissionPipelineDecision } from "./de
 
 export const NO_APPROVER_MESSAGE = "Nobody can approve this request; do not retry.";
 
+/**
+ * Default (`strict`) runs in-folder work without a card when a person is present, like Codex workspace-write (owner decision
+ * 2026-12-11). Without a person it keeps its narrower headless rows (W2 read-only, W3 saved grant), so `strict` stays the
+ * tightest headless mode that the unattended extension pin relies on.
+ */
+function modeRunsInFolderWork(request: PermissionDecisionRequest): boolean {
+  return request.mode !== "strict" || (!request.headless && request.unattended === undefined);
+}
+
 export function decideCheckpointedProjectWrite(request: PermissionDecisionRequest): PermissionPipelineDecision | undefined {
-  if (request.mode !== "strict" && request.fileWrite?.insideProject && request.fileWrite.checkpointAvailable) {
+  if (modeRunsInFolderWork(request) && request.fileWrite?.insideProject && request.fileWrite.checkpointAvailable) {
     return { outcome: "allow", reasonCode: "project-write", reason: "The project write can be restored.", requiresCodeCheckpoint: true };
   }
   return undefined;
@@ -27,7 +36,7 @@ export function decideContainedShell(request: PermissionDecisionRequest): Permis
   const shell = request.shell;
   if (!shell?.sandboxed || shell.escalated || shell.unproven || shell.destructive) return undefined;
   if (shell.readOnlyProven) return { outcome: "allow", reasonCode: "read-only-shell", reason: "The sandboxed shell action is proven read-only." };
-  if (request.mode !== "strict") return { outcome: "sandbox-auto", reasonCode: "sandboxed-shell", reason: "The sandbox confines this shell action." };
+  if (modeRunsInFolderWork(request)) return { outcome: "sandbox-auto", reasonCode: "sandboxed-shell", reason: "The sandbox confines this shell action." };
   return undefined;
 }
 
