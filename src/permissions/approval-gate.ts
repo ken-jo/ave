@@ -71,12 +71,11 @@ import {
 import { isCurrentIssuedHostShellExecutionPlan } from "./host-shell-execution-plan-issuance.js";
 import type { FloorSessionGrant } from "./permission-manager.js";
 
-import { lstatSync } from "node:fs";
 import { isWindowsNetworkOrDevicePath } from "../shared/windows-path-spelling.js";
-import { resolve as pathResolve } from "node:path";
+import { posix, resolve as pathResolve, win32 } from "node:path";
 import { caseFoldForMatch, foldCanonicalPathSeparators } from "./sensitive-paths.js";
 import { isEgressGrantScope, type EgressGrantNetwork, type EgressGrantScope } from "../shared/egress-grant-scopes.js";
-import { judgeOrRefuse, withLocalityDecision } from "../shared/local-path-io.js";
+import { admitLocalRoute, judgeOrRefuse, localFs, rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
 import { captureShellWorkingDirectoryIdentity, matchesShellWorkingDirectoryIdentity, type ShellWorkingDirectoryIdentity } from "./shell-working-directory-identity.js";
 import type { ApprovalPersistenceGuard } from "./approval-persistence-guard.js";
 import { HOST_PROVENANCE, RULE_PROVENANCE, type HostProvenance, type RuleProvenance } from "./decision-provenance.js";
@@ -186,8 +185,10 @@ export function approvalRequestTarget(
 
 /**
  * Whether a built-in `write_file` card writes a file that does not exist yet. Display only (the card's title): nothing
- * decides on it, and the file may appear before the answer. Only "no such file" counts as absent; any other outcome of the
- * check leaves the card with its "change this file" wording.
+ * decides on it, and the file may appear before the answer (time of check to time of use), so the card never relies on
+ * it for overwrite safety. Only "no such file" counts as absent; any other outcome of the check leaves the card with its
+ * "change this file" wording. The lookup goes through the locality boundary: a walk that meets a share (a mapped drive,
+ * a junction to \\host\share) is refused before anything is opened, so no SMB connection precedes the answer.
  */
 export function approvalTargetAbsence(
   toolName: string, source: string, target: ApprovalRequestTarget | undefined, cwd: string, platform: NodeJS.Platform = process.platform,
@@ -195,11 +196,15 @@ export function approvalTargetAbsence(
   if (source !== "builtin" || toolName !== "write_file" || target?.filePath === undefined) return {};
   // A share or device spelling reaches a card for its policy decision; looking it up would open that namespace before the answer.
   if (isWindowsNetworkOrDevicePath(target.filePath, platform)) return {};
+  const path = (platform === "win32" ? win32 : posix).resolve(cwd, target.filePath);
   try {
-    lstatSync(pathResolve(cwd, target.filePath));
-    return {};
+    return withLocalityDecision(() => {
+      const route = admitLocalRoute(path, { platform, projectMissing: true });
+      return localFs.lstat(route.verdict) === undefined ? { targetAbsent: true as const } : {};
+    });
   } catch (error) {
-    return error instanceof Error && "code" in error && error.code === "ENOENT" ? { targetAbsent: true } : {};
+    rethrowLocalityFailure(error);
+    return {};
   }
 }
 
