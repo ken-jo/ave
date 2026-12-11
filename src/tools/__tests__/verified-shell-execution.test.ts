@@ -321,7 +321,7 @@ function completedChild(output: string, beforeClose?: () => void, errorOutput = 
 }
 
 function parsedCommandResponse(command: string, argv: string[]) {
-  return { errors: [], redirections: [], unsupported: [], commands: [{ name: argv[0], text: command,
+  return { errors: [], redirections: [], unsupported: [], members: [], commands: [{ name: argv[0], text: command,
     arguments: argv.map((value) => ({ kind: "literal", text: value, value })) }] };
 }
 

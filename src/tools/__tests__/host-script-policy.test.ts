@@ -46,7 +46,7 @@ function violation(source: string) {
   return findShellPathPolicyViolation(source, workspace, workspace, [], true);
 }
 function ast(...paths: string[]): PowerShellAstSummary {
-  return { errors: [], redirections: [], unsupported: [], commands: [{ name: process.execPath,
+  return { errors: [], redirections: [], unsupported: [], members: [], commands: [{ name: process.execPath,
     text: "literal runtime command", arguments: [process.execPath, script, ...paths].map((value) => ({ kind: "literal", text: value, value })) }] };
 }
 function firstCommand(summary: PowerShellAstSummary) {
@@ -84,7 +84,7 @@ describe("host-owned script roles", () => {
     const expected = [...new Set([process.execPath, runtime, runtimeRoot, workbookScript])];
     if (process.platform === "darwin") expect(runtimeRoot).toBe(dirname(dirname(runtime)));
     const linuxExpected = [...new Set([process.execPath, runtime, dirname(runtime), workbookScript])];
-    const summary: PowerShellAstSummary = { errors: [], redirections: [], unsupported: [], commands: [{
+    const summary: PowerShellAstSummary = { errors: [], redirections: [], unsupported: [], members: [], commands: [{
       name: process.execPath, text: "literal runtime command",
       arguments: requests.map(value => ({ kind: "literal", text: value, value })),
     }] };

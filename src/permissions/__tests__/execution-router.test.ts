@@ -918,7 +918,7 @@ describe("execution router", () => {
     const root = process.cwd();
     const violation = findPowerShellAstPathViolation({
       errors: [],
-      unsupported: [],
+      unsupported: [], members: [],
       redirections: [],
       commands: [{
         name: "Set-Content",
@@ -939,7 +939,7 @@ describe("execution router", () => {
   it("separates disposable PowerShell path uncertainty from structural rejection", () => {
     const dynamicPath = {
       errors: [],
-      unsupported: [],
+      unsupported: [], members: [],
       redirections: [],
       commands: [{
         name: "Set-Content",
@@ -958,7 +958,7 @@ describe("execution router", () => {
 
     const structural = {
       errors: [],
-      unsupported: [],
+      unsupported: [], members: [],
       redirections: [],
       commands: [{
         name: "Invoke-Expression",
@@ -1024,7 +1024,7 @@ describe("execution router", () => {
           grant, legacyPlan, toolName: "powershell", command: "gci -r dir", cwd: "/workspace", timeoutSeconds: 120, background: false,
         });
         const violation = findPowerShellAstPathViolation({
-          errors: [], unsupported: [], redirections: [],
+          errors: [], unsupported: [], members: [], redirections: [],
           commands: [{ name: "gci", text: "gci -r dir", arguments: [
             { kind: "literal", text: "gci", value: "gci" },
             { kind: "parameter", text: "-r", name: "r" },

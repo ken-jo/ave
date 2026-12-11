@@ -4111,6 +4111,9 @@ const POWERSHELL_ALIASES = new Map<string, string>([
   ["sp", "set-itemproperty"],
   ["start", "start-process"],
   ["type", "get-content"],
+  ["%", "foreach-object"],
+  ["foreach", "foreach-object"],
+  ["?", "where-object"],
 ]);
 
 const BLOCKED_COMMANDS = new Map<string, string>([
@@ -4527,7 +4530,23 @@ export function validatePowerShellAstStructure(ast: PowerShellAstSummary): strin
     }
   }
   if (ast.unsupported.length) return `unsupported PowerShell execution state: ${ast.unsupported[0]}`;
+  // A type the script compiles or loads can shadow an allowlisted name at run time.
+  const loadsTypes = ast.commands.some((command) => command.name !== null && gatedPowerShellCommandNames(command.name).some((name) => name === "add-type" || name === "import-module"));
+  if (ast.members?.some((member) => loadsTypes || !isPurePowerShellMember(member))) return "unsupported PowerShell execution state: InvokeMemberExpressionAst";
   return null;
+}
+
+// Static members of types that compute values only; none returns a type, assembly or delegate.
+const PURE_POWERSHELL_MEMBERS = new Map<string, ReadonlySet<string> | "all">([
+  ["System.Math", "all"],
+  ["System.String", new Set(["join", "isnullorempty", "isnullorwhitespace", "compare", "equals"])],
+  ["System.DateTime", new Set(["parse", "parseexact", "daysinmonth", "isleapyear"])],
+  ["System.TimeSpan", new Set(["fromdays", "fromhours", "fromminutes", "fromseconds", "frommilliseconds", "parse"])],
+]);
+
+function isPurePowerShellMember({ type, member }: { type: string | null; member: string | null }): boolean {
+  const members = type === null || member === null ? undefined : PURE_POWERSHELL_MEMBERS.get(type);
+  return members === "all" || (member !== null && members?.has(member.toLowerCase()) === true);
 }
 
 export function validatePowerShellAst(ast: PowerShellAstSummary): string | null {
@@ -4639,6 +4658,17 @@ function findPowerShellAstPathViolationInDecision(
       return { kind: "dynamic-path", reason: "PowerShell location or command-identity changes require a separate invocation", candidate: command.arguments[0]?.text };
     }
     if (["write-output", "echo", "write-host", "write-error", "write-warning", "write-verbose", "write-debug", "write-information", "start-sleep", "select-object", "measure-object", "format-list", "format-table", "out-string"].includes(name)) continue;
+    // Property names, filters and script blocks only; each block's own commands and members are checked where they appear.
+    if (["group-object", "sort-object", "where-object"].includes(name)) continue;
+    if (name === "foreach-object") {
+      const invocation = foreachObjectMemberInvocation(command.arguments);
+      if (invocation) return { kind: "dynamic-path", reason: "PowerShell ForEach-Object member invocation is unresolved", candidate: invocation.text };
+      continue;
+    }
+    if (name === "import-csv") {
+      const violation = importCsvPathViolation(command.arguments, inspect); if (violation) return violation;
+      continue;
+    }
     const effect = ["get-content", "get-childitem", "get-item", "get-itemproperty", "test-path"].includes(name) ? "read" : "write";
     let positional = 0;
     for (let index = 1; index < command.arguments.length; index += 1) {
@@ -4682,6 +4712,58 @@ function isPowerShellWindowsWorkbook(command: PowerShellAstSummary["commands"][n
   const script = command.arguments[1];
   return runtime?.kind === "literal" && runtime.value === process.execPath
     && script?.kind === "literal" && isWindowsWorkbookScript(script.value);
+}
+
+// ForEach-Object runs its script blocks; any other value names a member it invokes on each input.
+function foreachObjectMemberInvocation(args: readonly PowerShellArgument[]): PowerShellArgument | undefined {
+  const blocks = ["begin", "process", "end", "remainingscripts"];
+  for (let index = 1; index < args.length; index += 1) {
+    const argument = args[index];
+    if (argument === undefined) break;
+    if (argument.kind !== "parameter") {
+      if (argument.kind !== "dynamic" || argument.scriptBlock !== true) return argument;
+      continue;
+    }
+    const name = argument.name.toLowerCase();
+    if (name.length === 0 || blocks.filter((block) => block.startsWith(name)).length !== 1) return argument;
+    const value = argument.argument ?? args[++index];
+    if (value?.kind !== "dynamic" || value.scriptBlock !== true) return value ?? argument;
+  }
+  return undefined;
+}
+
+// Import-Csv reads its Path (position 0) or LiteralPath; Delimiter (position 1), Header, Encoding and UseCulture are not paths.
+function importCsvPathViolation(
+  args: readonly PowerShellArgument[],
+  inspect: (argument: PowerShellArgument, effect: "read" | "write", literalPath?: boolean) => ShellPathPolicyViolation | null,
+): ShellPathPolicyViolation | null {
+  const unique = (name: string, candidates: readonly string[]) => candidates.filter((candidate) => candidate.startsWith(name));
+  const parameters = ["path", "literalpath", "delimiter", "header", "encoding", "useculture"];
+  const unresolved = (argument: PowerShellArgument): ShellPathPolicyViolation => ({ kind: "dynamic-path", reason: "PowerShell path argument is unresolved", candidate: argument.text });
+  let positional = 0;
+  let paths = 0;
+  for (let index = 1; index < args.length; index += 1) {
+    const argument = args[index];
+    if (argument === undefined) break;
+    if (argument.kind !== "parameter") {
+      positional += 1;
+      if (positional === 1) {
+        paths += 1;
+        const violation = inspect(argument, "read"); if (violation) return violation;
+      } else if (positional > 2) return unresolved(argument);
+      continue;
+    }
+    const [match, ...others] = unique(argument.name.toLowerCase(), parameters);
+    if (match === undefined || others.length > 0 && argument.name.toLowerCase() !== match) return unresolved(argument);
+    if (match === "useculture") continue;
+    const value = argument.argument ?? args[++index];
+    if (!value || value.kind === "parameter") return { kind: "dynamic-path", reason: "PowerShell path argument is missing", candidate: argument.text };
+    if (match === "path" || match === "literalpath") {
+      paths += 1;
+      const violation = inspect(value, "read", match === "literalpath"); if (violation) return violation;
+    }
+  }
+  return paths === 0 ? { kind: "dynamic-path", reason: "PowerShell path argument is missing", candidate: args[0]?.text } : null;
 }
 
 export function powerShellHostScriptReadPaths(ast: PowerShellAstSummary, source?: string): readonly string[] {

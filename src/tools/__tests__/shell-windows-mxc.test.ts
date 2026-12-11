@@ -173,7 +173,7 @@ function childWithSpawnError(error: Error): EventEmitter {
 }
 
 const PARSED = JSON.stringify({
-  errors: [], redirections: [], unsupported: [],
+  errors: [], redirections: [], unsupported: [], members: [],
   commands: [{
     name: "Write-Output",
     arguments: [{ kind: "literal", text: "Write-Output", value: "Write-Output" }, { kind: "literal", text: "hi", value: "hi" }],
@@ -326,7 +326,7 @@ describe("builtin shell — Windows MXC containers", () => {
       const name = read ? "Get-Content" : "Write-Output";
       const command = `${name} '${path}'`;
       const parsed = JSON.stringify({
-        errors: [], redirections: [], unsupported: [],
+        errors: [], redirections: [], unsupported: [], members: [],
         commands: [{ name, text: command, arguments: [
           { kind: "literal", text: name, value: name },
           { kind: "literal", text: `'${path}'`, value: path },
@@ -613,8 +613,8 @@ describe("builtin shell — Windows MXC containers", () => {
       name: "Write-Output", text: "Write-Output a",
       arguments: [{ kind: "literal", text: "Write-Output", value: "Write-Output" }, { kind: "literal", text: "a", value: "a" }],
     };
-    const response = JSON.stringify({ commands: Array.from({ length: 100 }, () => parsedCommand), errors: [], redirections: [], unsupported: [] });
-    expect(response.length).toBe(16_861);
+    const response = JSON.stringify({ commands: Array.from({ length: 100 }, () => parsedCommand), errors: [], redirections: [], unsupported: [], members: [] });
+    expect(response.length).toBe(16_874);
     childProcessMock.spawn.mockImplementation((_command: string, args: readonly string[]) =>
       fakeChild(args.includes(PARSER_REQUEST) ? response : CONTAINER_OUTPUT, 0));
     const result = await executePowerShell(context("large-parser-response"), command);

@@ -83,7 +83,7 @@ function fakeChild(parser: boolean, control = false): FakeChild {
   const finish = (): void => {
     const output = parser
       ? JSON.stringify({
-          errors: [], redirections: [], unsupported: [],
+          errors: [], redirections: [], unsupported: [], members: [],
           commands: [
             {
               name: "Write-Output",

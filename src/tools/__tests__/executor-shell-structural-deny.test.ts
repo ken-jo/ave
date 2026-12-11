@@ -20,7 +20,7 @@ beforeEach(() => {
   vi.spyOn(powerShellStartup, "isPowerShellStartupPinned").mockReturnValue(true);
   vi.spyOn(shellTools, "findPowerShellCommandPathViolation").mockImplementation(async (_command, cwd, root, allowed, blockReads) =>
     shellTools.findPowerShellAstPathViolation({
-      errors: [], redirections: [], unsupported: [],
+      errors: [], redirections: [], unsupported: [], members: [],
       commands: [{ name: "Start-Process", text: "Start-Process calc", arguments: [
         { kind: "literal", value: "Start-Process", text: "Start-Process" },
         { kind: "literal", value: "calc", text: "calc" },
