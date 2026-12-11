@@ -204,6 +204,17 @@ describe.runIf(windows)("Windows runtime root", () => {
     rmSync(scratch, { recursive: true, force: true });
   });
 
+  it("hands the upgrade the elevation its proof read, so both accept the same owner", () => {
+    mkdirSync(rootPath(), { recursive: true });
+    const admins = { ...PRIVATE_DACL, owner: "S-1-5-32-544" };
+    let upgraded = false;
+    facts = (path) => privateFacts(path, { elevated: true, dacl: upgraded
+      ? { ...admins, aces: [...admins.aces, { type: 0, flags: 3, mask: FULL_CONTROL, sid: SYSTEM }] } : admins });
+    const calls: unknown[][] = [];
+    establishMxcRuntimeRoot(hostOf({}, { upgradeLegacyPrivateDirectory: (...args) => { calls.push(args); upgraded = true; } }));
+    expect(calls).toEqual([[rootPath(), true]]);
+  });
+
   describe("selection", () => {
     it("is <local application data>\\<app id>\\mxc-runtime, the same for every call, with staging inside it", () => {
       expect(mxcRuntimeRootFloorPath(base)).toBe(rootPath());

@@ -1146,11 +1146,12 @@ export function createAveHomeIfAbsent(home = aveHome(), runtime: AveHomeCreateRu
 }
 
 /** Gives a private directory of the older user-only shape SYSTEM's entry and re-inherits its "homes" child (only the latter when
- * it already has both entries); any other shape is left. */
-export function upgradeLegacyPrivateDirectory(path: string): "upgraded" | "unchanged" {
+ * it already has both entries); any other shape is left. `elevated` is the token fact the caller's proof read, so both accept
+ * the same owners. */
+export function upgradeLegacyPrivateDirectory(path: string, elevated: boolean): "upgraded" | "unchanged" {
   const script = `$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue';
     $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent();
-    $elevated = ([System.Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator);
+    $elevated = $env:AVE_DACL_ELEVATED -eq '1';
     Add-Type -TypeDefinition @'
 ${WINDOWS_HOME_BOUNDARY_SOURCE}
 '@;
@@ -1160,7 +1161,7 @@ ${WINDOWS_HOME_BOUNDARY_SOURCE}
     "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(bootstrap, "utf16le").toString("base64"),
   ], { input: script, encoding: "utf-8", windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
     timeout: TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs + TOOL_TIMEOUT_POLICY.windowsAclRequestMs,
-    env: windowsPowerShellEnv({ ...process.env, AVE_DACL_TARGET: path }) })).trim();
+    env: windowsPowerShellEnv({ ...process.env, AVE_DACL_TARGET: path, AVE_DACL_ELEVATED: elevated ? "1" : "0" }) })).trim();
   if (output !== "upgraded" && output !== "unchanged") throw new Error("Private directory upgrade reported an unexpected result");
   return output;
 }

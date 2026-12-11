@@ -497,7 +497,7 @@ function createWindowsRuntimeRoot(host: MxcRuntimeHost): EstablishedRoot {
     let facts = windows.readFacts(root);
     // The single exception to "never a new descriptor": the exact older user-only shape gains SYSTEM, then is proved again.
     if (existing !== undefined && (isLegacyPrivateRoot(facts) || needsHomesReinherit(facts, existingHomesFacts(windows, root)))) {
-      windows.upgradeLegacyPrivateDirectory(root);
+      windows.upgradeLegacyPrivateDirectory(root, facts.elevated);
       facts = windows.readFacts(root);
     }
     failure = windowsRuntimeRootFailure(facts, root);

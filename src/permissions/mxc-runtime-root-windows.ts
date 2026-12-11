@@ -12,7 +12,7 @@ export interface MxcWindowsRuntimeHost {
   createPrivateDirectory(path: string): void;
   /** Give a root of the exact older user-only shape SYSTEM's entry and re-inherit its "homes" child (only the latter when the
    * root already has both entries); any other shape is left. */
-  upgradeLegacyPrivateDirectory(path: string): void;
+  upgradeLegacyPrivateDirectory(path: string, elevated: boolean): void;
   /** What the OS reports for `path` on a retained handle: identity, filesystem, every component's link state, descriptor. */
   readFacts(path: string): WindowsDaclFacts;
 }
@@ -20,7 +20,7 @@ export interface MxcWindowsRuntimeHost {
 export const WINDOWS_RUNTIME_HOST: MxcWindowsRuntimeHost = Object.freeze({
   // The Ave home's create-only step: the owner-only protected descriptor is part of the creation, and it is read back.
   createPrivateDirectory: (path: string): void => { createAveHomeIfAbsent(path); },
-  upgradeLegacyPrivateDirectory: (path: string): void => { upgradeLegacyPrivateDirectory(path); },
+  upgradeLegacyPrivateDirectory: (path: string, elevated: boolean): void => { upgradeLegacyPrivateDirectory(path, elevated); },
   readFacts: (path: string): WindowsDaclFacts => {
     const [facts] = readWindowsDacls([path]);
     if (facts === undefined) throw new Error("The OS reported nothing for the path");
