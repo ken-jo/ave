@@ -289,6 +289,10 @@ describe("permission path facts", () => {
     expect(inspectPowerShellPermissionPaths(command, project).unknownProtectedWrite).not.toBeNull();
   });
 
+  it.each(["New-Item -Name j -Ty Junction -Value '../outside'", "New-Item -Name j -ItemType Junction -Ta '../outside'"])("binds a link target given through a shortened alias: %s", (command) => {
+    expect(inspectPowerShellPermissionPaths(command, project).paths.some((path) => path.effect === "write" && path.projectEscape)).toBe(true);
+  });
+
   it("binds a piped New-Item's -Value as a link target when the type is not given", () => {
     const written = inspectPowerShellPermissionPaths("Import-Csv t.csv | New-Item -Path . -Name j -Value '../outside'", project).paths.filter((path) => path.effect === "write");
     expect(written.some((path) => path.projectEscape)).toBe(true);

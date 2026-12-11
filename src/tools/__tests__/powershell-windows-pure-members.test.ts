@@ -318,6 +318,14 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
     expect(typeof found === "string" ? "dynamic-path" : found?.kind).toBe("dynamic-path");
   });
 
+  it.each([
+    String.raw`New-Item -Name j -Ty Junction -Value 'C:\Windows'`,
+    String.raw`New-Item -Name j -Typ SymbolicLink -Ta 'C:\Windows'`,
+    String.raw`New-Item -Name j -ItemType Junction -Tar '..\..'`,
+  ])("refuses a link target given through a shortened alias: %s", (command) => {
+    expect(violation(command)).not.toBeNull();
+  });
+
   it("checks -Value as a link target when pipeline input may bind the type", () => {
     expect(violation(String.raw`Import-Csv t.csv | New-Item -Path . -Name j -Value '..\..\outside'`)).not.toBeNull();
     expect(violation("Get-Item a.txt | New-Item -Path . -Name z -ItemType File")).toBeNull();

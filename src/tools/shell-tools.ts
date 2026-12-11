@@ -4693,7 +4693,7 @@ function hasPowerShellTargetOperand(args: PowerShellCommandArguments): boolean {
   return powerShellOperand(args, isPowerShellTargetParameter) !== undefined;
 }
 
-const isNewItemValueParameter = (name: string): boolean => name === "target" || (name.length >= 2 && "value".startsWith(name));
+const isNewItemValueParameter = (name: string): boolean => name.length >= 2 && ["value", "target"].some((parameter) => parameter.startsWith(name));
 
 /** Whether -Value or -Target names the link target in the command itself; New-Item never takes it by position. */
 function hasNamedNewItemValue(args: PowerShellCommandArguments): boolean {
@@ -4715,10 +4715,10 @@ function newItemMayLink(args: PowerShellCommandArguments): boolean {
   return type === "" || !("file".startsWith(type) || "directory".startsWith(type));
 }
 
-/** Where New-Item's -ItemType or its -Type alias is given, or -1. */
+/** Where New-Item's -ItemType or its -Type alias is given, or -1; PowerShell takes any unambiguous prefix of either. */
 function newItemTypeParameter(args: PowerShellCommandArguments): number {
   return args.findIndex((argument, at) => at > 0 && argument.kind === "parameter"
-    && (argument.name.toLowerCase() === "type" || (argument.name.length >= 2 && "itemtype".startsWith(argument.name.toLowerCase()))));
+    && argument.name.length >= 2 && ["type", "itemtype"].some((name) => name.startsWith(argument.name.toLowerCase())));
 }
 
 interface NewItemNameOperand { readonly indices: readonly number[]; readonly value: PowerShellArgument | undefined }
