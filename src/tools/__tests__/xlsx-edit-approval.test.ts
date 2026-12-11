@@ -71,7 +71,7 @@ describe("agent workbook editing authority", () => {
     const registry = new ToolRegistry();
     registry.register(shell);
     const manager = new PermissionManager(join(directory, "permissions.json"));
-    manager.setMode("default");
+    manager.setMode("strict");
     manager.setRules([]);
     expect(manager.checkDetailed(toolName, "builtin", "shell", null, {
       ruleSubject: { kind: "shell", dialect: toolName, command, cwd: directory },

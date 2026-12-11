@@ -3,7 +3,7 @@
 import { resolve } from "node:path";
 import { assertAveHomeRootWritable, aveHome, AveHomeConfigurationRefusedWriteError, isInRefusedAveHome } from "../shared/ave-home.js";
 import type { PermissionRule } from "./permission-manager.js";
-import { DEFAULT_EXECUTION_MODE, type ExecutionMode } from "../shared/permission-mode.js";
+import { DEFAULT_EXECUTION_MODE, migrateStoredExecutionMode, type ExecutionMode } from "../shared/permission-mode.js";
 import { withAveHomeAuthorityLock, writeAveHomeAuthorityFile } from "../shared/ave-home-authority.js";
 import { PermissionRulesFileCorruptError, inertRulePatterns, invalidJsonDetail, unverifiedDenyRules, validateRuleList } from "./rules/rule-files.js";
 import { readAveHomeInput } from "../shared/ave-home-trust.js";
@@ -62,7 +62,21 @@ export async function readPermissionsFile(filePath: string): Promise<Permissions
   const file = parsed as PermissionsFile;
   if (file.version !== 1) throw new PermissionRulesFileCorruptError(filePath, `unsupported version ${String(file.version)}`);
   file.rules = validateRuleList(filePath, file.rules, { sourceText: raw, keepInertWildcards: "all" });
+  if (file.mode !== undefined) {
+    // The retired Allow writes value reads as Default (see migrateStoredExecutionMode); any other unknown mode is a corrupt file.
+    const stored = migrateStoredExecutionMode(file.mode);
+    if (!stored) throw new PermissionRulesFileCorruptError(filePath, `unknown permission mode ${JSON.stringify(file.mode)}`);
+    file.mode = stored.mode;
+    if (stored.migrated) migratedModeFiles.add(file);
+  }
   return file;
+}
+
+const migratedModeFiles = new WeakSet<PermissionsFile>();
+
+/** True when this read turned the retired Allow writes mode into Default; the next write of the file stores Default. */
+export function permissionsFileModeMigrated(file: PermissionsFile): boolean {
+  return migratedModeFiles.has(file);
 }
 
 // The overlay view of an unverified file: its deny rules and nothing else. The mode is the default, and bytes that do not

@@ -5,7 +5,7 @@ import { decidePermission, NO_APPROVER_MESSAGE, type PermissionDecisionRequest }
 const base: PermissionDecisionRequest = { tool: { name: "action", source: "builtin", kind: "read" }, mode: "allow", headless: false };
 
 describe.each(["browser", "host-terminal"] as const)("%s session surface policy", kind => {
-  for (const mode of ["strict", "default", "auto", "allow"] as const) for (const choice of ["allow", "auto", "ask"] as const) {
+  for (const mode of ["strict", "auto", "allow"] as const) for (const choice of ["allow", "auto", "ask"] as const) {
     it.each([{}, { allow: "generic rule" }, { remembered: "generic memory" }])(`${mode}/${choice} obeys surface choice before generic grants: %j`, rules => {
       for (const headless of [false, true]) {
         const result = decidePermission({ ...base, mode, headless, rules, userOwnedSurface: { kind, choice } });

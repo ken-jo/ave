@@ -10,7 +10,7 @@ import { parseConfigurationObject } from "../shared/configuration-document.js";
 import { readAveHomeConfigurationFile, readAveHomeRestrictionSource, replaceOwnerConfigurationFileIf, resolveConfigurationFile, withAveHomeConfigurationWrite, writeOwnerConfigurationFile } from "../shared/ave-home-configuration-access.js";
 import { canonicalizePathForMatch, caseFoldForMatch } from "./sensitive-paths.js";
 import { UUID_PATTERN } from "../shared/uuid.js";
-import { isExecutionMode, type ExecutionMode } from "../shared/permission-mode.js";
+import { migrateStoredExecutionMode, type ExecutionMode } from "../shared/permission-mode.js";
 import { isLLMVendor } from "../shared/llm-vendor-defaults.js";
 import { isSystemSubagentModelRef, type SystemSubagentModelRef } from "../shared/system-subagent-model.js";
 import { ApprovalPersistenceError, refreshApprovalPersistence, type ApprovalPersistenceGuard } from "./approval-persistence-guard.js";
@@ -379,11 +379,13 @@ function parsePendingModeChange(parsed: unknown): PendingPermissionModeChange | 
   if (parsed === undefined) return undefined;
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return "malformed";
   const value = parsed as Record<string, unknown>;
+  // A journal an older build left with the retired Allow writes mode finishes as Default (migrateStoredExecutionMode).
+  const executionMode = migrateStoredExecutionMode(value.executionMode)?.mode;
   if (Object.keys(value).length !== 3 || typeof value.operationId !== "string" || !UUID_PATTERN.test(value.operationId)
-    || !isExecutionMode(value.executionMode) || typeof value.reviewerMode !== "string" || !REVIEWER_MODES.has(value.reviewerMode as ReviewerMode)) {
+    || executionMode === undefined || typeof value.reviewerMode !== "string" || !REVIEWER_MODES.has(value.reviewerMode as ReviewerMode)) {
     return "malformed";
   }
-  return { operationId: value.operationId, executionMode: value.executionMode, reviewerMode: value.reviewerMode as ReviewerMode };
+  return { operationId: value.operationId, executionMode, reviewerMode: value.reviewerMode as ReviewerMode };
 }
 
 function isReviewerModeInvalid(parsed: unknown): boolean {

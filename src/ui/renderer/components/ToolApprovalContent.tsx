@@ -665,6 +665,9 @@ export function ToolApprovalContent({
   // answers once only is one-shot whatever else it is, so that is decided before the folder card.
   const explicitAskRule = request?.explicitAskRule === true;
   const conversationAskOffered = request?.allowedChoices?.includes("allow-session") === true;
+  // A web_fetch conversation allow by origin is also the agent browser's grant for that site (owner decision 2026-12-11).
+  const coversSite = request?.toolName === "web_fetch" && request.source === "builtin"
+    && request.approvalMemory?.kind === "key" && request.approvalMemory.scope.kind === "origin";
   const decisionModel = useMemo(() => {
     if (explicitAskRule) return conversationAskDecisionModel(conversationAskOffered);
     if (shellRule) return shellDecisionModel(shellRule, runStage);
@@ -680,8 +683,9 @@ export function ToolApprovalContent({
         outOfDirScopes.session?.path ?? null,
       );
     }
-    return exactDecisionModel({ sessionOnly: rememberIsSessionOnly, hasSession, allowRefusalKey: exactAllowRefusal, denyRefusalKey: exactDenyRefusal, settingsEditing, ...(runStage === undefined ? {} : { stage: runStage }) });
-  }, [explicitAskRule, conversationAskOffered, shellRule, outOfDirScopes, outOfDirSuggestedParent, settingsEditing, approvalIsOneShot, finalVerdict, rememberIsSessionOnly, hasSession, exactAllowRefusal, exactDenyRefusal, runStage]);
+    return exactDecisionModel({ sessionOnly: rememberIsSessionOnly, hasSession, allowRefusalKey: exactAllowRefusal, denyRefusalKey: exactDenyRefusal, settingsEditing,
+      ...(runStage === undefined ? {} : { stage: runStage }), ...(coversSite ? { sessionLabelKey: "toolApprovalDialog.siteAllow" } : {}) });
+  }, [explicitAskRule, conversationAskOffered, shellRule, outOfDirScopes, outOfDirSuggestedParent, settingsEditing, approvalIsOneShot, finalVerdict, rememberIsSessionOnly, hasSession, exactAllowRefusal, exactDenyRefusal, runStage, coversSite]);
   const decision = useApprovalDecisionState(request?.id ?? null);
   const readjudicationOffered = request?.readjudication !== undefined && request.source === "plugin"
     && finalVerdict === "high" && decisionModel.variant === "exact" && !approvalIsOneShot

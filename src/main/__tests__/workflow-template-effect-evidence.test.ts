@@ -126,7 +126,7 @@ it("marks a plugin tool with only a false read declaration unknown and denies un
   expect(response.unattended).toEqual({ ok: false, code: "tool-effect-unknown", tool: { stageId: "report", collection: "pluginGenerationTools", name } });
 
   expect(decidePermission({
-    mode: "default", headless: true, tool: { name: tool.name, kind: tool.category, source: "plugin" },
+    mode: "strict", headless: true, tool: { name: tool.name, kind: tool.category, source: "plugin" },
     unattended: {
       runKey: "run", stageId: "report", workspaceRoot: directory, isolation: { proven: true },
       envelope: requiredValue(response.version.stages[0].envelope),
@@ -145,7 +145,7 @@ it("keeps an external tool that failed qualification eligible for an attended ap
   const { response } = await confirmVersion();
   expect(response.unattended).toMatchObject({ ok: false, code: "outward-effect-tool" });
   const manager = new PermissionManager(join(directory, "permissions.json"));
-  manager.setMode("default");
+  manager.setMode("strict");
   expect(manager.checkDetailed(name, "mcp", "network", undefined, { headless: false }).decision).toBe("ask");
 });
 

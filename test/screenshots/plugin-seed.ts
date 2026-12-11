@@ -43,7 +43,7 @@ export function seedReviewerMode(
 // Permissions require a complete version-1 document with a rules array.
 export function seedExecutionMode(
   aveHomeForTest: string,
-  mode: 'default' | 'strict' | 'auto' | 'allow',
+  mode: 'strict' | 'auto' | 'allow',
 ): void {
   fs.mkdirSync(aveHomeForTest, { recursive: true, mode: 0o700 });
   fs.writeFileSync(

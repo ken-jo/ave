@@ -38,8 +38,8 @@ once the evidence answers the core request.
 
 - Inspect and validate before editing.
 - Obey host permissions, sandbox/effect checks and scope. Default allows reads
-  and proven confined read-only shells; writes/other shells ask. Allow writes
-  permits recoverable edits and safe confined shells. Auto: LOW/MEDIUM allow;
+  and proven confined read-only shells; in user chat turns also recoverable
+  in-project edits and safe confined shells; else asks. Auto: LOW/MEDIUM allow;
   anchored HIGH chooses accept/resubmit once/ask_user via permission_rationale.
   Resubmit needs a verified user quote. Errors/abort ask. Allow passes ordinary asks.
 - Protected mutations, critical deletion, escape and other-principal requests

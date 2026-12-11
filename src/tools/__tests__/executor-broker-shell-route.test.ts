@@ -130,7 +130,7 @@ withSourceHostResources();
 describe("executor broker shell route", () => {
   it.each(["allow-once", "deny-once"] as const)("uses the guest card selection for the block after %s", async (choice) => {
     const manager = new PermissionManager(join(root, "permissions.json"));
-    manager.setMode("default");
+    manager.setMode("strict");
     const sessionId = "guest-card";
     broker.active = false;
     manager.setConversationShellRoute(sessionId, "host");
@@ -327,7 +327,7 @@ function successfulBrokerResponse(output: string) {
 }
 
 describe("ordinary broker shell consent", () => {
-  it.each(["strict", "default"] as const)("%s uses a normal human card for a destructive guest action", async (mode) => {
+  it.each(["strict"] as const)("%s uses a normal human card for a destructive guest action", async (mode) => {
     const manager = new PermissionManager(join(root, "permissions.json"));
     manager.setMode(mode);
     const registry = new ToolRegistry(); registry.register(new BashTool());
@@ -437,7 +437,7 @@ describe("mandatory broker shell floors", () => {
 
   it("refuses an inactive broker proof after human consent without falling back to a host process", async () => {
     const manager = new PermissionManager(join(root, "permissions.json"));
-    manager.setMode("default");
+    manager.setMode("strict");
     const registry = new ToolRegistry(); registry.register(new BashTool());
     const requestAndWait = answeringRequestAndWait(async (_request: unknown) => { broker.active = false; return { choice: "allow-once" }; });
     const executor = new ToolExecutor(registry, undefined, manager, undefined, { requestAndWait } as never);

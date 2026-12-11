@@ -30,7 +30,7 @@ Example `data`:
 
 ```json
 {
-  "mode": "default"
+  "mode": "strict"
 }
 ```
 

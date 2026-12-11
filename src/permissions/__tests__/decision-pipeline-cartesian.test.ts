@@ -9,7 +9,7 @@ import { MODES, QUESTION_MODE_CELLS as ASK_RULE_CELLS } from "./fixtures/mode-ma
 type ContractCell = "allow" | "sandbox-auto" | "ask" | "reviewer";
 type ExpectedOutcome = "allow" | "sandbox-auto" | "ask" | "ask-forced" | "deny";
 type Boundary = "inside-project" | "outside-project";
-type ModeCells = readonly [ContractCell, ContractCell, ContractCell, ContractCell];
+type ModeCells = readonly [ContractCell, ContractCell, ContractCell];
 interface ActionRow {
   name: string;
   tool: PermissionDecisionRequest["tool"];
@@ -19,30 +19,32 @@ interface ActionRow {
   effect?: "read" | "write";
   inside: ModeCells;
   outside: ModeCells;
+  /** Default's cell holds in a chat turn only; without a person the action asks (and so denies). */
+  defaultHeadlessAsks?: true;
 }
 
 const BOUNDARIES: readonly Boundary[] = ["inside-project", "outside-project"];
 const FLOORS = [undefined, "protected-path", "critical-delete", "project-escape", "other-principal"] as const;
 const RULES = ["none", "deny", "ask", "allow", "remembered", "ask+allow"] as const;
 const ACTIONS: readonly ActionRow[] = [
-  { name: "ordinary file read", tool: { name: "read_file", source: "builtin", kind: "read" }, inside: ["allow", "allow", "allow", "allow"], outside: ["allow", "allow", "allow", "allow"] },
-  { name: "secret file read", fileName: ".env", tool: { name: "read_file", source: "builtin", kind: "read" }, evidence: { secretRead: true }, inside: ["ask", "ask", "reviewer", "allow"], outside: ["ask", "ask", "reviewer", "allow"] },
-  { name: "recoverable file write", tool: { name: "write_file", source: "builtin", kind: "file-write" }, checkpoint: true, inside: ["ask", "allow", "allow", "allow"], outside: ["ask", "ask", "reviewer", "allow"] },
-  { name: "file write without checkpoint", tool: { name: "write_file", source: "builtin", kind: "file-write" }, checkpoint: false, inside: ["ask", "ask", "reviewer", "allow"], outside: ["ask", "ask", "reviewer", "allow"] },
-  { name: "recoverable secret file write", fileName: ".env", tool: { name: "write_file", source: "builtin", kind: "write" }, checkpoint: true, inside: ["ask", "allow", "allow", "allow"], outside: ["ask", "ask", "reviewer", "allow"] },
-  { name: "secret file write without checkpoint", fileName: ".env", tool: { name: "write_file", source: "builtin", kind: "write" }, checkpoint: false, inside: ["ask", "ask", "reviewer", "allow"], outside: ["ask", "ask", "reviewer", "allow"] },
-  { name: "proven sandboxed read-only shell", tool: { name: "bash", source: "builtin", kind: "shell" }, evidence: { shell: { sandboxed: true, readOnlyProven: true, unproven: false, destructive: false } }, inside: ["allow", "allow", "allow", "allow"], outside: ["allow", "allow", "allow", "allow"] },
-  { name: "safe mutating sandboxed shell", effect: "write", tool: { name: "bash", source: "builtin", kind: "shell" }, evidence: { shell: { sandboxed: true, readOnlyProven: false, unproven: false, destructive: false } }, inside: ["ask", "sandbox-auto", "sandbox-auto", "sandbox-auto"], outside: ["ask", "sandbox-auto", "sandbox-auto", "sandbox-auto"] },
-  { name: "unproven sandboxed shell", effect: "write", tool: { name: "bash", source: "builtin", kind: "shell" }, evidence: { shell: { sandboxed: true, readOnlyProven: false, unproven: true, destructive: false } }, inside: ["ask", "ask", "reviewer", "allow"], outside: ["ask", "ask", "reviewer", "allow"] },
-  { name: "destructive sandboxed shell", effect: "write", tool: { name: "bash", source: "builtin", kind: "shell" }, evidence: { shell: { sandboxed: true, readOnlyProven: false, unproven: false, destructive: true } }, inside: ["ask", "ask", "reviewer", "allow"], outside: ["ask", "ask", "reviewer", "allow"] },
-  { name: "host shell with read-only proof", tool: { name: "bash", source: "builtin", kind: "shell" }, evidence: { shell: { sandboxed: false, readOnlyProven: true, unproven: false, destructive: false } }, inside: ["ask", "ask", "reviewer", "allow"], outside: ["ask", "ask", "reviewer", "allow"] },
-  { name: "mutating host shell", effect: "write", tool: { name: "bash", source: "builtin", kind: "shell" }, evidence: { shell: { sandboxed: false, readOnlyProven: false, unproven: false, destructive: false } }, inside: ["ask", "ask", "reviewer", "allow"], outside: ["ask", "ask", "reviewer", "allow"] },
-  { name: "escalated shell with read-only proof", tool: { name: "bash", source: "builtin", kind: "shell" }, evidence: { shell: { sandboxed: true, readOnlyProven: true, unproven: false, destructive: false, escalated: true } }, inside: ["ask", "ask", "reviewer", "allow"], outside: ["ask", "ask", "reviewer", "allow"] },
-  { name: "mutating escalated shell", effect: "write", tool: { name: "bash", source: "builtin", kind: "shell" }, evidence: { shell: { sandboxed: true, readOnlyProven: false, unproven: false, destructive: false, escalated: true } }, inside: ["ask", "ask", "reviewer", "allow"], outside: ["ask", "ask", "reviewer", "allow"] },
-  { name: "network fetch", tool: { name: "web_fetch", source: "builtin", kind: "network" }, inside: ["ask", "ask", "reviewer", "allow"], outside: ["ask", "ask", "reviewer", "allow"] },
-  { name: "read-only external tool", tool: { name: "catalog_list", source: "mcp", kind: "mcp", readOnlyHint: true }, inside: ["allow", "allow", "allow", "allow"], outside: ["allow", "allow", "allow", "allow"] },
-  { name: "external tool without read-only hint", tool: { name: "catalog_update", source: "mcp", kind: "mcp" }, inside: ["ask", "ask", "reviewer", "allow"], outside: ["ask", "ask", "reviewer", "allow"] },
-  { name: "external tool explicit mutating hint", tool: { name: "catalog_update", source: "mcp", kind: "mcp", readOnlyHint: false }, inside: ["ask", "ask", "reviewer", "allow"], outside: ["ask", "ask", "reviewer", "allow"] },
+  { name: "ordinary file read", tool: { name: "read_file", source: "builtin", kind: "read" }, inside: ["allow", "allow", "allow"], outside: ["allow", "allow", "allow"] },
+  { name: "secret file read", fileName: ".env", tool: { name: "read_file", source: "builtin", kind: "read" }, evidence: { secretRead: true }, inside: ["ask", "reviewer", "allow"], outside: ["ask", "reviewer", "allow"] },
+  { name: "recoverable file write", tool: { name: "write_file", source: "builtin", kind: "file-write" }, checkpoint: true, inside: ["allow", "allow", "allow"], defaultHeadlessAsks: true, outside: ["ask", "reviewer", "allow"] },
+  { name: "file write without checkpoint", tool: { name: "write_file", source: "builtin", kind: "file-write" }, checkpoint: false, inside: ["ask", "reviewer", "allow"], outside: ["ask", "reviewer", "allow"] },
+  { name: "recoverable secret file write", fileName: ".env", tool: { name: "write_file", source: "builtin", kind: "write" }, checkpoint: true, inside: ["allow", "allow", "allow"], defaultHeadlessAsks: true, outside: ["ask", "reviewer", "allow"] },
+  { name: "secret file write without checkpoint", fileName: ".env", tool: { name: "write_file", source: "builtin", kind: "write" }, checkpoint: false, inside: ["ask", "reviewer", "allow"], outside: ["ask", "reviewer", "allow"] },
+  { name: "proven sandboxed read-only shell", tool: { name: "bash", source: "builtin", kind: "shell" }, evidence: { shell: { sandboxed: true, readOnlyProven: true, unproven: false, destructive: false } }, inside: ["allow", "allow", "allow"], outside: ["allow", "allow", "allow"] },
+  { name: "safe mutating sandboxed shell", effect: "write", tool: { name: "bash", source: "builtin", kind: "shell" }, evidence: { shell: { sandboxed: true, readOnlyProven: false, unproven: false, destructive: false } }, inside: ["sandbox-auto", "sandbox-auto", "sandbox-auto"], outside: ["sandbox-auto", "sandbox-auto", "sandbox-auto"], defaultHeadlessAsks: true },
+  { name: "unproven sandboxed shell", effect: "write", tool: { name: "bash", source: "builtin", kind: "shell" }, evidence: { shell: { sandboxed: true, readOnlyProven: false, unproven: true, destructive: false } }, inside: ["ask", "reviewer", "allow"], outside: ["ask", "reviewer", "allow"] },
+  { name: "destructive sandboxed shell", effect: "write", tool: { name: "bash", source: "builtin", kind: "shell" }, evidence: { shell: { sandboxed: true, readOnlyProven: false, unproven: false, destructive: true } }, inside: ["ask", "reviewer", "allow"], outside: ["ask", "reviewer", "allow"] },
+  { name: "host shell with read-only proof", tool: { name: "bash", source: "builtin", kind: "shell" }, evidence: { shell: { sandboxed: false, readOnlyProven: true, unproven: false, destructive: false } }, inside: ["ask", "reviewer", "allow"], outside: ["ask", "reviewer", "allow"] },
+  { name: "mutating host shell", effect: "write", tool: { name: "bash", source: "builtin", kind: "shell" }, evidence: { shell: { sandboxed: false, readOnlyProven: false, unproven: false, destructive: false } }, inside: ["ask", "reviewer", "allow"], outside: ["ask", "reviewer", "allow"] },
+  { name: "escalated shell with read-only proof", tool: { name: "bash", source: "builtin", kind: "shell" }, evidence: { shell: { sandboxed: true, readOnlyProven: true, unproven: false, destructive: false, escalated: true } }, inside: ["ask", "reviewer", "allow"], outside: ["ask", "reviewer", "allow"] },
+  { name: "mutating escalated shell", effect: "write", tool: { name: "bash", source: "builtin", kind: "shell" }, evidence: { shell: { sandboxed: true, readOnlyProven: false, unproven: false, destructive: false, escalated: true } }, inside: ["ask", "reviewer", "allow"], outside: ["ask", "reviewer", "allow"] },
+  { name: "network fetch", tool: { name: "web_fetch", source: "builtin", kind: "network" }, inside: ["ask", "reviewer", "allow"], outside: ["ask", "reviewer", "allow"] },
+  { name: "read-only external tool", tool: { name: "catalog_list", source: "mcp", kind: "mcp", readOnlyHint: true }, inside: ["allow", "allow", "allow"], outside: ["allow", "allow", "allow"] },
+  { name: "external tool without read-only hint", tool: { name: "catalog_update", source: "mcp", kind: "mcp" }, inside: ["ask", "reviewer", "allow"], outside: ["ask", "reviewer", "allow"] },
+  { name: "external tool explicit mutating hint", tool: { name: "catalog_update", source: "mcp", kind: "mcp", readOnlyHint: false }, inside: ["ask", "reviewer", "allow"], outside: ["ask", "reviewer", "allow"] },
 ];
 
 // The six rule fixtures are independent contract inputs; ask+allow proves priority.
@@ -90,6 +92,9 @@ for (const action of ACTIONS) {
             else if (rule === "ask" || rule === "ask+allow") expected = headless ? "deny" : "ask";
             else if (rule === "allow" || rule === "remembered") expected = "allow";
             else if (exfiltration) expected = headless ? "deny" : ASK_RULE_CELLS[modeIndex];
+            // Default runs in-folder work only in a chat turn the user sent; without a person its W2/W3 rows ask, which denies
+            // headless (owner decisions 2026-12-11).
+            else if (mode === "strict" && headless && action.defaultHeadlessAsks) expected = "ask";
             else expected = (boundary === "inside-project" ? action.inside : action.outside)[modeIndex];
             const reviewRequired = expected === "reviewer";
             if (reviewRequired) expected = "ask";
@@ -124,8 +129,8 @@ const REVIEW_RESULTS: readonly {
 describe("permission contract Cartesian matrix", () => {
   it("covers every action, boundary, mode, availability, floor, guardrail and rule combination", () => {
     expect(ACTIONS).toHaveLength(18);
-    expect(CASES).toHaveLength(17_280);
-    expect(new Set(CASES.map((entry) => entry.name)).size).toBe(17_280);
+    expect(CASES).toHaveLength(12_960);
+    expect(new Set(CASES.map((entry) => entry.name)).size).toBe(12_960);
   });
 
   it.each(CASES)("$name", ({ request, expected, reviewRequired }) => {

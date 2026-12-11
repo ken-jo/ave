@@ -685,7 +685,7 @@ describe("checkDetailed applies the floors by dialect", () => {
     await pm.addAlwaysAllowedPersist(ps(command).approvalCacheKey, "write");
     pm.setRules([{ pattern: "powershell", source: "builtin", action: "allow" }]);
     expect(buildShellRuleApproval("powershell", command, dir, { allow: true, deny: true }).exactRule).toBeNull();
-    for (const mode of ["strict", "default", "auto", "allow"] as const) {
+    for (const mode of ["strict", "auto", "allow"] as const) {
       pm.setMode(mode);
       for (const runsSandboxed of [false, true]) for (const headless of [false, true]) {
         const result = pm.checkDetailed("powershell", "builtin", "shell", null, { ...ps(command), headless, shellExecution: { runsSandboxed } });
@@ -704,7 +704,7 @@ describe("checkDetailed applies the floors by dialect", () => {
     expect(pending.pipelineRequest?.floor).toBeUndefined();
     pm.setMode("allow");
     expect(pm.checkDetailed("powershell", "builtin", "shell", null, ps(command))).toMatchObject({ decision: "allow", reasonCode: "allow-mode" });
-    pm.setMode("default");
+    pm.setMode("strict");
     await pm.addAlwaysAllowedPersist(ps(command).approvalCacheKey, "write");
     expect(pm.checkDetailed("powershell", "builtin", "shell", null, ps(command))).toMatchObject({ decision: "allow", reasonCode: "remembered-approval" });
     const reloaded = new PermissionManager(join(dir, "permissions.json"));
@@ -759,7 +759,7 @@ describe("checkDetailed applies the floors by dialect", () => {
       expect(allowed.pipelineRequest?.floor).toBeUndefined();
       if (boundary === "secret") expect(allowed.pipelineRequest?.secretRead).toBe(true);
       if (command.length > MAX_LITERAL_COMMAND_LENGTH) expect(allowed.pipelineRequest?.shell?.unproven).toBe(true);
-      pm.setMode("default");
+      pm.setMode("strict");
       const ordinary = pm.checkDetailed("powershell", "builtin", "shell", null, ps(command));
       expect(ordinary).toMatchObject({ decision: "ask" });
       expect(ordinary.forceModal).not.toBe(true);
@@ -796,7 +796,7 @@ describe("checkDetailed applies the floors by dialect", () => {
       .toMatchObject({ decision: "allow", reasonCode: "allow-mode" });
     expect(pm.checkDetailed("powershell", "builtin", "shell", null, ps("Get-Content ~\\.ssh\\id_rsa")))
       .toMatchObject({ decision: "allow", reasonCode: "allow-mode", pipelineRequest: { secretRead: true } });
-    pm.setMode("default");
+    pm.setMode("strict");
     const secret = pm.checkDetailed("powershell", "builtin", "shell", null, ps("Get-Content ~\\.ssh\\id_rsa"));
     expect(secret).toMatchObject({ decision: "ask", reasonCode: "secret-read" });
     expect(secret.forceModal).not.toBe(true);

@@ -131,7 +131,7 @@ function reviewer() {
 describe("native invocation permission evidence", () => {
   it.each(["scope", "scope-before-stop", "stop-before-scope"] as const)("cancels a directory card with the first settlement (%s)", async (order) => {
 
-    manager.setMode("default");
+    manager.setMode("strict");
     const turn = new AbortController();
     const grant = vi.fn();
     const execute = vi.spyOn(writeTool, "execute");
@@ -165,7 +165,7 @@ describe("native invocation permission evidence", () => {
 
   it("offers a session folder grant that covers siblings only in that session", async () => {
 
-    manager.setMode("default");
+    manager.setMode("strict");
     const outside = join(root, "outside");
     await mkdir(outside);
     const firstPath = join(outside, "first.txt");
@@ -319,7 +319,7 @@ describe("native invocation permission evidence", () => {
     expect(permissionCall?.[4]?.shellExecution?.environmentSnapshot).not.toHaveProperty("UNFORWARDED_WRITE_TARGET");
   });
 
-  it.each(["strict", "default"] as const)("asks before reading a secret file in %s", async (mode) => {
+  it.each(["strict"] as const)("asks before reading a secret file in %s", async (mode) => {
     manager.setMode(mode);
     const path = join(project, ".env");
     await writeFile(path, "FIXTURE_SECRET=private-value\n");
@@ -385,7 +385,7 @@ describe("native invocation permission evidence", () => {
   });
 
   it.each([
-    { scope: "session", mode: "default" }, { scope: "persistent", mode: "default" },
+    { scope: "session", mode: "strict" }, { scope: "persistent", mode: "strict" },
     { scope: "session", mode: "strict" }, { scope: "session", mode: "auto" },
   ] as const)("honors a $scope grant in $mode before headless human fallback", async ({ scope, mode }) => {
     manager.setMode(mode);
@@ -418,7 +418,7 @@ describe("native invocation permission evidence", () => {
   });
 
   it("denies an outside write with a conversation approval before its headless directory fallback", async () => {
-    manager.setMode("default");
+    manager.setMode("strict");
     const path = join(root, "remembered-outside.txt");
     const input = { path, content: "remembered outside effect" };
     const identity = await approvalIdentityFor(writeTool, input, project, undefined, sessionId);
@@ -434,7 +434,7 @@ describe("native invocation permission evidence", () => {
   });
 
   it("keeps headless ask rules above a matching stored grant", async () => {
-    manager.setMode("default");
+    manager.setMode("strict");
     const path = join(project, ".env");
     await writeFile(path, "FIXTURE_SECRET=remembered-value\n");
     await recordApproval("read_file", canonicalStringify({ path }), "builtin", {
@@ -609,7 +609,7 @@ describe("native invocation permission evidence", () => {
     // A saved rule that allows each tool outright.
     manager.setRules([{ pattern: "read_file", action: "allow" }, { pattern: "write_file", action: "allow" }, { pattern: searchTool.name, action: "allow" }]);
     await refused("saved allow rules", "user-keyboard");
-    manager.setMode("default");
+    manager.setMode("strict");
     await refused("saved allow rules in the default mode", "user-keyboard");
     // An approval remembered for exactly this read.
     await recordApproval("read_file", canonicalStringify({ path }), "builtin", {
@@ -928,7 +928,7 @@ describe("native invocation permission evidence", () => {
   });
 
   it("executes both ordinary outside patch targets after one combined approval", async () => {
-    manager.setMode("default");
+    manager.setMode("strict");
     const first = join(root, "first-outside", "one.txt");
     const second = join(root, "second-outside", "two.txt");
     await mkdir(join(root, "first-outside"));

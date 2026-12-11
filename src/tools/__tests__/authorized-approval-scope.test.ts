@@ -52,7 +52,7 @@ describe("authorized approval scope", () => {
 
   /** A reviewer that grades everything MEDIUM in auto mode: an ordinary ask never reaches a
    * card. Each card that does appear is answered "remember for the session" when the host allows remembering. */
-  function harness(tools: Tool[], mode: "auto" | "default" = "auto") {
+  function harness(tools: Tool[], mode: "auto" | "strict" = "auto") {
     const registry = new ToolRegistry();
     for (const tool of tools) registry.register(tool);
     const manager = new PermissionManager(join(dir, "permissions.json"));
@@ -165,7 +165,7 @@ describe("authorized approval scope", () => {
 
   it.each(["user", "agent"])("keeps an arbitrary builtin's %s browser-shaped scope in the ordinary approval lane", async (owner) => {
     const { tool, seen } = probe({ scoped: true });
-    const { run, cards } = harness([tool], "default");
+    const { run, cards } = harness([tool], "strict");
     const result = await run(BROWSER_TOOL.click, { owner });
     expect(result?.is_error).toBeFalsy();
     expect(cards).toHaveLength(1);

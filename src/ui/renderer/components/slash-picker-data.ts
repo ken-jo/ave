@@ -52,7 +52,6 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { cmd: "/permission", labelKey: "slashPickerPanel.cmdPermission" },
   { cmd: "/permission dir list", labelKey: "slashPickerPanel.cmdPermissionDirList" },
   { cmd: "/permission mode strict", labelKey: "slashPickerPanel.cmdPermissionModeStrict" },
-  { cmd: "/permission mode default", labelKey: "slashPickerPanel.cmdPermissionModeDefault" },
   { cmd: "/permission mode auto", labelKey: "slashPickerPanel.cmdPermissionModeAuto" },
   { cmd: "/permission mode allow", labelKey: "slashPickerPanel.cmdPermissionModeAllow" },
   { cmd: "/permission hooks list", labelKey: "slashPickerPanel.cmdPermissionHooksList" },

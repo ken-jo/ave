@@ -321,7 +321,7 @@ export type ScreenshotOptions = {
   // Plugin seeding owns reviewer defaults unless the scenario overrides them.
   reviewerMode: 'disabled' | 'llm' | null;
   // Foreground tool calls reach the reviewer only in auto execution mode.
-  executionMode: 'default' | 'strict' | 'auto' | 'allow' | null;
+  executionMode: 'strict' | 'auto' | 'allow' | null;
   // Seed fabricated files inside the isolated allowed data home so captures never need real user content.
   seededCorpus: Readonly<Record<string, string>>;
   // Capture documentation images in their published locale.

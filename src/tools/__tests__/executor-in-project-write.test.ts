@@ -42,8 +42,8 @@ describe("checkpointed project file writes", () => {
     registry = new ToolRegistry();
     for (const tool of [new WriteFileTool(), new ReadFileTool(), new EditFileTool(), new MultiEditTool(), new ApplyPatchTool(), new DeleteFileTool(), new MoveFileTool(), new CopyPathTool()]) registry.register(tool);
     manager = new PermissionManager(join(root, "permissions.json"));
-    // These checkpoint fixtures exercise Allow writes; fresh installs select Default.
-    manager.setMode("default");
+    // Fresh installs select Default, which runs restorable in-folder writes in chat turns.
+    manager.setMode("strict");
     executor = new ToolExecutor(registry, undefined, manager, undefined, { requestAndWait, hasToolApprovalRecipient } as never, undefined);
   });
   afterEach(async () => {  vi.restoreAllMocks(); vi.unstubAllEnvs(); __resetSessionStoreForTest(); await rm(root, { recursive: true, force: true }); });
@@ -323,7 +323,7 @@ describe("checkpointed project file writes", () => {
       expect(await apply(approved)).toMatchObject({ is_error: true, hostRefused: true });
     });
 
-    it.each(["default", "auto", "allow"] as const)("%s requires a grant for checkpointed headless writes and edits", async (mode) => {
+    it.each(["strict", "auto", "allow"] as const)("%s requires a grant for checkpointed headless writes and edits", async (mode) => {
       manager.setMode(mode);
       const path = join(project, "notes.txt");
       const review = vi.spyOn(manager, "dispatchReviewer");
@@ -373,7 +373,7 @@ describe("checkpointed project file writes", () => {
 
     it.each([
       { label: "Strict without a grant", mode: "strict", checkpoint: true, conversation: false },
-      { label: "Default without a checkpoint or grant", mode: "default", checkpoint: false, conversation: false },
+      { label: "Default without a checkpoint or grant", mode: "strict", checkpoint: false, conversation: false },
       { label: "Auto without a checkpoint or grant", mode: "auto", checkpoint: false, conversation: false },
       { label: "conversation approval alone", mode: "strict", checkpoint: true, conversation: true },
     ] as const)("denies $label", async ({ mode, checkpoint, conversation }) => {
@@ -411,7 +411,7 @@ describe("checkpointed project file writes", () => {
     });
   });
 
-  it.each(["default", "auto"] as const)("%s writes and rewinds without a card", async (mode) => {
+  it.each(["strict", "auto"] as const)("%s writes and rewinds without a card", async (mode) => {
     manager.setMode(mode);
 
     const path = join(project, "source.txt");
@@ -487,7 +487,27 @@ describe("checkpointed project file writes", () => {
     });
   });
 
-  it("approves an outside write with exactly one directory card", async () => {
+  // Owner decision 2026-12-11 ("코덱스에 맞춤. 작업폴더로 이미 설정되었으니 추가권한문의 없이 수행할 것"): Default runs in-folder work without a card.
+  it("sorts eleven files into new folders in Default without a card and rewinds them", async () => {
+    manager.setMode("strict");
+    const names = ["a.heic", "b.heic", "c.icns", "d.icns", "e.pdf", "f.txt", "g.md", "h.csv", "i.txt", "j.heic", "k.heic"];
+    for (const name of names) await writeFile(join(project, name), name);
+    const moves = names.map((name) => ({
+      name,
+      sourcePath: join(project, name),
+      destinationPath: join(project, /\.(heic|icns)$/.test(name) ? "images" : "docs", name),
+    }));
+    await turn(async () => {
+      for (const { sourcePath, destinationPath } of moves) expect((await run("move_file", { sourcePath, destinationPath }))[0].is_error).toBeFalsy();
+    });
+    expect(requestAndWait).not.toHaveBeenCalled();
+    for (const move of moves) expect(await readFile(move.destinationPath, "utf8")).toBe(move.name);
+    expect(await restoreCodeCheckpoint(sessionId, "turn", { cwd: project, extraAllowedDirectories: [] })).toEqual({ ok: true });
+    for (const move of moves) expect(await readFile(move.sourcePath, "utf8")).toBe(move.name);
+  });
+
+  it.each(["strict"] as const)("approves a %s outside write with exactly one directory card", async (mode) => {
+    manager.setMode(mode);
     const path = join(root, "outside.txt");
     await turn(async () => expect((await run("write_file", { path, content: "ok" }))[0].is_error).toBeFalsy());
     expect(requestAndWait).toHaveBeenCalledTimes(1);
@@ -495,7 +515,8 @@ describe("checkpointed project file writes", () => {
     expect(await readFile(path, "utf8")).toBe("ok");
   });
 
-  it.each([".git/config", ".vscode/settings.json", ".husky/pre-commit", ".zshrc"])("keeps %s behind a forced modal", async (relative) => {
+  it.each([".git/config", ".vscode/settings.json", ".husky/pre-commit", ".zshrc"].flatMap((relative) => (["strict"] as const).map((mode) => [relative, mode] as const)))("keeps %s behind a forced modal in %s", async (relative, mode) => {
+    manager.setMode(mode);
     const path = join(project, relative);
     const review = vi.spyOn(manager, "dispatchReviewer");
     await turn(() => run("write_file", { path, content: "ok" }));
@@ -531,8 +552,8 @@ describe("checkpointed project file writes", () => {
     await expect(readFile(templatePath)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
-  it.each(["strict", "ask-rule", "staged", "unavailable", "no-turn"])("still asks for %s", async (guard) => {
-    if (guard === "strict") manager.setMode("strict");
+  it.each(["ask-rule", "staged", "unavailable", "no-turn"].flatMap((guard) => (["strict"] as const).map((mode) => [guard, mode] as const)))("still asks for %s in %s", async (guard, mode) => {
+    manager.setMode(mode);
     if (guard === "ask-rule") manager.setRules([{ pattern: "write_file", action: "ask" }]);
     const action = async () => {
       if (guard === "unavailable") await markCodeCheckpointUnavailable();
@@ -602,7 +623,7 @@ describe("checkpointed project file writes", () => {
     expect(await readFile(join(project, "unrecoverable"), "utf8")).toBe("approved");
   });
 
-  it.each(["default", "auto"] as const)("%s refuses a copy source replaced by a directory after permission admission", async (mode) => {
+  it.each(["strict", "auto"] as const)("%s refuses a copy source replaced by a directory after permission admission", async (mode) => {
     manager.setMode(mode);
     const sourcePath = join(project, "source");
     const destinationPath = join(project, "copy");

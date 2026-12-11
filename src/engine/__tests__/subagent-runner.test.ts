@@ -457,7 +457,7 @@ it.each(["attended", "scheduled"] as const)("uses the bound stage folder for %s 
   await writeFile(join(stage, "input.txt"), "stage input");
   vi.stubEnv("AVE_HOME", home);
   const manager = new PermissionManager(join(dir, "permissions.json"));
-  manager.setMode("default");
+  manager.setMode("strict");
   const check = vi.spyOn(manager, "checkDetailed");
   const contents = makeMockWebContents();
   const gate = new ApprovalGate(contents as never);

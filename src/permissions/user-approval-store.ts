@@ -66,6 +66,9 @@ export interface UserApprovalEntry {
   rememberBy?: "key" | "args";
   // sha256 of the canonical args the decision was made on, for target-wide (`rememberBy: "key"`) rows. A hash, never the input: the list API is renderer-readable and the card may have DLP-masked those values.
   argsIdentity?: string;
+  // A conversation allow for web_fetch remembered by origin: that exact origin. The agent browser reads it as a site grant for the same
+  // conversation, so one answer covers opening and fetching the site (owner decision 2026-12-11). Session rows only; never written to disk.
+  siteOrigin?: string;
 }
 
 interface ApprovalsFile {
@@ -402,6 +405,8 @@ export async function recordApproval(
   };
 
   if (entry.scope === "session") {
+    const siteOrigin = full.decision === "allow" ? webFetchSiteOrigin(toolName, source, entry.approvalCacheKey?.memoryKey) : undefined;
+    if (siteOrigin !== undefined) full.siteOrigin = siteOrigin;
     await refreshApprovalPersistence(authority);
     assertApprovalPersistenceCurrent(authority);
     sessionStore.set(key, full);
@@ -679,6 +684,43 @@ export async function revokeApprovalByKey(rawKey: string): Promise<void> {
   });
   sessionStore.delete(rawKey);
   approvalGeneration += 1;
+}
+
+const WEB_FETCH_MEMORY_PREFIX = "web_fetch:";
+
+/** The exact origin a builtin web_fetch approval is remembered by, or undefined for every other identity (exact-URL private-network rows included). */
+function webFetchSiteOrigin(toolName: string, source: string, memoryKey: string | undefined): string | undefined {
+  if (toolName !== "web_fetch" || source !== "builtin" || !memoryKey?.startsWith(WEB_FETCH_MEMORY_PREFIX)) return undefined;
+  const identity: unknown = JSON.parse(memoryKey.slice(WEB_FETCH_MEMORY_PREFIX.length));
+  if (identity === null || typeof identity !== "object") throw new Error("Invalid web_fetch approval memory identity");
+  const { scope, executionPlan } = identity as { scope?: { kind?: unknown; origin?: unknown }; executionPlan?: unknown };
+  if (scope?.kind !== "origin" || typeof scope.origin !== "string" || executionPlan !== null) {
+    throw new Error("Invalid web_fetch approval memory identity");
+  }
+  return scope.origin;
+}
+
+/** A live web_fetch allow this exact conversation gave for this exact origin. */
+export function sessionSiteOriginAllowed(sessionId: string, origin: string): boolean {
+  // A turn that withholds conversation authority (a routine wake) gets no remembered web_fetch allow, so it gets no site from one either.
+  if (sessionAuthorityWithheld(sessionId, approvalConversationRoot(sessionId))) return false;
+  for (const entry of sessionStore.values()) {
+    if (entry.scope === "session" && entry.sessionId === sessionId && entry.siteOrigin === origin && entry.revokedAt === null) return true;
+  }
+  return false;
+}
+
+/** Take back this conversation's web_fetch allows for one exact origin. */
+export function revokeSessionSiteOrigin(sessionId: string, origin: string): boolean {
+  let revoked = false;
+  for (const [key, entry] of sessionStore) {
+    if (entry.scope === "session" && entry.sessionId === sessionId && entry.siteOrigin === origin) {
+      sessionStore.delete(key);
+      revoked = true;
+    }
+  }
+  if (revoked) approvalGeneration += 1;
+  return revoked;
 }
 
 // List all approval entries (including revoked) from the persistent store, augmented with the in-memory session-only entries. Returned entries include the composite key so the UI can pass it back for targeted revocation.

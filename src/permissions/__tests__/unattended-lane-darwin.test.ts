@@ -18,7 +18,7 @@ it.skipIf(process.platform === "win32")("judges native spelling independently of
     const input = join(workspaceRoot, "report.txt");
     const reference = join(declared, "report.txt");
     const request: PermissionDecisionRequest = {
-      mode: "default", headless: true, tool: { name: "read_file", kind: "read", source: "builtin" },
+      mode: "strict", headless: true, tool: { name: "read_file", kind: "read", source: "builtin" },
       unattendedEffect: "safe",
       unattended: {
         runKey: "run", stageId: "stage", workspaceRoot, isolation: { proven: false }, readOnly: true,
@@ -48,7 +48,7 @@ it.skipIf(process.platform === "win32")("matches scheduled write globs against n
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), "ave-unattended-write-")));
   try {
     const request: PermissionDecisionRequest = {
-      mode: "default", headless: true, tool: { name: "write_file", kind: "file-write", source: "builtin" },
+      mode: "strict", headless: true, tool: { name: "write_file", kind: "file-write", source: "builtin" },
       unattendedEffect: "safe", fileWrite: { insideProject: true, checkpointAvailable: true },
       unattended: {
         runKey: "run", stageId: "stage", workspaceRoot: root, isolation: { proven: true },

@@ -148,13 +148,14 @@ describe("remembered decisions keyed on the tool's opted-in memory scope", () =>
       input: Record<string, unknown>,
       trustOrigin: ToolTrustOrigin = "user-keyboard",
       executionCwd = dir,
+      permissionOverrides: Parameters<typeof userPermissionContext>[0] = {},
     ) => {
       const [result] = await executor.executeAll(
         [{ id: `call-${seq += 1}`, name, input }],
         {
           sessionId: "memory-scope",
           executionCwd,
-          permissionContext: userPermissionContext({ trustOrigin, additionalDirectories: [executionCwd] }),
+          permissionContext: userPermissionContext({ trustOrigin, additionalDirectories: [executionCwd], ...permissionOverrides }),
         },
       );
       await Promise.all(recordings);
@@ -523,6 +524,144 @@ describe("remembered decisions keyed on the tool's opted-in memory scope", () =>
       // The exact approved request is still its own decision.
       await run("web_fetch", approved);
       expect(cards).toHaveLength(1);
+    });
+  });
+
+  // Owner decision 2026-12-11 ("fetch 는 두개를 묶도록하자. 그게맞겠다"): one session grant per exact origin covers both
+  // opening the site in the agent browser and fetching it with web_fetch.
+  describe("one site grant for the agent browser and web_fetch", () => {
+    it("lets a browser site grant answer web_fetch on that exact origin only", async () => {
+      const { tool, execute } = webFetch();
+      const { cards, run, manager } = harness([tool], () => "allow-once");
+      manager.browserSites.allow("memory-scope", "https://a.example/start", "this-site");
+      await run("web_fetch", { url: "https://a.example/docs/page?id=2" });
+      expect(cards).toHaveLength(0);
+      for (const url of ["http://a.example/x", "https://a.example:8443/x", "https://sub.a.example/x", "https://b.example/x"]) {
+        await run("web_fetch", { url });
+      }
+      expect(cards.map((card) => (card.args as { url: string }).url)).toEqual([
+        "http://a.example/x", "https://a.example:8443/x", "https://sub.a.example/x", "https://b.example/x",
+      ]);
+      expect(execute).toHaveBeenCalledTimes(5);
+    });
+
+    // Owner decision 2026-12-11 ("브라우저 수준"): the site grant is a person's browsing consent, so a headless fetch never uses it.
+    it("never lets a headless web_fetch use the site grant", async () => {
+      const { tool, execute } = webFetch();
+      const { cards, run, runBatch, manager } = harness([tool], () => "allow-once");
+      manager.browserSites.allow("memory-scope", "https://a.example", "this-site");
+      const headless = await runBatch("web_fetch", { url: "https://a.example/x" }, { headless: true, approvalSurface: "unavailable" });
+      expect(headless).toMatchObject({ is_error: true });
+      expect(execute).not.toHaveBeenCalled();
+      expect(cards).toHaveLength(0);
+      // Control: the same fetch with a person present uses the grant and runs without a card.
+      await run("web_fetch", { url: "https://a.example/x" });
+      expect(cards).toHaveLength(0);
+      expect(execute).toHaveBeenCalledTimes(1);
+    });
+
+    it("never lets a headless single-call web_fetch use the site grant", async () => {
+      const { tool, execute } = webFetch();
+      const { cards, run, manager } = harness([tool], () => "allow-once");
+      manager.browserSites.allow("memory-scope", "https://a.example", "this-site");
+      const headless = await run("web_fetch", { url: "https://a.example/x" }, "user-keyboard", dir, { headless: true, approvalSurface: "unavailable" });
+      expect(headless).toMatchObject({ is_error: true });
+      expect(execute).not.toHaveBeenCalled();
+      expect(cards).toHaveLength(0);
+    });
+
+    it("does not let the any-site browser grant or another conversation's grant answer web_fetch", async () => {
+      const { tool } = webFetch();
+      const { cards, run, manager } = harness([tool], () => "allow-once");
+      manager.browserSites.allow("memory-scope", "https://other.example", "any-site");
+      manager.browserSites.allow("other-conversation", "https://a.example", "this-site");
+      await run("web_fetch", { url: "https://a.example/x" });
+      expect(cards).toHaveLength(1);
+    });
+
+    it("keeps the card for a fetch the egress screen flags, even with the site granted", async () => {
+      const { tool } = webFetch();
+      const { cards, run, manager } = harness([tool], () => "allow-once");
+      manager.browserSites.allow("memory-scope", "https://a.example", "this-site");
+      await run("web_fetch", { url: "https://a.example/x?token=sk-live-0123456789abcdefghijklmnop" });
+      expect(cards).toHaveLength(1);
+    });
+
+    it("keeps a private-network fetch on its own exact-URL card", async () => {
+      const { tool } = webFetch();
+      const { cards, run, manager } = harness([tool], () => "allow-once");
+      manager.browserSites.allow("memory-scope", "http://localhost:3000/a", "this-site");
+      await run("web_fetch", { url: "http://localhost:3000/a", allowPrivateNetwork: true });
+      expect(cards).toHaveLength(1);
+    });
+
+    it("refuses a redirect to another origin even when the first origin is granted", async () => {
+      const hops: Array<string | Error> = [];
+      const tool = createWebFetchTool(vi.fn() as unknown as typeof fetch);
+      vi.spyOn(tool, "execute").mockImplementation(async (_input, context) => {
+        for (const hop of ["https://a.example/x", "https://b.example/landing"]) {
+          try { await context.authorizeNetworkTarget?.(new URL(hop)); hops.push(hop); } catch (error) { hops.push(error as Error); }
+        }
+        return { output: "ok", isError: false };
+      });
+      const { cards, run, manager } = harness([tool], () => "allow-once");
+      manager.browserSites.allow("memory-scope", "https://a.example", "this-site");
+      await run("web_fetch", { url: "https://a.example/x" });
+      expect(cards).toHaveLength(0);
+      expect(hops[0]).toBe("https://a.example/x");
+      expect(hops[1]).toBeInstanceOf(Error);
+    });
+
+    it("lets a web_fetch conversation allow open the same origin in the agent browser, and revoking it ends both", async () => {
+      const { tool } = webFetch();
+      const { cards, run, manager } = harness([tool]);
+      await run("web_fetch", { url: "https://a.example/x" });
+      expect(cards).toHaveLength(1);
+      expect(manager.browserSites.allows("memory-scope", "https://a.example/other")).toBe(true);
+      expect(manager.browserSites.granted("memory-scope", "https://a.example/other")).toBe("this-site");
+      for (const url of ["http://a.example/", "https://a.example:8443/", "https://sub.a.example/"]) {
+        expect(manager.browserSites.allows("memory-scope", url)).toBe(false);
+      }
+      expect(manager.browserSites.allows("other-conversation", "https://a.example/")).toBe(false);
+      expect(manager.browserSites.revoke("memory-scope", "https://a.example/")).toBe(true);
+      expect(manager.browserSites.allows("memory-scope", "https://a.example/other")).toBe(false);
+      await run("web_fetch", { url: "https://a.example/y" });
+      expect(cards).toHaveLength(2);
+    });
+
+    it("lends neither grant to the other while the conversation's authority is withheld", async () => {
+      const { tool } = webFetch();
+      const { cards, run, manager } = harness([tool]);
+      await run("web_fetch", { url: "https://a.example/x" });
+      manager.browserSites.allow("memory-scope", "https://b.example", "this-site");
+      const release = withholdSessionAuthorityFor("memory-scope");
+      try {
+        expect(manager.browserSites.allows("memory-scope", "https://a.example/y")).toBe(false);
+        await run("web_fetch", { url: "https://b.example/y" });
+        expect(cards).toHaveLength(2);
+      } finally {
+        release();
+      }
+    });
+
+    it("keeps a saved web_fetch deny ahead of a site grant", async () => {
+      const { tool, execute } = webFetch();
+      const { cards, run, manager } = harness([tool], () => "allow-once");
+      manager.setRules([{ pattern: "web_fetch", action: "deny" }]);
+      manager.browserSites.allow("memory-scope", "https://a.example", "this-site");
+      const result = await run("web_fetch", { url: "https://a.example/x" });
+      expect(result.is_error).toBe(true);
+      expect(cards).toHaveLength(0);
+      expect(execute).not.toHaveBeenCalled();
+    });
+
+    it("grants nothing to either tool from a one-time web_fetch answer", async () => {
+      const { tool } = webFetch();
+      const { cards, run, manager } = harness([tool], () => "allow-once");
+      await run("web_fetch", { url: "https://a.example/x" });
+      expect(manager.browserSites.allows("memory-scope", "https://a.example/x")).toBe(false);
+      await run("web_fetch", { url: "https://a.example/y" });
+      expect(cards).toHaveLength(2);
     });
   });
 

@@ -85,7 +85,7 @@ beforeEach(() => {
 const defaultStatusRow: InputStatusRow = {
   vendorModel: "OpenAI · gpt-5.4",
   activeChatModel: { kind: "api", vendor: "openai", model: "gpt-5.4" },
-  permissionMode: "default",
+  permissionMode: "strict",
   pendingApprovals: 0,
 };
 
@@ -581,7 +581,6 @@ describe("InputActionBar (unified bar)", () => {
 
   it("colors the permission text per mode (no pill/outline)", () => {
     const cases: Array<[InputStatusRow["permissionMode"], string]> = [
-      ["default", "text-info"],
       ["strict", "text-destructive"],
       ["auto", "text-warning"],
       ["allow", "text-success"],
@@ -642,7 +641,7 @@ describe("status row with no connected provider", () => {
   const noProvider: InputStatusRow = {
     vendorModel: "",
     activeChatModel: { kind: "none", reason: "no-connected-provider" },
-    permissionMode: "default",
+    permissionMode: "strict",
     pendingApprovals: 0,
   };
 
@@ -712,9 +711,9 @@ describe("permission card (status-row permission cell)", () => {
     fireEvent.click(getByTestId("iab-status-permission"));
     const card = await findByTestId("permission-quick-picker");
     expect(onOpenPermissions).not.toHaveBeenCalled();
-    // The same four modes Settings → Permissions offers, one marked current.
+    // The same three modes Settings → Permissions offers, one marked current.
     const options = card.querySelectorAll("[role='option']");
-    expect(options.length).toBe(4);
+    expect(options.length).toBe(3);
     const marked = card.querySelectorAll("[role='option'][aria-selected='true']");
     expect(marked.length).toBe(1);
     expect(marked[0].querySelector("[data-testid='permission-quick-picker-option:auto']")).toBeTruthy();
@@ -725,7 +724,7 @@ describe("permission card (status-row permission cell)", () => {
 
   it("applies a pick through one host mutation before closing", async () => {
     const { getByTestId, findByTestId, queryByTestId } = renderBar({
-      statusRow: { ...defaultStatusRow, permissionMode: "default" },
+      statusRow: { ...defaultStatusRow, permissionMode: "strict" },
     });
     fireEvent.click(getByTestId("iab-status-permission"));
     await findByTestId("permission-quick-picker");
@@ -744,7 +743,7 @@ describe("permission card (status-row permission cell)", () => {
       <ApprovalSurfaceProvider value={{ notice } as unknown as ApprovalSurfaceContextValue}>
         <TooltipProvider>
           <ComposerStatusRow ringSlot={<span />} enableThinkingChat={false} onToggleThinking={vi.fn()}
-            statusRow={{ ...defaultStatusRow, permissionMode: "default" }} onOpenModelSettings={vi.fn()} />
+            statusRow={{ ...defaultStatusRow, permissionMode: "strict" }} onOpenModelSettings={vi.fn()} />
         </TooltipProvider>
       </ApprovalSurfaceProvider>,
     );
@@ -759,7 +758,7 @@ describe("permission card (status-row permission cell)", () => {
   it("stays open with the mark unmoved when the host refuses the pick", async () => {
     setMode.mockResolvedValue({ ok: false, error: "invalid-mode" });
     const { getByTestId, findByTestId } = renderBar({
-      statusRow: { ...defaultStatusRow, permissionMode: "default" },
+      statusRow: { ...defaultStatusRow, permissionMode: "strict" },
     });
     fireEvent.click(getByTestId("iab-status-permission"));
     await findByTestId("permission-quick-picker");
@@ -767,7 +766,7 @@ describe("permission card (status-row permission cell)", () => {
     await waitFor(() => expect(setMode).toHaveBeenCalledWith("allow"));
     expect(reviewerDispatch).not.toHaveBeenCalled();
     expect(getByTestId("permission-quick-picker")).toBeTruthy();
-    expect(getByTestId("permission-quick-picker-option:default").closest("[role='option']")?.getAttribute("aria-selected")).toBe("true");
+    expect(getByTestId("permission-quick-picker-option:strict").closest("[role='option']")?.getAttribute("aria-selected")).toBe("true");
   });
 
   it("picking the current mode just closes without a host call", async () => {

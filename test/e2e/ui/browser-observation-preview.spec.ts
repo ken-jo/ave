@@ -145,7 +145,7 @@ async function exercisePreview(scope: "parked" | "focus" | "closure" | "navigati
     approvals = (async () => {
       const deadline = Date.now() + 100_000;
       while (approving && Date.now() < deadline) {
-        const site = page.getByTestId("browser-site-approval-card").getByRole("button", { name: /^(Allow this site|이 사이트만 허용)$/ }).first();
+        const site = page.getByTestId("browser-site-approval-card").getByRole("button", { name: /^(Allow this site for this conversation \(open and fetch\)|이 사이트를 이번 대화 동안 허용 \(열기·가져오기\))$/ }).first();
         if (await site.isVisible()) await site.click();
         const button = page.getByTestId(TEST_IDS.approvalDock).getByTestId(TEST_IDS.approveButton).first();
         if (await button.isVisible()) await button.click();

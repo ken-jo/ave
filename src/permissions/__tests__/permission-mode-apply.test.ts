@@ -1,5 +1,5 @@
 import { watchPermissionEvents } from "../../__tests__/support/permission-events.js";
-import { dispatchPermissionReviewerCommandWithRewire } from "../permission-slash.js";
+import { dispatchPermissionReviewerCommandWithRewire, parsePermissionModeCommand } from "../permission-slash.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { answeredApprovalDecision, answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
 import { ApprovalGate, IPC_APPROVAL_REQUEST, type ApprovalRequest } from "../approval-gate.js";
@@ -43,7 +43,7 @@ function makeDeps() {
   const directory = mkdtempSync(join(tmpdir(), "permission-mode-"));
   fixtureDirectories.push(directory);
   const reviewerSettingsPath = join(directory, "settings.json");
-  let mode: PermissionModeCommand["mode"] = "default";
+  let mode: PermissionModeCommand["mode"] = "strict";
   const permissionManager = {
     getMode: vi.fn(() => mode),
     setMode: vi.fn((next: PermissionModeCommand["mode"]) => {
@@ -145,7 +145,7 @@ describe("applyPermissionModeCommand", () => {
       expect.objectContaining({
         event: "permission_mode_changed",
         trustOrigin: "user-keyboard",
-        fromMode: "default",
+        fromMode: "strict",
         toMode: "auto",
         durable: true,
         confirmationSource: "settings-ui",
@@ -169,7 +169,7 @@ describe("applyPermissionModeCommand", () => {
       expect.objectContaining({
         event: "permission_mode_changed",
         trustOrigin: "user-keyboard",
-        fromMode: "default",
+        fromMode: "strict",
         toMode: "auto",
         durable: false,
         confirmationSource: "local-api-approval",
@@ -307,8 +307,8 @@ describe("host-owned reviewer and execution mode changes", () => {
     expect(await applyPermissionModeCommand(durableAuto, { ...deps, rewireReviewerAgent, approvalBypass: localConfirmation } as never)).toMatchObject({ ok: false, error: "reviewer-mode-change-failed" });
     expect(readPermissionSettings(deps.reviewerSettingsPath).permissions).toMatchObject({ reviewer: { mode: "disabled" } });
     expect(readPermissionSettings(deps.reviewerSettingsPath).permissions.pendingModeChange).toBeUndefined();
-    expect(deps.permissionManager.setModePersist.mock.calls.map(([mode]) => mode)).toEqual(["auto", "default"]);
-    expect(deps.permissionManager.getMode()).toBe("default");
+    expect(deps.permissionManager.setModePersist.mock.calls.map(([mode]) => mode)).toEqual(["auto", "strict"]);
+    expect(deps.permissionManager.getMode()).toBe("strict");
     expect(rewireReviewerAgent).toHaveBeenCalledTimes(2);
   });
 
@@ -331,7 +331,7 @@ describe("host-owned reviewer and execution mode changes", () => {
     await expect(applyPermissionModeCommand(durableAuto, { ...deps, rewireReviewerAgent, approvalBypass: localConfirmation } as never)).rejects.toThrow("mode storage failed");
     expect(readPermissionSettings(deps.reviewerSettingsPath).permissions.reviewer.mode).toBe("disabled");
     expect(readPermissionSettings(deps.reviewerSettingsPath).permissions.pendingModeChange).toBeUndefined();
-    expect(deps.permissionManager.getMode()).toBe("default");
+    expect(deps.permissionManager.getMode()).toBe("strict");
     // Nothing was published, so the running reviewer never needed reconfiguring.
     expect(rewireReviewerAgent).not.toHaveBeenCalled();
   });
@@ -458,6 +458,21 @@ describe("durable mode change across a restart", () => {
     expect(rewireReviewerAgent).toHaveBeenCalledOnce();
     expect(readPermissionSettings(paths.reviewerSettingsPath).permissions.pendingModeChange).toMatchObject({ executionMode: "strict" });
     expect(await bootFromCopy(paths)).toEqual({ executionMode: "strict", reviewerMode: "disabled", pending: undefined });
+  });
+
+  // Owner decision 2026-12-11 ("3개로 합치기"): an older build's journal naming Allow writes finishes as Default.
+  it("finishes an interrupted change to the retired Allow writes mode as Default", async () => {
+    const { paths } = await storesInAuto();
+    const document = JSON.parse(readFileSync(paths.reviewerSettingsPath, "utf8"));
+    document.permissions.reviewer = { ...document.permissions.reviewer, mode: "disabled" };
+    document.permissions.pendingModeChange = { operationId: "6f1c2a8e-4b3d-4e5f-9a7b-1c2d3e4f5a6b", executionMode: "default", reviewerMode: "disabled" };
+    writeFileSync(paths.reviewerSettingsPath, JSON.stringify(document));
+    expect(readPermissionSettings(paths.reviewerSettingsPath).fault).toBeNull();
+    expect(await bootFromCopy(paths)).toEqual({ executionMode: "strict", reviewerMode: "disabled", pending: undefined });
+  });
+
+  it("refuses the retired Allow writes mode as a command", () => {
+    expect(parsePermissionModeCommand("default --durable")).toMatchObject({ ok: false, error: expect.stringContaining("invalid mode 'default'") });
   });
 
   it("reports an unreadable intent as a fault and leaves the stored mode alone", async () => {

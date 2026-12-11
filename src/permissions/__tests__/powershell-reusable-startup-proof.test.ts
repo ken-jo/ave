@@ -69,7 +69,7 @@ describe("reusable PowerShell startup authority", () => {
     const check = () => manager.checkDetailed("powershell", "builtin", "shell", null, {
       ruleSubject: { kind: "shell", dialect: "powershell", command: UPLOAD, cwd: root }, shellExecution: { runsSandboxed: false },
     });
-    manager.setMode("default");
+    manager.setMode("strict");
     expect(check()).toMatchObject({ decision: "ask", reasonCode: "exfiltration-guardrail" });
     manager.setMode("allow");
     expect(check()).toMatchObject({ decision: "allow", reasonCode: "allow-mode" });

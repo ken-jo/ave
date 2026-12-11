@@ -175,7 +175,7 @@ describe("authenticated user-owned surface choices", () => {
       const decision = await f.pending;
       const home = resources.makeTmpDir("ave-surface-fallback-");
       const manager = new PermissionManager(join(home, "permissions.json"));
-      manager.setMode("default");
+      manager.setMode("strict");
       const permission: PermissionCheckResult = { decision: "ask", reason: "Approval required", provenance: RULE_PROVENANCE };
       const recheck = vi.spyOn(manager, "recheckPermission").mockReturnValue(permission);
       const resolved = resolveUserOwnedSurfaceApproval({
@@ -186,7 +186,7 @@ describe("authenticated user-owned surface choices", () => {
       const fallback = sentApprovalCards<ApprovalRequest>(f.contents)[1];
       if (fallback === undefined) throw new Error("Fallback card was not issued");
       expect(fallback.userOwnedSurfaceReviewFallback).toBe(true);
-      if (change === "mode change") manager.setMode("strict");
+      if (change === "mode change") manager.setMode("auto");
       if (change === "memory rule" || change === "forced ask") manager.addSessionRule("another-session", "Bash(printf ready)");
       if (change === "forced ask") recheck.mockReturnValue({ ...permission, forceModal: true });
       if (change === "fresh deny") recheck.mockReturnValue({ decision: "deny", reason: "Current deny", provenance: RULE_PROVENANCE });

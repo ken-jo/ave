@@ -378,7 +378,7 @@ describe("shared runner decisions", () => {
 
   it.each(RUNNER_POLICY_CASES)("applies the declared host mode matrix: $command", ({ command, kind, outcomes }) => {
     for (const dialect of DIALECTS) {
-      for (const [index, mode] of (["strict", "default", "auto", "allow"] as const).entries()) {
+      for (const [index, mode] of (["strict", "auto", "allow"] as const).entries()) {
         const manager = runnerManager();
         manager.setMode(mode);
         for (const headless of [false, true]) {
@@ -417,7 +417,7 @@ describe("shared runner decisions", () => {
   });
 
   it.each(DIALECTS)("keeps proven sandbox reads automatic but opaque runners mode-dependent in %s", (dialect) => {
-    for (const mode of ["strict", "default", "auto", "allow"] as const) {
+    for (const mode of ["strict", "auto", "allow"] as const) {
       const manager = runnerManager();
       manager.setMode(mode);
       expect(checkCommand(manager, dialect, "echo ready", true).decision).toBe("allow");
@@ -431,7 +431,7 @@ describe("shared runner decisions", () => {
   it("keeps actual host credential admission ahead of modes and remembered rules", async () => {
     const command = `cat '${join(aveHome(), "keys", "encryption.key")}'`;
     for (const dialect of DIALECTS) {
-      for (const mode of ["strict", "default", "auto", "allow"] as const) {
+      for (const mode of ["strict", "auto", "allow"] as const) {
         const manager = runnerManager();
         manager.setMode(mode);
         await manager.addAlwaysAllowedPersist(actionKey(dialect, command));
@@ -619,7 +619,7 @@ describe("shared runner decisions", () => {
     const manager = runnerManager();
     expect(checkCommand(manager, dialect, command)).toMatchObject(analysisLimitAnswer(false));
     await manager.addAlwaysAllowedPersist(actionKey(dialect, command));
-    for (const mode of ["strict", "default", "auto", "allow"] as const) {
+    for (const mode of ["strict", "auto", "allow"] as const) {
       manager.setMode(mode);
       for (const sandboxed of [false, true]) {
         for (const headless of [false, true]) {

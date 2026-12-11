@@ -117,7 +117,7 @@ async function run(input: {
   command: string;
   executionMode: "default" | "host";
   answer: "allow-once" | "allow-always" | "deny-once";
-  mode?: "strict" | "default" | "auto" | "allow";
+  mode?: "strict" | "auto" | "allow";
   cwd?: string;
   pm?: PermissionManager;
   beforeExecute?: (pm: PermissionManager) => void | Promise<void>;
@@ -130,7 +130,7 @@ async function run(input: {
   arrangeSubstrate(input.substrate);
   const pm = input.pm ?? new PermissionManager(join(dir, "permissions.json"));
   if (input.pm === undefined) {
-    pm.setMode(input.mode ?? "default");
+    pm.setMode(input.mode ?? "strict");
     pm.setRules(input.rules.map(withCurrentShellRuleVersion));
   }
   if (input.conversationHost) pm.setConversationShellRoute("unsandboxed-rules", "host");
@@ -392,7 +392,7 @@ describe("requested sandbox unavailable", () => {
 
   // The policy decision itself denies: no approver can answer the forced ask.
   it.each([
-    { label: "a matching allow rule", mode: "default" as const, rules: [{ pattern: "Bash(printf fallback-ran)", action: "allow" as const }] },
+    { label: "a matching allow rule", mode: "strict" as const, rules: [{ pattern: "Bash(printf fallback-ran)", action: "allow" as const }] },
     { label: "allow mode", mode: "allow" as const, rules: [] },
   ])("denies headless with $label at the policy decision", async ({ mode, rules }) => {
     const { decision, cards, execute, result } = await run({
@@ -707,7 +707,8 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")("
 
   it("does not reuse an exact approval remembered for the contained plan", async () => {
     const sessionId = "unsandboxed-rules";
-    const options = { ...common, rules: [], mode: "strict", command: "touch local-marker", mockOutput: "fixture" } as const;
+    // Default contains an ordinary in-project command without a card (owner decision 2026-12-11); a destructive one still asks on both routes.
+    const options = { ...common, rules: [], mode: "strict", command: "rm -r local-marker", mockOutput: "fixture" } as const;
     const contained = await run({ ...options, conversationHost: false });
     const card = contained.cards[0];
     expect(card?.commandRoute).toMatchObject({ kind: "contained" });
@@ -738,7 +739,8 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")("
     });
     const pm = new PermissionManager(join(dir, "permissions.json"));
     pm.setMode(mode);
-    const pending = run({ ...common, pm, command: "touch flip-marker", mockContainedOutput: "contained fixture", answer: "allow-once", rules: [] });
+    // A destructive command keeps the contained card in Default (owner decision 2026-12-11 contains ordinary ones without a card).
+    const pending = run({ ...common, pm, command: "rm -r flip-marker", mockContainedOutput: "contained fixture", answer: "allow-once", rules: [] });
     try {
       await Promise.race([entered.promise, pending.then(() => { throw new Error("Command settled before preparation"); })]);
       expect(spy.mock.calls[0]?.[1]?.fallbackReason).toBe("disabled-for-conversation");
@@ -787,7 +789,8 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")("
     const replay = vi.fn();
     const stageSave = vi.fn();
     const { cards, settled, result, execute } = await run({
-      ...common, mode: "strict", command: "touch flip-marker", mockOutput: "fixture", rules: [],
+      // Destructive, so the contained route still asks in Default (owner decision 2026-12-11).
+      ...common, mode: "strict", command: "rm -r flip-marker", mockOutput: "fixture", rules: [],
       onCard: (manager, gate, request, answer) => {
         if (request.commandRoute?.kind !== "host") {
           answer("deny-once");
@@ -821,7 +824,8 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")("
     const pm = new PermissionManager(join(dir, "permissions.json"));
     pm.setMode("strict");
     const marker = join(dir, "background-start-marker");
-    const pending = run({ ...common, pm, background: true, command: "touch background-start-marker", mockContainedOutput: "contained fixture" });
+    // Destructive, so the contained route still asks in Default (owner decision 2026-12-11).
+    const pending = run({ ...common, pm, background: true, command: "rm -r background-start-marker", mockContainedOutput: "contained fixture" });
     try {
       await Promise.race([entered.promise, pending.then(() => { throw new Error("Command settled before its final grant"); })]);
       expect(existsSync(marker)).toBe(false);
@@ -887,7 +891,8 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")("
         expect(result.tool_use_id).toBe("unsandboxed-sandbox-active-default");
         if (outcome === "route flip") {
           expect(result.is_error, result.content).toBeUndefined();
-          expect(cards.map(card => card.commandRoute?.kind)).toEqual(["host", "contained"]);
+          // Default contains the reselected ordinary command without a second card (owner decision 2026-12-11).
+          expect(cards.map(card => card.commandRoute?.kind)).toEqual(["host"]);
           expect(execute.mock.calls.map(([, ctx]) => ctx.hostShellExecutionPlan?.sandboxed)).toEqual([true]);
         } else {
           expect(result.is_error).toBe(true);
@@ -1205,8 +1210,8 @@ describe.skipIf(process.platform !== "darwin")("verified local reads through the
 
   it.each([
     { mode: "allow", rules: [], reasonCode: "allow-mode", cardCount: 0 },
-    { mode: "default", rules: [{ pattern: "**", action: "allow" }], reasonCode: "rule-allow", cardCount: 0 },
-    { mode: "default", rules: [{ pattern: "Bash(find *)", action: "ask" }], reasonCode: "rule-ask", cardCount: 1 },
+    { mode: "strict", rules: [{ pattern: "**", action: "allow" }], reasonCode: "rule-allow", cardCount: 0 },
+    { mode: "strict", rules: [{ pattern: "Bash(find *)", action: "ask" }], reasonCode: "rule-ask", cardCount: 1 },
   ] as const)("executes the same proved traversal after $reasonCode", async ({ mode, rules, reasonCode, cardCount }) => {
     writeFileSync(join(dir, "input.txt"), "one\n");
     const pm = new PermissionManager(join(dir, "permissions.json"));

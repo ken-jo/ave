@@ -69,7 +69,7 @@ async function subject() {
   // Every stage child of the board row is drawn by the window the run started from.
   const gate = new ApprovalGate(() => contents as unknown as WebContents, undefined, undefined);
   const manager = new PermissionManager(join(root, "permissions.json"));
-  manager.setMode("default");
+  manager.setMode("strict");
   manager.setJudge({
     settings: { ...DEFAULT_JUDGE_SETTINGS, chain: [], categories: { ...DEFAULT_JUDGE_SETTINGS.categories }, breaker: { ...DEFAULT_JUDGE_SETTINGS.breaker } },
     chain: [], breaker: manager.getJudgeBreaker(),
@@ -347,7 +347,7 @@ describe("Allow for this run, from the card to node R", () => {
     const buildCard = await f.nextCard(1);
     f.manager.addRunRule("plan-session", "Bash(npm test)");
     f.manager.setMode("auto");
-    f.manager.setMode("default");
+    f.manager.setMode("strict");
     f.invoke(PERMISSIONS.approvalRespond, allowOnceCardAnswer(buildCard));
     const [built] = await building;
     expect(built?.is_error).toBe(true);

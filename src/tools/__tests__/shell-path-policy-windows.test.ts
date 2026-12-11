@@ -216,7 +216,7 @@ describe.skipIf(process.platform !== "win32")("native shell path aliases", () =>
     expect(mutation).toMatchObject({ effect: "write", admissionDenial: null, protectedControl });
     expect(mutation!.projectEscape).toBe(false);
     const manager = new PermissionManager(join(root, "permissions.json"));
-    for (const mode of ["strict", "default", "auto", "allow"] as const) {
+    for (const mode of ["strict", "auto", "allow"] as const) {
       manager.setMode(mode);
       for (const headless of [false, true]) {
         expect(manager.checkDetailed("bash", "builtin", "shell", undefined, {
@@ -233,7 +233,7 @@ describe.skipIf(process.platform !== "win32")("native shell path aliases", () =>
     roots.push(root);
     const command = "sort '-o..\\outside.txt' input.txt";
     const manager = new PermissionManager(join(root, "permissions.json"));
-    for (const mode of ["strict", "default", "auto", "allow"] as const) {
+    for (const mode of ["strict", "auto", "allow"] as const) {
       manager.setMode(mode);
       expect(manager.checkDetailed("bash", "builtin", "shell", undefined, {
         ruleSubject: { kind: "shell", dialect: "bash", command, cwd: root }, shellExecution: { runsSandboxed: true },
@@ -241,7 +241,7 @@ describe.skipIf(process.platform !== "win32")("native shell path aliases", () =>
     }
   });
 
-  for (const mode of ["strict", "default", "auto", "allow"] as const) {
+  for (const mode of ["strict", "auto", "allow"] as const) {
     it.each(["copy.exe /b src .git/config", "COPY.EXE /b src .git/config", '"copy.exe" /b src .git/config', "C:/tools/copy.exe src .git/config",
       '"C:/tools/Copy.EXE" /b src .git/config', String.raw`'C:\tools\copy.exe' /b src .git/config`])(`forces the protected-write floor for a typed copy.exe destination in ${mode}: %s`, command => {
       const root = realpathSync(mkdtempSync(join(tmpdir(), "shell-copyexe-")));
@@ -283,7 +283,7 @@ describe.skipIf(process.platform !== "win32")("native shell path aliases", () =>
       auto: { decision: "ask", reasonCode: "review-required" },
       allow: { decision: "allow", reasonCode: "allow-mode" },
     } as const;
-    for (const mode of ["strict", "default", "auto", "allow"] as const) {
+    for (const mode of ["strict", "auto", "allow"] as const) {
       manager.setMode(mode);
       const result = manager.checkDetailed("bash", "builtin", "shell", undefined, {
         ruleSubject: { kind: "shell", dialect: "bash", command: "copy /b src .git/config", cwd: root }, shellExecution: { runsSandboxed: true },

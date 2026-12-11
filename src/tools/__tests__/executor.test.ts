@@ -142,7 +142,7 @@ function makeFileTool(category: "read" | "write", executeSpy: (input: unknown) =
 
 const managerRoots: string[] = [];
 afterEach(async () => { for (const directory of managerRoots.splice(0)) await cleanupTmpDir(directory); });
-function fixtureManager(mode: "strict" | "default" | "auto" | "allow" = "default") {
+function fixtureManager(mode: "strict" | "auto" | "allow" = "strict") {
   const directory = mkdtempSync(join(tmpdir(), "ave-executor-policy-"));
   managerRoots.push(directory);
   const manager = new PermissionManager(join(directory, "permissions.json"));
@@ -230,7 +230,7 @@ describe("ToolExecutor — sensitive-path and provenance authorization", () => {
     registry.register(makeReadFileTool(executeSpy));
 
     const permMgr = fixtureManager();
-    permMgr.setMode("default");
+    permMgr.setMode("strict");
     const { wc, gate } = denyingApprovalGate();
 
     const executor = new ToolExecutor(
@@ -297,7 +297,7 @@ describe("ToolExecutor — sensitive-path and provenance authorization", () => {
     registry.register(makeReadFileTool(executeSpy));
 
     const permMgr = fixtureManager();
-    permMgr.setMode("default");
+    permMgr.setMode("strict");
     const { wc, gate } = denyingApprovalGate();
     const executor = new ToolExecutor(registry, undefined, permMgr, undefined, gate);
 
@@ -527,7 +527,7 @@ describe("ToolExecutor — sensitive-path and provenance authorization", () => {
     const dir = mkdtempSync(join(tmpdir(), "ave-shell-path-policy-"));
     try {
       const permMgr = new PermissionManager(join(dir, "permissions.json"));
-      permMgr.setMode("default");
+      permMgr.setMode("strict");
       const approvalGate = {
         requestAndWait: answeringRequestAndWait<{ id: string }>(() => ({ choice: "deny-once" as const })),
       };
@@ -1390,7 +1390,7 @@ describe("ToolExecutor — sensitive-path and provenance authorization", () => {
     }));
 
     const permMgr = fixtureManager();
-    permMgr.setMode("default");
+    permMgr.setMode("strict");
 
     const {wc,gate} = denyingApprovalGate();
     const executor = new ToolExecutor(registry, hooks, permMgr, undefined, gate);
@@ -1446,7 +1446,7 @@ describe("ToolExecutor — sensitive-path and provenance authorization", () => {
     registry.register(makeReadFileTool(executeSpy));
 
     const permMgr = fixtureManager();
-    permMgr.setMode("default");
+    permMgr.setMode("strict");
     const {wc,gate} = denyingApprovalGate();
     const executor = new ToolExecutor(registry, undefined, permMgr, undefined, gate);
 
@@ -2338,7 +2338,7 @@ describe("ToolExecutor — agent_spawn (meta + decisionOverride:'ask') permissio
     expect(results[0].is_error).toBeUndefined();
   });
 
-  it.each(["default", "strict", "auto"] as const)(
+  it.each(["strict", "auto"] as const)(
     "in %s mode STILL forces the approval modal (no §8 gate regression)",
     async (mode) => {
       const innerExecuteSpy = vi.fn(async () => ({
@@ -2390,7 +2390,7 @@ describe("ToolExecutor — agent_spawn (meta + decisionOverride:'ask') permissio
     registry.register(spawnTool);
 
     const permMgr = fixtureManager();
-    permMgr.setMode("default");
+    permMgr.setMode("strict");
     await permMgr.addAlwaysAllowedPersist("agent_spawn");
 
     const wc = makeMockWebContents();
@@ -4664,7 +4664,7 @@ describe("ToolExecutor remote controller session authority", () => {
     return userPermissionContext({ trustOrigin: "tailnet-surface", remoteControllerAuthority: bindRemoteControllerToSession({ ...authority, pairedShare, pairedShareGuard: { isCurrent: () => true, refreshCurrent: async () => true }, ...overrides }, sessionId) });
   }
 
-  function buildExecutor(mode: "strict" | "default" | "auto" | "allow" = "allow", category: "read" | "network" = "read") {
+  function buildExecutor(mode: "strict" | "auto" | "allow" = "allow", category: "read" | "network" = "read") {
     const executed = vi.fn(async () => "ran");
     const registry = new ToolRegistry();
     registry.register(createDynamicTool({
@@ -4679,7 +4679,7 @@ describe("ToolExecutor remote controller session authority", () => {
     return { executed, requestAndWait, executor, permissions };
   }
 
-  it.each(["strict", "default", "auto", "allow"] as const)("runs bound remote reads like local reads in %s", async mode => {
+  it.each(["strict", "auto", "allow"] as const)("runs bound remote reads like local reads in %s", async mode => {
     const { executor, executed, requestAndWait } = buildExecutor(mode);
     for (const remote of [false, true]) {
       const sessionId = `controller-read-${mode}-${remote}`;
@@ -4692,7 +4692,7 @@ describe("ToolExecutor remote controller session authority", () => {
     expect(requestAndWait).not.toHaveBeenCalled();
   });
 
-  it.each(["strict", "default", "allow"] as const)("applies the ordinary network mode to bound remote calls in %s", async mode => {
+  it.each(["strict", "allow"] as const)("applies the ordinary network mode to bound remote calls in %s", async mode => {
     const { executor, executed, requestAndWait } = buildExecutor(mode, "network");
     const sessionId = `controller-network-${mode}`;
     const result = await executor.executeAll([{ id: sessionId, name: "controller_probe", input: {} }], { sessionId, permissionContext: remoteContext(sessionId) });

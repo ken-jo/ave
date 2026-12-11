@@ -1614,7 +1614,7 @@ describe("HostApi incarnation authority", () => {
     }
   });
 
-  it.each(["strict", "default"] as const)("in %s mode keeps approved background effects to their declared targets", async (mode) => {
+  it.each(["strict"] as const)("in %s mode keeps approved background effects to their declared targets", async (mode) => {
     const transport = vi.fn(async (input: string | URL | Request) => String(input).includes("/allowed-hop")
       ? new Response(null, { status: 303, headers: { location: "https://93.184.216.34/landing" } })
       : String(input).includes("/hop")
@@ -1676,7 +1676,7 @@ describe("HostApi incarnation authority", () => {
     expect(requestAndWait).not.toHaveBeenCalled();
   });
 
-  it.each(["strict", "default", "auto"] as const)("in %s mode writes a plugin's own storage outside a tool call with no card or approval, and nothing past it", async (mode) => {
+  it.each(["strict", "auto"] as const)("in %s mode writes a plugin's own storage outside a tool call with no card or approval, and nothing past it", async (mode) => {
     const root = tmpDirs.track(mkdtempSync(join(tmpdir(), "ave-background-own-storage-")));
     const permissionManager = new PermissionManager(join(root, "permissions.json"));
     permissionManager.setMode(mode);
@@ -1730,7 +1730,7 @@ describe("HostApi incarnation authority", () => {
     expect(await approvals.currentSubject("plugin-a")).toBeNull();
   });
 
-  it.each(["strict", "default"] as const)("in %s mode runs background model calls and helper processes only when declared and approved", async (mode) => {
+  it.each(["strict"] as const)("in %s mode runs background model calls and helper processes only when declared and approved", async (mode) => {
     runtimeTestState.spawnWorker.mockResolvedValue({
       control: "output-only-v1", pid: 7, stop: vi.fn(), onStdout: vi.fn(), onStderr: vi.fn(), onExit: vi.fn(),
     });

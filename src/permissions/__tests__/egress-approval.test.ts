@@ -327,7 +327,7 @@ describe("shell egress human fallback termination", () => {
     const controller = new AbortController();
     const answer = createRequester(gate, permissionManager)(egressRequest({ abortSignal: controller.signal }));
     await cardSent(wc);
-    permissionManager.setMode("default");
+    permissionManager.setMode("strict");
     controller.abort(new Error("turn stopped"));
     await expect(answer).resolves.toEqual({ allow: false, reason: "network approval was cancelled" });
   });
@@ -337,7 +337,7 @@ describe("shell egress human fallback termination", () => {
     const gate = new ApprovalGate(wc as never, undefined, 50);
     const answer = createRequester(gate, permissionManager)(egressRequest());
     await cardSent(wc);
-    permissionManager.setMode("default");
+    permissionManager.setMode("strict");
     await expect(answer).resolves.toEqual({ allow: false, reason: EGRESS_APPROVAL_DENY_REASONS.timeout, settledRefusal: true });
   });
 
@@ -364,7 +364,7 @@ describe("shell egress human fallback termination", () => {
 
   it("still refuses an allow answered after the policy changed under the card", async () => {
     const gate = { requestAndWait: answeringRequestAndWait((request: ApprovalRequestInput) => {
-      permissionManager.setMode("default");
+      permissionManager.setMode("auto");
       return { requestId: request.id, choice: "allow-once" as const, egressScope: "session" as const };
     }) };
     await expect(createRequester(gate, permissionManager)(egressRequest())).resolves.toEqual({ allow: false, reason: "Permission policy changed during network approval." });

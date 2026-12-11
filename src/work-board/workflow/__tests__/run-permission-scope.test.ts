@@ -259,8 +259,8 @@ it("refuses to bind a stage when only unowned workspace folders can be found", a
       expect(boundStageWorkspace(sessionId)).toBeUndefined();
       expect(checked.pipelineRequest?.floor).toEqual({ code: "protected-path", reason: "application-home" });
       if (!checked.pipelineRequest) throw new Error("Expected a permission request");
-      expect(decidePermission({ ...checked.pipelineRequest, mode: "default", headless: false }).outcome).toBe("ask-forced");
-      expect(decidePermission({ ...checked.pipelineRequest, mode: "default", headless: true }).outcome).toBe("deny");
+      expect(decidePermission({ ...checked.pipelineRequest, mode: "strict", headless: false }).outcome).toBe("ask-forced");
+      expect(decidePermission({ ...checked.pipelineRequest, mode: "strict", headless: true }).outcome).toBe("deny");
     }
   } finally {
     await h.cleanup();

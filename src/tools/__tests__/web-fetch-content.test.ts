@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createWebFetchTool, fenceWebContent, WEB_FETCH_BODY_TIMEOUT_MS } from "../web-fetch.js";
-import { t } from "../../i18n/index.js";
+import { getLocale, setLocale, t } from "../../i18n/index.js";
 import type { ToolExecutionContext } from "../types.js";
 
 const url = "https://93.184.216.34/document";
@@ -248,5 +248,19 @@ describe("web response content", () => {
     const result = await createWebFetchTool(fetch).execute({ url }, { ...context, abortSignal: controller.signal });
     expect(result.isError).toBe(true);
     expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe.each(["en", "ko"] as const)("reading a page the agent browser already opened (%s)", (locale) => {
+  it("steers the model to browser_read_text instead of a second network approval", () => {
+    const previous = getLocale();
+    setLocale(locale);
+    try {
+      expect(createWebFetchTool(vi.fn() as unknown as typeof fetch).description).toContain("browser_read_text");
+      expect(t("be_browserTools.tabNewDescription")).toContain("browser_read_text");
+      expect(t("be_browserTools.tabNewDescription")).toContain("web_fetch");
+    } finally {
+      setLocale(previous);
+    }
   });
 });

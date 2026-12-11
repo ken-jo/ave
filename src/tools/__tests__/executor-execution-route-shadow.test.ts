@@ -105,7 +105,7 @@ afterEach(() => {
 
 function makeExecutor(
   dir: string,
-  mode: "strict" | "default" | "auto" | "allow",
+  mode: "strict" | "auto" | "allow",
   bashAstValidator?: BashAstValidator,
   scriptHookManager?: object,
   approvalGate?: ApprovalGate,
@@ -773,7 +773,7 @@ describe("execution route shadow metadata", () => {
     }
   });
 
-  it.each(["strict", "default", "auto", "allow"] as const)("keeps protected mutations headless-denied in a qualified guest in %s mode", async (mode) => {
+  it.each(["strict", "auto", "allow"] as const)("keeps protected mutations headless-denied in a qualified guest in %s mode", async (mode) => {
     __resetActiveSandboxCapabilityForTest();
     setShellSandboxRequestedAtBoot(false);
     activateDisposableCapability();
