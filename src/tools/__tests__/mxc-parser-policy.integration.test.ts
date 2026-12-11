@@ -60,13 +60,13 @@ const HOME_FLOOR_NAMES = [
 
 // The parser's working directory and HOME, read back from its one write grant and one read grant.
 function expectMinimalParserPolicy(launch: Launch): void {
-  const [home] = launch.grants.readwrite;
-  const [cwd] = launch.grants.readonly;
+  const [home = ""] = launch.grants.readwrite;
+  const [cwd = ""] = launch.grants.readonly;
   expect(launch.grants.readwrite).toEqual([home]);
   expect(launch.grants.readonly).toEqual([cwd]);
   expect(cwd).toMatch(/\\ave-ps-parse-[^\\]+$/u);
-  expect(launch.grants.denied.map(path => path.slice(home!.length + 1)).sort()).toEqual([...HOME_FLOOR_NAMES].sort());
-  const related = (path: string) => [cwd!, home!].some(root => isWindowsPathAtOrUnder(path, root) || isWindowsPathAtOrUnder(root, path));
+  expect(launch.grants.denied.map(path => path.slice(home.length + 1)).sort()).toEqual([...HOME_FLOOR_NAMES].sort());
+  const related = (path: string) => [cwd, home].some(root => isWindowsPathAtOrUnder(path, root) || isWindowsPathAtOrUnder(root, path));
   expect(launch.rows.filter(path => !related(path))).toEqual([]);
 }
 
@@ -97,9 +97,9 @@ describe.runIf(process.platform === "win32")("MXC pre-card parser policy", () =>
       const context = { cwd: project, extraAllowedDirectories: [], metadata: {}, hostShellExecutionPlan: getHostShellExecutionPlan() };
       const result = await new PowerShellTool().execute({ command: "Write-Output ok", timeoutSeconds: 60 }, context);
       expect(result.isError, result.output).toBe(false);
-      const command = launches().at(-1)!;
-      expect(command.grants.readwrite).toContain(project);
-      expect(command.rows).toEqual(expect.arrayContaining([join(base, "elsewhere"), join(base, "policy-home", ".ssh") + "\\"]));
+      const command = launches().at(-1);
+      expect(command?.grants.readwrite).toContain(project);
+      expect(command?.rows).toEqual(expect.arrayContaining([join(base, "elsewhere"), `${join(base, "policy-home", ".ssh")}\\`]));
     });
   });
 });
