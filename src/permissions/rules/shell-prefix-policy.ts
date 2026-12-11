@@ -28,6 +28,16 @@ const WRAPPER_GRAMMAR: Readonly<Record<string, WrapperGrammar>> = {
   xargs: { flags: ["-0", "-r", "-t", "-x", "-p", "--null", "--no-run-if-empty", "--verbose", "--exit", "--interactive"], values: ["-I", "-L", "-n", "-P", "-s", "-d", "-E", "-a", "--arg-file", "--delimiter", "--max-args", "--max-procs", "--replace"], runtimeArgv: true },
   sudo: { flags: ["-A", "-b", "-B", "-E", "-H", "-i", "-k", "-K", "-n", "-P", "-S", "-s", "-v", "-e", "-l", "--askpass", "--background", "--bell", "--preserve-env", "--set-home", "--login", "--reset-timestamp", "--remove-timestamp", "--non-interactive", "--preserve-groups", "--stdin", "--shell", "--validate", "--edit", "--list"], values: ["-u", "-g", "-C", "-h", "-p", "-r", "-t", "-U", "-D", "--user", "--group"], assignments: true },
   doas: { flags: ["-L", "-n", "-s"], values: ["-u", "-C"] },
+  // https://www.freedesktop.org/software/polkit/docs/latest/pkexec.1.html: optional --user then argv (--keep-cwd since polkit 121).
+  pkexec: { flags: ["--disable-internal-agent", "--keep-cwd"], values: ["--user"], noCommand: ["--version", "--help"] },
+  // https://man7.org/linux/man-pages/man1/run0.1.html: service and identity options then argv; no argv starts a shell.
+  run0: {
+    flags: ["--slice-inherit", "-k", "--reset-timestamp", "-K", "--remove-timestamp", "--via-shell", "-i", "--pty", "--pty-late", "--pipe",
+      "--empower", "--same-root-dir", "-n", "--non-interactive", "--no-ask-password"],
+    values: ["--unit", "--property", "--description", "--slice", "-u", "--user", "-g", "--group", "--nice", "-D", "--chdir", "--setenv",
+      "--background", "--shell-prompt-prefix", "--lightweight", "--area", "--machine"],
+    noCommand: ["-h", "--help", "--version", "-v", "--validate"],
+  },
   env: { flags: ["-i", "-0", "-v", "--ignore-environment", "--null", "--debug"], values: ["-u", "-C", "--unset", "--chdir"], assignments: true },
   timeout: { flags: ["-v", "--verbose", "--foreground", "--preserve-status"], values: ["-s", "-k", "--signal", "--kill-after"], operand: /^\d+(?:\.\d+)?[smhd]?$/ },
   // https://www.gnu.org/software/coreutils/manual/html_node/nice-invocation.html: -N adjustment.
