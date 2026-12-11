@@ -822,7 +822,7 @@ describe.runIf(NATIVE)("native Linux holder row-2 admission", () => {
     });
   }
 
-  const markers = () => join(requireMxcContainerStartRoot(), "holder-markers");
+  const markers = () => join(posix.dirname(requireMxcContainerStartRoot()), "holder-markers");
   const holderFolders = () => readdirSync(requireMxcContainerStartRoot()).filter(name => /^holder-[A-Za-z0-9]{6}$/u.test(name));
 
   it("starts a holder in the Linux container over its own pipes, writes its marker and releases everything after a verified stop", async () => {

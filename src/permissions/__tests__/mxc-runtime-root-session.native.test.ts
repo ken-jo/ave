@@ -75,9 +75,17 @@ describe.runIf(NATIVE)("a session's container shell calls keep the runtime root"
     const sibling = join(dirname(runtime), "0000beef");
     mkdirSync(sibling, { mode: 0o700 });
     writeFileSync(join(sibling, "other-instance.txt"), "the other instance's own");
-    const result = await new BashTool().execute({ command: `cat "${join(sibling, "other-instance.txt")}"; ls "${dirname(runtime)}"` }, {
+    // Named literally, the paths are refused at admission, before anything runs.
+    const named = await new BashTool().execute({ command: `cat "${join(sibling, "other-instance.txt")}"` }, {
+      cwd: project, extraAllowedDirectories: [], metadata: { toolUseId: "sibling-root-named" } });
+    expect(named.isError).toBe(true);
+    expect(String(named.output)).not.toContain("the other instance's own");
+    expect(named.metadata).not.toMatchObject({ sandboxed: true });
+    // Reached from a script the command runs, which the path policy does not read, the sandbox refuses them.
+    writeFileSync(join(project, "probe.sh"), `cat "${join(sibling, "other-instance.txt")}"\nls "${dirname(runtime)}"\n`);
+    const result = await new BashTool().execute({ command: "sh probe.sh" }, {
       cwd: project, extraAllowedDirectories: [], metadata: { toolUseId: "sibling-root" } });
-    expect(result.metadata).toMatchObject({ sandboxed: true });
+    expect(result.metadata, String(result.output)).toMatchObject({ sandboxed: true });
     const output = String(result.output);
     expect(output).not.toContain("the other instance's own");
     // Neither the file nor the directory listing every instance's root is readable.

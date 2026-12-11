@@ -60,7 +60,8 @@ describe.runIf(process.platform === "linux")("Linux placeholder ownership", () =
     rank = (policyLookups) => rankPosixContainerRows(model, "bubblewrap", policyLookups);
   });
 
-  const journalPath = () => join(requireMxcContainerStartRoot(host), "shell-placeholders.json");
+  // Shared by every Ave process of the account: in the parent of the per-process roots.
+  const journalPath = () => join(dirname(requireMxcContainerStartRoot(host)), "shell-placeholders.json");
   const journal = () => JSON.parse(readFileSync(journalPath(), "utf8")) as { directories: unknown[] };
 
   afterEach(() => {
@@ -350,7 +351,7 @@ describe.runIf(process.platform === "linux")("Linux placeholder ownership", () =
     const noPlaceholders = (policyLookups: PosixPolicyLookups) => rankPosixContainerRows(buildPolicyModel({
       floors: [], launchGrants: [policyGrantRow(work, "rw", "launch-grant", true)], userGrants: [], extensionManifests: [],
     }), "bubblewrap", policyLookups);
-    const markers = () => join(requireMxcContainerStartRoot(host), "holder-markers");
+    const markers = () => join(dirname(requireMxcContainerStartRoot(host)), "holder-markers");
     const markerFiles = () => existsSync(markers()) ? readdirSync(markers()) : [];
     // `killed` ends pid 82 for the fake host, as a KILL would.
     let killed = false;

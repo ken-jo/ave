@@ -39,6 +39,7 @@ import { sessionStorePath } from "../shared/session-store-path.js";
 import type { PathEffect } from "./allowed-directories.js";
 import { hostScriptWriteDenyPaths } from "../main/host-script-runtime.js";
 import { compileSensitivePathGlob } from "./sensitive-path-glob.js";
+import { mxcRuntimeRootFloorPath } from "./mxc-runtime-floor.js";
 import { isWindowsNetworkOrDevicePath, localDriveAlias, modelShellPath, withoutStreamSuffixes } from "../shared/shell-native-path.js";
 import {
   admitLocalPath, admitLocalRoute, admitRouteAncestor, captureDriveLocality, decisionMemo, failedLocalityDrive, isLocalityFailure, type LocalFilesystemFacts, localFs, matcherMemo,
@@ -462,7 +463,47 @@ export function isAdmissionDeniedPath(absPath: string, effect: PathEffect = "wri
 }
 
 export function createAdmissionDeniedPathMatcher(effect: PathEffect = "write", spend?: () => void, canonicalize: (path: string) => string = canonicalizePathForMatch): (absPath: string) => string | null {
-  return createPathSensitivityMatcher(effect, spend, canonicalize, true);
+  const match = createPathSensitivityMatcher(effect, spend, canonicalize, true);
+  // On Windows the sandbox HOMEs live in the runtime root, and an invocation's own HOME stays readable under the shell
+  // policy's private-root matcher (decision tree, container runtime root); host file tools refuse the root there
+  // themselves (`file-access-policy.ts`).
+  if (process.platform === "win32") return match;
+  const runtimeArea = createAveRuntimeAreaMatcher(canonicalize);
+  return (absPath) => match(absPath) ?? runtimeArea(absPath);
+}
+
+/**
+ * A matcher naming the runtime floor when a path is at or under it: every Ave process's container runtime root (on macOS
+ * and Linux the shared parent of the per-process roots, on Windows the one root). It is Ave's own state, admitted to
+ * nothing, and no main-process read opens a file there: on Linux an open and close of this process's instance lock file
+ * releases its POSIX lock, after which another instance's start-up sweep may remove a live root.
+ *
+ * The floor is resolved and canonicalized once per matcher, not once per path, once it exists. Until then it is
+ * resolved again on each call: a floor created later (or a cache directory that appears) can canonicalize differently.
+ */
+/** Whether the floor is there now; a lookup that cannot be proved local counts as absent, so nothing is settled. */
+function floorExists(floor: string): boolean {
+  try {
+    return localFs.lstat(admitLocalRoute(floor).verdict) !== undefined;
+  } catch {
+    return false;
+  }
+}
+
+export function createAveRuntimeAreaMatcher(canonicalize: (path: string) => string = canonicalizePathForMatch): (path: string) => string | null {
+  let settled: { floor: string; base: string } | undefined;
+  const floorNow = (): { floor: string; base: string } => {
+    if (settled !== undefined) return settled;
+    const floor = mxcRuntimeRootFloorPath();
+    const current = { floor, base: caseFoldForMatch(canonicalize(floor)).replace(/\/+$/u, "") };
+    if (floorExists(floor)) settled = current;
+    return current;
+  };
+  return (path) => {
+    const { floor, base } = floorNow();
+    const target = caseFoldForMatch(canonicalize(path)).replace(/\/+$/u, "");
+    return target === base || target.startsWith(`${base}/`) ? floor : null;
+  };
 }
 
 // Public helpers
