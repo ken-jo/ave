@@ -9,6 +9,7 @@ import { basename, join } from "node:path";
 import { configureWindowsNoRecordPolicy, getMxcReleaseGateState, getWindowsNoRecordPolicy, registerMxcReleaseGateEvidence, registerMxcReleaseGateRefusal } from "../../permissions/windows-extension-release-gate.js";
 import { createLogger } from "../../lib/logger.js";
 import { prepareWindowsBashAtBoot } from "../../lib/shell-resolver.js";
+import { resolveTrustedPowerShellExecutable } from "../../shared/powershell-executable.js";
 import type { BootContext } from "../context.js";
 import type { SessionRepository } from "../../memory/session-repository.js";
 import type { MxcRuntimeHost } from "../../permissions/mxc-runtime-root.js";
@@ -61,6 +62,19 @@ async function registerPackagedMxcReleaseGate(): Promise<void> {
   }
   unregisterBootReleaseGate = registerMxcReleaseGateEvidence(record.evidence, record.bootstrapSha256);
   log.info({ mxcReleaseGateState: getMxcReleaseGateState()?.state }, "boot: release-gate record registered");
+}
+
+/** Proves the trusted installation the contained PowerShell parser runs; it starts no container, parses and grants nothing. */
+export function warmContainedPowerShellParser(): void {
+  setImmediate(() => {
+    const started = performance.now();
+    try {
+      const proven = resolveTrustedPowerShellExecutable() !== null;
+      log.debug({ elapsedMs: Math.round(performance.now() - started), proven }, "boot: PowerShell parser warm-up finished");
+    } catch (error) {
+      log.debug({ reason: errorMessage(error) }, "boot: PowerShell parser warm-up failed");
+    }
+  }).unref();
 }
 
 export function __resetBootMxcReleaseGateForTest(): void {
@@ -279,6 +293,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
           settled.extensions,
           settled.shellEgressIdentity,
         );
+        if (settled.shells === "mxc") warmContainedPowerShellParser();
       };
       const recordWindows = (started: "proxy-only" | "none", failed: boolean): void => {
         if (windowsInputs === undefined) return;

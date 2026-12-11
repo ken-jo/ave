@@ -135,8 +135,6 @@ import { configureChatGptPlanRuntime } from "./main/chatgpt-plan/runtime.js";
 import { configureClaudeCodeReleaseFetch } from "./main/claude-code-authenticity.js";
 const log = createLogger("ave");
 
-const PARSER_WARMUP_DELAY_MS = 5_000;
-
 export type { AppServices } from "./boot/types.js";
 
 /**
@@ -951,10 +949,6 @@ export async function bootstrap(
   ctx.pluginTelemetry = pluginTelemetry;
   ctx.autoUpdaterStop = autoUpdaterStop;
 
-  // Prepares the contained PowerShell parser after startup; it starts no container, parses and grants nothing.
-  if (process.platform === "win32") {
-    setTimeout(() => void import("./tools/shell-tools.js").then((tools) => tools.warmContainedPowerShellParser(), () => undefined), PARSER_WARMUP_DELAY_MS).unref();
-  }
   assertBootContextReady(ctx);
   startupSignal?.throwIfAborted();
   return assembleAppServices(ctx, () => recoverBackgroundShellTranscripts(workspaceSessions, undefined, { onlyVerifiedExits: true }));

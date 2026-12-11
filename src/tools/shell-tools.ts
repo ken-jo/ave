@@ -5131,16 +5131,6 @@ export function takePreCardPowerShellParse(ctx: ToolExecutionContext, command: s
   return parse.command === command && parse.cwd === cwd && parse.plan === plan ? parse.ast : undefined;
 }
 
-/** Boot warm-up for the contained parser: resolves the trusted installation only. Starts no container, parses and grants nothing. */
-export function warmContainedPowerShellParser(): void {
-  if (process.platform !== "win32") return;
-  try {
-    if (detectMxcShellCapability() !== undefined) resolveTrustedPowerShellExecutable();
-  } catch {
-    // The first parse resolves it again and reports its own failure.
-  }
-}
-
 interface VerifiedPowerShellExecution {
   readonly command: string;
   readonly powerShellExecutable?: string;

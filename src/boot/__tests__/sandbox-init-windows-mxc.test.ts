@@ -32,6 +32,7 @@ const h = vi.hoisted(() => ({
   runtimeActive: vi.fn(),
   detectMxc: vi.fn(),
   startProbe: vi.fn(),
+  resolvePowerShell: vi.fn(() => null),
   loadRecord: vi.fn(),
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
@@ -81,6 +82,10 @@ vi.mock("../../permissions/mxc-windows.js", async (importOriginal) => ({
 }));
 
 vi.mock("../../permissions/mxc-release-gate-record.js", () => ({ loadPackagedMxcReleaseGateRecord: h.loadRecord }));
+vi.mock("../../shared/powershell-executable.js", async (original) => ({
+  ...await original<typeof import("../../shared/powershell-executable.js")>(),
+  resolveTrustedPowerShellExecutable: h.resolvePowerShell,
+}));
 
 vi.mock("../../permissions/os-sandbox.js", async () => {
   const { tmpdir } = await import("node:os");
@@ -849,6 +854,22 @@ describe("initSandboxGate — Windows MXC substrate", () => {
       { mxcShellState: "available" }, "boot: MXC shell start probe succeeded in %d ms", expect.any(Number),
     );
     expect(h.startProbe).toHaveBeenCalledOnce();
+  });
+
+  it("proves the contained parser's PowerShell installation once shells settle in containers, not before", async () => {
+    h.detectMxc.mockResolvedValue(MXC_OK);
+    let settle!: (value: typeof MXC_OK) => void;
+    h.startProbe.mockReturnValue(new Promise(resolve => { settle = resolve; }));
+    await initSandboxGate(harness.context(true, false));
+    await vi.waitFor(() => expect(h.startProbe).toHaveBeenCalledOnce());
+    await new Promise(resolve => setImmediate(resolve));
+    expect(h.resolvePowerShell).not.toHaveBeenCalled();
+    settle(MXC_OK);
+    await vi.waitFor(() => expect(h.logger.debug).toHaveBeenCalledWith(
+      { elapsedMs: expect.any(Number), proven: false }, "boot: PowerShell parser warm-up finished",
+    ));
+    expect(h.resolvePowerShell).toHaveBeenCalledOnce();
+    expect(getHostShellExecutionPlan()).toMatchObject({ substrate: "mxc" });
   });
 
   it("skips the container start probe when only extensions asked for confinement", async () => {
