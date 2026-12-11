@@ -11,6 +11,11 @@ import { __resetActiveSandboxCapabilityForTest, __resetSandboxRequestedAtBootFor
   setContainerShellSubstrate, setShellSandboxRequestedAtBoot } from "../sandbox-capability.js";
 
 const NATIVE = process.platform === "darwin" && process.arch === "arm64";
+
+// The macOS permission job requires its cases: a macOS runner where this cannot run fails here instead of skipping.
+if (process.platform === "darwin" && !NATIVE && process.env.AVE_REQUIRE_SANDBOX_CASES === "1") {
+  throw new Error("AVE_REQUIRE_SANDBOX_CASES=1 but this macOS host is not Apple silicon");
+}
 let supervisor: Awaited<ReturnType<typeof buildNativeShellSupervisor>>;
 if (NATIVE) {
   beforeAll(async () => { supervisor = await buildNativeShellSupervisor(); });
