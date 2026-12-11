@@ -178,11 +178,14 @@ export function createBrowserTools<G extends BrowserGuest>(deps: BrowserToolDeps
       // refusal points to is the one a tabless browser_navigate acts on: the caller's working tab.
       const attached = deps.tabs.defaultBrowserTab(scope.windowId, scope.hostSessionId);
       if (attached.ok) {
+        // A delegated child with no page of its own and no selection has no working tab; the pane's page is still one it
+        // may act on by naming it.
         const working = sessionId === undefined ? undefined : deps.tabs.workingBrowserTab(scope.windowId, scope.hostSessionId, sessionId);
-        const access = working?.ok && sessionId !== undefined ? tabAccess(scope.windowId, working.handle, sessionId) : undefined;
-        if (!working?.ok || !access) return { ok: false, reason: "this chat cannot open browser tabs. It cannot access its attached page." };
+        const target = working?.ok ? { handle: working.handle, how: "omit tabId" } : { handle: attached.handle, how: `pass tabId ${attached.handle}` };
+        const access = sessionId === undefined ? undefined : tabAccess(scope.windowId, target.handle, sessionId);
+        if (!access) return { ok: false, reason: "this chat cannot open browser tabs. It cannot access its attached page." };
         if (access.paused) return { ok: false, reason: "this chat cannot open browser tabs. Ask the user to resume browser control before navigating." };
-        return { ok: false, reason: `this chat cannot open browser tabs; it works in ${working.handle}. Load a URL there with browser_navigate and omit tabId.` };
+        return { ok: false, reason: `this chat cannot open browser tabs; it works in ${target.handle}. Load a URL there with browser_navigate and ${target.how}.` };
       }
       const inTabId = deps.tabs.emptyBrowserPaneTab(scope.windowId, scope.hostSessionId);
       if (inTabId !== undefined) return { ok: true, inTabId };

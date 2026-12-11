@@ -1171,6 +1171,18 @@ describe("browser tools", () => {
     expect(refused.output).not.toContain(paneTab.handle);
   });
 
+  it("tells a delegated child with no page of its own to pass its pane's tab when it refuses a new tab", async () => {
+    const h = harness({ mode: "allow", noTabOpener: true });
+    const paneTab = h.userTab("https://pane.example/");
+    h.tabs.bindConversationSurface(HOST_SESSION, { windowId: 1, surface: { kind: "browser", tabId: `renderer-${paneTab.guest.id}` } });
+    const refused = await h.run(BROWSER_TOOL.tabNew, { url: "https://a.example/start" }, CHILD_SESSION);
+    expect(refused.isError).toBe(true);
+    expect(refused.output).toContain(`it works in ${paneTab.handle}`);
+    expect(refused.output).toContain(`pass tabId ${paneTab.handle}`);
+    // The page it was pointed to is one it can act on.
+    expect((await h.run(BROWSER_TOOL.snapshot, { tabId: paneTab.handle }, CHILD_SESSION)).isError).toBe(false);
+  });
+
   it("requires native surface consent to select an opaque user-owned tab", async () => {
     const { run, cards, page, tabs, userTab } = harness({ mode: "allow" });
     const tab = userTab("about:blank");
