@@ -75,6 +75,14 @@ export function classifyApprovalRuleVerdict(input: {
   return { ctx, verdict, basis: issueApprovalRuleBasis(ctx, verdict, input.approvalCacheKey ?? input.context.approvalCacheKey) };
 }
 
+type ApprovalRuleVerdict = ReturnType<typeof classifyApprovalRuleVerdict>["verdict"];
+
+/** The risk a card shows when no reviewer graded it. A forced (once-only, human-only) card is raised by a floor such as a protected path, so it never
+ * reads LOW whatever the command looks like; it carries no rule basis, because nothing on a forced card is remembered. */
+export function approvalCardRuleVerdict(verdict: ApprovalRuleVerdict, forced: boolean): ApprovalRuleVerdict {
+  return forced ? maxVerdict({ level: "medium", reason: verdict.reason }, verdict) : verdict;
+}
+
 export async function tryUserApprovalMemorySkip(
   toolName: string,
   source: ToolSource,

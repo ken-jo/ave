@@ -79,6 +79,16 @@ describe("ToolApprovalContent out-of-allowed-dir — one frame, one decision row
     expect(summary).not.toHaveTextContent(locale === "ko" ? "읽으려" : "trying to read");
   });
 
+  // A shell the read-only classifier could not prove is not thereby a write: `ls … 2>&1` and `awk` only read. The card says what is known.
+  it.each([['ko', '읽기만 하는지 확인할 수 없습니다'], ['en', 'cannot confirm']] as const)("does not call an unproven shell command a write in %s", async (locale, unproven) => {
+    await loadLocaleMessages(locale);
+    setLocale(locale);
+    renderCard(makeRequest({ toolName: "bash", toolCategory: "shell", args: { command: "ls -la /Users/me/Downloads 2>&1 | head -20" } }));
+    const summary = screen.getByTestId("approval-impact-summary");
+    expect(summary).toHaveTextContent(unproven);
+    expect(summary).not.toHaveTextContent(locale === "ko" ? "쓰기" : "write");
+  });
+
   it("keeps what will be granted on screen as the selection moves", () => {
     renderCard();
     // Fail-closed default selection is Reject, which grants nothing.

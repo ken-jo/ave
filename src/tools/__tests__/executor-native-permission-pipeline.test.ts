@@ -32,6 +32,7 @@ import { buildApprovalScopeOptions } from "../../permissions/approval-scope-opti
 import type { ApprovalRequestInput } from "../../permissions/approval-gate.js";
 import { approvalCacheKeyIdentity, captureApprovalWorkingDirectory, recordApproval, __resetSessionStoreForTest } from "../../permissions/user-approval-store.js";
 import { canonicalStringify } from "../../shared/canonical-json.js";
+import { resolveUserApprovalVerdict } from "../../shared/permissions-events.js";
 import { modelShellPath } from "../../shared/shell-native-path.js";
 import { HostExitAbortError } from "../../shared/host-exit-abort.js";
 import { ToolExecutor } from "../executor.js";
@@ -780,6 +781,32 @@ describe("native invocation permission evidence", () => {
     expect(requests[0]).toMatchObject({ forceExplicit: true, reason: ".git" });
     expect(requests[0]?.reasonCode).toBeUndefined();
     expect(requests[0]?.reasonDetail).toBeUndefined();
+  });
+
+  // The card's risk level comes from the host's rule classifier, not from "it is a shell": `ls … 2>&1` outside the folders is not riskier than a proven read.
+  it("grades an outside-folder shell card with the rule classifier", async () => {
+    registry.register(new BashTool());
+    const outside = join(root, "outside");
+    await mkdir(outside);
+    const [result] = await run(executor(), "bash", { command: "ls -la 2>&1 | head -20", cwd: outside });
+    expect(result.is_error).toBe(true);
+    const card = requests.find(request => request.kind === "out-of-allowed-dir");
+    if (card === undefined) throw new Error("expected an out-of-dir card");
+    expect(card.ruleVerdict?.level).toBe("low");
+    expect(resolveUserApprovalVerdict(card)).toBe("low");
+  });
+
+  // A floor card keeps the floor's own reason and never reads "low risk", but a reversible command is not "high" either.
+  it("grades a forced floor card no lower than medium", async () => {
+    registry.register(new BashTool());
+    await mkdir(join(project, ".git"));
+    const [result] = await run(executor(), "bash", { command: "echo changed > .git/config" });
+    expect(result.is_error).toBe(true);
+    const [card] = requests;
+    if (requests.length !== 1 || card === undefined) throw new Error(`expected one card, got ${requests.length}`);
+    expect(card).toMatchObject({ forceExplicit: true });
+    expect(card.approvalRuleBasis).toBeUndefined();
+    expect(resolveUserApprovalVerdict(card)).toBe("medium");
   });
 
   it("sends no real target for a write whose spelling is its location", async () => {

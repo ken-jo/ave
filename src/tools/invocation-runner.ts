@@ -3,6 +3,8 @@ import { observeRefusedShellCommand } from "./agent-terminal-observation.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { commitTerminalRow, type TerminalDenialLifecycle, type TerminalDenyKind } from "./invocation-ledger.js";
 import { isDirectRuleAsk, isProjectFileEdit } from "../permissions/decision-pipeline.js";
+import { approvalCardRuleVerdict, classifyApprovalRuleVerdict } from "./pipeline/approval-memory-skip.js";
+import { resolveOwnerPluginSandboxRoot } from "../plugins/plugin-storage-layout.js";
 import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
 import { bindPendingAnswerRequest, openPendingAnswerCard, personAnswerStands, saveStandingAnswerRule, spendStandingAnswer, toolUseAction, type StandingAnswer, type StandingAnswerUse } from "../permissions/pending-answer-policy.js";
 import { agentBrowserScopeOf, browserApprovalCardFacts, userOwnedBrowserScopeOf } from "./browser-tools.js";
@@ -1987,8 +1989,22 @@ async function runToolInvocationAttempt(
         };
         const denyCardGrant = (reason?: string) => denyDirectoryGrant(directorySignal, reason ?? (!cwdCurrent()
           ? "The shell working directory changed or could not be verified. Request authorization again." : undefined));
+        // The folder card shows the same rule-classifier grade as the tool card; with no grade the dock would fall back to "every shell is HIGH".
+        const ownerPluginSandboxRoot = tool.pluginId ? resolveOwnerPluginSandboxRoot(tool.pluginId) : undefined;
+        const directoryRuleVerdict = dirLayerResult.reviewer?.verdict === undefined && !isDirectRuleAsk(dirLayerResult.reasonCode) && !dirLayerResult.pipelineRequest?.userOwnedSurface
+          ? approvalCardRuleVerdict(classifyApprovalRuleVerdict({
+              toolName: toolUse.name, source: source as ToolSource, category: invocationCategory,
+              pathFields: tool.pathFields ?? [], finalInput, approvalCacheKey, executionCwd,
+              allowedDirectories: invocationAllowedScope.directories,
+              sensitivePathsAdjacent: requestSensitivePathPattern ? [requestSensitivePathPattern] : [],
+              context: invocationPermissionContext,
+              sandboxAttestation: { ...(ownerPluginSandboxRoot ? { ownerPluginSandboxRoot } : {}) },
+              mcpServerId: tool.mcpServerId, workerId: tool.workerId, pluginId: tool.pluginId, hostShellExecutionPlan,
+            }).verdict, dirLayerResult.forceModal === true)
+          : undefined;
         const approvalRequest = {
           ...(commandRoute === undefined ? {} : { commandRoute }),
+          ...(directoryRuleVerdict === undefined ? {} : { ruleVerdict: directoryRuleVerdict }),
           id: directoryRequestId,
           invocationToolUseId: toolUse.id,
           ...(behavior === undefined ? {} : { onSettled: (answer: ApprovalDecision) => {

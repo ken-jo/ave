@@ -2206,6 +2206,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   // dockedApprovalCard
   "dockedApprovalCard.headline": "'{toolName}' 이(가) 허용된 디렉터리 밖을 읽으려 합니다",
   "dockedApprovalCard.headlineWrite": "'{toolName}' 이(가) 허용된 디렉터리 밖에 쓰기를 하려 합니다",
+  "dockedApprovalCard.headlineShell": "'{toolName}' 이(가) 허용된 디렉터리 밖의 경로를 사용하려 합니다. 읽기만 하는지 확인할 수 없습니다",
   "dockedApprovalCard.ifDenied": "거부하면: 도구가 이 경로에 접근하지 못합니다.",
   "dockedApprovalCard.ifFolderAllowed": "이 폴더를 허용하면: {path}",
   "dockedApprovalCard.ifAllowedOnce": "한 번만 허용하면: {path}",

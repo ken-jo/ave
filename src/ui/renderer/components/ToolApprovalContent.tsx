@@ -1046,10 +1046,13 @@ export function ToolApprovalContent({
   const shownSecretPattern = request.reasonDetail?.secretPattern
     ? revealHiddenCharacters(request.reasonDetail.secretPattern, { lineBreaks: true }) : null;
   // The path-grant reason is host-derived and localized here; the raw request.reason for this kind is an internal English marker.
+  // The category is the host classifier's fact: "read" is a proven read, "shell" is a command it could not prove read-only (not a proven write).
   const reviewedImpact = isOutOfDir
     ? category === "read"
       ? tHook("dockedApprovalCard.headline", { toolName: request.toolName })
-      : tHook("dockedApprovalCard.headlineWrite", { toolName: request.toolName })
+      : category === "shell"
+        ? tHook("dockedApprovalCard.headlineShell", { toolName: request.toolName })
+        : tHook("dockedApprovalCard.headlineWrite", { toolName: request.toolName })
     : !isBoilerplateApprovalReason(specificReviewerReason)
       ? specificReviewerReason
       : !isBoilerplateApprovalReason(specificHostReason)

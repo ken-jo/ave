@@ -2204,6 +2204,7 @@ export const en = {
   // dockedApprovalCard
   "dockedApprovalCard.headline": "'{toolName}' is trying to read outside the allowed directories",
   "dockedApprovalCard.headlineWrite": "'{toolName}' is trying to write outside the allowed directories",
+  "dockedApprovalCard.headlineShell": "'{toolName}' is trying to use a path outside the allowed directories. Ave cannot confirm it only reads",
   "dockedApprovalCard.ifDenied": "If denied: the tool gets no access to this path.",
   "dockedApprovalCard.ifFolderAllowed": "If you allow this folder: {path}",
   "dockedApprovalCard.ifAllowedOnce": "If you allow once: {path}",

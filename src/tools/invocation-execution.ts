@@ -16,7 +16,7 @@ import { attachSandboxBlock, sandboxBlockForResult, type SandboxBlock } from "..
 import { admitApprovalAnswer, ApprovalReceiptError, answeredApprovalProvenance, answeredRecordForAction, approvalReasonFields, approvalRequestTarget, HOST_PROVENANCE, isHostApprovalCancelledDecision, isHostApprovalRejectedDecision, provenanceTrustOrigin, RULE_PROVENANCE, type ApprovalDecision } from "../permissions/approval-gate.js";
 import type { PermissionEvaluationContext } from "../permissions/evaluation-context.js";
 import type { ApprovalPurposeSuggestion } from "../shared/permission-review-status.js";
-import { classifyApprovalRuleVerdict } from "./pipeline/approval-memory-skip.js";
+import { approvalCardRuleVerdict, classifyApprovalRuleVerdict } from "./pipeline/approval-memory-skip.js";
 import { createPluginReadjudicationBasis } from "../permissions/plugin-readjudication-evidence.js";
 import { abortSupersedesApprovalDecision, answeredPermission, approvalFailureOutcome, BrowserApprovalError, browserApprovalErrorOf, hostShutdownDenial, isSettledRefusal, refusal } from "./pipeline/approval-outcome.js";
 import { hostTerminalApprovalFacts } from "./pipeline/host-terminal-approval.js";
@@ -1132,6 +1132,9 @@ export async function executeAuthorizedToolInvocation(
         });
     const ruleAssessment = permissionResult.reviewer?.verdict === undefined && permissionResult.forceModal !== true && !permissionResult.pipelineRequest?.userOwnedSurface
       ? classifyCurrentRule() : undefined;
+    // A forced card is graded for display only: it carries the verdict, never a rule basis.
+    const forcedCardVerdict = permissionResult.reviewer?.verdict === undefined && permissionResult.forceModal === true && !permissionResult.pipelineRequest?.userOwnedSurface
+      ? approvalCardRuleVerdict(classifyCurrentRule().verdict, true) : undefined;
     const readjudicationAssessment = source === "plugin" && context.pluginRuntimeInstance !== undefined &&
       permissionResult.forceModal !== true && !evaluationContext.headless &&
       !permissionResult.pipelineRequest?.userOwnedSurface &&
@@ -1172,6 +1175,7 @@ export async function executeAuthorizedToolInvocation(
       reviewerApprovalBasis: permissionResult.reviewer?.approvalBasis,
       ...(readjudicationBasis === undefined ? {} : { readjudicationBasis }),
       ...(ruleAssessment ? { ruleVerdict: ruleAssessment.verdict, approvalRuleBasis: ruleAssessment.basis } : {}),
+      ...(forcedCardVerdict ? { ruleVerdict: forcedCardVerdict } : {}),
       ...(hostShellExecutionPlanAudit && invocationPermissionContext.disposableSubstrate === undefined
         ? { executionPlan: hostShellExecutionPlanAudit }
         : { sandboxCapability: invocationPermissionContext.disposableSubstrate

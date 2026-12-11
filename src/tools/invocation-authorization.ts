@@ -38,7 +38,7 @@ import { isCanonicalTerminalRunTool, terminalCommandScopeOf, type HostTerminalCo
 import { scopedRuleSubjectFor } from "./pipeline/scoped-rule-subject.js";
 import { approvalCacheKeyIdentity, canonicalStringify, getUserApprovalGeneration, lookupUserDecision } from "../permissions/user-approval-store.js";
 import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
-import { classifyApprovalRuleVerdict } from "./pipeline/approval-memory-skip.js";
+import { approvalCardRuleVerdict, classifyApprovalRuleVerdict } from "./pipeline/approval-memory-skip.js";
 import { createPluginReadjudicationBasis } from "../permissions/plugin-readjudication-evidence.js";
 import { hostTerminalApprovalFacts } from "./pipeline/host-terminal-approval.js";
 import {
@@ -1011,6 +1011,9 @@ export async function authorizeToolInvocation(
           });
         const approvalRuleAssessment = permissionResult.reviewer?.verdict === undefined && permissionResult.forceModal !== true && !isDirectRuleAsk(permissionResult.reasonCode) && !permissionResult.pipelineRequest?.userOwnedSurface
           ? classifyCurrentRule() : undefined;
+        // A forced card is graded for display only: it carries the verdict, never a rule basis.
+        const forcedCardVerdict = permissionResult.reviewer?.verdict === undefined && permissionResult.forceModal === true && !isDirectRuleAsk(permissionResult.reasonCode) && !permissionResult.pipelineRequest?.userOwnedSurface
+          ? approvalCardRuleVerdict(classifyCurrentRule().verdict, true) : undefined;
         const approvalRequestId = context.cardRequestId ?? randomUUID();
         const approvalCard = services.permissionManager ? openPendingAnswerCard(services.permissionManager, permissionResult,
           () => checkCurrentPermission?.() ?? { decision: "deny", reason: "Permission manager is unavailable" }, "stale-refused",
@@ -1090,6 +1093,7 @@ export async function authorizeToolInvocation(
             : { remoteControllerAuthority: invocationPermissionContext.remoteControllerAuthority }),
           reviewerVerdict: permissionResult.reviewer?.verdict,
           ...(approvalRuleAssessment ? { ruleVerdict: approvalRuleAssessment.verdict, approvalRuleBasis: approvalRuleAssessment.basis } : {}),
+          ...(forcedCardVerdict ? { ruleVerdict: forcedCardVerdict } : {}),
           reviewerOutcome: permissionResult.reviewer?.outcome,
           reviewerApprovalBasis: permissionResult.reviewer?.approvalBasis,
           ...(readjudicationBasis === undefined ? {} : { readjudicationBasis }),
