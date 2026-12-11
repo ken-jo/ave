@@ -172,6 +172,10 @@ describe("displayUrl", () => {
     ["U+3000 ideographic space", "%E3%80%80"],
     ["space", "%20"],
     ["U+2215 division slash", "%E2%88%95"],
+    ["U+2800 braille blank", "%E2%A0%80"],
+    ["U+1D159 musical null notehead", "%F0%9D%85%99"],
+    ["U+0338 combining long solidus overlay", "%CC%B8"],
+    ["U+3002 ideographic full stop", "%E3%80%82"],
   ])("never unescapes %s", (_name, escaped) => {
     for (const url of [`https://a.example/x${escaped}y`, `https://a.example/?q=${escaped}`, `https://a.example/#${escaped}`]) {
       expect(displayUrl(url)).toBe(url);
