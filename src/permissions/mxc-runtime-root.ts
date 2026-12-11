@@ -545,7 +545,6 @@ function reestablishAbsentMacRuntimeRoot(host: MxcRuntimeHost, absent: unknown):
   try {
     root = createRuntimeRoot(host);
   } catch (error) {
-    if (error instanceof MxcRuntimeRootError) establishFailures.set(host.cacheHome, error.message);
     return refuse("Container runtime root is no longer there and could not be created again", error);
   }
   established.set(host.cacheHome, root);
@@ -649,8 +648,9 @@ function rootOfThisTestRun(host: MxcRuntimeHost): string | undefined {
 }
 
 /**
- * The private runtime root established at sandbox start-up, still the same directory. Windows tests may use the
- * root proved by the test runner. A root that was refused, never established, removed or replaced refuses the start.
+ * The private runtime root established at sandbox start-up, still the same directory (`requireMxcRuntimeRoot`). Windows
+ * tests may use the root proved by the test runner. A root that was refused, never established or replaced refuses
+ * the start; a removed one refuses too, except on macOS, where it is established again.
  */
 export function requireMxcContainerStartRoot(host: MxcRuntimeHost = currentMxcRuntimeHost()): string {
   if (host.platform === "win32") return rootOfThisTestRun(host) ?? requireMxcRuntimeRoot(host);
