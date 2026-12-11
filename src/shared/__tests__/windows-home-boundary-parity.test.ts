@@ -38,7 +38,14 @@ it.runIf(process.platform === "win32")("keeps transaction and native-fact owners
     { name: "inherited Users", sddl: `O:${sid}D:(A;OICIID;FA;;;${sid})(A;OICIID;FA;;;SY)(A;OICIID;0x1200a9;;;BU)`, ownerOnly: false, rootSafe: false },
     { name: "inherited Everyone", sddl: `O:${sid}D:(A;OICIID;FA;;;${sid})(A;OICIID;0x1200a9;;;WD)`, ownerOnly: false, rootSafe: false },
     { name: "inherited CREATOR OWNER", sddl: `O:${sid}D:(A;OICIID;FA;;;${sid})(A;OICIIOID;FA;;;CO)`, ownerOnly: false, rootSafe: false },
-    { name: "protected with a foreign entry", sddl: `O:${sid}D:P${own}(A;OICI;FA;;;SY)`, ownerOnly: false, rootSafe: false },
+    { name: "private user and SYSTEM", sddl: `O:${sid}D:P${own}(A;OICI;FA;;;SY)`, ownerOnly: true, rootSafe: true },
+    { name: "SYSTEM before the user", sddl: `O:${sid}D:P(A;OICI;FA;;;SY)${own}`, ownerOnly: true, rootSafe: true },
+    { name: "SYSTEM inherit-only", sddl: `O:${sid}D:P${own}(A;OICIIO;FA;;;SY)`, ownerOnly: false, rootSafe: false },
+    { name: "SYSTEM read only", sddl: `O:${sid}D:P${own}(A;OICI;FR;;;SY)`, ownerOnly: false, rootSafe: false },
+    { name: "SYSTEM on the root only", sddl: `O:${sid}D:P${own}(A;;FA;;;SY)`, ownerOnly: false, rootSafe: false },
+    { name: "SYSTEM and Administrators", sddl: `O:${sid}D:P${own}(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)`, ownerOnly: false, rootSafe: false },
+    { name: "SYSTEM beside a root-only foreign read", sddl: `O:${sid}D:P${own}(A;OICI;FA;;;SY)(A;;FR;;;WD)`, ownerOnly: false, rootSafe: true },
+    { name: "protected with a foreign entry", sddl: `O:${sid}D:P${own}(A;OICI;FA;;;BA)`, ownerOnly: false, rootSafe: false },
   ];
   const script = `$ErrorActionPreference='Stop';
     Add-Type -TypeDefinition @'

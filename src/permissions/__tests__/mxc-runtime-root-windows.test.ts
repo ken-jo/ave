@@ -4,6 +4,7 @@
  * established once at start-up, and its staging parent to that root.
  */
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join, resolve, win32 as winPath } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -11,16 +12,22 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { getLocale, setLocale } from "../../i18n/runtime.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { windowsGrantingRules, windowsOwnerRules, type WindowsDaclFacts } from "../../shared/windows-path-facts.js";
+import { win32SystemBinary } from "../../shared/ave-home.js";
+import { WINDOWS_HOME_BOUNDARY_SOURCE } from "../../shared/windows-home-boundary.js";
+import { windowsPowerShellEnv } from "../../shared/windows-powershell-env.js";
 import {
   AVE_APP_ID, currentMxcRuntimeHost, establishMxcRuntimeRoot, establishMxcSandboxHomesParent, _forgetMxcRuntimeRootForTest, MxcRuntimeRootError,
   mxcRuntimeRootFloorPath, mxcSandboxHomesParent, mxcStagingParent, requireMxcRuntimeRoot, type MxcRuntimeHost,
 } from "../mxc-runtime-root.js";
-import { WINDOWS_RUNTIME_HOST, windowsRuntimeRootFailure, type MxcWindowsRuntimeHost } from "../mxc-runtime-root-windows.js";
+import {
+  isLegacyPrivateRoot, needsHomesReinherit, WINDOWS_RUNTIME_HOST, windowsRuntimeRootFailure, type MxcWindowsRuntimeHost,
+} from "../mxc-runtime-root-windows.js";
 import { isWindowsDrivePath, windowsLocalAppData } from "../mxc-runtime-floor.js";
 
 const windows = process.platform === "win32";
 const ACCOUNT = "S-1-5-21-1-2-3-1001";
 const FULL_CONTROL = 0x1f01ff;
+const SYSTEM = "S-1-5-18";
 
 /** What the OS reports for a root this account created private, on an NTFS volume, under no link. */
 function privateFacts(path: string, overrides: Partial<WindowsDaclFacts> = {}): WindowsDaclFacts {
@@ -73,6 +80,11 @@ describe("what makes a directory the runtime root", () => {
     expect(windowsRuntimeRootFailure(privateFacts(ROOT, { canonical: `\\\\?\\${ROOT.toUpperCase()}` }), ROOT)).toBeUndefined();
   });
 
+  it("accepts the system account's inheritable full control beside the account's", () => {
+    const withSystem = { ...dacl, aces: [...dacl.aces, { type: 0, flags: 3, mask: FULL_CONTROL, sid: SYSTEM }] };
+    expect(windowsRuntimeRootFailure(privateFacts(ROOT, { dacl: withSystem }), ROOT)).toBeUndefined();
+  });
+
   it("accepts the sandbox account's deny on it: a deny opens nothing", () => {
     const stamped = { ...dacl, aces: [{ type: 1, flags: 3, mask: FULL_CONTROL, sid: "S-1-5-21-1-2-3-2002" }, ...dacl.aces] };
     expect(windowsRuntimeRootFailure(privateFacts(ROOT, { dacl: stamped }), ROOT)).toBeUndefined();
@@ -80,6 +92,17 @@ describe("what makes a directory the runtime root", () => {
 
   it("accepts an elevated process's root owned by the administrators group", () => {
     expect(windowsRuntimeRootFailure(privateFacts(ROOT, { elevated: true, dacl: { ...dacl, owner: "S-1-5-32-544" } }), ROOT)).toBeUndefined();
+  });
+
+  it("upgrades the older user-only shape an elevated run created, owned by the administrators group", () => {
+    const admins = { ...dacl, owner: "S-1-5-32-544" };
+    const withSystem = { ...admins, aces: [...admins.aces, { type: 0, flags: 3, mask: FULL_CONTROL, sid: SYSTEM }] };
+    const homes = privateFacts(`${ROOT}\\homes`, { dacl: { ...admins, protected: false, aces: [{ type: 0, flags: 0x13, mask: FULL_CONTROL, sid: ACCOUNT }] } });
+    expect(isLegacyPrivateRoot(privateFacts(ROOT, { elevated: true, dacl: admins }))).toBe(true);
+    expect(needsHomesReinherit(privateFacts(ROOT, { elevated: true, dacl: withSystem }), homes)).toBe(true);
+    // A normal run never takes an Administrators-owned root as its own.
+    expect(isLegacyPrivateRoot(privateFacts(ROOT, { dacl: admins }))).toBe(false);
+    expect(needsHomesReinherit(privateFacts(ROOT, { dacl: withSystem }), homes)).toBe(false);
   });
 
   it.each(["en", "ko"] as const)("names the folder and what to do about it when a normal run finds an elevated run's root (%s)", (locale) => {
@@ -112,7 +135,8 @@ describe("what makes a directory the runtime root", () => {
     ["inherited access", { dacl: { ...dacl, protected: false } }, /inherits/u],
     ["another account's directory", { dacl: { ...dacl, owner: "S-1-5-21-1-2-3-1002" } }, /another account/u],
     ["a second account let in", { dacl: { ...dacl, aces: [...dacl.aces, { type: 0, flags: 3, mask: 0x1200a9, sid: "S-1-5-32-545" }] } }, /open to other accounts/u],
-    ["the system account let in", { dacl: { ...dacl, aces: [...dacl.aces, { type: 0, flags: 3, mask: FULL_CONTROL, sid: "S-1-5-18" }] } }, /open to other accounts/u],
+    ["the system account let in for less than full control", { dacl: { ...dacl, aces: [...dacl.aces, { type: 0, flags: 3, mask: 0x1200a9, sid: SYSTEM }] } }, /open to other accounts/u],
+    ["the system account and the administrators let in", { dacl: { ...dacl, aces: [...dacl.aces, { type: 0, flags: 3, mask: FULL_CONTROL, sid: SYSTEM }, { type: 0, flags: 3, mask: FULL_CONTROL, sid: "S-1-5-32-544" }] } }, /open to other accounts/u],
     ["access its children do not inherit", { dacl: { ...dacl, aces: [{ type: 0, flags: 0, mask: FULL_CONTROL, sid: ACCOUNT }] } }, /open to other accounts/u],
     ["less than full control for the account", { dacl: { ...dacl, aces: [{ type: 0, flags: 3, mask: 0x1200a9, sid: ACCOUNT }] } }, /open to other accounts/u],
     ["an entry of an unknown kind", { dacl: { ...dacl, aces: [...dacl.aces, { type: 9, flags: 0, mask: 1, sid: ACCOUNT }] } }, /unknown kind/u],
@@ -134,6 +158,7 @@ describe.runIf(windows)("Windows runtime root", () => {
     ...currentMxcRuntimeHost(), platform: "win32", cacheHome: base, aveHome: home,
     windows: {
       createPrivateDirectory: (path) => { created.push(path); if (!existsSync(path)) mkdirSync(path); },
+      upgradeLegacyPrivateDirectory: () => undefined,
       readFacts: (path) => facts(path),
       ...deps,
     },
@@ -205,20 +230,81 @@ describe.runIf(windows)("Windows runtime root", () => {
   });
 
   describe("created by the OS helpers", () => {
-    it("is this account's alone: a protected descriptor with one inheritable full-control entry", () => {
+    it("is this account's and SYSTEM's alone: a protected descriptor with their inheritable full control", () => {
       const root = establishMxcRuntimeRoot(nativeHost());
       const row = WINDOWS_RUNTIME_HOST.readFacts(root);
       expect(row.fileSystemName).toBe("NTFS");
       expect(row.dacl?.protected).toBe(true);
       // An elevated run's new objects may be owned by the Administrators group instead.
       expect(row.elevated ? [row.currentUserSid, "S-1-5-32-544"] : [row.currentUserSid]).toContain(row.dacl?.owner);
-      expect(windowsGrantingRules(windowsOwnerRules(daclOf(row)))).toEqual([expect.objectContaining({
-        sid: row.currentUserSid, accessControlType: 0, fileSystemRights: 2032127, inheritanceFlags: 3, propagationFlags: 0, isInherited: false,
-      })]);
+      expect(windowsGrantingRules(windowsOwnerRules(daclOf(row)))).toEqual([row.currentUserSid, SYSTEM].map((sid) => expect.objectContaining({
+        sid, accessControlType: 0, fileSystemRights: 2032127, inheritanceFlags: 3, propagationFlags: 0, isInherited: false,
+      })));
       expect(windowsRuntimeRootFailure(row, root)).toBeUndefined();
-      // The staging parent inherits the same single entry and nothing from above the root.
+      // The staging parent inherits the same entries and nothing from above the root.
       const staging = WINDOWS_RUNTIME_HOST.readFacts(mxcStagingParent("win32", nativeHost()));
-      expect(windowsGrantingRules(windowsOwnerRules(daclOf(staging))).map((rule) => [rule.sid, rule.isInherited])).toEqual([[row.currentUserSid, true]]);
+      expect(windowsGrantingRules(windowsOwnerRules(daclOf(staging))).map((rule) => [rule.sid, rule.isInherited])).toEqual([[row.currentUserSid, true], [SYSTEM, true]]);
+    });
+
+    /** Rewrites `path`'s access to `dacl`, with `{user}` standing for this account; inheritable entries flow to children. */
+    const setDacl = (path: string, dacl: string): void => {
+      execFileSync(win32SystemBinary("WindowsPowerShell/v1.0/powershell"), ["-NoProfile", "-NonInteractive", "-Command",
+        "$u=[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value; $s=[System.Security.AccessControl.DirectorySecurity]::new(); " +
+        `$s.SetSecurityDescriptorSddlForm('${dacl}'.Replace('{user}',$u), [System.Security.AccessControl.AccessControlSections]::Access); ` +
+        "[System.IO.Directory]::SetAccessControl($env:AVE_TEST_TARGET, $s)"],
+      { windowsHide: true, stdio: "pipe", env: windowsPowerShellEnv({ ...process.env, AVE_TEST_TARGET: path }) });
+    };
+    const granting = (path: string): Array<[string, boolean]> =>
+      windowsGrantingRules(windowsOwnerRules(daclOf(WINDOWS_RUNTIME_HOST.readFacts(path)))).map((rule) => [rule.sid, rule.isInherited]);
+
+    it("gives a root of the older user-only shape SYSTEM's entry once, and its sandbox HOME parent inherits it", () => {
+      mkdirSync(rootPath(), { recursive: true });
+      setDacl(rootPath(), "D:P(A;OICI;FA;;;{user})");
+      const homes = join(rootPath(), "homes");
+      mkdirSync(homes);
+      const user = WINDOWS_RUNTIME_HOST.readFacts(rootPath()).currentUserSid;
+      expect(granting(homes)).toEqual([[user, true]]);
+      expect(establishMxcRuntimeRoot(nativeHost())).toBe(rootPath());
+      expect(granting(rootPath())).toEqual([[user, false], [SYSTEM, false]]);
+      expect(granting(homes)).toEqual([[user, true], [SYSTEM, true]]);
+      const upgraded = [rootPath(), homes].map((path) => WINDOWS_RUNTIME_HOST.readFacts(path).dacl);
+      _forgetMxcRuntimeRootForTest(base);
+      expect(establishMxcRuntimeRoot(nativeHost())).toBe(rootPath());
+      expect([rootPath(), homes].map((path) => WINDOWS_RUNTIME_HOST.readFacts(path).dacl)).toEqual(upgraded);
+    });
+
+    it("finishes an upgrade that stopped after the root gained SYSTEM: the sandbox HOME parent inherits it on the next start", () => {
+      mkdirSync(rootPath(), { recursive: true });
+      setDacl(rootPath(), "D:P(A;OICI;FA;;;{user})");
+      const homes = join(rootPath(), "homes");
+      mkdirSync(homes);
+      // Only the root's half of the upgrade, as Ave writes it (no propagation to "homes").
+      execFileSync(win32SystemBinary("WindowsPowerShell/v1.0/powershell"), ["-NoProfile", "-NonInteractive", "-Command",
+        "$s=[Console]::In.ReadToEnd(); & ([ScriptBlock]::Create($s))"], { windowsHide: true, stdio: "pipe",
+        input: `Add-Type -TypeDefinition @'\n${WINDOWS_HOME_BOUNDARY_SOURCE}\n'@; $u=[System.Security.Principal.WindowsIdentity]::GetCurrent().User; ` +
+          "$h=[HomeDirectoryDacl]::OpenHome($env:AVE_TEST_TARGET,$u,$false); try { [HomeDirectoryDacl].GetMethod('AddSystem'," +
+          "[System.Reflection.BindingFlags]'NonPublic,Static').Invoke($null,@($h,$u,$false)) | Out-Null } finally { $h.Dispose() }",
+        env: windowsPowerShellEnv({ ...process.env, AVE_TEST_TARGET: rootPath() }) });
+      const user = WINDOWS_RUNTIME_HOST.readFacts(rootPath()).currentUserSid;
+      expect(granting(rootPath())).toEqual([[user, false], [SYSTEM, false]]);
+      expect(granting(homes)).toEqual([[user, true]]);
+      expect(establishMxcRuntimeRoot(nativeHost())).toBe(rootPath());
+      expect(granting(homes)).toEqual([[user, true], [SYSTEM, true]]);
+      const finished = [rootPath(), homes].map((path) => WINDOWS_RUNTIME_HOST.readFacts(path).dacl);
+      _forgetMxcRuntimeRootForTest(base);
+      expect(establishMxcRuntimeRoot(nativeHost())).toBe(rootPath());
+      expect([rootPath(), homes].map((path) => WINDOWS_RUNTIME_HOST.readFacts(path).dacl)).toEqual(finished);
+    });
+
+    it.each([
+      ["a foreign read", "D:P(A;OICI;FA;;;{user})(A;;FR;;;WD)", /open to other accounts/u],
+      ["the user's entry on the root only", "D:P(A;;FA;;;{user})", /open to other accounts/u],
+    ])("refuses any other user-only variant (%s) and leaves it as it was", (_name, dacl, reason) => {
+      mkdirSync(rootPath(), { recursive: true });
+      setDacl(rootPath(), dacl);
+      const before = WINDOWS_RUNTIME_HOST.readFacts(rootPath()).dacl;
+      expect(() => establishMxcRuntimeRoot(nativeHost())).toThrow(reason);
+      expect(WINDOWS_RUNTIME_HOST.readFacts(rootPath()).dacl).toEqual(before);
     });
 
     it("refuses a root that is already there with inherited access, and leaves it as it was", () => {

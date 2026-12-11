@@ -182,11 +182,44 @@ describe.runIf(process.platform === "win32")("protected home boundaries", () => 
   }
   function expectBoundary(path: string): void {
     const [entry] = readWindowsDirectoryDacls([path]);
-    expect(entry).toMatchObject({ ownerSid: entry.currentUserSid, protected: true, rules: [{
-      sid: entry.currentUserSid, accessControlType: 0, fileSystemRights: 2032127,
-      inheritanceFlags: 3, propagationFlags: 0, isInherited: false,
-    }] });
+    expect(entry).toMatchObject({ ownerSid: entry.currentUserSid, protected: true, rules: [entry.currentUserSid, "S-1-5-18"].map((sid) => ({
+      sid, accessControlType: 0, fileSystemRights: 2032127, inheritanceFlags: 3, propagationFlags: 0, isInherited: false,
+    })) });
+    expect(entry.rules).toHaveLength(2);
   }
+  const BOUNDARIES = ["secrets", "subscription-runtimes", "keys", "certs", "config", "runtime"];
+  /** Rewrites `path` to the older private shape: protected, the user's FullControl alone. */
+  function userOnly(path: string): void {
+    native("$s=[System.Security.AccessControl.DirectorySecurity]::new(); $s.SetSecurityDescriptorSddlForm('D:P(A;OICI;FA;;;'+$u.Value+')', [System.Security.AccessControl.AccessControlSections]::Access); [System.IO.Directory]::SetAccessControl($env:AVE_TEST_TARGET, $s)", path);
+  }
+  it("boots a fresh home twice to the same user and SYSTEM descriptors", () => {
+    const dir = fixture();
+    const paths = [dir, ...BOUNDARIES.map((name) => join(dir, name))];
+    const before = readWindowsDirectoryDacls(paths);
+    expect(ensureAveHomePrivate(dir)).not.toHaveProperty("repairs");
+    expect(readWindowsDirectoryDacls(paths)).toEqual(before);
+  });
+  it("upgrades a user-only home to user and SYSTEM once, keeping contents and presenting no repair", () => {
+    const dir = fixture();
+    const workspace = join(dir, "workspace");
+    if (!existsSync(workspace)) { mkdirSync(workspace); setFixtureOwner(workspace); }
+    writeFileSync(join(dir, "secrets", "kept.txt"), "kept");
+    for (const path of [dir, ...BOUNDARIES.map((name) => join(dir, name))]) userOnly(path);
+    const paths = [dir, workspace, ...BOUNDARIES.map((name) => join(dir, name))];
+    for (const entry of readWindowsDirectoryDacls(paths)) expect(entry.rules?.some((rule) => rule.sid === "S-1-5-18"), JSON.stringify(entry)).toBe(false);
+    const upgraded = ensureAveHomePrivate(dir);
+    expect(upgraded, JSON.stringify(upgraded)).toMatchObject({ enforcement: "win32-dacl" });
+    expect(upgraded).not.toHaveProperty("repairs");
+    expect(upgraded).not.toHaveProperty("removedRootAces");
+    expectBoundary(dir);
+    for (const name of BOUNDARIES) expectBoundary(join(dir, name));
+    const [inherited] = readWindowsDirectoryDacls([workspace]);
+    expect(inherited?.rules?.map((rule) => `${rule.sid}:${rule.isInherited}`)).toEqual([`${inherited?.currentUserSid}:true`, "S-1-5-18:true"]);
+    expect(readFileSync(join(dir, "secrets", "kept.txt"), "utf8")).toBe("kept");
+    const after = readWindowsDirectoryDacls(paths);
+    expect(ensureAveHomePrivate(dir)).not.toHaveProperty("repairs");
+    expect(readWindowsDirectoryDacls(paths)).toEqual(after);
+  });
   function damage(path: string): void { grant(path, "(OI)(CI)R"); }
   function addAmbiguousOwnerGrant(path: string): void {
     const [entry] = readWindowsDirectoryDacls([path]);
@@ -201,12 +234,12 @@ describe.runIf(process.platform === "win32")("protected home boundaries", () => 
     const [before, childBefore] = readWindowsDirectoryDacls([dir, child]);
     if (!before?.rules) throw new Error("Fixture root DACL is unavailable");
     const result = ensureAveHomePrivate(dir);
-    expect(result, JSON.stringify(result)).toMatchObject({ enforcement: "win32-dacl", removedRootAces: 4, repairs: expect.arrayContaining([dir]) });
+    expect(result, JSON.stringify(result)).toMatchObject({ enforcement: "win32-dacl", removedRootAces: 3, repairs: expect.arrayContaining([dir]) });
     const [after, childAfter] = readWindowsDirectoryDacls([dir, child]);
     expect(after).toMatchObject({ ownerSid: before.ownerSid, protected: true,
-      rules: before.rules.filter(rule => rule.accessControlType === 1 || rule.sid === before.ownerSid) });
-    // The child keeps only what the repaired root passes down: the user's grant and the inherited deny.
-    expect(childAfter?.rules?.filter((rule) => rule.accessControlType === 0).map((rule) => `${rule.sid}:${rule.isInherited}`)).toEqual([`${before.ownerSid}:true`]);
+      rules: before.rules.filter(rule => rule.accessControlType === 1 || rule.sid === before.ownerSid || (rule.sid === "S-1-5-18" && rule.inheritanceFlags === 3)) });
+    // The child keeps only what the repaired root passes down: the user's and SYSTEM's grants and the inherited deny.
+    expect(childAfter?.rules?.filter((rule) => rule.accessControlType === 0).map((rule) => `${rule.sid}:${rule.isInherited}`)).toEqual(expect.arrayContaining([`${before.ownerSid}:true`, "S-1-5-18:true"]));
     expect(childAfter?.rules?.filter((rule) => rule.accessControlType === 1)).toEqual(childBefore?.rules?.filter((rule) => rule.accessControlType === 1));
     expect(result).toMatchObject({ diagnostics: expect.arrayContaining([expect.stringContaining("Ave folder entries re-inherited from the protected root: ")]) });
     expect(ensureAveHomePrivate(dir)).not.toHaveProperty("repairs");
@@ -244,7 +277,7 @@ describe.runIf(process.platform === "win32")("protected home boundaries", () => 
       $check = [HomeDirectoryDacl].GetMethod('ForeignAllows', [System.Reflection.BindingFlags]'Static, NonPublic');
       foreach ($owner in @('BA','SY')) {
         $descriptor = [System.Security.AccessControl.RawSecurityDescriptor]::new('O:'+$owner+'D:P(A;OICI;FA;;;'+$u.Value+')(A;;FR;;;WD)');
-        $null -eq $check.Invoke($null, @($descriptor, $u))
+        $null -eq $check.Invoke($null, @($descriptor, $u, $false))
       }
     `, dir);
     expect(result.split(/\r?\n/)).toEqual(["True", "True"]);
@@ -433,7 +466,7 @@ public static class NativeShortPath {
     expectBoundary(allowed);
   });
 
-  it("creates all six boundaries with the exact owner-only descriptor", () => {
+  it("creates all six boundaries with the exact user and SYSTEM descriptor", () => {
     const dir = fixture();
     expectBoundary(dir);
     expectBoundary(join(dir, "secrets"));
@@ -598,8 +631,8 @@ public static class NativeShortPath {
     expect(existsSync(source)).toBe(false);
     expect(readFileSync(asideOf(diagnostics, dir, "settings.json"), "utf8")).toBe('{"private":true}');
     const copy = JSON.parse(command("$a=Get-Acl -LiteralPath $env:AVE_TEST_TARGET; @($a.Access | ForEach-Object { @{ sid=$_.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value; inherited=$_.IsInherited; rights=[int]$_.FileSystemRights } }) | ConvertTo-Json -Compress", target));
-    expect(copy).toMatchObject({ inherited: true, rights: 2032127 });
-    expect(copy.sid).toBe(readWindowsDirectoryDacls([join(dir, "config")])[0].currentUserSid);
+    expect(copy).toEqual([readWindowsDirectoryDacls([join(dir, "config")])[0].currentUserSid, "S-1-5-18"]
+      .map((sid) => ({ sid, inherited: true, rights: 2032127 })));
   });
   it("verifies a conforming directory without rewriting its descriptor or inspecting its files", () => {
     const dir = fixture();
@@ -641,7 +674,7 @@ public static class NativeShortPath {
     expect(statSync(file).ino).not.toBe(oldFile);
     expectBoundary(boundary);
     const copy = command("(Get-Acl -LiteralPath $env:AVE_TEST_TARGET).Access | ConvertTo-Json -Compress", file);
-    expect(JSON.parse(copy)).toMatchObject({ IsInherited: true, FileSystemRights: 2032127 });
+    expect(JSON.parse(copy)).toEqual([expect.objectContaining({ IsInherited: true, FileSystemRights: 2032127 }), expect.objectContaining({ IsInherited: true, FileSystemRights: 2032127 })]);
     expect(existsSync(`${boundary}.unprotected-recovery`)).toBe(false);
     expect(existsSync(`${boundary}.unprotected-complete`)).toBe(false);
   });
@@ -1011,7 +1044,7 @@ public static class NativeShortPath {
       const [memory = "", registry = ""] = files;
       for (const path of [...files, dirname(memory), dirname(registry)]) expect(guests(path), path).toEqual([]);
       const user = readWindowsDirectoryDacls([dir])[0]?.currentUserSid ?? "";
-      for (const file of files) expect(sidsOf(file)).toEqual([`${user}:True`]);
+      for (const file of files) expect(sidsOf(file)).toEqual([`${user}:True`, "S-1-5-18:True"]);
       expect(guests(outside)).toEqual([`${GUESTS}:False`]);
       expect(guests(join(outside, "keep.txt"))).toEqual([`${GUESTS}:True`]);
       const diagnostics = "diagnostics" in privacy ? privacy.diagnostics ?? [] : [];
@@ -1139,22 +1172,26 @@ public static class NativeShortPath {
       const user = rootOf(dir).currentUserSid;
       const after = rootOf(workspace);
       expect(after).toMatchObject({ protected: false });
-      expect(after.rules?.filter((rule) => rule.isInherited).map((rule) => rule.sid)).toEqual([user]);
+      expect(after.rules?.filter((rule) => rule.isInherited).map((rule) => rule.sid)).toEqual([user, "S-1-5-18"]);
       expect(after.rules?.filter((rule) => !rule.isInherited).map((rule) => rule.sid)).toEqual(["S-1-5-32-546"]);
       // A relaunch leaves it exactly so: the explicit entries are only the user's own.
       ensureAveHomePrivate(dir);
       expect(rootOf(workspace).rules?.map((rule) => `${rule.sid}:${rule.isInherited}`).sort())
-        .toEqual([`${user}:true`, "S-1-5-32-546:false"].sort());
+        .toEqual([`${user}:true`, "S-1-5-18:true", "S-1-5-32-546:false"].sort());
       // The other children keep only what the repaired root passes down.
-      expect(rootOf(logs).rules?.filter((entry) => entry.isInherited).map((entry) => entry.sid)).toEqual([user]);
+      expect(rootOf(logs).rules?.filter((entry) => entry.isInherited).map((entry) => entry.sid).sort()).toEqual([user, "S-1-5-18"].sort());
     });
     it("treats an inherited deny on the workspace as passed down, not stale", () => {
       // A sandbox's (D;OICI;FILE_DELETE_CHILD) on a RootSafe root flows into the workspace; the rewrite keeps it and never runs for it.
-      const stale = (sddl: string) => native(`$raw=[System.Security.AccessControl.RawSecurityDescriptor]::new('${sddl}'.Replace('USER',$u.Value)); [HomeDirectoryDacl]::StaleInheritance($raw.DiscretionaryAcl,$u)`, home());
+      const stale = (sddl: string, system = false) => native(`$raw=[System.Security.AccessControl.RawSecurityDescriptor]::new('${sddl}'.Replace('USER',$u.Value)); [HomeDirectoryDacl]::StaleInheritance($raw.DiscretionaryAcl,$u,$${system})`, home());
       expect(stale("D:AI(D;OICIID;0x40;;;BG)(A;OICIID;FA;;;USER)")).toBe("False");
       expect(stale("D:AI(A;OICIID;FA;;;USER)")).toBe("False");
       expect(stale("D:AI(D;OICIID;0x40;;;BG)(A;OICIID;FA;;;SY)(A;OICIID;FA;;;USER)")).toBe("True");
       expect(stale("D:AI(D;OICIID;0x40;;;BG)")).toBe("True");
+      // Under a root that grants SYSTEM, its inherited entry is expected beside the user's, and its absence is stale.
+      expect(stale("D:AI(D;OICIID;0x40;;;BG)(A;OICIID;FA;;;USER)(A;OICIID;FA;;;SY)", true)).toBe("False");
+      expect(stale("D:AI(A;OICIID;FA;;;USER)", true)).toBe("True");
+      expect(stale("D:AI(A;OICIID;FA;;;USER)(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)", true)).toBe("True");
     });
     it("retries the workspace on a later boot whose root is already protected", () => {
       // A boot whose workspace rewrite failed after the root was written leaves a D:P root (not repairable again) and a stale
@@ -1171,7 +1208,7 @@ public static class NativeShortPath {
       const diagnosticsOf = (result: ReturnType<typeof ensureAveHomePrivate>) => ("diagnostics" in result ? result.diagnostics ?? [] : []);
       if (stale) expect(diagnosticsOf(privacy)).toEqual(expect.arrayContaining([expect.stringContaining('"workspace" re-inherited')]));
       expect(diagnosticsOf(privacy)).not.toEqual(expect.arrayContaining([expect.stringContaining("could not be opened")]));
-      expect(rootOf(workspace).rules?.filter((rule) => rule.isInherited).map((rule) => rule.sid)).toEqual([user]);
+      expect(rootOf(workspace).rules?.filter((rule) => rule.isInherited).map((rule) => rule.sid)).toEqual([user, "S-1-5-18"]);
       // Clean now: the next boot does not rewrite it again.
       expect(diagnosticsOf(ensureAveHomePrivate(dir))).not.toEqual(expect.arrayContaining([expect.stringContaining("re-inherited")]));
     });

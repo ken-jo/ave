@@ -295,10 +295,10 @@ it.runIf(process.platform === "win32")("replaces inherited foreign access when c
   const [after] = readWindowsDirectoryDacls([directory]);
   expect(after.ownerSid).toBe(after.currentUserSid);
   expect(after.protected).toBe(true);
-  expect(after.rules).toEqual([expect.objectContaining({
-    sid: after.currentUserSid, accessControlType: 0, fileSystemRights: 2032127,
+  expect(after.rules).toEqual([after.currentUserSid, "S-1-5-18"].map((sid) => expect.objectContaining({
+    sid, accessControlType: 0, fileSystemRights: 2032127,
     inheritanceFlags: 3, propagationFlags: 0, isInherited: false,
-  })]);
+  })));
 }, 45_000);
 
 it.runIf(process.platform === "win32").each([
