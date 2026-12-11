@@ -248,3 +248,47 @@ describe("in-project PowerShell pwd and echo (owner decision 2026-12-07)", () =>
     expect(inProject("pwd", MXC_PLAN, project, { trustOrigin: "agent-message" })).toBeUndefined();
   });
 });
+
+describe("repository creation on the contained route", () => {
+  beforeEach(() => setProcessPlatform("win32"));
+  const HOST_PLAN = buildHostShellExecutionPlan({ platform: "win32", requestedSandbox: true, executionMode: "host", shellSubstrate: "mxc", activeCapability: CAPABILITY });
+  const cases = [
+    ["git init", () => `Creates a git repository (.git) at ${project}`],
+    ["git clone https://example.test/repository.git target", () => `Clones https://example.test/repository.git into ${join(project, "target")} (creates its .git)`],
+    ["git clone https://example.test/repository.git ..\\outside", () => `Clones https://example.test/repository.git into ${join(root, "outside")} (creates its .git)`],
+  ] as const;
+
+  function decide(command: string, plan: HostShellExecutionPlan, extra: Record<string, unknown> = {}) {
+    const manager = new PermissionManager(join(root, "permissions.json"));
+    manager.setMode("strict");
+    return manager.checkDetailed("powershell", "builtin", "shell", null, {
+      ...extra, ruleSubject: { kind: "shell", dialect: "powershell", command, cwd: project },
+      hostShellExecutionPlan: plan, shellExecution: { runsSandboxed: plan.sandboxed, environmentSnapshot: {} },
+    });
+  }
+
+  it.each(cases)("refuses %s before any card and points to the host request", command => {
+    const result = decide(command, MXC_PLAN);
+    expect(result).toMatchObject({ decision: "deny", reasonCode: "contained-host-required" });
+    expect(result.reason).toContain('Resend with executionMode: "host"');
+    expect(decidePermission(result.pipelineRequest!).outcome).toBe("deny");
+  });
+
+  it.each(cases)("asks once on the host route for %s with a card naming the repository it creates", (command, reason) => {
+    const result = decide(command, HOST_PLAN);
+    expect(result).toMatchObject({ decision: "ask", reasonCode: "protected-path", reason: reason(), forceModal: true });
+    expect(result.pipelineRequest?.floor).toEqual({ code: "protected-path", reason: reason() });
+  });
+
+  it.each(cases)("leaves a headless %s to the no-approver refusal on either route", command => {
+    for (const plan of [MXC_PLAN, HOST_PLAN]) {
+      expect(decide(command, plan, { headless: true })).toMatchObject({ decision: "deny", reasonCode: "no-approver" });
+    }
+  });
+
+  it("keeps other contained git commands off the host requirement", () => {
+    for (const command of ["git status", "git init --help", "git clone --help"]) {
+      expect(decide(command, MXC_PLAN).reasonCode).not.toBe("contained-host-required");
+    }
+  });
+});

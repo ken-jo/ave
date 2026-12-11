@@ -1429,6 +1429,18 @@ const IMPLICIT_GIT_WRITE_TARGETS: Readonly<Record<string, string>> = Object.free
   prune: "objects", worktree: "worktrees", submodule: "config", reflog: "logs",
   notes: "refs/notes", replace: "refs/replace", bisect: "BISECT_LOG",
 });
+// Options of git clone that take the next word as their value.
+const GIT_CLONE_VALUE_OPTIONS = new Set(["-o", "--origin", "-b", "--branch", "-u", "--upload-pack", "--reference", "--reference-if-able",
+  "--depth", "-c", "--config", "--template", "--filter", "-j", "--jobs", "--server-option", "--shallow-since", "--shallow-exclude",
+  "--bundle-uri", "--ref-format", "--revision"]);
+
+// git clone's default directory: the source's last path part without a trailing .git (a bare clone keeps .git).
+function cloneDirectoryName(source: string, bare: boolean): string {
+  const trimmed = source.replace(/[\\/]+$/u, "").replace(/\/\.git$/u, "");
+  const last = trimmed.split(/[\\/:]/u).at(-1) ?? "";
+  const name = last.replace(/\.git$/u, "");
+  return bare ? `${name}.git` : name;
+}
 const GIT_CONFIG_READ_OPTIONS = new Set(["--get", "--get-all", "--get-regexp", "--get-urlmatch", "--list", "-l", "--get-color", "--get-colorbool"]);
 const GIT_CONFIG_WRITE_OPTIONS = new Set(["--add", "--replace-all", "--unset", "--unset-all", "--rename-section", "--remove-section", "--edit", "-e"]);
 const SHELL_OUTPUT_PATH_OPTIONS = new Set(["-o", "--output", "--output-file", "--output-document", "-out", "--out", "-MF", "-MJ", "--dependency-file", "--serialize-diagnostics"]);
@@ -1545,7 +1557,7 @@ export function inspectImplicitGitWriteTargets(
   environment: Readonly<Record<string, string | undefined>>,
   checkPath: (path: string, label: string, cwd: string | null, effect: PathEffect) => void,
   onCommand?: (verb: string) => void,
-  inspectionOptions: { inspectHostFiles?: boolean } = {},
+  inspectionOptions: { inspectHostFiles?: boolean; onRepositoryCreation?: (verb: "init" | "clone") => void } = {},
 ): string | undefined {
   if (argv[0] === undefined || stripCommandPath(argv[0]).toLowerCase().replace(/\.exe$/u, "") !== "git") return undefined;
   const resolveDirectory = (path: string, base: string): string => {
@@ -1630,7 +1642,33 @@ export function inspectImplicitGitWriteTargets(
     checkPath(joinPath(base, "config"), "repository configuration", directory, effect);
     return query ? undefined : "The command mutates protected repository configuration.";
   }
-  if (verb === "clone") return "The command creates protected repository control metadata.";
+  if (verb === "clone") {
+    inspectionOptions.onRepositoryCreation?.("clone");
+    const operands: string[] = [];
+    for (let cursor = 0; cursor < args.length; cursor++) {
+      const arg = args[cursor];
+      if (arg === undefined) return "The new repository write target is unresolved.";
+      if (arg === "--") {
+        const rest = args.slice(cursor + 1);
+        if (rest.includes(undefined)) return "The new repository write target is unresolved.";
+        operands.push(...rest as string[]);
+        break;
+      }
+      if (GIT_CLONE_VALUE_OPTIONS.has(arg)) { cursor++; continue; }
+      if (arg === "--bare" || arg === "--mirror") { bare = true; continue; }
+      if (arg === "--separate-git-dir") return "The new repository control directory is unresolved.";
+      if (arg.startsWith("-")) {
+        if (arg.startsWith("--separate-git-dir=")) return "The new repository control directory is unresolved.";
+        continue;
+      }
+      operands.push(arg);
+    }
+    const [source, named] = operands;
+    if (source === undefined || directory === null) return "The new repository write target is unresolved.";
+    const destination = resolveDirectory(named ?? cloneDirectoryName(source, bare), directory);
+    checkPath(bare ? destination : joinPath(destination, ".git"), "new repository control directory", directory, "write");
+    return `Clones ${source} into ${destination} (creates its .git)`;
+  }
   if (verb === "remote") {
     const action = args.find((arg) => arg === undefined || !["-v", "--verbose", "--no-verbose", "--"].includes(arg));
     if (action === undefined && args.includes(undefined)) return "The repository configuration mutation is unresolved.";
@@ -1682,7 +1720,8 @@ export function inspectImplicitGitWriteTargets(
     }
     const base = gitDirectory === undefined ? bare ? destination : joinPath(destination, ".git") : resolveDirectory(gitDirectory, directory);
     checkPath(joinPath(base, "hooks"), "implicit repository hooks write", directory, "write");
-    return "The command mutates protected repository control metadata.";
+    inspectionOptions.onRepositoryCreation?.("init");
+    return `Creates a git repository (.git) at ${destination}`;
   }
   const base = gitDirectory === undefined ? joinPath(directory, ".git") : resolveDirectory(gitDirectory, directory);
   checkPath(joinPath(base, metadataTarget), "implicit repository control write", directory, "write");
@@ -1694,6 +1733,7 @@ type PowerShellPathInspector = (command: string, cwd: string, environment: Reado
   unproven: boolean;
   unknownProtectedWrite?: string;
   evidenceLimitExceeded?: true;
+  createsRepository?: true;
 };
 
 interface ShellWriteTargetProof {
@@ -1701,6 +1741,7 @@ interface ShellWriteTargetProof {
   boundTargets: Set<ShellWord>;
   commands: number;
   simpleDataCommand: boolean;
+  createsRepository?: true;
 }
 
 export function isShellExecutionAnalysisLimit(message: string): boolean {
@@ -1918,6 +1959,7 @@ function findShellPathPolicyViolationInDecision(
         const nested = inspectPowerShellBody(body.text, event.cwd ?? (facts.guestPosixPaths ? "" : cwd), event.environment, { tokens: literalBudget.tokens, depth: literalBudget.depth + 1 }, { inspectHostFiles: facts.guestPosixPaths !== true });
         evidence.push(...nested.paths);
         if (nested.unknownProtectedWrite) onUnknownWrite?.(nested.unknownProtectedWrite);
+        if (nested.createsRepository && targetProof) targetProof.createsRepository = true;
         if (nested.evidenceLimitExceeded) throw new ShellExecutionError("Shell analysis total token limit exceeded");
       }
       const outerKnownArgv = event.argv.map((argument,index) => argument ?? displayShellWord(effective.words[index]!));
@@ -1945,7 +1987,8 @@ function findShellPathPolicyViolationInDecision(
       }
       let implicitGitCommand: string | undefined;
       if (evidence && verb.toLowerCase().replace(/\.exe$/u, "") === "git") {
-        const unknownTarget = inspectImplicitGitWriteTargets(argv, projectedCwd, projectedEnvironment, checkPath, (command) => { implicitGitCommand = command; }, { inspectHostFiles: facts.guestPosixPaths !== true });
+        const unknownTarget = inspectImplicitGitWriteTargets(argv, projectedCwd, projectedEnvironment, checkPath, (command) => { implicitGitCommand = command; },
+          { inspectHostFiles: facts.guestPosixPaths !== true, onRepositoryCreation: () => { if (targetProof) targetProof.createsRepository = true; } });
         if (unknownTarget) onUnknownWrite?.(unknownTarget);
       }
       // Text checks protect startup config paths and refuse selector overrides without rewriting commands.
@@ -2088,6 +2131,8 @@ export function inspectPosixShellPermissionPaths(command: string, cwd: string, f
   unproven: ShellPathPolicyViolation | null;
   unknownProtectedWrite?: string;
   resolvedWriteTargetsOnly?: true;
+  /** A stage runs git init or git clone. */
+  createsRepository?: true;
 } {
   prepared ??= { command, analysis: analyzeShell(command, "bash", { totalTokens: MAX_SHELL_ANALYSIS_TOKENS }) };
   if (literalBudget.depth >= 16 || literalBudget.tokens.count > MAX_SHELL_ANALYSIS_TOKENS) return { paths: [], unproven: { kind: "analysis-limit", reason: "Shell analysis total token limit exceeded" } };
@@ -2097,7 +2142,8 @@ export function inspectPosixShellPermissionPaths(command: string, cwd: string, f
   const unproven = findShellPathPolicyViolation(command, cwd, cwd, [], false, facts, paths, (reason) => { unknownProtectedWrite ??= reason; }, targetProof, prepared, literalBudget, inspectPowerShellBody, argumentView, observeDirectory);
   const resolvedWriteTargetsOnly = unproven === null && !unknownProtectedWrite && targetProof.commands > 0 && targetProof.simpleDataCommand
     && targetProof.dynamicWords.size > 0 && [...targetProof.dynamicWords].every((word) => targetProof.boundTargets.has(word));
-  return { paths, unproven, ...(unknownProtectedWrite ? { unknownProtectedWrite } : {}), ...(resolvedWriteTargetsOnly ? { resolvedWriteTargetsOnly: true as const } : {}) };
+  return { paths, unproven, ...(unknownProtectedWrite ? { unknownProtectedWrite } : {}), ...(resolvedWriteTargetsOnly ? { resolvedWriteTargetsOnly: true as const } : {}),
+    ...(targetProof.createsRepository ? { createsRepository: true as const } : {}) };
 }
 
 function operandPaths(value: string, option: boolean, verb: string): string[] {
