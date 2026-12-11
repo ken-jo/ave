@@ -177,7 +177,10 @@ describe("PowerShell provider-qualified variables on Windows", () => {
   const MODES = ["strict", "auto", "allow"] as const;
   const DENIED = "deny/powershell-provider-variable/-/deny";
   const REVIEWED = "ask/review-required/-/ask";
-  it.each(["$" + "{D:/x} = 'a'", "$C:x = 'a'", "$" + "{C:x} += 'a'", "$" + "{alias:Get-Content} = 'Remove-Item'; Get-Content .git/config", "$" + "{function:Get-Content} = { 'x' }",
+  it.each(["$" + "{D:/x} = 'a'", "$C:x = 'a'", "Write-Output \"$(\"it's\")\"; $" + "{C:x} = 'a'",
+    "Write-Output 1,#it's\n$" + "{C:x} = 'a'", "Get-ChildItem @C:x",
+    // The scan does not track quotes or comments, so a qualified form in a string or comment also refuses.
+    "Write-Output '$C:x'", "# $C:x", "$" + "{C:x} += 'a'", "$" + "{alias:Get-Content} = 'Remove-Item'; Get-Content .git/config", "$" + "{function:Get-Content} = { 'x' }",
     "$HKCU:x = 'a'", "$" + "{workflow:x} = 'a'", "Remove-PSDrive env; New-PSDrive env FileSystem D:/; $" + "{env:x} = 'a'", "$" + "{env:x} = 'a'; ndr env FileSystem D:/", "Microsoft.PowerShell.Management\\New-PSDrive env FileSystem D:/; $env:x = 'a'",
     "& 'new-psdrive' env FileSystem D:/; $env:x = 'a'", "mount env FileSystem D:/ -Scope Global -Persist; $env:x = 'a'",
     "NEW-PSDRIVE workflow FileSystem D:/; $" + "{workflow:x} = 'a'",  "New-PSDrive -Name workflow -PSProvider FileSystem -Root D:/; $" + "{workflow:x} = 'a'", "$x = $" + "{C:x}", "Write-Output $" + "{D:/outside/secret}", "Write-Output \"$C:x\""])("%s", command => {
@@ -185,20 +188,26 @@ describe("PowerShell provider-qualified variables on Windows", () => {
   });
   it.each([
     ["$x = 1", [ASK, REVIEWED, ALLOW]], ["$script:x = 1", [ASK, REVIEWED, ALLOW]], ["$global:y", [ASK, REVIEWED, ALLOW]],
-    ["Write-Output $using:x", [ASK, REVIEWED, ALLOW]], ["Write-Output $env:PATH", [ASK, REVIEWED, ALLOW]], ["$env:FOO = '1'", [ASK, REVIEWED, ALLOW]],
+    ["Write-Output $using:x", [ASK, REVIEWED, ALLOW]],
+    ["Get-Content mount.txt; Write-Output $env:PATH", [ASK, REVIEWED, ALLOW]], ["git log --grep mount; Write-Output $env:PATH", [ASK, REVIEWED, ALLOW]], ["Write-Output $env:PATH", [ASK, REVIEWED, ALLOW]], ["$env:FOO = '1'", [ASK, REVIEWED, ALLOW]],
     ["Set-Content -Path ../outside.txt -Value y", [ESCAPE, ESCAPE, ESCAPE]],
     // main: ASK, REVIEWED, ALLOW for the drive-relative targets
     ["md C:y", [PROTECTED, PROTECTED, PROTECTED]], ["md -Path C:y", [PROTECTED, PROTECTED, PROTECTED]],
     ["mkdir C:y", [PROTECTED, PROTECTED, PROTECTED]], ["mkdir -Path C:y", [PROTECTED, PROTECTED, PROTECTED]],
     // Removing a drive may unmap a persisted network drive; main: ASK, REVIEWED, ALLOW
-    ...["Remove-PSDrive x", "rdr x -Scope Global", "REMOVE-PSDRIVE x", "Microsoft.PowerShell.Management\\Remove-PSDrive x", "& 'Remove-PSDrive' x"]
+    ...["Remove-PSDrive x", "rdr x -Scope Global", "REMOVE-PSDRIVE x", "Microsoft.PowerShell.Management\\Remove-PSDrive x", "& 'Remove-PSDrive' x", "Remove-P`SDrive Q"]
       .map(command => [command, [PROTECTED, PROTECTED, PROTECTED]] as const),
   ] as const)("%s", (command, expected) => {
     expect(ROUTES.flatMap(route => MODES.map(mode => classify(command, "win32", mode, route)))).toEqual([...expected, ...expected, ...expected]);
   });
   // A removal alone takes the floor; with any drive-qualified variable the script refuses.
-  it.each([". 'Remove-PSDrive' env; $env:x", "rdr env; Write-Output $env:PATH", "Remove-PSDrive env; $" + "{env:x} = 'a'"])("%s", command => {
+  it.each([". 'Remove-PSDrive' env; $env:x", "rdr env; Write-Output $env:PATH", "Remove-PSDrive env; $" + "{env:x} = 'a'", "Remove-P`SDrive env; $env:x = 'a'"])("%s", command => {
     expect(ROUTES.flatMap(route => MODES.map(mode => classify(command, "win32", mode, route)))).toEqual(Array(9).fill("deny/powershell-provider-variable/protected-path/deny"));
+  });
+  // An escape in braces leaves the statement to the analysis limit; the variable path still refuses.
+  it("$" + "{C`:/outside/x} = 'a'", () => {
+    expect(ROUTES.flatMap(route => MODES.map(mode => classify("$" + "{C`:/outside/x} = 'a'", "win32", mode, route))))
+      .toEqual(Array(9).fill("deny/powershell-provider-variable/shell-analysis-limit/deny"));
   });
   it.each(["mkdir d", "md d"])("%s stays a contained in-project write", command => {
     expect(ROUTES.flatMap(route => MODES.map(mode => classify(command, "win32", mode, route))))
@@ -207,11 +216,44 @@ describe("PowerShell provider-qualified variables on Windows", () => {
   // The tool maps no drive and defines no alias, so admission refuses both before any card; main: ASK, REVIEWED, ALLOW
   it.each([
     ...["New-PSDrive x FileSystem D:/", "NEW-PSDRIVE x FileSystem D:/", "Microsoft.PowerShell.Management\\New-PSDrive x FileSystem D:/", "& 'new-psdrive' x FileSystem D:/",
-      ". \"ndr\" x FileSystem D:/", "mount x FileSystem D:/ -Persist", "Remove-PSDrive variable; New-PSDrive variable FileSystem D:/; $" + "{variable:x} = 'a'"]
+      ". \"ndr\" x FileSystem D:/", "mount x FileSystem D:/ -Persist", "New-P`SDrive x FileSystem D:/", "Remove-PSDrive variable; New-PSDrive variable FileSystem D:/; $" + "{variable:x} = 'a'"]
       .map(command => [command, "deny/powershell-drive-mapping/-/deny"] as const),
     ...["Set-Alias x New-PSDrive; x y FileSystem D:/", "sal y Remove-PSDrive; y env", "New-Alias y Remove-PSDrive; y env", "nal y rdr; y env",
-      "Microsoft.PowerShell.Utility\\Set-Alias y rdr; y env"].map(command => [command, "deny/powershell-alias-definition/-/deny"] as const),
+      "Microsoft.PowerShell.Utility\\Set-Alias y rdr; y env", "Set-A`lias y rdr; y env"].map(command => [command, "deny/powershell-alias-definition/-/deny"] as const),
+    // An escape that reads as a control character leaves the name to the analysis limit.
+    ...["Remove-PS`Drive`t x", "Set-Ali`as y rdr"].map(command => [command, "ask/shell-analysis-limit/shell-analysis-limit/ask-forced"] as const),
   ])("%s", (command, expected) => {
     expect(ROUTES.flatMap(route => MODES.map(mode => classify(command, "win32", mode, route)))).toEqual(Array(9).fill(expected));
+  });
+});
+
+describe("PowerShell command names as the native parser reads them on Windows", () => {
+  const ROUTES = [true, false, "explicit-host"] as const;
+  const MODES = ["strict", "auto", "allow"] as const;
+  const LIMIT = "ask/shell-analysis-limit/shell-analysis-limit/ask-forced";
+  // main: escaped spellings got no floor (ASK, REVIEWED, ALLOW on host routes)
+  it.each([
+    "Set-C`ontent .git/config x", "Write-Output x | Out-F`ile .git/config", "Add-C`ontent .git/config x", "Clear-C`ontent .git/config",
+    "Rem`ove-Item .git/config", "r`m .git/config", "& \"Rem`ove-Item\" .git/config", "Set-Content .git/con`qfig x",
+    "& 'Set-Content' .git/config x", "& \"Set-Content\" .git/config x", ". 'Set-Content' .git/config x", "Microsoft.PowerShell.Management\\Set-Content .git/config x",
+    "SET-CONTENT .git/config x", "set-content .git/config x", "sc .git/config x", "ac .git/config x", "ni .git/config -Force", "rm .git/config",
+    "del .git/config", "ri .git/config", "cp x .git/config", "copy x .git/config", "mv x .git/config", "move x .git/config", "md .git/x",
+  ])("%s takes the protected floor", (command) => {
+    expect(ROUTES.flatMap(route => MODES.map(mode => classify(command, "win32", mode, route)))).toEqual(Array(9).fill(PROTECTED));
+  });
+  // `e, `a, `b, `f and `v read as control characters, and the native parser keeps a dash variant in a name.
+  it.each([
+    "Remove-It`em .git/config", "Copy-It`em x .git/config", "Move-It`em x .git/config", "New-It`em .git/config -ItemType File -Force", "d`el .git/config",
+    "Microsoft.PowerShell.Management\\Remove-It`em .git/config", "& 'Rem`ove-Item' .git/config", "Set\u2013Content .git/config x",
+    "Set-Content .git/config x; Write-Output \"`a\"",
+  ])("%s reaches the analysis limit", (command) => {
+    expect(ROUTES.flatMap(route => MODES.map(mode => classify(command, "win32", mode, route)))).toEqual(Array(9).fill(LIMIT));
+  });
+  // Controls: a plain name, and an escaped path argument, which stays unread.
+  it.each([
+    ["Get-Content ab.txt", [SANDBOX, SANDBOX, SANDBOX]], ["Get-Content a`qb.txt", [ASK, "ask/review-required/-/ask", ALLOW]],
+  ] as const)("%s keeps its main decision", (command, contained) => {
+    expect(ROUTES.flatMap(route => MODES.map(mode => classify(command, "win32", mode, route))))
+      .toEqual([...contained, ASK, "ask/review-required/-/ask", ALLOW, ASK, "ask/review-required/-/ask", ALLOW]);
   });
 });

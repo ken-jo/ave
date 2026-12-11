@@ -147,6 +147,8 @@ const GROUP_CLOSER: Record<PsGroup["open"], ")" | "}"> = { "(": ")", "$(": ")", 
 const WORD_END = /[\s;|&(){},'"]/;
 const MAX_DEPTH = 32;
 
+const UNSUPPORTED_ESCAPE = "unsupported escape";
+
 // The tokenizer's complete IsDash set, including parameter and operator spellings.
 function normalizeDashes(text: string): string {
   return text.replace(/[\u2013-\u2015]/g, "-");
@@ -442,7 +444,7 @@ class Lexer {
 
   private readEscape(): string {
     const next = this.source[this.index + 1];
-    if (next === undefined || /[0abefuv]/.test(next)) throw new PsUnreadable("unsupported escape");
+    if (next === undefined || /[0abefuv]/.test(next)) throw new PsUnreadable(UNSUPPORTED_ESCAPE);
     this.index += 2;
     if (next === "\r" && this.source[this.index] === "\n") this.index += 1;
     return next === "\r" || next === "\n" ? "" : CONTROL_ESCAPES[next] ?? next;
@@ -569,8 +571,55 @@ function literalWordValue(token: PsToken): string | undefined {
   // leading `@` can introduce splatting or a collection literal.
   if (value === undefined && !token.quoted && token.raw[0] !== "@" && token.raw.includes("@")
     && literalRuleWord(token.raw.replaceAll("@", "a"), "powershell") !== undefined) value = token.text;
+  // A command name reads as the native parser resolves it (`Set-C\`ontent`); an escaped argument stays unread.
+  if (value !== token.text && commandNameTokens.has(token) && readableSpelling(token)) value = token.text;
   literalWordValues.set(token, value ?? null);
   return value;
+}
+
+function readableSpelling(token: PsWord): boolean {
+  return token.nested.length === 0 && token.reason === undefined && !token.adjacent && token.raw.includes("`")
+    && !/\p{Cc}/u.test(token.text) && literalRuleWord(token.text, "powershell") === token.text;
+}
+const SPELLING_VARIANT = /[`\u2013-\u2015]/u;
+
+const commandNameTokens = new WeakSet<PsToken>();
+
+/**
+ * Marks every command-name token, and reports whether one has an escape that does not read as plain text or a dash
+ * variant the native parser keeps.
+ */
+function markCommandNames(pipelines: readonly PsPipeline[]): boolean {
+  let unreadable = false;
+  const pending = [...pipelines];
+  for (let pipeline = pending.pop(); pipeline !== undefined; pipeline = pending.pop()) {
+    for (const stage of pipeline.stages) {
+      const [head, target] = stage.tokens;
+      const name = head?.kind === "word" && !head.quoted && (head.text === "&" || head.text === ".") ? target : head;
+      if (name?.kind === "word") {
+        commandNameTokens.add(name);
+        if (SPELLING_VARIANT.test(name.raw)) {
+          const value = literalWordValue(name);
+          unreadable ||= value === undefined || SPELLING_VARIANT.test(value);
+        }
+      }
+      for (const token of stage.tokens) {
+        if (token.kind === "group") pending.push(...token.body);
+        else for (const body of token.nested) pending.push(...body);
+      }
+    }
+  }
+  return unreadable;
+}
+
+/** Each top-level stage's command name as the decision reads it, for parity with the native parser. */
+export function _powerShellCommandNamesForTest(command: string): { limited: boolean; names: (string | undefined)[] } {
+  const parsed = parsePowerShellCommand(command);
+  const names = (parsed.syntax.pipelines ?? []).flatMap((pipeline) => pipeline.stages.map(({ tokens: [head, target] }) => {
+    const name = head?.kind === "word" && !head.quoted && (head.text === "&" || head.text === ".") ? target : head;
+    return name === undefined ? undefined : literalWordValue(name);
+  }));
+  return { limited: parsed.analysisLimited || parsed.syntax.pipelines === null, names };
 }
 
 function commandArgv(command: PsCommand): (string | null)[] | null {
@@ -586,7 +635,10 @@ function literalCommandArgv(command: PsCommand): (string | undefined)[] {
 
 function ruleArgv(command: PsCommand): (string | null)[] | null {
   if (command.tokens[0]?.kind !== "word" || command.tokens[0].quoted) return null;
-  const argv = command.tokens.map((token) => literalWordValue(token) === undefined ? null : token.raw);
+  const argv = command.tokens.map((token, index) => {
+    const value = literalWordValue(token);
+    return value === undefined ? null : index === 0 ? value : token.raw;
+  });
   return argv.length === 0 || argv[0] === null || argv[0] === "." ? null : argv;
 }
 
@@ -1072,6 +1124,8 @@ export function parsePowerShellCommand(command: string, resolver?: VerifiedArgvR
   try {
     context.enter(command);
     syntax = lex(command, context);
+    // An escape that reads as a control character may sit in a command name, so the input is unreadable.
+    if (syntax.pipelines === null ? syntax.reason === UNSUPPORTED_ESCAPE : markCommandNames(syntax.pipelines)) analysisLimited = true;
     if (syntax.pipelines !== null) context.facts.set("static-program", staticProgram(syntax.pipelines, context));
   } catch (error) {
     if (!(error instanceof PowerShellStructuralLimitError)) throw error;
@@ -1816,68 +1870,52 @@ export const POWERSHELL_PROVIDER_VARIABLE_REASON = "PowerShell variable-path not
 
 // Scope modifiers and env; workflow parses as a drive outside a workflow, so it refuses.
 const ORDINARY_VARIABLE_QUALIFIERS = new Set(["env", "variable", "global", "local", "script", "private", "using"]);
-// A drive mapped or removed anywhere in the script can point env: at a filesystem; matched in any spelling or quoting.
+// Unparsed input names a drive mutation by text alone.
 const POWERSHELL_DRIVE_MUTATION = /(?<![\w-])(?:new-psdrive|remove-psdrive|ndr|rdr|mount)(?![\w-])/iu;
-const PS_SINGLE_QUOTES = "'\u2018\u2019\u201a\u201b";
-const PS_DOUBLE_QUOTES = "\"\u201c\u201d\u201e";
 
 function providerVariableAt(source: string, index: number, mutatesDrive: boolean): string | undefined {
-  const rest = source.slice(index + 1);
-  const qualified = rest.startsWith("{") ? /^\{((?:[^`}]|`.)*?):/su.exec(rest) : /^([\p{L}\p{Nd}_?]+):(?!:)/u.exec(rest);
-  const qualifier = qualified?.[1]?.toLowerCase();
-  if (qualified === null || qualifier === undefined || (ORDINARY_VARIABLE_QUALIFIERS.has(qualifier) && !(mutatesDrive && qualifier === "env"))) return undefined;
-  return qualified[0];
+  let qualifier: string | undefined;
+  if (source[index] === "$" && source[index + 1] === "{") {
+    // A backtick inside braces escapes the next character, so ${C`:x} names drive C.
+    let name = "";
+    for (let at = index + 2; at < source.length && source[at] !== "}"; at += 1) {
+      if (source[at] === "`") at += 1;
+      name += source.charAt(at);
+    }
+    qualifier = /^([^:]*):/su.exec(name)?.[1];
+  } else {
+    qualifier = /^([\p{L}\p{Nd}_?]+):(?!:)/u.exec(source.slice(index + 1))?.[1];
+  }
+  if (qualifier === undefined) return undefined;
+  const lower = qualifier.toLowerCase();
+  if (ORDINARY_VARIABLE_QUALIFIERS.has(lower) && !(mutatesDrive && lower === "env")) return undefined;
+  return source.slice(index, index + 1 + qualifier.length + 1);
 }
 
 /**
- * The first `${X:…}` or `$X:…` variable whose qualifier X names a drive or provider. Only single-quoted text and an
- * escaped `$` are skipped, so a spelling this scan cannot place refuses rather than passes.
+ * The first `${X:…}`, `$X:…` or `@X:…` whose qualifier X names a drive or provider. Quotes and comments are not
+ * tracked: every `$` and every token-leading `@` is checked, and only an escaped `$` is skipped, so the scan finds
+ * every form the parser tags and may also refuse one inside a string or comment.
  */
-export function powerShellProviderVariable(source: string): string | undefined {
-  const mutatesDrive = POWERSHELL_DRIVE_MUTATION.test(source);
-  let double = false;
-  let comment: "line" | "block" | undefined;
+export function powerShellProviderVariable(source: string, parsed?: PowerShellCommandInput): string | undefined {
+  const mutation = powerShellDriveMutation(parsed ?? source);
+  const command = asPowerShellCommand(parsed ?? source);
+  const mutatesDrive = mutation !== undefined
+    || ((command.analysisLimited || command.syntax.pipelines === null) && POWERSHELL_DRIVE_MUTATION.test(normalizeDashes(normalizedEscapes(source))));
   for (let index = 0; index < source.length; index += 1) {
     const char = source.charAt(index);
-    if (char === "`") { index += 1; continue; }
-    if (char === "$") {
-      const found = providerVariableAt(source, index, mutatesDrive);
-      if (found !== undefined) return found;
-      continue;
-    }
-    if (comment === "line") { if (char === "\n" || char === "\r") comment = undefined; continue; }
-    if (comment === "block") { if (char === "#" && source[index + 1] === ">") comment = undefined; continue; }
-    if (PS_DOUBLE_QUOTES.includes(char)) { double = !double; continue; }
-    if (double) continue;
-    if (char === "#" && (index === 0 || /[\s;|&(){}]/u.test(source.charAt(index - 1)))) { comment = "line"; continue; }
-    if (char === "<" && source[index + 1] === "#") { comment = "block"; continue; }
-    // A here-string runs to a quote and `@` at the start of a line; only the single-quoted one is literal.
-    if (char === "@" && (PS_SINGLE_QUOTES + PS_DOUBLE_QUOTES).includes(source[index + 1] ?? "")) {
-      const literal = PS_SINGLE_QUOTES.includes(source.charAt(index + 1));
-      const end = new RegExp(`\\r?\\n[${literal ? PS_SINGLE_QUOTES : PS_DOUBLE_QUOTES}]@`, "u").exec(source.slice(index + 2));
-      const close = end === null ? source.length : index + 2 + end.index + end[0].length;
-      if (!literal) {
-        for (let inner = index + 2; inner < close; inner += 1) {
-          if (source[inner] === "`") { inner += 1; continue; }
-          const found = source[inner] === "$" ? providerVariableAt(source, inner, mutatesDrive) : undefined;
-          if (found !== undefined) return found;
-        }
-      }
-      index = close - 1;
-      continue;
-    }
-    if (PS_SINGLE_QUOTES.includes(char)) {
-      let close = index + 1;
-      while (close < source.length) {
-        if (PS_SINGLE_QUOTES.includes(source.charAt(close))) {
-          if (!PS_SINGLE_QUOTES.includes(source[close + 1] ?? "")) break;
-          close += 2;
-        } else close += 1;
-      }
-      index = close;
-    }
+    if (char === "`" && source[index + 1] === "$") { index += 1; continue; }
+    const tokenStart = char === "$" || (char === "@" && (index === 0 || !/[\p{L}\p{Nd}_.\-@]/u.test(source.charAt(index - 1))));
+    if (!tokenStart) continue;
+    const found = providerVariableAt(source, index, mutatesDrive);
+    if (found !== undefined) return found;
   }
   return undefined;
+}
+
+// PowerShell drops a backtick before an ordinary character; before 0, a, b, e, f, n, r, t or v it is an escape sequence.
+function normalizedEscapes(text: string): string {
+  return text.replace(/`([^0abefnrtv])/gu, "$1");
 }
 
 export const POWERSHELL_DRIVE_MAPPING_REASON = "Dynamic drive mapping isn't supported; use the literal path with the matching cmdlet.";
@@ -1889,20 +1927,22 @@ export const POWERSHELL_ALIAS_DEFINITION_REASON = "Defining a PowerShell alias i
 const ALIAS_DEFINITION_NAMES = new Set(["set-alias", "new-alias", "import-alias", "sal", "nal", "ipal"]);
 
 /**
- * A command element that defines an alias, maps a drive or removes one, in any case, module qualification or literal
- * `&`/`.` call; unparsed input that names one counts as mapping.
+ * A command element that defines an alias, maps a drive or removes one, in any case, module qualification, escaped
+ * spelling or literal `&`/`.` call. Unparsed or analysis-limited input is left to the analysis-limit floor.
  */
 export function powerShellDriveMutation(input: PowerShellCommandInput): "alias" | "map" | "remove" | undefined {
   const parsed = asPowerShellCommand(input);
-  if (parsed.analysisLimited || parsed.syntax.pipelines === null) return POWERSHELL_DRIVE_MUTATION.test(parsed.command) ? "map" : undefined;
+  if (parsed.analysisLimited || parsed.syntax.pipelines === null) return undefined;
+  const rank = { alias: 3, map: 2, remove: 1 } as const;
   let found: "alias" | "map" | "remove" | undefined;
+  const note = (kind: "alias" | "map" | "remove") => { if (found === undefined || rank[kind] > rank[found]) found = kind; };
   someTraversalStage(parsed, (stage) => {
-    if (stage.name === undefined) return false;
-    if (ALIAS_DEFINITION_NAMES.has(stage.name)) found = "alias";
-    else if (DRIVE_MAPPING_NAMES.has(stage.name)) found = found ?? "map";
-    else if (DRIVE_REMOVAL_NAMES.has(stage.name) && found === undefined) found = "remove";
-    else return false;
-    return found === "alias";
+    const name = stage.name;
+    if (name === undefined) return false;
+    if (ALIAS_DEFINITION_NAMES.has(name)) note("alias");
+    else if (DRIVE_MAPPING_NAMES.has(name)) note("map");
+    else if (DRIVE_REMOVAL_NAMES.has(name)) note("remove");
+    return false;
   });
   return found;
 }
