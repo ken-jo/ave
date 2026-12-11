@@ -4698,7 +4698,7 @@ const isNewItemValueParameter = (name: string): boolean => name === "target" || 
 /** Whether -Value or -Target names the link target in the command itself; New-Item never takes it by position. */
 function hasNamedNewItemValue(args: PowerShellCommandArguments): boolean {
   return args.some((argument, index) => index > 0 && argument.kind === "parameter" && isNewItemValueParameter(argument.name.toLowerCase())
-    && (argument.argument !== undefined || (args[index + 1] !== undefined && args[index + 1]!.kind !== "parameter")));
+    && (argument.argument !== undefined || (args[index + 1]?.kind ?? "parameter") !== "parameter"));
 }
 
 /**
