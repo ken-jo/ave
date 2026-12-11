@@ -69,7 +69,7 @@ import {
   PreviewDetail,
   previewFillsPanel,
   UrlDocumentViewer,
-  tabIcon,
+  tabIcon, tabLabelKey,
 } from "./ChatSidePanelPreview.js";
 import { TEST_IDS, chatSidePanelLauncherTestId } from "../../../shared/test-ids.js";
 import { useOptionalChatContext } from "../context/ChatContext.js";
@@ -436,24 +436,6 @@ function SubAgentViewer({
 }
 
 
-function tabLabelKey(kind: WorkspaceTabKind): string {
-  switch (kind) {
-    case "file-browser":
-      return "chatPreviewRail.tab.fileBrowser";
-    case "browser":
-      return "chatPreviewRail.tab.browser";
-    case "terminal":
-      return "chatPreviewRail.tab.terminal";
-    case "preview":
-      return "chatPreviewRail.tab.preview";
-    case "subagent":
-      return "chatPreviewRail.tab.subagent";
-    case "activity":
-      return "chatPreviewRail.tab.activity";
-    case "side-chat":
-      return "chatPreviewRail.tab.sideChat";
-  }
-}
 
 function tabTestId(kind: WorkspaceTabKind): string {
   switch (kind) {

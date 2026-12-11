@@ -48,6 +48,18 @@ describe("App smoke (Phase 1 infra)", () => {
     expect(api.starredList).toHaveBeenCalledTimes(1);
   });
 
+  it("lists a fresh conversation once its turn is under way, before the turn ends", async () => {
+    // The conversation is stored with its title when main accepts the turn; the list is read, not pushed, so the turn's own
+    // frames re-read it until the conversation appears, instead of the header and the list saying 새 대화 until the turn ends.
+    const { api, emitChatStream } = await renderApp();
+    await waitFor(() => expect(api.chatSessions).toHaveBeenCalled());
+    api.chatSessions.mockClear();
+    await act(async () => {
+      emitChatStream({ type: "tool_start", sessionId: MOCK_DEFAULT_SESSION_ID, toolName: "browser_tab_new", toolUseId: "t-1" });
+    });
+    await waitFor(() => expect(api.chatSessions).toHaveBeenCalled());
+  });
+
   it("opens settings inline from the API key prompt", async () => {
     const { container, api } = await renderApp({ hasApiKey: false });
     await waitFor(() => expect(api.getSettings).toHaveBeenCalled());

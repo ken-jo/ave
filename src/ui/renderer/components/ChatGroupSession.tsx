@@ -255,6 +255,9 @@ export interface ChatGroupSessionProps {
  * out of App: App is the window, and a window cannot hold four transcripts in
  * one set of variables.
  */
+/** How many times a turn's frames re-read the conversation list for a conversation it does not show yet. */
+const MID_TURN_LIST_READS = 3;
+
 export function ChatGroupSession({
   chatGroupId, api: windowApi, registry, env, children, panelOpen, focused, hidden,
   paneHidden, createdChat, newChatDeparturePending = false, newChatNotice, isNewChatDepartureLocked, newChatFocus, onSidePanelOpenChange, thumbnailOpen, onThumbnailOpenChange, revealMessage, onMessageRevealHandled,
@@ -687,6 +690,27 @@ export function ChatGroupSession({
 
   // A finished tool call or turn may have changed project files: open file lists and viewers ask main again.
   useEffect(() => api.onChatStream(notifyWorkspaceFilesChangedByStream), [api]);
+
+  // Main stores a conversation, titled by its first request, as soon as it accepts the turn, but the window's list is read,
+  // not pushed. While this tile's conversation is not listed yet, frames of its turn re-read the list (one read at a time, a
+  // few reads per conversation), so the header and the sidebar name it while the turn runs instead of saying 새 대화 until it
+  // ends. A read that lands before acceptance is followed by the next frame's; a conversation the list never shows (a kind it
+  // leaves out) stops asking after the cap.
+  const listingRef = useRef({ sessionId: currentSessionId, listed: false, refresh: env.refreshSessions, reading: false, reads: 0 });
+  if (listingRef.current.sessionId !== currentSessionId) listingRef.current.reads = 0;
+  listingRef.current.sessionId = currentSessionId;
+  listingRef.current.listed = env.sessions.some((session) => session.id === currentSessionId);
+  listingRef.current.refresh = env.refreshSessions;
+  useEffect(() => api.onChatStream((ev) => {
+    const listing = listingRef.current;
+    if (listing.listed || listing.reading || listing.reads >= MID_TURN_LIST_READS || !listing.sessionId || ev.type === "done") return;
+    if (ev.sessionId !== undefined && ev.sessionId !== listing.sessionId) return;
+    listing.reading = true;
+    listing.reads += 1;
+    void Promise.resolve(listing.refresh())
+      .catch((error: unknown) => console.warn("[ave] conversation list refresh failed:", error))
+      .finally(() => { listing.reading = false; });
+  }), [api]);
 
   // Accessibility signals: one cue per agent turn of this group. A stop the user pressed is theirs, so the frames that close
   // that turn stay silent; the tracker is told before the abort is sent, ahead of those frames.

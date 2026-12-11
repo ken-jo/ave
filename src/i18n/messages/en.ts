@@ -5991,7 +5991,7 @@ export const en = {
   "sidebar.removeProjectLosesGrants": "{count} saved \"always allow\" permissions are deleted",
   "sidebar.removeProjectLosesRoutines": "{count} routines lose this folder from their scope",
   "sidebar.removeProjectKeepsHeading": "Kept · only the project link is removed",
-  "sidebar.removeProjectKeepsSessions": "{count} conversations keep their history",
+  "sidebar.removeProjectKeepsSessions": "{count} conversations keep their history and move under Default project",
   "sidebar.removeProjectUndoLimit": "Undo restores only the project list. Conversation links, closed terminals and pages, permissions, routine folders, and the project's recent, open and last-view state do not come back.",
   "sidebar.removeProjectCancel": "Cancel",
   "sidebar.removeProjectConfirm": "Remove",
