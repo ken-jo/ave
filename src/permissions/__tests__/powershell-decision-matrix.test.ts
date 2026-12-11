@@ -130,6 +130,9 @@ describe("PowerShell backslash parent paths on an unsandboxed POSIX route", () =
   it.each([
     String.raw`Remove-Item ..\x`, String.raw`Set-Content ..\x -Value a`, String.raw`Copy-Item a ..\x`,
     String.raw`Write-Output a > ..\x`, String.raw`Out-File -FilePath ..\x`, String.raw`Get-Content ..\x`, "Get-ChildItem -Recurse ..\\",
+    // Cmdlets the policy table does not list.
+    String.raw`Compress-Archive -Path a -DestinationPath ..\x`, String.raw`Microsoft.PowerShell.Archive\Compress-Archive -Path a -DestinationPath ..\x`,
+    String.raw`Start-Transcript -Path ..\x`, String.raw`Set-Acl ..\x`, String.raw`Get-FileHash ..\x`,
   ])("%s", command => {
     expect([classify(command, "darwin", "strict", false), classify(command, "darwin", "allow", false)]).toEqual([ESCAPE, ESCAPE]);
   });

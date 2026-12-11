@@ -67,6 +67,19 @@ describe("native PowerShell AST facts", () => {
     expect(findPowerShellAstPathViolation(summary, root, root, [], true)?.kind).toBe("sandbox-boundary");
   });
 
+  it.each([
+    ["Compress-Archive", ["-Path", "a", "-DestinationPath", String.raw`..\x`]],
+    [String.raw`Microsoft.PowerShell.Archive\Compress-Archive`, ["-Path", "a", "-DestinationPath", String.raw`..\x`]],
+    ["Start-Transcript", ["-Path", String.raw`..\x`]],
+    ["Set-Acl", [String.raw`..\x`]],
+    ["Get-FileHash", [String.raw`..\x`]],
+    ["tar", ["-xf", "a.tar", "-C", String.raw`..\x`]],
+    ["rm", [String.raw`..\x`]],
+  ])("asks about a backslash parent operand of the cmdlet-bound %s", (name, args) => {
+    const parameter = (value: string) => value.startsWith("-") ? { kind: "parameter" as const, name: value.slice(1), text: value } : literal(value);
+    expect(check(command(name, args.map(parameter)))?.kind).toBe("sandbox-boundary");
+  });
+
   it.skipIf(process.platform === "win32")("passes a native command's backslash argument as spelled", () => {
     expect(check(command("rg", [literal(String.raw`\d+`), literal("src")]))).toBeNull();
   });

@@ -308,3 +308,24 @@ it.skipIf(process.platform === "win32")("leaves the location unknown after a roo
   const result = inspectPowerShellPermissionPaths(`Set-Location ${outside}/..\\workspace; Set-Content x -Value a`, project);
   expect(result.unknownProtectedWrite).toBeDefined();
 });
+
+// Cmdlets the policy table does not list still bind provider paths; only native programs receive the spelling.
+it.each([
+  String.raw`Compress-Archive -Path a -DestinationPath ..\x`,
+  String.raw`Microsoft.PowerShell.Archive\Compress-Archive -Path a -DestinationPath ..\x`,
+  String.raw`Start-Transcript -Path ..\x`,
+  String.raw`Set-Acl ..\x`,
+  String.raw`Get-FileHash ..\x`,
+])("reads an unlisted cmdlet's backslash parent operand as outside the project in %s", (command) => {
+  const result = inspectPowerShellPermissionPaths(command, project);
+  expect(result.paths.some(path => path.canonical === join(root, "x") && path.projectEscape)).toBe(true);
+});
+
+// The table binds tar, unzip and 7z by parameter like cmdlets, and maps `rm` to Remove-Item. On a POSIX host
+// those run as native binaries that receive `..\x` as one name, so the folded reading is deliberately stricter.
+it.each([String.raw`tar -xf a.tar -C ..\x`, String.raw`unzip a.zip -d ..\x`, String.raw`rm ..\x`])(
+  "keeps the stricter folded reading for %s", (command) => {
+    const result = inspectPowerShellPermissionPaths(command, project);
+    expect(result.paths.some(path => path.canonical === join(root, "x") && path.projectEscape)).toBe(true);
+  },
+);

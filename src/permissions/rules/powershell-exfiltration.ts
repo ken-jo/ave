@@ -6,6 +6,7 @@ import { literalShellBodies, literalShellFlow, recordLiteralShellFlow, type Lite
 // One bounded parse supplies both exact raw identity and a single static floor pass.
 // Runtime values, generated code, callbacks and file mutation are never simulated.
 import {
+  bindsPowerShellProviderPaths,
   canonicalPowerShellName,
   POWERSHELL_COMMAND_POLICIES,
   POWERSHELL_ANALYSIS_LIMITS,
@@ -1510,11 +1511,20 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
       const values = stage.command.tokens.map((token, index) => stage.argv[index] === undefined ? permissionArgumentBinding(token, stageEnvironment) : { value: stage.argv[index]!, dynamic: false });
       const source = values.map((binding, index) => binding && !binding.dynamic ? shellQuote(binding.value) : stage.raw[index]!).join(" ");
       unknownProtectedWrite ??= inspectUnknownNativeWriteArguments(values.map((binding) => binding && !binding.dynamic ? binding.value : undefined), stage.raw);
-      const native = inspectPosixShellPermissionPaths(source, currentDirectory ?? (inspectHostFiles ? cwd : ""), shellFacts(currentDirectory, {}), undefined, budget, inspectPowerShellPermissionPaths, { rootAlreadyParsed: true, literalBodiesAlreadyInspected: literalBodies.length > 0 });
-      paths.push(...native.paths);
-      unproven ||= native.unproven !== null;
-      evidenceLimitExceeded ||= native.unproven?.kind === "analysis-limit";
-      unknownProtectedWrite ??= native.unknownProtectedWrite;
+      // An unlisted cmdlet binds provider paths, so its arguments are also judged under the reading pwsh gives `\`.
+      const foldedSource = policy === undefined && stage.name !== undefined && bindsPowerShellProviderPaths(stage.name)
+        ? values.map((binding, index) => {
+          const [reading] = index > 0 && binding && !binding.dynamic ? powerShellProviderPathReadings(binding.value, inspectHostFiles ? undefined : true) : [];
+          return reading !== undefined ? shellQuote(reading) : binding && !binding.dynamic ? shellQuote(binding.value) : stage.raw[index] ?? "";
+        }).join(" ")
+        : source;
+      for (const text of foldedSource === source ? [source] : [source, foldedSource]) {
+        const native = inspectPosixShellPermissionPaths(text, currentDirectory ?? (inspectHostFiles ? cwd : ""), shellFacts(currentDirectory, {}), undefined, budget, inspectPowerShellPermissionPaths, { rootAlreadyParsed: true, literalBodiesAlreadyInspected: literalBodies.length > 0 });
+        paths.push(...native.paths);
+        unproven ||= native.unproven !== null;
+        evidenceLimitExceeded ||= native.unproven?.kind === "analysis-limit";
+        unknownProtectedWrite ??= native.unknownProtectedWrite;
+      }
       if (currentDirectory === null) unknownProtectedWrite ??= inspectUnknownNativeWriteLocation(values.map((binding) => binding && !binding.dynamic ? binding.value : undefined), stage.raw);
       continue;
     }

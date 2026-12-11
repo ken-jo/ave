@@ -64,7 +64,7 @@ import { assertPreparedShellAvailable, prepareShellInvocation, matchesPreparedSh
 import { POWER_SHELL_AST_PARSER, normalizePowerShellAstSummary, powerShellAstParserFor, type PowerShellArgument, type PowerShellAstSummary } from "./powershell-ast.js";
 import { resolveShellFilesystemPath } from "../shared/shell-filesystem-path.js";
 import { powerShellProviderPathReadings } from "../shared/shell-native-path.js";
-import { POWERSHELL_COMMAND_POLICIES } from "../permissions/rules/powershell-command-policy.js";
+import { bindsPowerShellProviderPaths } from "../permissions/rules/powershell-command-policy.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
 import {
   isDefinitePowerShellRecursion,
@@ -4215,10 +4215,9 @@ const FILESYSTEM_COMMANDS = new Set([
   "test-path",
 ]);
 
-// Cmdlets bind provider paths; any other command is native and receives its arguments as spelled.
+// Cmdlets bind provider paths; a native command receives its arguments as spelled.
 function namesProviderPaths(name: string): boolean {
-  const policy = POWERSHELL_COMMAND_POLICIES[name];
-  return FILESYSTEM_COMMANDS.has(name) || policy !== undefined && policy.native === undefined;
+  return FILESYSTEM_COMMANDS.has(name) || bindsPowerShellProviderPaths(name);
 }
 
 const NETWORK_URL_OPERAND = /^(?:https?|wss?|ftps?):\/\/[^/\\?#\s]/i;
@@ -4798,7 +4797,7 @@ function findPowerShellAstPathViolationInDecision(
       return { kind: "dynamic-path", reason: "PowerShell provider, home or wildcard path requires an explicit ordinary path", candidate: argument.text };
     }
     // pwsh on a POSIX host reads `\` as a provider path separator; a mixed spelling is checked under both of its readings.
-    // A native command receives its argument as spelled.
+    // A native command receives its argument as spelled (see bindsPowerShellProviderPaths).
     for (const reading of providerPath ? powerShellProviderPathReadings(path) : [path]) {
       let absolute: string;
       try { absolute = resolveShellFilesystemPath(reading, cwd); }
