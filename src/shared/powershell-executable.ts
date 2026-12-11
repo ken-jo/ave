@@ -1,3 +1,4 @@
+import { win32 } from "node:path";
 import { resolveVerifiedExecutable, type VerifiedExecutable } from "./verified-executable.js";
 import { win32SystemBinary } from "./windows-system-path.js";
 
@@ -24,6 +25,12 @@ export function resolveTrustedPowerShellExecutable(platform: NodeJS.Platform = p
     trustedDescriptors.set(verified, descriptor);
   }
   return descriptor;
+}
+
+/** The Windows candidate and the roots its synchronous proof covers, or undefined without a system directory. */
+export function trustedWindowsPowerShellInstallation(): { executable: string; roots: string[] } | undefined {
+  const [executable] = windowsCandidates();
+  return executable === undefined ? undefined : { executable, roots: [win32.dirname(executable)] };
 }
 
 function windowsCandidates(): readonly string[] {

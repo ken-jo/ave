@@ -440,6 +440,41 @@ describe("verified native installations", () => {
     expect(() => verified?.assertStillValid?.()).toThrow("Verified executable changed before spawn");
   });
 
+  it("adopts a worker verdict into an empty entry without a walk and never replaces a settled one", async () => {
+    windowsFixture();
+    const candidates = [{ executable: WINDOWS_EXECUTABLE }];
+    const { adoptWindowsInstallationProof, resolveVerifiedExecutable } = await import("../verified-executable.js");
+    expect(adoptWindowsInstallationProof(WINDOWS_EXECUTABLE, [WINDOWS_ROOT], `system-volume:${WINDOWS_EXECUTABLE}`)).toBe(true);
+    expect(adoptWindowsInstallationProof(WINDOWS_EXECUTABLE, [WINDOWS_ROOT], "system-volume:replacement")).toBe(false);
+    const verified = resolveVerifiedExecutable(candidates, "win32");
+    expect(nativeFacts.read).not.toHaveBeenCalled();
+    const image = nativeFacts.read.getMockImplementation()?.([WINDOWS_EXECUTABLE])[0];
+    nativeFacts.pin.mockReset().mockReturnValue([image]);
+    expect(() => verified?.assertStillValid?.()).not.toThrow();
+    expect(adoptWindowsInstallationProof("reader.exe", ["Tools"], "system-volume:reader.exe")).toBe(false);
+  });
+
+  it("keeps a synchronous refusal over a later worker verdict", async () => {
+    windowsFixture();
+    const normal = nativeFacts.read.getMockImplementation();
+    if (normal === undefined) throw new Error("windowsFixture installs the native facts");
+    nativeFacts.read.mockImplementation((paths: readonly string[]) => normal(paths).map((row: { canonical: string; dacl: { aces: unknown[] } }) =>
+      row.canonical === "C:\\Tools" ? { ...row, dacl: { ...row.dacl, aces: [...row.dacl.aces, { type: 0, flags: 0, mask: 0x40, sid: USER }] } } : row));
+    const { adoptWindowsInstallationProof, resolveVerifiedExecutable } = await import("../verified-executable.js");
+    expect(resolveVerifiedExecutable([{ executable: WINDOWS_EXECUTABLE }], "win32")).toBeNull();
+    expect(nativeFacts.read).toHaveBeenCalled();
+    expect(adoptWindowsInstallationProof(WINDOWS_EXECUTABLE, [WINDOWS_ROOT], `system-volume:${WINDOWS_EXECUTABLE}`)).toBe(false);
+    expect(resolveVerifiedExecutable([{ executable: WINDOWS_EXECUTABLE }], "win32")).toBeNull();
+  });
+
+  it("is adopted only by the PowerShell parser warm-up", async () => {
+    const { readdirSync, readFileSync } = await vi.importActual<typeof import("node:fs")>("node:fs");
+    const sources = readdirSync("src", { recursive: true, encoding: "utf8" })
+      .map(path => path.replaceAll("\\", "/"))
+      .filter(path => path.endsWith(".ts") && !path.includes("__tests__/") && readFileSync(`src/${path}`, "utf8").includes("adoptWindowsInstallationProof"));
+    expect(sources.sort()).toEqual(["boot/steps/sandbox-init.ts", "shared/verified-executable.ts"]);
+  });
+
   it("returns the uncached walk's image key, and none under an ancestor others can rewrite", async () => {
     windowsFixture();
     const { proveWindowsInstallationIdentity } = await import("../verified-executable.js");

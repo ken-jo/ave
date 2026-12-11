@@ -69,7 +69,7 @@ describe("Windows installation proof", () => {
     await settled();
     const proven = await client.provenWindowsInstallation([installation]);
     expect(proven).toEqual({ executable: installation.executable, assertStillValid: expect.any(Function), stillCurrent: expect.any(Function),
-      revalidate: expect.any(Function), proof: expect.stringMatching(/#volume:file-1$/u) });
+      revalidate: expect.any(Function), proof: expect.stringMatching(/#volume:file-1$/u), identity: "volume:file-1" });
     expect(proven?.stillCurrent()).toBe(true);
     expect(client.windowsInstallationProofState(installation)).toEqual({ state: "ready", elapsedMs: 7 });
     // A settled proof's evidence is revalidated without another DACL walk.
@@ -119,7 +119,8 @@ describe("Windows installation proof", () => {
     expect(await client.provenWindowsInstallation([installation])).toBeNull();
     expect(first?.stillCurrent()).toBe(false);
     await settled();
-    expect((await client.provenWindowsInstallation([installation]))?.proof).toMatch(/#volume:file-2$/u);
+    // The changed snapshot's verdict is never handed out; only the new walk's identity is.
+    expect(await client.provenWindowsInstallation([installation])).toMatchObject({ proof: expect.stringMatching(/#volume:file-2$/u), identity: "volume:file-2" });
   });
 
   it("keeps a refusal for the same installation and proves nothing for a missing image", async () => {

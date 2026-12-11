@@ -23,6 +23,10 @@ import {
 
 // This file's private sandbox root, unique per process so concurrent vitest runs never remove each other's.
 const SANDBOX_ROOT_NAME = vi.hoisted(() => `ave-sandbox-init-windows-mxc-sandbox-${process.pid}-${Math.random().toString(16).slice(2)}`);
+const POWERSHELL = vi.hoisted(() => ({
+  executable: "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+  roots: ["C:\\Windows\\System32\\WindowsPowerShell\\v1.0"],
+}));
 const h = vi.hoisted(() => ({
   initialize: vi.fn(),
   checkDeps: vi.fn(),
@@ -33,6 +37,9 @@ const h = vi.hoisted(() => ({
   detectMxc: vi.fn(),
   startProbe: vi.fn(),
   resolvePowerShell: vi.fn(() => null),
+  provenPowerShell: vi.fn(),
+  proofState: vi.fn(),
+  adoptProof: vi.fn(() => true),
   loadRecord: vi.fn(),
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
@@ -85,8 +92,18 @@ vi.mock("../../permissions/mxc-release-gate-record.js", () => ({ loadPackagedMxc
 vi.mock("../../shared/powershell-executable.js", async (original) => ({
   ...await original<typeof import("../../shared/powershell-executable.js")>(),
   resolveTrustedPowerShellExecutable: h.resolvePowerShell,
+  trustedWindowsPowerShellInstallation: () => POWERSHELL,
 }));
 
+vi.mock("../../permissions/rules/windows-installation-proof-client.js", async (original) => ({
+  ...await original<typeof import("../../permissions/rules/windows-installation-proof-client.js")>(),
+  provenWindowsInstallation: h.provenPowerShell,
+  windowsInstallationProofState: h.proofState,
+}));
+vi.mock("../../shared/verified-executable.js", async (original) => ({
+  ...await original<typeof import("../../shared/verified-executable.js")>(),
+  adoptWindowsInstallationProof: h.adoptProof,
+}));
 vi.mock("../../permissions/os-sandbox.js", async () => {
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
@@ -193,6 +210,9 @@ beforeEach(() => {
   h.checkDeps.mockReset();
   h.detectMxc.mockReset();
   h.startProbe.mockReset();
+  h.provenPowerShell.mockReset().mockResolvedValue(null);
+  h.proofState.mockReset().mockReturnValue(undefined);
+  h.adoptProof.mockReset().mockReturnValue(true);
   h.startProbe.mockResolvedValue({ state: "available", windowsBuild: "10.0.26300.9711" });
   h.loadRecord.mockReset().mockReturnValue({ ok: false, reason: "missing" });
   h.homesCalls.length = 0;
@@ -856,20 +876,65 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     expect(h.startProbe).toHaveBeenCalledOnce();
   });
 
-  it("proves the contained parser's PowerShell installation once shells settle in containers, not before", async () => {
+  it("proves the contained parser's PowerShell installation in the worker once shells settle in containers, then adopts it", async () => {
     h.detectMxc.mockResolvedValue(MXC_OK);
     let settle!: (value: typeof MXC_OK) => void;
     h.startProbe.mockReturnValue(new Promise(resolve => { settle = resolve; }));
+    h.proofState.mockReturnValue({ state: "pending" });
+    h.provenPowerShell.mockResolvedValueOnce(null).mockResolvedValueOnce({ identity: "system-volume:powershell" });
     await initSandboxGate(harness.context(true, false));
     await vi.waitFor(() => expect(h.startProbe).toHaveBeenCalledOnce());
     await new Promise(resolve => setImmediate(resolve));
-    expect(h.resolvePowerShell).not.toHaveBeenCalled();
+    expect(h.provenPowerShell).not.toHaveBeenCalled();
     settle(MXC_OK);
+    await vi.waitFor(() => expect(h.logger.debug).toHaveBeenCalledWith(
+      { elapsedMs: expect.any(Number), proven: true }, "boot: PowerShell parser warm-up finished",
+    ));
+    expect(h.provenPowerShell).toHaveBeenCalledTimes(2);
+    expect(h.provenPowerShell).toHaveBeenCalledWith([POWERSHELL]);
+    expect(h.adoptProof).toHaveBeenCalledExactlyOnceWith(POWERSHELL.executable, POWERSHELL.roots, "system-volume:powershell");
+    expect(h.resolvePowerShell).not.toHaveBeenCalled();
+    expect(getHostShellExecutionPlan()).toMatchObject({ substrate: "mxc" });
+  });
+
+  it("keeps timers running while the installation proof is pending", async () => {
+    h.detectMxc.mockResolvedValue(MXC_OK);
+    let release!: () => void;
+    const released = new Promise<void>(resolve => { release = resolve; });
+    h.proofState.mockReturnValue({ state: "pending" });
+    h.provenPowerShell.mockImplementation(async () => { await released; return { identity: "system-volume:powershell" }; });
+    await initSandboxGate(harness.context(true, false));
+    await vi.waitFor(() => expect(h.provenPowerShell).toHaveBeenCalledOnce());
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(h.adoptProof).not.toHaveBeenCalled();
+    release();
+    await vi.waitFor(() => expect(h.adoptProof).toHaveBeenCalledOnce());
+    expect(h.resolvePowerShell).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { label: "a refused or stale installation", state: { state: "refused", elapsedMs: 7 } },
+    { label: "a worker failure or timeout", state: undefined },
+  ])("adopts nothing after $label", async ({ state }) => {
+    h.detectMxc.mockResolvedValue(MXC_OK);
+    h.proofState.mockReturnValue(state);
+    await initSandboxGate(harness.context(true, false));
     await vi.waitFor(() => expect(h.logger.debug).toHaveBeenCalledWith(
       { elapsedMs: expect.any(Number), proven: false }, "boot: PowerShell parser warm-up finished",
     ));
-    expect(h.resolvePowerShell).toHaveBeenCalledOnce();
-    expect(getHostShellExecutionPlan()).toMatchObject({ substrate: "mxc" });
+    expect(h.provenPowerShell).toHaveBeenCalledOnce();
+    expect(h.adoptProof).not.toHaveBeenCalled();
+    expect(h.resolvePowerShell).not.toHaveBeenCalled();
+  });
+
+  it("makes no installation proof when shells settle outside containers", async () => {
+    h.detectMxc.mockResolvedValue(MXC_OK);
+    h.startProbe.mockResolvedValue({ state: "unavailable", reason: "powershell-start-failed", detail: "nonzero-exit", windowsBuild: "10.0.26300.9711" });
+    await initSandboxGate(harness.context(true, false));
+    await vi.waitFor(() => expect(getWindowsSandboxSubstrate()).toMatchObject({ shells: "approved-host", mxc: { state: "unavailable" } }));
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(h.provenPowerShell).not.toHaveBeenCalled();
+    expect(h.resolvePowerShell).not.toHaveBeenCalled();
   });
 
   it("skips the container start probe when only extensions asked for confinement", async () => {
