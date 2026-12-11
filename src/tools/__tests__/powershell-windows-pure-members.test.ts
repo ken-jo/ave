@@ -159,6 +159,21 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
   });
 
   it.each([
+    `Get-CimInstance Win32_OperatingSystem -ServerName srv`,
+    `Get-CimClass Win32_Process -Serv srv`,
+    String.raw`Get-CimInstance Win32_OperatingSystem -Namespace \\srv\root\cimv2`,
+    `Get-CimInstance Win32_OperatingSystem -Namespace //srv/root/cimv2`,
+    `Get-CimInstance Win32_OperatingSystem -Namespace $ns`,
+    `Get-CimInstance -ClassName $class`,
+    String.raw`Get-CimInstance CIM_DataFile -Filter "Name='C:\\outside\\x.txt'"`,
+    `Get-CimInstance -Query 'SELECT * FROM Win32_Directory'`,
+  ])("refuses the remote CIM read or binding change %s", (command) => {
+    expect(violation(command)).not.toBeNull();
+  });
+
+  it.each([
+    `Get-CimInstance -Query 'SELECT * FROM Win32_LogicalDisk'`,
+    `Get-CimInstance Win32_OperatingSystem -Namespace root/cimv2 -Property Caption`,
     `Get-Content a.txt | Out-File -FilePath out.txt -Encoding utf8`,
   ])("admits %s", (command) => {
     expect(violation(command)).toBeNull();

@@ -4555,12 +4555,9 @@ export function validatePowerShellAstStructure(ast: PowerShellAstSummary): strin
     }
 
     const parameters = command.arguments.filter((argument) => argument.kind === "parameter");
-    // The admitted CIM reads stay on this computer: no session, computer name or splatted parameters.
-    if (names.some((name) => name === "get-ciminstance" || name === "get-cimclass") && (parameters.some(({ name }) => {
-      const lowered = name.toLowerCase();
-      return lowered === "cn" || (lowered.length >= 2 && ("computername".startsWith(lowered) || "cimsession".startsWith(lowered)));
-    }) || command.arguments.some((argument) => argument.kind !== "parameter" && argument.text.startsWith("@")))) {
-      return "remote CIM access is not allowed";
+    if (names.some((name) => name === "get-ciminstance" || name === "get-cimclass")) {
+      const refused = cimReadRefusal(command.arguments);
+      if (refused) return refused;
     }
     if (parameters.some((parameter) => ENCODED_COMMAND_FLAGS.has("-" + parameter.name.toLowerCase()))) {
       return "encoded commands are not allowed";
@@ -4672,6 +4669,32 @@ function hasPowerShellTargetOperand(args: PowerShellCommandArguments): boolean {
     || (name.length >= 2 && "filepath".startsWith(name))) !== undefined;
 }
 
+// CIM classes that describe files and directories by path.
+const CIM_FILE_CLASS = /cim_(?:datafile|directory|logicalfile)|win32_(?:directory|subdirectory|shortcutfile|codecfile|nteventlogfile|logicalfile)/iu;
+
+// The admitted CIM reads stay on this computer: no session, computer or server name, remote namespace or splatted
+// parameters. Their other operands are class names, filters and queries: data, never paths.
+function cimReadRefusal(args: PowerShellCommandArguments): string | null {
+  const remote = (name: string): boolean => name === "cn" || "computername".startsWith(name) || "servername".startsWith(name) || "cimsession".startsWith(name);
+  for (const argument of args.slice(1)) {
+    if (argument.kind === "parameter" && remote(argument.name.toLowerCase())) return "remote CIM access is not allowed";
+    if (argument.kind !== "parameter" && argument.text.startsWith("@")) return "remote CIM access is not allowed";
+  }
+  const namespace = args.findIndex((argument) => argument.kind === "parameter" && argument.name.length >= 1 && "namespace".startsWith(argument.name.toLowerCase()));
+  if (namespace > 0) {
+    const parameter = args[namespace] as PowerShellParameter;
+    const value = parameter.argument ?? args[namespace + 1];
+    if (value?.kind !== "literal" || /^[\\/]{2}/u.test(value.value) || value.value.includes(":")) return "remote CIM access is not allowed";
+  }
+  for (const argument of args.slice(1)) {
+    const value = argument.kind === "parameter" ? argument.argument : argument;
+    if (value === undefined) continue;
+    if (value.kind !== "literal") return "CIM read operands must be literal";
+    if (CIM_FILE_CLASS.test(value.value)) return "CIM file and directory classes are not allowed";
+  }
+  return null;
+}
+
 function effectPowerShellCommandName(name: string): string {
   const lowered = name.trim().toLowerCase();
   const separator = lowered.indexOf("\\");
@@ -4736,7 +4759,7 @@ function findPowerShellAstPathViolationInDecision(
     }
     if (["write-output", "echo", "write-host", "write-error", "write-warning", "write-verbose", "write-debug", "write-information", "start-sleep", "select-object", "measure-object", "format-list", "format-table", "out-string"].includes(name)) continue;
     // Property names, filters and script blocks only; each block's own commands and members are checked where they appear.
-    if (["group-object", "sort-object", "where-object"].includes(name)) continue;
+    if (["group-object", "sort-object", "where-object", "get-ciminstance", "get-cimclass"].includes(name)) continue;
     if (name === "foreach-object") {
       const invocation = foreachObjectMemberInvocation(command.arguments);
       if (invocation) return { kind: "dynamic-path", reason: "PowerShell ForEach-Object member invocation is unresolved", candidate: invocation.text };
