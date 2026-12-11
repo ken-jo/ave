@@ -167,7 +167,7 @@ describe.runIf(process.platform === "win32")("Windows PowerShell host preflight 
   afterEach(() => rmSync(project, { recursive: true, force: true }));
 
   const parsedAs = (summary: PowerShellAstSummary) => vi.mocked(shellTools.findPowerShellCommandPathViolation)
-    .mockImplementation(async (command, cwd, root, allowed, blockReads) => shellTools.findPowerShellAstPathViolation(summary, cwd, root, allowed, blockReads, command));
+    .mockImplementation(async (command, cwd, root, allowed, blockReads) => shellTools.findPowerShellAstPathViolation(summary, cwd, root, allowed, blockReads, typeof command === "string" ? command : command.join("\n")));
   const literal = (text: string) => ({ kind: "literal" as const, value: text, text });
   const removeVariable: PowerShellAstSummary = { errors: [], redirections: [], unsupported: [], members: [],
     commands: [{ name: "Remove-Item", text: "Remove-Item $x", arguments: [literal("Remove-Item"), { kind: "dynamic", text: "$x" }] }] };
