@@ -697,7 +697,7 @@ describe("powershell tool", () => {
 
   function ast(commands: Array<Partial<PowerShellAstSummary["commands"][number]>>, errors: string[] = []): PowerShellAstSummary {
     return {
-      errors, redirections: [], unsupported: [],
+      errors, redirections: [], unsupported: [], members: [],
       commands: commands.map((command) => ({
         name: command.name ?? null,
         text: command.text ?? command.name ?? "",

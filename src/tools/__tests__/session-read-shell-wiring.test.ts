@@ -41,7 +41,7 @@ vi.mock("node:child_process", async (importOriginal) => {
       });
       parser.stdin.on("finish", () => {
         parser.stdout.end(Buffer.from(JSON.stringify({
-          errors: [], redirections: [], unsupported: [],
+          errors: [], redirections: [], unsupported: [], members: [],
           commands: [{ name: "Write-Output", text: "Write-Output fixture", arguments: [
             { kind: "literal", value: "Write-Output", text: "Write-Output" },
             { kind: "literal", value: "fixture", text: "fixture" },

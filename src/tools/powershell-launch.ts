@@ -35,6 +35,11 @@ export const POWERSHELL_MODULE_PRELUDE = [
   "} catch { [System.Console]::Error.WriteLine('Shell module initialization failed'); exit 197 };\n",
 ].join(" ");
 
+// The host route also loads CimCmdlets, whose Get-CimInstance the drive Free and Used properties call. The classifier admits
+// only its local reads; the contained route never loads it.
+export const POWERSHELL_HOST_MODULE_PRELUDE = POWERSHELL_MODULE_PRELUDE.replace("} catch {",
+  "Microsoft.PowerShell.Core\\Import-Module -Name ([System.IO.Path]::Combine($PSHOME, 'Modules', 'CimCmdlets', 'CimCmdlets.psd1')) -Global -ErrorAction Stop; } catch {");
+
 // The web cmdlets and HTTP clients use the system proxy by default. Route them to the invocation proxy when set.
 // These clients omit proxy URL credentials and receive a 407 when authentication is required. They send loopback directly.
 // A host shell keeps the user's proxy.
@@ -78,7 +83,8 @@ export function preparePowerShellLaunch(
     // A contained launch gets the console prelude from its container command line.
     const consolePrelude = win32 && options.hostShell === true ? WIN32_POWERSHELL_UTF8_CONSOLE : "";
     const egressProxyPrelude = win32 && options.hostShell !== true ? POWERSHELL_EGRESS_PROXY_PRELUDE : "";
-    args.push("-Command", consolePrelude + POWERSHELL_MODULE_PRELUDE + egressProxyPrelude + command);
+    args.push("-Command", consolePrelude + (win32 && options.hostShell === true ? POWERSHELL_HOST_MODULE_PRELUDE : POWERSHELL_MODULE_PRELUDE)
+      + egressProxyPrelude + command);
     return { args, env, cleanup };
   } catch (error) {
     cleanup();

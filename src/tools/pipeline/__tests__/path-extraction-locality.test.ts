@@ -21,7 +21,7 @@ it.runIf(process.platform === "win32").each(["Bash command fields", "PowerShell 
     const violation = surface === "Bash command fields"
       ? shellPathPolicyViolation({ command: "cat ./first.txt", script: "cat ./second.txt" }, root, [], true)
       : findPowerShellAstPathViolation({
-        errors: [], unsupported: [], redirections: [],
+        errors: [], unsupported: [], members: [], redirections: [],
         commands: ["./first.txt", "./second.txt"].map(path => ({
           name: "Get-Content", text: `Get-Content ${path}`, arguments: [literal("Get-Content"), literal(path)],
         })),

@@ -605,10 +605,10 @@ describe("ToolExecutor — sensitive-path and provenance authorization", () => {
     const literal = powerShellLiteral;
     const getContent = (argument: ReturnType<typeof literal>) => ({ name: "Get-Content", text: command,
       arguments: [literal("Get-Content"), argument] });
-    if (command === "Get-Content $HOME/.ssh/id_rsa") return { errors: [], unsupported: [], redirections: [], commands: [getContent({ kind: "dynamic", text: "$HOME/.ssh/id_rsa" })] };
-    if (command === "Get-Content '~/.ssh/id_rsa'") return { errors: [], unsupported: [], redirections: [], commands: [getContent(literal("~/.ssh/id_rsa", "'~/.ssh/id_rsa'"))] };
-    if (command === "Get-Content package.json > ~/.ssh/leak") return { errors: [], unsupported: [], redirections: [literal("~/.ssh/leak")], commands: [getContent(literal("package.json"))] };
-    if (command === 'Set-Content (Join-Path $HOME "Desktop/out.txt") hi') return { errors: [], unsupported: [], redirections: [], commands: [{ name: "Set-Content", text: command,
+    if (command === "Get-Content $HOME/.ssh/id_rsa") return { errors: [], unsupported: [], members: [], redirections: [], commands: [getContent({ kind: "dynamic", text: "$HOME/.ssh/id_rsa" })] };
+    if (command === "Get-Content '~/.ssh/id_rsa'") return { errors: [], unsupported: [], members: [], redirections: [], commands: [getContent(literal("~/.ssh/id_rsa", "'~/.ssh/id_rsa'"))] };
+    if (command === "Get-Content package.json > ~/.ssh/leak") return { errors: [], unsupported: [], members: [], redirections: [literal("~/.ssh/leak")], commands: [getContent(literal("package.json"))] };
+    if (command === 'Set-Content (Join-Path $HOME "Desktop/out.txt") hi') return { errors: [], unsupported: [], members: [], redirections: [], commands: [{ name: "Set-Content", text: command,
       arguments: [literal("Set-Content"), { kind: "dynamic", text: '(Join-Path $HOME "Desktop/out.txt")' }, literal("hi")] }] };
     throw new Error("Missing native AST fixture");
   };
