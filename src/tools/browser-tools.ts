@@ -174,13 +174,15 @@ export function createBrowserTools<G extends BrowserGuest>(deps: BrowserToolDeps
     // Only a main chat view opens new tabs. A side or pane chat acts in its attached page, or loads one into its empty pane.
     tabNewTarget: (scope, sessionId) => {
       if (deps.opensAgentTabs(scope.hostSessionId)) return { ok: true };
+      // Whether the pane holds a page (else its empty slot takes the agent's page) is the pane's own binding; the page the
+      // refusal points to is the one a tabless browser_navigate acts on: the caller's working tab.
       const attached = deps.tabs.defaultBrowserTab(scope.windowId, scope.hostSessionId);
       if (attached.ok) {
-        const access = sessionId === undefined ? undefined : tabAccess(scope.windowId, attached.handle, sessionId);
-        if (!access) return { ok: false, reason: "this chat cannot open browser tabs. It cannot access its attached page." };
+        const working = sessionId === undefined ? undefined : deps.tabs.workingBrowserTab(scope.windowId, scope.hostSessionId, sessionId);
+        const access = working?.ok && sessionId !== undefined ? tabAccess(scope.windowId, working.handle, sessionId) : undefined;
+        if (!working?.ok || !access) return { ok: false, reason: "this chat cannot open browser tabs. It cannot access its attached page." };
         if (access.paused) return { ok: false, reason: "this chat cannot open browser tabs. Ask the user to resume browser control before navigating." };
-        const target = sessionId === scope.hostSessionId ? "omit tabId" : `pass tabId ${attached.handle}`;
-        return { ok: false, reason: `this chat cannot open browser tabs; it works in ${attached.handle}. Load a URL there with browser_navigate and ${target}.` };
+        return { ok: false, reason: `this chat cannot open browser tabs; it works in ${working.handle}. Load a URL there with browser_navigate and omit tabId.` };
       }
       const inTabId = deps.tabs.emptyBrowserPaneTab(scope.windowId, scope.hostSessionId);
       if (inTabId !== undefined) return { ok: true, inTabId };

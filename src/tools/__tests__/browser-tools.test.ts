@@ -1157,6 +1157,18 @@ describe("browser tools", () => {
     expect(h.ops.map((op) => op.op)).not.toContain("select");
   });
 
+  it("names the page a pane chat selected when it refuses a new tab, since a tabless navigate acts there", async () => {
+    const h = harness({ mode: "allow", noTabOpener: true });
+    const paneTab = h.userTab("https://pane.example/");
+    const picked = h.userTab("https://picked.example/");
+    h.tabs.bindConversationSurface(HOST_SESSION, { windowId: 1, surface: { kind: "browser", tabId: `renderer-${paneTab.guest.id}` } });
+    expect((await h.run(BROWSER_TOOL.tabs, { select: picked.handle })).isError).toBe(false);
+    const refused = await h.run(BROWSER_TOOL.tabNew, { url: "https://a.example/start" });
+    expect(refused.isError).toBe(true);
+    expect(refused.output).toContain(`it works in ${picked.handle}`);
+    expect(refused.output).not.toContain(paneTab.handle);
+  });
+
   it("requires native surface consent to select an opaque user-owned tab", async () => {
     const { run, cards, page, tabs, userTab } = harness({ mode: "allow" });
     const tab = userTab("about:blank");
