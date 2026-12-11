@@ -85,9 +85,9 @@ export function resolveAddressBarInput(value: string, engine: AddressSearchEngin
 const URL_UNESCAPABLE_ASCII = /^[A-Za-z0-9\-._~]$/u;
 // Never unescaped (base/strings/escape.cc): controls, format and bidi characters, default-ignorables (U+034F, U+3164,
 // U+FE0F, U+180B …), whitespace, unassigned, private-use and surrogates, the lock emoji U+1F50F–1F513 that can fake a
-// secure indicator, slashes that read as a path separator, and blanks, overlays and stops that hide or fake a character
-// (U+2800 braille blank, U+1D159 null notehead, U+0338 long solidus overlay, U+3002 ideographic full stop).
-const URL_NEVER_UNESCAPED = /[\p{Cc}\p{Cf}\p{Cn}\p{Co}\p{Cs}\p{Default_Ignorable_Code_Point}\p{White_Space}\u{1F50F}-\u{1F513}⁄∕╱⧸\u2800\u{1D159}\u0338\u3002]/u;
+// secure indicator, slashes that read as a path separator (U+0338 overlays one), blanks that render as nothing
+// (U+2800, U+1D159) and the ideographic full stop U+3002 that reads as a dot.
+const URL_NEVER_UNESCAPED = /[\p{Cc}\p{Cf}\p{Cn}\p{Co}\p{Cs}\p{Default_Ignorable_Code_Point}\p{White_Space}\u{1F50F}-\u{1F513}\u{1D159}\u2044\u2215\u2571\u2800\u29F8\u3002]|\u0338/u;
 const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
 
 function unescapableCodePoint(character: string): boolean {
