@@ -1029,7 +1029,8 @@ Workspace roots follow one host-owned lifecycle:
    not reattach a root after removal.
 5. Project lists are derived only from the current validated root registry.
    Session metadata cannot synthesize a removed project row. Detached and
-   intentionally unscoped sessions remain in the ungrouped Chats list; their
+   intentionally unscoped sessions are shown under the default project (the
+   sidebar's 기본 프로젝트), and the removal dialog says so; their
    stored identity is never reassigned by basename or silently rewritten to the
    default root. Clearing project metadata currently makes a detached session
    indistinguishable from a conversation that was unscoped from creation. This

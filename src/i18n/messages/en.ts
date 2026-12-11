@@ -5170,7 +5170,7 @@ export const en = {
   "providerSettingsError.detail": "The settings file contains an invalid field.\n\nFile: {path}\nField: {field}\n\nCorrect this field and restart Ave. The file has not been changed.",
 
   // ptyTerminal
-  "ptyTerminal.hostChip": "Host",
+  "ptyTerminal.hostChip": "My terminal",
   "ptyTerminal.stickyCommandTitle": "Scroll to this command",
   "ptyTerminal.menuCopy": "Copy",
   "ptyTerminal.menuPaste": "Paste",
@@ -5192,7 +5192,7 @@ export const en = {
   "ptyTerminal.outputNotSavedTitle": "Terminal",
   "ptyTerminal.closedOutputNotRemoved": "Saved output of closed terminal tabs couldn't be deleted.",
   "ptyTerminal.closedOutputNotRemovedTitle": "Terminal",
-  "ptyTerminal.hostChipApproval": "conversation permissions",
+  "ptyTerminal.hostChipApproval": "agent: per this chat",
   "ptyTerminal.hostChipNoAgentInput": "no agent input",
   "ptyTerminal.hostChipAgentless": "no agent access",
   "ptyTerminal.integrationUnsupportedShell": "Shell integration is unavailable for this interpreter. Your shell remains usable.",
@@ -5219,7 +5219,7 @@ export const en = {
   "ptyTerminal.linkBlocked": "Only http and https links open from the terminal.",
   "ptyTerminal.capacity": "Terminal capacity reached. Close another terminal and retry.",
   "ptyTerminal.stillClosing": "The previous shell is still closing. Retry shortly.",
-  "ptyTerminal.hostBadgeWorkspace": "My terminal (host) · Agent access follows this conversation's permissions",
+  "ptyTerminal.hostBadgeWorkspace": "My terminal (host) · Agent use follows what you chose in this chat",
   "ptyTerminal.workspaceEnvironment": "Your host profile and HOME. This pane's chat uses your terminal according to your conversation choice: allow, automatic review, or ask each time. Only its command output returns to that chat. Everything else stays private unless you attach it.",
   "ptyTerminal.agentRunning": "The agent is running an approved command: {command}",
   "ptyTerminal.agentTyping": "The agent is typing an approved command: {command}",
@@ -5993,7 +5993,7 @@ export const en = {
   "sidebar.removeProjectLosesGrants": "{count} saved \"always allow\" permissions are deleted",
   "sidebar.removeProjectLosesRoutines": "{count} routines lose this folder from their scope",
   "sidebar.removeProjectKeepsHeading": "Kept · only the project link is removed",
-  "sidebar.removeProjectKeepsSessions": "{count} conversations keep their history",
+  "sidebar.removeProjectKeepsSessions": "{count} conversations keep their history and are shown under Default project",
   "sidebar.removeProjectUndoLimit": "Undo restores only the project list. Conversation links, closed terminals and pages, permissions, routine folders, and the project's recent, open and last-view state do not come back.",
   "sidebar.removeProjectCancel": "Cancel",
   "sidebar.removeProjectConfirm": "Remove",
@@ -6264,14 +6264,14 @@ export const en = {
   "suggestedTasks.webResearchPrompt": "Search the web for the latest on [topic] and summarize the key points with sources.",
   "suggestedTasks.webSummarizePageTitle": "Summarize a web page",
   "suggestedTasks.webSummarizePagePrompt": "Open [URL] and summarize it in five bullet points.",
-  "suggestedTasks.terminalProjectStatusTitle": "Check what changed in this project",
-  "suggestedTasks.terminalProjectStatusPrompt": "Run git status and git log -5 in this project and explain what changed recently.",
-  "suggestedTasks.terminalRunTestsTitle": "Run the tests and fix failures",
-  "suggestedTasks.terminalRunTestsPrompt": "Run this project's tests, then explain and fix any failures.",
+  "suggestedTasks.filesRecentChangesTitle": "See which files changed recently",
+  "suggestedTasks.filesRecentChangesPrompt": "Find the files in this project folder that changed in the last week and briefly explain what changed.",
+  "suggestedTasks.terminalLargeFilesTitle": "Find the largest files",
+  "suggestedTasks.terminalLargeFilesPrompt": "Show the 10 largest files in this project folder with their sizes and point out which could be cleaned up. Do not delete anything.",
   "suggestedTasks.filesExplainProjectTitle": "Explain how this project is organized",
   "suggestedTasks.filesExplainProjectPrompt": "List the files in this project and explain how it is organized and where to start reading.",
-  "suggestedTasks.filesFindTodosTitle": "Find TODOs in the code",
-  "suggestedTasks.filesFindTodosPrompt": "Find TODO and FIXME comments in this project and group them by file.",
+  "suggestedTasks.filesFindTodosTitle": "Find to-dos in your documents",
+  "suggestedTasks.filesFindTodosPrompt": "Find items written down as things to do in this project's documents and notes, and group them by file.",
 
   // suggestionsSession
   "suggestionsSession.title": "Suggestions",
@@ -6644,7 +6644,7 @@ export const en = {
   "terminalObservation.terminalSessionScope": "terminal session; shared by child processes",
 
   // tokenCostBadge
-  "tokenCostBadge.ariaLabelNoPricing": "fresh + output tokens (cost display disabled — no pricing info)",
+  "tokenCostBadge.ariaLabelNoPricing": "Tokens this reply used (the cost is unknown because this model has no price)",
   "tokenCostBadge.ariaLabelCostMode": "estimated cost (click: show tokens)",
   "tokenCostBadge.ariaLabelTokenMode": "fresh + output tokens (click: show cost)",
   "tokenCostBadge.ariaLabelSubscriptionUsage": "subscription token usage",
@@ -6662,7 +6662,8 @@ export const en = {
   "tokenCostBadge.projectedNextInputLabel": "projected next input:",
   "tokenCostBadge.estimatedCostLabel": "≈ cost:",
   "tokenCostBadge.costLabel": "cost:",
-  "tokenCostBadge.pricingUnknownLabel": "pricing unknown",
+  "tokenCostBadge.pricingUnknownLabel": "cost unknown",
+  "tokenCostBadge.tokenCount": "{count} tokens",
 
   // tokenProgressRing
   "tokenProgressRing.projectedInputTitle": "Projected input for next request",

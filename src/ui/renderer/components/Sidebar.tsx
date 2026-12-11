@@ -897,7 +897,8 @@ export function Sidebar({
     onSelectRoot: onSelectProjectRoot,
     onSelectAll: onSelectAllProjects,
     onAddProject: () => void addFlow.addProject(),
-  }), [allProjectList, projectSelection, recentProjectRoots, projectName, isProjectPinned, onSelectProjectRoot, onSelectAllProjects, addFlow]);
+    onRemoveProject,
+  }), [allProjectList, projectSelection, recentProjectRoots, projectName, isProjectPinned, onSelectProjectRoot, onSelectAllProjects, addFlow, onRemoveProject]);
   const menuOpenChange = (from: "rail" | "header") => (open: boolean) => setMenuFrom(open ? from : null);
   const launchLabel = (kind: SidebarLaunchKind) => kind === "chat"
     ? t("mainToolbar.newChat")

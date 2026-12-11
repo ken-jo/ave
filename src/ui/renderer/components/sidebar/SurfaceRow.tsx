@@ -4,7 +4,7 @@ import { useTranslation } from "../../../../i18n/react.js";
 import type { SidebarSurface } from "../../hooks/use-sidebar-items.js";
 import { loadSidebarSurfacePreview } from "../../utils/sidebar-preview-data.js";
 import { BUILTIN_LABEL_KEYS } from "../../utils/view-location.js";
-import { tabIcon } from "../ChatSidePanelPreview.js";
+import { tabIcon, tabLabelKey } from "../ChatSidePanelPreview.js";
 import { SidebarPreviewTarget, sidebarPreviewRowProps, useSidebarPreview } from "../SidebarPreview.js";
 import { TreeIndentGuides, treeIndentStyle, type TreeGuide } from "./tree-indent-guides.js";
 import { SELECTED_ROW_RAISE, plateRow } from "./SelectionPlate.js";
@@ -129,6 +129,15 @@ export function SurfaceRow({
           <span className="min-w-0 flex-1 truncate">{label}</span>
         </button>
       </SidebarPreviewTarget>
+      {status ? null : (
+        // Where a conversation row shows its age, a page or terminal row names its kind, so the mixed list reads at a glance.
+        <span
+          className="shrink-0 pr-1 text-tiny text-muted-foreground group-hover:hidden group-focus-within:hidden"
+          data-testid={`sidebar-surface-kind-${surface.tabId}`}
+        >
+          {t(tabLabelKey(surface.kind))}
+        </span>
+      )}
       {status ? (
         <span
           className={[
