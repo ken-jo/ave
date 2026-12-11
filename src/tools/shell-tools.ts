@@ -4888,9 +4888,9 @@ function findPowerShellAstPathViolationInDecision(
     }
     const effect = ["get-content", "get-childitem", "get-item", "get-itemproperty", "test-path"].includes(name) ? "read" : "write";
     const itemName = name === "new-item" ? newItemNameOperand(command.arguments) : undefined;
-    // Pipeline input binds New-Item's -Path and -ItemType by property name wherever the command leaves them unset.
+    // Pipeline input binds New-Item's -Path, -Name and -ItemType by property name wherever the command leaves them unset.
     const piped = name === "new-item" && command.piped === true;
-    if (piped && powerShellOperand(command.arguments.filter((_, index) => !itemName?.indices.includes(index)), isPowerShellTargetParameter) === undefined) {
+    if (piped && (itemName === undefined || powerShellOperand(command.arguments.filter((_, index) => !itemName?.indices.includes(index)), isPowerShellTargetParameter) === undefined)) {
       return { kind: "dynamic-path", reason: "PowerShell pipeline path is unresolved", candidate: command.text };
     }
     const linkTarget = name === "new-item" && (newItemMayLink(command.arguments) || (piped && newItemTypeParameter(command.arguments) < 0));

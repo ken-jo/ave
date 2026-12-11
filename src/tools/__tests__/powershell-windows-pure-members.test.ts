@@ -313,7 +313,11 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
     String.raw`Import-Csv t.csv | New-Item -Name j10 -Value '..\..\outside'`,
     "Get-Item sub | New-Item -Name z3 -ItemType File",
     "Import-Csv p.csv | New-Item -Name .git",
-  ])("asks when pipeline input may bind New-Item's path or type: %s", (command) => {
+    String.raw`[pscustomobject]@{Name='..\..\outside\n2'} | New-Item sub -ItemType File -Value x`,
+    "Import-Csv n.csv | New-Item -Path sub -ItemType File -Value x",
+    "Import-Csv n.csv | New-Item -Path sub -ItemType Directory",
+    "Import-Csv n.csv | New-Item -Path . -ItemType File -Value x",
+  ])("asks when pipeline input may bind New-Item's path, name or type: %s", (command) => {
     const found = violation(command);
     expect(typeof found === "string" ? "dynamic-path" : found?.kind).toBe("dynamic-path");
   });

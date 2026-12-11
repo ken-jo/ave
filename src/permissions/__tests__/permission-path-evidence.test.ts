@@ -295,8 +295,12 @@ describe("permission path facts", () => {
     "Import-Csv t.csv | New-Item -Name j10 -Value '../../outside'",
     "Get-Item sub | New-Item -Name z3 -ItemType File",
     "Import-Csv p.csv | New-Item -Name .git",
+    "[pscustomobject]@{Name='../../outside/n2'} | New-Item sub -ItemType File -Value x",
+    "Import-Csv n.csv | New-Item -Path sub -ItemType File -Value x",
+    "Import-Csv n.csv | New-Item -Path sub -ItemType Directory",
+    "Import-Csv n.csv | New-Item -Path . -ItemType File -Value x",
   ])("marks a New-Item write pipeline input may redirect: %s", (command) => {
-    expect(inspectPowerShellPermissionPaths(command, project).unknownProtectedWrite).not.toBeNull();
+    expect(inspectPowerShellPermissionPaths(command, project).unknownProtectedWrite).toEqual(expect.any(String));
   });
 
   it.each(["New-Item -Name j -Ty Junction -Value '../outside'", "New-Item -Name j -ItemType Junction -Ta '../outside'"])("binds a link target given through a shortened alias: %s", (command) => {

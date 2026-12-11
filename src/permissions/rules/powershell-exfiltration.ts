@@ -1540,8 +1540,8 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
     if (stage.name === "new-item") {
       const type = bindings.named.get("itemtype")?.[0] ?? bindings.named.get("type")?.[0];
       const kind = type?.value.toLowerCase() ?? "";
-      // Pipeline input binds -Path and -ItemType by property name wherever the command leaves them unset.
-      if (stage.fedByPipeline && !bindings.named.has("path") && !bindings.named.has("literalpath") && bindings.positional.length === 0) {
+      // Pipeline input binds -Path, -Name and -ItemType by property name wherever the command leaves them unset.
+      if (stage.fedByPipeline && (!bindings.named.has("name") || (!bindings.named.has("path") && !bindings.named.has("literalpath") && bindings.positional.length === 0))) {
         unknownProtectedWrite ??= "Pipeline input may name the New-Item path.";
       }
       if (type === undefined ? stage.fedByPipeline : type.dynamic || kind === "" || !("file".startsWith(kind) || "directory".startsWith(kind))) {
