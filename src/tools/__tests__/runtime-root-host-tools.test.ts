@@ -14,6 +14,9 @@ import { mxcRuntimeRootFloorPath } from "../../permissions/mxc-runtime-root.js";
 import { getHostReadDenyFloor, protectedReadDenyMatcher } from "../../permissions/os-sandbox.js";
 import { sqliteInstanceLocks } from "../../permissions/runtime-instance-locks.js";
 import { ensureFileAccess } from "../file-access-policy.js";
+import { PermissionManager } from "../../permissions/permission-manager.js";
+import { isAdmissionDeniedPath } from "../../permissions/sensitive-paths.js";
+import { validateShellCommandPathPolicy } from "../shell-path-policy.js";
 import { DeleteFileTool, GrepFilesTool, ListFilesTool, MoveFileTool, ReadFileTool, WriteFileTool } from "../file-tools.js";
 
 const uid = process.getuid?.() ?? -1;
@@ -54,6 +57,21 @@ describe("host file tools and the container runtime root", () => {
     expect(covering(lock)).toBeDefined();
     expect(covering(join(floor, "0123abcd", "staging"))).toBeDefined();
     expect(covering(join(floor, "..", "other"))).toBeUndefined();
+  });
+
+  it.runIf(process.platform !== "win32")("deny it at admission, before any approval card, for tools and shell paths", () => {
+    const target = join(floor, "x.txt");
+    expect(isAdmissionDeniedPath(target, "write")).toBe(floor);
+    expect(isAdmissionDeniedPath(lock, "read")).toBe(floor);
+    // The invocation runner's path scope hard-blocks a sensitive hit before any card (be_executor.sensitivePathBlock).
+    const scope = PermissionManager.checkPathScope({
+      canonicalTargets: [{ filePath: target, canonicalPath: target }], allowedDirectories: [join(floor, "..")],
+      effect: "write", blockReadsOutsideWorkingDirectories: false,
+    });
+    expect(scope.sensitiveHit).toEqual({ filePath: target, pattern: floor });
+    const above = join(floor, "..");
+    expect(validateShellCommandPathPolicy(`cat ${lock}`, above, above, [], false)).toMatch(/sensitive|protected|denied/iu);
+    expect(validateShellCommandPathPolicy(`cat ${join(above, "other.txt")}`, above, above, [], false)).toBeNull();
   });
 
   it("pass over the runtime root in a search started above it", async () => {

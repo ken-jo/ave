@@ -1,5 +1,6 @@
 import { pathEffectIsConfined, type PathEffect } from "../permissions/allowed-directories.js";
 import {
+  aveRuntimeAreaCovering,
   canonicalizePathForMatch,
   createAdmissionDeniedPathMatcher,
   createPathCanonicalizer,
@@ -10,8 +11,6 @@ import {
   resolvePathForPolicy,
 } from "../permissions/sensitive-paths.js";
 import { createStageWorkspacesMatcher } from "../permissions/stage-workspace-binding.js";
-import { mxcRuntimeRootFloorPath } from "../permissions/mxc-runtime-root.js";
-import { protectedReadDenyMatcher } from "../permissions/os-sandbox.js";
 import { matcherMemo, withLocalityDecision } from "../shared/local-path-io.js";
 import { markHostRefusal } from "./host-refusal.js";
 import { validateSandboxPath } from "../sandbox/path-validator.js";
@@ -33,9 +32,7 @@ export function sensitiveFilePattern(path: string, effect: PathEffect = "read"):
  * after which another instance's start-up sweep may remove a live root.
  */
 function withRuntimeFloor(match: (path: string) => string | null): (path: string) => string | null {
-  const floor = mxcRuntimeRootFloorPath();
-  const covering = protectedReadDenyMatcher([floor]);
-  return (path) => match(path) ?? (covering(path) === undefined ? null : floor);
+  return (path) => match(path) ?? aveRuntimeAreaCovering(path);
 }
 
 export function admissionDeniedFilePattern(path: string, effect: PathEffect = "read"): string | null {

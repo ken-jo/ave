@@ -39,6 +39,7 @@ import { sessionStorePath } from "../shared/session-store-path.js";
 import type { PathEffect } from "./allowed-directories.js";
 import { hostScriptWriteDenyPaths } from "../main/host-script-runtime.js";
 import { compileSensitivePathGlob } from "./sensitive-path-glob.js";
+import { mxcRuntimeRootFloorPath } from "./mxc-runtime-floor.js";
 import { isWindowsNetworkOrDevicePath, localDriveAlias, modelShellPath, withoutStreamSuffixes } from "../shared/shell-native-path.js";
 import {
   admitLocalPath, admitLocalRoute, admitRouteAncestor, captureDriveLocality, decisionMemo, failedLocalityDrive, isLocalityFailure, type LocalFilesystemFacts, localFs, matcherMemo,
@@ -462,7 +463,25 @@ export function isAdmissionDeniedPath(absPath: string, effect: PathEffect = "wri
 }
 
 export function createAdmissionDeniedPathMatcher(effect: PathEffect = "write", spend?: () => void, canonicalize: (path: string) => string = canonicalizePathForMatch): (absPath: string) => string | null {
-  return createPathSensitivityMatcher(effect, spend, canonicalize, true);
+  const match = createPathSensitivityMatcher(effect, spend, canonicalize, true);
+  // On Windows the sandbox HOMEs live in the runtime root, and an invocation's own HOME stays readable under the shell
+  // policy's private-root matcher (decision tree, container runtime root); host file tools refuse the root there
+  // themselves (`file-access-policy.ts`).
+  if (process.platform === "win32") return match;
+  return (absPath) => match(absPath) ?? aveRuntimeAreaCovering(absPath, canonicalize);
+}
+
+/**
+ * The runtime floor when `path` is at or under it: every Ave process's container runtime root (on macOS and Linux the
+ * shared parent of the per-process roots, on Windows the one root). It is Ave's own state, admitted to nothing, and no
+ * main-process read opens a file there: on Linux an open and close of this process's instance lock file releases its
+ * POSIX lock, after which another instance's start-up sweep may remove a live root.
+ */
+export function aveRuntimeAreaCovering(path: string, canonicalize: (path: string) => string = canonicalizePathForMatch): string | null {
+  const floor = mxcRuntimeRootFloorPath();
+  const base = caseFoldForMatch(canonicalize(floor)).replace(/\/+$/u, "");
+  const target = caseFoldForMatch(canonicalize(path)).replace(/\/+$/u, "");
+  return target === base || target.startsWith(`${base}/`) ? floor : null;
 }
 
 // Public helpers
