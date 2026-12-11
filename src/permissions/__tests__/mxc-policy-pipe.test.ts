@@ -150,7 +150,10 @@ describe.skipIf(process.platform !== "win32")("native policy pipe EOF", () => {
       if (step === "delivery" && writes === 2) { writesAtExit = writes; exits(); }
     };
     const assertStillValid = () => {
-      if (step === "authorization" && writes === 1 && (checksAfterFirstWrite += 1) === 2) { writesAtExit = writes; exits(); }
+      if (step === "authorization" && writes === 1) {
+        checksAfterFirstWrite += 1;
+        if (checksAfterFirstWrite === 2) { writesAtExit = writes; exits(); }
+      }
     };
     let transport: Awaited<ReturnType<typeof openMxcPolicyPipe>> | undefined;
     try {
@@ -453,7 +456,10 @@ describe.skipIf(process.platform !== "win32")("native held policy delivery", () 
         if (step === "delivery" && writes === 2) { writesAtExit = writes; exits(); }
       };
       const assertStillValid = () => {
-        if (step === "authorization" && writes === 1 && (checksAfterFirstWrite += 1) === 2) { writesAtExit = writes; exits(); }
+        if (step === "authorization" && writes === 1) {
+          checksAfterFirstWrite += 1;
+          if (checksAfterFirstWrite === 2) { writesAtExit = writes; exits(); }
+        }
       };
       let transport: Awaited<ReturnType<typeof openMxcPolicyPipe>> | undefined;
       try {
