@@ -234,6 +234,37 @@ describe("ave command install on Windows", () => {
     expect(older.disk.dirs.has(WIN_BIN)).toBe(true);
   });
 
+  it("keeps the created-folder note across a second install that writes the PATH again", () => {
+    const { deps, disk, userPath } = windows();
+    installCliCommand(deps);
+    // The user takes Ave's entry out of PATH by hand; the next install finds the folder and shim already there.
+    storeOf(deps).write("C:\\tools", "REG_EXPAND_SZ");
+    expect(installCliCommand(deps)).toMatchObject({ ok: true, broadcast: true });
+    expect(userPath.current()).toEqual({ value: `C:\\tools;${AVE_USER_PATH_ENTRY}`, type: "REG_EXPAND_SZ" });
+    removeCliCommand(deps);
+    expect(disk.dirs.has(WIN_BIN)).toBe(false);
+  });
+
+  it("keeps a pre-existing folder's note false across a second install", () => {
+    const { deps, disk } = windows({}, undefined, [WIN_BIN]);
+    installCliCommand(deps);
+    storeOf(deps).write("C:\\tools", "REG_EXPAND_SZ");
+    installCliCommand(deps);
+    removeCliCommand(deps);
+    expect(disk.ops.some((op) => op.startsWith("rmdir"))).toBe(false);
+    expect(disk.dirs.has(WIN_BIN)).toBe(true);
+  });
+
+  it("notes a folder created again after a Remove that kept nothing", () => {
+    const { deps, disk } = windows();
+    installCliCommand(deps);
+    removeCliCommand(deps);
+    installCliCommand(deps);
+    removeCliCommand(deps);
+    expect(disk.ops.filter((op) => op.startsWith("rmdir"))).toEqual([`rmdir ${WIN_BIN}`, `rmdir ${WIN_BIN}`]);
+    expect(disk.dirs.has(WIN_BIN)).toBe(false);
+  });
+
   it("refuses without a store or a location", () => {
     const { deps, disk } = windows();
     expect(installCliCommand({ ...deps, userPath: undefined })).toMatchObject({ ok: false, error: "cli-command-unsupported" });

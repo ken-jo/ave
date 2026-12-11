@@ -137,13 +137,15 @@ export function applyUserPathChange(
 }
 
 // An old record must never outlive this Add, so Add stops before writing PATH when it cannot clear one. A failed write of the new
-// record leaves none, and Remove then takes out the exact entry.
+// record leaves none, and Remove then takes out the exact entry. The created-folder note carries over to the next record; an Add
+// that changes no PATH writes no record and drops it, so that folder is kept.
 export function addAveToUserPath(
   store: UserPathStore,
   expand: Expand,
   records?: UserPathRecordFile,
-  createdShimDir = false,
+  createdShimDirNow = false,
 ): UserPathResult {
+  const createdShimDir = createdShimDirNow || recordedShimDirCreated(records);
   if (records && !clearRecord(records)) return { ok: false, error: "path-record-failed" };
   let before = { value: null } as UserPathValue;
   let planned = { kind: "unchanged" } as UserPathPlan;
