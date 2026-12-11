@@ -74,9 +74,10 @@ type SelectedCommandRoute =
   | { readonly kind: "host"; readonly reason: "conversation-off" | "sandbox-off" | "explicit-host" | "git-bash-host" | "no-confinement" | "platform-unsupported"; readonly explicitHostRequest?: true; readonly authorization?: "approved-once" | "saved-project-rule" | "conversation-allow" | "in-project-read-only" | "verified-host-read" };
 
 /** `container-runtime-unavailable`: Ave's private folder for isolated runs is missing and could not be made again.
- * `container-runtime-unsupported-filesystem`: the disk of the account's cache folder cannot hold that folder's file lock. */
+ * `container-runtime-unsupported-filesystem`: the disk of the account's cache folder cannot hold that folder's file lock.
+ * `container-runtime-removed`: on Linux that folder was deleted while Ave ran; it is not made again until Ave restarts. */
 export type CommandNotRunReason = "denied" | "container-refused" | "container-runtime-unavailable"
-  | "container-runtime-unsupported-filesystem" | "cancelled-before-start";
+  | "container-runtime-unsupported-filesystem" | "container-runtime-removed" | "cancelled-before-start";
 
 export type CommandRoute = SelectedCommandRoute
   | { readonly kind: "not-run"; readonly reason: CommandNotRunReason; readonly selectedRoute?: SelectedCommandRoute };

@@ -28,13 +28,13 @@ export const WINDOWS_RUNTIME_HOST: MxcWindowsRuntimeHost = Object.freeze({
   },
 });
 
-/** The private shape before SYSTEM joined it: protected, owned by the user, the user's inheritable full control alone. */
 // An elevated run's directories are owned by the Administrators group, as the root proof accepts.
 function ownedByThisAccount(facts: WindowsDaclFacts): boolean {
   const owner = facts.dacl?.owner;
   return owner === facts.currentUserSid || (facts.elevated && owner === "S-1-5-32-544");
 }
 
+/** The private shape before SYSTEM joined it: protected, owned by the user, the user's inheritable full control alone. */
 export function isLegacyPrivateRoot(facts: WindowsDaclFacts): boolean {
   const dacl = facts.dacl;
   const [only] = dacl?.aces ?? [];
@@ -54,22 +54,6 @@ export function needsHomesReinherit(facts: WindowsDaclFacts, homes: WindowsDaclF
   return dacl?.protected === true && !dacl.nullDacl && ownedByThisAccount(facts) && dacl.aces.length === 2
     && grant(user, facts.currentUserSid) && grant(system, "S-1-5-18") && homes?.dacl !== undefined && homes.dacl !== null
     && !homes.dacl.aces.some(ace => ace.type === 0 && ace.sid === "S-1-5-18" && ace.mask === 0x1f01ff && ace.flags === 0x13);
-}
-
-/** A drive-letter path in normalized form: no share, device or extended prefix, no `.`/`..`, no forward slash. */
-export function isWindowsDrivePath(path: string): boolean {
-  return /^[A-Za-z]:\\/u.test(path) && !/[\0*?"<>|]/u.test(path) && winPath.normalize(path) === path;
-}
-
-/**
- * The account's local application data directory. It is per-user, it never roams to another machine or a share as the
- * roaming one does, and nothing ages files out of it as storage cleanup does from the temp directory. A `LOCALAPPDATA`
- * that is not a drive path is ignored. The value is only a starting point: the root under it is proved by what the OS
- * reports (`windowsRuntimeRootFailure`).
- */
-export function windowsLocalAppData(env: Readonly<Record<string, string | undefined>>, home: string): string {
-  const value = env.LOCALAPPDATA;
-  return value !== undefined && isWindowsDrivePath(value) ? value.replace(/\\+$/u, "") : winPath.join(home, "AppData", "Local");
 }
 
 /**

@@ -1,4 +1,4 @@
-import { HEADLESS_HOST_RULE_REASON_CODE, HEADLESS_HOST_RULE_REQUIRED_CODE, isDirectRuleAsk, isNoApproverDenial, isProjectFileEdit, RULE_ASK_NO_APPROVER_CODE } from "../permissions/decision-pipeline.js";
+import { HEADLESS_HOST_RULE_REASON_CODE, HEADLESS_HOST_RULE_REQUIRED_CODE, isDirectRuleAsk, isNoApproverDenial, isProjectFileEdit, permissionFloorCode, RULE_ASK_NO_APPROVER_CODE } from "../permissions/decision-pipeline.js";
 import type { CommandRoute } from "../shared/agent-observation.js";
 import { assertIssuedConversationShellRoute } from "../permissions/host-shell-execution-plan-issuance.js";
 import { bindPendingAnswerRequest, openPendingAnswerCard, personAnswerStands, saveStandingAnswerRule, standingAnswerFor, toolUseAction, type StandingAnswer, type StandingAnswerUse } from "../permissions/pending-answer-policy.js";
@@ -18,7 +18,7 @@ import {
   type PermissionCheckContext,
   type PermissionCheckResult,
 } from "../permissions/permission-manager.js";
-import { admitApprovalAnswer, answeredApprovalProvenance, approvalReasonFields, approvalRequestTarget, HOST_PROVENANCE, isHostApprovalCancelledDecision, isHostApprovalRejectedDecision, RULE_PROVENANCE, type ApprovalDecision, type LinkedApprovalTarget } from "../permissions/approval-gate.js";
+import { admitApprovalAnswer, answeredApprovalProvenance, approvalReasonFields, approvalRequestTarget, approvalTargetAbsence, HOST_PROVENANCE, isHostApprovalCancelledDecision, isHostApprovalRejectedDecision, RULE_PROVENANCE, type ApprovalDecision, type LinkedApprovalTarget } from "../permissions/approval-gate.js";
 import type { PermissionEvaluationContext } from "../permissions/evaluation-context.js";
 import type {
   HostShellExecutionPlan,
@@ -37,8 +37,8 @@ import { preparedShellFacts, type PreparedShellInvocation } from "./prepared-she
 import { isCanonicalTerminalRunTool, terminalCommandScopeOf, type HostTerminalCommandScope } from "./terminal-run.js";
 import { scopedRuleSubjectFor } from "./pipeline/scoped-rule-subject.js";
 import { approvalCacheKeyIdentity, canonicalStringify, getUserApprovalGeneration, lookupUserDecision } from "../permissions/user-approval-store.js";
-import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
-import { classifyApprovalRuleVerdict } from "./pipeline/approval-memory-skip.js";
+import { sessionAuthorityWithheld, turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
+import { approvalCardRuleVerdict, classifyApprovalRuleVerdict } from "./pipeline/approval-memory-skip.js";
 import { createPluginReadjudicationBasis } from "../permissions/plugin-readjudication-evidence.js";
 import { hostTerminalApprovalFacts } from "./pipeline/host-terminal-approval.js";
 import {
@@ -96,6 +96,8 @@ import { exactRulePassesUnsandboxedShellAsk, isGitBashHostPlan } from "../shared
 import { EXACT_HOST_RULE_REASON_CODE, GIT_BASH_HOST_RULE_REASON_CODE, NO_APPROVER_MESSAGE, offersFloorSessionAllow, type PermissionDecisionRequest } from "../permissions/decision-pipeline.js";
 import { completeVerifiedShellRepositoryProbe } from "../permissions/verified-shell-command.js";
 import { issueAuthorizationRequiredControl } from "../shared/authorization-required.js";
+import { screenEgressRequest } from "../permissions/reviewer/risk-classifier.js";
+import { isCanonicalWebFetchTool } from "./web-fetch.js";
 
 const log = createLogger("executor");
 
@@ -627,6 +629,13 @@ export async function authorizeToolInvocation(
       );
       if (memorySkip) {
         permissionResult = services.permissionManager.resolveRememberedPermission(permissionResult, memorySkip.reason);
+      } else if (sessionId !== undefined && ordinaryRequest.headless === false && !ordinaryRequest.exfiltration && isCanonicalWebFetchTool(tool)
+          && invocationPermissionContext.approvalMemory?.kind === "key" && invocationPermissionContext.approvalMemory.scope.kind === "origin"
+          && typeof finalInput.url === "string" && screenEgressRequest({ url: finalInput.url, allowPrivateNetwork: false }).outcome !== "screened"
+          && !sessionAuthorityWithheld(sessionId) && services.permissionManager.browserSites.allowsExactOrigin(sessionId, finalInput.url)) {
+        // One site grant covers opening and fetching (owner decision 2026-12-11): the agent-browser card's "this site" answer for this
+        // conversation answers web_fetch on that exact origin, at the same remembered-approval step and with the same screens the browser applies.
+        permissionResult = services.permissionManager.resolveRememberedPermission(permissionResult, "agent browser site grant for this conversation");
       }
     }
     if (
@@ -1011,6 +1020,9 @@ export async function authorizeToolInvocation(
           });
         const approvalRuleAssessment = permissionResult.reviewer?.verdict === undefined && permissionResult.forceModal !== true && !isDirectRuleAsk(permissionResult.reasonCode) && !permissionResult.pipelineRequest?.userOwnedSurface
           ? classifyCurrentRule() : undefined;
+        // A forced card is graded for display only: it carries the verdict, never a rule basis.
+        const forcedCardVerdict = permissionResult.reviewer?.verdict === undefined && permissionResult.forceModal === true && !isDirectRuleAsk(permissionResult.reasonCode) && !permissionResult.pipelineRequest?.userOwnedSurface
+          ? approvalCardRuleVerdict(classifyCurrentRule().verdict, true, permissionFloorCode(permissionResult.reasonCode)) : undefined;
         const approvalRequestId = context.cardRequestId ?? randomUUID();
         const approvalCard = services.permissionManager ? openPendingAnswerCard(services.permissionManager, permissionResult,
           () => checkCurrentPermission?.() ?? { decision: "deny", reason: "Permission manager is unavailable" }, "stale-refused",
@@ -1090,6 +1102,7 @@ export async function authorizeToolInvocation(
             : { remoteControllerAuthority: invocationPermissionContext.remoteControllerAuthority }),
           reviewerVerdict: permissionResult.reviewer?.verdict,
           ...(approvalRuleAssessment ? { ruleVerdict: approvalRuleAssessment.verdict, approvalRuleBasis: approvalRuleAssessment.basis } : {}),
+          ...(forcedCardVerdict ? { ruleVerdict: forcedCardVerdict } : {}),
           reviewerOutcome: permissionResult.reviewer?.outcome,
           reviewerApprovalBasis: permissionResult.reviewer?.approvalBasis,
           ...(readjudicationBasis === undefined ? {} : { readjudicationBasis }),
@@ -1108,7 +1121,9 @@ export async function authorizeToolInvocation(
           ...(source === "plugin" && tool.pluginId ? { sourcePluginId: tool.pluginId } : {}),
           createdAt: Date.now(),
           ...(approvalRequestTarget(targetFilePath, linkedTargets, permissionResult.reasonCode) ? { target: approvalRequestTarget(targetFilePath, linkedTargets, permissionResult.reasonCode) } : {}),
-          ...approvalReasonFields(permissionResult, { fileTarget: targetFilePath !== undefined && invocationCategory !== "shell" }),
+          ...approvalTargetAbsence(toolUse.name, source, approvalRequestTarget(targetFilePath, linkedTargets, permissionResult.reasonCode), executionCwd),
+          ...approvalReasonFields(permissionResult, { fileTarget: targetFilePath !== undefined && invocationCategory !== "shell",
+            externalContentNote: hostTerminalFacts.hostTerminal?.afterExternalContent === true }),
           sensitivePathPattern,
           trustOrigin: invocationPermissionContext.trustOrigin,
           // Propagate approvalCacheKey so renderer record key

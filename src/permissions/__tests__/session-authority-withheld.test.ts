@@ -58,7 +58,7 @@ describe("\"This session\" rules", () => {
 
   it("ignores a session network allow inside the wake turn and keeps it for the next ordinary turn", async () => {
     const manager = new PermissionManager(join(directory, "permissions.json"));
-    manager.setMode("default");
+    manager.setMode("strict");
     manager.addSessionRule(SESSION, "Network(api.example.com:443)");
     const woken = await wake(() => manager.checkNetworkPermission(DESTINATION, { sessionId: SESSION }));
     expect(woken.permission.decision).not.toBe("allow");
@@ -100,7 +100,7 @@ describe("a session withheld by id, for lookups outside the wake's async context
   it("withholds a conversation allow and a session rule while held, and counts overlapping wakes", async () => {
     await recordApproval("bash_run", '{"command":"ls"}', "user-keyboard", { scope: "session", sessionId: SESSION, verdictAtApproval: "medium", nlJustification: null });
     const manager = new PermissionManager(join(directory, "permissions.json"));
-    manager.setMode("default");
+    manager.setMode("strict");
     manager.addSessionRule(SESSION, "Network(api.example.com:443)");
     const destination = { host: "api.example.com", port: 443, source: "builtin", network: "public", ruleScopes: ["session"] } as const;
     const lookup = () => lookupUserDecision("bash_run", '{"command":"ls"}', "user-keyboard", undefined, undefined, undefined, SESSION);

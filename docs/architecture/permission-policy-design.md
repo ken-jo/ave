@@ -67,7 +67,7 @@ Existing rule files are retained unchanged. Rules previously keyed to home or an
 | Tool category | Read, write, shell, network, browser, meta, or other declared categories. |
 | Trust origin | User keyboard, LLM tool argument, plugin UI, local API, routine, or headless task. |
 | Project context | Normalized project root/name used for scope and audit. |
-| Policy mode | Stored `strict`, `default`, `auto` or `allow`, displayed as Default, Allow writes, auto and Allow. |
+| Policy mode | Stored `strict`, `auto` or `allow`, displayed as Default, auto and Allow. A stored legacy `default` (Allow writes) reads as `strict`. |
 | Execution surface | Foreground chat, background routine, inline plugin/MCP surface, or local API. |
 
 ## Decision Order
@@ -76,7 +76,7 @@ The [owner-approved permission decision tree](permission-decision-tree.md) is th
 
 The normalized request carries the tool/source, effective kind, lexical and canonical effect paths, trusted principal, mode, human availability and applicable rules/grants. Admission denial is terminal: an invalid manifest, corrupt policy store or protected host credential store cannot be repaired by a reviewer or approval. Forced one-shot requests never enter automatic review or approval memory. User-configured outside-read restrictions remain explicit rules.
 
-Command-text upload and exfiltration signals, including credential-carrying URLs, are ordinary guardrails. After applicable rules and grants, an unconsented request uses a normal card in Default and Allow writes, the reviewer in auto, and allowance in Allow. An unconsented headless request denies before review; other headless auto requests retain reviewer-first handling. On user-owned browser and host-terminal surfaces, upload evidence always requires a normal human card, regardless of session choice; it skips logical review and denies headless. Session choices still govern actions without this evidence. A simultaneous protected mutation, critical deletion, escape or other-principal trigger still requires forced one-shot consent.
+Command-text upload and exfiltration signals, including credential-carrying URLs, are ordinary guardrails. After applicable rules and grants, an unconsented request uses a normal card in Default, the reviewer in auto, and allowance in Allow. An unconsented headless request denies before review; other headless auto requests retain reviewer-first handling. On user-owned browser and host-terminal surfaces, upload evidence always requires a normal human card, regardless of session choice; it skips logical review and denies headless. Session choices still govern actions without this evidence. A simultaneous protected mutation, critical deletion, escape or other-principal trigger still requires forced one-shot consent.
 
 Plugin-provided MCP tools follow the same MCP row as every other MCP tool: `readOnlyHint` allows; other tools use first-use approval with per-tool memory, or the reviewer in auto. There is no server-specific mode override.
 
@@ -603,7 +603,7 @@ text remains literal argument data.
 A protected executable alone does not establish Windows startup proof. The
 sandboxed MXC tool launch pins System32 Windows PowerShell startup with
 `-NoProfile` and `-NonInteractive`; static in-project writes use the tree's
-sandbox-auto lane in Allow writes. Host, sandbox-off, partial sandbox and unknown
+sandbox-auto lane in Default chat turns and in auto. Host, sandbox-off, partial sandbox and unknown
 launch paths remain unproven, as do modern Windows installations. The legacy
 console's user-registry session-configuration gap is accepted by owner decision
 (2026-11-06), treating its `-NoProfile` launch as equivalent to the reference
@@ -1812,6 +1812,15 @@ can be recorded. An adapter signal cannot extend the command's lease lifetime.
 Sensitive input, irreversible-submit guards, explicit rules and human
 exfiltration consent remain in force.
 
+One site grant covers opening and fetching (owner decision 2026-12-11, "fetch 는
+두개를 묶도록하자. 그게맞겠다"). A this-site answer on the site card lets
+`web_fetch` in the same conversation reach that exact origin at node R, the
+remembered-approval step, after rules, floors and the exfiltration and egress
+screens. A `web_fetch` conversation allow remembered by origin lets the agent
+browser open that origin. Any-site stays browser-only, allow-once grants
+nothing, and revoking the site in the browser ends both. Redirects, private
+network targets and headless requests keep their own checks.
+
 ### User-owned surface choices
 
 The [decision tree's resolved browser and host-terminal contracts](permission-decision-tree.md#resolved-conflicts-with-existing-invariants-lead-decision-2026-10-30-from-inventory-review) govern user-owned browser tabs and the user's host terminal. Being a user-owned surface does not itself create a forced one-shot floor. The first eligible agent action offers one shared card:
@@ -2601,12 +2610,11 @@ The [structured transfer contract](architecture.md#structured-file-transfers) de
 
 | Stored ID | Display name | Behavior |
 | --- | --- | --- |
-| `strict` | Default / 기본 | New-install default. Ordinary reads and proven sandboxed read-only shells pass; writes and other shells ask. Secret reads, network and non-read-only MCP tools ask. |
-| `default` | Allow writes / 쓰기 허용 | Allows eligible checkpoint-backed project writes and safe confined shells. Other requests use approval. |
-| `auto` | auto | Allow writes behavior plus automatic review for ordinary requests that would ask. LOW/MEDIUM allow; HIGH, error, abort or breaker fallback use a normal card. |
+| `strict` | Default / 기본 | New-install default. In a chat turn the user sent, ordinary reads, eligible checkpoint-backed project writes and safe confined shells pass, as in Codex workspace-write (owner decision 2026-12-11). Headless runs keep proven read-only shells and saved project grants only. Secret reads, network, outside writes, host shells and non-read-only MCP tools ask. |
+| `auto` | auto | Default behavior, also for headless runs, plus automatic review for ordinary requests that would ask. LOW/MEDIUM allow; HIGH, error, abort or breaker fallback use a normal card. |
 | `allow` | Allow / 허용 | Allows ordinary requests; admission denies, explicit deny rules and forced one-shot floors remain authoritative. Safe mutating confined shells retain the sandbox-auto outcome. |
 
-Stored IDs are stable. Existing users with persisted `default` keep Allow writes behavior; no existing mode is reset to the new-install default. The complete matrix and precedence live in the [decision tree](permission-decision-tree.md#mode-behaviour-matrix-owner-clarification-2026-10-30). A verified local read may pass on an attended ordinary host route before mode. The usual mode applies when native proof is unavailable.
+Owner decision 2026-12-11 ("3개로 합치기") merged Allow writes (stored `default`) into Default. The permissions file reader turns a stored `default` into `strict`, and boot writes `strict` back once; a pending mode-change journal migrates the same way. Any other unknown stored mode is refused as a corrupt policy file. `/permission mode`, the settings channel and the app-control `permission.set-mode` command refuse `default` as an unknown mode. Former Allow writes users lose unattended contained writes: without a person, Default contains only proven read-only shells and writes only under a saved project grant, and routine turns ask for in-folder work. The complete matrix and precedence live in the [decision tree](permission-decision-tree.md#mode-behaviour-matrix-owner-clarification-2026-10-30). A verified local read may pass on an attended ordinary host route before mode. The usual mode applies when native proof is unavailable.
 
 ### Project file writes
 
@@ -2654,8 +2662,8 @@ symlink swap has moved a target outside those roots.
 This category rule runs after credential-store admission denial, explicit deny and ask
 rules, corrupt-store handling, authenticated remote session binding, the scoped
 Edit protected-control-path and project-escape floors, staged/overlay origin
-checks, and strict mode. Checkpoint eligibility does not replace admission or forced one-shot gates.
-Strict mode asks for writes; ordinary reads remain allowed. Headless requests
+checks. Checkpoint eligibility does not replace admission or forced one-shot gates.
+Strict mode allows these writes only in chat turns the user sent; routine turns ask (owner decisions 2026-12-11); ordinary reads remain allowed. Headless requests
 that resolve to allow or sandbox-auto can run; only a required human card denies.
 
 For an ordinary write outside the project, the directory approval card also

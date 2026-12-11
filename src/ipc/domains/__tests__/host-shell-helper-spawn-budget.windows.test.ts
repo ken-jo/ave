@@ -116,7 +116,7 @@ async function subject() {
     text: JSON.stringify({ level: "low", reason: "reviewed action" }), tokensIn: 1, tokensOut: 1, costUsd: 0,
   }));
   const manager = new PermissionManager(join(root, "permissions.json"));
-  manager.setMode("default");
+  manager.setMode("strict");
   manager.setReviewer({
     classifier: new LlmRiskClassifier({ complete }, "review-model", "deny", {}, { maxAttempts: 1, baseDelayMs: 0, jitterPct: 0 }),
     cache: resources.makeVerdictCache(join(root, "verdicts.jsonl")),

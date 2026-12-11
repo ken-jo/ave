@@ -21,6 +21,7 @@ import { TerminalResizeDebouncer } from "./terminal-resize-debouncer.js";
 import { XtermBlockAnchors, viewBlockId } from "./terminal-block-anchors.js";
 import { setTerminalAttended, setTerminalExited, setTerminalReplaying } from "../preview/terminal-attention.js";
 import { takeTerminalCommand } from "../preview/live-terminal-registry.js";
+import { noteAgentUsedSurface } from "../preview/active-surface.js";
 import { takeRestoredTerminal } from "../preview/main-layout-restore.js";
 import {
   TERMINAL_INPUT_MAX_BYTES,
@@ -277,7 +278,11 @@ export class LiveTerminal {
       onPageHide(() => this.keep()),
       // Main owns control; the strip only shows the latest state for this incarnation.
       api.onControl((event) => {
-        if (!this.disposed && this.liveRef && sameTerminalSession(this.liveRef, event)) this.setState({ control: event.control });
+        if (!this.disposed && this.liveRef && sameTerminalSession(this.liveRef, event)) {
+          // An agent taking the terminal counts as using it (the sidebar's recency), once per hand-over.
+          if (event.control.mode === "agent" && this.state.control?.mode !== "agent") noteAgentUsedSurface(this.tabId);
+          this.setState({ control: event.control });
+        }
       }),
     );
   }

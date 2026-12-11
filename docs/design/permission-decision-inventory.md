@@ -179,7 +179,7 @@ The inventory includes helper classifiers and execution-time refusals because mo
 
 This is the pre-refactor source inventory. Its anchors and current-decision columns describe the recorded baseline, not the current branch. The original 97-ID destination columns record intended mappings. The Current-source reconciliation table below records the live implementation anchors, retained guards and explicit verification limits. A mapped destination is not proof that consolidation or removal is behaviorally validated. The [immutable owner decision tree](../architecture/permission-decision-tree.md) supersedes historical dispositions below, including headless immediate-deny, session-lifetime breaker, parent adjudication and exact-only host-shell statements.
 
-Default is the displayed name of stored `strict`; Allow writes is stored `default`. New installations select strict; existing stored default remains unchanged. Headless auto reviews before human fallback, owner-away waits indefinitely by default, and manual rerun starts admission again with fresh human approval while retaining the original session and turn-origin restrictions.
+Default is the displayed name of stored `strict`. Allow writes (stored `default`) merged into Default on 2026-12-11; a stored `default` is migrated to `strict` on load. Headless auto reviews before human fallback, owner-away waits indefinitely by default, and manual rerun starts admission again with fresh human approval while retaining the original session and turn-origin restrictions.
 
 ## Source disagreements and integration constraints
 

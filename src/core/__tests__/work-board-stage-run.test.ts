@@ -827,7 +827,7 @@ it.each<{ outcome: string; calls: StreamEvent[]; refused?: true; deny?: "rule" |
       runner: dir => {
         const permissionManager = new PermissionManager(join(dir, "permissions.json"));
         if (deny === "rule") permissionManager.checkDetailed = () => ({ decision: "deny", reason: "Fixture permission denied", provenance: RULE_PROVENANCE });
-        if (deny === "user") permissionManager.setMode("default");
+        if (deny === "user") permissionManager.setMode("strict");
         return new SubAgentRunner({
           parentDeps: makeSubagentLoopDeps(registry, {
             permissionManager, approvalGate, authorizeProject: projectRoot => ({ projectRoot, isDefault: false }),

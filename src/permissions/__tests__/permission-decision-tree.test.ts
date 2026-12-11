@@ -6,30 +6,33 @@ it("retains the existing confined-read, attended host and general headless rows"
   const tree = readFileSync(new URL("../../../docs/architecture/permission-decision-tree.md", import.meta.url), "utf8");
   const lines = tree.split("\n");
   const confinedReadRow = lines.find(line => line.startsWith("| known-safe read-only shell"));
-  // The digest locks the complete approved row, including its historical attribution.
+  // The digest locks the complete approved row, including its historical attribution. The rows below lost only the
+  // Allow writes column when it merged into Default (owner decision 2026-12-11, "3개로 합치기").
   expect(createHash("sha256").update(confinedReadRow ?? "").digest("hex"))
-    .toBe("9059a24f47f5b2ea6cc8d59a3109773e44c2c876e4a8ac162f1a510465da89d1");
+    .toBe("da7df3ea063354f35cb7493e493ed9d70092791e809b5317708b7bb73ec866e3");
   const attendedHostRow = lines.find(line => line.startsWith("| sandbox escalation / host shell (sandbox off,"));
   expect(attendedHostRow).toBe(
     "| sandbox escalation / host shell (sandbox off, or isolation turned off for this conversation on macOS and Linux) / explicit host request on a host whose backend is ready | " +
-    "ask (prefix rule savable) | ask (prefix rule savable) | reviewer | allow (unless 질문†) | " +
+    "ask (prefix rule savable) | reviewer | allow (unless 질문†) | " +
     "Ordinary host-shell asks may save a prefix rule. A saved host rule that exactly matches the command passes an ordinary explicit host request. " +
     "The Q1 Windows Git Bash plan uses the No-confinement floor instead, with eligible project exact or token-prefix rules. See the No-confinement floor for headless eligibility. |",
   );
   const headlessRow = lines.find(line => line.startsWith("| headless (no human), "));
   expect(headlessRow).toBe(
-    '| headless (no human), anything that would ask | deny + "do not retry" | same | same (the reviewer still decides first; a fallback to ask → deny) | n/a | ' +
+    '| headless (no human), anything that would ask | deny + "do not retry" | same (the reviewer still decides first; a fallback to ask → deny) | n/a | ' +
     'A headless denial names its cause and what the user can do, one reason code per cause, and "do not retry" appears only on the no-approver and unattended denials. ' +
     "Not yet implemented: today headless denials from the egress relay and from tool results use their own wording |",
   );
 });
 
+// The retained-row digest changed only for the owner's 2026-12-11 decisions: the Allow writes column merged into Default,
+// Default's chat-turn in-folder cells, and the one exact-origin grant for the browser and web_fetch.
 it("records both unattended decisions and retains every other table row", () => {
   const tree = readFileSync(new URL("../../../docs/architecture/permission-decision-tree.md", import.meta.url), "utf8");
   const rows = tree.split("\n").filter(line => line.startsWith("|"));
   const retainedRows = rows.filter(line => !/^\| (W2 |W3 |unattended template stage )/.test(line));
   expect(createHash("sha256").update(`${retainedRows.join("\n")}\n`).digest("hex"))
-    .toBe("56a516fa2f0e7f9385c5ffd446b0495fbc1f42d5b9fd6808ffcf2dde981a6bc4");
+    .toBe("376b666c44e80e959b7f9ee4545fa1dc8cb449371040d3d5c5d3ab32f4a78f27");
   expect(rows.filter(line => /^\| W[23] /.test(line)).map(line => line.slice(2, 4))).toEqual(["W2", "W3"]);
   expect(rows.filter(line => /^\| W[23] /.test(line)).every(line => line.includes("owner decision 2026-12-07"))).toBe(true);
 });

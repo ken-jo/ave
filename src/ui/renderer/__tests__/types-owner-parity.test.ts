@@ -87,7 +87,7 @@ describe("renderer types are the owner types", () => {
   it("ExecutionMode is one union across host, slash parser and renderer", () => {
     expectTypeOf<ExecutionMode>().toEqualTypeOf<HostExecutionMode>();
     expectTypeOf<PermissionModeCommand["mode"]>().toEqualTypeOf<HostExecutionMode>();
-    expectTypeOf<ExecutionMode>().toEqualTypeOf<"default" | "strict" | "auto" | "allow">();
+    expectTypeOf<ExecutionMode>().toEqualTypeOf<"strict" | "auto" | "allow">();
   });
 
   it("TranslateFn is the signature of both t entry points", () => {

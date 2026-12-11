@@ -1,5 +1,6 @@
 import { pathEffectIsConfined, type PathEffect } from "../permissions/allowed-directories.js";
 import {
+  createAveRuntimeAreaMatcher,
   canonicalizePathForMatch,
   createAdmissionDeniedPathMatcher,
   createPathCanonicalizer,
@@ -24,8 +25,19 @@ export function sensitiveFilePattern(path: string, effect: PathEffect = "read"):
   return asSpelledThenResolved((candidate) => isSensitivePath(candidate, effect))(path);
 }
 
+/**
+ * Every Ave process's container runtime root is Ave's own state, admitted to no host file tool for any effect: the
+ * runtime floor (on macOS and Linux the shared parent of the per-process roots, on Windows the one root). The tools run
+ * in the main process, and on Linux an open and close of an instance lock file there drops this process's POSIX lock,
+ * after which another instance's start-up sweep may remove a live root.
+ */
+function withRuntimeFloor(match: (path: string) => string | null): (path: string) => string | null {
+  const runtimeArea = createAveRuntimeAreaMatcher();
+  return (path) => match(path) ?? runtimeArea(path);
+}
+
 export function admissionDeniedFilePattern(path: string, effect: PathEffect = "read"): string | null {
-  return asSpelledThenResolved((candidate) => isAdmissionDeniedPath(candidate, effect))(path);
+  return asSpelledThenResolved(withRuntimeFloor((candidate) => isAdmissionDeniedPath(candidate, effect)))(path);
 }
 
 /**
@@ -39,7 +51,7 @@ export function createFilePathPolicy(effect: PathEffect = "read", options: { key
   const canonicalize = createPathCanonicalizer();
   return {
     sensitive: asSpelledThenResolved(createSensitivePathMatcher(effect, undefined, canonicalize, options)),
-    admissionDenied: asSpelledThenResolved(createAdmissionDeniedPathMatcher(effect, undefined, canonicalize)),
+    admissionDenied: asSpelledThenResolved(withRuntimeFloor(createAdmissionDeniedPathMatcher(effect, undefined, canonicalize))),
   };
 }
 

@@ -66,7 +66,7 @@ const WRITE = { name: "write_file", source: "builtin", kind: "file-write" } as c
 const SHELL = { name: "shell", source: "builtin", kind: "shell" } as const;
 const HOST_SHELL = { sandboxed: false, readOnlyProven: false, unproven: false, destructive: false };
 
-const ATTENDED: PermissionDecisionRequest = { tool: READ, mode: "default", headless: false };
+const ATTENDED: PermissionDecisionRequest = { tool: READ, mode: "strict", headless: false };
 
 function pipeline(evidence: Partial<PermissionDecisionRequest>): Observation {
   const attended = decidePermission({ ...ATTENDED, ...evidence });
@@ -203,10 +203,12 @@ const ROWS: readonly Row[] = [
     today: { outcome: "allow", reason: "ordinary-read", headless: "allow" },
     observe: () => pipeline({}) },
   { id: "D14", point: "restorable project write", tree: "T:57-58", unknown: "-",
-    today: { outcome: "allow", reason: "project-write", headless: "allow" },
+    // Default keeps W3 headless: without a saved grant a headless write denies (owner decision 2026-12-11, "3개로 합치기").
+    today: { outcome: "allow", reason: "project-write", headless: "deny" },
     observe: () => pipeline({ tool: WRITE, fileWrite: { insideProject: true, checkpointAvailable: true } }) },
   { id: "D15", point: "sandboxed shell", tree: "T:60-61", unknown: "-",
-    today: { outcome: "contained", reason: "sandboxed-shell", headless: "contained" },
+    // Default keeps W2 headless: only proven read-only commands run without a person (owner decision 2026-12-11).
+    today: { outcome: "contained", reason: "sandboxed-shell", headless: "deny" },
     observe: () => pipeline({ tool: SHELL, shell: { ...HOST_SHELL, sandboxed: true } }) },
   { id: "D16", point: "mode decides an ordinary ask", tree: "T:63-74", unknown: "-",
     today: { outcome: "allow", reason: "allow-mode", headless: "allow" },

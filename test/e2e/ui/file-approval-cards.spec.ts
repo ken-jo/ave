@@ -28,10 +28,12 @@ test("file tools raise cards that name the reason, the real target and each choi
   const spoofedName = `report${RLO}txt.md`;
   const cases: Record<string, ToolCase> = {
     write: { name: "write_file", args: { path: spoofedName, content: "new file\n" } },
+    readsource: { name: "read_file", args: { path: "src/index.ts" } },
     edit: { name: "edit_file", args: { path: "src/index.ts", oldText: "const a = 1;", newText: "const a = 2;" } },
     secret: { name: "read_file", args: { path: ".env" } },
     protected: { name: "write_file", args: { path: ".git/config", content: "[core]\n\thooksPath = /tmp/hooks\n" } },
     outside: { name: "write_file", args: { path: join(outside, "out.txt"), content: "outside write\n" } },
+    hiddenname: { name: "write_file", args: { path: join(outside, spoofedName), content: "new file\n" } },
     escape: { name: "write_file", args: { path: "linked.txt", content: "through the link\n" } },
   };
   const model = "file-approval-model";
@@ -116,27 +118,21 @@ test("file tools raise cards that name the reason, the real target and each choi
     };
     const reason = dock.getByTestId("approval-ask-reason");
 
-    // In-project write, 기본 mode: an ordinary card. The reason is worded for a person, and the hidden character in the name is spelled out.
-    await raise("write");
-    await expect(reason).toHaveText("This file change needs your approval.");
-    await expect(reason).toHaveAttribute("data-reason-code", "file-write");
-    await expect(dock.getByTestId("approval-action-primary")).toContainText("report⟨U+202E⟩txt.md");
-    await expect(dock.getByTestId("approval-hidden-characters-warning")).toBeVisible();
-    expect(await dock.textContent()).not.toContain(RLO);
-    // The managed workspace is not reached through a link, so the card shows no second location and is not forced.
-    await expect(dock.getByTestId("approval-real-target")).toHaveCount(0);
-    await expect(dock.getByTestId(TEST_IDS.allowSessionButton)).toBeVisible();
-    await expect(dock.getByText("This write requires approval.", { exact: false })).toHaveCount(0);
-    await test.info().attach("write-card", { body: await page.screenshot(), contentType: "image/png" });
-    await deny("write");
-    expect(existsSync(join(project, spoofedName))).toBe(false);
-
-    // In-project edit: the same ordinary write reason.
-    await raise("edit");
-    await expect(reason).toHaveText("This file change needs your approval.");
-    await expect(dock.getByTestId("approval-real-target")).toHaveCount(0);
-    await deny("edit");
-    expect(readFileSync(join(project, "src", "index.ts"), "utf8")).toBe("const a = 1;\nexport default a;\n");
+    // In-project write and edit, 기본 mode: they run without a card, as Codex workspace-write does (owner decision 2026-12-11,
+    // "코덱스에 맞춤. 작업폴더로 이미 설정되었으니 추가권한문의 없이 수행할 것"). The cards below stay.
+    const runsWithoutCard = async (key: string) => {
+      await composer.fill(`Please run case:${key}`);
+      await composer.press("Enter");
+      await expect(page.getByTestId("chat-main-column").getByText(`Finished case ${key}.`, { exact: true })).toBeVisible({ timeout: 30_000 });
+      await expect(page.getByTestId(TEST_IDS.approvalDock)).toHaveCount(0);
+    };
+    await runsWithoutCard("write");
+    expect(readFileSync(join(project, spoofedName), "utf8")).toBe("new file\n");
+    // edit_file needs the file read in this conversation first; reads need no card either.
+    await runsWithoutCard("readsource");
+    await runsWithoutCard("edit");
+    expect(readFileSync(join(project, "src", "index.ts"), "utf8")).toBe("const a = 2;\nexport default a;\n");
+    await test.info().attach("default-in-folder-no-card", { body: await page.screenshot(), contentType: "image/png" });
 
     // Secret read: the reason and the pattern that matched.
     await raise("secret");
@@ -174,6 +170,16 @@ test("file tools raise cards that name the reason, the real target and each choi
     await dock.getByTestId(TEST_IDS.denyButton).focus();
     await deny("outside");
     expect(existsSync(join(outside, "out.txt"))).toBe(false);
+
+    // A hidden character in the file name is spelled out on the card and warned about, never rendered raw. The in-project
+    // write no longer raises a card in 기본, so an outside write carries this check.
+    await raise("hiddenname");
+    await expect(dock.getByTestId("approval-action-primary")).toContainText("report⟨U+202E⟩txt.md");
+    await expect(dock.getByTestId("approval-hidden-characters-warning")).toBeVisible();
+    expect(await dock.textContent()).not.toContain(RLO);
+    await test.info().attach("hidden-characters-card", { body: await page.screenshot(), contentType: "image/png" });
+    await deny("hiddenname");
+    expect(existsSync(join(outside, spoofedName))).toBe(false);
 
     // Symlink escape: the card names where the write really lands, in its on-disk spelling, and why the host asks.
     await raise("escape");

@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { agentDrivesBrowserTab, bindGuestToTab, reportGuestParking, closeBrowserTab, registerBrowserTabHost, navigateBrowserTabAsUser, routeBrowserTabOp, type BrowserTabHost } from "../agent-browser-bridge.js";
 import type { AveApi } from "../../types.js";
 import { browserControlFixture } from "../../../../__tests__/support/browser-control-fixture.js";
+import { forgetActiveSurface, knownSurfaceUsedAt, restoreSurfaceUsedAt } from "../active-surface.js";
 import { clearWebSurfaceSlot, noteWebSurfaceFavicon, setWebSurfaceElement, setWebSurfaceSlot, webSurfaceFavicon } from "../web-surfaces.js";
 
 function host(sessionId: string | null, tabs: string[]): BrowserTabHost & { calls: string[] } {
@@ -307,6 +308,34 @@ describe("agentDrivesBrowserTab", () => {
     expect(agentDrivesBrowserTab({ ...between!, lease: null }, "other-session")).toBe(false);
     expect(agentDrivesBrowserTab({ ...between!, lease: null, owner: null }, "fixture-session")).toBe(false);
     expect(agentDrivesBrowserTab(paused!, "fixture-session")).toBe(false);
+  });
+});
+
+describe("agent use and the sidebar's recency", () => {
+  it("counts the step into an agent action as use, once, not every snapshot during it", () => {
+    let receive: (state: ReturnType<typeof browserControlFixture>) => void = () => {};
+    const api = { browserTabs: { onTabOp: () => () => {}, onControl: (listener: typeof receive) => { receive = listener; return () => {}; },
+      getState: () => new Promise(() => {}) } } as unknown as AveApi;
+    const unregister = registerBrowserTabHost(api, host("conversation", ["browser:used"]));
+    const now = vi.spyOn(Date, "now");
+    try {
+      restoreSurfaceUsedAt([{ tabId: "browser:used", usedAt: 1 }]);
+      now.mockReturnValue(1_000);
+      receive({ ...browserControlFixture(["browser:used"], "human"), revision: 1 });
+      expect(knownSurfaceUsedAt("browser:used")).toBe(1);
+      receive({ ...browserControlFixture(["browser:used"]), revision: 2 });
+      expect(knownSurfaceUsedAt("browser:used")).toBe(1_000);
+      now.mockReturnValue(2_000);
+      receive({ ...browserControlFixture(["browser:used"]), revision: 3 });
+      expect(knownSurfaceUsedAt("browser:used")).toBe(1_000);
+      receive({ ...browserControlFixture(["browser:used"], "human"), revision: 4 });
+      receive({ ...browserControlFixture(["browser:used"]), revision: 5 });
+      expect(knownSurfaceUsedAt("browser:used")).toBe(2_000);
+    } finally {
+      now.mockRestore();
+      unregister();
+      forgetActiveSurface("browser:used");
+    }
   });
 });
 

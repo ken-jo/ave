@@ -18,7 +18,7 @@ afterEach(() => { for (const directory of directories.splice(0)) rmSync(director
 const DESTINATION = { host: "downloads.example.com", port: 443 };
 const TOKEN = "1".repeat(32);
 
-function fixture(options: { headless?: boolean; forced?: boolean; askEnabled?: boolean; mode?: "strict" | "default" | "auto" | "allow";
+function fixture(options: { headless?: boolean; forced?: boolean; askEnabled?: boolean; mode?: "strict" | "auto" | "allow";
   remoteControllerAuthority?: RemoteControllerAuthority; abortSignal?: AbortSignal; afterAnswer?: () => void } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "egress-pipeline-"));
   directories.push(directory);
@@ -256,7 +256,7 @@ describe("network ask availability follows the permission matrix", () => {
     expect(f.onNoApprover).toHaveBeenCalledTimes(level === "high" ? 1 : 0);
   });
 
-  it.each(["strict", "default"] as const)("%s denies without retry when a required card is disabled", async (mode) => {
+  it.each(["strict"] as const)("%s denies without retry when a required card is disabled", async (mode) => {
     const f = fixture({ mode, askEnabled: false });
     await expect(f.connection()).resolves.toEqual({ allow: false, reason: "Nobody can approve this request; do not retry." });
     expect(sentApprovalCards(f.wc)).toEqual([]);

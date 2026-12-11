@@ -39,7 +39,7 @@ describe("host terminal admission before directory authorization", () => {
     });
   });
   it("normalizes a manual scope to its physical host rule target when the caller omits that target", async () => {
-    manager.setMode("default");
+    manager.setMode("strict");
     const command = "touch output.txt";
     await manager.addRulePersist({ pattern: `Bash(${command})`, action: "allow" }, { kind: "user" });
     await runWithHostTerminalTurn({ sessionId: "pane", turnId: "typed-turn" }, async () => {
@@ -116,7 +116,7 @@ describe("host terminal admission before directory authorization", () => {
     type Evidence = import("../decision-pipeline.js").PermissionDecisionRequest;
     const pipelineResult = (manager as unknown as { pipelineResult(evidence: Evidence, context?: unknown): import("../permission-manager.js").PermissionCheckResult }).pipelineResult.bind(manager);
     const sandbox: Evidence = {
-      tool: { name: "terminal_run", source: "builtin", kind: "shell" }, mode: "default", headless: false, sessionId: "pane",
+      tool: { name: "terminal_run", source: "builtin", kind: "shell" }, mode: "strict", headless: false, sessionId: "pane",
       floor: { code: "sandbox-unavailable", reason: "No sandbox." }, floorSessionEligible: true,
     };
     await runWithHostTerminalTurn({ sessionId: "pane", turnId: "typed-turn" }, async () => {

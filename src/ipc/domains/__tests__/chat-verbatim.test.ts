@@ -44,7 +44,10 @@ vi.mock("../../../audit/dlp-filter.js", () => ({
   initPiiRedactionPolicy: vi.fn(),
 }));
 vi.mock("../../../engine/wire-serialize.js", () => ({ prepareMarkedToolResultsForWire: vi.fn((m: unknown) => m) }));
-vi.mock("../../../boot/dev-flags.js", () => ({ isDevModeUnlocked: vi.fn(() => false) }));
+vi.mock("../../../boot/dev-flags.js", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../../boot/dev-flags.js")>(),
+  isDevModeUnlocked: vi.fn(() => false),
+}));
 vi.mock("../../../lib/logger.js", () => ({
   createLogger: vi.fn(() => ({ warn: vi.fn(), info: vi.fn(), error: vi.fn() })),
 }));

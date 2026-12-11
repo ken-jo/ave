@@ -53,7 +53,7 @@ function powershell(command: string, runsSandboxed: boolean, extra: { headless?:
   });
 }
 
-it.each(["strict", "default", "auto", "allow"] as const)(
+it.each(["strict", "auto", "allow"] as const)(
   "preserves live contained attendance during an automated continuation in %s mode", (mode) => {
     manager.setRules([]);
     manager.setMode(mode);
@@ -107,7 +107,7 @@ describe("PowerShell rule shape", () => {
 });
 
 describe("unsandboxed PowerShell runs unasked only on an exact PowerShell(...) rule", () => {
-  it.each(["strict", "default", "auto", "allow"] as const)("matches the raw literal form exactly in %s mode", (mode) => {
+  it.each(["strict", "auto", "allow"] as const)("matches the raw literal form exactly in %s mode", (mode) => {
     manager.setMode(mode);
     const ordinary = mode === "allow" ? { decision: "allow", reasonCode: "allow-mode" }
       : mode === "auto" ? { decision: "ask", reasonCode: "review-required" } : ORDINARY_ASK;

@@ -25,7 +25,7 @@ describe("retained main browser preview activation", () => {
     const { container, api } = await renderApp({ hasApiKey: true, browserTabs: true,
       sessions: [{ id: MOCK_DEFAULT_SESSION_ID, modifiedAt: new Date().toISOString(), title: "Retained browser conversation" }],
       workspaceRoots: [{ path: process.cwd(), isDefault: true }], settings: { ...MOCK_DEFAULT_SETTINGS, system: { mainLayout: {
-        version: 2, tree: { kind: "leaf", chatGroupId: "main" }, focusedId: "main", surfaces: { main: surface }, openSurfaces: [surface], panelOpenIds: [], sideTabs: {},
+        version: 3, panels: {}, tree: { kind: "leaf", chatGroupId: "main" }, focusedId: "main", surfaces: { main: surface }, openSurfaces: [surface], panelOpenIds: [], sideTabs: {},
       } } },
     });
     await waitFor(() => expect(document.querySelector(`webview[data-tab-id="${tabId}"]`)).not.toBeNull());

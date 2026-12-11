@@ -102,7 +102,7 @@ test("hands login to the human and keeps the session when the agent resumes", as
 
     const loginUrl = `${site.base}/login`;
     await send("Open the fixture login page.");
-    await page.getByTestId("browser-site-approval-card").getByRole("button", { name: "Allow this site", exact: true }).click();
+    await page.getByTestId("browser-site-approval-card").getByRole("button", { name: "Allow this site for this conversation (open and fetch)", exact: true }).click();
     // Keep the first turn in flight until the handoff so turn-end cleanup cannot idle the tab.
     await expect.poll(() => model.toolResults()).toHaveLength(1);
     await expect.poll(() => control(loginUrl)).toMatchObject({ mode: "agent-active" });

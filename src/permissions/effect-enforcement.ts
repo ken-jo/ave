@@ -409,7 +409,7 @@ function cardAnswersAsk(permission: Pick<PermissionCheckResult, "decision" | "re
 
 // Automatic review stands in for every ask, so decide without it to see whether a person would face only a category ask.
 function ordinaryUnderReview(request: PermissionDecisionRequest): boolean {
-  const decided = decidePermission({ ...request, mode: request.mode === "auto" ? "default" : request.mode });
+  const decided = decidePermission({ ...request, mode: request.mode === "auto" ? "strict" : request.mode });
   return decided.outcome === "allow" || decided.outcome === "sandbox-auto" || decided.outcome === "ask" && CARD_ANSWERED_ASKS.has(decided.reasonCode);
 }
 

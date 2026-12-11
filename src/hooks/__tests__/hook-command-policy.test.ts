@@ -578,7 +578,7 @@ describe("hook command permission admission", () => {
   describe.each([{ label: "shell scope off", requested: false }, { label: "requested sandbox unavailable", requested: true }])("helper-unavailable boot privacy failure ($label)", ({ requested }) => {
     afterEach(() => _resetAveHomePrivacyForTest());
     const cases = [
-      { label: "a saved allow rule", mode: "default" as const, headless: false },
+      { label: "a saved allow rule", mode: "strict" as const, headless: false },
       { label: "allow mode and a saved allow rule", mode: "allow" as const, headless: false },
       { label: "headless allow mode", mode: "allow" as const, headless: true },
     ];
@@ -599,7 +599,7 @@ describe("hook command permission admission", () => {
     });
 
     // Outside the failure an exact rule admits this command with no card (scope off) or the sandbox-unavailable forced card shows; either way the deny is what refuses it here.
-    it.each([{ mode: "default" as const }, { mode: "allow" as const }])("denies an exactly allowed hook command in $mode mode", async ({ mode }) => {
+    it.each([{ mode: "strict" as const }, { mode: "allow" as const }])("denies an exactly allowed hook command in $mode mode", async ({ mode }) => {
       setShellSandboxRequestedAtBoot(requested);
       const p = policy("allow-once");
       p.permissionManager.setMode(mode);
@@ -733,7 +733,7 @@ describe("hook command permission admission", () => {
 
   it("denies an unattended unresolved hook command in the default mode without raising a card", async () => {
     const p = policy();
-    p.permissionManager.setMode("default");
+    p.permissionManager.setMode("strict");
     p.permissionManager.setRules([{ pattern: "Bash(node *)", action: "allow", shellRuleVersion: SHELL_RULE_CANONICAL_VERSION }]);
     const result = await turnExtensionPolicyContext.run(resolveTurnExtensionPolicy(undefined, true),
       () => runOneHookScript(hook, payload, { authorizeCommand: p.authorizeCommand }));

@@ -70,7 +70,7 @@ async function fixture() {
   const memory = new MemoryManager({ aveDir: join(root, "memory") });
   memory.load();
   const permissionManager = new PermissionManager(join(root, "permissions.json"));
-  permissionManager.setMode("default");
+  permissionManager.setMode("strict");
   const deps = makeSubagentLoopDeps(registry, { memoryManager: memory, permissionManager });
   return { CHAT, registry, memory, seen, projectRoot, deps };
 }

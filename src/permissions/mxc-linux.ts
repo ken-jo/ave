@@ -47,7 +47,7 @@ import { atOrUnder, canonicalPath, posixPolicyLookups, rankPosixContainerRows, t
 import {
   canonicalWhereItExists, createLinuxPrivateSockets, LinuxPrivateSocketError, type LinuxPrivateSockets, linuxPrivateSocketRoots,
   ownLinuxSocketEndpoint, requireLinuxSocketNamespace,
-  requireMxcContainerStartRoot,
+  mxcRuntimeRootsArea, requireMxcContainerStartRoot,
 } from "./mxc-runtime-root.js";
 import { runLinuxCleanup } from "./mxc-linux-cleanup.js";
 import { buildPolicyModel, type PolicyFloorRow, type PolicyModel, policyFloorRow, policyGrantRow } from "./policy-model.js";
@@ -532,7 +532,9 @@ export function linuxContainerPolicyModel(input: {
   // another entry refuses the start. On the protected floor, where no nested grant re-opens it.
   const socketNamespace = requireLinuxSocketNamespace();
   if (!protectedFloor.includes(socketNamespace) && !userDenyRead.includes(socketNamespace)) protectedFloor.push(socketNamespace);
-  const denyRead = input.denyRead.includes(runtimeRoot) ? input.denyRead : [...input.denyRead, runtimeRoot];
+  // Every Ave process's root, not only this one's: each has its own beside the others.
+  const runtimeArea = mxcRuntimeRootsArea(runtimeRoot, "linux");
+  const denyRead = input.denyRead.includes(runtimeArea) ? input.denyRead : [...input.denyRead, runtimeArea];
   const floors = [
     ...input.derivedRows,
     ...getDefaultSensitiveWriteDenyEntries().map(entry => policyFloorRow(typeof entry === "string" ? entry : entry.path, "ro", "protected-name", true)),

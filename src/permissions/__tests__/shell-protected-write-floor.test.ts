@@ -6,7 +6,7 @@ import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { NO_APPROVER_MESSAGE } from "../decision-pipeline.js";
 import { PermissionManager } from "../permission-manager.js";
 
-const MODES = ["strict", "default", "auto", "allow"] as const;
+const MODES = ["strict", "auto", "allow"] as const;
 const PROTECTED_PROBES = ["git config core.hooksPath /tmp", "echo x > $AVE_HOME/config/settings.json"] as const;
 let root: string;
 let project: string;
@@ -56,7 +56,8 @@ describe("protected shell mutation floor", () => {
       expect(bound.pipelineRequest?.floor).toBeUndefined();
       expect(bound.pipelineRequest?.shell?.unproven).toBe(false);
       expect(bound.pipelineRequest?.paths).toContainEqual(expect.objectContaining({ canonical: join(project, "out.txt"), effect: "write" }));
-      expect(literal.decision).toBe(mode === "strict" ? "ask" : "allow");
+      // Every mode contains an ordinary in-folder write in a chat turn (Default since owner decision 2026-12-11).
+      expect(literal.decision).toBe("allow");
     });
   }
 

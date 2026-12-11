@@ -20,8 +20,9 @@ import {
   mxcRuntimeRootFloorPath, mxcSandboxHomesParent, mxcStagingParent, requireMxcRuntimeRoot, type MxcRuntimeHost,
 } from "../mxc-runtime-root.js";
 import {
-  isLegacyPrivateRoot, isWindowsDrivePath, needsHomesReinherit, WINDOWS_RUNTIME_HOST, windowsLocalAppData, windowsRuntimeRootFailure, type MxcWindowsRuntimeHost,
+  isLegacyPrivateRoot, needsHomesReinherit, WINDOWS_RUNTIME_HOST, windowsRuntimeRootFailure, type MxcWindowsRuntimeHost,
 } from "../mxc-runtime-root-windows.js";
+import { isWindowsDrivePath, windowsLocalAppData } from "../mxc-runtime-floor.js";
 
 const windows = process.platform === "win32";
 const ACCOUNT = "S-1-5-21-1-2-3-1001";

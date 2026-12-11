@@ -17,7 +17,7 @@ let root: string;
 beforeEach(() => { root = realpathSync(mkdtempSync(join(tmpdir(), "long-shell-restrictions-"))); });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
-const MODES = ["strict", "default", "auto", "allow"] as const;
+const MODES = ["strict", "auto", "allow"] as const;
 const CASES = (["bash", "powershell"] as const).flatMap(dialect => MODES.map(mode => ({ dialect, mode })));
 const COMMAND = `printf ${"x".repeat(MAX_LITERAL_COMMAND_LENGTH + 1)}`;
 

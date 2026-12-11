@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import type { AveApi } from "../types.js";
 import { isSecondaryMainWindow } from "../utils/main-window-role.js";
-import { isSavedTerminalOrPage, parseMainLayout, type MainLayoutLimits, type MainLayoutSnapshot } from "../../../shared/main-layout.js";
+import { isSavedTerminalOrPage, parseMainLayout, savedPanelTabs, type MainLayoutLimits, type MainLayoutSnapshot, type SavedSurface } from "../../../shared/main-layout.js";
 import { MAIN_CHAT_GROUP_ID, MAX_PANES } from "../../../contract/app-contract.js";
-import type { PaneNode } from "../components/pane-tree.js";
+import { leafIds, type PaneNode } from "../components/pane-tree.js";
 import type { ViewLocation } from "../utils/view-location.js";
 import { VIEW_OF_SURFACE_KIND, isToolMainSurface, type MainSurface } from "../preview/main-surfaces.js";
 import { reserveTabIds } from "../preview/workspace-tabs.js";
 import { getSideTabsSink } from "../preview/surface-moves.js";
+import { parkedPanels, subscribeParkedPanels } from "../preview/conversation-panels.js";
 import { subscribeWebSurfaceLocations, webSurfaceLocation } from "../preview/web-surfaces.js";
 import {
   emitMainLayoutChange,
@@ -17,7 +18,9 @@ import {
   stageRestoredLayout,
   type RestorableLayout,
   subscribeMainLayoutChange,
-  takeRestoredSideTabs,
+  assignRestoredSideTabs,
+  pendingRestoredSideTabs,
+  handOverClosedPanesSideTabs,
   terminalCwd,
 } from "../preview/main-layout-restore.js";
 import { buildMainLayoutSnapshot, savedFolderOf, savedSurfaceOf } from "../preview/main-layout-snapshot.js";
@@ -56,10 +59,10 @@ function applyLayout(layout: RestorableLayout, chatGroups: ChatGroupsForLayout, 
   const shown = Object.values(layout.surfaces);
   const listed = layout.openSurfaces;
   const main = [...listed, ...shown.filter((surface) => !listed.some((each) => each.tabId === surface.tabId))];
-  const sideTabs = Object.values(layout.sideTabs).flat();
+  const sideTabs = savedPanelTabs(layout);
   reserveTabIds([...main, ...sideTabs].map((surface) => surface.tabId));
   const terminals = [...main.filter(isSavedTerminalOrPage), ...sideTabs].filter((surface) => surface.kind === "terminal");
-  stageRestoredLayout({ sideTabs: layout.sideTabs, terminals });
+  stageRestoredLayout({ panels: layout.panels, sideTabs: layout.sideTabs, terminals });
   noteRestoredArrivals([...main, ...sideTabs].map((surface) => surface.tabId));
   restoreSurfaceUsedAt(main);
   for (const surface of main) mainSurfaces.adopt(restoredMainSurface(surface));
@@ -69,13 +72,29 @@ function applyLayout(layout: RestorableLayout, chatGroups: ChatGroupsForLayout, 
   }
   // The saved tree's nodes have the pane tree's shape; the parser checked them.
   chatGroups.restore({ tree: layout.tree as PaneNode, focusedId: layout.focusedId, panelOpenIds: layout.panelOpenIds, thumbnailOpenIds: layout.thumbnailOpenIds, content });
-  // Panes whose conversation is already mounted (the main one, at least) take their side tabs now; the rest take them when
-  // they mount.
+  // A pane already mounted on a conversation (the main one, at least) gives that conversation its version 2 side tabs now; the
+  // rest do when they show one. Each pane then takes its conversation's parked panel.
   for (const paneId of Object.keys(layout.sideTabs)) {
-    const sink = getSideTabsSink(paneId);
-    if (!sink) continue;
-    for (const tab of takeRestoredSideTabs(paneId)) sink.adopt({ id: tab.tabId, kind: tab.kind, ordinal: tab.ordinal }, tab.url);
+    const owner = getSideTabsSink(paneId)?.owner();
+    if (owner) assignRestoredSideTabs(paneId, owner);
   }
+}
+
+/** Each conversation's panel tabs (the panes showing one, appended when two show the same, and the parked panels), and the
+ * tabs still waiting for a pane's first conversation: restored version 2 tabs and those a pane holds while it shows none. */
+export function panelTabsOf(paneIds: readonly string[]): { panels: Record<string, SavedSurface[]>; waiting: Record<string, SavedSurface[]> } {
+  const panels: Record<string, SavedSurface[]> = {};
+  const waiting: Record<string, SavedSurface[]> = { ...pendingRestoredSideTabs() };
+  for (const paneId of paneIds) {
+    const sink = getSideTabsSink(paneId);
+    const owner = sink?.owner();
+    const tabs = sink?.snapshot() ?? [];
+    if (tabs.length === 0) continue;
+    if (owner) panels[owner] = [...(panels[owner] ?? []), ...tabs];
+    else waiting[paneId] = [...(waiting[paneId] ?? []), ...tabs];
+  }
+  for (const [owner, panel] of parkedPanels()) panels[owner] = [...(panels[owner] ?? []), ...panel.tabs];
+  return { panels, waiting };
 }
 
 /** Validate before restore/save and wait for restoration before writing defaults; invalid snapshots are reported without
@@ -140,6 +159,7 @@ export function useMainLayout(api: AveApi, chatGroups: ChatGroupsForLayout, main
     const current = (): MainLayoutSnapshot => {
       const groups = chatGroupsRef.current;
       const surfaces = mainSurfacesRef.current;
+      const panelsAndWaiting = panelTabsOf(leafIds(groups.tree));
       const snapshot = buildMainLayoutSnapshot({
         tree: groups.tree,
         focusedId: groups.focusedId,
@@ -158,7 +178,8 @@ export function useMainLayout(api: AveApi, chatGroups: ChatGroupsForLayout, main
           const usedAt = knownSurfaceUsedAt(tabId);
           return { ...saved, projectRoot: surface.projectRoot, ...(usedAt !== undefined && usedAt >= 0 ? { usedAt } : {}) };
         },
-        sideTabsOf: (paneId) => getSideTabsSink(paneId)?.snapshot() ?? [],
+        panels: () => panelsAndWaiting.panels,
+        pendingSideTabs: panelsAndWaiting.waiting,
         openSurfaceIds: surfaces.surfaces.map((surface) => surface.tabId),
       });
       return snapshot;
@@ -194,14 +215,22 @@ export function useMainLayout(api: AveApi, chatGroups: ChatGroupsForLayout, main
     };
     const offChange = subscribeMainLayoutChange(schedule);
     const offLocations = subscribeWebSurfaceLocations(schedule);
+    const offPanels = subscribeParkedPanels(schedule);
     window.addEventListener("pagehide", flush);
     return () => {
       window.removeEventListener("pagehide", flush);
       if (timer !== null) clearTimeout(timer);
       offChange();
       offLocations();
+      offPanels();
     };
   }, [settled, api]);
+
+  // A pane that closed before showing a conversation gives its waiting restored tabs to the window as top-level surfaces.
+  useEffect(() => {
+    if (!settled) return;
+    handOverClosedPanesSideTabs(leafIds(chatGroups.tree));
+  }, [settled, chatGroups.tree]);
 
   // The window's own layout state changing is a change to save.
   useEffect(() => {

@@ -110,7 +110,7 @@ beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "ave-windows-file-paths-"));
   vi.stubEnv("AVE_HOME", join(root, "profile"));
   manager = new PermissionManager(join(root, "permissions.json"));
-  manager.setMode("default");
+  manager.setMode("strict");
   requests = [];
   filesystem.entries.clear();
   for (const path of ["D:\\", String.raw`D:\Fixture`, PROJECT, String.raw`D:\git`]) entry(path, true);

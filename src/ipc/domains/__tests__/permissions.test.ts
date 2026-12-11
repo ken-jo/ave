@@ -127,7 +127,7 @@ function makeDeps(options: {
   ];
   const permissionManager = {
     getPolicyEpoch: vi.fn(() => "0:0:default"),
-    getMode: vi.fn(() => options.mode ?? "default"),
+    getMode: vi.fn(() => options.mode ?? "strict"),
     hasReviewer: vi.fn(() => options.hasReviewer ?? false),
     setMode: vi.fn(),
     setModePersist: vi.fn(async () => undefined),
@@ -309,7 +309,7 @@ describe("permissions IPC handlers", () => {
     expect(deps.approvalGate.requestAndWait).not.toHaveBeenCalled();
     expect(permissionManager.setModePersist).toHaveBeenCalledWith("auto");
     expect(events).toContainEqual(expect.objectContaining({ event: "permission_mode_changed",
-      fromMode: "default", toMode: "auto", durable: true }));
+      fromMode: "strict", toMode: "auto", durable: true }));
   });
 
   it("broadcasts successful durable mode changes to all app windows", async () => {
@@ -377,9 +377,9 @@ describe("permissions IPC handlers", () => {
     expect(deps.approvalGate.hasRecentRequestedOutputResolution).toHaveBeenCalledWith("output-card");
   });
 
-  it("suggests LLM permission review after repeated default-mode approvals", async () => {
+  it("suggests LLM permission review after repeated Default-mode approvals", async () => {
     const { deps, appWindows } = await setup({
-      mode: "default",
+      mode: "strict",
       hasReviewer: false,
     });
     deps.approvalGate.resolveFromDesktopRendererWithFreshIdentity.mockImplementation((_id, decision) =>
@@ -448,9 +448,9 @@ describe("permissions IPC handlers", () => {
     expect(events.filter(({ event }) => event === "ipc_sender_refused")).toHaveLength(2);
   });
 
-  it("suggests LLM permission review immediately after allow-always in default mode", async () => {
+  it("suggests LLM permission review immediately after allow-always in Default mode", async () => {
     const { deps, appWindows } = await setup({
-      mode: "default",
+      mode: "strict",
       hasReviewer: false,
     });
     deps.approvalGate.resolveFromDesktopRendererWithFreshIdentity.mockResolvedValueOnce(
@@ -471,7 +471,7 @@ describe("permissions IPC handlers", () => {
 
   it("does not suggest review switching when ApprovalGate forces the response to deny", async () => {
     const { deps, appWindows } = await setup({
-      mode: "default",
+      mode: "strict",
       hasReviewer: false,
     });
     deps.approvalGate.resolveFromDesktopRendererWithFreshIdentity.mockReturnValueOnce({

@@ -6,6 +6,7 @@ import type { AveApi } from "../types.js";
 import { getWebSurfaceElement, getWebSurfaceSlot, noteWebSurfaceFavicon, requestWebSurfaceLayout, setWebSurfaceAwake } from "./web-surfaces.js";
 import { guestFaviconSource } from "./favicon-source.js";
 import { isElementShown } from "./browser-observation-preview.js";
+import { noteAgentUsedSurface } from "./active-surface.js";
 
 export interface BrowserTabHost {
   /** The conversation this host's chat view shows, or null. */
@@ -259,8 +260,11 @@ function setControlFailure(failed: boolean): void {
 function setControlState(state: BrowserTabControlState): void {
   if (state.revision <= controlState.revision) return;
   controlState = state;
+  const previous = controlled;
   controlled = new Set(state.tabs.filter((tab) => tab.mode === "agent-active" && tab.rendererTabId !== null)
     .map((tab) => tab.rendererTabId!));
+  // Only the step into an agent action counts as use: every snapshot during it would reorder the list again.
+  for (const tabId of controlled) if (!previous.has(tabId)) noteAgentUsedSurface(tabId);
   controlFailure = false;
   notifyControl();
 }

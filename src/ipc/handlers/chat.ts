@@ -696,6 +696,26 @@ function keptIds(value: unknown, isId: (id: unknown) => id is string): string[] 
   return [...new Set(ids)];
 }
 
+/** A surface's creator as the renderer names it: absent, or a session id with an optional direct parent. Anything else is the
+ * renderer breaking the query's contract, and the query is refused. */
+function surfaceCreator(value: unknown): { creator?: { sessionId: string; directParentSessionId?: string } } {
+  if (value === undefined) return {};
+  if (!value || typeof value !== "object") throw new Error("Invalid sidebar query: a surface creator is not an object");
+  const { sessionId, directParentSessionId } = value as { sessionId?: unknown; directParentSessionId?: unknown };
+  if (!isValidSessionId(sessionId)) throw new Error("Invalid sidebar query: a surface creator names no session");
+  if (directParentSessionId !== undefined && !isValidSessionId(directParentSessionId)) {
+    throw new Error("Invalid sidebar query: a surface creator's parent is not a session");
+  }
+  return { creator: { sessionId, ...(directParentSessionId === undefined ? {} : { directParentSessionId }) } };
+}
+
+/** The conversation whose work panel holds a surface: absent, or a session id. Anything else refuses the query. */
+function surfacePanelOwner(value: unknown): { panelOwner?: string } {
+  if (value === undefined) return {};
+  if (!isValidSessionId(value)) throw new Error("Invalid sidebar query: a surface's panel owner is not a session");
+  return { panelOwner: value };
+}
+
 function sessionSidebarQuery(value: unknown): SessionSidebarQuery | undefined {
   if (value === undefined) return undefined;
   if (!value || typeof value !== "object") throw new Error("Invalid sidebar query");
@@ -724,6 +744,8 @@ function sessionSidebarQuery(value: unknown): SessionSidebarQuery | undefined {
         boundSessionIds: Array.isArray(surface.boundSessionIds)
           ? surface.boundSessionIds.slice(0, SESSION_LIST_MAX_LIMIT).filter(isValidSessionId)
           : [],
+        ...surfaceCreator(surface.creator),
+        ...surfacePanelOwner(surface.panelOwner),
       }];
     }) : [],
     defaultProjectRoot: normalizeProjectString(query.defaultProjectRoot, MAX_PROJECT_ROOT_CHARS),
@@ -776,13 +798,72 @@ function sidebarSessionRows(
     }
     return root;
   };
+  // The list a row is paged in: its project among the open ones, else the default project's.
+  const projectKey = (projectRoot: string | undefined): string => query.projectRoots
+    ? query.projectRoots.find((project) => projectRootEquals(projectRoot, project)) ?? query.defaultProjectRoot ?? ""
+    : projectRoot ?? query.defaultProjectRoot ?? "";
+  // A page or terminal a conversation created is listed under it (owner decision 2026-12-11): under the creator, else the
+  // creator's parent, else the conversation whose panel holds it, when listed in the same project; never under a chain that runs back through its own pane chat.
+  // An archived conversation is listed only when shown, or as context for a conversation the list keeps (running, waiting,
+  // selected or kept, with their parents). Otherwise a surface it created stays a root and stays reachable. Listed, it holds
+  // its surfaces as any conversation does, as the renderer's tree nests them under it.
+  const archivedBranch = (id: string): boolean => {
+    for (let current: string | undefined = id; current !== undefined; current = parentOf.get(current)) {
+      if (byId.get(current)?.archivedAt) return true;
+    }
+    return false;
+  };
+  const keptAsContext = new Set<string>();
+  for (const state of activity) if (state.running || state.attention) keptAsContext.add(state.sessionId);
+  if (query.selectedSessionId) keptAsContext.add(query.selectedSessionId);
+  for (const id of query.keptSessionIds ?? []) keptAsContext.add(id);
+  for (const id of [...keptAsContext]) {
+    for (let parent = parentOf.get(id); parent !== undefined && !keptAsContext.has(parent); parent = parentOf.get(parent)) keptAsContext.add(parent);
+  }
+  const listable = (id: string): boolean => query.showArchived || keptAsContext.has(id) || !archivedBranch(id);
+  const surfaceParent = new Map<string, string>();
+  for (const surface of query.surfaces ?? []) {
+    const creator = surface.creator;
+    // Then the conversation whose work panel holds it (the panel belongs to the conversation, owner decision 2026-12-11).
+    const parent = [creator?.sessionId, creator?.directParentSessionId, surface.panelOwner]
+      .find((id) => id !== undefined && byId.has(id) && listable(id));
+    if (parent !== undefined && projectKey(byId.get(parent)?.projectRoot) === projectKey(surface.projectRoot)) {
+      surfaceParent.set(surface.id, parent);
+    }
+  }
+  const reachesSurface = (sessionId: string, target: string): boolean => {
+    const seen = new Set<string>();
+    for (let current: string | undefined = sessionId; current !== undefined && !seen.has(current);) {
+      seen.add(current);
+      const pane = paneSurfaces.get(current);
+      if (pane === undefined) { current = parentOf.get(current); continue; }
+      if (pane === target || seen.has(`surface:${pane}`)) return pane === target;
+      seen.add(`surface:${pane}`);
+      current = surfaceParent.get(pane);
+    }
+    return false;
+  };
+  for (const [id, parent] of [...surfaceParent]) {
+    if (reachesSurface(parent, id)) surfaceParent.delete(id);
+  }
   const active = new Map(activity.map((state) => [state.sessionId, state]));
   const retained = new Set(activity.filter((state) => state.running || state.attention).map((state) => state.sessionId));
   if (query.selectedSessionId) retained.add(query.selectedSessionId);
   for (const id of query.keptSessionIds ?? []) retained.add(id);
-  for (const id of retained) {
-    const parent = parentOf.get(id);
-    if (parent) retained.add(parent);
+  // A kept surface listed under a conversation keeps that conversation, and a kept conversation's pane surface is kept.
+  const keptSurfaces = new Set(query.keptSurfaceIds ?? []);
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const id of retained) {
+      const parent = parentOf.get(id);
+      if (parent && !retained.has(parent)) { retained.add(parent); grew = true; }
+      const pane = paneSurfaces.get(rootOf(id));
+      if (pane !== undefined && !keptSurfaces.has(pane)) { keptSurfaces.add(pane); grew = true; }
+    }
+    for (const id of keptSurfaces) {
+      const parent = surfaceParent.get(id);
+      if (parent !== undefined && !retained.has(parent)) { retained.add(parent); grew = true; }
+    }
   }
   const retainedRoots = new Set([...retained].map(rootOf));
   const isArchiveVisible = (id: string): boolean => {
@@ -792,21 +873,19 @@ function sidebarSessionRows(
     }
     return true;
   };
-  const retainedSurfaces = new Set([...[...retainedRoots].map((id) => paneSurfaces.get(id)), ...query.keptSurfaceIds ?? []]);
+  const retainedSurfaces = keptSurfaces;
   const pinned = new Set(query.pinnedSessionIds);
   const roots = [
     ...rows.filter((row) => !parentOf.has(row.id) && !paneSurfaces.has(row.id) && isArchiveVisible(row.id))
       .map((row) => ({ ...row, surface: false, pinned: pinned.has(row.id) })),
-    ...(query.surfaces ?? []).map((surface) => ({ ...surface, surface: true, pinned: false })),
+    ...(query.surfaces ?? []).filter((surface) => !surfaceParent.has(surface.id)).map((surface) => ({ ...surface, surface: true, pinned: false })),
   ].sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.modifiedAt.localeCompare(a.modifiedAt) || Number(a.surface) - Number(b.surface) || b.id.localeCompare(a.id));
   const visible = new Set<string>();
   const visibleSurfaceIds: string[] = [];
   const counts = new Map<string, number>();
   const hiddenRoots: Record<string, number> = Object.create(null);
   for (const root of roots) {
-    const key = query.projectRoots
-      ? query.projectRoots.find((project) => projectRootEquals(root.projectRoot, project)) ?? query.defaultProjectRoot ?? ""
-      : root.projectRoot ?? query.defaultProjectRoot ?? "";
+    const key = projectKey(root.projectRoot);
     // Pinned conversations have their own section above the recent ones, so they are always shown and take no place in the page.
     if (root.pinned) {
       visible.add(root.id);
@@ -822,9 +901,19 @@ function sidebarSessionRows(
     }
     else hiddenRoots[key] = (hiddenRoots[key] ?? 0) + 1;
   }
+  // A listed surface is shown with the conversation it sits under, and a pane chat with its surface: settle both together.
+  const sessionShown = (id: string) => visible.has(rootOf(id)) || visibleSurfaceIds.includes(paneSurfaces.get(rootOf(id)) ?? "");
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const [id, parent] of surfaceParent) {
+      if (visibleSurfaceIds.includes(id) || !isArchiveVisible(parent) || !sessionShown(parent)) continue;
+      visibleSurfaceIds.push(id);
+      grew = true;
+    }
+  }
   const parents = deps.getSubAgentRunner?.()?.listSubAgentSessionParents() ?? [];
   return {
-    rows: rows.filter((row) => isArchiveVisible(row.id) && (visible.has(rootOf(row.id)) || visibleSurfaceIds.includes(paneSurfaces.get(rootOf(row.id)) ?? ""))).map((row) => ({
+    rows: rows.filter((row) => isArchiveVisible(row.id) && sessionShown(row.id)).map((row) => ({
       ...row,
       context: !query.showArchived && Boolean(row.archivedAt),
       running: active.get(row.id)?.running ?? false,

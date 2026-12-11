@@ -1584,7 +1584,7 @@ function adapterFixture(options: {
   const tab = registry.listTabs(1).map((entry) => registry.liveTab(entry.tabId)!).find((entry) => entry.guest === (guest as never))!;
   if (options.agent) {
     tab.opener = "agent";
-    tab.owner = { sessionId: "conversation" };
+    tab.owner = { sessionId: "c1000000-0000-4000-8000-000000000001" };
     tab.agentOrigin = browserOrigin(url);
   }
   const actions = createBrowserPageActions(registry, browserOrigin, () => (options.hostKnown === false ? null : HOST_CONTENT), {
@@ -1602,10 +1602,10 @@ function adapterFixture(options: {
   });
   const tool = (name: string) => tools.find((candidate) => candidate.name === name)!;
   const approve = async (name: string) => {
-    const scope = await tool(name).approvalMemoryScope!({ tabId: tab.handle }, { cwd: tmpdir(), sessionId: "conversation" });
+    const scope = await tool(name).approvalMemoryScope!({ tabId: tab.handle }, { cwd: tmpdir(), sessionId: "c1000000-0000-4000-8000-000000000001" });
     if (scope?.kind !== "browser-origin" || scope.documentId === undefined) throw new Error("Missing page approval");
     return {
-      tab, signal: tab.actions.signal, leaseId: tab.lease?.id ?? registry.acquireControl(tab, { sessionId: "conversation" }).id,
+      tab, signal: tab.actions.signal, leaseId: tab.lease?.id ?? registry.acquireControl(tab, { sessionId: "c1000000-0000-4000-8000-000000000001" }).id,
       approval: { tabId: tab.handle, origin: scope.origin, documentId: scope.documentId, controlGeneration: scope.controlGeneration },
     } as unknown as Parameters<typeof actions.pressKey>[0];
   };
@@ -2040,7 +2040,7 @@ it.each(["same-origin", "cross-origin", "reload", "takeover"] as const)("stops a
     return { searchId: `search-${searches}`, resultCount: searches > 1 ? 1 : 0 };
   });
   const result = await tool("browser_wait").execute({ tabId: tab.handle, text: "Private result", timeMs: 1000 }, {
-    cwd: tmpdir(), extraAllowedDirectories: [], metadata: { sessionId: "conversation", approvalMemoryScope: {
+    cwd: tmpdir(), extraAllowedDirectories: [], metadata: { sessionId: "c1000000-0000-4000-8000-000000000001", approvalMemoryScope: {
       kind: "browser-origin", ...live.approval, tabOpener: "user",
     } },
   });
@@ -2069,7 +2069,7 @@ it.each(["https://a.example/next", "https://b.example/next"])("reports navigatio
   registry.releaseControl(tab.handle, tab.lease!.id);
   const result = await tool("browser_click").execute({ tabId: tab.handle, ref }, {
     cwd: tmpdir(), extraAllowedDirectories: [],
-    metadata: { sessionId: "conversation", approvalMemoryScope: {
+    metadata: { sessionId: "c1000000-0000-4000-8000-000000000001", approvalMemoryScope: {
       kind: "browser-origin", ...live.approval, tabOpener: "agent",
     } },
   });
@@ -2093,7 +2093,7 @@ it("keeps a removed element's instruction-bearing page name inside the browser r
   registry.releaseControl(tab.handle, leaseId);
   const result = await tool("browser_click").execute({ tabId: tab.handle, ref }, {
     cwd: tmpdir(), extraAllowedDirectories: [],
-    metadata: { sessionId: "conversation", approvalMemoryScope: { kind: "browser-origin", ...live.approval, tabOpener: "agent" } },
+    metadata: { sessionId: "c1000000-0000-4000-8000-000000000001", approvalMemoryScope: { kind: "browser-origin", ...live.approval, tabOpener: "agent" } },
   });
   expect(result.isError).toBe(true);
   const opening = '<browser-content trust="untrusted-web-data">';
@@ -2218,7 +2218,7 @@ it("reports the page a clicked link commits after the click is acknowledged", as
   registry.releaseControl(tab.handle, tab.lease!.id);
   const result = await tool("browser_click").execute({ tabId: tab.handle, ref }, {
     cwd: tmpdir(), extraAllowedDirectories: [],
-    metadata: { sessionId: "conversation", approvalMemoryScope: { kind: "browser-origin", ...live.approval, tabOpener: "user" } },
+    metadata: { sessionId: "c1000000-0000-4000-8000-000000000001", approvalMemoryScope: { kind: "browser-origin", ...live.approval, tabOpener: "user" } },
   });
   expect(result.isError).toBe(false);
   expect(JSON.parse(result.output.split("\n")[2]!)).toMatchObject({ url: "https://a.example/next" });
@@ -2366,7 +2366,7 @@ describe("one press at a time in a window", () => {
     vi.spyOn(router, "dispatch").mockResolvedValue(undefined);
     await expect(onFakeClock(() => a.click())).rejects.toMatchObject({ code: "input-not-delivered", message: expect.stringContaining("did not report") });
     const result = await onFakeClock(() => a.tool("browser_click").execute({ tabId: a.tab.handle, ref: "e1" }, {
-      cwd: tmpdir(), extraAllowedDirectories: [], metadata: { sessionId: "conversation" },
+      cwd: tmpdir(), extraAllowedDirectories: [], metadata: { sessionId: "c1000000-0000-4000-8000-000000000001" },
     }));
     expect(result.isError).toBe(true);
   });
@@ -2575,7 +2575,7 @@ describe("file-input effect guard", () => {
         ? { root: { nodeName: "#document", children: [{ nodeName: "INPUT", backendNodeId: 11 }] } }
         : send(method, params));
       const options = {
-        windowId: 1, sessionId: "conversation", tabId: "tab-1", origin: "https://a.example:443",
+        windowId: 1, sessionId: "c1000000-0000-4000-8000-000000000001", tabId: "tab-1", origin: "https://a.example:443",
         documentId: 1, controlGeneration: 1, ref: "e1", signal: new AbortController().signal,
         pickFiles: async () => originals,
       };
@@ -2628,7 +2628,7 @@ describe("file-input effect guard", () => {
         return send(method, params);
       });
       await expect(upload(target(cdp), "e1", {
-        windowId: 1, sessionId: "conversation", tabId: "tab-1", origin: "https://a.example:443",
+        windowId: 1, sessionId: "c1000000-0000-4000-8000-000000000001", tabId: "tab-1", origin: "https://a.example:443",
         documentId: 1, controlGeneration: 1, ref: "e1", signal: new AbortController().signal,
         pickFiles: async () => { picked = true; return [original]; },
       }, refs)).rejects.toMatchObject({ code: "upload-refused", message: expect.stringContaining("within the upload limits"), cause: { code: "upload-cleanup-failed" } });
@@ -2648,7 +2648,7 @@ describe("file-input effect guard", () => {
     const refs = new BrowserRefTable();
     await snapshot(target(cdp), {}, refs);
     const picker = vi.fn(async () => null);
-    await expect(upload(target(cdp), "e1", { windowId: 1, sessionId: "conversation", tabId: "tab-1", origin: "https://a.example:443", documentId: 1, controlGeneration: 1, ref: "e1", signal: new AbortController().signal, pickFiles: picker }, refs)).rejects.toMatchObject({ code: "not-file-input" });
+    await expect(upload(target(cdp), "e1", { windowId: 1, sessionId: "c1000000-0000-4000-8000-000000000001", tabId: "tab-1", origin: "https://a.example:443", documentId: 1, controlGeneration: 1, ref: "e1", signal: new AbortController().signal, pickFiles: picker }, refs)).rejects.toMatchObject({ code: "not-file-input" });
     expect(picker).not.toHaveBeenCalled();
   });
 
@@ -2691,7 +2691,7 @@ describe("approved navigation lifetime", () => {
   async function fixture() {
     const value = adapterFixture();
     await value.actions.prepare({ tab: value.tab, signal: new AbortController().signal } as Parameters<typeof value.actions.prepare>[0]);
-    const lease = value.registry.acquireControl(value.tab, { sessionId: "conversation" });
+    const lease = value.registry.acquireControl(value.tab, { sessionId: "c1000000-0000-4000-8000-000000000001" });
     const caller = new AbortController();
     const live = {
       tab: value.tab, signal: AbortSignal.any([value.tab.actions.signal, caller.signal]), callerSignal: caller.signal, leaseId: lease.id,

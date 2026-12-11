@@ -42,7 +42,8 @@ import type { FileWorkspaceReveal } from "./preview/workspace-changes.js";
 import { useAgentDocumentPanel } from "./preview/use-agent-document-panel.js";
 import { browserTabOwners, tabVisibleTo, useWorkspaceTabs } from "./preview/workspace-tabs.js";
 import { isMovableTabKind, registerSideTabsSink, useSurfaceMoves, type MovableTabKind } from "./preview/surface-moves.js";
-import { emitMainLayoutChange, takeRestoredSideTabs, terminalCwd } from "./preview/main-layout-restore.js";
+import { emitMainLayoutChange, terminalCwd } from "./preview/main-layout-restore.js";
+import { useConversationPanel } from "./preview/use-conversation-panel.js";
 import { forgetActiveSurface } from "./preview/active-surface.js";
 import { savedSurfaceOf } from "./preview/main-layout-snapshot.js";
 import { webSurfaceLocation } from "./preview/web-surfaces.js";
@@ -286,6 +287,7 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, acceptsPend
   const savedTabsRef = useRef({ tabs: workspaceTabs.tabs, browserUrlByTab: workspaceTabs.browserUrlByTab, activeTabId: workspaceTabs.activeTabId, currentSessionId, visibleBrowserOwners });
   savedTabsRef.current = { tabs: workspaceTabs.tabs, browserUrlByTab: workspaceTabs.browserUrlByTab, activeTabId: workspaceTabs.activeTabId, currentSessionId, visibleBrowserOwners };
   const sidePanelVisibleRef = useRef(false);
+  const panelOwnerRef = useRef<() => string | null>(() => null);
   // A tab that moved away and left the panel empty takes the panel with it: an open panel with no tabs is the workspace
   // launcher, which nobody asked for here and which floats over the conversation once the move narrows it.
   const releasedTabRef = useRef(false);
@@ -294,9 +296,16 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, acceptsPend
     releasedTabRef.current = false;
     if (workspaceTabs.tabs.length === 0) openSidePanelRef.current(false);
   }, [workspaceTabs.tabs]);
+  // This pane's terminals and pages as a saved layout records them: the panel of the conversation it shows.
+  const panelTabsRef = useRef(() => savedTabsRef.current.tabs.filter((tab) => isMovableTabKind(tab.kind)).map((tab) => savedSurfaceOf(
+    { tabId: tab.id, kind: tab.kind as MovableTabKind, ordinal: tab.ordinal },
+    tab.kind === "terminal" ? terminalCwd(tab.id) : null,
+    tab.kind === "browser" ? webSurfaceLocation(tab.id) ?? savedTabsRef.current.browserUrlByTab[tab.id] ?? null : null,
+  )));
   useEffect(() => {
     if (chatGroupId === undefined) return undefined;
     const unregister = registerSideTabsSink(chatGroupId, {
+      owner: () => panelOwnerRef.current(),
       adopt: adoptTab,
       // Whether the move emptied the panel is decided once the tab list commits (below), not from this render's list:
       // a tab adopted in the same batch keeps the panel open.
@@ -312,14 +321,7 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, acceptsPend
         openSidePanelRef.current(true);
         return true;
       },
-      snapshot: () => {
-        const { tabs, browserUrlByTab } = savedTabsRef.current;
-        return tabs.filter((tab) => isMovableTabKind(tab.kind)).map((tab) => savedSurfaceOf(
-          { tabId: tab.id, kind: tab.kind as MovableTabKind, ordinal: tab.ordinal },
-          tab.kind === "terminal" ? terminalCwd(tab.id) : null,
-          tab.kind === "browser" ? webSurfaceLocation(tab.id) ?? browserUrlByTab[tab.id] ?? null : null,
-        ));
-      },
+      snapshot: () => panelTabsRef.current(),
       visibleTabId: () => {
         if (!sidePanelVisibleRef.current) return null;
         // The panel shows only this chat's tabs (ChatSidePanel's own rule), so another chat's active agent page is not visible here.
@@ -328,7 +330,6 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, acceptsPend
         return (tabs.find((tab) => tab.id === activeTabId) ?? tabs[0])?.id ?? null;
       },
     });
-    for (const tab of takeRestoredSideTabs(chatGroupId)) adoptTab({ id: tab.tabId, kind: tab.kind, ordinal: tab.ordinal }, tab.url);
     return () => {
       unregister();
       // Clear the side-chat target when its group leaves.
@@ -558,6 +559,23 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, acceptsPend
     if (tabs.some((tab) => !tabVisibleTo(tab, currentSessionId, visibleBrowserOwners))
       && !tabs.some((tab) => tab.kind !== "subagent" && tabVisibleTo(tab, currentSessionId, visibleBrowserOwners))) setOpen(false);
   }, [currentSessionId, visibleBrowserOwners]);
+
+  // The work panel belongs to the conversation (owner decision 2026-12-11): it leaves and returns with it. Declared after the
+  // effect above so a panel the conversation brings back stays open.
+  const panelOwner = useConversationPanel({
+    sessionId: currentSessionId,
+    chatGroupId,
+    store: workspaceTabs,
+    contents: () => {
+      const { tabs, activeTabId } = savedTabsRef.current;
+      const panelTabs = panelTabsRef.current();
+      const records = tabs.filter((tab) => isMovableTabKind(tab.kind));
+      return { tabs: panelTabs, records, activeTabId: panelTabs.some((tab) => tab.tabId === activeTabId) ? activeTabId : null, otherTabCount: tabs.filter((tab) => !isMovableTabKind(tab.kind)).length };
+    },
+    panelOpen: sidePanelOpen,
+    setPanelOpen: onSidePanelOpenChange,
+  });
+  panelOwnerRef.current = panelOwner;
 
   // Register live sub-agent activity without opening the panel.
   useEffect(() => {

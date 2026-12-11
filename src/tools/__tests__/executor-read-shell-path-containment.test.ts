@@ -37,7 +37,7 @@ function makeCommandBearingPluginTool(spy: { ran: boolean }): Tool {
 
 async function runPluginCommand(
   input: Record<string, unknown>,
-  mode: "default" | "allow" = "default",
+  mode: "strict" | "allow" = "strict",
 ): Promise<{ isError: boolean; content: string; ran: boolean }> {
   const dir = mkdtempSync(join(tmpdir(), "ave-read-containment-"));
   try {

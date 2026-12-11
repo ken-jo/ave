@@ -41,6 +41,14 @@ afterEach(() => { vi.unstubAllGlobals(); });
 
 // Owner 2026-10-25 (unified approval card): the same row on an exact tool approval and on a folder-access card, each mapped onto its own store.
 describe("exact tool approval: the shared decision row", () => {
+  // Owner decision 2026-12-11: a web_fetch conversation allow by origin also lets the agent browser open that site.
+  it("says a web_fetch conversation allow covers opening and fetching the site", () => {
+    renderCard(exactRequest({ toolName: "web_fetch", toolCategory: "network", args: { url: "https://a.example/x" },
+      approvalMemory: { kind: "key", key: "web_fetch:origin", scope: { kind: "origin", origin: "https://a.example:443" } } }));
+    openDecisionMenu("allow-session");
+    expect(screen.getByTestId("approval-choice-allow-session")).toHaveTextContent(t("toolApprovalDialog.siteAllow"));
+  });
+
   it("offers session, project and everywhere, and draws no rule editor", () => {
     renderCard(exactRequest());
     expect(screen.getByTestId("approval-decision-bar")).toHaveAttribute("data-approval-variant", "exact");
@@ -127,6 +135,9 @@ describe("folder-access card: the shared decision row", () => {
       expect(screen.getByTestId(`approval-choice-${choice}`)).toHaveAttribute("data-disabled");
       expect(screen.getByTestId(`approval-choice-${choice}-reason`)).toHaveTextContent(t("toolApprovalDialog.pathGrantOnlyFolder"));
     }
+    // The menu names the conversation the way its own "allow for this conversation" choice does.
+    expect(screen.getByTestId("approval-choice-allow-project-reason")).toHaveTextContent("이번 대화 동안");
+    expect(screen.getByTestId("approval-choice-allow-project-reason")).not.toHaveTextContent("세션");
     fireEvent.keyDown(screen.getByTestId("approval-choice-allow-everywhere"), { key: "Enter" });
     expect(screen.getByTestId("approval-rule-pattern")).toHaveTextContent("/Users/me/project");
     fireEvent.click(middle);
@@ -228,7 +239,7 @@ describe("Git Bash card: allow for this conversation", () => {
 
   it("saves the conversation allow and answers once", async () => {
     const { onDecide, record } = renderCard(gitBashRequest());
-    expect(screen.getByTestId(TEST_IDS.allowSessionButton)).toHaveTextContent(t("toolApprovalDialog.decisionAllowConversation"));
+    expect(screen.getByTestId(TEST_IDS.allowSessionButton)).toHaveTextContent(t("toolApprovalDialog.decisionAllowSession"));
     fireEvent.click(screen.getByTestId(TEST_IDS.allowSessionButton));
     expect(record).toHaveBeenCalledWith(expect.objectContaining({ requestId: "git-bash-1", decision: "allow", scope: "session",
       rule: { action: "allow", scope: "session" } }));

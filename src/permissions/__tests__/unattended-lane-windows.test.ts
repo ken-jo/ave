@@ -15,7 +15,7 @@ vi.mock("../../shared/shell-filesystem-path.js", async original => ({
 }));
 
 const request: PermissionDecisionRequest = {
-  mode: "default", headless: true, tool: { name: "write_file", kind: "file-write", source: "builtin" },
+  mode: "strict", headless: true, tool: { name: "write_file", kind: "file-write", source: "builtin" },
   unattendedEffect: "safe", fileWrite: { insideProject: true, checkpointAvailable: true },
   unattended: {
     runKey: "run", stageId: "stage", workspaceRoot, isolation: { proven: true },

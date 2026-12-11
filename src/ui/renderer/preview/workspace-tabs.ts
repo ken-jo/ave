@@ -45,6 +45,9 @@ export interface WorkspaceTab {
 }
 
 /** Whether a chat's panel lists this tab: another chat's agent tab stays mounted but unlisted. */
+/** A tab moving into a store: its id, kind and number, and, for a record that left a store in this window, the rest of it. */
+export type AdoptedTab = Pick<WorkspaceTab, "id" | "kind" | "ordinal"> & Partial<Pick<WorkspaceTab, "mode" | "content" | "agentRequestId" | "agentSessionId">>;
+
 export function tabVisibleTo(tab: WorkspaceTab, sessionId: string | null | undefined, owners?: ReadonlySet<string>): boolean {
   return tab.agentSessionId === undefined || tab.agentSessionId === sessionId || owners?.has(tab.agentSessionId) === true;
 }
@@ -92,8 +95,9 @@ export interface WorkspaceTabsStore {
    * id wherever it lands. */
   releaseTab: (id: string) => WorkspaceTab | undefined;
   /** Take in a tab that moved here (from the main area), as a pinned container tab with its id and number unchanged, and make
-   * it the active one. A browser tab's page keeps its address through `url`. */
-  adoptTab: (tab: Pick<WorkspaceTab, "id" | "kind" | "ordinal">, url: string | null) => void;
+   * it the active one. A browser tab's page keeps its address through `url`. A whole record (a conversation's panel coming
+   * back, `conversation-panels.ts`) keeps its mode, content and agent facts. */
+  adoptTab: (tab: AdoptedTab, url: string | null) => void;
   /** Whether this store holds `id` now (read from the latest state, not a render). */
   hasTab: (id: string) => boolean;
   /** Open a NEW pinned browser tab for the agent (`browser_tab_new`) and activate it. Never reuses a tab showing the same
@@ -206,9 +210,25 @@ export function useWorkspaceTabs(): WorkspaceTabsStore {
   // (closed, pruned, replaced by other content) lets its guest go.
   const [liveSource] = useState(() => Symbol("workspace-tabs"));
   const liveBrowserKey = state.tabs.filter((tab) => tab.kind === "browser").map((tab) => tab.id).join("\n");
+  // Pages adopted since the last commit. Another source (a parked panel) lets go of them as it hands them over, so this store
+  // lists them at once rather than after its commit: the web-surface layer must never see them in no source.
+  const adoptedPagesRef = useRef(new Map<string, { tab: WorkspaceTab; adoption: number }>());
+  // Counts adoptions. A render reads it as it starts: every adoption counted by then has its state update in that render, so
+  // the commit after it settles that page, held or already let go (closed, pruned, replaced) in the same tick.
+  const adoptionsRef = useRef(0);
+  const adoptionsSeen = adoptionsRef.current;
+  // Publish what this store holds now: its committed pages, plus those adopted since and not let go. Called as a page comes or
+  // goes between commits, since a commit that ends with the same pages it started with publishes nothing.
+  const publishHeldPages = useCallback((without?: string) => {
+    const held = stateRef.current.tabs.filter((tab) => tab.kind === "browser" && tab.id !== without).map((tab) => tab.id);
+    publishLiveWebTabs(liveSource, new Set([...held, ...adoptedPagesRef.current.keys()]));
+  }, [liveSource]);
   useEffect(() => {
-    publishLiveWebTabs(liveSource, new Set(liveBrowserKey ? liveBrowserKey.split("\n") : []));
-  }, [liveSource, liveBrowserKey]);
+    // Pages adopted before this render are settled by this commit: held if it shows them, gone if something removed them in the
+    // same tick. One adopted after the render started still waits for the next commit.
+    for (const [id, { adoption }] of adoptedPagesRef.current) if (adoption <= adoptionsSeen) adoptedPagesRef.current.delete(id);
+    publishLiveWebTabs(liveSource, new Set([...(liveBrowserKey ? liveBrowserKey.split("\n") : []), ...adoptedPagesRef.current.keys()]));
+  }, [liveSource, liveBrowserKey, adoptionsSeen]);
   useEffect(() => () => withdrawLiveWebTabs(liveSource), [liveSource]);
 
   const setActiveTabId = useCallback((id: string) => {
@@ -379,30 +399,49 @@ export function useWorkspaceTabs(): WorkspaceTabsStore {
   }, []);
 
   const releaseTab = useCallback((id: string) => {
-    const tab = stateRef.current.tabs.find((each) => each.id === id);
+    // A page adopted since the last commit is in no committed list yet, and is released all the same.
+    const adopted = adoptedPagesRef.current.get(id)?.tab;
+    const tab = stateRef.current.tabs.find((each) => each.id === id) ?? adopted;
     if (!tab) return undefined;
     releasedTabIdsRef.current.add(id);
     setState((prev) => withTabClosed(prev, id));
+    // The page leaves this store now: whoever takes it lists it at once, and if nobody does its guest goes.
+    if (tab.kind === "browser") {
+      adoptedPagesRef.current.delete(id);
+      publishHeldPages(id);
+    }
     return tab;
-  }, []);
+  }, [publishHeldPages]);
 
   const hasTab = useCallback((id: string) => stateRef.current.tabs.some((tab) => tab.id === id), []);
 
-  const adoptTab = useCallback((incoming: Pick<WorkspaceTab, "id" | "kind" | "ordinal">, url: string | null) => {
+  const adoptTab = useCallback((incoming: AdoptedTab, url: string | null) => {
     releasedTabIdsRef.current.delete(incoming.id);
+    if (incoming.kind === "browser") {
+      adoptionsRef.current += 1;
+      adoptedPagesRef.current.set(incoming.id, {
+        tab: { id: incoming.id, kind: incoming.kind, ordinal: incoming.ordinal, mode: incoming.mode ?? "pinned", content: incoming.content ?? null },
+        adoption: adoptionsRef.current,
+      });
+      publishHeldPages();
+    }
     // A tab that keeps its number here must not see a later tab of its kind take it again.
     if (incoming.kind !== "terminal" && nextOrdinalRef.current[incoming.kind] <= incoming.ordinal) nextOrdinalRef.current[incoming.kind] = incoming.ordinal + 1;
     setState((prev) => {
       if (prev.tabs.some((tab) => tab.id === incoming.id)) return { ...prev, activeTabId: incoming.id };
       const ordinal = incoming.kind === "terminal" ? terminalOrdinal(incoming.id, incoming.ordinal) : incoming.ordinal;
-      const tab: WorkspaceTab = { id: incoming.id, kind: incoming.kind, ordinal, mode: "pinned", content: null };
+      const tab: WorkspaceTab = {
+        id: incoming.id, kind: incoming.kind, ordinal, mode: incoming.mode ?? "pinned", content: incoming.content ?? null,
+        ...(incoming.agentRequestId === undefined ? {} : { agentRequestId: incoming.agentRequestId }),
+        ...(incoming.agentSessionId === undefined ? {} : { agentSessionId: incoming.agentSessionId }),
+      };
       return {
         tabs: [...prev.tabs, tab],
         activeTabId: tab.id,
         browserUrlByTab: url ? { ...prev.browserUrlByTab, [tab.id]: url } : prev.browserUrlByTab,
       };
     });
-  }, []);
+  }, [publishHeldPages]);
 
   return useMemo(
     () => ({

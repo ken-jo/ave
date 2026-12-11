@@ -48,7 +48,7 @@ describe.each(["bash", "powershell"] as const)("conservative launcher argument e
     const context = { ruleSubject: { kind: "shell" as const, dialect, command, cwd }, shellExecution: { runsSandboxed: false } };
     expect(manager.checkDetailed(dialect, "builtin", "shell", null, context)).toMatchObject({ decision: "allow", reasonCode: "allow-mode" });
     expect(manager.checkDetailed(dialect, "builtin", "shell", null, { ...context, headless: true })).toMatchObject({ decision: "allow", reasonCode: "allow-mode" });
-    manager.setMode("default");
+    manager.setMode("strict");
     expect(manager.checkDetailed(dialect, "builtin", "shell", null, context)).toMatchObject({ decision: "ask", reasonCode: "shell-approval" });
     expect(manager.checkDetailed(dialect, "builtin", "shell", null, { ...context, headless: true })).toMatchObject({ decision: "deny", reasonCode: "no-approver" });
     manager.setMode("allow");

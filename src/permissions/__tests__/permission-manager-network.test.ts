@@ -24,7 +24,7 @@ let manager: PermissionManager;
 beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), "network-permission-"));
   manager = new PermissionManager(join(directory, "permissions.json"));
-  manager.setMode("default");
+  manager.setMode("strict");
 });
 afterEach(async () => { await resources.cleanup(); await cleanupTmpDir(directory); });
 
@@ -36,7 +36,7 @@ describe("actual network connection pipeline", () => {
     expect(manager.resolveRememberedPermission(result.permission, "Registry grant").decision).toBe("deny");
   });
 
-  it.each(["strict", "default", "auto", "allow"] as const)("retains earlier network grants before an exfiltration guardrail in %s", async mode => {
+  it.each(["strict", "auto", "allow"] as const)("retains earlier network grants before an exfiltration guardrail in %s", async mode => {
     manager.setMode(mode);
     manager.setRules([{ pattern: "Network(api.example.com:443)", action: "allow" }]);
     const context = { exfiltration: { reason: "Credential upload" } };
@@ -141,7 +141,7 @@ describe("user rules at the resolved connection", () => {
   };
   const booted = async () => {
     const fresh = new PermissionManager(userFile());
-    fresh.setMode("default");
+    fresh.setMode("strict");
     await fresh.loadRulesFromFile();
     return fresh;
   };
@@ -189,7 +189,7 @@ describe("user rules at the resolved connection", () => {
       evaluateAveHomeTrustAtBoot(home);
       expect(readAveHomeInputSync(file)).toMatchObject({ status: "untrusted", reason: "changed" });
       const running = new PermissionManager(userRules);
-      running.setMode("default");
+      running.setMode("strict");
       await running.loadRulesFromFile();
       const at = (destination: typeof DESTINATION | typeof OTHER) => kind === "user" ? destination
         : { ...destination, ruleScopes: ["user", "project"] } as unknown as typeof DESTINATION;
@@ -232,7 +232,7 @@ describe("a user-rules reload keeps restrictions that live only in memory", () =
   const booted = async () => {
     await manager.addRulePersist({ pattern: "Network(api.example.com:443)", action: "allow" }, { kind: "user" });
     const running = new PermissionManager(userFile());
-    running.setMode("default");
+    running.setMode("strict");
     await running.loadRulesFromFile();
     return running;
   };

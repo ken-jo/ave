@@ -96,7 +96,7 @@ describe("cached primary conversation adoption", () => {
     });
     registry.register(makeWriteProbeTool(write));
     const manager = new PermissionManager(join(root, "permissions.json"));
-    manager.setMode("default");
+    manager.setMode("strict");
 
     const gate = new ApprovalGate(approvalSurfaceRegistry.resolve, undefined, undefined);
     const memory = new MemoryManager({ aveDir: join(root, "memory") });

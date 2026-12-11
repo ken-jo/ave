@@ -45,8 +45,11 @@ export function decodeSurfaceDrag(raw: string): SurfaceDragPayload | null {
   return null;
 }
 
-/** A group's side-panel tab store, as the main area reaches it. */
+/** A group's side-panel tab store, as the main area reaches it. It holds the panel of the conversation its pane shows
+ * (`conversation-panels.ts`). */
 export interface SideTabsSink {
+  /** The conversation whose panel this store holds now; null before the pane shows one. */
+  owner: () => string | null;
   adopt: (tab: Pick<WorkspaceTab, "id" | "kind" | "ordinal">, url: string | null) => void;
   release: (tabId: string) => WorkspaceTab | undefined;
   /** Open the group's side panel so an adopted tab is seen. */

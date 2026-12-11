@@ -41,7 +41,7 @@ async function subject() {
   const historyFile = join(storageRoot, "recently-denied.json");
   const history = makeRecentlyDeniedStore(historyFile);
   const manager = new PermissionManager(join(storageRoot, "permissions.json"));
-  manager.setMode("default");
+  manager.setMode("strict");
   const classify = vi.fn(async () => ({ level: "low" as const, reason: "bounded operation" }));
   setReviewerForTest(manager, { classifier: { classify }, cache: resources.makeVerdictCache(join(storageRoot, "cache.jsonl")), recentlyDenied: history });
 

@@ -240,10 +240,10 @@ it("routes the sealed edit-subject check through the unattended lane", async () 
 });
 
 it.each([
-  { path: "report.txt", mode: "default", granted: false, denial: "no-approver" },
-  { path: "report.txt", mode: "strict", granted: true, denial: undefined },
   { path: "report.txt", mode: "strict", granted: false, denial: "no-approver" },
-  { path: "draft.txt", mode: "default", granted: true, denial: "outside-envelope" },
+  { path: "report.txt", mode: "strict", granted: true, denial: undefined },
+  { path: "report.txt", mode: "auto", granted: false, denial: "no-approver" },
+  { path: "draft.txt", mode: "strict", granted: true, denial: "outside-envelope" },
 ] as const)("reports only terminal denials for a proven stage edit of $path ($mode, granted=$granted)", async ({ path, mode, granted, denial }) => {
   vi.stubEnv("AVE_HOME", join(directory, "state"));
   const manager = new PermissionManager(join(directory, "permissions.json"));

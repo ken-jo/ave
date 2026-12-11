@@ -11,8 +11,10 @@ import { withFileLock } from "../lib/with-file-lock.js";
 import { createLogger } from "../lib/logger.js";
 import { t } from "../i18n/index.js";
 import {
-  currentMxcRuntimeHost, requireMxcContainerStartRoot, type MxcRuntimeHost,
+  currentMxcRuntimeHost, holdsMxcBackgroundShellStaging, mxcInstanceRootsOf, mxcRuntimeRootsArea, requireMxcContainerStartRoot,
+  type MxcRuntimeHost,
 } from "./mxc-runtime-root.js";
+import { removeExitedInstanceRoots as removeExitedInstanceRootsUnder } from "./runtime-instance-root.js";
 import { atOrUnder, type PosixFilesystemGrants, type PosixPolicyLookups } from "./mxc-posix.js";
 import { setWatchedPlaceholderOccupant } from "./windows-watched-rows.js";
 
@@ -157,9 +159,19 @@ function sweepDeadRuns(registry: PlaceholderRegistry, host: MxcRuntimeHost): boo
   return changed;
 }
 
+/**
+ * The journal and the holder markers are coordination every Ave process of the account shares, not one process's
+ * state: they live in the shared parent of the per-process runtime roots (where the single root kept them before), so
+ * runs of different instances see each other's placeholders, and a process that exited leaves its runs and holders to
+ * the next start-up's sweep, before any exited process's root is removed.
+ */
+function sharedStateFolder(host: MxcRuntimeHost): string {
+  return mxcRuntimeRootsArea(requireMxcContainerStartRoot(host), "linux");
+}
+
 function registryPath(host: MxcRuntimeHost): string {
   if (host.platform !== "linux") throw new Error("Container placeholders require Linux");
-  return posix.join(requireMxcContainerStartRoot(host), "shell-placeholders.json");
+  return posix.join(sharedStateFolder(host), "shell-placeholders.json");
 }
 
 /** How the boot stop reads and stops a recorded holder: `/proc/<pid>/exe` and a group KILL by default. */
@@ -192,7 +204,7 @@ const HolderMarker = z.object({
 
 function holderMarkerFolder(host: MxcRuntimeHost): string {
   if (host.platform !== "linux") throw new Error("Container holder markers require Linux");
-  return posix.join(requireMxcContainerStartRoot(host), "holder-markers");
+  return posix.join(sharedStateFolder(host), "holder-markers");
 }
 
 /**
@@ -201,11 +213,12 @@ function holderMarkerFolder(host: MxcRuntimeHost): string {
  * check is a different process now and is left alone. The marker goes either way, except for one that outlives the
  * KILL: it stays for the next start.
  */
-async function stopOrphanHolders(host: MxcRuntimeHost, ops: MxcLinuxOrphanHolderOps): Promise<void> {
+async function stopOrphanHolders(host: MxcRuntimeHost, ops: MxcLinuxOrphanHolderOps): Promise<boolean> {
   const folder = holderMarkerFolder(host);
   let names: string[];
+  let survivor = false;
   try { names = readdirSync(folder); } catch (error) {
-    if (isMissingPathError(error)) return;
+    if (isMissingPathError(error)) return false;
     throw error;
   }
   for (const name of names) {
@@ -226,11 +239,13 @@ async function stopOrphanHolders(host: MxcRuntimeHost, ops: MxcLinuxOrphanHolder
       while (same() && Date.now() < deadline) await sleep(ORPHAN_POLL_MS);
       if (same()) {
         log.warn("Linux holder bwrap %d did not end after KILL; its marker is kept", holder.pid);
+        survivor = true;
         continue;
       }
     }
     rmSync(path, { force: true });
   }
+  return survivor;
 }
 
 const ORPHAN_POLL_MS = 20;
@@ -251,7 +266,7 @@ export async function sweepMxcLinuxPlaceholders(
   const journal = registryPath(host);
   const orphans = options.stopOrphanHolders;
   // First, so the dead runs retired below no longer have a holder mounted on their placeholders.
-  if (orphans !== undefined) await stopOrphanHolders(host, orphans === true ? PROC_ORPHAN_HOLDER_OPS : orphans);
+  const survivor = orphans === undefined ? undefined : await stopOrphanHolders(host, orphans === true ? PROC_ORPHAN_HOLDER_OPS : orphans);
   await withFileLock(journal, async () => {
     let registry: PlaceholderRegistry;
     try {
@@ -268,6 +283,19 @@ export async function sweepMxcLinuxPlaceholders(
     }
     if (sweepDeadRuns(registry, host)) saveRegistry(journal, registry);
   }, { createTarget: false });
+  // Boot, once exited processes' runs and holders are settled: their roots hold only per-run staging. A holder that
+  // outlived its KILL may still have one mounted, so then every exited root is kept for the next start.
+  if (survivor === false) removeExitedInstanceRoots(host);
+}
+
+/**
+ * Remove the roots of Ave processes that exited: each only while this process holds its lock, and only while it holds
+ * no background shell staging (recovery evidence, `sweepMxcBackgroundShells`). Failure only warns.
+ */
+function removeExitedInstanceRoots(host: MxcRuntimeHost): void {
+  const { parent, ownId, platform } = mxcInstanceRootsOf(host);
+  removeExitedInstanceRootsUnder(parent, platform, ownId, holdsMxcBackgroundShellStaging,
+    (id, error) => log.warn("Exited container runtime root %s not removed: %s", id, (error as Error).message));
 }
 
 /**

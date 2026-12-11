@@ -62,7 +62,7 @@ describe("approval decision models", () => {
     ["shell", { exactRule: null, persistentAllowed: false }],
   ] as const)("a %s card the host lets allow for this conversation offers it first, with no rule to edit", (_name, overrides) => {
     const model = shellDecisionModel(shell({ denyRule: null, denyAllowed: false, sessionAllowed: false, conversationAllowed: true, ...overrides }));
-    expect(model.options["allow-session"]).toMatchObject({ offered: true, rule: null, editing: null, labelKey: "toolApprovalDialog.decisionAllowConversation" });
+    expect(model.options["allow-session"]).toMatchObject({ offered: true, rule: null, editing: null, labelKey: "toolApprovalDialog.decisionAllowSession" });
     expect(allowMenuChoices(model)[0]).toBe("allow-session");
     expect(defaultAllowChoice(model)).toBe("allow-session");
     expect(ruleSaveFor("allow-session", undefined)).toEqual({ action: "allow", scope: "session" });
@@ -155,6 +155,14 @@ describe("approval decision models", () => {
     expect(model.options["deny-always"].editing).toBe("settings");
     expect(model.options["allow-everywhere"]).toMatchObject({ offered: true, labelKey: "toolApprovalDialog.decisionAllowEverywhere" });
     expect(model.options["allow-session"].editing).toBeNull();
+  });
+
+  // Owner decision 2026-12-11: a web_fetch conversation allow is also the agent browser's grant for that site.
+  it("names a conversation allow that also covers the site, and only that choice", () => {
+    const model = exactDecisionModel({ sessionOnly: false, hasSession: true, allowRefusalKey: null, denyRefusalKey: null, settingsEditing: true,
+      sessionLabelKey: "toolApprovalDialog.siteAllow" });
+    expect(model.options["allow-session"]).toMatchObject({ offered: true, labelKey: "toolApprovalDialog.siteAllow" });
+    expect(model.options["allow-project"]).toMatchObject({ offered: true, labelKey: "toolApprovalDialog.decisionAllowProject" });
   });
 
   it("an exact approval the host records nothing for offers no Always deny, with the one-shot reason", () => {

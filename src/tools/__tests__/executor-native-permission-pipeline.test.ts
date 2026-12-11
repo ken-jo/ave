@@ -32,6 +32,7 @@ import { buildApprovalScopeOptions } from "../../permissions/approval-scope-opti
 import type { ApprovalRequestInput } from "../../permissions/approval-gate.js";
 import { approvalCacheKeyIdentity, captureApprovalWorkingDirectory, recordApproval, __resetSessionStoreForTest } from "../../permissions/user-approval-store.js";
 import { canonicalStringify } from "../../shared/canonical-json.js";
+import { resolveUserApprovalVerdict } from "../../shared/permissions-events.js";
 import { modelShellPath } from "../../shared/shell-native-path.js";
 import { HostExitAbortError } from "../../shared/host-exit-abort.js";
 import { ToolExecutor } from "../executor.js";
@@ -130,7 +131,7 @@ function reviewer() {
 describe("native invocation permission evidence", () => {
   it.each(["scope", "scope-before-stop", "stop-before-scope"] as const)("cancels a directory card with the first settlement (%s)", async (order) => {
 
-    manager.setMode("default");
+    manager.setMode("strict");
     const turn = new AbortController();
     const grant = vi.fn();
     const execute = vi.spyOn(writeTool, "execute");
@@ -164,7 +165,7 @@ describe("native invocation permission evidence", () => {
 
   it("offers a session folder grant that covers siblings only in that session", async () => {
 
-    manager.setMode("default");
+    manager.setMode("strict");
     const outside = join(root, "outside");
     await mkdir(outside);
     const firstPath = join(outside, "first.txt");
@@ -318,7 +319,7 @@ describe("native invocation permission evidence", () => {
     expect(permissionCall?.[4]?.shellExecution?.environmentSnapshot).not.toHaveProperty("UNFORWARDED_WRITE_TARGET");
   });
 
-  it.each(["strict", "default"] as const)("asks before reading a secret file in %s", async (mode) => {
+  it.each(["strict"] as const)("asks before reading a secret file in %s", async (mode) => {
     manager.setMode(mode);
     const path = join(project, ".env");
     await writeFile(path, "FIXTURE_SECRET=private-value\n");
@@ -384,7 +385,7 @@ describe("native invocation permission evidence", () => {
   });
 
   it.each([
-    { scope: "session", mode: "default" }, { scope: "persistent", mode: "default" },
+    { scope: "session", mode: "strict" }, { scope: "persistent", mode: "strict" },
     { scope: "session", mode: "strict" }, { scope: "session", mode: "auto" },
   ] as const)("honors a $scope grant in $mode before headless human fallback", async ({ scope, mode }) => {
     manager.setMode(mode);
@@ -417,7 +418,7 @@ describe("native invocation permission evidence", () => {
   });
 
   it("denies an outside write with a conversation approval before its headless directory fallback", async () => {
-    manager.setMode("default");
+    manager.setMode("strict");
     const path = join(root, "remembered-outside.txt");
     const input = { path, content: "remembered outside effect" };
     const identity = await approvalIdentityFor(writeTool, input, project, undefined, sessionId);
@@ -433,7 +434,7 @@ describe("native invocation permission evidence", () => {
   });
 
   it("keeps headless ask rules above a matching stored grant", async () => {
-    manager.setMode("default");
+    manager.setMode("strict");
     const path = join(project, ".env");
     await writeFile(path, "FIXTURE_SECRET=remembered-value\n");
     await recordApproval("read_file", canonicalStringify({ path }), "builtin", {
@@ -608,7 +609,7 @@ describe("native invocation permission evidence", () => {
     // A saved rule that allows each tool outright.
     manager.setRules([{ pattern: "read_file", action: "allow" }, { pattern: "write_file", action: "allow" }, { pattern: searchTool.name, action: "allow" }]);
     await refused("saved allow rules", "user-keyboard");
-    manager.setMode("default");
+    manager.setMode("strict");
     await refused("saved allow rules in the default mode", "user-keyboard");
     // An approval remembered for exactly this read.
     await recordApproval("read_file", canonicalStringify({ path }), "builtin", {
@@ -782,6 +783,57 @@ describe("native invocation permission evidence", () => {
     expect(requests[0]?.reasonDetail).toBeUndefined();
   });
 
+  // The card's risk level comes from the host's rule classifier, not from "it is a shell": `ls … 2>&1` outside the folders is not riskier than a proven read.
+  it("grades an outside-folder shell card with the rule classifier", async () => {
+    registry.register(new BashTool());
+    const outside = join(root, "outside");
+    await mkdir(outside);
+    const [result] = await run(executor(), "bash", { command: "ls -la 2>&1 | head -20", cwd: outside });
+    expect(result.is_error).toBe(true);
+    const card = requests.find(request => request.kind === "out-of-allowed-dir");
+    if (card === undefined) throw new Error("expected an out-of-dir card");
+    expect(card.ruleVerdict?.level).toBe("low");
+    expect(resolveUserApprovalVerdict(card)).toBe("low");
+  });
+
+  // A protected-path or critical-delete floor card stays at least "high" (lead decision); other forced cards read at least medium.
+  it("grades a protected-path floor card no lower than high", async () => {
+    registry.register(new BashTool());
+    await mkdir(join(project, ".git"));
+    const [result] = await run(executor(), "bash", { command: "echo changed > .git/config" });
+    expect(result.is_error).toBe(true);
+    const [card] = requests;
+    if (requests.length !== 1 || card === undefined) throw new Error(`expected one card, got ${requests.length}`);
+    expect(card).toMatchObject({ forceExplicit: true });
+    expect(card.approvalRuleBasis).toBeUndefined();
+    expect(resolveUserApprovalVerdict(card)).toBe("high");
+  });
+
+  // The other-principal floor's host reason is an English audit literal; the card gets its code so it can word it.
+  it("sends the other-principal reason code with the card", async () => {
+    const path = join(project, "notes.txt");
+    const [result] = await executor().executeAll([{ id: randomUUID(), name: "write_file", input: { path, content: "x" } }], {
+      sessionId, executionCwd: project,
+      permissionContext: { trustOrigin: "file-content", additionalDirectories: [], otherPrincipal: true },
+    });
+    expect(result.is_error).toBe(true);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({ forceExplicit: true, reasonCode: "other-principal" });
+  });
+
+  // "파일을 만들어도 될까요?" needs the host's word that the file is not there yet; the renderer cannot look.
+  it.each([[false, "notes.txt"], [true, "existing.txt"]])("tells the card whether a write_file target exists (exists=%s)", async (exists, name) => {
+    const path = join(project, name);
+    if (exists) await writeFile(path, "old");
+    const [result] = await executor().executeAll([{ id: randomUUID(), name: "write_file", input: { path, content: "x" } }], {
+      sessionId, executionCwd: project,
+      permissionContext: { trustOrigin: "file-content", additionalDirectories: [], otherPrincipal: true },
+    });
+    expect(result.is_error).toBe(true);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.targetAbsent).toBe(exists ? undefined : true);
+  });
+
   it("sends no real target for a write whose spelling is its location", async () => {
     const path = join(project, "plain.txt");
     const [result] = await run(executor(), "write_file", { path, content: "changed" });
@@ -876,7 +928,7 @@ describe("native invocation permission evidence", () => {
   });
 
   it("executes both ordinary outside patch targets after one combined approval", async () => {
-    manager.setMode("default");
+    manager.setMode("strict");
     const first = join(root, "first-outside", "one.txt");
     const second = join(root, "second-outside", "two.txt");
     await mkdir(join(root, "first-outside"));

@@ -96,6 +96,31 @@ afterAll(() => rmSync(TEST_HOME, { recursive: true, force: true }));
 const shell = (command: string) => ({ shellExecution: { runsSandboxed: false }, ruleSubject: { kind: "shell" as const, dialect: "bash" as const, command } });
 
 describe("Store A (user-global permissions.json)", () => {
+  // Owner decision 2026-12-11 ("3개로 합치기"): Allow writes (stored `default`) merged into Default (`strict`).
+  it("migrates a stored Allow writes mode to Default once at load and keeps the rules", async () => {
+    const rule = { pattern: "Bash(ls *)", action: "allow" };
+    writeFileSync(permissionsFile, JSON.stringify({ version: 1, rules: [rule], mode: "default", updatedAt: "" }));
+    const pm = new PermissionManager(permissionsFile);
+    await pm.loadRulesFromFile();
+    expect(pm.getMode()).toBe("strict");
+    const stored = JSON.parse(readFileSync(permissionsFile, "utf-8"));
+    expect(stored).toMatchObject({ mode: "strict", rules: [rule] });
+    const written = readFileSync(permissionsFile, "utf-8");
+    const again = new PermissionManager(permissionsFile);
+    await again.loadRulesFromFile();
+    expect(again.getMode()).toBe("strict");
+    expect(readFileSync(permissionsFile, "utf-8")).toBe(written);
+  });
+
+  it("refuses an unknown stored mode and denies until the file is fixed", async () => {
+    writeFileSync(permissionsFile, JSON.stringify({ version: 1, rules: [], mode: "writes", updatedAt: "" }));
+    const pm = new PermissionManager(permissionsFile);
+    await pm.loadRulesFromFile();
+    expect(pm.getMode()).toBe("strict");
+    expect(pm.checkDetailed("read_file", "builtin", "read")).toMatchObject({ decision: "deny" });
+    expect(readFileSync(permissionsFile, "utf-8")).toContain('"writes"');
+  });
+
   it("reads a zero-byte placeholder as absent, leaves it in place, and a later update writes over it", async () => {
     writeFileSync(permissionsFile, "");
     await expect(readPermissionsFile(permissionsFile)).resolves.toBeNull();

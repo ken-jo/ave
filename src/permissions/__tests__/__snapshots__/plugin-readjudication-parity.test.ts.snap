@@ -31,24 +31,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
           "reasonCode": "ordinary-read",
         },
         "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": true,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": false,
         "mode": "auto",
       },
       {
@@ -105,24 +87,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
         },
         "headless": true,
         "mode": "strict",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": true,
-        "mode": "default",
       },
       {
         "decision": {
@@ -195,24 +159,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
           "reasonCode": "ordinary-read",
         },
         "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": true,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": false,
         "mode": "auto",
       },
       {
@@ -269,24 +215,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
         },
         "headless": true,
         "mode": "strict",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": true,
-        "mode": "default",
       },
       {
         "decision": {
@@ -359,24 +287,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
           "reasonCode": "ordinary-read",
         },
         "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": true,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": false,
         "mode": "auto",
       },
       {
@@ -433,24 +343,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
         },
         "headless": true,
         "mode": "strict",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": true,
-        "mode": "default",
       },
       {
         "decision": {
@@ -523,24 +415,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
           "reasonCode": "ordinary-read",
         },
         "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": true,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": false,
         "mode": "auto",
       },
       {
@@ -597,24 +471,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
         },
         "headless": true,
         "mode": "strict",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": true,
-        "mode": "default",
       },
       {
         "decision": {
@@ -687,24 +543,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
           "reasonCode": "ordinary-read",
         },
         "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": true,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": false,
         "mode": "auto",
       },
       {
@@ -761,24 +599,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
         },
         "headless": true,
         "mode": "strict",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": true,
-        "mode": "default",
       },
       {
         "decision": {
@@ -846,24 +666,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
       },
       {
         "decision": {
-          "outcome": "ask",
-          "reason": "This shell action requires approval.",
-          "reasonCode": "shell-approval",
-        },
-        "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "deny",
-          "reason": "Nobody can approve this request; do not retry.",
-          "reasonCode": "no-approver",
-        },
-        "headless": true,
-        "mode": "default",
-      },
-      {
-        "decision": {
           "outcome": "allow",
           "reason": "Automatic review allowed this action.",
           "reasonCode": "reviewer-allow",
@@ -925,24 +727,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
         },
         "headless": true,
         "mode": "strict",
-      },
-      {
-        "decision": {
-          "outcome": "ask",
-          "reason": "This shell action requires approval.",
-          "reasonCode": "shell-approval",
-        },
-        "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "deny",
-          "reason": "Nobody can approve this request; do not retry.",
-          "reasonCode": "no-approver",
-        },
-        "headless": true,
-        "mode": "default",
       },
       {
         "decision": {
@@ -1015,24 +799,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
           "reasonCode": "ordinary-read",
         },
         "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": true,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": false,
         "mode": "auto",
       },
       {
@@ -1089,24 +855,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
         },
         "headless": true,
         "mode": "strict",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": true,
-        "mode": "default",
       },
       {
         "decision": {
@@ -1179,24 +927,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
           "reasonCode": "ordinary-read",
         },
         "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": true,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": false,
         "mode": "auto",
       },
       {
@@ -1253,24 +983,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
         },
         "headless": true,
         "mode": "strict",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": true,
-        "mode": "default",
       },
       {
         "decision": {
@@ -1343,24 +1055,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
           "reasonCode": "ordinary-read",
         },
         "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": true,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": false,
         "mode": "auto",
       },
       {
@@ -1417,24 +1111,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
         },
         "headless": true,
         "mode": "strict",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": true,
-        "mode": "default",
       },
       {
         "decision": {
@@ -1507,24 +1183,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
           "reasonCode": "ordinary-read",
         },
         "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": true,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": false,
         "mode": "auto",
       },
       {
@@ -1581,24 +1239,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
         },
         "headless": true,
         "mode": "strict",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": true,
-        "mode": "default",
       },
       {
         "decision": {
@@ -1671,24 +1311,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
           "reasonCode": "ordinary-read",
         },
         "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": true,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": false,
         "mode": "auto",
       },
       {
@@ -1745,24 +1367,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
         },
         "headless": true,
         "mode": "strict",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": true,
-        "mode": "default",
       },
       {
         "decision": {
@@ -1835,24 +1439,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
           "reasonCode": "ordinary-read",
         },
         "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": true,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": false,
         "mode": "auto",
       },
       {
@@ -1909,24 +1495,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
         },
         "headless": true,
         "mode": "strict",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": true,
-        "mode": "default",
       },
       {
         "decision": {
@@ -1994,24 +1562,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
       },
       {
         "decision": {
-          "outcome": "ask",
-          "reason": "This shell action requires approval.",
-          "reasonCode": "shell-approval",
-        },
-        "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "deny",
-          "reason": "Nobody can approve this request; do not retry.",
-          "reasonCode": "no-approver",
-        },
-        "headless": true,
-        "mode": "default",
-      },
-      {
-        "decision": {
           "outcome": "allow",
           "reason": "Automatic review allowed this action.",
           "reasonCode": "reviewer-allow",
@@ -2076,24 +1626,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
       },
       {
         "decision": {
-          "outcome": "ask",
-          "reason": "This shell action requires approval.",
-          "reasonCode": "shell-approval",
-        },
-        "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "deny",
-          "reason": "Nobody can approve this request; do not retry.",
-          "reasonCode": "no-approver",
-        },
-        "headless": true,
-        "mode": "default",
-      },
-      {
-        "decision": {
           "outcome": "allow",
           "reason": "Automatic review allowed this action.",
           "reasonCode": "reviewer-allow",
@@ -2155,24 +1687,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
         },
         "headless": true,
         "mode": "strict",
-      },
-      {
-        "decision": {
-          "outcome": "ask",
-          "reason": "This shell action requires approval.",
-          "reasonCode": "shell-approval",
-        },
-        "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "deny",
-          "reason": "Nobody can approve this request; do not retry.",
-          "reasonCode": "no-approver",
-        },
-        "headless": true,
-        "mode": "default",
       },
       {
         "decision": {
@@ -2245,24 +1759,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
           "reasonCode": "ordinary-read",
         },
         "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": true,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": false,
         "mode": "auto",
       },
       {
@@ -2319,24 +1815,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
         },
         "headless": true,
         "mode": "strict",
-      },
-      {
-        "decision": {
-          "outcome": "ask",
-          "reason": "This shell action requires approval.",
-          "reasonCode": "shell-approval",
-        },
-        "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "deny",
-          "reason": "Nobody can approve this request; do not retry.",
-          "reasonCode": "no-approver",
-        },
-        "headless": true,
-        "mode": "default",
       },
       {
         "decision": {
@@ -2404,24 +1882,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
       },
       {
         "decision": {
-          "outcome": "ask",
-          "reason": "This shell action requires approval.",
-          "reasonCode": "shell-approval",
-        },
-        "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "deny",
-          "reason": "Nobody can approve this request; do not retry.",
-          "reasonCode": "no-approver",
-        },
-        "headless": true,
-        "mode": "default",
-      },
-      {
-        "decision": {
           "outcome": "allow",
           "reason": "Automatic review allowed this action.",
           "reasonCode": "reviewer-allow",
@@ -2483,24 +1943,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
         },
         "headless": true,
         "mode": "strict",
-      },
-      {
-        "decision": {
-          "outcome": "ask",
-          "reason": "This shell action requires approval.",
-          "reasonCode": "shell-approval",
-        },
-        "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "deny",
-          "reason": "Nobody can approve this request; do not retry.",
-          "reasonCode": "no-approver",
-        },
-        "headless": true,
-        "mode": "default",
       },
       {
         "decision": {
@@ -2568,24 +2010,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
       },
       {
         "decision": {
-          "outcome": "ask",
-          "reason": "This shell action requires approval.",
-          "reasonCode": "shell-approval",
-        },
-        "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "deny",
-          "reason": "Nobody can approve this request; do not retry.",
-          "reasonCode": "no-approver",
-        },
-        "headless": true,
-        "mode": "default",
-      },
-      {
-        "decision": {
           "outcome": "allow",
           "reason": "Automatic review allowed this action.",
           "reasonCode": "reviewer-allow",
@@ -2647,24 +2071,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
         },
         "headless": true,
         "mode": "strict",
-      },
-      {
-        "decision": {
-          "outcome": "ask",
-          "reason": "This shell action requires approval.",
-          "reasonCode": "shell-approval",
-        },
-        "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "deny",
-          "reason": "Nobody can approve this request; do not retry.",
-          "reasonCode": "no-approver",
-        },
-        "headless": true,
-        "mode": "default",
       },
       {
         "decision": {
@@ -2732,24 +2138,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
       },
       {
         "decision": {
-          "outcome": "ask",
-          "reason": "This shell action requires approval.",
-          "reasonCode": "shell-approval",
-        },
-        "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "deny",
-          "reason": "Nobody can approve this request; do not retry.",
-          "reasonCode": "no-approver",
-        },
-        "headless": true,
-        "mode": "default",
-      },
-      {
-        "decision": {
           "outcome": "allow",
           "reason": "Automatic review allowed this action.",
           "reasonCode": "reviewer-allow",
@@ -2811,24 +2199,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
         },
         "headless": true,
         "mode": "strict",
-      },
-      {
-        "decision": {
-          "outcome": "ask",
-          "reason": "This shell action requires approval.",
-          "reasonCode": "shell-approval",
-        },
-        "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "deny",
-          "reason": "Nobody can approve this request; do not retry.",
-          "reasonCode": "no-approver",
-        },
-        "headless": true,
-        "mode": "default",
       },
       {
         "decision": {
@@ -2896,24 +2266,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
       },
       {
         "decision": {
-          "outcome": "ask",
-          "reason": "This shell action requires approval.",
-          "reasonCode": "shell-approval",
-        },
-        "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "deny",
-          "reason": "Nobody can approve this request; do not retry.",
-          "reasonCode": "no-approver",
-        },
-        "headless": true,
-        "mode": "default",
-      },
-      {
-        "decision": {
           "outcome": "allow",
           "reason": "Automatic review allowed this action.",
           "reasonCode": "reviewer-allow",
@@ -2978,24 +2330,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
       },
       {
         "decision": {
-          "outcome": "ask",
-          "reason": "This shell action requires approval.",
-          "reasonCode": "shell-approval",
-        },
-        "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "deny",
-          "reason": "Nobody can approve this request; do not retry.",
-          "reasonCode": "no-approver",
-        },
-        "headless": true,
-        "mode": "default",
-      },
-      {
-        "decision": {
           "outcome": "allow",
           "reason": "Automatic review allowed this action.",
           "reasonCode": "reviewer-allow",
@@ -3057,24 +2391,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
         },
         "headless": true,
         "mode": "strict",
-      },
-      {
-        "decision": {
-          "outcome": "ask",
-          "reason": "This shell action requires approval.",
-          "reasonCode": "shell-approval",
-        },
-        "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "deny",
-          "reason": "Nobody can approve this request; do not retry.",
-          "reasonCode": "no-approver",
-        },
-        "headless": true,
-        "mode": "default",
       },
       {
         "decision": {
@@ -3147,24 +2463,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
           "reasonCode": "ordinary-read",
         },
         "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": true,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": false,
         "mode": "auto",
       },
       {
@@ -3221,24 +2519,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
         },
         "headless": true,
         "mode": "strict",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": true,
-        "mode": "default",
       },
       {
         "decision": {
@@ -3311,24 +2591,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
           "reasonCode": "ordinary-read",
         },
         "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": true,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": false,
         "mode": "auto",
       },
       {
@@ -3385,24 +2647,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
         },
         "headless": true,
         "mode": "strict",
-      },
-      {
-        "decision": {
-          "outcome": "ask",
-          "reason": "This shell action requires approval.",
-          "reasonCode": "shell-approval",
-        },
-        "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "deny",
-          "reason": "Nobody can approve this request; do not retry.",
-          "reasonCode": "no-approver",
-        },
-        "headless": true,
-        "mode": "default",
       },
       {
         "decision": {
@@ -3467,24 +2711,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
         },
         "headless": true,
         "mode": "strict",
-      },
-      {
-        "decision": {
-          "outcome": "ask",
-          "reason": "This shell action requires approval.",
-          "reasonCode": "shell-approval",
-        },
-        "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "deny",
-          "reason": "Nobody can approve this request; do not retry.",
-          "reasonCode": "no-approver",
-        },
-        "headless": true,
-        "mode": "default",
       },
       {
         "decision": {
@@ -3557,24 +2783,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
           "reasonCode": "ordinary-read",
         },
         "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": true,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": false,
         "mode": "auto",
       },
       {
@@ -3631,24 +2839,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
         },
         "headless": true,
         "mode": "strict",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": true,
-        "mode": "default",
       },
       {
         "decision": {
@@ -3716,24 +2906,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
       },
       {
         "decision": {
-          "outcome": "ask",
-          "reason": "This shell action requires approval.",
-          "reasonCode": "shell-approval",
-        },
-        "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "deny",
-          "reason": "Nobody can approve this request; do not retry.",
-          "reasonCode": "no-approver",
-        },
-        "headless": true,
-        "mode": "default",
-      },
-      {
-        "decision": {
           "outcome": "allow",
           "reason": "Automatic review allowed this action.",
           "reasonCode": "reviewer-allow",
@@ -3795,24 +2967,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
         },
         "headless": true,
         "mode": "strict",
-      },
-      {
-        "decision": {
-          "outcome": "ask",
-          "reason": "This shell action requires approval.",
-          "reasonCode": "shell-approval",
-        },
-        "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "deny",
-          "reason": "Nobody can approve this request; do not retry.",
-          "reasonCode": "no-approver",
-        },
-        "headless": true,
-        "mode": "default",
       },
       {
         "decision": {
@@ -3880,24 +3034,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
       },
       {
         "decision": {
-          "outcome": "ask",
-          "reason": "This shell action requires approval.",
-          "reasonCode": "shell-approval",
-        },
-        "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "deny",
-          "reason": "Nobody can approve this request; do not retry.",
-          "reasonCode": "no-approver",
-        },
-        "headless": true,
-        "mode": "default",
-      },
-      {
-        "decision": {
           "outcome": "allow",
           "reason": "Automatic review allowed this action.",
           "reasonCode": "reviewer-allow",
@@ -3959,24 +3095,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
         },
         "headless": true,
         "mode": "strict",
-      },
-      {
-        "decision": {
-          "outcome": "ask",
-          "reason": "This shell action requires approval.",
-          "reasonCode": "shell-approval",
-        },
-        "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "deny",
-          "reason": "Nobody can approve this request; do not retry.",
-          "reasonCode": "no-approver",
-        },
-        "headless": true,
-        "mode": "default",
       },
       {
         "decision": {
@@ -4044,24 +3162,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
       },
       {
         "decision": {
-          "outcome": "ask",
-          "reason": "This shell action requires approval.",
-          "reasonCode": "shell-approval",
-        },
-        "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "deny",
-          "reason": "Nobody can approve this request; do not retry.",
-          "reasonCode": "no-approver",
-        },
-        "headless": true,
-        "mode": "default",
-      },
-      {
-        "decision": {
           "outcome": "allow",
           "reason": "Automatic review allowed this action.",
           "reasonCode": "reviewer-allow",
@@ -4123,24 +3223,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
         },
         "headless": true,
         "mode": "strict",
-      },
-      {
-        "decision": {
-          "outcome": "ask",
-          "reason": "This shell action requires approval.",
-          "reasonCode": "shell-approval",
-        },
-        "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "deny",
-          "reason": "Nobody can approve this request; do not retry.",
-          "reasonCode": "no-approver",
-        },
-        "headless": true,
-        "mode": "default",
       },
       {
         "decision": {
@@ -4208,24 +3290,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
       },
       {
         "decision": {
-          "outcome": "ask",
-          "reason": "This shell action requires approval.",
-          "reasonCode": "shell-approval",
-        },
-        "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "deny",
-          "reason": "Nobody can approve this request; do not retry.",
-          "reasonCode": "no-approver",
-        },
-        "headless": true,
-        "mode": "default",
-      },
-      {
-        "decision": {
           "outcome": "allow",
           "reason": "Automatic review allowed this action.",
           "reasonCode": "reviewer-allow",
@@ -4287,24 +3351,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
         },
         "headless": true,
         "mode": "strict",
-      },
-      {
-        "decision": {
-          "outcome": "ask",
-          "reason": "This shell action requires approval.",
-          "reasonCode": "shell-approval",
-        },
-        "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "deny",
-          "reason": "Nobody can approve this request; do not retry.",
-          "reasonCode": "no-approver",
-        },
-        "headless": true,
-        "mode": "default",
       },
       {
         "decision": {
@@ -4372,24 +3418,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
       },
       {
         "decision": {
-          "outcome": "ask",
-          "reason": "This shell action requires approval.",
-          "reasonCode": "shell-approval",
-        },
-        "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "deny",
-          "reason": "Nobody can approve this request; do not retry.",
-          "reasonCode": "no-approver",
-        },
-        "headless": true,
-        "mode": "default",
-      },
-      {
-        "decision": {
           "outcome": "allow",
           "reason": "Automatic review allowed this action.",
           "reasonCode": "reviewer-allow",
@@ -4451,24 +3479,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
         },
         "headless": true,
         "mode": "strict",
-      },
-      {
-        "decision": {
-          "outcome": "ask",
-          "reason": "This shell action requires approval.",
-          "reasonCode": "shell-approval",
-        },
-        "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "deny",
-          "reason": "Nobody can approve this request; do not retry.",
-          "reasonCode": "no-approver",
-        },
-        "headless": true,
-        "mode": "default",
       },
       {
         "decision": {
@@ -4536,24 +3546,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
       },
       {
         "decision": {
-          "outcome": "ask",
-          "reason": "This shell action requires approval.",
-          "reasonCode": "shell-approval",
-        },
-        "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "deny",
-          "reason": "Nobody can approve this request; do not retry.",
-          "reasonCode": "no-approver",
-        },
-        "headless": true,
-        "mode": "default",
-      },
-      {
-        "decision": {
           "outcome": "allow",
           "reason": "Automatic review allowed this action.",
           "reasonCode": "reviewer-allow",
@@ -4615,24 +3607,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
         },
         "headless": true,
         "mode": "strict",
-      },
-      {
-        "decision": {
-          "outcome": "ask",
-          "reason": "This shell action requires approval.",
-          "reasonCode": "shell-approval",
-        },
-        "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "deny",
-          "reason": "Nobody can approve this request; do not retry.",
-          "reasonCode": "no-approver",
-        },
-        "headless": true,
-        "mode": "default",
       },
       {
         "decision": {
@@ -4705,24 +3679,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
           "reasonCode": "ordinary-read",
         },
         "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": true,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "allow",
-          "reason": "Ordinary reads are allowed.",
-          "reasonCode": "ordinary-read",
-        },
-        "headless": false,
         "mode": "auto",
       },
       {
@@ -4779,24 +3735,6 @@ exports[`existing plugin invocation decisions > preserves full category, rule ve
         },
         "headless": true,
         "mode": "strict",
-      },
-      {
-        "decision": {
-          "outcome": "ask",
-          "reason": "This shell action requires approval.",
-          "reasonCode": "shell-approval",
-        },
-        "headless": false,
-        "mode": "default",
-      },
-      {
-        "decision": {
-          "outcome": "deny",
-          "reason": "Nobody can approve this request; do not retry.",
-          "reasonCode": "no-approver",
-        },
-        "headless": true,
-        "mode": "default",
       },
       {
         "decision": {

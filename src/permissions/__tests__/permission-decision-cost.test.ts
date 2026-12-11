@@ -27,7 +27,7 @@ beforeEach(() => {
   vi.stubEnv("AVE_HOME", stateRoot);
   __resetSessionStoreForTest();
   manager = new PermissionManager(join(stateRoot, "permissions.json"));
-  manager.setMode("default");
+  manager.setMode("strict");
 });
 
 afterEach(() => {

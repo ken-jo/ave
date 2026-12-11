@@ -65,7 +65,7 @@ async function childInvocation(options: {
   });
   registry.register(tool);
   const manager = new PermissionManager(join(root, "permissions.json"));
-  manager.setMode(options.mode ?? "default");
+  manager.setMode(options.mode ?? "strict");
   manager.setJudge({ settings: { ...DEFAULT_JUDGE_SETTINGS, chain: [] }, chain: [], breaker: manager.getJudgeBreaker() },
     (id) => id === CHILD_SESSION ? PARENT_SESSION : id);
   if (options.storedGrant) {
@@ -113,7 +113,7 @@ async function childInvocation(options: {
 }
 
 describe("child invocation permission authority", () => {
-  it.each(["strict", "default", "auto", "allow"] as const)("requires a local once-only decision in %s", async (mode) => {
+  it.each(["strict", "auto", "allow"] as const)("requires a local once-only decision in %s", async (mode) => {
     const current = await childInvocation({ mode });
     expect(current.result.is_error).toBe(true);
     expect(current.execute).not.toHaveBeenCalled();

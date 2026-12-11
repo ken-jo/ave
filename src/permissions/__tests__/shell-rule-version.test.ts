@@ -40,7 +40,7 @@ function check(manager: PermissionManager, dialect: Dialect, cwd: string, headle
 }
 
 function writeUser(file: string, rules: PermissionRule[]) {
-  writeFileSync(file, JSON.stringify({ version: 1, rules, mode: "default", updatedAt: "" }));
+  writeFileSync(file, JSON.stringify({ version: 1, rules, mode: "strict", updatedAt: "" }));
 }
 
 function directDecision(dialect: Dialect, rule: PermissionRule) {
@@ -64,7 +64,12 @@ describe("stored shell rule format versions", () => {
         shellExecution: { runsSandboxed: false }, headless,
       })).toMatchObject({ decision: headless ? "deny" : "ask" });
     }
-    expect(readFileSync(file, "utf8")).toBe(original);
+    // The rules stay as the older writer stored them; only its Allow writes mode is stored again as Default
+    // (owner decision 2026-12-11, "3개로 합치기").
+    const stored = JSON.parse(readFileSync(file, "utf8"));
+    const before = JSON.parse(original);
+    expect(before.mode).toBe("default");
+    expect(stored).toMatchObject({ version: before.version, rules: before.rules, mode: "strict" });
     expect((await manager.listScopedRules()).rules[0]).not.toHaveProperty("invalidReason");
   });
 

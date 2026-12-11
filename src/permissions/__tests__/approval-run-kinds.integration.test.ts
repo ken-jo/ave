@@ -177,7 +177,7 @@ async function setup() {
   const ownerEvent = { sender: owner, senderFrame: owner.mainFrame } as unknown as IpcMainInvokeEvent;
   const gate = new ApprovalGate(approvalSurfaceRegistry.resolve.bind(approvalSurfaceRegistry), undefined, undefined);
   const manager = new PermissionManager(join(root, "permissions.json"));
-  manager.setMode("default");
+  manager.setMode("strict");
 
   const registry = new ToolRegistry();
   const execute = vi.fn(async () => "approved action executed");

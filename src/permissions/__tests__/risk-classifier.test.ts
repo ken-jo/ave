@@ -446,7 +446,7 @@ describe("RuleBasedRiskClassifier — disposable guest substrate", () => {
     };
     if (protectedMutation) {
       const floorCode = "protected-path";
-      for (const mode of ["strict", "default", "auto", "allow"] as const) {
+      for (const mode of ["strict", "auto", "allow"] as const) {
         manager.setMode(mode);
         const pending = manager.checkDetailed("bash", "builtin", "shell", null, context);
         expect(pending).toMatchObject({ decision: "ask", reasonCode: floorCode, forceModal: true });
@@ -458,7 +458,7 @@ describe("RuleBasedRiskClassifier — disposable guest substrate", () => {
       return;
     }
     if (exfiltration) {
-      for (const mode of ["strict", "default", "auto", "allow"] as const) {
+      for (const mode of ["strict", "auto", "allow"] as const) {
         manager.setMode(mode);
         const pending = manager.checkDetailed("bash", "builtin", "shell", null, context);
         expect(pending).toMatchObject({ decision: mode === "allow" ? "allow" : "ask",

@@ -38,7 +38,7 @@ const bashSubject = (command: string) => ({
   sessionId: "pane",
 });
 
-async function manager(rules: Array<{ pattern: string; action: "allow" | "deny" | "ask" }>, mode: "default" | "allow" | "strict" = "default") {
+async function manager(rules: Array<{ pattern: string; action: "allow" | "deny" | "ask" }>, mode: "strict" | "allow" | "strict" = "strict") {
   const pm = new PermissionManager(join(dir, "permissions.json"));
   pm.setMode(mode);
   for (const rule of rules) await pm.addRulePersist(rule, { kind: "user" });
@@ -59,7 +59,7 @@ describe("retired host terminal rules", () => {
 describe("host terminal decision lane", () => {
   it("lists a legacy row as inert, preserves it on unrelated saves and permits its removal", async () => {
     const row = { pattern: hostRule("printf ready"), action: "allow" as const, shellRuleVersion: 1 };
-    writeFileSync(join(dir, "permissions.json"), JSON.stringify({ version: 1, mode: "default", updatedAt: new Date().toISOString(), rules: [row] }));
+    writeFileSync(join(dir, "permissions.json"), JSON.stringify({ version: 1, mode: "strict", updatedAt: new Date().toISOString(), rules: [row] }));
     const pm = new PermissionManager(join(dir, "permissions.json"));
     await pm.loadRulesFromFile();
     await pm.ensureProjectRulesLoaded(cwd);
@@ -104,7 +104,7 @@ describe("host terminal decision lane", () => {
   }));
 
   it("asks a person without a rule in every mode, and denies with nobody to ask", async () => runWithHostTerminalTurn({ sessionId: "pane", turnId: "turn" }, async () => {
-    for (const mode of ["default", "allow", "strict"] as const) {
+    for (const mode of ["allow", "strict"] as const) {
       const pm = await manager([], mode);
       const result = pm.checkDetailed("terminal_run", "builtin", "shell", null, hostSubject("npm test"));
       expect(result.decision, mode).toBe("ask");

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { constants, promises as fs, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { caseFoldForMatch, foldCanonicalPathSeparators } from "../../permissions/sensitive-paths.js";
-import type { MainLayoutSnapshot } from "../../shared/main-layout.js";
+import { savedPanelTabs, type MainLayoutSnapshot } from "../../shared/main-layout.js";
 import { TERMINAL_REPLAY_MAX_BYTES } from "../../shared/terminal-session.js";
 import { admitWindowsReparse, readWindowsDacls, type WindowsDaclFacts } from "../../shared/windows-path-facts.js";
 import { openFeatureNamespace, replaceNamespaceFile, type FeatureNamespaceHandle } from "../storage/feature-namespace.js";
@@ -58,7 +58,7 @@ const UNOWNED_NAME = /^[0-9a-f]{32}\.scrollback(?:\.[0-9a-f]{32}\.tmp)?$/u;
 /** Every terminal tab a saved layout would bring back: shown in a pane, listed in the sidebar, or a side tab. */
 export function savedTerminalTabIds(layout: MainLayoutSnapshot | undefined): Set<string> {
   if (!layout) return new Set();
-  const surfaces = [...layout.openSurfaces, ...Object.values(layout.surfaces), ...Object.values(layout.sideTabs).flat()];
+  const surfaces = [...layout.openSurfaces, ...Object.values(layout.surfaces), ...savedPanelTabs(layout)];
   return new Set(surfaces.filter((surface) => surface.kind === "terminal").map((surface) => surface.tabId));
 }
 

@@ -3,7 +3,7 @@
 // two hooks below reach in between its steps, where a host process could act.
 import { randomBytes } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import seccompPins from "../mxc-linux-seccomp-pins.json" with { type: "json" };
 import { __resetManagedChildProcessesForTest } from "../../main/managed-child-processes.js";
@@ -124,7 +124,7 @@ describe.runIf(NATIVE)("native Linux holder start, proved again after the gate",
     };
     await expect(spawnHook("exec /bin/cat")).rejects.toThrow(`a placeholder folder changed between the gate and the holder's start: ${replaced}`);
     // Stopped and released: the marker and the holder's own folder are gone.
-    const markers = join(requireMxcContainerStartRoot(), "holder-markers");
+    const markers = join(dirname(requireMxcContainerStartRoot()), "holder-markers");
     expect(existsSync(markers) ? readdirSync(markers) : []).toEqual([]);
     expect(readdirSync(requireMxcContainerStartRoot()).filter(name => /^holder-[A-Za-z0-9]{6}$/u.test(name))).toEqual([]);
   });

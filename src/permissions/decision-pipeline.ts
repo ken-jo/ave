@@ -1,4 +1,5 @@
 import type { ToolCategory, ToolSource } from "../tools/types.js";
+import type { ExecutionMode } from "../shared/permission-mode.js";
 import type { UserOwnedSurface, UserOwnedSurfaceChoice } from "../shared/permissions-events.js";
 import type { ToolEffectEvidence } from "./tool-effect-evidence.js";
 import type { UnattendedStageEntry } from "./unattended-lane-registry.js";
@@ -8,11 +9,17 @@ import { decideCheckpointedProjectWrite, decideContainedShell, decideHeadlessCon
 export { NO_APPROVER_MESSAGE } from "./headless-decisions.js";
 
 export type PermissionPipelineOutcome = "allow" | "sandbox-auto" | "ask" | "ask-forced" | "deny";
-export type PermissionFloorCode = "protected-path" | "critical-delete" | "project-escape" | "other-principal" | "sandbox-unavailable" | "shell-analysis-limit";
+const PERMISSION_FLOOR_CODES = ["protected-path", "critical-delete", "project-escape", "other-principal", "sandbox-unavailable", "shell-analysis-limit"] as const;
+export type PermissionFloorCode = typeof PERMISSION_FLOOR_CODES[number];
+
+/** A result's reason code when it names a floor; other reason codes (rule asks, file-write …) are not floors. */
+export function permissionFloorCode(reasonCode: string | undefined): PermissionFloorCode | undefined {
+  return (PERMISSION_FLOOR_CODES as readonly string[]).includes(reasonCode ?? "") ? reasonCode as PermissionFloorCode : undefined;
+}
 
 export interface PermissionDecisionRequest {
   tool: { name: string; source: ToolSource; kind: ToolCategory | "mcp" | "file-write"; readOnlyHint?: boolean };
-  mode: "strict" | "default" | "auto" | "allow";
+  mode: ExecutionMode;
   headless: boolean;
   // A headless Git Bash route with verified home privacy can report a missing saved rule.
   headlessGitBashHost?: true;
@@ -24,6 +31,8 @@ export interface PermissionDecisionRequest {
   rationaleAvailable?: boolean;
   sessionId?: string;
   ownerAway?: boolean;
+  /** A routine turn (scheduled or owner-away authority), not a chat turn the user sent. Default's in-folder auto-allow is for chat turns only (owner decision 2026-12-11). */
+  routineTurn?: true;
   automationPause?: { kind: "consecutive" | "total"; reason: string };
   // The canonical key is for policy matching. Envelope membership requires the native resolved runtimePath.
   paths?: readonly { lexical: string; canonical: string; runtimePath?: string; effect: "read" | "write" }[];

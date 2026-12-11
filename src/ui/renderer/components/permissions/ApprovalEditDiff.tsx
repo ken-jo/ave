@@ -86,3 +86,44 @@ export function ApprovalEditDiff({ request }: { request: ApprovalRequest }) {
     </div>
   );
 }
+
+/** Lines and characters of a written file shown on the card; the review details keep the whole input. */
+const PREVIEW_LINES = 8;
+const PREVIEW_CHARS = 600;
+
+/** The start of what a whole-file write puts in the file, or null for every other request. */
+function requestedWritePreview(request: ApprovalRequest): { readonly text: string; readonly moreLines: number; readonly cut: boolean } | null {
+  if (request.source !== "builtin" || request.toolName !== "write_file" || !isRecord(request.args)) return null;
+  const content = request.args.content;
+  if (typeof content !== "string") return null;
+  const lines = content.split("\n");
+  const head = lines.slice(0, PREVIEW_LINES).join("\n");
+  const text = head.length > PREVIEW_CHARS ? head.slice(0, PREVIEW_CHARS) : head;
+  // Model input shown for a decision: no character in it may be invisible or reorder the line.
+  return { text: revealHiddenCharacters(text, { lineBreaks: false }), moreLines: Math.max(0, lines.length - PREVIEW_LINES), cut: text.length < head.length };
+}
+
+/** A short preview of the content a write puts in the file, on the approval card itself. */
+export function ApprovalWritePreview({ request }: { request: ApprovalRequest }) {
+  const { t } = useTranslation();
+  const preview = useMemo(() => requestedWritePreview(request), [request]);
+  if (!preview) return null;
+  const truncated = preview.moreLines > 0 || preview.cut;
+  return (
+    <div className="min-w-0 overflow-hidden rounded-md border border-border bg-background" data-testid="approval-content-preview">
+      <div className="border-b border-border bg-muted/(--opacity-muted) px-3 py-1 text-tiny font-semibold">
+        {t("toolApprovalDialog.contentPreviewTitle")}
+      </div>
+      <pre className="max-h-48 min-w-0 overflow-auto whitespace-pre-wrap break-all px-3 py-2 font-mono text-tiny">
+        {preview.text === "" ? t("toolApprovalDialog.contentPreviewEmpty") : preview.text}
+      </pre>
+      {truncated ? (
+        <p className="border-t border-border px-3 py-1 text-tiny text-muted-foreground">
+          {preview.moreLines > 0
+            ? t("toolApprovalDialog.contentPreviewMoreLines", { count: String(preview.moreLines) })
+            : t("toolApprovalDialog.contentPreviewCut")}
+        </p>
+      ) : null}
+    </div>
+  );
+}

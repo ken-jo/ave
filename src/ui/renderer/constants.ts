@@ -171,11 +171,6 @@ export const EXEC_MODE_OPTIONS: { value: ExecutionMode; readonly label: string; 
     get description() { return t("constants.execModeStrictDesc"); },
   },
   {
-    value: "default",
-    get label() { return t("constants.execModeDefaultLabel"); },
-    get description() { return t("constants.execModeDefaultDesc"); },
-  },
-  {
     value: "auto",
     get label() { return t("constants.execModeAutoLabel"); },
     get description() { return t("constants.execModeAutoDesc"); },

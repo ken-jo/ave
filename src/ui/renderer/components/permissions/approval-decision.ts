@@ -1,10 +1,10 @@
-/** The decisions every approval card offers (owner 2026-10-25, unified approval card), as data: one row of Deny ▾ | Allow for session ▾ | Allow once, the same six choices for every approval type, and per type which of them this request offers, why the others are not offered, and the rule a remembering choice saves. `ApprovalDecisionBar` draws it; each card maps the chosen choice onto its own host answer. Nothing here decides authority: every choice is checked again by the host. */
+/** The decisions every approval card offers (owner 2026-10-25, unified approval card), as data: one row of Deny ▾ | Allow for this conversation ▾ | Allow once, the same six choices for every approval type, and per type which of them this request offers, why the others are not offered, and the rule a remembering choice saves. `ApprovalDecisionBar` draws it; each card maps the chosen choice onto its own host answer. Nothing here decides authority: every choice is checked again by the host. */
 import type { ApprovalRequest } from "../../types.js";
 import type { EgressGrantScope } from "../../../../shared/egress-grant-scopes.js";
 import type { ApprovalRuleSave, ShellRuleApproval, ShellRuleSaveScope } from "../../../../shared/permissions-events.js";
 import { formatIpcError, resolveIpcErrorKey } from "../../format-ipc-error.js";
 
-/** The choices of the row. The two dropdowns hold the remembering ones; Allow for session is in its dropdown too, so a session rule can be selected and edited like the others. Allow for this run is listed only on a card a template run's stage session raised (owner decision 2026-11-16). */
+/** The choices of the row. The two dropdowns hold the remembering ones; Allow for this conversation is in its dropdown too, so a session rule can be selected and edited like the others. Allow for this run is listed only on a card a template run's stage session raised (owner decision 2026-11-16). */
 export type ApprovalCardChoice =
   | "deny-once"
   | "deny-always"
@@ -102,7 +102,7 @@ function exactRuleUnavailableKey(rule: ShellRuleApproval): string {
 
 export function shellDecisionModel(rule: ShellRuleApproval, stage?: RunStage): ApprovalDecisionModel {
   // The host holds this card's command, dialect, cwd and route for the conversation; there is no rule to show or edit.
-  const conversation = rule.conversationAllowed === true ? offered(null, null, "toolApprovalDialog.decisionAllowConversation") : undefined;
+  const conversation = rule.conversationAllowed === true ? offered(null, null, label("allow-session")) : undefined;
   if (rule.gitBashPrefixRule !== undefined) {
     const unavailable = (choice: RememberingChoice) => refused("toolApprovalDialog.persistentUnavailableOneShot", label(choice));
     const choice = (pattern: string | null, editing: RuleEditing, labelKey: string) => pattern !== null && rule.persistentAllowed
@@ -200,18 +200,22 @@ export function exactDecisionModel(input: {
   readonly settingsEditing: boolean;
   /** The template-run stage the card was raised for. */
   readonly stage?: RunStage;
+  /** What the conversation allow is called when it covers more than this tool, as a web_fetch site allow does. */
+  readonly sessionLabelKey?: string;
 }): ApprovalDecisionModel {
+  const choiceLabel = (choice: RememberingChoice): string =>
+    choice === "allow-session" && input.sessionLabelKey !== undefined ? input.sessionLabelKey : label(choice);
   const allow = (choice: RememberingChoice): DecisionOption =>
     input.allowRefusalKey !== null
-      ? refused(input.allowRefusalKey, label(choice))
-      : offered(null, null, label(choice));
+      ? refused(input.allowRefusalKey, choiceLabel(choice))
+      : offered(null, null, choiceLabel(choice));
   return {
     variant: "exact",
     options: {
       "deny-always": input.denyRefusalKey !== null
         ? refused(input.denyRefusalKey, label("deny-always"))
         : offered(null, input.settingsEditing ? "settings" : null, label("deny-always")),
-      "allow-session": input.hasSession || input.allowRefusalKey !== null ? allow("allow-session") : refused("toolApprovalDialog.sessionAllowNeedsConversation", label("allow-session")),
+      "allow-session": input.hasSession || input.allowRefusalKey !== null ? allow("allow-session") : refused("toolApprovalDialog.sessionAllowNeedsConversation", choiceLabel("allow-session")),
       "allow-run": input.sessionOnly ? refused("toolApprovalDialog.sessionOnlyRemember", label("allow-run"))
         : input.stage?.runAllowOffered === true && input.hasSession ? allow("allow-run") : NO_RUN_ALLOW,
       "allow-project": input.sessionOnly ? refused("toolApprovalDialog.sessionOnlyRemember", label("allow-project")) : allow("allow-project"),
@@ -260,7 +264,7 @@ export function conversationAskDecisionModel(conversation: boolean): ApprovalDec
   const model = oneShotDecisionModel("toolApprovalDialog.persistentUnavailableOneShot");
   if (!conversation) return model;
   return { ...model, allowChoices: ["allow-session"],
-    options: { ...model.options, "allow-session": offered(null, null, "toolApprovalDialog.decisionAllowConversation") } };
+    options: { ...model.options, "allow-session": offered(null, null, label("allow-session")) } };
 }
 
 /** What the middle button does with nothing selected: the first allow its dropdown offers. */

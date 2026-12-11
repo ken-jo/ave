@@ -53,7 +53,7 @@ beforeEach(() => {
   writeFileSync(join(cwd, ".git", "config"), "[core]\n\trepositoryformatversion = 0\n\tbare = false\n");
   vi.stubEnv("AVE_HOME", join(cwd, "state"));
   manager = new PermissionManager(join(cwd, "permissions.json"));
-  manager.setMode("default");
+  manager.setMode("strict");
   __resetActiveSandboxCapabilityForTest();
   setShellSandboxRequestedAtBoot(false);
   vi.mocked(resolveVerifiedExecutableAsync).mockImplementation(async (candidates) => candidates[0] === undefined ? null : { executable: candidates[0].executable });

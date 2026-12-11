@@ -302,7 +302,7 @@ describe("standalone frames take only the asks the enable card answers", () => {
     expect(requests).toHaveLength(0);
   });
 
-  it.each(["auto", "default", "strict"] as const)("in %s mode denies a user ask rule even where automatic review would carry it", async (mode) => {
+  it.each(["auto", "strict"] as const)("in %s mode denies a user ask rule even where automatic review would carry it", async (mode) => {
     permissionManager.setMode(mode);
     const log: string[] = [];
     const { gate, requests } = makeGate("allow-once");
@@ -332,7 +332,7 @@ describe("standalone frames take only the asks the enable card answers", () => {
     expect(requests).toHaveLength(0);
   });
 
-  it.each(["auto", "default", "strict"] as const)("in %s mode denies a user ask rule on own storage that the app-home floor would hide", async (mode) => {
+  it.each(["auto", "strict"] as const)("in %s mode denies a user ask rule on own storage that the app-home floor would hide", async (mode) => {
     permissionManager.setMode(mode);
     const log: string[] = [];
     const { gate, requests } = makeGate("allow-once");
@@ -374,7 +374,7 @@ describe("standalone frames take only the asks the enable card answers", () => {
     expect(requests).toHaveLength(0);
   });
 
-  it.each(["strict", "default", "auto"] as const)("in %s mode fetches a declared loopback target the policy would ask for, and no undeclared one", async (mode) => {
+  it.each(["strict", "auto"] as const)("in %s mode fetches a declared loopback target the policy would ask for, and no undeclared one", async (mode) => {
     permissionManager.setMode(mode);
     const { gate, requests } = makeGate("allow-once");
     const effects = declaredBackgroundEffects({
@@ -1420,7 +1420,7 @@ describe("common policy at each actual effect", () => {
   });
 
   for (const methodPath of ["openExternalUrl", "openAuthWindow", "openAuthPartitionViewer", "clearAuthPartition"] as const) {
-    for (const mode of ["strict", "default", "auto", "allow"] as const) {
+    for (const mode of ["strict", "auto", "allow"] as const) {
       it(`${methodPath} uses ordinary ${mode} effect policy without an invented principal floor`, async () => {
         permissionManager.setMode(mode);
         const review = vi.spyOn(permissionManager, "dispatchReviewer").mockResolvedValue(reviewerEvidence("low"));
@@ -1430,7 +1430,7 @@ describe("common policy at each actual effect", () => {
         await runWithEffectGateContext({ headless: false, toolName: "outer" }, () => gateMutatingEffect({
           pluginId: "p1", methodPath, effect: "write", target: "https://service.example", input, approvalGate: gate, permissionManager,
         }));
-        expect(requests).toHaveLength(mode === "strict" || mode === "default" ? 1 : 0);
+        expect(requests).toHaveLength(mode === "strict" ? 1 : 0);
         expect(requests.every((request) => !request.forceExplicit)).toBe(true);
         expect(review).toHaveBeenCalledTimes(mode === "auto" ? 1 : 0);
       });
@@ -1438,7 +1438,7 @@ describe("common policy at each actual effect", () => {
   }
 
   for (const methodPath of ["openExternalUrl", "openAuthWindow", "openAuthPartitionViewer", "hostFetch"] as const) {
-    for (const mode of ["strict", "default", "auto", "allow"] as const) {
+    for (const mode of ["strict", "auto", "allow"] as const) {
     for (const headless of [false, true]) {
       it(`${methodPath} uses the ${mode} exfil guardrail with headless=${headless}`, async () => {
         permissionManager.setMode(mode);
@@ -1453,14 +1453,14 @@ describe("common policy at each actual effect", () => {
           const decision = gateMutatingEffect({ pluginId: "p1", methodPath,
             effect: methodPath === "hostFetch" ? "read" : "write", target: "https://service.example",
             input, approvalGate: gate, permissionManager });
-          if (headless || mode === "strict" || mode === "default") {
+          if (headless || mode === "strict") {
             await expect(decision).rejects.toBeInstanceOf(EffectBoundaryDeniedError);
           } else {
             await expect(decision).resolves.toBeUndefined();
           }
         });
         expect(review).toHaveBeenCalledTimes(!headless && mode === "auto" ? 1 : 0);
-        expect(requests).toHaveLength(!headless && (mode === "strict" || mode === "default") ? 1 : 0);
+        expect(requests).toHaveLength(!headless && (mode === "strict") ? 1 : 0);
         expect(decisions).toHaveBeenCalledOnce();
         expect(decisions.mock.results[0]!.value).toMatchObject({
           reasonCode: headless ? "no-approver" : mode === "auto" ? "review-required"
@@ -1759,7 +1759,7 @@ describe("an effect card's answer is judged by the owner", () => {
     ["an ordinary card", "a.txt", "a check that throws", "allow-always"],
     ["a forced card", ".git/config", "a check that throws", "allow-once"],
   ] as const)("%s (%s) answered while the call meets %s reaches neither the host method nor a grant", async (_card, path, change, choice) => {
-    permissionManager.setMode("default");
+    permissionManager.setMode("strict");
     const { gate, cards, recordStaleAnswer } = heldGate();
     const log: string[] = [];
     const api = enforceMutatingEffects(makeApi(log), deps(gate));
@@ -1791,7 +1791,7 @@ describe("an effect card's answer is judged by the owner", () => {
   });
 
   it("refuses an answer crossed between two cards open under the same policy", async () => {
-    permissionManager.setMode("default");
+    permissionManager.setMode("strict");
     const { gate, cards } = heldGate();
     const log: string[] = [];
     const api = enforceMutatingEffects({ storage: { write: async (path: string, _data: string) => { log.push(path); } } }, deps(gate));

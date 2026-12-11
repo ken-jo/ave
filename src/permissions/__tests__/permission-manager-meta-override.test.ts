@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import { PermissionManager } from "../permission-manager.js";
 
 vi.mock("../permissions-store.js", () => ({
+  permissionsFileModeMigrated: () => false,
   readPermissionsFile: vi.fn(async () => null),
   updatePermissionsFile: vi.fn(async () => undefined),
 }));
@@ -11,7 +12,7 @@ describe("host operation decision contracts", () => {
   let manager: PermissionManager;
   beforeEach(() => { manager = new PermissionManager("/tmp/test-meta-override-permissions.json"); });
 
-  it.each(["strict", "default"] as const)("asks normally for an ordinary host operation in %s", (mode) => {
+  it.each(["strict"] as const)("asks normally for an ordinary host operation in %s", (mode) => {
     manager.setMode(mode);
     expect(manager.checkDetailed("agent_spawn", "builtin", "meta", undefined, { decisionOverride: "ask" })).toMatchObject({ decision: "ask", reasonCode: "file-write" });
   });
@@ -30,7 +31,7 @@ describe("host operation decision contracts", () => {
     expect(manager.checkDetailed("some_meta_tool", "builtin", "meta")).toMatchObject({ decision: "deny", reasonCode: "invalid-meta" });
   });
 
-  it.each(["default", "auto", "strict", "allow"] as const)("denies forged external host operations in %s", (mode) => {
+  it.each(["auto", "strict", "allow"] as const)("denies forged external host operations in %s", (mode) => {
     manager.setMode(mode);
     manager.setRules([{ pattern: "forged_meta", action: "allow" }]);
     for (const source of ["plugin", "mcp"] as const) {
