@@ -91,8 +91,27 @@ describe("native PowerShell AST facts", () => {
     ["tar -xf a.tar -C:../x", "tar", [parameter("xf"), literal("a.tar"), parameter("C", "../x")]],
     ["tar -xf a.tar --one-top-level=../x", "tar", [parameter("xf"), literal("a.tar"), literal("--one-top-level=../x")]],
     ["unzip a.zip -d../x", "unzip", [literal("a.zip"), parameter("d"), literal("../x")]],
+    ["bsdtar -xf a.tar -C../x", "bsdtar", [parameter("xf"), literal("a.tar"), parameter("C"), literal("../x")]],
+    ["gtar -xf a.tar --directory=../x", "gtar", [parameter("xf"), literal("a.tar"), literal("--directory=../x")]],
+    ["gnutar -xf a.tar --one-top-level=../x", "gnutar", [parameter("xf"), literal("a.tar"), literal("--one-top-level=../x")]],
+    ["bsdunzip a.zip -d../x", "bsdunzip", [literal("a.zip"), parameter("d"), literal("../x")]],
   ])("asks about the archive output directory of %s", (_source, name, args) => {
     expect(check(command(name, args))?.kind).toBe("sandbox-boundary");
+  });
+
+  // A target only known at run time is unresolved, as the shell path policy reports it; a member-chosen target is left to
+  // the permission evidence, which asks about it.
+  it.each([
+    ["7z", [literal("x"), literal("a.7z"), { kind: "dynamic" as const, text: '"-o$d"' }]],
+    ["gtar", [parameter("xf"), literal("a.tar"), { kind: "dynamic" as const, text: '"--directory=$d"' }]],
+  ])("reports the runtime archive target of %s as unresolved %#", (name, args) => {
+    expect(check(command(name, args))?.kind).toBe("dynamic-path");
+  });
+  it.each([
+    ["bsdtar", [parameter("xPf"), literal("a.tar")]],
+    ["7z", [literal("x"), literal("a.7z"), parameter("spf")]],
+  ])("leaves the member-chosen target of %s to the permission evidence %#", (name, args) => {
+    expect(check(command(name, args))).toBeNull();
   });
 
   // pwsh passes `-oout/sub` whole; the option owns the rest of the word, so no suffix of it is guessed as a target.

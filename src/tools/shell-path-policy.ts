@@ -1441,8 +1441,12 @@ const SHELL_DATA_ONLY_COMMANDS = new Set(["echo", "printf", "tr", "true", "false
 const NON_OUTPUT_COMMANDS = new Set(["ls", "cat", "head", "tail", "grep", "egrep", "fgrep", "rg", "ag", "ack", "find", "ssh", "git", "test", "["]);
 
 // The archive programs whose output targets this grammar owns, by every name they install under.
+// libarchive installs bsdtar and bsdunzip (macOS ships /usr/bin/bsdtar); GNU tar installs as gtar or gnutar beside
+// another tar; p7zip installs 7z, 7za and 7zr, and 7-Zip's own Linux and macOS build installs 7zz.
 const ARCHIVE_PROGRAMS: ReadonlyMap<string, "tar" | "unzip" | "7z"> = new Map([
-  ["tar", "tar"], ["unzip", "unzip"], ["7z", "7z"], ["7za", "7z"], ["7zr", "7z"], ["7zz", "7z"],
+  ["tar", "tar"], ["bsdtar", "tar"], ["gtar", "tar"], ["gnutar", "tar"],
+  ["unzip", "unzip"], ["bsdunzip", "unzip"],
+  ["7z", "7z"], ["7za", "7z"], ["7zr", "7z"], ["7zz", "7z"],
 ]);
 
 /** The archive program a command head runs, whatever its directory, `.exe` suffix or letter case. */
@@ -1574,6 +1578,7 @@ export function inspectUnknownNativeWriteLocation(argv: readonly (string | undef
 /**
  * The output targets of an archive program, read by the native archive grammar this module owns, or undefined for any
  * other command. Each glued option value is expanded the way {@link operandPaths} reads an unknown short option.
+ * `unresolved` names a target operand only known at run time; member-chosen targets stay with the permission evidence.
  */
 export function nativeArchiveWriteTargets(argv: readonly (string | undefined)[]): { targets: readonly string[]; unresolved?: string } | undefined {
   const head = argv[0];
@@ -1582,7 +1587,7 @@ export function nativeArchiveWriteTargets(argv: readonly (string | undefined)[])
   const knownArgv = argv.map((value) => value ?? "");
   const slots = classifyOperandSlots(knownArgv);
   const targets: string[] = [];
-  let unresolved = slots.unknownWriteTarget;
+  let unresolved: string | undefined;
   for (let index = 1; index < argv.length; index++) {
     const value = argv[index];
     if (!isUnknownWriteTarget(program, index, argv, knownArgv, slots)) continue;

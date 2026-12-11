@@ -4921,6 +4921,7 @@ function findPowerShellAstPathViolationInDecision(
     }
     // The native archive grammar owns the archive programs' output options; pwsh passes each element as one argument.
     const archive = nativeArchiveWriteTargets([command.name ?? "", ...command.arguments.slice(1).map(nativeArgumentWord)]);
+    if (archive?.unresolved) return { kind: "dynamic-path", reason: `PowerShell ${archive.unresolved}`, candidate: command.text };
     for (const target of archive?.targets ?? []) {
       const violation = inspect({ kind: "literal", text: target, value: target }, "write"); if (violation) return violation;
     }

@@ -172,6 +172,7 @@ describe("PowerShell archive output directories on POSIX host routes", () => {
   it.each([
     "7z x a.7z -o../x", String.raw`7z x a.7z -o..\x`, "7zr x a.7z -o../x", "tar -x -f a.tar --directory=../x", "tar.exe -x -f a.tar --directory=../x",
     "tar -xf a.tar --dir=../x", "tar -xfa.tar -C../x", "tar -xf a.tar --one-top-level=../x", "unzip a.zip -d../x",
+    "bsdtar -xf a.tar -C../x", "gtar -xf a.tar --directory=../x", "bsdunzip a.zip -d../x",
   ])("%s", command => {
     expect(HOST_ROUTES(command)).toEqual([ESCAPE, ESCAPE, ESCAPE, ESCAPE]);
   });
@@ -194,6 +195,9 @@ describe("Archive member-chosen targets on POSIX host routes", () => {
   it.each([
     "tar -xPf a.tar", "tar xPf a.tar", "tar -xf a.tar --absolute-names", "tar -xf a.tar --abs", "tar -xf a.tar --xform=s,a,b,",
     "tar -xf a.tar -s ,a,b,", "unzip -: a.zip", "7z x a.7z -spf", "7z x a.7z -spf2",
+    // The same programs under their other install names: macOS ships /usr/bin/bsdtar, GNU tar installs as gtar or gnutar.
+    "bsdtar -xPf a.tar", "bsdtar -xf a.tar -P", "bsdtar -xf a.tar --absolute-paths", "bsdtar -xf a.tar -s ,^,../,",
+    "gtar -xPf a.tar", "gtar -xf a.tar --transform=s,^,../,", "gnutar -xPf a.tar", "BSDTAR.exe -xPf a.tar", "bsdunzip -: a.zip",
   ])("%s", command => {
     expect([...HOST_ROUTES(command), ...HOST_ROUTES(command, "bash")]).toEqual(Array(8).fill(PROTECTED));
   });
