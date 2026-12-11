@@ -6,7 +6,7 @@ import { runWithAgentObservationInvocation, runWithAgentObservationTurn } from "
 import { _browserPopupNavigationStateForTest, awaitBrowserPopupNavigation, handleAgentBrowserPopup, setBrowserPopupNavigation } from "../browser-popup-navigation.js";
 import type { BrowserActionTab } from "../../../tools/browser-tools.js";
 
-const ACTOR = { sessionId: "conversation" };
+const ACTOR = { sessionId: "c0000000-0000-4000-8000-000000000001" };
 
 class FakeGuest implements BrowserGuest {
   destroyed = false;
@@ -289,7 +289,7 @@ describe("BrowserTabRegistry", () => {
     attachTab(registry, { tabId: "borrowed", webContentsId: 82 });
     const borrowed = registry.liveTab("tab-2");
     if (!borrowed) throw new Error("Missing borrowed tab");
-    const other = registry.acquireControl(borrowed, { sessionId: "other" });
+    const other = registry.acquireControl(borrowed, { sessionId: "c0000000-0000-4000-8000-000000000010" });
     const lease = registry.acquireControl(owned, ACTOR);
     const previousSignal = owned.actions.signal;
     const creator = owned.owner;
@@ -406,7 +406,7 @@ describe("BrowserTabRegistry", () => {
     attachTab(registry, { tabId: "unrelated", webContentsId: 92 });
     const unrelated = registry.liveTab("tab-2");
     if (!unrelated) throw new Error("Unrelated tab missing");
-    const lease = registry.acquireControl(unrelated, { sessionId: "other" });
+    const lease = registry.acquireControl(unrelated, { sessionId: "c0000000-0000-4000-8000-000000000010" });
     const timer = vi.fn();
     const pendingTimer = setTimeout(timer, 60_000);
     let outcome: unknown;
@@ -426,7 +426,7 @@ describe("BrowserTabRegistry", () => {
     registry.__reset();
   });
 
-  it.each([ACTOR, { sessionId: "child", directParentSessionId: "conversation" }])("retains agent mode after approval, wake and lease release for %j", async (actor) => {
+  it.each([ACTOR, { sessionId: "c0000000-0000-4000-8000-000000000003", directParentSessionId: "c0000000-0000-4000-8000-000000000001" }])("retains agent mode after approval, wake and lease release for %j", async (actor) => {
     const { registry, ops } = setup();
     const answer = deferred<void>();
     const opening = answer.promise.then(() => registry.requestTabOp(1, { op: "new", url: "https://a.example/", actor }));
@@ -455,17 +455,17 @@ describe("BrowserTabRegistry", () => {
 
   it("opens concurrent child tabs with isolated leases and owner-specific defaults", async () => {
     const { registry, ops } = setup();
-    const actors = ["child-a", "child-b"].map((sessionId) => ({ sessionId, directParentSessionId: "parent" }));
-    const openings = actors.map((actor) => registry.requestTabOp(1, { op: "new", url: "https://example.test/", sessionId: "parent", actor }));
+    const actors = ["c0000000-0000-4000-8000-000000000011", "c0000000-0000-4000-8000-000000000012"].map((sessionId) => ({ sessionId, directParentSessionId: "c0000000-0000-4000-8000-000000000002" }));
+    const openings = actors.map((actor) => registry.requestTabOp(1, { op: "new", url: "https://example.test/", sessionId: "c0000000-0000-4000-8000-000000000002", actor }));
     for (const [index, actor] of actors.entries()) {
       const op = ops[index];
       if (!op) throw new Error("Missing open request");
-      expect(op.request).toMatchObject({ sessionId: "parent", ownerSessionId: actor.sessionId, active: false });
+      expect(op.request).toMatchObject({ sessionId: "c0000000-0000-4000-8000-000000000002", ownerSessionId: actor.sessionId, active: false });
       attachTab(registry, { tabId: actor.sessionId, webContentsId: 71 + index, requestId: op.request.requestId }, 1, "about:blank");
     }
     await Promise.all(openings);
     const tabs = actors.map((actor) => {
-      const selected = registry.defaultBrowserTab(1, "parent", actor.sessionId);
+      const selected = registry.defaultBrowserTab(1, "c0000000-0000-4000-8000-000000000002", actor.sessionId);
       const tab = selected.ok ? registry.liveTab(selected.handle) : undefined;
       if (!tab) throw new Error("Missing child tab");
       return tab;
@@ -477,22 +477,22 @@ describe("BrowserTabRegistry", () => {
       registry.acquireControl(tab, actor);
       expect(() => registry.assertActorAccess(tab, sibling)).toThrow("another conversation");
     }
-    registry.pause(1, "child-a");
+    registry.pause(1, "c0000000-0000-4000-8000-000000000011");
     expect(tabs.map((tab) => tab.controlMode)).toEqual(["human-paused", "agent-active"]);
     expect(tabs[1]?.lease).not.toBeNull();
-    expect(registry.listSessionTabs(1, { sessionId: "parent" }, true)).toHaveLength(2);
+    expect(registry.listSessionTabs(1, { sessionId: "c0000000-0000-4000-8000-000000000002" }, true)).toHaveLength(2);
     for (const tab of tabs) if (tab.lease) registry.releaseControl(tab.handle, tab.lease.id);
     const actor = actors[1];
     const previous = tabs[1];
     if (!actor || !previous) throw new Error("Missing child tab");
-    const extra = registry.requestTabOp(1, { op: "new", url: "https://example.test/second", sessionId: "parent", actor });
+    const extra = registry.requestTabOp(1, { op: "new", url: "https://example.test/second", sessionId: "c0000000-0000-4000-8000-000000000002", actor });
     const request = ops.at(-1);
     if (!request) throw new Error("Missing additional tab request");
     attachTab(registry, { tabId: "second-page", webContentsId: 73, requestId: request.request.requestId }, 1, "about:blank");
     await extra;
     const count = ops.length;
     await expect(registry.requestTabOp(1, { op: "select", tabId: previous.handle, actor })).resolves.toEqual({ ok: true, tabId: previous.handle });
-    expect(registry.defaultBrowserTab(1, "parent", actor.sessionId)).toEqual({ ok: true, handle: previous.handle });
+    expect(registry.defaultBrowserTab(1, "c0000000-0000-4000-8000-000000000002", actor.sessionId)).toEqual({ ok: true, handle: previous.handle });
     expect(ops).toHaveLength(count);
     expect(registry.activeBrowserTab(1)).toBeUndefined();
   });
@@ -510,7 +510,7 @@ describe("BrowserTabRegistry", () => {
 
   it("lets a delegated child's select of its own page pick its working tab without asking the window to show anything", async () => {
     const { registry, ops } = setup();
-    const child = { sessionId: "child-1", directParentSessionId: ACTOR.sessionId } as typeof ACTOR;
+    const child = { sessionId: "c0000000-0000-4000-8000-000000000007", directParentSessionId: ACTOR.sessionId } as typeof ACTOR;
     const opening = registry.requestTabOp(1, { op: "new", url: "https://a.example/", actor: child });
     attachTab(registry, { tabId: "child-page", webContentsId: 96, requestId: ops.at(-1)?.request.requestId }, 1, "about:blank");
     const opened = await opening;
@@ -523,7 +523,7 @@ describe("BrowserTabRegistry", () => {
 
   it.each([
     ["a background root conversation", ACTOR, ["show"]],
-    ["a delegated child", { sessionId: "child-1", directParentSessionId: ACTOR.sessionId } as typeof ACTOR, []],
+    ["a delegated child", { sessionId: "c0000000-0000-4000-8000-000000000007", directParentSessionId: ACTOR.sessionId } as typeof ACTOR, []],
   ])("lets %s select a user's page only as its working tab, never selecting it in the window", async (_name, actor, sentOps) => {
     // The user's page may sit in the main area; a window-level select would focus its pane or put it in the focused pane.
     const { registry, ops } = setup();
@@ -1161,18 +1161,18 @@ describe("scoped browser control", () => {
   });
 
   it("isolates creator input while permitting parent observation", async () => {
-    const child = { sessionId: "child", directParentSessionId: "parent" };
+    const child = { sessionId: "c0000000-0000-4000-8000-000000000003", directParentSessionId: "c0000000-0000-4000-8000-000000000002" };
     const { registry, tab } = await owned(child);
-    expect(() => registry.assertActorAccess(tab, { sessionId: "parent" })).toThrow("another conversation");
-    expect(() => registry.assertActorAccess(tab, { sessionId: "child-of-child", directParentSessionId: "child" })).toThrow("another conversation");
-    for (const actor of [ACTOR, { sessionId: "grandparent" },
-      { sessionId: "sibling", directParentSessionId: "parent" },
-      { sessionId: "grandchild", directParentSessionId: "child-of-child" }]) {
+    expect(() => registry.assertActorAccess(tab, { sessionId: "c0000000-0000-4000-8000-000000000002" })).toThrow("another conversation");
+    expect(() => registry.assertActorAccess(tab, { sessionId: "c0000000-0000-4000-8000-000000000008", directParentSessionId: "c0000000-0000-4000-8000-000000000003" })).toThrow("another conversation");
+    for (const actor of [ACTOR, { sessionId: "c0000000-0000-4000-8000-000000000009" },
+      { sessionId: "c0000000-0000-4000-8000-000000000005", directParentSessionId: "c0000000-0000-4000-8000-000000000002" },
+      { sessionId: "c0000000-0000-4000-8000-000000000004", directParentSessionId: "c0000000-0000-4000-8000-000000000008" }]) {
       expect(() => registry.assertActorAccess(tab, actor)).toThrow("another conversation");
     }
-    expect(registry.listSessionTabs(1, { sessionId: "parent" }, false)).toEqual([]);
-    expect(registry.listSessionTabs(1, { sessionId: "parent" }, true).map((item) => item.tabId)).toEqual([tab.handle]);
-    expect(registry.listSessionTabs(1, { sessionId: "grandparent" }, true)).toEqual([]);
+    expect(registry.listSessionTabs(1, { sessionId: "c0000000-0000-4000-8000-000000000002" }, false)).toEqual([]);
+    expect(registry.listSessionTabs(1, { sessionId: "c0000000-0000-4000-8000-000000000002" }, true).map((item) => item.tabId)).toEqual([tab.handle]);
+    expect(registry.listSessionTabs(1, { sessionId: "c0000000-0000-4000-8000-000000000009" }, true)).toEqual([]);
     expect(registry.listSessionTabs(2, child, true)).toEqual([]);
     await expect(registry.requestTabOp(1, { op: "close", tabId: tab.handle, actor: ACTOR }))
       .resolves.toEqual({ ok: false, error: "not-authorized" });
@@ -1181,8 +1181,8 @@ describe("scoped browser control", () => {
   });
 
   it("keeps a child off its parent's bound tab", async () => {
-    const parent = { sessionId: "parent" };
-    const child = { sessionId: "child", directParentSessionId: "parent" };
+    const parent = { sessionId: "c0000000-0000-4000-8000-000000000002" };
+    const child = { sessionId: "c0000000-0000-4000-8000-000000000003", directParentSessionId: "c0000000-0000-4000-8000-000000000002" };
     const { registry, tab } = await owned(parent);
     registry.bindConversationSurface(parent.sessionId, { windowId: 1, surface: { kind: "browser", tabId: "page" } });
     expect(registry.defaultBrowserTab(1, "parent", "child").ok).toBe(false);
@@ -1191,7 +1191,7 @@ describe("scoped browser control", () => {
   });
 
   it("rejects concurrent leases and keeps caller identity copied across an await", async () => {
-    const actor = { sessionId: "child", directParentSessionId: "parent" };
+    const actor = { sessionId: "c0000000-0000-4000-8000-000000000003", directParentSessionId: "c0000000-0000-4000-8000-000000000002" };
     const state = setup();
     const opening = state.registry.requestTabOp(1, { op: "new", url: "https://a.example/", actor });
     actor.sessionId = "unrelated";
@@ -1199,10 +1199,10 @@ describe("scoped browser control", () => {
     state.registry.bindTab(1, { tabId: "page", webContentsId: 71, requestId: state.ops.at(-1)!.request.requestId });
     await opening;
     const tab = state.registry.liveTab("tab-1")!;
-    expect(tab.owner).toEqual({ sessionId: "child", directParentSessionId: "parent" });
-    state.registry.acquireControl(tab, { sessionId: "child", directParentSessionId: "parent" });
-    expect(() => state.registry.acquireControl(tab, { sessionId: "child" })).toThrow("still controlling");
-    expect(() => state.registry.acquireControl(tab, { sessionId: "parent" })).toThrow("another conversation");
+    expect(tab.owner).toEqual({ sessionId: "c0000000-0000-4000-8000-000000000003", directParentSessionId: "c0000000-0000-4000-8000-000000000002" });
+    state.registry.acquireControl(tab, { sessionId: "c0000000-0000-4000-8000-000000000003", directParentSessionId: "c0000000-0000-4000-8000-000000000002" });
+    expect(() => state.registry.acquireControl(tab, { sessionId: "c0000000-0000-4000-8000-000000000003" })).toThrow("still controlling");
+    expect(() => state.registry.acquireControl(tab, { sessionId: "c0000000-0000-4000-8000-000000000002" })).toThrow("another conversation");
   });
 
   it("publishes revisioned independent snapshots and opens agent tabs in the background by default", async () => {
@@ -1577,12 +1577,15 @@ describe("strict browser chrome contracts", () => {
     for (const candidate of [
       { ...state, revision: -1 }, { ...state, unexpected: true }, { ...state, tabs: [tab, tab] },
       { ...state, tabs: [{ ...tab, generation: 0.5 }] }, { ...state, tabs: [{ ...tab, rendererTabId: null }] },
-      { ...state, tabs: [{ ...tab, owner: { sessionId: "a", directParentSessionId: "a" } }] },
+      // An actor must name sessions in the minted grammar, as main's sidebar query requires.
+      { ...state, tabs: [{ ...tab, owner: { sessionId: "conversation" } }] },
+      { ...state, tabs: [{ ...tab, owner: { ...ACTOR, directParentSessionId: "parent" } }] },
+      { ...state, tabs: [{ ...tab, owner: { sessionId: "c0000000-0000-4000-8000-000000000006", directParentSessionId: "c0000000-0000-4000-8000-000000000006" } }] },
       { ...state, tabs: [{ ...tab, lease: { id: "l", actor: ACTOR, lifetime: "borrowed" } }] },
       { ...state, tabs: [{ ...tab, mode: "human", lease: { id: "l", actor: ACTOR, lifetime: "owned" } }] },
-      { ...state, tabs: [{ ...tab, lease: { id: "l", actor: { sessionId: "grandchild", directParentSessionId: "child" }, lifetime: "owned" } }] },
-      { ...state, tabs: [{ ...tab, owner: { sessionId: "child", directParentSessionId: "parent" },
-        lease: { id: "l", actor: { sessionId: "sibling", directParentSessionId: "parent" }, lifetime: "owned" } }] },
+      { ...state, tabs: [{ ...tab, lease: { id: "l", actor: { sessionId: "c0000000-0000-4000-8000-000000000004", directParentSessionId: "c0000000-0000-4000-8000-000000000003" }, lifetime: "owned" } }] },
+      { ...state, tabs: [{ ...tab, owner: { sessionId: "c0000000-0000-4000-8000-000000000003", directParentSessionId: "c0000000-0000-4000-8000-000000000002" },
+        lease: { id: "l", actor: { sessionId: "c0000000-0000-4000-8000-000000000005", directParentSessionId: "c0000000-0000-4000-8000-000000000002" }, lifetime: "owned" } }] },
     ]) expect(parseBrowserTabControlState(candidate)).toBeNull();
   });
 });

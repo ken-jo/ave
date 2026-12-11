@@ -97,7 +97,7 @@ function invoke(channel: string, event: IpcMainInvokeEvent, ...args: unknown[]) 
 }
 
 
-async function subject(mode: "auto" | "default" = "auto") {
+async function subject(mode: "auto" | "strict" = "auto") {
   const root = resources.makeTmpDir("ave-approval-owner-");
   const logs = collectPermissionEvents();
   const windowA = appWindow(101);
@@ -219,7 +219,7 @@ async function subject(mode: "auto" | "default" = "auto") {
 
 describe("live native approval ownership", () => {
   async function terminalFloorSubject() {
-    const f = await subject("default");
+    const f = await subject("strict");
     vi.stubEnv("AVE_HOME", f.root);
     setShellSandboxRequestedAtBoot(true);
     f.manager.setUserOwnedSurfaceChoice(SESSION_ID, "host-terminal", "allow");
@@ -487,7 +487,7 @@ describe("live native approval ownership", () => {
   });
 
   it.each(["project allow", "project allow with raw Windows cwd", "user deny", "user deny with allow answer", "user deny-always"] as const)("applies a card's saved %s to its pending host request", async (scenario) => {
-    const f = await subject("default");
+    const f = await subject("strict");
     vi.stubEnv("AVE_HOME", f.root);
     const project = resources.makeTmpDir("ave-host-rule-project-");
     if (process.platform === "win32") {
@@ -543,7 +543,7 @@ describe("live native approval ownership", () => {
   });
 
   it.each([false, true])("persists the card rule with a broken log sink (%s)", async (broken) => {
-    const f = await subject("default");
+    const f = await subject("strict");
     vi.stubEnv("AVE_HOME", f.root);
     const { request } = f.queueCard({ toolName: "bash", toolCategory: "shell", args: { command: "printf ready" } });
     await f.waitForCard();
@@ -559,7 +559,7 @@ describe("live native approval ownership", () => {
   });
 
   it.each(["session", "project"] as const)("accepts only the exact policy delta for a %s card rule", async (scope) => {
-    const f = await subject("default");
+    const f = await subject("strict");
     vi.stubEnv("AVE_HOME", f.root);
     const { request, result } = f.queueCard({ toolName: "bash", toolCategory: "shell", args: { command: "printf ready" } });
     const card = await f.waitForCard();
@@ -576,7 +576,7 @@ describe("live native approval ownership", () => {
   });
 
   it("refuses This project when an ordinary Bash card's directory was replaced", async () => {
-    const f = await subject("default");
+    const f = await subject("strict");
     vi.stubEnv("AVE_HOME", f.root);
     setShellSandboxRequestedAtBoot(false);
     const project = join(f.root, "project");
@@ -625,7 +625,7 @@ describe("live native approval ownership", () => {
     ["always", "keeps its root but replaces the working directory before saving"],
     ["always", "keeps its root but replaces the working directory while saving"],
   ] as const)("refuses the %s choice when the issued repository %s", async (scope, scenario) => {
-    const f = await subject("default");
+    const f = await subject("strict");
     vi.stubEnv("AVE_HOME", f.root);
     setShellSandboxRequestedAtBoot(false);
     const outer = join(f.root, "outer");
@@ -759,7 +759,7 @@ describe("live native approval ownership", () => {
   });
 
   it("burns a policy receipt on a mismatched consumption attempt", async () => {
-    const f = await subject("default");
+    const f = await subject("strict");
     vi.stubEnv("AVE_HOME", f.root);
     const { request, result } = f.queueCard({ toolName: "bash", toolCategory: "shell", args: { command: "printf ready" } });
     const card = await f.waitForCard();
@@ -775,7 +775,7 @@ describe("live native approval ownership", () => {
   });
 
   it.each(["parallel saves", "answer while saving", "invalid signature"] as const)("never grants a transition for %s", async (scenario) => {
-    const f = await subject("default");
+    const f = await subject("strict");
     vi.stubEnv("AVE_HOME", f.root);
     const { request, result } = f.queueCard({ toolName: "bash", toolCategory: "shell", args: { command: "printf ready" } });
     const card = await f.waitForCard();
@@ -818,7 +818,7 @@ describe("live native approval ownership", () => {
   });
 
   it.each(["one save", "sequential saves", "before", "during", "between", "after", "failed save", "deny save"] as const)("binds policy transition proof to its exact card: %s", async (scenario) => {
-    const f = await subject("default");
+    const f = await subject("strict");
     vi.stubEnv("AVE_HOME", f.root);
     const { request, result } = f.queueCard({ toolName: "bash", toolCategory: "shell", args: { command: "printf ready" } });
     const card = await f.waitForCard();
@@ -847,7 +847,7 @@ describe("live native approval ownership", () => {
   });
 
   it.each(["own save", "unrelated before", "unrelated during", "unrelated after"] as const)("checks the exact host shell action after a prefix save: %s", async (scenario) => {
-    const f = await subject("default");
+    const f = await subject("strict");
     vi.stubEnv("AVE_HOME", f.root);
     const bash = new BashTool();
     const execute = vi.spyOn(bash, "execute");
@@ -891,7 +891,7 @@ describe("live native approval ownership", () => {
   });
 
   it.each(["session allow, refused", "always allow, refused", "always allow, stands", "always deny, refused"] as const)("saves a card's rule only for the answer the owner judged: %s", async (scenario) => {
-    const f = await subject("default");
+    const f = await subject("strict");
     vi.stubEnv("AVE_HOME", f.root);
     const bash = new BashTool();
     const execute = vi.spyOn(bash, "execute");
@@ -935,7 +935,7 @@ describe("live native approval ownership", () => {
   });
 
   it.each(["stands", "policy changed", "destination refused", "declined"] as const)("holds the edited network allow when consent %s", async (outcome) => {
-    const f = await subject("default");
+    const f = await subject("strict");
     vi.stubEnv("AVE_HOME", f.root);
     const request = createApprovalGateEgressRequester(f.gate, f.manager)({
       origin: "shell", sessionId: SESSION_ID, toolName: "bash", toolUseId: "network-call",
@@ -955,7 +955,7 @@ describe("live native approval ownership", () => {
       intent: { inputOrigin: "user-keyboard", userActivation: true },
     })).toMatchObject({ ok: true });
     expect.soft(persist).not.toHaveBeenCalled();
-    if (outcome === "policy changed") f.manager.setMode("strict");
+    if (outcome === "policy changed") f.manager.setMode("auto");
     if (outcome === "destination refused") {
       check.mockImplementationOnce((...args) => {
         const current = currentCheck(...args);
@@ -976,7 +976,7 @@ describe("live native approval ownership", () => {
   });
 
   it.each(["stands", "stale", "denied", "declined"] as const)("holds a child card's remembered allow when the answer %s", async (outcome) => {
-    const f = await subject("default");
+    const f = await subject("strict");
     vi.stubEnv("AVE_HOME", f.root);
     const childGate = makeSubAgentApprovalAdapter(f.gate, "child task", null);
     const id = randomUUID();
@@ -1010,7 +1010,7 @@ describe("live native approval ownership", () => {
   });
 
   it("leaves a later request unaffected when a card was opened but never asked", async () => {
-    const f = await subject("default");
+    const f = await subject("strict");
     const id = randomUUID();
     const asked = { decision: "ask" as const, reason: "manual review", provenance: RULE_PROVENANCE };
     openPendingAnswerCard(f.manager, asked, () => asked, "stale-refused", {
@@ -1024,7 +1024,7 @@ describe("live native approval ownership", () => {
   });
 
   it("holds only one save on a card", async () => {
-    const f = await subject("default");
+    const f = await subject("strict");
     const id = randomUUID();
     const asked = { decision: "ask" as const, reason: "manual review", provenance: RULE_PROVENANCE };
     const opened = openPendingAnswerCard(f.manager, asked, () => asked, "stale-refused", {
@@ -1051,7 +1051,7 @@ describe("live native approval ownership", () => {
   });
 
   it("writes a held allow only against a standing answer that names the rule-save use", async () => {
-    const f = await subject("default");
+    const f = await subject("strict");
     vi.stubEnv("AVE_HOME", f.root);
     const id = randomUUID();
     const asked = { decision: "ask" as const, reason: "manual review", provenance: RULE_PROVENANCE };
@@ -1076,7 +1076,7 @@ describe("live native approval ownership", () => {
   });
 
   it("lets only the current owner record a durable exact approval from a pending card", async () => {
-    const f = await subject("default");
+    const f = await subject("strict");
     vi.stubEnv("AVE_HOME", f.root);
     const { request } = f.queueCard();
     const card = await f.waitForCard();
@@ -1100,7 +1100,7 @@ describe("live native approval ownership", () => {
   });
 
   it("reports a durable exact approval refused by a refused home folder and records nothing", async () => {
-    const f = await subject("default");
+    const f = await subject("strict");
     vi.stubEnv("AVE_HOME", f.root);
     const { request } = f.queueCard();
     const card = await f.waitForCard();
@@ -1119,7 +1119,7 @@ describe("live native approval ownership", () => {
   });
 
   it("lets only the current owner persist the host-derived exact shell rule", async () => {
-    const f = await subject("default");
+    const f = await subject("strict");
     const addRule = vi.spyOn(f.manager, "addRulePersist");
     const { request } = f.queueCard({ toolName: "bash", toolCategory: "shell", args: { command: "printf ready" } });
     const card = await f.waitForCard();
@@ -1140,7 +1140,7 @@ describe("live native approval ownership", () => {
   });
 
   it.each(["git status --short", "make build"])("does not let a current owner persist unproven %s", async (command) => {
-    const f = await subject("default");
+    const f = await subject("strict");
     const addRule = vi.spyOn(f.manager, "addRulePersist");
     const { request } = f.queueCard({ toolName: "bash", toolCategory: "shell", args: { command } });
     const card = await f.waitForCard();
@@ -1207,7 +1207,7 @@ describe("live native approval ownership", () => {
   });
 
   it.each(["paused automation", "late pause", "ordinary default"] as const)("keeps a valid signed %s card pending after another window answers", async (lane) => {
-    const f = await subject(lane === "ordinary default" ? "default" : "auto");
+    const f = await subject(lane === "ordinary default" ? "strict" : "auto");
     if (lane === "paused automation") await f.pause();
     const held = lane === "late pause" ? f.holdNextPreToolUse() : undefined;
     const pending = f.start();
@@ -1319,7 +1319,7 @@ describe("live native approval ownership", () => {
   });
 
   it("logs one saved-rule denial when the host approval owner leaves before the decision", async () => {
-    const f = await subject("default");
+    const f = await subject("strict");
     vi.stubEnv("AVE_HOME", f.root);
     setShellSandboxRequestedAtBoot(false);
     const bash = new BashTool();

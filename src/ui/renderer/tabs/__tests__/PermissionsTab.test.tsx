@@ -73,7 +73,7 @@ function installApi(
       onHomeTrustReviewChanged: vi.fn(() => () => undefined),
       egressGrantsList: vi.fn(async () => ({ ok: true as const, grants: [] })),
       egressGrantRevoke: vi.fn(async () => ({ ok: true as const })),
-      getMode: vi.fn(async () => ({ mode: "default" })),
+      getMode: vi.fn(async () => ({ mode: "strict" })),
       setMode: vi.fn(async (mode: string) => ({ ok: true, mode })),
       onModeChanged: vi.fn(() => () => undefined),
       onConfigChanged: vi.fn(() => () => undefined),
@@ -167,7 +167,7 @@ describe("PermissionsTab hook quarantine notice", () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
     try {
       const api = installApi([[]]);
-      api.permission.setMode.mockResolvedValueOnce({ ok: false, mode: "default" });
+      api.permission.setMode.mockResolvedValueOnce({ ok: false, mode: "strict" });
       const view = await act(async () => render(<PermissionsTab />));
       await act(async () => { fireEvent.click(screen.getByTestId(execModeTestId("auto"))); });
       expect(screen.getByTestId("notice-live-assertive")).toHaveTextContent("실행 모드 변경에 실패했습니다.");
@@ -318,15 +318,16 @@ describe("PermissionsTab hook quarantine notice", () => {
     expect(screen.queryByTestId("exact-deny-draft")).toBeNull();
   });
 
-  it("shows the four user-facing permission policy choices and their read behavior", async () => {
+  // Owner decision 2026-12-11 ("3개로 합치기"): Allow writes merged into Default.
+  it("shows the three user-facing permission policy choices and their read behavior", async () => {
     installApi([[]]);
 
     await renderPermissionsTab();
 
-    expect(screen.getByTestId(execModeTestId("default"))).toHaveTextContent("쓰기 허용");
-    expect(screen.getByTestId(execModeTestId("default"))).toHaveTextContent("복구 가능한 프로젝트 파일 변경");
+    expect(screen.queryByTestId(execModeTestId("default"))).toBeNull();
+    expect(screen.queryByText("쓰기 허용")).toBeNull();
     expect(screen.getByTestId(execModeTestId("strict"))).toHaveTextContent("기본");
-    expect(screen.getByTestId(execModeTestId("strict"))).toHaveTextContent("일반 읽기와 읽기 전용으로 입증된 샌드박스 명령을 허용");
+    expect(screen.getByTestId(execModeTestId("strict"))).toHaveTextContent("작업 폴더 안의 복구 가능한 변경");
     expect(screen.getByTestId(execModeTestId("auto"))).toHaveTextContent(t("constants.execModeAutoLabel"));
     expect(screen.getByTestId(execModeTestId("auto"))).toHaveTextContent("나머지는 리뷰어가 검증");
     expect(screen.getByTestId(execModeTestId("allow"))).toHaveTextContent("허용");
@@ -342,7 +343,7 @@ describe("PermissionsTab hook quarantine notice", () => {
 
     await renderPermissionsTab();
 
-    expect(screen.getByTestId(execModeTestId("default"))).toBeTruthy();
+    expect(screen.getByTestId(execModeTestId("strict"))).toBeTruthy();
 
     await act(async () => {
       fireEvent.click(screen.getByTestId(execModeTestId("auto")));
@@ -353,7 +354,7 @@ describe("PermissionsTab hook quarantine notice", () => {
     // main's free-text message is logged; the screen shows localized copy and the code.
     expect(screen.getByText("실행 모드 변경에 실패했습니다. (approval-denied)")).toBeTruthy();
     expect(screen.queryByText("사용자가 모드 변경을 거부했습니다.")).toBeNull();
-    const defaultButton = screen.getByTestId(execModeTestId("default"));
+    const defaultButton = screen.getByTestId(execModeTestId("strict"));
     const autoButton = screen.getByTestId(execModeTestId("auto"));
     expect(defaultButton.className).toContain("shadow-(--depth-raise)");
     expect(autoButton.className).not.toContain("shadow-(--depth-raise)");
@@ -488,7 +489,7 @@ describe("PermissionsTab hook quarantine notice", () => {
   it("refreshes an already-open Settings tab when another window changes permission mode", async () => {
     const api = installApi([[]]);
     api.permission.getMode
-      .mockResolvedValueOnce({ mode: "default" })
+      .mockResolvedValueOnce({ mode: "strict" })
       .mockResolvedValue({ mode: "auto" });
 
     await renderPermissionsTab();
@@ -630,7 +631,7 @@ describe("PermissionsTab hook quarantine notice", () => {
     await act(async () => { fireEvent.click(screen.getByTestId(execModeTestId("auto"))); });
     expect(api.permission.setMode).toHaveBeenCalledExactlyOnceWith("auto");
     expect(api.permission.reviewerDispatch.mock.calls.map(([verb]) => verb)).toEqual(["show"]);
-    expect(screen.getByTestId(execModeTestId("default")).className).toContain("shadow-(--depth-raise)");
+    expect(screen.getByTestId(execModeTestId("strict")).className).toContain("shadow-(--depth-raise)");
     expect(screen.getByTestId(execModeTestId("auto")).className).not.toContain("shadow-(--depth-raise)");
     expect(screen.getByText(/reviewer-mode-change-failed/)).toBeTruthy();
     expect(document.body.textContent).not.toContain("missing provider");
@@ -834,7 +835,7 @@ describe("PermissionsTab hook quarantine notice", () => {
 
   it("does NOT render the auto-mode auto-approve-off banner under non-auto modes", async () => {
     installApi([[]]);
-    // Default = mode "default" → reviewer section (and its banner) hidden.
+    // Default (strict) hides the reviewer section and its banner.
     await renderPermissionsTab();
     expect(screen.queryByTestId("permissions-legacy-auto-mode-banner")).toBeNull();
   });
@@ -1258,7 +1259,7 @@ describe("PermissionsTab — Windows confinement and privacy", () => {
   } = {}) {
     const ave = {
       permission: {
-        getMode: vi.fn(async () => ({ mode: "default" })),
+        getMode: vi.fn(async () => ({ mode: "strict" })),
         setMode: vi.fn(async (mode: string) => ({ ok: true, mode })),
         onModeChanged: vi.fn(() => () => undefined),
         listRules: vi.fn(async () => []),

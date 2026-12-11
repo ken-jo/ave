@@ -95,7 +95,7 @@ function owner() {
 async function ownedPage(window: Window) {
   let requestId = "";
   browserTabRegistry.setRendererLink({ sendTabOp: (_id, request) => { requestId = request.requestId; return true; }, sendControl: refreshBrowserPopupControl });
-  const pending = browserTabRegistry.requestTabOp(window.id, { op: "new", url: "https://site.example/", actor: { sessionId: "parent" } });
+  const pending = browserTabRegistry.requestTabOp(window.id, { op: "new", url: "https://site.example/", actor: { sessionId: "c1000000-0000-4000-8000-000000000005" } });
   const guest = new Guest(71, "about:blank");
   browserTabRegistry.guestAttached(asGuest(guest), window.id);
   browserTabRegistry.bindTab(window.id, { tabId: "page", webContentsId: guest.id, requestId });
@@ -209,7 +209,7 @@ describe("native popup desktop controls", () => {
     const handle = registerBrowserWorkspacePopup(opener.id, asWindow(popup), asMainWindow(window))!;
     observeBrowserWorkspaceGuest(asGuest(popup.webContents), asMainWindow(window));
     expect(browserTabRegistry.liveTab(handle)).toMatchObject({ rendererTabId: null, windowId: 1, targetKind: "popup" });
-    await expect(browserTabRegistry.requestTabOp(1, { op: "select", tabId: handle, actor: { sessionId: "parent" } })).resolves.toEqual({ ok: true, tabId: handle });
+    await expect(browserTabRegistry.requestTabOp(1, { op: "select", tabId: handle, actor: { sessionId: "c1000000-0000-4000-8000-000000000005" } })).resolves.toEqual({ ok: true, tabId: handle });
     expect(popup.isFocused() && popup.webContents.isFocused()).toBe(true);
     const titleEvent = { preventDefault: vi.fn() };
     popup.emit("page-title-updated", titleEvent, "Unsafe\n\u202eTitle", true);
@@ -220,7 +220,7 @@ describe("native popup desktop controls", () => {
     popup.webContents.emit("did-navigate");
     expect(popup.setTitle).toHaveBeenLastCalledWith("https://elsewhere.example · Ave · browserWorkspace.mode.human · UnsafeTitle");
     const tab = browserTabRegistry.liveTab(handle)!;
-    browserTabRegistry.acquireControl(tab, { sessionId: "parent" });
+    browserTabRegistry.acquireControl(tab, { sessionId: "c1000000-0000-4000-8000-000000000005" });
     const menuParams = { x: 3, y: 4, linkURL: "https://site.example/next", selectionText: "", isEditable: false, editFlags: { canCut: false, canCopy: false, canPaste: false, canSelectAll: true } };
     popup.webContents.emit("context-menu", { preventDefault: vi.fn() }, menuParams);
     expect(native.template[0]).toMatchObject({ label: "agentBrowser.stop", enabled: true });

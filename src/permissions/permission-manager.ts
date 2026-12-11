@@ -39,7 +39,7 @@ import type { DenyRule, ToolCategory, ToolSource, ToolTrustOrigin } from "../too
 import type { RemoteControllerAuthority } from "../shared/chat-origin.js";
 import type { ApprovalPersistenceGuard } from "./approval-persistence-guard.js";
 import { answerEpochsOf, type AnswerEpochs } from "./pending-answer-policy.js";
-import { permissionsFilePath as defaultPermissionsFilePath, readPermissionsFile, updatePermissionsFile, type PermissionsFile } from "./permissions-store.js";
+import { permissionsFilePath as defaultPermissionsFilePath, permissionsFileModeMigrated, readPermissionsFile, updatePermissionsFile, type PermissionsFile } from "./permissions-store.js";
 import { PermissionRulesFileCorruptError, storedRuleInvalidReason, validatePermissionRule } from "./rules/rule-files.js";
 import { listStoredProjectRules, projectRulesLocation, type ProjectRuleRootBinding } from "./rules/project-rule-files.js";
 import type { ScopedPermissionRule, ScopedPermissionRuleError, ShellRuleDialect } from "../shared/permissions-events.js";
@@ -655,6 +655,14 @@ function pathGrantRemovalMatcher(root: string, preserveRoots: readonly string[] 
     return !preserved;
   };
   return isUnderRoot;
+}
+
+/**
+ * An unattended stage's envelope, not the user's mode, decides everything except native shell and project-edit work. The
+ * reviewer still runs there whatever the mode is (the stage asks it in place of a person).
+ */
+function unattendedLaneDecidesMode(request: PermissionDecisionRequest | undefined): boolean {
+  return request?.unattended !== undefined && !isNativeShellRequest(request.tool) && !request.fileWrite?.headlessEdit;
 }
 
 export class PermissionManager {
@@ -1670,6 +1678,13 @@ export class PermissionManager {
     // Sync mode.
     if (file.mode) this.mode = file.mode;
     this.mergeFileRules(file);
+    // Owner decision 2026-12-11 ("3개로 합치기"): a stored Allow writes mode now reads as Default. Store that once so the file
+    // matches the mode in use. A refused or failing write leaves the file as it was; every later read migrates it the same way.
+    if (permissionsFileModeMigrated(file)) {
+      await this.updateRulesFile((stored) => { stored.mode = file.mode; }).catch((error: unknown) => {
+        console.error(`[permission] could not store the migrated permission mode: ${(error as Error).message}`);
+      });
+    }
   }
 
   // Before a connection's asynchronous decision, reload the user rules when the file no longer matches the captured version (a hand
@@ -1826,8 +1841,10 @@ export class PermissionManager {
     const unattended = evidence.unattended ?? registeredUnattendedStageOf(evidence.sessionId);
     if (unattended || turnExtensionPolicyContext.getStore()?.unattendedStage === true) {
       const { deny, ask } = evidence.rules ?? {};
-      const usesChatMode = unattended && (isNativeShellRequest(evidence.tool) || evidence.fileWrite?.headlessEdit);
-      evidence = { ...evidence, mode: usesChatMode ? evidence.mode : unattended ? "default" : "strict", headless: true, rules: { deny, ask } };
+      // Only native shell and project-edit work in an unattended stage follow the user's mode; the stage envelope decides the rest
+      // (unattendedLaneDecidesMode), so their mode is the tightest one.
+      const usesChatMode = unattended && !unattendedLaneDecidesMode({ ...evidence, unattended });
+      evidence = { ...evidence, mode: usesChatMode ? evidence.mode : "strict", headless: true, rules: { deny, ask } };
       if (context) context = { ...context, headless: true, approvalSurface: "unavailable" };
     }
     if (unattended) {
@@ -2045,6 +2062,10 @@ export class PermissionManager {
     const gitBashVerifiedHost = gitBashHost && requestedRuleSubject?.dialect === "bash" && requestedRuleSubject.hostTerminal === undefined &&
       !context.disposableShellRoute && !context.shellExecution?.runsSandboxed && isVerifiedGitBashReadPlan(hostPlan);
     const ownerAwayTurn = context.ownerUnattended === true || turnPolicy?.withholdSessionAuthority === true;
+    // A routine-authored instruction to a live child withholds the child's id while the child loop keeps its chat turn's
+    // async context, so the id check is what marks that turn routine (owner decision 2026-12-11, "대화 턴만").
+    const routineTurn = ownerAwayTurn ||
+      !!context.sessionId && sessionAuthorityWithheld(context.sessionId, approvalConversationRoot(context.sessionId));
     const headlessOwnerRun = context.headless === true || approvalUnavailable && ownerAwayTurn;
     const nativeShell = isNativeShellRequest({ kind: category, name: toolName, source });
     const headlessShellExecution = headlessOwnerRun && context.nativeToolLaunch === true && nativeShell && !context.disposableShellRoute;
@@ -2466,7 +2487,7 @@ export class PermissionManager {
           : command !== undefined && unattendedPowerShell?.ok && unattendedPowerShell.opaque === null && unattendedPowerShell.commands.length === 1
             ? [command] : undefined,
       } : {}),
-      headless, ownerAway: context.ownerUnattended,
+      headless, ownerAway: context.ownerUnattended, ...(routineTurn ? { routineTurn: true as const } : {}),
       ...(gitBashHost && headless && exactRulePassesUnsandboxedShellAsk(hostPlan)
         ? { headlessGitBashHost: true as const } : {}),
       paths: [...(context.paths ?? []), ...(shellPaths?.paths ?? []), ...(powerShellPaths?.paths ?? [])].map(({ lexical, canonical, runtimePath, effect }) => ({
@@ -2929,7 +2950,8 @@ export class PermissionManager {
       }, builtin.model) };
     });
     const gate: JudgeGate = {
-      priorDecision: "undecided", strictMode: context?.scopeAssessment !== true && context?.logicalSurface !== true && (reviewedRequest?.mode ?? this.mode) === "strict",
+      priorDecision: "undecided", strictMode: context?.scopeAssessment !== true && context?.logicalSurface !== true && !unattendedLaneDecidesMode(reviewedRequest) &&
+        (reviewedRequest?.mode ?? this.mode) === "strict",
       capabilityGrant: !baseline && input.category === "meta",
       reviewerBaseline: baseline,
     };
@@ -2940,7 +2962,7 @@ export class PermissionManager {
       lane, invocation,
       recentUserMessages: input.conversationContext?.recentUserMessage ? [input.conversationContext.recentUserMessage] : [],
       projectRoot: projectRulesLocation(dirname(this.permissionsFilePath), input.executionCwd).projectRoot,
-      ruleVerdict, policy: { mode: reviewedRequest?.unattended ? "default" : this.mode },
+      ruleVerdict, policy: { mode: reviewedRequest?.unattended ? "unattended-stage" : this.mode },
     };
     let outcome = await resolveJudge(gate, request, {
       ...deps,

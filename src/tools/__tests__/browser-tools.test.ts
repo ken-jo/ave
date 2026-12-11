@@ -55,9 +55,10 @@ class FakeGuest implements BrowserGuest {
   }
 }
 
-const HOST_SESSION = "conversation";
-const CHILD_SESSION = "child";
-const OTHER_WINDOW_SESSION = "other-window";
+const HOST_SESSION = "c1000000-0000-4000-8000-000000000001";
+const CHILD_SESSION = "c1000000-0000-4000-8000-000000000002";
+const SECOND_CHILD_SESSION = "c1000000-0000-4000-8000-000000000006";
+const OTHER_WINDOW_SESSION = "c1000000-0000-4000-8000-000000000003";
 
 function fakeActions() {
   const calls: Array<{ action: string; tab: string; args: unknown[] }> = [];
@@ -172,7 +173,7 @@ describe("browser tools", () => {
     denyAction?: boolean;
     beforeActions?: () => void | Promise<void>;
     onPrepare?: (target: BrowserActionTab<FakeGuest>) => void | Promise<void>;
-    mode?: "default" | "strict" | "auto" | "allow";
+    mode?: "strict" | "auto" | "allow";
     /** The conversation is a side or pane chat: no window opens agent tabs for it. */
     noTabOpener?: boolean;
   } = {}) {
@@ -190,7 +191,7 @@ describe("browser tools", () => {
     page.actions.prepare = async (target) => options.onPrepare?.(target);
     const browserTools = createBrowserTools<FakeGuest>({
       windowIdForHostedSession: (sessionId) => sessionId === HOST_SESSION ? 1 : sessionId === OTHER_WINDOW_SESSION ? 2 : null,
-      liveOriginSessionId: (sessionId) => sessionId === CHILD_SESSION || sessionId === "child-b" ? HOST_SESSION : undefined,
+      liveOriginSessionId: (sessionId) => sessionId === CHILD_SESSION || sessionId === SECOND_CHILD_SESSION ? HOST_SESSION : undefined,
       tabs,
       pickUploadFiles: async () => null,
       opensAgentTabs: () => options.noTabOpener !== true,
@@ -203,7 +204,7 @@ describe("browser tools", () => {
     const registry = new ToolRegistry();
     for (const tool of browserTools) registry.register(tool);
     const manager = new PermissionManager(join(dir, "permissions.json"));
-    manager.setMode(options.mode ?? "default");
+    manager.setMode(options.mode ?? "strict");
 
     reviewerCache = new VerdictCache(join(aveHomeDir, "reviewer-cache.jsonl"));
     setReviewerForTest(manager, {
@@ -416,7 +417,7 @@ describe("browser tools", () => {
     expect(h.cards[0]?.browserSite).toBeUndefined();
     expect(h.cards[0]).toMatchObject({ exactRecordAllowed: false, allowedChoices: ["allow-once", "deny-once"] });
     if (answer === "revoke") await h.manager.addRulePersist({ pattern: "WebFetch(domain:restricted.example)", action: "deny" }, { kind: "user" });
-    if (answer === "mode change") h.manager.setMode("strict");
+    if (answer === "mode change") h.manager.setMode("auto");
     resolve();
     expect((await action).isError).toBe(answer !== "allow");
     expect(continued).toBe(answer === "allow");
@@ -654,7 +655,7 @@ describe("browser tools", () => {
       if (target.signal.aborted) throw new Error("browser document changed");
       return navigate(target, url, origin);
     };
-    const children = [CHILD_SESSION, "child-b"];
+    const children = [CHILD_SESSION, SECOND_CHILD_SESSION];
     const actions = children.map(sessionId => runWithAgentObservationTurn({ sessionId, turnId: "open-pages" }, () =>
       h.run(BROWSER_TOOL.tabNew, { url: `https://a.example/${sessionId}` }, sessionId)));
     await vi.waitFor(() => expect(h.ops.filter(op => op.op === "new")).toHaveLength(2));
@@ -861,7 +862,7 @@ describe("browser tools", () => {
     [BROWSER_TOOL.navigate, "allow"], [BROWSER_TOOL.navigate, "ask"],
     [BROWSER_TOOL.tabNew, "allow"], [BROWSER_TOOL.tabNew, "ask"],
   ] as const)("retains default-mode site approval for %s with a domain %s rule", async (name, action) => {
-    const { run, cards, agentTab, manager, ops, tabs } = harness({ mode: "default" });
+    const { run, cards, agentTab, manager, ops, tabs } = harness({ mode: "strict" });
     const tab = await agentTab("https://example.com/");
     await manager.addRulePersist({ pattern: "WebFetch(domain:evil.com)", action }, { kind: "user" });
     const initialOps = ops.length;
@@ -879,7 +880,7 @@ describe("browser tools", () => {
   });
 
   it("binds the browser action and site answers to their invocation, so another invocation cannot settle with them", async () => {
-    const { run, cards, agentTab, manager, gate } = harness({ mode: "default" });
+    const { run, cards, agentTab, manager, gate } = harness({ mode: "strict" });
     const tab = await agentTab("https://example.com/");
     await manager.addRulePersist({ pattern: "WebFetch(domain:evil.com)", action: "ask" }, { kind: "user" });
     const answered: ApprovalDecision[] = [];
@@ -906,11 +907,11 @@ describe("browser tools", () => {
   // its run is a memory-only step and leaves the answer standing; a deny or an ask rule saved for the destination refuses it.
   it.each(["run with a network rule ends", "deny rule saved", "ask rule saved", "mode change"] as const)("a site card answered while real rules change: %s", async (change) => {
     let changed = false;
-    const h = harness({ mode: "default", onCard: async (card) => {
+    const h = harness({ mode: "strict", onCard: async (card) => {
       if (card.browserSite === undefined || changed) return;
       changed = true;
       if (change === "run with a network rule ends") expect(h.manager.endRun("work-board:7#run-a")).toBe(true);
-      else if (change === "mode change") h.manager.setMode("strict");
+      else if (change === "mode change") h.manager.setMode("auto");
       else await h.manager.addRulePersist({ pattern: "WebFetch(domain:evil.com)", action: change === "deny rule saved" ? "deny" : "ask" }, { kind: "user" });
     } });
     try {
@@ -928,7 +929,7 @@ describe("browser tools", () => {
 
   it.each(["sibling run rule", "other policy change", "stricter destination"] as const)("a site card answered across a policy change: %s", async (change) => {
     let changed = false;
-    const h = harness({ mode: "default", onCard: (card) => {
+    const h = harness({ mode: "strict", onCard: (card) => {
       if (card.browserSite === undefined || changed) return;
       changed = true;
       if (change === "other policy change") {
@@ -1248,7 +1249,7 @@ describe("browser tools", () => {
     expect(page.calls.filter((call) => call.action === "click")).toHaveLength(2);
   });
 
-  it.each(["default", "auto", "allow"] as const)("asks before every action in a user tab in %s mode", async (mode) => {
+  it.each(["strict", "auto", "allow"] as const)("asks before every action in a user tab in %s mode", async (mode) => {
     const { run, cards, page, userTab } = harness({ mode });
     const user = userTab("https://a.example/");
     await run(BROWSER_TOOL.click, { tabId: user.handle, ref: "e1" });
@@ -1763,7 +1764,7 @@ describe("browser tools", () => {
     const agent = await agentTab("https://a.example/");
     expect(browserHeader((await run(BROWSER_TOOL.tabs, { scope: "conversation" })).output).tabs).toEqual(expect.arrayContaining([expect.objectContaining({ tabId: agent.handle })]));
     const record = tabs.liveTab(agent.handle)!;
-    record.owner = { sessionId: "unrelated" };
+    record.owner = { sessionId: "c1000000-0000-4000-8000-000000000004" };
     const result = await run(BROWSER_TOOL.hover, { tabId: agent.handle, ref: "e1" });
     expect(result.isError).toBe(true);
     expect(browserHeader((await run(BROWSER_TOOL.tabs, { scope: "conversation" })).output).tabs).toEqual([]);
@@ -1816,7 +1817,7 @@ describe("browser tools", () => {
   it.each(["agent", "user"] as const)("rejects a stale %s tab close after pause and resume during approval", async (kind) => {
     let changed = false;
     let rendererId = "";
-    const h = harness({ mode: "default", onCard: () => {
+    const h = harness({ mode: "strict", onCard: () => {
       if (changed) return;
       changed = true;
       expect(h.tabs.pause(1, rendererId)).toBe(true);

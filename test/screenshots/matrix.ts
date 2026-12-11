@@ -25,7 +25,7 @@ export interface ScenarioEntry {
   // Plugin seeding owns reviewer mode unless overridden.
   reviewerMode?: 'disabled' | 'llm';
   // Auto mode routes foreground tool calls through review before approval.
-  executionMode?: 'default' | 'strict' | 'auto' | 'allow';
+  executionMode?: 'strict' | 'auto' | 'allow';
   seededCorpus?: Readonly<Record<string, string>>;
   uiLocale?: 'ko' | 'en';
   // Override the default viewport when its empty space would make the subject too small.

@@ -342,12 +342,12 @@ describe("the file a tab's output is kept in", () => {
   it("finds a saved layout's terminal tabs wherever they are", () => {
     const terminal = (tabId: string) => ({ kind: "terminal" as const, tabId, ordinal: 1, cwd: null, url: null });
     const layout = {
-      version: 2, tree: { kind: "leaf", chatGroupId: "main" }, focusedId: "main", panelOpenIds: [], thumbnailOpenIds: [],
+      version: 3, panels: { "conv-b": [terminal("terminal:parked-4")] }, tree: { kind: "leaf", chatGroupId: "main" }, focusedId: "main", panelOpenIds: [], thumbnailOpenIds: [],
       surfaces: { main: terminal("terminal:shown-1") },
       openSurfaces: [terminal("terminal:shown-1"), terminal("terminal:listed-2"), { kind: "browser", tabId: "browser:1", ordinal: 1, cwd: null, url: "https://example.test" }],
       sideTabs: { main: [terminal("terminal:side-3")] },
     } as unknown as MainLayoutSnapshot;
-    expect([...savedTerminalTabIds(layout)].sort()).toEqual(["terminal:listed-2", "terminal:shown-1", "terminal:side-3"]);
+    expect([...savedTerminalTabIds(layout)].sort()).toEqual(["terminal:listed-2", "terminal:parked-4", "terminal:shown-1", "terminal:side-3"]);
     expect(savedTerminalTabIds(undefined).size).toBe(0);
   });
 });

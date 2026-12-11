@@ -246,7 +246,7 @@ describe.runIf(process.platform !== "win32")("authority stores of a refused home
 
   it("reads a planted FIFO or link at an unverified store as absent without hanging the boot", async () => {
     const decoy = join(parent, "decoy.json");
-    writeFileSync(decoy, JSON.stringify({ version: 1, mode: "default", updatedAt: "", rules: [{ pattern: "linked_denied_tool", action: "deny" }] }));
+    writeFileSync(decoy, JSON.stringify({ version: 1, mode: "strict", updatedAt: "", rules: [{ pattern: "linked_denied_tool", action: "deny" }] }));
     for (const name of ["policy.json", "settings.json"]) execFileSync("mkfifo", [join(home, name)]);
     execFileSync("mkfifo", [join(home, "permissions.json")]);
     const projectRules = plantProjectRules();
@@ -359,7 +359,7 @@ describe.runIf(process.platform !== "win32")("authority stores of a refused home
     const manager = await loadedManager();
     expect(manager.getMode()).toBe("allow");
     expect(manager.checkDetailed("planted_allow_tool", "builtin", "write").decision).toBe("allow");
-    await expect(updatePermissionsFile(join(home, "permissions.json"), (file) => { file.mode = "default"; })).resolves.toBeUndefined();
+    await expect(updatePermissionsFile(join(home, "permissions.json"), (file) => { file.mode = "strict"; })).resolves.toBeUndefined();
   });
 });
 

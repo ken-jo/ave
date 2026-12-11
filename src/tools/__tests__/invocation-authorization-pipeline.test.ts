@@ -29,7 +29,7 @@ function fixture(options: {
   headless?: boolean;
   otherPrincipal?: boolean;
   mcpReadOnlyHint?: boolean;
-  mode?: "strict" | "default" | "auto" | "allow";
+  mode?: "strict" | "auto" | "allow";
   manualRerun?: boolean;
 } = {}) {
   const manager = new PermissionManager(join(directory, "permissions.json"));
@@ -72,7 +72,7 @@ function fixture(options: {
 }
 
 describe("invocation permission pipeline orchestration", () => {
-  it.each(["strict", "default", "auto", "allow"] as const)("keeps another principal's read once-only in %s", async (mode) => {
+  it.each(["strict", "auto", "allow"] as const)("keeps another principal's read once-only in %s", async (mode) => {
     const { context, manager, requestAndWait, memorySkip } = fixture({ mode, prefix: "Another principal:" });
     const review = vi.spyOn(manager, "dispatchReviewer");
     const result = await authorizeToolInvocation(context);

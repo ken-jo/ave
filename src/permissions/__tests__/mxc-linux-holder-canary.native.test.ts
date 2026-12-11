@@ -1,7 +1,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { startEgressRelayService, stopEgressRelayService } from "../egress-relay/relay.js";
 import { setProvenLinuxHolderRoute } from "../linux-holder-route.js";
@@ -74,7 +74,8 @@ describe.runIf(NATIVE)("native Linux holder canary (design 6.3)", () => {
 
   function leftovers(): string[] {
     const start = requireMxcContainerStartRoot();
-    const markers = join(start, "holder-markers");
+    // Shared by every Ave process of the account: in the parent of the per-process roots.
+    const markers = join(dirname(start), "holder-markers");
     return [
       ...readdirSync(start).filter(name => name.startsWith("holder-canary-")),
       ...(existsSync(markers) ? readdirSync(markers) : []),

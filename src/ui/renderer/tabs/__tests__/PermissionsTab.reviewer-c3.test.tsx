@@ -161,7 +161,7 @@ describe("PermissionsTab C3 — active LLM following", () => {
     // Re-selecting the auto-verification mode wires the llm reviewer through the one host mode operation, which sets
     // the reviewer with the mode; no second reviewer write follows from the renderer.
     await act(async () => {
-      fireEvent.click(screen.getByTestId(execModeTestId("default")));
+      fireEvent.click(screen.getByTestId(execModeTestId("strict")));
     });
     await act(async () => {
       fireEvent.click(screen.getByTestId(execModeTestId("auto")));

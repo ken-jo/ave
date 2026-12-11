@@ -5,7 +5,7 @@ import { findSessionMainWindowContents } from "./app-state.js";
 import { assertReadableFilePath } from "../tools/file-read-core.js";
 import { readPermissionSettings } from "../permissions/permission-settings-store.js";
 import { buildRuntimeAllowedDirectories } from "../permissions/allowed-directories.js";
-import { getProtectedReadDenyFloor, protectedReadDenyMatcher } from "../permissions/os-sandbox.js";
+import { getHostReadDenyFloor, protectedReadDenyMatcher } from "../permissions/os-sandbox.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
 import { OBSERVATION_LIMITS } from "../shared/agent-observation.js";
 import { PREVIEW_DOCUMENT_LIMITS } from "../shared/preview-document.js";
@@ -34,7 +34,7 @@ interface ReadScope { cwd: string; allowed: string[]; floorCovering: (path: stri
 function currentReadScope(): ReadScope {
   const additional = readPermissionSettings().permissions.additionalDirectories;
   return { cwd: process.cwd(), allowed: buildRuntimeAllowedDirectories(additional),
-    floorCovering: protectedReadDenyMatcher(getProtectedReadDenyFloor()) };
+    floorCovering: protectedReadDenyMatcher(getHostReadDenyFloor()) };
 }
 
 function currentScopeCovers(path: string, scope: ReadScope): boolean {

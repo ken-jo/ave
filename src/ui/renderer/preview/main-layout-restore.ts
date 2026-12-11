@@ -1,4 +1,5 @@
-import { isSavedTerminalOrPage, type MainLayoutSnapshot, type SavedMainSurface, type SavedSurface } from "../../../shared/main-layout.js";
+import { handUnownedPanelTabs, parkPanel, resetConversationPanelsForTest } from "./conversation-panels.js";
+import { assignPaneSideTabs, isSavedTerminalOrPage, type MainLayoutSnapshot, type SavedMainSurface, type SavedSurface } from "../../../shared/main-layout.js";
 import { projectRootEquals } from "../../../shared/project-identity.js";
 import type { MainSurface } from "./main-surfaces.js";
 
@@ -51,12 +52,15 @@ const terminalCwds = new Map<string, string>();
 const restoredArrivals = new Set<string>();
 const changeListeners = new Set<() => void>();
 
-/** Hold the restored side tabs and terminals for the views that take them. Called once per window, before the restored
- * panes render. */
+/** Hold the restored panels, version 2 pane side tabs and terminals for the views that take them. Each conversation's panel
+ * is parked until a pane shows that conversation. Called once per window, before the restored panes render. */
 export function stageRestoredLayout(restored: {
+  panels: Readonly<Record<string, SavedSurface[]>>;
   sideTabs: Readonly<Record<string, SavedSurface[]>>;
   terminals: Iterable<SavedSurface>;
 }): void {
+  // Open or closed follows the restored pane's own panel state, so a restored panel parks with neither.
+  for (const [sessionId, tabs] of Object.entries(restored.panels)) parkPanel(sessionId, { tabs, activeTabId: null, open: null });
   for (const [groupId, tabs] of Object.entries(restored.sideTabs)) if (tabs.length > 0) pendingSideTabs.set(groupId, tabs);
   for (const terminal of restored.terminals) {
     restoredTerminals.set(terminal.tabId, terminal.cwd);
@@ -76,11 +80,30 @@ export function claimRestoredArrival(tabId: string): boolean {
   return restoredArrivals.delete(tabId);
 }
 
-/** A pane's restored side tabs, handed over once to the store that mounts for it. */
-export function takeRestoredSideTabs(groupId: string): SavedSurface[] {
-  const tabs = pendingSideTabs.get(groupId) ?? [];
+/** The version 2 migration at run time: once `groupId`'s pane shows a conversation, its restored side tabs become that
+ * conversation's panel (parked, for the pane to take). Until then they wait here and are saved back as they were. */
+export function assignRestoredSideTabs(groupId: string, sessionId: string): void {
+  const tabs = pendingSideTabs.get(groupId);
+  if (!tabs) return;
+  const { panels, unresolved } = assignPaneSideTabs({ [groupId]: tabs }, () => sessionId);
+  if (unresolved[groupId]) return;
   pendingSideTabs.delete(groupId);
-  return tabs;
+  for (const [owner, panelTabs] of Object.entries(panels)) parkPanel(owner, { tabs: panelTabs, activeTabId: null, open: null });
+}
+
+/** The waiting version 2 side tabs of panes that closed before showing a conversation (every pane not in `paneIds`) go to the
+ * window as top-level surfaces, and wait no more. */
+export function handOverClosedPanesSideTabs(paneIds: readonly string[]): void {
+  for (const [groupId, tabs] of [...pendingSideTabs]) {
+    if (paneIds.includes(groupId)) continue;
+    pendingSideTabs.delete(groupId);
+    handUnownedPanelTabs(tabs);
+  }
+}
+
+/** Version 2 side tabs still waiting for their pane's conversation, by pane. */
+export function pendingRestoredSideTabs(): Record<string, SavedSurface[]> {
+  return Object.fromEntries(pendingSideTabs);
 }
 
 /** When `tabId` is a restored terminal, its saved directory (null: none was known) — handed over once, to the view that
@@ -111,6 +134,7 @@ export function subscribeMainLayoutChange(listener: () => void): () => void {
 /** Test-only. */
 export function resetMainLayoutRestoreForTest(): void {
   pendingSideTabs.clear();
+  resetConversationPanelsForTest();
   restoredArrivals.clear();
   restoredTerminals.clear();
   terminalCwds.clear();

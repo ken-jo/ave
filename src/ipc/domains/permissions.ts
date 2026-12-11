@@ -219,7 +219,8 @@ function createPermissionReviewSuggestionTracker() {
 
       const pm = deps.conversationLoop.permissionManager;
       if (!pm) return;
-      if (pm.getMode() !== "default") return;
+      // Default (strict) is the only mode that still asks for ordinary work; it absorbed Allow writes (owner decision 2026-12-11).
+      if (pm.getMode() !== "strict") return;
 
       const now = Date.now();
       samples = samples

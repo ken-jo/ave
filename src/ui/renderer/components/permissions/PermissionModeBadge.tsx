@@ -23,7 +23,6 @@ export interface PermissionModeBadgeProps {
 }
 
 const MODE_LABEL_KEYS: Record<ExecutionModeDisplay, string> = {
-  default: "permissionModeBadge.labelDefault",
   strict: "permissionModeBadge.labelStrict",
   auto: "permissionModeBadge.labelAuto",
   allow: "permissionModeBadge.labelAllow",
@@ -31,7 +30,6 @@ const MODE_LABEL_KEYS: Record<ExecutionModeDisplay, string> = {
 };
 
 const MODE_DESCRIPTION_KEYS: Record<ExecutionModeDisplay, string> = {
-  default: "permissionModeBadge.descDefault",
   strict: "permissionModeBadge.descStrict",
   auto: "permissionModeBadge.descAuto",
   allow: "permissionModeBadge.descAllow",
@@ -39,7 +37,6 @@ const MODE_DESCRIPTION_KEYS: Record<ExecutionModeDisplay, string> = {
 };
 
 const MODE_COLOR_CLASSES: Record<ExecutionModeDisplay, string> = {
-  default: "border-info text-info",
   strict: "border-destructive text-destructive",
   auto: "border-warning text-warning",
   allow: "border-success text-success",

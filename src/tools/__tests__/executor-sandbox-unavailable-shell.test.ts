@@ -61,7 +61,7 @@ function rulesFile(mode: string): string {
   return join(testRoot, `permissions-${mode}.json`);
 }
 
-function manager(mode: "default" | "auto" | "allow", rules: readonly string[]): PermissionManager {
+function manager(mode: "strict" | "auto" | "allow", rules: readonly string[]): PermissionManager {
   const pm = new PermissionManager(rulesFile(mode));
   pm.setMode(mode);
   pm.setRules(rules.map(pattern => pattern.includes("(")
@@ -112,7 +112,7 @@ describe.each(PLATFORMS)("host shells when the requested sandbox is unavailable 
   };
 
   const bypasses = DIALECTS.flatMap(dialect => ([
-    { dialect, mode: "default" as const, label: "saved prefix and tool allow rules", rules: [dialect.prefixRule, dialect.toolName] },
+    { dialect, mode: "strict" as const, label: "saved prefix and tool allow rules", rules: [dialect.prefixRule, dialect.toolName] },
     { dialect, mode: "allow" as const, label: "allow mode", rules: [] },
     { dialect, mode: "auto" as const, label: "auto review", rules: [] },
   ]));
@@ -157,7 +157,7 @@ describe.each(PLATFORMS)("host shells when the requested sandbox is unavailable 
       const bash = defined(DIALECTS.find(entry => entry.toolName === "bash"), "bash dialect");
       const execute = vi.fn();
       const denied = cardGate("deny-once");
-      const result = await run(bash, "unavailable-in-project", command, host)(manager("default", []), denied.gate, probe(bash.create, execute));
+      const result = await run(bash, "unavailable-in-project", command, host)(manager("strict", []), denied.gate, probe(bash.create, execute));
       expect(denied.cards()).toHaveLength(1);
       expect(defined(denied.cards()[0], "approval card").executionPlan).toMatchObject({ requiresExplicitUserApproval: true });
       expect(execute).not.toHaveBeenCalled();
@@ -210,7 +210,7 @@ describe.each(PLATFORMS)("host shells when the requested sandbox is unavailable 
 
   const exactRule = (dialect: (typeof DIALECTS)[number], command: string = dialect.command) => `${dialect.toolName === "bash" ? "Bash" : "PowerShell"}(${command})`;
   // Rules saved to the user rules file; `manager` sets its rules in code, and those are not saved rules.
-  const savedManager = async (mode: "default" | "auto" | "allow", rules: readonly string[]) => {
+  const savedManager = async (mode: "strict" | "auto" | "allow", rules: readonly string[]) => {
     const pm = manager(mode, []);
     for (const pattern of rules) await pm.addRulePersist({ pattern, action: "allow" }, { kind: "user" });
     return pm;
@@ -221,10 +221,10 @@ describe.each(PLATFORMS)("host shells when the requested sandbox is unavailable 
     const execute = vi.fn();
     const registry = probe(dialect.create, execute);
     const codeSet = cardGate("deny-once");
-    await run(dialect, "exact-rule-code-set", dialect.command, host)(manager("default", [exactRule(dialect)]), codeSet.gate, registry);
+    await run(dialect, "exact-rule-code-set", dialect.command, host)(manager("strict", [exactRule(dialect)]), codeSet.gate, registry);
     expect(codeSet.cards()).toHaveLength(1);
     expect(execute).not.toHaveBeenCalled();
-    const pm = await savedManager("default", [exactRule(dialect)]);
+    const pm = await savedManager("strict", [exactRule(dialect)]);
     const rulesBefore = existsSync(rulesFile("default")) ? readFileSync(rulesFile("default"), "utf8") : undefined;
     const capture = collectPermissionEvents();
     onTestFinished(capture.restore);
@@ -283,7 +283,7 @@ describe.each(PLATFORMS)("host shells when the requested sandbox is unavailable 
       const dialect = DIALECTS[0];
       const execute = vi.fn();
       const registry = probe(dialect.create, execute);
-      const pm = await savedManager("default", [exactRule(dialect)]);
+      const pm = await savedManager("strict", [exactRule(dialect)]);
       const start = run(dialect, "linux-shell-floor", dialect.command, route === "host");
 
       for (const backend of ["missing", "filesystem-only"] as const) {
@@ -337,7 +337,7 @@ describe.each(PLATFORMS)("host shells when the requested sandbox is unavailable 
   it.each(DIALECTS)("$toolName allowed for this session runs later shells of that conversation without a card and saves no rule", async (dialect) => {
     const execute = vi.fn();
     const registry = probe(dialect.create, execute);
-    const pm = manager("default", [dialect.prefixRule]);
+    const pm = manager("strict", [dialect.prefixRule]);
     const rulesBefore = existsSync(rulesFile("default")) ? readFileSync(rulesFile("default"), "utf8") : undefined;
     const start = run(dialect, "unavailable-session");
 
@@ -360,7 +360,7 @@ describe.each(PLATFORMS)("host shells when the requested sandbox is unavailable 
     await run(dialect, "unavailable-other-session")(pm, otherSession.gate, registry);
     expect(otherSession.cards()).toHaveLength(1);
     const restarted = cardGate("deny-once");
-    await start(manager("default", [dialect.prefixRule]), restarted.gate, registry);
+    await start(manager("strict", [dialect.prefixRule]), restarted.gate, registry);
     expect(restarted.cards()).toHaveLength(1);
     const headless = await start(pm, cardGate("allow-once").gate, registry, true);
     expect(headless[0]?.content).toContain(NO_APPROVER_MESSAGE);

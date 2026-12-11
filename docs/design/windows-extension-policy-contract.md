@@ -620,7 +620,7 @@ check (`assertMxcHolderStaging`) take the staging parent from it.
 | Platform | Runtime root | Staging parent |
 |---|---|---|
 | macOS | `~/Library/Caches/ai.agent-connector.ave/mxc-runtime/<instance id>`, one per app process | `<runtime root>/staging` |
-| Linux | `$XDG_CACHE_HOME/ai.agent-connector.ave/mxc-runtime`, with `~/.cache` when the variable is unset or not absolute | `<runtime root>/staging` |
+| Linux | `$XDG_CACHE_HOME/ai.agent-connector.ave/mxc-runtime/<instance id>`, with `~/.cache` when the variable is unset or not absolute, one per app process | `<runtime root>/staging` |
 | Windows | `%LOCALAPPDATA%\ai.agent-connector.ave\mxc-runtime`, with `<profile>\AppData\Local` when the variable is unset or not a drive path | `<runtime root>\staging` |
 
 - **Selection.**
@@ -663,31 +663,69 @@ check (`assertMxcHolderStaging`) take the staging parent from it.
   - A root that start-up could not establish stays refused until the app
     restarts, even if it becomes creatable. So does a root that was replaced
     mid-session, and on Linux and Windows a root that was removed.
-- **One root per app process on macOS.**
-  - Owner decision 2026-12-11. Each app process has its own root,
-    `<shared parent>/<instance id>`, where the shared parent is
-    `~/Library/Caches/ai.agent-connector.ave/mxc-runtime` and keeps every check
+- **One root per app process on macOS and Linux.**
+  - Owner decisions 2026-12-11 (macOS, then Linux, with the logic in one shared
+    module). Each app process has its own root,
+    `<shared parent>/<instance id>`, where the shared parent is the
+    `mxc-runtime` folder in the table above and keeps every check
     above (ancestors held, 0700, this account's, outside the Ave home, no link).
     The id is 8 lowercase hex digits; a name already taken is skipped, never
     shared, so two instances never use or re-create each other's root.
-  - A sibling `<instance id>.lock` is created exclusively and opened with an
-    exclusive lock (`O_EXLOCK`, taken in the same `open` call) before the root
-    is created, and the process holds it for its life, as Codex holds its lock.
+  - One manager owns this for every platform (`runtime-instance-root.ts`): id
+    allocation, the lifetime lock, the lock's identity re-check, claiming and
+    removing exited processes' roots, re-establishing only this process's own
+    path, and releasing every lock it gives up (a refusal after a lock was
+    taken, a sweep whose reconciliation throws). A platform supplies only
+    `InstanceRootPlatform`: how a lock is created and claimed
+    (`InstanceLockAdapter`, `runtime-instance-locks.ts`), how paths are
+    joined, how a directory is made private and proved private (POSIX: mode
+    0700 and the account's uid), how a claimed tree is removed, and what must
+    be kept or settled before an exited root is removed. better-sqlite3 is
+    loaded only when a Linux lock is first taken, so a bundle that never takes
+    one (the macOS shell supervisor) does not load it.
+  - A sibling `<instance id>.lock` is created exclusively and locked before the
+    root is created, and the process holds it for its life, as Codex holds its
+    lock. On macOS the lock is `O_EXLOCK`, taken in the same `open` call. On
+    Linux it is an exclusive SQLite transaction on the lock file, held through
+    better-sqlite3 (the host instance lock's mechanism): Node exposes neither
+    `flock` nor `fcntl` and no open flag takes a lock on Linux, and SQLite's
+    unix VFS holds a POSIX record lock on the file until the connection closes
+    or the process exits (sqlite.org "File Locking And Concurrency In SQLite
+    Version 3"; `fcntl(2)`). A second connection, in this process or another,
+    gets `SQLITE_BUSY`. Because a POSIX record lock is dropped when its process
+    closes any descriptor of the file, Ave never opens a lock file it holds; it
+    only stats it. Rejected: a pid with its `/proc` start time, which names a
+    process only inside one pid namespace; native addons such as `fs-ext`, a
+    new native dependency for what better-sqlite3 already provides.
     The file exists before its lock is taken, so another start-up's sweep can
     lock and remove it first: the creator then finds the lock busy, or holds it
     on a file no longer at the name (it re-checks the name's device and inode),
     and tries another id either way, so no root is left without a held lock.
+    On Linux a sweep may also remove the new file before SQLite opens it
+    (`SQLITE_CANTOPEN` with the name gone); that too takes the next id.
     The kernel releases it when the process exits, however it exits, so a lock
     that can be taken proves its owner gone without a pid. The root itself is
     created exclusively: an existing directory under the name is never adopted.
     At start-up such a name is given up (its new lock removed while held) and
     another id is tried; re-establishing refuses it as a replaced root.
-  - A filesystem without file locks (`ENOTSUP`/`EOPNOTSUPP` from the open)
-    refuses the root for as long as Ave runs, with its own reason
+  - A filesystem without file locks (`ENOTSUP`/`EOPNOTSUPP` from the open on
+    macOS, compared by errno too because Node names 102 only "Unknown system
+    error"; on Linux `SQLITE_NOLFS`, a SQLite lock I/O error, or a lock that is
+    busy on a file only this process knows, which is how SQLite reports
+    `ENOLCK` from an NFS mount whose server refuses locks; the lock file a failed
+    start made is removed on every failure) refuses the root for as long as Ave runs, with its own reason
     (`container-runtime-unsupported-filesystem`) and plain-language result: the
     cache folder's disk does not support file locks, and a restart does not
     change that.
-  - Start-up sweeps the shared parent before creating its own root. A root is
+  - Limit: an NFS cache mounted `nolock` takes locks that exclude only
+    processes on the same client (nfs(5)). Two machines sharing one such cache
+    folder would each see the other's roots as exited, and a sweep could remove
+    a root another machine is using. A cache directory shared between machines
+    is not supported.
+  - On macOS start-up sweeps the shared parent before creating its own root.
+    On Linux the boot placeholder sweep does it, after it has stopped exited
+    instances' orphan holders and retired their dead runs, and not at all while
+    a holder outlived its KILL (it may still have a root mounted). A root is
     removed only while the sweep holds its lock, and only when it holds no
     background shell staging; the lock file goes last, still held. A root with
     no lock file, a lock another process holds, or such staging is kept, and
@@ -700,11 +738,50 @@ check (`assertMxcHolderStaging`) take the staging parent from it.
     instance's root (`mxcRuntimeRootsArea`): the read floor denies the shared
     parent, and a shell's working directory, grants and read denies are judged
     against the shared parent, not this process's root alone.
-  - Linux and Windows keep the one shared root for now. On Linux the
-    placeholder journal and holder markers live in the root and only start-up
-    reconciles them, so a dead instance's journal would have to be reconciled
-    before its root could be removed; on Windows the sandbox HOMEs parent, the
-    deny stamps and the test-run root proof name the one root.
+  - Nothing in the main process opens anything in it either. On macOS and
+    Linux the runtime floor is part of admission (`isAdmissionDeniedPath`),
+    so a tool call or shell path naming it is refused before any approval
+    card. Host file tools refuse it for every effect (read, list, search,
+    write, edit, move, delete) on every platform. The shared read check
+    behind the renderer preview, folder listing, workspace reads, document
+    open and observation (`assertReadableFilePath`) refuses it too. On Linux,
+    opening and closing this process's lock file there would release its
+    lock. On Windows admission does not name it, because the sandbox HOMEs live
+    there and an invocation's own HOME stays readable under the shell policy.
+    The floor's path lives in a leaf module (`mxc-runtime-floor.ts`), so the
+    path policy can name it without an import cycle.
+  - On Linux the placeholder journal (`shell-placeholders.json`) and holder
+    markers (`holder-markers`) are coordination every instance shares, so they
+    stay in the shared parent, where the single root kept them: runs of
+    different instances see each other's placeholders, and one journal lock
+    serialises them. An instance's own root holds only its per-run state
+    (staging, `holder-*` admission folders, background shells).
+  - A removed Linux root is refused until Ave restarts, never established
+    again (owner decision 2026-12-11, "거부 유지 + 재시작 안내"). The refusal
+    has its own reason (`container-runtime-removed`, `MxcRuntimeRootRemovedError`)
+    and tells the user in plain words to restart Ave. A bubblewrap holder keeps other instances' roots
+    out with a mount over the shared parent, and removing that directory on
+    the host detaches the mount in every holder's namespace. Measured on Linux:
+    a holder started before the cache was wiped reads a directory created
+    afterwards at the same path. So a re-established root would be readable by
+    any holder that was already running, unlike on macOS, where the sandbox
+    denies by path.
+  - Windows keeps the one shared root for now. To join, Windows supplies an
+    `InstanceLockAdapter` (`LockFileEx` on a handle opened without sharing
+    delete, or the SQLite adapter, which uses `LockFileEx` on Windows) and its
+    ACL proof in place of the 0700 check, and moves to the instance root
+    everything that names the one root: the sandbox HOMEs parent
+    (`mxcSandboxHomesParent`), the deny stamps, the Windows branch of
+    `appOwnedSandboxPrivateRoots`, the test-run root proof
+    (`AVE_TEST_MXC_RUNTIME_ROOT`) and the confinement state paths
+    (`declaredConfinementStatePaths`). Known Windows points for that work:
+    - The private DACL is being extended to give SYSTEM full control
+      (`(A;OICI;FA;;;SY)`, #928); the instance root's ACL proof must accept
+      that entry, as the one root's does.
+    - SQLite's Windows VFS opens without `FILE_SHARE_DELETE`, so the holder
+      cannot unlink a lock file it holds; `remove` needs a handle opened with
+      delete sharing, or `LockFileEx` on Ave's own handle.
+    - Compare file identity with `bigint` stats: NTFS file ids exceed 2^53.
   - On macOS a root that start-up established and that is later absent is
     established again by the next run, at this process's own path and never a
     new one, with the whole start-up proof and a new mark

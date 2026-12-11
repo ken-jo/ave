@@ -200,18 +200,22 @@ export function exactDecisionModel(input: {
   readonly settingsEditing: boolean;
   /** The template-run stage the card was raised for. */
   readonly stage?: RunStage;
+  /** What the conversation allow is called when it covers more than this tool, as a web_fetch site allow does. */
+  readonly sessionLabelKey?: string;
 }): ApprovalDecisionModel {
+  const choiceLabel = (choice: RememberingChoice): string =>
+    choice === "allow-session" && input.sessionLabelKey !== undefined ? input.sessionLabelKey : label(choice);
   const allow = (choice: RememberingChoice): DecisionOption =>
     input.allowRefusalKey !== null
-      ? refused(input.allowRefusalKey, label(choice))
-      : offered(null, null, label(choice));
+      ? refused(input.allowRefusalKey, choiceLabel(choice))
+      : offered(null, null, choiceLabel(choice));
   return {
     variant: "exact",
     options: {
       "deny-always": input.denyRefusalKey !== null
         ? refused(input.denyRefusalKey, label("deny-always"))
         : offered(null, input.settingsEditing ? "settings" : null, label("deny-always")),
-      "allow-session": input.hasSession || input.allowRefusalKey !== null ? allow("allow-session") : refused("toolApprovalDialog.sessionAllowNeedsConversation", label("allow-session")),
+      "allow-session": input.hasSession || input.allowRefusalKey !== null ? allow("allow-session") : refused("toolApprovalDialog.sessionAllowNeedsConversation", choiceLabel("allow-session")),
       "allow-run": input.sessionOnly ? refused("toolApprovalDialog.sessionOnlyRemember", label("allow-run"))
         : input.stage?.runAllowOffered === true && input.hasSession ? allow("allow-run") : NO_RUN_ALLOW,
       "allow-project": input.sessionOnly ? refused("toolApprovalDialog.sessionOnlyRemember", label("allow-project")) : allow("allow-project"),

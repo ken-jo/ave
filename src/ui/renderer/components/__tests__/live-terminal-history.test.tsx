@@ -115,7 +115,7 @@ describe("output drawn as history", () => {
 
   it("loses nothing the new shell prints while a restored tab's old output is still being drawn, and hears its exit", async () => {
     const tabId = "terminal:0000bbbb-1";
-    stageRestoredLayout({ sideTabs: {}, terminals: [{ kind: "terminal", tabId, ordinal: 1, cwd: null, url: null }] });
+    stageRestoredLayout({ panels: {}, sideTabs: {}, terminals: [{ kind: "terminal", tabId, ordinal: 1, cwd: null, url: null }] });
     const terminal = await mounted(tabId);
     disposers.push(terminal.dispose);
     // Enough old output that the emulator takes more than one turn to draw it.
@@ -163,7 +163,7 @@ describe("output drawn as history", () => {
 describe("a tab's kept output", () => {
   it("draws in the view what the tab showed, and none of a control string's payload", async () => {
     const tabId = "terminal:0000dddd-1";
-    stageRestoredLayout({ sideTabs: {}, terminals: [{ kind: "terminal", tabId, ordinal: 1, cwd: null, url: null }] });
+    stageRestoredLayout({ panels: {}, sideTabs: {}, terminals: [{ kind: "terminal", tabId, ordinal: 1, cwd: null, url: null }] });
     const terminal = await mounted(tabId);
     disposers.push(terminal.dispose);
     // As the shell printed it: a DCS whose payload spans a line, one behind an ignored byte-order mark, then a hyperlink and text in several scripts.
@@ -251,7 +251,7 @@ describe("what a host tab's view keeps for a restart", () => {
 
   it("keeps nothing before the output its tab came back with is drawn, so what was kept stays", async () => {
     const tabId = "terminal:0000eeee-7";
-    stageRestoredLayout({ sideTabs: {}, terminals: [{ kind: "terminal", tabId, ordinal: 1, cwd: null, url: null }] });
+    stageRestoredLayout({ panels: {}, sideTabs: {}, terminals: [{ kind: "terminal", tabId, ordinal: 1, cwd: null, url: null }] });
     const terminal = await mounted(tabId);
     disposers.push(terminal.dispose);
     // The window goes while the shell is still starting.
@@ -298,7 +298,7 @@ describe("what a host tab's view keeps for a restart", () => {
 
   it("draws a kept tab back with the notice and the new shell below every kept row, wherever the cursor was left", async () => {
     const tabId = "terminal:0000eeee-3";
-    stageRestoredLayout({ sideTabs: {}, terminals: [{ kind: "terminal", tabId, ordinal: 1, cwd: null, url: null }] });
+    stageRestoredLayout({ panels: {}, sideTabs: {}, terminals: [{ kind: "terminal", tabId, ordinal: 1, cwd: null, url: null }] });
     const terminal = await mounted(tabId);
     disposers.push(terminal.dispose);
     const kept = await keptOf("TOP\r\nMIDDLE\r\nBOTTOM\r\n\x1b[3A", terminal.term.cols, terminal.term.rows);
@@ -312,7 +312,7 @@ describe("what a host tab's view keeps for a restart", () => {
 
   it("opens a kept hyperlink at its own target, not its text, the way any terminal link opens", async () => {
     const tabId = "terminal:0000eeee-4";
-    stageRestoredLayout({ sideTabs: {}, terminals: [{ kind: "terminal", tabId, ordinal: 1, cwd: null, url: null }] });
+    stageRestoredLayout({ panels: {}, sideTabs: {}, terminals: [{ kind: "terminal", tabId, ordinal: 1, cwd: null, url: null }] });
     const openLink = vi.fn();
     const terminal = await mounted(tabId, openLink);
     disposers.push(terminal.dispose);

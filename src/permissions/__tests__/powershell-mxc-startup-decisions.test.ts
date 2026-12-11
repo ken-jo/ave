@@ -40,7 +40,7 @@ afterEach(async () => { setProcessPlatform(originalPlatform); vi.unstubAllEnvs()
 
 function check(command: string, plan?: HostShellExecutionPlan) {
   const manager = new PermissionManager(join(root, "permissions.json"));
-  manager.setMode("default");
+  manager.setMode("strict");
   return manager.checkDetailed("powershell", "builtin", "shell", null, {
     ruleSubject: { kind: "shell", dialect: "powershell", command, cwd: project },
     hostShellExecutionPlan: plan,
@@ -164,7 +164,7 @@ describe("pinned reusable exact authority", () => {
     expect(card).toMatchObject({ exactRule: pattern, persistentAllowed: true, sessionAllowed: true });
     expect(shellRuleCoversCommand("powershell", pattern, "allow", command, project, undefined, MXC_PLAN)).toBe(true);
     const manager = new PermissionManager(join(root, "saved-permissions.json"));
-    manager.setMode("default");
+    manager.setMode("strict");
     manager.setRules([withCurrentShellRuleVersion({ pattern, action: "allow" })]);
     const run = (plan?: HostShellExecutionPlan) => manager.checkDetailed("powershell", "builtin", "shell", null, {
       ruleSubject: { kind: "shell", dialect: "powershell", command, cwd: project },

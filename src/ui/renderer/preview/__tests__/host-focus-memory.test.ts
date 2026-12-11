@@ -110,7 +110,7 @@ it.each(["composer", "user-page", "child-page"])("restores the exact prior targe
     if (request.op === "restore-focus" && request.receiptId) registry.completeFocus(windowId, request.requestId, memory.restoreReceipt(request.receiptId, page, request.preserveFocus));
     return true;
   } });
-  const opening = registry.requestTabOp(1, { op: "new", url: "https://a.example/", actor: { sessionId: "child" } });
+  const opening = registry.requestTabOp(1, { op: "new", url: "https://a.example/", actor: { sessionId: "c2000000-0000-4000-8000-000000000001" } });
   registry.guestAttached(guest, 1);
   registry.bindTab(1, { tabId: "background", webContentsId: 71, requestId });
   const opened = await opening;
@@ -121,7 +121,7 @@ it.each(["composer", "user-page", "child-page"])("restores the exact prior targe
   registry.setActiveSurface(1, { kind: "browser", tabId: "background" });
   registry.setAgentTabAwake(71, true);
   for (const outcome of ["success", "cancel", "user-focus", "takeover"] as const) {
-    const lease = registry.acquireControl(tab, { sessionId: "child" });
+    const lease = registry.acquireControl(tab, { sessionId: "c2000000-0000-4000-8000-000000000001" });
     composer.focus();
     previous.focus();
     try {

@@ -1140,6 +1140,15 @@ export function getProtectedReadDenyFloor(): readonly string[] {
   return getProtectedReadDenyPaths();
 }
 
+/**
+ * What the main process itself never opens for a renderer preview or a document observation: the protected read floor
+ * and every Ave process's container runtime root, whose instance lock files an open and close in this process would
+ * release on Linux.
+ */
+export function getHostReadDenyFloor(): readonly string[] {
+  return [...getProtectedReadDenyPaths(), mxcRuntimeRootFloorPath()];
+}
+
 /** The read denies the user configured, which no host pierce covers. */
 export function getUserReadDenies(): readonly string[] {
   return _baseTrustedSettings?.denyRead ?? [];

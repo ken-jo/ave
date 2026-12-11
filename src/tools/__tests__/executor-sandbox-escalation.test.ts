@@ -104,7 +104,7 @@ function blockedResult(command: string, cwd: string): ToolExecutionResult {
 }
 function manager() {
   const permission = new PermissionManager(join(directory, "permissions.json"));
-  permission.setMode("default");
+  permission.setMode("strict");
   return permission;
 }
 function invoke(executor: ToolExecutor, id: string, name = "bash", input: Record<string, unknown> = { command: "mkdir ordinary" }, headless = false) {
@@ -167,6 +167,8 @@ it("denies a headless host escalation without a second native effect", async () 
   const execute = vi.spyOn(native, "execute").mockImplementation(async (_input, context) => blockedResult("mkdir ordinary", context.cwd));
   const registry = new ToolRegistry(); registry.register(native);
   const permission = manager();
+  // Default runs only proven read-only commands headless (W2), so auto starts the contained command whose host retry is refused.
+  permission.setMode("auto");
   const requestAndWait = vi.fn();
   const executor = new ToolExecutor(registry, undefined, permission, undefined, { requestAndWait } as never, undefined);
   const [result] = await invoke(executor, "headless-sandbox-call", "bash", undefined, true);

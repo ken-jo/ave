@@ -14,8 +14,9 @@ type ExpectedAction = PermissionPipelineOutcome | "reviewer";
 type ActionRow = {
   name: string;
   evidence: Partial<PermissionDecisionRequest>;
-  expected: readonly [ExpectedAction, ExpectedAction, ExpectedAction, ExpectedAction];
-  headlessExpected?: ExpectedAction;
+  expected: readonly [ExpectedAction, ExpectedAction, ExpectedAction];
+  /** One outcome for every mode, or one per mode when headless differs by mode. */
+  headlessExpected?: ExpectedAction | readonly [ExpectedAction, ExpectedAction, ExpectedAction];
 };
 const READ = { name: "read_file", source: "builtin", kind: "read" } as const;
 const WRITE = { name: "write_file", source: "builtin", kind: "file-write" } as const;
@@ -24,29 +25,29 @@ const SAFE_SHELL = { sandboxed: true, readOnlyProven: true, unproven: false, des
 
 // Ordinary actions and user-owned surfaces have separate mode matrices; human fallbacks are checked below.
 const ACTION_ROWS: readonly ActionRow[] = [
-  { name: "user browser session allow", evidence: { userOwnedSurface: { kind: "browser", choice: "allow" } }, expected: ["allow", "allow", "allow", "allow"], headlessExpected: "deny" },
-  { name: "user browser logical auto", evidence: { userOwnedSurface: { kind: "browser", choice: "auto" } }, expected: ["reviewer", "reviewer", "reviewer", "reviewer"], headlessExpected: "deny" },
-  { name: "user browser ask", evidence: { userOwnedSurface: { kind: "browser", choice: "ask" } }, expected: ["ask", "ask", "ask", "ask"], headlessExpected: "deny" },
-  { name: "user host terminal session allow", evidence: { userOwnedSurface: { kind: "host-terminal", choice: "allow" } }, expected: ["allow", "allow", "allow", "allow"], headlessExpected: "deny" },
-  { name: "user host terminal logical auto", evidence: { userOwnedSurface: { kind: "host-terminal", choice: "auto" } }, expected: ["reviewer", "reviewer", "reviewer", "reviewer"], headlessExpected: "deny" },
-  { name: "user host terminal ask", evidence: { userOwnedSurface: { kind: "host-terminal", choice: "ask" } }, expected: ["ask", "ask", "ask", "ask"], headlessExpected: "deny" },
-  { name: "ordinary file read", evidence: {}, expected: ["allow", "allow", "allow", "allow"] },
+  { name: "user browser session allow", evidence: { userOwnedSurface: { kind: "browser", choice: "allow" } }, expected: ["allow", "allow", "allow"], headlessExpected: "deny" },
+  { name: "user browser logical auto", evidence: { userOwnedSurface: { kind: "browser", choice: "auto" } }, expected: ["reviewer", "reviewer", "reviewer"], headlessExpected: "deny" },
+  { name: "user browser ask", evidence: { userOwnedSurface: { kind: "browser", choice: "ask" } }, expected: ["ask", "ask", "ask"], headlessExpected: "deny" },
+  { name: "user host terminal session allow", evidence: { userOwnedSurface: { kind: "host-terminal", choice: "allow" } }, expected: ["allow", "allow", "allow"], headlessExpected: "deny" },
+  { name: "user host terminal logical auto", evidence: { userOwnedSurface: { kind: "host-terminal", choice: "auto" } }, expected: ["reviewer", "reviewer", "reviewer"], headlessExpected: "deny" },
+  { name: "user host terminal ask", evidence: { userOwnedSurface: { kind: "host-terminal", choice: "ask" } }, expected: ["ask", "ask", "ask"], headlessExpected: "deny" },
+  { name: "ordinary file read", evidence: {}, expected: ["allow", "allow", "allow"] },
   { name: "secret file read", evidence: { secretRead: true }, expected: QUESTION },
-  { name: "recoverable project write", evidence: { tool: WRITE, fileWrite: { insideProject: true, checkpointAvailable: true } }, expected: ["ask", "allow", "allow", "allow"] },
+  { name: "recoverable project write", evidence: { tool: WRITE, fileWrite: { insideProject: true, checkpointAvailable: true } }, expected: ["allow", "allow", "allow"], headlessExpected: ["ask", "allow", "allow"] },
   { name: "outside project write", evidence: { tool: WRITE, fileWrite: { insideProject: false, checkpointAvailable: true } }, expected: QUESTION },
-  { name: "proven sandboxed read-only shell", evidence: { tool: SHELL, shell: SAFE_SHELL }, expected: ["allow", "allow", "allow", "allow"] },
-  { name: "mutating sandboxed shell", evidence: { tool: SHELL, shell: { ...SAFE_SHELL, readOnlyProven: false } }, expected: ["ask", "sandbox-auto", "sandbox-auto", "sandbox-auto"] },
+  { name: "proven sandboxed read-only shell", evidence: { tool: SHELL, shell: SAFE_SHELL }, expected: ["allow", "allow", "allow"] },
+  { name: "mutating sandboxed shell", evidence: { tool: SHELL, shell: { ...SAFE_SHELL, readOnlyProven: false } }, expected: ["sandbox-auto", "sandbox-auto", "sandbox-auto"], headlessExpected: ["ask", "sandbox-auto", "sandbox-auto"] },
   { name: "unproven sandboxed shell", evidence: { tool: SHELL, shell: { ...SAFE_SHELL, unproven: true } }, expected: QUESTION },
   { name: "host shell", evidence: { tool: SHELL, shell: { ...SAFE_SHELL, sandboxed: false } }, expected: QUESTION },
   { name: "network action", evidence: { tool: { name: "web_fetch", source: "builtin", kind: "network" } }, expected: QUESTION },
-  { name: "read-only external tool", evidence: { tool: { name: "remote_read", source: "mcp", kind: "mcp", readOnlyHint: true } }, expected: ["allow", "allow", "allow", "allow"] },
+  { name: "read-only external tool", evidence: { tool: { name: "remote_read", source: "mcp", kind: "mcp", readOnlyHint: true } }, expected: ["allow", "allow", "allow"] },
   { name: "other external tool", evidence: { tool: { name: "remote_call", source: "mcp", kind: "mcp" } }, expected: QUESTION },
   { name: "exfiltration guardrail", evidence: { exfiltration: { reason: "An upload signal was observed." } }, expected: QUESTION, headlessExpected: "deny" },
-  { name: "mandatory human floor", evidence: { floor: { code: "protected-path", reason: "Protected control path." } }, expected: ["ask-forced", "ask-forced", "ask-forced", "ask-forced"] },
+  { name: "mandatory human floor", evidence: { floor: { code: "protected-path", reason: "Protected control path." } }, expected: ["ask-forced", "ask-forced", "ask-forced"] },
 ];
 
 function request(evidence: Partial<PermissionDecisionRequest> = {}): PermissionDecisionRequest {
-  return { tool: READ, mode: "default", headless: false, ...evidence };
+  return { tool: READ, mode: "strict", headless: false, ...evidence };
 }
 
 describe("Windows Git Bash host decisions", () => {
@@ -134,7 +135,8 @@ describe("permission decision mode matrix", () => {
     for (const [index, mode] of MODES.entries()) {
       for (const headless of [false, true]) {
         it(`${row.name}, ${mode}, headless=${headless}`, () => {
-          const expected = headless ? row.headlessExpected ?? row.expected[index] : row.expected[index];
+          const headlessExpected = typeof row.headlessExpected === "string" ? row.headlessExpected : row.headlessExpected?.[index];
+          const expected = headless ? headlessExpected ?? row.expected[index] : row.expected[index];
           const decision = decidePermission(request({ ...row.evidence, mode, headless }));
           if (expected === "reviewer") {
             expect(decision).toMatchObject({ outcome: "ask", reviewRequired: true });
@@ -148,6 +150,20 @@ describe("permission decision mode matrix", () => {
       }
     }
   }
+});
+
+// Owner decision 2026-12-11 ("대화 턴만 (권장)"): only a chat turn the user sent gets Default's in-folder auto-allow.
+describe("Default in-folder work in routine turns", () => {
+  const routine = { mode: "strict" as const, headless: false, routineTurn: true as const };
+  it("asks for a restorable in-project write and a contained command in a routine turn, live or not", () => {
+    expect(decidePermission(request({ ...routine, tool: WRITE, fileWrite: { insideProject: true, checkpointAvailable: true } })).outcome).toBe("ask");
+    expect(decidePermission(request({ ...routine, tool: SHELL, shell: { ...SAFE_SHELL, readOnlyProven: false } })).outcome).toBe("ask");
+    expect(decidePermission(request({ ...routine, tool: SHELL, shell: SAFE_SHELL })).outcome).toBe("allow");
+  });
+  it("runs the same work without a card in a chat turn", () => {
+    expect(decidePermission(request({ mode: "strict", tool: WRITE, fileWrite: { insideProject: true, checkpointAvailable: true } })).outcome).toBe("allow");
+    expect(decidePermission(request({ mode: "strict", tool: SHELL, shell: { ...SAFE_SHELL, readOnlyProven: false } })).outcome).toBe("sandbox-auto");
+  });
 });
 
 describe("ordered admission, floors and explicit rules", () => {
@@ -169,7 +185,7 @@ describe("ordered admission, floors and explicit rules", () => {
     it(`a sandbox-unavailable session grant passes only that floor, and the ordinary stages still decide, in ${mode}`, () => {
       const evidence = request({ mode, tool: SHELL, shell: { ...SAFE_SHELL, sandboxed: false }, floor: { code: "sandbox-unavailable", reason: "No sandbox." },
         floorSessionEligible: true, rules: { floorSession: "Session grant." }, reviewer: { status: "success", level: "low" } });
-      expect(decidePermission(evidence).outcome).toBe(["ask-forced", "ask-forced", "ask-forced", "allow"][index]);
+      expect(decidePermission(evidence).outcome).toBe(["ask-forced", "ask-forced", "allow"][index]);
       expect(decidePermission({ ...evidence, rules: { ...evidence.rules, allow: "Allow rule." } })).toMatchObject({ outcome: "allow", reasonCode: "floor-session-allow" });
       expect(decidePermission({ ...evidence, rules: { ...evidence.rules, allow: "Allow rule." }, floorSessionEligible: undefined }).outcome).toBe("ask-forced");
       expect(decidePermission({ ...evidence, rules: { ...evidence.rules, allow: "Allow rule." }, headless: true }).outcome).toBe("deny");
@@ -285,7 +301,7 @@ describe("classification boundaries", () => {
       expect(decidePermission({ ...evidence, rules: { deny: "Deny." } }).outcome).toBe("deny");
     });
   }
-  for (const mode of ["strict", "default", "auto"] as const) {
+  for (const mode of ["strict", "auto"] as const) {
     it(`missing checkpoint requires approval in ${mode}`, () => {
       const result = decidePermission(request({ mode, tool: WRITE, fileWrite: { insideProject: true, checkpointAvailable: false } }));
       expect(result.outcome).toBe("ask");
@@ -411,7 +427,7 @@ describe("ordinary exfiltration guardrail", () => {
       const result = decidePermission(request(evidence));
       expect(result.outcome).toBe(mode === "allow" ? "allow" : "ask");
       expect(result.reviewRequired).toBe(mode === "auto" ? true : undefined);
-      if (mode === "strict" || mode === "default") expect(result.reasonCode).toBe("exfiltration-guardrail");
+      if (mode === "strict") expect(result.reasonCode).toBe("exfiltration-guardrail");
     });
     it(`denies an unconsented headless upload before automatic review in ${mode}`, () => {
       for (const reviewer of [undefined, { status: "success" as const, level: "low" as const }]) {
@@ -490,20 +506,20 @@ describe("verified ordinary host reads", () => {
 describe("ordinary host permission matrix", () => {
   const ordinaryHost = { sandboxed: false, readOnlyProven: false, unproven: true, destructive: false, ordinaryHost: true } as const;
   const cases = [
-    { name: "unverified", evidence: {}, cells: ["ask/shell-approval", "ask/shell-approval", "ask/review-required/review", "allow/allow-mode"] },
+    { name: "unverified", evidence: {}, cells: ["ask/shell-approval", "ask/review-required/review", "allow/allow-mode"] },
     { name: "verified", evidence: { shell: { ...ordinaryHost, verifiedHostRead: true } },
-      cells: ["allow/verified-host-read", "allow/verified-host-read", "allow/verified-host-read", "allow/allow-mode"] },
+      cells: ["allow/verified-host-read", "allow/verified-host-read", "allow/allow-mode"] },
     { name: "matching ask", evidence: { rules: { ask: "Saved ask", allow: "Saved allow", remembered: "Prior approval" } },
-      cells: ["ask/rule-ask", "ask/rule-ask", "ask/rule-ask", "ask/rule-ask"] },
+      cells: ["ask/rule-ask", "ask/rule-ask", "ask/rule-ask"] },
     { name: "unreadable restriction", evidence: { ruleAnalysisAsk: "Uninspected restriction" },
-      cells: ["ask/rule-analysis-ask", "ask/rule-analysis-ask", "ask/review-required/review", "allow/allow-mode"] },
+      cells: ["ask/rule-analysis-ask", "ask/review-required/review", "allow/allow-mode"] },
     { name: "headless saved", evidence: { headless: true, rules: { allow: "Saved allow", savedHostAllow: "Saved allow" } },
       cells: MODES.map(() => "allow/headless-host-saved-rule") },
     { name: "headless unsaved", evidence: { headless: true, rules: { allow: "Memory allow" } },
       cells: MODES.map(() => "deny/headless-host-rule-required") },
   ] satisfies readonly { name: string; evidence: Partial<PermissionDecisionRequest>; cells: readonly string[] }[];
 
-  it.each(cases)("$name follows the four mode cells", ({ evidence, cells }) => {
+  it.each(cases)("$name follows the three mode cells", ({ evidence, cells }) => {
     expect(MODES.map(mode => {
       const decision = decidePermission(request({ tool: SHELL, shell: ordinaryHost, mode, ...evidence }));
       return [decision.outcome, decision.reasonCode, ...(decision.reviewRequired ? ["review"] : [])].join("/");

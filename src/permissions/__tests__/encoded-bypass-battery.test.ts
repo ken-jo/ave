@@ -692,7 +692,7 @@ describe.each(["bash", "powershell"] as const)("quoted literal rule persistence 
   });
 
   it("saves raw quoted words without sharing another quote style", async () => {
-    manager.setMode("default");
+    manager.setMode("strict");
     const command = "printf %s 'record fixture changes'";
     const card = buildShellRuleApproval(dialect, command, cwd, { allow: true, deny: true }, SESSION_ID);
     const kind = dialect === "bash" ? "Bash" : "PowerShell";
@@ -722,7 +722,7 @@ describe.each(["bash", "powershell"] as const)("quoted literal rule persistence 
 
 describe("raw numeric argument identity", () => {
   it.each(["0x10", "001", "1.0", "1kb"])("keeps quoted %s separate from its bare spelling", (value) => {
-    manager.setMode("default");
+    manager.setMode("strict");
     const quoted = `Write-Output '${value}'`;
     const bare = `Write-Output ${value}`;
     const quotedCard = buildShellRuleApproval("powershell", quoted, cwd, { allow: true, deny: true }, SESSION_ID);

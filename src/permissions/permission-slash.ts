@@ -389,7 +389,7 @@ export function parsePermissionModeCommand(
   if (args.length === 0) {
     return {
       ok: false,
-      error: "missing mode — usage: /permission mode <strict|default|auto|allow> [--durable]",
+      error: "missing mode — usage: /permission mode <strict|auto|allow> [--durable]",
     };
   }
   const candidate = args[0] as ExecutionMode;

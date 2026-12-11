@@ -42,7 +42,7 @@ describe("permission path facts", () => {
     // A lone lexical call must not collapse `..` into the exception.
     expect(protectedControlEntryFor(`${workspace}/../config/settings.json`)).toBe("application-home");
     const manager = new PermissionManager(join(root, "permissions.json"));
-    manager.setMode("default");
+    manager.setMode("strict");
     expect(manager.checkDetailed("write_file", "builtin", "write", null, {
       paths: [{ lexical: target, canonical: target, effect: "write" }],
       fileWritePolicy: { insideProject: true, checkpointAvailable: true, directoryApproved: false },
@@ -95,7 +95,7 @@ describe("permission path facts", () => {
         secret: expect.any(String), admissionDenial: null, protectedControl: undefined, projectEscape: false,
       });
       const manager = new PermissionManager(join(root, "permissions.json"));
-      manager.setMode("default");
+      manager.setMode("strict");
       await manager.ensureProjectRulesLoaded(project);
       const result = manager.checkDetailed("read_file", "builtin", "read", null, {
         paths: [path], projectRulesCwd: project,
@@ -330,7 +330,7 @@ describe("implicit and unresolved shell mutation targets", () => {
 });
 
 describe("shell target operand roles", () => {
-  for (const mode of ["strict", "default", "auto", "allow"] as const) {
+  for (const mode of ["strict", "auto", "allow"] as const) {
     it.each(["output_document", "logfile", "dir_prefix", "save_cookies", "hsts_file", "rejected_log", "warc_file", "warc_tempdir", "default_page"])(`keeps structured transfer output protected in ${mode}: %s`, setting => {
       const manager = new PermissionManager(join(root, "permissions.json"));
       manager.setMode(mode);
@@ -359,7 +359,7 @@ describe("shell target operand roles", () => {
     });
   }
 
-  for (const mode of ["strict", "default", "auto", "allow"] as const) {
+  for (const mode of ["strict", "auto", "allow"] as const) {
     it(`retains a computed database writer floor in ${mode}`, () => {
       const manager = new PermissionManager(join(root, "permissions.json"));
       manager.setMode(mode);
@@ -403,7 +403,7 @@ describe("shell target operand roles", () => {
     const command = "find . -name '-delete' -print";
     const facts = inspectShellPermissionPaths(command, project);
     expect(facts.paths.every(path => path.deleteIntent === undefined)).toBe(true);
-    for (const mode of ["strict", "default", "auto", "allow"] as const) {
+    for (const mode of ["strict", "auto", "allow"] as const) {
       const manager = new PermissionManager(join(root, "permissions.json"));
       manager.setMode(mode);
       const result = manager.checkDetailed("bash", "builtin", "shell", null, {
@@ -531,7 +531,7 @@ describe("shell target operand roles", () => {
     expect(inspectShellPermissionPaths('$COMMAND > "$OUTPUT"; echo x > later.txt', project, { dialect: "bash", environment }).unknownProtectedWrite).toBeDefined();
   });
 
-  it.each(["strict", "default", "auto", "allow"] as const)("retains critical deletion from inherited group stdin in %s", mode => {
+  it.each(["strict", "auto", "allow"] as const)("retains critical deletion from inherited group stdin in %s", mode => {
     const manager = new PermissionManager(join(root, "permissions.json"));
     manager.setMode(mode);
     manager.setRules([{ pattern: "bash", action: "allow" }]);
@@ -586,7 +586,7 @@ describe("shell target operand roles", () => {
     expect(paths).toContainEqual(expect.objectContaining({ effect: "write", protectedControl: ".git", deleteIntent: true }));
   });
 
-  it.each(["strict", "default", "auto", "allow"] as const)("retains later mutation evidence after opaque state in %s", mode => {
+  it.each(["strict", "auto", "allow"] as const)("retains later mutation evidence after opaque state in %s", mode => {
     const manager = new PermissionManager(join(root, "permissions.json"));
     manager.setMode(mode);
     manager.setRules([{ pattern: "bash", action: "allow" }]);

@@ -6,6 +6,8 @@ A legacy `layer` number in a quoted historical assertion is evidence of that edi
 
 The [expectation continuation](permission-expectation-continuation.md) extends the exact source audit through the publication working tree, including every deleted assertion in the reviewer/card/migration retirements and the pre-push reader change. It preserves this historical table and records two catalogue assertions restored verbatim.
 
+Allow writes (stored ID `default`, 쓰기 허용) was merged into 기본 by owner decision on 2026-12-11; a stored `default` now reads as `strict`. The contract rows below use the three current modes. Historical sections that name Allow writes record the assertions of their time.
+
 ## Contract rows
 
 | Code | Named row or stage | Permitted expectation change |
@@ -13,12 +15,12 @@ The [expectation continuation](permission-expectation-continuation.md) extends t
 | M | New-install mode default | No stored mode reports 기본 (stored ID `strict`). |
 | O | Owner-away contract note | App visibility/attendance does not imply headless; an available owner waits for a card. |
 | H | Headless matrix row / resolved conflict 6 | Only a required human fallback denies, with the exact no-retry message; auto reviews first except for the explicit unconsented-upload row UG. |
-| Q | Secret-file read matrix row | Ask in 기본/쓰기 허용, reviewer in auto, allow in 허용; no blanket execution hard deny. |
+| Q | Secret-file read matrix row | Ask in 기본, reviewer in auto, allow in 허용; no blanket execution hard deny. |
 | W | File-write / outside-write matrix rows | Secret writes use ordinary file rules; admitted project/checkpoint writes can complete and exact outside authority does not grant siblings. |
 | S | Known-safe read-only shell row | Proven sandboxed ordinary reads allow; proof and saved-rule eligibility remain independent. |
 | U | Host/escalation or unproven shell rows | Normal mode/human handling; 허용 allows when no enumerated floor/admission deny exists. Opacity alone is not a floor. |
 | F | 질문† row / stage 2 | Actual protected mutation, critical delete, escape and other-principal requests stay forced in every mode, deny headless, and beat grants. Literal executable bodies remain evidence. |
-| UG | Ordinary command-text upload guardrail | After applicable rules/grants: normal card in Default/Allow writes, reviewer/model choice in auto, allow in Allow; unconsented headless denies before review. User-owned surfaces instead always use a normal human card for upload evidence, skipping logical review; session Allow is not an applicable explicit rule or remembered grant. |
+| UG | Ordinary command-text upload guardrail | After applicable rules/grants: normal card in Default, reviewer/model choice in auto, allow in Allow; unconsented headless denies before review. User-owned surfaces instead always use a normal human card for upload evidence, skipping logical review; session Allow is not an applicable explicit rule or remembered grant. |
 | A | Admission stage / bounded input integrity | Real complete-input evidence exhaustion denies before rules/modes. Reusable-rule length limits alone do not authorize skipping mandatory evidence. |
 | C | Admission credential-store contract note | Host credential stores deny before modes/reviewer/cards. Ordinary secret files are a separate row. |
 | R | Ask/allow rules and remembered grants stage | Ask beats grants; applicable allow authority precedes ordinary kind/mode handling, after floors. Prefix support does not invent exact proof. |

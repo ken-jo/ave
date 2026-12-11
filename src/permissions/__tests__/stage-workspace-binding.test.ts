@@ -84,7 +84,7 @@ beforeEach(() => {
   sibling = join(runRoot, "s2");
   for (const folder of [own, sibling, join(runRoot, "_join"), join(runRoot, "_out"), join(home, "config")]) mkdirSync(folder, { recursive: true });
   manager = new PermissionManager(join(mkdtempSync(join(tmpdir(), "swb-")), "permissions.json"));
-  manager.setMode("default");
+  manager.setMode("strict");
   bindStageWorkspace(STAGE, own);
 });
 
@@ -373,7 +373,7 @@ describe("stage workspace binding", () => {
       const request = (await reads(STAGE, join(sibling, "notes.txt")))[0]?.pipelineRequest;
       if (request === undefined) throw new Error("the read was decided without a pipeline request");
       expect(request.floor).toEqual({ code: "protected-path", reason: "application-home" });
-      for (const mode of ["strict", "default", "auto", "allow"] as const) {
+      for (const mode of ["strict", "auto", "allow"] as const) {
         expect(decidePermission({ ...request, mode, headless: false }).outcome).toBe("ask-forced");
         expect(decidePermission({ ...request, mode, headless: true }).outcome).toBe("deny");
       }

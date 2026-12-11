@@ -78,7 +78,7 @@ test("keeps an agent page mounted through blank bootstrap and first navigation",
     await composer.fill("Create the fixture browser tab and select it.");
     await composer.press("Enter");
     await ctx.page.getByTestId("browser-site-approval-card")
-      .getByRole("button", { name: /^(Allow this site|이 사이트만 허용)$/ }).click();
+      .getByRole("button", { name: /^(Allow this site for this conversation \(open and fetch\)|이 사이트를 이번 대화 동안 허용 \(열기·가져오기\))$/ }).click();
     await expect(ctx.page.getByText("Blank browser ready.", { exact: true })).toBeVisible();
     expect(toolResults).toHaveLength(2);
     expect(toolResults.some(result => /"error"\s*:/.test(result))).toBe(false);

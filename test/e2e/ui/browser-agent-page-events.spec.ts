@@ -109,7 +109,7 @@ test("an agent click that opens a dialog or starts a download says so in its too
       const id = await panel.getAttribute("data-approval-request-id", { timeout: 250 }).catch(() => null);
       if (id && id !== answered) {
         answered = id;
-        await panel.getByRole("button", { name: "Allow this site" }).click();
+        await panel.getByRole("button", { name: "Allow this site for this conversation (open and fetch)" }).click();
       }
       return page.getByText("PLAN COMPLETE", { exact: true }).first().isVisible();
     }, { timeout: 150_000 }).toBe(true);

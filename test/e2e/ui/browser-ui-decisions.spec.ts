@@ -9,7 +9,7 @@ import { waitForApprovalArming } from "./approval-keyboard.js";
 
 function allowSiteButton(dock: Locator) {
   return dock.getByTestId("browser-site-approval-card")
-    .getByRole("button", { name: /^(Allow this site|이 사이트만 허용)$/ });
+    .getByRole("button", { name: /^(Allow this site for this conversation \(open and fetch\)|이 사이트를 이번 대화 동안 허용 \(열기·가져오기\))$/ });
 }
 
 async function takeOverPendingNavigation(fixture: Awaited<ReturnType<typeof launchDecisionFixture>>, dock: Locator,

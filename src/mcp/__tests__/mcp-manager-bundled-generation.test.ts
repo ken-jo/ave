@@ -929,7 +929,7 @@ it.each([false, true])("keeps a plugin-hosted MCP tool on the shared MCP permiss
     expect(tool).toMatchObject({ source: "mcp", mcpReadOnlyHint: readOnlyHint, mcpServerId: projection.serverId,
       pluginGeneration: { pluginId: "sampleportal", generationId } });
     const permissions = new PermissionManager(join(root, `tool-permission-${readOnlyHint}.json`));
-    for (const mode of ["strict", "default", "auto", "allow"] as const) {
+    for (const mode of ["strict", "auto", "allow"] as const) {
       permissions.setMode(mode);
       const firstUse = permissions.checkDetailed(tool.name, tool.source, tool.category, undefined, { mcpReadOnlyHint: tool.mcpReadOnlyHint });
       expect(firstUse.decision).toBe(readOnlyHint || mode === "allow" ? "allow" : "ask");
@@ -937,7 +937,7 @@ it.each([false, true])("keeps a plugin-hosted MCP tool on the shared MCP permiss
       expect(firstUse.forceModal).toBeUndefined();
     }
     if (!readOnlyHint) {
-      permissions.setMode("default");
+      permissions.setMode("strict");
       const firstUse = permissions.checkDetailed(tool.name, tool.source, tool.category, undefined, { mcpReadOnlyHint: false });
       expect(firstUse).toMatchObject({ decision: "ask", reasonCode: "external-tool" });
       expect(permissions.resolveRememberedPermission(firstUse, "The user approved this server and tool")).toMatchObject({ decision: "allow", reasonCode: "remembered-approval" });

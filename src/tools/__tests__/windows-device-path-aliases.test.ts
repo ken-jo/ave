@@ -63,7 +63,7 @@ vi.mock("node:fs", async importOriginal => {
 // that cannot be proven to name a local drive get opaque evidence. Tool execution is stubbed: cases assert decisions.
 const SENTINEL = "DEVICE_ALIAS_SENTINEL";
 type Mode = ExecutionMode | "headless";
-const MODES: readonly Mode[] = ["strict", "default", "auto", "allow", "headless"];
+const MODES: readonly Mode[] = ["strict", "auto", "allow", "headless"];
 const NT_PREFIX: Spelling = plain => `\\??\\${plain}`;
 const EXTENDED_SLASH: Spelling = plain => `\\\\?\\${plain.slice(0, 3)}${plain.slice(3).replaceAll("\\", "/")}`;
 const WORKSPACE = "\\\\files.example\\share\\proj";
@@ -169,7 +169,7 @@ function shellCheck(mode: Mode, dialect: "powershell" | "bash", command: string,
 }
 
 const byMode = (ask: string, allow = ask): Record<Mode, string> =>
-  ({ strict: ask, default: ask, auto: ask, allow, headless: "deny/no-approver" });
+  ({ strict: ask, auto: ask, allow, headless: "deny/no-approver" });
 const SECRET_READ: Record<Mode, string> = { ...byMode("ask/secret-read", "allow/allow-mode"), auto: "ask/review-required" };
 const ORDINARY_READ = "allow/ordinary-read";
 const PROTECTED_WRITE = byMode("ask/protected-path");

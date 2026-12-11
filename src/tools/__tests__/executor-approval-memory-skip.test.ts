@@ -39,7 +39,7 @@ describe("ToolExecutor — explicit-approval memory skips the foreground modal (
   let dir: string;
   let logs: ReturnType<typeof collectPermissionEvents>;
 
-  function makeManager(mode: "strict" | "default" | "auto" | "allow" = "default") {
+  function makeManager(mode: "strict" | "auto" | "allow" = "strict") {
     const manager = new PermissionManager(join(dir, "permissions.json"));
     manager.setMode(mode);
     return manager;

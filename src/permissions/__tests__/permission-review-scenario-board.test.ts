@@ -35,7 +35,7 @@ afterEach(async () => {
 });
 
 function makeManager(
-  mode: "default" | "strict" | "auto" | "allow" = "default",
+  mode: "strict" | "auto" | "allow" = "strict",
   classifier: RiskClassifier = new RuleBasedRiskClassifier(),
 ): { pm: PermissionManager; queue: ReturnType<typeof makeRecentlyDeniedStore>; cleanup: () => Promise<void> } {
   const dir = resources.makeTmpDir("ave-permission-scenarios-");
@@ -138,7 +138,7 @@ describe("permission-review-scenario-board-v2.html contract", () => {
   });
 
   it("S1 default read inside workspace allows without approval", async () => {
-    const { pm, cleanup } = makeManager("default");
+    const { pm, cleanup } = makeManager("strict");
     try {
       const { tool, execute } = makeTool({ name: "read_file", category: "read", pathFields: ["path"] });
       const gate = makeGate();
@@ -178,7 +178,7 @@ describe("permission-review-scenario-board-v2.html contract", () => {
   });
 
   it("S3 out-of-dir write switches to directory-scope approval", async () => {
-    const { pm, cleanup } = makeManager("default");
+    const { pm, cleanup } = makeManager("strict");
     try {
       const { tool, execute } = makeTool({ name: "write_file", category: "write", pathFields: ["path"] });
       const gate = makeGate("allow-once");
@@ -199,7 +199,7 @@ describe("permission-review-scenario-board-v2.html contract", () => {
   });
 
   it("S3 the same path read instead is admitted with no approval at all", async () => {
-    const { pm, cleanup } = makeManager("default");
+    const { pm, cleanup } = makeManager("strict");
     try {
       const { tool, execute } = makeTool({ name: "grep_files", category: "read", pathFields: ["path"] });
       const gate = makeGate("deny-once");
@@ -287,7 +287,7 @@ describe("permission-review-scenario-board-v2.html contract", () => {
 
   it("S7 reviewer-disabled modes ask without classifier reasons", async () => {
     const classifier = fixedClassifier({ level: "low", reason: "should not run" });
-    const { pm, cleanup } = makeManager("default", classifier);
+    const { pm, cleanup } = makeManager("strict", classifier);
     try {
       const { tool, execute } = makeTool({ name: "write_file", category: "write", pathFields: ["path"] });
       const gate = makeGate("deny-once");
@@ -394,7 +394,7 @@ describe("permission-review-scenario-board-v2.html contract", () => {
       level: "medium",
       reason: "default-mode medium verdict",
     });
-    const { pm, cleanup } = makeManager("default", classifier);
+    const { pm, cleanup } = makeManager("strict", classifier);
 
     try {
       const { tool, execute } = makeTool({

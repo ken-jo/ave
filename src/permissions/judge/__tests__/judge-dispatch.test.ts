@@ -269,20 +269,20 @@ describe("judge approval-path placement", () => {
     expect(provider.requests).toHaveLength(2);
   });
 
-  it.each(["default", "auto"] as const)("routes ordinary external tools through %s mode", (mode) => {
+  it.each(["strict", "auto"] as const)("routes ordinary external tools through %s mode", (mode) => {
     const subject = makeSubject();
     const provider = external(subject, { decision: "allow", rationale: "permitted" });
     subject.manager.setMode(mode);
     for (const headless of [false, true]) {
       const result = subject.manager.checkDetailed("external_run", "mcp", "shell", null, { headless });
-      expect(result.decision).toBe(mode === "default" && headless ? "deny" : "ask");
+      expect(result.decision).toBe(mode === "strict" && headless ? "deny" : "ask");
       expect(result.reviewer?.route).toBe(mode === "auto" ? headless ? "headless" : "foreground-auto" : undefined);
     }
     expect(provider.requests).toHaveLength(0);
     expect(judgeRecords(subject.audit)).toHaveLength(0);
   });
 
-  it.each(["default", "auto", "allow", "strict"] as const)("protects permissions.judge in the settings file in %s mode", async (mode) => {
+  it.each(["auto", "allow", "strict"] as const)("protects permissions.judge in the settings file in %s mode", async (mode) => {
     const subject = makeSubject();
     const provider = external(subject, { decision: "allow", rationale: "permitted" });
     subject.manager.setMode(mode);
@@ -317,7 +317,7 @@ describe("judge approval-path placement", () => {
     expect(provider.requests).toHaveLength(0);
   });
 
-  it.each(["default", "auto", "allow"] as const)("keeps shell writes to the judge settings file on the floor in %s mode", async (mode) => {
+  it.each(["strict", "auto", "allow"] as const)("keeps shell writes to the judge settings file on the floor in %s mode", async (mode) => {
     const subject = makeSubject();
     const provider = external(subject, { decision: "allow", rationale: "permitted" });
     subject.manager.setMode(mode);
@@ -621,7 +621,7 @@ describe("configured judge dispatch lanes", () => {
 
   it("defaults configured providers to shadow and retains the ordinary user ask", async () => {
     const subject = makeSubject();
-    subject.manager.setMode("default");
+    subject.manager.setMode("strict");
     const normalized = normalizeJudgeSettings({ chain: [scriptedStage()] });
     expect(normalized.settings.mode).toBe("shadow");
     const provider = external(subject, { decision: "allow", rationale: "allowed in shadow" }, normalized.settings);
@@ -661,7 +661,7 @@ describe("configured judge dispatch lanes", () => {
     expect(provider.requests).toHaveLength(0);
   });
 
-  it.each(["default", "allow"] as const)("adds no reviewer call or deferred entry to %s foreground layer-6 asks under shadow", async (mode) => {
+  it.each(["strict", "allow"] as const)("adds no reviewer call or deferred entry to %s foreground layer-6 asks under shadow", async (mode) => {
     const reviewer = llm("low");
     const baseline = makeSubject(reviewer.classifier);
     const subject = makeSubject(reviewer.classifier);

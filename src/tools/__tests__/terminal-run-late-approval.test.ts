@@ -44,7 +44,7 @@ afterEach(async () => {
   await resources.cleanup();
 });
 
-async function fixture(options: { outside?: boolean; mode?: "default" | "strict"; exactRule?: boolean; holdFinalizer?: boolean; surfaceChoice?: UserOwnedSurfaceChoice; logicalReview?: () => Promise<{ consistent: boolean; reason: string }>; headless?: boolean; command?: string; turnGrant?: boolean } = {}) {
+async function fixture(options: { outside?: boolean; mode?: "strict"; exactRule?: boolean; holdFinalizer?: boolean; surfaceChoice?: UserOwnedSurfaceChoice; logicalReview?: () => Promise<{ consistent: boolean; reason: string }>; headless?: boolean; command?: string; turnGrant?: boolean } = {}) {
   const root = realpathSync(resources.makeTmpDir("ave-late-terminal-"));
   const outside = realpathSync(resources.makeTmpDir("ave-terminal-outside-"));
   mkdirSync(join(root, "sub"));
@@ -317,7 +317,7 @@ describe("host terminal late native approval", () => {
       expect(f.typed).toEqual([]);
     });
   });
-  it.each(["default", "strict"] as const)("binds the first outside-write card to native terminal authority in %s", async mode => {
+  it.each(["strict"] as const)("binds the first outside-write card to native terminal authority in %s", async mode => {
     const f = await fixture({ outside: true, mode, exactRule: false, holdFinalizer: false });
     await runWithHostTerminalTurn({ sessionId: SESSION_ID, turnId: "outside-command-turn" }, async () => {
       const pending = f.run();
@@ -356,7 +356,7 @@ describe("host terminal late native approval", () => {
 
   it.each([false, true])("asks a human once for exhausted path analysis, with a pending mode change of %s", async (changeMode) => {
     const command = Array.from({ length: 7 }, (_, index) => `if test -f q${index}; then v${index}=1; fi`).join("; ");
-    const f = await fixture({ command, mode: "default", exactRule: false, holdFinalizer: false });
+    const f = await fixture({ command, mode: "strict", exactRule: false, holdFinalizer: false });
     await runWithHostTerminalTurn({ sessionId: SESSION_ID, turnId: "analysis-limit-turn" }, async () => {
       const pending = f.run();
       await vi.waitFor(() => expect(f.cards).toHaveLength(1), CARD_WAIT);

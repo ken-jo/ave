@@ -45,7 +45,7 @@ const WINDOW = 5;
 const layoutWithSideTabs = (sideTabs: readonly string[]) => {
   const shown = { kind: "terminal", tabId: SHOWN, ordinal: 1, cwd: null, url: null, projectRoot: tmpdir() };
   return {
-    version: 2, tree: { kind: "leaf", chatGroupId: "main" }, focusedId: "main", panelOpenIds: [], thumbnailOpenIds: [],
+    version: 3, panels: {}, tree: { kind: "leaf", chatGroupId: "main" }, focusedId: "main", panelOpenIds: [], thumbnailOpenIds: [],
     surfaces: { main: shown }, openSurfaces: [shown],
     sideTabs: { main: sideTabs.map((tabId, index) => ({ kind: "terminal", tabId, ordinal: index + 2, cwd: null, url: null })) },
   };

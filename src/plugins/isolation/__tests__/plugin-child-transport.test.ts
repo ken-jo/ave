@@ -1008,7 +1008,7 @@ describe("an effect refusal while two tool calls of one plugin are live", () => 
   async function overlap() {
     const root = mkdtempSync(join(tmpdir(), "transport-overlap-"));
     const manager = new PermissionManager(join(root, "permissions.json"));
-    manager.setMode("default");
+    manager.setMode("strict");
     await manager.addAlwaysAllowedPersist("overlap_probe");
     const logs = collectPermissionEvents();
 

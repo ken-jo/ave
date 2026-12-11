@@ -26,12 +26,17 @@ describe.runIf(process.platform !== "win32")("Linux holder request", () => {
   let home: string;
   let work: string;
   let programs: { launcher: string; helper: string };
+  // The production shape: one process's root under the shared parent, which is the floor every launch denies.
+  let runtimeParent: string;
+  let runtimeRoot: string;
   beforeEach(() => {
     floors.root = realpathSync.native(mkdtempSync(join(tmpdir(), "ave-holder-request-")));
     home = join(floors.root, "home");
     floors.home = home;
     work = join(home, "work");
-    for (const path of [work, join(home, ".ssh"), join(home, ".ave"), join(home, ".aws"), join(floors.root, "runtime"), join(floors.root, "app", "filter")]) {
+    runtimeParent = join(floors.root, "mxc-runtime");
+    runtimeRoot = join(runtimeParent, "0123abcd");
+    for (const path of [work, join(home, ".ssh"), join(home, ".ave"), join(home, ".aws"), runtimeRoot, join(floors.root, "app", "filter")]) {
       mkdirSync(path, { recursive: true });
     }
     programs = { launcher: join(floors.root, "app", "mxc", "lxc-exec"), helper: join(floors.root, "app", "filter", "apply-seccomp") };
@@ -40,7 +45,7 @@ describe.runIf(process.platform !== "win32")("Linux holder request", () => {
 
   async function grantsFor(input: { allowRead?: string[]; allowWrite?: string[] } = {}) {
     const lookups = posixPolicyLookups(home, false);
-    const { model } = await linuxHolderPolicyModel({ allowRead: input.allowRead ?? [], allowWrite: input.allowWrite ?? [], floorPierces: [], lookups, programs, runtimeRoot: join(floors.root, "runtime") });
+    const { model } = await linuxHolderPolicyModel({ allowRead: input.allowRead ?? [], allowWrite: input.allowWrite ?? [], floorPierces: [], lookups, programs, runtimeRoot });
     return { lookups, grants: rankPosixContainerRows(model, "bubblewrap", lookups) };
   }
 
@@ -69,7 +74,7 @@ describe.runIf(process.platform !== "win32")("Linux holder request", () => {
 
   it("still denies a sensitive read, a protected-name write and the Ave home when the caller passes no rows", async () => {
     const { grants } = await grantsFor({ allowWrite: [work] });
-    expect(grants.denied).toEqual(expect.arrayContaining([join(home, ".ssh"), join(home, ".ave"), join(home, ".aws"), join(floors.root, "runtime")]));
+    expect(grants.denied).toEqual(expect.arrayContaining([join(home, ".ssh"), join(home, ".ave"), join(home, ".aws"), runtimeParent]));
     expect(grants.readwrite).toContain(work);
     // The protected name under the write root is not writable: a read-only or denied row, never under readwrite alone.
     const vscode = join(work, ".vscode");
@@ -77,7 +82,7 @@ describe.runIf(process.platform !== "win32")("Linux holder request", () => {
   });
 
   it.each([["/"], ["//"], ["/."], ["/usr/.."]])("refuses a caller that passes the read base %s", async (base) => {
-    expect(() => linuxContainerPolicyModel({ allowRead: [base], allowWrite: [], denyRead: [], userDenyRead: [], floorPierces: [], derivedRows: [], programs, runtimeRoot: join(floors.root, "runtime") }))
+    expect(() => linuxContainerPolicyModel({ allowRead: [base], allowWrite: [], denyRead: [], userDenyRead: [], floorPierces: [], derivedRows: [], programs, runtimeRoot }))
       .toThrow("read base");
     await expect(grantsFor({ allowRead: [base] })).rejects.toThrow("read base");
   });
@@ -115,7 +120,7 @@ describe.runIf(process.platform !== "win32")("Linux holder request", () => {
     const absentInWork = join(work, ".ssh-absent");
     const lookups = posixPolicyLookups(home, false);
     const model = linuxContainerPolicyModel({
-      allowRead: [readOnly], allowWrite: [work], denyRead: [absent, absentInWork], userDenyRead: [], floorPierces: [], derivedRows: [], programs, runtimeRoot: join(floors.root, "runtime"),
+      allowRead: [readOnly], allowWrite: [work], denyRead: [absent, absentInWork], userDenyRead: [], floorPierces: [], derivedRows: [], programs, runtimeRoot,
     });
     const request = build({ lookups, grants: rankPosixContainerRows(model, "bubblewrap", lookups) }, "offline");
     expect(request.filesystem.deniedPaths).not.toContain(absent);

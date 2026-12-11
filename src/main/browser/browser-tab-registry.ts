@@ -15,7 +15,8 @@ import type {
   PaneChatSurface,
   SessionTabBindingsState,
 } from "../../shared/browser-surface.js";
-import { isSavedTerminalOrPage, type MainLayoutSnapshot, type SavedMainSurface, type SavedSurface } from "../../shared/main-layout.js";
+import { parseBrowserSessionActor } from "../../shared/browser-surface.js";
+import { isSavedTerminalOrPage, savedPanelTabs, type MainLayoutSnapshot, type SavedMainSurface, type SavedSurface } from "../../shared/main-layout.js";
 import { createLogger } from "../../lib/logger.js";
 import type { BrowserTabOpener } from "../../shared/permissions-events.js";
 import { browserOrigin } from "../../shared/browser-tools.js";
@@ -125,7 +126,7 @@ function layoutTabs(layout: MainLayoutSnapshot): SavedSurface[] {
   const tabs: SavedSurface[] = [];
   // Only terminals and pages carry session bindings.
   const main = [...Object.values(layout.surfaces), ...layout.openSurfaces].filter(isSavedTerminalOrPage);
-  for (const surface of [...main, ...Object.values(layout.sideTabs).flat()]) {
+  for (const surface of [...main, ...savedPanelTabs(layout)]) {
     if (seen.has(surface.tabId)) continue;
     seen.add(surface.tabId);
     tabs.push(surface);
@@ -392,6 +393,7 @@ export class BrowserTabRegistry<G extends BrowserGuest> {
     };
     return { ...layout,
       surfaces: Object.fromEntries(Object.entries(layout.surfaces).map(([id, surface]) => [id, decorate(surface)])),
+      panels: Object.fromEntries(Object.entries(layout.panels).map(([id, surfaces]) => [id, surfaces.map(decorate)])),
       sideTabs: Object.fromEntries(Object.entries(layout.sideTabs).map(([id, surfaces]) => [id, surfaces.map(decorate)])),
       openSurfaces: layout.openSurfaces.map(decorate),
     };
@@ -405,9 +407,11 @@ export class BrowserTabRegistry<G extends BrowserGuest> {
   private bindingState(windowId: number): SessionTabBindingsState {
     const bindings = new Map<string, { sessionId: string; browserTabIds: string[]; terminalTabIds: string[] }>();
     const nativeBrowserTabIds: string[] = [];
+    const creators: Array<{ tabId: string; owner: BrowserSessionActor }> = [];
     for (const binding of this.workspaceBindings.values()) {
       if (binding.windowId !== windowId || binding.closed) continue;
       if (binding.owner !== null && binding.surface.kind === "browser") nativeBrowserTabIds.push(binding.surface.tabId);
+      if (binding.owner) creators.push({ tabId: binding.surface.tabId, owner: copyActor(binding.owner) });
       for (const sessionId of new Set([binding.owner?.sessionId, binding.owner?.directParentSessionId, binding.paneSessionId])) {
         if (!sessionId) continue;
         let entry = bindings.get(sessionId);
@@ -415,7 +419,7 @@ export class BrowserTabRegistry<G extends BrowserGuest> {
         entry[binding.surface.kind === "browser" ? "browserTabIds" : "terminalTabIds"].push(binding.surface.tabId);
       }
     }
-    return { revision: this.bindingRevisions.get(windowId) ?? 0, bindings: [...bindings.values()], nativeBrowserTabIds };
+    return { revision: this.bindingRevisions.get(windowId) ?? 0, bindings: [...bindings.values()], nativeBrowserTabIds, creators };
   }
 
   private publishBindings(windowId: number): void {
@@ -441,7 +445,8 @@ export class BrowserTabRegistry<G extends BrowserGuest> {
   private recordPlacements(windowId: number, layout: MainLayoutSnapshot): boolean {
     const next = new Map<string, "workspace" | "side-panel">();
     for (const surface of Object.values(layout.surfaces)) next.set(windowTabKey(windowId, surface.tabId), "workspace");
-    for (const surface of Object.values(layout.sideTabs).flat()) next.set(windowTabKey(windowId, surface.tabId), "side-panel");
+    // A parked conversation panel is still that conversation's side panel: its agent keeps working in it while no pane shows it.
+    for (const surface of savedPanelTabs(layout)) next.set(windowTabKey(windowId, surface.tabId), "side-panel");
     let changed = false;
     for (const [key, placement] of this.placements) {
       if (!key.startsWith(`${windowId}\u0000`)) continue;
@@ -1669,12 +1674,10 @@ export class BrowserTabRegistry<G extends BrowserGuest> {
   }
 }
 
+/** An actor names sessions in the minted grammar, as the state's parser (`parseBrowserSessionActor`) and main's sidebar query
+ * require: one that does not is refused where it enters, not later, when the state carrying it is read back whole. */
 function validateActor(actor: BrowserSessionActor): void {
-  if (!actor || typeof actor.sessionId !== "string" || actor.sessionId.length === 0
-    || (actor.directParentSessionId !== undefined && (typeof actor.directParentSessionId !== "string"
-      || actor.directParentSessionId.length === 0 || actor.directParentSessionId === actor.sessionId))) {
-    throw new Error("invalid browser session actor");
-  }
+  if (!actor || parseBrowserSessionActor({ ...actor }) === null) throw new Error("invalid browser session actor");
 }
 
 function copyActor(actor: BrowserSessionActor): BrowserSessionActor {

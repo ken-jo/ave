@@ -157,6 +157,14 @@ describe("approval decision models", () => {
     expect(model.options["allow-session"].editing).toBeNull();
   });
 
+  // Owner decision 2026-12-11: a web_fetch conversation allow is also the agent browser's grant for that site.
+  it("names a conversation allow that also covers the site, and only that choice", () => {
+    const model = exactDecisionModel({ sessionOnly: false, hasSession: true, allowRefusalKey: null, denyRefusalKey: null, settingsEditing: true,
+      sessionLabelKey: "toolApprovalDialog.siteAllow" });
+    expect(model.options["allow-session"]).toMatchObject({ offered: true, labelKey: "toolApprovalDialog.siteAllow" });
+    expect(model.options["allow-project"]).toMatchObject({ offered: true, labelKey: "toolApprovalDialog.decisionAllowProject" });
+  });
+
   it("an exact approval the host records nothing for offers no Always deny, with the one-shot reason", () => {
     const model = exactDecisionModel({ sessionOnly: false, hasSession: true, allowRefusalKey: "toolApprovalDialog.persistentUnavailableOneShot", denyRefusalKey: "toolApprovalDialog.persistentUnavailableOneShot", settingsEditing: true });
     expect(offeredChoices(model)).toEqual([]);

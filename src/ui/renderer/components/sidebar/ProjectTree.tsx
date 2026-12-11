@@ -23,7 +23,7 @@ import { QueueCountBadge } from "../QueueCountBadge.js";
 import type { SidebarQueueCount } from "../../hooks/use-sidebar-queue-counts.js";
 import type { SessionSummary } from "../../hooks/use-sessions.js";
 import type { SidebarSurface } from "../../hooks/use-sidebar-items.js";
-import { useActiveSurface, surfaceUsedAt } from "../../preview/active-surface.js";
+import { useActiveSurface, surfaceUsedAt, useSurfaceUsedRevision } from "../../preview/active-surface.js";
 import { useExitedTerminals, useTerminalAttention } from "../../preview/terminal-attention.js";
 import { AgentStatusGlyph, agentStatusLabels } from "../AgentStatusGlyph.js";
 import { SidebarPreviewTarget, sidebarPreviewRowProps, useSidebarPreview } from "../SidebarPreview.js";
@@ -227,6 +227,8 @@ function SessionRow({
     <div
       role="treeitem"
       aria-level={tree.level}
+      aria-setsize={tree.setSize}
+      aria-posinset={tree.posInSet}
       aria-selected={active}
       aria-expanded={expanded}
       tabIndex={tree.tabIndex}
@@ -590,6 +592,8 @@ export function ProjectTree({
   const openMenu = useNativeMenu();
   // Re-read on every change of the shown surface: showing one is what moves it up the list.
   const activeSurface = useActiveSurface();
+  // And on each time an agent starts working in one: that moves it up too.
+  useSurfaceUsedRevision();
   const attention = useTerminalAttention();
   const exitedTerminals = useExitedTerminals();
   const { pendingWarning, addProject, confirmAddProject, cancelPendingFolder } = addFlow;
@@ -641,7 +645,7 @@ export function ProjectTree({
     surfaces: surfaces.filter((surface) => belongsToProject(surfaceRoot(surface), project, projects) && (visibleSurfaceIds === undefined || visibleSurfaceIds.includes(surface.tabId))),
     isPinned: isSessionPinned,
     surfaceAt: (tabId) => surfaceUsedAt(tabId, now),
-  })).filter((entry) => {
+  }), { paneSurfaceOf: (session) => paneSurfaceOf(session)?.tabId }).filter((entry) => {
     if (entry.kind !== "session" || !paneSurfaceOf(entry.session)) return true;
     paneSessionEntries.set(entry.session.id, entry);
     return false;
@@ -675,7 +679,7 @@ export function ProjectTree({
     showArchived,
     defaultProjectRoot: projects.find((project) => project.isDefault)?.projectRoot,
     projectRoots: projects.map((project) => project.projectRoot),
-    surfaces: surfaces.map((surface) => ({ id: surface.tabId, projectRoot: surfaceRoot(surface), modifiedAt: new Date(surfaceUsedAt(surface.tabId, now)).toISOString(), boundSessionIds: [...surface.boundSessionIds] })),
+    surfaces: surfaces.map((surface) => ({ id: surface.tabId, projectRoot: surfaceRoot(surface), modifiedAt: new Date(surfaceUsedAt(surface.tabId, now)).toISOString(), boundSessionIds: [...surface.boundSessionIds], ...(surface.creator ? { creator: { ...surface.creator } } : {}), ...(surface.panelOwner ? { panelOwner: surface.panelOwner } : {}) })),
   } satisfies NonNullable<SessionListQuery["sidebar"]>);
   useEffect(() => {
     onSessionListOptionsChange?.(JSON.parse(sessionListOptions));
@@ -690,7 +694,10 @@ export function ProjectTree({
   const rowsBelow = (entry: TreeEntry): readonly TreeEntry[] => entry.kind === "session"
     ? entry.children ?? []
     : sessions.flatMap((each) => paneSurfaceOf(each)?.tabId === entry.surface.tabId ? [paneSessionEntries.get(each.id)].filter((pane) => pane !== undefined) : []);
-  const branchExpanded = (entry: Extract<TreeEntry, { kind: "session" }>) => sessionBranchExpanded(entry, selectedId, isActive, expandedSessions[entry.session.id]);
+  // A branch opens for what is selected, running or shown below it: a sub-agent, a page or terminal, or a chat in one of those.
+  const surfaceShown = (tabId: string) => Boolean(isSurfaceVisible?.(tabId));
+  const branchExpanded = (entry: Extract<TreeEntry, { kind: "session" }>) =>
+    sessionBranchExpanded(entry, selectedId, isActive, expandedSessions[entry.session.id], surfaceShown, rowsBelow);
 
   // ── Lines, top to bottom.
   const lines: TreeLine[] = [];
@@ -750,6 +757,24 @@ export function ProjectTree({
   treeGuides(lines.map((line) => line.type === "header" ? 0 : line.type === "group" ? 1 : line.level))
     .forEach((guides, index) => guidesOf.set(lines[index]!.key, guides));
   const lineGuides = (key: string): TreeGuide[] => guidesOf.get(key) ?? [];
+  // Each row's place among its siblings (aria-posinset / aria-setsize, as VS Code's tree sets them): rows at one level under
+  // the same parent row. Headers and empty notes are not rows; a pinned and a recent row are siblings under the project.
+  const siblingsOf = new Map<string, string[]>();
+  const parentAt: string[] = [];
+  const parentOfLine = new Map<string, string>();
+  for (const line of lines) {
+    if (line.type === "header" || line.type === "empty") continue;
+    const level = line.type === "group" ? 1 : line.level;
+    const parent = `${parentAt[level - 1] ?? ""}|${level}`;
+    parentAt.length = level;
+    parentAt[level] = line.key;
+    parentOfLine.set(line.key, parent);
+    siblingsOf.set(parent, [...(siblingsOf.get(parent) ?? []), line.key]);
+  }
+  const rowPlace = (key: string): { setSize: number; posInSet: number } => {
+    const siblings = siblingsOf.get(parentOfLine.get(key) ?? "") ?? [key];
+    return { setSize: siblings.length, posInSet: siblings.indexOf(key) + 1 };
+  };
   const currentKey = conversationSurfaceVisible && currentSessionId
     ? sessionEntryKey(currentSessionId)
     : activeSurface && isSurfaceVisible?.(activeSurface.tabId) ? `surface:${activeSurface.tabId}` : undefined;
@@ -757,9 +782,19 @@ export function ProjectTree({
   // that is also selected (the conversation behind an open sub-agent) raises itself.
   const plateKey = activeSubAgentSessionId ? sessionEntryKey(activeSubAgentSessionId) : currentKey ?? null;
   const plateRef = useListPlate(treeRef, plateKey);
+  // The tab stop is the row keyboard focus last stood on, else the selected row (an open sub-agent before the conversation
+  // behind it), else the first row.
   const rovingKey = focusKey !== null && rowKeys.includes(focusKey)
     ? focusKey
-    : currentKey !== undefined && rowKeys.includes(currentKey) ? currentKey : rowKeys[0];
+    : plateKey !== null && rowKeys.includes(plateKey) ? plateKey : rowKeys[0];
+  // A selection made while focus is elsewhere (a click on another row's own button, a pane, the keyboard outside the tree)
+  // takes the tab stop with it; a row that holds focus keeps it.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: A new selection is what hands the tab stop back to it.
+  useEffect(() => {
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active.getAttribute("role") === "treeitem" && treeRef.current?.contains(active)) return;
+    setFocusKey(null);
+  }, [plateKey]);
   // A focused row that goes away (closed, archived, deleted) would drop focus to the page: hand it to the row that took its
   // place, else the one before it.
   const previousRowKeys = useRef<readonly string[]>(rowKeys);
@@ -788,6 +823,7 @@ export function ProjectTree({
     treeKey: key,
     tabIndex: key === rovingKey ? 0 : -1,
     level,
+    ...rowPlace(key),
     guides: lineGuides(key),
     onFocusRow: setFocusKey,
     plated: key === plateKey,
@@ -1071,6 +1107,8 @@ export function ProjectTree({
         key={key}
         role="treeitem"
         aria-level={1}
+        aria-setsize={row.setSize}
+        aria-posinset={row.posInSet}
         aria-expanded={expanded}
         aria-selected={false}
         tabIndex={row.tabIndex}
@@ -1195,6 +1233,8 @@ export function ProjectTree({
             key={line.key}
             role="treeitem"
             aria-level={line.level}
+            aria-setsize={row.setSize}
+            aria-posinset={row.posInSet}
             aria-selected={false}
             tabIndex={row.tabIndex}
             data-tree-key={line.key}

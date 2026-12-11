@@ -24,21 +24,7 @@ export const WINDOWS_RUNTIME_HOST: MxcWindowsRuntimeHost = Object.freeze({
   },
 });
 
-/** A drive-letter path in normalized form: no share, device or extended prefix, no `.`/`..`, no forward slash. */
-export function isWindowsDrivePath(path: string): boolean {
-  return /^[A-Za-z]:\\/u.test(path) && !/[\0*?"<>|]/u.test(path) && winPath.normalize(path) === path;
-}
 
-/**
- * The account's local application data directory. It is per-user, it never roams to another machine or a share as the
- * roaming one does, and nothing ages files out of it as storage cleanup does from the temp directory. A `LOCALAPPDATA`
- * that is not a drive path is ignored. The value is only a starting point: the root under it is proved by what the OS
- * reports (`windowsRuntimeRootFailure`).
- */
-export function windowsLocalAppData(env: Readonly<Record<string, string | undefined>>, home: string): string {
-  const value = env.LOCALAPPDATA;
-  return value !== undefined && isWindowsDrivePath(value) ? value.replace(/\\+$/u, "") : winPath.join(home, "AppData", "Local");
-}
 
 /**
  * Why the directory at `planned` cannot be the runtime root, or undefined when it can: a real directory on an NTFS

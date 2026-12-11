@@ -96,7 +96,7 @@ describe("PermissionModeBadge", () => {
     await act(async () => {
       render(
         <PermissionModeBadge
-          mode="default"
+          mode="strict"
           recentlyDeniedFetcher={async () => ({ ok: false, error: "down" })}
           recentlyDeniedSubscriber={recentlyDeniedSubscriber}
         />,
@@ -125,7 +125,7 @@ describe("PermissionModeBadge", () => {
     await act(async () => {
       render(
         <PermissionModeBadge
-          mode="default"
+          mode="strict"
           recentlyDeniedFetcher={async () => ({ ok: true, entries: [] })}
           recentlyDeniedSubscriber={recentlyDeniedSubscriber}
         />,
@@ -153,8 +153,8 @@ describe("PermissionModeBadge", () => {
   });
 
   it("subscribes to mode-change events and updates", async () => {
-    const fetcher = vi.fn(async () => ({ mode: "default" }));
-    let capturedHandler: ((m: "default" | "strict" | "auto" | "allow" | "unknown") => void) | null = null;
+    const fetcher = vi.fn(async () => ({ mode: "strict" }));
+    let capturedHandler: ((m: "strict" | "auto" | "allow" | "unknown") => void) | null = null;
     const subscribe = vi.fn((handler) => {
       capturedHandler = handler;
       return () => {};
@@ -164,14 +164,14 @@ describe("PermissionModeBadge", () => {
     });
     await waitFor(() => {
       const badge = screen.getByTestId("permission-mode-badge");
-      expect(badge.getAttribute("data-mode")).toBe("default");
+      expect(badge.getAttribute("data-mode")).toBe("strict");
     });
     await act(async () => {
-      capturedHandler!("strict");
+      capturedHandler!("auto");
     });
     await waitFor(() => {
       const badge = screen.getByTestId("permission-mode-badge");
-      expect(badge.getAttribute("data-mode")).toBe("strict");
+      expect(badge.getAttribute("data-mode")).toBe("auto");
     });
   });
 
@@ -184,7 +184,7 @@ describe("PermissionModeBadge", () => {
     });
     (window as unknown as { ave: unknown }).ave = {
       permission: {
-        getMode: vi.fn(async () => ({ mode: "default" })),
+        getMode: vi.fn(async () => ({ mode: "strict" })),
         onModeChanged,
         recentlyDeniedList: vi.fn(async () => ({ ok: true, entries: [], total: 0 })),
         onRecentlyDeniedChanged: vi.fn(() => () => undefined),
@@ -193,7 +193,7 @@ describe("PermissionModeBadge", () => {
 
     const { unmount } = render(<PermissionModeBadge />);
     await waitFor(() => {
-      expect(screen.getByTestId("permission-mode-badge").getAttribute("data-mode")).toBe("default");
+      expect(screen.getByTestId("permission-mode-badge").getAttribute("data-mode")).toBe("strict");
     });
     expect(onModeChanged).toHaveBeenCalledOnce();
 

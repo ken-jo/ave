@@ -180,15 +180,14 @@ describe("translate", () => {
     expect(translate("ko", "totally.unknown.key")).toBe("totally.unknown.key");
   });
 
-  it.each([
-    ["en", "Allow writes"],
-    ["ko", "쓰기 허용"],
-  ] as const)("keeps the %s default policy label consistent across settings and the badge", async (locale, label) => {
+  // Owner decision 2026-12-11 ("3개로 합치기"): Allow writes merged into Default, so its strings are gone.
+  it.each(["en", "ko"] as const)("has no %s strings for the retired Allow writes mode", async (locale) => {
     await loadLocaleMessages(locale);
-    expect(translate(locale, "constants.execModeDefaultLabel")).toBe(label);
-    expect(translate(locale, "permissionModeBadge.labelDefault")).toBe(label);
-    expect(translate(locale, "permissionModeBadge.descDefault"))
-      .toBe(translate(locale, "constants.execModeDefaultDesc"));
+    for (const key of ["constants.execModeDefaultLabel", "constants.execModeDefaultDesc", "permissionModeBadge.labelDefault",
+      "permissionModeBadge.descDefault", "slashPickerPanel.cmdPermissionModeDefault"]) {
+      expect(translate(locale, key)).toBe(key);
+    }
+    expect(translate(locale, "permissionModeBadge.descStrict")).toBe(translate(locale, "constants.execModeStrictDesc"));
   });
 
   it.each([["en", "Default"], ["ko", "기본"]] as const)("names the %s conservative default consistently", async (locale, label) => {
