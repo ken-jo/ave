@@ -61,6 +61,9 @@ describe("approval card default view in plain words", () => {
     expect(details).toContain(SESSION);
     // The host's own reason stays reachable for review: several sources share this code with different reasons.
     expect(details).toContain("another principal's request requires local allow-once approval");
+    // The row can carry a model-chosen sub-agent title, so it is labelled as where the request came from, not as a host fact.
+    expect(screen.getByTestId("approval-host-reason")).toHaveTextContent(/^요청 출처:/u);
+    expect(details).not.toContain("호스트 기록 사유");
   });
 
   it("says in plain words why a request not typed by the person is asked every time", () => {

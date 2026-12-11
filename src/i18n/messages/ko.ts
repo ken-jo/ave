@@ -6859,7 +6859,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "toolApprovalDialog.rowFullUrl": "전체 주소",
   "toolApprovalDialog.rowRememberFolder": "기억 범위 폴더",
   "toolApprovalDialog.rowRememberTools": "기억 대상 도구",
-  "toolApprovalDialog.rowHostReason": "호스트 기록 사유",
+  "toolApprovalDialog.rowHostReason": "요청 출처",
   "toolApprovalDialog.rowProjectFolder": "프로젝트 폴더",
   "toolApprovalDialog.rowTool": "도구",
   "toolApprovalDialog.sandboxPartial": "⚠ OS 격리 부분적 — 일부 제한만 적용됩니다",

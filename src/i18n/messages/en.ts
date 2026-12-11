@@ -6857,7 +6857,7 @@ export const en = {
   "toolApprovalDialog.rowFullUrl": "Full address",
   "toolApprovalDialog.rowRememberFolder": "Remembered in folder",
   "toolApprovalDialog.rowRememberTools": "Remembered tools",
-  "toolApprovalDialog.rowHostReason": "Host reason",
+  "toolApprovalDialog.rowHostReason": "Request source",
   "toolApprovalDialog.rowProjectFolder": "Project folder",
   "toolApprovalDialog.rowTool": "Tool",
   "toolApprovalDialog.sandboxPartial": "⚠ OS isolation partial — only some restrictions apply",
