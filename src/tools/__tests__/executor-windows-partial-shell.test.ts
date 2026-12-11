@@ -327,9 +327,9 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
   });
 
   describe("provider-qualified PowerShell variables", () => {
-    const DENIED = ["${C:x} = 'a'", "$C:x = 'a'", "${C:x} += 'a'", "${D:/x} = 'a'", "${alias:Get-Content} = 'Remove-Item'; Get-Content .git/config",
-      "${function:Get-Content} = { 'x' }", "$HKCU:x = 'a'", "${workflow:x} = 'a'", "$x = ${C:x}",
-      "Remove-PSDrive env; New-PSDrive env FileSystem D:/; ${env:x} = 'a'", "Microsoft.PowerShell.Management\\New-PSDrive env FileSystem D:/; $env:x = 'a'"];
+    const DENIED = ["$" + "{C:x} = 'a'", "$C:x = 'a'", "$" + "{C:x} += 'a'", "$" + "{D:/x} = 'a'", "$" + "{alias:Get-Content} = 'Remove-Item'; Get-Content .git/config",
+      "$" + "{function:Get-Content} = { 'x' }", "$HKCU:x = 'a'", "$" + "{workflow:x} = 'a'", "$x = $" + "{C:x}",
+      "Remove-PSDrive env; New-PSDrive env FileSystem D:/; $" + "{env:x} = 'a'", "Microsoft.PowerShell.Management\\New-PSDrive env FileSystem D:/; $env:x = 'a'"];
     const ORDINARY = ["$x = 1", "$script:x = 1", "$global:y"];
     const ROUTES = ["contained", "host", "explicit host"] as const;
 
@@ -377,7 +377,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     it.runIf(ORIGINAL_PLATFORM === "win32").each(ROUTES.flatMap((route) => (["strict", "auto", "allow"] as const).map((mode) => [route, mode] as const)))(
       "refuses a provider-qualified variable before any card, %s route in %s mode, and leaves scoped variables ordinary", async (route, mode) => {
         for (const command of DENIED) expect(`${command}: ${await outcome(command, route, mode)}`).toBe(`${command}: deny provider-variable`);
-        const ordinary = await outcome(ORDINARY[0]!, route, mode);
+        const ordinary = await outcome("$x = 1", route, mode);
         expect(ordinary).not.toContain("provider-variable");
         for (const command of ORDINARY.slice(1)) expect(`${command}: ${await outcome(command, route, mode)}`).toBe(`${command}: ${ordinary}`);
       });

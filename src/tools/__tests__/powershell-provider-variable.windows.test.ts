@@ -18,7 +18,7 @@ describe.runIf(process.platform === "win32")("provider-qualified PowerShell vari
     if (directory !== undefined) await cleanupTmpDir(directory);
   });
 
-  it.each(["${C:x} = 'a'", "${alias:Get-Content} = 'Remove-Item'; Get-Content .git/config", "$x = ${C:x}", "Remove-PSDrive env; ${env:x} = 'a'"])(
+  it.each(["$" + "{C:x} = 'a'", "$" + "{alias:Get-Content} = 'Remove-Item'; Get-Content .git/config", "$x = $" + "{C:x}", "Remove-PSDrive env; $" + "{env:x} = 'a'"])(
     "refuses %s on an approved host plan without running it", async (command) => {
       configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
       directory = realpathSync(mkdtempSync(join(tmpdir(), "ave-provider-variable-")));

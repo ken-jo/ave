@@ -1812,7 +1812,7 @@ export function mayTraversePowerShellRecursively(input: PowerShellCommandInput):
   return someTraversalStage(parsed, stageMayTraverse);
 }
 
-export const POWERSHELL_PROVIDER_VARIABLE_REASON = "PowerShell variable-path notation (${drive:path}, $alias:…, $function:…) isn't supported; use Set-Content, Get-Content or the matching cmdlet instead.";
+export const POWERSHELL_PROVIDER_VARIABLE_REASON = "PowerShell variable-path notation ($C:x, $alias:…, $function:…) isn't supported; use Set-Content, Get-Content or the matching cmdlet instead.";
 
 // Scope modifiers and env; workflow parses as a drive outside a workflow, so it refuses.
 const ORDINARY_VARIABLE_QUALIFIERS = new Set(["env", "variable", "global", "local", "script", "private", "using"]);
@@ -1825,8 +1825,8 @@ function providerVariableAt(source: string, index: number, mutatesDrive: boolean
   const rest = source.slice(index + 1);
   const qualified = rest.startsWith("{") ? /^\{((?:[^`}]|`.)*?):/su.exec(rest) : /^([\p{L}\p{Nd}_?]+):(?!:)/u.exec(rest);
   const qualifier = qualified?.[1]?.toLowerCase();
-  if (qualifier === undefined || (ORDINARY_VARIABLE_QUALIFIERS.has(qualifier) && !(mutatesDrive && qualifier === "env"))) return undefined;
-  return `${qualified![0]}`;
+  if (qualified === null || qualifier === undefined || (ORDINARY_VARIABLE_QUALIFIERS.has(qualifier) && !(mutatesDrive && qualifier === "env"))) return undefined;
+  return qualified[0];
 }
 
 /**
@@ -1838,7 +1838,7 @@ export function powerShellProviderVariable(source: string): string | undefined {
   let double = false;
   let comment: "line" | "block" | undefined;
   for (let index = 0; index < source.length; index += 1) {
-    const char = source[index]!;
+    const char = source.charAt(index);
     if (char === "`") { index += 1; continue; }
     if (char === "$") {
       const found = providerVariableAt(source, index, mutatesDrive);
@@ -1849,11 +1849,11 @@ export function powerShellProviderVariable(source: string): string | undefined {
     if (comment === "block") { if (char === "#" && source[index + 1] === ">") comment = undefined; continue; }
     if (PS_DOUBLE_QUOTES.includes(char)) { double = !double; continue; }
     if (double) continue;
-    if (char === "#" && (index === 0 || /[\s;|&(){}]/u.test(source[index - 1]!))) { comment = "line"; continue; }
+    if (char === "#" && (index === 0 || /[\s;|&(){}]/u.test(source.charAt(index - 1)))) { comment = "line"; continue; }
     if (char === "<" && source[index + 1] === "#") { comment = "block"; continue; }
     // A here-string runs to a quote and `@` at the start of a line; only the single-quoted one is literal.
     if (char === "@" && (PS_SINGLE_QUOTES + PS_DOUBLE_QUOTES).includes(source[index + 1] ?? "")) {
-      const literal = PS_SINGLE_QUOTES.includes(source[index + 1]!);
+      const literal = PS_SINGLE_QUOTES.includes(source.charAt(index + 1));
       const end = new RegExp(`\\r?\\n[${literal ? PS_SINGLE_QUOTES : PS_DOUBLE_QUOTES}]@`, "u").exec(source.slice(index + 2));
       const close = end === null ? source.length : index + 2 + end.index + end[0].length;
       if (!literal) {
@@ -1869,7 +1869,7 @@ export function powerShellProviderVariable(source: string): string | undefined {
     if (PS_SINGLE_QUOTES.includes(char)) {
       let close = index + 1;
       while (close < source.length) {
-        if (PS_SINGLE_QUOTES.includes(source[close]!)) {
+        if (PS_SINGLE_QUOTES.includes(source.charAt(close))) {
           if (!PS_SINGLE_QUOTES.includes(source[close + 1] ?? "")) break;
           close += 2;
         } else close += 1;

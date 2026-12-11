@@ -177,10 +177,10 @@ describe("PowerShell provider-qualified variables on Windows", () => {
   const MODES = ["strict", "auto", "allow"] as const;
   const DENIED = "deny/powershell-provider-variable/-/deny";
   const REVIEWED = "ask/review-required/-/ask";
-  it.each(["${D:/x} = 'a'", "$C:x = 'a'", "${C:x} += 'a'", "${alias:Get-Content} = 'Remove-Item'; Get-Content .git/config", "${function:Get-Content} = { 'x' }",
-    "$HKCU:x = 'a'", "${workflow:x} = 'a'", "Remove-PSDrive env; New-PSDrive env FileSystem D:/; ${env:x} = 'a'", "${env:x} = 'a'; ndr env FileSystem D:/", "Microsoft.PowerShell.Management\\New-PSDrive env FileSystem D:/; $env:x = 'a'",
+  it.each(["$" + "{D:/x} = 'a'", "$C:x = 'a'", "$" + "{C:x} += 'a'", "$" + "{alias:Get-Content} = 'Remove-Item'; Get-Content .git/config", "$" + "{function:Get-Content} = { 'x' }",
+    "$HKCU:x = 'a'", "$" + "{workflow:x} = 'a'", "Remove-PSDrive env; New-PSDrive env FileSystem D:/; $" + "{env:x} = 'a'", "$" + "{env:x} = 'a'; ndr env FileSystem D:/", "Microsoft.PowerShell.Management\\New-PSDrive env FileSystem D:/; $env:x = 'a'",
     "& 'new-psdrive' env FileSystem D:/; $env:x = 'a'", "mount env FileSystem D:/ -Scope Global -Persist; $env:x = 'a'",
-    "NEW-PSDRIVE workflow FileSystem D:/; ${workflow:x} = 'a'",  "New-PSDrive -Name workflow -PSProvider FileSystem -Root D:/; ${workflow:x} = 'a'", "$x = ${C:x}", "Write-Output ${D:/outside/secret}", "Write-Output \"$C:x\""])("%s", command => {
+    "NEW-PSDRIVE workflow FileSystem D:/; $" + "{workflow:x} = 'a'",  "New-PSDrive -Name workflow -PSProvider FileSystem -Root D:/; $" + "{workflow:x} = 'a'", "$x = $" + "{C:x}", "Write-Output $" + "{D:/outside/secret}", "Write-Output \"$C:x\""])("%s", command => {
     expect(ROUTES.flatMap(route => MODES.map(mode => classify(command, "win32", mode, route)))).toEqual(Array(9).fill(DENIED));
   });
   it.each([
@@ -197,7 +197,7 @@ describe("PowerShell provider-qualified variables on Windows", () => {
     expect(ROUTES.flatMap(route => MODES.map(mode => classify(command, "win32", mode, route)))).toEqual([...expected, ...expected, ...expected]);
   });
   // A removal alone takes the floor; with any drive-qualified variable the script refuses.
-  it.each([". 'Remove-PSDrive' env; $env:x", "rdr env; Write-Output $env:PATH", "Remove-PSDrive env; ${env:x} = 'a'"])("%s", command => {
+  it.each([". 'Remove-PSDrive' env; $env:x", "rdr env; Write-Output $env:PATH", "Remove-PSDrive env; $" + "{env:x} = 'a'"])("%s", command => {
     expect(ROUTES.flatMap(route => MODES.map(mode => classify(command, "win32", mode, route)))).toEqual(Array(9).fill("deny/powershell-provider-variable/protected-path/deny"));
   });
   it.each(["mkdir d", "md d"])("%s stays a contained in-project write", command => {
@@ -207,7 +207,7 @@ describe("PowerShell provider-qualified variables on Windows", () => {
   // The tool maps no drive and defines no alias, so admission refuses both before any card; main: ASK, REVIEWED, ALLOW
   it.each([
     ...["New-PSDrive x FileSystem D:/", "NEW-PSDRIVE x FileSystem D:/", "Microsoft.PowerShell.Management\\New-PSDrive x FileSystem D:/", "& 'new-psdrive' x FileSystem D:/",
-      ". \"ndr\" x FileSystem D:/", "mount x FileSystem D:/ -Persist", "Remove-PSDrive variable; New-PSDrive variable FileSystem D:/; ${variable:x} = 'a'"]
+      ". \"ndr\" x FileSystem D:/", "mount x FileSystem D:/ -Persist", "Remove-PSDrive variable; New-PSDrive variable FileSystem D:/; $" + "{variable:x} = 'a'"]
       .map(command => [command, "deny/powershell-drive-mapping/-/deny"] as const),
     ...["Set-Alias x New-PSDrive; x y FileSystem D:/", "sal y Remove-PSDrive; y env", "New-Alias y Remove-PSDrive; y env", "nal y rdr; y env",
       "Microsoft.PowerShell.Utility\\Set-Alias y rdr; y env"].map(command => [command, "deny/powershell-alias-definition/-/deny"] as const),
