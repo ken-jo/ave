@@ -18,9 +18,11 @@ import { makeMockWebContents } from "../../__tests__/test-helpers.js";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import type { PowerShellAstSummary } from "../powershell-ast.js";
 import type { PermissionRule } from "../../permissions/permission-manager.js";
+import type { ToolExecutionContext } from "../types.js";
 import { runWithToolExecutionCwd } from "../execution-context.js";
 import { cardGate, probe } from "../../__tests__/support/forced-shell-card.js";
-import type { ToolExecutionContext } from "../types.js";
+import { NO_APPROVER_MESSAGE } from "../../permissions/decision-pipeline.js";
+import { SHELL_RULE_CANONICAL_VERSION } from "../../shared/shell-rule-version.js";
 
 beforeEach(() => {
   vi.spyOn(powerShellStartup, "isPowerShellStartupPinned").mockReturnValue(true);
@@ -203,5 +205,33 @@ describe("PowerShell host preflight before the card", () => {
     expect(approvals.cards()).toHaveLength(0);
     expect(execute).not.toHaveBeenCalled();
     expect(result[0]?.is_error).toBe(true);
+  });
+
+  it("raises an unknown operand on the host to the analysis-limit floor, once and never saved", async () => {
+    parsedAs(removeVariable);
+    const execute = vi.fn();
+    const pm = manager([{ pattern: "PowerShell(Remove-Item *)", action: "allow", shellRuleVersion: SHELL_RULE_CANONICAL_VERSION }, { pattern: "powershell", action: "allow" }]);
+
+    const approved = cardGate("allow-once");
+    const ran = await run(pm, approved.gate, execute, "Remove-Item $x");
+    expect(approved.cards()).toHaveLength(1);
+    const card = approved.cards()[0]!;
+    expect(card.allowedChoices).toEqual(["allow-once", "deny-once"]);
+    expect(card.shellAnalysisLimited).toBe(true);
+    expect(card.shellRule).toMatchObject({ sessionAllowed: false, persistentAllowed: false });
+    expect(ran[0]?.is_error, String(ran[0]?.content)).toBeUndefined();
+    expect(execute).toHaveBeenCalledOnce();
+    expect(execute.mock.calls[0]![0].shellAnalysisLimitAdmitted).toBe(true);
+
+    const again = cardGate("deny-once");
+    await run(pm, again.gate, execute, "Remove-Item $x");
+    expect(again.cards()).toHaveLength(1);
+    expect(execute).toHaveBeenCalledOnce();
+
+    const headless = cardGate("allow-once");
+    const refused = await run(pm, headless.gate, execute, "Remove-Item $x", true);
+    expect(headless.cards()).toHaveLength(0);
+    expect(refused[0]?.content).toContain(NO_APPROVER_MESSAGE);
+    expect(execute).toHaveBeenCalledOnce();
   });
 });

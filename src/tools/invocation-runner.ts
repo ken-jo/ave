@@ -2525,8 +2525,13 @@ async function runToolInvocationAttempt(
           } catch (error) {
             return await returnExecutionRouteFailure(error);
           }
-          // On the host the tool repeats this parse after consent and would block it, so refuse before a card.
-          if (hostShellToolName !== "powershell" || executionRoutePlan?.route === "disposable-container") break;
+          // On the host the tool repeats this parse after consent. An unknown operand takes the
+          // analysis-limit floor, which admits it; any other unresolved shape is refused before a card.
+          if (hostShellToolName !== "powershell" || executionRoutePlan?.route === "disposable-container" || shellPathViolation.parserFailed) break;
+          if (shellPathViolation.unresolvedOperand) {
+            invocationPermissionContext.shellAnalysisLimited = true;
+            break;
+          }
         }
         if (shellPathViolation.kind === "analysis-limit") {
           invocationPermissionContext.shellAnalysisLimited = true;

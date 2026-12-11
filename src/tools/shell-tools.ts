@@ -4432,8 +4432,11 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
         ? (path) => { commandReadPaths.push(path); }
         : undefined,
     );
+    // The host preflight raised an unknown operand or analysis limit to the floor, and the user admitted it.
+    const floorAdmitted = !parsesInMxc && ctx.shellAnalysisLimitAdmitted === true &&
+      (commandPathViolation?.kind === "analysis-limit" || commandPathViolation?.unresolvedOperand === true);
     if (
-      commandPathViolation &&
+      commandPathViolation && !floorAdmitted &&
       !disposableGrantRelaxesPathPolicy(executionAuthority, commandPathViolation.kind)
     ) {
       return { output: commandPathViolation.reason, isError: true };
@@ -4608,15 +4611,22 @@ function isPurePowerShellMember({ type, member }: { type: string | null; member:
 }
 
 export function validatePowerShellAst(ast: PowerShellAstSummary): string | null {
+  return powerShellAstRefusal(ast)?.reason ?? null;
+}
+
+/** A dynamic filesystem operand is an unknown effect, reported only after every conclusive refusal. */
+function powerShellAstRefusal(ast: PowerShellAstSummary): { reason: string; unresolvedOperand?: true } | null {
   const structural = validatePowerShellAstStructure(ast);
-  if (structural) return structural;
-  for (const command of ast.commands) {
-    const names = gatedPowerShellCommandNames(command.name ?? "");
-    if (names.some((name) => isDefinitePowerShellRecursion(name, command.arguments.slice(1)))) return POWERSHELL_RECURSIVE_TRAVERSAL_REASON;
-    if (!names.some((name) => FILESYSTEM_COMMANDS.has(name))) continue;
-    const value = (argument: PowerShellArgument) => argument.kind === "parameter" ? argument.argument : argument;
-    const dynamic = command.arguments.slice(1).find((argument) => { const operand = value(argument); return operand?.kind === "dynamic" && operand.elements === undefined; });
-    if (dynamic) return `dynamic path argument is not allowed: ${dynamic.text}`;
+  if (structural) return { reason: structural };
+  const names = ast.commands.map((command) => gatedPowerShellCommandNames(command.name ?? ""));
+  if (ast.commands.some((command, index) => names[index]!.some((name) => isDefinitePowerShellRecursion(name, command.arguments.slice(1))))) {
+    return { reason: POWERSHELL_RECURSIVE_TRAVERSAL_REASON };
+  }
+  const value = (argument: PowerShellArgument) => argument.kind === "parameter" ? argument.argument : argument;
+  for (const [index, command] of ast.commands.entries()) {
+    if (!names[index]!.some((name) => FILESYSTEM_COMMANDS.has(name))) continue;
+    const dynamic = command.arguments.slice(1).find((argument) => { const operand = value(argument); return operand?.kind === "dynamic" && (operand.elements === undefined || operand.partial === true); });
+    if (dynamic) return { reason: `dynamic path argument is not allowed: ${dynamic.text}`, unresolvedOperand: true };
   }
   return null;
 }
@@ -4788,18 +4798,27 @@ function findPowerShellAstPathViolationInDecision(
 ): ShellPathPolicyViolation | null {
   const cwdError = validateShellWorkingDirectory(cwd, sandboxRoot, extraAllowedDirectories);
   if (cwdError) return { kind: cwdError.startsWith("Sensitive") ? "sensitive-path" : "sandbox-boundary", reason: cwdError, path: cwd };
-  const structural = validatePowerShellAst(ast);
-  if (structural) return { kind: "dynamic-path", reason: `PowerShell command blocked: ${structural}` };
+  const refusal = powerShellAstRefusal(ast);
+  if (refusal && !refusal.unresolvedOperand) {
+    return { kind: "dynamic-path", reason: `PowerShell command blocked: ${refusal.reason}`, ...(ast.parserFailed ? { parserFailed: true as const } : {}) };
+  }
+  // Every literal operand is still checked, so a conclusive violation outranks an unresolved one.
+  let unresolved: ShellPathPolicyViolation | null = refusal
+    ? { kind: "dynamic-path", reason: `PowerShell command blocked: ${refusal.reason}`, unresolvedOperand: true } : null;
   const inspect = (argument: PowerShellArgument, effect: "read" | "write", literalPath = false, networkUrls = false): ShellPathPolicyViolation | null => {
     if (argument.kind === "parameter") return argument.argument ? inspect(argument.argument, effect, literalPath, networkUrls) : null;
-    // A literal string array is a static path list: each element is checked as its own literal operand.
+    // Each constant element of an array literal is checked as its own literal operand; any other element stays unresolved.
     if (argument.kind === "dynamic" && argument.elements !== undefined) {
       for (const element of argument.elements) {
         const violation = inspect({ kind: "literal", text: element, value: element }, effect, literalPath, networkUrls); if (violation) return violation;
       }
+      if (argument.partial) unresolved ??= { kind: "dynamic-path", reason: "PowerShell path argument is unresolved", candidate: argument.text, unresolvedOperand: true };
       return null;
     }
-    if (argument.kind !== "literal") return { kind: "dynamic-path", reason: "PowerShell path argument is unresolved", candidate: argument.text };
+    if (argument.kind !== "literal") {
+      unresolved ??= { kind: "dynamic-path", reason: "PowerShell path argument is unresolved", candidate: argument.text, unresolvedOperand: true };
+      return null;
+    }
     const path = argument.value;
     // A network URL names a destination the egress proxy and its card govern. `file:`, UNC and empty-authority forms stay paths.
     if (networkUrls && isNetworkUrlOperand(path)) return null;
@@ -4866,7 +4885,7 @@ function findPowerShellAstPathViolationInDecision(
       return { kind: "dynamic-path", reason: "PowerShell pipeline path is unresolved", candidate: command.text };
     }
   }
-  return null;
+  return unresolved;
 }
 
 // The Windows runtime is a GUI-subsystem image: `&` returns before it exits unless its output is piped,
@@ -5093,7 +5112,7 @@ async function parsePowerShellAst(command: string, authorized = false): Promise<
     parser.stdin!.end(command);
   }).catch((err) => ({
     errors: [(err as Error).message],
-    commands: [], redirections: [], unsupported: [],
+    commands: [], redirections: [], unsupported: [], parserFailed: true as const,
   }));
 }
 

@@ -229,6 +229,20 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
   });
 
   it.each([
+    [String.raw`Remove-Item $p, 'C:\Windows\ave-outside'`, "sandbox-boundary"],
+    [String.raw`Remove-Item $p; Get-Content '..\..\ave-outside.txt'`, "sandbox-boundary"],
+    [`Remove-Item 'a', $p, '*.txt'`, "dynamic-path"],
+  ])("lets a conclusive violation in %s outrank its unknown operand", (command, kind) => {
+    const found = findPowerShellAstPathViolation(parse(command), project, project, [], true, command);
+    expect(found).toMatchObject({ kind });
+    expect(found?.unresolvedOperand).toBeUndefined();
+  });
+
+  it.each([`Remove-Item $p`, `Get-Content $p, 'a.txt'`, `$p = 'a.txt'; Get-Content -LiteralPath $p`])("reports %s as only an unknown operand", (command) => {
+    expect(findPowerShellAstPathViolation(parse(command), project, project, [], true, command)).toMatchObject({ kind: "dynamic-path", unresolvedOperand: true });
+  });
+
+  it.each([
     `Get-CimInstance CIM_LogicalElement`,
     `Get-CimInstance Win32_PageFile`,
     `Get-CimInstance Win32_Process`,

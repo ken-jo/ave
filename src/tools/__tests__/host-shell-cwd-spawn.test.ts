@@ -469,6 +469,39 @@ describe.runIf(process.platform === "win32")("Windows host cwd hold at launch", 
     expect(existsSync(join(directory, "current", "marker"))).toBe(false);
   });
 
+  it.each([
+    ["runs", true, "$p = 'sales.csv'; Get-Content $p; Remove-Item $p"],
+    ["blocks", false, "$p = 'sales.csv'; Get-Content $p; Remove-Item $p"],
+    ["blocks", true, String.raw`$p = 'sales.csv'; Remove-Item $p, '..\outside.csv'`],
+    ["blocks", true, "$p = Join-Path $PWD 'sales.csv'; Get-Content $p"],
+  ] as const)("%s an unknown PowerShell operand on the host when the floor admitted it: %s, %s", async (outcome, admitted, command) => {
+    writeFileSync(join(directory, "sales.csv"), "region,total\nnorth,42\n");
+    const plan = getHostShellExecutionPlan();
+    const input = { command, timeoutSeconds: 30 };
+    const binding = buildHostShellExecutionPermitBinding({
+      plan, toolName: "powershell", toolUseId: "cwd-spawn", rawInput: input, executionCwd: directory, extraAllowedDirectories: [],
+    });
+    if (binding === undefined) throw new Error("no permit binding");
+    recordHostShellPolicyAuthorization(binding, undefined);
+    const permit = mintHostShellExecutionPermit({ plan, binding, answer: undefined });
+    const installation = vi.spyOn(powerShellExecutable, "resolveTrustedPowerShellExecutable").mockReturnValue({
+      executable: win32SystemBinary("WindowsPowerShell/v1.0/powershell.exe"), kind: "windows-powershell",
+    });
+    const result = await new PowerShellTool().execute(input, {
+      cwd: directory, extraAllowedDirectories: [], metadata: { toolUseId: "cwd-spawn" }, hostShellExecutionPlan: plan, hostShellExecutionPermit: permit,
+      ...(admitted ? { shellAnalysisLimitAdmitted: true as const } : {}),
+    }).finally(() => installation.mockRestore());
+    if (outcome === "runs") {
+      expect(result.isError, result.output).toBe(false);
+      expect(result.output).toContain("north,42");
+      expect(existsSync(join(directory, "sales.csv"))).toBe(false);
+    } else {
+      expect(result.isError).toBe(true);
+      expect(spawnBoundary.commands.filter(spawned => spawned.endsWith("ave-job.exe"))).toHaveLength(0);
+      expect(existsSync(join(directory, "sales.csv"))).toBe(true);
+    }
+  }, 60000);
+
   it("stops a descendant still holding the output when the command exits", async () => {
     mkdirSync(join(directory, "current"));
     const { input, context } = await authorizedContext("current", "(sleep 3; touch late) & touch marker", ["Bash(sleep 3)", "Bash(touch late)", "Bash(touch marker)"]);

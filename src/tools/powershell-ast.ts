@@ -3,7 +3,8 @@
 interface PowerShellExtent { start?: number; end?: number }
 export type PowerShellValueArgument =
   | ({ kind: "literal"; text: string; value: string } & PowerShellExtent)
-  | ({ kind: "dynamic"; text: string; scriptBlock?: true; /** A literal string array's values, each a path operand of its own. */ elements?: string[] } & PowerShellExtent);
+  | ({ kind: "dynamic"; text: string; scriptBlock?: true; /** An array literal's constant string values, each a path operand of its own. */ elements?: string[];
+    /** The array also holds a non-constant element. */ partial?: true } & PowerShellExtent);
 export type PowerShellArgument = PowerShellValueArgument
   | ({ kind: "parameter"; text: string; name: string; argument?: PowerShellValueArgument } & PowerShellExtent);
 export interface PowerShellAstSummary {
@@ -13,6 +14,8 @@ export interface PowerShellAstSummary {
   unsupported: string[];
   /** Member invocations: the statically resolved type of a static call, and a constant member name. */
   members?: Array<{ type: string | null; member: string | null }>;
+  /** The parser itself could not run; `errors` holds why. */
+  parserFailed?: true;
 }
 
 export function normalizePowerShellAstSummary(raw: unknown): PowerShellAstSummary {
@@ -38,7 +41,7 @@ export function normalizePowerShellAstSummary(raw: unknown): PowerShellAstSummar
     if (item.kind === "literal" && typeof item.value === "string") return { kind: "literal", text: item.text, value: item.value, ...extent(item) };
     if (item.kind === "dynamic" && (item.scriptBlock == null || item.scriptBlock === true)) {
       return { kind: "dynamic", text: item.text, ...(item.scriptBlock === true ? { scriptBlock: true as const } : {}),
-        ...(item.elements == null ? {} : { elements: strings(item.elements) }), ...extent(item) };
+        ...(item.elements == null ? {} : { elements: strings(item.elements) }), ...(item.partial === true ? { partial: true as const } : {}), ...extent(item) };
     }
     throw new Error("Invalid PowerShell AST value argument");
   };
@@ -96,9 +99,10 @@ function Describe-Argument($node) {
   }
   $described = [ordered]@{ kind = 'dynamic'; text = $node.Extent.Text; start = $node.Extent.StartOffset; end = $node.Extent.EndOffset }
   if ($node -is [System.Management.Automation.Language.ScriptBlockExpressionAst]) { $described.scriptBlock = $true }
-  if ($node -is [System.Management.Automation.Language.ArrayLiteralAst] -and
-      @($node.Elements | Where-Object { $_ -isnot [System.Management.Automation.Language.StringConstantExpressionAst] }).Count -eq 0) {
-    $described.elements = @($node.Elements | ForEach-Object { [string]$_.Value })
+  if ($node -is [System.Management.Automation.Language.ArrayLiteralAst]) {
+    $constants = @($node.Elements | Where-Object { $_ -is [System.Management.Automation.Language.StringConstantExpressionAst] })
+    $described.elements = @($constants | ForEach-Object { [string]$_.Value })
+    if ($constants.Count -ne $node.Elements.Count) { $described.partial = $true }
   }
   return $described
 }
