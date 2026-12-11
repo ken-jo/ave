@@ -7,7 +7,7 @@ import type { BrowserTabControlState } from "../../../../shared/browser-surface.
 import type { AveApi } from "../../types.js";
 import { __resetBrowserTabBridgeForTest, registerBrowserTabHost } from "../../preview/agent-browser-bridge.js";
 import type { ChatEntry } from "../../../../lib/chat-stream-state.js";
-import { BrowserToolPageLines } from "../BrowserToolPageLine.js";
+import { BrowserToolPageLines, browserPageTrail } from "../BrowserToolPageLine.js";
 
 const OPENED = fenceBrowserContent({ tabId: "tab-2", url: "https://ko.example/wiki/%EC%84%B8%EC%A2%85", title: "세종 - 백과", openedBy: "agent" });
 
@@ -36,7 +36,7 @@ describe("BrowserToolPageLines", () => {
     const selectTab = await windowWithTab("browser:7");
     // Opening the page and then moving it lists it once, under its latest name.
     const moved = fenceBrowserContent({ tabId: "tab-2", url: MOVED_URL, title: "" });
-    render(<BrowserToolPageLines sessionId="s1" groups={turn({ name: "browser_tab_new", result: OPENED }, { name: "browser_navigate", result: moved })} />);
+    render(<BrowserToolPageLines sessionId="s1" groups={turn({ name: "browser_tab_new", result: OPENED }, { name: "browser_navigate", result: moved })} trail={browserPageTrail(turn({ name: "browser_tab_new", result: OPENED }, { name: "browser_navigate", result: moved }))} />);
     expect(screen.getAllByTestId("browser-tool-page-line").map((line) => line.textContent)).toEqual(["https://ko.example/wiki/한글"]);
     fireEvent.click(screen.getByRole("button", { name: "페이지 보기" }));
     expect(selectTab).toHaveBeenCalledWith("browser:7");
@@ -47,7 +47,7 @@ describe("BrowserToolPageLines", () => {
     // that opened the page, but expects the tab at the latest reported address.
     const selectTab = await windowWithTab("browser:7");
     const clicked = fenceBrowserContent({ tabId: "tab-2", url: MOVED_URL, title: "한글" });
-    render(<BrowserToolPageLines sessionId="s1" groups={turn({ name: "browser_tab_new", result: OPENED }, { name: "browser_click", result: clicked })} />);
+    render(<BrowserToolPageLines sessionId="s1" groups={turn({ name: "browser_tab_new", result: OPENED }, { name: "browser_click", result: clicked })} trail={browserPageTrail(turn({ name: "browser_tab_new", result: OPENED }, { name: "browser_click", result: clicked }))} />);
     expect(screen.getAllByTestId("browser-tool-page-line").map((line) => line.textContent)).toEqual(["한글"]);
     fireEvent.click(screen.getByRole("button", { name: "페이지 보기" }));
     expect(selectTab).toHaveBeenCalledWith("browser:7");
@@ -55,7 +55,7 @@ describe("BrowserToolPageLines", () => {
 
   it("does not list a page only a non-opening action reported", async () => {
     await windowWithTab("browser:7");
-    const view = render(<BrowserToolPageLines sessionId="s1" groups={turn({ name: "browser_click", result: fenceBrowserContent({ tabId: "tab-2", url: MOVED_URL }) })} />);
+    const view = render(<BrowserToolPageLines sessionId="s1" groups={turn({ name: "browser_click", result: fenceBrowserContent({ tabId: "tab-2", url: MOVED_URL }) })} trail={browserPageTrail(turn({ name: "browser_click", result: fenceBrowserContent({ tabId: "tab-2", url: MOVED_URL }) }))} />);
     expect(view.queryByTestId("browser-tool-page-line")).toBeNull();
   });
 
@@ -65,7 +65,7 @@ describe("BrowserToolPageLines", () => {
     for (const tab of [null, { owner: "s2" }, { url: "https://other.example/" }] as const) {
       __resetBrowserTabBridgeForTest();
       const selectTab = await windowWithTab(tab === null ? null : "browser:7", tab ?? {});
-      const view = render(<BrowserToolPageLines sessionId="s1" groups={turn({ name: "browser_navigate", result: fenceBrowserContent({ tabId: "tab-2", url: MOVED_URL, title: "한글" }) })} />);
+      const view = render(<BrowserToolPageLines sessionId="s1" groups={turn({ name: "browser_navigate", result: fenceBrowserContent({ tabId: "tab-2", url: MOVED_URL, title: "한글" }) })} trail={browserPageTrail(turn({ name: "browser_navigate", result: fenceBrowserContent({ tabId: "tab-2", url: MOVED_URL, title: "한글" }) }))} />);
       expect(view.getByTestId("browser-tool-page-line").textContent).toBe("한글");
       expect(view.queryByRole("button", { name: "페이지 보기" })).toBeNull();
       expect(selectTab).not.toHaveBeenCalled();
@@ -76,7 +76,7 @@ describe("BrowserToolPageLines", () => {
   it("names a spoofing address by its real host", async () => {
     await windowWithTab(null);
     const spoof = fenceBrowserContent({ tabId: "tab-2", url: "https://google.com%EF%BC%8Fsecure@evil.example/", title: "" });
-    render(<BrowserToolPageLines sessionId="s1" groups={turn({ name: "browser_tab_new", result: spoof })} />);
+    render(<BrowserToolPageLines sessionId="s1" groups={turn({ name: "browser_tab_new", result: spoof })} trail={browserPageTrail(turn({ name: "browser_tab_new", result: spoof }))} />);
     expect(screen.getByTestId("browser-tool-page-line").textContent).toBe("https://evil.example/");
   });
 
@@ -87,7 +87,7 @@ describe("BrowserToolPageLines", () => {
       ["browser_snapshot", OPENED, "done"],
       ["browser_tab_new", "{\"tabId\":\"tab-2\"}", "done"],
     ] as const) {
-      const view = render(<BrowserToolPageLines sessionId="s1" groups={turn({ name, result, status })} />);
+      const view = render(<BrowserToolPageLines sessionId="s1" groups={turn({ name, result, status })} trail={browserPageTrail(turn({ name, result, status }))} />);
       expect(view.queryByTestId("browser-tool-page-line")).toBeNull();
       view.unmount();
     }

@@ -20,16 +20,38 @@ function reportedPage(tool: ToolEntry): { tabId: string; url: string; title: str
 }
 
 /**
+ * Where each page the agent opened is now, across the whole transcript: for each opening call (by tool use id), the
+ * address the latest browser call on that page reported. A later turn's click or navigation moves an earlier turn's
+ * page too. `browser_tab_new` starts a new page under its handle, so after an app restart a reused handle never moves
+ * an older page's line.
+ */
+export function browserPageTrail(entries: readonly ChatEntry[]): ReadonlyMap<string, string> {
+  const trail = new Map<string, string>();
+  const openersByTab = new Map<string, string[]>();
+  for (const entry of entries) {
+    if (entry.kind !== "tool_group") continue;
+    for (const tool of entry.tools) {
+      const page = reportedPage(tool);
+      if (!page) continue;
+      if (tool.name === BROWSER_TOOL.tabNew) openersByTab.set(page.tabId, [tool.toolUseId]);
+      else if (tool.name === BROWSER_TOOL.navigate) openersByTab.set(page.tabId, [...(openersByTab.get(page.tabId) ?? []), tool.toolUseId]);
+      for (const opener of openersByTab.get(page.tabId) ?? []) trail.set(opener, page.url);
+    }
+  }
+  return trail;
+}
+
+/**
  * Below a turn's work: one line per page its tool calls opened, with 페이지 보기, which shows that page where it lives. The
  * agent's pages open in the background and the turn's tool rows fold away when it ends, so this stays in view as the one
  * obvious way back to what the agent was looking at. A page is listed once, under its latest name.
  *
  * Tab handles (`tab-N`) restart at tab-1 on every app start, so a handle alone can name another conversation's page. The
- * action is offered only while a tab with that handle is still owned by this conversation and still at the address its
- * latest browser call reported (a click that moved the page counts); otherwise the line keeps naming the page, without
- * the action.
+ * action is offered only while a tab with that handle is still owned by this conversation and still at the address the
+ * `trail` says the page is at now (a later click or navigation, in any turn, counts); otherwise the line keeps naming the
+ * page, without the action.
  */
-export function BrowserToolPageLines({ groups, sessionId }: { groups: readonly ChatEntry[]; sessionId: string }) {
+export function BrowserToolPageLines({ groups, sessionId, trail }: { groups: readonly ChatEntry[]; sessionId: string; trail: ReadonlyMap<string, string> }) {
   const { t } = useTranslation();
   const control = useBrowserControlState();
   const reported = new Map<string, { url: string; title: string }>();
@@ -38,14 +60,13 @@ export function BrowserToolPageLines({ groups, sessionId }: { groups: readonly C
     for (const tool of entry.tools) {
       const page = reportedPage(tool);
       if (!page) continue;
-      const title = page.title ?? browserAddressForDisplay(page.url);
       if (PAGE_TOOLS.has(tool.name)) {
         reported.delete(page.tabId);
-        reported.set(page.tabId, { url: page.url, title });
+        reported.set(page.tabId, { url: trail.get(tool.toolUseId) ?? page.url, title: page.title ?? browserAddressForDisplay(page.url) });
       } else {
-        // A click or another action inside an opened page reports where that page is now.
+        // A click or another action inside an opened page may rename it; where it is now comes from the trail.
         const listed = reported.get(page.tabId);
-        if (listed) reported.set(page.tabId, { url: page.url, title: page.title ?? listed.title });
+        if (listed && page.title !== null) reported.set(page.tabId, { ...listed, title: page.title });
       }
     }
   }
