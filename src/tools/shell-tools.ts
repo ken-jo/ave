@@ -4804,8 +4804,17 @@ function knownPowerShellVariableTarget(text: string, source: string | undefined)
   if (name === undefined || source === undefined) return null;
   const assignments = source.match(new RegExp(`\\$(?:${name}|\\{${name}\\})\\s*[-+*/]?=(?!=)`, "giu")) ?? [];
   const literal = new RegExp(`(?:^|[;\\n])\\s*\\$(?:${name}|\\{${name}\\})\\s*=\\s*(?:'([^']*)'|"([^"$\`]*)")\\s*(?=;|\\r?\\n|$)`, "iu").exec(source);
-  if (assignments.length !== 1 || !literal) return null;
+  if (assignments.length !== 1 || !literal || rebindsPowerShellVariable(name, source)) return null;
   return (literal[1] ?? literal[2] ?? "") + (variable?.[3] ?? "");
+}
+
+/** Anything besides a plain `$name =` that can set the variable: variable cmdlets, the variable drive, scope names, loops, output-variable parameters. */
+function rebindsPowerShellVariable(name: string, source: string): boolean {
+  return /(?:^|[^\w-])(?:set-variable|new-variable|sv|nv)(?![\w-])|(?:^|[^\w])variable:/iu.test(source)
+    || new RegExp(`(?:^|[^\\w])(?:script|global|local|private|using|workflow):\\{?${name}(?!\\w)`, "iu").test(source)
+    || new RegExp(`\\bforeach\\s*\\(\\s*\\$\\{?${name}\\b`, "iu").test(source)
+    || new RegExp(`\\$\\{?${name}\\}?\\s*(?:\\+\\+|--)|(?:\\+\\+|--)\\s*\\$\\{?${name}\\b`, "iu").test(source)
+    || /(?:^|\s)-(?:ov|pv|ev|wv|iv|outv\w*|pipelinev\w*|errorv\w*|warningv\w*|informationv\w*)(?![\w-])/iu.test(source);
 }
 
 function findPowerShellAstPathViolationInDecision(

@@ -256,8 +256,23 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
     `$p = 'a.txt'; Remove-Item $p`,
     String.raw`$p = 'C:\Windows\x'; $p = 'a.txt'; Remove-Item $p`,
     String.raw`$p = 'C:\Windows\x'; Get-Content -LiteralPath $p`,
+    String.raw`$p = 'C:\Windows\x'; Set-Variable p 'a.txt'; Remove-Item $p`,
+    String.raw`$p = 'C:\Windows\x'; sv -Name p -Value 'a.txt'; Remove-Item $p`,
+    String.raw`$p = 'C:\Windows\x'; New-Variable p 'a.txt' -Force; Remove-Item $p`,
+    String.raw`$p = 'C:\Windows\x'; $script:p = 'a.txt'; Remove-Item $p`,
+    String.raw`$p = 'C:\Windows\x'; foreach ($p in 'a.txt') { }; Remove-Item $p`,
+    String.raw`$p = 'C:\Windows\x'; Get-Item a.txt -OutVariable p | Out-Null; Remove-Item $p`,
+    String.raw`$p = 'C:\Windows\x'; Get-Item a.txt -ov p | Out-Null; Remove-Item $p`,
+    String.raw`$p = 'C:\Windows\x'; Get-Item a.txt -PipelineVariable p | Out-Null; Remove-Item $p`,
+    String.raw`$p = 'C:\Windows\x'; $q, $p = 'b', 'a.txt'; Remove-Item $p`,
+    String.raw`$p = 'C:\Windows\x'; [string]$p = 'a.txt'; Remove-Item $p`,
   ])("keeps %s on the one-time floor", (command) => {
     expect(findPowerShellAstPathViolation(parse(command), project, project, [], true, command)).toMatchObject({ kind: "dynamic-path", unresolvedOperand: true });
+  });
+
+  it("refuses a variable-drive write instead of trusting an earlier assignment", () => {
+    const command = String.raw`$p = 'C:\Windows\x'; Set-Item variable:p 'a.txt'; Remove-Item $p`;
+    expect(findPowerShellAstPathViolation(parse(command), project, project, [], true, command)?.kind).toBe("dynamic-path");
   });
 
   it.each([`Remove-Item $p`, `Get-Content $p, 'a.txt'`, `$p = 'a.txt'; Get-Content -LiteralPath $p`])("reports %s as only an unknown operand", (command) => {
