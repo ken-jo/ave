@@ -28,6 +28,7 @@ import { runScriptHook, scriptHookRefusal } from "./invocation-services.js";
 import { HookInputMutationRequest, attachHookControlContext, hookInfluenceContext } from "../hooks/hook-influence.js";
 import { canReadVerifiedShellPaths } from "./shell-path-policy.js";
 import type { VerifiedReadPath } from "../permissions/rules/verified-read-inputs.js";
+import { inspectPowerShellPermissionPaths } from "../permissions/rules/powershell-exfiltration.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { hostTerminalApprovalFacts } from "./pipeline/host-terminal-approval.js";
 import { checkpointMutationIdentity, isCodeCheckpointAvailable, withRequiredCodeCheckpoint } from "../memory/code-checkpoints.js";
@@ -227,6 +228,11 @@ const log = createLogger("executor");
 /** Host shutdown closed plugin generation admission; the runtime rejects with this code, and no policy decided the refusal. */
 function endedByPluginRuntimeShutdown(error: unknown): boolean {
   return isRecord(error) && error.code === "plugin-runtime-shutdown";
+}
+
+function containedDynamicPathReason({ reason, candidate }: ShellPathPolicyViolation): string {
+  const named = candidate === undefined || reason.includes(candidate) ? reason : `${reason}: ${candidate}`;
+  return `${named}. Use a literal path, or pipe the item into the command (for example Get-ChildItem -Filter *.csv | Select-Object -First 1 | Get-Content).`;
 }
 
 /**
@@ -2511,6 +2517,17 @@ async function runToolInvocationAttempt(
               const { ast, command } = preCardPowerShellParse;
               shellPathViolation = withLocalityDecision(() => findPowerShellAstPathViolationInDecision(
                 ast, resolvedCwd, executionCwd, invocationRuntimeAllowedDirectories, blockReadsOutsideWorkingDirectories, command));
+            }
+          } else if (hostShellExecutionPlan !== undefined && isWindowsContainerShell(hostShellExecutionPlan) && typeof finalInput.command === "string"
+            && invocationPermissionContext.disposableSubstrate === undefined && invocationPermissionContext.headless !== true && !ownerAwayTurn
+            && registeredUnattendedStageOf(sessionId) === undefined
+            && inspectPowerShellPermissionPaths(finalInput.command, resolvedCwd, {}).unproven) {
+            // The tool refuses a dynamic path operand after consent on this route, so an attended request is refused before its card.
+            const parsed = await parsePowerShellAstBeforeCard(finalInput.command, resolvedCwd, hostShellExecutionPlan, sessionId, abortSignal);
+            const violation = parsed === undefined ? null : withLocalityDecision(() => findPowerShellAstPathViolationInDecision(
+              parsed.ast, resolvedCwd, executionCwd, invocationRuntimeAllowedDirectories, blockReadsOutsideWorkingDirectories, parsed.command));
+            if (violation?.kind === "dynamic-path" && violation.parserFailed !== true) {
+              invocationPermissionContext.admissionDenial = { code: "contained-dynamic-path", reason: containedDynamicPathReason(violation) };
             }
           }
         } else {

@@ -56,6 +56,8 @@ vi.mock("node:child_process", async (importOriginal) => {
 
 import { createDynamicTool, type Tool } from "../base.js";
 import { BashTool, PowerShellTool } from "../shell-tools.js";
+import * as shellTools from "../shell-tools.js";
+import type { PowerShellAstSummary } from "../powershell-ast.js";
 import { ToolExecutor, type ToolCallMeta } from "../executor.js";
 import { ToolRegistry } from "../registry.js";
 import { rebuildToolSchemas } from "../../engine/turn/tool-scope.js";
@@ -321,6 +323,189 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     } finally {
       gate.disposeAll();
     }
+  });
+
+  describe("variable path operands on the container route", () => {
+    const literal = (text: string) => ({ kind: "literal" as const, value: text, text });
+    const ast = (...commands: PowerShellAstSummary["commands"]): PowerShellAstSummary =>
+      ({ errors: [], unsupported: [], members: [], redirections: [], commands });
+    const ROWS = {
+      read: { command: "$n = Get-ChildItem -Name -Filter *.csv | Select-Object -First 1; Get-Content $n", ast: ast(
+        { name: "Get-ChildItem", text: "Get-ChildItem -Name -Filter *.csv", arguments: [literal("Get-ChildItem"),
+          { kind: "parameter", text: "-Name", name: "Name" }, { kind: "parameter", text: "-Filter", name: "Filter" }, literal("*.csv")] },
+        { name: "Select-Object", text: "Select-Object -First 1", arguments: [literal("Select-Object"), { kind: "parameter", text: "-First", name: "First" }, literal("1")], piped: true },
+        { name: "Get-Content", text: "Get-Content $n", arguments: [literal("Get-Content"), { kind: "dynamic", text: "$n" }] }) },
+      write: { command: "$n = 's.csv'; Set-Content $n 'x'", ast: ast(
+        { name: "Set-Content", text: "Set-Content $n 'x'", arguments: [literal("Set-Content"), { kind: "dynamic", text: "$n" }, { kind: "literal", value: "x", text: "'x'" }] }) },
+      pipe: { command: "Get-ChildItem -Filter *.csv | Select-Object -First 1 | Get-Content", ast: ast(
+        { name: "Get-ChildItem", text: "Get-ChildItem -Filter *.csv", arguments: [literal("Get-ChildItem"), { kind: "parameter", text: "-Filter", name: "Filter" }, literal("*.csv")] },
+        { name: "Select-Object", text: "Select-Object -First 1", arguments: [literal("Select-Object"), { kind: "parameter", text: "-First", name: "First" }, literal("1")], piped: true },
+        { name: "Get-Content", text: "Get-Content", arguments: [literal("Get-Content")], piped: true }) },
+      literal: { command: "Get-Content 's.csv'", ast: ast(
+        { name: "Get-Content", text: "Get-Content 's.csv'", arguments: [literal("Get-Content"), { kind: "literal", value: "s.csv", text: "'s.csv'" }] }) },
+    } as const;
+    const ORIGINS = ["chat", "host", "headless", "live routine", "detached routine"] as const;
+
+    async function outcomes(mode: "strict" | "auto" | "allow") {
+      partialWindowsSandbox();
+      setWindowsSandboxSubstrate(windowsSubstrateFor({ shellRequested: true, workerRequested: false, mxc: { state: "available" }, windowsBuild: null }, "proxy-only"),
+        mxcShellCapability());
+      writeFileSync(join(testRoot, "s.csv"), "a,b\n");
+      const parse = vi.spyOn(shellTools, "parsePowerShellAstBeforeCard").mockImplementation(async (command, cwd, plan) => {
+        const row = Object.values(ROWS).find((candidate) => candidate.command === command);
+        return row === undefined ? undefined : { command, cwd, plan, ast: row.ast };
+      });
+      const manager = new PermissionManager(join(testRoot, "permissions.json"));
+      manager.setMode(mode);
+      if (mode === "auto") {
+        setReviewerForTest(manager, { classifier: {} as never, cache: {} as never, recentlyDenied: makeRecentlyDeniedStore(join(testRoot, "recently-denied.json")) });
+        manager.dispatchReviewer = vi.fn(async () => ({ verdict: { level: "low" as const, reason: "reviewed" }, cacheReason: "miss-not-found" as const,
+          outcome: "fresh" as const, judge: reviewerJudgeOutcomeForTest("allow", "reviewed") })) as never;
+      }
+      const tool = new PowerShellTool();
+      const execute = vi.spyOn(tool, "execute").mockResolvedValue({ output: "executed", isError: false });
+      const registry = new ToolRegistry();
+      registry.register(tool);
+      let gate: ApprovalGate;
+      const send = vi.fn((channel: string, request: ApprovalRequest) => {
+        if (channel === "ave:approval:request") gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "allow-once", nonce: request.nonce, hmac: request.hmac }, webContents as never);
+      });
+      const webContents = { isDestroyed: () => false, send };
+      gate = new ApprovalGate(webContents as never);
+      const hasRecipient = vi.spyOn(gate, "hasToolApprovalRecipient");
+      const executor = new ToolExecutor(registry, undefined, manager, undefined, gate);
+      const seen: Record<string, string> = {};
+      try {
+        for (const [name, row] of Object.entries(ROWS)) {
+          for (const origin of ORIGINS) {
+            execute.mockClear();
+            send.mockClear();
+            parse.mockClear();
+            hasRecipient.mockReturnValue(origin !== "detached routine");
+            const input = origin === "host" ? { command: row.command, executionMode: "host", justification: "Use the host execution environment" } : { command: row.command };
+            const run = () => executor.executeAll([{ id: `${name}-${origin}`, name: tool.name, input }], {
+              sessionId: `dynamic-${mode}`, executionCwd: testRoot, permissionContext: permissionContext({
+                headless: origin === "headless", ...(origin === "detached routine" ? { trustOrigin: "plugin-emitted" } : {}),
+              }),
+            });
+            const [result] = await (origin.endsWith("routine")
+              ? turnExtensionPolicyContext.run({ allowExternalHooks: true, withholdSessionAuthority: true }, run) : run());
+            const cards = send.mock.calls.filter(([channel]) => channel === "ave:approval:request").length;
+            const parsedOn = parse.mock.calls.map(([, , plan]) => plan.substrate === "mxc" ? "container" : "host");
+            const refused = String(result?.content).includes("Use a literal path") ? " contained-dynamic-path" : "";
+            seen[`${name} ${origin}`] = `${cards > 0 ? `card${cards}+` : ""}${execute.mock.calls.length > 0 ? "run" : `deny${refused}`}`
+              + (parsedOn.length > 0 ? ` [parse ${parsedOn.join(",")}]` : "");
+          }
+        }
+      } finally {
+        gate.disposeAll();
+        parse.mockRestore();
+      }
+      return seen;
+    }
+
+    it("denies a variable path operand before the card in every mode and leaves every other row as it was", async () => {
+      const seen: Record<string, Record<string, string>> = {};
+      for (const mode of ["strict", "auto", "allow"] as const) seen[mode] = await outcomes(mode);
+      expect(seen).toMatchInlineSnapshot(`
+        {
+          "allow": {
+            "literal chat": "run",
+            "literal detached routine": "run",
+            "literal headless": "run",
+            "literal host": "run [parse host]",
+            "literal live routine": "run",
+            "pipe chat": "run [parse container]",
+            "pipe detached routine": "deny",
+            "pipe headless": "deny",
+            "pipe host": "run [parse host]",
+            "pipe live routine": "run",
+            "read chat": "deny contained-dynamic-path [parse container]",
+            "read detached routine": "deny",
+            "read headless": "deny",
+            "read host": "card1+run [parse host]",
+            "read live routine": "run",
+            "write chat": "deny contained-dynamic-path [parse container]",
+            "write detached routine": "deny",
+            "write headless": "deny",
+            "write host": "card1+run [parse host]",
+            "write live routine": "card1+run",
+          },
+          "auto": {
+            "literal chat": "run",
+            "literal detached routine": "run",
+            "literal headless": "run",
+            "literal host": "run [parse host]",
+            "literal live routine": "run",
+            "pipe chat": "run [parse container]",
+            "pipe detached routine": "deny",
+            "pipe headless": "deny",
+            "pipe host": "run [parse host]",
+            "pipe live routine": "run",
+            "read chat": "deny contained-dynamic-path [parse container]",
+            "read detached routine": "deny",
+            "read headless": "deny",
+            "read host": "card1+run [parse host]",
+            "read live routine": "run",
+            "write chat": "deny contained-dynamic-path [parse container]",
+            "write detached routine": "deny",
+            "write headless": "deny",
+            "write host": "card1+run [parse host]",
+            "write live routine": "card1+run",
+          },
+          "strict": {
+            "literal chat": "run",
+            "literal detached routine": "deny",
+            "literal headless": "deny",
+            "literal host": "card1+run [parse host]",
+            "literal live routine": "card1+run",
+            "pipe chat": "card1+run [parse container]",
+            "pipe detached routine": "deny",
+            "pipe headless": "deny",
+            "pipe host": "card1+run [parse host]",
+            "pipe live routine": "card1+run",
+            "read chat": "deny contained-dynamic-path [parse container]",
+            "read detached routine": "deny",
+            "read headless": "deny",
+            "read host": "card1+run [parse host]",
+            "read live routine": "card1+run",
+            "write chat": "deny contained-dynamic-path [parse container]",
+            "write detached routine": "deny",
+            "write headless": "deny",
+            "write host": "card1+run [parse host]",
+            "write live routine": "card1+run",
+          },
+        }
+      `);
+    });
+
+    it("names the operand and the literal and pipe forms in the refusal", async () => {
+      partialWindowsSandbox();
+      setWindowsSandboxSubstrate(windowsSubstrateFor({ shellRequested: true, workerRequested: false, mxc: { state: "available" }, windowsBuild: null }, "proxy-only"),
+        mxcShellCapability());
+      const parse = vi.spyOn(shellTools, "parsePowerShellAstBeforeCard").mockImplementation(async (command, cwd, plan) => ({ command, cwd, plan, ast: ROWS.read.ast }));
+      const manager = new PermissionManager(join(testRoot, "permissions.json"));
+      manager.setMode("strict");
+      const tool = new PowerShellTool();
+      const execute = vi.spyOn(tool, "execute").mockResolvedValue({ output: "executed", isError: false });
+      const registry = new ToolRegistry();
+      registry.register(tool);
+      const { gate, send } = gateResolving("allow-once");
+      try {
+        const [result] = await new ToolExecutor(registry, undefined, manager, undefined, gate).executeAll(
+          [{ id: "named", name: tool.name, input: { command: ROWS.read.command } }],
+          { sessionId: "dynamic-named", executionCwd: testRoot, permissionContext: permissionContext() });
+        expect(send).not.toHaveBeenCalled();
+        expect(execute).not.toHaveBeenCalled();
+        expect(result?.is_error).toBe(true);
+        expect(result?.content).toContain("dynamic path argument is not allowed: $n");
+        expect(result?.content).toContain("Use a literal path");
+        expect(result?.content).toContain("| Get-Content");
+      } finally {
+        gate.disposeAll();
+        parse.mockRestore();
+      }
+    });
   });
 
   it.each([
