@@ -16,8 +16,12 @@ export interface TreeRowProps {
   treeKey: string;
   /** Roving tabindex: exactly one row in the tree is 0. */
   tabIndex: 0 | -1;
-  /** 1 for a top-level row; 2 under an all-projects group or a terminal's pane chat. */
+  /** 1 for a top-level row; one more for each row it sits under: an all-projects group, the conversation that created it, a
+   * terminal's or page's pane chat. */
   level: number;
+  /** The row's place among the rows under the same parent (aria-setsize / aria-posinset). */
+  setSize: number;
+  posInSet: number;
   /** The row's indent columns, one per level above it: the ancestors' lines and its own ├ or └ (see `treeGuides`). */
   guides: readonly TreeGuide[];
   onFocusRow: (treeKey: string) => void;
@@ -66,6 +70,8 @@ export function SurfaceRow({
   treeKey,
   tabIndex,
   level,
+  setSize,
+  posInSet,
   guides,
   onFocusRow,
   plated,
@@ -93,6 +99,8 @@ export function SurfaceRow({
     <div
       role="treeitem"
       aria-level={level}
+      aria-setsize={setSize}
+      aria-posinset={posInSet}
       aria-selected={current}
       tabIndex={tabIndex}
       data-tree-key={treeKey}

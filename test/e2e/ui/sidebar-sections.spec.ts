@@ -93,6 +93,14 @@ test("keeps stacked sections and mixed rows inside a narrow sidebar", async ({},
       await page.getByTestId("sidebar-settings").focus();
       await page.keyboard.press("Enter");
       await expect(page.getByTestId("sidebar-settings")).toHaveAttribute("aria-current", "page");
+      // The panel's tabs sit under the conversation that owns the panel (owner decision 2026-12-11). With Settings on
+      // screen that branch folds; the first pass opens it, and an opened branch stays open for the later passes.
+      const conversation = page.getByTestId(`sidebar-row-session-${sessionId}`);
+      if (width === 720) {
+        await expect(conversation).toHaveAttribute("aria-expanded", "false");
+        await page.getByTestId(`sidebar-session-toggle-${sessionId}`).click();
+      }
+      await expect(conversation).toHaveAttribute("aria-expanded", "true");
       await expect(browserRow).not.toHaveAttribute("aria-current");
       await browserRow.focus();
       await page.keyboard.press("Enter");

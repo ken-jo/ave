@@ -4,9 +4,12 @@ import { isRecord } from "./is-record.js";
 import { parseTabId } from "./tab-id.js";
 import { parseBrowserSessionActor, type SessionTabBindingMetadata } from "./browser-surface.js";
 
-/** Version 2 stamps every main surface with its project. Version 1 is refused and the window starts fresh; there is no
- * migration. */
-export const MAIN_LAYOUT_VERSION = 2;
+/** Version 3 keeps each conversation's work panel (its terminals and pages) under that conversation, not under a pane
+ * (owner decision 2026-12-11: "작업패널 소유는 대화입니다"). A version 2 layout is read through {@link parseMainLayout}'s upgrade:
+ * its pane-keyed side tabs wait in `sideTabs` until {@link assignPaneSideTabs} gives each pane's tabs to the conversation
+ * that pane shows. Version 2 stamped every main surface with its project; version 1 is refused and the window starts
+ * fresh. */
+export const MAIN_LAYOUT_VERSION = 3;
 
 export type SavedSurfaceKind = "terminal" | "browser" | "plugin" | "folder";
 
@@ -42,8 +45,8 @@ interface SavedFolderSurface extends SavedSurfaceCommon {
   selection: string | null;
 }
 
-/** A surface in the main area. It belongs to one project, named by its root. Side tabs take the project of their pane's
- * conversation and do not store one. */
+/** A surface in the main area. It belongs to one project, named by its root. Side tabs take the project of the
+ * conversation whose panel holds them and do not store one. */
 export type SavedMainSurface = (SavedSurface | SavedPluginSurface | SavedFolderSurface) & {
   projectRoot: string;
   /** When the surface was last brought into view (epoch ms), for the sidebar's recency order across launches. Absent for a
@@ -71,10 +74,40 @@ export interface MainLayoutSnapshot {
   panelOpenIds: string[];
   /** Panes whose session thumbnails were open. Older layouts restore them closed. */
   thumbnailOpenIds: string[];
+  /** Each conversation's work-panel terminals and pages, keyed by its session id, whether a pane shows it or not. */
+  panels: Record<string, SavedSurface[]>;
+  /** Side tabs from a version 2 layout, keyed by pane, not yet given to the conversation that pane shows
+   * ({@link assignPaneSideTabs}). Empty once every such pane has shown its conversation. */
   sideTabs: Record<string, SavedSurface[]>;
   /** Every main surface in sidebar order, shown in a pane or not. */
   openSurfaces: SavedMainSurface[];
 }
+
+/** Every terminal and page a layout keeps in a work panel: a conversation's, or a version 2 pane's still waiting for one. */
+export function savedPanelTabs(layout: Pick<MainLayoutSnapshot, "panels" | "sideTabs">): SavedSurface[] {
+  return [...Object.values(layout.panels).flat(), ...Object.values(layout.sideTabs).flat()];
+}
+
+/** The version 2 migration: each pane's side tabs go to the conversation that pane shows now. A pane whose conversation is
+ * not known yet keeps its tabs in `unresolved` (never dropped, never given to another conversation); tabs given to a
+ * conversation that already has a panel follow its own. */
+export function assignPaneSideTabs(
+  sideTabs: Readonly<Record<string, readonly SavedSurface[]>>,
+  sessionOfPane: (paneId: string) => string | undefined,
+  panels: Readonly<Record<string, readonly SavedSurface[]>> = {},
+): { panels: Record<string, SavedSurface[]>; unresolved: Record<string, SavedSurface[]> } {
+  const assigned: Record<string, SavedSurface[]> = Object.fromEntries(Object.entries(panels).map(([id, tabs]) => [id, [...tabs]]));
+  const unresolved: Record<string, SavedSurface[]> = {};
+  for (const [paneId, tabs] of Object.entries(sideTabs)) {
+    if (tabs.length === 0) continue;
+    const sessionId = sessionOfPane(paneId);
+    if (sessionId === undefined || sessionId.length === 0) unresolved[paneId] = [...tabs];
+    else assigned[sessionId] = [...(assigned[sessionId] ?? []), ...tabs];
+  }
+  return { panels: assigned, unresolved };
+}
+
+const SESSION_KEY_MAX_CHARS = 256;
 
 export type MainLayoutParse = { ok: true; layout: MainLayoutSnapshot } | { ok: false; reason: string };
 
@@ -195,7 +228,7 @@ function parseMainSurface(raw: unknown, path: string): SavedMainSurface {
 function parseSideTab(raw: unknown, path: string): SavedSurface {
   const surface = parseSurface(raw, path);
   if (surface.kind !== "terminal" && surface.kind !== "browser") refuse(`${path}.kind ${JSON.stringify(surface.kind)} is not terminal or browser`);
-  if ((raw as Record<string, unknown>).projectRoot !== undefined) refuse(`${path}.projectRoot is not stored: a side tab belongs to its pane's conversation`);
+  if ((raw as Record<string, unknown>).projectRoot !== undefined) refuse(`${path}.projectRoot is not stored: a side tab belongs to its conversation`);
   return surface;
 }
 
@@ -203,7 +236,8 @@ function parseSideTab(raw: unknown, path: string): SavedSurface {
 export function parseMainLayout(raw: unknown, limits?: MainLayoutLimits): MainLayoutParse {
   try {
     if (!isRecord(raw)) refuse("the layout is not an object");
-    if (raw.version !== MAIN_LAYOUT_VERSION) refuse(`version ${JSON.stringify(raw.version)} is not ${MAIN_LAYOUT_VERSION}`);
+    // Version 2 is read as version 3 with no conversation panels yet: its pane side tabs wait in `sideTabs`.
+    if (raw.version !== MAIN_LAYOUT_VERSION && raw.version !== 2) refuse(`version ${JSON.stringify(raw.version)} is not ${MAIN_LAYOUT_VERSION} or 2`);
     const leaves: string[] = [];
     const tree = parseTree(raw.tree, "tree", leaves);
     if (limits && leaves.length > limits.maxPanes) refuse(`the tree has ${leaves.length} panes, more than ${limits.maxPanes}`);
@@ -243,6 +277,20 @@ export function parseMainLayout(raw: unknown, limits?: MainLayoutLimits): MainLa
         return surface;
       });
     }
+    const panels: Record<string, SavedSurface[]> = {};
+    if (raw.version === MAIN_LAYOUT_VERSION) {
+      if (!isRecord(raw.panels)) refuse("panels is not an object");
+      for (const [sessionId, value] of Object.entries(raw.panels)) {
+        // Shape only: the key names a conversation; whether it still exists is the restore's question.
+        if (sessionId.length === 0 || sessionId.length > SESSION_KEY_MAX_CHARS || [...sessionId].some((char) => char.charCodeAt(0) < 0x20 || char.charCodeAt(0) === 0x7f)) refuse(`panels key ${JSON.stringify(sessionId)} is not a session id`);
+        if (!Array.isArray(value)) refuse(`panels.${sessionId} is not a list`);
+        panels[sessionId] = value.map((each, index) => {
+          const surface = parseSideTab(each, `panels.${sessionId}[${index}]`);
+          claim(surface, `panels.${sessionId}[${index}]`);
+          return surface;
+        });
+      }
+    } else if (raw.panels !== undefined) refuse("a version 2 layout has no panels");
     if (!Array.isArray(raw.openSurfaces)) refuse("openSurfaces is not a list");
     const openSurfaces: SavedMainSurface[] = [];
     const shown = new Map(Object.values(surfaces).map((surface) => [surface.tabId, surface]));
@@ -266,6 +314,7 @@ export function parseMainLayout(raw: unknown, limits?: MainLayoutLimits): MainLa
         surfaces,
         panelOpenIds: [...new Set(raw.panelOpenIds as string[])],
         thumbnailOpenIds: [...new Set(thumbnailOpenIds as string[])],
+        panels,
         sideTabs,
         openSurfaces,
       },

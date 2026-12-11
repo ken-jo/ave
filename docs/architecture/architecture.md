@@ -1823,6 +1823,84 @@ Main slices conversation and open-surface roots per project while retaining bran
 attention or selected descendants. Running and attention flags are read after
 the asynchronous structure reads and returned with the rows.
 
+The tree is project → conversation → the conversation's sub-agents and the
+terminals and pages it created. Owner decision, 2026-12-11 (card answer "대화 아래
+중첩 (권장)"): "프로젝트 → 대화 → [그 대화의 서브에이전트 대화 + 그 대화가 만든
+페이지/터미널]". It revises the 2026-11-05 layout (commit 64ed41100), which put a
+project's conversations and every open surface in one flat list.
+
+- **Creator.** A surface's creator is main's durable owner of the tab: the agent
+  session that opened it, and that session's direct parent for a sub-agent's tab.
+  The renderer sends it with each surface in the sidebar query as `creator`.
+  Today only an agent's `browser_tab_new` records one; a terminal has no creator.
+- **Placement.** A created surface sits under its creator when that conversation is
+  listed in the same project. Otherwise it sits under the creator's parent, the
+  same fallback as sub-agent nesting. Otherwise a work-panel tab sits under the
+  conversation whose panel holds it (`panelOwner`, below). A main-area surface the
+  user opened stays at the project root, as does one with no listed creator or
+  panel owner. An archived conversation is not listed unless the archive is shown
+  or the list keeps it as context (selected, kept, or the parent of a running or
+  waiting conversation); until then its surfaces stay roots. Main and the renderer
+  apply the same rule, so both count a surface the same way. A `creator` or
+  `panelOwner` that is not a session id refuses the query. The browser registry
+  refuses such an actor where it enters, and the state parser where it is read, so
+  an odd id fails at its producer rather than as a whole sidebar query.
+- **Cycle guard.** A surface whose parent chain runs back through its own pane chat
+  also stays at the root. This covers a pane chat that loaded its own blank page.
+- **Paging.** A nested surface is not a root. It takes no place among the recent
+  rows (`TREE_RECENT_LIMIT`) or main's page, and is listed whenever its conversation
+  is. A kept nested surface (on screen, asking for attention, or exited) keeps that
+  conversation in the list, as a running sub-agent keeps its parent.
+- **Expansion.** A conversation's branch follows the sub-agent rule. It is open while
+  the conversation is selected or the user opened it. It is also open while a row
+  below it is selected or running, or is a terminal or page the window shows.
+- **Pane chats.** A surface's pane chat stays under that surface wherever the surface
+  sits.
+- **Recency.** A surface counts as used when it is shown, and when an agent starts
+  acting in it: a browser action, or an agent taking a terminal. So a root-level
+  surface the user opened rises when an agent works in it.
+- **Work panels.** A conversation's work panel (its side-panel terminals and pages)
+  belongs to the conversation, not to the pane. Owner decision, 2026-12-11: "작업패널
+  소유는 대화입니다. 칸을따라가는건 오동작임".
+  - *Switch.* When a pane switches from conversation B to A, B's terminals and pages
+    leave the pane's tab store for B's parked panel (`conversation-panels.ts`), and
+    A's parked panel comes in. Records move; shells and guests do not. A parked
+    terminal keeps its shell, and the registry keeps a parked page's guest live.
+  - *Return and other panes.* Returning to B brings back the same tab ids, the
+    selected tab and the panel's open state. A pane always takes its conversation's
+    parked panel, so a conversation opened in another pane brings its panel there.
+    A pane that closes parks its conversation's panel. A parked page is handed over
+    live: the store that takes it lists it at once, so the web-surface layer never
+    sees it in no store and its guest is never retired.
+  - *No conversation.* A pane that shows no conversation (between B and C) parks B's
+    panel at once and holds what is opened meanwhile for the next conversation it
+    shows. A pane that closes showing none gives its tabs to the window as the user's
+    own top-level surfaces in the default project. Tabs handed over before the
+    project list loads wait for it, their pages kept live; none is closed. So do a version 2 pane's waiting
+    tabs when that pane closes before showing a conversation.
+  - *What stays.* A pane's own file, preview and launcher tabs stay with the pane.
+  - *Sidebar.* A sidebar click on a parked tab opens its conversation on that tab.
+  - *Agent ops.* An agent's select of a parked page changes only what the panel
+    shows when it comes back, and its close closes the page. Neither puts anything
+    on screen.
+  - *Ending.* Deleting a conversation closes its panel: parked tabs at once, and the
+    panel a pane still showing it parks when it lets go. The deletion is remembered
+    only until the last such pane lets go. An archived conversation keeps its panel
+    parked.
+  - *Main.* Main treats parked tabs as side-panel tabs (placement `side-panel`)
+    while no pane shows them.
+  - *Persistence.* The saved layout (version 3) keeps `panels` by session id. A
+    version 2 layout is read as version 3. Its pane-keyed `sideTabs` wait until
+    that pane shows a conversation, then become that conversation's panel
+    (`assignPaneSideTabs`). Tabs of a pane that shows none, restored or opened while
+    it shows none, are saved in `sideTabs` under that pane. Two panes showing one
+    conversation save one panel with both panes' tabs.
+- **ARIA.** Every tree row carries `aria-level`, `aria-setsize` and `aria-posinset`,
+  counted among the rows under the same parent, as VS Code's `abstractTree` and
+  `listView` set them. Section captions are not rows. The roving tab stop is the row
+  keyboard focus last stood on. A selection made while no row holds focus moves the
+  tab stop to the selected row, which is the open sub-agent when there is one.
+
 Activity, start and completion events are re-query hints. Session hydration
 starts the first query; title and deletion handlers request the same refresh.
 The renderer coalesces them into at most one query in flight and one pending

@@ -15,6 +15,7 @@ import { MAIN_LAYOUT_SAVE_DELAY_MS } from "../../src/ui/renderer/hooks/use-main-
 import { MOCK_DEFAULT_SESSION_ID, MOCK_DEFAULT_SETTINGS } from "./mock-ave-api.js";
 import { clearActiveSurface, getActiveSurface } from "../../src/ui/renderer/preview/active-surface.js";
 import { getWebSurfaces } from "../../src/ui/renderer/preview/web-surfaces.js";
+import { parkedPanels } from "../../src/ui/renderer/preview/conversation-panels.js";
 import { terminalSessionFixture } from "../../src/__tests__/support/terminal-session-fixtures.js";
 import type { ChatStreamEvent } from "../../src/lib/chat-stream-state.js";
 import type { TerminalSessionRef } from "../../src/shared/terminal-session.js";
@@ -841,7 +842,7 @@ describe("main-area terminal and web panels", () => {
   it("opens the host-refused pane even when its conversation has no sidebar row", async () => {
     const tabId = "terminal:abcd1234-1";
     const initialLayout = {
-      version: 2, tree: { kind: "leaf", chatGroupId: "main" }, focusedId: "main",
+      version: 3, panels: {}, tree: { kind: "leaf", chatGroupId: "main" }, focusedId: "main",
       surfaces: { main: { kind: "terminal", tabId, ordinal: 1, cwd: null, url: null, projectRoot: "/ws" } },
       openSurfaces: [{ kind: "terminal", tabId, ordinal: 1, cwd: null, url: null, projectRoot: "/ws" }],
       panelOpenIds: [], thumbnailOpenIds: [], sideTabs: {},
@@ -880,7 +881,7 @@ describe("main-area terminal and web panels", () => {
       surfaceStore = useMainSurfaces(); return surfaceStore;
     });
     const initialLayout = {
-      version: 2, tree: { kind: "leaf", chatGroupId: "main" }, focusedId: "main",
+      version: 3, panels: {}, tree: { kind: "leaf", chatGroupId: "main" }, focusedId: "main",
       surfaces: { main: { kind: "terminal", tabId, ordinal: 1, cwd: null, url: null, projectRoot: "/ws" } },
       openSurfaces: [{ kind: "terminal", tabId, ordinal: 1, cwd: null, url: null, projectRoot: "/ws" }],
       panelOpenIds: [], thumbnailOpenIds: [], sideTabs: {},
@@ -913,7 +914,7 @@ describe("main-area terminal and web panels", () => {
       return { ...store, get: (id: string) => refuseReveal && id === tabId && ++lookups > 1 ? undefined : store.get(id) };
     });
     const initialLayout = {
-      version: 2, tree: { kind: "leaf", chatGroupId: "main" }, focusedId: "main",
+      version: 3, panels: {}, tree: { kind: "leaf", chatGroupId: "main" }, focusedId: "main",
       surfaces: { main: { kind: "terminal", tabId, ordinal: 1, cwd: null, url: null, projectRoot: "/ws" } },
       openSurfaces: [{ kind: "terminal", tabId, ordinal: 1, cwd: null, url: null, projectRoot: "/ws" }],
       panelOpenIds: [], thumbnailOpenIds: [], sideTabs: {},
@@ -934,7 +935,7 @@ describe("main-area terminal and web panels", () => {
     const tabId = "terminal:abcd1234-1";
     const sessionId = "aaaaaaaa-1111-4222-8333-444444444444";
     const initialLayout = {
-      version: 2, tree: { kind: "leaf", chatGroupId: "main" }, focusedId: "main",
+      version: 3, panels: {}, tree: { kind: "leaf", chatGroupId: "main" }, focusedId: "main",
       surfaces: { main: { kind: "terminal", tabId, ordinal: 1, cwd: null, url: null, projectRoot: "/ws" } },
       openSurfaces: [{ kind: "terminal", tabId, ordinal: 1, cwd: null, url: null, projectRoot: "/ws" }],
       panelOpenIds: [], thumbnailOpenIds: [], sideTabs: {},
@@ -971,7 +972,7 @@ describe("main-area terminal and web panels", () => {
     const tabId = "terminal:abcd1234-1";
     const sessionId = "aaaaaaaa-1111-4222-8333-444444444444";
     const initialLayout = {
-      version: 2, tree: { kind: "leaf", chatGroupId: "main" }, focusedId: "main",
+      version: 3, panels: {}, tree: { kind: "leaf", chatGroupId: "main" }, focusedId: "main",
       surfaces: { main: { kind: "terminal", tabId, ordinal: 1, cwd: null, url: null, projectRoot: "/ws" } },
       openSurfaces: [{ kind: "terminal", tabId, ordinal: 1, cwd: null, url: null, projectRoot: "/ws" }],
       panelOpenIds: ["main"], thumbnailOpenIds: [],
@@ -1034,7 +1035,7 @@ describe("main-area terminal and web panels", () => {
   it("saves the layout as it changes and puts it back at the next launch, with new shells in the saved directories", async () => {
     const startingDirectory = "/work/repo/app";
     const initialLayout = {
-      version: 2,
+      version: 3, panels: {},
       tree: { kind: "leaf", chatGroupId: "main" },
       focusedId: "main",
       surfaces: { main: { kind: "terminal", tabId: "terminal:abcd1234-1", ordinal: 1, cwd: startingDirectory, url: null, projectRoot: "/ws" } },
@@ -1062,15 +1063,17 @@ describe("main-area terminal and web panels", () => {
       const calls = vi.mocked(first.api.updateSettings).mock.calls
         .map(([patch]) => (patch as { system?: { mainLayout?: Record<string, unknown> } }).system?.mainLayout)
         .filter((each) => each !== undefined);
-      const last = calls.at(-1) as { surfaces: Record<string, { tabId: string; cwd: string | null }>; sideTabs: Record<string, Array<{ tabId: string; cwd: string | null }>> } | undefined;
+      const last = calls.at(-1) as { surfaces: Record<string, { tabId: string; cwd: string | null }>; panels: Record<string, Array<{ tabId: string; cwd: string | null }>>; sideTabs: Record<string, unknown[]> } | undefined;
       expect(Object.values(last?.surfaces ?? {}).map((each) => each.tabId)).toEqual([mainTerminal]);
-      expect(Object.values(last?.sideTabs ?? {}).flat().map((each) => each.tabId)).toEqual([sideTerminal]);
+      // The side terminal is saved with the conversation its pane shows, not with the pane.
+      expect(Object.values(last?.panels ?? {}).flat().map((each) => each.tabId)).toEqual([sideTerminal]);
+      expect(last?.sideTabs).toEqual({});
       return last!;
     }, { timeout: MAIN_LAYOUT_SAVE_DELAY_MS * 10 });
     expect(Object.values(saved.surfaces)[0]!.cwd).toBe(startingDirectory);
-    expect(saved).toMatchObject({ version: 2, openSurfaces: [{ tabId: mainTerminal, projectRoot: "/ws" }] });
+    expect(saved).toMatchObject({ version: 3, openSurfaces: [{ tabId: mainTerminal, projectRoot: "/ws" }] });
     expect(Object.values(saved.surfaces)[0]).toMatchObject({ projectRoot: "/ws" });
-    expect(Object.values(saved.sideTabs).flat()[0]!.cwd).toBeNull();
+    expect(Object.values(saved.panels).flat()[0]!.cwd).toBeNull();
     const persisted = await first.api.getSettings();
     first.unmount();
     // The next launch is a new window: no terminal of the first one is alive in it.
@@ -1095,7 +1098,7 @@ describe("main-area terminal and web panels", () => {
 
   it("leaves the saved layout to the primary window: a second window neither restores it nor saves over it", async () => {
     const saved = {
-      version: 2,
+      version: 3, panels: {},
       tree: { kind: "leaf", chatGroupId: "main" },
       focusedId: "main",
       surfaces: { main: { kind: "terminal", tabId: "terminal:0000000a-4", ordinal: 1, cwd: "/work/repo", url: null, projectRoot: "/ws" } },
@@ -1129,7 +1132,7 @@ describe("main-area terminal and web panels", () => {
   it("starts in the default layout, saying why, when the saved one breaks a rule", async () => {
     const warn = vi.spyOn(console, "warn");
     const broken = {
-      version: 2,
+      version: 3, panels: {},
       tree: { kind: "leaf", chatGroupId: "main" },
       focusedId: "group-5",
       surfaces: {},
@@ -1155,7 +1158,7 @@ describe("main-area terminal and web panels", () => {
     const kept = { kind: "terminal", tabId: "terminal:abcd1234-1", ordinal: 1, cwd: null, url: null, projectRoot: "/ws" } as const;
     const gone = { kind: "browser", tabId: "browser:abcd1234-2", ordinal: 1, cwd: null, url: "https://example.com/", projectRoot: "/removed" } as const;
     const saved = {
-      version: 2, tree: { kind: "split", axis: "row", children: [{ kind: "leaf", chatGroupId: "main" }, { kind: "leaf", chatGroupId: "group-2" }], sizes: [0.5, 0.5] },
+      version: 3, panels: {}, tree: { kind: "split", axis: "row", children: [{ kind: "leaf", chatGroupId: "main" }, { kind: "leaf", chatGroupId: "group-2" }], sizes: [0.5, 0.5] },
       focusedId: "main", surfaces: { main: kept, "group-2": gone }, openSurfaces: [kept, gone],
       panelOpenIds: [], thumbnailOpenIds: [], sideTabs: {},
     };
@@ -1171,7 +1174,7 @@ describe("main-area terminal and web panels", () => {
   it("keeps the saved layout, restoring and saving nothing, when the project list cannot be read", async () => {
     const error = vi.spyOn(console, "error");
     const saved = {
-      version: 2, tree: { kind: "leaf", chatGroupId: "main" }, focusedId: "main",
+      version: 3, panels: {}, tree: { kind: "leaf", chatGroupId: "main" }, focusedId: "main",
       surfaces: { main: { kind: "terminal", tabId: "terminal:abcd1234-1", ordinal: 1, cwd: null, url: null, projectRoot: "/ws" } },
       openSurfaces: [{ kind: "terminal", tabId: "terminal:abcd1234-1", ordinal: 1, cwd: null, url: null, projectRoot: "/ws" }],
       panelOpenIds: [], thumbnailOpenIds: [], sideTabs: {},
@@ -1272,20 +1275,25 @@ describe("agent pages follow the chat that opened them", () => {
     await waitFor(() => expect(toggle().getAttribute("aria-pressed")).toBe("true"));
     expect(listed()).toBe(1);
 
+    const pageId = document.querySelector('[data-testid="chat-side-panel-browser-tab-host"]')?.getAttribute("data-tab-id") ?? "";
+    expect(pageId).not.toBe("");
+    const pageRow = () => container.querySelector(`[data-testid="sidebar-surface-${pageId}"]`);
     await act(async () => fireEvent.click(await row(other)));
     await waitFor(() => expect(toggle().getAttribute("aria-pressed")).toBe("false"));
     expect(listed()).toBe(0);
-    const host = document.querySelector('[data-testid="chat-side-panel-browser-tab-host"]');
-    expect(host).not.toBeNull();
-    const pageRow = () => container.querySelector(`[data-testid="sidebar-surface-${host!.getAttribute("data-tab-id")}"]`);
+    // The page left with its conversation's panel (owner decision 2026-12-11) and stays loaded for when it comes back.
+    expect(parkedPanels().get(owner)?.tabs.map((tab) => tab.tabId)).toEqual([pageId]);
+    await act(async () => { await Promise.resolve(); });
+    expect(getWebSurfaces().some((surface) => surface.tabId === pageId)).toBe(true);
     // Opened here, the panel shows none of the other chat's pages, so the sidebar must not mark that page as on screen.
     await act(async () => fireEvent.click(toggle()));
     await waitFor(() => expect(toggle().getAttribute("aria-pressed")).toBe("true"));
-    expect(pageRow()).not.toBeNull();
-    expect(pageRow()!.getAttribute("aria-current")).toBeNull();
+    expect(listed()).toBe(0);
+    expect(pageRow()?.getAttribute("aria-current") ?? null).toBeNull();
 
     await act(async () => fireEvent.click(await row(owner)));
     await waitFor(() => expect(listed()).toBe(1));
+    expect(document.querySelector('[data-testid="chat-side-panel-browser-tab-host"]')?.getAttribute("data-tab-id")).toBe(pageId);
     await waitFor(() => expect(pageRow()!.getAttribute("aria-current")).toBe("page"));
   });
 });

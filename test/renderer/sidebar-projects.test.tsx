@@ -440,7 +440,7 @@ describe("sidebar projects", () => {
     const timed = "terminal:abcd1234-2";
     const untimed = "terminal:abcd1234-3";
     const mainLayout = {
-      version: 2,
+      version: 3, panels: {},
       tree: { kind: "leaf", chatGroupId: "main" },
       focusedId: "main",
       surfaces: {},

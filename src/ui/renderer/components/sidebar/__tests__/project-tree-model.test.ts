@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { SessionSummary } from "../../../hooks/use-sessions.js";
 import type { SidebarSurface } from "../../../hooks/use-sidebar-items.js";
-import { bucketEntries, nestSessionEntries, sessionBranchExpanded, TREE_RECENT_LIMIT, treeEntries } from "../project-tree-model.js";
+import { bucketEntries, nestSessionEntries, sessionBranchExpanded, TREE_RECENT_LIMIT, treeEntries, type TreeEntry } from "../project-tree-model.js";
 
 const NOW = Date.parse("2026-11-05T12:00:00Z");
 const DAY = 86_400_000;
@@ -80,5 +80,59 @@ describe("sub-agent conversation branches", () => {
     expect(sessionBranchExpanded(branch, "parent", () => false, false)).toBe(false);
     expect(sessionBranchExpanded(branch, "grandchild", () => false, false)).toBe(true);
     expect(sessionBranchExpanded(branch, "other", (id) => id === "grandchild", false)).toBe(true);
+  });
+});
+
+// Owner decision 2026-12-11: pages and terminals a conversation created sit under it; ones the user opened stay at the root.
+describe("surfaces under the conversation that created them", () => {
+  const child = (id: string, originSessionId: string): SessionSummary => ({ ...session(id, 0), family: "subagent", sessionKind: "subagent", originSessionId });
+  const paneChat = (id: string, paneTabId: string): SessionSummary => ({ ...session(id, 0), family: "side-chat", paneTabId });
+  const created = (tabId: string, sessionId: string, directParentSessionId?: string, kind: "browser" | "terminal" = "browser"): SidebarSurface =>
+    ({ ...surface(tabId), kind, creator: { sessionId, ...(directParentSessionId ? { directParentSessionId } : {}) } }) as SidebarSurface;
+  const nest = (sessions: SessionSummary[], surfaces: SidebarSurface[]) => nestSessionEntries(treeEntries({ sessions, surfaces, isPinned: () => false, surfaceAt: () => NOW }), {
+    paneSurfaceOf: (each) => each.family === "side-chat" ? each.paneTabId : undefined,
+  });
+  const keys = (entries: readonly TreeEntry[]): unknown[] => entries.map((entry) => entry.kind === "session" && entry.children?.length
+    ? [entry.key, keys(entry.children)]
+    : entry.key);
+
+  it("puts an agent's pages and terminals under its conversation, and leaves the user's at the root", () => {
+    const nested = nest([session("a", 1), session("b", 2)], [
+      created("browser:1", "a"), created("terminal:2", "a", undefined, "terminal"), surface("browser:user"),
+    ]);
+    expect(keys(nested)).toEqual(["surface:browser:user", ["session:a", ["surface:browser:1", "surface:terminal:2"]], "session:b"]);
+  });
+
+  it("puts a sub-agent's page under the sub-agent, and under its parent when the sub-agent is not listed", () => {
+    expect(keys(nest([session("b", 1), child("sub", "b")], [created("browser:3", "sub", "b")])))
+      .toEqual([["session:b", [["session:sub", ["surface:browser:3"]]]]]);
+    expect(keys(nest([session("b", 1)], [created("browser:3", "sub", "b")])))
+      .toEqual([["session:b", ["surface:browser:3"]]]);
+  });
+
+  it("keeps a surface at the root when its creator is not listed, or would place it under its own pane chat", () => {
+    expect(keys(nest([session("a", 1)], [created("browser:4", "gone")]))).toEqual(["surface:browser:4", "session:a"]);
+    // A pane chat that loaded its own blank page created it; nesting there would hide both rows inside each other.
+    const nested = nest([paneChat("pane", "browser:5"), child("pane-sub", "pane")], [created("browser:5", "pane"), created("browser:6", "pane-sub", "pane")]);
+    expect(keys(nested)).toContain("surface:browser:5");
+    expect(JSON.stringify(keys(nested))).toContain("surface:browser:6");
+  });
+
+  it("takes no place among the recent rows: only the roots are counted", () => {
+    const surfaces = Array.from({ length: 8 }, (_, index) => created(`browser:${index}`, "a"));
+    const nested = nest([session("a", 1), session("b", 2)], surfaces);
+    expect(nested.map((entry) => entry.key)).toEqual(["session:a", "session:b"]);
+    expect(nested.length).toBeLessThan(TREE_RECENT_LIMIT);
+  });
+
+  it("expands a conversation whose page or terminal is shown, as it does for a selected or running sub-agent", () => {
+    const [branch] = nest([session("a", 1), child("sub", "a")], [created("browser:7", "sub", "a"), created("terminal:8", "a", undefined, "terminal")]);
+    if (branch?.kind !== "session") throw new Error("missing-parent");
+    expect(sessionBranchExpanded(branch, "other", () => false)).toBe(false);
+    expect(sessionBranchExpanded(branch, "other", () => false, false, (tabId) => tabId === "terminal:8")).toBe(true);
+    expect(sessionBranchExpanded(branch, "other", () => false, false, (tabId) => tabId === "browser:7")).toBe(true);
+    const sub = branch.children?.find((entry) => entry.key === "session:sub");
+    if (sub?.kind !== "session") throw new Error("missing-sub");
+    expect(sessionBranchExpanded(sub, "other", () => false, undefined, (tabId) => tabId === "browser:7")).toBe(true);
   });
 });

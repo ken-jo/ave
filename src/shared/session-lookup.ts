@@ -131,7 +131,17 @@ export interface SessionSidebarQuery {
   keptSurfaceIds?: string[];
   pinnedSessionIds?: string[];
   showArchived?: boolean;
-  surfaces?: { id: string; projectRoot?: string; modifiedAt: string; boundSessionIds?: string[] }[];
+  /** Open terminals and pages. `creator` is the agent session that made one (and that session's parent, for a sub-agent's):
+   * the surface is listed under that conversation, not as a root of its own (owner decision 2026-12-11). */
+  surfaces?: {
+    id: string;
+    projectRoot?: string;
+    modifiedAt: string;
+    boundSessionIds?: string[];
+    creator?: { sessionId: string; directParentSessionId?: string };
+    /** The conversation whose work panel holds this side tab; the surface nests under it when no creator is listed. */
+    panelOwner?: string;
+  }[];
   defaultProjectRoot?: string;
   projectRoots?: string[];
 }
