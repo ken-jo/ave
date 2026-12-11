@@ -1990,7 +1990,9 @@ Agent-created tabs open in the background by default and remain for human
 handoff after a turn. `browser_tabs` `select` is how the agent shows a page.
 An agent's select of a page, its own or a user's page it may act on, records
 that page as its working tab and does not wait for the view; it never focuses,
-maximizes or replaces what the user is looking at. A top-level conversation's
+maximizes or replaces what the user is looking at. Later calls that name no tab
+act on the working tab, for a pane chat bound to another page and for a
+delegated child too, with the usual owner and lease checks on each call. A top-level conversation's
 select also asks the window to show the page: a chat-panel host selects the
 tab and opens its side panel if it is closed, without moving keyboard focus,
 but only while the chat it shows is that conversation. A conversation in the

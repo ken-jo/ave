@@ -1343,9 +1343,7 @@ export class BrowserTabRegistry<G extends BrowserGuest> {
     if (ownerSessionId !== sessionId) return lastOwned ? { ok: true, handle: lastOwned.handle } : { ok: false, error: NO_SHOWN_BROWSER_TAB };
     const bound = this.conversationSurface(windowId, sessionId);
     if (bound === undefined) {
-      // The tab this conversation selected last: its own, or a user's page it may act on.
-      const selectedTab = selected === undefined ? undefined : this.liveTabInWindow(selected, windowId);
-      const explicit = selectedTab !== undefined && (selectedTab.owner === null || selectedTab.owner.sessionId === ownerSessionId) ? selectedTab : undefined;
+      const explicit = owned.find((tab) => tab.handle === selected);
       if (explicit) return { ok: true, handle: explicit.handle };
       const active = this.activeBrowserTab(windowId);
       const activeOwner = active === undefined ? undefined : this.tabs.get(active)?.owner;
@@ -1361,6 +1359,18 @@ export class BrowserTabRegistry<G extends BrowserGuest> {
       return { ok: false, error: "the page this chat is bound to is closed or has not loaded; nothing was done" };
     }
     return { ok: true, handle: tab.handle };
+  }
+
+  // The tab a conversation's tabless browser call acts on: the page it last selected with browser_tabs, when that is still
+  // a live page of this window it may act on (its own, or a user's), else its default tab. This holds for a pane chat
+  // bound to another page and for a delegated child alike; the call's own access checks (owner, lease) still run on it.
+  workingBrowserTab(windowId: number, sessionId: string, ownerSessionId = sessionId): DefaultBrowserTab {
+    const selected = this.selectedOwnedTabs.get(windowTabKey(windowId, ownerSessionId));
+    const tab = selected === undefined ? undefined : this.liveTabInWindow(selected, windowId);
+    if (tab !== undefined && tab.targetKind === "embedded" && (tab.owner === null || tab.owner.sessionId === ownerSessionId)) {
+      return { ok: true, handle: tab.handle };
+    }
+    return this.defaultBrowserTab(windowId, sessionId, ownerSessionId);
   }
 
   browserPaneTarget(windowId: number, sessionId: string):

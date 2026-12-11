@@ -37,6 +37,8 @@ interface BrowserTabsAccess<G extends BrowserGuest = BrowserGuest> {
   releaseControl(tabId: string, leaseId: string): void;
   /** The tab a conversation acts on when a call names none (its pane chat's tab, else the shown one). */
   defaultBrowserTab(windowId: number, sessionId: string, ownerSessionId?: string): DefaultBrowserTab;
+  /** The tab a call that names none acts on: the page the conversation last selected, else its default tab. */
+  workingBrowserTab(windowId: number, sessionId: string, ownerSessionId?: string): DefaultBrowserTab;
   /** The pane a pane chat is bound to, if any. */
   conversationSurface(windowId: number, sessionId: string): { kind: "browser" | "terminal"; tabId: string } | undefined;
   emptyBrowserPaneTab(windowId: number, sessionId: string): string | undefined;
@@ -162,7 +164,7 @@ export function createBrowserTools<G extends BrowserGuest>(deps: BrowserToolDeps
       const scope = resolveSessionWindow(sessionId, deps);
       if (!scope) return undefined;
       if (input.tabId !== undefined && (typeof input.tabId !== "string" || !BROWSER_TAB_ID_PATTERN.test(input.tabId))) return undefined;
-      const fallback = input.tabId === undefined ? deps.tabs.defaultBrowserTab(scope.windowId, scope.hostSessionId, sessionId) : undefined;
+      const fallback = input.tabId === undefined ? deps.tabs.workingBrowserTab(scope.windowId, scope.hostSessionId, sessionId) : undefined;
       const handle = (input.tabId as string | undefined) ?? (fallback?.ok ? fallback.handle : undefined);
       if (handle === undefined || !sessionId) return undefined;
       const access = tabAccess(scope.windowId, handle, sessionId);
@@ -355,7 +357,7 @@ export function createBrowserTools<G extends BrowserGuest>(deps: BrowserToolDeps
         if (resolved) return urlScope(raw, resolved.opener, resolved.tab);
         const input = asInput(raw);
         const scope = policy.windowOf(ctx?.sessionId);
-        if (input.tabId === undefined && scope && !deps.tabs.defaultBrowserTab(scope.windowId, scope.hostSessionId, ctx?.sessionId).ok) {
+        if (input.tabId === undefined && scope && !deps.tabs.workingBrowserTab(scope.windowId, scope.hostSessionId, ctx?.sessionId).ok) {
           const opening = policy.tabNewTarget(scope, ctx?.sessionId);
           if (opening.ok && (deps.tabs.conversationSurface(scope.windowId, scope.hostSessionId) === undefined || opening.inTabId !== undefined)) return urlScope(raw, "agent");
         }

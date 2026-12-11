@@ -534,7 +534,7 @@ describe("BrowserTabRegistry", () => {
     await expect(registry.requestTabOp(1, { op: "select", tabId: userTab.handle, actor })).resolves.toEqual({ ok: true, tabId: userTab.handle });
     expect(ops.slice(sent).map((op) => op.request.op)).toEqual(sentOps);
     if (sentOps.length > 0) expect(ops.at(-1)?.request).toEqual({ requestId: expect.any(String), op: "show", tabId: "user-page", sessionId: actor.sessionId });
-    if (sentOps.length > 0) expect(registry.defaultBrowserTab(1, actor.sessionId)).toEqual({ ok: true, handle: userTab.handle });
+    expect(registry.workingBrowserTab(1, actor.sessionId)).toEqual({ ok: true, handle: userTab.handle });
   });
 
   it("keeps explicit root owner selection authoritative over the visible tab", async () => {

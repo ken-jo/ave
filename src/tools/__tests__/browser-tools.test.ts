@@ -1141,6 +1141,22 @@ describe("browser tools", () => {
     expect(cards[0].userOwnedSurface).toBe("browser");
   });
 
+  it.each([
+    ["a pane chat bound to another page", HOST_SESSION, true],
+    ["a delegated child", CHILD_SESSION, false],
+  ] as const)("lets %s act on the page it selected when a later call names no tab", async (_name, sessionId, bound) => {
+    const h = harness({ mode: "allow", noTabOpener: bound });
+    const paneTab = h.userTab("https://pane.example/");
+    const picked = h.userTab("https://picked.example/");
+    if (bound) h.tabs.bindConversationSurface(HOST_SESSION, { windowId: 1, surface: { kind: "browser", tabId: `renderer-${paneTab.guest.id}` } });
+    expect((await h.run(BROWSER_TOOL.tabs, { select: picked.handle }, sessionId)).isError).toBe(false);
+    const snapshot = await h.run(BROWSER_TOOL.snapshot, {}, sessionId);
+    expect(snapshot.isError).toBe(false);
+    expect(browserHeader(snapshot.output).tabId).toBe(picked.handle);
+    // Picking a page never moves the user's view: the window got no select.
+    expect(h.ops.map((op) => op.op)).not.toContain("select");
+  });
+
   it("requires native surface consent to select an opaque user-owned tab", async () => {
     const { run, cards, page, tabs, userTab } = harness({ mode: "allow" });
     const tab = userTab("about:blank");
