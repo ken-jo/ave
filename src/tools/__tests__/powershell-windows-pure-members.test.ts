@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { normalizePowerShellAstSummary, POWER_SHELL_AST_PARSER } from "../powershell-ast.js";
-import { preparePowerShellLaunch } from "../powershell-launch.js";
+import { POWERSHELL_MODULE_PRELUDE, preparePowerShellLaunch } from "../powershell-launch.js";
 import { buildSafeChildEnv } from "../safe-env.js";
 import { findPowerShellAstPathViolation, validatePowerShellAst } from "../shell-tools.js";
 
@@ -113,6 +114,63 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
     `Get-ChildItem | Clear-Content`,
   ])("refuses the pipeline-bound write %s", (command) => {
     expect(violation(command)).toMatchObject({ kind: "dynamic-path", reason: "PowerShell pipeline path is unresolved" });
+  });
+
+  it.each([
+    `Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = 'notepad.exe' }`,
+    `New-CimInstance -ClassName Win32_Environment -Property @{ Name = 'A' }`,
+    `Get-CimInstance Win32_Environment | Set-CimInstance -Property @{ VariableValue = '1' }`,
+    `Get-CimInstance Win32_Environment | Remove-CimInstance`,
+    `ncim Win32_Environment`,
+    `rcim -InputObject $x`,
+    `New-CimSession -ComputerName host1`,
+    `New-CimSessionOption -Protocol Dcom`,
+    `Register-CimIndicationEvent -ClassName Win32_ProcessStartTrace`,
+    `Export-BinaryMiLog -Path x.log`,
+    `Import-BinaryMiLog -Path x.log`,
+    `Get-CimAssociatedInstance -InputObject $x`,
+    `Get-CimInstance Win32_OperatingSystem -ComputerName host1`,
+    `Get-CimInstance Win32_OperatingSystem -CimSession $s`,
+    `gcim Win32_OperatingSystem -cn host1`,
+    `Get-CimClass Win32_Process -Comp host1`,
+    `Get-CimInstance @p`,
+    `CimCmdlets\\Invoke-CimMethod -ClassName Win32_Process -MethodName Create`,
+    `gwmi Win32_OperatingSystem`,
+    `Get-WmiObject Win32_OperatingSystem -ComputerName host1`,
+    `Invoke-WmiMethod -Class Win32_Process -Name Create -ArgumentList notepad.exe`,
+    `Set-WmiInstance -Class Win32_Environment -Arguments @{ Name = 'A' }`,
+    `Remove-WmiObject -Class Win32_Environment`,
+    `Register-WmiEvent -Class Win32_ProcessStartTrace`,
+  ])("refuses the CIM or WMI command %s", (command) => {
+    expect(validatePowerShellAst(parse(command))).toMatch(/^(?:CIM|WMI) command invocation is not allowed$|^remote CIM access is not allowed$/u);
+  });
+
+  it.each([
+    `Get-CimInstance Win32_LogicalDisk | Select-Object DeviceID, FreeSpace`,
+    `gcim -ClassName Win32_OperatingSystem -Filter "Caption like '%Windows%'"`,
+    `Get-CimClass Win32_Process -Namespace root/cimv2`,
+  ])("admits the local CIM read %s", (command) => {
+    expect(violation(command)).toBeNull();
+  });
+
+  it("loads CimCmdlets on the host route only, so drive Free and Used are filled", () => {
+    const run = (hostShell: boolean) => {
+      const launch = preparePowerShellLaunch("[string]((Get-PSDrive C).Free -gt 0)", buildSafeChildEnv(), undefined, { hostShell });
+      try {
+        return spawnSync(powerShell, launch.args, { env: launch.env, windowsHide: true, timeout: 60_000 }).stdout.toString("utf8").trim();
+      } finally {
+        launch.cleanup();
+      }
+    };
+    expect(run(true)).toBe("True");
+    expect(createHash("sha256").update(POWERSHELL_MODULE_PRELUDE).digest("hex")).toBe("3a4175f1c823b3d472f01f37ca6e6509adeb3f7b1a9c1daf219381f1addd18d0");
+    const contained = preparePowerShellLaunch("", buildSafeChildEnv(), undefined, { hostShell: false });
+    try {
+      expect(contained.args.at(-1)?.startsWith(POWERSHELL_MODULE_PRELUDE)).toBe(true);
+      expect(contained.args.join(" ")).not.toContain("CimCmdlets");
+    } finally {
+      contained.cleanup();
+    }
   });
 
   it.each([

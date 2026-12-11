@@ -4080,11 +4080,24 @@ const POWERSHELL_ALIASES = new Map<string, string>([
   ["gi", "get-item"],
   ["gwmi", "get-wmiobject"],
   ["icim", "invoke-cimmethod"],
+  ["gcim", "get-ciminstance"],
+  ["gcls", "get-cimclass"],
+  ["gcai", "get-cimassociatedinstance"],
+  ["ncim", "new-ciminstance"],
+  ["scim", "set-ciminstance"],
+  ["rcim", "remove-ciminstance"],
+  ["gcms", "get-cimsession"],
+  ["ncms", "new-cimsession"],
+  ["rcms", "remove-cimsession"],
+  ["ncso", "new-cimsessionoption"],
+  ["rcie", "register-cimindicationevent"],
   ["icm", "invoke-command"],
   ["iex", "invoke-expression"],
   ["ipal", "import-alias"],
   ["ipmo", "import-module"],
   ["iwmi", "invoke-wmimethod"],
+  ["swmi", "set-wmiinstance"],
+  ["rwmi", "remove-wmiobject"],
   ["ls", "get-childitem"],
   ["mkdir", "new-item"],
   ["md", "new-item"],
@@ -4135,6 +4148,20 @@ const BLOCKED_COMMANDS = new Map<string, string>([
   ["get-wmiobject", "WMI command invocation is not allowed"],
   ["invoke-wmimethod", "WMI command invocation is not allowed"],
   ["invoke-cimmethod", "CIM command invocation is not allowed"],
+  ["set-wmiinstance", "WMI command invocation is not allowed"],
+  ["remove-wmiobject", "WMI command invocation is not allowed"],
+  ["register-wmievent", "WMI command invocation is not allowed"],
+  ["get-cimassociatedinstance", "CIM command invocation is not allowed"],
+  ["new-ciminstance", "CIM command invocation is not allowed"],
+  ["set-ciminstance", "CIM command invocation is not allowed"],
+  ["remove-ciminstance", "CIM command invocation is not allowed"],
+  ["get-cimsession", "CIM command invocation is not allowed"],
+  ["new-cimsession", "CIM command invocation is not allowed"],
+  ["remove-cimsession", "CIM command invocation is not allowed"],
+  ["new-cimsessionoption", "CIM command invocation is not allowed"],
+  ["register-cimindicationevent", "CIM command invocation is not allowed"],
+  ["export-binarymilog", "CIM command invocation is not allowed"],
+  ["import-binarymilog", "CIM command invocation is not allowed"],
   ["powershell", "nested PowerShell shells are not allowed"],
   ["powershell.exe", "nested PowerShell shells are not allowed"],
   ["pwsh", "nested PowerShell shells are not allowed"],
@@ -4521,6 +4548,13 @@ export function validatePowerShellAstStructure(ast: PowerShellAstSummary): strin
     }
 
     const parameters = command.arguments.filter((argument) => argument.kind === "parameter");
+    // The admitted CIM reads stay on this computer: no session, computer name or splatted parameters.
+    if (names.some((name) => name === "get-ciminstance" || name === "get-cimclass") && (parameters.some(({ name }) => {
+      const lowered = name.toLowerCase();
+      return lowered === "cn" || (lowered.length >= 2 && ("computername".startsWith(lowered) || "cimsession".startsWith(lowered)));
+    }) || command.arguments.some((argument) => argument.kind !== "parameter" && argument.text.startsWith("@")))) {
+      return "remote CIM access is not allowed";
+    }
     if (parameters.some((parameter) => ENCODED_COMMAND_FLAGS.has("-" + parameter.name.toLowerCase()))) {
       return "encoded commands are not allowed";
     }
