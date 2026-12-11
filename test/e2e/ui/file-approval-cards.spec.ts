@@ -33,6 +33,7 @@ test("file tools raise cards that name the reason, the real target and each choi
     secret: { name: "read_file", args: { path: ".env" } },
     protected: { name: "write_file", args: { path: ".git/config", content: "[core]\n\thooksPath = /tmp/hooks\n" } },
     outside: { name: "write_file", args: { path: join(outside, "out.txt"), content: "outside write\n" } },
+    hiddenname: { name: "write_file", args: { path: join(outside, spoofedName), content: "new file\n" } },
     escape: { name: "write_file", args: { path: "linked.txt", content: "through the link\n" } },
   };
   const model = "file-approval-model";
@@ -169,6 +170,16 @@ test("file tools raise cards that name the reason, the real target and each choi
     await dock.getByTestId(TEST_IDS.denyButton).focus();
     await deny("outside");
     expect(existsSync(join(outside, "out.txt"))).toBe(false);
+
+    // A hidden character in the file name is spelled out on the card and warned about, never rendered raw. The in-project
+    // write no longer raises a card in 기본, so an outside write carries this check.
+    await raise("hiddenname");
+    await expect(dock.getByTestId("approval-action-primary")).toContainText("report⟨U+202E⟩txt.md");
+    await expect(dock.getByTestId("approval-hidden-characters-warning")).toBeVisible();
+    expect(await dock.textContent()).not.toContain(RLO);
+    await test.info().attach("hidden-characters-card", { body: await page.screenshot(), contentType: "image/png" });
+    await deny("hiddenname");
+    expect(existsSync(join(outside, spoofedName))).toBe(false);
 
     // Symlink escape: the card names where the write really lands, in its on-disk spelling, and why the host asks.
     await raise("escape");
