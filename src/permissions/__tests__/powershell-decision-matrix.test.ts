@@ -198,7 +198,35 @@ describe("Archive member-chosen targets on POSIX host routes", () => {
     // The same programs under their other install names: macOS ships /usr/bin/bsdtar, GNU tar installs as gtar or gnutar.
     "bsdtar -xPf a.tar", "bsdtar -xf a.tar -P", "bsdtar -xf a.tar --absolute-paths", "bsdtar -xf a.tar -s ,^,../,",
     "gtar -xPf a.tar", "gtar -xf a.tar --transform=s,^,../,", "gnutar -xPf a.tar", "BSDTAR.exe -xPf a.tar", "bsdunzip -: a.zip",
+    // pax -r and -rw create members under the names they carry; GNU cpio copy-in keeps absolute and `..` names unless
+    // --no-absolute-filenames, copy-pass always, busybox cpio always, bsdcpio with --insecure; star with -/, -.., -s or -copy.
+    "pax -r -f a.tar", "pax -rf a.tar", "pax -r -s ,^,../, -f a.tar", "pax -rw src out",
+    "cpio -i -F a.cpio", "cpio -idv -F a.cpio", "cpio --extract -F a.cpio", "cpio -pdm out", "bsdcpio -i --insecure -F a.cpio",
+    "busybox cpio -i -F a.cpio", "busybox tar -xPf a.tar", "toybox tar -xPf a.tar",
+    "star -x -/ -f a.tar", "star -x -.. -f a.tar", "star -x -s ,^,../, -f a.tar", "star -copy src out",
   ])("%s", command => {
     expect([...HOST_ROUTES(command), ...HOST_ROUTES(command, "bash")]).toEqual(Array(8).fill(PROTECTED));
+  });
+});
+
+// A privilege-escalation wrapper runs its operand as another account. sudo, su and doas are refused by the bash
+// validator at run time, but nothing refuses them on the PowerShell route, and pkexec and run0 on neither; every
+// wrapped command asks on host routes, so a wrapper never gets a looser decision than the bare command.
+describe("Privilege-escalation wrappers on POSIX host routes", () => {
+  it.each(["sudo tar -xPf a.tar", "sudo -u root tar -xPf a.tar", "sudo rm -rf ~/", "doas tar -xPf a.tar", "pkexec tar -xPf a.tar",
+    "run0 tar -xPf a.tar", "sudo touch notes.txt"])("%s", command => {
+    expect([...HOST_ROUTES(command), ...HOST_ROUTES(command, "bash")]).toEqual(Array(8).fill(PROTECTED));
+  });
+});
+
+// Extractions the grammar proves keep their members under the target keep the ordinary card on both dialects.
+describe("Archive extractions with members kept under the target", () => {
+  it.each(["cpio -idv --no-absolute-filenames -F a.cpio", "bsdcpio -i -F a.cpio", "star -x -f a.tar", "pax -f a.tar",
+    "pax -w -f out.tar src", "cpio -t -F a.cpio", "busybox tar -xf a.tar"])("%s", command => {
+    expect([...HOST_ROUTES(command), ...HOST_ROUTES(command, "bash")]).toEqual([ASK, ALLOW, ASK, ALLOW, ASK, ALLOW, ASK, ALLOW]);
+  });
+
+  it.each(["star -x -f a.tar C=../x", "cpio -i --no-absolute-filenames -D ../x -F a.cpio"])("%s", command => {
+    expect([...HOST_ROUTES(command), ...HOST_ROUTES(command, "bash")]).toEqual(Array(8).fill(ESCAPE));
   });
 });

@@ -95,6 +95,9 @@ describe("native PowerShell AST facts", () => {
     ["gtar -xf a.tar --directory=../x", "gtar", [parameter("xf"), literal("a.tar"), literal("--directory=../x")]],
     ["gnutar -xf a.tar --one-top-level=../x", "gnutar", [parameter("xf"), literal("a.tar"), literal("--one-top-level=../x")]],
     ["bsdunzip a.zip -d../x", "bsdunzip", [literal("a.zip"), parameter("d"), literal("../x")]],
+    ["star -x -f a.tar C=../x", "star", [parameter("x"), parameter("f"), literal("a.tar"), literal("C=../x")]],
+    ["cpio -i -F a.cpio --directory=../x", "cpio", [parameter("i"), parameter("F"), literal("a.cpio"), literal("--directory=../x")]],
+    ["pax -w -f out.tar --x=../x", "pax", [parameter("w"), parameter("f"), literal("out.tar"), literal("--x=../x")]],
   ])("asks about the archive output directory of %s", (_source, name, args) => {
     expect(check(command(name, args))?.kind).toBe("sandbox-boundary");
   });

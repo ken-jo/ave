@@ -1014,8 +1014,10 @@ function classifyFindstrOperandSlots(argv: readonly string[], verbIndex: number)
 
 function classifyOperandSlots(argv: readonly string[]): OperandSlotClassification {
   const slots = classifyCommandOperandSlots(argv);
-  const program = argv[0] === undefined ? undefined : archiveProgram(argv[0]);
-  return program !== undefined && archiveMembersChooseTargets(program, argv)
+  const multiCall = argv[0] !== undefined && MULTI_CALL_BINARIES.has(commandName(argv[0]));
+  const archiveArgv = multiCall ? argv.slice(1) : argv;
+  const program = archiveArgv[0] === undefined ? undefined : archiveProgram(archiveArgv[0]);
+  return program !== undefined && archiveMembersChooseTargets(program, archiveArgv, multiCall)
     ? { ...slots, unknownWriteTarget: slots.unknownWriteTarget ?? "The archive's members choose their own write targets." }
     : slots;
 }
@@ -1441,17 +1443,39 @@ const SHELL_DATA_ONLY_COMMANDS = new Set(["echo", "printf", "tr", "true", "false
 const NON_OUTPUT_COMMANDS = new Set(["ls", "cat", "head", "tail", "grep", "egrep", "fgrep", "rg", "ag", "ack", "find", "ssh", "git", "test", "["]);
 
 // The archive programs whose output targets this grammar owns, by every name they install under.
-// libarchive installs bsdtar and bsdunzip (macOS ships /usr/bin/bsdtar); GNU tar installs as gtar or gnutar beside
-// another tar; p7zip installs 7z, 7za and 7zr, and 7-Zip's own Linux and macOS build installs 7zz.
-const ARCHIVE_PROGRAMS: ReadonlyMap<string, "tar" | "unzip" | "7z"> = new Map([
-  ["tar", "tar"], ["bsdtar", "tar"], ["gtar", "tar"], ["gnutar", "tar"],
+type ArchiveProgram = "tar" | "unzip" | "7z" | "cpio" | "pax";
+
+// libarchive installs bsdtar, bsdcpio and bsdunzip (macOS ships /usr/bin/bsdtar, and its cpio is bsdcpio); GNU tar
+// installs as gtar or gnutar beside another tar; Schily star shares tar's -x, -f and -C; p7zip installs 7z, 7za and
+// 7zr, and 7-Zip's own Linux and macOS build installs 7zz; pax is POSIX (/bin/pax on macOS).
+const ARCHIVE_PROGRAMS: ReadonlyMap<string, ArchiveProgram> = new Map([
+  ["tar", "tar"], ["bsdtar", "tar"], ["gtar", "tar"], ["gnutar", "tar"], ["star", "tar"],
   ["unzip", "unzip"], ["bsdunzip", "unzip"],
   ["7z", "7z"], ["7za", "7z"], ["7zr", "7z"], ["7zz", "7z"],
+  ["cpio", "cpio"], ["bsdcpio", "cpio"],
+  ["pax", "pax"],
 ]);
 
+function commandName(head: string): string {
+  return stripCommandPath(head).replace(/\.exe$/iu, "").toLowerCase();
+}
+
 /** The archive program a command head runs, whatever its directory, `.exe` suffix or letter case. */
-export function archiveProgram(head: string): "tar" | "unzip" | "7z" | undefined {
-  return ARCHIVE_PROGRAMS.get(stripCommandPath(head).replace(/\.exe$/iu, "").toLowerCase());
+export function archiveProgram(head: string): ArchiveProgram | undefined {
+  return ARCHIVE_PROGRAMS.get(commandName(head));
+}
+
+// Multi-call binaries run their first operand as the applet of that name.
+const MULTI_CALL_BINARIES: ReadonlySet<string> = new Set(["busybox", "toybox"]);
+
+// sudo(8), doas(1), su(1), pkexec(1) and systemd's run0(1) run their operand as another account, which may write where
+// this account cannot; the bash validator refuses sudo, su and doas, but no grammar here proves what the operand writes.
+const PRIVILEGE_ESCALATION_COMMANDS: ReadonlySet<string> = new Set(["sudo", "doas", "su", "pkexec", "run0"]);
+
+/** A long option spelled as any prefix, of at least `minimum` characters, of one of the given names. */
+function abbreviatesLongOption(option: string, names: readonly string[], minimum = 4): boolean {
+  const [name = ""] = option.split("=", 1);
+  return name.startsWith("--") && name.length >= minimum && names.some((candidate) => candidate.startsWith(name));
 }
 
 // Long options GNU tar and bsdtar accept by any unambiguous prefix that keep or rewrite member paths on extraction.
@@ -1461,22 +1485,33 @@ const TAR_MEMBER_PATH_OPTIONS = ["--absolute-names", "--absolute-paths", "--tran
  * Whether an extraction lets the archive's own member names choose where files land: tar `-P`/`--absolute-names`
  * (bsdtar `--absolute-paths`), `--transform`/`--xform` and bsdtar `-s`; unzip `-:`; 7-Zip `-spf`/`-spf2`.
  */
-function archiveMembersChooseTargets(program: "tar" | "unzip" | "7z", argv: readonly string[]): boolean {
+function archiveMembersChooseTargets(program: ArchiveProgram, argv: readonly string[], multiCall: boolean): boolean {
   const separator = argv.indexOf("--");
   const options = argv.slice(1, separator < 0 ? undefined : separator);
   if (program === "tar") {
+    // star keeps leading slashes with -/, keeps /../ names with -.., and -copy writes into its last operand.
+    if (options.some((option) => /^--?(?:\/|\.\.|copy)$/u.test(option))) return true;
     if (parseTarListing(argv) || tarCreatesArchive(argv)) return false;
     return options.some((option, index) => {
-      if (option.startsWith("--")) {
-        const [name = ""] = option.split("=", 1);
-        return name.length >= 4 && TAR_MEMBER_PATH_OPTIONS.some((candidate) => candidate.startsWith(name));
-      }
+      if (option.startsWith("--")) return abbreviatesLongOption(option, TAR_MEMBER_PATH_OPTIONS);
       // A short cluster, or the dashless first word, ends where a path-valued option takes the rest of the word.
       const cluster = option.startsWith("-") ? option.slice(1) : index === 0 && /^[A-Za-z]+$/u.test(option) ? option : "";
       return /^[^fCTX]*[Ps]/u.test(cluster);
     });
   }
   if (program === "unzip") return options.some((option) => /^-[^d]*:/u.test(option));
+  // pax -r (read, or -rw copy) creates every member under the name it carries, absolute or with `..`.
+  if (program === "pax") return options.some((option) => /^-[^-bfopsxBGTU]*r/u.test(option));
+  if (program === "cpio") {
+    const copyIn = options.some((option) => /^-[^-CDEFHIMORW]*i/u.test(option) || abbreviatesLongOption(option, ["--extract"]));
+    const copyPass = options.some((option) => /^-[^-CDEFHIMORW]*p/u.test(option) || abbreviatesLongOption(option, ["--pass-through"]));
+    if (!copyIn && !copyPass) return false;
+    if (options.some((option) => abbreviatesLongOption(option, ["--insecure"]))) return true;
+    // bsdcpio refuses absolute and `..` names unless --insecure. GNU cpio keeps both in copy-in unless
+    // --no-absolute-filenames, and the flag covers copy-in only; busybox cpio has no such option.
+    if (!multiCall && commandName(argv[0] ?? "") === "bsdcpio") return false;
+    return multiCall || copyPass || !options.some((option) => abbreviatesLongOption(option, ["--no-absolute-filenames"], 6));
+  }
   const command = options.find((option) => !option.startsWith("-"))?.toLowerCase();
   return (command === undefined || command === "x" || command === "e") && options.some((option) => /^-spf/iu.test(option));
 }
@@ -1520,7 +1555,7 @@ function isUnknownWriteTarget(verb: string, index: number, argv: readonly (strin
     const separator = argv.indexOf("--");
     return separator < 0 || index < separator;
   }
-  if (archive === "unzip" || archive === "7z") {
+  if (archive === "unzip" || archive === "7z" || archive === "cpio" || archive === "pax") {
     const separator = argv.indexOf("--");
     return previous === "-d" || raw.startsWith("-o") || separator < 0 || index < separator;
   }
@@ -2018,6 +2053,9 @@ function findShellPathPolicyViolationInDecision(
           && event.original.words.every((word) => staticShellWord(word) !== undefined)
           && event.effective.wrappers.length === 0 && !event.fromPipe && event.activeFunctions.length === 0 && event.definedFunctions.length === 0;
       }
+      if (evidence && PRIVILEGE_ESCALATION_COMMANDS.has(commandName(verb))) {
+        onUnknownWrite?.("A privilege-escalation wrapper runs its command as another account, whose write targets are unproven.");
+      }
       let implicitGitCommand: string | undefined;
       if (evidence && verb.toLowerCase().replace(/\.exe$/u, "") === "git") {
         const unknownTarget = inspectImplicitGitWriteTargets(argv, projectedCwd, projectedEnvironment, checkPath, (command) => { implicitGitCommand = command; }, { inspectHostFiles: facts.guestPosixPaths !== true });
@@ -2192,6 +2230,8 @@ function operandPaths(value: string, option: boolean, verb: string): string[] {
     return [];
   }
   if (value === "-" && ["cat", "sed", "awk", "head", "tail", "sort", "diff", "tee"].includes(verb)) return [];
+  // star spells its output directory C=dir.
+  if (/^C=/u.test(value) && archiveProgram(verb) === "tar") return [value.slice(2)];
   let paths = [value];
   if (option && value.startsWith("-") && value.length > 1) {
     const equals = value.indexOf("=");

@@ -649,6 +649,13 @@ describe("shell-path-policy", () => {
     });
   });
 
+  // star(1) spells its output directory `C=dir` as well as `-C dir`.
+  it.each(["star -x -f a.tar C=../x", "star -x -f a.tar C=/etc"])("checks star's C= output directory: %s", (command) => {
+    withRoot((root) => {
+      expect(validateShellCommandPathPolicy(command, root, root, [])).toContain("Sandbox:");
+    });
+  });
+
   it("applies the optional read fence to the archive file itself", withPolicyRoot((root) => {
     // tar interprets drive colons as remote hosts; use a relative Windows archive path.
     const archive = process.platform === "win32" ? "../outside.tar" : join(realpathSync(tmpdir()), "outside.tar");

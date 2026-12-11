@@ -363,6 +363,7 @@ const ARCHIVE_PARENT_TARGETS = [
   "tar -xfa.tar -C../x", "tar -C ../x -xf a.tar", "tar -xf a.tar --one-top-level=../x",
   "unzip a.zip -d../x", "unzip -d ../x a.zip", String.raw`unzip a.zip -d..\x`,
   "bsdtar -xf a.tar -C../x", "gtar -xf a.tar --directory=../x", "gnutar -xf a.tar --one-top-level=../x", "bsdunzip a.zip -d../x",
+  "star -x -f a.tar C=../x", "cpio -i --no-absolute-filenames -D ../x -F a.cpio", "pax -w -f ../x src",
 ];
 it.each(ARCHIVE_PARENT_TARGETS)("binds the archive program's output directory as an outside write in %s", (command) => {
   const result = inspectPowerShellPermissionPaths(command, project);
@@ -372,10 +373,13 @@ it.each(ARCHIVE_PARENT_TARGETS)("binds the archive program's output directory as
 // Options that let archive members choose where they land, and a target known only at run time, leave the write unknown.
 it.each(["tar -xPf a.tar", "tar xPf a.tar", "tar -xf a.tar --absolute-names", "tar -xf a.tar --xform=s,a,b,", "tar -xf a.tar -s ,a,b,",
   "unzip -: a.zip", "7z x a.7z -spf", "7z x a.7z -spf2", "7z x a.7z -o$d",
-  "bsdtar -xPf a.tar", "bsdtar -xf a.tar --absolute-paths", "bsdtar -xf a.tar -s ,^,../,", "gtar -xf a.tar --transform=s,^,../,", "gnutar -xPf a.tar"])("leaves the archive write target unknown in %s", (command) => {
+  "bsdtar -xPf a.tar", "bsdtar -xf a.tar --absolute-paths", "bsdtar -xf a.tar -s ,^,../,", "gtar -xf a.tar --transform=s,^,../,", "gnutar -xPf a.tar",
+  "pax -rf a.tar", "cpio -i -F a.cpio", "cpio -pdm out", "busybox cpio -i -F a.cpio", "busybox tar -xPf a.tar", "star -x -/ -f a.tar",
+  "sudo tar -xf a.tar", "pkexec cp a b"])("leaves the archive write target unknown in %s", (command) => {
   expect(inspectPowerShellPermissionPaths(command, project).unknownProtectedWrite).toBeDefined();
 });
 
-it.each(["tar -xpf a.tar", "tar -xf a.tar -C out", "tar -tvf a.tar", "tar -cPf out.tar src", "7z a out.7z -spf src", "unzip -o a.zip"])("keeps a known archive target in %s", (command) => {
+it.each(["tar -xpf a.tar", "tar -xf a.tar -C out", "tar -tvf a.tar", "tar -cPf out.tar src", "7z a out.7z -spf src", "unzip -o a.zip",
+  "cpio -i --no-absolute-filenames -F a.cpio", "bsdcpio -i -F a.cpio", "star -x -f a.tar", "pax -f a.tar", "busybox tar -xf a.tar"])("keeps a known archive target in %s", (command) => {
   expect(inspectPowerShellPermissionPaths(command, project).unknownProtectedWrite).toBeUndefined();
 });
