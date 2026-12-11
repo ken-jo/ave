@@ -3,6 +3,7 @@
 import { sealTargetObservation } from "../permissions/target-seal.js";
 import { resolvePathForPolicy } from "../permissions/sensitive-paths.js";
 import { captureShellWorkingDirectoryIdentity } from "../permissions/shell-working-directory-identity.js";
+import { lstatSync, mkdirSync, realpathSync, type Stats } from "node:fs";
 import { win32 as winPath } from "node:path";
 import { withLocalityDecision } from "../shared/local-path-io.js";
 import { windowsSystemRoot } from "../shared/windows-system-path.js";
@@ -134,6 +135,41 @@ function matchesRankedPath({ path, obligation }: MxcRankedPath, facts: WindowsPa
     });
 }
 
+/**
+ * The container backend cannot deny a missing name beneath the invocation's private HOME, whose DACL is
+ * user-only. Each missing deny target there is created first as an empty directory, so the same deny lands on
+ * an existing path. Nothing outside the HOME is created; a link or a non-directory on the way refuses the launch.
+ */
+export function materializeHomeDenyTargets(home: string, denies: readonly string[]): string[] {
+  const root = realpathSync.native(home);
+  const lstat = (path: string): Stats | undefined => {
+    try { return lstatSync(path); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined; throw error; }
+  };
+  const refuse = (): never => { throw new Error("Container HOME deny target is not a plain directory inside the HOME"); };
+  const created: string[] = [];
+  for (const deny of denies) {
+    if (/[*?[\]]/u.test(deny)) continue;
+    const relative = winPath.relative(root, winPath.normalize(deny));
+    if (relative === "" || relative.startsWith("..") || winPath.isAbsolute(relative)) continue;
+    const parts = relative.split("\\").filter(Boolean);
+    let current = root;
+    for (const [index, part] of parts.entries()) {
+      current = winPath.join(current, part);
+      let stats = lstat(current);
+      if (stats === undefined) {
+        mkdirSync(current);
+        created.push(current);
+        stats = lstatSync(current);
+        if (!stats.isDirectory()) refuse();
+      }
+      if (stats.isSymbolicLink() || windowsPathKey(realpathSync.native(current)) !== windowsPathKey(current)) refuse();
+      if (index < parts.length - 1 && !stats.isDirectory()) refuse();
+    }
+  }
+  return created;
+}
+
 /** Margin MXC's own timeout keeps behind the host's lifetime watch. */
 const MXC_TIMEOUT_MARGIN_MS = 30_000;
 
@@ -181,6 +217,11 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
     const held = heldIssuedContainerHome(issuedHome);
     return insideOwnWindowsSandboxHome(issuedHome.home, issuedHome.home) ? held : undefined;
   };
+  const heldHome = ownHome();
+  if (heldHome !== undefined) {
+    const { denyWrite, independentWriteDenies = [], requiredWriteDenies = [], denyRead } = input.filesystem;
+    materializeHomeDenyTargets(heldHome, [...denyWrite, ...independentWriteDenies, ...requiredWriteDenies, ...denyRead]);
+  }
   // A grant would carve the Ave home deny open, so inside that home only a re-allowed child is granted.
   const { observation: { grants }, seal } = sealTargetObservation(() => {
     assertRuntimeRoot();
