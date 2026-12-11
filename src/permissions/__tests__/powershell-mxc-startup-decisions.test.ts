@@ -5,7 +5,7 @@ import { saveApprovalCardRule } from "../approval-rule-save.js";
 import { buildPermissionEvaluationContext } from "../evaluation-context.js";
 import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { isPowerShellStartupPinned } from "../../shared/powershell-startup-policy.js";
@@ -252,10 +252,12 @@ describe("in-project PowerShell pwd and echo (owner decision 2026-12-07)", () =>
 describe("repository creation on the contained route", () => {
   beforeEach(() => setProcessPlatform("win32"));
   const HOST_PLAN = buildHostShellExecutionPlan({ platform: "win32", requestedSandbox: true, executionMode: "host", shellSubstrate: "mxc", activeCapability: CAPABILITY });
+  // The destination resolves on the host path module, so the parent step is spelled with the host separator.
+  const up = `..${sep}`;
   const cases = [
     ["git init", () => `Creates a git repository (.git) at ${project}`],
     ["git clone https://example.test/repository.git target", () => `Clones https://example.test/repository.git into ${join(project, "target")} (creates its .git)`],
-    ["git clone https://example.test/repository.git ..\\outside", () => `Clones https://example.test/repository.git into ${join(root, "outside")} (creates its .git)`],
+    [`git clone https://example.test/repository.git ${up}outside`, () => `Clones https://example.test/repository.git into ${join(root, "outside")} (creates its .git)`],
   ] as const;
 
   function decide(command: string, plan: HostShellExecutionPlan, extra: Record<string, unknown> = {}) {
@@ -300,11 +302,11 @@ describe("repository creation on the contained route", () => {
   });
 
   it.each([
-    ["git clone --orig o https://example.test/repository.git ..\\x", "x"],
-    ["git clone --dep 1 https://example.test/repository.git ..\\x", "x"],
-    ["git clone -nb main https://example.test/repository.git ..\\x", "x"],
-    ["git clone -nbmain https://example.test/repository.git ..\\x", "x"],
-    ["git clone --branch=main https://example.test/repository.git ..\\x", "x"],
+    [`git clone --orig o https://example.test/repository.git ${up}x`, "x"],
+    [`git clone --dep 1 https://example.test/repository.git ${up}x`, "x"],
+    [`git clone -nb main https://example.test/repository.git ${up}x`, "x"],
+    [`git clone -nbmain https://example.test/repository.git ${up}x`, "x"],
+    [`git clone --branch=main https://example.test/repository.git ${up}x`, "x"],
   ])("names the destination of %s after option prefixes and bundles", (command, name) => {
     const result = decide(command, HOST_PLAN);
     expect(result.reason).toBe(`Clones https://example.test/repository.git into ${join(root, name)} (creates its .git)`);
@@ -312,7 +314,7 @@ describe("repository creation on the contained route", () => {
   });
 
   it("checks the control directory of git init --sep", () => {
-    const result = decide("git init --sep ..\\g sub", HOST_PLAN);
+    const result = decide(`git init --sep ${up}g sub`, HOST_PLAN);
     expect(result.reason).toBe(`Creates a git repository (.git) at ${join(project, "sub")}`);
     expect(result.pipelineRequest?.paths?.map(path => path.lexical)).toContain(join(root, "g", "hooks"));
   });
