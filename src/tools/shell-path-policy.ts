@@ -1976,8 +1976,15 @@ function findShellPathPolicyViolationInDecision(
         if (sensitive) throw new PathPolicyError({ kind: "sensitive-path", reason: `Sensitive path: command operand ${label} matches ${sensitive}`, candidate: label, path: candidate });
       }
     }
-    // Drive-relative targets depend on a per-drive cwd that was not captured.
-    if (process.platform === "win32" && /^[A-Za-z]:(?![\\/])/.test(path)) decline("drive-relative command operand is unresolved");
+    // Drive-relative targets depend on a per-drive cwd that was not captured, so a write there is unresolved.
+    if (process.platform === "win32" && /^[A-Za-z]:(?![\\/])/.test(path)) {
+      if (effect === "write") onUnknownWrite?.("The drive-relative write target depends on that drive's unresolved working directory.");
+      if (evidence) {
+        unresolvedEvidence ??= { kind: "dynamic-path", reason: "Shell path policy: drive-relative command operand is unresolved", candidate: label };
+        return;
+      }
+      decline("drive-relative command operand is unresolved");
+    }
     if (!isAbsolute(path) && cwd === null) {
       if (effect === "write") onUnknownWrite?.("The write target's working directory is unresolved.");
       if (evidence) {

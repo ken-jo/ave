@@ -168,6 +168,18 @@ describe("PowerShell archive program options on POSIX host routes", () => {
 // both host routes (Default showed the ordinary shell card); `7z e a.7z -o"../x"` already asked.
 const HOST_ROUTES = (command: string, dialect: "powershell" | "bash" = "powershell") =>
   ([false, "explicit-host"] as const).flatMap(route => (["strict", "allow"] as const).map(mode => classify(command, "darwin", mode, route, dialect)));
+// A drive-relative target (`C:x`) names the per-drive working directory, which the host never captured. Bash strips the
+// backslashes of an unquoted `C:\x\out`, which lands on the same spelling. main ran these with no card in Allow.
+const WIN_HOST = (command: string) => (["strict", "allow"] as const).map(mode => classify(command, "win32", mode, false, "bash"));
+describe("Drive-relative write targets on the Windows host route", () => {
+  it.each(["touch C:xout", "cp a C:xout", "tar -xf bar.tar -CC:xout", "tar -xf bar.tar -C C:xout", String.raw`tar -xfbar.tar -CC:\x\out`])("%s", command => {
+    expect(WIN_HOST(command)).toEqual([PROTECTED, PROTECTED]);
+  });
+  it("keeps an ordinary project write ordinary", () => {
+    expect(WIN_HOST("touch notes.txt")).toEqual(["ask/shell-approval/-/ask", "allow/allow-mode/-/allow"]);
+  });
+});
+
 describe("PowerShell archive output directories on POSIX host routes", () => {
   it.each([
     "7z x a.7z -o../x", String.raw`7z x a.7z -o..\x`, "7zr x a.7z -o../x", "tar -x -f a.tar --directory=../x", "tar.exe -x -f a.tar --directory=../x",
