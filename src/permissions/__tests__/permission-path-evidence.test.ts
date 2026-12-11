@@ -274,6 +274,16 @@ describe("permission path facts", () => {
     expect(written.map((path) => path.lexical.replaceAll("\\", "/"))).toEqual([`${project.replaceAll("\\", "/")}/hooks/pre-commit`]);
   });
 
+  it.each([
+    "-InformationVariable v", "-iv v", "-InformationAction Continue", "-infa 0", "-OutVariable o", "-ov o", "-ErrorAction Stop", "-ea 0",
+    "-ErrorVariable e", "-ev e", "-WarningAction Ignore", "-wa 0", "-WarningVariable w", "-wv w", "-OutBuffer 2", "-ob 2",
+    "-PipelineVariable p", "-pv p", "-Verbose", "-vb", "-Debug", "-db", "-Verbose:$false",
+  ])("binds New-Item's parent past the common parameter %s", (common) => {
+    const written = (command: string) => inspectPowerShellPermissionPaths(command, project).paths.filter((path) => path.effect === "write").map((path) => path.lexical);
+    expect(written(`New-Item -Name .git ${common} sub`)).toEqual(written("New-Item -Name .git sub"));
+    expect(written("New-Item -Name .git sub").map((path) => path.replaceAll("\\", "/"))).toContain(`${project.replaceAll("\\", "/")}/sub/.git`);
+  });
+
   it.each(["-ErrorAction SilentlyContinue", "-ea 0", "-OutVariable o"])("keeps New-Item's bare -Name when %s may take the parent's place", (extra) => {
     const written = inspectPowerShellPermissionPaths(`New-Item -Name '../outside' ${extra}`, project).paths.filter((path) => path.effect === "write");
     expect(written.some((path) => path.projectEscape)).toBe(true);

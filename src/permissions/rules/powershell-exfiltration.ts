@@ -821,6 +821,17 @@ function permissionArgumentBinding(token: PsToken | undefined, environment: Read
   return { value: value + tail, dynamic };
 }
 
+// Every cmdlet's common parameters; a value they take is never a path operand.
+const COMMON_PARAMETERS: readonly { name: string; switch: boolean }[] = [
+  "erroraction", "errorvariable", "warningaction", "warningvariable", "informationaction", "informationvariable",
+  "outvariable", "outbuffer", "pipelinevariable", "progressaction",
+].map((name) => ({ name, switch: false })).concat([{ name: "verbose", switch: true }, { name: "debug", switch: true }]);
+const COMMON_PARAMETER_ALIASES = new Map([
+  ["ea", "erroraction"], ["ev", "errorvariable"], ["wa", "warningaction"], ["wv", "warningvariable"], ["infa", "informationaction"],
+  ["iv", "informationvariable"], ["ov", "outvariable"], ["ob", "outbuffer"], ["pv", "pipelinevariable"], ["proga", "progressaction"],
+  ["vb", "verbose"], ["db", "debug"],
+]);
+
 function filesystemArgumentBindings(stage: StaticStage, environment: Readonly<Record<string, string | undefined>>): {
   named: Map<string, FilesystemArgumentBinding[]>;
   positional: FilesystemArgumentBinding[];
@@ -829,10 +840,12 @@ function filesystemArgumentBindings(stage: StaticStage, environment: Readonly<Re
   splat: boolean;
 } {
   const policy = stage.name === undefined ? undefined : POWERSHELL_COMMAND_POLICIES[stage.name];
-  const parameters = (policy?.parameters ?? []).map((specification) => ({
+  const declared = (policy?.parameters ?? []).map((specification) => ({
     name: specification.replace(/[?*]$/, "").toLowerCase(),
     switch: specification.endsWith("?"),
   }));
+  const parameters = policy === undefined ? declared
+    : [...declared, ...COMMON_PARAMETERS.filter((common) => !declared.some((parameter) => parameter.name === common.name))];
   const named = new Map<string, FilesystemArgumentBinding[]>();
   const positional: FilesystemArgumentBinding[] = [];
   let unproven = false, ambiguous = false, splat = false;
@@ -848,7 +861,8 @@ function filesystemArgumentBindings(stage: StaticStage, environment: Readonly<Re
       continue;
     }
     const spelling = option.slice(1).split(":", 1)[0]!;
-    const exact = parameters.find((parameter) => parameter.name === spelling);
+    const alias = policy === undefined ? undefined : COMMON_PARAMETER_ALIASES.get(spelling);
+    const exact = parameters.find((parameter) => parameter.name === (alias ?? spelling));
     const aliasesRecurse = stage.name === "get-childitem" && spelling === "s";
     const matches = exact ? [exact] : aliasesRecurse ? parameters.filter((parameter) => parameter.name === "recurse")
       : parameters.filter((parameter) => parameter.name.startsWith(spelling));
