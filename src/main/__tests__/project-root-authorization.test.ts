@@ -54,7 +54,8 @@ vi.mock("../../permissions/directory-identity.js", async (importActual) => {
   };
 });
 
-import { writePermissionSettings } from "../../permissions/permission-settings-store.js";
+import { readPermissionSettings, writePermissionSettings } from "../../permissions/permission-settings-store.js";
+import { sanitizeRuntimeAllowedDirectories } from "../../permissions/allowed-directories.js";
 import {
   defaultWorkspaceProject,
   isAuthorizedWorkspaceProjectRoot,
@@ -180,20 +181,24 @@ describe("project root authorization", () => {
 
 describe("project root authorization of a same-folder spelling", () => {
   // Build the alias by string: realpathSync would hand back the on-disk case and make the test vacuous.
-  async function authorizeTeamRepo(): Promise<{ stored: string; alias: string }> {
+  // `held` is the spelling the settings store keeps for the root (on Windows a lower-case drive and forward slashes), which is
+  // what resolution must hand back; `stored` is the native spelling written to settings.
+  async function authorizeTeamRepo(): Promise<{ stored: string; held: string; alias: string }> {
     mkdirSync(join(root, "team", "repo"), { recursive: true });
     const stored = join(realpathSync(root), "team", "repo");
     await writePermissionSettings({ additionalDirectories: [stored] });
-    return { stored, alias: join(realpathSync(root), "Team", "repo") };
+    const held = sanitizeRuntimeAllowedDirectories(readPermissionSettings().permissions.additionalDirectories);
+    expect(held).toHaveLength(1);
+    return { stored, held: held[0], alias: join(realpathSync(root), "Team", "repo") };
   }
 
   it.runIf(caseFolding && process.platform !== "win32")("accepts a case variant of an authorized root on a case-folding volume and keeps the stored spelling", async () => {
-    const { stored, alias } = await authorizeTeamRepo();
+    const { stored, held, alias } = await authorizeTeamRepo();
     expect(projectRootEquals(stored, alias)).toBe(false);
     expect(isAuthorizedWorkspaceProjectRoot(alias)).toBe(true);
     expect(resolveAuthorizedWorkspaceProject(alias)).toEqual({
       authorized: true,
-      project: { projectRoot: stored, projectName: "repo" },
+      project: { projectRoot: held, projectName: "repo" },
     });
     expect(sessionBoundProjectRootMatches(stored, alias)).toBe(true);
   });
@@ -219,23 +224,23 @@ describe("project root authorization of a same-folder spelling", () => {
 
   // A deleted folder has no identity, so these matches can only come from the string comparison.
   it("keeps the equal-string fast path without needing the folder", async () => {
-    const { stored } = await authorizeTeamRepo();
+    const { stored, held } = await authorizeTeamRepo();
     rmSync(stored, { recursive: true });
     expect(isAuthorizedWorkspaceProjectRoot(`${stored}/`)).toBe(true);
     expect(resolveAuthorizedWorkspaceProject(`${stored}/`)).toEqual({
       authorized: true,
-      project: { projectRoot: stored, projectName: "repo" },
+      project: { projectRoot: held, projectName: "repo" },
     });
     expect(sessionBoundProjectRootMatches(stored, `${stored}/`)).toBe(true);
   });
 
   it.skipIf(!canCreateSymlinks() || process.platform === "win32")("accepts a symlink that resolves to an authorized root as that root", async () => {
-    const { stored } = await authorizeTeamRepo();
+    const { stored, held } = await authorizeTeamRepo();
     const link = join(realpathSync(root), "repo-link");
     symlinkSync(stored, link);
     expect(resolveAuthorizedWorkspaceProject(link)).toEqual({
       authorized: true,
-      project: { projectRoot: stored, projectName: "repo" },
+      project: { projectRoot: held, projectName: "repo" },
     });
   });
 
