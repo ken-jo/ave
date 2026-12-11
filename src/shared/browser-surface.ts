@@ -1,5 +1,6 @@
 /** Main owns tab authority; renderer-issued ids are unique per window and omit UI placement. */
 import { hasOnlyKeys, isRecord } from "./is-record.js";
+import { isValidSessionId } from "./session-id.js";
 import type { BrowserNativeSurfaceChanged, BrowserNativeSurfaceRequest, BrowserNativeSurfaceResult } from "./browser-native-surface.js";
 
 type WorkspaceSurfaceKind = "browser" | "terminal";
@@ -216,10 +217,11 @@ export interface BrowserTabsApi {
 
 export function parseBrowserSessionActor(value: unknown): BrowserSessionActor | null {
   if (!isRecord(value) || !hasOnlyKeys(value, ["sessionId", "directParentSessionId"])) return null;
-  if (typeof value.sessionId !== "string" || value.sessionId.length === 0) return null;
+  // Session ids in the minted grammar, as every consumer of an actor (the sidebar query in main among them) requires: an
+  // actor that names no session is refused here, at the producer, not later as a whole query.
+  if (!isValidSessionId(value.sessionId)) return null;
   if (value.directParentSessionId !== undefined
-    && (typeof value.directParentSessionId !== "string" || value.directParentSessionId.length === 0
-      || value.directParentSessionId === value.sessionId)) return null;
+    && (!isValidSessionId(value.directParentSessionId) || value.directParentSessionId === value.sessionId)) return null;
   return { sessionId: value.sessionId, ...(value.directParentSessionId === undefined ? {} : { directParentSessionId: value.directParentSessionId }) };
 }
 

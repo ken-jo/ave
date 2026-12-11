@@ -34,7 +34,7 @@ function refused(mutate: (raw: Record<string, any>) => void): string {
 describe("parseMainLayout", () => {
   it("round-trips creator and pane-chat facts without storing live control", () => {
     const saved = layout();
-    saved.sideTabs.main![0]!.binding = { owner: { sessionId: "creator", directParentSessionId: "parent" }, paneSessionId: "pane-chat" };
+    saved.sideTabs.main![0]!.binding = { owner: { sessionId: "c0000000-0000-4000-8000-000000000001", directParentSessionId: "c0000000-0000-4000-8000-000000000002" }, paneSessionId: "pane-chat" };
     saved.surfaces["group-3"]!.binding = { paneSessionId: "terminal-chat" };
     expect(parseMainLayout(saved)).toEqual({ ok: true, layout: saved });
     expect(refused((raw) => { raw.sideTabs.main[0].binding = { owner: { sessionId: "x", directParentSessionId: "x" } }; })).toMatch(/binding.owner is invalid/);

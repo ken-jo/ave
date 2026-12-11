@@ -55,9 +55,10 @@ class FakeGuest implements BrowserGuest {
   }
 }
 
-const HOST_SESSION = "conversation";
-const CHILD_SESSION = "child";
-const OTHER_WINDOW_SESSION = "other-window";
+const HOST_SESSION = "c1000000-0000-4000-8000-000000000001";
+const CHILD_SESSION = "c1000000-0000-4000-8000-000000000002";
+const SECOND_CHILD_SESSION = "c1000000-0000-4000-8000-000000000006";
+const OTHER_WINDOW_SESSION = "c1000000-0000-4000-8000-000000000003";
 
 function fakeActions() {
   const calls: Array<{ action: string; tab: string; args: unknown[] }> = [];
@@ -190,7 +191,7 @@ describe("browser tools", () => {
     page.actions.prepare = async (target) => options.onPrepare?.(target);
     const browserTools = createBrowserTools<FakeGuest>({
       windowIdForHostedSession: (sessionId) => sessionId === HOST_SESSION ? 1 : sessionId === OTHER_WINDOW_SESSION ? 2 : null,
-      liveOriginSessionId: (sessionId) => sessionId === CHILD_SESSION || sessionId === "child-b" ? HOST_SESSION : undefined,
+      liveOriginSessionId: (sessionId) => sessionId === CHILD_SESSION || sessionId === SECOND_CHILD_SESSION ? HOST_SESSION : undefined,
       tabs,
       pickUploadFiles: async () => null,
       opensAgentTabs: () => options.noTabOpener !== true,
@@ -654,7 +655,7 @@ describe("browser tools", () => {
       if (target.signal.aborted) throw new Error("browser document changed");
       return navigate(target, url, origin);
     };
-    const children = [CHILD_SESSION, "child-b"];
+    const children = [CHILD_SESSION, SECOND_CHILD_SESSION];
     const actions = children.map(sessionId => runWithAgentObservationTurn({ sessionId, turnId: "open-pages" }, () =>
       h.run(BROWSER_TOOL.tabNew, { url: `https://a.example/${sessionId}` }, sessionId)));
     await vi.waitFor(() => expect(h.ops.filter(op => op.op === "new")).toHaveLength(2));
@@ -1763,7 +1764,7 @@ describe("browser tools", () => {
     const agent = await agentTab("https://a.example/");
     expect(browserHeader((await run(BROWSER_TOOL.tabs, { scope: "conversation" })).output).tabs).toEqual(expect.arrayContaining([expect.objectContaining({ tabId: agent.handle })]));
     const record = tabs.liveTab(agent.handle)!;
-    record.owner = { sessionId: "unrelated" };
+    record.owner = { sessionId: "c1000000-0000-4000-8000-000000000004" };
     const result = await run(BROWSER_TOOL.hover, { tabId: agent.handle, ref: "e1" });
     expect(result.isError).toBe(true);
     expect(browserHeader((await run(BROWSER_TOOL.tabs, { scope: "conversation" })).output).tabs).toEqual([]);

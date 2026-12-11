@@ -14,16 +14,16 @@ import { browserTabRegistry, type BrowserGuest, type BrowserTabRecord } from "..
 
 const state = vi.hoisted(() => ({ defaultSession: {}, holder: null as unknown, registered: true, childLive: true }));
 vi.mock("electron", () => ({ session: { defaultSession: state.defaultSession } }));
-vi.mock("../app-state.js", () => ({ findSessionMainWindowContents: (id: string) => id === "browser-session" ? state.holder : null }));
+vi.mock("../app-state.js", () => ({ findSessionMainWindowContents: (id: string) => id === "c3000000-0000-4000-8000-000000000001" ? state.holder : null }));
 import { BrowserObservationRuntime } from "../browser-observation.js";
 
-const identity = { sessionId: "browser-session", turnId: "turn", toolUseId: "tool" };
+const identity = { sessionId: "c3000000-0000-4000-8000-000000000001", turnId: "turn", toolUseId: "tool" };
 const frame = { url: "file:///app/index.html", detached: false, isDestroyed: () => false };
 const sender = Object.assign(new EventEmitter(), { id: 1, mainFrame: frame, isDestroyed: () => false,
   getType: () => "window", session: state.defaultSession, send: vi.fn() });
 const event = { sender, senderFrame: frame } as unknown as IpcMainInvokeEvent;
 const deps = { getAppWindows: () => state.registered ? [{ id: 1, isDestroyed: () => false, webContents: sender }] : [], getMainWindow: () => null,
-  getSubAgentRunner: () => ({ liveOriginSessionId: (id: string) => state.childLive && id === "browser-child" ? identity.sessionId : undefined }) } as never;
+  getSubAgentRunner: () => ({ liveOriginSessionId: (id: string) => state.childLive && id === "c3000000-0000-4000-8000-000000000002" ? identity.sessionId : undefined }) } as never;
 let runtime: BrowserObservationRuntime;
 let daemon: ObservationDaemon;
 let tab: BrowserTabRecord<BrowserGuest>;
@@ -60,7 +60,7 @@ afterEach(async () => {
 
 describe("browser observation desktop boundary", () => {
   it.each(["main", "child"].flatMap((kind) => ["completed", "interrupted", "errored"].flatMap((outcome) => ["live", "released", "unobserved"].map((presentation) => [kind, outcome, presentation] as const))))("retires a %s session's control when its turn is %s with %s presentation", async (kind, outcome, presentation) => {
-    const actor = kind === "main" ? { sessionId: identity.sessionId } : { sessionId: "browser-child", directParentSessionId: identity.sessionId };
+    const actor = kind === "main" ? { sessionId: identity.sessionId } : { sessionId: "c3000000-0000-4000-8000-000000000002", directParentSessionId: identity.sessionId };
     const turnIdentity = { ...identity, sessionId: actor.sessionId };
     runtime.dispose();
     daemon.dispose();
@@ -268,12 +268,12 @@ describe("browser observation desktop boundary", () => {
     await flush(); expect(events()).toEqual([]); expect(item.listenerCount("done")).toBe(0);
   });
   it("retains actual child attribution while deriving its owning parent window from live host state", async () => {
-    tab.owner = { sessionId: "browser-child", directParentSessionId: identity.sessionId };
+    tab.owner = { sessionId: "c3000000-0000-4000-8000-000000000002", directParentSessionId: identity.sessionId };
     tab.lease = { ...tab.lease!, actor: tab.owner };
-    await admitted(() => observeAgentBrowserCommand(tab, "click", async () => 1), "browser-child");
+    await admitted(() => observeAgentBrowserCommand(tab, "click", async () => 1), "c3000000-0000-4000-8000-000000000002");
     await flush();
-    expect(events()[0]).toMatchObject({ sessionId: "browser-child", target: { hostSessionId: identity.sessionId }, after: { tabId: "tab-1" } });
-    expect(runtime.acknowledge(event, { action: "rendered", sessionId: "browser-child", targetId: events()[0].target.id, seq: 1 })).toEqual({ ok: true });
+    expect(events()[0]).toMatchObject({ sessionId: "c3000000-0000-4000-8000-000000000002", target: { hostSessionId: identity.sessionId }, after: { tabId: "tab-1" } });
+    expect(runtime.acknowledge(event, { action: "rendered", sessionId: "c3000000-0000-4000-8000-000000000002", targetId: events()[0].target.id, seq: 1 })).toEqual({ ok: true });
   });
   it("refuses unregistered windows and mismatched tab-window identities clearly", async () => {
     state.registered = false;
@@ -283,11 +283,11 @@ describe("browser observation desktop boundary", () => {
     expect(events()).toEqual([]);
   });
   it("keeps a child target and admitted download alive between commands in its active turn", async () => {
-    tab.owner = { sessionId: "browser-child", directParentSessionId: identity.sessionId };
+    tab.owner = { sessionId: "c3000000-0000-4000-8000-000000000002", directParentSessionId: identity.sessionId };
     tab.lease = { ...tab.lease!, actor: tab.owner };
     const item = download();
     await admitted(() => observeAgentBrowserCommand(tab, "click", async () => runtime.observeDownload(tab.guest as WebContents, item),
-      undefined, "https://example.test/file.zip"), "browser-child");
+      undefined, "https://example.test/file.zip"), "c3000000-0000-4000-8000-000000000002");
     await flush();
     const original = events()[0].target;
     state.childLive = false;
@@ -297,7 +297,7 @@ describe("browser observation desktop boundary", () => {
     item.emit("done", {}, "completed"); await flush();
     expect(events().at(-1)).toMatchObject({ target: original, after: { action: "download", download: { state: "completed" } } });
     state.childLive = true;
-    await admitted(() => observeAgentBrowserCommand(tab, "click", async () => 1), "browser-child");
+    await admitted(() => observeAgentBrowserCommand(tab, "click", async () => 1), "c3000000-0000-4000-8000-000000000002");
     await flush();
     expect(events().at(-1)!.target).toEqual(original);
   });

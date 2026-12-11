@@ -15,6 +15,7 @@ import type {
   PaneChatSurface,
   SessionTabBindingsState,
 } from "../../shared/browser-surface.js";
+import { parseBrowserSessionActor } from "../../shared/browser-surface.js";
 import { isSavedTerminalOrPage, savedPanelTabs, type MainLayoutSnapshot, type SavedMainSurface, type SavedSurface } from "../../shared/main-layout.js";
 import { createLogger } from "../../lib/logger.js";
 import type { BrowserTabOpener } from "../../shared/permissions-events.js";
@@ -1673,12 +1674,10 @@ export class BrowserTabRegistry<G extends BrowserGuest> {
   }
 }
 
+/** An actor names sessions in the minted grammar, as the state's parser (`parseBrowserSessionActor`) and main's sidebar query
+ * require: one that does not is refused where it enters, not later, when the state carrying it is read back whole. */
 function validateActor(actor: BrowserSessionActor): void {
-  if (!actor || typeof actor.sessionId !== "string" || actor.sessionId.length === 0
-    || (actor.directParentSessionId !== undefined && (typeof actor.directParentSessionId !== "string"
-      || actor.directParentSessionId.length === 0 || actor.directParentSessionId === actor.sessionId))) {
-    throw new Error("invalid browser session actor");
-  }
+  if (!actor || parseBrowserSessionActor({ ...actor }) === null) throw new Error("invalid browser session actor");
 }
 
 function copyActor(actor: BrowserSessionActor): BrowserSessionActor {

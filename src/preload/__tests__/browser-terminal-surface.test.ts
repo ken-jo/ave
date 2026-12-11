@@ -58,17 +58,19 @@ describe("private browser and terminal preload boundaries", () => {
   it("carries each tab's durable creator, and rejects a malformed or repeated one", async () => {
     const api = buildBrowserTabsApiSurface();
     const state = { revision: 4, nativeBrowserTabIds: [], bindings: [],
-      creators: [{ tabId: "browser:one", owner: { sessionId: "sub-1", directParentSessionId: "main-session" } }] };
+      creators: [{ tabId: "browser:one", owner: { sessionId: "sub-x1-c0000000-0000-4000-8000-000000000001", directParentSessionId: "c0000000-0000-4000-8000-000000000002" } }] };
     invoke.mockResolvedValueOnce(state)
       .mockResolvedValueOnce({ ...state, creators: [{ tabId: "browser:one", owner: {} }] })
+      // An actor that names no session in the minted grammar is refused here, at the boundary that reads it.
+      .mockResolvedValueOnce({ ...state, creators: [{ tabId: "browser:one", owner: { sessionId: "sub-1" } }] })
       .mockResolvedValueOnce({ ...state, creators: [...state.creators, ...state.creators] })
       .mockResolvedValueOnce({ ...state, creators: [{ ...state.creators[0], extra: true }] });
     await expect(api.getSessionBindings()).resolves.toEqual(state);
-    for (let index = 0; index < 3; index += 1) await expect(api.getSessionBindings()).rejects.toThrow("invalid-session-tab-bindings");
+    for (let index = 0; index < 4; index += 1) await expect(api.getSessionBindings()).rejects.toThrow("invalid-session-tab-bindings");
   });
   it("accepts revisioned browser state and rejects old mixed-version authority", async () => {
     const api = buildBrowserTabsApiSurface();
-    const state = browserControlFixture(["browser:1"], "human-paused", 7);
+    const state = browserControlFixture(["browser:1"], "human-paused", 7, "c0000000-0000-4000-8000-000000000001");
     invoke.mockResolvedValueOnce(state).mockResolvedValueOnce({ agentControlledTabIds: ["browser:1"] });
     await expect(api.getState()).resolves.toEqual(state);
     await expect(api.getState()).rejects.toThrow("invalid-browser-control-state");

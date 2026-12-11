@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { SavedSurface } from "../../../../shared/main-layout.js";
 import { isMovableTabKind } from "../surface-moves.js";
 import { useWorkspaceTabs, type WorkspaceTabsStore } from "../workspace-tabs.js";
+import { useMainSurfaces, type MainSurfacesStore } from "../main-surfaces.js";
 import { useConversationPanel } from "../use-conversation-panel.js";
 import { parkedPanelOwner, resetConversationPanelsForTest, selectParkedTab } from "../conversation-panels.js";
 import { getWebSurfaces, setWebSurfaceUrl, subscribeWebSurfaceRetirement } from "../web-surfaces.js";
@@ -126,5 +127,46 @@ describe("a parked page's guest, outside act", () => {
     expect(second.current.store.activeTabId).toBe(page);
     expect(retired).toEqual([]);
     expect(live(page)).toBe(true);
+  });
+});
+
+function Stores({ onReady }: { onReady: (stores: { side: WorkspaceTabsStore; main: MainSurfacesStore }) => void }) {
+  const side = useWorkspaceTabs();
+  const main = useMainSurfaces();
+  useEffect(() => { onReady({ side, main }); });
+  return null;
+}
+
+describe("a page handed in and out again before a commit, outside act", () => {
+  async function mountStores(): Promise<{ side: WorkspaceTabsStore; main: MainSurfacesStore }> {
+    let stores: { side: WorkspaceTabsStore; main: MainSurfacesStore } | null = null;
+    const root = createRoot(document.createElement("div"));
+    roots.push(root);
+    root.render(<Stores onReady={(each) => { stores = each; }} />);
+    await settle();
+    if (!stores) throw new Error("stores did not mount");
+    return stores;
+  }
+
+  it("is not kept live by a side store that adopted and released it in one tick", async () => {
+    const { side } = await mountStores();
+    const page = "browser:0000beef-1";
+    setWebSurfaceUrl(page, "https://example.com/x");
+    side.adoptTab({ id: page, kind: "browser", ordinal: 7 }, "https://example.com/x");
+    side.releaseTab(page);
+    await settle();
+    expect(retired).toEqual([page]);
+    expect(live(page)).toBe(false);
+  });
+
+  it("is not kept live by the main store that adopted and closed it in one tick", async () => {
+    const { main } = await mountStores();
+    const page = "browser:0000beef-2";
+    setWebSurfaceUrl(page, "https://example.com/y");
+    main.adopt({ tabId: page, kind: "browser", ordinal: 9, url: "https://example.com/y", cwd: null, projectRoot: "/p" });
+    main.close(page);
+    await settle();
+    expect(retired).toEqual([page]);
+    expect(live(page)).toBe(false);
   });
 });

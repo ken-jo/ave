@@ -3134,9 +3134,11 @@ describe("Sidebar surfaces under the conversation that created them", () => {
 
   it("files a restored page under its creator before the page binds, from main's durable creator", async () => {
     const control = withControl([]);
+    // Main's durable state names sessions in the minted grammar; the renderer's parser refuses any other actor.
+    const minted = sessionRow({ id: "c0000000-0000-4000-8000-0000000000a1", title: "A", modifiedAt: ago(10) });
     const browserTabs = { ...control.browserTabs, getSessionBindings: async () => ({ revision: 1, nativeBrowserTabIds: [], bindings: [],
-      creators: [{ tabId: "browser:a1", owner: { sessionId: "conv-a" } }] }) } as unknown as NonNullable<AveApi["browserTabs"]>;
-    const view = renderSidebar({ ...inProject, sessions: [a, b], mainSurfaces: [page("browser:a1"), page("browser:user")], currentSessionId: "conv-a" }, { browserTabs });
+      creators: [{ tabId: "browser:a1", owner: { sessionId: minted.id } }] }) } as unknown as NonNullable<AveApi["browserTabs"]>;
+    const view = renderSidebar({ ...inProject, sessions: [minted, b], mainSurfaces: [page("browser:a1"), page("browser:user")], currentSessionId: minted.id }, { browserTabs });
     try {
       await waitFor(() => expect(view.getByTestId("sidebar-surface-tree-browser:a1")).toHaveAttribute("aria-level", "2"));
       expect(view.getByTestId("sidebar-surface-tree-browser:user")).toHaveAttribute("aria-level", "1");

@@ -51,7 +51,7 @@ import { subscribeMainLayoutChange, terminalCwd } from "./preview/main-layout-re
 import { SurfacePane, surfacePaneChatGroup } from "./components/MainSurfacePanels.js";
 import type { SideChatOpenRequest, SideChatRuntime } from "./components/SideChatView.js";
 import { SURFACE_KIND_OF_VIEW, VIEW_OF_SURFACE_KIND, isToolMainSurface, useMainSurfaces, type ToolMainSurface } from "./preview/main-surfaces.js";
-import { endConversationPanel, parkedPanelOwner, parkedPanels, registerUnownedPanelTabs, removeParkedTab, selectParkedTab, subscribeParkedPanels } from "./preview/conversation-panels.js";
+import { endConversationPanel, parkedPanelOwner, parkedPanels, removeParkedTab, selectParkedTab, subscribeParkedPanels } from "./preview/conversation-panels.js";
 import { SurfaceMovesContext, activateSideTab, getSideTabsSink, isMovableTabKind, type SurfaceDragPayload, type SurfaceMoves } from "./preview/surface-moves.js";
 import { latestUnreadTerminal, markTerminalRead, useTerminalAttentionWatcher } from "./preview/terminal-attention.js";
 import { forgetActiveSurface, showActiveSurface, subscribeSurfaceClosed, updateActiveSurface, useReportActiveSurface, type ActiveSurface } from "./preview/active-surface.js";
@@ -63,6 +63,7 @@ import { FolderView } from "./components/folder-view/FolderView.js";
 import { stageTerminalCommand } from "./preview/live-terminal-registry.js";
 import { handleFolderViewAtRequests, handleSettingsSectionRequests, handleTerminalAtRequests } from "./utils/app-shell-requests.js";
 import { useMainLayout } from "./hooks/use-main-layout.js";
+import { useUnownedPanelTabs } from "./preview/unowned-panel-tabs.js";
 import { getWebSurfaces } from "./preview/web-surfaces.js";
 import { PANEL_COMMANDS, panelCommandFor, type PanelCommandId } from "./components/panel-commands.js";
 import { matchesShortcut, useShortcutSettings, useShortcutSettingsSync, withShortcutHint } from "./hooks/use-shortcuts.js";
@@ -2093,21 +2094,11 @@ export function App() {
   }), [api, closeParkedPanelTab]);
 
   // Panel tabs no conversation owns (a pane that closed before showing one) become the user's own top-level surfaces in the
-  // default project, where the sidebar lists them at its root. A terminal keeps its directory, a page its address.
-  useEffect(() => registerUnownedPanelTabs((tabs) => {
-    const projectRoot = defaultProjectFromProjects(workspaceProjectsRef.current)?.projectRoot;
-    if (!projectRoot) {
-      // Nowhere to list them: said so, and closed rather than left running unreachable.
-      console.error(`[panels] closing ${tabs.length} tab(s) no conversation owns: the default project is not open`);
-      statusPushToast({ severity: "error", message: t("app.surfaceProjectUnknown") });
-      for (const tab of tabs) closeParkedPanelTab(tab);
-      return;
-    }
-    for (const tab of tabs) {
-      const url = tab.kind === "browser" ? getWebSurfaces().find((each) => each.tabId === tab.tabId)?.url ?? tab.url : null;
-      mainSurfaces.adopt({ tabId: tab.tabId, kind: tab.kind, ordinal: tab.ordinal, url, cwd: tab.kind === "terminal" ? terminalCwd(tab.tabId) ?? tab.cwd : null, projectRoot });
-    }
-  }), [mainSurfaces, closeParkedPanelTab, statusPushToast, t]);
+  // default project; before the project list loads they wait for it. A terminal keeps its directory, a page its address.
+  useUnownedPanelTabs(defaultWorkspaceProject?.projectRoot, (tab, projectRoot) => {
+    const url = tab.kind === "browser" ? getWebSurfaces().find((each) => each.tabId === tab.tabId)?.url ?? tab.url : null;
+    mainSurfaces.adopt({ tabId: tab.tabId, kind: tab.kind, ordinal: tab.ordinal, url, cwd: tab.kind === "terminal" ? terminalCwd(tab.tabId) ?? tab.cwd : null, projectRoot });
+  });
 
   // After a delete, from the sidebar or from outside: drop its drafts and restart the idle tile that held it.
   const handleDeletedSession = useCallback(async (sessionId: string, result: Awaited<ReturnType<typeof api.chatSessionDelete>>) => {

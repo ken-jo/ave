@@ -61,7 +61,7 @@ describe("browser pane turn guidance", () => {
     const loop = createLoop(WINDOW_ID);
     const tab = bindPage(1, PANE.tabId, BOUND_URL);
     browserTabRegistry.bindConversationSurface(loop.getSessionId(), { windowId: WINDOW_ID, surface: PANE });
-    const lease = browserTabRegistry.acquireControl(tab, { sessionId: "other-session" });
+    const lease = browserTabRegistry.acquireControl(tab, { sessionId: "c3000000-0000-4000-8000-000000000003" });
     const blocked = loop.buildSystemPromptForScope(SCOPE);
     expect(blocked).toContain("This chat cannot access its bound browser tab.");
     expect(blocked).not.toContain(tab.handle);

@@ -118,6 +118,11 @@ export function useMainSurfaces(): MainSurfacesStore {
   }, [liveSource, liveBrowserKey]);
   useEffect(() => () => withdrawLiveWebTabs(liveSource), [liveSource]);
 
+  /** Publish the pages this store holds now (`surfacesRef`), between commits. */
+  const publishHeldPages = useCallback(() => {
+    publishLiveWebTabs(liveSource, new Set(surfacesRef.current.filter((each) => each.kind === "browser").map((each) => each.tabId)));
+  }, [liveSource]);
+
   const get = useCallback((tabId: string) => surfacesRef.current.find((surface) => surface.tabId === tabId), []);
 
   const create = useCallback((kind: MainSurfaceKind, { url = null, cwd = null, projectRoot }: NewSurfaceOptions) => {
@@ -137,17 +142,18 @@ export function useMainSurfaces(): MainSurfacesStore {
     if (surface.kind === "folder" && nextMainFolderOrdinal <= surface.ordinal) nextMainFolderOrdinal = surface.ordinal + 1;
     commit([...surfacesRef.current, surface.kind === "terminal" ? { ...surface, ordinal: terminalOrdinal(surface.tabId, surface.ordinal) } : surface]);
     // The store handing this page over lets go of it now; listed here at once, its guest is never in no store.
-    if (surface.kind === "browser") {
-      publishLiveWebTabs(liveSource, new Set(surfacesRef.current.filter((each) => each.kind === "browser").map((each) => each.tabId)));
-    }
-  }, [commit, liveSource]);
+    if (surface.kind === "browser") publishHeldPages();
+  }, [commit, publishHeldPages]);
 
   const release = useCallback((tabId: string) => {
     const surface = surfacesRef.current.find((each) => each.tabId === tabId);
     if (!surface) return undefined;
     commit(surfacesRef.current.filter((each) => each.tabId !== tabId));
+    // Gone from here now, not at the commit: a page adopted and let go in one tick ends with the list it started with, and
+    // that commit publishes nothing. Whoever takes the page lists it at once; if nobody does, its guest goes.
+    if (surface.kind === "browser") publishHeldPages();
     return surface;
-  }, [commit]);
+  }, [commit, publishHeldPages]);
 
   const close = useCallback((tabId: string) => {
     const surface = release(tabId);

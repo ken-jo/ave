@@ -1842,7 +1842,9 @@ project's conversations and every open surface in one flat list.
   or the list keeps it as context (selected, kept, or the parent of a running or
   waiting conversation); until then its surfaces stay roots. Main and the renderer
   apply the same rule, so both count a surface the same way. A `creator` or
-  `panelOwner` that is not a session id refuses the query.
+  `panelOwner` that is not a session id refuses the query. The browser registry
+  refuses such an actor where it enters, and the state parser where it is read, so
+  an odd id fails at its producer rather than as a whole sidebar query.
 - **Cycle guard.** A surface whose parent chain runs back through its own pane chat
   also stays at the root. This covers a pane chat that loaded its own blank page.
 - **Paging.** A nested surface is not a root. It takes no place among the recent
@@ -1873,7 +1875,8 @@ project's conversations and every open surface in one flat list.
   - *No conversation.* A pane that shows no conversation (between B and C) parks B's
     panel at once and holds what is opened meanwhile for the next conversation it
     shows. A pane that closes showing none gives its tabs to the window as the user's
-    own top-level surfaces in the default project. So do a version 2 pane's waiting
+    own top-level surfaces in the default project. Tabs handed over before the
+    project list loads wait for it, their pages kept live; none is closed. So do a version 2 pane's waiting
     tabs when that pane closes before showing a conversation.
   - *What stays.* A pane's own file, preview and launcher tabs stay with the pane.
   - *Sidebar.* A sidebar click on a parked tab opens its conversation on that tab.

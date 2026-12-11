@@ -212,11 +212,18 @@ export function useWorkspaceTabs(): WorkspaceTabsStore {
   const liveBrowserKey = state.tabs.filter((tab) => tab.kind === "browser").map((tab) => tab.id).join("\n");
   // Pages adopted since the last commit. Another source (a parked panel) lets go of them as it hands them over, so this store
   // lists them at once rather than after its commit: the web-surface layer must never see them in no source.
-  const adoptedPagesRef = useRef(new Set<string>());
+  const adoptedPagesRef = useRef(new Map<string, WorkspaceTab>());
+  // Publish what this store holds now: its committed pages, plus those adopted since and not let go. Called as a page comes or
+  // goes between commits, since a commit that ends with the same pages it started with publishes nothing.
+  const publishHeldPages = useCallback((without?: string) => {
+    const held = stateRef.current.tabs.filter((tab) => tab.kind === "browser" && tab.id !== without).map((tab) => tab.id);
+    publishLiveWebTabs(liveSource, new Set([...held, ...adoptedPagesRef.current.keys()]));
+  }, [liveSource]);
   useEffect(() => {
-    adoptedPagesRef.current.clear();
-    publishLiveWebTabs(liveSource, new Set(liveBrowserKey ? liveBrowserKey.split("\n") : []));
-  }, [liveSource, liveBrowserKey]);
+    // Adopted pages this commit shows are held now; one adopted after it still waits for the next.
+    for (const tab of state.tabs) adoptedPagesRef.current.delete(tab.id);
+    publishLiveWebTabs(liveSource, new Set([...(liveBrowserKey ? liveBrowserKey.split("\n") : []), ...adoptedPagesRef.current.keys()]));
+  }, [liveSource, liveBrowserKey, state.tabs]);
   useEffect(() => () => withdrawLiveWebTabs(liveSource), [liveSource]);
 
   const setActiveTabId = useCallback((id: string) => {
@@ -387,21 +394,29 @@ export function useWorkspaceTabs(): WorkspaceTabsStore {
   }, []);
 
   const releaseTab = useCallback((id: string) => {
-    const tab = stateRef.current.tabs.find((each) => each.id === id);
+    // A page adopted since the last commit is in no committed list yet, and is released all the same.
+    const adopted = adoptedPagesRef.current.get(id);
+    const tab = stateRef.current.tabs.find((each) => each.id === id) ?? adopted;
     if (!tab) return undefined;
     releasedTabIdsRef.current.add(id);
     setState((prev) => withTabClosed(prev, id));
+    // The page leaves this store now: whoever takes it lists it at once, and if nobody does its guest goes.
+    if (tab.kind === "browser") {
+      adoptedPagesRef.current.delete(id);
+      publishHeldPages(id);
+    }
     return tab;
-  }, []);
+  }, [publishHeldPages]);
 
   const hasTab = useCallback((id: string) => stateRef.current.tabs.some((tab) => tab.id === id), []);
 
   const adoptTab = useCallback((incoming: AdoptedTab, url: string | null) => {
     releasedTabIdsRef.current.delete(incoming.id);
     if (incoming.kind === "browser") {
-      adoptedPagesRef.current.add(incoming.id);
-      const held = stateRef.current.tabs.filter((tab) => tab.kind === "browser").map((tab) => tab.id);
-      publishLiveWebTabs(liveSource, new Set([...held, ...adoptedPagesRef.current]));
+      adoptedPagesRef.current.set(incoming.id, {
+        id: incoming.id, kind: incoming.kind, ordinal: incoming.ordinal, mode: incoming.mode ?? "pinned", content: incoming.content ?? null,
+      });
+      publishHeldPages();
     }
     // A tab that keeps its number here must not see a later tab of its kind take it again.
     if (incoming.kind !== "terminal" && nextOrdinalRef.current[incoming.kind] <= incoming.ordinal) nextOrdinalRef.current[incoming.kind] = incoming.ordinal + 1;
@@ -419,7 +434,7 @@ export function useWorkspaceTabs(): WorkspaceTabsStore {
         browserUrlByTab: url ? { ...prev.browserUrlByTab, [tab.id]: url } : prev.browserUrlByTab,
       };
     });
-  }, [liveSource]);
+  }, [publishHeldPages]);
 
   return useMemo(
     () => ({
