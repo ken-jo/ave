@@ -1506,7 +1506,8 @@ function archiveMembersChooseTargets(program: ArchiveProgram, argv: readonly str
     const copyIn = options.some((option) => /^-[^-CDEFHIMORW]*i/u.test(option) || abbreviatesLongOption(option, ["--extract"]));
     const copyPass = options.some((option) => /^-[^-CDEFHIMORW]*p/u.test(option) || abbreviatesLongOption(option, ["--pass-through"]));
     if (!copyIn && !copyPass) return false;
-    if (options.some((option) => abbreviatesLongOption(option, ["--insecure"]))) return true;
+    // GNU cpio's --absolute-filenames undoes --no-absolute-filenames when it comes later; any spelling of it asks.
+    if (options.some((option) => abbreviatesLongOption(option, ["--insecure", "--absolute-filenames"]))) return true;
     // bsdcpio refuses absolute and `..` names unless --insecure. GNU cpio keeps both in copy-in unless
     // --no-absolute-filenames, and the flag covers copy-in only; busybox cpio has no such option.
     if (!multiCall && commandName(argv[0] ?? "") === "bsdcpio") return false;

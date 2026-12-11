@@ -203,6 +203,8 @@ describe("Archive member-chosen targets on POSIX host routes", () => {
     "pax -r -f a.tar", "pax -rf a.tar", "pax -r -s ,^,../, -f a.tar", "pax -rw src out",
     "cpio -i -F a.cpio", "cpio -idv -F a.cpio", "cpio --extract -F a.cpio", "cpio -pdm out", "bsdcpio -i --insecure -F a.cpio",
     "busybox cpio -i -F a.cpio", "busybox tar -xPf a.tar", "toybox tar -xPf a.tar",
+    // GNU cpio's --absolute-filenames (or a prefix of it) undoes an earlier --no-absolute-filenames: the last one wins.
+    "cpio -i --no-absolute-filenames --absolute-filenames -F a.cpio", "cpio -i --no-absolute-filenames --absolute -F a.cpio",
     "star -x -/ -f a.tar", "star -x -.. -f a.tar", "star -x -s ,^,../, -f a.tar", "star -copy src out",
   ])("%s", command => {
     expect([...HOST_ROUTES(command), ...HOST_ROUTES(command, "bash")]).toEqual(Array(8).fill(PROTECTED));
@@ -221,7 +223,8 @@ describe("Privilege-escalation wrappers on POSIX host routes", () => {
 
 // Extractions the grammar proves keep their members under the target keep the ordinary card on both dialects.
 describe("Archive extractions with members kept under the target", () => {
-  it.each(["cpio -idv --no-absolute-filenames -F a.cpio", "bsdcpio -i -F a.cpio", "star -x -f a.tar", "pax -f a.tar",
+  // After `--`, --absolute-filenames is an operand (a pattern), not the option.
+  it.each(["cpio -idv --no-absolute-filenames -F a.cpio", "cpio -i --no-absolute-filenames -F a.cpio -- --absolute-filenames", "bsdcpio -i -F a.cpio", "star -x -f a.tar", "pax -f a.tar",
     "pax -w -f out.tar src", "cpio -t -F a.cpio", "busybox tar -xf a.tar"])("%s", command => {
     expect([...HOST_ROUTES(command), ...HOST_ROUTES(command, "bash")]).toEqual([ASK, ALLOW, ASK, ALLOW, ASK, ALLOW, ASK, ALLOW]);
   });
