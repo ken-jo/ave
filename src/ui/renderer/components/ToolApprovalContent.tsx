@@ -341,6 +341,24 @@ function folderName(path: string): string {
   return trimmed.slice(Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\")) + 1) || path;
 }
 
+const SHARED_TEXT_WRITE_TOOLS = ["write_file", "edit_file", "multi_edit", "apply_patch"] as const;
+
+/** A builtin text-write path memory is shared by every file create-or-change tool, not only the one asking. */
+function sharesTextWriteMemory(request: Pick<ApprovalRequest, "toolName" | "source" | "approvalMemory">): boolean {
+  const memory = request.approvalMemory;
+  return memory?.kind === "key" && memory.scope.kind === "path" && request.source === "builtin"
+    && memory.key.startsWith("file-write-path:") && (SHARED_TEXT_WRITE_TOOLS as readonly string[]).includes(request.toolName);
+}
+
+/** The raw tool ids a remembered answer covers. The remember sentence says the scope in plain words; these ids are a
+ * detail for review. */
+function rememberScopeTools(request: Pick<ApprovalRequest, "toolName" | "source" | "approvalMemory">): string {
+  const memory = request.approvalMemory;
+  if (sharesTextWriteMemory(request)) return SHARED_TEXT_WRITE_TOOLS.join(", ");
+  if (memory?.kind === "key" && memory.scope.kind === "mcp-tool") return memory.scope.toolName;
+  return request.toolName;
+}
+
 /** What "remember" on this card will actually cover. Read only from the host-derived `approvalMemory` on the
  * request; never inferred from args; so the copy cannot promise a narrower scope than the store will apply. */
 function rememberScopeText(
@@ -354,27 +372,23 @@ function rememberScopeText(
   // The folder's name, not its path: the full path is listed under the card's details.
   const path = shown(folderName(displayHostPath(workingDirectory)));
   if (memory?.kind !== "key") return t("toolApprovalDialog.exactPersistentScope", { path });
-  const toolName = request.toolName;
-  const pathToolName = memory.scope.kind === "path" && request.source === "builtin"
-    && memory.key.startsWith("file-write-path:")
-    && ["write_file", "edit_file", "multi_edit", "apply_patch"].includes(toolName)
-    ? "write_file, edit_file, multi_edit, apply_patch"
-    : toolName;
+  // The sentence names no tool id; rememberScopeTools lists them under the details.
   switch (memory.scope.kind) {
     case "mcp-tool":
-      return t("toolApprovalDialog.rememberScopeMcpTool", { serverId: memory.scope.serverId, toolName: memory.scope.toolName, path });
+      return t("toolApprovalDialog.rememberScopeMcpTool", { serverId: memory.scope.serverId, path });
     case "origin":
-      return t("toolApprovalDialog.rememberScopeOrigin", { toolName, origin: memory.scope.origin, path });
+      return t("toolApprovalDialog.rememberScopeOrigin", { origin: memory.scope.origin, path });
     case "path":
-      return t("toolApprovalDialog.rememberScopePath", { toolName: pathToolName, target: shown(displayHostPath(memory.scope.path)), path });
+      return t(sharesTextWriteMemory(request) ? "toolApprovalDialog.rememberScopeFileWrites" : "toolApprovalDialog.rememberScopePath",
+        { target: shown(displayHostPath(memory.scope.path)), path });
     case "paths":
-      return t("toolApprovalDialog.rememberScopePath", { toolName, target: memory.scope.paths.map((target) => shown(JSON.stringify(target))).join(", "), path });
+      return t("toolApprovalDialog.rememberScopePath", { target: memory.scope.paths.map((target) => shown(JSON.stringify(target))).join(", "), path });
     case "transfer":
       return t(
         memory.scope.overwrite
           ? "toolApprovalDialog.rememberScopeTransferOverwrite"
           : "toolApprovalDialog.rememberScopeTransfer",
-        { toolName, source: shown(displayHostPath(memory.scope.sourcePath)), destination: shown(displayHostPath(memory.scope.destinationPath)), path },
+        { source: shown(displayHostPath(memory.scope.sourcePath)), destination: shown(displayHostPath(memory.scope.destinationPath)), path },
       );
     case "command":
       return t("toolApprovalDialog.rememberScopeCommand", { path });
@@ -1275,6 +1289,12 @@ export function ToolApprovalContent({
                     <code className="font-mono">{rememberScopeFolder}</code>
                   </p>
                 ) : null}
+                {rememberScopeFolder ? (
+                  <p className="break-all text-tiny text-muted-foreground" data-testid="approval-remember-tools">
+                    {tHook("toolApprovalDialog.rowRememberTools")}:{" "}
+                    <code className="font-mono">{revealHiddenCharacters(rememberScopeTools(request), { lineBreaks: true })}</code>
+                  </p>
+                ) : null}
                 {request.reasonCode === "other-principal" && request.reason.trim() ? (
                   <p className="break-all text-tiny text-muted-foreground" data-testid="approval-host-reason">
                     {tHook("toolApprovalDialog.rowHostReason")}:{" "}
@@ -1620,7 +1640,7 @@ export function ToolApprovalContent({
                   ? tHook("toolApprovalDialog.exactScopeRun")
                   : decision.selected === "allow-everywhere"
                   ? !readjudicateSelected && request.approvalMemory?.kind === "key" && request.approvalMemory.scope.kind === "mcp-tool"
-                    ? tHook("toolApprovalDialog.rememberScopeMcpToolGlobal", { serverId: request.approvalMemory.scope.serverId, toolName: request.approvalMemory.scope.toolName })
+                    ? tHook("toolApprovalDialog.rememberScopeMcpToolGlobal", { serverId: request.approvalMemory.scope.serverId })
                     : tHook("toolApprovalDialog.exactScopeEverywhere")
                   : readjudicateSelected
                     ? tHook("toolApprovalDialog.exactPersistentScope", { path: folderName(displayHostPath(request.persistentApprovalCwd)) })
