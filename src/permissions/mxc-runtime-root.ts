@@ -23,10 +23,19 @@ const log = createLogger("mxc-runtime-root");
 /** No owned, private, non-link runtime root outside the Ave home could be established. The start is refused: nothing a
  * container needs is ever placed under the Ave home instead. */
 export class MxcRuntimeRootError extends Error {
-  readonly code = "mxc-runtime-root-unavailable";
+  readonly code: string = "mxc-runtime-root-unavailable";
   constructor(message: string, options?: ErrorOptions) {
     super(message, options);
     this.name = "MxcRuntimeRootError";
+  }
+}
+
+/** The cache directory's filesystem cannot hold the lock a runtime root needs. A restart does not change that. */
+export class MxcRuntimeRootUnsupportedFilesystemError extends MxcRuntimeRootError {
+  override readonly code = "mxc-runtime-root-unsupported-filesystem";
+  constructor(message = "The cache directory's filesystem does not support file locks, so no container runtime root can be held there", options?: ErrorOptions) {
+    super(message, options);
+    this.name = "MxcRuntimeRootUnsupportedFilesystemError";
   }
 }
 
@@ -321,6 +330,8 @@ function holdsMark(known: EstablishedRoot, uid: number): boolean {
 const established = new Map<string, EstablishedRoot | null>();
 /** Why start-up could not establish the root, per cache directory. */
 const establishFailures = new Map<string, string>();
+/** Cache directories whose filesystem start-up found unable to hold a runtime root's lock. */
+const unsupportedFilesystems = new Set<string>();
 
 /** This process's own runtime root on macOS, by cache directory: its id and the lock it holds for its life. */
 const ownInstances = new Map<string, { readonly id: string; fd: number }>();
@@ -328,8 +339,9 @@ const INSTANCE_ID = /^[0-9a-f]{8}$/u;
 const LOCK_SUFFIX = ".lock";
 /** Eight hex digits keep socket paths below the root short; a name already taken is skipped, never shared. */
 const INSTANCE_ATTEMPTS = 8;
-/** `O_EXLOCK` from macOS `<sys/fcntl.h>`: `open` takes an exclusive `flock` atomically. Node does not export it. The
- * kernel releases the lock when the process exits, however it exits, so a lock that can be taken proves its owner gone. */
+/** `O_EXLOCK` from macOS `<sys/fcntl.h>`: `open` takes an exclusive `flock` in the same call. Node does not export it.
+ * The kernel releases the lock when the process exits, however it exits, so a lock that can be taken proves its owner
+ * gone. The file exists before the lock is taken, so a creator re-checks that the name is still the file it locked. */
 const O_EXLOCK = 0x20;
 const LOCK_FLAGS = fsConstants.O_RDWR | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK | O_EXLOCK;
 
@@ -342,10 +354,18 @@ function tryLock(path: string, uid: number, create: boolean): number | undefined
   try {
     fd = openSync(path, LOCK_FLAGS | (create ? fsConstants.O_CREAT | fsConstants.O_EXCL : 0), 0o600);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "EAGAIN") return undefined;
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "EAGAIN") return undefined;
+    // No `flock` on this filesystem: no root can be held here, now or after a restart.
+    if (code === "ENOTSUP" || code === "EOPNOTSUPP") throw new MxcRuntimeRootUnsupportedFilesystemError(undefined, { cause: error });
     throw error;
   }
   const entry = fstatSync(fd);
+  // Removed between the open and its lock (another start-up's sweep took it first): there is nothing at the name to hold.
+  if (entry.nlink === 0) {
+    closeSync(fd);
+    return undefined;
+  }
   if (!entry.isFile() || entry.uid !== uid || entry.nlink !== 1) {
     closeSync(fd);
     throw new Error("the lock is not this account's plain file");
@@ -374,12 +394,19 @@ function createRuntimeRoot(host: MxcRuntimeHost, ownId?: string): EstablishedRoo
       try {
         fd = tryLock(lock, uid, true);
       } catch (error) {
+        if (error instanceof MxcRuntimeRootUnsupportedFilesystemError) throw error;
         // A name that is already there is another process's lock.
         if ((error as NodeJS.ErrnoException).code === "EEXIST") {
           if (ownId !== undefined) refuse(REPLACED);
           continue;
         }
         return refuse("Container runtime root could not be locked as this process's", error);
+      }
+      // Another start-up's sweep locked the new file first (EAGAIN), or locked it, found no root and removed it before
+      // this open's lock was taken: the lock held is then on a file no longer at the name. Neither is this process's.
+      if (fd !== undefined && !holdsLockAt({ fd }, lock)) {
+        closeSync(fd);
+        fd = undefined;
       }
       if (fd === undefined) {
         if (ownId !== undefined) refuse(REPLACED);
@@ -394,8 +421,13 @@ function createRuntimeRoot(host: MxcRuntimeHost, ownId?: string): EstablishedRoo
     try {
       mkdirSync(root, { mode: 0o700 });
     } catch (error) {
-      // A directory that is already there is another's, however private it is: never this process's.
-      if ((error as NodeJS.ErrnoException).code === "EEXIST") refuse(REPLACED);
+      // A directory that is already there is another's, however private it is: never this process's. At start-up
+      // the name is given up (its new lock removed while still held) and another is tried; re-establishing refuses.
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+        if (ownId !== undefined) refuse(REPLACED);
+        releaseOwnLock(host.cacheHome, lock);
+        continue;
+      }
       return refuse("Container runtime root could not be created", error);
     }
     let entry: Stats;
@@ -408,6 +440,18 @@ function createRuntimeRoot(host: MxcRuntimeHost, ownId?: string): EstablishedRoo
     return markedRoot(root, host);
   }
   return refuse("Container runtime root could not be given a free name");
+}
+
+/** Remove this process's lock file under `lock` while still holding it, then release it. */
+function releaseOwnLock(cacheHome: string, lock: string): void {
+  const own = ownInstances.get(cacheHome);
+  ownInstances.delete(cacheHome);
+  if (own === undefined) return;
+  try {
+    if (holdsLockAt(own, lock)) unlinkSync(lock);
+  } finally {
+    closeSync(own.fd);
+  }
 }
 
 /** Whether `lock` is still the file this process holds locked. */
@@ -697,11 +741,13 @@ export function establishMxcRuntimeRoot(host: MxcRuntimeHost = currentMxcRuntime
   if (established.has(host.cacheHome)) return requireMxcRuntimeRoot(host);
   established.set(host.cacheHome, null);
   establishFailures.delete(host.cacheHome);
+  unsupportedFilesystems.delete(host.cacheHome);
   let root: EstablishedRoot;
   try {
     root = host.platform === "win32" ? createWindowsRuntimeRoot(host) : createRuntimeRoot(host);
   } catch (error) {
     if (error instanceof MxcRuntimeRootError) establishFailures.set(host.cacheHome, error.message);
+    if (error instanceof MxcRuntimeRootUnsupportedFilesystemError) unsupportedFilesystems.add(host.cacheHome);
     throw error;
   }
   established.set(host.cacheHome, root);
@@ -712,6 +758,7 @@ export function establishMxcRuntimeRoot(host: MxcRuntimeHost = currentMxcRuntime
 export function _forgetMxcRuntimeRootForTest(cacheHome: string): void {
   established.delete(cacheHome);
   establishFailures.delete(cacheHome);
+  unsupportedFilesystems.delete(cacheHome);
   const own = ownInstances.get(cacheHome);
   if (own !== undefined) closeSync(own.fd);
   ownInstances.delete(cacheHome);
@@ -737,7 +784,7 @@ function reestablishAbsentMacRuntimeRoot(host: MxcRuntimeHost, absent: unknown):
     if (ownId === undefined) refuse("Container runtime root was not established when the sandbox started");
     root = createRuntimeRoot(host, ownId);
   } catch (error) {
-    if (error instanceof MxcRuntimeRootError && error.message === REPLACED) throw error;
+    if (error instanceof MxcRuntimeRootUnsupportedFilesystemError || (error instanceof MxcRuntimeRootError && error.message === REPLACED)) throw error;
     return refuse("Container runtime root is no longer there and could not be created again", error);
   }
   established.set(host.cacheHome, root);
@@ -754,6 +801,7 @@ export function requireMxcRuntimeRoot(host: MxcRuntimeHost = currentMxcRuntimeHo
   if (host.platform === "win32") return requireWindowsRuntimeRoot(host);
   const uid = posixUid(host);
   let known = established.get(host.cacheHome);
+  if (unsupportedFilesystems.has(host.cacheHome)) throw new MxcRuntimeRootUnsupportedFilesystemError();
   if (known === undefined || known === null) refuse("Container runtime root was not established when the sandbox started");
   let entry: Stats;
   try {

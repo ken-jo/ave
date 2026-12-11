@@ -671,11 +671,22 @@ check (`assertMxcHolderStaging`) take the staging parent from it.
     The id is 8 lowercase hex digits; a name already taken is skipped, never
     shared, so two instances never use or re-create each other's root.
   - A sibling `<instance id>.lock` is created exclusively and opened with an
-    exclusive lock (`O_EXLOCK`, taken atomically by `open`) before the root is
-    created, and the process holds it for its life, as Codex holds its lock.
+    exclusive lock (`O_EXLOCK`, taken in the same `open` call) before the root
+    is created, and the process holds it for its life, as Codex holds its lock.
+    The file exists before its lock is taken, so another start-up's sweep can
+    lock and remove it first: the creator then finds the lock busy, or holds it
+    on a file no longer at the name (it re-checks the name's device and inode),
+    and tries another id either way, so no root is left without a held lock.
     The kernel releases it when the process exits, however it exits, so a lock
     that can be taken proves its owner gone without a pid. The root itself is
     created exclusively: an existing directory under the name is never adopted.
+    At start-up such a name is given up (its new lock removed while held) and
+    another id is tried; re-establishing refuses it as a replaced root.
+  - A filesystem without file locks (`ENOTSUP`/`EOPNOTSUPP` from the open)
+    refuses the root for as long as Ave runs, with its own reason
+    (`container-runtime-unsupported-filesystem`) and plain-language result: the
+    cache folder's disk does not support file locks, and a restart does not
+    change that.
   - Start-up sweeps the shared parent before creating its own root. A root is
     removed only while the sweep holds its lock, and only when it holds no
     background shell staging; the lock file goes last, still held. A root with
