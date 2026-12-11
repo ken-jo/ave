@@ -28,8 +28,8 @@ function psDriveShowsNoSpace(command: string): boolean {
   const provider = /\s-psp(?:rovider)?\s+'?([a-z]+)'?(?:\s|$)/iu.exec(`${head[1]} `)?.[1];
   if (stages.length === 1) return provider !== undefined && provider.toLowerCase() !== "filesystem";
   if (stages.length !== 2) return false;
-  const projection = /^(?:select-object|select)\s+(?:-property\s+)?([a-z_][\w]*(?:\s*,\s*[a-z_][\w]*)*)$/iu.exec(stages[1]!);
-  return projection !== null && projection[1]!.split(",").every((name) => SAFE_PROPERTY.test(name.trim()));
+  const names = /^(?:select-object|select)\s+(?:-property\s+)?([a-z_][\w]*(?:\s*,\s*[a-z_][\w]*)*)$/iu.exec(stages[1] ?? "")?.[1];
+  return names?.split(",").every((name) => SAFE_PROPERTY.test(name.trim())) === true;
 }
 
 /** Before the plan is chosen, a contained PowerShell request for a host-only fact becomes a host request carrying the reason. */

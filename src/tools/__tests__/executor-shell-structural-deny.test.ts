@@ -215,13 +215,13 @@ describe.runIf(process.platform === "win32")("Windows PowerShell host preflight 
     const approved = cardGate("allow-once");
     const ran = await run(pm, approved.gate, execute, "Remove-Item $x");
     expect(approved.cards()).toHaveLength(1);
-    const card = approved.cards()[0]!;
-    expect(card.allowedChoices).toEqual(["allow-once", "deny-once"]);
-    expect(card.shellAnalysisLimited).toBe(true);
-    expect(card.shellRule).toMatchObject({ sessionAllowed: false, persistentAllowed: false });
+    const [card] = approved.cards();
+    expect(card?.allowedChoices).toEqual(["allow-once", "deny-once"]);
+    expect(card?.shellAnalysisLimited).toBe(true);
+    expect(card?.shellRule).toMatchObject({ sessionAllowed: false, persistentAllowed: false });
     expect(ran[0]?.is_error, String(ran[0]?.content)).toBeUndefined();
     expect(execute).toHaveBeenCalledOnce();
-    expect(execute.mock.calls[0]![0].shellAnalysisLimitAdmitted).toBe(true);
+    expect(execute.mock.calls[0]?.[0].shellAnalysisLimitAdmitted).toBe(true);
 
     const again = cardGate("deny-once");
     await run(pm, again.gate, execute, "Remove-Item $x");

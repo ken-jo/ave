@@ -4619,12 +4619,12 @@ function powerShellAstRefusal(ast: PowerShellAstSummary): { reason: string; unre
   const structural = validatePowerShellAstStructure(ast);
   if (structural) return { reason: structural };
   const names = ast.commands.map((command) => gatedPowerShellCommandNames(command.name ?? ""));
-  if (ast.commands.some((command, index) => names[index]!.some((name) => isDefinitePowerShellRecursion(name, command.arguments.slice(1))))) {
+  if (ast.commands.some((command, index) => (names[index] ?? []).some((name) => isDefinitePowerShellRecursion(name, command.arguments.slice(1))))) {
     return { reason: POWERSHELL_RECURSIVE_TRAVERSAL_REASON };
   }
   const value = (argument: PowerShellArgument) => argument.kind === "parameter" ? argument.argument : argument;
   for (const [index, command] of ast.commands.entries()) {
-    if (!names[index]!.some((name) => FILESYSTEM_COMMANDS.has(name))) continue;
+    if (!(names[index] ?? []).some((name) => FILESYSTEM_COMMANDS.has(name))) continue;
     const dynamic = command.arguments.slice(1).find((argument) => { const operand = value(argument); return operand?.kind === "dynamic" && (operand.elements === undefined || operand.partial === true); });
     if (dynamic) return { reason: `dynamic path argument is not allowed: ${dynamic.text}`, unresolvedOperand: true };
   }
