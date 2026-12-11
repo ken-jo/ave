@@ -353,3 +353,27 @@ it.each(["unzip a.zip -d ../x", String.raw`unzip a.zip -d ..\x`, "unzip a.zip -d
     expect(result.paths.some(path => path.canonical === join(root, "x") && path.projectEscape)).toBe(true);
   },
 );
+
+// Every output-directory spelling of the archive programs, as their manuals give them: tar `-C dir`, `-Cdir`,
+// `--directory=dir` (or any unambiguous prefix), `--directory dir` and `--one-top-level=dir`; unzip `-d exdir` and
+// `-dexdir`; 7-Zip `-o{dir}`, under each name the programs install as.
+const ARCHIVE_PARENT_TARGETS = [
+  "7z x a.7z -o../x", String.raw`7z x a.7z -o..\x`, '7z e a.7z -o"../x"', "7zr x a.7z -o../x", "7za x a.7z -o../x",
+  "tar -x -f a.tar --directory=../x", "tar.exe -x -f a.tar --directory=../x", "tar -xf a.tar --dir=../x", "tar -xf a.tar --directory ../x",
+  "tar -xfa.tar -C../x", "tar -C ../x -xf a.tar", "tar -xf a.tar --one-top-level=../x",
+  "unzip a.zip -d../x", "unzip -d ../x a.zip", String.raw`unzip a.zip -d..\x`,
+];
+it.each(ARCHIVE_PARENT_TARGETS)("binds the archive program's output directory as an outside write in %s", (command) => {
+  const result = inspectPowerShellPermissionPaths(command, project);
+  expect(result.paths.some(path => path.canonical === join(root, "x") && path.effect === "write" && path.projectEscape)).toBe(true);
+});
+
+// Options that let archive members choose where they land, and a target known only at run time, leave the write unknown.
+it.each(["tar -xPf a.tar", "tar xPf a.tar", "tar -xf a.tar --absolute-names", "tar -xf a.tar --xform=s,a,b,", "tar -xf a.tar -s ,a,b,",
+  "unzip -: a.zip", "7z x a.7z -spf", "7z x a.7z -spf2", "7z x a.7z -o$d"])("leaves the archive write target unknown in %s", (command) => {
+  expect(inspectPowerShellPermissionPaths(command, project).unknownProtectedWrite).toBeDefined();
+});
+
+it.each(["tar -xpf a.tar", "tar -xf a.tar -C out", "tar -tvf a.tar", "tar -cPf out.tar src", "7z a out.7z -spf src", "unzip -o a.zip"])("keeps a known archive target in %s", (command) => {
+  expect(inspectPowerShellPermissionPaths(command, project).unknownProtectedWrite).toBeUndefined();
+});

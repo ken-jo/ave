@@ -99,7 +99,7 @@ beforeAll(() => {
 afterEach(() => setProcessPlatform(originalPlatform));
 afterAll(async () => { vi.unstubAllEnvs(); await cleanupTmpDir(root); });
 
-function classify(command: string, platform: "win32" | "darwin", mode: "strict" | "allow", sandboxed: boolean | "explicit-host" = true): string {
+function classify(command: string, platform: "win32" | "darwin", mode: "strict" | "allow", sandboxed: boolean | "explicit-host" = true, dialect: "powershell" | "bash" = "powershell"): string {
   setProcessPlatform(platform);
   const plan = __issueHostShellExecutionPlanForTest(buildHostShellExecutionPlan(sandboxed === "explicit-host"
     ? { platform, requestedSandbox: true, executionMode: "host", activeCapability: CAPABILITY(platform) }
@@ -110,8 +110,8 @@ function classify(command: string, platform: "win32" | "darwin", mode: "strict" 
       : { platform, requestedSandbox: true, activeCapability: CAPABILITY(platform) }));
   const manager = new PermissionManager(join(root, "permissions.json"));
   manager.setMode(mode);
-  const result = manager.checkDetailed("powershell", "builtin", "shell", null, {
-    ruleSubject: { kind: "shell", dialect: "powershell", command, cwd: project },
+  const result = manager.checkDetailed(dialect, "builtin", "shell", null, {
+    ruleSubject: { kind: "shell", dialect, command, cwd: project },
     hostShellExecutionPlan: plan,
     shellExecution: { runsSandboxed: plan.sandboxed, environmentSnapshot: {} },
   });
@@ -161,5 +161,40 @@ describe("PowerShell archive program options on POSIX host routes", () => {
   it.each(["unzip a.zip -d ../x", String.raw`unzip a.zip -d ..\x`])("%s", command => {
     expect([false, "explicit-host"].flatMap(route => (["strict", "allow"] as const).map(mode => classify(command, "darwin", mode, route as false | "explicit-host"))))
       .toEqual([ESCAPE, ESCAPE, ESCAPE, ESCAPE]);
+  });
+});
+
+// Archive output directories, bound by the native archive grammar. main ran every one of these in Allow with no card on
+// both host routes (Default showed the ordinary shell card); `7z e a.7z -o"../x"` already asked.
+const HOST_ROUTES = (command: string, dialect: "powershell" | "bash" = "powershell") =>
+  ([false, "explicit-host"] as const).flatMap(route => (["strict", "allow"] as const).map(mode => classify(command, "darwin", mode, route, dialect)));
+describe("PowerShell archive output directories on POSIX host routes", () => {
+  it.each([
+    "7z x a.7z -o../x", String.raw`7z x a.7z -o..\x`, "7zr x a.7z -o../x", "tar -x -f a.tar --directory=../x", "tar.exe -x -f a.tar --directory=../x",
+    "tar -xf a.tar --dir=../x", "tar -xfa.tar -C../x", "tar -xf a.tar --one-top-level=../x", "unzip a.zip -d../x",
+  ])("%s", command => {
+    expect(HOST_ROUTES(command)).toEqual([ESCAPE, ESCAPE, ESCAPE, ESCAPE]);
+  });
+
+  // A target only known at run time asks, as it does for bash.
+  it.each(["7z x a.7z -o$d", "tar -xf a.tar --directory=$d", "unzip a.zip -d$d"])("%s", command => {
+    expect(HOST_ROUTES(command)).toEqual([PROTECTED, PROTECTED, PROTECTED, PROTECTED]);
+  });
+
+  // Controls: an extraction inside the project, a listing and a case-distinct harmless option keep the ordinary card.
+  it.each(["7z x a.7z -oout", "7z x a.7z -oout/sub", "unzip a.zip -dout/sub", "tar -xf a.tar --directory=out/sub", "tar -xf a.tar -C out",
+    "tar -xpf a.tar", "tar -tf a.tar", "unzip -o a.zip -d out"])("%s", command => {
+    expect(HOST_ROUTES(command)).toEqual([ASK, ALLOW, ASK, ALLOW]);
+  });
+});
+
+// Options that let the archive's member names choose where files land. main ran these in Allow on host routes for both
+// dialects. GNU tar reads `-s` as --same-order; it is treated as bsdtar's rename because the binary is not known.
+describe("Archive member-chosen targets on POSIX host routes", () => {
+  it.each([
+    "tar -xPf a.tar", "tar xPf a.tar", "tar -xf a.tar --absolute-names", "tar -xf a.tar --abs", "tar -xf a.tar --xform=s,a,b,",
+    "tar -xf a.tar -s ,a,b,", "unzip -: a.zip", "7z x a.7z -spf", "7z x a.7z -spf2",
+  ])("%s", command => {
+    expect([...HOST_ROUTES(command), ...HOST_ROUTES(command, "bash")]).toEqual(Array(8).fill(PROTECTED));
   });
 });

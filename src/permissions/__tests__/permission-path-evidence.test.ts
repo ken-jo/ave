@@ -566,6 +566,14 @@ describe("shell target operand roles", () => {
     expect(inspectShellPermissionPaths(`tar -C ~ -xzf ${JSON.stringify(archive)}`, project).unknownProtectedWrite).toBeDefined();
   });
 
+  // A path-valued short option takes the rest of its word: the `r` of `-xfbar.tar` names the archive, not -r (append).
+  it("reads a glued tar archive name as extraction, not creation", () => {
+    const outside = join(root, "out");
+    const extract = inspectShellPermissionPaths(`tar -xfbar.tar -C${outside}`, project);
+    expect(extract.paths).toContainEqual(expect.objectContaining({ canonical: outside, effect: "write" }));
+    expect(extract.paths).toContainEqual(expect.objectContaining({ canonical: join(project, "bar.tar"), effect: "read" }));
+  });
+
   it("retains secret-read evidence for an unresolved home-relative reader operand", () => {
     const facts = inspectShellPermissionPaths("cat ~/.ssh/id_rsa", project);
     expect(facts.unknownProtectedWrite).toBeUndefined();

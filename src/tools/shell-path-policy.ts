@@ -1013,6 +1013,14 @@ function classifyFindstrOperandSlots(argv: readonly string[], verbIndex: number)
 }
 
 function classifyOperandSlots(argv: readonly string[]): OperandSlotClassification {
+  const slots = classifyCommandOperandSlots(argv);
+  const program = argv[0] === undefined ? undefined : archiveProgram(argv[0]);
+  return program !== undefined && archiveMembersChooseTargets(program, argv)
+    ? { ...slots, unknownWriteTarget: slots.unknownWriteTarget ?? "The archive's members choose their own write targets." }
+    : slots;
+}
+
+function classifyCommandOperandSlots(argv: readonly string[]): OperandSlotClassification {
   const skip = new Set<number>();
   const extraCandidates: ShellPathCandidate[] = [];
   const nestedCommands: { value: string; index: number }[] = [];
@@ -1022,7 +1030,7 @@ function classifyOperandSlots(argv: readonly string[]): OperandSlotClassificatio
   const verbIndex = 0;
   const head = argv[verbIndex];
   if (head === undefined) return empty;
-  const verb = transferCommandVerb(head) ?? stripCommandPath(head).toLowerCase();
+  const verb = archiveProgram(head) ?? transferCommandVerb(head) ?? stripCommandPath(head).toLowerCase();
   const tarCreation = verb === "tar" && tarCreatesArchive(argv);
   const filePolicy = nativeOperandPolicy(head, verb);
   if (filePolicy?.native !== undefined && filePolicy.destination?.position !== undefined) {
@@ -1432,8 +1440,46 @@ const DIRECT_PATH_MUTATORS = new Set(["tee", "mv", "touch", "mkdir", "mkfifo", "
 const SHELL_DATA_ONLY_COMMANDS = new Set(["echo", "printf", "tr", "true", "false", ":", "pwd"]);
 const NON_OUTPUT_COMMANDS = new Set(["ls", "cat", "head", "tail", "grep", "egrep", "fgrep", "rg", "ag", "ack", "find", "ssh", "git", "test", "["]);
 
+// The archive programs whose output targets this grammar owns, by every name they install under.
+const ARCHIVE_PROGRAMS: ReadonlyMap<string, "tar" | "unzip" | "7z"> = new Map([
+  ["tar", "tar"], ["unzip", "unzip"], ["7z", "7z"], ["7za", "7z"], ["7zr", "7z"], ["7zz", "7z"],
+]);
+
+/** The archive program a command head runs, whatever its directory, `.exe` suffix or letter case. */
+export function archiveProgram(head: string): "tar" | "unzip" | "7z" | undefined {
+  return ARCHIVE_PROGRAMS.get(stripCommandPath(head).replace(/\.exe$/iu, "").toLowerCase());
+}
+
+// Long options GNU tar and bsdtar accept by any unambiguous prefix that keep or rewrite member paths on extraction.
+const TAR_MEMBER_PATH_OPTIONS = ["--absolute-names", "--absolute-paths", "--transform", "--xform"];
+
+/**
+ * Whether an extraction lets the archive's own member names choose where files land: tar `-P`/`--absolute-names`
+ * (bsdtar `--absolute-paths`), `--transform`/`--xform` and bsdtar `-s`; unzip `-:`; 7-Zip `-spf`/`-spf2`.
+ */
+function archiveMembersChooseTargets(program: "tar" | "unzip" | "7z", argv: readonly string[]): boolean {
+  const separator = argv.indexOf("--");
+  const options = argv.slice(1, separator < 0 ? undefined : separator);
+  if (program === "tar") {
+    if (parseTarListing(argv) || tarCreatesArchive(argv)) return false;
+    return options.some((option, index) => {
+      if (option.startsWith("--")) {
+        const [name = ""] = option.split("=", 1);
+        return name.length >= 4 && TAR_MEMBER_PATH_OPTIONS.some((candidate) => candidate.startsWith(name));
+      }
+      // A short cluster, or the dashless first word, ends where a path-valued option takes the rest of the word.
+      const cluster = option.startsWith("-") ? option.slice(1) : index === 0 && /^[A-Za-z]+$/u.test(option) ? option : "";
+      return /^[^fCTX]*[Ps]/u.test(cluster);
+    });
+  }
+  if (program === "unzip") return options.some((option) => /^-[^d]*:/u.test(option));
+  const command = options.find((option) => !option.startsWith("-"))?.toLowerCase();
+  return (command === undefined || command === "x" || command === "e") && options.some((option) => /^-spf/iu.test(option));
+}
+
 function tarCreatesArchive(argv: readonly string[]): boolean {
-  return argv.some(arg => ["--create", "--append", "--update", "--concatenate"].includes(arg) || /^-[^-]*[cruA]/u.test(arg));
+  // In a short cluster a path-valued option takes the rest of the word: the `r` of `-xfa.tar` is file name, not -r.
+  return argv.some(arg => ["--create", "--append", "--update", "--concatenate"].includes(arg) || /^-[^-fCTX]*[cruA]/u.test(arg));
 }
 
 function isUnknownWriteTarget(verb: string, index: number, argv: readonly (string | undefined)[], knownArgv: readonly string[], slots: OperandSlotClassification, word?: ShellWord): boolean {
@@ -1460,7 +1506,8 @@ function isUnknownWriteTarget(verb: string, index: number, argv: readonly (strin
   if (["cp", "mv", "install", "ln"].includes(verb) && (previous === "-t" || previous === "--target-directory"
     || raw.startsWith("--target-directory=") || /^-t[^-]/u.test(raw) || raw === "-t" && argv[index] === undefined)) return true;
   if (verb === "dd") return raw.startsWith("of=");
-  if (verb === "tar") {
+  const archive = archiveProgram(verb);
+  if (archive === "tar") {
     if (parseTarListing(knownArgv)) return false;
     const creates = tarCreatesArchive(knownArgv);
     if (previous === "-C" || previous === "--directory" || raw.startsWith("--directory=")) return true;
@@ -1469,7 +1516,7 @@ function isUnknownWriteTarget(verb: string, index: number, argv: readonly (strin
     const separator = argv.indexOf("--");
     return separator < 0 || index < separator;
   }
-  if (["unzip", "7z", "7za", "7zz"].includes(verb)) {
+  if (archive === "unzip" || archive === "7z") {
     const separator = argv.indexOf("--");
     return previous === "-d" || raw.startsWith("-o") || separator < 0 || index < separator;
   }
@@ -1522,6 +1569,33 @@ export function inspectUnknownNativeWriteLocation(argv: readonly (string | undef
     }
   }
   return undefined;
+}
+
+/**
+ * The output targets of an archive program, read by the native archive grammar this module owns, or undefined for any
+ * other command. Each glued option value is expanded the way {@link operandPaths} reads an unknown short option.
+ */
+export function nativeArchiveWriteTargets(argv: readonly (string | undefined)[]): { targets: readonly string[]; unresolved?: string } | undefined {
+  const head = argv[0];
+  const program = head === undefined ? undefined : archiveProgram(head);
+  if (head === undefined || program === undefined) return undefined;
+  const knownArgv = argv.map((value) => value ?? "");
+  const slots = classifyOperandSlots(knownArgv);
+  const targets: string[] = [];
+  let unresolved = slots.unknownWriteTarget;
+  for (let index = 1; index < argv.length; index++) {
+    const value = argv[index];
+    if (!isUnknownWriteTarget(program, index, argv, knownArgv, slots)) continue;
+    if (value === undefined) {
+      unresolved ??= "The native command's write target is unresolved and may be protected.";
+      continue;
+    }
+    const candidates = slots.extraCandidates.filter((candidate) => candidate.index === index).map((candidate) => candidate.value);
+    // 7-Zip's -o{dir} and unzip's -d{exdir} own the rest of their word; other glued options keep every possible suffix.
+    const owned = program === "7z" && /^-o/iu.test(value) || program === "unzip" && /^-d./u.test(value) ? [value.slice(2)] : undefined;
+    targets.push(...(candidates.length > 0 ? candidates : owned ?? operandPaths(value, true, program)));
+  }
+  return { targets, ...(unresolved ? { unresolved } : {}) };
 }
 
 function gitActionOperand(args: readonly (string | undefined)[], valueOptions: readonly string[] = []): string | undefined {
