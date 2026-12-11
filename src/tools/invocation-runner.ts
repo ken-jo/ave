@@ -54,6 +54,9 @@ import {
   isCanonicalBrokerLifecycleTool,
   isCanonicalPowerShellTool,
   findPowerShellCommandPathViolation,
+  findPowerShellAstPathViolationInDecision,
+  parsePowerShellAstBeforeCard,
+  type PreCardPowerShellParse,
   validatePowerShellCommandStructure,
 } from "./shell-tools.js";
 import { isCanonicalTerminalRunTool, terminalCommandScopeOf, type HostTerminalCommandScope } from "./terminal-run.js";
@@ -157,6 +160,7 @@ import { issueAuthorizationRequiredControl } from "../shared/authorization-requi
 // LOW/MEDIUM-risk helpers. Authorization and execution/finalization are
 // delegated to their named stages below.
 import { extractTargetFilePaths, shellPathPolicyViolation, withPathFieldDefaults } from "./pipeline/path-extraction.js";
+import { withHostRouteRequirement } from "./host-route-requirement.js";
 import { canonicalFilePathEffect, scopedRuleSubjectFor } from "./pipeline/scoped-rule-subject.js";
 import { hasShellCommandArgument } from "../shared/shell-command-fields.js";
 import { buildApprovalPurposeSuggestion } from "./pipeline/approval-purpose.js";
@@ -496,6 +500,7 @@ async function runToolInvocationAttempt(
     let trust: TrustLevel = "high";
     let conversationRouteSelection: ConversationShellRouteSelection | undefined;
     let preparedShellInvocation: PreparedShellInvocation | undefined;
+    let preCardPowerShellParse: PreCardPowerShellParse | undefined;
     let shellApprovalDirectory: ShellApprovalDirectory | undefined;
     let verifiedShellCommand: VerifiedShellCommand | undefined;
     let commandRoute: CommandRoute | undefined;
@@ -978,7 +983,8 @@ async function runToolInvocationAttempt(
     const rewrittenInput = preResult.action === "modify" && preResult.updatedInput
       ? preResult.updatedInput
       : sessionInput;
-    const finalInput = withPathFieldDefaults(tool, normalizeMcpResourceReadInput(tool, rewrittenInput));
+    const defaultedInput = withPathFieldDefaults(tool, normalizeMcpResourceReadInput(tool, rewrittenInput));
+    const finalInput = isCanonicalPowerShellTool(tool) ? withHostRouteRequirement(defaultedInput) : defaultedInput;
     let resolvedPluginOperation: ResolvedPluginOperation | undefined;
     let pluginOperationPrincipal: PluginOperationPrincipal | undefined;
     if (tool.operationPolicy) {
@@ -2498,6 +2504,14 @@ async function runToolInvocationAttempt(
                 invocationRuntimeAllowedDirectories, blockReadsOutsideWorkingDirectories,
               );
             }
+          } else if (hostShellExecutionPlan !== undefined && !isWindowsContainerShell(hostShellExecutionPlan) && typeof finalInput.command === "string") {
+            // The pre-card parse runs in the pinned contained parser; without one, the tool's check after consent is the bound.
+            preCardPowerShellParse = await parsePowerShellAstBeforeCard(finalInput.command, resolvedCwd, hostShellExecutionPlan, sessionId, abortSignal);
+            if (preCardPowerShellParse !== undefined) {
+              const { ast, command } = preCardPowerShellParse;
+              shellPathViolation = withLocalityDecision(() => findPowerShellAstPathViolationInDecision(
+                ast, resolvedCwd, executionCwd, invocationRuntimeAllowedDirectories, blockReadsOutsideWorkingDirectories, command));
+            }
           }
         } else {
           // A command typed into a terminal runs in the directory that
@@ -2525,7 +2539,16 @@ async function runToolInvocationAttempt(
           } catch (error) {
             return await returnExecutionRouteFailure(error);
           }
-          break;
+          // On the host the tool repeats this parse after consent. An unknown operand takes the
+          // analysis-limit floor, which admits it; any other unresolved shape is refused before a card.
+          if (hostShellToolName !== "powershell" || executionRoutePlan?.route === "disposable-container" || shellPathViolation.parserFailed ||
+            !isWindows || hostShellExecutionPlan?.mode !== "plain") break;
+          if (shellPathViolation.unresolvedOperand) {
+            invocationPermissionContext.shellAnalysisLimited = true;
+            invocationPermissionContext.shellUnresolvedOperand = true;
+            if (directoryAuthorization?.permission.pipelineRequest?.shellAnalysisLimited !== true) directoryAuthorization = undefined;
+            break;
+          }
         }
         if (shellPathViolation.kind === "analysis-limit") {
           invocationPermissionContext.shellAnalysisLimited = true;
@@ -3288,6 +3311,7 @@ async function runToolInvocationAttempt(
         }
         : undefined,
       preparedShellInvocation,
+      ...(preCardPowerShellParse !== undefined ? { preCardPowerShellParse } : {}),
       verifiedShellCommand,
       invocationRuntimeAllowedDirectories,
       supportsA2AParentDelivery,

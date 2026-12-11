@@ -107,6 +107,7 @@ const IN_PROJECT_READ_ONLY_REASON = "A proven read-only command in the project r
 const SHELL_CONVERSATION_REASON = "You allowed this command for this conversation.";
 
 export const SHELL_ANALYSIS_LIMIT_REASON = "Shell path analysis ran out of budget, so nothing is proven about where this command reads or writes; it needs your approval.";
+export const SHELL_UNRESOLVED_OPERAND_REASON = "A path in this shell command is only known when it runs, so nothing is proven about where it reads or writes; it needs your approval.";
 
 function askHuman(request: PermissionDecisionRequest, reasonCode: string, reason: string): PermissionPipelineDecision {
   return request.headless

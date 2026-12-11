@@ -1,0 +1,54 @@
+import { mkdirSync, mkdtempSync, readdirSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { requireMxcCapability } from "../../__tests__/support/mxc-capability.js";
+import { mxcShellCapability, planWindowsSandbox, windowsProxyOnlyCapability } from "../../boot/steps/windows-sandbox-plan.js";
+import { configureHostResources } from "../../main/host-resources.js";
+import { initializeOsSandbox, resetOsSandbox } from "../../permissions/os-sandbox.js";
+import { establishMxcRuntimeRoot, establishMxcSandboxHomesParent } from "../../permissions/mxc-runtime-root.js";
+import { __resetActiveSandboxCapabilityForTest, __resetSandboxRequestedAtBootForTest, __resetWindowsSandboxSubstrateForTest,
+  getHostShellExecutionPlan, setActiveSandboxCapability, setShellSandboxRequestedAtBoot, setWindowsSandboxSubstrate } from "../../permissions/sandbox-capability.js";
+import * as policyHome from "../../shared/policy-home.js";
+import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
+import { findPowerShellAstPathViolation, parsePowerShellAstBeforeCard } from "../shell-tools.js";
+
+const TIMEOUT = { timeout: TOOL_TIMEOUT_POLICY.shellDefaultMs + TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs };
+
+describe.runIf(process.platform === "win32")("host-plan PowerShell parse before the card", () => {
+  it("parses in the container from an empty directory of its own", TIMEOUT, async (testContext) => {
+    configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "ave-pre-card-")));
+    const project = join(base, "project");
+    mkdirSync(project);
+    try {
+      const started = await requireMxcCapability(testContext.skip);
+      vi.spyOn(policyHome, "policyHomeAnchors").mockReturnValue([join(base, "policy-home")]);
+      establishMxcRuntimeRoot();
+      establishMxcSandboxHomesParent();
+      await initializeOsSandbox({ allowedDomains: [], windows: { externalConfinement: true } }, async () => false);
+      const { substrate } = planWindowsSandbox({ shellRequested: true, workerRequested: false, mxc: { state: "available" }, windowsBuild: started.windowsBuild });
+      setWindowsSandboxSubstrate(substrate, mxcShellCapability());
+      setActiveSandboxCapability(windowsProxyOnlyCapability(substrate));
+      setShellSandboxRequestedAtBoot(true);
+      const plan = getHostShellExecutionPlan("host");
+      expect(plan.mode).toBe("plain");
+      const before = new Set(readdirSync(tmpdir()));
+      const command = String.raw`Remove-Item -Path '..\outside' -Recurse`;
+      const parsed = await parsePowerShellAstBeforeCard(command, project, plan, "pre-card");
+      expect(parsed?.command).toBe(command);
+      expect(parsed?.ast.commands[0]?.arguments.map((argument) => argument.text)).toEqual(["Remove-Item", "-Path", String.raw`'..\outside'`, "-Recurse"]);
+      if (parsed === undefined) throw new Error("the contained parse returned nothing");
+      expect(findPowerShellAstPathViolation(parsed.ast, project, project, [], false, command)).not.toBeNull();
+      expect(readdirSync(tmpdir()).filter((name) => name.startsWith("ave-ps-parse-") && !before.has(name))).toEqual([]);
+    } finally {
+      vi.restoreAllMocks();
+      await resetOsSandbox();
+      __resetActiveSandboxCapabilityForTest();
+      __resetSandboxRequestedAtBootForTest();
+      __resetWindowsSandboxSubstrateForTest();
+      await cleanupTmpDir(base);
+    }
+  });
+});

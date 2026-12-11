@@ -9,6 +9,9 @@ import { basename, join } from "node:path";
 import { configureWindowsNoRecordPolicy, getMxcReleaseGateState, getWindowsNoRecordPolicy, registerMxcReleaseGateEvidence, registerMxcReleaseGateRefusal } from "../../permissions/windows-extension-release-gate.js";
 import { createLogger } from "../../lib/logger.js";
 import { prepareWindowsBashAtBoot } from "../../lib/shell-resolver.js";
+import { trustedWindowsPowerShellInstallation } from "../../shared/powershell-executable.js";
+import { adoptWindowsInstallationProof } from "../../shared/verified-executable.js";
+import { provenWindowsInstallation, WINDOWS_INSTALLATION_PROOF_TIMEOUT_MS, windowsInstallationProofState } from "../../permissions/rules/windows-installation-proof-client.js";
 import type { BootContext } from "../context.js";
 import type { SessionRepository } from "../../memory/session-repository.js";
 import type { MxcRuntimeHost } from "../../permissions/mxc-runtime-root.js";
@@ -61,6 +64,35 @@ async function registerPackagedMxcReleaseGate(): Promise<void> {
   }
   unregisterBootReleaseGate = registerMxcReleaseGateEvidence(record.evidence, record.bootstrapSha256);
   log.info({ mxcReleaseGateState: getMxcReleaseGateState()?.state }, "boot: release-gate record registered");
+}
+
+const PARSER_WARMUP_POLL_MS = 250;
+
+/**
+ * Proves the trusted installation the contained PowerShell parser runs in the proof worker, off the main thread, and
+ * hands a revalidated verdict to the synchronous cache. It starts no container, parses and grants nothing; a refusal,
+ * worker failure or timeout adopts nothing and the first parse proves synchronously.
+ */
+export async function warmContainedPowerShellParser(): Promise<void> {
+  const installation = trustedWindowsPowerShellInstallation();
+  if (installation === undefined) return;
+  const started = performance.now();
+  const deadline = Date.now() + WINDOWS_INSTALLATION_PROOF_TIMEOUT_MS;
+  try {
+    let adopted = false;
+    for (;;) {
+      const proven = await provenWindowsInstallation([installation]);
+      if (proven !== null) {
+        adopted = adoptWindowsInstallationProof(installation.executable, installation.roots, proven.identity);
+        break;
+      }
+      if (windowsInstallationProofState(installation)?.state !== "pending" || Date.now() > deadline) break;
+      await new Promise(resolve => setTimeout(resolve, PARSER_WARMUP_POLL_MS).unref());
+    }
+    log.debug({ elapsedMs: Math.round(performance.now() - started), proven: adopted }, "boot: PowerShell parser warm-up finished");
+  } catch (error) {
+    log.debug({ reason: errorMessage(error) }, "boot: PowerShell parser warm-up failed");
+  }
 }
 
 export function __resetBootMxcReleaseGateForTest(): void {
@@ -279,6 +311,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
           settled.extensions,
           settled.shellEgressIdentity,
         );
+        if (settled.shells === "mxc") void warmContainedPowerShellParser();
       };
       const recordWindows = (started: "proxy-only" | "none", failed: boolean): void => {
         if (windowsInputs === undefined) return;

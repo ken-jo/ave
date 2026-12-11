@@ -42,8 +42,9 @@ import { win32SystemBinary, windowsSystemRoot } from "../shared/windows-system-p
 
 import { spawn, type ChildProcess, type ChildProcessByStdio, type SpawnOptions } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
-import { isAbsolute, resolve as pathResolve, win32 as win32Path } from "node:path";
+import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { isAbsolute, join, resolve as pathResolve, win32 as win32Path } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import { z } from "zod";
@@ -4416,7 +4417,8 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
       if (parsesInMxc && mxcCwdIdentity == null) return mxcSpawnFailure("working directory admission is unavailable");
       const parsed = mxcCwdIdentity != null
         ? await parsePowerShellAstInMxc(input.command, resolvedCwd, mxcCwdIdentity, ctx, input.timeoutSeconds, hostShellPlan, markMxcTiming)
-        : await parsePowerShellAst(input.command, startupPinned || hostSpawnAuthorization !== undefined);
+        : takePreCardPowerShellParse(ctx, input.command, resolvedCwd, hostShellPlan)
+          ?? await parsePowerShellAst(input.command, startupPinned || hostSpawnAuthorization !== undefined);
       if ("failure" in parsed) return parsed.failure;
       commandAst = parsed;
     } catch (error) {
@@ -4441,8 +4443,11 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
         ? (path) => { commandReadPaths.push(path); }
         : undefined,
     );
+    // The host preflight raised an unknown operand or analysis limit to the floor, and the user admitted it.
+    const floorAdmitted = hostShellPlan.mode === "plain" && hostShellPlan.platform === "win32" && ctx.shellAnalysisLimitAdmitted === true &&
+      (commandPathViolation?.kind === "analysis-limit" || commandPathViolation?.unresolvedOperand === true);
     if (
-      commandPathViolation &&
+      commandPathViolation && !floorAdmitted &&
       !disposableGrantRelaxesPathPolicy(executionAuthority, commandPathViolation.kind)
     ) {
       return { output: commandPathViolation.reason, isError: true };
@@ -4617,15 +4622,22 @@ function isPurePowerShellMember({ type, member }: { type: string | null; member:
 }
 
 export function validatePowerShellAst(ast: PowerShellAstSummary): string | null {
+  return powerShellAstRefusal(ast)?.reason ?? null;
+}
+
+/** A dynamic filesystem operand is an unknown effect, reported only after every conclusive refusal. */
+function powerShellAstRefusal(ast: PowerShellAstSummary): { reason: string; unresolvedOperand?: true } | null {
   const structural = validatePowerShellAstStructure(ast);
-  if (structural) return structural;
-  for (const command of ast.commands) {
-    const names = gatedPowerShellCommandNames(command.name ?? "");
-    if (names.some((name) => isDefinitePowerShellRecursion(name, command.arguments.slice(1)))) return POWERSHELL_RECURSIVE_TRAVERSAL_REASON;
-    if (!names.some((name) => FILESYSTEM_COMMANDS.has(name))) continue;
-    const dynamic = command.arguments.slice(1).find((argument) => argument.kind === "dynamic"
-      || (argument.kind === "parameter" && argument.argument?.kind === "dynamic"));
-    if (dynamic) return `dynamic path argument is not allowed: ${dynamic.text}`;
+  if (structural) return { reason: structural };
+  const names = ast.commands.map((command) => gatedPowerShellCommandNames(command.name ?? ""));
+  if (ast.commands.some((command, index) => (names[index] ?? []).some((name) => isDefinitePowerShellRecursion(name, command.arguments.slice(1))))) {
+    return { reason: POWERSHELL_RECURSIVE_TRAVERSAL_REASON };
+  }
+  const value = (argument: PowerShellArgument) => argument.kind === "parameter" ? argument.argument : argument;
+  for (const [index, command] of ast.commands.entries()) {
+    if (!(names[index] ?? []).some((name) => FILESYSTEM_COMMANDS.has(name))) continue;
+    const dynamic = command.arguments.slice(1).find((argument) => { const operand = value(argument); return operand?.kind === "dynamic" && (operand.elements === undefined || operand.partial === true); });
+    if (dynamic) return { reason: `dynamic path argument is not allowed: ${dynamic.text}`, unresolvedOperand: true };
   }
   return null;
 }
@@ -4751,10 +4763,16 @@ function inspectNewItemTarget(
 ): ShellPathPolicyViolation | null {
   if (name.kind !== "literal") return inspect(name, "write");
   const parent = powerShellOperand(args.filter((_, index) => !nameIndices.includes(index)), isPowerShellTargetParameter);
-  if (parent !== undefined && parent.kind !== "literal") return inspect(parent, "write");
-  const joined = parent === undefined ? name.value : `${parent.value.replace(/[\\/]+$/u, "")}${process.platform === "win32" ? "\\" : "/"}${name.value}`;
+  // A constant list names one parent per element; any other dynamic parent stays unresolved.
+  const parents = parent === undefined ? undefined
+    : parent.kind === "literal" ? [parent.value]
+    : parent.kind === "dynamic" && parent.elements !== undefined && parent.partial !== true ? parent.elements
+    : null;
+  if (parents === null) return parent === undefined ? null : inspect(parent, "write");
+  const separator = process.platform === "win32" ? "\\" : "/";
+  const joined = parents === undefined ? [name.value] : parents.map(value => `${value.replace(/[\\/]+$/u, "")}${separator}${name.value}`);
   const rooted = isAbsolute(name.value) || /^[\\/]/u.test(name.value) || /^[a-z]:/iu.test(name.value);
-  for (const value of rooted && parent !== undefined ? [joined, name.value] : [joined]) {
+  for (const value of rooted && parents !== undefined ? [...joined, name.value] : joined) {
     const violation = inspect({ kind: "literal", text: name.text, value }, "write"); if (violation) return violation;
   }
   return null;
@@ -4762,8 +4780,11 @@ function inspectNewItemTarget(
 
 const POWERSHELL_VARIABLE_COMMANDS = new Set(["get-variable", "set-variable", "new-variable", "clear-variable", "remove-variable"]);
 
-// CIM classes that name files, directories, shares or loaded images by path.
-const CIM_FILE_CLASS = /cim_(?:datafile|directory|logicalfile|processexecutable)|win32_(?:directory|subdirectory|shortcutfile|codecfile|nteventlogfile|logicalfile|sharetodirectory)/iu;
+// The root/cimv2 classes whose instances Get-CimInstance may read: disk, volume, memory, processor, firmware, network
+// configuration and system facts. Any other class, a superclass included, is refused by construction.
+const CIM_READ_CLASSES = new Set(["win32_logicaldisk", "win32_operatingsystem", "win32_computersystem", "win32_processor", "win32_volume",
+  "win32_diskdrive", "win32_physicalmemory", "win32_bios", "win32_networkadapterconfiguration"]);
+const CIM_READ_QUERY = /^\s*select\s+(?:\*|[a-z_][a-z0-9_]*(?:\s*,\s*[a-z_][a-z0-9_]*)*)\s+from\s+([a-z_][a-z0-9_]*)(?:\s+where\s[\s\S]*)?$/iu;
 
 // The named parameters an admitted local CIM read may bind (true: a switch), beyond the common ones below.
 const CIM_READ_PARAMETERS: Readonly<Record<"get-ciminstance" | "get-cimclass", ReadonlyMap<string, boolean>>> = {
@@ -4779,7 +4800,8 @@ const CIM_COMMON_ALIASES = new Map([["ea", "erroraction"], ["wa", "warningaction
 // The admitted CIM reads stay on this computer and off the file system. Only the named parameters above bind, each by an
 // unambiguous prefix and at most once; one positional operand, the class name, is admitted and every other positional is
 // refused (Get-CimClass binds its second to -Namespace). Every operand is a literal; none is a UNC or device spelling,
-// the namespace is a local one, a query never walks associations, and no operand names a class that describes files.
+// the namespace is root/cimv2, and Get-CimInstance reads only an allowlisted class, by name or as the one class a plain WQL
+// SELECT names. Get-CimClass reads class definitions only, never instances.
 function cimReadRefusal(name: "get-ciminstance" | "get-cimclass", args: PowerShellCommandArguments): string | null {
   const isRemote = (parameter: string): boolean => parameter === "cn" || ["computername", "servername", "cimsession", "resourceuri"].some((remote) => remote.startsWith(parameter));
   const known = new Map([...CIM_READ_PARAMETERS[name], ...CIM_COMMON_PARAMETERS]);
@@ -4813,9 +4835,17 @@ function cimReadRefusal(name: "get-ciminstance" | "get-cimclass", args: PowerShe
     if (value.kind !== "literal") return "CIM read operands must be literal";
     if (/^[\\/]{2}/u.test(value.value)) return "remote CIM access is not allowed";
     if (parameter === "namespace" && !/^[a-z0-9_]+(?:[\\/][a-z0-9_]+)*$/iu.test(value.value)) return "remote CIM access is not allowed";
+    if (parameter === "namespace" && !/^root[\\/]cimv2$/iu.test(value.value)) return "a CIM read stays in the root/cimv2 namespace";
     if (parameter === "query" && /\b(?:associators|references)\s+of\b/iu.test(value.value)) return "CIM association queries are not allowed";
-    if (CIM_FILE_CLASS.test(value.value)) return "CIM file and directory classes are not allowed";
+    if (parameter === "querydialect" && value.value.toLowerCase() !== "wql") return "a CIM query is plain WQL";
   }
+  if (name === "get-cimclass") return null;
+  const classValue = bound.get("classname");
+  const queryValue = bound.get("query");
+  const className = classValue?.kind === "literal" ? classValue.value
+    : queryValue?.kind === "literal" ? CIM_READ_QUERY.exec(queryValue.value)?.[1] : undefined;
+  if (classValue !== undefined && queryValue !== undefined) return "a CIM read names its class once";
+  if (className === undefined || !CIM_READ_CLASSES.has(className.toLowerCase())) return "only disk, memory, processor and system CIM classes may be read";
   return null;
 }
 
@@ -4839,7 +4869,32 @@ export function findPowerShellAstPathViolation(...args: Parameters<typeof findPo
   return withLocalityDecision(() => findPowerShellAstPathViolationInDecision(...args));
 }
 
-function findPowerShellAstPathViolationInDecision(
+/**
+ * What a variable operand names when the script proves it: "~" (refused as home) for a home or environment root, or
+ * the path when the variable is assigned one literal once in the same script. Null when anything about it is unknown.
+ */
+function knownPowerShellVariableTarget(text: string, source: string | undefined): string | null {
+  const operand = /^"([^"`]*)"$/u.exec(text)?.[1] ?? text;
+  if (/^\$(?:home|\{home\})(?![\w:])/iu.test(operand) || /^\$\{?env:/iu.test(operand)) return "~";
+  const variable = /^\$(?:([a-z_]\w*)|\{([a-z_]\w*)\})(?![\w:])([^$`]*)$/iu.exec(operand);
+  const name = variable?.[1] ?? variable?.[2];
+  if (name === undefined || source === undefined) return null;
+  const assignments = source.match(new RegExp(`\\$(?:${name}|\\{${name}\\})\\s*[-+*/]?=(?!=)`, "giu")) ?? [];
+  const literal = new RegExp(`(?:^|[;\\n])\\s*\\$(?:${name}|\\{${name}\\})\\s*=\\s*(?:'([^']*)'|"([^"$\`]*)")\\s*(?=;|\\r?\\n|$)`, "iu").exec(source);
+  if (assignments.length !== 1 || !literal || rebindsPowerShellVariable(name, source)) return null;
+  return (literal[1] ?? literal[2] ?? "") + (variable?.[3] ?? "");
+}
+
+/** Anything besides a plain `$name =` that can set the variable: variable cmdlets, the variable drive, scope names, loops, output-variable parameters. */
+function rebindsPowerShellVariable(name: string, source: string): boolean {
+  return /(?:^|[^\w-])(?:set-variable|new-variable|sv|nv)(?![\w-])|(?:^|[^\w])variable:/iu.test(source)
+    || new RegExp(`(?:^|[^\\w])(?:script|global|local|private|using|workflow):\\{?${name}(?!\\w)`, "iu").test(source)
+    || new RegExp(`\\bforeach\\s*\\(\\s*\\$\\{?${name}\\b`, "iu").test(source)
+    || new RegExp(`\\$\\{?${name}\\}?\\s*(?:\\+\\+|--)|(?:\\+\\+|--)\\s*\\$\\{?${name}\\b`, "iu").test(source)
+    || /(?:^|\s)-(?:ov|pv|ev|wv|iv|outv\w*|pipelinev\w*|errorv\w*|warningv\w*|informationv\w*)(?![\w-])/iu.test(source);
+}
+
+export function findPowerShellAstPathViolationInDecision(
   ast: PowerShellAstSummary, cwd: string, sandboxRoot: string, extraAllowedDirectories: readonly string[],
   blockReadsOutsideWorkingDirectories: boolean,
   source?: string,
@@ -4847,11 +4902,33 @@ function findPowerShellAstPathViolationInDecision(
 ): ShellPathPolicyViolation | null {
   const cwdError = validateShellWorkingDirectory(cwd, sandboxRoot, extraAllowedDirectories);
   if (cwdError) return { kind: cwdError.startsWith("Sensitive") ? "sensitive-path" : "sandbox-boundary", reason: cwdError, path: cwd };
-  const structural = validatePowerShellAst(ast);
-  if (structural) return { kind: "dynamic-path", reason: `PowerShell command blocked: ${structural}` };
+  const refusal = powerShellAstRefusal(ast);
+  if (refusal && !refusal.unresolvedOperand) {
+    return { kind: "dynamic-path", reason: `PowerShell command blocked: ${refusal.reason}`, ...(ast.parserFailed ? { parserFailed: true as const } : {}) };
+  }
+  // Every literal operand is still checked, so a conclusive violation outranks an unresolved one.
+  let unresolved: ShellPathPolicyViolation | null = refusal
+    ? { kind: "dynamic-path", reason: `PowerShell command blocked: ${refusal.reason}`, unresolvedOperand: true } : null;
   const inspect = (argument: PowerShellArgument, effect: "read" | "write", literalPath = false, networkUrls = false, providerPath = true): ShellPathPolicyViolation | null => {
     if (argument.kind === "parameter") return argument.argument ? inspect(argument.argument, effect, literalPath, networkUrls, providerPath) : null;
-    if (argument.kind !== "literal") return { kind: "dynamic-path", reason: "PowerShell path argument is unresolved", candidate: argument.text };
+    // Each constant element of an array literal is checked as its own literal operand; any other element stays unresolved.
+    if (argument.kind === "dynamic" && argument.elements !== undefined) {
+      for (const element of argument.elements) {
+        const violation = inspect({ kind: "literal", text: element, value: element }, effect, literalPath, networkUrls, providerPath); if (violation) return violation;
+      }
+      if (argument.partial) unresolved ??= { kind: "dynamic-path", reason: "PowerShell path argument is unresolved", candidate: argument.text, unresolvedOperand: true };
+      return null;
+    }
+    if (argument.kind !== "literal") {
+      // An operand whose target is proven is refused as its literal form; only a truly unknown target takes the floor.
+      const target = knownPowerShellVariableTarget(argument.text, source);
+      if (target !== null) {
+        const violation = inspect({ kind: "literal", text: argument.text, value: target }, effect, literalPath, networkUrls, providerPath);
+        if (violation) return violation;
+      }
+      unresolved ??= { kind: "dynamic-path", reason: "PowerShell path argument is unresolved", candidate: argument.text, unresolvedOperand: true };
+      return null;
+    }
     const path = argument.value;
     // A network URL names a destination the egress proxy and its card govern. `file:`, UNC and empty-authority forms stay paths.
     if (networkUrls && isNetworkUrlOperand(path)) return null;
@@ -4942,7 +5019,7 @@ function findPowerShellAstPathViolationInDecision(
       return { kind: "dynamic-path", reason: "PowerShell pipeline path is unresolved", candidate: command.text };
     }
   }
-  return null;
+  return unresolved;
 }
 
 // The Windows runtime is a GUI-subsystem image: `&` returns before it exits unless its output is piped,
@@ -5103,6 +5180,56 @@ async function parsePowerShellAstInMxc(command: string, cwd: string, identity: S
   return normalizePowerShellAstSummary(summary);
 }
 
+/** A parse made before the card, kept for the execution that follows it only while text, cwd and plan stay the same. */
+export interface PreCardPowerShellParse {
+  readonly command: string;
+  readonly cwd: string;
+  readonly plan: HostShellExecutionPlan;
+  readonly ast: PowerShellAstSummary;
+}
+
+/**
+ * Parses a host-plan PowerShell command in the contained parser before its card. The container gets a fresh empty
+ * working directory and no write root, so nothing of the command's own directory is granted. Undefined
+ * when no container is available or the parse fails; the caller keeps today's path then.
+ */
+export async function parsePowerShellAstBeforeCard(
+  command: string, cwd: string, plan: HostShellExecutionPlan, sessionId: string | undefined, signal?: AbortSignal,
+): Promise<PreCardPowerShellParse | undefined> {
+  if (process.platform !== "win32" || detectMxcShellCapability() === undefined) return undefined;
+  let parseCwd: string | undefined;
+  try {
+    parseCwd = realpathSync.native(mkdtempSync(join(tmpdir(), "ave-ps-parse-")));
+    const identity = captureShellWorkingDirectoryIdentity(parseCwd);
+    if (identity == null) return undefined;
+    const markTiming = startMxcPowerShellTiming();
+    const response = createPowerShellParserResponse();
+    const result = await spawnPowerShellInMxc(powerShellAstParserFor(command), parseCwd, identity, [], PRE_CARD_PARSE_TIMEOUT_SECONDS, plan, signal,
+      undefined, undefined, undefined, response, [], undefined, sessionId, undefined, [], markTiming);
+    if (result.isError) {
+      logger.debug({ reason: result.output }, "PowerShell pre-card parse unavailable");
+      return undefined;
+    }
+    return { command, cwd, plan, ast: normalizePowerShellAstSummary(JSON.parse(response.read())) };
+  } catch (error) {
+    if (error instanceof UnattendedShellIsolationError || error instanceof ConversationShellRouteChangedError || signal?.aborted === true) throw error;
+    logger.debug({ reason: (error as Error).message }, "PowerShell pre-card parse unavailable");
+    return undefined;
+  } finally {
+    if (parseCwd !== undefined) rmSync(parseCwd, { recursive: true, force: true });
+  }
+}
+
+const PRE_CARD_PARSE_TIMEOUT_SECONDS = 30;
+
+/** The pre-card parse when it was made for exactly this text, cwd and plan; consumed either way. */
+export function takePreCardPowerShellParse(ctx: ToolExecutionContext, command: string, cwd: string, plan: HostShellExecutionPlan): PowerShellAstSummary | undefined {
+  const parse = ctx.preCardPowerShellParse;
+  if (parse === undefined) return undefined;
+  ctx.preCardPowerShellParse = undefined;
+  return parse.command === command && parse.cwd === cwd && parse.plan === plan ? parse.ast : undefined;
+}
+
 interface VerifiedPowerShellExecution {
   readonly command: string;
   readonly powerShellExecutable?: string;
@@ -5169,7 +5296,7 @@ async function parsePowerShellAst(command: string, authorized = false): Promise<
     parser.stdin!.end(command);
   }).catch((err) => ({
     errors: [(err as Error).message],
-    commands: [], redirections: [], unsupported: [],
+    commands: [], redirections: [], unsupported: [], parserFailed: true as const,
   }));
 }
 
@@ -5416,6 +5543,8 @@ async function spawnPowerShellInMxc(
       },
       ...(parserResponse === undefined && markTiming !== undefined ? { markTiming } : {}),
       ...(markParserTiming !== undefined ? { markParserTiming } : {}),
+      // The parser reads only its empty working directory and writes only its HOME.
+      ...(parserResponse !== undefined ? { rowScope: [cwd, sandboxHome.path] } : {}),
     }, lifecycle));
     signal?.throwIfAborted();
     if (!await refreshRemoteControllerBoundToSession(gate?.permissionContext?.remoteControllerAuthority, gate?.sessionId)) throw controllerRevoked;

@@ -204,7 +204,7 @@ vi.mock("../../permissions/windows-confinement-evidence.js", () => {
   return { observeWindowsBackend: vi.fn(() => observation), reportWindowsBackendLoss: vi.fn() };
 });
 
-import { prepareMxcShellLaunch, type PrepareMxcShellLaunchInput } from "../mxc-shell-launch.js";
+import { prepareMxcShellLaunch, rowsWithinLaunchScope, type PrepareMxcShellLaunchInput } from "../mxc-shell-launch.js";
 import { observeWindowsBackend, reportWindowsBackendLoss } from "../../permissions/windows-confinement-evidence.js";
 import { createContainedShellLifecycle } from "../contained-shell-lifecycle.js";
 import { MXC_REQUEST_CHARACTER_LIMIT, probeMxcPowerShellStart } from "../../permissions/mxc-windows.js";
@@ -1322,5 +1322,18 @@ describe("prepareMxcShellLaunch", () => {
       invocation.release();
       restoreRoute?.();
     }
+  });
+});
+
+describe("rowsWithinLaunchScope", () => {
+  it("keeps rows at, above or beneath a root and drops the rest; patterns and relative spellings stay", () => {
+    const roots = [String.raw`C:\t\ave-ps-parse-1`, String.raw`C:\rt\homes\h1`];
+    expect(rowsWithinLaunchScope([
+      String.raw`C:\t\ave-ps-parse-1`, "c:/T/ave-ps-parse-1/x", String.raw`C:\t`, String.raw`C:\rt\homes\h1\.git`, "C:\\rt\\",
+      "C:\\Users\\alice\\.ssh\\", String.raw`C:\t\ave-ps-parse-10`, String.raw`C:\rt\homes\h2`, String.raw`C:\**\.env`, String.raw`~\.aws`,
+    ], roots)).toEqual([
+      String.raw`C:\t\ave-ps-parse-1`, "c:/T/ave-ps-parse-1/x", String.raw`C:\t`, String.raw`C:\rt\homes\h1\.git`, "C:\\rt\\",
+      String.raw`C:\**\.env`, String.raw`~\.aws`,
+    ]);
   });
 });

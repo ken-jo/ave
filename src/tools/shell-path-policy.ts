@@ -39,6 +39,10 @@ export interface ShellPathPolicyViolation {
   reason: string;
   candidate?: string;
   path?: string;
+  /** Only an operand's value is unknown; every other check on the command passed. */
+  unresolvedOperand?: true;
+  /** The command was never judged: its parser could not run. */
+  parserFailed?: true;
 }
 
 // Exempt only public child standard streams; arbitrary descriptor paths can expose other files.

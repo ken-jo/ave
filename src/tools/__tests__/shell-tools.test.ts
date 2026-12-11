@@ -1147,9 +1147,9 @@ describe("powershell tool", () => {
       } finally { await cleanupTmpDir(root); }
     });
 
-    it("does not invent a path for native dynamic HOME operands", () => {
+    it("refuses a native dynamic HOME operand as a home path", () => {
       const summary = ast([{ name: "Get-Content", arguments: [psLiteral("Get-Content"), psDynamic("$HOME/.ssh/id_rsa")] }]);
-      expect(findPowerShellAstPathViolation(summary, process.cwd(), process.cwd(), [], false)?.reason).toContain("dynamic path argument");
+      expect(findPowerShellAstPathViolation(summary, process.cwd(), process.cwd(), [], false)?.reason).toContain("home or wildcard path");
     });
 
     it.each(["~example/Documents/file.txt", "~example"])("declines native unresolved home operand %s", (operand) => {
