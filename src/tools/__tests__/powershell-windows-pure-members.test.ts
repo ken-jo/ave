@@ -254,4 +254,84 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
   ])("admits the write with an explicit path %s", (command) => {
     expect(violation(command)).toBeNull();
   });
+
+  it.each([
+    `New-Item -ItemType File -Name 'é한.txt'`,
+    `New-Item -Name 'notes.txt' -ItemType File`,
+    `New-Item -ItemType Directory -Name:'sub'`,
+    String.raw`New-Item -Path .\sub -Name 'notes.txt'`,
+    String.raw`New-Item .\sub -Name '..\notes.txt'`,
+    `ni -N 'notes.txt'`,
+  ])("binds New-Item's -Name under its -Path or the working directory: %s", (command) => {
+    expect(violation(command)).toBeNull();
+  });
+
+  it.each([
+    [String.raw`New-Item -Name '..\outside.txt'`, "sandbox-boundary"],
+    [String.raw`New-Item -Path .\sub -Name '..\..\outside.txt'`, "sandbox-boundary"],
+    ["New-Item -Path '..' -Name 'x.txt'", "sandbox-boundary"],
+    [String.raw`New-Item -Name 'C:\outside\x.txt'`, "sandbox-boundary"],
+    ["New-Item -Name $n", "dynamic-path"],
+    ["New-Item -Path $p -Name 'x.txt'", "dynamic-path"],
+    ["New-Item -Name", "dynamic-path"],
+  ])("checks New-Item's joined target %s", (command, kind) => {
+    const found = violation(command);
+    expect(typeof found === "string" ? "dynamic-path" : found?.kind).toBe(kind);
+  });
+
+  const linkForms = ["-Name j", String.raw`-Path .\j`, String.raw`.\j`];
+  const linkTypes = ["-ItemType SymbolicLink", "-ItemType Junction", "-ItemType HardLink", "-Type SymbolicLink", "-It Junction", "-ItemType Sym", "-ItemType $t"];
+  it.each(linkForms.flatMap((form) => linkTypes.flatMap((type) => ["-Value", "-Target"].flatMap((value) => [
+    String.raw`New-Item ${form} ${type} ${value} 'C:\Windows'`,
+    String.raw`New-Item ${form} ${type} ${value} '..\..'`,
+  ]))))("refuses the outside link target in %s", (command) => {
+    expect(violation(command)).not.toBeNull();
+  });
+
+  it.each([
+    String.raw`New-Item -Name j -ItemType Junction -Value '.\sub'`,
+    String.raw`New-Item -Path .\j -ItemType SymbolicLink -Target 'sub\x.txt'`,
+    String.raw`New-Item -Name notes.txt -ItemType File -Value 'C:\Windows'`,
+    String.raw`New-Item -Name notes.txt -Value '..\..'`,
+  ])("admits %s, whose link target stays in the project or whose value is content", (command) => {
+    expect(violation(command)).toBeNull();
+  });
+
+  it.each([
+    String.raw`'C:\Windows' | New-Item -Name j -ItemType Junction`,
+    String.raw`'C:\Windows' | New-Item .\j -ItemType Junction`,
+    String.raw`'C:\Windows' | New-Item sub -Name j -ItemType Junction`,
+    String.raw`'C:\Windows' | New-Item -Path .\j -ItemType SymbolicLink -Force`,
+  ])("asks for a link whose target comes from the pipeline: %s", (command) => {
+    const found = violation(command);
+    expect(typeof found === "string" ? "dynamic-path" : found?.kind).toBe("dynamic-path");
+  });
+
+  it.each([
+    "Import-Csv p.csv | New-Item -Name z1 -ItemType File",
+    String.raw`[pscustomobject]@{Path='..\outside'} | New-Item -Name z2 -ItemType File -Value x`,
+    String.raw`Import-Csv t.csv | New-Item -Name j10 -Value '..\..\outside'`,
+    "Get-Item sub | New-Item -Name z3 -ItemType File",
+    "Import-Csv p.csv | New-Item -Name .git",
+    String.raw`[pscustomobject]@{Name='..\..\outside\n2'} | New-Item sub -ItemType File -Value x`,
+    "Import-Csv n.csv | New-Item -Path sub -ItemType File -Value x",
+    "Import-Csv n.csv | New-Item -Path sub -ItemType Directory",
+    "Import-Csv n.csv | New-Item -Path . -ItemType File -Value x",
+  ])("asks when pipeline input may bind New-Item's path, name or type: %s", (command) => {
+    const found = violation(command);
+    expect(typeof found === "string" ? "dynamic-path" : found?.kind).toBe("dynamic-path");
+  });
+
+  it.each([
+    String.raw`New-Item -Name j -Ty Junction -Value 'C:\Windows'`,
+    String.raw`New-Item -Name j -Typ SymbolicLink -Ta 'C:\Windows'`,
+    String.raw`New-Item -Name j -ItemType Junction -Tar '..\..'`,
+  ])("refuses a link target given through a shortened alias: %s", (command) => {
+    expect(violation(command)).not.toBeNull();
+  });
+
+  it("checks -Value as a link target when pipeline input may bind the type", () => {
+    expect(violation(String.raw`Import-Csv t.csv | New-Item -Path . -Name j -Value '..\..\outside'`)).not.toBeNull();
+    expect(violation("Get-Item a.txt | New-Item -Path . -Name z -ItemType File")).toBeNull();
+  });
 });

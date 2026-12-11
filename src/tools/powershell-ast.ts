@@ -8,7 +8,8 @@ export type PowerShellArgument = PowerShellValueArgument
   | ({ kind: "parameter"; text: string; name: string; argument?: PowerShellValueArgument } & PowerShellExtent);
 export interface PowerShellAstSummary {
   errors: string[];
-  commands: Array<{ name: string | null; text: string; arguments: PowerShellArgument[] }>;
+  /** `piped`: an earlier pipeline element feeds the command its input. */
+  commands: Array<{ name: string | null; text: string; arguments: PowerShellArgument[]; piped?: true }>;
   redirections: PowerShellArgument[];
   unsupported: string[];
   /** Member invocations: the statically resolved type of a static call, and a constant member name. */
@@ -65,8 +66,9 @@ export function normalizePowerShellAstSummary(raw: unknown): PowerShellAstSummar
     redirections: input.redirections.map(argument),
     commands: input.commands.map((value) => {
       const item = record(value);
-      if ((item.name !== null && typeof item.name !== "string") || typeof item.text !== "string" || !Array.isArray(item.arguments)) throw new Error("Invalid PowerShell AST command");
-      return { name: item.name, text: item.text, arguments: item.arguments.map(argument) };
+      if ((item.name !== null && typeof item.name !== "string") || typeof item.text !== "string" || !Array.isArray(item.arguments)
+        || (item.piped != null && typeof item.piped !== "boolean")) throw new Error("Invalid PowerShell AST command");
+      return { name: item.name, text: item.text, arguments: item.arguments.map(argument), ...(item.piped === true ? { piped: true as const } : {}) };
     }),
   };
 }
@@ -103,6 +105,7 @@ $commands = @(
       [ordered]@{
         name = $_.GetCommandName()
         text = $_.Extent.Text
+        piped = $_.Parent -is [System.Management.Automation.Language.PipelineAst] -and $_.Parent.PipelineElements.IndexOf($_) -gt 0
         arguments = @($_.CommandElements | ForEach-Object { Describe-Argument $_ })
       }
     }
