@@ -15,6 +15,12 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { shellQuote } from "../../lib/shell-resolver.js";
 import { makeMockWebContents } from "../../__tests__/test-helpers.js";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import type { PowerShellAstSummary } from "../powershell-ast.js";
+import type { PermissionRule } from "../../permissions/permission-manager.js";
+import { runWithToolExecutionCwd } from "../execution-context.js";
+import { cardGate, probe } from "../../__tests__/support/forced-shell-card.js";
+import type { ToolExecutionContext } from "../types.js";
 
 beforeEach(() => {
   vi.spyOn(powerShellStartup, "isPowerShellStartupPinned").mockReturnValue(true);
@@ -91,7 +97,7 @@ describe("ToolExecutor shell admission and normal opaque-command approval", () =
     expect(wc.send).not.toHaveBeenCalled();
   });
 
-  it("routes an opaque process launch to a normal card instead of a structural refusal", async () => {
+  it("refuses a process launch the host tool would block before any card", async () => {
     const { executor, dialect, requestAndWait } = askingExecutor("powershell");
 
     const results = await executor.executeAll(
@@ -100,9 +106,8 @@ describe("ToolExecutor shell admission and normal opaque-command approval", () =
     );
 
     expect(results[0].is_error).toBe(true);
-    expect(requestAndWait).toHaveBeenCalledTimes(1);
-    expect(requestAndWait.mock.calls[0]?.[0]).toMatchObject({ toolName: "powershell", reason: "structural-deny ordering test" });
-    expect(String(results[0].content)).not.toContain("PowerShell command blocked:");
+    expect(requestAndWait).not.toHaveBeenCalled();
+    expect(String(results[0].content)).toContain("PowerShell command blocked: process detachment is not allowed");
   });
 
   it("emits the tool lifecycle pair for a declined PowerShell card", async () => {
@@ -152,4 +157,51 @@ describe("ToolExecutor shell admission and normal opaque-command approval", () =
     expect(wc.send).not.toHaveBeenCalled();
   });
 
+});
+
+describe("PowerShell host preflight before the card", () => {
+  let project: string;
+  beforeEach(() => { project = realpathSync(mkdtempSync(join(tmpdir(), "ps-preflight-"))); });
+  afterEach(() => rmSync(project, { recursive: true, force: true }));
+
+  const parsedAs = (summary: PowerShellAstSummary) => vi.mocked(shellTools.findPowerShellCommandPathViolation)
+    .mockImplementation(async (_command, cwd, root, allowed, blockReads) => shellTools.findPowerShellAstPathViolation(summary, cwd, root, allowed, blockReads));
+  const literal = (text: string) => ({ kind: "literal" as const, value: text, text });
+  const removeVariable: PowerShellAstSummary = { errors: [], redirections: [], unsupported: [], members: [],
+    commands: [{ name: "Remove-Item", text: "Remove-Item $x", arguments: [literal("Remove-Item"), { kind: "dynamic", text: "$x" }] }] };
+  const parseError: PowerShellAstSummary = { errors: ["Missing closing '}' in statement block"], redirections: [], unsupported: [], members: [], commands: [] };
+  const manager = (rules: PermissionRule[] = []) => {
+    const pm = new PermissionManager(join(project, "permissions.json"));
+    pm.setRules(rules);
+    return pm;
+  };
+  const run = (pm: PermissionManager, gate: ApprovalGate, execute: (ctx: ToolExecutionContext) => void, command: string, headless = false) =>
+    runWithToolExecutionCwd(project, () => new ToolExecutor(probe(() => new PowerShellTool(), execute), undefined, pm, undefined, gate).executeAll(
+      [{ id: "ps-preflight", name: "powershell", input: { command, timeoutSeconds: 5 } }],
+      { sessionId: "ps-preflight", permissionContext: { trustOrigin: "user-keyboard", ...(headless ? { headless: true } : {}) } },
+    ));
+
+  it("refuses a structural refusal before any card, with the reason the tool would give", async () => {
+    parsedAs(parseError);
+    const execute = vi.fn();
+    const approvals = cardGate("allow-once");
+    const result = await run(manager(), approvals.gate, execute, "if ($true) {");
+    expect(approvals.cards()).toHaveLength(0);
+    expect(execute).not.toHaveBeenCalled();
+    expect(result[0]?.is_error).toBe(true);
+    expect(String(result[0]?.content)).toContain("PowerShell command blocked: parse error: Missing closing '}'");
+  });
+
+  it.each([
+    ["a structural refusal", parseError, "if ($true) {"],
+    ["an unknown operand", removeVariable, "Remove-Item $x"],
+  ] as const)("lets a saved deny settle %s without a card", async (_label, summary, command) => {
+    parsedAs(summary);
+    const execute = vi.fn();
+    const approvals = cardGate("allow-once");
+    const result = await run(manager([{ pattern: "powershell", action: "deny" }]), approvals.gate, execute, command);
+    expect(approvals.cards()).toHaveLength(0);
+    expect(execute).not.toHaveBeenCalled();
+    expect(result[0]?.is_error).toBe(true);
+  });
 });
