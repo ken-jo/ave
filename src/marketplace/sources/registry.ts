@@ -79,6 +79,12 @@ export interface SourceState {
   pinnedCommit: string | null;
   /** The pin this source moved from. Pruning keeps its snapshot, so the content absence proof must know it is the syncer's own. */
   previousPin?: string;
+  /**
+   * The commit or folder revision whose snapshot the syncer is publishing, recorded before the snapshot is written and
+   * cleared when the pin is. The content absence proof accounts for exactly this one snapshot as the syncer's own, so an
+   * interrupted first publication recovers on a re-sync of the same revision; any other unpinned snapshot stays evidence.
+   */
+  publishing?: string;
   /** Hiding disables browsing and installs; bound packages keep syncing. */
   enabled: boolean;
   lastSync?: { at: string; result: "ok" | MarketplaceErrorCode; detail?: MarketplaceErrorDetail; candidate?: string; retainedArchive?: true };
@@ -154,7 +160,7 @@ export interface NewFolderSource {
 }
 
 const ENTRY_KEYS = new Set(["id", "origin", "url", "path", "ref", "subdir", "auth", "addedAt", "label", "acknowledged"]);
-const STATE_KEYS = new Set(["pinnedCommit", "previousPin", "enabled", "lastSync", "pendingRewrite", "acknowledged", "folder"]);
+const STATE_KEYS = new Set(["pinnedCommit", "previousPin", "publishing", "enabled", "lastSync", "pendingRewrite", "acknowledged", "folder"]);
 const DECIMAL = /^(?:0|[1-9][0-9]*)$/u;
 
 class RegistryShapeError extends Error {}
@@ -287,6 +293,8 @@ function checkState(raw: unknown, platform: NodeJS.Platform): SourceState {
   shape(raw.pinnedCommit === null || isPin(raw.pinnedCommit), "pinnedCommit must be null, a commit id or a folder revision");
   shape(raw.previousPin === undefined || isPin(raw.previousPin) && raw.previousPin !== raw.pinnedCommit,
     "previousPin must be a commit id or a folder revision other than pinnedCommit");
+  shape(raw.publishing === undefined || isPin(raw.publishing) && raw.publishing !== raw.pinnedCommit,
+    "publishing must be a commit id or a folder revision other than pinnedCommit");
   shape(typeof raw.enabled === "boolean", "enabled must be true or false");
   let state = raw;
   if (raw.lastSync !== undefined) {
@@ -335,12 +343,14 @@ function transportProblem(source: Pick<ResolvedSource, "transport">, state: Sour
   if (source.transport === "folder") {
     if (state.pinnedCommit !== null && !FOLDER_REVISION_RE.test(state.pinnedCommit)) return "a folder source's pin must be a folder revision";
     if (state.previousPin !== undefined && !FOLDER_REVISION_RE.test(state.previousPin)) return "a folder source's previous pin must be a folder revision";
+    if (state.publishing !== undefined && !FOLDER_REVISION_RE.test(state.publishing)) return "a folder source's publication must be a folder revision";
     if (state.pendingRewrite !== undefined || state.lastSync?.candidate !== undefined) return "a folder source has no history rule";
     if (state.lastSync?.retainedArchive !== undefined) return "a folder source has no repository archive";
     return null;
   }
   if (state.pinnedCommit !== null && !GIT_COMMIT_RE.test(state.pinnedCommit)) return "a git source's pin must be a commit id";
   if (state.previousPin !== undefined && !GIT_COMMIT_RE.test(state.previousPin)) return "a git source's previous pin must be a commit id";
+  if (state.publishing !== undefined && !GIT_COMMIT_RE.test(state.publishing)) return "a git source's publication must be a commit id";
   if (state.folder !== undefined) return "a git source has no folder identity";
   return null;
 }

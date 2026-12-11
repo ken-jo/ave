@@ -26,6 +26,8 @@ import { FIXTURE_POLICY_PATH, policyLoad as policyWith, policySource } from "../
 import type { PolicyLoad } from "../policy.js";
 import { SourceRegistry } from "../registry.js";
 import { SourceSyncer, shouldSyncSource, type SyncResult } from "../sync.js";
+import { retainedCommitsFrom } from "../retained.js";
+import { contentLedgerOrigins } from "../../content/ledger.js";
 import { sourceStatus } from "../../app/views.js";
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 import { gitFixtureEnv } from "../../../__tests__/support/git-fixture-env.mjs";
@@ -1114,6 +1116,89 @@ describe("SourceSyncer", () => {
     const late = syncer.sync("acme");
     await expect(lone).rejects.toThrow("the only caller gave up");
     expect(await late).toEqual({ status: "ok", pinnedCommit: commit, changed: false });
+  });
+
+  // A first-run home: its ledger is the empty legacy seal and its source has no pin yet. The syncer reads which commits
+  // installs retain from that real ledger, so its own publication must never read as unaccounted source history.
+  describe("first publication beside a sealed, empty content ledger", () => {
+    async function homeSetup() {
+      const home = mkdtempSync(join(tmpdir(), "ave-sync-home-"));
+      const marketplaces = join(home, "marketplaces");
+      const ledger = join(home, "packages", "ledger.json");
+      mkdirSync(dirname(ledger), { recursive: true });
+      writeFileSync(ledger, `${JSON.stringify({ version: 1, packages: [], legacySettings: {} }, null, 2)}\n`);
+      const policy = policySource(policyWith({}));
+      const registry = await SourceRegistry.open({ root: marketplaces, policy });
+      const syncer = new SourceSyncer({
+        folders: nodeFolders(),
+        registry,
+        gate: new NetworkGate({ policy, allowLoopback: true, transport: createPinnedFetch() }),
+        runner: fixtureGit,
+        root: marketplaces,
+        now: () => new Date(AT),
+        retainedCommits: retainedCommitsFrom([contentLedgerOrigins(ledger, undefined, "retained")]),
+      });
+      const source = (id: string) => join(marketplaces, id);
+      const writeState = (id: string, state: Record<string, unknown>) => {
+        mkdirSync(join(source(id), "snapshots"), { recursive: true });
+        writeFileSync(join(source(id), "state.json"), `${JSON.stringify(state, null, 2)}\n`);
+      };
+      const orphan = (id: string, commit: string) => writeFileSync(join(source(id), "snapshots", `${commit}.json`), "{}\n");
+      const snapshots = (id: string) => readdirSync(join(source(id), "snapshots")).sort();
+      return { home, registry, syncer, writeState, orphan, snapshots };
+    }
+
+    let home: string | undefined;
+    afterEach(async () => {
+      if (home) await cleanupTmpDir(home);
+      home = undefined;
+    });
+
+    it("records the first pin of a git source", async () => {
+      const { repo, name } = fixture();
+      const commit = repo.commit({ "marketplace.json": index("acme", []) }, "first");
+      const context = await homeSetup();
+      home = context.home;
+      await context.registry.add({ id: "acme", origin: "custom", url: server.url(name), auth: { kind: "none" } });
+
+      expect(await context.syncer.sync("acme")).toEqual({ status: "ok", pinnedCommit: commit, changed: true });
+      expect(await context.registry.readState("acme")).toEqual({ pinnedCommit: commit, enabled: true, lastSync: { at: AT, result: "ok" } });
+      expect(context.snapshots("acme")).toEqual([`${commit}.json`]);
+    });
+
+    it.each([
+      ["an orphaned snapshot left before the pin", false],
+      ["an interrupted publication of the same commit", true],
+    ] as const)("recovers %s on a re-sync of that commit", async (_label, interrupted) => {
+      const { repo, name } = fixture();
+      const commit = repo.commit({ "marketplace.json": index("acme", []) }, "first");
+      const context = await homeSetup();
+      home = context.home;
+      await context.registry.add({ id: "acme", origin: "custom", url: server.url(name), auth: { kind: "none" } });
+      context.writeState("acme", { pinnedCommit: null, enabled: true, ...(interrupted ? { publishing: commit } : {}) });
+      context.orphan("acme", commit);
+
+      expect(await context.syncer.sync("acme")).toEqual({ status: "ok", pinnedCommit: commit, changed: true });
+      expect(await context.registry.readState("acme")).toEqual({ pinnedCommit: commit, enabled: true, lastSync: { at: AT, result: "ok" } });
+    });
+
+    it.each([
+      ["an orphaned snapshot", false],
+      ["an interrupted publication of another commit", true],
+    ] as const)("keeps refusing %s that a sync of a different commit cannot account for", async (_label, interrupted) => {
+      const { repo, name } = fixture();
+      const orphaned = repo.commit({ "marketplace.json": index("acme", []) }, "first");
+      repo.commit({ "marketplace.json": index("acme", [{ kind: "skill", name: "alpha", path: "skills/alpha" }]), "skills/alpha/ave-package.json": skill("alpha") }, "second");
+      const context = await homeSetup();
+      home = context.home;
+      await context.registry.add({ id: "acme", origin: "custom", url: server.url(name), auth: { kind: "none" } });
+      context.writeState("acme", { pinnedCommit: null, enabled: true, ...(interrupted ? { publishing: orphaned } : {}) });
+      context.orphan("acme", orphaned);
+
+      await expect(context.syncer.sync("acme")).rejects.toThrow("Content provenance unavailable");
+      expect((await context.registry.readState("acme")).pinnedCommit).toBeNull();
+      expect(context.snapshots("acme")).toContain(`${orphaned}.json`);
+    });
   });
 
   it("syncs a hidden source while an installed package is bound to it", async () => {

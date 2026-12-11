@@ -178,10 +178,10 @@ export class SourceSyncer {
     };
     const built = await new SnapshotBuilder(new GitTree(repo, remote, commit, signal), subject).build(this.now());
     if (!built.ok) return this.recordFailure(source, built, commit);
+    const retained = await this.prepareSnapshotPublication(source.id, commit);
     await this.publishSnapshot(source.id, built.snapshot);
-    const retained = await this.options.retainedCommits(source.id);
     await this.options.registry.updateState(source.id, (current) => {
-      const { pendingRewrite: _cleared, previousPin: _replaced, ...rest } = current;
+      const { pendingRewrite: _cleared, previousPin: _replaced, publishing: _published, ...rest } = current;
       return { ...rest, pinnedCommit: commit, ...previousPinRecord(commit, previousPin, retained), lastSync: { at: this.now(), result: "ok" } };
     });
     await this.pruneAfterPublication(source.id, commit, previousPin);
@@ -221,11 +221,12 @@ export class SourceSyncer {
     const revision = built.snapshot.commit;
     const identity = folderIdentityState(tree.root);
     const reusable = revision === pin && (await this.hasReusableSnapshot(source.id, revision, built.snapshot));
+    const retained = reusable ? new Set<string>() : await this.prepareSnapshotPublication(source.id, revision);
     if (!reusable) await this.publishSnapshot(source.id, built.snapshot);
-    const retained = reusable ? new Set<string>() : await this.options.retainedCommits(source.id);
     await this.options.registry.updateState(source.id, (current) => {
-      if (reusable) return { ...current, pinnedCommit: revision, folder: identity, lastSync: { at: this.now(), result: "ok" } };
-      const { previousPin: _replaced, ...rest } = current;
+      const { publishing: _published, ...pinned } = current;
+      if (reusable) return { ...pinned, pinnedCommit: revision, folder: identity, lastSync: { at: this.now(), result: "ok" } };
+      const { previousPin: _replaced, ...rest } = pinned;
       return { ...rest, pinnedCommit: revision, ...previousPinRecord(revision, pin, retained), folder: identity, lastSync: { at: this.now(), result: "ok" } };
     });
     if (reusable) return { result: { status: "ok", pinnedCommit: revision, changed: false }, tree, snapshot: built.snapshot, builder };
@@ -233,6 +234,17 @@ export class SourceSyncer {
     if (this.options.onCatalogChanged) bindAveHomeAuthority(this.sourceDir(source.id))();
     this.options.onCatalogChanged?.(source.id);
     return { result: { status: "ok", pinnedCommit: revision, changed: true }, tree, snapshot: built.snapshot, builder };
+  }
+
+  /**
+   * Name the revision about to be published, then read the commits installs retain, before its snapshot is written. The
+   * content absence proof treats an unpinned snapshot as possible install history unless the state names it; with the name
+   * recorded first, the syncer's own snapshot (including one an interrupted run already wrote) is accounted for, and a
+   * snapshot of any other revision is still refused. Recording the pin clears the name.
+   */
+  private async prepareSnapshotPublication(id: string, revision: string): Promise<ReadonlySet<string>> {
+    await this.options.registry.updateState(id, (current) => current.pinnedCommit === revision ? current : { ...current, publishing: revision });
+    return await this.options.retainedCommits(id);
   }
 
   private async pruneAfterPublication(id: string, pin: string, previousPin: string | null): Promise<void> {
