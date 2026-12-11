@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { setLocale } from "../../i18n/index.js";
 import { configureHostResources } from "../../main/host-resources.js";
+import { WIN32_POWERSHELL_UTF8_CONSOLE } from "../../shared/powershell-startup-policy.js";
 import { WINDOWS_COMMAND_LINE_LIMIT, WINDOWS_COMMAND_LINE_MARGIN, windowsCommandLineLength } from "../../shared/windows-command-line.js";
 
 import {
@@ -525,8 +526,7 @@ describe("powerShellMxcCommandLine", () => {
     const encodedCwd = Buffer.from(windowsCwd, "utf16le").toString("base64");
     expect(script).toContain(`[System.Convert]::FromBase64String('${encodedCwd}')`);
     expect(script.endsWith(`\n${command}`)).toBe(true);
-    // The container console would otherwise start on the OEM code page.
-    expect(script.startsWith("[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $OutputEncoding = [Console]::OutputEncoding;\n")).toBe(true);
+    expect(script.startsWith(WIN32_POWERSHELL_UTF8_CONSOLE)).toBe(true);
     expect(line).not.toContain("pwsh");
   });
 });
