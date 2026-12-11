@@ -91,13 +91,16 @@ describe.runIf(process.platform === "win32")("MXC pre-card parser policy", () =>
     });
   });
 
-  it("keeps a user command's full row set", TIMEOUT, async (testContext) => {
+  it("keeps a user command's full row set and parses it with the minimal policy", TIMEOUT, async (testContext) => {
     await inContainer(testContext.skip, base => [join(base, "elsewhere")], async ({ base, project, launches }) => {
       mkdirSync(join(base, "elsewhere"));
       const context = { cwd: project, extraAllowedDirectories: [], metadata: {}, hostShellExecutionPlan: getHostShellExecutionPlan() };
       const result = await new PowerShellTool().execute({ command: "Write-Output ok", timeoutSeconds: 60 }, context);
       expect(result.isError, result.output).toBe(false);
       const command = launches().at(-1);
+      const parses = launches().filter(launch => launch.grants.readonly.some(path => /\\ave-ps-parse-[^\\]+$/u.test(path)));
+      expect(parses.length).toBeGreaterThan(0);
+      for (const launch of parses) expectMinimalParserPolicy(launch);
       expect(command?.grants.readwrite).toContain(project);
       expect(command?.rows).toEqual(expect.arrayContaining([join(base, "elsewhere"), `${join(base, "policy-home", ".ssh")}\\`]));
     });

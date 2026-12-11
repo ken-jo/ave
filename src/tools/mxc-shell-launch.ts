@@ -124,7 +124,8 @@ export interface PrepareMxcShellLaunchInput {
 
 /**
  * Rows that can concern a launch confined to its roots: at, above or beneath one of them. A pattern or a relative spelling
- * is kept. A row spelled through an alias of a root is left out; it is never granted, since grants stay beneath the roots.
+ * is kept. A row spelled through an alias of a root is left out, so the roots must hold nothing such a row protects: the
+ * parser's are a fresh empty folder and its own HOME, whose floor rows are spelled beneath the HOME path.
  */
 export function rowsWithinLaunchScope(rows: readonly string[], roots: readonly string[]): string[] {
   const related = (path: string) => roots.some(root => isWindowsPathAtOrUnder(path, root) || isWindowsPathAtOrUnder(root, path));
