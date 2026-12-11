@@ -821,7 +821,7 @@ describe("native invocation permission evidence", () => {
     expect(requests[0]).toMatchObject({ forceExplicit: true, reasonCode: "other-principal" });
   });
 
-  // "새 파일을 만들어도 될까요?" needs the host's word that the file is not there yet; the renderer cannot look.
+  // "파일을 만들어도 될까요?" needs the host's word that the file is not there yet; the renderer cannot look.
   it.each([[false, "notes.txt"], [true, "existing.txt"]])("tells the card whether a write_file target exists (exists=%s)", async (exists, name) => {
     const path = join(project, name);
     if (exists) await writeFile(path, "old");

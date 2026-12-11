@@ -134,9 +134,11 @@ describe("approval card default view in plain words", () => {
       reason: "User confirmation required", reasonCode: "file-write", createdAt: 0, requireExplicit: false, targetAbsent: true,
     } as ApprovalRequest);
     const shown = defaultViewText();
-    expect(shown).toContain("새 파일을 만들어도 될까요?");
+    expect(shown).toContain("파일을 만들어도 될까요?");
     expect(shown).not.toContain("수정해도");
-    expect(screen.getByTestId("approval-ask-reason")).toHaveTextContent("이 파일을 만들려면 승인이 필요합니다.");
+    // The absence was checked when the card was built; the file may appear before the answer, so the card says when it looked.
+    expect(shown).not.toContain("새 파일");
+    expect(screen.getByTestId("approval-ask-reason")).toHaveTextContent("확인한 시점에는 이 파일이 없었습니다.");
     const preview = screen.getByTestId("approval-content-preview");
     expect(preview).toHaveTextContent("# 분기 보고");
     expect(preview.textContent).not.toContain("끝-마커");
