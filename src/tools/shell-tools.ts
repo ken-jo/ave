@@ -4636,29 +4636,40 @@ const POWERSHELL_BUILTIN_MODULES = new Set([
   "psreadline",
 ]);
 
+// Switch parameters of the filesystem, variable and CIM read cmdlets and the common ones: none takes the next operand.
 const POWERSHELL_SWITCH_PARAMETERS = new Set(["force", "recurse", "confirm", "whatif", "passthru", "verbose", "debug", "container",
-  "nonewline", "append", "noclobber", "usetransaction", "asbytestream"]);
+  "nonewline", "append", "noclobber", "usetransaction", "asbytestream", "raw", "wait", "followsymlink", "directory", "file", "hidden",
+  "readonly", "system", "valueonly", "keyonly", "shallow", "amended"]);
 
-// The target is -Path or -LiteralPath (any unambiguous prefix or alias, colon form included) or the first positional
-// operand. Every other parameter that is not a switch consumes the next operand as its value.
-function hasPowerShellTargetOperand(args: PowerShellAstSummary["commands"][number]["arguments"]): boolean {
-  let pending: "path" | "value" | undefined;
+type PowerShellCommandArguments = PowerShellAstSummary["commands"][number]["arguments"];
+
+// The operand a parameter names (any unambiguous prefix, colon form included) or else the first positional operand. Every
+// other parameter that is not a switch consumes the next operand as its value.
+function powerShellOperand(args: PowerShellCommandArguments, isTarget: (name: string) => boolean): PowerShellArgument | undefined {
+  let pending: "target" | "value" | undefined;
   for (const argument of args.slice(1)) {
     if (argument.kind !== "parameter") {
-      if (pending !== "value") return true;
+      if (pending !== "value") return argument;
       pending = undefined;
       continue;
     }
     const name = argument.name.toLowerCase();
-    const target = ["pspath", "lp", "literalpath"].includes(name) || (name.length >= 3 && ("path".startsWith(name) || "literalpath".startsWith(name)));
+    const target = isTarget(name);
     if (argument.argument !== undefined) {
-      if (target) return true;
+      if (target) return argument.argument;
       pending = undefined;
     } else {
-      pending = target ? "path" : POWERSHELL_SWITCH_PARAMETERS.has(name) ? undefined : "value";
+      pending = target ? "target" : POWERSHELL_SWITCH_PARAMETERS.has(name) ? undefined : "value";
     }
   }
-  return false;
+  return undefined;
+}
+
+// The target is -Path, -LiteralPath or Out-File's -FilePath, by prefix or alias, or the first positional operand.
+function hasPowerShellTargetOperand(args: PowerShellCommandArguments): boolean {
+  return powerShellOperand(args, (name) => ["pspath", "lp", "literalpath"].includes(name)
+    || (name.length >= 3 && ("path".startsWith(name) || "literalpath".startsWith(name)))
+    || (name.length >= 2 && "filepath".startsWith(name))) !== undefined;
 }
 
 function effectPowerShellCommandName(name: string): string {

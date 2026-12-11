@@ -124,6 +124,7 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
     `Get-Content list.txt | Set-ItemProperty -Name IsReadOnly -Value $true`,
     `Get-Content list.txt | Clear-Item`,
     `Get-Content list.txt | Remove-ItemProperty -Name x`,
+    `Get-Content list.txt | Out-File -Encoding utf8`,
   ])("refuses the pipeline-bound write %s", (command) => {
     expect(violation(command)).toMatchObject({ kind: "dynamic-path", reason: "PowerShell pipeline path is unresolved" });
   });
@@ -155,6 +156,12 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
     `Register-WmiEvent -Class Win32_ProcessStartTrace`,
   ])("refuses the CIM or WMI command %s", (command) => {
     expect(validatePowerShellAst(parse(command))).toMatch(/^(?:CIM|WMI) command invocation is not allowed$|^remote CIM access is not allowed$/u);
+  });
+
+  it.each([
+    `Get-Content a.txt | Out-File -FilePath out.txt -Encoding utf8`,
+  ])("admits %s", (command) => {
+    expect(violation(command)).toBeNull();
   });
 
   it.each([
