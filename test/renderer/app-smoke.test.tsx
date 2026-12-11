@@ -60,6 +60,38 @@ describe("App smoke (Phase 1 infra)", () => {
     await waitFor(() => expect(api.chatSessions).toHaveBeenCalled());
   });
 
+  it("re-reads the list at most three times for a conversation the list never shows", async () => {
+    const { api, emitChatStream } = await renderApp();
+    await waitFor(() => expect(api.chatSessions).toHaveBeenCalled());
+    api.chatSessions.mockClear();
+    for (let index = 0; index < 6; index++) {
+      await act(async () => {
+        emitChatStream({ type: "tool_start", sessionId: MOCK_DEFAULT_SESSION_ID, toolName: "browser_tab_new", toolUseId: `t-${index}` });
+      });
+    }
+    await waitFor(() => expect(api.chatSessions).toHaveBeenCalledTimes(3));
+  });
+
+  it("stops re-reading once the conversation is listed", async () => {
+    const { api, emitChatStream } = await renderApp({ sessions: [{ id: MOCK_DEFAULT_SESSION_ID, modifiedAt: "2026-12-11T00:00:00.000Z" }] });
+    await waitFor(() => expect(api.chatSessions).toHaveBeenCalled());
+    await act(async () => { await Promise.resolve(); });
+    api.chatSessions.mockClear();
+    await act(async () => {
+      emitChatStream({ type: "tool_start", sessionId: MOCK_DEFAULT_SESSION_ID, toolName: "browser_tab_new", toolUseId: "t-1" });
+    });
+    expect(api.chatSessions).not.toHaveBeenCalled();
+  });
+
+  it("spends no re-read on a frame that names no conversation while this chat runs no turn", async () => {
+    // A frame without a session id belongs to whichever turn is running; a chat that is not running one is not its owner.
+    const { api, emitChatStream } = await renderApp();
+    await waitFor(() => expect(api.chatSessions).toHaveBeenCalled());
+    api.chatSessions.mockClear();
+    await act(async () => { emitChatStream({ type: "tool_start", toolName: "browser_tab_new", toolUseId: "t-1" }); });
+    expect(api.chatSessions).not.toHaveBeenCalled();
+  });
+
   it("opens settings inline from the API key prompt", async () => {
     const { container, api } = await renderApp({ hasApiKey: false });
     await waitFor(() => expect(api.getSettings).toHaveBeenCalled());

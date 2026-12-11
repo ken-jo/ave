@@ -580,8 +580,8 @@ describe("PtyTerminalView host control strip", () => {
     expect(screen.getByTestId("terminal-pane-host-chip").textContent).toBe(`${t("ptyTerminal.hostChip")} · ${t("ptyTerminal.hostChipApproval")}`);
     // The chip reads as plain words for a person who does not know what a "host" or a permission scope is.
     expect(screen.getByTestId("terminal-pane-host-chip").textContent).toBe(getLocale() === "ko"
-      ? "내 터미널 · 에이전트는 대화 권한대로 사용"
-      : "My terminal · agent follows this chat's permission");
+      ? "내 터미널 · 에이전트 사용은 이 대화 설정대로"
+      : "My terminal · agent use follows this chat's setting");
     expect(screen.getByTestId("terminal-pane-host-chip").getAttribute("title")).toContain(t("ptyTerminal.hostBadgeWorkspace"));
     expect(screen.getByTestId("terminal-pane-host-chip").getAttribute("title")).toContain(t("ptyTerminal.workspaceEnvironment"));
     const session = terminalSessionFixture("terminal:21", "manual");

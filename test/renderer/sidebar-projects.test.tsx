@@ -370,8 +370,8 @@ describe("sidebar projects", () => {
       await chooseRemove(rendered);
       const dialog = await waitFor(() => { const el = byTestId("remove-project-dialog"); expect(el).not.toBeNull(); return el!; });
       expect(byTestId("remove-project-losses")).toBeNull();
-      // It says where the conversations go: they leave the project and are listed under the 기본 프로젝트.
-      expect(byTestId("remove-project-keeps")?.textContent).toContain("대화 1개는 기록이 그대로 남고 기본 프로젝트 아래로 옮겨집니다");
+      // It says where the conversations go: they are shown under the 기본 프로젝트.
+      expect(byTestId("remove-project-keeps")?.textContent).toContain("대화 1개는 기록이 그대로 남고 기본 프로젝트 아래에 표시됩니다");
       expect(dialog.textContent).toContain("되돌리기는 프로젝트 목록만 복원합니다.");
       expect(workspaceApi().removeRoot).not.toHaveBeenCalled();
     });

@@ -695,16 +695,19 @@ export function ChatGroupSession({
   // not pushed. While this tile's conversation is not listed yet, frames of its turn re-read the list (one read at a time, a
   // few reads per conversation), so the header and the sidebar name it while the turn runs instead of saying 새 대화 until it
   // ends. A read that lands before acceptance is followed by the next frame's; a conversation the list never shows (a kind it
-  // leaves out) stops asking after the cap.
-  const listingRef = useRef({ sessionId: currentSessionId, listed: false, refresh: env.refreshSessions, reading: false, reads: 0 });
+  // leaves out) stops asking after the cap, and asking stops as soon as it is listed.
+  const listingRef = useRef({ sessionId: currentSessionId, listed: false, refresh: env.refreshSessions, running: isStreaming, reading: false, reads: 0 });
   if (listingRef.current.sessionId !== currentSessionId) listingRef.current.reads = 0;
   listingRef.current.sessionId = currentSessionId;
   listingRef.current.listed = env.sessions.some((session) => session.id === currentSessionId);
   listingRef.current.refresh = env.refreshSessions;
+  listingRef.current.running = isStreaming;
   useEffect(() => api.onChatStream((ev) => {
     const listing = listingRef.current;
     if (listing.listed || listing.reading || listing.reads >= MID_TURN_LIST_READS || !listing.sessionId || ev.type === "done") return;
-    if (ev.sessionId !== undefined && ev.sessionId !== listing.sessionId) return;
+    // A frame names its conversation, or (most frames) belongs to the turn this chat is running; a chat running no turn is
+    // not the owner of an unnamed frame and spends none of its reads on it.
+    if (ev.sessionId !== undefined ? ev.sessionId !== listing.sessionId : !listing.running()) return;
     listing.reading = true;
     listing.reads += 1;
     void Promise.resolve(listing.refresh())
