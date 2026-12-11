@@ -17,7 +17,9 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import * as devFlags from "../../boot/dev-flags.js";
 import * as hostResources from "../../main/host-resources.js";
+import Database from "better-sqlite3";
 import { MxcProcessContractError } from "../mxc-extension-errors.js";
+import { sweepMxcLinuxPlaceholders } from "../mxc-linux-placeholders.js";
 import {
   AVE_APP_ID, canonicalWhereItExists, createMxcRunStaging, currentMxcRuntimeHost, establishMxcRuntimeRoot, mxcCacheHome, MxcRuntimeRootError,
   _forgetMxcRuntimeRootForTest, mxcRunSocketPath, mxcRuntimeRootFloorPath, mxcStagingParent, removeMxcRunStaging,
@@ -55,7 +57,7 @@ const overlaps = (left: string, right: string): boolean =>
 const mode = (path: string): number => lstatSync(path).mode & 0o777;
 const ROOT = (): string => join(base, AVE_APP_ID, "mxc-runtime");
 /** The root a process establishes under `parent`: its own `<8 hex>` directory on macOS, the shared parent elsewhere. */
-const ownRootUnder = (parent: string): unknown => process.platform === "darwin"
+const ownRootUnder = (parent: string, platform: NodeJS.Platform = process.platform): unknown => platform === "darwin" || platform === "linux"
   ? expect.stringMatching(new RegExp(`^${parent.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}/[0-9a-f]{8}$`, "u"))
   : parent;
 
@@ -265,7 +267,7 @@ describe.runIf(posix)("runtime root selection", () => {
   it("creates a cache directory that is not there yet", () => {
     const absent = join(scratch, "home", ".cache");
     expect(mxcRuntimeRootFloorPath(absent)).toBe(join(absent, AVE_APP_ID, "mxc-runtime"));
-    expect(establishMxcRuntimeRoot(hostOf({ platform: "linux", cacheHome: absent }))).toBe(join(absent, AVE_APP_ID, "mxc-runtime"));
+    expect(establishMxcRuntimeRoot(hostOf({ platform: "linux", cacheHome: absent }))).toEqual(ownRootUnder(join(absent, AVE_APP_ID, "mxc-runtime"), "linux"));
   });
 
   it("resolves staging only for the platform it runs on, and never into the Ave home", () => {
@@ -576,6 +578,78 @@ describe.runIf(darwin)("each macOS process has its own runtime root", () => {
     const own = establishMxcRuntimeRoot(hostOf());
     expect(own).not.toBe(gone);
     expect(readdirSync(gone)).toEqual(["shell-ABC123"]);
+  });
+});
+
+describe.runIf(posix)("each Linux process has its own runtime root", () => {
+  const linux = (): MxcRuntimeHost => hostOf({ platform: "linux" });
+  const held: Database.Database[] = [];
+  afterEach(() => { for (const database of held.splice(0)) database.close(); });
+  const orphanOps = { executable: () => null, kill: () => { throw new Error("no holder is running"); } };
+
+  /** Another process's root: a lock file beside it, held (an exclusive SQLite transaction) while it runs. */
+  function instanceRoot(id: string, running: boolean, inside = "staging"): string {
+    mkdirSync(ROOT(), { recursive: true, mode: 0o700 });
+    chmodSync(dirname(ROOT()), 0o700);
+    const root = join(ROOT(), id);
+    writeFileSync(`${root}.lock`, "", { mode: 0o600 });
+    if (running) {
+      const database = new Database(`${root}.lock`, { timeout: 0 });
+      database.exec("BEGIN EXCLUSIVE");
+      held.push(database);
+    }
+    mkdirSync(join(root, inside), { recursive: true, mode: 0o700 });
+    return root;
+  }
+
+  it("holds its own root's lock for as long as it runs, beside the others", () => {
+    const live = instanceRoot("0000000a", true);
+    const root = establishMxcRuntimeRoot(linux());
+    expect(root).toEqual(ownRootUnder(ROOT(), "linux"));
+    expect(root).not.toBe(live);
+    expect(mode(root)).toBe(0o700);
+    const probe = new Database(`${root}.lock`, { timeout: 0, fileMustExist: true });
+    try {
+      expect(() => probe.exec("BEGIN EXCLUSIVE")).toThrow(expect.objectContaining({ code: "SQLITE_BUSY" }));
+    } finally {
+      probe.close();
+    }
+  });
+
+  it("removes exited processes' roots only in the boot sweep, after their holders are settled", async () => {
+    const gone = instanceRoot("0000000b", false);
+    const live = instanceRoot("0000000c", true);
+    const withShell = instanceRoot("0000000d", false, "shell-ABC123");
+    const root = establishMxcRuntimeRoot(linux());
+    // Start-up alone removes nothing: what an exited process's runs hold is settled first.
+    expect(existsSync(gone)).toBe(true);
+    await sweepMxcLinuxPlaceholders(linux(), { stopOrphanHolders: orphanOps });
+    expect(existsSync(gone)).toBe(false);
+    expect(existsSync(`${gone}.lock`)).toBe(false);
+    for (const kept of [live, withShell, root]) expect(existsSync(kept), kept).toBe(true);
+    expect(mxcRetainedRuntimeRoots(linux())).toEqual([withShell, ROOT()]);
+  });
+
+  it("keeps every exited root while a holder an exited Ave left outlives its KILL", async () => {
+    const gone = instanceRoot("0000000e", false);
+    establishMxcRuntimeRoot(linux());
+    const markers = join(ROOT(), "holder-markers");
+    mkdirSync(markers, { mode: 0o700 });
+    writeFileSync(join(markers, "a.json"), JSON.stringify({ owner: { pid: 424242, start: "gone" },
+      holder: { pid: 424243, start: "holder", executable: "/usr/bin/bwrap" } }), { mode: 0o600 });
+    processes.set(424243, "holder");
+    await sweepMxcLinuxPlaceholders(linux(), { stopOrphanHolders: { executable: () => "/usr/bin/bwrap", kill: () => undefined } });
+    expect(existsSync(gone)).toBe(true);
+    expect(readdirSync(markers)).toEqual(["a.json"]);
+  }, 30_000);
+
+  it("keeps the placeholder journal and holder markers every instance shares in the shared parent", async () => {
+    const root = establishMxcRuntimeRoot(linux());
+    await sweepMxcLinuxPlaceholders(linux(), { stopOrphanHolders: orphanOps });
+    expect(readdirSync(root).filter((name) => name.startsWith("shell-placeholders") || name === "holder-markers")).toEqual([]);
+    writeFileSync(join(ROOT(), "shell-placeholders.json"), JSON.stringify({ runs: [], directories: [] }), { mode: 0o600 });
+    await sweepMxcLinuxPlaceholders(linux(), { stopOrphanHolders: orphanOps });
+    expect(existsSync(join(ROOT(), "shell-placeholders.json"))).toBe(true);
   });
 });
 
