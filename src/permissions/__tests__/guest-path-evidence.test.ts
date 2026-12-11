@@ -59,6 +59,16 @@ it.each(["pem", "key", "txt"])("keeps relative command-shell guest %s paths opaq
   expect([...realpaths.mock.calls, ...vi.mocked(lstatSync).mock.calls, ...vi.mocked(statSync).mock.calls, ...vi.mocked(accessSync).mock.calls]).toEqual([]);
 });
 
+it.each([
+  [String.raw`Remove-Item ..\x`, "/x"],
+  [String.raw`Set-Content sub\..\..\x -Value a`, "/x"],
+  [String.raw`Set-Content \etc\x -Value a`, "/etc/x"],
+])("reads a backslash as the guest pwsh separator in %s", (command, expected) => {
+  const result = inspectPowerShellPermissionPaths(command, "/app", {}, undefined, { inspectHostFiles: false });
+  expect(result.paths).toContainEqual(expect.objectContaining({ canonical: expected, effect: "write" }));
+  expect(result.paths.some(path => path.canonical.includes("\\"))).toBe(false);
+});
+
 beforeEach(() => { vi.clearAllMocks(); });
 afterEach(() => { vi.restoreAllMocks(); });
 

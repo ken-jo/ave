@@ -34,6 +34,11 @@ const MATRIX: readonly (readonly [string, string, string, string, string])[] = [
   ["Copy-Item src out -Recurse", SANDBOX, SANDBOX, SANDBOX, SANDBOX], // main: ASK, ALLOW, =, =
   ["Get-Content x.txt", SANDBOX, SANDBOX, SANDBOX, SANDBOX], // main: ASK, ALLOW, =, =
   ["Set-Content -Path ../outside.txt -Value y", ESCAPE, ESCAPE, ESCAPE, ESCAPE],
+  // pwsh on Linux and macOS reads `\` as a separator too. main on a POSIX host: SANDBOX in every column.
+  [String.raw`Remove-Item ..\x`, ESCAPE, ESCAPE, ESCAPE, ESCAPE],
+  [String.raw`Set-Content ..\x -Value a`, ESCAPE, ESCAPE, ESCAPE, ESCAPE],
+  [String.raw`Copy-Item a ..\x`, ESCAPE, ESCAPE, ESCAPE, ESCAPE],
+  [String.raw`Remove-Item sub\..\..\x`, ESCAPE, ESCAPE, ESCAPE, ESCAPE],
   ["Set-Content -Path C:/outside/x.txt -Value y", SANDBOX, SANDBOX, SANDBOX, SANDBOX], // main: ASK, ALLOW, =, =
   ["Set-Content -Path ~/x.txt -Value y", PROTECTED, PROTECTED, PROTECTED, PROTECTED],
   ["Set-Content -Path .git/config -Value y", PROTECTED, PROTECTED, PROTECTED, PROTECTED],
@@ -78,6 +83,8 @@ const MATRIX: readonly (readonly [string, string, string, string, string])[] = [
 
 const CAPABILITY = (platform: NodeJS.Platform) => ({ kind: "os-sandbox", confidence: "verified", platform, reason: "fixture",
   confines: { filesystem: true, process: true, network: true } }) as const;
+const NO_SANDBOX = (platform: NodeJS.Platform) => ({ kind: "none", confidence: "verified", platform, reason: "fixture",
+  confines: { filesystem: false, process: false, network: false } }) as const;
 const COLUMNS = [["win32", "strict"], ["win32", "allow"], ["darwin", "strict"], ["darwin", "allow"]] as const;
 const originalPlatform = process.platform;
 let root: string;
@@ -86,16 +93,21 @@ beforeAll(() => {
   root = realpathSync.native(mkdtempSync(join(tmpdir(), "powershell-decision-matrix-")));
   project = join(root, "project");
   mkdirSync(project);
+  mkdirSync(join(project, "sub"));
   vi.stubEnv("AVE_HOME", join(project, "profile"));
 });
 afterEach(() => setProcessPlatform(originalPlatform));
 afterAll(async () => { vi.unstubAllEnvs(); await cleanupTmpDir(root); });
 
-function classify(command: string, platform: "win32" | "darwin", mode: "strict" | "allow"): string {
+function classify(command: string, platform: "win32" | "darwin", mode: "strict" | "allow", sandboxed: boolean | "explicit-host" = true): string {
   setProcessPlatform(platform);
-  const plan = __issueHostShellExecutionPlanForTest(buildHostShellExecutionPlan(platform === "win32"
-    ? { platform, requestedSandbox: true, shellSubstrate: "mxc", activeCapability: CAPABILITY(platform) }
-    : { platform, requestedSandbox: true, activeCapability: CAPABILITY(platform) }));
+  const plan = __issueHostShellExecutionPlanForTest(buildHostShellExecutionPlan(sandboxed === "explicit-host"
+    ? { platform, requestedSandbox: true, executionMode: "host", activeCapability: CAPABILITY(platform) }
+    : !sandboxed
+    ? { platform, requestedSandbox: false, activeCapability: NO_SANDBOX(platform) }
+    : platform === "win32"
+      ? { platform, requestedSandbox: true, shellSubstrate: "mxc", activeCapability: CAPABILITY(platform) }
+      : { platform, requestedSandbox: true, activeCapability: CAPABILITY(platform) }));
   const manager = new PermissionManager(join(root, "permissions.json"));
   manager.setMode(mode);
   const result = manager.checkDetailed("powershell", "builtin", "shell", null, {
@@ -110,5 +122,44 @@ function classify(command: string, platform: "win32" | "darwin", mode: "strict" 
 describe("PowerShell decision matrix", () => {
   it.each(MATRIX)("%s", (command, ...expected) => {
     expect(COLUMNS.map(([platform, mode]) => classify(command, platform, mode))).toEqual(expected);
+  });
+});
+
+// On a plain host route nothing confines the shell, so the escape floor alone keeps a card in front of these paths.
+// main on darwin: Default asks with the ordinary shell card, Allow runs them without any card.
+// The sandboxed route on main also ran them without a card: sandbox-auto, or read-only-shell for the recursive listing.
+describe("PowerShell backslash parent paths on an unsandboxed POSIX route", () => {
+  it.each([
+    String.raw`Remove-Item ..\x`, String.raw`Set-Content ..\x -Value a`, String.raw`Copy-Item a ..\x`,
+    String.raw`Write-Output a > ..\x`, String.raw`Out-File -FilePath ..\x`, String.raw`Get-Content ..\x`, "Get-ChildItem -Recurse ..\\",
+    // Cmdlets the policy table does not list.
+    String.raw`Compress-Archive -Path a -DestinationPath ..\x`, String.raw`Microsoft.PowerShell.Archive\Compress-Archive -Path a -DestinationPath ..\x`,
+    String.raw`Start-Transcript -Path ..\x`, String.raw`Set-Acl ..\x`, String.raw`Get-FileHash ..\x`,
+  ])("%s", command => {
+    expect([classify(command, "darwin", "strict", false), classify(command, "darwin", "allow", false)]).toEqual([ESCAPE, ESCAPE]);
+  });
+});
+
+// An alias or function defined in the same command, and a dot-sourced cmdlet, in both separator spellings. main gave
+// ASK/ALLOW for the backslash spelling of all of them, and for the slash spelling of the dot-sourced ones.
+describe("PowerShell indirect cmdlet parent paths on POSIX host routes", () => {
+  const commands = [
+    "Set-Alias z Remove-Item; z {x}",
+    "Set-Alias z Compress-Archive; z -Path a -DestinationPath {x}",
+    "function f { Compress-Archive -Path a -DestinationPath $args[0] }; f {x}",
+    ". Remove-Item {x}",
+    ". Compress-Archive -Path a -DestinationPath {x}",
+  ].flatMap(template => ["../x", String.raw`..\x`].map(parent => template.replace("{x}", parent)));
+  it.each(commands)("%s", command => {
+    expect([false, "explicit-host"].flatMap(route => (["strict", "allow"] as const).map(mode => classify(command, "darwin", mode, route as false | "explicit-host"))))
+      .toEqual([ESCAPE, ESCAPE, ESCAPE, ESCAPE]);
+  });
+});
+
+// The common-parameter grammar belongs to cmdlets; on an archive program it read `-d` as -Debug and dropped the target.
+describe("PowerShell archive program options on POSIX host routes", () => {
+  it.each(["unzip a.zip -d ../x", String.raw`unzip a.zip -d ..\x`])("%s", command => {
+    expect([false, "explicit-host"].flatMap(route => (["strict", "allow"] as const).map(mode => classify(command, "darwin", mode, route as false | "explicit-host"))))
+      .toEqual([ESCAPE, ESCAPE, ESCAPE, ESCAPE]);
   });
 });

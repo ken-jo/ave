@@ -63,6 +63,8 @@ import { buildHostShellChildEnv, buildSafeChildEnv } from "./safe-env.js";
 import { assertPreparedShellAvailable, prepareShellInvocation, matchesPreparedShellInvocation, preparedShellFacts, preparedShellToolUseId, preparedShellCommand, preparedShellCwdProbe, bindPreparedShellExecutableReadPaths, preparedShellExecutableReadPaths, disposePreparedShellInvocation, claimPreparedShellInvocation, transferPreparedShellInvocation, type PreparedShellInvocation } from "./prepared-shell-invocation.js";
 import { POWER_SHELL_AST_PARSER, normalizePowerShellAstSummary, powerShellAstParserFor, type PowerShellArgument, type PowerShellAstSummary } from "./powershell-ast.js";
 import { resolveShellFilesystemPath } from "../shared/shell-filesystem-path.js";
+import { powerShellProviderPathReadings } from "../shared/shell-native-path.js";
+import { bindsPowerShellProviderPaths } from "../permissions/rules/powershell-command-policy.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
 import {
   isDefinitePowerShellRecursion,
@@ -4213,6 +4215,11 @@ const FILESYSTEM_COMMANDS = new Set([
   "test-path",
 ]);
 
+// Cmdlets bind provider paths; a native command receives its arguments as spelled.
+function namesProviderPaths(name: string): boolean {
+  return FILESYSTEM_COMMANDS.has(name) || bindsPowerShellProviderPaths(name);
+}
+
 const NETWORK_URL_OPERAND = /^(?:https?|wss?|ftps?):\/\/[^/\\?#\s]/i;
 
 const DOS_DEVICE_SEGMENT = /^(?:con|prn|aux|nul|com\d|lpt\d|conin\$|conout\$)(?:\..*)?$/i;
@@ -4842,8 +4849,8 @@ function findPowerShellAstPathViolationInDecision(
   if (cwdError) return { kind: cwdError.startsWith("Sensitive") ? "sensitive-path" : "sandbox-boundary", reason: cwdError, path: cwd };
   const structural = validatePowerShellAst(ast);
   if (structural) return { kind: "dynamic-path", reason: `PowerShell command blocked: ${structural}` };
-  const inspect = (argument: PowerShellArgument, effect: "read" | "write", literalPath = false, networkUrls = false): ShellPathPolicyViolation | null => {
-    if (argument.kind === "parameter") return argument.argument ? inspect(argument.argument, effect, literalPath, networkUrls) : null;
+  const inspect = (argument: PowerShellArgument, effect: "read" | "write", literalPath = false, networkUrls = false, providerPath = true): ShellPathPolicyViolation | null => {
+    if (argument.kind === "parameter") return argument.argument ? inspect(argument.argument, effect, literalPath, networkUrls, providerPath) : null;
     if (argument.kind !== "literal") return { kind: "dynamic-path", reason: "PowerShell path argument is unresolved", candidate: argument.text };
     const path = argument.value;
     // A network URL names a destination the egress proxy and its card govern. `file:`, UNC and empty-authority forms stay paths.
@@ -4851,14 +4858,20 @@ function findPowerShellAstPathViolationInDecision(
     if (path.startsWith("~") || (!literalPath && /[*?\[\]]/.test(path)) || /^[a-z][a-z0-9_-]*:(?![\\/])/i.test(path)) {
       return { kind: "dynamic-path", reason: "PowerShell provider, home or wildcard path requires an explicit ordinary path", candidate: argument.text };
     }
-    let absolute: string;
-    try { absolute = resolveShellFilesystemPath(path, cwd); }
-    catch (error) {
-      if (!(error instanceof Error) || !("code" in error)) throw error;
-      return { kind: "invalid-path", reason: "PowerShell path cannot be resolved", candidate: argument.text };
+    // pwsh on a POSIX host reads `\` as a provider path separator; a mixed spelling is checked under both of its readings.
+    // A native command receives its argument as spelled (see bindsPowerShellProviderPaths).
+    for (const reading of providerPath ? powerShellProviderPathReadings(path) : [path]) {
+      let absolute: string;
+      try { absolute = resolveShellFilesystemPath(reading, cwd); }
+      catch (error) {
+        if (!(error instanceof Error) || !("code" in error)) throw error;
+        return { kind: "invalid-path", reason: "PowerShell path cannot be resolved", candidate: argument.text };
+      }
+      if (effect === "read") onReadPath?.(absolute);
+      const violation = findResolvedShellPathViolation(absolute, argument.text, sandboxRoot, extraAllowedDirectories, effect, blockReadsOutsideWorkingDirectories);
+      if (violation) return violation;
     }
-    if (effect === "read") onReadPath?.(absolute);
-    return findResolvedShellPathViolation(absolute, argument.text, sandboxRoot, extraAllowedDirectories, effect, blockReadsOutsideWorkingDirectories);
+    return null;
   };
   for (const redirect of ast.redirections) { const violation = inspect(redirect, "write"); if (violation) return violation; }
   for (const command of ast.commands) {
@@ -4917,7 +4930,7 @@ function findPowerShellAstPathViolationInDecision(
         positional += 1;
         if (["set-content", "add-content", "set-item", "set-itemproperty"].includes(name) && positional > 1) continue;
       }
-      const violation = inspect(argument, index === 1 && runtimeReads.length > 0 ? "read" : effect, false, !FILESYSTEM_COMMANDS.has(name)); if (violation) return violation;
+      const violation = inspect(argument, index === 1 && runtimeReads.length > 0 ? "read" : effect, false, !FILESYSTEM_COMMANDS.has(name), namesProviderPaths(name)); if (violation) return violation;
     }
     if (itemName !== undefined) {
       if (itemName.value === undefined) return { kind: "dynamic-path", reason: "PowerShell New-Item name argument is missing", candidate: command.text };
