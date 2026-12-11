@@ -5,7 +5,6 @@ import {
   mkdtempSync,
   realpathSync,
   rmSync,
-  type Stats,
   writeFileSync,
 } from "node:fs";
 import { lstat, open } from "node:fs/promises";
@@ -240,42 +239,6 @@ function createProfileDirectories(env: Readonly<Record<string, string>>): void {
     throw new Error(`refusing sandbox process profile directory that is not an absolute path on this host: ${relative}`);
   }
   for (const directory of directories) mkdirSync(directory, { recursive: true, mode: 0o700 });
-}
-
-/**
- * The container backend cannot deny a missing name beneath the invocation's private HOME, whose DACL is
- * user-only. Each missing deny target there is created first as an empty directory, so the same deny lands on
- * an existing path. Nothing outside the HOME is created; a link or a non-directory on the way refuses the launch.
- */
-export function materializeHomeDenyTargets(home: string, denies: readonly string[]): string[] {
-  const root = realpathSync.native(home);
-  const key = (path: string): string => win32.normalize(path).toLowerCase();
-  const lstat = (path: string): Stats | undefined => {
-    try { return lstatSync(path); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined; throw error; }
-  };
-  const refuse = (): never => { throw new Error("Container HOME deny target is not a plain directory inside the HOME"); };
-  const created: string[] = [];
-  for (const deny of denies) {
-    if (/[*?[\]]/u.test(deny)) continue;
-    const relative = win32.relative(root, win32.normalize(deny));
-    if (relative === "" || relative.startsWith("..") || win32.isAbsolute(relative)) continue;
-    const parts = relative.split("\\").filter(Boolean);
-    let current = root;
-    for (const [index, part] of parts.entries()) {
-      current = win32.join(current, part);
-      let stats = lstat(current);
-      if (stats === undefined) {
-        mkdirSync(current);
-        created.push(current);
-        stats = lstatSync(current);
-        if (!stats.isDirectory()) refuse();
-      }
-      if (stats.isSymbolicLink() || key(realpathSync.native(current)) !== key(current)) refuse();
-      if (index < parts.length - 1 && !stats.isDirectory()) refuse();
-    }
-  }
-  return created;
 }
 
 // Give each process a fresh HOME and temp root so writable config cannot alter later commands; never store durable state there because cleanup discards it. Homes live under a read-denied private root with only the process's own home re-allowed; Windows sets TEMP/TMP, while POSIX wrap/bootstrap owns TMPDIR.

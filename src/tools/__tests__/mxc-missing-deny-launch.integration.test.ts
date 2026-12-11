@@ -63,8 +63,8 @@ describe.runIf(process.platform === "win32")("MXC PowerShell in a fresh project"
       const { deniedPaths, readonlyPaths, readwritePaths } = launch?.request.filesystem ?? { deniedPaths: [], readonlyPaths: [], readwritePaths: [] };
       for (const name of HOME_DENY_NAMES) {
         const target = `${home}\\${name}`;
-        // Each deny names an existing path inside the HOME, and nothing re-opens it for writing.
-        expect(launch?.present(target), target).toBe(true);
+        // Each deny names a missing path inside the HOME: nothing is created for it, and nothing re-opens it for writing.
+        expect(launch?.present(target), target).toBe(false);
         expect([...deniedPaths, ...readonlyPaths].some(path => target === path || target.startsWith(`${path}\\`)), target).toBe(true);
         expect(readwritePaths).not.toContain(target);
       }

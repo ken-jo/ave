@@ -26,7 +26,6 @@ import {
 } from "../permissions/mxc-windows.js";
 import { buildPolicyModel, policyFloorRow, policyGrantRow, requiredWriteDenyRow, type PolicyFloorRow, type PolicyModel } from "../permissions/policy-model.js";
 import { requireMxcContainerStartRoot } from "../permissions/mxc-runtime-root.js";
-import { materializeHomeDenyTargets } from "../permissions/sandbox-process-home.js";
 import { assertIssuedContainerHomeInPlace, heldIssuedContainerHome, isIssuedContainerHome, issuedContainerHome } from "../permissions/sandbox-home-registry.js";
 import { claimMxcWatchedRows, hasWatchedWork, sweepWatchedRows, WatchedQuarantineError } from "../permissions/windows-watched-rows.js";
 import type { ContainedShellLifecycle } from "./contained-shell-lifecycle.js";
@@ -182,11 +181,6 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
     const held = heldIssuedContainerHome(issuedHome);
     return insideOwnWindowsSandboxHome(issuedHome.home, issuedHome.home) ? held : undefined;
   };
-  const heldHome = ownHome();
-  if (heldHome !== undefined) {
-    const { denyWrite, independentWriteDenies = [], requiredWriteDenies = [], denyRead } = input.filesystem;
-    materializeHomeDenyTargets(heldHome, [...denyWrite, ...independentWriteDenies, ...requiredWriteDenies, ...denyRead]);
-  }
   // A grant would carve the Ave home deny open, so inside that home only a re-allowed child is granted.
   const { observation: { grants }, seal } = sealTargetObservation(() => {
     assertRuntimeRoot();
