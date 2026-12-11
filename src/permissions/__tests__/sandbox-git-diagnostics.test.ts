@@ -68,6 +68,7 @@ describe("absent repository marker note", () => {
     ["the exit code is unknown", fatal, undefined, [marker], absent],
     ["the command succeeded", fatal, 0, [marker], absent],
     ["the line is not git's own", `echo ${fatal}x`, 128, [marker], absent],
+    ["git failed for another reason", "fatal: not a git repository (or any of the parent directories): .git\n", 128, [marker], absent],
   ] as const)("adds nothing when %s", (_case, output, code, denied, exists) => {
     expect(absentGitMarkerNote(output, code, denied, exists)).toBeUndefined();
   });
