@@ -1144,6 +1144,25 @@ export function createAveHomeIfAbsent(home = aveHome(), runtime: AveHomeCreateRu
   return "created";
 }
 
+/** Gives a private directory of the older user-only shape SYSTEM's entry and re-inherits its "homes" child; any other shape is left. */
+export function upgradeLegacyPrivateDirectory(path: string): "upgraded" | "unchanged" {
+  const script = `$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue';
+    $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent();
+    $elevated = ([System.Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator);
+    Add-Type -TypeDefinition @'
+${WINDOWS_HOME_BOUNDARY_SOURCE}
+'@;
+    [HomeDirectoryDacl]::UpgradeLegacyRoot($env:AVE_DACL_TARGET, $identity.User, $elevated)`;
+  const bootstrap = "$s=[Console]::In.ReadToEnd(); & ([ScriptBlock]::Create($s))";
+  const output = runWindowsNative(() => execFileSync(win32SystemBinary("WindowsPowerShell/v1.0/powershell"), [
+    "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(bootstrap, "utf16le").toString("base64"),
+  ], { input: script, encoding: "utf-8", windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
+    timeout: TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs + TOOL_TIMEOUT_POLICY.windowsAclRequestMs,
+    env: windowsPowerShellEnv({ ...process.env, AVE_DACL_TARGET: path }) })).trim();
+  if (output !== "upgraded" && output !== "unchanged") throw new Error("Private directory upgrade reported an unexpected result");
+  return output;
+}
+
 /** Create-only: OpenHome with the create disposition and the owner-only descriptor, then a read-only RootSafe check. */
 function windowsHomeCreateRequest(home: string) {
   const script = `$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue';

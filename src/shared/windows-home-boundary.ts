@@ -235,6 +235,23 @@ public static class HomeDirectoryDacl {
     if (!OwnerOnly(Read(handle), user, elevated) || !GrantsSystem(new RawSecurityDescriptor(ReadDescriptor(handle), 0).DiscretionaryAcl))
       throw new InvalidOperationException("Private directory SYSTEM entry protection is unverified");
   }
+  // The one exception to proving the container runtime root as it is: a root of the exact older private shape (protected,
+  // owned by the user, the user's inheritable full control alone) gains SYSTEM's entry, and its sandbox HOME parent
+  // re-inherits it. Any other shape is left for the caller's proof to refuse.
+  public static string UpgradeLegacyRoot(string path, SecurityIdentifier user, bool elevated) {
+    using (var handle = OpenHome(path, user, false)) {
+      var raw = new RawSecurityDescriptor(ReadDescriptor(handle), 0);
+      var dacl = raw.DiscretionaryAcl;
+      var only = dacl != null && dacl.Count == 1 ? dacl[0] as CommonAce : null;
+      if ((raw.ControlFlags & ControlFlags.DiscretionaryAclProtected) == 0 || raw.Owner == null || raw.Owner.Value != user.Value || only == null ||
+        only.AceQualifier != AceQualifier.AccessAllowed || only.IsCallback || only.SecurityIdentifier.Value != user.Value ||
+        only.AccessMask != ${WINDOWS_FILE_ALL_ACCESS} || only.AceFlags != (AceFlags.ObjectInherit | AceFlags.ContainerInherit)) return "unchanged";
+      AddSystem(handle, user, elevated);
+      var homes = ReinheritChild(handle, "homes", user);
+      if (homes == "left" || homes == "unavailable") throw new InvalidOperationException("Sandbox HOME parent inheritance could not be reset: " + homes);
+      return "upgraded";
+    }
+  }
   private static byte[] Descriptor(SecurityIdentifier user) {
     var security = new RawSecurityDescriptor("O:" + user.Value + PrivateDacl(user));
     byte[] bytes = new byte[security.BinaryLength];
@@ -728,9 +745,10 @@ public static class HomeDirectoryDacl {
   // with full sharing: a request that could include DELETE is a sharing violation against the process's own cwd handle (CI run
   // 41469456420). A link, a non-directory, a protected DACL or a foreign owner is "left"; one that cannot be opened or read is
   // "unavailable", which the boot reports. The boot that repaired the root also re-inherits the other descendants (ReinheritHome).
-  public static string ReinheritWorkspace(SafeFileHandle home, SecurityIdentifier user) {
+  public static string ReinheritWorkspace(SafeFileHandle home, SecurityIdentifier user) { return ReinheritChild(home, "workspace", user); }
+  private static string ReinheritChild(SafeFileHandle home, string name, SecurityIdentifier user) {
     SafeFileHandle handle;
-    try { handle = OpenRelative(home, "workspace", user, 1, true, true, false, false, 7u, 0x00160080u); }
+    try { handle = OpenRelative(home, name, user, 1, true, true, false, false, 7u, 0x00160080u); }
     catch (InvalidOperationException) { return "left"; }
     catch (Win32Exception) { return "unavailable"; }
     if (handle == null) return "absent";
@@ -759,9 +777,9 @@ public static class HomeDirectoryDacl {
         ControlFlags.SelfRelative, null, null, null, acl);
       byte[] bytes = new byte[descriptor.BinaryLength];
       descriptor.GetBinaryForm(bytes, 0);
-      Check(NtSetSecurityObject(handle, 4u, bytes), "Workspace inheritance reset failed");
+      Check(NtSetSecurityObject(handle, 4u, bytes), "Inheritance reset failed: " + name);
       if (StaleInheritance(new RawSecurityDescriptor(ReadDescriptor(handle), 0).DiscretionaryAcl, user, system)) {
-        throw new InvalidOperationException("Workspace inheritance reset is unverified");
+        throw new InvalidOperationException("Inheritance reset is unverified: " + name);
       }
       return "rewritten";
     }

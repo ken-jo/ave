@@ -1,7 +1,7 @@
 import { lstatSync, realpathSync } from "node:fs";
 import { win32 as winPath } from "node:path";
 import { t } from "../i18n/index.js";
-import { createAveHomeIfAbsent } from "../shared/ave-home.js";
+import { createAveHomeIfAbsent, upgradeLegacyPrivateDirectory } from "../shared/ave-home.js";
 import {
   admitWindowsReparse, isOwnerOnlyDacl, readWindowsDacls, windowsOwnerRules, windowsPathKey, type WindowsDaclFacts,
 } from "../shared/windows-path-facts.js";
@@ -10,6 +10,8 @@ import {
 export interface MxcWindowsRuntimeHost {
   /** Create `path` with a protected descriptor that names this account alone. A directory already there is left as it is. */
   createPrivateDirectory(path: string): void;
+  /** Give a root of the exact older user-only shape SYSTEM's entry and re-inherit its "homes" child; any other shape is left. */
+  upgradeLegacyPrivateDirectory(path: string): void;
   /** What the OS reports for `path` on a retained handle: identity, filesystem, every component's link state, descriptor. */
   readFacts(path: string): WindowsDaclFacts;
 }
@@ -17,12 +19,21 @@ export interface MxcWindowsRuntimeHost {
 export const WINDOWS_RUNTIME_HOST: MxcWindowsRuntimeHost = Object.freeze({
   // The Ave home's create-only step: the owner-only protected descriptor is part of the creation, and it is read back.
   createPrivateDirectory: (path: string): void => { createAveHomeIfAbsent(path); },
+  upgradeLegacyPrivateDirectory: (path: string): void => { upgradeLegacyPrivateDirectory(path); },
   readFacts: (path: string): WindowsDaclFacts => {
     const [facts] = readWindowsDacls([path]);
     if (facts === undefined) throw new Error("The OS reported nothing for the path");
     return facts;
   },
 });
+
+/** The private shape before SYSTEM joined it: protected, owned by the user, the user's inheritable full control alone. */
+export function isLegacyPrivateRoot(facts: WindowsDaclFacts): boolean {
+  const dacl = facts.dacl;
+  const [only] = dacl?.aces ?? [];
+  return dacl !== null && dacl !== undefined && dacl.protected && !dacl.nullDacl && dacl.owner === facts.currentUserSid && dacl.aces.length === 1
+    && only !== undefined && only.type === 0 && only.flags === 3 && only.mask === 0x1f01ff && only.sid === facts.currentUserSid;
+}
 
 /** A drive-letter path in normalized form: no share, device or extended prefix, no `.`/`..`, no forward slash. */
 export function isWindowsDrivePath(path: string): boolean {

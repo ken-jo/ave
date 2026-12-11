@@ -15,7 +15,7 @@ import { AVE_HOME_ISOLATION_GUARD_ACTIVE } from "../shared/ave-home-test-guard.j
 import { MxcProcessContractError } from "./mxc-extension-errors.js";
 import { assertMxcHolderStaging } from "./mxc-filesystem-ownership.js";
 import {
-  isWindowsDrivePath, WINDOWS_RUNTIME_HOST, windowsLocalAppData, windowsRuntimeRootFailure, windowsRuntimeRootMoved, type MxcWindowsRuntimeHost,
+  isLegacyPrivateRoot, isWindowsDrivePath, WINDOWS_RUNTIME_HOST, windowsLocalAppData, windowsRuntimeRootFailure, windowsRuntimeRootMoved, type MxcWindowsRuntimeHost,
 } from "./mxc-runtime-root-windows.js";
 
 const log = createLogger("mxc-runtime-root");
@@ -445,7 +445,13 @@ function createWindowsRuntimeRoot(host: MxcRuntimeHost): EstablishedRoot {
   // A root that was already there is proved as it is: it is never given a new descriptor, replaced or bypassed.
   let failure: string | undefined;
   try {
-    failure = windowsRuntimeRootFailure(windows.readFacts(root), root);
+    let facts = windows.readFacts(root);
+    // The single exception to "never a new descriptor": the exact older user-only shape gains SYSTEM, then is proved again.
+    if (existing !== undefined && isLegacyPrivateRoot(facts)) {
+      windows.upgradeLegacyPrivateDirectory(root);
+      facts = windows.readFacts(root);
+    }
+    failure = windowsRuntimeRootFailure(facts, root);
   } catch (error) {
     return refuse("Container runtime root could not be inspected", error);
   }

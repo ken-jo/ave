@@ -637,7 +637,8 @@ describe("ensureAveHomePrivate", () => {
   it("opens the workspace for its DACL only, with full sharing, since it is the process's own cwd", () => {
     // CI run 41469456420: a request that could include DELETE was a sharing violation against the cwd handle, so the check skipped.
     const script = (windowsDirectoryProtectionRequest([home()]).options as { input: string }).input;
-    expect(script).toContain('OpenRelative(home, "workspace", user, 1, true, true, false, false, 7u, 0x00160080u)');
+    expect(script).toContain('ReinheritChild(home, "workspace", user)');
+    expect(script).toContain("OpenRelative(home, name, user, 1, true, true, false, false, 7u, 0x00160080u)");
   });
   it("checks the workspace on every boot whose root passes RootSafe, not only after a root repair", () => {
     // A boot whose workspace rewrite failed leaves a D:P root that is never repairable again; this is what retries it.
