@@ -75,7 +75,7 @@ import { isWindowsNetworkOrDevicePath } from "../shared/windows-path-spelling.js
 import { posix, resolve as pathResolve, win32 } from "node:path";
 import { caseFoldForMatch, foldCanonicalPathSeparators } from "./sensitive-paths.js";
 import { isEgressGrantScope, type EgressGrantNetwork, type EgressGrantScope } from "../shared/egress-grant-scopes.js";
-import { admitLocalRoute, judgeOrRefuse, localFs, rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
+import { admitLocalRoute, isLocalityFailure, judgeOrRefuse, localFs, rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
 import { captureShellWorkingDirectoryIdentity, matchesShellWorkingDirectoryIdentity, type ShellWorkingDirectoryIdentity } from "./shell-working-directory-identity.js";
 import type { ApprovalPersistenceGuard } from "./approval-persistence-guard.js";
 import { HOST_PROVENANCE, RULE_PROVENANCE, type HostProvenance, type RuleProvenance } from "./decision-provenance.js";
@@ -203,6 +203,9 @@ export function approvalTargetAbsence(
       return localFs.lstat(route.verdict) === undefined ? { targetAbsent: true as const } : {};
     });
   } catch (error) {
+    // Display only and no decision reads it: a failed drive query leaves the fact unknown (the card keeps its "change"
+    // wording) instead of failing the call. Any other failure inside an enclosing failed decision still propagates.
+    if (isLocalityFailure(error)) return {};
     rethrowLocalityFailure(error);
     return {};
   }

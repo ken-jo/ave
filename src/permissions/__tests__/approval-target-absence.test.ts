@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const lookups = vi.hoisted(() => ({ lstat: [] as string[], refuse: new Set<string>() }));
+const lookups = vi.hoisted(() => ({ lstat: [] as string[], refuse: new Set<string>(), driveQueryFails: new Set<string>(),
+  driveQueryFailure: Object.assign(new Error("drive query failed"), { code: "EDRIVEQUERY" }) }));
 
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
@@ -23,7 +24,14 @@ vi.mock("../../shared/local-path-io.js", async (importOriginal) => {
     // Simulates the Windows walk refusing a share route (mapped drive, junction to \\host\share) without opening it.
     admitLocalRoute: (path: string, options?: Parameters<typeof actual.admitLocalRoute>[1]) => {
       if (lookups.refuse.has(path)) throw Object.assign(new Error("share route"), { code: "ENETWORKSHAREPATH" });
+      if (lookups.driveQueryFails.has(path)) throw lookups.driveQueryFailure;
       return actual.admitLocalRoute(path, options);
+    },
+    // Simulates a transient drive-mapping query failure, which the real module marks as a locality failure.
+    isLocalityFailure: (error: unknown) => error === lookups.driveQueryFailure || actual.isLocalityFailure(error),
+    rethrowLocalityFailure: (error: unknown) => {
+      if (error === lookups.driveQueryFailure) throw error;
+      actual.rethrowLocalityFailure(error);
     },
   };
 });
@@ -31,7 +39,14 @@ vi.mock("../../shared/local-path-io.js", async (importOriginal) => {
 const { approvalTargetAbsence } = await import("../approval-gate.js");
 
 describe("approvalTargetAbsence locality", () => {
-  afterEach(() => { lookups.lstat.length = 0; lookups.refuse.clear(); });
+  afterEach(() => { lookups.lstat.length = 0; lookups.refuse.clear(); lookups.driveQueryFails.clear(); });
+
+  // The fact is display only and no decision reads it: a failed drive query makes it unknown, never fails the call.
+  it("reports no new-file fact when the drive query fails, and looks nothing up", () => {
+    lookups.driveQueryFails.add("D:\\work\\new.txt");
+    expect(approvalTargetAbsence("write_file", "builtin", { filePath: "D:\\work\\new.txt" }, "D:\\work", "win32")).toEqual({});
+    expect(lookups.lstat).toEqual([]);
+  });
 
   it.each([
     ["a mapped share drive", "Z:\\new.txt", "C:\\work"],
