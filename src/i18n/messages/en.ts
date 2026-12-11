@@ -5192,7 +5192,7 @@ export const en = {
   "ptyTerminal.outputNotSavedTitle": "Terminal",
   "ptyTerminal.closedOutputNotRemoved": "Saved output of closed terminal tabs couldn't be deleted.",
   "ptyTerminal.closedOutputNotRemovedTitle": "Terminal",
-  "ptyTerminal.hostChipApproval": "agent use follows what you chose in this chat",
+  "ptyTerminal.hostChipApproval": "agent: per this chat",
   "ptyTerminal.hostChipNoAgentInput": "no agent input",
   "ptyTerminal.hostChipAgentless": "no agent access",
   "ptyTerminal.integrationUnsupportedShell": "Shell integration is unavailable for this interpreter. Your shell remains usable.",

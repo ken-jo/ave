@@ -580,8 +580,8 @@ describe("PtyTerminalView host control strip", () => {
     expect(screen.getByTestId("terminal-pane-host-chip").textContent).toBe(`${t("ptyTerminal.hostChip")} · ${t("ptyTerminal.hostChipApproval")}`);
     // The chip reads as plain words for a person who does not know what a "host" or a permission scope is.
     expect(screen.getByTestId("terminal-pane-host-chip").textContent).toBe(getLocale() === "ko"
-      ? "내 터미널 · 에이전트 사용은 이 대화에서 고른 대로"
-      : "My terminal · agent use follows what you chose in this chat");
+      ? "내 터미널 · 에이전트: 이 대화 선택"
+      : "My terminal · agent: per this chat");
     // The tooltip says the same choice, never a permission mode, which this chip does not reflect.
     expect(screen.getByTestId("terminal-pane-host-chip").getAttribute("title")).toContain(getLocale() === "ko"
       ? "내 터미널 (호스트) · 에이전트 사용은 이 대화에서 고른 대로"
