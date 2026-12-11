@@ -20,7 +20,10 @@ import { offersFloorSessionAllow } from "../decision-pipeline.js";
 import { captureShellWorkingDirectoryIdentity } from "../shell-working-directory-identity.js";
 import { buildHostShellExecutionPlan, requiresExplicitHostShellApproval } from "../host-shell-execution-plan.js";
 import { updatePermissionsFile } from "../permissions-store.js";
-import { __resetWindowsSandboxSubstrateForTest } from "../sandbox-capability.js";
+import {
+  __resetActiveSandboxCapabilityForTest, __resetSandboxRequestedAtBootForTest, __resetWindowsSandboxSubstrateForTest, clearWrappedMcpServers,
+  clearWrappedPluginWorkers, markMcpServerWrapped, markPluginWorkerWrapped, setActiveSandboxCapability, setShellSandboxRequestedAtBoot,
+} from "../sandbox-capability.js";
 import {
   buildHostShellExecutionPermitBinding,
   canonicalizeHostShellAllowedDirectories,
@@ -699,6 +702,39 @@ describe("explicit host execution permit from a matching exact allow rule (unsan
     pm.endSession("floor-session");
     expect(mint(outstanding)).toBeUndefined();
     expect(floorDecision()).toMatchObject({ decision: "ask", reasonCode: "sandbox-unavailable" });
+  });
+
+  it("binds the floor session grant to the unavailability it answered: unrelated changes keep it, containment back and lost again asks", () => {
+    const floor = buildHostShellExecutionPlan({
+      platform: "linux",
+      requestedSandbox: true,
+      executionMode: "default",
+      activeCapability: { kind: "none", confidence: "verified", platform: "linux", reason: "sandbox unavailable" },
+    });
+    pm.setMode("allow");
+    const decide = () => pm.checkDetailed("bash", "builtin", "shell", null, {
+      ruleSubject: { kind: "shell", dialect: "bash", command: "echo one-shot", cwd: join(directory, "subdir") },
+      hostShellExecutionPlan: floor, shellExecution: HOST_ROUTE_ON_SANDBOX_HOST, sessionId: "floor-session",
+    });
+    expect(decide()).toMatchObject({ decision: "ask", reasonCode: "sandbox-unavailable" });
+    pm.addFloorSessionGrant("floor-session", { code: "sandbox-unavailable" });
+    expect(decide()).toMatchObject({ decision: "allow", reasonCode: "floor-session-allow" });
+    try {
+      markMcpServerWrapped("unrelated-server");
+      markPluginWorkerWrapped("plugin", "worker");
+      expect(decide()).toMatchObject({ decision: "allow", reasonCode: "floor-session-allow" });
+      setShellSandboxRequestedAtBoot(true);
+      setActiveSandboxCapability({ kind: "os-sandbox", confidence: "verified", platform: "linux", reason: "contained",
+        confines: { filesystem: true, process: true, network: true } });
+      expect(decide()).toMatchObject({ decision: "ask", reasonCode: "sandbox-unavailable" });
+      setActiveSandboxCapability({ kind: "none", confidence: "verified", platform: "linux", reason: "lost again" });
+      expect(decide()).toMatchObject({ decision: "ask", reasonCode: "sandbox-unavailable" });
+    } finally {
+      clearWrappedMcpServers();
+      clearWrappedPluginWorkers();
+      __resetActiveSandboxCapabilityForTest();
+      __resetSandboxRequestedAtBootForTest();
+    }
   });
 
   it("denies a plan issued while the start check is pending before any card, and a held session grant does not answer it", () => {

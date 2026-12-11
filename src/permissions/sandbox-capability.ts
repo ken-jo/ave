@@ -126,6 +126,7 @@ export function onSandboxStatusChanged(listener: () => void): () => void {
 }
 
 function notifySandboxStatusChanged(): void {
+  getShellContainmentEpoch();
   for (const listener of sandboxStatusObservers) listener();
   _statusChangeListener?.();
 }
@@ -133,6 +134,17 @@ function notifySandboxStatusChanged(): void {
 // Monotonic identity for capability and wrapped-worker membership changes.
 export function getSandboxGeneration(): string {
   return String(_sandboxGeneration);
+}
+
+let _shellContained: boolean | undefined;
+let _shellContainmentEpoch = 0;
+
+// Changes only when default shells gain or lose containment, so an answer given while they had none ends with that episode.
+export function getShellContainmentEpoch(): number {
+  const contained = detectMxcShellCapability() !== undefined || isActiveSandboxShellContained();
+  if (_shellContained !== undefined && contained !== _shellContained) _shellContainmentEpoch += 1;
+  _shellContained = contained;
+  return _shellContainmentEpoch;
 }
 
 // The Windows container start check still decides the shell route (tree U3: pending, not unavailable).

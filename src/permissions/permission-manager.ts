@@ -79,6 +79,7 @@ import {
   type ToolInvocationContext,
 } from "./reviewer/risk-classifier.js";
 import {
+  getShellContainmentEpoch,
   resolveReviewerSandboxCacheState,
   type DisposableSubstrate,
   type ReviewerSandboxCacheState,
@@ -692,8 +693,9 @@ export class PermissionManager {
   // "Allow for this run" rules (`addRunRule`), by template run. Memory only: read by the run's stage sessions, dropped when the run ends (`endRun`).
   private readonly runRules = new Map<string, PermissionRule[]>();
   // Sessions holding the sandbox-unavailable floor's "This session" grant (`addFloorSessionGrant`), kept apart from the rules: it
-  // answers only that floor, and no rule answers the floor. Memory only, like the session rules.
-  private readonly floorSessionGrants = new Set<string>();
+  // answers only that floor, and no rule answers the floor. Memory only, like the session rules. Each holds the shell containment
+  // epoch it was given in: once shells gain or lose containment, the unavailability it answered has ended.
+  private readonly floorSessionGrants = new Map<string, number>();
   // "Allow for this conversation" shell answers, by exact session: keys of command text, dialect, cwd and route. Memory only, never inherited.
   private readonly shellConversationGrants = new Map<string, Set<string>>();
 
@@ -1295,7 +1297,7 @@ export class PermissionManager {
   addFloorSessionGrant(sessionId: string, grant: FloorSessionGrant): void {
     if (sessionId.length === 0) throw new Error("A floor session grant requires its conversation session");
     if (grant.code !== "sandbox-unavailable") throw new Error("A floor session grant answers only the sandbox-unavailable floor");
-    this.floorSessionGrants.add(sessionId);
+    this.floorSessionGrants.set(sessionId, getShellContainmentEpoch());
     this.policyGeneration += 1;
     this.broadcastConfigChanged?.();
   }
@@ -1319,7 +1321,7 @@ export class PermissionManager {
   // A scheduled wake turn inherits no floor session grant, like the other session allows.
   private holdsFloorSessionGrant(sessionId: string | undefined): boolean {
     if (sessionId === undefined || sessionAuthorityWithheld(sessionId, approvalConversationRoot(sessionId))) return false;
-    return this.floorSessionGrants.has(sessionId);
+    return this.floorSessionGrants.get(sessionId) === getShellContainmentEpoch();
   }
 
   conversationShellRouteBlocker(sessionId: string): ConversationShellRouteBlocker | undefined {
@@ -1375,7 +1377,7 @@ export class PermissionManager {
     this.judgeBreaker.forget(sessionId);
     let dropped = false;
     for (const held of this.sessionRules.keys()) if (ended(held)) dropped = this.sessionRules.delete(held) || dropped;
-    for (const held of this.floorSessionGrants) if (ended(held)) dropped = this.floorSessionGrants.delete(held) || dropped;
+    for (const held of this.floorSessionGrants.keys()) if (ended(held)) dropped = this.floorSessionGrants.delete(held) || dropped;
     for (const held of this.shellConversationGrants.keys()) if (ended(held)) dropped = this.shellConversationGrants.delete(held) || dropped;
     const clearedSites = this.browserSites.clearMatching(ended);
     const clearedSurfaces = this.userOwnedSurfaceChoices.clearMatching(ended);
