@@ -73,19 +73,14 @@ describe("checkpointed project file writes", () => {
     const write = async (path: string, extra: Partial<NonNullable<ExecuteOptions["permissionContext"]>> = {}) =>
       (await turn(() => run("write_file", { path, content: "headless write" }, { permissionContext: { ...context, ...extra } })))[0];
 
-    // Default runs a restorable in-project write by mode (owner decision 2026-12-11), so the write here cannot be restored:
-    // only then does the withheld conversation approval decide whether a card opens.
-    it.each([true, false])("requires fresh approval for a Strict routine wake write the mode does not cover (live recipient %s)", async live => {
+    it.each([true, false])("requires fresh approval for a Strict routine wake write (live recipient %s)", async live => {
       manager.setMode("strict");
       hasToolApprovalRecipient.mockReturnValue(live);
       const path = join(project, "notes.txt");
       await remember(path, "session");
       const result = await turnExtensionPolicyContext.run({
         allowExternalHooks: true, withholdSessionAuthority: true, autonomousHostCommands: true,
-      }, async () => (await turn(async () => {
-        await markCodeCheckpointUnavailable();
-        return run("write_file", { path, content: "headless write" }, { permissionContext: { ...context, headless: false, approvalSurface: "interactive" } });
-      }))[0]);
+      }, () => write(path, { headless: false, approvalSurface: "interactive" }));
       if (live) {
         expect(requestAndWait).toHaveBeenCalledTimes(1);
         expect(result.is_error, String(result.content)).toBeFalsy();

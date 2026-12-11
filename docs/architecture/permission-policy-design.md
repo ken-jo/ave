@@ -2610,7 +2610,7 @@ The [structured transfer contract](architecture.md#structured-file-transfers) de
 
 | Stored ID | Display name | Behavior |
 | --- | --- | --- |
-| `strict` | Default / 기본 | New-install default. With a person present, ordinary reads, eligible checkpoint-backed project writes and safe confined shells pass, as in Codex workspace-write (owner decision 2026-12-11). Headless runs keep proven read-only shells and saved project grants only. Secret reads, network, outside writes, host shells and non-read-only MCP tools ask. |
+| `strict` | Default / 기본 | New-install default. In a chat turn the user sent, ordinary reads, eligible checkpoint-backed project writes and safe confined shells pass, as in Codex workspace-write (owner decision 2026-12-11). Headless runs keep proven read-only shells and saved project grants only. Secret reads, network, outside writes, host shells and non-read-only MCP tools ask. |
 | `default` | Allow writes / 쓰기 허용 | Allows eligible checkpoint-backed project writes and safe confined shells. Other requests use approval. |
 | `auto` | auto | Allow writes behavior plus automatic review for ordinary requests that would ask. LOW/MEDIUM allow; HIGH, error, abort or breaker fallback use a normal card. |
 | `allow` | Allow / 허용 | Allows ordinary requests; admission denies, explicit deny rules and forced one-shot floors remain authoritative. Safe mutating confined shells retain the sandbox-auto outcome. |
@@ -2664,7 +2664,7 @@ This category rule runs after credential-store admission denial, explicit deny a
 rules, corrupt-store handling, authenticated remote session binding, the scoped
 Edit protected-control-path and project-escape floors, staged/overlay origin
 checks. Checkpoint eligibility does not replace admission or forced one-shot gates.
-Strict mode allows these writes only with a person present (owner decision 2026-12-11); ordinary reads remain allowed. Headless requests
+Strict mode allows these writes only in chat turns the user sent; routine turns ask (owner decisions 2026-12-11); ordinary reads remain allowed. Headless requests
 that resolve to allow or sandbox-auto can run; only a required human card denies.
 
 For an ordinary write outside the project, the directory approval card also

@@ -152,6 +152,20 @@ describe("permission decision mode matrix", () => {
   }
 });
 
+// Owner decision 2026-12-11 ("대화 턴만 (권장)"): only a chat turn the user sent gets Default's in-folder auto-allow.
+describe("Default in-folder work in routine turns", () => {
+  const routine = { mode: "strict" as const, headless: false, routineTurn: true as const };
+  it("asks for a restorable in-project write and a contained command in a routine turn, live or not", () => {
+    expect(decidePermission(request({ ...routine, tool: WRITE, fileWrite: { insideProject: true, checkpointAvailable: true } })).outcome).toBe("ask");
+    expect(decidePermission(request({ ...routine, tool: SHELL, shell: { ...SAFE_SHELL, readOnlyProven: false } })).outcome).toBe("ask");
+    expect(decidePermission(request({ ...routine, tool: SHELL, shell: SAFE_SHELL })).outcome).toBe("allow");
+  });
+  it("runs the same work without a card in a chat turn", () => {
+    expect(decidePermission(request({ mode: "strict", tool: WRITE, fileWrite: { insideProject: true, checkpointAvailable: true } })).outcome).toBe("allow");
+    expect(decidePermission(request({ mode: "strict", tool: SHELL, shell: { ...SAFE_SHELL, readOnlyProven: false } })).outcome).toBe("sandbox-auto");
+  });
+});
+
 describe("ordered admission, floors and explicit rules", () => {
   const floors: readonly PermissionFloorCode[] = ["protected-path", "critical-delete", "project-escape", "other-principal"];
   for (const mode of MODES) {

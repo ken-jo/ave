@@ -356,9 +356,7 @@ describe("permission manager pipeline integration", () => {
       fileWritePolicy: { insideProject: true, checkpointAvailable: true, directoryApproved: false },
     });
     manager.setMode("strict");
-    // With a person present, Default runs the restorable write by mode (owner decision 2026-12-11); without one, W3 decides.
-    expect(check(targets, "interactive")).toMatchObject({ decision: "allow", requiresCodeCheckpoint: true, pipelineRequest: { headless: false } });
-    expect(check(targets)).toMatchObject({ decision: "deny", reasonCode: "no-approver" });
+    expect(check(targets, "interactive")).toMatchObject({ decision: "ask", pipelineRequest: { headless: false } });
     manager.setMode("default");
     expect(check(targets)).toMatchObject({ decision: "deny", reasonCode: "no-approver" });
 

@@ -6,7 +6,7 @@ In-project read-only shells and the shell conversation allow: owner decision 202
 Unattended run-failure report tool: owner decision 2026-12-10 ("트리에 한 줄 예외").
 One site grant for the agent browser and web fetch: owner decision 2026-12-11 ("fetch 는 두개를 묶도록하자. 그게맞겠다").
 External app-control requests (reads and reversible writes without a card; risky changes to 질문†, answerable by a remote user): owner decision 2026-12-10 ("원격 사용자도 응답 가능").
-기본 runs in-folder work without a card, like Codex workspace-write: owner decision 2026-12-11 ("코덱스에 맞춤. 작업폴더로 이미 설정되었으니 추가권한문의 없이 수행할 것").
+기본 runs in-folder work without a card, like Codex workspace-write: owner decision 2026-12-11 ("코덱스에 맞춤. 작업폴더로 이미 설정되었으니 추가권한문의 없이 수행할 것"); chat turns only: owner decision 2026-12-11 ("대화 턴만 (권장)").
 Source design and reference comparison: artifact "에이전트 권한 결정 트리 비교", section 4.
 This file is the single source of truth for permission-decision work. Implementers and reviewers of any change
 to permission classification, approval cards, the reviewer, hooks or headless behaviour must read it and
@@ -81,10 +81,10 @@ flowchart TD
   K -->|"읽기 · readOnly MCP (서버·플러그인)"| ALLOW
   K -->|"비밀 파일 읽기 · 그 외 MCP · 네트워크"| Q
   K -->|"파일 쓰기 (비밀 파일 포함)"| W{"프로젝트 안 + 되돌리기 가능?"}
-  W -->|"예 (기본 포함, 2026-12-11)"| ALLOW
+  W -->|"예 (기본은 대화 턴만, 2026-12-11)"| ALLOW
   W -->|"아니오 (밖이면 카드 1장)"| Q
   K -->|셸| SB{"활성 샌드박스 안 + 미검증·파괴 신호 없음? (3 OS 기본 켜짐)"}
-  SB -->|"예 (기본 포함, 2026-12-11)"| AUTO["격리 실행 (contained)"]
+  SB -->|"예 (기본은 대화 턴만, 2026-12-11)"| AUTO["격리 실행 (contained)"]
   SB -->|"아니오 · 일반 호스트 셸"| VR{"응답할 사람이 있고 검증된 로컬 읽기?"}
   VR -->|"예 · 허용 모드 외"| ALLOW
   VR -->|"아니오 또는 허용 모드"| Q
@@ -270,7 +270,7 @@ Notes that are part of the contract:
   of its session choice; it uses a normal card, skips the logical reviewer, and denies headless.
   In the unattended lane an exfil signal denies before the envelope. This differs from `R`, where an allow rule
   precedes the guardrail.
-- 기본 mode (owner decision 2026-12-11, "코덱스에 맞춤. 작업폴더로 이미 설정되었으니 추가권한문의 없이 수행할 것"): with a person present, a restorable write inside the conversation's working folder or project roots (`W`) and a contained shell command (`SB`) run without a card, as in Codex workspace-write. Codex runs reads, edits and commands in the working directory automatically and asks before editing outside it or using the network. Everything else keeps its card: outside-project writes, network and web fetch, the host shell, the no-confinement floor and every 질문† target. Codex keeps `.git`, `.codex` and `.agents` read-only inside writable roots; here the 질문† protected-path list plays that role, and `.codex` stays unprotected (owner decision 2026-11-25). Without a person, 기본 keeps its narrower headless rows (W2 read-only, W3 saved grant), so it stays the tightest headless mode.
+- 기본 mode (owner decision 2026-12-11, "코덱스에 맞춤. 작업폴더로 이미 설정되었으니 추가권한문의 없이 수행할 것"): in a chat turn the user sent, a restorable write inside the conversation's working folder or project roots (`W`) and a contained shell command (`SB`) run without a card, as in Codex workspace-write. Codex runs reads, edits and commands in the working directory automatically and asks before editing outside it or using the network. Everything else keeps its card: outside-project writes, network and web fetch, the host shell, the no-confinement floor and every 질문† target. Codex keeps `.git`, `.codex` and `.agents` read-only inside writable roots; here the 질문† protected-path list plays that role, and `.codex` stays unprotected (owner decision 2026-11-25). A routine turn (scheduled, or run under owner-away authority) still asks for that work, live or not (owner decision 2026-12-11, "대화 턴만 (권장)"). Without a person, 기본 keeps its narrower headless rows (W2 read-only, W3 saved grant), so it stays the tightest headless mode.
 - A retry after a contained shell is blocked enters source and admission checks again with the selected host plan and follows the corresponding host rule or approval decision.
 - The reviewer breaker is 3 consecutive or 20 per turn. The rest of the turn goes to a human. For template runs, each stage session and each grandchild gets its own breaker; the shipped single-run flow is unchanged (owner decision 2026-11-16, corrected).
 - Reviewer denial → model choice (owner decision 2026-10-30). When the reviewer returns high, the model receives
@@ -351,10 +351,10 @@ Modes are behaviour, not labels. Each column matches the reference hosts' equiva
 |---|---|---|---|---|---|
 | file read (non-secret) | allow | allow | allow | allow | all four hosts |
 | secret-file read | ask | ask | reviewer | allow | OpenCode *.env ask; owner comment |
-| in-project write/edit/delete (checkpoint available) | allow (owner decision 2026-12-11) | allow | allow | allow | Codex workspace-write, Claude acceptEdits, OpenCode build |
+| in-project write/edit/delete (checkpoint available) | allow in a chat turn; a routine turn asks (owner decisions 2026-12-11) | allow | allow | allow | Codex workspace-write, Claude acceptEdits, OpenCode build |
 | outside-project write | ask (one card with folder grant) | ask (one card) | reviewer | allow | Claude add-dir card, OpenCode external_directory; owner "질문 1회" |
 | known-safe read-only shell (ls, cat, git status/diff/log, rg…, as the existing literal-proof/read-only classifier defines it) | allow | allow | allow | allow | Claude default read-only bash, Codex untrusted safe commands |
-| other sandboxed shell, incl. file-changing commands inside the project (mkdir/mv/cp/rm/build/test) | contained (owner decision 2026-12-11) | contained | contained | contained | Proven containment covers file, network and process effects. |
+| other sandboxed shell, incl. file-changing commands inside the project (mkdir/mv/cp/rm/build/test) | contained in a chat turn; a routine turn asks (owner decisions 2026-12-11) | contained | contained | contained | Proven containment covers file, network and process effects. |
 | sandboxed shell with an unproven/destructive signal (incl. a command that exceeds the 16-fork cd budget for directory changes: an ask, never a deny; owner decision 2026-11-25) | ask | ask | reviewer | allow (unless 질문†) | Unproven or destructive effects follow the mode unless a human-only floor applies. |
 | PowerShell analysis cannot check a saved PowerShell deny rule | deny | same | same | same | An earlier admission result or conclusive deny takes precedence. Otherwise admission refuses with `shell-analysis-limit` before collecting ask, allow or remembered-rule evidence. |
 | shell command that reaches the analysis-limit floor | ask-human | same | same | same | On contained and host routes the floor offers one-time approval and denies headless. It carries no session waiver or rule pass. The card shows the full command and the unchecked-part notice even when another floor supplies the reason. |

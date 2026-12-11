@@ -2466,7 +2466,7 @@ export class PermissionManager {
           : command !== undefined && unattendedPowerShell?.ok && unattendedPowerShell.opaque === null && unattendedPowerShell.commands.length === 1
             ? [command] : undefined,
       } : {}),
-      headless, ownerAway: context.ownerUnattended,
+      headless, ownerAway: context.ownerUnattended, ...(ownerAwayTurn ? { routineTurn: true as const } : {}),
       ...(gitBashHost && headless && exactRulePassesUnsandboxedShellAsk(hostPlan)
         ? { headlessGitBashHost: true as const } : {}),
       paths: [...(context.paths ?? []), ...(shellPaths?.paths ?? []), ...(powerShellPaths?.paths ?? [])].map(({ lexical, canonical, runtimePath, effect }) => ({

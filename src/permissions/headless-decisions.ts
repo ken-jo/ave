@@ -3,12 +3,12 @@ import type { PermissionDecisionRequest, PermissionPipelineDecision } from "./de
 export const NO_APPROVER_MESSAGE = "Nobody can approve this request; do not retry.";
 
 /**
- * Default (`strict`) runs in-folder work without a card when a person is present, like Codex workspace-write (owner decision
- * 2026-12-11). Without a person it keeps its narrower headless rows (W2 read-only, W3 saved grant), so `strict` stays the
+ * Default (`strict`) runs in-folder work without a card in a chat turn the user sent, like Codex workspace-write (owner decisions
+ * 2026-12-11: "코덱스에 맞춤", "대화 턴만 (권장)"). Routine turns ask as before, live or not. Without a person it keeps its narrower headless rows (W2 read-only, W3 saved grant), so `strict` stays the
  * tightest headless mode that the unattended extension pin relies on.
  */
 function modeRunsInFolderWork(request: PermissionDecisionRequest): boolean {
-  return request.mode !== "strict" || (!request.headless && request.unattended === undefined);
+  return request.mode !== "strict" || (!request.headless && request.unattended === undefined && request.routineTurn !== true);
 }
 
 export function decideCheckpointedProjectWrite(request: PermissionDecisionRequest): PermissionPipelineDecision | undefined {

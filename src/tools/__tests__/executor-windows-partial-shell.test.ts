@@ -306,8 +306,9 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
         });
         const [result] = await (origin.endsWith("routine")
           ? turnExtensionPolicyContext.run({ allowExternalHooks: true, withholdSessionAuthority: true }, run) : run());
-        // A live routine has a person present, so Default contains the command as chat does (owner decision 2026-12-11).
-        const expectation = origin === "chat" || origin === "live routine" ? attended : headless;
+        const expectation = origin === "chat" ? attended
+          : origin === "live routine" ? attended === "runs" ? "cards" : attended
+          : headless;
         expect(result?.is_error === true, result?.content).toBe(expectation !== "runs");
         expect(execute).toHaveBeenCalledTimes(expectation === "runs" ? 1 : 0);
         expect(send.mock.calls.filter(([channel]) => channel === "ave:approval:request")).toHaveLength(expectation === "cards" ? 1 : 0);

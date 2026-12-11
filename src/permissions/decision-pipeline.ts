@@ -24,6 +24,8 @@ export interface PermissionDecisionRequest {
   rationaleAvailable?: boolean;
   sessionId?: string;
   ownerAway?: boolean;
+  /** A routine turn (scheduled or owner-away authority), not a chat turn the user sent. Default's in-folder auto-allow is for chat turns only (owner decision 2026-12-11). */
+  routineTurn?: true;
   automationPause?: { kind: "consecutive" | "total"; reason: string };
   // The canonical key is for policy matching. Envelope membership requires the native resolved runtimePath.
   paths?: readonly { lexical: string; canonical: string; runtimePath?: string; effect: "read" | "write" }[];
