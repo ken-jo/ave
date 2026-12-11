@@ -17,10 +17,10 @@ import {
   createTailnetControllerReceiptStore,
   type TailnetControllerReceiptStore,
 } from "../api/tailnet-controller-receipt-store.js";
-import {
+import type {
   startTailnetSurfaceServer,
-  type TailnetPairingDeviceStatus,
-  type TailnetSurfaceServer,
+  TailnetPairingDeviceStatus,
+  TailnetSurfaceServer,
 } from "../api/tailnet-surface-server.js";
 import type { TailnetWorkDecisions } from "./tailnet-work-decisions.js";
 import {
@@ -439,7 +439,8 @@ function dependencies(
   overrides: Partial<TailnetObserverServerDependencies> | undefined,
 ): TailnetObserverServerDependencies {
   return {
-    startServer: startTailnetSurfaceServer,
+    // Tailnet is default-off ingress: load the HTTP surface (and its web UI) only when an approved observer actually starts.
+    startServer: async (options) => (await import("../api/tailnet-surface-server.js")).startTailnetSurfaceServer(options),
     readConfigFile: () => readTailnetObserverConfigFile(),
     probeEnvironment: () => probeTailscaleEnvironment(),
     openTailnetNamespace: () => openFeatureNamespace(TAILNET_FEATURE_NAMESPACE, undefined, { role: "authority" }),

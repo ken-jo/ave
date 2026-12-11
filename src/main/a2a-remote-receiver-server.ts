@@ -10,10 +10,8 @@ import {
 } from "../api/http-server.js";
 import { createStreamBroadcaster } from "../api/stream-broadcaster.js";
 import { getAveAppVersion } from "../shared/app-version.js";
-import {
-  A2A_REMOTE_RECEIVER_SECRET_KEY,
-  type A2ARemoteRuntime,
-} from "./a2a-remote-runtime.js";
+import type { A2ARemoteRuntime } from "./a2a-remote-runtime.js";
+import { A2A_REMOTE_RECEIVER_SECRET_KEY } from "./a2a-remote-gates.js";
 import {
   createA2ALoopbackRuntime,
   type A2ALoopbackRuntime,
