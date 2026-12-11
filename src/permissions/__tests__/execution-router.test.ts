@@ -933,6 +933,7 @@ describe("execution router", () => {
     expect(violation).toEqual({
       kind: "dynamic-path",
       reason: "PowerShell command blocked: dynamic path argument is not allowed: $HOME/out.txt",
+      unresolvedOperand: true,
     });
   });
 
