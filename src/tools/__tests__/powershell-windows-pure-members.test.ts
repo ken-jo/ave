@@ -105,4 +105,20 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
   ])("refuses the conversion %s as an unsupported execution state", (command) => {
     expect(validatePowerShellAst(parse(command))).toMatch(/^unsupported PowerShell execution state: (?:TypeConstraintAst|BinaryExpressionAst)$/u);
   });
+
+  it.each([
+    `Get-Content list.txt | Remove-Item`,
+    `Import-Csv paths.csv | Remove-Item`,
+    `$x | Set-Content`,
+    `Get-ChildItem | Clear-Content`,
+  ])("refuses the pipeline-bound write %s", (command) => {
+    expect(violation(command)).toMatchObject({ kind: "dynamic-path", reason: "PowerShell pipeline path is unresolved" });
+  });
+
+  it.each([
+    `Get-Content list.txt | Set-Content -Path out.txt`,
+    String.raw`Remove-Item .\old.txt`,
+  ])("admits the write with an explicit path %s", (command) => {
+    expect(violation(command)).toBeNull();
+  });
 });

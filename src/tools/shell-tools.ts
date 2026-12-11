@@ -4671,12 +4671,14 @@ function findPowerShellAstPathViolationInDecision(
     }
     const effect = ["get-content", "get-childitem", "get-item", "get-itemproperty", "test-path"].includes(name) ? "read" : "write";
     let positional = 0;
+    let pathOperand = false;
     for (let index = 1; index < command.arguments.length; index += 1) {
       const argument = command.arguments[index]!;
       if (argument.kind === "parameter" && argument.name.toLowerCase() === "literalpath" && FILESYSTEM_COMMANDS.has(name)) {
         const target = argument.argument ?? command.arguments[++index];
         if (!target || target.kind === "parameter") return { kind: "dynamic-path", reason: "PowerShell literal path argument is missing", candidate: argument.text };
         const violation = inspect(target, effect, true); if (violation) return violation;
+        pathOperand = true;
         continue;
       }
       if (argument.kind === "parameter" && ["value", "encoding", "itemtype", "type", "filter", "include", "exclude"].includes(argument.name.toLowerCase()) && FILESYSTEM_COMMANDS.has(name)) {
@@ -4688,6 +4690,11 @@ function findPowerShellAstPathViolationInDecision(
         if (["set-content", "add-content", "set-item", "set-itemproperty"].includes(name) && positional > 1) continue;
       }
       const violation = inspect(argument, index === 1 && runtimeReads.length > 0 ? "read" : effect, false, !FILESYSTEM_COMMANDS.has(name)); if (violation) return violation;
+      if (argument.kind !== "parameter" || argument.argument !== undefined) pathOperand = true;
+    }
+    // A write cmdlet with no path operand takes its target from the pipeline.
+    if (effect === "write" && FILESYSTEM_COMMANDS.has(name) && !pathOperand) {
+      return { kind: "dynamic-path", reason: "PowerShell pipeline path is unresolved", candidate: command.text };
     }
   }
   return null;
