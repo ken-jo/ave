@@ -25,6 +25,8 @@ import {
 } from "../../permissions/sandbox-capability.js";
 import { windowsProxyOnlyCapability, windowsSubstrateFor, type WindowsSandboxPlanInputs } from "../../boot/steps/windows-sandbox-plan.js";
 import { deferred } from "../../__tests__/support/deferred.js";
+import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
+import { SANDBOX_START_PENDING_SHELL_DENIAL } from "../../permissions/host-shell-execution-plan.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { _resetAveHomePrivacyForTest, setAveHomePrivacyAtBoot } from "../../shared/ave-home.js";
 import { resolveTurnExtensionPolicy, turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
@@ -413,6 +415,50 @@ describe("hook command permission admission", () => {
     p.permissionManager.setMode("allow");
     gate.resolve(request.id, { requestId: request.id, choice: "allow-once", nonce: request.nonce, hmac: request.hmac });
     expect(await pending).toMatchObject({ decision: "deny", reason: "Permission policy changed while approval was pending" });
+  });
+
+  describe("while the Windows container start check is pending", () => {
+    const settleWait = TOOL_TIMEOUT_POLICY as { windowsShellRouteSettleWaitMs: number };
+    const bound = settleWait.windowsShellRouteSettleWaitMs;
+    afterEach(() => {
+      settleWait.windowsShellRouteSettleWaitMs = bound;
+      plans.windowsPartial = false;
+    });
+    const publish = (mxc: WindowsSandboxPlanInputs["mxc"]) =>
+      setWindowsSandboxSubstrate(windowsSubstrateFor({ shellRequested: true, workerRequested: false, windowsBuild: null, mxc }, "proxy-only"));
+    const checking = () => {
+      plans.windowsPartial = true;
+      setShellSandboxRequestedAtBoot(true);
+      setActiveSandboxCapability(windowsProxyOnlyCapability());
+      publish({ state: "checking" });
+    };
+
+    it("waits for the check, then takes the settled route", async () => {
+      checking();
+      const p = policy("deny-once");
+      const running = runOneHookScript(hook, payload, { authorizeCommand: p.authorizeCommand });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(p.requestAndWait).not.toHaveBeenCalled();
+      publish({ state: "unavailable", reason: "container-unavailable" });
+      const result = await running;
+      expect(result.decision).toBe("deny");
+      expect(p.requestAndWait).toHaveBeenCalledOnce();
+      expect(p.requestAndWait).toHaveBeenCalledWith(expect.objectContaining({
+        executionPlan: expect.objectContaining({ fallbackReason: "active-sandbox-not-shell-contained" }),
+      }));
+    });
+
+    it("refuses past the bound with the retry notice: no card, no spawn", async () => {
+      settleWait.windowsShellRouteSettleWaitMs = 50;
+      checking();
+      const p = policy("allow-once");
+      p.permissionManager.setMode("allow");
+      const result = await runOneHookScript(hook, payload, { authorizeCommand: p.authorizeCommand });
+      expect(result.decision).toBe("deny");
+      expect(result.rawStdout).toBe("");
+      expect(p.requestAndWait).not.toHaveBeenCalled();
+      expect(JSON.stringify(result)).toContain(SANDBOX_START_PENDING_SHELL_DENIAL.reason);
+    });
   });
 
   describe.each(["boundary-link", "boundary-unlisted"] as const)("worker-only boot with an unverifiable boundary (%s)", (category) => {

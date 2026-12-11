@@ -118,7 +118,7 @@ export function windowsProxyOnlyCapability(substrate?: SandboxWindowsSubstrateIn
     : substrate.shells === "mxc"
       ? "agent shell commands run in containers"
       : substrate.mxc.state === "checking"
-        ? "container start check pending; agent shell commands require host approval"
+        ? "container start check pending; agent shell commands wait for it"
         : "containers unavailable; agent shell commands require host approval";
   return {
     kind: "os-sandbox",

@@ -2383,17 +2383,36 @@ export async function releaseSandboxForExit(): Promise<void> {
   }
 }
 
+/**
+ * The note for a failed command whose git could not read an absent `.git` this launch denied at a write root: the container
+ * refuses reads of a denied absent name, so git reports it as unreadable instead of walking on. Git's own output is kept as
+ * it is. PowerShell reports a failed native command as 1, so git's 128 is not required.
+ */
+export function absentGitMarkerNote(output: string, exitCode: number | null | undefined, deniedMarkers: readonly string[],
+  exists: (path: string) => boolean): string | undefined {
+  if (exitCode === 0 || exitCode === null || exitCode === undefined) return undefined;
+  const denied = new Set(deniedMarkers.filter(path => /[\\/]\.git$/iu.test(path)).map(path => win32.resolve(path).toLowerCase()));
+  for (const match of output.matchAll(/^fatal: error reading '([^'\r\n]+)'\r?$/gmu)) {
+    const [, reported = ""] = match;
+    const marker = win32.resolve(reported);
+    if (denied.has(marker.toLowerCase()) && !exists(marker)) return t("sandboxPolicy.absentGitMarker");
+  }
+  return undefined;
+}
+
 // Append invocation relay denials and host policy notices to command output.
 export async function annotateWithSandboxViolations(
   commandId: string,
   text: string,
   command?: string,
   notices: readonly string[] = [],
+  exitCode?: number | null,
 ): Promise<string> {
   const joined = [text, ...new Set(notices)].filter(Boolean).join("\n");
   const relayed = egressRelayViolationLines(commandId);
   const annotated = relayed.length === 0 ? joined : `${joined}${EOL}<sandbox_violations>${EOL}${relayed.join(EOL)}${EOL}</sandbox_violations>`;
-  if (annotated.includes("`.git` metadata is protected; rerun outside the sandbox after approval")) return annotated;
+  // A command that succeeded was not stopped by the metadata protection.
+  if (exitCode === 0 || annotated.includes("`.git` metadata is protected; rerun outside the sandbox after approval")) return annotated;
   const deniedMetadata = /\.git(?:[\\/\s:'"`]|$)/iu.test(annotated)
     && /(?:permission denied|operation not permitted|read.only file system|sandbox.*deny|sandbox.*violation|invalid gitfile format|not a directory)/iu.test(annotated);
   // Protected metadata can make repository creation fail before a direct write error is reported. This only explains the existing host-approval route.

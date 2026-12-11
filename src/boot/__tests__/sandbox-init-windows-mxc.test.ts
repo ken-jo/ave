@@ -165,6 +165,8 @@ import {
   detectSandboxCapability,
   detectShellSandboxCapability,
   getHostShellExecutionPlan,
+  isWindowsShellRoutePending,
+  waitForShellRouteSettled,
   getSandboxBootOutcome,
   getWindowsMxcShellEgressMeasurement,
   getWindowsSandboxSubstrate,
@@ -866,7 +868,7 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     expect(getWindowsSandboxSubstrate()).toMatchObject({ shells: "approved-host", mxc: { state: "checking" } });
     expect(h.logger.info).toHaveBeenCalledWith({ mxcRuntimeRootState: "available" }, "boot: MXC runtime root proved");
     expect(h.logger.info).toHaveBeenCalledWith({ mxcHostState: "available" }, "boot: MXC host prerequisites satisfied");
-    expect(getHostShellExecutionPlan()).toMatchObject({ mode: "plain", sandboxed: false });
+    expect(getHostShellExecutionPlan()).toMatchObject({ mode: "blocked", fallbackReason: "sandbox-start-pending", sandboxed: false });
     settle(MXC_OK);
     await vi.waitFor(() => expect(getWindowsSandboxSubstrate()).toMatchObject({ shells: "mxc", mxc: { state: "available" } }));
     expect(getWindowsSandboxSubstrate()).not.toHaveProperty("shellLocalNetworkAccess");
@@ -1244,7 +1246,7 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     expect(getWindowsSandboxSubstrate()).toMatchObject({ shells: "none", extensions: "none" });
   });
 
-  it("does not wait for the PowerShell start probe: shells take the approved route while it is checking", async () => {
+  it("holds shells while the PowerShell start probe is checking instead of taking the approved route", async () => {
     h.detectMxc.mockResolvedValue(MXC_OK);
     let finishProbe!: (value: unknown) => void;
     h.startProbe.mockReturnValue(new Promise((resolve) => { finishProbe = resolve; }));
@@ -1255,10 +1257,16 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     expect(getSandboxBootOutcome()).toMatchObject({ action: "activate", reason: "activate-windows-mxc-proxy-only" });
     expect(getWindowsSandboxSubstrate()).toMatchObject({ mxc: { state: "checking" }, shells: "approved-host", shellEgressIdentity: "shared" });
     expect(detectSandboxCapability().reason).toContain("container start check pending");
-    expect(getHostShellExecutionPlan()).toMatchObject({ mode: "plain", substrate: "none", requiresExplicitUserApproval: true });
+    expect(isWindowsShellRoutePending()).toBe(true);
+    // A plan issued while the check runs is no route at all: no card, no host spawn, no session grant can come from it.
+    expect(getHostShellExecutionPlan()).toMatchObject({ mode: "blocked", fallbackReason: "sandbox-start-pending", requiresExplicitUserApproval: false });
+    expect(getHostShellExecutionPlan("host")).toMatchObject({ mode: "blocked", fallbackReason: "sandbox-start-pending" });
+    const settled = waitForShellRouteSettled();
 
     finishProbe({ state: "available", windowsBuild: "10.0.26300.9711" });
-    await vi.waitFor(() => expect(getWindowsSandboxSubstrate()).toMatchObject({ mxc: { state: "available" }, shells: "mxc" }));
+    await expect(settled).resolves.toBe(true);
+    expect(isWindowsShellRoutePending()).toBe(false);
+    expect(getWindowsSandboxSubstrate()).toMatchObject({ mxc: { state: "available" }, shells: "mxc" });
     expect(detectSandboxCapability().reason).toContain("agent shell commands run in containers");
     expect(getHostShellExecutionPlan()).toMatchObject({ mode: "os-sandbox", substrate: "mxc", requiresExplicitUserApproval: false });
   });
@@ -1270,7 +1278,7 @@ describe("initSandboxGate — Windows MXC substrate", () => {
 
     await initSandboxGate(harness.context(true, false));
     await vi.waitFor(() => expect(h.startProbe).toHaveBeenCalledOnce());
-    expect(getHostShellExecutionPlan()).toMatchObject({ mode: "plain", requiresExplicitUserApproval: true });
+    expect(getHostShellExecutionPlan()).toMatchObject({ mode: "blocked", fallbackReason: "sandbox-start-pending" });
 
     // A renderer that read the checking-phase plan learns of the settle only through this notification.
     const observed: { mxc: string | undefined; mode: string }[] = [];

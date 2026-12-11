@@ -66,6 +66,7 @@ export type ShellSandboxUnavailableCause =
  * Unknown boot state makes no effectiveness claim, and contradictory observations fault only this snapshot row. */
 type ShellSandboxState =
   | "on"
+  | "starting"
   | "off"
   | "unavailable"
   | "pending-on"
@@ -105,7 +106,8 @@ export interface ShellSandboxStatusInput {
     | "git-bash-host"
     | "requested-sandbox-unavailable"
     | "active-sandbox-not-shell-contained"
-    | "home-privacy-helper-unavailable";
+    | "home-privacy-helper-unavailable"
+    | "sandbox-start-pending";
 }
 
 /** Decide the shell sandbox state from what the host observed. The one place that decides it: the IPC snapshot calls it, the renderer only renders
@@ -132,6 +134,7 @@ export function describeShellSandboxStatus(input: ShellSandboxStatusInput): Shel
     }
     return { ...base, state: "unavailable", causes: [...input.boot.causes] };
   }
+  if (input.shellPlanFallback === "sandbox-start-pending") return { ...base, state: "starting", causes: [] };
   if (input.shellPlanFallback === "home-privacy-helper-unavailable") {
     return { ...base, state: "unavailable", causes: ["ave-home-privacy-failed"] };
   }
