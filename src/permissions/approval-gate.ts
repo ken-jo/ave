@@ -140,12 +140,16 @@ const APPROVAL_REASON_CODES = ["protected-path", "project-escape", "secret-read"
 // File reasons use a target. The analysis-limit reason applies to the entire shell command.
 export function approvalReasonFields(
   result: { readonly reasonCode?: string; readonly pipelineRequest?: Pick<PermissionDecisionRequest, "pathFacts" | "shellAnalysisLimited"> },
-  card: { readonly fileTarget: boolean; readonly folderCard?: true },
+  card: {
+    readonly fileTarget: boolean; readonly folderCard?: true;
+    /** The card states its own external-content provenance (a host-terminal card after external content), so the other-principal code would repeat it. */
+    readonly externalContentNote?: boolean;
+  },
 ): Pick<ApprovalRequest, "reasonCode" | "reasonDetail" | "shellAnalysisLimited"> {
   const analysis = result.pipelineRequest?.shellAnalysisLimited ? { shellAnalysisLimited: true as const } : {};
   if (result.reasonCode === "shell-analysis-limit") return { ...analysis, reasonCode: result.reasonCode };
   // The other-principal floor's host reason is an English audit literal; the code lets the card word it on any card kind.
-  const otherPrincipal = result.reasonCode === "other-principal" ? "other-principal" as const : undefined;
+  const otherPrincipal = result.reasonCode === "other-principal" && card.externalContentNote !== true ? "other-principal" as const : undefined;
   if (!card.fileTarget) return otherPrincipal === undefined ? analysis : { ...analysis, reasonCode: otherPrincipal };
   const reasonCode = APPROVAL_REASON_CODES.find((code) => code === result.reasonCode
     && (card.folderCard === undefined || code === "protected-path" || code === "project-escape")) ?? otherPrincipal;

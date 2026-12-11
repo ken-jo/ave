@@ -127,6 +127,12 @@ describe("ApprovalGate", () => {
       expect(approvalTargetAbsence("write_file", "builtin", { filePath }, "C:\\work", "win32")).toEqual({});
     });
 
+  // A host-terminal card that ran after external content words that itself; it does not repeat it as an other-principal reason.
+  it("leaves the other-principal code off a card that carries its own external-content note", () => {
+    expect(approvalReasonFields({ reasonCode: "other-principal" }, { fileTarget: false, externalContentNote: true })).toEqual({});
+    expect(approvalReasonFields({ reasonCode: "other-principal" }, { fileTarget: false })).toEqual({ reasonCode: "other-principal" });
+  });
+
   // A secret-read fact on a file card stays when the other-principal floor is the stage that asked.
   it("keeps a file card's secret pattern under the other-principal floor", () => {
     expect(approvalReasonFields(
