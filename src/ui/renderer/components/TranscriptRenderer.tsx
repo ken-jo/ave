@@ -22,6 +22,7 @@ import { classifyTurnEntries, isTurnStartEntry } from "../utils/classify-turn-en
 import { formatHhMm } from "../../../shared/format-time.js";
 import { entryRenderRevision } from "../utils/chat-entry-revision.js";
 import { TerminalObservationCommands, useTerminalObservation } from "./TerminalObservationContent.js";
+import { BrowserToolPageLines, browserPageTrail } from "./BrowserToolPageLine.js";
 import { AssistantCard } from "./AssistantCard.js";
 import { UserMessageEditor } from "./UserMessageEditor.js";
 import { ToolGroupCard, toolSandboxModes } from "./ToolGroupCard.js";
@@ -241,6 +242,11 @@ export function TranscriptRenderer({
     const commands = terminalObservation.commands.filter((command) => toolIds.has(command.toolUseId));
     if (commands.length > 0) rendered.push(<TerminalObservationCommands key={key} observation={terminalObservation} commands={commands} />);
   };
+  // Pages the agent opened stay reachable below the turn's work, which folds away when the turn ends.
+  const pageTrail = browserPageTrail(activeEntries, performance.timeOrigin);
+  const pushBrowserPages = (groups: ChatEntry[], key: string): void => {
+    if (groups.some((entry) => entry.kind === "tool_group")) rendered.push(<BrowserToolPageLines key={key} groups={groups} sessionId={currentSessionId} trail={pageTrail} />);
+  };
   // Reasoning, permission-review and tool-group rows draw the same whether the entry is the live tail of a turn or an
   // unclassified straggler.
   const pushSideEntry = (
@@ -279,6 +285,7 @@ export function TranscriptRenderer({
         />,
       );
       pushTerminalCommands([entry], `terminal-${entry.groupId}`);
+      pushBrowserPages([entry], `pages-${entry.groupId}`);
       return true;
     }
     return false;
@@ -775,6 +782,7 @@ export function TranscriptRenderer({
         );
       }
       pushTerminalCommands(activeEntries.slice(groupStart, i), `terminal-${groupStart}`);
+      pushBrowserPages(activeEntries.slice(groupStart, i), `pages-${groupStart}`);
       continue;
     }
 

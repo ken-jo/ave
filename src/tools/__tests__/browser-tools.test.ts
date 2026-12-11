@@ -1141,6 +1141,48 @@ describe("browser tools", () => {
     expect(cards[0].userOwnedSurface).toBe("browser");
   });
 
+  it.each([
+    ["a pane chat bound to another page", HOST_SESSION, true, ["show"]],
+    ["a delegated child", CHILD_SESSION, false, []],
+  ] as const)("lets %s act on the page it selected when a later call names no tab", async (_name, sessionId, bound, windowOps) => {
+    const h = harness({ mode: "allow", noTabOpener: bound });
+    const paneTab = h.userTab("https://pane.example/");
+    const picked = h.userTab("https://picked.example/");
+    if (bound) h.tabs.bindConversationSurface(HOST_SESSION, { windowId: 1, surface: { kind: "browser", tabId: `renderer-${paneTab.guest.id}` } });
+    const before = h.ops.length;
+    expect((await h.run(BROWSER_TOOL.tabs, { select: picked.handle }, sessionId)).isError).toBe(false);
+    // What the select sends the window: a root conversation's scoped show (the window shows it only where that chat is on
+    // screen), a delegated child's nothing; never a select, which would move the user's view.
+    expect(h.ops.slice(before).map((op) => op.op)).toEqual(windowOps);
+    const snapshot = await h.run(BROWSER_TOOL.snapshot, {}, sessionId);
+    expect(snapshot.isError).toBe(false);
+    expect(browserHeader(snapshot.output).tabId).toBe(picked.handle);
+  });
+
+  it("names the page a pane chat selected when it refuses a new tab, since a tabless navigate acts there", async () => {
+    const h = harness({ mode: "allow", noTabOpener: true });
+    const paneTab = h.userTab("https://pane.example/");
+    const picked = h.userTab("https://picked.example/");
+    h.tabs.bindConversationSurface(HOST_SESSION, { windowId: 1, surface: { kind: "browser", tabId: `renderer-${paneTab.guest.id}` } });
+    expect((await h.run(BROWSER_TOOL.tabs, { select: picked.handle })).isError).toBe(false);
+    const refused = await h.run(BROWSER_TOOL.tabNew, { url: "https://a.example/start" });
+    expect(refused.isError).toBe(true);
+    expect(refused.output).toContain(`it works in ${picked.handle}`);
+    expect(refused.output).not.toContain(paneTab.handle);
+  });
+
+  it("tells a delegated child with no page of its own to pass its pane's tab when it refuses a new tab", async () => {
+    const h = harness({ mode: "allow", noTabOpener: true });
+    const paneTab = h.userTab("https://pane.example/");
+    h.tabs.bindConversationSurface(HOST_SESSION, { windowId: 1, surface: { kind: "browser", tabId: `renderer-${paneTab.guest.id}` } });
+    const refused = await h.run(BROWSER_TOOL.tabNew, { url: "https://a.example/start" }, CHILD_SESSION);
+    expect(refused.isError).toBe(true);
+    expect(refused.output).toContain(`it works in ${paneTab.handle}`);
+    expect(refused.output).toContain(`pass tabId ${paneTab.handle}`);
+    // The page it was pointed to is one it can act on.
+    expect((await h.run(BROWSER_TOOL.snapshot, { tabId: paneTab.handle }, CHILD_SESSION)).isError).toBe(false);
+  });
+
   it("requires native surface consent to select an opaque user-owned tab", async () => {
     const { run, cards, page, tabs, userTab } = harness({ mode: "allow" });
     const tab = userTab("about:blank");

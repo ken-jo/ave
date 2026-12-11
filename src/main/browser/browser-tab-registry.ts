@@ -1361,6 +1361,18 @@ export class BrowserTabRegistry<G extends BrowserGuest> {
     return { ok: true, handle: tab.handle };
   }
 
+  // The tab a conversation's tabless browser call acts on: the page it last selected with browser_tabs, when that is still
+  // a live page of this window it may act on (its own, or a user's), else its default tab. This holds for a pane chat
+  // bound to another page and for a delegated child alike; the call's own access checks (owner, lease) still run on it.
+  workingBrowserTab(windowId: number, sessionId: string, ownerSessionId = sessionId): DefaultBrowserTab {
+    const selected = this.selectedOwnedTabs.get(windowTabKey(windowId, ownerSessionId));
+    const tab = selected === undefined ? undefined : this.liveTabInWindow(selected, windowId);
+    if (tab !== undefined && tab.targetKind === "embedded" && (tab.owner === null || tab.owner.sessionId === ownerSessionId)) {
+      return { ok: true, handle: tab.handle };
+    }
+    return this.defaultBrowserTab(windowId, sessionId, ownerSessionId);
+  }
+
   browserPaneTarget(windowId: number, sessionId: string):
     | { kind: "live"; handle: string }
     | { kind: "empty" | "unavailable" | "blocked" | "paused" }
@@ -1437,8 +1449,16 @@ export class BrowserTabRegistry<G extends BrowserGuest> {
       if (actor) {
         try { this.assertActorAccess(target, actor); }
         catch { return Promise.resolve({ ok: false, error: "not-authorized" }); }
-        if (op.op === "select" && target.targetKind === "embedded" && target.owner?.sessionId === actor.sessionId) {
+        if (op.op === "select" && target.targetKind === "embedded") {
+          // An agent's select picks the tab its later calls act on, its own page or a page of the user's (access was
+          // checked above); it never focuses, maximizes or replaces what the user is looking at. It also asks the window
+          // to show the page where that conversation is the chat on screen (the renderer checks; a background
+          // conversation, or a host that holds no chat such as the main area, changes nothing); the selection does not wait
+          // on the view. A delegated child's select only picks its working tab.
           this.selectedOwnedTabs.set(windowTabKey(windowId, actor.sessionId), target.handle);
+          if (actor.directParentSessionId === undefined && target.rendererTabId !== null) {
+            this.link?.sendTabOp(windowId, { requestId: `browser-show-${this.nextRequest++}`, op: "show", tabId: target.rendererTabId, sessionId: actor.sessionId });
+          }
           return Promise.resolve({ ok: true, tabId: target.handle });
         }
         if (op.op === "close" && target.owner === null) {

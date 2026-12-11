@@ -244,7 +244,8 @@ describe("SurfacePane", () => {
     // One header row, as a conversation pane has: the host chip and block controls sit in it, with the environment
     // sentence on the chip's tooltip; nothing stacks between the header and the output.
     const header = screen.getByTestId("pane-header");
-    await waitFor(() => expect(within(header).getByTestId("terminal-pane-host-chip")).toHaveTextContent("호스트"));
+    // The chip names the user's own host terminal ("내 터미널"); its tooltip says it runs on the host profile and HOME.
+    await waitFor(() => expect(within(header).getByTestId("terminal-pane-host-chip")).toHaveTextContent(t("ptyTerminal.hostChip")));
     expect(within(header).getByTestId("terminal-pane-host-chip")).toHaveAttribute("title", expect.stringContaining("사용자의 호스트 프로필과 HOME을 사용합니다. 직접 채팅에 첨부한 명령과 출력만 공유됩니다."));
     await waitFor(() => expect(within(header).getByTestId("terminal-blocks-toggle")).toBeTruthy());
     const body = screen.getByTestId("surface-pane");

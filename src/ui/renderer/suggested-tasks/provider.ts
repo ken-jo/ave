@@ -37,8 +37,8 @@ export interface SuggestedTasksProvider {
 const STATIC_TASKS: ReadonlyArray<{ id: string; icon: SuggestedTaskIcon; titleKey: string; promptKey: string }> = [
   { id: "web-research", icon: "globe", titleKey: "suggestedTasks.webResearchTitle", promptKey: "suggestedTasks.webResearchPrompt" },
   { id: "web-summarize-page", icon: "search", titleKey: "suggestedTasks.webSummarizePageTitle", promptKey: "suggestedTasks.webSummarizePagePrompt" },
-  { id: "terminal-project-status", icon: "terminal", titleKey: "suggestedTasks.terminalProjectStatusTitle", promptKey: "suggestedTasks.terminalProjectStatusPrompt" },
-  { id: "terminal-run-tests", icon: "terminal", titleKey: "suggestedTasks.terminalRunTestsTitle", promptKey: "suggestedTasks.terminalRunTestsPrompt" },
+  { id: "files-recent-changes", icon: "file", titleKey: "suggestedTasks.filesRecentChangesTitle", promptKey: "suggestedTasks.filesRecentChangesPrompt" },
+  { id: "terminal-large-files", icon: "terminal", titleKey: "suggestedTasks.terminalLargeFilesTitle", promptKey: "suggestedTasks.terminalLargeFilesPrompt" },
   { id: "files-explain-project", icon: "file", titleKey: "suggestedTasks.filesExplainProjectTitle", promptKey: "suggestedTasks.filesExplainProjectPrompt" },
   { id: "files-find-todos", icon: "search", titleKey: "suggestedTasks.filesFindTodosTitle", promptKey: "suggestedTasks.filesFindTodosPrompt" },
 ];

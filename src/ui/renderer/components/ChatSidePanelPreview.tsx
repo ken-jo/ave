@@ -72,6 +72,26 @@ export function targetIcon(kind: ChatPreviewTarget["kind"]) {
   }
 }
 
+/** The catalog key naming a tab kind in words, as the panel tabs and the sidebar rows show it. */
+export function tabLabelKey(kind: WorkspaceTabKind): string {
+  switch (kind) {
+    case "file-browser":
+      return "chatPreviewRail.tab.fileBrowser";
+    case "browser":
+      return "chatPreviewRail.tab.browser";
+    case "terminal":
+      return "chatPreviewRail.tab.terminal";
+    case "preview":
+      return "chatPreviewRail.tab.preview";
+    case "subagent":
+      return "chatPreviewRail.tab.subagent";
+    case "activity":
+      return "chatPreviewRail.tab.activity";
+    case "side-chat":
+      return "chatPreviewRail.tab.sideChat";
+  }
+}
+
 export function tabIcon(kind: WorkspaceTabKind): LucideIcon {
   switch (kind) {
     case "file-browser":

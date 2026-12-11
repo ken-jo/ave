@@ -1200,3 +1200,114 @@ describe("TranscriptRenderer failed-turn rows", () => {
     expect(view.queryByTestId("failed-turn-mark")).toBeNull();
   });
 });
+
+describe("pages the agent opened", () => {
+  // A turn the user sent in this window's run, or one from before it (an earlier run, when tab handles were others).
+  const now = (text: string): ChatEntry => ({ ...userEntry(text), createdAt: Date.now() } as ChatEntry);
+  const before = (text: string): ChatEntry => ({ ...userEntry(text), createdAt: performance.timeOrigin - 60_000 } as ChatEntry);
+
+  it("stays in view below a finished turn's folded work, so the page is one click away", async () => {
+    const { act } = await import("@testing-library/react");
+    const { fenceBrowserContent } = await import("../../../tools/browser-tools-execute.js");
+    const { registerBrowserTabHost, __resetBrowserTabBridgeForTest } = await import("../preview/agent-browser-bridge.js");
+    const state = { revision: 1, tabs: [{ tabId: "tab-2", rendererTabId: "browser:7", kind: "embedded", mode: "human", url: "https://a.example/",
+      owner: { sessionId: "s1" }, lease: null, generation: 1, openerTabId: null }] };
+    const selectTab = vi.fn();
+    registerBrowserTabHost({ browserTabs: { onTabOp: () => () => undefined, onControl: () => () => undefined, getState: async () => state } } as never,
+      { sessionId: () => "s1", hasTab: (id) => id === "browser:7", selectTab, closeTab: vi.fn() });
+    try {
+      await act(async () => { await Promise.resolve(); });
+      const opened: ChatEntry = { kind: "tool_group", groupId: "g", groupIds: ["g"], status: "done", tools: [{ toolUseId: "t1",
+        name: "browser_tab_new", displayOrder: 0, status: "done", result: fenceBrowserContent({ tabId: "tab-2", url: "https://a.example/", title: "A page" }) }] };
+      const view = renderCore(<TranscriptRenderer entries={[userEntry("open it"), opened, assistant("opened")]} streaming={false} currentSessionId="s1" />);
+      const group = view.getByTestId("work-group");
+      expect(group.querySelector('[aria-expanded="false"]')).not.toBeNull();
+      const line = view.getByTestId("browser-tool-page-line");
+      expect(group.contains(line)).toBe(false);
+      expect(line.textContent).toBe("A page");
+      fireEvent.click(view.getByRole("button", { name: "페이지 보기" }));
+      expect(selectTab).toHaveBeenCalledWith("browser:7");
+    } finally {
+      __resetBrowserTabBridgeForTest();
+    }
+  });
+
+  it("keeps an earlier turn's page reachable after a later turn moved it", async () => {
+    const { act } = await import("@testing-library/react");
+    const { fenceBrowserContent } = await import("../../../tools/browser-tools-execute.js");
+    const { registerBrowserTabHost, __resetBrowserTabBridgeForTest } = await import("../preview/agent-browser-bridge.js");
+    // The page is now where turn 2's click took it.
+    const state = { revision: 1, tabs: [{ tabId: "tab-2", rendererTabId: "browser:7", kind: "embedded", mode: "human", url: "https://a.example/next",
+      owner: { sessionId: "s1" }, lease: null, generation: 1, openerTabId: null }] };
+    const selectTab = vi.fn();
+    registerBrowserTabHost({ browserTabs: { onTabOp: () => () => undefined, onControl: () => () => undefined, getState: async () => state } } as never,
+      { sessionId: () => "s1", hasTab: (id) => id === "browser:7", selectTab, closeTab: vi.fn() });
+    try {
+      await act(async () => { await Promise.resolve(); });
+      const call = (toolUseId: string, name: string, url: string, title?: string): ChatEntry => ({ kind: "tool_group", groupId: toolUseId,
+        groupIds: [toolUseId], status: "done", tools: [{ toolUseId, name, displayOrder: 0, status: "done",
+          result: fenceBrowserContent({ tabId: "tab-2", url, ...(title === undefined ? {} : { title }) }) }] });
+      const view = renderCore(<TranscriptRenderer entries={[
+        now("open it"), call("t1", "browser_tab_new", "https://a.example/", "A page"), assistant("opened"),
+        now("click next"), call("t2", "browser_click", "https://a.example/next"), assistant("clicked"),
+      ]} streaming={false} currentSessionId="s1" />);
+      expect(view.getAllByTestId("browser-tool-page-line").map((line) => line.textContent)).toEqual(["A page"]);
+      fireEvent.click(view.getByRole("button", { name: "페이지 보기" }));
+      expect(selectTab).toHaveBeenCalledWith("browser:7");
+    } finally {
+      __resetBrowserTabBridgeForTest();
+    }
+  });
+
+  it("never moves a line from before this run with a later call on the same handle", async () => {
+    const { act } = await import("@testing-library/react");
+    const { fenceBrowserContent } = await import("../../../tools/browser-tools-execute.js");
+    const { registerBrowserTabHost, __resetBrowserTabBridgeForTest } = await import("../preview/agent-browser-bridge.js");
+    // After a restart a restored page of this conversation got tab-2 again; turn 2 clicked it to another address.
+    const state = { revision: 1, tabs: [{ tabId: "tab-2", rendererTabId: "browser:9", kind: "embedded", mode: "human", url: "https://b.example/next",
+      owner: { sessionId: "s1" }, lease: null, generation: 1, openerTabId: null }] };
+    registerBrowserTabHost({ browserTabs: { onTabOp: () => () => undefined, onControl: () => () => undefined, getState: async () => state } } as never,
+      { sessionId: () => "s1", hasTab: (id) => id === "browser:9", selectTab: vi.fn(), closeTab: vi.fn() });
+    try {
+      await act(async () => { await Promise.resolve(); });
+      const call = (toolUseId: string, name: string, url: string, title?: string): ChatEntry => ({ kind: "tool_group", groupId: toolUseId,
+        groupIds: [toolUseId], status: "done", tools: [{ toolUseId, name, displayOrder: 0, status: "done",
+          result: fenceBrowserContent({ tabId: "tab-2", url, ...(title === undefined ? {} : { title }) }) }] });
+      const view = renderCore(<TranscriptRenderer entries={[
+        before("open a"), call("t1", "browser_tab_new", "https://a.example/", "A page"), assistant("opened"),
+        now("click it"), call("t2", "browser_click", "https://b.example/next"), assistant("clicked"),
+      ]} streaming={false} currentSessionId="s1" />);
+      expect(view.getAllByTestId("browser-tool-page-line").map((line) => line.textContent)).toEqual(["A page"]);
+      expect(view.queryByRole("button", { name: "페이지 보기" })).toBeNull();
+    } finally {
+      __resetBrowserTabBridgeForTest();
+    }
+  });
+
+  it("stops following a handle once a new tab reuses it", async () => {
+    const { act } = await import("@testing-library/react");
+    const { fenceBrowserContent } = await import("../../../tools/browser-tools-execute.js");
+    const { registerBrowserTabHost, __resetBrowserTabBridgeForTest } = await import("../preview/agent-browser-bridge.js");
+    const state = { revision: 1, tabs: [{ tabId: "tab-2", rendererTabId: "browser:8", kind: "embedded", mode: "human", url: "https://b.example/next",
+      owner: { sessionId: "s1" }, lease: null, generation: 1, openerTabId: null }] };
+    registerBrowserTabHost({ browserTabs: { onTabOp: () => () => undefined, onControl: () => () => undefined, getState: async () => state } } as never,
+      { sessionId: () => "s1", hasTab: (id) => id === "browser:8", selectTab: vi.fn(), closeTab: vi.fn() });
+    try {
+      await act(async () => { await Promise.resolve(); });
+      const call = (toolUseId: string, name: string, url: string, title?: string): ChatEntry => ({ kind: "tool_group", groupId: toolUseId,
+        groupIds: [toolUseId], status: "done", tools: [{ toolUseId, name, displayOrder: 0, status: "done",
+          result: fenceBrowserContent({ tabId: "tab-2", url, ...(title === undefined ? {} : { title }) }) }] });
+      // After an app restart the handle tab-2 names another page; turn 1's page is gone.
+      const view = renderCore(<TranscriptRenderer entries={[
+        now("open a"), call("t1", "browser_tab_new", "https://a.example/", "A page"), assistant("opened"),
+        now("open b"), call("t2", "browser_tab_new", "https://b.example/", "B page"), call("t3", "browser_click", "https://b.example/next"), assistant("clicked"),
+      ]} streaming={false} currentSessionId="s1" />);
+      const lines = view.getAllByTestId("browser-tool-page-line");
+      expect(lines.map((line) => line.textContent)).toEqual(["A page", "B page"]);
+      expect(view.getAllByRole("button", { name: "페이지 보기" })).toHaveLength(1);
+      expect(lines[1]?.parentElement?.querySelector("button")).not.toBeNull();
+    } finally {
+      __resetBrowserTabBridgeForTest();
+    }
+  });
+});

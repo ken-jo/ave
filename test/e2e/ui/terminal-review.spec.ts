@@ -281,12 +281,12 @@ if (process.platform !== "win32") test("a host terminal keeps its output, focus,
         detailShown: detail.getBoundingClientRect().top < chipBox.bottom - 1 && detail.getBoundingClientRect().right <= chipBox.right + 0.5,
       };
     });
-    await expect.poll(headerState).toEqual({ titleCut: false, chipName: "Host", chipInside: true, detailShown: false });
+    await expect.poll(headerState).toEqual({ titleCut: false, chipName: "My terminal", chipInside: true, detailShown: false });
     await setWindowSize(app, 1280, 860);
     const back = await settled();
     // The same host width ends at the same columns, whichever width the terminal came from.
     expect(back.cols).toBe(wide.cols);
-    await expect.poll(headerState).toEqual({ titleCut: false, chipName: "Host", chipInside: true, detailShown: true });
+    await expect.poll(headerState).toEqual({ titleCut: false, chipName: "My terminal", chipInside: true, detailShown: true });
     const sizes = await view.evaluate(() => (globalThis as unknown as { reviewSizes: Array<[number, number, number]> }).reviewSizes);
     await testInfo.attach("terminal-sizes", { body: JSON.stringify(sizes), contentType: "application/json" });
     expect(keep(await probe(view))).toEqual(kept);

@@ -4089,11 +4089,30 @@ const POWERSHELL_ALIASES = new Map<string, string>([
   ["gi", "get-item"],
   ["gwmi", "get-wmiobject"],
   ["icim", "invoke-cimmethod"],
+  ["gcim", "get-ciminstance"],
+  ["gv", "get-variable"],
+  ["sv", "set-variable"],
+  ["set", "set-variable"],
+  ["nv", "new-variable"],
+  ["clv", "clear-variable"],
+  ["rv", "remove-variable"],
+  ["gcls", "get-cimclass"],
+  ["gcai", "get-cimassociatedinstance"],
+  ["ncim", "new-ciminstance"],
+  ["scim", "set-ciminstance"],
+  ["rcim", "remove-ciminstance"],
+  ["gcms", "get-cimsession"],
+  ["ncms", "new-cimsession"],
+  ["rcms", "remove-cimsession"],
+  ["ncso", "new-cimsessionoption"],
+  ["rcie", "register-cimindicationevent"],
   ["icm", "invoke-command"],
   ["iex", "invoke-expression"],
   ["ipal", "import-alias"],
   ["ipmo", "import-module"],
   ["iwmi", "invoke-wmimethod"],
+  ["swmi", "set-wmiinstance"],
+  ["rwmi", "remove-wmiobject"],
   ["ls", "get-childitem"],
   ["mkdir", "new-item"],
   ["md", "new-item"],
@@ -4120,6 +4139,9 @@ const POWERSHELL_ALIASES = new Map<string, string>([
   ["sp", "set-itemproperty"],
   ["start", "start-process"],
   ["type", "get-content"],
+  ["%", "foreach-object"],
+  ["foreach", "foreach-object"],
+  ["?", "where-object"],
 ]);
 
 const BLOCKED_COMMANDS = new Map<string, string>([
@@ -4141,6 +4163,20 @@ const BLOCKED_COMMANDS = new Map<string, string>([
   ["get-wmiobject", "WMI command invocation is not allowed"],
   ["invoke-wmimethod", "WMI command invocation is not allowed"],
   ["invoke-cimmethod", "CIM command invocation is not allowed"],
+  ["set-wmiinstance", "WMI command invocation is not allowed"],
+  ["remove-wmiobject", "WMI command invocation is not allowed"],
+  ["register-wmievent", "WMI command invocation is not allowed"],
+  ["get-cimassociatedinstance", "CIM command invocation is not allowed"],
+  ["new-ciminstance", "CIM command invocation is not allowed"],
+  ["set-ciminstance", "CIM command invocation is not allowed"],
+  ["remove-ciminstance", "CIM command invocation is not allowed"],
+  ["get-cimsession", "CIM command invocation is not allowed"],
+  ["new-cimsession", "CIM command invocation is not allowed"],
+  ["remove-cimsession", "CIM command invocation is not allowed"],
+  ["new-cimsessionoption", "CIM command invocation is not allowed"],
+  ["register-cimindicationevent", "CIM command invocation is not allowed"],
+  ["export-binarymilog", "CIM command invocation is not allowed"],
+  ["import-binarymilog", "CIM command invocation is not allowed"],
   ["powershell", "nested PowerShell shells are not allowed"],
   ["powershell.exe", "nested PowerShell shells are not allowed"],
   ["pwsh", "nested PowerShell shells are not allowed"],
@@ -4153,15 +4189,22 @@ const REMOVE_ITEM_COMMANDS = new Set(["remove-item"]);
 const FILESYSTEM_COMMANDS = new Set([
   "add-content",
   "clear-content",
+  "clear-item",
+  "clear-itemproperty",
+  "copy-itemproperty",
   "copy-item",
   "get-childitem",
   "get-content",
   "get-item",
   "move-item",
+  "move-itemproperty",
   "new-item",
+  "new-itemproperty",
   "out-file",
   "remove-item",
+  "remove-itemproperty",
   "rename-item",
+  "rename-itemproperty",
   "set-content",
   "set-item",
   "set-itemproperty",
@@ -4527,6 +4570,15 @@ export function validatePowerShellAstStructure(ast: PowerShellAstSummary): strin
     }
 
     const parameters = command.arguments.filter((argument) => argument.kind === "parameter");
+    for (const name of names) {
+      if (name !== "get-ciminstance" && name !== "get-cimclass") continue;
+      const refused = cimReadRefusal(name, command.arguments);
+      if (refused) return refused;
+    }
+    if (names.some((name) => POWERSHELL_VARIABLE_COMMANDS.has(name))) {
+      const variable = powerShellOperand(command.arguments, (name) => "name".startsWith(name));
+      if (variable?.kind !== "literal" || /[*?[\]]/u.test(variable.value)) return "a variable must be named literally";
+    }
     if (parameters.some((parameter) => ENCODED_COMMAND_FLAGS.has("-" + parameter.name.toLowerCase()))) {
       return "encoded commands are not allowed";
     }
@@ -4536,7 +4588,23 @@ export function validatePowerShellAstStructure(ast: PowerShellAstSummary): strin
     }
   }
   if (ast.unsupported.length) return `unsupported PowerShell execution state: ${ast.unsupported[0]}`;
+  // A type the script compiles or loads can shadow an allowlisted name at run time.
+  const loadsTypes = ast.commands.some((command) => command.name !== null && gatedPowerShellCommandNames(command.name).some((name) => name === "add-type" || name === "import-module"));
+  if (ast.members?.some((member) => loadsTypes || !isPurePowerShellMember(member))) return "unsupported PowerShell execution state: InvokeMemberExpressionAst";
   return null;
+}
+
+// Static members of types that compute values only; none returns a type, assembly or delegate.
+const PURE_POWERSHELL_MEMBERS = new Map<string, ReadonlySet<string> | "all">([
+  ["System.Math", "all"],
+  ["System.String", new Set(["join", "isnullorempty", "isnullorwhitespace", "compare", "equals"])],
+  ["System.DateTime", new Set(["parse", "parseexact", "daysinmonth", "isleapyear"])],
+  ["System.TimeSpan", new Set(["fromdays", "fromhours", "fromminutes", "fromseconds", "frommilliseconds", "parse"])],
+]);
+
+function isPurePowerShellMember({ type, member }: { type: string | null; member: string | null }): boolean {
+  const members = type === null || member === null ? undefined : PURE_POWERSHELL_MEMBERS.get(type);
+  return members === "all" || (member !== null && members?.has(member.toLowerCase()) === true);
 }
 
 export function validatePowerShellAst(ast: PowerShellAstSummary): string | null {
@@ -4584,6 +4652,101 @@ const POWERSHELL_BUILTIN_MODULES = new Set([
   "psdiagnostics",
   "psreadline",
 ]);
+
+// Switch parameters of the filesystem, variable and CIM read cmdlets and the common ones: none takes the next operand.
+const POWERSHELL_SWITCH_PARAMETERS = new Set(["force", "recurse", "confirm", "whatif", "passthru", "verbose", "debug", "container",
+  "nonewline", "append", "noclobber", "usetransaction", "asbytestream", "raw", "wait", "followsymlink", "directory", "file", "hidden",
+  "readonly", "system", "valueonly", "keyonly", "shallow", "amended"]);
+
+type PowerShellCommandArguments = PowerShellAstSummary["commands"][number]["arguments"];
+
+// The operand a parameter names (any unambiguous prefix, colon form included) or else the first positional operand. Every
+// other parameter that is not a switch consumes the next operand as its value.
+function powerShellOperand(args: PowerShellCommandArguments, isTarget: (name: string) => boolean): PowerShellArgument | undefined {
+  let pending: "target" | "value" | undefined;
+  for (const argument of args.slice(1)) {
+    if (argument.kind !== "parameter") {
+      if (pending !== "value") return argument;
+      pending = undefined;
+      continue;
+    }
+    const name = argument.name.toLowerCase();
+    const target = isTarget(name);
+    if (argument.argument !== undefined) {
+      if (target) return argument.argument;
+      pending = undefined;
+    } else {
+      pending = target ? "target" : POWERSHELL_SWITCH_PARAMETERS.has(name) ? undefined : "value";
+    }
+  }
+  return undefined;
+}
+
+// The target is -Path, -LiteralPath or Out-File's -FilePath, by prefix or alias, or the first positional operand.
+function hasPowerShellTargetOperand(args: PowerShellCommandArguments): boolean {
+  return powerShellOperand(args, (name) => ["pspath", "lp", "literalpath"].includes(name)
+    || (name.length >= 3 && ("path".startsWith(name) || "literalpath".startsWith(name)))
+    || (name.length >= 2 && "filepath".startsWith(name))) !== undefined;
+}
+
+const POWERSHELL_VARIABLE_COMMANDS = new Set(["get-variable", "set-variable", "new-variable", "clear-variable", "remove-variable"]);
+
+// CIM classes that name files, directories, shares or loaded images by path.
+const CIM_FILE_CLASS = /cim_(?:datafile|directory|logicalfile|processexecutable)|win32_(?:directory|subdirectory|shortcutfile|codecfile|nteventlogfile|logicalfile|sharetodirectory)/iu;
+
+// The named parameters an admitted local CIM read may bind (true: a switch), beyond the common ones below.
+const CIM_READ_PARAMETERS: Readonly<Record<"get-ciminstance" | "get-cimclass", ReadonlyMap<string, boolean>>> = {
+  "get-ciminstance": new Map([["classname", false], ["namespace", false], ["filter", false], ["query", false], ["querydialect", false],
+    ["property", false], ["keyonly", true], ["shallow", true], ["operationtimeoutsec", false]]),
+  "get-cimclass": new Map([["classname", false], ["namespace", false], ["methodname", false], ["propertyname", false],
+    ["qualifiername", false], ["operationtimeoutsec", false]]),
+};
+const CIM_COMMON_PARAMETERS = new Map([["verbose", true], ["debug", true], ["erroraction", false], ["warningaction", false],
+  ["informationaction", false], ["outbuffer", false]]);
+const CIM_COMMON_ALIASES = new Map([["ea", "erroraction"], ["wa", "warningaction"], ["infa", "informationaction"], ["ob", "outbuffer"], ["vb", "verbose"], ["db", "debug"]]);
+
+// The admitted CIM reads stay on this computer and off the file system. Only the named parameters above bind, each by an
+// unambiguous prefix and at most once; one positional operand, the class name, is admitted and every other positional is
+// refused (Get-CimClass binds its second to -Namespace). Every operand is a literal; none is a UNC or device spelling,
+// the namespace is a local one, a query never walks associations, and no operand names a class that describes files.
+function cimReadRefusal(name: "get-ciminstance" | "get-cimclass", args: PowerShellCommandArguments): string | null {
+  const isRemote = (parameter: string): boolean => parameter === "cn" || ["computername", "servername", "cimsession", "resourceuri"].some((remote) => remote.startsWith(parameter));
+  const known = new Map([...CIM_READ_PARAMETERS[name], ...CIM_COMMON_PARAMETERS]);
+  const bound = new Map<string, PowerShellArgument>();
+  let positionals = 0;
+  for (let index = 1; index < args.length; index += 1) {
+    const argument = args[index];
+    if (argument === undefined) break;
+    if (argument.kind !== "parameter") {
+      if (argument.text.startsWith("@")) return "remote CIM access is not allowed";
+      positionals += 1;
+      if (argument.kind !== "literal" || positionals > 1 || !/^[a-z_][a-z0-9_]*$/iu.test(argument.value)) return "a CIM read takes one literal class name";
+      bound.set("classname", argument);
+      continue;
+    }
+    const lowered = argument.name.toLowerCase();
+    if (lowered.length === 0) return "a CIM read parameter is not allowed";
+    if (isRemote(lowered) && ![...known.keys()].some((candidate) => candidate.startsWith(lowered))) return "remote CIM access is not allowed";
+    const alias = CIM_COMMON_ALIASES.get(lowered);
+    const matches = alias === undefined ? [...known.keys()].filter((candidate) => candidate.startsWith(lowered)) : [alias];
+    const parameter = matches.length === 1 ? matches[0] : matches.includes(lowered) ? lowered : undefined;
+    if (parameter === undefined) return isRemote(lowered) ? "remote CIM access is not allowed" : `a CIM read parameter is not allowed: -${argument.name}`;
+    if (bound.has(parameter)) return `a CIM read parameter is bound twice: -${argument.name}`;
+    const value = known.get(parameter) ? argument.argument : argument.argument ?? args[++index];
+    if (!known.get(parameter) && (value === undefined || value.kind === "parameter")) return `a CIM read parameter has no value: -${argument.name}`;
+    if (value !== undefined) bound.set(parameter, value);
+    else bound.set(parameter, argument);
+  }
+  for (const [parameter, value] of bound) {
+    if (value.kind === "parameter") continue;
+    if (value.kind !== "literal") return "CIM read operands must be literal";
+    if (/^[\\/]{2}/u.test(value.value)) return "remote CIM access is not allowed";
+    if (parameter === "namespace" && !/^[a-z0-9_]+(?:[\\/][a-z0-9_]+)*$/iu.test(value.value)) return "remote CIM access is not allowed";
+    if (parameter === "query" && /\b(?:associators|references)\s+of\b/iu.test(value.value)) return "CIM association queries are not allowed";
+    if (CIM_FILE_CLASS.test(value.value)) return "CIM file and directory classes are not allowed";
+  }
+  return null;
+}
 
 function effectPowerShellCommandName(name: string): string {
   const lowered = name.trim().toLowerCase();
@@ -4648,6 +4811,17 @@ function findPowerShellAstPathViolationInDecision(
       return { kind: "dynamic-path", reason: "PowerShell location or command-identity changes require a separate invocation", candidate: command.arguments[0]?.text };
     }
     if (["write-output", "echo", "write-host", "write-error", "write-warning", "write-verbose", "write-debug", "write-information", "start-sleep", "select-object", "measure-object", "format-list", "format-table", "out-string"].includes(name)) continue;
+    // Property names, filters and script blocks only; each block's own commands and members are checked where they appear.
+    if (["group-object", "sort-object", "where-object", "get-ciminstance", "get-cimclass", ...POWERSHELL_VARIABLE_COMMANDS].includes(name)) continue;
+    if (name === "foreach-object") {
+      const invocation = foreachObjectMemberInvocation(command.arguments);
+      if (invocation) return { kind: "dynamic-path", reason: "PowerShell ForEach-Object member invocation is unresolved", candidate: invocation.text };
+      continue;
+    }
+    if (name === "import-csv") {
+      const violation = importCsvPathViolation(command.arguments, inspect); if (violation) return violation;
+      continue;
+    }
     const effect = ["get-content", "get-childitem", "get-item", "get-itemproperty", "test-path"].includes(name) ? "read" : "write";
     let positional = 0;
     for (let index = 1; index < command.arguments.length; index += 1) {
@@ -4667,6 +4841,10 @@ function findPowerShellAstPathViolationInDecision(
         if (["set-content", "add-content", "set-item", "set-itemproperty"].includes(name) && positional > 1) continue;
       }
       const violation = inspect(argument, index === 1 && runtimeReads.length > 0 ? "read" : effect, false, !FILESYSTEM_COMMANDS.has(name)); if (violation) return violation;
+    }
+    // A write cmdlet with no path operand takes its target from the pipeline.
+    if (effect === "write" && FILESYSTEM_COMMANDS.has(name) && !hasPowerShellTargetOperand(command.arguments)) {
+      return { kind: "dynamic-path", reason: "PowerShell pipeline path is unresolved", candidate: command.text };
     }
   }
   return null;
@@ -4691,6 +4869,58 @@ function isPowerShellWindowsWorkbook(command: PowerShellAstSummary["commands"][n
   const script = command.arguments[1];
   return runtime?.kind === "literal" && runtime.value === process.execPath
     && script?.kind === "literal" && isWindowsWorkbookScript(script.value);
+}
+
+// ForEach-Object runs its script blocks; any other value names a member it invokes on each input.
+function foreachObjectMemberInvocation(args: readonly PowerShellArgument[]): PowerShellArgument | undefined {
+  const blocks = ["begin", "process", "end", "remainingscripts"];
+  for (let index = 1; index < args.length; index += 1) {
+    const argument = args[index];
+    if (argument === undefined) break;
+    if (argument.kind !== "parameter") {
+      if (argument.kind !== "dynamic" || argument.scriptBlock !== true) return argument;
+      continue;
+    }
+    const name = argument.name.toLowerCase();
+    if (name.length === 0 || blocks.filter((block) => block.startsWith(name)).length !== 1) return argument;
+    const value = argument.argument ?? args[++index];
+    if (value?.kind !== "dynamic" || value.scriptBlock !== true) return value ?? argument;
+  }
+  return undefined;
+}
+
+// Import-Csv reads its Path (position 0) or LiteralPath; Delimiter (position 1), Header, Encoding and UseCulture are not paths.
+function importCsvPathViolation(
+  args: readonly PowerShellArgument[],
+  inspect: (argument: PowerShellArgument, effect: "read" | "write", literalPath?: boolean) => ShellPathPolicyViolation | null,
+): ShellPathPolicyViolation | null {
+  const unique = (name: string, candidates: readonly string[]) => candidates.filter((candidate) => candidate.startsWith(name));
+  const parameters = ["path", "literalpath", "delimiter", "header", "encoding", "useculture"];
+  const unresolved = (argument: PowerShellArgument): ShellPathPolicyViolation => ({ kind: "dynamic-path", reason: "PowerShell path argument is unresolved", candidate: argument.text });
+  let positional = 0;
+  let paths = 0;
+  for (let index = 1; index < args.length; index += 1) {
+    const argument = args[index];
+    if (argument === undefined) break;
+    if (argument.kind !== "parameter") {
+      positional += 1;
+      if (positional === 1) {
+        paths += 1;
+        const violation = inspect(argument, "read"); if (violation) return violation;
+      } else if (positional > 2) return unresolved(argument);
+      continue;
+    }
+    const [match, ...others] = unique(argument.name.toLowerCase(), parameters);
+    if (match === undefined || others.length > 0 && argument.name.toLowerCase() !== match) return unresolved(argument);
+    if (match === "useculture") continue;
+    const value = argument.argument ?? args[++index];
+    if (!value || value.kind === "parameter") return { kind: "dynamic-path", reason: "PowerShell path argument is missing", candidate: argument.text };
+    if (match === "path" || match === "literalpath") {
+      paths += 1;
+      const violation = inspect(value, "read", match === "literalpath"); if (violation) return violation;
+    }
+  }
+  return paths === 0 ? { kind: "dynamic-path", reason: "PowerShell path argument is missing", candidate: args[0]?.text } : null;
 }
 
 export function powerShellHostScriptReadPaths(ast: PowerShellAstSummary, source?: string): readonly string[] {

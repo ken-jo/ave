@@ -580,7 +580,7 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")("
       const child = Object.assign(new ChildProcess(), { stdin, stdout, stderr: new PassThrough() });
       stdin.on("finish", () => {
         stdout.write(JSON.stringify({
-          errors: [], redirections: [], unsupported: [],
+          errors: [], redirections: [], unsupported: [], members: [],
           commands: [{ name: command, text: command, arguments: [powerShellLiteral(command)] }],
         }));
         child.emit("close", 0);

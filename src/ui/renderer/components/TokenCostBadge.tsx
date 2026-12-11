@@ -91,7 +91,7 @@ function TokenCostBadgeImpl({
             className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-border/(--opacity-medium) bg-muted/(--opacity-muted) px-1.5 py-0.5 text-tiny tabular-nums"
             aria-label={t("tokenCostBadge.ariaLabelSubscriptionUsage")}
           >
-            <span>🪙 {formatTokens(totalTokens)}</span>
+            <span>🪙 {t("tokenCostBadge.tokenCount", { count: formatTokens(totalTokens) })}</span>
             <span className="text-muted-foreground">{sourceBadgeLabels.join(" · ")}</span>
           </span>
         </TooltipTrigger>
@@ -186,7 +186,7 @@ function TokenCostBadgeImpl({
             <span className="text-success">≈ {formatCost(cost!)}</span>
           ) : (
             <>
-              <span>🪙 {formatTokens(headlineTokens)}</span>
+              <span>🪙 {t("tokenCostBadge.tokenCount", { count: formatTokens(headlineTokens) })}</span>
               {cost === null && <span className="text-muted-foreground">{t("tokenCostBadge.pricingUnknownLabel")}</span>}
             </>
           )}

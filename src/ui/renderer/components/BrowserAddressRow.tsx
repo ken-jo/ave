@@ -16,6 +16,7 @@ import { resolveBrowserPageShortcuts } from "../preview/browser-page-shortcuts.j
 import { rendererShortcutPlatform, useShortcutSettings } from "../hooks/use-shortcuts.js";
 import type { BrowserPageShortcutAction } from "../../../shared/browser-workspace.js";
 import { validateExternalUrl } from "../../../shared/external-url.js";
+import { browserAddressForDisplay } from "../../../shared/browser-address.js";
 
 /** The zoom levels the row offers; a level set elsewhere is listed as its own option. */
 const BROWSER_ZOOM_FACTORS: readonly number[] = [0.5, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3];
@@ -64,12 +65,14 @@ export function BrowserAddressRow({ api, tabId, fallbackUrl, onNavigate, chrome,
   const reported = (status?.loadError?.url || null) ?? navigation.url ?? fallbackUrl ?? "";
   // An empty bootstrap page has no address a person would recognise or retype.
   const currentAddress = reported === "about:blank" ? "" : reported;
+  // The field shows the address as a person reads it; entering it again resolves to the same address.
+  const shownAddress = browserAddressForDisplay(currentAddress);
   const [siteInfoOpen, setSiteInfoOpen] = useState(false);
   const snapshot = useBrowserWorkspaceSnapshot();
   const zoomTab = snapshot?.tabs.find((candidate) => candidate.tabId === tabId);
   const [suggestionIndex, setSuggestionIndex] = useState<number | null>(null);
   const suggestionListId = useId();
-  const [draft, setDraft] = useState(currentAddress);
+  const [draft, setDraft] = useState(shownAddress);
   const [error, setError] = useState<string | null>(null);
   const draftEditedForTab = useRef<string | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -77,23 +80,23 @@ export function BrowserAddressRow({ api, tabId, fallbackUrl, onNavigate, chrome,
 
   const discardDraft = () => {
     draftEditedForTab.current = null;
-    setDraft(currentAddress);
+    setDraft(shownAddress);
     setError(null);
   };
   useEffect(() => {
     if (draftEditedForTab.current === tabId) return;
     draftEditedForTab.current = null;
-    setDraft(currentAddress);
+    setDraft(shownAddress);
     setError(null);
-  }, [currentAddress, tabId]);
+  }, [shownAddress, tabId]);
   // A submitted address that never became the page's (the load was stopped, or it was a download) must not stay in the
   // row over a page it does not describe: when a load ends, the row returns to the real address.
   const wasLoading = useRef(false);
   useEffect(() => {
     const ended = wasLoading.current && !loading;
     wasLoading.current = loading;
-    if (ended && draftEditedForTab.current !== tabId) setDraft(currentAddress);
-  }, [loading, currentAddress, tabId]);
+    if (ended && draftEditedForTab.current !== tabId) setDraft(shownAddress);
+  }, [loading, shownAddress, tabId]);
 
   const act = (action: "back" | "forward" | "reload") => {
     discardDraft();

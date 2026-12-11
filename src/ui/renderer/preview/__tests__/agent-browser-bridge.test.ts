@@ -277,6 +277,18 @@ describe("routeBrowserTabOp", () => {
     expect(second.calls).toEqual(["select browser:2"]);
   });
 
+  it("hands the agent's show to the chat host that holds the page, and changes nothing in a host with no chat of its own", () => {
+    const chat = { ...host("s1", ["browser:1"]), showTab: vi.fn() };
+    // The main area's pages (pane chats included) have no showTab: a background conversation's select moves no focus or
+    // maximize and replaces no pane's content there.
+    const mainArea = host(null, ["browser:7"]);
+    routeBrowserTabOp({ requestId: "r1", op: "show", tabId: "browser:1", sessionId: "s1" }, [mainArea, chat]);
+    routeBrowserTabOp({ requestId: "r2", op: "show", tabId: "browser:7", sessionId: "pane-chat" }, [mainArea, chat]);
+    expect(chat.showTab).toHaveBeenCalledExactlyOnceWith("browser:1", "s1");
+    expect(mainArea.calls).toEqual([]);
+    expect(chat.calls).toEqual([]);
+  });
+
   it("routes restore-focus to no store", () => {
     const a = host("s1", ["browser:0"]);
     routeBrowserTabOp({ requestId: "r9", op: "restore-focus", tabId: "browser:0" }, [a]);
