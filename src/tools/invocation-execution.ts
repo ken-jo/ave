@@ -234,6 +234,7 @@ export interface ExecutionStageContext {
   checkCurrentHostTerminalPermission?: AuthorizedInvocation["checkCurrentHostTerminalPermission"];
   onHostTerminalWriteRefused?: (releasedGeneration: number, policyEpoch: string) => void;
   preparedShellInvocation?: import("./prepared-shell-invocation.js").PreparedShellInvocation;
+  preCardPowerShellParse?: import("./shell-tools.js").PreCardPowerShellParse;
   verifiedShellCommand?: import("../permissions/verified-shell-command.js").VerifiedShellCommand;
   hostShellRequiresExplicitApproval: boolean;
   invocationRuntimeAllowedDirectories: string[];
@@ -303,6 +304,7 @@ export async function executeAuthorizedToolInvocation(
     finalizeExecutionRouteGrant,
     hostTerminalRoute,
     preparedShellInvocation,
+    preCardPowerShellParse,
     verifiedShellCommand,
     hostShellRequiresExplicitApproval,
     invocationRuntimeAllowedDirectories,
@@ -919,6 +921,7 @@ export async function executeAuthorizedToolInvocation(
       },
     } } : {}),
     ...(preparedShellInvocation ? { preparedShellInvocation } : {}),
+    ...(preCardPowerShellParse ? { preCardPowerShellParse } : {}),
     ...(verifiedShellCommand ? { verifiedShellCommand } : {}),
     ...(verifiedHostRead ? { verifiedHostRead: true as const } : {}),
     ...(hostShellExecutionPermit ? { hostShellExecutionPermit } : {}),

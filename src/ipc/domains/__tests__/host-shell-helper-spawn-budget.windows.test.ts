@@ -27,6 +27,7 @@ import { pinWindowsPaths } from "../../../shared/windows-path-facts.js";
 import { ToolExecutor } from "../../../tools/executor.js";
 import * as pathExtraction from "../../../tools/pipeline/path-extraction.js";
 import { ToolRegistry } from "../../../tools/registry.js";
+import * as shellTools from "../../../tools/shell-tools.js";
 import { BashTool, PowerShellTool } from "../../../tools/shell-tools.js";
 import { userPermissionContext } from "../../../tools/__tests__/tool-context-fixture.js";
 
@@ -46,6 +47,8 @@ const resources = new PermissionTestResources();
 const cleanup: Array<() => Promise<void>> = [];
 
 const HOST_SHELL_ADMISSION_TARGET = 4;
+// The parse's own launches before its card with the installation proof cached, measured on a Windows 11 host: 8.
+const PRE_CARD_PARSE_WARM_LAUNCHES = 9;
 const CARD_DECISIONS = ["card binding", "permission evaluation", "pre-card cwd revalidation"] as const;
 const APPROVED_DECISIONS = ["pending-answer permission recheck", "permit mint", "permit consumption"] as const;
 const HOST_SHELL_ADMISSION_DECISIONS = {
@@ -155,7 +158,7 @@ describe.skipIf(!helperPresent)("host shell admission native helper launch budge
     expect(takeWindowsHelperLaunches()).toEqual({ "--pin": 1 });
   });
 
-  it.each(["bash", "powershell"] as const)("uses one native helper launch per named decision for approved host %s git status", async (toolName) => {
+  async function admitGitStatus(toolName: "bash" | "powershell") {
     const f = await subject();
     vi.stubEnv("AVE_HOME", f.root);
     const project = resources.makeTmpDir("ave-spawn-budget-project-");
@@ -202,8 +205,32 @@ describe.skipIf(!helperPresent)("host shell admission native helper launch budge
     expect(result.is_error, JSON.stringify(result)).toBeUndefined();
     expect(result.content).toBe("admitted");
     expect(execute).toHaveBeenCalledOnce();
-    const launches = { card: beforeCard, approved: afterApproval };
-    const attributed = { card: cardDecisions, approved: launchesByDecision };
+    return { launches: { card: beforeCard, approved: afterApproval }, attributed: { card: cardDecisions, approved: launchesByDecision } };
+  }
+
+  it("bounds the pre-card PowerShell parse's own helper launches, cold and with the installation proof cached", async () => {
+    // Admission's own decisions are attributed; every other launch before the card is the parse's.
+    const parseLaunches = async () => {
+      const parse = vi.spyOn(shellTools, "parsePowerShellAstBeforeCard");
+      const { attributed, launches } = await admitGitStatus("powershell");
+      expect(parse).toHaveBeenCalledOnce();
+      vi.restoreAllMocks();
+      return { count: attributed.card.unattributed ?? 0, daclReads: launches.card["--dacl"] ?? 0 };
+    };
+    const cold = await parseLaunches();
+    const warm = await parseLaunches();
+    // A cold parse walks the installation (one DACL read per entry); everything else matches the warm parse.
+    expect(cold.daclReads).toBeGreaterThan(0);
+    expect(cold.count - cold.daclReads).toBe(warm.count);
+    // The installation walk is paid once; a parse with the proof cached reads no DACLs.
+    expect(warm).toEqual({ count: expect.any(Number), daclReads: 0 });
+    expect(warm.count).toBeLessThanOrEqual(PRE_CARD_PARSE_WARM_LAUNCHES);
+  });
+
+  it.each(["bash", "powershell"] as const)("uses one native helper launch per named decision for approved host %s git status", async (toolName) => {
+    // The pre-card PowerShell parse is budgeted on its own above.
+    vi.spyOn(shellTools, "parsePowerShellAstBeforeCard").mockResolvedValue(undefined);
+    const { launches, attributed } = await admitGitStatus(toolName);
     for (const phase of ["card", "approved"] as const) {
       const decisions = HOST_SHELL_ADMISSION_DECISIONS[toolName][phase];
       const reason = `${phase}: one helper launch per decision (${decisions.join(", ")})`;

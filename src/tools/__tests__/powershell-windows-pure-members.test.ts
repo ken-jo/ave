@@ -132,8 +132,8 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
   it.each([
     `Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = 'notepad.exe' }`,
     `New-CimInstance -ClassName Win32_Environment -Property @{ Name = 'A' }`,
-    `Get-CimInstance Win32_Environment | Set-CimInstance -Property @{ VariableValue = '1' }`,
-    `Get-CimInstance Win32_Environment | Remove-CimInstance`,
+    `Get-CimInstance Win32_OperatingSystem | Set-CimInstance -Property @{ Description = '1' }`,
+    `Get-CimInstance Win32_OperatingSystem | Remove-CimInstance`,
     `ncim Win32_Environment`,
     `rcim -InputObject $x`,
     `New-CimSession -ComputerName host1`,
@@ -205,6 +205,109 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
   });
 
   it.each([
+    `New-Item -ItemType Directory '이미지','새폴더테스트'`,
+    `New-Item -ItemType Directory -Path "a", 'b'`,
+    `Remove-Item a.txt, b.txt`,
+    `Get-Content -LiteralPath 'x[1].txt','y.txt'`,
+  ])("checks each element of the literal string array %s as a path", (command) => {
+    expect(violation(command)).toBeNull();
+  });
+
+  it.each([
+    [`New-Item -ItemType Directory 'a', $b`, /dynamic path argument|unresolved/u],
+    [`New-Item -ItemType Directory 'a', "$x"`, /dynamic path argument|unresolved/u],
+    [`New-Item -ItemType Directory 'a', ('b')`, /dynamic path argument|unresolved/u],
+    [`New-Item -ItemType Directory 'a', @(${"'b'"})`, /dynamic path argument|unresolved/u],
+    [`Remove-Item @('a', 'b')`, /dynamic path argument|unresolved/u],
+    [String.raw`Remove-Item 'a', 'C:\Windows\ave-x7-outside'`, /outside|allowed|boundary|protected|denied/iu],
+    [`Remove-Item 'a', '*.txt'`, /wildcard/u],
+    [`Get-CimInstance -ClassName 'Win32_BIOS','Win32_Volume'`, /literal/u],
+    [`Get-Variable -Name 'a','b'`, /named literally/u],
+  ])("keeps %s refused", (command, reason) => {
+    const found = violation(command);
+    expect(typeof found === "string" ? found : found?.reason).toMatch(reason);
+  });
+
+  it.each([
+    [String.raw`Remove-Item $p, 'C:\Windows\ave-outside'`, "sandbox-boundary"],
+    [String.raw`Remove-Item $p; Get-Content '..\..\ave-outside.txt'`, "sandbox-boundary"],
+    [`Remove-Item 'a', $p, '*.txt'`, "dynamic-path"],
+  ])("lets a conclusive violation in %s outrank its unknown operand", (command, kind) => {
+    const found = findPowerShellAstPathViolation(parse(command), project, project, [], true, command);
+    expect(found).toMatchObject({ kind });
+    expect(found?.unresolvedOperand).toBeUndefined();
+  });
+
+  it.each([
+    [String.raw`$p = 'C:\Windows\ave-outside'; Remove-Item $p`, "sandbox-boundary"],
+    [String.raw`$p = "C:\Windows"; Set-Content "$p\ave-outside.txt" x`, "sandbox-boundary"],
+    [`Set-Content "$HOME/out.txt" x`, "dynamic-path"],
+    [String.raw`Remove-Item $HOME\ave-outside`, "dynamic-path"],
+    [`New-Item -ItemType File -Path "$env:APPDATA/ave-outside.txt"`, "dynamic-path"],
+    [`Set-Content "\${env:TEMP}/out.txt" x`, "dynamic-path"],
+  ])("treats a write through %s, whose target is proven outside the project, as its literal form", (command, kind) => {
+    const found = findPowerShellAstPathViolation(parse(command), project, project, [], true, command);
+    expect(found).toMatchObject({ kind });
+    expect(found?.unresolvedOperand).toBeUndefined();
+  });
+
+  it.each([
+    `Remove-Item $x`,
+    `$p = 'a.txt'; Remove-Item $p`,
+    String.raw`$p = 'C:\Windows\x'; $p = 'a.txt'; Remove-Item $p`,
+    String.raw`$p = 'C:\Windows\x'; Set-Variable p 'a.txt'; Remove-Item $p`,
+    String.raw`$p = 'C:\Windows\x'; sv -Name p -Value 'a.txt'; Remove-Item $p`,
+    String.raw`$p = 'C:\Windows\x'; New-Variable p 'a.txt' -Force; Remove-Item $p`,
+    String.raw`$p = 'C:\Windows\x'; $script:p = 'a.txt'; Remove-Item $p`,
+    String.raw`$p = 'C:\Windows\x'; foreach ($p in 'a.txt') { }; Remove-Item $p`,
+    String.raw`$p = 'C:\Windows\x'; Get-Item a.txt -OutVariable p | Out-Null; Remove-Item $p`,
+    String.raw`$p = 'C:\Windows\x'; Get-Item a.txt -ov p | Out-Null; Remove-Item $p`,
+    String.raw`$p = 'C:\Windows\x'; Get-Item a.txt -PipelineVariable p | Out-Null; Remove-Item $p`,
+    String.raw`$p = 'C:\Windows\x'; $q, $p = 'b', 'a.txt'; Remove-Item $p`,
+    String.raw`$p = 'C:\Windows\x'; [string]$p = 'a.txt'; Remove-Item $p`,
+  ])("keeps %s on the one-time floor", (command) => {
+    expect(findPowerShellAstPathViolation(parse(command), project, project, [], true, command)).toMatchObject({ kind: "dynamic-path", unresolvedOperand: true });
+  });
+
+  it("refuses a read through a proven variable target as its literal form", () => {
+    const command = String.raw`$p = 'C:\Windows\x'; Get-Content -LiteralPath $p`;
+    expect(findPowerShellAstPathViolation(parse(command), project, project, [], true, command)?.kind).toBe("sandbox-boundary");
+  });
+
+  it("refuses a variable-drive write instead of trusting an earlier assignment", () => {
+    const command = String.raw`$p = 'C:\Windows\x'; Set-Item variable:p 'a.txt'; Remove-Item $p`;
+    expect(findPowerShellAstPathViolation(parse(command), project, project, [], true, command)?.kind).toBe("dynamic-path");
+  });
+
+  it.each([`Remove-Item $p`, `Get-Content $p, 'a.txt'`, `$p = 'a.txt'; Get-Content -LiteralPath $p`])("reports %s as only an unknown operand", (command) => {
+    expect(findPowerShellAstPathViolation(parse(command), project, project, [], true, command)).toMatchObject({ kind: "dynamic-path", unresolvedOperand: true });
+  });
+
+  it.each([
+    `Get-CimInstance CIM_LogicalElement`,
+    `Get-CimInstance Win32_PageFile`,
+    `Get-CimInstance Win32_Process`,
+    `Get-CimInstance -ClassName CIM_LogicalFile -Filter "Drive='C:'"`,
+    `Get-CimInstance -Query 'SELECT * FROM CIM_LogicalElement'`,
+    `Get-CimInstance -Query 'SELECT Name FROM Win32_PageFile'`,
+    `Get-CimInstance -Query 'SELECT * FROM Win32_LogicalDisk' -QueryDialect CQL`,
+    `Get-CimInstance Win32_LogicalDisk -Query 'SELECT * FROM Win32_PageFile'`,
+    `Get-CimInstance Win32_OperatingSystem -Namespace root/default`,
+    `Get-CimInstance -Filter "Name='x'"`,
+  ])("reads only allowlisted CIM classes, refusing %s", (command) => {
+    expect(violation(command)).not.toBeNull();
+  });
+
+  it.each([
+    `Get-CimInstance Win32_Volume | Select-Object DriveLetter, Capacity`,
+    `Get-CimInstance -Query 'select Caption, Version from win32_operatingsystem where Version like "10%"'`,
+    `gcim Win32_PhysicalMemory -Property Capacity`,
+    String.raw`Get-CimInstance Win32_NetworkAdapterConfiguration -Namespace root\cimv2 -Filter "IPEnabled=TRUE"`,
+  ])("admits the allowlisted CIM read %s", (command) => {
+    expect(violation(command)).toBeNull();
+  });
+
+  it.each([
     `Get-CimInstance -Query 'SELECT * FROM Win32_LogicalDisk'`,
     `Get-CimInstance Win32_OperatingSystem -Namespace root/cimv2 -Property Caption`,
     `Set-Variable -Name count -Value 3; Get-Variable count -ValueOnly`,
@@ -262,6 +365,7 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
     String.raw`New-Item -Path .\sub -Name 'notes.txt'`,
     String.raw`New-Item .\sub -Name '..\notes.txt'`,
     `ni -N 'notes.txt'`,
+    "New-Item -Path 'a','sub' -Name 'notes.txt'",
   ])("binds New-Item's -Name under its -Path or the working directory: %s", (command) => {
     expect(violation(command)).toBeNull();
   });
@@ -273,6 +377,12 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
     [String.raw`New-Item -Name 'C:\outside\x.txt'`, "sandbox-boundary"],
     ["New-Item -Name $n", "dynamic-path"],
     ["New-Item -Path $p -Name 'x.txt'", "dynamic-path"],
+    [String.raw`New-Item -Path 'a','sub' -Name '..\..\outside' -ItemType File`, "sandbox-boundary"],
+    [String.raw`New-Item 'a','sub' -Name '..\..\outside' -ItemType File`, "sandbox-boundary"],
+    [String.raw`New-Item -Path 'sub' -Name '..\..\outside' -ItemType File`, "sandbox-boundary"],
+    ["New-Item -Path @('sub') -Name 'x.txt'", "dynamic-path"],
+    ["New-Item -Path ('a','sub') -Name 'x.txt'", "dynamic-path"],
+    ["New-Item -Path $d -Name 'x.txt'", "dynamic-path"],
     ["New-Item -Name", "dynamic-path"],
   ])("checks New-Item's joined target %s", (command, kind) => {
     const found = violation(command);

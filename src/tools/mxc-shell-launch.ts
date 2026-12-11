@@ -118,6 +118,22 @@ export interface PrepareMxcShellLaunchInput {
   readonly assertDelivery?: () => void;
   readonly markTiming?: (stage: MxcShellPreparationStage) => void;
   readonly markParserTiming?: (stage: MxcParserPreparationStage) => void;
+  /** The only roots this launch needs. Grants outside them and deny rows that cannot touch them are left out. */
+  readonly rowScope?: readonly string[];
+}
+
+/**
+ * Rows that can concern a launch confined to its roots: at, above or beneath one of them. A pattern or a relative spelling
+ * is kept. A row spelled through an alias of a root is left out; it is never granted, since grants stay beneath the roots.
+ */
+export function rowsWithinLaunchScope(rows: readonly string[], roots: readonly string[]): string[] {
+  const related = (path: string) => roots.some(root => isWindowsPathAtOrUnder(path, root) || isWindowsPathAtOrUnder(root, path));
+  return rows.filter(path => !winPath.isAbsolute(path) || /[*?[\]{}]/u.test(path) || related(path));
+}
+
+/** Grants at or beneath one of the roots. */
+function grantsWithinLaunchScope(grants: readonly string[], roots: readonly string[]): string[] {
+  return grants.filter(path => roots.some(root => isWindowsPathAtOrUnder(path, root)));
 }
 
 function matchesRankedPath({ path, obligation }: MxcRankedPath, facts: WindowsPathFacts | undefined): boolean {
@@ -197,13 +213,24 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
     const home = ownHome();
     const statePaths = declaredConfinementStatePaths();
     assertWriteGrantsOutsideConfinementState(input.filesystem.allowWrite, statePaths, undefined, home);
-    const allowRead = input.filesystem.allowRead.filter((path) => !insideBoundary(path) && !insideClosedRoot(path));
-    const allowWrite = input.filesystem.allowWrite.filter((path) => !insideBoundary(path) && !insideClosedRoot(path));
-    const denyRead = [...new Set([...input.filesystem.denyRead, ...privateRoots])];
-    const userDenyRead = getUserReadDenies();
-    const protectedFloor = getProtectedReadDenyFloor().filter((path) => !userDenyRead.includes(path));
+    const scope = input.rowScope;
+    const scopedRows = (rows: readonly string[]): string[] => scope === undefined ? [...rows] : rowsWithinLaunchScope(rows, scope);
+    const scopedGrants = (rows: readonly string[]): readonly string[] => scope === undefined ? rows : grantsWithinLaunchScope(rows, scope);
+    const allowRead = scopedGrants(input.filesystem.allowRead).filter((path) => !insideBoundary(path) && !insideClosedRoot(path));
+    const allowWrite = scopedGrants(input.filesystem.allowWrite).filter((path) => !insideBoundary(path) && !insideClosedRoot(path));
+    const denyRead = scopedRows([...new Set([...input.filesystem.denyRead, ...privateRoots])]);
+    const userDenyRead = scopedRows(getUserReadDenies());
+    const protectedFloor = scopedRows(getProtectedReadDenyFloor().filter((path) => !userDenyRead.includes(path)));
+    const { denyWrite, independentWriteDenies, requiredWriteDenies, floorPierces } = input.filesystem;
+    const scopedFilesystem = scope === undefined ? input.filesystem : {
+      ...input.filesystem,
+      denyWrite: scopedRows(denyWrite),
+      ...(independentWriteDenies === undefined ? {} : { independentWriteDenies: scopedRows(independentWriteDenies) }),
+      ...(requiredWriteDenies === undefined ? {} : { requiredWriteDenies: scopedRows(requiredWriteDenies) }),
+      ...(floorPierces === undefined ? {} : { floorPierces: scopedGrants(floorPierces) }),
+    };
     let rankedPaths: readonly MxcRankedPath[] = [];
-    const grants = rankMxcFilesystem(shellPolicyModel({ ...input.filesystem, allowWrite, allowRead, denyRead, protectedFloor, userDenyRead }),
+    const grants = rankMxcFilesystem(shellPolicyModel({ ...scopedFilesystem, allowWrite, allowRead, denyRead, protectedFloor, userDenyRead }),
       paths => { rankedPaths = paths; });
     const allowed = [...grants.readwrite, ...grants.readonly];
     const cwdPaths = allowed.some(path => isWindowsPathAtOrUnder(input.cwd, path)) ? [input.cwd] : [];

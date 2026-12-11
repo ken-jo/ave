@@ -272,6 +272,6 @@ describe("Windows path helper build", { skip: process.platform !== "win32" }, ()
     assert.ok(dev.includes('spawnWatcher("main", process.execPath, [resolve(repoRoot, "scripts/build-main-esbuild.mjs"), "--watch"])'));
     assert.ok(bundle.includes("pathKindSha256 = buildWindowsPathKind({ root: repoRoot })"));
     assert.ok(bundle.includes('__AVE_WINDOWS_PATH_KIND_SHA256__: pathKindSha256 === null ? "null" : WINDOWS_PATH_KIND_BUNDLE_PIN'));
-    assert.ok(bundle.includes("windowsPathKindBundlePinDeclaration(pathKindSha256)"));
+    assert.ok(bundle.includes('{ platform: "win32", sha256: pathKindSha256, declaration: windowsPathKindBundlePinDeclaration }'));
   });
 });

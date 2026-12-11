@@ -257,6 +257,18 @@ export function proveWindowsInstallationIdentity(candidate: string, roots: reado
   } catch { return null; }
 }
 
+/**
+ * Fills an empty cache entry with the verdict the proof worker reached by {@link proveWindowsInstallationIdentity} for
+ * the same candidate and roots, once the client revalidated its snapshot. An existing entry, a refusal included, is
+ * never replaced. The PowerShell parser warm-up is its only caller.
+ */
+export function adoptWindowsInstallationProof(executable: string, roots: readonly string[], identity: string): boolean {
+  const key = JSON.stringify(["win32", executable, roots]);
+  if (installationProofs.has(key) || !hasValidInstallationRoots(executable, roots, "win32")) return false;
+  installationProofs.set(key, windowsVerifiedExecutable(executable, identity));
+  return true;
+}
+
 /** A proven image, re-pinned before each spawn against the object key its proof observed. */
 export function windowsVerifiedExecutable(candidate: string, executableIdentity: string): VerifiedExecutable & { readonly assertStillValid: () => void } {
   return Object.freeze({ executable: candidate, assertStillValid: () => {

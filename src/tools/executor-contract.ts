@@ -96,6 +96,7 @@ export interface ToolPermissionContext {
   admissionDenial?: PermissionDecisionRequest["admissionDenial"];
   floor?: PermissionDecisionRequest["floor"];
   shellAnalysisLimited?: PermissionCheckContext["shellAnalysisLimited"];
+  shellUnresolvedOperand?: PermissionCheckContext["shellUnresolvedOperand"];
   paths?: PermissionCheckContext["paths"];
   secretRead?: boolean;
   headless?: boolean;

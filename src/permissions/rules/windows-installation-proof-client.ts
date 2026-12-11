@@ -22,6 +22,8 @@ export interface WindowsInstallation {
 export interface ProvenWindowsInstallation extends VerifiedExecutable {
   readonly assertStillValid: () => void;
   readonly proof: string;
+  /** The image's object key the walk observed. */
+  readonly identity: string;
   /** Cheap synchronous gate after the worker checked the full snapshot. */
   readonly stillCurrent: () => boolean;
   /** Checks the worker's complete installation snapshot before a native use. */
@@ -233,7 +235,7 @@ export async function provenWindowsInstallation(candidates: readonly WindowsInst
       }
       return Object.freeze({
         ...windowsVerifiedExecutable(candidate.executable, entry.identity), proof: `${fingerprint}#${entry.id}#${entry.identity}`,
-        stillCurrent, revalidate,
+        identity: entry.identity, stillCurrent, revalidate,
       });
     }
   }
