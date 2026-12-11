@@ -3,7 +3,6 @@
 import { sealTargetObservation } from "../permissions/target-seal.js";
 import { resolvePathForPolicy } from "../permissions/sensitive-paths.js";
 import { captureShellWorkingDirectoryIdentity } from "../permissions/shell-working-directory-identity.js";
-import { lstatSync, mkdirSync, realpathSync, type Stats } from "node:fs";
 import { win32 as winPath } from "node:path";
 import { withLocalityDecision } from "../shared/local-path-io.js";
 import { windowsSystemRoot } from "../shared/windows-system-path.js";
@@ -27,6 +26,7 @@ import {
 } from "../permissions/mxc-windows.js";
 import { buildPolicyModel, policyFloorRow, policyGrantRow, requiredWriteDenyRow, type PolicyFloorRow, type PolicyModel } from "../permissions/policy-model.js";
 import { requireMxcContainerStartRoot } from "../permissions/mxc-runtime-root.js";
+import { materializeHomeDenyTargets } from "../permissions/sandbox-process-home.js";
 import { assertIssuedContainerHomeInPlace, heldIssuedContainerHome, isIssuedContainerHome, issuedContainerHome } from "../permissions/sandbox-home-registry.js";
 import { claimMxcWatchedRows, hasWatchedWork, sweepWatchedRows, WatchedQuarantineError } from "../permissions/windows-watched-rows.js";
 import type { ContainedShellLifecycle } from "./contained-shell-lifecycle.js";
@@ -133,41 +133,6 @@ function matchesRankedPath({ path, obligation }: MxcRankedPath, facts: WindowsPa
       const identity = obligation.chain[index];
       return identity !== undefined && windowsObjectKey(identity) === windowsObjectKey(component);
     });
-}
-
-/**
- * The container backend cannot deny a missing name beneath the invocation's private HOME, whose DACL is
- * user-only. Each missing deny target there is created first as an empty directory, so the same deny lands on
- * an existing path. Nothing outside the HOME is created; a link or a non-directory on the way refuses the launch.
- */
-export function materializeHomeDenyTargets(home: string, denies: readonly string[]): string[] {
-  const root = realpathSync.native(home);
-  const lstat = (path: string): Stats | undefined => {
-    try { return lstatSync(path); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined; throw error; }
-  };
-  const refuse = (): never => { throw new Error("Container HOME deny target is not a plain directory inside the HOME"); };
-  const created: string[] = [];
-  for (const deny of denies) {
-    if (/[*?[\]]/u.test(deny)) continue;
-    const relative = winPath.relative(root, winPath.normalize(deny));
-    if (relative === "" || relative.startsWith("..") || winPath.isAbsolute(relative)) continue;
-    const parts = relative.split("\\").filter(Boolean);
-    let current = root;
-    for (const [index, part] of parts.entries()) {
-      current = winPath.join(current, part);
-      let stats = lstat(current);
-      if (stats === undefined) {
-        mkdirSync(current);
-        created.push(current);
-        stats = lstatSync(current);
-        if (!stats.isDirectory()) refuse();
-      }
-      if (stats.isSymbolicLink() || windowsPathKey(realpathSync.native(current)) !== windowsPathKey(current)) refuse();
-      if (index < parts.length - 1 && !stats.isDirectory()) refuse();
-    }
-  }
-  return created;
 }
 
 /** Margin MXC's own timeout keeps behind the host's lifetime watch. */

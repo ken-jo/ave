@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { setLocale } from "../../i18n/runtime.js";
 import { mxcLauncherBackendCause, mxcLauncherBackendHresult } from "../../permissions/mxc-windows.js";
-import { materializeHomeDenyTargets } from "../mxc-shell-launch.js";
+import { materializeHomeDenyTargets } from "../../permissions/sandbox-process-home.js";
 
 const launcherRefusal = (hresult: string) =>
   `\n{"error":{"code":"backend_error","message":"failed to create the process security environment: CreateProcessSecurityEnvironment failed (HRESULT = ${hresult})"}}\n`;
