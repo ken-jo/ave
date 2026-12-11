@@ -126,9 +126,7 @@ import { setupRemoteA2A } from "./boot/steps/remote-a2a-setup.js";
 import { setupMcp } from "./boot/steps/mcp-setup.js";
 import { initSandboxGate, recoverBackgroundShellTranscripts } from "./boot/steps/sandbox-init.js";
 import { markSandboxGatePendingAtBoot } from "./permissions/sandbox-capability.js";
-import { createA2ARemoteRuntime } from "./main/a2a-remote-runtime.js";
-import { snapshotA2ARemoteGates } from "./main/a2a-remote-gates.js";
-import { createRemoteA2AActionController } from "./main/remote-a2a-action-controller.js";
+import { isA2ARemoteEnabled, snapshotA2ARemoteGates } from "./main/a2a-remote-gates.js";
 import { buildSingleFlightAgentActionApprover } from "./permissions/agent-action-approver.js";
 import { PluginBundleLifecycle } from "./plugins/plugin-bundle-lifecycle.js";
 import { configureChatGptPlanRuntime } from "./main/chatgpt-plan/runtime.js";
@@ -351,22 +349,37 @@ export async function bootstrap(
   // Read once, and handed to the runtime rather than re-read by it, so what
   // the status channel later compares against is exactly what this run used.
   const remoteA2ABootGates = snapshotA2ARemoteGates(settingsService);
+  // Remote A2A is default-off: its runtime and action controller (store, client, transport) load only when a gate is on.
+  // An import failure throws inside createRuntime and takes setupRemoteA2A's start-failure path.
+  let createRemoteA2AActionController:
+    | typeof import("./main/remote-a2a-action-controller.js").createRemoteA2AActionController
+    | undefined;
   const remoteA2A = await setupRemoteA2A({
-    createRuntime: () =>
-      createA2ARemoteRuntime({
+    createRuntime: async () => {
+      if (!isA2ARemoteEnabled(remoteA2ABootGates)) return null;
+      const [runtimeModule, controllerModule] = await Promise.all([
+        import("./main/a2a-remote-runtime.js"),
+        import("./main/remote-a2a-action-controller.js"),
+      ]);
+      createRemoteA2AActionController = controllerModule.createRemoteA2AActionController;
+      return runtimeModule.createA2ARemoteRuntime({
         gates: remoteA2ABootGates,
         encryption: host.encryption,
         settings: settingsService,
         agentActionApprover: remoteA2AAgentActionApprover,
         projectRoot,
         audit: auditRemoteA2A,
-      }),
-    createController: (runtime) =>
-      createRemoteA2AActionController({
+      });
+    },
+    createController: (runtime) => {
+      // setupRemoteA2A builds the controller only for a runtime createRuntime returned, which loaded this factory first.
+      if (!createRemoteA2AActionController) throw new Error("remote-a2a-action-controller-not-loaded");
+      return createRemoteA2AActionController({
         runtime,
         config: settingsService.get("a2aRemote"),
         projectRoot,
-      }),
+      });
+    },
     audit: auditRemoteA2A,
     logError: (err, message) => log.error({ err }, message),
   });

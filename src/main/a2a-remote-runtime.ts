@@ -15,10 +15,14 @@ import {
   type A2ARemoteMutationApprover,
 } from "../api/a2a-remote-contracts.js";
 import { openFeatureNamespace, type FeatureNamespaceHandle } from "./storage/feature-namespace.js";
-import { snapshotA2ARemoteGates, type A2ARemoteGateSnapshot } from "./a2a-remote-gates.js";
+import {
+  A2A_REMOTE_RECEIVER_SECRET_KEY,
+  isA2ARemoteEnabled,
+  snapshotA2ARemoteGates,
+  type A2ARemoteGateSnapshot,
+} from "./a2a-remote-gates.js";
 
 const A2A_REMOTE_ROUTE_CONTROL_SECRET_KEY = "a2a.remote.route-control-auth";
-export const A2A_REMOTE_RECEIVER_SECRET_KEY = "a2a.remote.receiver-bearer";
 const a2aRemoteDataSecretKey = (bindingId: number, revisionId: number): string => `a2a.remote.data.${bindingId}.${revisionId}`;
 
 export interface A2ARemoteRuntime {
@@ -150,7 +154,7 @@ function authorizedBearer(header: string | undefined, secret: Buffer): boolean {
 
 export async function createA2ARemoteRuntime(options: CreateA2ARemoteRuntimeOptions): Promise<A2ARemoteRuntime | null> {
   const gates = options.gates ?? snapshotA2ARemoteGates(options.settings);
-  if (!gates.outboundRouting && !gates.receiverProfile) return null;
+  if (!isA2ARemoteEnabled(gates)) return null;
   const encryption = options.encryption;
   if (!await encryption.isAsyncEncryptionAvailable()) throw new Error("a2a-remote-os-encryption-unavailable");
   const config = options.settings.get("a2aRemote");
