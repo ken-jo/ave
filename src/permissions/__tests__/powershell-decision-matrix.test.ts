@@ -249,7 +249,7 @@ describe("Privilege-escalation wrappers on POSIX host routes", () => {
   // The operand runs in the directory the wrapper names, so its relative targets resolve there.
   it.each([
     ["sudo -D ../x touch notes.txt", "touch ../x/notes.txt"], ["run0 --chdir=../x cp a b", "cp ../x/a ../x/b"],
-    ["run0 -D /etc tar -xf a.tar", "tar -xf /etc/a.tar -C /etc"], ["pkexec --keep-cwd --user x touch ../x", "touch ../x"],
+    ["run0 -D /etc tar -xf a.tar -C out", "tar -xf /etc/a.tar -C /etc/out"], ["pkexec --keep-cwd --user x touch ../x", "touch ../x"],
     ["pkexec --keep-cwd touch notes.txt", "touch notes.txt"], ["doas -u x touch ../x", "touch ../x"],
     ["su root -c 'touch ../x'", "touch ../x"], ["runuser -u x -- touch notes.txt", "touch notes.txt"],
     ["run0 -D /etc -u x touch notes.txt", "touch /etc/notes.txt"],

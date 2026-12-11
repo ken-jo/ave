@@ -1479,8 +1479,8 @@ const MULTI_CALL_BINARIES: ReadonlySet<string> = new Set(["busybox", "toybox"]);
 // and exact-action grants judge the whole command), so path evidence follows the operand separately, as the bare
 // command would get it.
 const PRIVILEGE_ESCALATION_COMMANDS: ReadonlySet<string> = new Set(["sudo", "doas", "su", "pkexec", "runuser", "run0"]);
-// A directory no real working directory resolves to, used only to tell which write targets depend on the start.
-const ESCALATION_PROBE_DIRECTORY = "/ave-unresolved-working-directory/0/1/2/3/4/5/6/7/8/9/a/b/c/d/e/f";
+// Components of a directory below the start that no command names, used only to tell which write targets depend on it.
+const ESCALATION_PROBE_COMPONENTS = ["ave-unresolved-working-directory", ..."0123456789abcdef"];
 
 // The directory a wrapped command starts in is proven only for these spellings; every other wrapper, option set or
 // unknown option leaves it unresolved (sudo(8) -i/--login and -D, su(1)/runuser(1) -/-l/--login, polkit pkexec.c
@@ -1697,9 +1697,7 @@ export function nativeArchiveWriteTargets(argv: readonly (string | undefined)[])
       continue;
     }
     const candidates = slots.extraCandidates.filter((candidate) => candidate.index === index).map((candidate) => candidate.value);
-    // 7-Zip's -o{dir} and unzip's -d{exdir} own the rest of their word; other glued options keep every possible suffix.
-    const owned = program === "7z" && /^-o/iu.test(value) || program === "unzip" && /^-d./u.test(value) ? [value.slice(2)] : undefined;
-    targets.push(...(candidates.length > 0 ? candidates : owned ?? operandPaths(value, true, program)));
+    targets.push(...(candidates.length > 0 ? candidates : operandPaths(value, true, program)));
   }
   return { targets, ...(unresolved ? { unresolved } : {}) };
 }
@@ -2131,16 +2129,25 @@ function findShellPathPolicyViolationInDecision(
         // starts in the directory the grammar proves; otherwise a write whose target depends on it is unresolved.
         const operand = escalatedOperands(argv, words);
         const base = projectedCwd ?? cwd;
-        const directory = operand.directory === undefined ? base : isAbsolute(operand.directory) ? operand.directory : join(base, operand.directory);
+        // The named directory resolves as `env -C` and `cd` do; one that cannot be resolved leaves the start unknown.
+        const resolveDirectory = facts.guestPosixPaths ? resolveGuestShellPath : (path: string, from: string) => resolveShellFilesystemPath(path, from, { dialect: "bash" });
+        let directory = base;
+        let unresolvedDirectory = operand.unresolvedDirectory;
+        if (operand.directory !== undefined) {
+          try { directory = resolveDirectory(operand.directory, base); } catch { unresolvedDirectory = true; }
+        }
         const budget = { tokens: literalBudget.tokens, depth: literalBudget.depth + 1 };
         for (const text of operand.texts) {
           const nested = inspectPosixShellPermissionPaths(text, directory, facts, undefined, budget, inspectPowerShellBody, undefined, observeDirectory);
           if (nested.unproven?.kind === "analysis-limit") throw new ShellExecutionError("Shell analysis total token limit exceeded");
-          if (operand.unresolvedDirectory) {
-            // The same text from another directory: a write that moves with it is relative to the unknown start.
-            const elsewhere = inspectPosixShellPermissionPaths(text, ESCALATION_PROBE_DIRECTORY, facts, undefined, budget, inspectPowerShellBody);
+          if (unresolvedDirectory) {
+            // The same text from a directory below the start, in the host's own path syntax: a write that moves with it
+            // is relative to the unknown start.
+            const probe = (facts.guestPosixPaths ? posix.join : join)(directory, ...ESCALATION_PROBE_COMPONENTS);
+            const elsewhere = inspectPosixShellPermissionPaths(text, probe, facts, undefined, budget, inspectPowerShellBody);
             const writes = new Set(nested.paths.filter((path) => path.effect === "write").map((path) => path.canonical));
-            if (elsewhere.paths.some((path) => path.effect === "write" && !writes.has(path.canonical))) {
+            if (elsewhere.paths.some((path) => path.effect === "write" && !writes.has(path.canonical))
+              || (elsewhere.unknownProtectedWrite !== undefined && nested.unknownProtectedWrite === undefined)) {
               onUnknownWrite?.("The wrapped command's working directory is not proven, so its relative write targets are unresolved.");
             }
           }
@@ -2325,6 +2332,8 @@ function operandPaths(value: string, option: boolean, verb: string): string[] {
   if (value === "-" && ["cat", "sed", "awk", "head", "tail", "sort", "diff", "tee"].includes(verb)) return [];
   // star spells its output directory C=dir.
   if (/^C=/u.test(value) && archiveProgram(verb) === "tar") return [value.slice(2)];
+  // 7-Zip's -o{dir} and unzip's -d{exdir} own the rest of their word; other glued options keep every possible suffix.
+  if (option && (archiveProgram(verb) === "7z" && /^-o./iu.test(value) || archiveProgram(verb) === "unzip" && /^-d./u.test(value))) return [value.slice(2)];
   let paths = [value];
   if (option && value.startsWith("-") && value.length > 1) {
     const equals = value.indexOf("=");
