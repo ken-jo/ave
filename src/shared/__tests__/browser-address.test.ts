@@ -86,13 +86,48 @@ describe("browserAddressForDisplay", () => {
     expect(browserAddressForDisplay("https://user:pa%EC%84%B8ss@example.com/%EC%84%B8")).toBe("https://example.com/세");
   });
 
-  it("agrees with displayUrl's vectors (display-safe-text.test.ts)", () => {
+  // The same vectors as displayUrl's suite (display-safe-text.test.ts): the two functions must give the same text.
+  it("decodes percent-encoded text and unreserved ASCII but keeps encoded reserved characters", () => {
     expect(browserAddressForDisplay("https://ko.wikipedia.org/wiki/%EC%84%B8%EC%A2%85%2Fa?q=%26b"))
       .toBe("https://ko.wikipedia.org/wiki/세종%2Fa?q=%26b");
+    expect(browserAddressForDisplay("https://example.com/%41%7E?x=%3D#%EC%84%B8")).toBe("https://example.com/A~?x=%3D#세");
+  });
+
+  it("keeps an internationalized host in punycode", () => {
     expect(browserAddressForDisplay("https://exаmple.com/")).toBe("https://xn--exmple-4nf.com/");
-    expect(browserAddressForDisplay("not a url")).toBe("not a url");
+  });
+
+  it("omits user info, port kept", () => {
+    expect(browserAddressForDisplay("https://u:p@example.com:8443/%41")).toBe("https://example.com:8443/A");
+  });
+
+  it("keeps escaped a raw character the parser encoded", () => {
+    expect(browserAddressForDisplay(`https://a.example/${String.fromCodePoint(0x1f512)}x`)).toBe("https://a.example/%F0%9F%94%92x");
+  });
+
+  it("keeps malformed escapes and invalid UTF-8 as written", () => {
     expect(browserAddressForDisplay("https://example.com/%E0%A4%A")).toBe("https://example.com/%E0%A4%A");
-    expect(browserAddressForDisplay("https://u:p@example.com/%41")).toBe("https://example.com/%41");
+    expect(browserAddressForDisplay("https://example.com/%FF%C0%80")).toBe("https://example.com/%FF%C0%80");
+  });
+
+  it("keeps the whole query and fragment", () => {
+    const url = `https://api.example.com/v1/x?${"k=v&".repeat(20)}#frag`;
+    expect(browserAddressForDisplay(url)).toBe(url);
+  });
+
+  it("shows an unparseable value as given, hidden characters spelled out", () => {
+    expect(browserAddressForDisplay("not a url")).toBe("not a url");
+    expect(browserAddressForDisplay(`bad ${String.fromCodePoint(0x202e)}url`)).toBe("bad ⟨U+202E⟩url");
+  });
+
+  it("formats other schemes the same way", () => {
+    expect(browserAddressForDisplay("file:///tmp/%EC%84%B8%20x")).toBe("file:///tmp/세%20x");
+    expect(browserAddressForDisplay("mailto:a@b.example")).toBe("mailto:a@b.example");
+  });
+
+  it("never decodes a lookalike of ASCII punctuation into a second address", () => {
+    expect(browserAddressForDisplay("https://evil.example/login%EF%BC%9Fnext%EF%BC%9Dhttps:%EF%BC%8F%EF%BC%8Fbank.com"))
+      .toBe("https://evil.example/login%EF%BC%9Fnext%EF%BC%9Dhttps:%EF%BC%8F%EF%BC%8Fbank.com");
   });
 
   it("never unescapes in the host", () => {
@@ -106,9 +141,28 @@ describe("browserAddressForDisplay", () => {
     ["U+180B MONGOLIAN FREE VARIATION SELECTOR", "%E1%A0%8B"],
     ["U+1F512 LOCK", "%F0%9F%94%92"],
     ["U+1F50F LOCK WITH INK PEN", "%F0%9F%94%8F"],
-  ])("keeps %s escaped", (_name, escaped) => {
-    const url = `https://example.com/a${escaped}b`;
-    expect(browserAddressForDisplay(url)).toBe(url);
+    ["U+202E RIGHT-TO-LEFT OVERRIDE", "%E2%80%AE"],
+    ["U+200B ZERO WIDTH SPACE", "%E2%80%8B"],
+    ["U+00A0 NO-BREAK SPACE", "%C2%A0"],
+    ["U+3000 IDEOGRAPHIC SPACE", "%E3%80%80"],
+    ["space", "%20"],
+    ["U+FF0F FULLWIDTH SOLIDUS", "%EF%BC%8F"],
+    ["U+2215 DIVISION SLASH", "%E2%88%95"],
+    ["U+2044 FRACTION SLASH", "%E2%81%84"],
+    ["U+2571 BOX DRAWINGS LIGHT DIAGONAL", "%E2%95%B1"],
+    ["U+29F8 BIG SOLIDUS", "%E2%A7%B8"],
+    ["U+FF20 FULLWIDTH COMMERCIAL AT", "%EF%BC%A0"],
+    ["U+FF1F FULLWIDTH QUESTION MARK", "%EF%BC%9F"],
+    ["U+FF03 FULLWIDTH NUMBER SIGN", "%EF%BC%83"],
+    ["U+2024 ONE DOT LEADER", "%E2%80%A4"],
+    ["U+2800 BRAILLE PATTERN BLANK", "%E2%A0%80"],
+    ["U+1D159 MUSICAL SYMBOL NULL NOTEHEAD", "%F0%9D%85%99"],
+    ["U+0338 COMBINING LONG SOLIDUS OVERLAY", "%CC%B8"],
+    ["U+3002 IDEOGRAPHIC FULL STOP", "%E3%80%82"],
+  ])("never unescapes %s in the path, query or fragment", (_name, escaped) => {
+    for (const url of [`https://a.example/x${escaped}y`, `https://a.example/?q=${escaped}`, `https://a.example/#${escaped}`]) {
+      expect(browserAddressForDisplay(url)).toBe(url);
+    }
   });
 
   it("decodes the safe letters around an escape it keeps", () => {

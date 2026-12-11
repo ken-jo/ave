@@ -1,4 +1,5 @@
 /** What text typed into a browser address row means: an address to open, or words for the configured search engine. */
+import { revealHiddenCharacters } from "./display-safe-text.js";
 import { isNavigableHostname, validateExternalUrl } from "./external-url.js";
 
 /** The search engines address-row text can be sent to. Each template receives the encoded query in place of `%s`. */
@@ -76,44 +77,71 @@ export function resolveAddressBarInput(value: string, engine: AddressSearchEngin
   return url === null ? search() : { kind: "url", url };
 }
 
-/** Characters a displayed address keeps escaped: Chromium's `ShouldUnescapeCodePoint` (base/strings/escape.cc) refuses
- * these because they are invisible, reorder text, read as spacing, or could pass for the page's security state. Controls
- * and format characters (Cc, Cf, which hold the bidi controls), separators and whitespace (Z), private-use, unassigned and
- * surrogate code points, every default-ignorable code point (U+3164, U+034F, U+FE0F, U+180B, …), and the lock emoji
- * U+1F50F–U+1F513. */
-const UNSAFE_DISPLAY_CHARACTER = /[\p{Cc}\p{Cf}\p{Z}\p{Co}\p{Cn}\p{Cs}\p{Default_Ignorable_Code_Point}\u{1F50F}-\u{1F513}]/u;
-const UTF8 = new TextDecoder("utf-8", { fatal: true });
+// The address display below must give exactly the text `displayUrl` gives (display-safe-text.ts, the approval cards'
+// address): the same rules, copied, with the same test vectors, until one of the two imports the other.
 
-/** Show runs of percent-escaped UTF-8 that spell visible letters as those letters (`%EC%84%B8` → `세`). ASCII escapes
- * (`%2F`, `%3F`, `%25`, `%20`) stay escaped because decoding them would change what the address names, and so do malformed
- * sequences and the characters above. */
-function unescapeForDisplay(part: string): string {
-  return part.replace(/(?:%[89A-Fa-f][0-9A-Fa-f])+/g, (run) => {
-    const bytes = Uint8Array.from(run.slice(1).split("%"), (hex) => Number.parseInt(hex, 16));
-    let text: string;
-    try { text = UTF8.decode(bytes); } catch { return run; }
-    let shown = "";
-    for (const character of text) {
-      shown += UNSAFE_DISPLAY_CHARACTER.test(character) ? encodeURIComponent(character) : character;
+// Only RFC 3986 unreserved ASCII is unescaped, so a decoded `%26` or `%3D` cannot read as a new query field; every
+// delimiter, `%`, control and space stays escaped.
+const URL_UNESCAPABLE_ASCII = /^[A-Za-z0-9\-._~]$/u;
+// Never unescaped (base/strings/escape.cc): controls, format and bidi characters, default-ignorables (U+034F, U+3164,
+// U+FE0F, U+180B …), whitespace, unassigned, private-use and surrogates, the lock emoji U+1F50F–1F513 that can fake a
+// secure indicator, slashes that read as a path separator, and blanks, overlays and stops that hide or fake a character
+// (U+2800 braille blank, U+1D159 null notehead, U+0338 long solidus overlay, U+3002 ideographic full stop).
+const URL_NEVER_UNESCAPED = /[\p{Cc}\p{Cf}\p{Cn}\p{Co}\p{Cs}\p{Default_Ignorable_Code_Point}\p{White_Space}\u{1F50F}-\u{1F513}⁄∕╱⧸\u2800\u{1D159}\u0338\u3002]/u;
+const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
+
+function unescapableCodePoint(character: string): boolean {
+  if (character.length === 1 && character.charCodeAt(0) < 0x80) return URL_UNESCAPABLE_ASCII.test(character);
+  if (URL_NEVER_UNESCAPED.test(character)) return false;
+  // A compatibility form of ASCII punctuation (U+FF0F fullwidth solidus, U+FF20 fullwidth at …) reads as a delimiter.
+  return !/[^\P{ASCII}A-Za-z0-9]/u.test(character.normalize("NFKC"));
+}
+
+function utf8SequenceLength(lead: number): number {
+  if (lead >= 0xc2 && lead <= 0xdf) return 2;
+  if (lead >= 0xe0 && lead <= 0xef) return 3;
+  if (lead >= 0xf0 && lead <= 0xf4) return 4;
+  return 0;
+}
+
+/** Decode one run of `%XX` escapes one UTF-8 sequence at a time, keeping any sequence that is invalid or not allowed. */
+function unescapeRun(run: string): string {
+  const escapes = run.match(/%[0-9A-Fa-f]{2}/gu) ?? [];
+  const bytes = escapes.map((sequence) => Number.parseInt(sequence.slice(1), 16));
+  let out = "";
+  for (let index = 0; index < bytes.length;) {
+    const lead = bytes[index] ?? 0;
+    const length = lead < 0x80 ? 1 : utf8SequenceLength(lead);
+    let character: string | undefined;
+    if (length > 0 && index + length <= bytes.length) {
+      try { character = UTF8_DECODER.decode(new Uint8Array(bytes.slice(index, index + length))); } catch { character = undefined; }
     }
-    return shown;
-  });
+    if (character !== undefined && unescapableCodePoint(character)) {
+      out += character;
+      index += length;
+    } else {
+      out += escapes[index];
+      index += 1;
+    }
+  }
+  return out;
+}
+
+function unescapeUrlPart(part: string): string {
+  return part.replace(/(?:%[0-9A-Fa-f]{2})+/gu, unescapeRun);
 }
 
 /**
- * The address as a person reads it, for display only; the page's real address is unchanged. Following Chromium's
- * url_formatter, only the path, query and fragment are unescaped, the host is shown exactly as the parser serializes it
- * (punycode stays punycode), and the username and password are left out (`kFormatUrlOmitUsernamePassword`), so text
- * before an `@` can never make the address read as another site. An address the URL parser rejects is shown as given.
- * Every decoded letter is non-ASCII, which the parser escapes again byte for byte, so entering the shown text opens the
- * same page (without the omitted credentials).
- *
- * Must match `displayUrl` in display-safe-text.ts (the approval cards' address display): both follow the same Chromium
- * rules and their tests share the same vectors, until one imports the other.
+ * The address as a person reads it, for display only; the page's real address is unchanged. It follows Chromium's
+ * url_formatter: the host is exactly as the URL parser spells it (an internationalized host stays in punycode), user
+ * info is left out so `google.com／secure@evil.example` cannot show another host first, and only the path, query and
+ * fragment are decoded, never into a character that hides, reorders, reads as a delimiter or fakes a lock. A value the
+ * parser rejects is shown as given, hidden characters spelled out.
  */
 export function browserAddressForDisplay(url: string): string {
   let parsed: URL;
-  try { parsed = new URL(url); } catch { return url; }
-  const authority = parsed.host !== "" || url.slice(parsed.protocol.length).startsWith("//") ? `//${parsed.host}` : "";
-  return `${parsed.protocol}${authority}${unescapeForDisplay(parsed.pathname)}${unescapeForDisplay(parsed.search)}${unescapeForDisplay(parsed.hash)}`;
+  try { parsed = new URL(url); } catch { return revealHiddenCharacters(url, { lineBreaks: true }); }
+  // The serialized URL already percent-encodes every non-ASCII and hidden character, so only escapes are ever decoded.
+  const authority = parsed.href.slice(parsed.protocol.length).startsWith("//");
+  return `${parsed.protocol}${authority ? "//" : ""}${parsed.host}${unescapeUrlPart(parsed.pathname)}${unescapeUrlPart(parsed.search)}${unescapeUrlPart(parsed.hash)}`;
 }
