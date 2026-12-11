@@ -76,7 +76,10 @@ export function shellExecutionEnvironmentLines(plan: ShellEnvironmentPlan, optio
 /** What the person must know before answering: why this command leaves the sandbox or cannot run. A card shows these in its default view. */
 export function shellExecutionEnvironmentNotices(plan: ShellEnvironmentPlan, options?: { sessionOffered: boolean }): readonly string[] {
   if (plan.fallbackReason === "git-bash-host") return [t("shellExecution.gitBashHostApproval"), t("shellExecution.currentUser")];
-  if (plan.mode === "blocked") return [t(plan.fallbackReason === "home-privacy-helper-unavailable" ? "shellExecution.homePrivacyHelperUnavailable" : "shellExecution.blocked")];
+  if (plan.mode === "blocked") {
+    return [t(plan.fallbackReason === "home-privacy-helper-unavailable" ? "shellExecution.homePrivacyHelperUnavailable"
+      : plan.fallbackReason === "sandbox-start-pending" ? "shellExecution.sandboxStartPending" : "shellExecution.blocked")];
+  }
   return [
     // When requested confinement is unavailable, report the unsandboxed route wherever the plan is shown.
     ...(plan.fallbackReason === "requested-sandbox-unavailable"
@@ -120,9 +123,9 @@ export function shellExecutionEnvironmentPrompt(plan: ShellEnvironmentPlan, inte
     t("shellExecution.defaultRoute"),
     // Windows Bash is planned separately from the container route used by PowerShell.
     ...(plan.mode === "os-sandbox" && isWindowsContainerShell(plan) ? [t("shellExecution.mxcBashUnavailable")] : []),
-    // A helper-unavailable plan blocks the host route too, so no host request is offered.
+    // A blocked plan blocks the host route too, so no host request is offered.
     ...(!interactive ? [t("shellExecution.noInteractiveApproval")]
-      : hostPlan.fallbackReason === "home-privacy-helper-unavailable" ? []
+      : hostPlan.mode === "blocked" ? []
         : requiresUnsandboxedShellAsk(hostPlan)
           ? [t("shellExecution.hostRequestFloor"),
             ...(exactRulePassesUnsandboxedShellAsk(hostPlan) ? [t("shellExecution.hostRequestExactRule")] : [])]

@@ -109,6 +109,13 @@ describe("Windows substrate helpers", () => {
     });
   });
 
+  it("describes a pending start check as a wait, never as host approval", () => {
+    const input = { shellRequested: true, workerRequested: false, windowsBuild: BUILD } as const;
+    const reason = windowsProxyOnlyCapability(windowsSubstrateFor({ ...input, mxc: { state: "checking" } }, "proxy-only")).reason;
+    expect(reason).toContain("container start check pending; agent shell commands wait for it");
+    expect(reason).not.toContain("host approval");
+  });
+
   it("caps egress grants at the conversation for a shared identity only", () => {
     expect(maxEgressGrantScope("kernel-channel")).toBe("always");
     expect(maxEgressGrantScope("shared")).toBe("session");

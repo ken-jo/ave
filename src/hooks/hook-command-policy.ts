@@ -3,7 +3,7 @@ import type { PermissionCheckResult, PermissionManager } from "../permissions/pe
 import { admitApprovalAnswer, approvalReasonFields, hostApprovalDenialReason, type AnsweredRecord, type ApprovalDecision, type ApprovalGate } from "../permissions/approval-gate.js";
 import { errorMessage } from "../shared/error-message.js";
 import { refreshRemoteControllerBoundToSession, isRemoteControllerBoundToSession, remoteControllerOriginOf } from "../shared/chat-origin.js";
-import { getHostShellExecutionPlan } from "../permissions/sandbox-capability.js";
+import { getHostShellExecutionPlan, waitForShellRouteSettled } from "../permissions/sandbox-capability.js";
 import { getHostShellExecutionPlanAuditProjection, isOrdinaryHostShellPlan, type HostShellExecutionPlan } from "../permissions/host-shell-execution-plan.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
 import { buildHostShellExecutionPermitBinding, createShellApprovalDirectory, mintHostShellExecutionPermit, consumeHostShellExecutionPermit } from "../permissions/host-shell-execution-permit.js";
@@ -45,6 +45,8 @@ export function createHookCommandAuthorizer(deps: {
     if (turnPolicy?.allowExternalHooks === false) return { decision: "deny", reason: "External hooks are disabled for this turn" };
     const cwdIdentity = captureShellWorkingDirectoryIdentity(cwd);
     if (!cwdIdentity) return { decision: "deny", reason: "Hook working directory is unavailable" };
+    // Tree U3: a pending container start check holds the hook; past the bound its blocked plan is refused below.
+    await waitForShellRouteSettled(abortSignal);
     const plan = getHostShellExecutionPlan("default", "hook");
     const projectRulesCwd = projectDir === cwd ? cwdIdentity.realpath : projectDir;
     if (plan.mode === "plain") await deps.permissionManager.ensurePermissionRulesLoaded(projectRulesCwd);

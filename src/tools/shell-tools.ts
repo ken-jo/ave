@@ -118,8 +118,7 @@ import {
 } from "../permissions/sandbox-capability.js";
 import {
   getHostShellExecutionPlanAuditProjection,
-  HOME_PRIVACY_HELPER_UNAVAILABLE_SHELL_DENIAL,
-  isHomePrivacyHelperUnavailablePlan,
+  blockedShellPlanDenial,
   isWindowsContainerShell,
   requiresExplicitHostShellApproval,
   usesWindowsGitBashHost,
@@ -2362,8 +2361,8 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
     }
     if (!disposableExecution && hostShellPlan.mode === "blocked") {
       return {
-        output: isHomePrivacyHelperUnavailablePlan(hostShellPlan)
-          ? `spawn failed: ${HOME_PRIVACY_HELPER_UNAVAILABLE_SHELL_DENIAL.reason}`
+        output: blockedShellPlanDenial(hostShellPlan) !== undefined
+          ? `spawn failed: ${blockedShellPlanDenial(hostShellPlan)?.reason}`
           : "spawn failed: the sandbox runtime shell tools require filesystem and process isolation; " +
             "the active sandbox is only partially confined.",
         isError: true,
@@ -4315,9 +4314,10 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
       background: input.run_in_background ?? false,
     });
     const disposableExecution = executionAuthority?.route === "disposable-container";
-    // Before parsing, which needs a trusted PowerShell: the restart notice is the refusal.
-    if (!disposableExecution && isHomePrivacyHelperUnavailablePlan(hostShellPlan)) {
-      return { output: `PowerShell spawn failed: ${HOME_PRIVACY_HELPER_UNAVAILABLE_SHELL_DENIAL.reason}`, isError: true, metadata: { sandboxed: false, isolation: "none" } };
+    // Before parsing, which needs a trusted PowerShell: the blocked plan's own notice is the refusal.
+    const blockedDenial = disposableExecution ? undefined : blockedShellPlanDenial(hostShellPlan);
+    if (blockedDenial !== undefined) {
+      return { output: `PowerShell spawn failed: ${blockedDenial.reason}`, isError: true, metadata: { sandboxed: false, isolation: "none" } };
     }
     try {
       const brokeredAuthority = await acquireBrokeredShellAuthority(

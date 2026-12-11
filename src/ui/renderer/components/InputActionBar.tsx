@@ -640,6 +640,8 @@ function sandboxStatusText(status: ShellSandboxStatusInfo): string {
       return t("inputActionBar.sandboxStateOn");
     case "off":
       return t("inputActionBar.sandboxStateOff");
+    case "starting":
+      return t("inputActionBar.sandboxStateStarting");
     case "pending-on":
       return t("inputActionBar.sandboxStatePendingOn");
     case "pending-off":
@@ -659,6 +661,7 @@ function sandboxStatusText(status: ShellSandboxStatusInfo): string {
 const SANDBOX_STATUS_TONE: Record<ShellSandboxStatusInfo["state"], string> = {
   on: "text-muted-foreground",
   off: "text-muted-foreground",
+  starting: "text-info",
   "pending-on": "text-info",
   "pending-off": "text-info",
   unknown: "text-muted-foreground",

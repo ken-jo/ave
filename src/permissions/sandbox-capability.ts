@@ -1,5 +1,6 @@
 // Reviewer relaxation requires live OS isolation; none forbids intent-only downgrades from MEDIUM/HIGH to LOW. Inactive gates publish verified none; audit stores the resulting verdict rather than the full capability (docs/architecture/permission-policy-design.md).
 
+import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { getCachedBashInterpreter } from "../lib/shell-resolver.js";
 import { acceptMeasuredContainerEgress, assertSandboxMacExtensionPlan, assertSandboxWindowsExtensionPlan, containerEgressProtocolCoverage, egressProtocolCoverageFor, posixContainerMeasuredEgress } from "../shared/sandbox-capability-info.js";
 import { isContainerHolderRouteEnabled, isContainerShellRouteEnabled } from "../shared/container-platform.js";
@@ -125,6 +126,7 @@ export function onSandboxStatusChanged(listener: () => void): () => void {
 }
 
 function notifySandboxStatusChanged(): void {
+  getShellContainmentEpoch();
   for (const listener of sandboxStatusObservers) listener();
   _statusChangeListener?.();
 }
@@ -132,6 +134,40 @@ function notifySandboxStatusChanged(): void {
 // Monotonic identity for capability and wrapped-worker membership changes.
 export function getSandboxGeneration(): string {
   return String(_sandboxGeneration);
+}
+
+let _shellContained: boolean | undefined;
+let _shellContainmentEpoch = 0;
+
+// Changes only when default shells gain or lose containment, so an answer given while they had none ends with that episode.
+export function getShellContainmentEpoch(): number {
+  const contained = detectMxcShellCapability() !== undefined || isActiveSandboxShellContained();
+  if (_shellContained !== undefined && contained !== _shellContained) _shellContainmentEpoch += 1;
+  _shellContained = contained;
+  return _shellContainmentEpoch;
+}
+
+// The Windows container start check still decides the shell route (tree U3: pending, not unavailable).
+export function isWindowsShellRoutePending(): boolean {
+  return _shellSandboxRequestedAtBoot && _windowsSubstrate?.shells === "approved-host" && _windowsSubstrate.mxc.state === "checking";
+}
+
+// Resolves true once the check settles, false past the bound or on abort. Callers read their plan only after it resolves.
+export function waitForShellRouteSettled(signal?: AbortSignal, timeoutMs = TOOL_TIMEOUT_POLICY.windowsShellRouteSettleWaitMs): Promise<boolean> {
+  if (!isWindowsShellRoutePending()) return Promise.resolve(true);
+  if (signal?.aborted) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const finish = (settled: boolean): void => {
+      clearTimeout(timer);
+      unsubscribe();
+      signal?.removeEventListener("abort", aborted);
+      resolve(settled);
+    };
+    const aborted = (): void => finish(false);
+    const timer = setTimeout(() => finish(false), timeoutMs);
+    const unsubscribe = onSandboxStatusChanged(() => { if (!isWindowsShellRoutePending()) finish(true); });
+    signal?.addEventListener("abort", aborted, { once: true });
+  });
 }
 
 const recordIssuedHostShellExecutionPlan = claimHostShellExecutionPlanIssuer(getSandboxGeneration);
@@ -616,6 +652,7 @@ export function getHostShellExecutionPlan(
     unavailableSandboxRequiresAsk: privacyFailure !== undefined || windowsDenyUnenforceableAtBoot() !== undefined,
     unconfinedShellDenied: privacyFailure !== undefined && !isAveHomePrivacyApprovable(privacyFailure.category),
     homePrivacyVerified: isAveHomePrivacyVerifiedAtBoot(),
+    shellStartPending: isWindowsShellRoutePending(),
   });
   recordIssuedHostShellExecutionPlan(plan, generation, selection);
   return plan;

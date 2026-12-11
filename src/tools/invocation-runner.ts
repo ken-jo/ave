@@ -122,12 +122,14 @@ import { currentToolExecutionCwd, runWithToolExecutionCwd } from "./execution-co
 import { withShellSessionCwd } from "./shell-session-cwd.js";
 import {
   getHostShellExecutionPlan,
+  isWindowsShellRoutePending,
+  waitForShellRouteSettled,
   resolveReviewerSandboxCapability,
   type DisposableSubstrate,
 } from "../permissions/sandbox-capability.js";
 import {
   getHostShellExecutionPlanAuditProjection,
-  isHomePrivacyHelperUnavailablePlan,
+  blockedShellPlanDenial,
   parseHostShellExecutionInput,
   requiresExplicitHostShellApproval,
   requiresUnsandboxedShellAsk,
@@ -1202,6 +1204,16 @@ async function runToolInvocationAttempt(
       (process.platform === "darwin" || process.platform === "linux")) {
       conversationRouteSelection = services.permissionManager?.selectConversationShellRoute(sessionId);
     }
+    // Tree U3: a shell waits for a pending container start check instead of taking a host route, and its row says so meanwhile.
+    // Past the bound its plan stays blocked and the permission check refuses it with the retry notice.
+    const holdForPendingShellRoute = async (): Promise<void> => {
+      if (!isWindowsShellRoutePending()) return;
+      emitToolStart(callbacks, toolUse.name, finalInput, meta);
+      callbacks?.onToolOutput?.(toolUse.name, t("shellExecution.sandboxStarting"), meta);
+      await waitForShellRouteSettled(abortSignal);
+      emitToolStart(callbacks, toolUse.name, finalInput, meta);
+    };
+    if (hostShellInput !== undefined) await holdForPendingShellRoute();
     const hostShellExecutionPlan =
       hostShellInput !== undefined
         ? getHostShellExecutionPlan(hostShellInput.executionMode, hostShellToolName === "bash" ? "bash" : "shell", {
@@ -1426,9 +1438,10 @@ async function runToolInvocationAttempt(
       && approvalMemory.scope.kind === "terminal-command" && typeof finalInput.command === "string"
       ? { command: finalInput.command, cwd: approvalMemory.scope.physicalCwd } : undefined;
     // The agent's command is a host shell under the boot privacy floor: the permission check gets the host plan only when it carries that floor.
+    if (hostTerminalCommand !== undefined) await holdForPendingShellRoute();
     const hostTerminalPlan = hostTerminalCommand === undefined ? undefined : getHostShellExecutionPlan("host");
     const hostTerminalFloorPlan = hostTerminalPlan !== undefined
-      && (isHomePrivacyHelperUnavailablePlan(hostTerminalPlan) || requiresUnsandboxedShellAsk(hostTerminalPlan)) ? hostTerminalPlan : undefined;
+      && (blockedShellPlanDenial(hostTerminalPlan) !== undefined || requiresUnsandboxedShellAsk(hostTerminalPlan)) ? hostTerminalPlan : undefined;
     if (hostTerminalReapproval && (
       hostTerminalCommand === undefined || approvalMemory.kind !== "key" ||
       canonicalStringify(approvalMemory.scope) !== canonicalStringify(hostTerminalReapproval.scope) ||
@@ -1439,7 +1452,7 @@ async function runToolInvocationAttempt(
       return await returnExecutionRouteFailure(new Error("The terminal target, execution plan or policy changed before reapproval."));
     }
     // A blocked plan has no host route to seal; its denial is decided below, and the tool types nothing without a sealed route.
-    if (hostTerminalCommand !== undefined && hostTerminalPlan !== undefined && !isHomePrivacyHelperUnavailablePlan(hostTerminalFloorPlan)) {
+    if (hostTerminalCommand !== undefined && hostTerminalPlan !== undefined && blockedShellPlanDenial(hostTerminalFloorPlan) === undefined) {
       const buildHostTerminalRoute = async (legacyPlan?: HostShellExecutionPlan) => {
         const router = await import("../permissions/execution-router.js");
         const broker = await acquireConfiguredBrokerCapability();

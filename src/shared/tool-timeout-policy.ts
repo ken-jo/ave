@@ -77,6 +77,8 @@ export const TOOL_TIMEOUT_POLICY = {
   mxcLinuxRawIpProbeMs: 12_000,
   // A holder's own start must report its ready-frame evidence inside this bound, from supervisor start, or it is refused.
   mxcExtensionReadinessMs: 30_000,
+  // How long a shell, hook or terminal command waits for the Windows container start check (about 8 s measured) before a retry refusal.
+  windowsShellRouteSettleWaitMs: 15_000,
   // Share the exact workload-identity handshake budget with the protocol.
   workloadBrokerPreEffectHandshakeMs: 15_000,
   // Receipt transport grace does not extend the operation deadline.
