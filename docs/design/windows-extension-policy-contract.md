@@ -709,7 +709,8 @@ check (`assertMxcHolderStaging`) take the staging parent from it.
     does not exist. A root that cannot be established again refuses the run
     with the plain-language `sandboxPolicy.containerRuntimeUnavailable`
     result: what happened, that nothing ran without isolation, and that a
-    restart sets the folder up again.
+    restart usually fixes it. It promises no more: a restart cannot fix a cache
+    directory that another account can write.
 - **Read floor.** The run directories are Ave-private data, as they were under
   the Ave home, and the move does not open them.
   - The runtime root (on macOS the shared parent of every process's root) is

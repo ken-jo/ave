@@ -91,7 +91,7 @@ describe("agent terminal observation view", () => {
     await emit(snapshot(1, [command({ status: "not-run", outputTail: "", finishedAt: Date.now(), durationMs: 0,
       route: { kind: "not-run", reason: "container-runtime-unavailable", selectedRoute: { kind: "contained", backend: "seatbelt" } } })]));
     expect(screen.getByTestId("terminal-observation-status").textContent).toBe("에이전트 명령 실행 안 됨");
-    expect(screen.getByTestId("terminal-isolated-identity").textContent).toContain("격리 실행 폴더를 쓸 수 없음 · Ave 를 다시 시작하세요");
+    expect(screen.getByTestId("terminal-isolated-identity").textContent).toContain("격리 실행 폴더를 쓸 수 없음 · 다시 시작하면 대개 해결됩니다");
   });
 
   it("renders a bounded read-only command list with cwd, output and scoped decisions", async () => {
