@@ -264,6 +264,16 @@ describe("SourceSyncer", () => {
     expect(snapshotFiles("acme")).toContain(`${third}.json`);
   });
 
+  it("keeps the publication name through a repair, since the snapshot it accounts for stays", async () => {
+    const { registry, syncer } = await emptySource();
+    const { pinnedCommit } = await syncer.sync("acme");
+    writeFileSync(join(root, "acme", "state.json"), `${JSON.stringify({ pinnedCommit, enabled: true, publishing: OTHER_COMMIT })}\n`);
+    writeFileSync(join(root, "acme", "snapshots", `${OTHER_COMMIT}.json`), "{}\n");
+    await syncer.resetLocalData("acme");
+    expect(await registry.readState("acme")).toMatchObject({ pinnedCommit, publishing: OTHER_COMMIT });
+    expect(snapshotFiles("acme")).toContain(`${OTHER_COMMIT}.json`);
+  });
+
   it("re-proves ancestry from a fresh fetch when the local repository is lost", async () => {
     const { repo, name } = fixture();
     const base = repo.commit({ "marketplace.json": index("acme", []) }, "base");
@@ -1182,22 +1192,65 @@ describe("SourceSyncer", () => {
       expect(await context.registry.readState("acme")).toEqual({ pinnedCommit: commit, enabled: true, lastSync: { at: AT, result: "ok" } });
     });
 
-    it.each([
-      ["an orphaned snapshot", false],
-      ["an interrupted publication of another commit", true],
-    ] as const)("keeps refusing %s that a sync of a different commit cannot account for", async (_label, interrupted) => {
+    it("keeps refusing a foreign orphaned snapshot that a sync of a different commit cannot account for", async () => {
       const { repo, name } = fixture();
       const orphaned = repo.commit({ "marketplace.json": index("acme", []) }, "first");
       repo.commit({ "marketplace.json": index("acme", [{ kind: "skill", name: "alpha", path: "skills/alpha" }]), "skills/alpha/ave-package.json": skill("alpha") }, "second");
       const context = await homeSetup();
       home = context.home;
       await context.registry.add({ id: "acme", origin: "custom", url: server.url(name), auth: { kind: "none" } });
-      context.writeState("acme", { pinnedCommit: null, enabled: true, ...(interrupted ? { publishing: orphaned } : {}) });
+      context.writeState("acme", { pinnedCommit: null, enabled: true });
       context.orphan("acme", orphaned);
 
       await expect(context.syncer.sync("acme")).rejects.toThrow("Content provenance unavailable");
       expect((await context.registry.readState("acme")).pinnedCommit).toBeNull();
       expect(context.snapshots("acme")).toContain(`${orphaned}.json`);
+    });
+
+    // The syncer names one publication at a time. When the remote moves on before an interrupted publication was pinned, its
+    // snapshot is discarded before the new name replaces it, so it never lingers unnamed beside the new pin.
+    it("recovers an interrupted publication after the remote moves to another commit", async () => {
+      const { repo, name } = fixture();
+      const interrupted = repo.commit({ "marketplace.json": index("acme", []) }, "first");
+      const moved = repo.commit({ "marketplace.json": index("acme", [{ kind: "skill", name: "alpha", path: "skills/alpha" }]), "skills/alpha/ave-package.json": skill("alpha") }, "second");
+      const context = await homeSetup();
+      home = context.home;
+      await context.registry.add({ id: "acme", origin: "custom", url: server.url(name), auth: { kind: "none" } });
+      context.writeState("acme", { pinnedCommit: null, enabled: true, publishing: interrupted });
+      context.orphan("acme", interrupted);
+
+      expect(await context.syncer.sync("acme")).toEqual({ status: "ok", pinnedCommit: moved, changed: true });
+      expect(await context.registry.readState("acme")).toEqual({ pinnedCommit: moved, enabled: true, lastSync: { at: AT, result: "ok" } });
+      expect(context.snapshots("acme")).toEqual([`${moved}.json`]);
+    });
+
+    it("settles an interrupted publication when the remote returns to the pin", async () => {
+      const { repo, name } = fixture();
+      const pinned = repo.commit({ "marketplace.json": index("acme", []) }, "first");
+      const context = await homeSetup();
+      home = context.home;
+      await context.registry.add({ id: "acme", origin: "custom", url: server.url(name), auth: { kind: "none" } });
+      await context.syncer.sync("acme");
+      context.writeState("acme", { pinnedCommit: pinned, enabled: true, publishing: OTHER_COMMIT });
+      context.orphan("acme", OTHER_COMMIT);
+
+      expect(await context.syncer.sync("acme")).toEqual({ status: "ok", pinnedCommit: pinned, changed: false });
+      expect(await context.registry.readState("acme")).toEqual({ pinnedCommit: pinned, enabled: true, lastSync: { at: AT, result: "ok" } });
+      expect(context.snapshots("acme")).toEqual([`${pinned}.json`]);
+    });
+
+    it("drops the publication name when writing its snapshot fails", async () => {
+      const { repo, name } = fixture();
+      const commit = repo.commit({ "marketplace.json": index("acme", []) }, "first");
+      const context = await homeSetup();
+      home = context.home;
+      await context.registry.add({ id: "acme", origin: "custom", url: server.url(name), auth: { kind: "none" } });
+      // Fail the actual snapshot write without a filesystem fault.
+      vi.spyOn(context.syncer as unknown as { publishSnapshot: () => Promise<void> }, "publishSnapshot").mockRejectedValueOnce(new Error("disk full"));
+
+      await expect(context.syncer.sync("acme")).rejects.toThrow("disk full");
+      expect(await context.registry.readState("acme")).not.toHaveProperty("publishing");
+      expect(await context.syncer.sync("acme")).toEqual({ status: "ok", pinnedCommit: commit, changed: true });
     });
   });
 

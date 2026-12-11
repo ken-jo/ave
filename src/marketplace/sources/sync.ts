@@ -179,7 +179,7 @@ export class SourceSyncer {
     const built = await new SnapshotBuilder(new GitTree(repo, remote, commit, signal), subject).build(this.now());
     if (!built.ok) return this.recordFailure(source, built, commit);
     const retained = await this.prepareSnapshotPublication(source.id, commit);
-    await this.publishSnapshot(source.id, built.snapshot);
+    await this.publishNamedSnapshot(source.id, built.snapshot);
     await this.options.registry.updateState(source.id, (current) => {
       const { pendingRewrite: _cleared, previousPin: _replaced, publishing: _published, ...rest } = current;
       return { ...rest, pinnedCommit: commit, ...previousPinRecord(commit, previousPin, retained), lastSync: { at: this.now(), result: "ok" } };
@@ -221,8 +221,9 @@ export class SourceSyncer {
     const revision = built.snapshot.commit;
     const identity = folderIdentityState(tree.root);
     const reusable = revision === pin && (await this.hasReusableSnapshot(source.id, revision, built.snapshot));
+    if (reusable) await this.discardStalePublication(source.id, revision);
     const retained = reusable ? new Set<string>() : await this.prepareSnapshotPublication(source.id, revision);
-    if (!reusable) await this.publishSnapshot(source.id, built.snapshot);
+    if (!reusable) await this.publishNamedSnapshot(source.id, built.snapshot);
     await this.options.registry.updateState(source.id, (current) => {
       const { publishing: _published, ...pinned } = current;
       if (reusable) return { ...pinned, pinnedCommit: revision, folder: identity, lastSync: { at: this.now(), result: "ok" } };
@@ -243,8 +244,51 @@ export class SourceSyncer {
    * snapshot of any other revision is still refused. Recording the pin clears the name.
    */
   private async prepareSnapshotPublication(id: string, revision: string): Promise<ReadonlySet<string>> {
-    await this.options.registry.updateState(id, (current) => current.pinnedCommit === revision ? current : { ...current, publishing: revision });
+    await this.discardStalePublication(id, revision);
+    await this.options.registry.updateState(id, (current) => {
+      const { publishing: _replaced, ...rest } = current;
+      return current.pinnedCommit === revision ? rest : { ...rest, publishing: revision };
+    });
     return await this.options.retainedCommits(id);
+  }
+
+  /**
+   * The state names one publication at a time. Before a name for another revision replaces it (or a sync settles on the
+   * pin), remove the named snapshot while the name still accounts for it, so it never lingers unnamed. Only a snapshot that
+   * is neither the pin nor the previous pin and that no install retains is removed; otherwise the sync fails and the name
+   * stays.
+   */
+  private async discardStalePublication(id: string, revision: string): Promise<void> {
+    const state = await this.options.registry.readState(id);
+    const stale = state.publishing;
+    if (stale === undefined || stale === revision || stale === state.previousPin) return;
+    const path = this.snapshotPath(id, stale);
+    if (!existsSync(path)) return;
+    const unclaimed = async () => {
+      const current = await readSourceState(this.options.root, id);
+      return current.publishing === stale && current.pinnedCommit !== stale && current.previousPin !== stale
+        && !(await this.options.retainedCommits(id)).has(stale);
+    };
+    const proof = await unclaimed() ? await proveRemoval({ kind: "tree", path }, unclaimed) : null;
+    if (!proof) throw new Error(`Source snapshot ${stale} of an interrupted publication is retained`);
+    await removeContent(proof);
+    forgetAveHomeInputSync(path);
+  }
+
+  /** A name with no snapshot behind it accounts for nothing, so a failed write drops it; bytes that did land keep their name. */
+  private async publishNamedSnapshot(id: string, snapshot: SourceSnapshot): Promise<void> {
+    try {
+      await this.publishSnapshot(id, snapshot);
+    } catch (error) {
+      if (!existsSync(this.snapshotPath(id, snapshot.commit))) {
+        await this.options.registry.updateState(id, (current) => {
+          if (current.publishing !== snapshot.commit) return current;
+          const { publishing: _dropped, ...rest } = current;
+          return rest;
+        });
+      }
+      throw error;
+    }
   }
 
   private async pruneAfterPublication(id: string, pin: string, previousPin: string | null): Promise<void> {
@@ -329,8 +373,9 @@ export class SourceSyncer {
 
     if (candidate === pin) {
       if (await this.hasReusableSnapshot(id, pin)) {
+        await this.discardStalePublication(id, pin);
         await this.options.registry.updateState(id, (current) => {
-          const { pendingRewrite: _cleared, ...rest } = current;
+          const { pendingRewrite: _cleared, publishing: _settled, ...rest } = current;
           return { ...rest, lastSync: { at: this.now(), result: "ok" } };
         });
         return { status: "ok", pinnedCommit: pin, changed: false };

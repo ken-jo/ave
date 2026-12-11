@@ -911,7 +911,7 @@ export class SourceRegistry {
 
   /** Repair moves only source-local data aside, preserving a readable pin and switches.
      * Failed moves or pin writes must not lose the readable history boundary. */
-  async resetLocalData(id: string, kept: Pick<SourceState, "pinnedCommit" | "enabled" | "folder" | "previousPin"> | null, retainedCommits?: RetainedCommits): Promise<void> {
+  async resetLocalData(id: string, kept: Pick<SourceState, "pinnedCommit" | "enabled" | "folder" | "previousPin" | "publishing"> | null, retainedCommits?: RetainedCommits): Promise<void> {
     return this.exclusive(async () => {
       await this.sweep(retainedCommits);
       const source = this.get(id);
@@ -939,9 +939,11 @@ export class SourceRegistry {
       const writeKept = async () => {
         if (!kept) return;
         try {
-          // Preserve folder identity so repair cannot hide a moved source; snapshots stay, so does the previous pin that accounts for one.
+          // Preserve folder identity so repair cannot hide a moved source; snapshots stay, so do the previous pin and the
+          // publication name that account for them.
           await this.writeState(id, { pinnedCommit: kept.pinnedCommit, enabled: kept.enabled, ...(kept.folder ? { folder: kept.folder } : {}),
-            ...(kept.previousPin !== undefined ? { previousPin: kept.previousPin } : {}) });
+            ...(kept.previousPin !== undefined ? { previousPin: kept.previousPin } : {}),
+            ...(kept.publishing !== undefined ? { publishing: kept.publishing } : {}) });
         } catch (error) {
           throw damaged("repair-write-failed", error);
         }
