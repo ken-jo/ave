@@ -43,17 +43,34 @@ export function isLegacyPrivateRoot(facts: WindowsDaclFacts): boolean {
 }
 
 /**
- * A root that is private to the user and SYSTEM, protected, whose existing `homes` child lacks SYSTEM's inherited entry:
- * an upgrade that stopped after the root gained SYSTEM. Re-inheriting `homes` finishes it.
+ * A root that is private to the user and SYSTEM, protected, whose existing `homes` child the re-inherit step would rewrite: an
+ * upgrade that stopped after the root gained SYSTEM. Like that step, it takes only an inheriting `homes` owned as the root is,
+ * and calls it stale unless its inherited allow entries are exactly the user's and SYSTEM's; any other `homes` is left.
  */
 export function needsHomesReinherit(facts: WindowsDaclFacts, homes: WindowsDaclFacts | undefined): boolean {
   const dacl = facts.dacl;
   const [user, system] = dacl?.aces ?? [];
   const grant = (ace: typeof user, sid: string): boolean =>
     ace !== undefined && ace.type === 0 && ace.flags === 3 && ace.mask === 0x1f01ff && ace.sid === sid;
+  const child = homes?.dacl;
   return dacl?.protected === true && !dacl.nullDacl && ownedByThisAccount(facts) && dacl.aces.length === 2
-    && grant(user, facts.currentUserSid) && grant(system, "S-1-5-18") && homes?.dacl !== undefined && homes.dacl !== null
-    && !homes.dacl.aces.some(ace => ace.type === 0 && ace.sid === "S-1-5-18" && ace.mask === 0x1f01ff && ace.flags === 0x13);
+    && grant(user, facts.currentUserSid) && grant(system, "S-1-5-18") && child !== undefined && child !== null
+    && !child.protected && !child.nullDacl && ownedByThisAccount({ ...facts, dacl: child })
+    && staleInheritance(child.aces, facts.currentUserSid);
+}
+
+// The re-inherit step's own test: inherited allow entries other than exactly one each of the user's and SYSTEM's full control.
+function staleInheritance(aces: NonNullable<WindowsDaclFacts["dacl"]>["aces"], userSid: string): boolean {
+  let own = false;
+  let system = false;
+  for (const ace of aces) {
+    if ((ace.flags & 0x10) === 0 || ace.type === 1) continue;
+    if (ace.type !== 0 || ace.mask !== 0x1f01ff || ace.flags !== 0x13) return true;
+    if (ace.sid === userSid && !own) own = true;
+    else if (ace.sid === "S-1-5-18" && !system) system = true;
+    else return true;
+  }
+  return !own || !system;
 }
 
 /**

@@ -105,6 +105,21 @@ describe("what makes a directory the runtime root", () => {
     expect(needsHomesReinherit(privateFacts(ROOT, { dacl: withSystem }), homes)).toBe(false);
   });
 
+  it("re-inherits homes only where the re-inherit step would rewrite it, by that step's own stale test", () => {
+    const root = privateFacts(ROOT, { dacl: { ...dacl, aces: [...dacl.aces, { type: 0, flags: 3, mask: FULL_CONTROL, sid: SYSTEM }] } });
+    const inherited = (sid: string, mask = FULL_CONTROL) => ({ type: 0, flags: 0x13, mask, sid });
+    const homes = (aces: NonNullable<WindowsDaclFacts["dacl"]>["aces"], extra: Partial<NonNullable<WindowsDaclFacts["dacl"]>> = {}) =>
+      privateFacts(`${ROOT}\\homes`, { dacl: { ...dacl, protected: false, aces, ...extra } });
+    expect(needsHomesReinherit(root, homes([inherited(ACCOUNT)]))).toBe(true);
+    expect(needsHomesReinherit(root, homes([inherited(ACCOUNT), inherited(SYSTEM), inherited("S-1-5-32-545", 0x1200a9)]))).toBe(true);
+    expect(needsHomesReinherit(root, homes([inherited(ACCOUNT), inherited(SYSTEM)]))).toBe(false);
+    expect(needsHomesReinherit(root, homes([{ type: 1, flags: 0x13, mask: FULL_CONTROL, sid: "S-1-5-21-1-2-3-2002" }, inherited(ACCOUNT), inherited(SYSTEM)]))).toBe(false);
+    // A protected homes, or one another owner holds, is left by the step, so it must not be retried at every start.
+    expect(needsHomesReinherit(root, homes([inherited(ACCOUNT)], { protected: true }))).toBe(false);
+    expect(needsHomesReinherit(root, homes([inherited(ACCOUNT)], { owner: "S-1-5-32-544" }))).toBe(false);
+    expect(needsHomesReinherit(root, homes([inherited(ACCOUNT)], { owner: "S-1-5-21-1-2-3-1002" }))).toBe(false);
+  });
+
   it.each(["en", "ko"] as const)("names the folder and what to do about it when a normal run finds an elevated run's root (%s)", (locale) => {
     const previous = getLocale();
     setLocale(locale);
