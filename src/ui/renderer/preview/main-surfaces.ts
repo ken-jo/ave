@@ -136,7 +136,11 @@ export function useMainSurfaces(): MainSurfacesStore {
     if (surface.kind === "browser" && nextMainBrowserOrdinal <= surface.ordinal) nextMainBrowserOrdinal = surface.ordinal + 1;
     if (surface.kind === "folder" && nextMainFolderOrdinal <= surface.ordinal) nextMainFolderOrdinal = surface.ordinal + 1;
     commit([...surfacesRef.current, surface.kind === "terminal" ? { ...surface, ordinal: terminalOrdinal(surface.tabId, surface.ordinal) } : surface]);
-  }, [commit]);
+    // The store handing this page over lets go of it now; listed here at once, its guest is never in no store.
+    if (surface.kind === "browser") {
+      publishLiveWebTabs(liveSource, new Set(surfacesRef.current.filter((each) => each.kind === "browser").map((each) => each.tabId)));
+    }
+  }, [commit, liveSource]);
 
   const release = useCallback((tabId: string) => {
     const surface = surfacesRef.current.find((each) => each.tabId === tabId);

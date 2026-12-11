@@ -47,11 +47,11 @@ import type { ConversationRowActions, ProjectRowActions } from "./components/sid
 import { WebSurfaceLayer } from "./components/WebSurfaceLayer.js";
 import { PaneChatNavigationProvider, type PaneChatNavigation } from "./context/PaneChatNavigationContext.js";
 import { prunePaneChats, releaseRailChat } from "./hooks/use-side-chat.js";
-import { subscribeMainLayoutChange } from "./preview/main-layout-restore.js";
+import { subscribeMainLayoutChange, terminalCwd } from "./preview/main-layout-restore.js";
 import { SurfacePane, surfacePaneChatGroup } from "./components/MainSurfacePanels.js";
 import type { SideChatOpenRequest, SideChatRuntime } from "./components/SideChatView.js";
 import { SURFACE_KIND_OF_VIEW, VIEW_OF_SURFACE_KIND, isToolMainSurface, useMainSurfaces, type ToolMainSurface } from "./preview/main-surfaces.js";
-import { endConversationPanel, parkedPanelOwner, parkedPanels, removeParkedTab, selectParkedTab, subscribeParkedPanels } from "./preview/conversation-panels.js";
+import { endConversationPanel, parkedPanelOwner, parkedPanels, registerUnownedPanelTabs, removeParkedTab, selectParkedTab, subscribeParkedPanels } from "./preview/conversation-panels.js";
 import { SurfaceMovesContext, activateSideTab, getSideTabsSink, isMovableTabKind, type SurfaceDragPayload, type SurfaceMoves } from "./preview/surface-moves.js";
 import { latestUnreadTerminal, markTerminalRead, useTerminalAttentionWatcher } from "./preview/terminal-attention.js";
 import { forgetActiveSurface, showActiveSurface, subscribeSurfaceClosed, updateActiveSurface, useReportActiveSurface, type ActiveSurface } from "./preview/active-surface.js";
@@ -2091,6 +2091,23 @@ export function App() {
       if (tab) closeParkedPanelTab(tab);
     },
   }), [api, closeParkedPanelTab]);
+
+  // Panel tabs no conversation owns (a pane that closed before showing one) become the user's own top-level surfaces in the
+  // default project, where the sidebar lists them at its root. A terminal keeps its directory, a page its address.
+  useEffect(() => registerUnownedPanelTabs((tabs) => {
+    const projectRoot = defaultProjectFromProjects(workspaceProjectsRef.current)?.projectRoot;
+    if (!projectRoot) {
+      // Nowhere to list them: said so, and closed rather than left running unreachable.
+      console.error(`[panels] closing ${tabs.length} tab(s) no conversation owns: the default project is not open`);
+      statusPushToast({ severity: "error", message: t("app.surfaceProjectUnknown") });
+      for (const tab of tabs) closeParkedPanelTab(tab);
+      return;
+    }
+    for (const tab of tabs) {
+      const url = tab.kind === "browser" ? getWebSurfaces().find((each) => each.tabId === tab.tabId)?.url ?? tab.url : null;
+      mainSurfaces.adopt({ tabId: tab.tabId, kind: tab.kind, ordinal: tab.ordinal, url, cwd: tab.kind === "terminal" ? terminalCwd(tab.tabId) ?? tab.cwd : null, projectRoot });
+    }
+  }), [mainSurfaces, closeParkedPanelTab, statusPushToast, t]);
 
   // After a delete, from the sidebar or from outside: drop its drafts and restart the idle tile that held it.
   const handleDeletedSession = useCallback(async (sessionId: string, result: Awaited<ReturnType<typeof api.chatSessionDelete>>) => {

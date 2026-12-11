@@ -210,7 +210,11 @@ export function useWorkspaceTabs(): WorkspaceTabsStore {
   // (closed, pruned, replaced by other content) lets its guest go.
   const [liveSource] = useState(() => Symbol("workspace-tabs"));
   const liveBrowserKey = state.tabs.filter((tab) => tab.kind === "browser").map((tab) => tab.id).join("\n");
+  // Pages adopted since the last commit. Another source (a parked panel) lets go of them as it hands them over, so this store
+  // lists them at once rather than after its commit: the web-surface layer must never see them in no source.
+  const adoptedPagesRef = useRef(new Set<string>());
   useEffect(() => {
+    adoptedPagesRef.current.clear();
     publishLiveWebTabs(liveSource, new Set(liveBrowserKey ? liveBrowserKey.split("\n") : []));
   }, [liveSource, liveBrowserKey]);
   useEffect(() => () => withdrawLiveWebTabs(liveSource), [liveSource]);
@@ -394,6 +398,11 @@ export function useWorkspaceTabs(): WorkspaceTabsStore {
 
   const adoptTab = useCallback((incoming: AdoptedTab, url: string | null) => {
     releasedTabIdsRef.current.delete(incoming.id);
+    if (incoming.kind === "browser") {
+      adoptedPagesRef.current.add(incoming.id);
+      const held = stateRef.current.tabs.filter((tab) => tab.kind === "browser").map((tab) => tab.id);
+      publishLiveWebTabs(liveSource, new Set([...held, ...adoptedPagesRef.current]));
+    }
     // A tab that keeps its number here must not see a later tab of its kind take it again.
     if (incoming.kind !== "terminal" && nextOrdinalRef.current[incoming.kind] <= incoming.ordinal) nextOrdinalRef.current[incoming.kind] = incoming.ordinal + 1;
     setState((prev) => {
@@ -410,7 +419,7 @@ export function useWorkspaceTabs(): WorkspaceTabsStore {
         browserUrlByTab: url ? { ...prev.browserUrlByTab, [tab.id]: url } : prev.browserUrlByTab,
       };
     });
-  }, []);
+  }, [liveSource]);
 
   return useMemo(
     () => ({

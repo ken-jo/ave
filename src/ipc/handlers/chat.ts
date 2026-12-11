@@ -696,13 +696,24 @@ function keptIds(value: unknown, isId: (id: unknown) => id is string): string[] 
   return [...new Set(ids)];
 }
 
-/** A surface's creator as the renderer names it; anything that is not a pair of session ids names no creator, and the
- * surface is listed as a root. */
+/** A surface's creator as the renderer names it: absent, or a session id with an optional direct parent. Anything else is the
+ * renderer breaking the query's contract, and the query is refused. */
 function surfaceCreator(value: unknown): { creator?: { sessionId: string; directParentSessionId?: string } } {
-  if (!value || typeof value !== "object") return {};
+  if (value === undefined) return {};
+  if (!value || typeof value !== "object") throw new Error("Invalid sidebar query: a surface creator is not an object");
   const { sessionId, directParentSessionId } = value as { sessionId?: unknown; directParentSessionId?: unknown };
-  if (!isValidSessionId(sessionId)) return {};
-  return { creator: { sessionId, ...(isValidSessionId(directParentSessionId) ? { directParentSessionId } : {}) } };
+  if (!isValidSessionId(sessionId)) throw new Error("Invalid sidebar query: a surface creator names no session");
+  if (directParentSessionId !== undefined && !isValidSessionId(directParentSessionId)) {
+    throw new Error("Invalid sidebar query: a surface creator's parent is not a session");
+  }
+  return { creator: { sessionId, ...(directParentSessionId === undefined ? {} : { directParentSessionId }) } };
+}
+
+/** The conversation whose work panel holds a surface: absent, or a session id. Anything else refuses the query. */
+function surfacePanelOwner(value: unknown): { panelOwner?: string } {
+  if (value === undefined) return {};
+  if (!isValidSessionId(value)) throw new Error("Invalid sidebar query: a surface's panel owner is not a session");
+  return { panelOwner: value };
 }
 
 function sessionSidebarQuery(value: unknown): SessionSidebarQuery | undefined {
@@ -734,7 +745,7 @@ function sessionSidebarQuery(value: unknown): SessionSidebarQuery | undefined {
           ? surface.boundSessionIds.slice(0, SESSION_LIST_MAX_LIMIT).filter(isValidSessionId)
           : [],
         ...surfaceCreator(surface.creator),
-        ...(isValidSessionId(surface.panelOwner) ? { panelOwner: surface.panelOwner } : {}),
+        ...surfacePanelOwner(surface.panelOwner),
       }];
     }) : [],
     defaultProjectRoot: normalizeProjectString(query.defaultProjectRoot, MAX_PROJECT_ROOT_CHARS),
@@ -793,19 +804,29 @@ function sidebarSessionRows(
     : projectRoot ?? query.defaultProjectRoot ?? "";
   // A page or terminal a conversation created is listed under it (owner decision 2026-12-11): under the creator, else the
   // creator's parent, else the conversation whose panel holds it, when listed in the same project; never under a chain that runs back through its own pane chat.
-  // An archived conversation is not listed (unless shown), so a surface it created stays a root and stays reachable.
+  // An archived conversation is listed only when shown, or as context for a conversation the list keeps (running, waiting,
+  // selected or kept, with their parents). Otherwise a surface it created stays a root and stays reachable. Listed, it holds
+  // its surfaces as any conversation does, as the renderer's tree nests them under it.
   const archivedBranch = (id: string): boolean => {
     for (let current: string | undefined = id; current !== undefined; current = parentOf.get(current)) {
       if (byId.get(current)?.archivedAt) return true;
     }
     return false;
   };
+  const keptAsContext = new Set<string>();
+  for (const state of activity) if (state.running || state.attention) keptAsContext.add(state.sessionId);
+  if (query.selectedSessionId) keptAsContext.add(query.selectedSessionId);
+  for (const id of query.keptSessionIds ?? []) keptAsContext.add(id);
+  for (const id of [...keptAsContext]) {
+    for (let parent = parentOf.get(id); parent !== undefined && !keptAsContext.has(parent); parent = parentOf.get(parent)) keptAsContext.add(parent);
+  }
+  const listable = (id: string): boolean => query.showArchived || keptAsContext.has(id) || !archivedBranch(id);
   const surfaceParent = new Map<string, string>();
   for (const surface of query.surfaces ?? []) {
     const creator = surface.creator;
     // Then the conversation whose work panel holds it (the panel belongs to the conversation, owner decision 2026-12-11).
     const parent = [creator?.sessionId, creator?.directParentSessionId, surface.panelOwner]
-      .find((id) => id !== undefined && byId.has(id) && (query.showArchived || !archivedBranch(id)));
+      .find((id) => id !== undefined && byId.has(id) && listable(id));
     if (parent !== undefined && projectKey(byId.get(parent)?.projectRoot) === projectKey(surface.projectRoot)) {
       surfaceParent.set(surface.id, parent);
     }

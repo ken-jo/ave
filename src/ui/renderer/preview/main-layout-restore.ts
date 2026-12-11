@@ -1,4 +1,4 @@
-import { parkPanel, resetConversationPanelsForTest } from "./conversation-panels.js";
+import { handUnownedPanelTabs, parkPanel, resetConversationPanelsForTest } from "./conversation-panels.js";
 import { assignPaneSideTabs, isSavedTerminalOrPage, type MainLayoutSnapshot, type SavedMainSurface, type SavedSurface } from "../../../shared/main-layout.js";
 import { projectRootEquals } from "../../../shared/project-identity.js";
 import type { MainSurface } from "./main-surfaces.js";
@@ -89,6 +89,16 @@ export function assignRestoredSideTabs(groupId: string, sessionId: string): void
   if (unresolved[groupId]) return;
   pendingSideTabs.delete(groupId);
   for (const [owner, panelTabs] of Object.entries(panels)) parkPanel(owner, { tabs: panelTabs, activeTabId: null, open: null });
+}
+
+/** The waiting version 2 side tabs of panes that closed before showing a conversation (every pane not in `paneIds`) go to the
+ * window as top-level surfaces, and wait no more. */
+export function handOverClosedPanesSideTabs(paneIds: readonly string[]): void {
+  for (const [groupId, tabs] of [...pendingSideTabs]) {
+    if (paneIds.includes(groupId)) continue;
+    pendingSideTabs.delete(groupId);
+    handUnownedPanelTabs(tabs);
+  }
 }
 
 /** Version 2 side tabs still waiting for their pane's conversation, by pane. */

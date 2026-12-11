@@ -1,4 +1,4 @@
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { buildMainLayoutSnapshot, savedFolderOf, savedSurfaceOf } from "../main-layout-snapshot.js";
 import { parseMainLayout, type MainLayoutSnapshot, type SavedMainSurface } from "../../../../shared/main-layout.js";
 import { restorableLayout, restoredMainSurface } from "../main-layout-restore.js";
@@ -20,9 +20,7 @@ describe("savedSurfaceOf", () => {
 describe("buildMainLayoutSnapshot", () => {
   it("records panes, the surfaces they show, open panels and each conversation's panel — and passes its own rules", () => {
     const tree = splitLeaf(leaf("main"), "main", "right", "group-2");
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    onTestFinished(() => warn.mockRestore());
-    const snapshot = buildMainLayoutSnapshot({
+    const input: Parameters<typeof buildMainLayoutSnapshot>[0] = {
       tree,
       focusedId: "group-2",
       panelOpenIds: ["main", "group-9"],
@@ -30,15 +28,18 @@ describe("buildMainLayoutSnapshot", () => {
       contentById: { main: { view: "home" }, "group-2": { view: "terminal", surface: "terminal:0000000a-3" } },
       surfaceOf: (tabId) => (tabId === "terminal:0000000a-3" ? { ...savedSurfaceOf({ tabId, kind: "terminal", ordinal: 1 }, "/work", null), projectRoot: "/work" } : null),
       panels: () => ({ "session-a": [savedSurfaceOf({ tabId: "browser:0000000a-4", kind: "browser", ordinal: 1 }, null, "https://example.com/")], "session-empty": [] }),
-      // A version 2 pane's tabs still waiting for its conversation are saved as they were; a pane gone from the tree is not.
-      pendingSideTabs: { "group-2": [savedSurfaceOf({ tabId: "terminal:0000000a-6", kind: "terminal", ordinal: 2 }, "/work", null)], "group-7": [savedSurfaceOf({ tabId: "terminal:0000000a-7", kind: "terminal", ordinal: 3 }, null, null)] },
+      // A pane's tabs still waiting for its first conversation are saved as they were.
+      pendingSideTabs: { "group-2": [savedSurfaceOf({ tabId: "terminal:0000000a-6", kind: "terminal", ordinal: 2 }, "/work", null)] },
       openSurfaceIds: ["terminal:0000000a-3"],
-    });
+    };
+    const snapshot = buildMainLayoutSnapshot(input);
     expect(snapshot.surfaces).toEqual({ "group-2": { kind: "terminal", tabId: "terminal:0000000a-3", ordinal: 1, cwd: "/work", url: null, projectRoot: "/work" } });
     expect(snapshot.version).toBe(3);
     expect(snapshot.panels).toEqual({ "session-a": [{ kind: "browser", tabId: "browser:0000000a-4", ordinal: 1, cwd: null, url: "https://example.com/" }] });
     expect(snapshot.sideTabs).toEqual({ "group-2": [{ kind: "terminal", tabId: "terminal:0000000a-6", ordinal: 2, cwd: "/work", url: null }] });
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining("pane group-7"));
+    // A closed pane's waiting tabs were handed to the window before any save: one still waiting would be lost, and is refused.
+    expect(() => buildMainLayoutSnapshot({ ...input, pendingSideTabs: { ...input.pendingSideTabs, "group-7": [savedSurfaceOf({ tabId: "terminal:0000000a-7", kind: "terminal", ordinal: 3 }, null, null)] } }))
+      .toThrow("main-layout-side-tabs-orphaned: pane group-7");
     // A panel id the tree no longer has is not carried.
     expect(snapshot.panelOpenIds).toEqual(["main"]);
     expect(snapshot.thumbnailOpenIds).toEqual(["group-2"]);

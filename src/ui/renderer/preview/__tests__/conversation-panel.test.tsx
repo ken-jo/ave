@@ -8,10 +8,12 @@ import type { SavedSurface } from "../../../../shared/main-layout.js";
 import { isMovableTabKind } from "../surface-moves.js";
 import { useWorkspaceTabs, type WorkspaceTabsStore } from "../workspace-tabs.js";
 import { useConversationPanel } from "../use-conversation-panel.js";
-import { endConversationPanel, parkedPanelOwner, parkedPanels, removeParkedTab, resetConversationPanelsForTest, selectParkedTab } from "../conversation-panels.js";
-import { pendingRestoredSideTabs, resetMainLayoutRestoreForTest, stageRestoredLayout } from "../main-layout-restore.js";
+import { endConversationPanel, parkPanel, parkedPanelOwner, parkedPanels, registerUnownedPanelTabs, removeParkedTab, resetConversationPanelsForTest, selectParkedTab, takeParkedPanel } from "../conversation-panels.js";
+import { handOverClosedPanesSideTabs, pendingRestoredSideTabs, resetMainLayoutRestoreForTest, stageRestoredLayout } from "../main-layout-restore.js";
 import { getWebSurfaces, setWebSurfaceUrl } from "../web-surfaces.js";
 import * as activeSurface from "../active-surface.js";
+import { registerSideTabsSink, type SideTabsSink } from "../surface-moves.js";
+import { panelTabsOf } from "../../hooks/use-main-layout.js";
 
 vi.mock("../active-surface.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../active-surface.js")>();
@@ -194,6 +196,67 @@ describe("a conversation's work panel", () => {
     expect(removeParkedTab(terminal)?.tabId).toBe(terminal);
     expect(parkedPanels().has("conv-b")).toBe(false);
   });
+
+  it("drops a closed parked tab's record too, so taking the panel back cannot bring it back", () => {
+    const pane = renderHook(({ sessionId }) => usePane(sessionId, "main"), { initialProps: { sessionId: "conv-b" } });
+    const { terminal, page } = openPanelWithTerminalAndPage(pane.result);
+    pane.rerender({ sessionId: "conv-a" });
+    removeParkedTab(page);
+    expect(parkedPanels().get("conv-b")?.records?.map((record) => record.id)).toEqual([terminal]);
+  });
+
+  it("forgets a deleted conversation once no pane shows it: a later panel for that id is parked, not closed", () => {
+    const close = vi.fn();
+    const pane = renderHook(({ sessionId }) => usePane(sessionId, "main"), { initialProps: { sessionId: "conv-b" } });
+    act(() => { pane.result.current.store.addTab("terminal"); });
+    endConversationPanel("conv-b", close);
+    pane.rerender({ sessionId: "conv-a" });
+    expect(close).toHaveBeenCalledTimes(1);
+    const restored: SavedSurface = { kind: "terminal", tabId: "terminal:0000000a-31", ordinal: 1, cwd: null, url: null };
+    parkPanel("conv-b", { tabs: [restored], activeTabId: null, open: null });
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(takeParkedPanel("conv-b")?.tabs).toEqual([restored]);
+    // Deleted while no pane shows it, nothing is remembered either.
+    endConversationPanel("conv-z", close);
+    parkPanel("conv-z", { tabs: [restored], activeTabId: null, open: null });
+    expect(parkedPanels().has("conv-z")).toBe(true);
+  });
+
+  it("gives tabs opened while the pane shows no conversation to the next one it shows, not to the one before", () => {
+    const close = vi.fn();
+    const pane = renderHook(({ sessionId }) => usePane(sessionId, "main"), { initialProps: { sessionId: "conv-b" } });
+    const { terminal, page } = openPanelWithTerminalAndPage(pane.result);
+    // B → no conversation: B's panel leaves with B at once.
+    pane.rerender({ sessionId: "" });
+    expect(parkedPanels().get("conv-b")?.tabs.map((tab) => tab.tabId)).toEqual([terminal, page]);
+    expect(pane.result.current.owner()).toBeNull();
+    act(() => { pane.result.current.store.addTab("terminal"); });
+    const gap = only(ids(pane.result)[0]);
+    pane.rerender({ sessionId: "conv-c" });
+    expect(ids(pane.result)).toEqual([gap]);
+    expect(parkedPanels().get("conv-b")?.tabs.map((tab) => tab.tabId)).toEqual([terminal, page]);
+    // Deleting B closes B's tabs only.
+    endConversationPanel("conv-b", close);
+    expect(close.mock.calls.map(([tab]) => (tab as SavedSurface).tabId)).toEqual([terminal, page]);
+    expect(ids(pane.result)).toEqual([gap]);
+  });
+
+  it("hands the tabs of a pane that closes showing no conversation to the window as top-level surfaces", () => {
+    const taken: string[] = [];
+    registerUnownedPanelTabs((tabs) => { taken.push(...tabs.map((tab) => tab.tabId)); });
+    const pane = renderHook(() => usePane("", "group-2"));
+    act(() => { pane.result.current.store.addTab("terminal"); });
+    const held = only(ids(pane.result)[0]);
+    pane.unmount();
+    expect(taken).toEqual([held]);
+    expect(parkedPanels().size).toBe(0);
+  });
+
+  it("refuses to lose such tabs when no window takes them", () => {
+    const pane = renderHook(() => usePane("", "group-2"));
+    act(() => { pane.result.current.store.addTab("terminal"); });
+    expect(() => pane.unmount()).toThrow("conversation-panel-unowned-tabs");
+  });
 });
 
 describe("restoring work panels", () => {
@@ -223,5 +286,45 @@ describe("restoring work panels", () => {
     // Once given to A, the tabs are A's: they leave the main pane with A.
     main.rerender({ sessionId: "conv-d" });
     expect(parkedPanels().get("conv-a")?.tabs.map((tab) => tab.tabId)).toEqual([terminal.tabId]);
+  });
+
+  it("gives a version 2 pane's waiting side tabs to the window when that pane closes before showing a conversation", () => {
+    const taken: SavedSurface[] = [];
+    registerUnownedPanelTabs((tabs) => { taken.push(...tabs); });
+    stageRestoredLayout({ panels: {}, sideTabs: { main: [terminal], "group-3": [page] }, terminals: [terminal] });
+    // group-3 is still a pane: its tabs keep waiting.
+    handOverClosedPanesSideTabs(["main", "group-3"]);
+    expect(taken).toEqual([]);
+    // group-3 closed: its tabs become top-level surfaces, with their address, and wait no more.
+    handOverClosedPanesSideTabs(["main"]);
+    expect(taken).toEqual([page]);
+    expect(pendingRestoredSideTabs()).toEqual({ main: [terminal] });
+    handOverClosedPanesSideTabs(["main"]);
+    expect(taken).toEqual([page]);
+  });
+});
+
+describe("saving work panels", () => {
+  const tab = (n: number): SavedSurface => ({ kind: "terminal", tabId: `terminal:0000000a-${40 + n}`, ordinal: n, cwd: null, url: null });
+  const sink = (owner: string | null, tabs: SavedSurface[]): SideTabsSink => ({
+    owner: () => owner, snapshot: () => tabs, adopt: () => {}, release: () => undefined, open: () => {}, activate: () => false,
+  });
+
+  it("appends the panels of two panes showing one conversation, and keeps a pane's tabs while it shows none", () => {
+    const offs = [
+      registerSideTabsSink("main", sink("conv-a", [tab(1)])),
+      registerSideTabsSink("group-2", sink("conv-a", [tab(2)])),
+      registerSideTabsSink("group-3", sink(null, [tab(3)])),
+    ];
+    try {
+      stageRestoredLayout({ panels: {}, sideTabs: { "group-3": [tab(4)] }, terminals: [] });
+      parkPanel("conv-a", { tabs: [tab(5)], activeTabId: null, open: null });
+      const { panels, waiting } = panelTabsOf(["main", "group-2", "group-3"]);
+      expect(panels).toEqual({ "conv-a": [tab(1), tab(2), tab(5)] });
+      // The pane showing no conversation keeps its tabs waiting for its first one, after any restored tabs still waiting.
+      expect(waiting).toEqual({ "group-3": [tab(4), tab(3)] });
+    } finally {
+      for (const off of offs) off();
+    }
   });
 });

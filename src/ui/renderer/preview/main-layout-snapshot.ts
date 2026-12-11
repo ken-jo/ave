@@ -49,7 +49,8 @@ export function buildMainLayoutSnapshot(input: {
   surfaceOf: (tabId: string) => SavedMainSurface | null;
   /** Each conversation's work-panel terminals and pages, by session id: the panel a pane shows and the parked ones. */
   panels: () => Record<string, SavedSurface[]>;
-  /** Version 2 side tabs still waiting for their pane's conversation (`assignPaneSideTabs`), by pane. */
+  /** Side tabs still waiting for their pane's first conversation, by pane: restored version 2 tabs (`assignPaneSideTabs`) and
+   * tabs a pane holds while it shows none. */
   pendingSideTabs?: Readonly<Record<string, SavedSurface[]>>;
   /** Every first-class surface's tab id in sidebar order, including those no pane shows. */
   openSurfaceIds: readonly string[];
@@ -62,12 +63,13 @@ export function buildMainLayoutSnapshot(input: {
     if (surface) surfaces[paneId] = surface;
   }
   const panels = Object.fromEntries(Object.entries(input.panels()).filter(([, tabs]) => tabs.length > 0));
-  // A pane that closed before showing a conversation has nobody to give its waiting tabs to: they are not saved, and said so.
+  // A pane that closed before showing a conversation has handed its waiting tabs to the window as top-level surfaces
+  // (`use-main-layout.ts`) before any save; one still waiting here would be lost, which is a defect.
   const sideTabs: Record<string, SavedSurface[]> = {};
   for (const [paneId, tabs] of Object.entries(input.pendingSideTabs ?? {})) {
     if (tabs.length === 0) continue;
-    if (panes.includes(paneId)) sideTabs[paneId] = [...tabs];
-    else console.warn(`[main-layout] not saving ${tabs.length} version 2 side tab(s) of pane ${paneId}: it closed before showing a conversation`);
+    if (!panes.includes(paneId)) throw new Error(`main-layout-side-tabs-orphaned: pane ${paneId} closed with ${tabs.length} side tab(s) nobody took`);
+    sideTabs[paneId] = [...tabs];
   }
   return {
     version: MAIN_LAYOUT_VERSION,

@@ -20,6 +20,7 @@ import {
   subscribeMainLayoutChange,
   assignRestoredSideTabs,
   pendingRestoredSideTabs,
+  handOverClosedPanesSideTabs,
   terminalCwd,
 } from "../preview/main-layout-restore.js";
 import { buildMainLayoutSnapshot, savedFolderOf, savedSurfaceOf } from "../preview/main-layout-snapshot.js";
@@ -77,6 +78,23 @@ function applyLayout(layout: RestorableLayout, chatGroups: ChatGroupsForLayout, 
     const owner = getSideTabsSink(paneId)?.owner();
     if (owner) assignRestoredSideTabs(paneId, owner);
   }
+}
+
+/** Each conversation's panel tabs (the panes showing one, appended when two show the same, and the parked panels), and the
+ * tabs still waiting for a pane's first conversation: restored version 2 tabs and those a pane holds while it shows none. */
+export function panelTabsOf(paneIds: readonly string[]): { panels: Record<string, SavedSurface[]>; waiting: Record<string, SavedSurface[]> } {
+  const panels: Record<string, SavedSurface[]> = {};
+  const waiting: Record<string, SavedSurface[]> = { ...pendingRestoredSideTabs() };
+  for (const paneId of paneIds) {
+    const sink = getSideTabsSink(paneId);
+    const owner = sink?.owner();
+    const tabs = sink?.snapshot() ?? [];
+    if (tabs.length === 0) continue;
+    if (owner) panels[owner] = [...(panels[owner] ?? []), ...tabs];
+    else waiting[paneId] = [...(waiting[paneId] ?? []), ...tabs];
+  }
+  for (const [owner, panel] of parkedPanels()) panels[owner] = [...(panels[owner] ?? []), ...panel.tabs];
+  return { panels, waiting };
 }
 
 /** Validate before restore/save and wait for restoration before writing defaults; invalid snapshots are reported without
@@ -141,6 +159,7 @@ export function useMainLayout(api: AveApi, chatGroups: ChatGroupsForLayout, main
     const current = (): MainLayoutSnapshot => {
       const groups = chatGroupsRef.current;
       const surfaces = mainSurfacesRef.current;
+      const panelsAndWaiting = panelTabsOf(leafIds(groups.tree));
       const snapshot = buildMainLayoutSnapshot({
         tree: groups.tree,
         focusedId: groups.focusedId,
@@ -159,18 +178,8 @@ export function useMainLayout(api: AveApi, chatGroups: ChatGroupsForLayout, main
           const usedAt = knownSurfaceUsedAt(tabId);
           return { ...saved, projectRoot: surface.projectRoot, ...(usedAt !== undefined && usedAt >= 0 ? { usedAt } : {}) };
         },
-        panels: () => {
-          const panels: Record<string, SavedSurface[]> = {};
-          for (const paneId of leafIds(groups.tree)) {
-            const sink = getSideTabsSink(paneId);
-            const owner = sink?.owner();
-            const tabs = sink?.snapshot() ?? [];
-            if (owner && tabs.length > 0) panels[owner] = tabs;
-          }
-          for (const [owner, panel] of parkedPanels()) panels[owner] = [...(panels[owner] ?? []), ...panel.tabs];
-          return panels;
-        },
-        pendingSideTabs: pendingRestoredSideTabs(),
+        panels: () => panelsAndWaiting.panels,
+        pendingSideTabs: panelsAndWaiting.waiting,
         openSurfaceIds: surfaces.surfaces.map((surface) => surface.tabId),
       });
       return snapshot;
@@ -216,6 +225,12 @@ export function useMainLayout(api: AveApi, chatGroups: ChatGroupsForLayout, main
       offPanels();
     };
   }, [settled, api]);
+
+  // A pane that closed before showing a conversation gives its waiting restored tabs to the window as top-level surfaces.
+  useEffect(() => {
+    if (!settled) return;
+    handOverClosedPanesSideTabs(leafIds(chatGroups.tree));
+  }, [settled, chatGroups.tree]);
 
   // The window's own layout state changing is a change to save.
   useEffect(() => {

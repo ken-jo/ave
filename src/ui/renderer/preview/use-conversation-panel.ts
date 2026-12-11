@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef } from "react";
 import type { SavedSurface } from "../../../shared/main-layout.js";
-import { parkPanel, subscribeParkedPanels, takeParkedPanel } from "./conversation-panels.js";
+import { handUnownedPanelTabs, holdConversation, parkPanel, subscribeParkedPanels, takeParkedPanel } from "./conversation-panels.js";
 import { assignRestoredSideTabs } from "./main-layout-restore.js";
 import type { AdoptedTab, WorkspaceTabsStore } from "./workspace-tabs.js";
 
@@ -47,12 +47,11 @@ export function useConversationPanel(args: {
   }, []);
 
   const { sessionId, chatGroupId } = args;
-  useEffect(() => {
-    if (sessionId.length === 0) return;
-    const previous = heldRef.current;
+  const letGoRef = useRef<(() => void) | null>(null);
+  const switchPanel = useCallback((previous: string | null, next: string | null) => {
     // Held before parking: parking notifies every pane, this one included, and it must not take B's panel back.
-    heldRef.current = sessionId;
-    if (previous !== null && previous !== sessionId) {
+    heldRef.current = next;
+    if (previous !== null) {
       const { store, contents, panelOpen, setPanelOpen } = latest.current;
       const { tabs, records, activeTabId, otherTabCount } = contents();
       for (const tab of tabs) store.releaseTab(tab.tabId);
@@ -61,20 +60,34 @@ export function useConversationPanel(args: {
       if (tabs.length > 0 && otherTabCount === 0) setPanelOpen(false);
       parkPanel(previous, { tabs, records, activeTabId, open: panelOpen });
     }
-    if (chatGroupId !== undefined) assignRestoredSideTabs(chatGroupId, sessionId);
+    // Let go of B only after parking: a deleted B's panel is closed by that park.
+    letGoRef.current?.();
+    letGoRef.current = next === null ? null : holdConversation(next);
+  }, []);
+
+  useEffect(() => {
+    const previous = heldRef.current;
+    const next = sessionId.length === 0 ? null : sessionId;
+    if (previous !== next) switchPanel(previous, next);
+    // Showing no conversation (between B and C), the pane holds what is opened meanwhile for the next conversation it shows.
+    if (next === null) return;
+    if (chatGroupId !== undefined) assignRestoredSideTabs(chatGroupId, next);
     takeOwnPanel();
-  }, [sessionId, chatGroupId, takeOwnPanel]);
+  }, [sessionId, chatGroupId, takeOwnPanel, switchPanel]);
 
   // A panel parked for this conversation later (a restore, or the pane that showed it before letting go) comes here.
   useEffect(() => subscribeParkedPanels(takeOwnPanel), [takeOwnPanel]);
 
-  // A pane that closes parks its conversation's panel rather than losing it.
+  // A pane that closes parks its conversation's panel rather than losing it. Tabs it held while showing no conversation go to
+  // the window as top-level surfaces.
   useEffect(() => () => {
     const owner = heldRef.current;
-    if (owner === null) return;
     const { contents, panelOpen } = latest.current;
     const { tabs, records, activeTabId } = contents();
-    parkPanel(owner, { tabs, records, activeTabId, open: panelOpen });
+    if (owner === null) handUnownedPanelTabs(tabs);
+    else parkPanel(owner, { tabs, records, activeTabId, open: panelOpen });
+    letGoRef.current?.();
+    letGoRef.current = null;
   }, []);
 
   return useCallback(() => heldRef.current, []);

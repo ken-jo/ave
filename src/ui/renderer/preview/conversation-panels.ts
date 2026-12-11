@@ -22,8 +22,13 @@ export interface ParkedPanel {
 }
 
 const parked = new Map<string, ParkedPanel>();
-/** Deleted conversations, with how to close a tab of theirs: a panel parked for one afterwards is closed, not kept. */
+/** Deleted conversations a pane still shows, with how to close a tab of theirs: the panel that pane parks for one when it lets
+ * go is closed, not kept. An entry lasts until the last pane showing the conversation lets go of it. */
 const ended = new Map<string, (tab: SavedSurface) => void>();
+/** How many panes show each conversation now (`holdConversation`). */
+const holders = new Map<string, number>();
+/** Where tabs no conversation owns go: the window's own top-level surfaces (`registerUnownedPanelTabs`). */
+let unownedTabs: ((tabs: readonly SavedSurface[]) => void) | null = null;
 const listeners = new Set<() => void>();
 const liveSource = Symbol("conversation-panels");
 
@@ -93,16 +98,58 @@ export function removeParkedTab(tabId: string): SavedSurface | undefined {
   if (owner === undefined || !panel) return undefined;
   const tab = panel.tabs.find((each) => each.tabId === tabId);
   const tabs = panel.tabs.filter((each) => each.tabId !== tabId);
+  const records = panel.records?.filter((each) => each.id !== tabId);
   if (tabs.length === 0) parked.delete(owner);
-  else parked.set(owner, { ...panel, tabs, activeTabId: panel.activeTabId === tabId ? null : panel.activeTabId });
+  else {
+    parked.set(owner, {
+      tabs,
+      ...(records && records.length > 0 ? { records } : {}),
+      activeTabId: panel.activeTabId === tabId ? null : panel.activeTabId,
+      open: panel.open,
+    });
+  }
   changed();
   return tab;
 }
 
-/** A deleted conversation's panel closes with it: its parked tabs now, and any a pane parks for it later. An archived
- * conversation keeps its panel parked (it can be shown again). */
+/** A pane shows `sessionId` from now until the returned function runs. A deleted conversation's panel is closed when the
+ * last pane showing it lets go (`endConversationPanel`). */
+export function holdConversation(sessionId: string): () => void {
+  holders.set(sessionId, (holders.get(sessionId) ?? 0) + 1);
+  let held = true;
+  return () => {
+    if (!held) return;
+    held = false;
+    const count = (holders.get(sessionId) ?? 0) - 1;
+    if (count > 0) holders.set(sessionId, count);
+    else {
+      holders.delete(sessionId);
+      ended.delete(sessionId);
+    }
+  };
+}
+
+/** The window takes tabs no conversation owns (a pane that closed before showing one, or held tabs opened while it showed
+ * none) as its own top-level surfaces. */
+export function registerUnownedPanelTabs(take: (tabs: readonly SavedSurface[]) => void): () => void {
+  unownedTabs = take;
+  return () => {
+    if (unownedTabs === take) unownedTabs = null;
+  };
+}
+
+/** Give `tabs`, which no conversation owns, to the window as top-level surfaces. They are never dropped: with no window to take
+ * them, this fails. */
+export function handUnownedPanelTabs(tabs: readonly SavedSurface[]): void {
+  if (tabs.length === 0) return;
+  if (!unownedTabs) throw new Error(`conversation-panel-unowned-tabs: no window takes ${tabs.length} tab(s) that no conversation owns`);
+  unownedTabs(tabs);
+}
+
+/** A deleted conversation's panel closes with it: its parked tabs now, and the panel a pane still showing it parks when it lets
+ * go. An archived conversation keeps its panel parked (it can be shown again). */
 export function endConversationPanel(sessionId: string, close: (tab: SavedSurface) => void): void {
-  ended.set(sessionId, close);
+  if (holders.has(sessionId)) ended.set(sessionId, close);
   const panel = parked.get(sessionId);
   if (!panel) return;
   parked.delete(sessionId);
@@ -121,5 +168,7 @@ export function subscribeParkedPanels(listener: () => void): () => void {
 export function resetConversationPanelsForTest(): void {
   parked.clear();
   ended.clear();
+  holders.clear();
+  unownedTabs = null;
   publishLiveWebTabs(liveSource, new Set());
 }
