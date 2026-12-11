@@ -227,7 +227,7 @@ it("preserves explicit cmdlet aliases beside exact native executable names", () 
   expect(canonicalPowerShellName("xcopy.exe")).toBe("xcopy");
 });
 
-it.each(["strict", "default", "auto", "allow"] as const)("retains the protected destination of a mixed-binding copy alias in %s mode", mode => {
+it.each(["strict", "auto", "allow"] as const)("retains the protected destination of a mixed-binding copy alias in %s mode", mode => {
   const manager = new PermissionManager(join(root, "permissions.json"));
   manager.setMode(mode);
   const command = "copy .git/config -LiteralPath notes.txt";

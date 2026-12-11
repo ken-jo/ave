@@ -29,7 +29,7 @@ function installApi(boot: unknown, sandboxOn = true, shell: unknown = undefined)
     permission: {
       egressGrantsList: vi.fn(async () => ({ ok: true as const, grants: [] })),
       egressGrantRevoke: vi.fn(async () => ({ ok: true as const })),
-      getMode: vi.fn(async () => ({ mode: "default" })),
+      getMode: vi.fn(async () => ({ mode: "strict" })),
       setMode: vi.fn(async (mode: string) => ({ ok: true, mode })),
       // Security switches are written by the main process from a verified user action, never through the generic settings patch.
       updateSecuritySettings: vi.fn(async () => ({ ok: true as const })),

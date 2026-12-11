@@ -45,13 +45,17 @@ const FAILED_TURN_STOP_REASONS: ReadonlySet<TurnStopReason> = new Set<TurnStopRe
 type ExecOutputFormat = "stream-json" | "json";
 
 // The `--exec` request: one conversation turn on a machine-readable stream.
+/** `--exec-approve`: keep the configured mode (`default`) or apply Allow (`allow`). */
+type ExecApproveChoice = "default" | Extract<ExecutionMode, "allow">;
+
 interface ExecTurnRequest {
   // Inline prompt, or `null` when the prompt is the whole of stdin.
   readonly prompt: string | null;
   readonly cwd: string;
-  // The permission mode the run asked for. `"default"` leaves the host's own configured policy alone; only `"allow"` is applied, and it still runs every
+  // The permission choice the run asked for. `"default"` is not a permission mode: it leaves the host's own configured mode alone (it never
+  // named the retired Allow writes mode). Only `"allow"` is applied, and it still runs every
   // Layer 0 check (sensitive paths, allowed directories) that the interactive app runs.
-  readonly approveMode: Extract<ExecutionMode, "default" | "allow">;
+  readonly approveMode: ExecApproveChoice;
   readonly output: ExecOutputFormat;
   readonly maxRounds?: number;
   // Retain this session after a successful turn until the caller releases it.
@@ -143,7 +147,7 @@ export function parseExecFlags(
   let execRequested = false;
   let prompt: string | null = null;
   let cwdArgument: string | null = null;
-  let approveMode: Extract<ExecutionMode, "default" | "allow"> = "default";
+  let approveMode: ExecApproveChoice = "default";
   let output: ExecOutputFormat = "stream-json";
   let maxRounds: number | undefined;
   let keepAlive = false;

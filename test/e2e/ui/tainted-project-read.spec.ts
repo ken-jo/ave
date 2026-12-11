@@ -43,7 +43,7 @@ test("an explain-the-repo turn reads inside the project without cards and asks o
     const page = ctx.page;
     await page.evaluate(async () => {
       await window.aveApi.setApiKey("openai-compatible", "sk-e2e-loopback-tainted-read");
-      const mode = await window.ave.permission.setMode("default");
+      const mode = await window.ave.permission.setMode("strict");
       if (!mode.ok) throw new Error("Could not select the default mode");
     });
     const composer = page.locator('[data-composer-surface="main"] [data-testid="composer-textarea"]');

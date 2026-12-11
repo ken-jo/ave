@@ -164,7 +164,7 @@ it.each([
   ["only the floor behind it changed, eligibility fixed", behind("Protected."), { ...behind("Protected elsewhere.") }],
 ])("refuses a forced card's authority when %s", (_label, opened, change) => {
   const epochs = { getPolicyEpoch: () => "1:0:0", getPolicyContextEpoch: () => "1" } as unknown as PermissionManager;
-  const request = { tool: { name: "terminal_run", source: "builtin" as const, kind: "shell" as const }, mode: "default" as const, headless: false,
+  const request = { tool: { name: "terminal_run", source: "builtin" as const, kind: "shell" as const }, mode: "strict" as const, headless: false,
     floor: { code: "sandbox-unavailable" as const, reason: "No sandbox." } };
   let now: ReturnType<PermissionManager["checkDetailed"]> = { decision: "ask", reason: "No sandbox.", provenance: RULE_PROVENANCE, reasonCode: "sandbox-unavailable", forceModal: true,
     pipelineRequest: { ...request, ...opened } };

@@ -67,7 +67,7 @@ Existing rule files are retained unchanged. Rules previously keyed to home or an
 | Tool category | Read, write, shell, network, browser, meta, or other declared categories. |
 | Trust origin | User keyboard, LLM tool argument, plugin UI, local API, routine, or headless task. |
 | Project context | Normalized project root/name used for scope and audit. |
-| Policy mode | Stored `strict`, `default`, `auto` or `allow`, displayed as Default, Allow writes, auto and Allow. |
+| Policy mode | Stored `strict`, `auto` or `allow`, displayed as Default, auto and Allow. A stored legacy `default` (Allow writes) reads as `strict`. |
 | Execution surface | Foreground chat, background routine, inline plugin/MCP surface, or local API. |
 
 ## Decision Order
@@ -603,7 +603,7 @@ text remains literal argument data.
 A protected executable alone does not establish Windows startup proof. The
 sandboxed MXC tool launch pins System32 Windows PowerShell startup with
 `-NoProfile` and `-NonInteractive`; static in-project writes use the tree's
-sandbox-auto lane in Allow writes. Host, sandbox-off, partial sandbox and unknown
+sandbox-auto lane in Default chat turns and in auto. Host, sandbox-off, partial sandbox and unknown
 launch paths remain unproven, as do modern Windows installations. The legacy
 console's user-registry session-configuration gap is accepted by owner decision
 (2026-11-06), treating its `-NoProfile` launch as equivalent to the reference
@@ -2611,11 +2611,10 @@ The [structured transfer contract](architecture.md#structured-file-transfers) de
 | Stored ID | Display name | Behavior |
 | --- | --- | --- |
 | `strict` | Default / 기본 | New-install default. In a chat turn the user sent, ordinary reads, eligible checkpoint-backed project writes and safe confined shells pass, as in Codex workspace-write (owner decision 2026-12-11). Headless runs keep proven read-only shells and saved project grants only. Secret reads, network, outside writes, host shells and non-read-only MCP tools ask. |
-| `default` | Allow writes / 쓰기 허용 | Allows eligible checkpoint-backed project writes and safe confined shells. Other requests use approval. |
-| `auto` | auto | Allow writes behavior plus automatic review for ordinary requests that would ask. LOW/MEDIUM allow; HIGH, error, abort or breaker fallback use a normal card. |
+| `auto` | auto | Default behavior, also for headless runs, plus automatic review for ordinary requests that would ask. LOW/MEDIUM allow; HIGH, error, abort or breaker fallback use a normal card. |
 | `allow` | Allow / 허용 | Allows ordinary requests; admission denies, explicit deny rules and forced one-shot floors remain authoritative. Safe mutating confined shells retain the sandbox-auto outcome. |
 
-Stored IDs are stable. Existing users with persisted `default` keep Allow writes behavior; no existing mode is reset to the new-install default. The complete matrix and precedence live in the [decision tree](permission-decision-tree.md#mode-behaviour-matrix-owner-clarification-2026-10-30). A verified local read may pass on an attended ordinary host route before mode. The usual mode applies when native proof is unavailable.
+Owner decision 2026-12-11 ("3개로 합치기") merged Allow writes (stored `default`) into Default. The permissions file reader turns a stored `default` into `strict`, and boot writes `strict` back once; a pending mode-change journal migrates the same way. Any other unknown stored mode is refused as a corrupt policy file. `/permission mode`, the settings channel and the app-control `permission.set-mode` command refuse `default` as an unknown mode. Former Allow writes users lose unattended contained writes: without a person, Default contains only proven read-only shells and writes only under a saved project grant, and routine turns ask for in-folder work. The complete matrix and precedence live in the [decision tree](permission-decision-tree.md#mode-behaviour-matrix-owner-clarification-2026-10-30). A verified local read may pass on an attended ordinary host route before mode. The usual mode applies when native proof is unavailable.
 
 ### Project file writes
 

@@ -16,7 +16,7 @@ beforeEach(() => {
 });
 afterEach(() => cleanupTmpDir(directory));
 
-it.each(["strict", "default", "auto", "allow"] as const)("uses identical rules, remembered grants and mode in %s", mode => {
+it.each(["strict", "auto", "allow"] as const)("uses identical rules, remembered grants and mode in %s", mode => {
   manager.setMode(mode);
   const local = manager.checkDetailed("network_probe", "builtin", "network", null, { sessionId: "session" });
   const remote = manager.checkDetailed("network_probe", "builtin", "network", null, { sessionId: "session", remoteControllerAuthority: authority });

@@ -77,7 +77,7 @@ function probe(category: "read" | "write" = "read") {
 const options = () => ({ sessionId: "policy-admission-session", executionCwd: project, permissionContext: userPermissionContext() });
 
 describe("production permission configuration admission", () => {
-  it.each(["strict", "default", "auto", "allow"] as const)("denies actual reads, network rules and remembered grants before review in %s", async mode => {
+  it.each(["strict", "auto", "allow"] as const)("denies actual reads, network rules and remembered grants before review in %s", async mode => {
     const manager = await createPermissionManager();
     manager.setMode(mode);
     manager.setRules([{ pattern: "policy_probe", action: "allow" }, { pattern: "Network(example.test:443)", action: "allow" }]);
@@ -127,7 +127,7 @@ describe("production permission configuration admission", () => {
 
   it("denies corruption after authentic human approval and tool start before the handler", async () => {
     const manager = await createPermissionManager();
-    manager.setMode("default");
+    manager.setMode("strict");
     const current = probe("write");
     const issuedCards: ApprovalRequest[] = [];
     const contents = { isDestroyed: () => false, send: (channel: string, card: ApprovalRequest) => {
@@ -190,7 +190,7 @@ it.runIf(process.platform === "win32")("refuses an unprotected, inherited-ACL co
 });
 
 describe("unreadable mode change record", () => {
-  it.each(["strict", "default", "auto", "allow"] as const)("denies admission in %s even when the reviewer mode is also invalid", async (mode) => {
+  it.each(["strict", "auto", "allow"] as const)("denies admission in %s even when the reviewer mode is also invalid", async (mode) => {
     const manager = await createPermissionManager();
     manager.setMode(mode);
     manager.setRules([{ pattern: "policy_probe", action: "allow" }]);

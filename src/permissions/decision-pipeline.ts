@@ -1,4 +1,5 @@
 import type { ToolCategory, ToolSource } from "../tools/types.js";
+import type { ExecutionMode } from "../shared/permission-mode.js";
 import type { UserOwnedSurface, UserOwnedSurfaceChoice } from "../shared/permissions-events.js";
 import type { ToolEffectEvidence } from "./tool-effect-evidence.js";
 import type { UnattendedStageEntry } from "./unattended-lane-registry.js";
@@ -12,7 +13,7 @@ export type PermissionFloorCode = "protected-path" | "critical-delete" | "projec
 
 export interface PermissionDecisionRequest {
   tool: { name: string; source: ToolSource; kind: ToolCategory | "mcp" | "file-write"; readOnlyHint?: boolean };
-  mode: "strict" | "default" | "auto" | "allow";
+  mode: ExecutionMode;
   headless: boolean;
   // A headless Git Bash route with verified home privacy can report a missing saved rule.
   headlessGitBashHost?: true;

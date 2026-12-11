@@ -81,7 +81,7 @@ describe("external tool per-tool approval execution", () => {
     vi.stubEnv("AVE_HOME", join(root, "state"));
     __resetSessionStoreForTest();
     manager = new PermissionManager(join(root, "permissions.json"));
-    manager.setMode("default");
+    manager.setMode("strict");
     wireJudgeForTest(manager);
   });
   afterEach(async () => {

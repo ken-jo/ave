@@ -26,15 +26,16 @@ import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 
 const mockStore: { rules: Array<{ pattern: string; action: "allow" | "deny"; source?: string; tier?: "read" | "write" }>; mode: string } = {
   rules: [],
-  mode: "default",
+  mode: "strict",
 };
 
 // Serialize concurrent updatePermissionsFile calls (mirrors real withPermissionsLock)
 let _mockLock: Promise<void> = Promise.resolve();
 
 vi.mock("../permissions-store.js", () => ({
+  permissionsFileModeMigrated: () => false,
   readPermissionsFile: vi.fn(async () => {
-    if (mockStore.rules.length === 0 && mockStore.mode === "default") return null;
+    if (mockStore.rules.length === 0 && mockStore.mode === "strict") return null;
     return { version: 1, rules: [...mockStore.rules], mode: mockStore.mode, updatedAt: new Date().toISOString() };
   }),
   updatePermissionsFile: vi.fn((_path: string, mutator: (f: { version: 1; rules: typeof mockStore.rules; mode: string; updatedAt: string }) => void) => {
@@ -67,8 +68,8 @@ describe("host shell rule policy epochs", () => {
   const subject = { toolName: "bash", dialect: "bash", command: "echo epoch", cwd: tmpdir() } as const;
   const mutations: [string, (manager: PermissionManager) => void | Promise<void>][] = [
     ["rules", (manager) => manager.setRules([])],
-    ["mode", (manager) => manager.setMode("strict")],
-    ["persisted mode", (manager) => manager.setModePersist("strict")],
+    ["mode", (manager) => manager.setMode("auto")],
+    ["persisted mode", (manager) => manager.setModePersist("auto")],
     ["path settings", (manager) => manager.setBlockReadsOutsideWorkingDirectories(true)],
     ["rule reload", (manager) => manager.loadRulesFromFile()],
     ["allow removal", (manager) => manager.removeRule("Bash(echo epoch)", "allow")],
@@ -77,13 +78,13 @@ describe("host shell rule policy epochs", () => {
 
   beforeEach(() => {
     mockStore.rules = [];
-    mockStore.mode = "default";
+    mockStore.mode = "strict";
     _mockLock = Promise.resolve();
   });
 
   it.each(mutations)("revokes an outstanding rule proof when %s changes", async (_name, mutate) => {
     const manager = new PermissionManager(join(tmpdir(), "host-epoch-permissions.json"));
-    manager.setMode("default");
+    manager.setMode("strict");
     manager.setRules([withCurrentShellRuleVersion({ pattern: "Bash(echo epoch)", action: "allow" })]);
     const decision = manager.checkDetailed("bash", "builtin", "shell", null, {
       ruleSubject: { kind: "shell", dialect: subject.dialect, command: subject.command, cwd: subject.cwd },
@@ -116,10 +117,10 @@ describe("PermissionManager (B1 persistence)", () => {
 
   beforeEach(() => {
     mockStore.rules = [];
-    mockStore.mode = "default";
+    mockStore.mode = "strict";
     _mockLock = Promise.resolve();
     pm = new PermissionManager("/tmp/test-permissions.json");
-    pm.setMode("default");
+    pm.setMode("strict");
   });
 
   afterEach(() => {
@@ -214,7 +215,7 @@ describe("PermissionManager (B1 persistence)", () => {
   it("loadRulesFromFile is a no-op when file does not exist", async () => {
     // mockStore가 비어 있으면 readPermissionsFile이 null을 반환
     mockStore.rules = [];
-    mockStore.mode = "default";
+    mockStore.mode = "strict";
 
     const fresh = new PermissionManager("/tmp/test-permissions.json");
     // throw가 없어야 함
@@ -289,7 +290,7 @@ describe("PermissionManager (B1 persistence)", () => {
     expect(mcp.reasonCode).toBe("allow-mode");
   });
 
-  it.each(["strict", "default", "auto", "allow"] as const)("routes external tools through the global %s mode", mode => {
+  it.each(["strict", "auto", "allow"] as const)("routes external tools through the global %s mode", mode => {
     pm.setMode(mode);
     const result = pm.checkDetailed("mcp_server__write_note", "mcp", "write");
     expect(result.decision).toBe(mode === "allow" ? "allow" : "ask");
@@ -320,7 +321,7 @@ describe("PermissionManager (B1 persistence)", () => {
     expect(pm.checkDetailed("write_other", "builtin", "write", undefined, { headless: true }).reviewer?.route).toBe("headless");
   });
   it("keeps owner-away cards interactive and headless denies explicit", async () => {
-    await pm.setModePersist("default");
+    await pm.setModePersist("strict");
     await pm.addAlwaysAllowedPersist("write_report");
     expect(pm.checkDetailed("write_report", "builtin", "write", undefined, { ownerUnattended: true }).decision).toBe("allow");
     expect(pm.checkDetailed("write_other", "builtin", "write", undefined, { ownerUnattended: true }).decision).toBe("ask");
@@ -372,7 +373,7 @@ describe("PermissionManager — authenticated controller policy", () => {
 
   beforeEach(() => {
     mockStore.rules = [];
-    mockStore.mode = "default";
+    mockStore.mode = "strict";
     _mockLock = Promise.resolve();
     pm = new PermissionManager("/tmp/test-tailnet-permissions.json");
   });
@@ -445,7 +446,7 @@ describe("PermissionManager — platform bridge remote policy", () => {
 
   beforeEach(() => {
     mockStore.rules = [];
-    mockStore.mode = "default";
+    mockStore.mode = "strict";
     _mockLock = Promise.resolve();
     pm = new PermissionManager("/tmp/test-platform-bridge-permissions.json");
   });
@@ -472,7 +473,7 @@ describe("PermissionManager — overlay-trigger origin override", () => {
 
   beforeEach(() => {
     mockStore.rules = [];
-    mockStore.mode = "default";
+    mockStore.mode = "strict";
     _mockLock = Promise.resolve();
     pm = new PermissionManager("/tmp/test-permissions.json");
   });
@@ -565,7 +566,7 @@ describe("PermissionManager — broadcastConfigChanged SOT (round-5 regression g
 
   beforeEach(() => {
     mockStore.rules = [];
-    mockStore.mode = "default";
+    mockStore.mode = "strict";
     _mockLock = Promise.resolve();
     pm = new PermissionManager("/tmp/test-permissions.json");
   });
@@ -610,7 +611,7 @@ describe("PermissionManager — revoke controllers (cluster M1)", () => {
 
   beforeEach(() => {
     mockStore.rules = [];
-    mockStore.mode = "default";
+    mockStore.mode = "strict";
     _mockLock = Promise.resolve();
     pm = new PermissionManager("/tmp/test-permissions.json");
   });
@@ -717,7 +718,7 @@ describe("PermissionManager — P2 graduated grant tiers", () => {
 
   beforeEach(() => {
     mockStore.rules = [];
-    mockStore.mode = "default";
+    mockStore.mode = "strict";
     _mockLock = Promise.resolve();
     pm = new PermissionManager("/tmp/test-tier-permissions.json");
   });
@@ -901,7 +902,7 @@ describe("PermissionManager.prunePathGrantsUnderRoot (#1493)", () => {
 
   beforeEach(() => {
     mockStore.rules = [];
-    mockStore.mode = "default";
+    mockStore.mode = "strict";
     _mockLock = Promise.resolve();
     pm = new PermissionManager("/tmp/test-permissions.json");
     root = realpathSync.native(mkdtempSync(join(tmpdir(), "ave-prune-")));

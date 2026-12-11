@@ -16,7 +16,7 @@ const request: EgressShellApprovalRequest = {
   scopes: ["once", "always"], network: "public", abortSignal: undefined,
 };
 
-function reviewer(decision: "allow" | "ask", mode: "auto" | "default" = "auto") {
+function reviewer(decision: "allow" | "ask", mode: "strict" | "auto" = "auto") {
   const manager = new PermissionManager(join(tmpdir(), `egress-review-policy-${randomUUID()}.json`));
   manager.setMode(mode);
   vi.spyOn(manager, "dispatchReviewer").mockResolvedValue({
@@ -52,7 +52,7 @@ describe("sandbox domain review", () => {
   });
 
   it("keeps an attended ordinary request on its approval dock", async () => {
-    const manager = reviewer("allow", "default");
+    const manager = reviewer("allow", "strict");
     const requestAndWait = answeringRequestAndWait<ApprovalRequestInput>(() => ({ choice: "allow-once", egressScope: "always" }));
     await expect(createApprovalGateEgressRequester({ requestAndWait }, manager)(request))
       .resolves.toEqual({ allow: true, scope: "always" });

@@ -54,7 +54,7 @@ describe("confined shell mode and review policy", () => {
     expect(result.reviewer?.route).toBe(READ_ONLY_COMMANDS.has(command) ? undefined : "foreground-auto");
     expect(result.forceModal).toBeUndefined();
   });
-  it.each(["default", "strict", "allow"] as const)("applies normal shell mode behavior in %s", (mode) => {
+  it.each(["strict", "allow"] as const)("applies normal shell mode behavior in %s", (mode) => {
     manager.setMode(mode);
     for (const command of COMMANDS) {
       const result = check(command);
@@ -72,7 +72,7 @@ describe("confined shell mode and review policy", () => {
     expect(result.decision).toBe(READ_ONLY_COMMANDS.has(command) ? "allow" : "ask");
     expect(result.reviewer?.route).toBe(READ_ONLY_COMMANDS.has(command) ? undefined : "headless");
   });
-  it.each(["default", "strict", "auto", "allow"] as const)("applies host-shell mode policy and saved prefix rules in %s", (mode) => {
+  it.each(["strict", "auto", "allow"] as const)("applies host-shell mode policy and saved prefix rules in %s", (mode) => {
     manager.setMode(mode);
     for (const command of COMMANDS) {
       const result = check(command, false);
@@ -89,7 +89,7 @@ describe("confined shell mode and review policy", () => {
     expect(check(command).reviewer).toBeUndefined();
     expect(check(command, true, true)).toMatchObject({ decision: "deny", reason: NO_APPROVER_MESSAGE });
   });
-  it.each(["strict", "default", "auto", "allow"] as const)("allows a protected metadata read without a mutation floor in %s", mode => {
+  it.each(["strict", "auto", "allow"] as const)("allows a protected metadata read without a mutation floor in %s", mode => {
     manager.setMode(mode);
     for (const headless of [false, true]) {
       const result = check("cat .git/config", true, headless);
@@ -264,7 +264,7 @@ describe("issued shell dispatch authority", () => {
 describe("wrapped shell destructive signals", () => {
   it.each(["env", "env FLAG=on", "command", "nice -n 5", "timeout 2", "nohup env"])("retains destructive evidence across the %s wrapper boundary", (wrapper) => {
     const command = wrapper + " git reset --hard";
-    for (const mode of ["default", "strict", "auto", "allow"] as const) {
+    for (const mode of ["strict", "auto", "allow"] as const) {
       manager.setMode(mode);
       expect(check(command)).toMatchObject({ decision: "ask", forceModal: true, reasonCode: "protected-path" });
       expect(check(command).reviewer).toBeUndefined();

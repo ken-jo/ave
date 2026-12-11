@@ -114,7 +114,7 @@ describe.runIf(process.platform === "win32")("sealed file targets at handler adm
     writeFileSync(join(project, "sub", "note.txt"), "before");
     vi.stubEnv("AVE_HOME", join(root, "profile"));
     manager = new PermissionManager(join(root, "permissions.json"));
-    manager.setMode("default");
+    manager.setMode("strict");
   });
 
   afterEach(async () => {
@@ -136,7 +136,7 @@ describe.runIf(process.platform === "win32")("sealed file targets at handler adm
     const execute = vi.spyOn(tool, "execute");
     const registry = new ToolRegistry();
     registry.register(tool);
-    manager.setMode("default");
+    manager.setMode("strict");
     manager.setUnattendedToolEffectResolver(createToolEffectResolver(registry));
     const executor = new ToolExecutor(registry, undefined, manager);
     const path = join(project, "notes.txt");
@@ -169,7 +169,7 @@ describe.runIf(process.platform === "win32")("sealed file targets at handler adm
     const execute = vi.spyOn(tool, "execute").mockResolvedValue({ output: "written", isError: false });
     const registry = new ToolRegistry();
     registry.register(tool);
-    manager.setMode(scheduled ? "default" : "strict");
+    manager.setMode("strict");
     manager.setUnattendedToolEffectResolver(createToolEffectResolver(registry));
     const executor = new ToolExecutor(registry, undefined, manager);
     const input = { path: join(project, "notes.txt"), content: "fixture" };

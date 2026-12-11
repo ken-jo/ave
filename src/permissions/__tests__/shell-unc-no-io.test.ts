@@ -115,7 +115,7 @@ describe("network operands before approval", () => {
     // execution); in both sandboxed and non-sandboxed shells headless denies for
     // lack of an approver, and no probe ever opens the share.
     for (const sandboxed of [false, true]) {
-      for (const mode of ["strict", "default", "auto", "allow"] as const) {
+      for (const mode of ["strict", "auto", "allow"] as const) {
         probes.calls.length = 0;
         const result = check(dialect, command, false, { mode, sandboxed });
         expect(result).toMatchObject(floor);

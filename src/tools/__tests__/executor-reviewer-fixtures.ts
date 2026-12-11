@@ -11,7 +11,7 @@ import { setReviewerForTest } from "../../__tests__/support/reviewer-judge.js";
 export function makePermissionManager(
   dir: string,
   classifySpy: ReturnType<typeof vi.fn>,
-  mode: ExecutionMode = "default",
+  mode: ExecutionMode = "strict",
 ): PermissionManager {
   const permMgr = new PermissionManager(join(dir, "permissions.json"));
   permMgr.setMode(mode);

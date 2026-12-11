@@ -163,7 +163,7 @@ async function run(command: string, options: {
   sessionId?: string;
   permissionManager?: PermissionManager;
   approvalGate?: ApprovalGate;
-  mode?: "allow" | "default" | "strict";
+  mode?: "allow" | "strict";
   rules?: Array<{ pattern: string; action: "allow" | "deny" | "ask" }>;
   choice?: "allow-once" | "deny-once";
   surfaceChoice?: "allow" | "auto" | "ask";
@@ -200,7 +200,7 @@ async function run(command: string, options: {
     registerTerminalBlockTracker(session, tracker, WINDOW);
   }
   const pm = options.permissionManager ?? new PermissionManager(join(dir, "permissions.json"));
-  pm.setMode(options.mode ?? "default");
+  pm.setMode(options.mode ?? "strict");
   for (const rule of options.rules ?? []) await pm.addRulePersist(rule, { kind: "user" });
   if (options.surfaceChoice) pm.setUserOwnedSurfaceChoice(sessionId, "host-terminal", options.surfaceChoice);
   if (options.logicalReview !== undefined) setReviewerForTest(pm, {
@@ -344,7 +344,7 @@ describe("terminal_run host permission", () => {
     expect(context?.shellExecution).toEqual({ runsSandboxed: false, pathPolicyRelaxations: [] });
   });
 
-  it.each(["default", "allow", "strict"] as const)("asks for the native session surface choice in %s mode and types only after approval", async (mode) => {
+  it.each(["allow", "strict"] as const)("asks for the native session surface choice in %s mode and types only after approval", async (mode) => {
     const denied = await run("printf ready", { mode });
     expect(denied.requestAndWait).toHaveBeenCalledOnce();
     expect(denied.request).toMatchObject({
@@ -632,7 +632,7 @@ describe("terminal_run without Windows shell containment", () => {
         pendingAtCard.push(pendingToolInvocationCount());
         expect(hostTerminalControlState(session, WINDOW)).toMatchObject({ mode: "available", generation: 2 });
         if (change === "terminal control changed") expect(controlTerminal(session, WINDOW, "take-over")).toMatchObject({ ok: true });
-        if (change === "policy changed") permissionManager.setMode("strict");
+        if (change === "policy changed") permissionManager.setMode("auto");
         if (change === "host plan changed") _resetAveHomePrivacyForTest();
       });
       const auditResult = vi.spyOn(AuditWriter.prototype, "auditToolCall");

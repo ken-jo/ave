@@ -35,7 +35,7 @@ function check(command: string, runsSandboxed = true) {
 function expectAnalysisLimit(command: string, runsSandboxed = true): void {
   const previousMode = manager.getMode();
   try {
-    for (const mode of ["strict", "default", "auto", "allow"] as const) {
+    for (const mode of ["strict", "auto", "allow"] as const) {
       manager.setMode(mode);
       expect(check(command, runsSandboxed), mode).toMatchObject(analysisLimitAnswer(false));
     }

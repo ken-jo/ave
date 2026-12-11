@@ -56,7 +56,7 @@ describe("resolveEnforcedCategory — producer → inspectHostRisk → enforced 
       tool, registeredCategoryFloor: tool.category, finalInput: { command: "git status" }, sandboxFsContained: false,
     });
     const manager = new PermissionManager(join(TMP, `ave-risk-${randomUUID()}.json`));
-    manager.setMode("default");
+    manager.setMode("strict");
     expect(category).toBe("write");
     expect(manager.checkDetailed(tool.name, tool.source, category)).toMatchObject({ decision: "ask" });
   });
@@ -89,7 +89,7 @@ describe("resolveEnforcedCategory — producer → inspectHostRisk → enforced 
       tool, registeredCategoryFloor: tool.category, finalInput: input, sandboxFsContained: contained, operationFloor: operation.rule.minimumRisk,
     });
     const manager = new PermissionManager(join(TMP, `ave-risk-${randomUUID()}.json`));
-    manager.setMode("default");
+    manager.setMode("strict");
     expect(manager.checkDetailed(tool.name, tool.source, category)).toMatchObject({ decision: contained ? "allow" : "ask" });
     expect(category).toBe(contained ? "read" : "write");
   });

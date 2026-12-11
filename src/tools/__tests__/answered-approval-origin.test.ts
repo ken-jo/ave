@@ -51,7 +51,7 @@ beforeEach(async () => {
   logs = collectPermissionEvents();
 
   manager = new PermissionManager(join(root, "permissions.json"));
-  manager.setMode("default");
+  manager.setMode("strict");
   registry = new ToolRegistry();
   registry.register(new WriteFileTool());
 });

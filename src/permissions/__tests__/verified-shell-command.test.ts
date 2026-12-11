@@ -49,7 +49,7 @@ beforeEach(() => {
   stabilizeFixtureAncestorStats(cwd);
   vi.stubEnv("AVE_HOME", join(cwd, "state"));
   manager = new PermissionManager(join(cwd, "permissions.json"));
-  manager.setMode("default");
+  manager.setMode("strict");
   vi.mocked(resolveVerifiedExecutableAsync).mockReset().mockImplementation(async (candidates) => candidates[0] === undefined ? null : { executable: candidates[0].executable });
   mockNativeProbe("git version 2.54.0\n");
   vi.mocked(fsPromises.lstat).mockClear();

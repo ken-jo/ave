@@ -280,7 +280,7 @@ export const APP_COMMANDS = [
   {
     id: "permission.mode", domain: "permission", verb: "mode", class: "read",
     doc: "Read the permission mode the agent runs under in Ave.",
-    example: "{\"mode\":\"default\"}",
+    example: "{\"mode\":\"strict\"}",
     summary: "Show the current permission mode.", args: [], output: "`{ mode }`",
   },
   {

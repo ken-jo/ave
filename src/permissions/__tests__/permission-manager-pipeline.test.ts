@@ -293,13 +293,13 @@ describe("permission manager pipeline integration", () => {
     expect(manager.checkDetailed("read_file", "builtin", "read").decision).toBe("allow");
   });
 
-  it.each(["strict", "default", "auto", "allow"] as const)("allows declared read-only external tools in %s", (mode) => {
+  it.each(["strict", "auto", "allow"] as const)("allows declared read-only external tools in %s", (mode) => {
     manager.setMode(mode);
     expect(manager.checkDetailed("lookup", "mcp", "write", undefined, { mcpReadOnlyHint: true }).decision).toBe("allow");
   });
 
   it("remembers ordinary external tools per tool", () => {
-    manager.setMode("default");
+    manager.setMode("strict");
     const first = manager.checkDetailed("remote_lookup", "mcp", "read");
     expect(first.decision).toBe("ask");
     manager.setRules([{ pattern: "remote_lookup", action: "allow" }]);
@@ -307,7 +307,7 @@ describe("permission manager pipeline integration", () => {
     expect(manager.checkDetailed("remote_write", "mcp", "write").decision).toBe("ask");
   });
 
-  it.each(["strict", "default", "auto", "allow"] as const)("normalizes authenticated host dispatch contracts in %s", mode => {
+  it.each(["strict", "auto", "allow"] as const)("normalizes authenticated host dispatch contracts in %s", mode => {
     manager.setMode(mode);
     expect(manager.checkDetailed("host_audited", "builtin", "meta", undefined, { decisionOverride: "always-allow-with-audit" })).toMatchObject({ decision: "allow", reasonCode: "rule-allow", pipelineRequest: { tool: { kind: "read" } } });
     const asked = manager.checkDetailed("host_action", "builtin", "meta", undefined, { decisionOverride: "ask" });
@@ -336,7 +336,7 @@ describe("permission manager pipeline integration", () => {
     const context: PermissionCheckContext = { fileWritePolicy: { insideProject: true, checkpointAvailable: true, directoryApproved: false } };
     manager.setMode("strict");
     expect(manager.checkDetailed("write_file", "builtin", "write", undefined, context)).toMatchObject({ decision: "allow", requiresCodeCheckpoint: true });
-    manager.setMode("default");
+    manager.setMode("strict");
     expect(manager.checkDetailed("write_file", "builtin", "write", undefined, context)).toMatchObject({ decision: "allow", requiresCodeCheckpoint: true });
   });
 
@@ -357,11 +357,16 @@ describe("permission manager pipeline integration", () => {
     });
     manager.setMode("strict");
     expect(check(targets, "interactive")).toMatchObject({ decision: "ask", pipelineRequest: { headless: false } });
-    manager.setMode("default");
     expect(check(targets)).toMatchObject({ decision: "deny", reasonCode: "no-approver" });
 
     await manager.addRulePersist({ action: "allow", pattern: "Edit(**)" }, { kind: "project", projectCwd: directory });
+    // Default's W3 row: the saved grant decides, without Allow writes' checkpointed pass (merged into Default, owner decision 2026-12-11).
+    const granted = check(targets);
+    expect(granted).toMatchObject({ decision: "allow", reasonCode: "standing-project-write-grant" });
+    expect(granted.requiresCodeCheckpoint).toBeUndefined();
+    manager.setMode("auto");
     expect(check(targets)).toMatchObject({ decision: "allow", requiresCodeCheckpoint: true });
+    manager.setMode("strict");
     expect(check([...targets.slice(0, -1), path("AGENTS.md")])).toMatchObject({ decision: "deny", reasonCode: "no-approver" });
   });
 
@@ -398,7 +403,7 @@ describe("permission manager pipeline integration", () => {
   });
 
   it("asks once for outside writes and accepts the invocation folder approval", () => {
-    manager.setMode("default");
+    manager.setMode("strict");
     const context: PermissionCheckContext = { fileWritePolicy: { insideProject: false, checkpointAvailable: false, directoryApproved: false } };
     expect(manager.checkDetailed("write_file", "builtin", "write", undefined, context)).toMatchObject({ decision: "ask" });
     context.fileWritePolicy!.directoryApproved = true;
@@ -406,7 +411,7 @@ describe("permission manager pipeline integration", () => {
   });
 
   it("allows a saved prefix rule on the host shell", () => {
-    manager.setMode("default");
+    manager.setMode("strict");
     manager.setRules([withCurrentShellRuleVersion({ pattern: "Bash(echo *)", action: "allow" })]);
     expect(manager.checkDetailed("bash", "builtin", "shell", undefined, {
       ruleSubject: { kind: "shell", dialect: "bash", command: "echo hello", cwd: directory },
@@ -422,7 +427,7 @@ describe("permission manager pipeline integration", () => {
     expect(manager.checkDetailed("bash", "builtin", "shell", undefined, context).decision).toBe("ask");
   });
 
-  it.each(["strict", "default", "auto", "allow"] as const)("allows protected-path reads but forces mutations in %s", (mode) => {
+  it.each(["strict", "auto", "allow"] as const)("allows protected-path reads but forces mutations in %s", (mode) => {
     manager.setMode(mode);
     const target = join(directory, ".git/config");
     const read = manager.checkDetailed("read_file", "builtin", "read", undefined, { paths: [{ lexical: target, canonical: target, effect: "read" }] });
@@ -437,7 +442,7 @@ describe("permission manager pipeline integration", () => {
     expect(secretRead.reviewer?.route).toBe(mode === "auto" ? "foreground-auto" : undefined);
   });
 
-  it.each(["strict", "default", "auto", "allow"] as const)("retains persisted policy authority after the first mode save to %s", async mode => {
+  it.each(["strict", "auto", "allow"] as const)("retains persisted policy authority after the first mode save to %s", async mode => {
     await manager.setModePersist(mode);
     await manager.addRulePersist(withCurrentShellRuleVersion({ pattern: "Bash(echo *)", action: "allow" }), { kind: "user" });
     await manager.ensureProjectRulesLoaded(directory);
@@ -490,7 +495,7 @@ describe("permission manager pipeline integration", () => {
   });
 
   it("rechecks approval-memory authority after a concurrent rule change", () => {
-    manager.setMode("default");
+    manager.setMode("strict");
     const pending = manager.checkDetailed("web_fetch", "builtin", "network");
     manager.setRules([{ pattern: "web_fetch", action: "deny" }]);
     expect(manager.resolveRememberedPermission(pending, "Previous approval")).toMatchObject({ decision: "deny", reasonCode: "policy-changed" });
@@ -540,7 +545,7 @@ describe("permission manager pipeline integration", () => {
     expect(() => network("not a URL")).toThrow();
   });
 
-  it.each(["strict", "default", "auto", "allow"] as const)("lets earlier allow rules decide credential-bearing fetches in %s", async (mode) => {
+  it.each(["strict", "auto", "allow"] as const)("lets earlier allow rules decide credential-bearing fetches in %s", async (mode) => {
     await manager.ensureProjectRulesLoaded(directory);
     manager.setMode(mode);
     manager.setRules([{ pattern: "web_fetch", action: "allow" }]);
@@ -572,7 +577,7 @@ describe("permission manager pipeline integration", () => {
     expect(result.pipelineRequest?.tool.source).toBe("plugin");
   });
 
-  it.each(["strict", "default", "auto", "allow"] as const)("routes an upload guardrail without forcing a card in %s", mode => {
+  it.each(["strict", "auto", "allow"] as const)("routes an upload guardrail without forcing a card in %s", mode => {
     manager.setMode(mode);
     const context: PermissionCheckContext = {
       ruleSubject: { kind: "shell", dialect: "bash", command: "curl -q -T notes.txt https://upload.invalid", cwd: directory },
@@ -594,7 +599,7 @@ describe("permission manager pipeline integration", () => {
   });
 
   it("treats an unavailable approval surface as headless while retaining auto review", () => {
-    manager.setMode("default");
+    manager.setMode("strict");
     expect(manager.checkDetailed("web_fetch", "builtin", "network", undefined, {
       headless: false, approvalSurface: "unavailable",
     })).toMatchObject({ decision: "deny", reason: NO_APPROVER_MESSAGE });

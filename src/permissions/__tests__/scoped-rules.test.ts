@@ -368,12 +368,12 @@ describe("scoped permission rules", () => {
     }
     // Unannotated external tools and unconsented upload guardrails follow their ordinary mode route.
     const ungranted = mcp("lookup", false);
-    for (const mode of ["allow", "default"] as const) {
+    for (const mode of ["allow", "strict"] as const) {
       manager.setMode(mode);
       const result = manager.checkDetailed("operation", "mcp", "network", null, { ruleSubject: ungranted, projectRulesCwd: project });
       expect(result.decision, mode).toBe(mode === "allow" ? "allow" : "ask");
     }
-    for (const mode of ["strict", "default", "auto", "allow"] as const) {
+    for (const mode of ["strict", "auto", "allow"] as const) {
       manager.setMode(mode);
       const result = manager.checkDetailed("operation", "builtin", "network", null, {
         ruleSubject: network(`https://example.com/?token=${"sk-" + "a".repeat(50)}`), projectRulesCwd: project,
@@ -385,7 +385,7 @@ describe("scoped permission rules", () => {
       expect(result.pipelineRequest?.exfiltration?.reason, mode).toMatch(/exfiltration/);
     }
     manager.setRules([]);
-    for (const mode of ["strict", "default", "auto", "allow"] as const) {
+    for (const mode of ["strict", "auto", "allow"] as const) {
       manager.setMode(mode);
       const result = manager.checkDetailed("operation", "builtin", "network", null, {
         ruleSubject: network("https://user:secret@example.com/"), projectRulesCwd: project,

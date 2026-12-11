@@ -9,7 +9,7 @@ import { SUGGESTIONS_SESSION_ID } from "../../../src/shared/suggestions-session.
 import { DEFAULT_LLM_VENDOR } from "../../../src/shared/llm-vendor-defaults.js";
 
 // The card's action starts a turn, which needs a chosen model; built-in vendors no longer pick one.
-test.use({ seedViewFixturePlugin: false, seedAlertPlugin: true, seedPermissionMode: "default",
+test.use({ seedViewFixturePlugin: false, seedAlertPlugin: true, seedPermissionMode: "strict",
   seedLlmVendors: { [DEFAULT_LLM_VENDOR]: { model: "gpt-5.4" } } });
 
 async function raiseFixtureAlert(page: Page, t: TestT, key: string) {

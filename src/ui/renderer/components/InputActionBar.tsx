@@ -105,7 +105,6 @@ function attachButtonLabel(
 }
 
 const PERMISSION_LABEL_KEYS: Record<ExecutionModeDisplay, string> = {
-  default: "permissionModeBadge.labelDefault",
   strict: "permissionModeBadge.labelStrict",
   auto: "permissionModeBadge.labelAuto",
   allow: "permissionModeBadge.labelAllow",
@@ -115,7 +114,6 @@ const PERMISSION_LABEL_KEYS: Record<ExecutionModeDisplay, string> = {
 // Per-mode TEXT color (no pill/outline); reuses the PermissionModeBadge color
 
 const PERMISSION_TEXT_COLOR: Record<ExecutionModeDisplay, string> = {
-  default: "text-info",
   strict: "text-destructive",
   auto: "text-warning",
   allow: "text-success",

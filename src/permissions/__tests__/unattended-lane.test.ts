@@ -82,7 +82,7 @@ describe("unattended permission decisions", () => {
     expect(decidePermission({ ...strict, unattended: undefined }).outcome).toBe("sandbox-auto");
     expect(decidePermission(strict)).toMatchObject({ outcome: "deny", reasonCode: "no-approver" });
     expect(decidePermission({ ...strict, shell: { ...requiredValue(shell.shell), readOnlyProven: true } })).toMatchObject({ outcome: "sandbox-auto" });
-    for (const mode of ["default", "auto", "allow"] as const) {
+    for (const mode of ["auto", "allow"] as const) {
       expect(decidePermission({ ...shell, mode, unattended: undefined }).outcome).toBe("sandbox-auto");
       expect(decidePermission({ ...shell, mode }).outcome).toBe("sandbox-auto");
     }
@@ -179,7 +179,7 @@ describe("unattended permission decisions", () => {
     }
   });
 
-  it.each(["strict", "default", "auto", "allow"] as const)("requires standing project authority for a scheduled checkpointed write in %s", mode => {
+  it.each(["strict", "auto", "allow"] as const)("requires standing project authority for a scheduled checkpointed write in %s", mode => {
     const getAmbientGrant = vi.fn(() => "*");
     const request: PermissionDecisionRequest = {
       ...write, mode,

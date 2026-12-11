@@ -28,7 +28,7 @@ const envelope: UnattendedStageEntry["envelope"] = {
 const readOnlyEntry: UnattendedStageEntry = { runKey: "run", stageId: "stage", workspaceRoot, envelope, readOnly: true, isolation: { proven: false } };
 const isolatedEntry: UnattendedStageEntry = { runKey: "run", stageId: "stage", workspaceRoot, envelope, isolation: { proven: true } };
 const report = (entry: UnattendedStageEntry): PermissionDecisionRequest => ({
-  mode: "default", headless: true, unattended: entry, unattendedEffect: "safe",
+  mode: "strict", headless: true, unattended: entry, unattendedEffect: "safe",
   tool: { name: STAGE_REPORT_FAILURE_TOOL, kind: "write", source: "builtin" }, paths: [],
 });
 

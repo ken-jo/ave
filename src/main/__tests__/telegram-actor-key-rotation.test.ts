@@ -154,7 +154,7 @@ function connectionService(store: TelegramConnectionStore, secretStore: SecretSt
 }
 
 describe("telegram actor key rotation", () => {
-  it.each(["strict", "default", "auto", "allow"] as const)("routes the registered owner through the local permission tree in %s", async (mode) => {
+  it.each(["strict", "auto", "allow"] as const)("routes the registered owner through the local permission tree in %s", async (mode) => {
     const store = await openStore(tempDirectory());
     const secrets = await encryptedSecrets();
     await connectedAndPaired(store, secrets.store);

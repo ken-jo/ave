@@ -28,7 +28,7 @@ afterEach(async () => { await resources.cleanup(); vi.unstubAllEnvs(); await cle
 
 function fixture(options: {
   category?: Tool["category"];
-  mode?: "strict" | "default" | "auto" | "allow";
+  mode?: "strict" | "auto" | "allow";
   contained?: boolean;
   effect?: boolean;
   hooks?: ScriptHookManager;
@@ -92,7 +92,7 @@ describe("plugin permission pipeline", () => {
     }
   });
 
-  it.each(["strict", "default"] as const)("contained plugin writes still ask in %s", async (mode) => {
+  it.each(["strict"] as const)("contained plugin writes still ask in %s", async (mode) => {
     const { execute, requests, run } = fixture({ category: "write", mode, contained: true });
     const [result] = await run();
     expect(result.is_error).toBe(true);
@@ -136,7 +136,7 @@ describe("plugin permission pipeline", () => {
   });
 
   it("unconfined reads ask in the write-allowing mode", async () => {
-    const { execute, requests, run } = fixture({ contained: false, mode: "default" });
+    const { execute, requests, run } = fixture({ contained: false, mode: "strict" });
     const [result] = await run();
     expect(result.is_error).toBe(true);
     expect(execute).not.toHaveBeenCalled();
@@ -167,7 +167,7 @@ describe("plugin permission pipeline", () => {
   });
 
   it("headless writes deny without a human card", async () => {
-    const { execute, requests, run } = fixture({ category: "write", mode: "default" });
+    const { execute, requests, run } = fixture({ category: "write", mode: "strict" });
     const [result] = await run(true);
     expect(result).toMatchObject({ is_error: true, content: expect.stringContaining("do not retry") });
     expect(execute).not.toHaveBeenCalled();

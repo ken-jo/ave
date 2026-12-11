@@ -86,7 +86,7 @@ describe("stored broad wildcard compatibility", () => {
     const inert = { pattern: "Bash(npm run *)", action: "allow" as const };
     const healthy = withCurrentShellRuleVersion({ pattern: "Bash(printf ready)", action: "allow" as const });
     const unproven = withCurrentShellRuleVersion({ pattern: "Bash(git status)", action: "allow" as const });
-    writeFileSync(path, JSON.stringify({ version: 1, mode: "default", projectRoot: location.projectRoot, rules: [inert, healthy, unproven], updatedAt: "" }));
+    writeFileSync(path, JSON.stringify({ version: 1, mode: "strict", projectRoot: location.projectRoot, rules: [inert, healthy, unproven], updatedAt: "" }));
     const manager = new PermissionManager(permissionsFile);
     await manager.loadRulesFromFile();
     await manager.ensureProjectRulesLoaded(project);
@@ -100,7 +100,7 @@ describe("stored broad wildcard compatibility", () => {
     expect(check("git status").pipelineRequest?.rules?.allow).toBeUndefined();
     expect(check("npm run build")).toMatchObject({ decision: "allow", reasonCode: "allow-mode" });
     expect(check("npm run build").pipelineRequest?.rules?.allow).toBeUndefined();
-    manager.setMode("default");
+    manager.setMode("strict");
     expect(check("npm run build")).toMatchObject({ decision: "ask", reasonCode: "shell-approval" });
     expect(check("npm run build").forceModal).not.toBe(true);
     const listed = await manager.listScopedRules();
@@ -175,7 +175,7 @@ describe("missing shell route", () => {
     expect(manager.checkDetailed("terminal_run", "builtin", "shell", null, { ruleSubject: shellSubject("rm -rf build") })).toMatchObject({ decision: "allow", reasonCode: "allow-mode" });
     expect(manager.checkDetailed("terminal_run", "builtin", "shell", null, { ruleSubject: shellSubject("rm -rf /") })).toMatchObject({ decision: "ask", reasonCode: ROOT_DELETE_REASON_CODE, forceModal: true });
     expect(manager.checkDetailed("terminal_run", "builtin", "shell", null, { ruleSubject: shellSubject("cat ~/.ssh/id_rsa") })).toMatchObject({ decision: "allow", reasonCode: "allow-mode" });
-    manager.setMode("default");
+    manager.setMode("strict");
     const secret = manager.checkDetailed("terminal_run", "builtin", "shell", null, { ruleSubject: shellSubject("cat ~/.ssh/id_rsa") });
     expect(secret).toMatchObject({ decision: "ask" });
     expect(secret.forceModal).not.toBe(true);

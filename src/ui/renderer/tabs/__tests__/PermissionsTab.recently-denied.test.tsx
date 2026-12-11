@@ -7,7 +7,7 @@ import { PermissionsTab } from "../PermissionsTab.js";
 
 function installAveApi() {
   const permission = {
-    getMode: vi.fn(async () => ({ mode: "default" })),
+    getMode: vi.fn(async () => ({ mode: "strict" })),
     setMode: vi.fn(),
     listRules: vi.fn(async () => []),
       listScopedRules: vi.fn(async () => ({ rules: [], errors: [] })),

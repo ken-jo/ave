@@ -51,7 +51,7 @@ describe("tainted project read", () => {
       jsonSchema: { type: "object", properties: { command: { type: "string" } } }, execute: async () => ({ output: "ran", isError: false }),
     }));
     manager = new PermissionManager(join(root, "permissions.json"));
-    manager.setMode("default");
+    manager.setMode("strict");
     executor = new ToolExecutor(registry, undefined, manager, undefined, { requestAndWait } as never, undefined);
   });
   afterEach(async () => { vi.unstubAllEnvs(); __resetSessionStoreForTest(); await rm(root, { recursive: true, force: true }); });

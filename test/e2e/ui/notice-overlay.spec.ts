@@ -333,7 +333,7 @@ test.describe("persistent banner history", () => {
 providerTest.describe("side-chat notice delivery", () => {
   providerTest.use({
     reviewerMode: "disabled",
-    executionMode: "default",
+    executionMode: "strict",
     scriptedScript: {
       unavailableModels: ["unavailable-model"],
       turns: [

@@ -78,7 +78,7 @@ const MATRIX: readonly (readonly [string, string, string, string, string])[] = [
 
 const CAPABILITY = (platform: NodeJS.Platform) => ({ kind: "os-sandbox", confidence: "verified", platform, reason: "fixture",
   confines: { filesystem: true, process: true, network: true } }) as const;
-const COLUMNS = [["win32", "default"], ["win32", "allow"], ["darwin", "default"], ["darwin", "allow"]] as const;
+const COLUMNS = [["win32", "strict"], ["win32", "allow"], ["darwin", "strict"], ["darwin", "allow"]] as const;
 const originalPlatform = process.platform;
 let root: string;
 let project: string;
@@ -91,7 +91,7 @@ beforeAll(() => {
 afterEach(() => setProcessPlatform(originalPlatform));
 afterAll(async () => { vi.unstubAllEnvs(); await cleanupTmpDir(root); });
 
-function classify(command: string, platform: "win32" | "darwin", mode: "default" | "allow"): string {
+function classify(command: string, platform: "win32" | "darwin", mode: "strict" | "allow"): string {
   setProcessPlatform(platform);
   const plan = __issueHostShellExecutionPlanForTest(buildHostShellExecutionPlan(platform === "win32"
     ? { platform, requestedSandbox: true, shellSubstrate: "mxc", activeCapability: CAPABILITY(platform) }

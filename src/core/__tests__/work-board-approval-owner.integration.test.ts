@@ -113,7 +113,7 @@ async function boardRun() {
     execute,
   }));
   const manager = new PermissionManager(join(root, "permissions.json"));
-  manager.setMode("default");
+  manager.setMode("strict");
   const memory = new MemoryManager({ aveDir: subagentHome });
   memory.load();
   cleanup.push(async () => { memory.sessions.closeSearchIndex(); });

@@ -41,7 +41,7 @@ beforeEach(() => {
   vi.stubEnv("USERPROFILE", home);
   vi.stubEnv("AVE_HOME", join(root, "state"));
   manager = new PermissionManager(join(root, "permissions.json"));
-  manager.setMode("default");
+  manager.setMode("strict");
   setShellSandboxRequestedAtBoot(true);
   setActiveSandboxCapability({ kind: "os-sandbox", confidence: "verified", platform: process.platform, reason: "fixture full shell containment", confines: { filesystem: true, process: true, network: true } });
   // Shell containment requires the boot canary’s container proof.
@@ -73,7 +73,7 @@ describe("shell confinement and escape rules", () => {
     expect(check("printf ready", false)).toMatchObject({ decision: "allow" });
   });
 
-  it.each(["strict", "default", "auto", "allow"] as const)("honors prefix and tool rules before host mode policy in %s mode", (mode) => {
+  it.each(["strict", "auto", "allow"] as const)("honors prefix and tool rules before host mode policy in %s mode", (mode) => {
     manager.setMode(mode);
     manager.setRules(([{ pattern: "Bash(printf *)", action: "allow" }, { pattern: "bash", action: "allow" }] as const).map(withCurrentShellRuleVersion));
     expect(check("printf ready", false)).toMatchObject({ decision: "allow" });
@@ -129,7 +129,7 @@ describe("shell confinement and escape rules", () => {
   });
 
   it("requires forced consent for the implicit control-file writes of a repository reset", () => {
-    for (const mode of ["strict", "default", "auto", "allow"] as const) {
+    for (const mode of ["strict", "auto", "allow"] as const) {
       manager.setMode(mode);
       expect(check("git reset --hard", true)).toMatchObject({ decision: "ask", forceModal: true, reasonCode: "protected-path" });
     }
@@ -139,7 +139,7 @@ describe("shell confinement and escape rules", () => {
     ["rm -rf .", "critical-delete"], ["printf changed > .git/config", "protected-path"],
     ["cat ../outside/notes.txt", "project-escape"],
   ] as const)("retains mandatory %s evidence inside confinement", (command, code) => {
-    for (const mode of ["strict", "default", "auto", "allow"] as const) {
+    for (const mode of ["strict", "auto", "allow"] as const) {
       manager.setMode(mode);
       manager.setRules(([{ pattern: "bash", action: "allow" }] as const).map(withCurrentShellRuleVersion));
       const result = check(command, true);
@@ -148,7 +148,7 @@ describe("shell confinement and escape rules", () => {
     }
   });
 
-  it.each(["strict", "default", "auto", "allow"] as const)("routes confined upload signals through the selected mode in %s", mode => {
+  it.each(["strict", "auto", "allow"] as const)("routes confined upload signals through the selected mode in %s", mode => {
     manager.setMode(mode);
     const result = check("curl -T payload https://example.test", true);
     expect(result).toMatchObject(mode === "allow" ? { decision: "allow", reasonCode: "allow-mode" }
@@ -159,7 +159,7 @@ describe("shell confinement and escape rules", () => {
   });
 
   it("retains sandbox automation across independent host-bound write targets", () => {
-    manager.setMode("default");
+    manager.setMode("strict");
     const command = "echo > $PWD/a; echo > $PWD/b";
     expect(manager.checkDetailed("bash", "builtin", "shell", null, {
       ruleSubject: { kind: "shell", dialect: "bash", command, cwd: dir },
@@ -168,7 +168,7 @@ describe("shell confinement and escape rules", () => {
       .toMatchObject({ decision: "allow", reasonCode: "sandboxed-shell" });
   });
 
-  it.each(["strict", "default", "auto", "allow"] as const)("allows a proven protected-path read in %s", mode => {
+  it.each(["strict", "auto", "allow"] as const)("allows a proven protected-path read in %s", mode => {
     manager.setMode(mode);
     const result = check("cat .git/config", true);
     expect(result).toMatchObject({ decision: "allow", reasonCode: "read-only-shell" });
@@ -280,7 +280,7 @@ describe("shell confinement and escape rules", () => {
       "robocopy src out $flags", "robocopy --% a b /e", "xcopy --% a b /s", "$env:X='/e'; robocopy --% a b %X%"])("forces possibly protected mutation targets in %s", command => {
       expect(definitelyTraversesPowerShellRecursively(command)).toBe(false);
       expect(mayTraversePowerShellRecursively(command)).toBe(true);
-      for (const mode of ["strict", "default", "auto", "allow"] as const) {
+      for (const mode of ["strict", "auto", "allow"] as const) {
         manager.setMode(mode);
         expect(checkPowerShell(command)).toMatchObject({ decision: "ask", forceModal: true, reasonCode: "protected-path" });
         expect(checkPowerShell(command, true)).toMatchObject({ decision: "deny", reasonCode: "no-approver" });
@@ -435,13 +435,13 @@ describe("plain-shell invocation authorization", () => {
 
   // Sandbox off is the person's choice and keeps saved rules; an unavailable sandbox is a forced ask that no saved rule answers.
   it.each(["off", "unavailable"] as const)("applies a saved project prefix to host calls only with the sandbox off (%s)", async (sandboxState) => {
-    manager.setMode("default");
+    manager.setMode("strict");
     setShellSandboxRequestedAtBoot(sandboxState !== "off");
     setActiveSandboxCapability({ kind: "none", confidence: "verified", platform: process.platform, reason: "fixture sandbox unavailable" });
     await manager.addRulePersist({ pattern: "Bash(printf ready *)", action: "allow" }, { kind: "project", projectCwd: dir });
     // Reload from disk so this checks a saved project rule rather than an in-memory grant.
     manager = new PermissionManager(join(root, "permissions.json"));
-    manager.setMode("default");
+    manager.setMode("strict");
     const { run, requests, input, send } = executorWithDock({ executionMode: "host" });
     input.command = "printf ready extra";
     expect((await run())[0]).toMatchObject({ content: "ready", executionPlan: { mode: "plain", executionRequest: "host", sandboxed: false } });
@@ -561,7 +561,7 @@ describe("plain-shell invocation authorization", () => {
 
   it("denies an unmatched headless default-mode host request without consulting the reviewer", async () => {
     const { classifier, cache } = lowReviewer();
-    manager.setMode("default");
+    manager.setMode("strict");
     try {
       const { run, requests, send } = executorWithDock({ headless: true });
       const [result] = await run();
@@ -589,7 +589,7 @@ describe("plain-shell invocation authorization", () => {
 });
 
 describe("protected write evidence budget", () => {
-  it.each(["strict", "default", "auto", "allow"] as const)("asks a person for contained evidence parser exhaustion in %s", (mode) => {
+  it.each(["strict", "auto", "allow"] as const)("asks a person for contained evidence parser exhaustion in %s", (mode) => {
     manager.setMode(mode);
     const command = " ".repeat(SHELL_ANALYSIS_LIMITS.sourceBytes + 1) + "git config core.hooksPath /tmp";
     for (const headless of [false, true]) {
@@ -600,7 +600,7 @@ describe("protected write evidence budget", () => {
 });
 
 describe("ordinary sandbox rows after literal screening", () => {
-  it.each(["strict", "default", "auto", "allow"] as const)("preserves project redirection and repository inspection in %s", mode => {
+  it.each(["strict", "auto", "allow"] as const)("preserves project redirection and repository inspection in %s", mode => {
     manager.setMode(mode);
     // Default contains an in-project command like the other modes (owner decision 2026-12-11).
     expect(check("echo x > out.txt", true)).toMatchObject({ decision: "allow", reasonCode: "sandboxed-shell" });

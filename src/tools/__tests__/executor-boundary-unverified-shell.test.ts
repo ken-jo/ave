@@ -59,7 +59,7 @@ const DIALECTS = [
     compose: (a: string, b: string) => [`${a}; ${b}`, `${a} | ${b}`], protectedWrite: "Set-Content .git/config x" },
 ] as const;
 
-function manager(mode: "default" | "auto" | "allow", rules: readonly string[]): PermissionManager {
+function manager(mode: "strict" | "auto" | "allow", rules: readonly string[]): PermissionManager {
   const pm = new PermissionManager(join(caseRoot, `permissions-${mode}.json`));
   pm.setMode(mode);
   pm.setRules(rules.map(pattern => pattern.includes("(")
@@ -112,10 +112,10 @@ describe("host shells under an unverifiable Ave home boundary", () => {
   });
 
   const cases = (["boundary-link", "boundary-unlisted"] as const).flatMap(category => DIALECTS.flatMap(dialect => ([
-    { category, dialect, mode: "default" as const, label: "saved prefix and tool allows", rules: [dialect.prefixRule, dialect.toolName], command: dialect.command },
+    { category, dialect, mode: "strict" as const, label: "saved prefix and tool allows", rules: [dialect.prefixRule, dialect.toolName], command: dialect.command },
     { category, dialect, mode: "auto" as const, label: "auto review", rules: [], command: dialect.command },
     { category, dialect, mode: "allow" as const, label: "allow mode", rules: [], command: dialect.command },
-    { category, dialect, mode: "default" as const, label: "an in-directory write despite a saved tool allow", rules: [dialect.toolName], command: dialect.writeCommand },
+    { category, dialect, mode: "strict" as const, label: "an in-directory write despite a saved tool allow", rules: [dialect.toolName], command: dialect.writeCommand },
   ])));
 
   it.each(cases)("$category: $dialect.toolName with $label asks on the unavailable-sandbox card and spawns only after approval", async ({ category, dialect, mode, rules, command }) => {
@@ -223,7 +223,7 @@ describe("host shells under an unverifiable Ave home boundary", () => {
               pm.addRunRule("sibling-session", "Bash(npm test)");
             }
             else if (change === "rule change") pm.setRules([{ pattern: "Bash(npm test)", action: "allow", shellRuleVersion: SHELL_RULE_CANONICAL_VERSION }]);
-            else pm.setMode("default");
+            else pm.setMode("strict");
             gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "allow-once", nonce: request.nonce, hmac: request.hmac }, webContents as never);
           }, 0);
         });
@@ -249,7 +249,7 @@ describe("host shells under an unverifiable Ave home boundary", () => {
 
   const HOST = { executionMode: "host", justification: "Retry outside the OS sandbox" } as const;
   const hostCases = (["boundary-link", "boundary-unlisted"] as const).flatMap(category => DIALECTS.flatMap(dialect => ([
-    { category, dialect, mode: "default" as const, label: "saved prefix and tool allows", rules: [dialect.prefixRule, dialect.toolName] },
+    { category, dialect, mode: "strict" as const, label: "saved prefix and tool allows", rules: [dialect.prefixRule, dialect.toolName] },
     { category, dialect, mode: "auto" as const, label: "auto review", rules: [] },
     { category, dialect, mode: "allow" as const, label: "allow mode", rules: [] },
   ])));
@@ -312,7 +312,7 @@ describe("host shells under an unverifiable Ave home boundary", () => {
     ko: "시작할 때 Ave 홈 보호를 확인할 수 없어, 셸 명령은 승인한 뒤에만 OS 샌드박스 없이 실행됩니다. 한 번만 승인하거나, 홈 보호를 확인할 수 없는 동안 이 세션의 이후 셸 명령과 훅에 대한 샌드박스 승인을 면제할 수 있습니다. 다른 권한 검사는 계속 적용되며 다시 승인을 요청할 수 있습니다.",
   };
   const workerOnlyCases = FLOOR_CATEGORIES.flatMap(category => DIALECTS.flatMap(dialect => ([
-    { category, dialect, mode: "default" as const, label: "saved prefix and tool allows", rules: [dialect.prefixRule, dialect.toolName] },
+    { category, dialect, mode: "strict" as const, label: "saved prefix and tool allows", rules: [dialect.prefixRule, dialect.toolName] },
     { category, dialect, mode: "auto" as const, label: "auto review", rules: [] },
     { category, dialect, mode: "allow" as const, label: "allow mode", rules: [] },
   ])));
@@ -378,7 +378,7 @@ describe("host shells under an unverifiable Ave home boundary", () => {
     const execute = vi.fn();
     const registry = probe(dialect.create, execute);
     const approvals = cardGate("deny-once");
-    await runWithToolExecutionCwd(testRoot, () => new ToolExecutor(registry, undefined, manager("default", [dialect.prefixRule, dialect.toolName]), undefined, approvals.gate).executeAll(
+    await runWithToolExecutionCwd(testRoot, () => new ToolExecutor(registry, undefined, manager("strict", [dialect.prefixRule, dialect.toolName]), undefined, approvals.gate).executeAll(
       [{ id: "worker-only-control", name: dialect.toolName, input: { command: dialect.command } }],
       { sessionId: "worker-only-control", permissionContext: permissionContext() },
     ));
@@ -418,7 +418,7 @@ describe("host shells under an unverifiable Ave home boundary", () => {
     const execute = vi.fn();
     const registry = probe(dialect.create, execute);
     const approvals = cardGate("deny-once");
-    const result = await runWithToolExecutionCwd(testRoot, () => new ToolExecutor(registry, undefined, manager("default", [dialect.prefixRule, dialect.toolName]), undefined, approvals.gate).executeAll(
+    const result = await runWithToolExecutionCwd(testRoot, () => new ToolExecutor(registry, undefined, manager("strict", [dialect.prefixRule, dialect.toolName]), undefined, approvals.gate).executeAll(
       [{ id: "other-failure", name: dialect.toolName, input: { command: dialect.command } }],
       { sessionId: "other-failure", permissionContext: permissionContext() },
     ));
@@ -433,7 +433,7 @@ describe("host shells under an unverifiable Ave home boundary", () => {
 
   // Owner decision 2026-11-08: the sandbox-unavailable floor also offers "this session", for the conversation's later shells and hooks.
   const sessionCases = (["boundary-link", "boundary-unlisted"] as const).flatMap(category => DIALECTS.flatMap(dialect => ([
-    { category, dialect, route: "default", mode: "default" as const, label: "saved prefix and tool allows", rules: [dialect.prefixRule, dialect.toolName], command: dialect.command as string },
+    { category, dialect, route: "default", mode: "strict" as const, label: "saved prefix and tool allows", rules: [dialect.prefixRule, dialect.toolName], command: dialect.command as string },
     { category, dialect, route: "default", mode: "allow" as const, label: "allow mode", rules: [], command: dialect.command as string },
     { category, dialect, route: "host", mode: "allow" as const, label: "allow mode", rules: [], command: dialect.command as string },
     { category, dialect, route: "worker-only", mode: "allow" as const, label: "allow mode and a saved prefix", rules: [dialect.prefixRule], command: dialect.command as string },
@@ -488,7 +488,7 @@ describe("host shells under an unverifiable Ave home boundary", () => {
     beforeEach(() => publishPrivacyFailure(failure));
 
     const approvers = [
-      { label: "a saved prefix and tool allow", mode: "default" as const, rules: (d: (typeof DIALECTS)[number]) => [d.prefixRule, d.toolName] },
+      { label: "a saved prefix and tool allow", mode: "strict" as const, rules: (d: (typeof DIALECTS)[number]) => [d.prefixRule, d.toolName] },
       { label: "auto review", mode: "auto" as const, rules: () => [] },
       { label: "allow mode and a saved prefix", mode: "allow" as const, rules: (d: (typeof DIALECTS)[number]) => [d.prefixRule, d.toolName] },
     ];
@@ -550,7 +550,7 @@ describe("host shells under an unverifiable Ave home boundary", () => {
     it("forces a card despite a saved Bash allow and lets this session pass the floor", async () => {
       const execute = vi.fn();
       const registry = probe(bash.create, execute);
-      const pm = manager("default", [bash.prefixRule]);
+      const pm = manager("strict", [bash.prefixRule]);
       const run = sessionRun(bash, "default", "privacy-failure");
 
       const denied = cardGate("deny-once");
@@ -671,7 +671,7 @@ describe("host shells under an unverifiable Ave home boundary", () => {
   });
 
   it.each(DIALECTS)("an ordinary session allow made before the boundary state does not pass the floor for $toolName", async (dialect) => {
-    const pm = manager("default", []);
+    const pm = manager("strict", []);
     pm.addSessionRule("boundary-prior", `${dialect.toolName === "bash" ? "Bash" : "PowerShell"}(${dialect.command})`);
     publishBoundary("boundary-link");
     const execute = vi.fn();
@@ -686,7 +686,7 @@ describe("host shells under an unverifiable Ave home boundary", () => {
     publishBoundary("boundary-unlisted");
     const execute = vi.fn();
     const registry = probe(dialect.create, execute);
-    const pm = manager("default", []);
+    const pm = manager("strict", []);
     const run = sessionRun(dialect, "default", "boundary-leak");
     const granted = sessionGate(pm);
     await run(pm, granted.gate, registry);
@@ -752,7 +752,7 @@ describe("host shells under an unverifiable Ave home boundary", () => {
     expect(execute).toHaveBeenCalledTimes(later.length + 2);
   });
 
-  it.each(["default", "auto"] as const)("after the grant the ordinary %s-mode ask still brings the floor's card, and leaving the folders the out-of-directory card", async (mode) => {
+  it.each(["strict", "auto"] as const)("after the grant the ordinary %s-mode ask still brings the floor's card, and leaving the folders the out-of-directory card", async (mode) => {
     publishBoundary("boundary-link");
     const dialect = DIALECTS[0];
     const execute = vi.fn();

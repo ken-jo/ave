@@ -64,7 +64,7 @@ describe("startup authority follows the selected protected installation", () => 
         .toMatchObject(exact ? { decision: "allow", reasonCode: "rule-allow" } : { decision: "allow", reasonCode: "allow-mode" });
     }
     if (!exact) {
-      manager.setMode("default");
+      manager.setMode("strict");
       const pending = checkShellPermission(manager, cwd, "startup-path", command, "powershell", false);
       expect(pending).toMatchObject({ decision: "ask", reasonCode: "shell-approval" });
       expect(pending.forceModal).not.toBe(true);

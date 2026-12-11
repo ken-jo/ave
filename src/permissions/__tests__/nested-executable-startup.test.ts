@@ -41,7 +41,7 @@ describe("nested executable startup requires more than argv", () => {
           .toMatchObject({ decision: "allow", reasonCode: "allow-mode" });
         expect(checkShellPermission(manager, cwd, "nested-startup", command, dialect, sandboxed, true))
           .toMatchObject({ decision: "allow", reasonCode: "allow-mode" });
-        manager.setMode("default");
+        manager.setMode("strict");
         expect(checkShellPermission(manager, cwd, "nested-startup", command, dialect, sandboxed))
           .toMatchObject({ decision: "ask", reasonCode: "shell-approval" });
         expect(checkShellPermission(manager, cwd, "nested-startup", command, dialect, sandboxed, true))

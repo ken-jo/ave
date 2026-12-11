@@ -43,7 +43,8 @@ vi.mock("../../shared/ave-home-trust.js", async (importOriginal) => ({
   },
 }));
 
-import { readPermissionsFile, updatePermissionsFile } from "../permissions-store.js";
+import { permissionsFileModeMigrated, readPermissionsFile, updatePermissionsFile } from "../permissions-store.js";
+import { PermissionRulesFileCorruptError } from "../rules/rule-files.js";
 
 describe("readPermissionsFile", () => {
   beforeEach(() => {
@@ -81,7 +82,7 @@ describe("readPermissionsFile", () => {
     const valid = {
       version: 1,
       rules: [],
-      mode: "default",
+      mode: "strict",
       updatedAt: "2026-01-01T00:00:00.000Z",
     };
     readFileMock.mockResolvedValue(JSON.stringify(valid));
@@ -98,7 +99,7 @@ describe("readPermissionsFile", () => {
         { pattern: "writer_tool", action: "allow", tier: "write" },
         { pattern: "legacy_tool", action: "allow" },
       ],
-      mode: "default",
+      mode: "strict",
       updatedAt: "2026-07-04T00:00:00.000Z",
     };
     readFileMock.mockResolvedValue(JSON.stringify(tiered));
@@ -112,10 +113,33 @@ describe("readPermissionsFile", () => {
     expect(JSON.parse(atomicWriteMock.mock.calls[0][1])).toMatchObject({ mode: "strict" });
   });
 
-  it("preserves the stored write-permitting mode during updates", async () => {
-    readFileMock.mockResolvedValue(JSON.stringify({ version: 1, mode: "default", rules: [], updatedAt: "2026-01-01T00:00:00.000Z" }));
+  it("preserves the stored mode during updates", async () => {
+    readFileMock.mockResolvedValue(JSON.stringify({ version: 1, mode: "auto", rules: [], updatedAt: "2026-01-01T00:00:00.000Z" }));
     await updatePermissionsFile("/tmp/permissions.json", () => undefined);
-    expect(JSON.parse(atomicWriteMock.mock.calls[0][1])).toMatchObject({ mode: "default" });
+    expect(JSON.parse(atomicWriteMock.mock.calls[0][1])).toMatchObject({ mode: "auto" });
+  });
+
+  // Owner decision 2026-12-11 ("3개로 합치기"): Allow writes (stored `default`) merged into Default (`strict`).
+  it("reads a stored Allow writes mode as Default and stores Default on the next write", async () => {
+    readFileMock.mockResolvedValue(JSON.stringify({ version: 1, mode: "default", rules: [], updatedAt: "2026-01-01T00:00:00.000Z" }));
+    const file = await readPermissionsFile("/tmp/permissions.json");
+    expect(file?.mode).toBe("strict");
+    expect(file && permissionsFileModeMigrated(file)).toBe(true);
+    await updatePermissionsFile("/tmp/permissions.json", () => undefined);
+    expect(JSON.parse(atomicWriteMock.mock.calls[0][1])).toMatchObject({ mode: "strict" });
+  });
+
+  it("does not mark a current mode as migrated", async () => {
+    readFileMock.mockResolvedValue(JSON.stringify({ version: 1, mode: "strict", rules: [], updatedAt: "2026-01-01T00:00:00.000Z" }));
+    const file = await readPermissionsFile("/tmp/permissions.json");
+    expect(file && permissionsFileModeMigrated(file)).toBe(false);
+  });
+
+  it.each(["trusted", "", 3, null])("refuses an unknown stored mode %j as a corrupt file", async (mode) => {
+    readFileMock.mockResolvedValue(JSON.stringify({ version: 1, mode, rules: [], updatedAt: "2026-01-01T00:00:00.000Z" }));
+    await expect(readPermissionsFile("/tmp/permissions.json")).rejects.toBeInstanceOf(PermissionRulesFileCorruptError);
+    await expect(updatePermissionsFile("/tmp/permissions.json", () => undefined)).rejects.toBeInstanceOf(PermissionRulesFileCorruptError);
+    expect(atomicWriteMock).not.toHaveBeenCalled();
   });
 
   it("publishes grant mutations through the atomic writer", async () => {

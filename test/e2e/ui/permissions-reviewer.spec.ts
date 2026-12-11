@@ -25,7 +25,7 @@ test('switching exec-mode away from auto hides the reviewer prompt collapse agai
   await settingsPage.locator('#exec-mode-auto-radio').click();
   await expect(settingsPage.getByTestId(execModeTestId("auto")).getByTestId(TEST_IDS.reviewerPromptPanel)).toBeVisible();
 
-  await settingsPage.locator('#exec-mode-default-radio').click();
+  await settingsPage.locator('#exec-mode-strict-radio').click();
   await expect(settingsPage.getByTestId(TEST_IDS.reviewerPromptPanel)).toHaveCount(0);
 
   await closeInlineSettings(app, settingsPage);

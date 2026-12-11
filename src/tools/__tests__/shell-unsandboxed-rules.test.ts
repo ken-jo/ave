@@ -117,7 +117,7 @@ async function run(input: {
   command: string;
   executionMode: "default" | "host";
   answer: "allow-once" | "allow-always" | "deny-once";
-  mode?: "strict" | "default" | "auto" | "allow";
+  mode?: "strict" | "auto" | "allow";
   cwd?: string;
   pm?: PermissionManager;
   beforeExecute?: (pm: PermissionManager) => void | Promise<void>;
@@ -130,7 +130,7 @@ async function run(input: {
   arrangeSubstrate(input.substrate);
   const pm = input.pm ?? new PermissionManager(join(dir, "permissions.json"));
   if (input.pm === undefined) {
-    pm.setMode(input.mode ?? "default");
+    pm.setMode(input.mode ?? "strict");
     pm.setRules(input.rules.map(withCurrentShellRuleVersion));
   }
   if (input.conversationHost) pm.setConversationShellRoute("unsandboxed-rules", "host");
@@ -392,7 +392,7 @@ describe("requested sandbox unavailable", () => {
 
   // The policy decision itself denies: no approver can answer the forced ask.
   it.each([
-    { label: "a matching allow rule", mode: "default" as const, rules: [{ pattern: "Bash(printf fallback-ran)", action: "allow" as const }] },
+    { label: "a matching allow rule", mode: "strict" as const, rules: [{ pattern: "Bash(printf fallback-ran)", action: "allow" as const }] },
     { label: "allow mode", mode: "allow" as const, rules: [] },
   ])("denies headless with $label at the policy decision", async ({ mode, rules }) => {
     const { decision, cards, execute, result } = await run({
@@ -1210,8 +1210,8 @@ describe.skipIf(process.platform !== "darwin")("verified local reads through the
 
   it.each([
     { mode: "allow", rules: [], reasonCode: "allow-mode", cardCount: 0 },
-    { mode: "default", rules: [{ pattern: "**", action: "allow" }], reasonCode: "rule-allow", cardCount: 0 },
-    { mode: "default", rules: [{ pattern: "Bash(find *)", action: "ask" }], reasonCode: "rule-ask", cardCount: 1 },
+    { mode: "strict", rules: [{ pattern: "**", action: "allow" }], reasonCode: "rule-allow", cardCount: 0 },
+    { mode: "strict", rules: [{ pattern: "Bash(find *)", action: "ask" }], reasonCode: "rule-ask", cardCount: 1 },
   ] as const)("executes the same proved traversal after $reasonCode", async ({ mode, rules, reasonCode, cardCount }) => {
     writeFileSync(join(dir, "input.txt"), "one\n");
     const pm = new PermissionManager(join(dir, "permissions.json"));

@@ -74,11 +74,11 @@ describe.each([
       { shape: "an escaped brace at the input limit inside an argument", command: `date ${escapedVariableStart}${inputFiller}}` },
       { shape: "a quote inside a braced expansion at the input limit inside an argument", command: `date ${quotedExpansionStart}${inputFiller}}"` },
     ])("refuses $shape with a saved deny", async ({ command }) => {
-      const withDeny = await evaluate({ executionMode: "default" });
+      const withDeny = await evaluate({ executionMode: "strict" });
       expect(withDeny(command)).toMatchObject(pastLimit);
     });
 
-    it.each(["strict", "default", "auto", "allow"] as const)("asks in %s mode at either limit without a saved deny", async (executionMode) => {
+    it.each(["strict", "auto", "allow"] as const)("asks in %s mode at either limit without a saved deny", async (executionMode) => {
       const withoutDeny = await evaluate({ saveDeny: false, executionMode });
       expect(withoutDeny(escapedVariableTokenLimit)).toMatchObject(limitCard);
       expect(withoutDeny(quotedExpansionInputLimit)).toMatchObject(limitCard);
@@ -91,7 +91,7 @@ describe.each([
       unsupportedRedirection,
       { shape: "an unsupported quote delimiter", command: "echo ‘hi’", denyPattern: "PowerShell(Get-Date *)" },
     ])("unreadable command with $shape", ({ command, denyPattern }) => {
-      it.each(["strict", "default", "auto", "allow"] as const)("refuses in %s mode with a saved deny", async (executionMode) => {
+      it.each(["strict", "auto", "allow"] as const)("refuses in %s mode with a saved deny", async (executionMode) => {
         const withDeny = await evaluate({ executionMode, denyPattern });
         const result = withDeny(command);
         expect(result).toMatchObject(pastLimit);
@@ -101,7 +101,7 @@ describe.each([
       });
 
       it("keeps the ordinary shell approval in default mode without a saved deny", async () => {
-        const withoutDeny = await evaluate({ saveDeny: false, executionMode: "default" });
+        const withoutDeny = await evaluate({ saveDeny: false, executionMode: "strict" });
         expect(withoutDeny(command)).toMatchObject({ decision: "ask", reasonCode: "shell-approval" });
       });
 
@@ -111,7 +111,7 @@ describe.each([
       });
     });
 
-    it.each(["strict", "default", "auto", "allow"] as const)("refuses in %s mode without evidence from an unrelated saved ask", async (executionMode) => {
+    it.each(["strict", "auto", "allow"] as const)("refuses in %s mode without evidence from an unrelated saved ask", async (executionMode) => {
       const check = await evaluate({ executionMode, denyPattern: unsupportedRedirection.denyPattern, askPattern: "PowerShell(Get-Location *)" });
       const result = check(unsupportedRedirection.command);
       expect(result).toMatchObject(pastLimit);
