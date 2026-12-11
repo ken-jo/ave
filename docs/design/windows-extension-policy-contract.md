@@ -659,10 +659,24 @@ check (`assertMxcHolderStaging`) take the staging parent from it.
     directory the inode of one just removed. A process removes its own mark
     when it exits and never another's: a pid names a process only inside one
     pid namespace, so it cannot prove another instance gone. A crash leaves an
-    empty file. Nothing on the run path creates the root.
+    empty file. On Linux and Windows nothing on the run path creates the root.
   - A root that start-up could not establish stays refused until the app
-    restarts, even if it becomes creatable. So does a root that was removed or
-    replaced mid-session.
+    restarts, even if it becomes creatable. So does a root that was replaced
+    mid-session, and on Linux and Windows a root that was removed.
+  - On macOS a root that start-up established and that is later absent is
+    established again by the next run, with the whole start-up proof and a new
+    mark (`requireMxcRuntimeRoot`). The root lives in `~/Library/Caches`,
+    which cache cleaners and people empty while Ave runs; before this, one
+    removal refused every isolated command until restart. Every macOS start
+    asks for the root before it ranks its policy, so the run's own wrap is
+    built with the root present, and a Seatbelt deny matches the path whether
+    or not it exists, so a process wrapped earlier keeps its deny. Linux keeps
+    refusing: its placeholder journal and holder markers live in the root and
+    only start-up reconciles them, and Bubblewrap omits a deny for a path that
+    does not exist. A root that cannot be established again refuses the run
+    with the plain-language `sandboxPolicy.containerRuntimeUnavailable`
+    result: what happened, that nothing ran without isolation, and that a
+    restart sets the folder up again.
 - **Read floor.** The run directories are Ave-private data, as they were under
   the Ave home, and the move does not open them.
   - The runtime root is one of the confined processes' private roots

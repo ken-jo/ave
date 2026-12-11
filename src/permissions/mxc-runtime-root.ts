@@ -530,20 +530,49 @@ export function _forgetMxcRuntimeRootForTest(cacheHome: string): void {
 }
 
 /**
- * The runtime root a run may be created under: the one sandbox start-up established, still the same directory. It
- * creates nothing. A root that was not established at start-up, was removed or replaced since, or is no longer this
- * account's private directory refuses the run.
+ * On macOS, a root start-up established that is now absent is established again, with the whole start-up proof
+ * (ancestors held, private directory, outside the Ave home, a fresh mark). The root lives in the account's cache
+ * directory, which cache cleaners and people empty while Ave runs; without this one removal refused every container
+ * start until Ave restarted. Only an absent root is re-established: a root that is there but is not the one
+ * established (another directory, or this process's mark gone) still refuses. Linux keeps refusing an absent root:
+ * its placeholder journal and holder markers live in the root and are reconciled only at start-up.
+ */
+function reestablishAbsentMacRuntimeRoot(host: MxcRuntimeHost, absent: unknown): EstablishedRoot {
+  if (host.platform !== "darwin" || (absent as NodeJS.ErrnoException | undefined)?.code !== "ENOENT") {
+    return refuse("Container runtime root is no longer there", absent);
+  }
+  let root: EstablishedRoot;
+  try {
+    root = createRuntimeRoot(host);
+  } catch (error) {
+    if (error instanceof MxcRuntimeRootError) establishFailures.set(host.cacheHome, error.message);
+    return refuse("Container runtime root is no longer there and could not be created again", error);
+  }
+  established.set(host.cacheHome, root);
+  log.warn("container runtime root was removed while Ave ran; established it again");
+  return root;
+}
+
+/**
+ * The runtime root a run may be created under: the one sandbox start-up established, still the same directory. A root
+ * that was not established at start-up, was replaced since, or is no longer this account's private directory refuses
+ * the run. A removed one refuses too, except on macOS, where it is established again (`reestablishAbsentMacRuntimeRoot`).
  */
 export function requireMxcRuntimeRoot(host: MxcRuntimeHost = currentMxcRuntimeHost()): string {
   if (host.platform === "win32") return requireWindowsRuntimeRoot(host);
   const uid = posixUid(host);
-  const known = established.get(host.cacheHome);
+  let known = established.get(host.cacheHome);
   if (known === undefined || known === null) refuse("Container runtime root was not established when the sandbox started");
   let entry: Stats;
   try {
     entry = lstatSync(known.root);
   } catch (error) {
-    return refuse("Container runtime root is no longer there", error);
+    known = reestablishAbsentMacRuntimeRoot(host, error);
+    try {
+      entry = lstatSync(known.root);
+    } catch (again) {
+      return refuse("Container runtime root could not be inspected", again);
+    }
   }
   let marked: boolean;
   try {

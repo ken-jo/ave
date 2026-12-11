@@ -425,8 +425,41 @@ describe.runIf(posix)("the root is established at start-up or not at all", () =>
     expect(readdirSync(base)).toEqual([]);
   });
 
-  it("refuses a run after the root is removed or replaced", () => {
-    const host = hostOf();
+  it("on macOS, establishes a removed root again for the next run, with a fresh mark, for as long as Ave runs", () => {
+    const host = hostOf({ platform: "darwin" });
+    const root = establishMxcRuntimeRoot(host);
+    removeMxcRunStaging(createMxcRunStaging(host));
+    // A cache cleaner empties the account's cache directory while Ave runs: the app's directory goes with the root.
+    rmSync(join(base, AVE_APP_ID), { recursive: true });
+    const run = createMxcRunStaging(host);
+    expect(run.root.startsWith(`${root}/staging/`)).toBe(true);
+    expect(mode(root)).toBe(0o700);
+    expect(readdirSync(root).filter((name) => name.startsWith(`.established-${process.pid}-`))).toHaveLength(1);
+    expect(requireMxcContainerStartRoot(host)).toBe(root);
+    removeMxcRunStaging(run);
+    // Every later removal is recovered the same way, not only the first.
+    rmSync(root, { recursive: true });
+    expect(requireMxcContainerStartRoot(host)).toBe(root);
+    // A root that is there but is not the one established still refuses.
+    rmSync(root, { recursive: true });
+    mkdirSync(root, { mode: 0o700 });
+    expect(() => createMxcRunStaging(host)).toThrow(/no longer the directory established/u);
+    expect(readdirSync(root)).toEqual([]);
+  });
+
+  it("on macOS, still refuses a removed root it cannot establish again", () => {
+    const host = hostOf({ platform: "darwin" });
+    const root = establishMxcRuntimeRoot(host);
+    rmSync(join(base, AVE_APP_ID), { recursive: true });
+    // Another account could rewrite the app's directory now: the start-up proof refuses it, so the run is refused.
+    mkdirSync(join(base, AVE_APP_ID), { mode: 0o777 });
+    chmodSync(join(base, AVE_APP_ID), 0o777);
+    expect(() => createMxcRunStaging(host)).toThrow(/no longer there and could not be created again/u);
+    expect(existsSync(root)).toBe(false);
+  });
+
+  it("on Linux, refuses a run after the root is removed or replaced", () => {
+    const host = hostOf({ platform: "linux" });
     const root = establishMxcRuntimeRoot(host);
     removeMxcRunStaging(createMxcRunStaging(host));
     rmSync(root, { recursive: true });
