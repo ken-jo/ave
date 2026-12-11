@@ -4561,8 +4561,9 @@ export function validatePowerShellAstStructure(ast: PowerShellAstSummary): strin
     }
 
     const parameters = command.arguments.filter((argument) => argument.kind === "parameter");
-    if (names.some((name) => name === "get-ciminstance" || name === "get-cimclass")) {
-      const refused = cimReadRefusal(command.arguments);
+    for (const name of names) {
+      if (name !== "get-ciminstance" && name !== "get-cimclass") continue;
+      const refused = cimReadRefusal(name, command.arguments);
       if (refused) return refused;
     }
     if (names.some((name) => POWERSHELL_VARIABLE_COMMANDS.has(name))) {
@@ -4681,27 +4682,56 @@ function hasPowerShellTargetOperand(args: PowerShellCommandArguments): boolean {
 
 const POWERSHELL_VARIABLE_COMMANDS = new Set(["get-variable", "set-variable", "new-variable", "clear-variable", "remove-variable"]);
 
-// CIM classes that describe files and directories by path.
-const CIM_FILE_CLASS = /cim_(?:datafile|directory|logicalfile)|win32_(?:directory|subdirectory|shortcutfile|codecfile|nteventlogfile|logicalfile)/iu;
+// CIM classes that name files, directories, shares or loaded images by path.
+const CIM_FILE_CLASS = /cim_(?:datafile|directory|logicalfile|processexecutable)|win32_(?:directory|subdirectory|shortcutfile|codecfile|nteventlogfile|logicalfile|sharetodirectory)/iu;
 
-// The admitted CIM reads stay on this computer: no session, computer or server name, remote namespace or splatted
-// parameters. Their other operands are class names, filters and queries: data, never paths.
-function cimReadRefusal(args: PowerShellCommandArguments): string | null {
-  const remote = (name: string): boolean => name === "cn" || "computername".startsWith(name) || "servername".startsWith(name) || "cimsession".startsWith(name);
-  for (const argument of args.slice(1)) {
-    if (argument.kind === "parameter" && remote(argument.name.toLowerCase())) return "remote CIM access is not allowed";
-    if (argument.kind !== "parameter" && argument.text.startsWith("@")) return "remote CIM access is not allowed";
+// The named parameters an admitted local CIM read may bind (true: a switch), beyond the common ones below.
+const CIM_READ_PARAMETERS: Readonly<Record<string, ReadonlyMap<string, boolean>>> = {
+  "get-ciminstance": new Map([["classname", false], ["namespace", false], ["filter", false], ["query", false], ["querydialect", false],
+    ["property", false], ["keyonly", true], ["shallow", true], ["operationtimeoutsec", false]]),
+  "get-cimclass": new Map([["classname", false], ["namespace", false], ["methodname", false], ["propertyname", false],
+    ["qualifiername", false], ["operationtimeoutsec", false]]),
+};
+const CIM_COMMON_PARAMETERS = new Map([["verbose", true], ["debug", true], ["erroraction", false], ["warningaction", false],
+  ["informationaction", false], ["outbuffer", false]]);
+const CIM_COMMON_ALIASES = new Map([["ea", "erroraction"], ["wa", "warningaction"], ["infa", "informationaction"], ["ob", "outbuffer"], ["vb", "verbose"], ["db", "debug"]]);
+
+// The admitted CIM reads stay on this computer and off the file system. Only the named parameters above bind, each by an
+// unambiguous prefix and at most once; one positional operand, the class name, is admitted and every other positional is
+// refused (Get-CimClass binds its second to -Namespace). Every operand is a literal; none is a UNC or device spelling,
+// the namespace is a local one, a query never walks associations, and no operand names a class that describes files.
+function cimReadRefusal(name: "get-ciminstance" | "get-cimclass", args: PowerShellCommandArguments): string | null {
+  const isRemote = (parameter: string): boolean => parameter === "cn" || ["computername", "servername", "cimsession", "resourceuri"].some((remote) => remote.startsWith(parameter));
+  const known = new Map([...CIM_READ_PARAMETERS[name]!, ...CIM_COMMON_PARAMETERS]);
+  const bound = new Map<string, PowerShellArgument>();
+  let positionals = 0;
+  for (let index = 1; index < args.length; index += 1) {
+    const argument = args[index]!;
+    if (argument.kind !== "parameter") {
+      if (argument.text.startsWith("@")) return "remote CIM access is not allowed";
+      if (argument.kind !== "literal" || (positionals += 1) > 1 || !/^[a-z_][a-z0-9_]*$/iu.test(argument.value)) return "a CIM read takes one literal class name";
+      bound.set("classname", argument);
+      continue;
+    }
+    const lowered = argument.name.toLowerCase();
+    if (lowered.length === 0) return "a CIM read parameter is not allowed";
+    if (isRemote(lowered) && ![...known.keys()].some((candidate) => candidate.startsWith(lowered))) return "remote CIM access is not allowed";
+    const alias = CIM_COMMON_ALIASES.get(lowered);
+    const matches = alias === undefined ? [...known.keys()].filter((candidate) => candidate.startsWith(lowered)) : [alias];
+    const parameter = matches.length === 1 ? matches[0]! : matches.includes(lowered) ? lowered : undefined;
+    if (parameter === undefined) return isRemote(lowered) ? "remote CIM access is not allowed" : `a CIM read parameter is not allowed: -${argument.name}`;
+    if (bound.has(parameter)) return `a CIM read parameter is bound twice: -${argument.name}`;
+    const value = known.get(parameter) ? argument.argument : argument.argument ?? args[++index];
+    if (!known.get(parameter) && (value === undefined || value.kind === "parameter")) return `a CIM read parameter has no value: -${argument.name}`;
+    if (value !== undefined) bound.set(parameter, value);
+    else bound.set(parameter, argument);
   }
-  const namespace = args.findIndex((argument) => argument.kind === "parameter" && argument.name.length >= 1 && "namespace".startsWith(argument.name.toLowerCase()));
-  if (namespace > 0) {
-    const parameter = args[namespace] as PowerShellParameter;
-    const value = parameter.argument ?? args[namespace + 1];
-    if (value?.kind !== "literal" || /^[\\/]{2}/u.test(value.value) || value.value.includes(":")) return "remote CIM access is not allowed";
-  }
-  for (const argument of args.slice(1)) {
-    const value = argument.kind === "parameter" ? argument.argument : argument;
-    if (value === undefined) continue;
+  for (const [parameter, value] of bound) {
+    if (value.kind === "parameter") continue;
     if (value.kind !== "literal") return "CIM read operands must be literal";
+    if (/^[\\/]{2}/u.test(value.value)) return "remote CIM access is not allowed";
+    if (parameter === "namespace" && !/^[a-z0-9_]+(?:[\\/][a-z0-9_]+)*$/iu.test(value.value)) return "remote CIM access is not allowed";
+    if (parameter === "query" && /\b(?:associators|references)\s+of\b/iu.test(value.value)) return "CIM association queries are not allowed";
     if (CIM_FILE_CLASS.test(value.value)) return "CIM file and directory classes are not allowed";
   }
   return null;
