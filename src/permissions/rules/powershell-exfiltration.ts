@@ -1522,8 +1522,15 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
     unproven ||= bindings.unproven;
     if (writes && bindings.splat) unknownProtectedWrite ??= "Runtime splatting may replace the shell write destination.";
     const pathParameters = new Set(["path", "literalpath", "filepath", "destination", "destinationpath", "newname", "workingdirectory", ...(stage.name === "new-item" ? ["name"] : []), ...(destination?.parameters ?? [])]);
+    // New-Item creates -Name under its -Path, or under the working directory without one.
+    const itemParent = stage.name === "new-item" ? bindings.named.get("path")?.[0] ?? bindings.named.get("literalpath")?.[0] ?? bindings.positional[0] : undefined;
     for (const name of pathParameters) {
-      for (const binding of bindings.named.get(name) ?? []) add(binding, ["path", "literalpath"].includes(name) ? sourceEffect : effect, stage.name === "remove-item", name === "literalpath");
+      for (const binding of bindings.named.get(name) ?? []) {
+        const joined = name === "name" && itemParent !== undefined
+          ? { value: `${itemParent.value.replace(/[\\/]+$/u, "")}${process.platform === "win32" ? "\\" : "/"}${binding.value}`, dynamic: itemParent.dynamic || binding.dynamic }
+          : binding;
+        add(joined, ["path", "literalpath"].includes(name) ? sourceEffect : effect, stage.name === "remove-item", name === "literalpath");
+      }
     }
     for (const binding of bindings.named.get("outfile") ?? []) add(binding, "write");
     if (!writes && !effects.some((effect) => ["read", "cwd-write"].includes(effect))) continue;

@@ -580,6 +580,23 @@ describe("powershell tool", () => {
       } finally { vi.unstubAllEnvs(); }
     });
 
+    it("creates New-Item's -Name under the working directory and refuses a name that climbs out", async () => {
+      const root = mkdtempSync(join(tmpdir(), "ave-new-item-name-"));
+      const dir = join(root, "project");
+      mkdirSync(dir);
+      try {
+        const made = await executeApproved({ command: "New-Item -ItemType File -Name 'made.txt' | Out-Null", timeoutSeconds: 30 }, ctx(dir));
+        expect(made.isError, made.output).toBe(false);
+        expect(existsSync(join(dir, "made.txt"))).toBe(true);
+        const escaped = await executeApproved({ command: String.raw`New-Item -ItemType File -Name '..\escaped.txt'`, timeoutSeconds: 30 }, ctx(dir));
+        expect(escaped.isError).toBe(true);
+        expect(escaped.output).not.toContain("pipeline path is unresolved");
+        expect(existsSync(join(root, "escaped.txt"))).toBe(false);
+      } finally {
+        cleanupTmpDir(root);
+      }
+    }, 40_000);
+
     it("preserves public cmdlet output and a nonzero exit", async () => {
       const result = await executeApproved({
         command: "Write-Output first; Write-Error second -ErrorAction Continue; exit 7", timeoutSeconds: 30,

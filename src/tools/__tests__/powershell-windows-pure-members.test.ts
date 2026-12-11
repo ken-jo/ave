@@ -254,4 +254,28 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
   ])("admits the write with an explicit path %s", (command) => {
     expect(violation(command)).toBeNull();
   });
+
+  it.each([
+    `New-Item -ItemType File -Name 'é한.txt'`,
+    `New-Item -Name 'notes.txt' -ItemType File`,
+    `New-Item -ItemType Directory -Name:'sub'`,
+    String.raw`New-Item -Path .\sub -Name 'notes.txt'`,
+    String.raw`New-Item .\sub -Name '..\notes.txt'`,
+    `ni -N 'notes.txt'`,
+  ])("binds New-Item's -Name under its -Path or the working directory: %s", (command) => {
+    expect(violation(command)).toBeNull();
+  });
+
+  it.each([
+    [String.raw`New-Item -Name '..\outside.txt'`, "sandbox-boundary"],
+    [String.raw`New-Item -Path .\sub -Name '..\..\outside.txt'`, "sandbox-boundary"],
+    ["New-Item -Path '..' -Name 'x.txt'", "sandbox-boundary"],
+    [String.raw`New-Item -Name 'C:\outside\x.txt'`, "sandbox-boundary"],
+    ["New-Item -Name $n", "dynamic-path"],
+    ["New-Item -Path $p -Name 'x.txt'", "dynamic-path"],
+    ["New-Item -Name", "dynamic-path"],
+  ])("checks New-Item's joined target %s", (command, kind) => {
+    const found = violation(command);
+    expect(typeof found === "string" ? "dynamic-path" : found?.kind).toBe(kind);
+  });
 });

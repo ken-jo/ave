@@ -240,6 +240,15 @@ describe("permission path facts", () => {
     expect(inspectShellPermissionPaths("mkdir ordinary", project).paths.some((path) => path.deleteIntent)).toBe(false);
   });
 
+  it("binds New-Item's -Name under its -Path, or under the working directory without one", () => {
+    const written = (command: string) => inspectPowerShellPermissionPaths(command, project).paths.filter((path) => path.effect === "write");
+    expect(written("New-Item -ItemType Directory -Name '.git'").map((path) => path.protectedControl)).toEqual([".git"]);
+    expect(written("New-Item -Path 'sub' -Name '.git'").some((path) => path.protectedControl === ".git" && path.lexical.endsWith(join("sub", ".git")))).toBe(true);
+    expect(written("New-Item -Path 'sub' -Name '../notes.txt'").map((path) => path.projectEscape)).toEqual([false, false]);
+    expect(written("New-Item -Name '../notes.txt'").map((path) => path.projectEscape)).toEqual([true]);
+    expect(inspectPowerShellPermissionPaths("New-Item -Name $n", project).unproven).toBe(true);
+  });
+
   it("reports secret reads and protected endpoints from parsed shell bindings", () => {
     const copied = inspectShellPermissionPaths("cp .env ordinary", project);
     expect(copied.paths.find((path) => path.secret !== null)?.effect).toBe("read");
