@@ -178,7 +178,8 @@ function isStrictWindowsHomeRoot(root: WindowsDaclFacts): boolean {
   const allows = dacl.aces.filter(ace => ace.type === 0);
   const own = allows.filter(ace => ace.sid === root.currentUserSid);
   const others = allows.filter(ace => ace.sid !== root.currentUserSid);
-  return own.length === 1 && own[0]!.flags === 3 && own[0]!.mask === 0x1f01ff
+  const [mine] = own;
+  return own.length === 1 && mine !== undefined && mine.flags === 3 && mine.mask === 0x1f01ff
     && others.length <= 1 && others.every(ace => ace.sid === WINDOWS_SYSTEM_SID && ace.flags === 3 && ace.mask === 0x1f01ff)
     && dacl.aces.every(ace => (ace.type === 0 || ace.type === 1) && ace.sid !== null && (ace.flags & ~0x1f) === 0);
 }

@@ -31,7 +31,7 @@ export const WINDOWS_RUNTIME_HOST: MxcWindowsRuntimeHost = Object.freeze({
 export function isLegacyPrivateRoot(facts: WindowsDaclFacts): boolean {
   const dacl = facts.dacl;
   const [only] = dacl?.aces ?? [];
-  return dacl !== null && dacl !== undefined && dacl.protected && !dacl.nullDacl && dacl.owner === facts.currentUserSid && dacl.aces.length === 1
+  return dacl?.protected === true && !dacl.nullDacl && dacl.owner === facts.currentUserSid && dacl.aces.length === 1
     && only !== undefined && only.type === 0 && only.flags === 3 && only.mask === 0x1f01ff && only.sid === facts.currentUserSid;
 }
 

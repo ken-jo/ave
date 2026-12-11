@@ -780,7 +780,8 @@ export function isOwnerOnlyDacl(descriptor: { ownerSid?: string; elevated?: bool
   if (!ownerValid || rules === undefined) return false;
   const own = rules.filter(rule => rule.sid === sid);
   const others = rules.filter(rule => rule.sid !== sid);
-  return own.length === 1 && isPrivateGrant(own[0]!, sid) && others.length <= 1 && others.every(isWindowsPrivateSystemRule);
+  const [mine] = own;
+  return own.length === 1 && mine !== undefined && isPrivateGrant(mine, sid) && others.length <= 1 && others.every(isWindowsPrivateSystemRule);
 }
 
 export interface WindowsPolicyDescriptor {
