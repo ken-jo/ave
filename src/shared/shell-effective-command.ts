@@ -153,6 +153,8 @@ export interface ShellLeaf {
   redirectTargets: string[];
   inputRedirectTargets: string[];
   hasOutputRedirect: boolean;
+  /** An output redirect that names a file. Duplicating or closing a descriptor (`2>&1`, `>&2`, `2>&-`) names none (owner card 2026-12-11). */
+  hasFileOutputRedirect: boolean;
   hasInputRedirect: boolean;
   hasCommandSubstitution: boolean;
   hasProcessSubstitution: boolean;
@@ -174,6 +176,7 @@ export function commandLeaf(command: ShellCommand, effective = effectiveShellCom
     redirectTargets: command.redirects.filter((redirect) => redirect.effect === "write" && redirect.target).map((redirect) => displayShellWord(redirect.target!)),
     inputRedirectTargets: command.redirects.filter((redirect) => redirect.effect === "read" && redirect.target).map((redirect) => displayShellWord(redirect.target!)),
     hasOutputRedirect: command.redirects.some((redirect) => redirect.effect === "write"),
+    hasFileOutputRedirect: command.redirects.some((redirect) => redirect.effect === "write" && !redirect.descriptor),
     hasInputRedirect: command.redirects.some((redirect) => redirect.effect === "read"),
     hasCommandSubstitution: allWords.some((word) => wordParts(word).some((part) => part.kind === "substitution" && !part.process)),
     hasProcessSubstitution: allWords.some((word) => wordParts(word).some((part) => part.kind === "substitution" && part.process)),

@@ -230,7 +230,7 @@ export function inspectHostRisk(signals: HostRiskSignals): ToolCategory {
   return signals.readOnlyHint === true ? "read" : "write";
 }
 
-// Every leaf must have a known read-only verb/form and no mutating flags; use the shared tokenizer. Parse failures, substitutions and all redirects fail closed, including input redirects whose paths argv checks cannot contain. Scan supported sed file/exec forms; exclude awk rather than pretend to parse its language.
+// Every leaf must have a known read-only verb/form and no mutating flags; use the shared tokenizer. Parse failures, substitutions and file redirects fail closed (an output fd duplication is not a write), including input redirects whose paths argv checks cannot contain. Scan supported sed file/exec forms; exclude awk rather than pretend to parse its language.
 export function isReadOnlyCommand(command: string, prepared?: PreparedShellAnalysis, dialect: "bash" | "powershell" = "bash"): boolean {
   const { leaves, parseError } = tokenizeShell(command, prepared);
   if (parseError) return false;
@@ -243,9 +243,11 @@ export function isReadOnlyShellLeaf(
   leaf: ShellLeaf,
   options?: { readonly ignoreRedirects?: boolean; readonly dialect?: "bash" | "powershell" },
 ): boolean {
-  // Any hidden execution or redirect (output OR input) taints the whole command (default-strict — see the doc comment on isReadOnlyCommand). hasOutputRedirect covers both file-target redirects AND fd-dup (>&m, n>&m) so `ls 2>&1` / `ls >&2` correctly stay shell — they have an output-redirect operator even though no file target is named.
+  // Any hidden execution or file redirect (output OR input) taints the whole command (default-strict — see the doc comment on isReadOnlyCommand).
+  // Duplicating or closing an output descriptor to an fd number (`2>&1`, `>&2`, `2>&-`) names no file and is not a write (owner card 2026-12-11,
+  // "쓰기 아님으로 인정"); the analyzer marks only a plain fd-number target as a descriptor, so `>&file` and `>&$x` still taint.
   if (leaf.hasCommandSubstitution || leaf.hasProcessSubstitution) return false;
-  if (options?.ignoreRedirects !== true && (leaf.hasOutputRedirect || leaf.hasInputRedirect)) {
+  if (options?.ignoreRedirects !== true && (leaf.hasFileOutputRedirect || leaf.hasInputRedirect)) {
     return false;
   }
 

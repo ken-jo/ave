@@ -410,6 +410,9 @@ describe("M4 — differential / property test (tighten-only invariant)", () => {
 
   // Enumerated correction set: commands that the OLD logic mis-classified as `shell` but are genuinely side-effect-free. Each is documented with WHY the old logic got it wrong. The new logic correctly classifies them `read`. Any shell→read transition NOT in this set is a regression.
   const INTENDED_CORRECTIONS: readonly { cmd: string; reason: string }[] = [
+    // Owner card 2026-12-11 ("쓰기 아님으로 인정"): duplicating or closing a descriptor names no file, so it is not a write.
+    { cmd: "ls 2>&1", reason: "fd duplication to an fd number is not a write (owner card 2026-12-11)" },
+    { cmd: "ls >&2", reason: "fd duplication to an fd number is not a write (owner card 2026-12-11)" },
     {
       cmd: 'grep "a && b" f',
       reason: "old naive split treated && inside double-quotes as a leaf boundary",
@@ -474,10 +477,9 @@ describe("M4 — differential / property test (tighten-only invariant)", () => {
     "git branch -D f", "git branch newbranch",
     "git remote add o url", "git remote remove o",
     "git commit -m x", "git push",
-    // Redirects → shell (file-target and fd-dup both stay shell via hasOutputRedirect)
+    // Redirects to a file stay shell; fd duplication is an intended correction (owner card 2026-12-11)
     "echo hi > out", "cat < in", "cat foo >> log",
     "ls 2>&1", "ls >&2",
-    // Note: ls 2>&1 / ls >&2 are in the corpus but NOT in INTENDED_CORRECTIONS — they remain shell because hasOutputRedirect is set even for fd-dups. The old code also classified them shell (via the > char-class guard), so they are neither a regression nor a correction. Substitution → shell
     "ls $(rm -rf /)", "echo `rm -rf /`",
     // Dollar-expansion vectors (mutating-capable verbs)
     "sed $IFS-i f", "sed ${IFS}-i f", "sed $VAR f",
@@ -570,26 +572,31 @@ describe("M4 — differential / property test (tighten-only invariant)", () => {
 
 // NIT — fd-dup redirect tokenizer correctness
 
-describe("NIT — fd-dup redirects: shell classification preserved, no spurious target", () => {
-  // fd-dup operators (`2>&1`, `>&2`) are output-redirect operators that duplicate a file descriptor rather than naming a file. The SOT tokenizer correctly sets hasOutputRedirect=true (keeping the inspector closed) while adding NO entry to redirectTargets (no spurious "1"/"2" file target).
-  it("ls 2>&1 stays shell (hasOutputRedirect) and has no spurious redirect target", async () => {
-    expect(isReadOnlyCommand("ls 2>&1")).toBe(false);
+describe("fd-duplication redirects (owner card 2026-12-11, \"쓰기 아님으로 인정\")", () => {
+  // Duplicating or closing a descriptor names no file: `ls 2>&1 | head` only reads. A redirect that names a file still writes.
+  it.each(["ls -la 2>&1 | head -20", "ls 2>&1", "ls >&2", "ls 1>&2", "ls 2>&-", "cat f 2>&1 | grep x"])("%s is read-only", (command) => {
+    expect(isReadOnlyCommand(command)).toBe(true);
+    expect(isReadOnlyCommand(command, undefined, "powershell")).toBe(true);
+  });
+
+  it.each(["ls 2>err.txt", "ls > out", "ls >> out", "ls &> out", "ls &>> out", "ls >&out.txt", "ls 2>&1 > out", "ls 3>f 2>&3", "ls >|f"])(
+    "%s still writes", (command) => {
+      expect(isReadOnlyCommand(command)).toBe(false);
+    });
+
+  // An fd target that is not a plain number is ambiguous (`>&$fd` may name a file): fail closed.
+  it.each(["ls >&$fd", "ls 2>&\"$x\"", "ls >&\"1\"x"])("%s is not proven read-only", (command) => {
+    expect(isReadOnlyCommand(command)).toBe(false);
+  });
+
+  it("names no redirect target for a descriptor duplication", async () => {
     const { tokenizeShell } = await import("../../shared/shell-tokenizer.js");
     const { leaves } = tokenizeShell("ls 2>&1");
     expect(leaves).toHaveLength(1);
-    expect(leaves[0]!.hasOutputRedirect).toBe(true);
-    expect(leaves[0]!.redirectTargets).toEqual([]);
-  });
-
-  it("ls >&2 stays shell and has no spurious redirect target", async () => {
-    expect(isReadOnlyCommand("ls >&2")).toBe(false);
-    const { tokenizeShell } = await import("../../shared/shell-tokenizer.js");
-    const { leaves } = tokenizeShell("ls >&2");
-    expect(leaves).toHaveLength(1);
-    expect(leaves[0]!.hasOutputRedirect).toBe(true);
     expect(leaves[0]!.redirectTargets).toEqual([]);
   });
 });
+
 
 // Existing non-shell classification tests (unchanged)
 
