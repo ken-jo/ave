@@ -157,6 +157,27 @@ export function mayIndicateMxcShellStartupFailure(code: number | null, diagnosti
   return (code >>> 0) === 0xc0000142 || outputLines("", diagnostics).some(isBaseContainerStartDiagnostic);
 }
 
+// The launcher's own refusal comes before any workload exists: launcher exit 0xFFFFFFFF, no stdout, and stderr is
+// that one JSON line naming a backend error. Anything else may be workload output. Only the HRESULT is read.
+export function mxcLauncherBackendHresult(code: number | null, diagnostics: string, stdoutBytes: number): string | undefined {
+  if (code === null || (code >>> 0) !== 0xffffffff || stdoutBytes !== 0) return undefined;
+  const line = diagnostics.trim();
+  if (!line.startsWith("{") || /[\r\n]/u.test(line)) return undefined;
+  let parsed: unknown;
+  try { parsed = JSON.parse(line); } catch { return undefined; }
+  const error = (parsed as { error?: { code?: unknown; message?: unknown } } | null)?.error;
+  if (error?.code !== "backend_error" || typeof error.message !== "string") return undefined;
+  const hresult = /\(HRESULT = 0x([0-9a-f]{8})\)$/iu.exec(error.message)?.[1];
+  return hresult === undefined ? undefined : `0x${hresult.toUpperCase()}`;
+}
+
+// A fixed cause for the launcher's backend HRESULT.
+export function mxcLauncherBackendCause(hresult: string): string {
+  if (hresult === "0x80070005") return t("sandboxPolicy.windowsContainerAccessDenied", { code: hresult });
+  if (hresult === "0x80070003" || hresult === "0x80070002") return t("sandboxPolicy.windowsContainerPathMissing", { code: hresult });
+  return t("sandboxPolicy.windowsContainerBackendFailed", { code: hresult });
+}
+
 function isBaseContainerStartDiagnostic(line: string): boolean {
   return /^(?:Error: )?(?:BaseContainer job-object setup failed|failed to (?:create|attach) the process security environment)\b/i.test(line);
 }

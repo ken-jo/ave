@@ -95,7 +95,7 @@ import {
 import { annotateWithSandboxViolations, getBuiltinShellReadPolicy, getDefaultSensitiveWriteDenyPaths, runWithSandboxWritePreflight } from "../permissions/os-sandbox.js";
 import { createAveHomeBoundarySnapshot } from "../permissions/ave-home-boundary-snapshot.js";
 import { openEgressInvocation, type ShellEgressContext } from "../permissions/egress-invocations.js";
-import { isWindowsPathAtOrUnder, mayIndicateMxcShellStartupFailure, MXC_BASH_UNAVAILABLE_MESSAGE, powerShellMxcCommandLine } from "../permissions/mxc-windows.js";
+import { isWindowsPathAtOrUnder, mayIndicateMxcShellStartupFailure, mxcLauncherBackendCause, mxcLauncherBackendHresult, MXC_BASH_UNAVAILABLE_MESSAGE, powerShellMxcCommandLine } from "../permissions/mxc-windows.js";
 import { recheckWindowsContainerBackendAfterShellFailure, type WindowsBackendObservation } from "../permissions/windows-confinement-evidence.js";
 import { prepareMxcPosixShellLaunch } from "./mxc-posix-shell-launch.js";
 import { MxcCwdChangedError } from "../permissions/mxc-shell-supervisor-client.js";
@@ -5489,6 +5489,7 @@ async function spawnPowerShellInMxc(
     };
     let lifetime: ReturnType<typeof watchShellLifetime> | undefined;
     let shellDiagnostics = "";
+    let stdoutBytes = 0;
     let closed: Promise<void> | undefined;
     let unstartedLauncher: Error | undefined;
     const finishSpawnFailure = async (err: Error, pin?: WindowsHoldVerdict): Promise<void> => {
@@ -5532,6 +5533,7 @@ async function spawnPowerShellInMxc(
       const outputCollector = createOutputCollector(spawned, { captureFactory: outputCaptureFactory, progress, observation });
       collector = outputCollector;
       spawned.stdout.on("data", parserResponse === undefined ? outputCollector.collect : parserResponse.collect);
+      spawned.stdout.on("data", (chunk: Buffer) => { stdoutBytes += chunk.length; });
       spawned.stderr.on("data", (chunk: Buffer) => {
         if (shellDiagnostics.length < 4096) shellDiagnostics += chunk.toString().slice(0, 4096 - shellDiagnostics.length);
         if (parserResponse === undefined) outputCollector.collectStderr(chunk);
@@ -5566,8 +5568,10 @@ async function spawnPowerShellInMxc(
         const failures = await runReleaseSteps([
           async () => {
             const artifactMetadata = await output.finish(watch.timedOut || watch.aborted || exitSignal !== null);
+            const backendHresult = watch.aborted || watch.timedOut ? undefined : mxcLauncherBackendHresult(code, shellDiagnostics, stdoutBytes);
+            const backendCause = backendHresult === undefined ? "" : `${mxcLauncherBackendCause(backendHresult)}\n`;
             if (parserResponse !== undefined) {
-              completed = { output: powerShellParserEnding(watch.aborted, watch.timedOut, timeoutSeconds, code),
+              completed = { output: backendCause + powerShellParserEnding(watch.aborted, watch.timedOut, timeoutSeconds, code),
                 isError: watch.aborted || watch.timedOut || code !== 0, metadata: { ...artifactMetadata, ...metadata } };
               return;
             }
@@ -5578,7 +5582,7 @@ async function spawnPowerShellInMxc(
             completed = {
               output: watch.timedOut
                 ? `PowerShell command timed out after ${resolveShellTimeoutMs(timeoutSeconds) / 1000} seconds. ${TERMINAL_TAB_HINT}\n${text}`
-                : text,
+                : backendCause + text,
               isError: watch.aborted || watch.timedOut || code !== 0,
               metadata: { ...artifactMetadata, ...metadata },
             };
