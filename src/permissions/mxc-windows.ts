@@ -157,6 +157,28 @@ export function mayIndicateMxcShellStartupFailure(code: number | null, diagnosti
   return (code >>> 0) === 0xc0000142 || outputLines("", diagnostics).some(isBaseContainerStartDiagnostic);
 }
 
+// The launcher's own refusal is one JSON line naming a backend error; only its HRESULT is read, never its text.
+export function mxcLauncherBackendHresult(code: number | null, diagnostics: string): string | undefined {
+  if (code === null || code === 0) return undefined;
+  for (const line of outputLines("", diagnostics)) {
+    if (!line.startsWith("{")) continue;
+    let parsed: unknown;
+    try { parsed = JSON.parse(line); } catch { continue; }
+    const error = (parsed as { error?: { code?: unknown; message?: unknown } } | null)?.error;
+    if (error?.code !== "backend_error" || typeof error.message !== "string") continue;
+    const hresult = /\(HRESULT = 0x([0-9a-f]{8})\)$/iu.exec(error.message)?.[1];
+    if (hresult !== undefined) return `0x${hresult.toUpperCase()}`;
+  }
+  return undefined;
+}
+
+// A fixed cause for the launcher's backend HRESULT.
+export function mxcLauncherBackendCause(hresult: string): string {
+  if (hresult === "0x80070005") return t("sandboxPolicy.windowsContainerAccessDenied", { code: hresult });
+  if (hresult === "0x80070003" || hresult === "0x80070002") return t("sandboxPolicy.windowsContainerPathMissing", { code: hresult });
+  return t("sandboxPolicy.windowsContainerBackendFailed", { code: hresult });
+}
+
 function isBaseContainerStartDiagnostic(line: string): boolean {
   return /^(?:Error: )?(?:BaseContainer job-object setup failed|failed to (?:create|attach) the process security environment)\b/i.test(line);
 }

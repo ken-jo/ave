@@ -95,7 +95,7 @@ import {
 import { annotateWithSandboxViolations, getBuiltinShellReadPolicy, getDefaultSensitiveWriteDenyPaths, runWithSandboxWritePreflight } from "../permissions/os-sandbox.js";
 import { createAveHomeBoundarySnapshot } from "../permissions/ave-home-boundary-snapshot.js";
 import { openEgressInvocation, type ShellEgressContext } from "../permissions/egress-invocations.js";
-import { isWindowsPathAtOrUnder, mayIndicateMxcShellStartupFailure, MXC_BASH_UNAVAILABLE_MESSAGE, powerShellMxcCommandLine } from "../permissions/mxc-windows.js";
+import { isWindowsPathAtOrUnder, mayIndicateMxcShellStartupFailure, mxcLauncherBackendCause, mxcLauncherBackendHresult, MXC_BASH_UNAVAILABLE_MESSAGE, powerShellMxcCommandLine } from "../permissions/mxc-windows.js";
 import { recheckWindowsContainerBackendAfterShellFailure, type WindowsBackendObservation } from "../permissions/windows-confinement-evidence.js";
 import { prepareMxcPosixShellLaunch } from "./mxc-posix-shell-launch.js";
 import { MxcCwdChangedError } from "../permissions/mxc-shell-supervisor-client.js";
@@ -5286,8 +5286,10 @@ async function spawnPowerShellInMxc(
         const failures = await runReleaseSteps([
           async () => {
             const artifactMetadata = await output.finish(watch.timedOut || watch.aborted || exitSignal !== null);
+            const backendHresult = watch.aborted || watch.timedOut ? undefined : mxcLauncherBackendHresult(code, shellDiagnostics);
+            const backendCause = backendHresult === undefined ? "" : `${mxcLauncherBackendCause(backendHresult)}\n`;
             if (parserResponse !== undefined) {
-              completed = { output: powerShellParserEnding(watch.aborted, watch.timedOut, timeoutSeconds, code),
+              completed = { output: backendCause + powerShellParserEnding(watch.aborted, watch.timedOut, timeoutSeconds, code),
                 isError: watch.aborted || watch.timedOut || code !== 0, metadata: { ...artifactMetadata, ...metadata } };
               return;
             }
@@ -5298,7 +5300,7 @@ async function spawnPowerShellInMxc(
             completed = {
               output: watch.timedOut
                 ? `PowerShell command timed out after ${resolveShellTimeoutMs(timeoutSeconds) / 1000} seconds. ${TERMINAL_TAB_HINT}\n${text}`
-                : text,
+                : backendCause + text,
               isError: watch.aborted || watch.timedOut || code !== 0,
               metadata: { ...artifactMetadata, ...metadata },
             };

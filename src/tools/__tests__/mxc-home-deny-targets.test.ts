@@ -4,7 +4,34 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { setLocale } from "../../i18n/runtime.js";
+import { mxcLauncherBackendCause, mxcLauncherBackendHresult } from "../../permissions/mxc-windows.js";
 import { materializeHomeDenyTargets } from "../mxc-shell-launch.js";
+
+const launcherRefusal = (hresult: string) =>
+  `\n{"error":{"code":"backend_error","message":"failed to create the process security environment: CreateProcessSecurityEnvironment failed (HRESULT = ${hresult})"}}\n`;
+
+describe("container launcher backend cause", () => {
+  afterEach(() => setLocale("en"));
+
+  it("reads only the HRESULT of the launcher's backend error", () => {
+    expect(mxcLauncherBackendHresult(4294967295, launcherRefusal("0x80070005"))).toBe("0x80070005");
+    expect(mxcLauncherBackendHresult(4294967295, launcherRefusal("0x80070003"))).toBe("0x80070003");
+    expect(mxcLauncherBackendHresult(0, launcherRefusal("0x80070005"))).toBeUndefined();
+    expect(mxcLauncherBackendHresult(1, "HRESULT = 0x80070005")).toBeUndefined();
+    expect(mxcLauncherBackendHresult(1, '{"error":{"code":"other","message":"x (HRESULT = 0x80070005)"}}')).toBeUndefined();
+    expect(mxcLauncherBackendHresult(1, '{"error":{"code":"backend_error","message":"C:\\\\x (HRESULT = 0x8007)"}}')).toBeUndefined();
+  });
+
+  it("names a fixed cause in each language", () => {
+    setLocale("ko");
+    expect(mxcLauncherBackendCause("0x80070005")).toBe("격리 실행 환경을 만들 권한이 없습니다 (0x80070005).");
+    setLocale("en");
+    expect(mxcLauncherBackendCause("0x80070005")).toBe("The isolated environment could not be created: permission was denied (0x80070005).");
+    expect(mxcLauncherBackendCause("0x80070003")).toContain("a path it needs was not found (0x80070003)");
+    expect(mxcLauncherBackendCause("0x8007000E")).toBe("The isolated environment could not be created (0x8007000E).");
+  });
+});
 
 describe.runIf(process.platform === "win32")("container HOME deny targets", () => {
   const roots: string[] = [];
