@@ -133,17 +133,21 @@ async function runGitBounded(args: readonly string[], env: NodeJS.ProcessEnv, ti
   child.stderr.setEncoding("utf8");
   child.stderr.on("data", (chunk: string) => { if (stderr.length < 64 * 1024) stderr += chunk; });
   let timedOut = false;
+  // Decide on "exit", not "close": an orphaned transport helper can hold the stdio pipe open after Git dies.
+  const exited = once(child, "exit") as Promise<[number | null, NodeJS.Signals | null]>;
   const timer = setTimeout(() => {
     timedOut = true;
     killGitTree(child);
+    child.stderr.destroy();
   }, timeoutMs);
   try {
     // once() rejects if the child emits "error", for example when Git cannot start.
-    const [code, signal] = await once(child, "close") as [number | null, NodeJS.Signals | null];
+    const [code, signal] = await exited;
     if (timedOut) throw new Error(`git ${args.join(" ")} timed out after ${timeoutMs} ms; its process tree was killed`);
     return { code, signal, stderr };
   } finally {
     clearTimeout(timer);
+    child.stderr.destroy();
   }
 }
 

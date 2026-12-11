@@ -366,9 +366,16 @@ describe("Windows job root writer precondition", () => {
     return mock.fn((_command, _args, options, done) => {
       const outcome = outcomes.shift();
       if (outcome === "incomplete") return done(new Error("Query unavailable"));
-      return done(null, queryRecords({ preflight: isPreflightQuery(options), processes: outcome === "writer" ? [PROCESS_DETAILS] : [] }));
+      return done(null, queryRecords({
+        preflight: isPreflightQuery(options), processes: outcome === "writer" ? [PROCESS_DETAILS] : [],
+        holders: outcome === "holder" ? [HOLDER_DETAILS] : [], limited: outcome === "bounded",
+      }));
     });
   }
+  const HOLDER_DETAILS = {
+    kind: "holder", path: `${root}\\example.log`, pid: 4100, unresolvedParentPid: null, image: "C:\\fixture\\holder.exe",
+    created: null, app: "holder.exe", service: null,
+  };
   function refusedRenames(job, failures) {
     return mock.fn((from, to) => {
       if (failures-- > 0) throw Object.assign(new Error("Rename blocked"), { code: "EPERM", syscall: "rename" });
@@ -405,19 +412,21 @@ describe("Windows job root writer precondition", () => {
 
   it("rescans before retrying a refused rename and removes the root when no writer is found", async t => {
     const job = fixture(t);
-    const run = scans("clean", "clean");
+    const run = scans("clean", "clean", "clean");
     const rename = refusedRenames(job, 1);
     const diagnostic = mock.fn();
     await cleanupJobRoot(root, { ...job.options, run, rename, diagnostic });
     assert.equal(rename.mock.callCount(), 2);
-    assert.equal(run.mock.callCount(), 2);
+    // The writer scan, then the full holder inspection and a new writer scan before the retry.
+    assert.deepEqual(run.mock.calls.map(call => isPreflightQuery(call.arguments[2])), [true, false, true]);
     assert.deepEqual(readdirSync(job.parent), ["shared"]);
-    assert.match(output({ diagnostic }), /^Cleanup rename attempt 1 of 3 failed with EPERM; a new writer scan found no writer$/m);
+    assert.match(output({ diagnostic }),
+      /^Cleanup rename attempt 1 of 3 failed with EPERM; an exhaustive inspection and a new writer scan found no holder or writer$/m);
   });
 
   it("refuses a rename retry when the rescan finds a writer", async t => {
     const job = fixture(t);
-    const run = scans("clean", "writer", "clean");
+    const run = scans("clean", "clean", "writer", "clean");
     const rename = refusedRenames(job, 1);
     await assert.rejects(cleanupJobRoot(root, { ...job.options, run, rename }), error => {
       assertReportedRoot(error, root);
@@ -426,13 +435,37 @@ describe("Windows job root writer precondition", () => {
       return true;
     });
     assert.equal(rename.mock.callCount(), 1);
-    assert.equal(run.mock.callCount(), 2);
+    assert.equal(run.mock.callCount(), 3);
     job.assertPreserved();
   });
 
+  for (const [finding, outcome] of [["a file holder", "holder"], ["a writer", "writer"], ["a bounded entry scan", "bounded"],
+    ["an incomplete query", "incomplete"]]) {
+    it(`refuses with the rename error when the inspection after a refused rename finds ${finding}`, async t => {
+      const job = fixture(t);
+      const run = scans("clean", outcome, "clean");
+      const rename = refusedRenames(job, 1);
+      const diagnostic = mock.fn();
+      await assert.rejects(cleanupJobRoot(root, { ...job.options, run, rename, diagnostic }), error => {
+        assertReportedRoot(error, root);
+        assert.match(error.message.split("\n")[0], /rename to \S+ failed \(Rename blocked\)\. Directory left in place\.$/);
+        assert.equal(error.cause?.code, "EPERM");
+        return true;
+      });
+      await nextTurn();
+      assert.equal(rename.mock.callCount(), 1);
+      assert.deepEqual(run.mock.calls.map(call => isPreflightQuery(call.arguments[2])), [true, false]);
+      const lines = output({ diagnostic });
+      assert.match(lines, /^Job root cleanup failed: code="EPERM" syscall="rename"/m);
+      assert.match(lines, /^Cleanup rename attempt 1 of 3 failed with EPERM; the inspection was not exhaustive or found a holder or writer$/m);
+      if (outcome === "holder") assert.match(lines, /^holder pid=4100 /m);
+      job.assertPreserved();
+    });
+  }
+
   it("refuses a rename retry when the rescan is incomplete on every attempt", async t => {
     const job = fixture(t);
-    const run = scans("clean", "incomplete", "incomplete", "incomplete");
+    const run = scans("clean", "clean", "incomplete", "incomplete", "incomplete");
     const rename = refusedRenames(job, 1);
     await assert.rejects(cleanupJobRoot(root, { ...job.options, run, rename }), /writer evidence is incomplete/);
     assert.equal(rename.mock.callCount(), 1);
@@ -441,7 +474,7 @@ describe("Windows job root writer precondition", () => {
 
   it("refuses with the rename error after the last rename attempt", async t => {
     const job = fixture(t);
-    const run = scans("clean", "clean", "clean", "clean");
+    const run = scans(...Array(6).fill("clean"));
     const rename = refusedRenames(job, 3);
     const diagnostic = mock.fn();
     await assert.rejects(cleanupJobRoot(root, { ...job.options, run, rename, diagnostic }), error => {
@@ -451,8 +484,8 @@ describe("Windows job root writer precondition", () => {
       return true;
     });
     assert.equal(rename.mock.callCount(), 3);
-    // Two rescans before the retries, then one post-failure diagnostic.
-    assert.equal(run.mock.callCount(), 4);
+    // An inspection and a rescan before each retry, then one post-failure diagnostic.
+    assert.deepEqual(run.mock.calls.map(call => isPreflightQuery(call.arguments[2])), [true, false, true, false, true, false]);
     job.assertPreserved();
   });
 
@@ -890,6 +923,31 @@ describe("Windows job root writer precondition", () => {
         const lines = output({ diagnostic });
         assert.ok(lines.split("\n").some(line => line.startsWith(`process unreadable pid=${process.pid} reason=`)
           && line.includes(reason)), lines);
+      });
+    }
+
+    // Negative controls: a broken native read must leave the scan incomplete on every attempt.
+    for (const [name, transform, reason] of [
+      ["an unreadable query-process command line", script => script.replace("    $row = $_", `$&
+    if ($row.ProcessId -eq $PID) {
+      $row = $row | Select-Object -Property *
+      $row.CommandLine = $null
+    }`), "query process image or command line unreadable"],
+      ["a snapshot walk that ends with an error", script => {
+        assert.ok(script.includes("$walkError = $marshal::GetLastWin32Error()"));
+        return script.replace("$walkError = $marshal::GetLastWin32Error()", "$walkError = 5");
+      }, "process snapshot walk failed with error 5"],
+    ]) {
+      it(`refuses cleanup on every attempt with ${name}`, async () => {
+        const query = runInjectedQuery("", transform);
+        const run = mock.fn(query);
+        await assert.rejects(assertNoJobRootWriters(root, run), error => {
+          assert.match(error.message, /writer evidence is incomplete/);
+          assert.equal(error.message.split("\n").filter(line => line === `Cleanup process scan failed: ${reason}`).length, 3, error.message);
+          assert.equal(error.message.match(/^Cleanup writer scan attempt \d of 3 was incomplete$/gm)?.length, 3);
+          return true;
+        });
+        assert.equal(run.mock.callCount(), 3);
       });
     }
 

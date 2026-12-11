@@ -60,7 +60,16 @@ ImportReadMethod kernel32.dll GetProcessTimes ([bool]) @($processHandleType, $fi
 ImportReadMethod ntdll.dll NtQueryProcessBuffer ([int]) @($processHandleType, [int], [IntPtr], [uint32], [IntPtr]) NtQueryInformationProcess
 ImportReadMethod kernel32.dll CreateToolhelp32Snapshot $handleType @([uint32], [uint32])
 ImportReadMethod kernel32.dll Process32FirstW ([bool]) @($handleType, [byte[]])
-ImportReadMethod kernel32.dll Process32NextW ([bool]) @($handleType, [byte[]])
+# DefinePInvokeMethod cannot request SetLastError; a DllImport attribute can, so the walk's end is checked.
+function ImportLastErrorMethod($dll, $name, $result, [type[]]$parameters) {
+  $method = $interop.DefineMethod($name, 'Public, Static, PinvokeImpl', $result, $parameters)
+  $import = [Runtime.InteropServices.DllImportAttribute]
+  $method.SetCustomAttribute([Reflection.Emit.CustomAttributeBuilder]::new(
+    $import.GetConstructor([type[]]@([string])), [object[]]@($dll), [Reflection.PropertyInfo[]]@(), [object[]]@(),
+    [Reflection.FieldInfo[]]@($import.GetField('SetLastError'), $import.GetField('CharSet'), $import.GetField('ExactSpelling')),
+    [object[]]@($true, [Runtime.InteropServices.CharSet]::Unicode, $true)))
+}
+ImportLastErrorMethod kernel32.dll Process32NextW ([bool]) @($handleType, [byte[]])
 $native = $interop.CreateType()
 
 $readAttributes = 0x80
@@ -208,8 +217,8 @@ $processEntrySize = [int]([Math]::Ceiling(($processEntryName + 520) / $pointerSi
 $commandLineBytes = 2 * $pointerSize + 65536
 
 function ReadProcessSnapshot {
-  # TH32CS_SNAPPROCESS copies the whole process list in one kernel call. Walking the copy
-  # ends with ERROR_NO_MORE_FILES; it does not consult WMI or any other service.
+  # TH32CS_SNAPPROCESS copies the whole process list in one kernel call; walking the copy
+  # does not consult WMI or any other service. Only ERROR_NO_MORE_FILES ends it complete.
   $snapshot = $native::CreateToolhelp32Snapshot(2, 0)
   try {
     if ($snapshot.IsInvalid) {
@@ -231,6 +240,8 @@ function ReadProcessSnapshot {
         id = [BitConverter]::ToUInt32($entry, 8); parent = [BitConverter]::ToUInt32($entry, $processEntryParent); name = $name
       })
     } while ($native::Process32NextW($snapshot, $entry))
+    $walkError = $marshal::GetLastWin32Error()
+    if ($walkError -ne 18) { $script:processFailure = "process snapshot walk failed with error $walkError" }
     $entries
   } finally { $snapshot.Dispose() }
 }
@@ -842,6 +853,23 @@ function queryError(error) {
   return `Cleanup query failed: ${error?.code ?? error?.message ?? "unknown error"}`;
 }
 
+/**
+ * Before a refused rename is retried: the full inspection (entries, native file
+ * holders and processes) must finish without reaching any entry, holder-lookup,
+ * record or output bound, and find no holder and no writer. A root with more
+ * entries or files than the inspection covers cannot be proven clear.
+ */
+export async function inspectJobRootHolders(root, run) {
+  const evidence = [];
+  try {
+    const result = await inspectJobRoot(root, line => evidence.push(line), run, false);
+    return { clear: result.exhaustive && !result.holderFound && !result.writerFound, evidence };
+  } catch (error) {
+    if (evidence.length === 0) evidence.push(error.message);
+    return { clear: false, evidence };
+  }
+}
+
 export async function diagnoseJobRoot(root, diagnostic, run) {
   await inspectJobRoot(root, diagnostic, run, false);
 }
@@ -905,6 +933,9 @@ async function inspectJobRoot(root, diagnostic, run = runJobRootQuery, preflight
   let fileCount = 0;
   let processCount = 0;
   let writerFound = false;
+  let holderFound = false;
+  // Every bound the entry, holder and process reports can reach; an exhaustive inspection reached none.
+  let exhaustive = true;
   let holdersOutputEnd = 0;
   // Milliseconds since the query started; the success line reports them.
   const timing = { startedMs: undefined, firstRowMs: undefined, finishedMs: undefined };
@@ -921,6 +952,7 @@ async function inspectJobRoot(root, diagnostic, run = runJobRootQuery, preflight
       if (fileCount++ < RESULT_LIMIT) emit(formatCandidate(row), FILE_OUTPUT_LIMIT);
     } else if (!filesComplete && row.kind === "files") {
       failed ||= row.failed;
+      exhaustive &&= !row.limited && !row.changed;
       filesComplete = true;
       if (row.empty && !row.failed) emit("Cleanup path scan found no surviving entries");
       if (row.changed) emit("Cleanup path scan skipped an entry whose directory or reparse attributes changed");
@@ -930,21 +962,25 @@ async function inspectJobRoot(root, diagnostic, run = runJobRootQuery, preflight
       if (row.kind === "holders") {
         failed ||= row.failed;
         holdersComplete = true;
+        exhaustive &&= !row.limited && !row.lookupLimited;
         if (row.failed) emit("Native file holder lookup was incomplete");
         if (row.recordLimited) emit(`Native file holder records exceeded the ${MAX_HOLDERS}-record limit`);
         if (row.byteLimited) emit(`Native file holder output reached its ${HOLDER_OUTPUT_LIMIT}-byte limit`);
         if (row.limited && !row.recordLimited && !row.byteLimited) emit("Native file holder output reached its reporting limit");
         if (row.lookupLimited) emit(`Native file holder lookup covered only the first ${RESULT_LIMIT} files`);
       } else if (row.kind === "holderFailure") {
+        exhaustive = false;
         if (typeof row.path !== "string" || !["unverified-path", "query"].includes(row.operation)) {
           throw new Error("Invalid native file holder operation");
         }
         emit(`Native file holder lookup failed path=${JSON.stringify(row.path)} operation=${row.operation}`, holdersOutputEnd);
       } else if (row.kind === "handleQuery") {
+        exhaustive = false;
         if (typeof row.path !== "string" || !Number.isInteger(row.status)) throw new Error("Invalid native file holder status");
         const suffix = row.limited ? ` (over ${MAX_HOLDERS} holder records)` : "";
         emit(`Native file holder lookup failed path=${JSON.stringify(row.path)} status=${row.status}${suffix}`, holdersOutputEnd);
       } else if (row.kind === "holder") {
+        holderFound = true;
         if (!isProcessId(row.pid)) throw new Error("Invalid native file holder PID");
         emit(formatProcess(row), holdersOutputEnd);
       } else {
@@ -963,6 +999,7 @@ async function inspectJobRoot(root, diagnostic, run = runJobRootQuery, preflight
       if (row.kind === "processes") {
         processesComplete = true;
         timing.finishedMs = elapsedMs;
+        exhaustive &&= !row.limited && !row.failed;
         if (row.limited) emit("Cleanup process scan reached its inspection or reporting limit");
         if (row.matchLimited) emit(`Cleanup process scan exceeded ${RESULT_LIMIT} process matches`);
         if (row.byteLimited) emit(`Cleanup process output reached its ${OUTPUT_LIMIT}-byte budget`);
@@ -1028,5 +1065,5 @@ async function inspectJobRoot(root, diagnostic, run = runJobRootQuery, preflight
     || (preflight && processScanIncomplete && !writerFound)) {
     throw Object.assign(new Error("Cleanup query was incomplete"), { writerFound });
   }
-  return { writerFound, timing };
+  return { writerFound, holderFound, exhaustive: exhaustive && !outputLimited, timing };
 }

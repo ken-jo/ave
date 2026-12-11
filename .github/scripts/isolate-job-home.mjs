@@ -6,7 +6,7 @@ import { appendFileSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFil
 import { posix, resolve, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { windowsPowerShellEnv, windowsPowerShellPath } from "../../scripts/lib/windows-powershell-env.mjs";
-import { assertNoJobRootWriters, diagnoseJobRoot } from "./job-root-diagnostic.mjs";
+import { assertNoJobRootWriters, diagnoseJobRoot, inspectJobRootHolders } from "./job-root-diagnostic.mjs";
 import { JOB_RECEIPTS } from "./run-in-job.mjs";
 
 function systemVolume(systemRoot) {
@@ -236,21 +236,29 @@ async function removeOwnedRoot(root, identity, { readIdentity, rename, remove, r
       rename(root, tombstone);
       break;
     } catch (cause) {
+      const renameFailure = () => new Error(
+        `Cannot clean up job root ${root}: rename to ${tombstone} failed (${cause?.message ?? cause}). Directory left in place.`, { cause });
       if (attempt < RENAME_ATTEMPTS && RENAME_RETRY_CODES.has(cause?.code)) {
-        // A transient handle can refuse the rename. Retry only after a fresh complete scan finds no writer.
+        // A refused rename means a handle may still be open under the root. Retry only after an
+        // exhaustive inspection finds no file holder or writer, then a fresh complete writer scan.
         const failure = `Cleanup rename attempt ${attempt} of ${RENAME_ATTEMPTS} failed with ${cause.code}`;
+        const holders = await inspectJobRootHolders(root, run);
+        if (!holders.clear) {
+          writeFailureDiagnostics(cause, [`${failure}; the inspection was not exhaustive or found a holder or writer`, ...holders.evidence], diagnostic);
+          throw renameFailure();
+        }
         let rescan;
         try {
           rescan = await assertNoJobRootWriters(root, run);
         } catch (error) {
           throw new Error(`${error.message}\n${failure}`, { cause: error });
         }
-        warnings = [...warnings, `${failure}; a new writer scan found no writer`, ...rescan];
+        warnings = [...warnings, `${failure}; an exhaustive inspection and a new writer scan found no holder or writer`, ...rescan];
         assertOwnedRoot(root, identity, readIdentity);
         continue;
       }
       await reportCleanupFailure(root, cause, { run, diagnostic });
-      throw new Error(`Cannot clean up job root ${root}: rename to ${tombstone} failed (${cause?.message ?? cause}). Directory left in place.`, { cause });
+      throw renameFailure();
     }
   }
   try {
@@ -302,8 +310,12 @@ function writeCleanupDiagnostics(lines, diagnostic) {
  * every process (image, command line, cwd) refuses on a match or an unfinished
  * scan and lists unreadable values. The verified root is renamed to
  * <root>.cleanup-<uuid>, re-verified and removed. A sharing failure on rename
- * is retried a bounded number of times, each only after a new complete scan finds
- * no writer; the last rename failure and any removal failure refuse with their error.
+ * means a handle may still be open under the root, so it is retried a bounded
+ * number of times, each only after the full inspection (entries, native file
+ * holders and processes) finishes within all of its bounds with no holder or
+ * writer and a new complete writer scan agrees. A root with more entries or files
+ * than that inspection covers refuses with the rename error, as does the last
+ * rename failure; any removal failure refuses with its error.
  * Residual: a DCOM-launched process that holds only data files under the root
  * with delete sharing, and has no image, cwd or argument reference there, is
  * not detected; nor is a sandbox payload that outlives its runner while its
@@ -331,13 +343,21 @@ export async function diagnoseCleanupFailure(root, remove, options) {
   }
 }
 
+function failureHeader(error) {
+  return `Job root cleanup failed: code=${JSON.stringify(error.code)} syscall=${JSON.stringify(error.syscall)} path=${JSON.stringify(error.path)}`;
+}
+
+function writeFailureDiagnostics(error, evidence, diagnostic) {
+  const lines = [failureHeader(error), ...evidence];
+  setImmediate(() => writeCleanupDiagnostics(lines, diagnostic));
+}
+
 async function reportCleanupFailure(root, error, { run, diagnostic } = {}) {
   const lines = [];
   try {
-    lines.push(`Job root cleanup failed: code=${JSON.stringify(error.code)} syscall=${JSON.stringify(error.syscall)} path=${JSON.stringify(error.path)}`);
     await diagnoseJobRoot(root, line => lines.push(line), run);
   } catch { lines.push("Cleanup diagnostic failed or timed out"); }
-  setImmediate(() => writeCleanupDiagnostics(lines, diagnostic));
+  writeFailureDiagnostics(error, lines, diagnostic);
 }
 async function main() {
   if (process.argv.includes("--cleanup")) {
