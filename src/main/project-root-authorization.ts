@@ -4,6 +4,7 @@ import {
   disambiguateProjectNames,
   projectBasename,
   projectRootEquals,
+  projectRootKey,
   type ProjectIdentity,
 } from "../shared/project-identity.js";
 import {
@@ -15,6 +16,12 @@ import {
   isActiveWorkloadBrokerCwd,
   isWorkloadBrokerActive,
 } from "../workload/runtime.js";
+// The light identity module, not shell-working-directory-identity: that one pulls the shell parser (top-level await) into every
+// CJS consumer of this graph. The identity pass below runs only off Windows, so the POSIX capture is the whole capture here.
+import {
+  capturePosixDirectoryIdentity,
+  sameShellWorkingDirectoryIdentity,
+} from "../permissions/directory-identity.js";
 
 export interface AuthorizedProjectResolution {
   project: ProjectIdentity | null;
@@ -37,6 +44,32 @@ function activeBrokeredWorkloadProject(): ProjectIdentity | null {
   };
 }
 
+// A requested host root whose key differs from every authorized key is still that root when both name the same existing folder
+// (realpath + dev + ino), as on case-folding APFS. projectRootKey stays as is because it keys stored project identity.
+// Missing paths and stat failures capture nothing and so never authorize. Each probe is synchronous file I/O that an offline
+// network volume (an SMB or NFS mount on macOS, a share on Windows) can stall, so only an authorized root whose NFC case-folded key
+// equals the requested spelling's or its realpath's is probed. Windows keys already fold case, and the identity probe there can
+// reach non-local shares, so the identity pass stays off that host. Never for a brokered guest cwd.
+// Folded spellings of a root key for choosing which roots to probe. NFC first, since APFS realpaths can return an NFD name the
+// settings hold in NFC; the upper-then-lower form also folds ß/SS and the dotted İ. Only selects probes, never authorizes.
+function foldedRootForms(root: string): string[] {
+  const key = projectRootKey(root)?.normalize("NFC");
+  return key === undefined ? [] : [key.toLowerCase(), key.toUpperCase().toLowerCase()];
+}
+
+function findAuthorizedRoot<T>(candidates: readonly T[], rootOf: (candidate: T) => string, requestedRoot: string): T | undefined {
+  const exact = candidates.find((candidate) => projectRootEquals(rootOf(candidate), requestedRoot));
+  if (exact !== undefined || process.platform === "win32" || isWorkloadBrokerActive()) return exact;
+  const requested = capturePosixDirectoryIdentity(requestedRoot);
+  if (requested === undefined) return undefined;
+  const plausible = new Set([...foldedRootForms(requestedRoot), ...foldedRootForms(requested.realpath)]);
+  return candidates.find((candidate) => {
+    if (!foldedRootForms(rootOf(candidate)).some((form) => plausible.has(form))) return false;
+    const authorized = capturePosixDirectoryIdentity(rootOf(candidate));
+    return authorized !== undefined && sameShellWorkingDirectoryIdentity(authorized, requested);
+  });
+}
+
 export function defaultWorkspaceProject(defaultWorkspaceRoot?: string): ProjectIdentity {
   const brokered = activeBrokeredWorkloadProject();
   if (brokered !== null) return brokered;
@@ -47,14 +80,15 @@ export function defaultWorkspaceProject(defaultWorkspaceRoot?: string): ProjectI
   };
 }
 
-// Whether the root a session actually bound matches the root that was requested. Byte-for-byte for a brokered guest cwd; a symlink or case alias of the
-// default workspace binds the canonical default root, which is the directory the caller named.
+// Whether the root a session actually bound matches the root that was requested. Byte-for-byte for a brokered guest cwd. On the host,
+// resolution binds the stored spelling of an authorized root, so another spelling of the same existing folder (case, symlink) matches
+// by file identity through findAuthorizedRoot; a symlink or case alias of the default workspace binds the canonical default root.
 export function sessionBoundProjectRootMatches(
   boundRoot: string | null,
   requestedRoot: string,
 ): boolean {
   if (boundRoot === null) return false;
-  if (projectRootEquals(boundRoot, requestedRoot)) return true;
+  if (findAuthorizedRoot([boundRoot], (root) => root, requestedRoot) !== undefined) return true;
   return !isWorkloadBrokerActive()
     && isDefaultWorkspaceRoot(requestedRoot)
     && isDefaultWorkspaceRoot(boundRoot);
@@ -79,7 +113,7 @@ export function listAuthorizedWorkspaceProjects(defaultWorkspaceRoot?: string): 
 export function isAuthorizedWorkspaceProjectRoot(projectRoot: string): boolean {
   if (isWorkloadBrokerActive()) return isActiveWorkloadBrokerCwd(projectRoot);
   if (isDefaultWorkspaceRoot(projectRoot)) return true;
-  return listAuthorizedWorkspaceProjects().some((project) => projectRootEquals(project.projectRoot, projectRoot));
+  return findAuthorizedRoot(listAuthorizedWorkspaceProjects(), (project) => project.projectRoot, projectRoot) !== undefined;
 }
 
 export function resolveAuthorizedWorkspaceProject(
@@ -99,9 +133,7 @@ export function resolveAuthorizedWorkspaceProject(
   if (isDefaultWorkspaceRoot(requestedRoot)) {
     return { project: defaultWorkspaceProject(), authorized: true };
   }
-  const authorized = listAuthorizedWorkspaceProjects().find((project) =>
-    projectRootEquals(project.projectRoot, requestedRoot),
-  );
+  const authorized = findAuthorizedRoot(listAuthorizedWorkspaceProjects(), (project) => project.projectRoot, requestedRoot);
   if (!authorized) {
     return { project: null, authorized: false };
   }

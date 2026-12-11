@@ -30,6 +30,15 @@ vi.mock("electron", () => ({
 const endSessionScopedPermissions = vi.fn();
 vi.mock("../../../permissions/session-scope-end.js", () => ({ endSessionScopedPermissions }));
 
+// Project authorization is proven in its own suite; here it maps a requested spelling to the stored root, or refuses it.
+const projectAuth = vi.hoisted(() => ({ storedByRequest: new Map<string, string>(), refused: new Set<string>() }));
+vi.mock("../../../main/project-root-authorization.js", async (importActual) => ({
+  ...(await importActual<typeof import("../../../main/project-root-authorization.js")>()),
+  resolveAuthorizedWorkspaceProject: (requested: string) => projectAuth.refused.has(requested)
+    ? { authorized: false, project: null }
+    : { authorized: true, project: { projectRoot: projectAuth.storedByRequest.get(requested) ?? requested, projectName: "a" } },
+}));
+
 vi.mock("../../../lib/logger.js", () => ({
   createLogger: vi.fn(() => ({ warn: vi.fn(), info: vi.fn(), error: vi.fn() })),
 }));
@@ -240,6 +249,27 @@ describe("schedule panel IPC", () => {
     deps.routinesStore.add.mockResolvedValueOnce({ id: "new" });
     await invoke(ROUTINES.add, { trigger: "schedule", execution: "notification-only", notificationTitle: "n", projectRoot: "/p/a", createdBy: "agent" });
     expect(deps.routinesStore.add).toHaveBeenCalledWith(expect.objectContaining({ projectRoot: "/p/a", createdBy: "user" }));
+  });
+
+  it("stores a new item under the stored spelling of its authorized project root", async () => {
+    const deps = await setup([]);
+    projectAuth.storedByRequest.set("/P/A", "/p/a");
+    try {
+      deps.routinesStore.add.mockResolvedValueOnce({ id: "new" });
+      expect(await invoke(ROUTINES.add, { trigger: "schedule", execution: "notification-only", notificationTitle: "n", projectRoot: "/P/A" }))
+        .toEqual({ ok: true, routine: { id: "new" } });
+      expect(deps.routinesStore.add).toHaveBeenCalledWith(expect.objectContaining({ projectRoot: "/p/a" }));
+    } finally { projectAuth.storedByRequest.clear(); }
+  });
+
+  it("refuses an add whose project root is not authorized", async () => {
+    const deps = await setup([]);
+    projectAuth.refused.add("/p/elsewhere");
+    try {
+      expect(await invoke(ROUTINES.add, { trigger: "schedule", execution: "notification-only", notificationTitle: "n", projectRoot: "/p/elsewhere" }))
+        .toEqual({ ok: false, error: "invalid-input" });
+      expect(deps.routinesStore.add).not.toHaveBeenCalled();
+    } finally { projectAuth.refused.clear(); }
   });
 
   it("refuses an add whose trigger, execution, scope or source is not an allowed value", async () => {
