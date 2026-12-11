@@ -5530,6 +5530,8 @@ async function spawnPowerShellInMxc(
       },
       ...(parserResponse === undefined && markTiming !== undefined ? { markTiming } : {}),
       ...(markParserTiming !== undefined ? { markParserTiming } : {}),
+      // The parser reads only its empty working directory and writes only its HOME.
+      ...(parserResponse !== undefined ? { rowScope: [cwd, sandboxHome.path] } : {}),
     }, lifecycle));
     signal?.throwIfAborted();
     if (!await refreshRemoteControllerBoundToSession(gate?.permissionContext?.remoteControllerAuthority, gate?.sessionId)) throw controllerRevoked;
