@@ -143,7 +143,7 @@ function unescapeUrlPart(part: string): string {
   return part.replace(/(?:%[0-9A-Fa-f]{2})+/gu, unescapeRun);
 }
 
-interface DisplayUrlParts { readonly origin: string; readonly host: string; readonly path: string; readonly tail: string; readonly search: boolean }
+interface DisplayUrlParts { readonly protocol: string; readonly origin: string; readonly host: string; readonly path: string; readonly tail: string; readonly search: boolean }
 
 function displayUrlParts(raw: string): DisplayUrlParts | null {
   let url: URL;
@@ -151,6 +151,7 @@ function displayUrlParts(raw: string): DisplayUrlParts | null {
   // The serialized URL already percent-encodes every non-ASCII and hidden character, so only escapes are ever decoded.
   const authority = url.href.slice(url.protocol.length).startsWith("//");
   return {
+    protocol: url.protocol,
     origin: `${url.protocol}${authority ? "//" : ""}`,
     host: url.host,
     path: unescapeUrlPart(url.pathname),
@@ -172,9 +173,15 @@ export function displayUrl(raw: string): string {
   return `${parts.origin}${parts.host}${parts.path}${parts.tail}`;
 }
 
-/** The summary-line form of displayUrl: a long query or fragment is dropped, and marked, leaving host and path. */
+/**
+ * The summary-line form of displayUrl. Only a web address is shortened: a long query or fragment is dropped, and marked,
+ * leaving host and path. The scheme is left out only for https, so a `javascript:`, `file:` or plain `http:` address
+ * always shows what it is.
+ */
 export function displayUrlSummary(raw: string): string {
   const parts = displayUrlParts(raw);
-  if (parts === null || parts.tail.length <= SHORT_URL_QUERY_LIMIT) return displayUrl(raw);
-  return `${parts.host}${parts.path}${parts.search ? "?…" : "#…"}`;
+  if (parts === null || (parts.protocol !== "https:" && parts.protocol !== "http:") || parts.tail.length <= SHORT_URL_QUERY_LIMIT) {
+    return displayUrl(raw);
+  }
+  return `${parts.protocol === "http:" ? parts.origin : ""}${parts.host}${parts.path}${parts.search ? "?…" : "#…"}`;
 }

@@ -204,6 +204,15 @@ describe("displayUrlSummary", () => {
     expect(displayUrlSummary(`https://api.example.com/v1/x#${"f".repeat(60)}`)).toBe("api.example.com/v1/x#…");
     expect(displayUrlSummary("https://api.example.com/v1/x?a=1")).toBe("https://api.example.com/v1/x?a=1");
   });
+  it("shows every scheme but https, and shortens only web addresses", () => {
+    const query = `?${"k=v&".repeat(20)}`;
+    expect(displayUrlSummary(`http://api.example.com/v1/x${query}`)).toBe("http://api.example.com/v1/x?…");
+    expect(displayUrlSummary(`https://api.example.com/v1/x${query}`)).toBe("api.example.com/v1/x?…");
+    expect(displayUrlSummary(`file:///etc/hosts${query}`)).toBe(`file:///etc/hosts${query}`);
+    const script = `javascript:alert(1)//${"x".repeat(60)}?${"a".repeat(60)}`;
+    expect(displayUrlSummary(script)).toBe(script);
+    expect(displayUrlSummary(script).startsWith("javascript:")).toBe(true);
+  });
   it("keeps the same safety as the full form", () => {
     expect(displayUrlSummary("https://google.com%EF%BC%8Fsecure@evil.example/")).toBe("https://evil.example/");
     expect(displayUrlSummary("https://a.example/%F0%9F%94%92")).toBe("https://a.example/%F0%9F%94%92");
