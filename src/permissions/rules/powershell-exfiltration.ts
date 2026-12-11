@@ -827,6 +827,17 @@ function permissionArgumentBinding(token: PsToken | undefined, environment: Read
   return { value: value + tail, dynamic };
 }
 
+// Every cmdlet's common parameters; a value they take is never a path operand.
+const COMMON_PARAMETERS: readonly { name: string; switch: boolean }[] = [
+  "erroraction", "errorvariable", "warningaction", "warningvariable", "informationaction", "informationvariable",
+  "outvariable", "outbuffer", "pipelinevariable", "progressaction",
+].map((name) => ({ name, switch: false })).concat([{ name: "verbose", switch: true }, { name: "debug", switch: true }]);
+const COMMON_PARAMETER_ALIASES = new Map([
+  ["ea", "erroraction"], ["ev", "errorvariable"], ["wa", "warningaction"], ["wv", "warningvariable"], ["infa", "informationaction"],
+  ["iv", "informationvariable"], ["ov", "outvariable"], ["ob", "outbuffer"], ["pv", "pipelinevariable"], ["proga", "progressaction"],
+  ["vb", "verbose"], ["db", "debug"],
+]);
+
 function filesystemArgumentBindings(stage: StaticStage, environment: Readonly<Record<string, string | undefined>>): {
   named: Map<string, FilesystemArgumentBinding[]>;
   /** One slot per positional operand; a comma list fills one slot with every element. */
@@ -836,10 +847,12 @@ function filesystemArgumentBindings(stage: StaticStage, environment: Readonly<Re
   splat: boolean;
 } {
   const policy = stage.name === undefined ? undefined : POWERSHELL_COMMAND_POLICIES[stage.name];
-  const parameters = (policy?.parameters ?? []).map((specification) => ({
+  const declared = (policy?.parameters ?? []).map((specification) => ({
     name: specification.replace(/[?*]$/, "").toLowerCase(),
     switch: specification.endsWith("?"),
   }));
+  const parameters = policy === undefined ? declared
+    : [...declared, ...COMMON_PARAMETERS.filter((common) => !declared.some((parameter) => parameter.name === common.name))];
   const named = new Map<string, FilesystemArgumentBinding[]>();
   const positional: FilesystemArgumentBinding[][] = [];
   let unproven = false, ambiguous = false, splat = false;
@@ -870,7 +883,8 @@ function filesystemArgumentBindings(stage: StaticStage, environment: Readonly<Re
       continue;
     }
     const spelling = option.slice(1).split(":", 1)[0]!;
-    const exact = parameters.find((parameter) => parameter.name === spelling);
+    const alias = policy === undefined ? undefined : COMMON_PARAMETER_ALIASES.get(spelling);
+    const exact = parameters.find((parameter) => parameter.name === (alias ?? spelling));
     const aliasesRecurse = stage.name === "get-childitem" && spelling === "s";
     const matches = exact ? [exact] : aliasesRecurse ? parameters.filter((parameter) => parameter.name === "recurse")
       : parameters.filter((parameter) => parameter.name.startsWith(spelling));
@@ -1544,8 +1558,33 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
     unproven ||= bindings.unproven;
     if (writes && bindings.splat) unknownProtectedWrite ??= "Runtime splatting may replace the shell write destination.";
     const pathParameters = new Set(["path", "literalpath", "filepath", "destination", "destinationpath", "newname", "workingdirectory", ...(stage.name === "new-item" ? ["name"] : []), ...(destination?.parameters ?? [])]);
+    // A link's -Value or -Target is the path it points to; only a literal File or Directory prefix keeps it content.
+    if (stage.name === "new-item") {
+      const type = bindings.named.get("itemtype")?.[0] ?? bindings.named.get("type")?.[0];
+      const kind = type?.value.toLowerCase() ?? "";
+      // Pipeline input binds -Path, -Name and -ItemType by property name wherever the command leaves them unset.
+      if (stage.fedByPipeline && (!bindings.named.has("name") || (!bindings.named.has("path") && !bindings.named.has("literalpath") && bindings.positional.length === 0))) {
+        unknownProtectedWrite ??= "Pipeline input may name the New-Item path.";
+      }
+      if (type === undefined ? stage.fedByPipeline : type.dynamic || kind === "" || !("file".startsWith(kind) || "directory".startsWith(kind))) {
+        const targets = [...bindings.named.get("value") ?? [], ...bindings.named.get("target") ?? []];
+        for (const target of targets) add(target, "write");
+        if (targets.length === 0) unknownProtectedWrite ??= "A New-Item link may point at a target given at run time.";
+      }
+    }
+    // New-Item creates -Name under its -Path, or under the working directory without one.
+    const namedParent = bindings.named.get("path")?.[0] ?? bindings.named.get("literalpath")?.[0];
+    const itemParent = stage.name === "new-item" ? namedParent ?? bindings.positional[0] : undefined;
+    // An unknown parameter's value may be the first positional, so the bare -Name stays a candidate too.
+    const parentIsGuess = itemParent !== undefined && namedParent === undefined && bindings.ambiguous;
     for (const name of pathParameters) {
-      for (const binding of bindings.named.get(name) ?? []) add(binding, ["path", "literalpath"].includes(name) ? sourceEffect : effect, stage.name === "remove-item", name === "literalpath");
+      for (const binding of bindings.named.get(name) ?? []) {
+        const joined = name === "name" && itemParent !== undefined
+          ? { value: `${itemParent.value.replace(/[\\/]+$/u, "")}${process.platform === "win32" ? "\\" : "/"}${binding.value}`, dynamic: itemParent.dynamic || binding.dynamic }
+          : binding;
+        add(joined, ["path", "literalpath"].includes(name) ? sourceEffect : effect, stage.name === "remove-item", name === "literalpath");
+        if (name === "name" && parentIsGuess) add(binding, effect);
+      }
     }
     for (const binding of bindings.named.get("outfile") ?? []) add(binding, "write");
     if (!writes && !effects.some((effect) => ["read", "cwd-write"].includes(effect))) continue;

@@ -4697,10 +4697,72 @@ function powerShellOperand(args: PowerShellCommandArguments, isTarget: (name: st
 }
 
 // The target is -Path, -LiteralPath or Out-File's -FilePath, by prefix or alias, or the first positional operand.
+const isPowerShellTargetParameter = (name: string): boolean => ["pspath", "lp", "literalpath"].includes(name)
+  || (name.length >= 3 && ("path".startsWith(name) || "literalpath".startsWith(name)))
+  || (name.length >= 2 && "filepath".startsWith(name));
+
 function hasPowerShellTargetOperand(args: PowerShellCommandArguments): boolean {
-  return powerShellOperand(args, (name) => ["pspath", "lp", "literalpath"].includes(name)
-    || (name.length >= 3 && ("path".startsWith(name) || "literalpath".startsWith(name)))
-    || (name.length >= 2 && "filepath".startsWith(name))) !== undefined;
+  return powerShellOperand(args, isPowerShellTargetParameter) !== undefined;
+}
+
+const isNewItemValueParameter = (name: string): boolean => name.length >= 2 && ["value", "target"].some((parameter) => parameter.startsWith(name));
+
+/** Whether -Value or -Target names the link target in the command itself; New-Item never takes it by position. */
+function hasNamedNewItemValue(args: PowerShellCommandArguments): boolean {
+  return args.some((argument, index) => index > 0 && argument.kind === "parameter" && isNewItemValueParameter(argument.name.toLowerCase())
+    && (argument.argument !== undefined || (args[index + 1]?.kind ?? "parameter") !== "parameter"));
+}
+
+/**
+ * Whether New-Item may create a link, whose -Value or -Target is then a path. The provider matches -ItemType by prefix,
+ * so only a literal prefix of File or Directory is known not to link.
+ */
+function newItemMayLink(args: PowerShellCommandArguments): boolean {
+  const index = newItemTypeParameter(args);
+  const parameter = args[index];
+  if (parameter?.kind !== "parameter") return false;
+  const value = parameter.argument ?? args[index + 1];
+  if (value?.kind !== "literal") return true;
+  const type = value.value.toLowerCase();
+  return type === "" || !("file".startsWith(type) || "directory".startsWith(type));
+}
+
+/** Where New-Item's -ItemType or its -Type alias is given, or -1; PowerShell takes any unambiguous prefix of either. */
+function newItemTypeParameter(args: PowerShellCommandArguments): number {
+  return args.findIndex((argument, at) => at > 0 && argument.kind === "parameter"
+    && argument.name.length >= 2 && ["type", "itemtype"].some((name) => name.startsWith(argument.name.toLowerCase())));
+}
+
+interface NewItemNameOperand { readonly indices: readonly number[]; readonly value: PowerShellArgument | undefined }
+
+/** New-Item's `-Name` and the argument positions it takes; no other New-Item parameter begins with "n". */
+function newItemNameOperand(args: PowerShellCommandArguments): NewItemNameOperand | undefined {
+  const index = args.findIndex((argument, at) => at > 0 && argument.kind === "parameter" && argument.name.length > 0
+    && "name".startsWith(argument.name.toLowerCase()));
+  const parameter = args[index];
+  if (parameter?.kind !== "parameter") return undefined;
+  if (parameter.argument !== undefined) return { indices: [index], value: parameter.argument };
+  const next = args[index + 1];
+  return next === undefined || next.kind === "parameter" ? { indices: [index], value: undefined } : { indices: [index, index + 1], value: next };
+}
+
+/**
+ * New-Item creates `-Name` under its `-Path`, or under the working directory without one, so the joined path is the
+ * target. A rooted name is also checked as written.
+ */
+function inspectNewItemTarget(
+  name: PowerShellArgument, nameIndices: readonly number[], args: PowerShellCommandArguments,
+  inspect: (argument: PowerShellArgument, effect: "read" | "write") => ShellPathPolicyViolation | null,
+): ShellPathPolicyViolation | null {
+  if (name.kind !== "literal") return inspect(name, "write");
+  const parent = powerShellOperand(args.filter((_, index) => !nameIndices.includes(index)), isPowerShellTargetParameter);
+  if (parent !== undefined && parent.kind !== "literal") return inspect(parent, "write");
+  const joined = parent === undefined ? name.value : `${parent.value.replace(/[\\/]+$/u, "")}${process.platform === "win32" ? "\\" : "/"}${name.value}`;
+  const rooted = isAbsolute(name.value) || /^[\\/]/u.test(name.value) || /^[a-z]:/iu.test(name.value);
+  for (const value of rooted && parent !== undefined ? [joined, name.value] : [joined]) {
+    const violation = inspect({ kind: "literal", text: name.text, value }, "write"); if (violation) return violation;
+  }
+  return null;
 }
 
 const POWERSHELL_VARIABLE_COMMANDS = new Set(["get-variable", "set-variable", "new-variable", "clear-variable", "remove-variable"]);
@@ -4896,8 +4958,19 @@ export function findPowerShellAstPathViolationInDecision(
       continue;
     }
     const effect = ["get-content", "get-childitem", "get-item", "get-itemproperty", "test-path"].includes(name) ? "read" : "write";
+    const itemName = name === "new-item" ? newItemNameOperand(command.arguments) : undefined;
+    // Pipeline input binds New-Item's -Path, -Name and -ItemType by property name wherever the command leaves them unset.
+    const piped = name === "new-item" && command.piped === true;
+    if (piped && (itemName === undefined || powerShellOperand(command.arguments.filter((_, index) => !itemName?.indices.includes(index)), isPowerShellTargetParameter) === undefined)) {
+      return { kind: "dynamic-path", reason: "PowerShell pipeline path is unresolved", candidate: command.text };
+    }
+    const linkTarget = name === "new-item" && (newItemMayLink(command.arguments) || (piped && newItemTypeParameter(command.arguments) < 0));
+    if (linkTarget && !hasNamedNewItemValue(command.arguments)) {
+      return { kind: "dynamic-path", reason: "PowerShell New-Item link target is unresolved", candidate: command.text };
+    }
     let positional = 0;
     for (let index = 1; index < command.arguments.length; index += 1) {
+      if (itemName?.indices.includes(index)) continue;
       const argument = command.arguments[index]!;
       if (argument.kind === "parameter" && argument.name.toLowerCase() === "literalpath" && FILESYSTEM_COMMANDS.has(name)) {
         const target = argument.argument ?? command.arguments[++index];
@@ -4905,7 +4978,9 @@ export function findPowerShellAstPathViolationInDecision(
         const violation = inspect(target, effect, true); if (violation) return violation;
         continue;
       }
-      if (argument.kind === "parameter" && ["value", "encoding", "itemtype", "type", "filter", "include", "exclude"].includes(argument.name.toLowerCase()) && FILESYSTEM_COMMANDS.has(name)) {
+      // A link's -Value is the path it points to, checked like any other write target.
+      if (argument.kind === "parameter" && ["value", "encoding", "itemtype", "type", "filter", "include", "exclude"].includes(argument.name.toLowerCase()) && FILESYSTEM_COMMANDS.has(name)
+          && !(linkTarget && argument.name.toLowerCase() === "value")) {
         if (!argument.argument) index += 1;
         continue;
       }
@@ -4914,6 +4989,11 @@ export function findPowerShellAstPathViolationInDecision(
         if (["set-content", "add-content", "set-item", "set-itemproperty"].includes(name) && positional > 1) continue;
       }
       const violation = inspect(argument, index === 1 && runtimeReads.length > 0 ? "read" : effect, false, !FILESYSTEM_COMMANDS.has(name)); if (violation) return violation;
+    }
+    if (itemName !== undefined) {
+      if (itemName.value === undefined) return { kind: "dynamic-path", reason: "PowerShell New-Item name argument is missing", candidate: command.text };
+      const violation = inspectNewItemTarget(itemName.value, itemName.indices, command.arguments, inspect); if (violation) return violation;
+      continue;
     }
     // A write cmdlet with no path operand takes its target from the pipeline.
     if (effect === "write" && FILESYSTEM_COMMANDS.has(name) && !hasPowerShellTargetOperand(command.arguments)) {

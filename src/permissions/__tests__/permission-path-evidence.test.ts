@@ -266,6 +266,78 @@ describe("permission path facts", () => {
     expect(copied.paths.filter((path) => path.protectedControl === ".git").map((path) => path.effect)).toEqual(["write"]);
   });
 
+  it("binds New-Item's -Name under its -Path, or under the working directory without one", () => {
+    const written = (command: string) => inspectPowerShellPermissionPaths(command, project).paths.filter((path) => path.effect === "write");
+    expect(written("New-Item -ItemType Directory -Name '.git'").map((path) => path.protectedControl)).toEqual([".git"]);
+    expect(written("New-Item -Path 'sub' -Name '.git'").some((path) => path.protectedControl === ".git" && path.lexical.endsWith(join("sub", ".git")))).toBe(true);
+    expect(written("New-Item -Path 'sub' -Name '../notes.txt'").map((path) => path.projectEscape)).toEqual([false, false]);
+    expect(written("New-Item -Name '../notes.txt'").map((path) => path.projectEscape)).toEqual([true]);
+    expect(inspectPowerShellPermissionPaths("New-Item -Name $n", project).unproven).toBe(true);
+  });
+
+  it("binds a New-Item link's -Value or -Target as a write target", () => {
+    const outside = join(root, "outside");
+    for (const form of ["-Name j", "-Path j", "j"]) {
+      for (const type of ["-ItemType SymbolicLink", "-ItemType Junction", "-ItemType HardLink", "-Type SymbolicLink", "-It Junction"]) {
+        for (const value of ["-Value", "-Target"]) {
+          const command = `New-Item ${form} ${type} ${value} '../outside'`;
+          const facts = inspectPowerShellPermissionPaths(command, project);
+          expect(facts.paths.some((path) => path.effect === "write" && path.projectEscape), command).toBe(true);
+          const absolute = inspectPowerShellPermissionPaths(`New-Item ${form} ${type} ${value} '${outside}'`, project);
+          expect(absolute.paths.some((path) => path.effect === "write" && path.lexical === outside), command).toBe(true);
+        }
+      }
+    }
+    const dynamicType = inspectPowerShellPermissionPaths("New-Item -Name j -ItemType $t -Value '../outside'", project);
+    expect(dynamicType.paths.some((path) => path.projectEscape)).toBe(true);
+    expect(inspectPowerShellPermissionPaths("New-Item -Name j -ItemType Junction -Value $t", project).unproven).toBe(true);
+    const content = inspectPowerShellPermissionPaths(`New-Item -Name notes.txt -ItemType File -Value '${outside}'`, project);
+    expect(content.paths.map((path) => path.lexical.endsWith("notes.txt"))).toEqual([true]);
+  });
+
+  it("binds New-Item's parent past the values of its other parameters", () => {
+    const written = inspectPowerShellPermissionPaths("New-Item -Name 'hooks/pre-commit' -Type File -Value x", project).paths.filter((path) => path.effect === "write");
+    expect(written.map((path) => path.lexical.replaceAll("\\", "/"))).toEqual([`${project.replaceAll("\\", "/")}/hooks/pre-commit`]);
+  });
+
+  it.each([
+    "-InformationVariable v", "-iv v", "-InformationAction Continue", "-infa 0", "-OutVariable o", "-ov o", "-ErrorAction Stop", "-ea 0",
+    "-ErrorVariable e", "-ev e", "-WarningAction Ignore", "-wa 0", "-WarningVariable w", "-wv w", "-OutBuffer 2", "-ob 2",
+    "-PipelineVariable p", "-pv p", "-Verbose", "-vb", "-Debug", "-db", "-Verbose:$false",
+  ])("binds New-Item's parent past the common parameter %s", (common) => {
+    const written = (command: string) => inspectPowerShellPermissionPaths(command, project).paths.filter((path) => path.effect === "write").map((path) => path.lexical);
+    expect(written(`New-Item -Name .git ${common} sub`)).toEqual(written("New-Item -Name .git sub"));
+    expect(written("New-Item -Name .git sub").map((path) => path.replaceAll("\\", "/"))).toContain(`${project.replaceAll("\\", "/")}/sub/.git`);
+  });
+
+  it.each(["-ErrorAction SilentlyContinue", "-ea 0", "-OutVariable o"])("keeps New-Item's bare -Name when %s may take the parent's place", (extra) => {
+    const written = inspectPowerShellPermissionPaths(`New-Item -Name '../outside' ${extra}`, project).paths.filter((path) => path.effect === "write");
+    expect(written.some((path) => path.projectEscape)).toBe(true);
+  });
+
+  it.each([
+    "Import-Csv p.csv | New-Item -Name z1 -ItemType File",
+    "[pscustomobject]@{Path='../outside'} | New-Item -Name z2 -ItemType File -Value x",
+    "Import-Csv t.csv | New-Item -Name j10 -Value '../../outside'",
+    "Get-Item sub | New-Item -Name z3 -ItemType File",
+    "Import-Csv p.csv | New-Item -Name .git",
+    "[pscustomobject]@{Name='../../outside/n2'} | New-Item sub -ItemType File -Value x",
+    "Import-Csv n.csv | New-Item -Path sub -ItemType File -Value x",
+    "Import-Csv n.csv | New-Item -Path sub -ItemType Directory",
+    "Import-Csv n.csv | New-Item -Path . -ItemType File -Value x",
+  ])("marks a New-Item write pipeline input may redirect: %s", (command) => {
+    expect(inspectPowerShellPermissionPaths(command, project).unknownProtectedWrite).toEqual(expect.any(String));
+  });
+
+  it.each(["New-Item -Name j -Ty Junction -Value '../outside'", "New-Item -Name j -ItemType Junction -Ta '../outside'"])("binds a link target given through a shortened alias: %s", (command) => {
+    expect(inspectPowerShellPermissionPaths(command, project).paths.some((path) => path.effect === "write" && path.projectEscape)).toBe(true);
+  });
+
+  it("binds a piped New-Item's -Value as a link target when the type is not given", () => {
+    const written = inspectPowerShellPermissionPaths("Import-Csv t.csv | New-Item -Path . -Name j -Value '../outside'", project).paths.filter((path) => path.effect === "write");
+    expect(written.some((path) => path.projectEscape)).toBe(true);
+  });
+
   it("reports secret reads and protected endpoints from parsed shell bindings", () => {
     const copied = inspectShellPermissionPaths("cp .env ordinary", project);
     expect(copied.paths.find((path) => path.secret !== null)?.effect).toBe("read");
