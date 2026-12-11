@@ -6,7 +6,9 @@ import { literalShellBodies, literalShellFlow, recordLiteralShellFlow, type Lite
 // One bounded parse supplies both exact raw identity and a single static floor pass.
 // Runtime values, generated code, callbacks and file mutation are never simulated.
 import {
+  bindsPowerShellProviderPaths,
   canonicalPowerShellName,
+  hasPowerShellCmdletShape,
   POWERSHELL_COMMAND_POLICIES,
   POWERSHELL_ANALYSIS_LIMITS,
   PowerShellAnalysisContext,
@@ -33,7 +35,7 @@ import {
 } from "../../shared/powershell-recursive-traversal.js";
 
 import { createPermissionPathEvidence, resolvePathForPolicy, type PermissionPathEvidence } from "../sensitive-paths.js";
-import { isPowerShellFilesystemSyntax, localDriveAlias, modelShellPath } from "../../shared/shell-native-path.js";
+import { isPowerShellFilesystemSyntax, localDriveAlias, modelShellPath, powerShellProviderPathReadings } from "../../shared/shell-native-path.js";
 import { resolveShellFilesystemPath } from "../../shared/shell-filesystem-path.js";
 import { inspectImplicitGitWriteTargets, inspectPosixShellPermissionPaths, inspectUnknownNativeWriteArguments, inspectUnknownNativeWriteLocation } from "../../tools/shell-path-policy.js";
 import { shellQuote } from "../../lib/shell-resolver.js";
@@ -603,11 +605,28 @@ interface StaticStage {
   permissionPatternArgv?: readonly string[];
 }
 
+/**
+ * Every name the command may define as an alias or function: the word after `function` or `filter`, and each literal
+ * operand of Set-Alias or New-Alias (the alias and its target alike, whatever parameter binds them).
+ */
+function inlineDefinedCommandNames(stages: readonly StaticStage[]): ReadonlySet<string> {
+  const names = new Set<string>();
+  for (const stage of stages) {
+    const head = stage.argv[0]?.toLowerCase();
+    if ((head === "function" || head === "filter") && stage.argv[1] !== undefined) names.add(canonicalName(stage.argv[1]));
+    if (stage.name === "set-alias" || stage.name === "new-alias") {
+      for (const value of stage.argv.slice(1)) if (value !== undefined && !value.startsWith("-")) names.add(canonicalName(value));
+    }
+  }
+  return names;
+}
+
 /** A literal call target retains its effects without acquiring reusable argv proof. */
 function permissionEffectStage(stage: StaticStage): StaticStage {
   if (stage.permissionPatternArgv !== undefined) return { ...stage, argv: stage.permissionPatternArgv };
   const first = stage.command.tokens[0];
-  if (first?.kind !== "word" || first.raw !== "&" || first.quoted || stage.argv[1] === undefined) return stage;
+  // Dot-sourcing a command runs it like `&`, in the caller's scope.
+  if (first?.kind !== "word" || !["&", "."].includes(first.raw) || first.quoted || stage.argv[1] === undefined) return stage;
   return { ...stage, command: { tokens: stage.command.tokens.slice(1) }, argv: stage.argv.slice(1),
     visible: stage.visible.slice(1), raw: stage.raw.slice(1), name: canonicalName(stage.argv[1]),
     proof: stage.proof.kind === "literal-evaluation"
@@ -851,7 +870,10 @@ function filesystemArgumentBindings(stage: StaticStage, environment: Readonly<Re
     name: specification.replace(/[?*]$/, "").toLowerCase(),
     switch: specification.endsWith("?"),
   }));
-  const parameters = policy === undefined ? declared
+  // Common parameters belong to cmdlets. A program the table binds by parameter (tar, unzip, 7z) keeps `-d` and `-v`
+  // as its own options, which name or precede its operands.
+  const cmdlet = policy !== undefined && stage.name !== undefined && hasPowerShellCmdletShape(stage.name);
+  const parameters = !cmdlet ? declared
     : [...declared, ...COMMON_PARAMETERS.filter((common) => !declared.some((parameter) => parameter.name === common.name))];
   const named = new Map<string, FilesystemArgumentBinding[]>();
   const positional: FilesystemArgumentBinding[][] = [];
@@ -883,7 +905,7 @@ function filesystemArgumentBindings(stage: StaticStage, environment: Readonly<Re
       continue;
     }
     const spelling = option.slice(1).split(":", 1)[0]!;
-    const alias = policy === undefined ? undefined : COMMON_PARAMETER_ALIASES.get(spelling);
+    const alias = !cmdlet ? undefined : COMMON_PARAMETER_ALIASES.get(spelling);
     const exact = parameters.find((parameter) => parameter.name === (alias ?? spelling));
     const aliasesRecurse = stage.name === "get-childitem" && spelling === "s";
     const matches = exact ? [exact] : aliasesRecurse ? parameters.filter((parameter) => parameter.name === "recurse")
@@ -1422,6 +1444,8 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
   // Earlier stages may change environment or location; only an isolated stage can use the launch snapshot.
   const stages: PermissionStage[] = evidencePipelines ? permissionStages(evidencePipelines, program) : program.stages.map(stage => ({ stage, conditional: false }));
   const stageEnvironment = stages.length === 1 ? environment : {};
+  // Names this command defines as an alias or function can run a cmdlet, so their arguments may be provider paths.
+  const inlineCommandNames = inlineDefinedCommandNames(stages.map(({ stage }) => stage));
   let currentDirectory: string | null = initialDirectory;
   const add = (binding: FilesystemArgumentBinding, effect: "read" | "write", deleting = false, literalPath = false, directory = currentDirectory) => {
     // The FileSystem provider qualifier names the same file, so the remainder gets the ordinary floor checks.
@@ -1448,18 +1472,18 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
     }
     if (!literalPath && /[*?\[\]]/.test(value)) unproven = true;
     if (!inspectHostFiles) {
-      if (value.includes("\0") || !posix.isAbsolute(value) && directory === null) {
-        unproven = true;
-        if (effect === "write") unknownProtectedWrite ??= "The shell write location may be a protected directory.";
-        return;
+      // The guest runs Linux pwsh, whose provider reads `\` as a separator.
+      for (const reading of powerShellProviderPathReadings(value, true)) {
+        if (reading.includes("\0") || !posix.isAbsolute(reading) && directory === null) {
+          unproven = true;
+          if (effect === "write") unknownProtectedWrite ??= "The shell write location may be a protected directory.";
+          continue;
+        }
+        const guestPath = resolveGuestShellPath(reading, directory);
+        paths.push({ ...evidenceForPath({ lexical: guestPath, canonical: guestPath, effect }), ...(deleting ? { deleteIntent: true as const } : {}) });
       }
-      const guestPath = resolveGuestShellPath(value, directory);
-      paths.push({ ...evidenceForPath({ lexical: guestPath, canonical: guestPath, effect }), ...(deleting ? { deleteIntent: true as const } : {}) });
       return;
     }
-    const absolute = /^(?:[a-z]:[\\/]|[\\/])/i.test(value);
-    if (!absolute && directory === null && effect === "write") unknownProtectedWrite ??= "The shell write location may be a protected directory.";
-    const base = directory ?? cwd;
     const uncRelative = isUncPath(value) ? win32.relative(cwd, value) : undefined;
     if (effect === "write" && !binding.dynamic && uncRelative !== undefined
       && (!isUncPath(cwd) || win32.isAbsolute(uncRelative) || uncRelative === ".." || uncRelative.startsWith("..\\"))) {
@@ -1468,6 +1492,13 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
         ...(deleting ? { deleteIntent: true as const } : {}) });
       return;
     }
+    // pwsh on a POSIX host reads `\` as a separator, so `..\x` leaves the folder just as `../x` does.
+    for (const reading of powerShellProviderPathReadings(value)) addHostReading(reading, effect, deleting, directory);
+  };
+  const addHostReading = (value: string, effect: "read" | "write", deleting: boolean, directory: string | null) => {
+    const absolute = /^(?:[a-z]:[\\/]|[\\/])/i.test(value);
+    if (!absolute && directory === null && effect === "write") unknownProtectedWrite ??= "The shell write location may be a protected directory.";
+    const base = directory ?? cwd;
     const modeled = modelShellPath(value, { dialect: "powershell", location: base });
     const lexical = absolute ? value : base + "/" + value;
     let canonical = modeled.normalizedPath;
@@ -1539,11 +1570,20 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
       const values = stage.command.tokens.map((token, index) => stage.argv[index] === undefined ? permissionArgumentBinding(token, stageEnvironment) : { value: stage.argv[index]!, dynamic: false });
       const source = values.map((binding, index) => binding && !binding.dynamic ? shellQuote(binding.value) : stage.raw[index]!).join(" ");
       unknownProtectedWrite ??= inspectUnknownNativeWriteArguments(values.map((binding) => binding && !binding.dynamic ? binding.value : undefined), stage.raw);
-      const native = inspectPosixShellPermissionPaths(source, currentDirectory ?? (inspectHostFiles ? cwd : ""), shellFacts(currentDirectory, {}), undefined, budget, inspectPowerShellPermissionPaths, { rootAlreadyParsed: true, literalBodiesAlreadyInspected: literalBodies.length > 0 });
-      paths.push(...native.paths);
-      unproven ||= native.unproven !== null;
-      evidenceLimitExceeded ||= native.unproven?.kind === "analysis-limit";
-      unknownProtectedWrite ??= native.unknownProtectedWrite;
+      // An unlisted cmdlet binds provider paths, so its arguments are also judged under the reading pwsh gives `\`.
+      const foldedSource = policy === undefined && stage.name !== undefined && (bindsPowerShellProviderPaths(stage.name) || inlineCommandNames.has(stage.name))
+        ? values.map((binding, index) => {
+          const [reading] = index > 0 && binding && !binding.dynamic ? powerShellProviderPathReadings(binding.value, inspectHostFiles ? undefined : true) : [];
+          return reading !== undefined ? shellQuote(reading) : binding && !binding.dynamic ? shellQuote(binding.value) : stage.raw[index] ?? "";
+        }).join(" ")
+        : source;
+      for (const text of foldedSource === source ? [source] : [source, foldedSource]) {
+        const native = inspectPosixShellPermissionPaths(text, currentDirectory ?? (inspectHostFiles ? cwd : ""), shellFacts(currentDirectory, {}), undefined, budget, inspectPowerShellPermissionPaths, { rootAlreadyParsed: true, literalBodiesAlreadyInspected: literalBodies.length > 0 });
+        paths.push(...native.paths);
+        unproven ||= native.unproven !== null;
+        evidenceLimitExceeded ||= native.unproven?.kind === "analysis-limit";
+        unknownProtectedWrite ??= native.unknownProtectedWrite;
+      }
       if (currentDirectory === null) unknownProtectedWrite ??= inspectUnknownNativeWriteLocation(values.map((binding) => binding && !binding.dynamic ? binding.value : undefined), stage.raw);
       continue;
     }
@@ -1611,7 +1651,9 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
         unproven = true;
       } else if (conditional || !target || target.dynamic || /[*?\[\]]/.test(target.value) || currentDirectory === null) currentDirectory = null;
       else {
-        try { currentDirectory = resolveShellFilesystemPath(target.value, currentDirectory); }
+        // A location with two possible readings has no single next directory.
+        const [reading, alternate] = powerShellProviderPathReadings(target.value);
+        try { currentDirectory = reading !== undefined && alternate === undefined ? resolveShellFilesystemPath(reading, currentDirectory) : null; }
         catch { currentDirectory = null; }
       }
     }
