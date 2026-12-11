@@ -27,14 +27,22 @@ it("retains the existing confined-read, attended host and general headless rows"
 
 // The retained-row digest changed only for the owner's 2026-12-11 decisions: the Allow writes column merged into Default,
 // Default's chat-turn in-folder cells, and the one exact-origin grant for the browser and web_fetch.
+// It also covers the PowerShell variable-path row (lead decision 2026-12-12, owner away), pinned below.
 it("records both unattended decisions and retains every other table row", () => {
   const tree = readFileSync(new URL("../../../docs/architecture/permission-decision-tree.md", import.meta.url), "utf8");
   const rows = tree.split("\n").filter(line => line.startsWith("|"));
   const retainedRows = rows.filter(line => !/^\| (W2 |W3 |unattended template stage )/.test(line));
   expect(createHash("sha256").update(`${retainedRows.join("\n")}\n`).digest("hex"))
-    .toBe("376b666c44e80e959b7f9ee4545fa1dc8cb449371040d3d5c5d3ab32f4a78f27");
+    .toBe("462dec8af27b9c371d26b18b1241cfa125e71863dfe19572fd8c7b9822a418db");
   expect(rows.filter(line => /^\| W[23] /.test(line)).map(line => line.slice(2, 4))).toEqual(["W2", "W3"]);
   expect(rows.filter(line => /^\| W[23] /.test(line)).every(line => line.includes("owner decision 2026-12-07"))).toBe(true);
+});
+
+it("records the lead's PowerShell variable-path row", () => {
+  const tree = readFileSync(new URL("../../../docs/architecture/permission-decision-tree.md", import.meta.url), "utf8");
+  const row = tree.split("\n").find(line => line.startsWith("| PowerShell statement using provider-qualified variable notation"));
+  expect(row).toContain("| deny | same | same |");
+  expect(row).toContain("a standalone Remove-PSDrive (rdr) takes the protected-path floor");
 });
 
 it("documents the saved-rule and attended read-only paths through the Windows Git Bash floor", () => {
