@@ -42,8 +42,9 @@ import { win32SystemBinary, windowsSystemRoot } from "../shared/windows-system-p
 
 import { spawn, type ChildProcess, type ChildProcessByStdio, type SpawnOptions } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
-import { isAbsolute, resolve as pathResolve, win32 as win32Path } from "node:path";
+import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { isAbsolute, join, resolve as pathResolve, win32 as win32Path } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import { z } from "zod";
@@ -4409,7 +4410,8 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
       if (parsesInMxc && mxcCwdIdentity == null) return mxcSpawnFailure("working directory admission is unavailable");
       const parsed = mxcCwdIdentity != null
         ? await parsePowerShellAstInMxc(input.command, resolvedCwd, mxcCwdIdentity, ctx, input.timeoutSeconds, hostShellPlan, markMxcTiming)
-        : await parsePowerShellAst(input.command, startupPinned || hostSpawnAuthorization !== undefined);
+        : takePreCardPowerShellParse(ctx, input.command, resolvedCwd, hostShellPlan)
+          ?? await parsePowerShellAst(input.command, startupPinned || hostSpawnAuthorization !== undefined);
       if ("failure" in parsed) return parsed.failure;
       commandAst = parsed;
     } catch (error) {
@@ -4817,7 +4819,7 @@ function rebindsPowerShellVariable(name: string, source: string): boolean {
     || /(?:^|\s)-(?:ov|pv|ev|wv|iv|outv\w*|pipelinev\w*|errorv\w*|warningv\w*|informationv\w*)(?![\w-])/iu.test(source);
 }
 
-function findPowerShellAstPathViolationInDecision(
+export function findPowerShellAstPathViolationInDecision(
   ast: PowerShellAstSummary, cwd: string, sandboxRoot: string, extraAllowedDirectories: readonly string[],
   blockReadsOutsideWorkingDirectories: boolean,
   source?: string,
@@ -5077,6 +5079,66 @@ async function parsePowerShellAstInMxc(command: string, cwd: string, identity: S
   // What the container wrote is never echoed into the result.
   try { summary = JSON.parse(text); } catch { throw new Error("PowerShell parser response is not valid JSON"); }
   return normalizePowerShellAstSummary(summary);
+}
+
+/** A parse made before the card, kept for the execution that follows it only while text, cwd and plan stay the same. */
+export interface PreCardPowerShellParse {
+  readonly command: string;
+  readonly cwd: string;
+  readonly plan: HostShellExecutionPlan;
+  readonly ast: PowerShellAstSummary;
+}
+
+/**
+ * Parses a host-plan PowerShell command in the contained parser before its card. The container gets a fresh empty
+ * working directory and no write root, so nothing of the command's own directory is granted. Undefined
+ * when no container is available or the parse fails; the caller keeps today's path then.
+ */
+export async function parsePowerShellAstBeforeCard(
+  command: string, cwd: string, plan: HostShellExecutionPlan, sessionId: string | undefined, signal?: AbortSignal,
+): Promise<PreCardPowerShellParse | undefined> {
+  if (process.platform !== "win32" || detectMxcShellCapability() === undefined) return undefined;
+  let parseCwd: string | undefined;
+  try {
+    parseCwd = realpathSync.native(mkdtempSync(join(tmpdir(), "ave-ps-parse-")));
+    const identity = captureShellWorkingDirectoryIdentity(parseCwd);
+    if (identity == null) return undefined;
+    const markTiming = startMxcPowerShellTiming();
+    const response = createPowerShellParserResponse();
+    const result = await spawnPowerShellInMxc(powerShellAstParserFor(command), parseCwd, identity, [], PRE_CARD_PARSE_TIMEOUT_SECONDS, plan, signal,
+      undefined, undefined, undefined, response, [], undefined, sessionId, undefined, [], markTiming);
+    if (result.isError) {
+      logger.debug({ reason: result.output }, "PowerShell pre-card parse unavailable");
+      return undefined;
+    }
+    return { command, cwd, plan, ast: normalizePowerShellAstSummary(JSON.parse(response.read())) };
+  } catch (error) {
+    if (error instanceof UnattendedShellIsolationError || error instanceof ConversationShellRouteChangedError || signal?.aborted === true) throw error;
+    logger.debug({ reason: (error as Error).message }, "PowerShell pre-card parse unavailable");
+    return undefined;
+  } finally {
+    if (parseCwd !== undefined) rmSync(parseCwd, { recursive: true, force: true });
+  }
+}
+
+const PRE_CARD_PARSE_TIMEOUT_SECONDS = 30;
+
+/** The pre-card parse when it was made for exactly this text, cwd and plan; consumed either way. */
+export function takePreCardPowerShellParse(ctx: ToolExecutionContext, command: string, cwd: string, plan: HostShellExecutionPlan): PowerShellAstSummary | undefined {
+  const parse = ctx.preCardPowerShellParse;
+  if (parse === undefined) return undefined;
+  ctx.preCardPowerShellParse = undefined;
+  return parse.command === command && parse.cwd === cwd && parse.plan === plan ? parse.ast : undefined;
+}
+
+/** Boot warm-up for the contained parser: resolves the trusted installation only. Starts no container, parses and grants nothing. */
+export function warmContainedPowerShellParser(): void {
+  if (process.platform !== "win32") return;
+  try {
+    if (detectMxcShellCapability() !== undefined) resolveTrustedPowerShellExecutable();
+  } catch {
+    // The first parse resolves it again and reports its own failure.
+  }
 }
 
 interface VerifiedPowerShellExecution {

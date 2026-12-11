@@ -18,6 +18,7 @@ import { makeMockWebContents } from "../../__tests__/test-helpers.js";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import type { PowerShellAstSummary } from "../powershell-ast.js";
 import type { PermissionRule } from "../../permissions/permission-manager.js";
+import type { HostShellExecutionPlan } from "../../permissions/host-shell-execution-plan.js";
 import type { ToolExecutionContext } from "../types.js";
 import { runWithToolExecutionCwd } from "../execution-context.js";
 import { cardGate, probe } from "../../__tests__/support/forced-shell-card.js";
@@ -25,16 +26,19 @@ import { NO_APPROVER_MESSAGE, SHELL_UNRESOLVED_OPERAND_REASON } from "../../perm
 import { SHELL_RULE_CANONICAL_VERSION } from "../../shared/shell-rule-version.js";
 
 beforeEach(() => {
-  vi.spyOn(powerShellStartup, "isPowerShellStartupPinned").mockReturnValue(true);
+  if (process.platform !== "win32") vi.spyOn(powerShellStartup, "isPowerShellStartupPinned").mockReturnValue(true);
+  vi.spyOn(shellTools, "parsePowerShellAstBeforeCard").mockImplementation(async (command, cwd, plan) => ({ command, cwd, plan, ast: START_PROCESS_AST }));
   vi.spyOn(shellTools, "findPowerShellCommandPathViolation").mockImplementation(async (_command, cwd, root, allowed, blockReads) =>
     shellTools.findPowerShellAstPathViolation({
-      errors: [], redirections: [], unsupported: [], members: [],
-      commands: [{ name: "Start-Process", text: "Start-Process calc", arguments: [
-        { kind: "literal", value: "Start-Process", text: "Start-Process" },
-        { kind: "literal", value: "calc", text: "calc" },
-      ] }],
-    }, cwd, root, allowed, blockReads));
+      ...START_PROCESS_AST }, cwd, root, allowed, blockReads));
 });
+const START_PROCESS_AST: PowerShellAstSummary = {
+  errors: [], redirections: [], unsupported: [], members: [],
+  commands: [{ name: "Start-Process", text: "Start-Process calc", arguments: [
+    { kind: "literal", value: "Start-Process", text: "Start-Process" },
+    { kind: "literal", value: "calc", text: "calc" },
+  ] }],
+};
 afterEach(() => vi.restoreAllMocks());
 
 const DIALECTS = [
@@ -166,8 +170,9 @@ describe.runIf(process.platform === "win32")("Windows PowerShell host preflight 
   beforeEach(() => { project = realpathSync(mkdtempSync(join(tmpdir(), "ps-preflight-"))); });
   afterEach(() => rmSync(project, { recursive: true, force: true }));
 
-  const parsedAs = (summary: PowerShellAstSummary) => vi.mocked(shellTools.findPowerShellCommandPathViolation)
-    .mockImplementation(async (command, cwd, root, allowed, blockReads) => shellTools.findPowerShellAstPathViolation(summary, cwd, root, allowed, blockReads, typeof command === "string" ? command : command.join("\n")));
+  // The host plan's startup is unpinned here; the pre-card parse is the contained parser's.
+  const parsedAs = (summary: PowerShellAstSummary) => vi.mocked(shellTools.parsePowerShellAstBeforeCard)
+    .mockImplementation(async (command, cwd, plan) => ({ command, cwd, plan, ast: summary }));
   const literal = (text: string) => ({ kind: "literal" as const, value: text, text });
   const removeVariable: PowerShellAstSummary = { errors: [], redirections: [], unsupported: [], members: [],
     commands: [{ name: "Remove-Item", text: "Remove-Item $x", arguments: [literal("Remove-Item"), { kind: "dynamic", text: "$x" }] }] };
@@ -239,7 +244,7 @@ describe.runIf(process.platform === "win32")("Windows PowerShell host preflight 
     const outside = realpathSync(mkdtempSync(join(tmpdir(), "ps-outside-")));
     try {
       const command = `$p = '${outside}'; Remove-Item $p`;
-      parsedAs({ ...removeAssigned, commands: [{ ...removeAssigned.commands[0]!, text: "Remove-Item $p" }] });
+      parsedAs(removeAssigned);
       const execute = vi.fn();
       const approvals = cardGate("allow-once");
       await run(manager([{ pattern: "powershell", action: "allow" }]), approvals.gate, execute, command);
@@ -305,5 +310,47 @@ describe.runIf(process.platform === "win32")("Windows PowerShell host preflight 
     expect(headless.cards()).toHaveLength(0);
     expect(refused[0]?.content).toContain(NO_APPROVER_MESSAGE);
     expect(execute).toHaveBeenCalledOnce();
+  });
+
+  it("hands the approved run the parse made before its card", async () => {
+    parsedAs(removeVariable);
+    const execute = vi.fn();
+    await run(manager(), cardGate("allow-once").gate, execute, "Remove-Item $x");
+    const ctx = execute.mock.calls[0]?.[0] as ToolExecutionContext | undefined;
+    expect(ctx?.preCardPowerShellParse?.command).toBe("Remove-Item $x");
+    expect(ctx?.preCardPowerShellParse?.cwd).toBe(project);
+  });
+
+  it("without the contained parser, asks first and leaves the refusal to the tool", async () => {
+    vi.mocked(shellTools.parsePowerShellAstBeforeCard).mockResolvedValue(undefined);
+    const execute = vi.fn();
+    const approvals = cardGate("allow-once");
+    await run(manager(), approvals.gate, execute, "if ($true) {");
+    expect(approvals.cards()).toHaveLength(1);
+    expect(execute).toHaveBeenCalledOnce();
+    const [context] = execute.mock.calls[0] as [ToolExecutionContext];
+    expect(context.preCardPowerShellParse).toBeUndefined();
+  });
+});
+
+describe("pre-card PowerShell parse reuse", () => {
+  const plan = { platform: "win32" } as HostShellExecutionPlan;
+  const parse = { command: "Get-Item a.txt", cwd: "C:\\work", plan, ast: START_PROCESS_AST };
+  const take = (command: string, cwd: string, usedPlan: HostShellExecutionPlan) => {
+    const ctx = { preCardPowerShellParse: parse } as ToolExecutionContext;
+    return [shellTools.takePreCardPowerShellParse(ctx, command, cwd, usedPlan), ctx.preCardPowerShellParse] as const;
+  };
+
+  it("reuses the parse only for byte-identical text, cwd and plan, once", () => {
+    expect(take(parse.command, parse.cwd, plan)).toEqual([START_PROCESS_AST, undefined]);
+  });
+
+  it.each([
+    ["text", "Get-Item a.txt ", parse.cwd, plan],
+    ["text case", "get-item a.txt", parse.cwd, plan],
+    ["cwd", parse.command, "C:\\work\\", plan],
+    ["plan", parse.command, parse.cwd, { platform: "win32" } as HostShellExecutionPlan],
+  ])("parses fresh when the %s differs, and drops the stale parse", (_label, command, cwd, usedPlan) => {
+    expect(take(command, cwd, usedPlan)).toEqual([undefined, undefined]);
   });
 });

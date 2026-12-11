@@ -54,6 +54,9 @@ import {
   isCanonicalBrokerLifecycleTool,
   isCanonicalPowerShellTool,
   findPowerShellCommandPathViolation,
+  findPowerShellAstPathViolationInDecision,
+  parsePowerShellAstBeforeCard,
+  type PreCardPowerShellParse,
   validatePowerShellCommandStructure,
 } from "./shell-tools.js";
 import { isCanonicalTerminalRunTool, terminalCommandScopeOf, type HostTerminalCommandScope } from "./terminal-run.js";
@@ -497,6 +500,7 @@ async function runToolInvocationAttempt(
     let trust: TrustLevel = "high";
     let conversationRouteSelection: ConversationShellRouteSelection | undefined;
     let preparedShellInvocation: PreparedShellInvocation | undefined;
+    let preCardPowerShellParse: PreCardPowerShellParse | undefined;
     let shellApprovalDirectory: ShellApprovalDirectory | undefined;
     let verifiedShellCommand: VerifiedShellCommand | undefined;
     let commandRoute: CommandRoute | undefined;
@@ -2500,6 +2504,14 @@ async function runToolInvocationAttempt(
                 invocationRuntimeAllowedDirectories, blockReadsOutsideWorkingDirectories,
               );
             }
+          } else if (hostShellExecutionPlan !== undefined && !isWindowsContainerShell(hostShellExecutionPlan) && typeof finalInput.command === "string") {
+            // The pre-card parse runs in the pinned contained parser; without one, the tool's check after consent is the bound.
+            preCardPowerShellParse = await parsePowerShellAstBeforeCard(finalInput.command, resolvedCwd, hostShellExecutionPlan, sessionId, abortSignal);
+            if (preCardPowerShellParse !== undefined) {
+              const { ast, command } = preCardPowerShellParse;
+              shellPathViolation = withLocalityDecision(() => findPowerShellAstPathViolationInDecision(
+                ast, resolvedCwd, executionCwd, invocationRuntimeAllowedDirectories, blockReadsOutsideWorkingDirectories, command));
+            }
           }
         } else {
           // A command typed into a terminal runs in the directory that
@@ -3299,6 +3311,7 @@ async function runToolInvocationAttempt(
         }
         : undefined,
       preparedShellInvocation,
+      ...(preCardPowerShellParse !== undefined ? { preCardPowerShellParse } : {}),
       verifiedShellCommand,
       invocationRuntimeAllowedDirectories,
       supportsA2AParentDelivery,

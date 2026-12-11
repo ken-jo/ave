@@ -100,6 +100,8 @@ export interface ToolExecutionContext {
   hostShellExecutionPermit?: HostShellExecutionPermit;
   /** Host-private cwd admission for a Windows container shell. Null records an admission without usable proof. */
   windowsContainerShellCwd?: import("../permissions/shell-working-directory-identity.js").ShellWorkingDirectoryIdentity | null;
+  /** The host-plan PowerShell parse made before this invocation's card; used once, only for the same text, cwd and plan. */
+  preCardPowerShellParse?: import("./shell-tools.js").PreCardPowerShellParse | undefined;
   /** Per-invocation bookkeeping the executor threads to tools. `sessionId` is declared OPTIONAL on purpose: an invocation can be raised with no conversation behind it, and tools that cannot function unattributed
    * (`ask_user_question`, `skill_load`, `session_tasks`) refuse when it is missing. The executor therefore omits the key rather than substituting a placeholder, which would make every one of those refusals unreachable. */
   metadata: { sessionId?: string } & Record<string, unknown>;
