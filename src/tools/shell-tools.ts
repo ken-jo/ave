@@ -100,6 +100,7 @@ import { recheckWindowsContainerBackendAfterShellFailure, type WindowsBackendObs
 import { prepareMxcPosixShellLaunch } from "./mxc-posix-shell-launch.js";
 import { MxcCwdChangedError } from "../permissions/mxc-shell-supervisor-client.js";
 import { isSeatbeltProfileTooLarge } from "../permissions/seatbelt-profile.js";
+import { MxcRuntimeRootError } from "../permissions/mxc-runtime-root.js";
 import { prepareMxcShellLaunch, type MxcParserPreparationStage, type MxcShellLaunch, type MxcShellPreparationStage } from "./mxc-shell-launch.js";
 import { deferWatchedReceipt } from "../permissions/windows-watched-rows.js";
 import { createContainedShellLifecycle } from "./contained-shell-lifecycle.js";
@@ -3452,12 +3453,15 @@ async function runPosixContainerShell(input: {
         () => {
           const outcome: ObservedCommandOutcome = observedOutcome ?? (started
             ? { kind: "ran", exitCode: null, status: "failed" }
-            : { kind: "not-run", reason: input.signal?.aborted ? "cancelled-before-start" : "container-refused" });
+            : { kind: "not-run", reason: input.signal?.aborted ? "cancelled-before-start"
+              : error instanceof MxcRuntimeRootError ? "container-runtime-unavailable" : "container-refused" });
           if (collector) collector.finishObservation(outcome);
-          else observation?.finish(outcome);
+          // A launch refused before its block opened names its own cause; other refusals keep the caller's generic block.
+          else (observation ?? (error instanceof MxcRuntimeRootError ? startShellObservation(input.command, input.cwd) : undefined))?.finish(outcome);
         },
       ]);
       logReleaseFailures(label, failures);
+      if (error instanceof MxcRuntimeRootError) shellTaskLog.warn(`${label}: container runtime root unavailable: ${shellFailureText([error], "code")}`);
       if (error instanceof ConversationShellRouteChangedError || error instanceof Error && error.message === "remote-controller-revoked") {
         logReleaseFailures(label, await lifecycle.dispose());
         throw error;
@@ -3471,6 +3475,9 @@ async function runPosixContainerShell(input: {
         : revoked ? { output: `spawn failed: ${HOST_SHELL_AUTHORIZATION_REVOKED_ERROR}`, isError: true, metadata: { sandboxed: false, sandboxAttempted: true } }
           : cwdChanged ? { output: t("sandboxPolicy.containerShellNotStarted"), isError: true, metadata: { sandboxed: false, sandboxAttempted: true } }
           : isSeatbeltProfileTooLarge(error) ? { output: t("sandboxPolicy.containerShellProfileTooLarge"), isError: true,
+            metadata: { sandboxed: false, sandboxAttempted: true, isolation: "unavailable" } }
+          // The cause and its fix in plain words; the internal reason stays in the log.
+          : error instanceof MxcRuntimeRootError ? { output: t("sandboxPolicy.containerRuntimeUnavailable"), isError: true,
             metadata: { sandboxed: false, sandboxAttempted: true, isolation: "unavailable" } }
           : { output: t(process.platform === "linux" ? "sandboxPolicy.linuxContainerShellRefused" : "sandboxPolicy.containerShellRefused",
             { reason: shellFailureText([error], "code") }), isError: true,
