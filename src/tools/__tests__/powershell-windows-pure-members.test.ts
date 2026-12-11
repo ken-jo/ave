@@ -278,4 +278,27 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
     const found = violation(command);
     expect(typeof found === "string" ? "dynamic-path" : found?.kind).toBe(kind);
   });
+
+  const linkForms = ["-Name j", String.raw`-Path .\j`, String.raw`.\j`];
+  const linkTypes = ["-ItemType SymbolicLink", "-ItemType Junction", "-ItemType HardLink", "-Type SymbolicLink", "-It Junction", "-ItemType Sym", "-ItemType $t"];
+  it.each(linkForms.flatMap((form) => linkTypes.flatMap((type) => ["-Value", "-Target"].flatMap((value) => [
+    String.raw`New-Item ${form} ${type} ${value} 'C:\Windows'`,
+    String.raw`New-Item ${form} ${type} ${value} '..\..'`,
+  ]))))("refuses the outside link target in %s", (command) => {
+    expect(violation(command)).not.toBeNull();
+  });
+
+  it.each([
+    String.raw`New-Item -Name j -ItemType Junction -Value '.\sub'`,
+    String.raw`New-Item -Path .\j -ItemType SymbolicLink -Target 'sub\x.txt'`,
+    String.raw`New-Item -Name notes.txt -ItemType File -Value 'C:\Windows'`,
+    String.raw`New-Item -Name notes.txt -Value '..\..'`,
+  ])("admits %s, whose link target stays in the project or whose value is content", (command) => {
+    expect(violation(command)).toBeNull();
+  });
+
+  it("asks for a link whose target comes from the pipeline", () => {
+    const found = violation(String.raw`'C:\Windows' | New-Item -Name j -ItemType Junction`);
+    expect(typeof found === "string" ? "dynamic-path" : found?.kind).toBe("dynamic-path");
+  });
 });

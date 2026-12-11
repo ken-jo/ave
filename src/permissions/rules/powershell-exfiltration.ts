@@ -1522,6 +1522,16 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
     unproven ||= bindings.unproven;
     if (writes && bindings.splat) unknownProtectedWrite ??= "Runtime splatting may replace the shell write destination.";
     const pathParameters = new Set(["path", "literalpath", "filepath", "destination", "destinationpath", "newname", "workingdirectory", ...(stage.name === "new-item" ? ["name"] : []), ...(destination?.parameters ?? [])]);
+    // A link's -Value or -Target is the path it points to; only a literal File or Directory prefix keeps it content.
+    if (stage.name === "new-item") {
+      const type = bindings.named.get("itemtype")?.[0] ?? bindings.named.get("type")?.[0];
+      const kind = type?.value.toLowerCase();
+      if (type !== undefined && (type.dynamic || kind === "" || !("file".startsWith(kind!) || "directory".startsWith(kind!)))) {
+        const targets = [...bindings.named.get("value") ?? [], ...bindings.named.get("target") ?? []];
+        for (const target of targets) add(target, "write");
+        if (targets.length === 0) unknownProtectedWrite ??= "A New-Item link may point at a target given at run time.";
+      }
+    }
     // New-Item creates -Name under its -Path, or under the working directory without one.
     const itemParent = stage.name === "new-item" ? bindings.named.get("path")?.[0] ?? bindings.named.get("literalpath")?.[0] ?? bindings.positional[0] : undefined;
     for (const name of pathParameters) {

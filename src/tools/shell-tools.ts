@@ -4693,6 +4693,23 @@ function hasPowerShellTargetOperand(args: PowerShellCommandArguments): boolean {
   return powerShellOperand(args, isPowerShellTargetParameter) !== undefined;
 }
 
+const isNewItemValueParameter = (name: string): boolean => name === "target" || (name.length >= 2 && "value".startsWith(name));
+
+/**
+ * Whether New-Item may create a link, whose -Value or -Target is then a path. The provider matches -ItemType by prefix,
+ * so only a literal prefix of File or Directory is known not to link.
+ */
+function newItemMayLink(args: PowerShellCommandArguments): boolean {
+  const index = args.findIndex((argument, at) => at > 0 && argument.kind === "parameter"
+    && (argument.name.toLowerCase() === "type" || (argument.name.length >= 2 && "itemtype".startsWith(argument.name.toLowerCase()))));
+  const parameter = args[index];
+  if (parameter?.kind !== "parameter") return false;
+  const value = parameter.argument ?? args[index + 1];
+  if (value?.kind !== "literal") return true;
+  const type = value.value.toLowerCase();
+  return type === "" || !("file".startsWith(type) || "directory".startsWith(type));
+}
+
 interface NewItemNameOperand { readonly indices: readonly number[]; readonly value: PowerShellArgument | undefined }
 
 /** New-Item's `-Name` and the argument positions it takes; no other New-Item parameter begins with "n". */
@@ -4860,6 +4877,10 @@ function findPowerShellAstPathViolationInDecision(
     }
     const effect = ["get-content", "get-childitem", "get-item", "get-itemproperty", "test-path"].includes(name) ? "read" : "write";
     const itemName = name === "new-item" ? newItemNameOperand(command.arguments) : undefined;
+    const linkTarget = name === "new-item" && newItemMayLink(command.arguments);
+    if (linkTarget && powerShellOperand(command.arguments, isNewItemValueParameter) === undefined) {
+      return { kind: "dynamic-path", reason: "PowerShell New-Item link target is unresolved", candidate: command.text };
+    }
     let positional = 0;
     for (let index = 1; index < command.arguments.length; index += 1) {
       if (itemName?.indices.includes(index)) continue;
@@ -4870,7 +4891,9 @@ function findPowerShellAstPathViolationInDecision(
         const violation = inspect(target, effect, true); if (violation) return violation;
         continue;
       }
-      if (argument.kind === "parameter" && ["value", "encoding", "itemtype", "type", "filter", "include", "exclude"].includes(argument.name.toLowerCase()) && FILESYSTEM_COMMANDS.has(name)) {
+      // A link's -Value is the path it points to, checked like any other write target.
+      if (argument.kind === "parameter" && ["value", "encoding", "itemtype", "type", "filter", "include", "exclude"].includes(argument.name.toLowerCase()) && FILESYSTEM_COMMANDS.has(name)
+          && !(linkTarget && argument.name.toLowerCase() === "value")) {
         if (!argument.argument) index += 1;
         continue;
       }
