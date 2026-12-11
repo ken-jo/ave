@@ -245,7 +245,7 @@ export function isReadOnlyShellLeaf(
 ): boolean {
   // Any hidden execution or file redirect (output OR input) taints the whole command (default-strict — see the doc comment on isReadOnlyCommand).
   // Duplicating or closing an output descriptor to an fd number (`2>&1`, `>&2`, `2>&-`) names no file and is not a write (owner card 2026-12-11,
-  // "쓰기 아님으로 인정"); the analyzer marks only a plain fd-number target as a descriptor, so `>&file` and `>&$x` still taint.
+  // "쓰기 아님으로 인정"); only a target of fd 0-2 or `-` counts, so `>&file`, `>&$x` and `>&3` still taint.
   if (leaf.hasCommandSubstitution || leaf.hasProcessSubstitution) return false;
   if (options?.ignoreRedirects !== true && (leaf.hasFileOutputRedirect || leaf.hasInputRedirect)) {
     return false;

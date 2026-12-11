@@ -584,6 +584,16 @@ describe("fd-duplication redirects (owner card 2026-12-11, \"쓰기 아님으로
       expect(isReadOnlyCommand(command)).toBe(false);
     });
 
+  // A launcher may hand the child control pipes at fd 3 and above, so a duplication onto them is not proven harmless.
+  it.each(["ls >&3", "ls 1>&3", "ls 2>&3", "time ls >&3", "ls >&255", "ls >&99999999999999999999", "ls >&1-", "ls 2>&3-"])(
+    "%s is not proven read-only", (command) => {
+      expect(isReadOnlyCommand(command)).toBe(false);
+    });
+
+  it.each(["ls 2>&1", "ls >&2", "ls 0>&-", "ls 2>&0"])("%s stays read-only", (command) => {
+    expect(isReadOnlyCommand(command)).toBe(true);
+  });
+
   // An fd target that is not a plain number is ambiguous (`>&$fd` may name a file): fail closed.
   it.each(["ls >&$fd", "ls 2>&\"$x\"", "ls >&\"1\"x"])("%s is not proven read-only", (command) => {
     expect(isReadOnlyCommand(command)).toBe(false);
