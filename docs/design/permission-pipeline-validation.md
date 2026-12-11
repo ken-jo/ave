@@ -170,7 +170,7 @@ The hosted run at `17e6b6dea` exposed five stale literal-upload/settings-write e
 
 ## Command-text upload guardrails
 
-Upload hints are bounded evidence, not a network security boundary or a forced floor. Default and Allow writes use normal cards; auto uses the reviewer and existing model-choice path; Allow permits the action. Stage-3 consent and surface choices retain their own scope. Genuine forced triggers and credential-store admission checks are independent.
+Upload hints are bounded evidence, not a network security boundary or a forced floor. Default uses normal cards; auto uses the reviewer and existing model-choice path; Allow permits the action. Stage-3 consent and surface choices retain their own scope. Genuine forced triggers and credential-store admission checks are independent.
 
 The broad-screen implementation and its cost optimizations are retired under the amended contract. The earlier failed hosted logs remain diagnostic history; they do not justify weakening any assertion. Restored ordinary-data and cost tests pass under their original caps. The next hosted rollup must validate the amended source rather than the temporary CPU diagnostic.
 

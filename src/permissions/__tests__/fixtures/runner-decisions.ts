@@ -950,7 +950,7 @@ export const RUNNER_DECISIONS: readonly RunnerDecisionCase[] = [...RUNNER_COMMAN
   })));
 
 // Permission expectations transcribed from the owning decision tree's mode matrix.
-// Columns are Default, Allow writes, Auto, Allow. Historical corpus buckets above
+// Columns are Default, Auto, Allow. Historical corpus buckets above
 // remain analysis metadata; opaque code and ordinary secret paths are not floors.
 export const RUNNER_POLICY_CASES = [
   { command: "echo ready", kind: "ordinary", outcomes: ["ask", "reviewer", "allow"] },

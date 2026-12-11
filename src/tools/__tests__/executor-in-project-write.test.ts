@@ -42,7 +42,7 @@ describe("checkpointed project file writes", () => {
     registry = new ToolRegistry();
     for (const tool of [new WriteFileTool(), new ReadFileTool(), new EditFileTool(), new MultiEditTool(), new ApplyPatchTool(), new DeleteFileTool(), new MoveFileTool(), new CopyPathTool()]) registry.register(tool);
     manager = new PermissionManager(join(root, "permissions.json"));
-    // These checkpoint fixtures exercise Allow writes; fresh installs select Default.
+    // Fresh installs select Default, which runs restorable in-folder writes in chat turns.
     manager.setMode("strict");
     executor = new ToolExecutor(registry, undefined, manager, undefined, { requestAndWait, hasToolApprovalRecipient } as never, undefined);
   });
