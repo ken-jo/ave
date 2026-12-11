@@ -133,14 +133,16 @@ describe("main-area terminal and web panels", () => {
     const { container, api } = await renderApp({ hasApiKey: true, browserTabs: true });
     const browser = api as unknown as { browserTabs: { emitBrowserTabOp: (request: unknown) => void } };
     await clickSidebarNavRow("features", "sidebar-web");
-    const page = shownSurfaces(container)[0]!.tabId!;
+    const page = shownSurfaces(container)[0]?.tabId;
+    if (!page) throw new Error("missing main-area page");
     await clickSidebarNavRow("features", "sidebar-terminal");
-    const terminal = shownSurfaces(container)[0]!.tabId!;
+    const terminal = shownSurfaces(container)[0]?.tabId;
+    if (!terminal) throw new Error("missing terminal");
     expect(terminal).not.toBe(page);
     await act(async () => browser.browserTabs.emitBrowserTabOp({ requestId: "agent-show", op: "show", tabId: page, sessionId: MOCK_DEFAULT_SESSION_ID }));
     expect(shownSurfaces(container).map((surface) => surface.tabId)).toEqual([terminal]);
     await act(async () => { showBrowserTab(page); });
-    expect(shownSurfaces(container)[0]!.tabId).toBe(page);
+    expect(shownSurfaces(container)[0]?.tabId).toBe(page);
   });
 
   it("shows a background agent page in the closed side panel when the agent selects it", async () => {
@@ -148,9 +150,9 @@ describe("main-area terminal and web panels", () => {
     const browser = api as unknown as { browserTabs: { emitBrowserTabOp: (request: unknown) => void } };
     await emitAgentTabNew(container, api, { requestId: "background-page", url: "about:blank" });
     const page = await waitFor(() => {
-      const host = document.querySelector('[data-testid="chat-side-panel-browser-tab-host"]');
-      expect(host).not.toBeNull();
-      return host!.getAttribute("data-tab-id")!;
+      const tabId = document.querySelector('[data-testid="chat-side-panel-browser-tab-host"]')?.getAttribute("data-tab-id");
+      if (!tabId) throw new Error("missing agent page");
+      return tabId;
     });
     const panel = () => container.querySelector('[data-testid="chat-side-panel-motion"]');
     // Opened in the background: the panel stays as the user left it.
