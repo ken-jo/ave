@@ -1142,19 +1142,21 @@ describe("browser tools", () => {
   });
 
   it.each([
-    ["a pane chat bound to another page", HOST_SESSION, true],
-    ["a delegated child", CHILD_SESSION, false],
-  ] as const)("lets %s act on the page it selected when a later call names no tab", async (_name, sessionId, bound) => {
+    ["a pane chat bound to another page", HOST_SESSION, true, ["show"]],
+    ["a delegated child", CHILD_SESSION, false, []],
+  ] as const)("lets %s act on the page it selected when a later call names no tab", async (_name, sessionId, bound, windowOps) => {
     const h = harness({ mode: "allow", noTabOpener: bound });
     const paneTab = h.userTab("https://pane.example/");
     const picked = h.userTab("https://picked.example/");
     if (bound) h.tabs.bindConversationSurface(HOST_SESSION, { windowId: 1, surface: { kind: "browser", tabId: `renderer-${paneTab.guest.id}` } });
+    const before = h.ops.length;
     expect((await h.run(BROWSER_TOOL.tabs, { select: picked.handle }, sessionId)).isError).toBe(false);
+    // What the select sends the window: a root conversation's scoped show (the window shows it only where that chat is on
+    // screen), a delegated child's nothing; never a select, which would move the user's view.
+    expect(h.ops.slice(before).map((op) => op.op)).toEqual(windowOps);
     const snapshot = await h.run(BROWSER_TOOL.snapshot, {}, sessionId);
     expect(snapshot.isError).toBe(false);
     expect(browserHeader(snapshot.output).tabId).toBe(picked.handle);
-    // Picking a page never moves the user's view: the window got no select.
-    expect(h.ops.map((op) => op.op)).not.toContain("select");
   });
 
   it("names the page a pane chat selected when it refuses a new tab, since a tabless navigate acts there", async () => {
