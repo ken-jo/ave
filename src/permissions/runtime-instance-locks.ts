@@ -9,9 +9,12 @@
  *
  * Either lock is dropped by the kernel when the process exits, however it exits.
  */
+import { randomBytes } from "node:crypto";
 import { closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, unlinkSync } from "node:fs";
+import { createRequire } from "node:module";
 import { constants as osConstants } from "node:os";
-import Database from "better-sqlite3";
+import { posix as posixPath } from "node:path";
+import type Database from "better-sqlite3";
 import { MxcRuntimeRootUnsupportedFilesystemError, type HeldInstanceLock, type InstanceLockAdapter } from "./runtime-instance-root.js";
 
 interface FileIdentity { readonly dev: number; readonly ino: number }
@@ -31,9 +34,11 @@ const unlinkIfPresent = (path: string): void => {
   }
 };
 
-/** This account's plain file with one name, or a refusal: a lock is never followed through a link. */
-function plainFileOf(path: string, uid: number): FileIdentity {
-  const entry = lstatSync(path);
+/** This account's plain file with one name, undefined once it left the name, or a refusal: a lock is never followed
+ * through a link. */
+function plainFileOfIfPresent(path: string, uid: number): FileIdentity | undefined {
+  const entry = lstatSync(path, { throwIfNoEntry: false });
+  if (entry === undefined) return undefined;
   if (!entry.isFile() || entry.uid !== uid || entry.nlink !== 1) throw new Error("the lock is not this account's plain file");
   return { dev: entry.dev, ino: entry.ino };
 }
@@ -79,26 +84,43 @@ function flockOpen(path: string, uid: number, create: boolean): HeldInstanceLock
   };
 }
 
-/** macOS: `flock` taken by `open`. */
-export const FLOCK_INSTANCE_LOCKS: InstanceLockAdapter = {
-  create: (path, uid) => flockOpen(path, uid, true),
-  claim: (path, uid) => flockOpen(path, uid, false),
+/** macOS: `flock` taken by `open`, for the account `uid`. */
+export function flockInstanceLocks(uid: number): InstanceLockAdapter {
+  return {
+    create: (path) => flockOpen(path, uid, true),
+    claim: (path) => flockOpen(path, uid, false),
+  };
+}
+
+/** Opens a SQLite connection on an existing file. */
+export type OpenLockDatabase = (path: string) => Database.Database;
+
+/** better-sqlite3, loaded only when a Linux lock is first taken: bundles that never take one (the macOS shell
+ * supervisor) do not load the native module. */
+const openLockDatabase: OpenLockDatabase = (path) => {
+  const requireNative = typeof require === "function" ? require : createRequire(import.meta.url);
+  const Sqlite = requireNative("better-sqlite3") as typeof Database;
+  return new Sqlite(path, { timeout: 0, fileMustExist: true });
 };
 
 /** A SQLite error that says the filesystem cannot take the lock at all, rather than that another process holds it. */
 const lockUnsupported = (code: unknown): boolean =>
   typeof code === "string" && (code === "SQLITE_NOLFS" || (code.startsWith("SQLITE_IOERR_") && code.includes("LOCK")));
 
-/** Hold `path`'s exclusive transaction, or undefined while another process holds it or the file left the name. */
-function sqliteHold(path: string, identity: FileIdentity): HeldInstanceLock | undefined {
+/** Busy, or the file left the name before it was opened (another start-up's sweep claimed and removed it). */
+const BUSY = Symbol("busy");
+
+/** Hold `path`'s exclusive transaction, BUSY while another process holds it, or undefined once the file left the name. */
+function sqliteHold(open: OpenLockDatabase, path: string, identity: FileIdentity): HeldInstanceLock | typeof BUSY | undefined {
   let database: Database.Database | undefined;
   try {
-    database = new Database(path, { timeout: 0, fileMustExist: true });
+    database = open(path);
     database.exec("BEGIN EXCLUSIVE");
   } catch (error) {
     database?.close();
     const code = (error as { code?: unknown }).code;
-    if (code === "SQLITE_BUSY" || code === "SQLITE_LOCKED") return undefined;
+    if (code === "SQLITE_BUSY" || code === "SQLITE_LOCKED") return BUSY;
+    if (code === "SQLITE_CANTOPEN" && !sameFileAt(path, identity)) return undefined;
     if (lockUnsupported(code)) throw new MxcRuntimeRootUnsupportedFilesystemError(undefined, { cause: error });
     throw error;
   }
@@ -124,24 +146,63 @@ function sqliteHold(path: string, identity: FileIdentity): HeldInstanceLock | un
   };
 }
 
-/** Linux: a SQLite exclusive transaction, held on a file created empty and exclusively. */
-export const SQLITE_INSTANCE_LOCKS: InstanceLockAdapter = {
-  create: (path) => {
-    let fd: number;
-    try {
-      fd = openSync(path, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW, 0o600);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "EEXIST") return undefined;
-      throw error;
-    }
-    let identity: FileIdentity;
-    try {
-      identity = fstatSync(fd);
-    } finally {
-      // No lock is held on the file yet, so closing this descriptor drops nothing.
-      closeSync(fd);
-    }
-    return sqliteHold(path, identity);
-  },
-  claim: (path, uid) => sqliteHold(path, plainFileOf(path, uid)),
-};
+/**
+ * Whether this filesystem takes SQLite's locks at all: a busy lock on a file only this call knows of (its name is no
+ * instance's, so no sweep opens it) means the lock cannot be taken here, as on an NFS mount whose server refuses locks
+ * (`ENOLCK`, which SQLite reports as busy).
+ */
+function sqliteLocksWork(open: OpenLockDatabase, parent: string): boolean {
+  const probe = posixPath.join(parent, `.lock-probe-${randomBytes(6).toString("hex")}`);
+  const fd = openSync(probe, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW, 0o600);
+  try {
+    const identity = fstatSync(fd);
+    closeSync(fd);
+    const held = sqliteHold(open, probe, identity);
+    if (held === BUSY || held === undefined) return false;
+    held.release();
+    return true;
+  } finally {
+    unlinkIfPresent(`${probe}-journal`);
+    unlinkIfPresent(probe);
+  }
+}
+
+/**
+ * Linux: a SQLite exclusive transaction, held on a file created empty and exclusively, for the account `uid`. `open`
+ * is the connection factory (better-sqlite3, loaded on first use).
+ */
+export function sqliteInstanceLocks(uid: number, open: OpenLockDatabase = openLockDatabase): InstanceLockAdapter {
+  return {
+    create: (path) => {
+      let fd: number;
+      try {
+        fd = openSync(path, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW, 0o600);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "EEXIST") return undefined;
+        throw error;
+      }
+      let identity: FileIdentity;
+      try {
+        identity = fstatSync(fd);
+      } finally {
+        // No lock is held on the file yet, so closing this descriptor drops nothing.
+        closeSync(fd);
+      }
+      const held = sqliteHold(open, path, identity);
+      if (held !== BUSY) return held;
+      // Busy on a file this call just made: another start-up's sweep holds it for a moment, or locks do not work here.
+      if (!sameFileAt(path, identity) || sqliteLocksWork(open, posixPath.dirname(path))) return undefined;
+      if (sameFileAt(path, identity)) {
+        unlinkIfPresent(`${path}-journal`);
+        unlinkIfPresent(path);
+      }
+      throw new MxcRuntimeRootUnsupportedFilesystemError();
+    },
+    claim: (path) => {
+      const identity = plainFileOfIfPresent(path, uid);
+      if (identity === undefined) return undefined;
+      const held = sqliteHold(open, path, identity);
+      return held === BUSY ? undefined : held;
+    },
+  };
+}

@@ -3,14 +3,15 @@
  * process sees it held while the first runs, and free once it is killed.
  */
 import { spawn } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { FLOCK_INSTANCE_LOCKS, SQLITE_INSTANCE_LOCKS } from "../runtime-instance-locks.js";
-import type { InstanceLockAdapter } from "../runtime-instance-root.js";
+import { flockInstanceLocks, sqliteInstanceLocks } from "../runtime-instance-locks.js";
+import { MxcRuntimeRootUnsupportedFilesystemError, type InstanceLockAdapter } from "../runtime-instance-root.js";
 
 const uid = process.getuid?.() ?? -1;
 const sqlite = createRequire(import.meta.url).resolve("better-sqlite3");
@@ -28,8 +29,8 @@ const HOLDERS: Record<string, (path: string) => string> = {
 };
 
 const adapters: [string, InstanceLockAdapter, boolean][] = [
-  ["flock", FLOCK_INSTANCE_LOCKS, process.platform === "darwin"],
-  ["sqlite", SQLITE_INSTANCE_LOCKS, process.platform === "darwin" || process.platform === "linux"],
+  ["flock", flockInstanceLocks(uid), process.platform === "darwin"],
+  ["sqlite", sqliteInstanceLocks(uid), process.platform === "darwin" || process.platform === "linux"],
 ];
 
 let scratch: string;
@@ -50,29 +51,63 @@ describe.each(adapters)("the %s instance lock", (name, locks, supported) => {
         child.stdout.on("data", (chunk: Buffer) => { if (chunk.toString().includes("held")) resolve(); });
         child.once("exit", (code) => reject(new Error(`holder exited with ${code}`)));
       });
-      expect(locks.claim(path, uid)).toBeUndefined();
+      expect(locks.claim(path)).toBeUndefined();
     } finally {
       child.kill("SIGKILL");
       await exited;
     }
-    const claimed = locks.claim(path, uid);
+    const claimed = locks.claim(path);
     expect(claimed).toBeDefined();
     claimed?.release();
   }, 30_000);
 
   it.runIf(supported)("creates a lock exclusively and holds it until released", () => {
     const path = join(scratch, "0000beef.lock");
-    const created = locks.create(path, uid);
+    const created = locks.create(path);
     expect(created?.isAtPath()).toBe(true);
-    expect(locks.create(path, uid)).toBeUndefined();
-    expect(locks.claim(path, uid)).toBeUndefined();
+    expect(locks.create(path)).toBeUndefined();
+    expect(locks.claim(path)).toBeUndefined();
     created?.release();
     created?.release();
-    const claimed = locks.claim(path, uid);
+    const claimed = locks.claim(path);
     expect(claimed).toBeDefined();
     claimed?.remove();
-    const again = locks.create(path, uid);
+    const again = locks.create(path);
     expect(again).toBeDefined();
     again?.release();
+  });
+});
+
+const posix = process.platform === "darwin" || process.platform === "linux";
+const openReal = (path: string) => new Database(path, { timeout: 0, fileMustExist: true });
+
+describe.runIf(posix)("the SQLite instance lock's races and limits", () => {
+  it("takes the next name when another start-up's sweep removes the new lock file before it is opened", () => {
+    const path = join(scratch, "0000cafe.lock");
+    const swept = sqliteInstanceLocks(uid, (file) => { unlinkSync(file); return openReal(file); });
+    expect(swept.create(path)).toBeUndefined();
+    expect(existsSync(path)).toBe(false);
+  });
+
+  it("claims nothing once the lock file left the name", () => {
+    expect(sqliteInstanceLocks(uid).claim(join(scratch, "0000dead.lock"))).toBeUndefined();
+  });
+
+  it("refuses a filesystem whose locks are always busy as unsupported, and leaves no lock file behind", () => {
+    // As on an NFS mount without locking: SQLite reports ENOLCK as busy, on every file.
+    const noLocks = sqliteInstanceLocks(uid, (file) => {
+      const database = openReal(file);
+      return Object.assign(Object.create(database) as Database.Database, {
+        exec: () => { throw Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" }); },
+        close: () => database.close(),
+      });
+    });
+    expect(() => noLocks.create(join(scratch, "0000f00d.lock"))).toThrow(MxcRuntimeRootUnsupportedFilesystemError);
+    expect(readdirSync(scratch)).toEqual([]);
+  });
+
+  it("maps a SQLite lock that the filesystem cannot take to unsupported", () => {
+    const failing = sqliteInstanceLocks(uid, () => { throw Object.assign(new Error("no LFS"), { code: "SQLITE_NOLFS" }); });
+    expect(() => failing.create(join(scratch, "0000beef.lock"))).toThrow(MxcRuntimeRootUnsupportedFilesystemError);
   });
 });
