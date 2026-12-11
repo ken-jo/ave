@@ -4,7 +4,7 @@ import {
   chmodSync, closeSync, constants as fsConstants, fstatSync, futimesSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync,
   rmdirSync, unlinkSync, writeFileSync, type BigIntStats, type Stats,
 } from "node:fs";
-import { homedir, userInfo } from "node:os";
+import { constants as osConstants, homedir, userInfo } from "node:os";
 import { posix as posixPath, win32 as winPath } from "node:path";
 import { isPackagedElectronProcess } from "../boot/dev-flags.js";
 import { createLogger } from "../lib/logger.js";
@@ -354,10 +354,11 @@ function tryLock(path: string, uid: number, create: boolean): number | undefined
   try {
     fd = openSync(path, LOCK_FLAGS | (create ? fsConstants.O_CREAT | fsConstants.O_EXCL : 0), 0o600);
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
+    const { code, errno } = error as NodeJS.ErrnoException;
     if (code === "EAGAIN") return undefined;
-    // No `flock` on this filesystem: no root can be held here, now or after a restart.
-    if (code === "ENOTSUP" || code === "EOPNOTSUPP") throw new MxcRuntimeRootUnsupportedFilesystemError(undefined, { cause: error });
+    // No `flock` on this filesystem: no root can be held here, now or after a restart. Node names errno 102
+    // (`EOPNOTSUPP`) on macOS only "Unknown system error -102", so the number is compared too.
+    if (code === "ENOTSUP" || code === "EOPNOTSUPP" || errno === -osConstants.errno.EOPNOTSUPP) throw new MxcRuntimeRootUnsupportedFilesystemError(undefined, { cause: error });
     throw error;
   }
   const entry = fstatSync(fd);

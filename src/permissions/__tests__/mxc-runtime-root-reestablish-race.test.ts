@@ -22,8 +22,9 @@ const intruder = vi.hoisted(() => ({
   nextRoot: false,
   /** The next lock file created is removed right after its open, as a sweep that locked it first would. */
   sweepNextLock: false,
-  /** Opening a lock file fails as on a filesystem without file locks. */
-  noLocks: false,
+  /** Opening a lock file fails as on a filesystem without file locks: `ENOTSUP`, or errno 102 (`EOPNOTSUPP`), which
+   * Node on macOS names only "Unknown system error -102". */
+  noLocks: false as false | "ENOTSUP" | "EOPNOTSUPP",
 }));
 
 vi.mock("node:fs", async (importOriginal) => {
@@ -40,7 +41,10 @@ vi.mock("node:fs", async (importOriginal) => {
   }) as typeof actual.mkdirSync;
   const openSync = ((path: fs.PathLike, flags?: fs.OpenMode, mode?: fs.Mode) => {
     const lock = String(path).endsWith(".lock");
-    if (lock && intruder.noLocks) throw Object.assign(new Error("Operation not supported"), { code: "ENOTSUP" });
+    if (lock && intruder.noLocks === "ENOTSUP") throw Object.assign(new Error("Operation not supported"), { code: "ENOTSUP", errno: -45 });
+    if (lock && intruder.noLocks === "EOPNOTSUPP") {
+      throw Object.assign(new Error("Unknown system error -102"), { code: "Unknown system error -102", errno: -102 });
+    }
     const fd = actual.openSync(path, flags ?? "r", mode);
     if (lock && intruder.sweepNextLock && typeof flags === "number" && (flags & actual.constants.O_CREAT) !== 0) {
       intruder.sweepNextLock = false;
@@ -105,8 +109,8 @@ it.runIf(darwin)("does not take a lock on a file another start-up's sweep remove
   expect(() => fs.openSync(`${root}.lock`, LOCK)).toThrow(expect.objectContaining({ code: "EAGAIN" }));
 });
 
-it.runIf(darwin)("refuses a cache directory on a filesystem without file locks, with that reason, for as long as Ave runs", () => {
-  intruder.noLocks = true;
+it.runIf(darwin).each(["ENOTSUP", "EOPNOTSUPP"] as const)("refuses a cache directory on a filesystem without file locks (%s), with that reason, for as long as Ave runs", (errno) => {
+  intruder.noLocks = errno;
   expect(() => establishMxcRuntimeRoot(host)).toThrow(MxcRuntimeRootUnsupportedFilesystemError);
   intruder.noLocks = false;
   expect(() => requireMxcContainerStartRoot(host)).toThrow(MxcRuntimeRootUnsupportedFilesystemError);
