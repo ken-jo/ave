@@ -62,6 +62,8 @@ MCP governance applies to marketplace installs: a server the governance policy
 `PACKAGE_POLICY_BLOCKED`. Add an approval for the server's id, transport and
 exact command to the test home's policy before installing it.
 
+A development home whose first source sync failed with "Content provenance unavailable" (builds from early December 2026, never released) recovers on its own after one restart. If it stays stuck, quit Ave, delete the unpinned `$AVE_HOME/marketplaces/<id>/snapshots/<commit>.json` of a source whose `state.json` has `"pinnedCommit": null`, and remove `marketplaceContentRecoveryRequired` from `ave-settings.json` in the app's user data folder. Keep the `ave-settings.json.recovery-*.bak` backup.
+
 ## The End-To-End Test
 
 `test/e2e/ui/git-marketplace-lifecycle.spec.ts` is the reference: it serves a
