@@ -1,16 +1,17 @@
 import childProcess from "node:child_process";
 import { dirname, join, resolve } from "node:path";
-import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import type { Duplex } from "node:stream";
 import { randomBytes } from "node:crypto";
+import { createRequire } from "node:module";
 import { once } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { deferred } from "../../__tests__/support/deferred.js";
 import * as helperPath from "../../main/windows-path-kind-launcher.js";
 import * as managedChildren from "../../main/managed-child-processes.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
-import { openMxcPolicyPipe } from "../mxc-policy-pipe.js";
+import { openMxcPolicyPipe, policyReaderState } from "../mxc-policy-pipe.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { requireMxcPolicyPipeHelper } from "../../__tests__/support/mxc-capability.js";
 import { createPolicyPipeHelper } from "../../__tests__/support/policy-pipe-helper.js";
@@ -19,9 +20,48 @@ import { createContainedShellLifecycle } from "../../tools/contained-shell-lifec
 
 const PIPE = String.raw`\\.\pipe\ave-mxc-0123456789abcdef0123456789abcdef`;
 
+// Reads the policy, opens the existence-check connection, and exits once the go file appears. A short-lived
+// grandchild keeps its output open, so the host sees the helper's outcome before the reader's close.
+const checkingReader = `
+  const fs = require("node:fs");
+  require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 5000)"], { stdio: ["ignore", "inherit", "inherit"], windowsHide: true });
+  const [pipe, go] = process.argv.slice(1);
+  const fd = fs.openSync(pipe, "r");
+  const chunks = [];
+  const buffer = Buffer.alloc(1024);
+  for (let count; (count = fs.readSync(fd, buffer, 0, buffer.length, null)) > 0;) chunks.push(Buffer.from(buffer.subarray(0, count)));
+  fs.closeSync(fd);
+  const check = fs.openSync(pipe, "r");
+  const waitForGo = () => { if (fs.existsSync(go)) { fs.closeSync(check); process.stdout.write(String(Buffer.concat(chunks).length)); } else setTimeout(waitForGo, 10); };
+  waitForGo();
+`;
+
+// Blocks the host synchronously until the reader's process object is signaled, so its checks provably run after the exit.
+function readerExit(go: string, pid: () => number | undefined): () => void {
+  return () => {
+    const reader = pid();
+    if (reader === undefined) throw new Error("reader is not running");
+    const kernel = (createRequire(import.meta.url)("koffi") as typeof import("koffi")).load("kernel32.dll");
+    const openProcess = kernel.func("intptr_t __stdcall OpenProcess(uint32_t, int, uint32_t)");
+    const wait = kernel.func("uint32_t __stdcall WaitForSingleObject(intptr_t, uint32_t)");
+    const close = kernel.func("int __stdcall CloseHandle(intptr_t)");
+    const handle = openProcess(0x0010_0000, 0, reader);
+    if (!handle) throw new Error("reader is not running");
+    try {
+      writeFileSync(go, "");
+      if (wait(handle, TOOL_TIMEOUT_POLICY.mxcRequestTransportMs) !== 0) throw new Error("reader did not exit");
+    } finally { close(handle); }
+  };
+}
+
 function helperChild() {
   return createPolicyPipeHelper(new childProcess.ChildProcess());
 }
+
+// Only a signaled reader skips the write; a failed or abandoned wait refuses it.
+it.each([[0, "exited"], [0x102, "running"], [0xffff_ffff, "unknown"], [0x80, "unknown"]] as const)("reads wait result %i as %s", (wait, state) => {
+  expect(policyReaderState(wait)).toBe(state);
+});
 
 beforeEach(() => {
   vi.spyOn(helperPath, "withWindowsPathKindHelper").mockImplementation(launch => launch(String.raw`C:\Ave\ave-path-kind.exe`));
@@ -86,6 +126,59 @@ describe.skipIf(process.platform !== "win32")("native policy pipe EOF", () => {
       finally { if (root !== undefined) rmSync(root, { recursive: true, force: true }); }
     }
   });
+  // The reader reads the policy, then holds a second (existence-check) connection and exits once the host is at the named step
+  // of that offer: delivery (the helper served the read before the check) or authorization (before the helper's own checks).
+  it.for(["delivery", "authorization"] as const)("accepts an offer whose reader exited before its %s, and leaves nothing behind", async (step, context) => {
+    vi.restoreAllMocks();
+    configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
+    requireMxcPolicyPipeHelper(context.skip);
+    const payload = Buffer.from("policy-".repeat(1_000));
+    const pipe = String.raw`\\.\pipe\ave-mxc-${randomBytes(16).toString("hex")}`;
+    const root = mkdtempSync(join(tmpdir(), "mxc-policy-gate-"));
+    const go = join(root, "..", `${randomBytes(8).toString("hex")}.go`);
+    const acl = () => childProcess.execFileSync("icacls", [root], { encoding: "utf8" });
+    const aclBefore = acl();
+    let reader: childProcess.ChildProcess | undefined;
+    const exits = readerExit(go, () => reader?.pid);
+    let writesAtExit: number | undefined;
+    let writes = 0;
+    // Admission runs once at each authorization and on both sides of each release check, so after the first write the
+    // second check is the next offer's authorization.
+    let checksAfterFirstWrite = 0;
+    const assertBeforeRelease = () => {
+      writes += 1;
+      if (step === "delivery" && writes === 2) { writesAtExit = writes; exits(); }
+    };
+    const assertStillValid = () => {
+      if (step === "authorization" && writes === 1) {
+        checksAfterFirstWrite += 1;
+        if (checksAfterFirstWrite === 2) { writesAtExit = writes; exits(); }
+      }
+    };
+    let transport: Awaited<ReturnType<typeof openMxcPolicyPipe>> | undefined;
+    try {
+      const owned = await openMxcPolicyPipe(payload, pipe, { root, signal: new AbortController().signal, assertStillValid, assertBeforeRelease });
+      transport = owned;
+      const result = await new Promise<{ error: Error | null; stdout: string }>((resolveResult) => {
+        reader = childProcess.execFile(process.execPath, ["-e", checkingReader, pipe, go], {
+          windowsHide: true, timeout: TOOL_TIMEOUT_POLICY.mxcRequestTransportMs, env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+        }, (error, stdout) => resolveResult({ error, stdout }));
+        owned.bindChild(reader);
+      });
+      expect(result).toEqual({ error: null, stdout: String(payload.length) });
+      // Exited at the second offer's delivery check, or during its authorization before that delivery.
+      expect(writesAtExit).toBe(step === "delivery" ? 2 : 1);
+      expect(writes).toBe(2);
+      await expect(owned.release()).resolves.toBeUndefined();
+      expect(readdirSync(root)).toEqual([]);
+      expect(acl()).toBe(aclBefore);
+      expect(existsSync(pipe)).toBe(false);
+    } finally {
+      try { await transport?.release(); }
+      finally { rmSync(root, { recursive: true, force: true }); rmSync(go, { force: true }); }
+    }
+  });
+
   for (const withdraw of ["lifecycle", "proof", "granted proof"] as const) it(`refuses a held native read after ${withdraw} withdrawal`, async (context) => {
     vi.restoreAllMocks();
     configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
@@ -343,6 +436,53 @@ describe.skipIf(process.platform !== "win32")("native held policy delivery", () 
       } finally {
         try { await transport?.release(); }
         finally { if (root !== undefined) rmSync(root, { recursive: true, force: true }); }
+      }
+    });
+  });
+
+  it.for(["delivery", "authorization"] as const)("accepts a held offer whose reader exited before its %s", async (step, context) => {
+    await withHold(async (held) => {
+      requireMxcPolicyPipeHelper(context.skip);
+      const pipe = PIPE.slice(0, -32) + randomBytes(16).toString("hex");
+      const root = mkdtempSync(join(tmpdir(), "mxc-held-policy-gate-"));
+      const go = join(root, "..", `${randomBytes(8).toString("hex")}.go`);
+        let readerPid: number | undefined;
+      const exits = readerExit(go, () => readerPid);
+      let writesAtExit: number | undefined;
+      let writes = 0;
+      let checksAfterFirstWrite = 0;
+      const assertBeforeRelease = () => {
+        writes += 1;
+        if (step === "delivery" && writes === 2) { writesAtExit = writes; exits(); }
+      };
+      const assertStillValid = () => {
+        if (step === "authorization" && writes === 1) {
+          checksAfterFirstWrite += 1;
+          if (checksAfterFirstWrite === 2) { writesAtExit = writes; exits(); }
+        }
+      };
+      let transport: Awaited<ReturnType<typeof openMxcPolicyPipe>> | undefined;
+      try {
+        const owned = await openMxcPolicyPipe(Buffer.from(payload), pipe, {
+          root, signal: new AbortController().signal, assertStillValid, assertBeforeRelease, held: true,
+        });
+        transport = owned;
+        const script = checkingReader.replace("const [pipe, go] = process.argv.slice(1);", `const [pipe] = process.argv.slice(1); const go = ${JSON.stringify(go)};`);
+        const launcher = start(held, script, pipe);
+        const bindHeldPolicy = owned.bindHeldPolicy;
+        if (bindHeldPolicy === undefined) throw new Error("Native held policy binder is unavailable");
+        const failed = vi.fn();
+        const run = held.bind(launcher.child, { bindReader: async (pid, onFailure) => { readerPid = pid; await bindHeldPolicy(launcher.child, pid, onFailure); }, onFailure: failed });
+        expect(await run.verdict, launcher.errors()).toEqual({ kind: "ok", stopped: false });
+        expect(launcher.output()).toBe(String(payload.length));
+        expect(failed).not.toHaveBeenCalled();
+        expect(writesAtExit).toBe(step === "delivery" ? 2 : 1);
+        expect(writes).toBe(2);
+        await expect(owned.release()).resolves.toBeUndefined();
+        expect(readdirSync(root)).toEqual([]);
+      } finally {
+        try { await transport?.release(); }
+        finally { rmSync(root, { recursive: true, force: true }); rmSync(go, { force: true }); }
       }
     });
   });
