@@ -100,6 +100,19 @@ describe("App smoke (Phase 1 infra)", () => {
     expect(api.chatSessions).not.toHaveBeenCalled();
   });
 
+  it("re-reads for an unnamed frame of its own running turn", async () => {
+    const { container, api, emitChatStream } = await renderApp();
+    await waitFor(() => expect(api.getSettings).toHaveBeenCalled());
+    api.chatSend.mockImplementationOnce(() => new Promise(() => undefined));
+    await submitChatMessage(container, "ask");
+    await waitFor(() => expect(api.chatSend).toHaveBeenCalled());
+    await act(async () => { emitChatStream({ type: "text_delta", streamId: 1, text: "a" }); });
+    await act(async () => { await Promise.resolve(); });
+    api.chatSessions.mockClear();
+    await act(async () => { emitChatStream({ type: "tool_start", streamId: 1, toolName: "browser_tab_new", toolUseId: "own-1" }); });
+    await waitFor(() => expect(api.chatSessions).toHaveBeenCalledTimes(1));
+  });
+
   it("spends no re-read on a frame that names no conversation while this chat runs no turn", async () => {
     // A frame without a session id belongs to whichever turn is running; a chat that is not running one is not its owner.
     const { api, emitChatStream } = await renderApp();
