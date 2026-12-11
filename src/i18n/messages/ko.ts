@@ -6953,7 +6953,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "toolApprovalDialog.networkRuleUnavailable": "이 주소는 호스트 규칙으로 지정할 수 없습니다. 이번만 거부하세요.",
   "toolApprovalDialog.networkScopeNotOffered": "이 연결에는 그 기간의 허용을 제공하지 않습니다.",
   "toolApprovalDialog.networkLocalScopeNotOffered": "로컬 또는 확인되지 않은 대상은 영구히 허용할 수 없습니다.",
-  "toolApprovalDialog.pathGrantOnlyFolder": "폴더는 한 번만, 이 세션 동안 또는 영구히 허용합니다.",
+  "toolApprovalDialog.pathGrantOnlyFolder": "폴더는 한 번만, 이번 대화 동안 또는 영구히 허용합니다.",
   "toolApprovalDialog.hostTerminalTarget": "`{command}` 를 내 터미널 '{terminal}' ({shell}) 에 입력해 {cwd} 에서 실행합니다. 언제든 제어를 가져올 수 있습니다.",
   "toolApprovalDialog.hostTerminalCommandLabel": "내 터미널에서 실행할 명령",
   "toolApprovalDialog.hostTerminalWhere": "내 터미널 '{terminal}' ({shell}) 의 {cwd} 에서 실행합니다. 언제든 제어를 가져올 수 있습니다.",

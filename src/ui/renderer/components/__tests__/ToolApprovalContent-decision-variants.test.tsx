@@ -127,6 +127,9 @@ describe("folder-access card: the shared decision row", () => {
       expect(screen.getByTestId(`approval-choice-${choice}`)).toHaveAttribute("data-disabled");
       expect(screen.getByTestId(`approval-choice-${choice}-reason`)).toHaveTextContent(t("toolApprovalDialog.pathGrantOnlyFolder"));
     }
+    // The menu names the conversation the way its own "allow for this conversation" choice does.
+    expect(screen.getByTestId("approval-choice-allow-project-reason")).toHaveTextContent("이번 대화 동안");
+    expect(screen.getByTestId("approval-choice-allow-project-reason")).not.toHaveTextContent("세션");
     fireEvent.keyDown(screen.getByTestId("approval-choice-allow-everywhere"), { key: "Enter" });
     expect(screen.getByTestId("approval-rule-pattern")).toHaveTextContent("/Users/me/project");
     fireEvent.click(middle);
