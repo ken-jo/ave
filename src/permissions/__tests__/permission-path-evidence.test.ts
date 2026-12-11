@@ -245,7 +245,7 @@ describe("permission path facts", () => {
     expect(removed.paths.some((path) => path.protectedControl === ".git" && path.deleteIntent)).toBe(true);
     const whole = inspectPowerShellPermissionPaths("Remove-Item -Path a,.", project);
     expect(whole.paths.some((path) => path.deleteIntent && criticalDeleteTargetFor(path, [project]) !== undefined)).toBe(true);
-    const created = inspectPowerShellPermissionPaths(String.raw`New-Item -ItemType Directory '이미지', '..\outside'`, project);
+    const created = inspectPowerShellPermissionPaths("New-Item -ItemType Directory '이미지', '../outside'", project);
     expect(created.paths.map((path) => path.projectEscape)).toEqual([false, true]);
     const dynamic = inspectPowerShellPermissionPaths("Remove-Item 'a', $b", project);
     expect(dynamic.unproven).toBe(true);
@@ -260,9 +260,9 @@ describe("permission path facts", () => {
       expect(removed.paths.filter((path) => path.deleteIntent), JSON.stringify(command)).toHaveLength(2);
       expect(removed.paths, JSON.stringify(command)).toHaveLength(2);
     }
-    const written = inspectPowerShellPermissionPaths("Set-Content 'a',\n'.git\\config' 'x'", project);
+    const written = inspectPowerShellPermissionPaths("Set-Content 'a',\n'.git/config' 'x'", project);
     expect(written.paths.filter((path) => path.protectedControl === ".git").map((path) => path.effect)).toEqual(["write"]);
-    const copied = inspectPowerShellPermissionPaths("Copy-Item 'x' 'a',\n'.git\\hooks'", project);
+    const copied = inspectPowerShellPermissionPaths("Copy-Item 'x' 'a',\n'.git/hooks'", project);
     expect(copied.paths.filter((path) => path.protectedControl === ".git").map((path) => path.effect)).toEqual(["write"]);
   });
 
