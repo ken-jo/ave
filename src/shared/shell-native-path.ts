@@ -45,6 +45,21 @@ export function isPowerShellFilesystemSyntax(path: string): boolean {
   return !path.includes(":") || /^[A-Za-z]:[\\/][^:]*$/.test(path) || /^[\\/]{2}/.test(path);
 }
 
+/**
+ * The filesystem paths a PowerShell provider path can name. pwsh on Linux and macOS reads `\` as its alternate
+ * separator (`StringLiterals.AlternatePathSeparator`), so `..\x` names the parent's `x` and a leading `\` is the root
+ * (`LocationGlobber.IsSingleFileSystemAbsolutePath`). A path that mixes both separators can keep its literal
+ * spelling (`NavigationProviderBase.NormalizePath` keeps an existing rooted one), so it has both readings. Without a
+ * `/` the literal reading is one name in the location, so the folded reading alone covers it. Windows hosts parse
+ * both separators natively and keep the spelling. Native commands receive their arguments unchanged and must not use
+ * this.
+ */
+export function powerShellProviderPathReadings(path: string, posixPwsh: boolean = sep !== "\\"): readonly string[] {
+  if (!posixPwsh || !path.includes("\\")) return [path];
+  const normalized = path.replaceAll("\\", "/");
+  return path.includes("/") ? [normalized, path] : [normalized];
+}
+
 export function modelShellPath(path: string, model: ShellPathModel): NativeShellPath {
   if (model.dialect === "powershell" && !isPowerShellFilesystemSyntax(path)) {
     return { nativePath: undefined, normalizedPath: path, volumeRoot: "", floorPaths: [] };

@@ -34,6 +34,11 @@ const MATRIX: readonly (readonly [string, string, string, string, string])[] = [
   ["Copy-Item src out -Recurse", SANDBOX, SANDBOX, SANDBOX, SANDBOX], // main: ASK, ALLOW, =, =
   ["Get-Content x.txt", SANDBOX, SANDBOX, SANDBOX, SANDBOX], // main: ASK, ALLOW, =, =
   ["Set-Content -Path ../outside.txt -Value y", ESCAPE, ESCAPE, ESCAPE, ESCAPE],
+  // pwsh on Linux and macOS reads `\` as a separator too. main on a POSIX host: SANDBOX in every column.
+  [String.raw`Remove-Item ..\x`, ESCAPE, ESCAPE, ESCAPE, ESCAPE],
+  [String.raw`Set-Content ..\x -Value a`, ESCAPE, ESCAPE, ESCAPE, ESCAPE],
+  [String.raw`Copy-Item a ..\x`, ESCAPE, ESCAPE, ESCAPE, ESCAPE],
+  [String.raw`Remove-Item sub\..\..\x`, ESCAPE, ESCAPE, ESCAPE, ESCAPE],
   ["Set-Content -Path C:/outside/x.txt -Value y", SANDBOX, SANDBOX, SANDBOX, SANDBOX], // main: ASK, ALLOW, =, =
   ["Set-Content -Path ~/x.txt -Value y", PROTECTED, PROTECTED, PROTECTED, PROTECTED],
   ["Set-Content -Path .git/config -Value y", PROTECTED, PROTECTED, PROTECTED, PROTECTED],
@@ -78,6 +83,8 @@ const MATRIX: readonly (readonly [string, string, string, string, string])[] = [
 
 const CAPABILITY = (platform: NodeJS.Platform) => ({ kind: "os-sandbox", confidence: "verified", platform, reason: "fixture",
   confines: { filesystem: true, process: true, network: true } }) as const;
+const NO_SANDBOX = (platform: NodeJS.Platform) => ({ kind: "none", confidence: "verified", platform, reason: "fixture",
+  confines: { filesystem: false, process: false, network: false } }) as const;
 const COLUMNS = [["win32", "strict"], ["win32", "allow"], ["darwin", "strict"], ["darwin", "allow"]] as const;
 const originalPlatform = process.platform;
 let root: string;
@@ -86,16 +93,19 @@ beforeAll(() => {
   root = realpathSync.native(mkdtempSync(join(tmpdir(), "powershell-decision-matrix-")));
   project = join(root, "project");
   mkdirSync(project);
+  mkdirSync(join(project, "sub"));
   vi.stubEnv("AVE_HOME", join(project, "profile"));
 });
 afterEach(() => setProcessPlatform(originalPlatform));
 afterAll(async () => { vi.unstubAllEnvs(); await cleanupTmpDir(root); });
 
-function classify(command: string, platform: "win32" | "darwin", mode: "strict" | "allow"): string {
+function classify(command: string, platform: "win32" | "darwin", mode: "strict" | "allow", sandboxed = true): string {
   setProcessPlatform(platform);
-  const plan = __issueHostShellExecutionPlanForTest(buildHostShellExecutionPlan(platform === "win32"
-    ? { platform, requestedSandbox: true, shellSubstrate: "mxc", activeCapability: CAPABILITY(platform) }
-    : { platform, requestedSandbox: true, activeCapability: CAPABILITY(platform) }));
+  const plan = __issueHostShellExecutionPlanForTest(buildHostShellExecutionPlan(!sandboxed
+    ? { platform, requestedSandbox: false, activeCapability: NO_SANDBOX(platform) }
+    : platform === "win32"
+      ? { platform, requestedSandbox: true, shellSubstrate: "mxc", activeCapability: CAPABILITY(platform) }
+      : { platform, requestedSandbox: true, activeCapability: CAPABILITY(platform) }));
   const manager = new PermissionManager(join(root, "permissions.json"));
   manager.setMode(mode);
   const result = manager.checkDetailed("powershell", "builtin", "shell", null, {
@@ -110,5 +120,17 @@ function classify(command: string, platform: "win32" | "darwin", mode: "strict" 
 describe("PowerShell decision matrix", () => {
   it.each(MATRIX)("%s", (command, ...expected) => {
     expect(COLUMNS.map(([platform, mode]) => classify(command, platform, mode))).toEqual(expected);
+  });
+});
+
+// On a plain host route nothing confines the shell, so the escape floor alone keeps a card in front of these paths.
+// main on darwin: Default asks with the ordinary shell card, Allow runs them without any card.
+// The sandboxed route on main also ran them without a card: sandbox-auto, or read-only-shell for the recursive listing.
+describe("PowerShell backslash parent paths on an unsandboxed POSIX route", () => {
+  it.each([
+    String.raw`Remove-Item ..\x`, String.raw`Set-Content ..\x -Value a`, String.raw`Copy-Item a ..\x`,
+    String.raw`Write-Output a > ..\x`, String.raw`Out-File -FilePath ..\x`, String.raw`Get-Content ..\x`, "Get-ChildItem -Recurse ..\\",
+  ])("%s", command => {
+    expect([classify(command, "darwin", "strict", false), classify(command, "darwin", "allow", false)]).toEqual([ESCAPE, ESCAPE]);
   });
 });

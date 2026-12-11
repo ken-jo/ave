@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { beforeAll, afterEach, describe, expect, it } from "vitest";
 import { configureHostResources } from "../../main/host-resources.js";
 import { normalizePowerShellAstSummary, type PowerShellArgument, type PowerShellAstSummary } from "../powershell-ast.js";
@@ -43,6 +43,36 @@ describe("native PowerShell AST facts", () => {
 
   it("checks actual dynamic arguments without guessing their expanded path", () => {
     expect(check(command("Set-Content", [{ kind: "dynamic", text: '"$HOME/file.txt"' }, literal("data")]))?.reason).toContain("dynamic path argument");
+  });
+
+  // pwsh on Linux and macOS reads `\` as its alternate provider path separator.
+  it.each([
+    ["Remove-Item", [String.raw`..\x`]],
+    ["Set-Content", [String.raw`..\x`, "a"]],
+    ["Copy-Item", ["a", String.raw`..\x`]],
+    ["Remove-Item", [String.raw`sub\..\..\x`]],
+    ["Remove-Item", [String.raw`..\x/y`]],
+  ])("refuses a backslash parent operand of %s %j", (name, args) => {
+    expect(check(command(name, args.map(value => literal(value))))?.kind).toBe("sandbox-boundary");
+  });
+
+  it.skipIf(process.platform === "win32")("refuses a leading backslash as the POSIX root", () => {
+    expect(check(command("Remove-Item", [literal(String.raw`\x`)]))?.kind).toBe("sandbox-boundary");
+  });
+
+  it.skipIf(process.platform === "win32")("checks both readings of a relative mixed spelling", () => {
+    const root = mkdtempSync(join(tmpdir(), "ave-ps-facts-")); roots.push(root);
+    // Folded it names root/f; read literally it names a file in the parent folder, which main already refused.
+    const summary = command("Remove-Item", [literal(`../${basename(root)}\\f`)]);
+    expect(findPowerShellAstPathViolation(summary, root, root, [], true)?.kind).toBe("sandbox-boundary");
+  });
+
+  it.skipIf(process.platform === "win32")("passes a native command's backslash argument as spelled", () => {
+    expect(check(command("rg", [literal(String.raw`\d+`), literal("src")]))).toBeNull();
+  });
+
+  it("refuses a backslash parent redirect target", () => {
+    expect(check({ ...command("Write-Output", [literal("a")]), redirections: [literal(String.raw`..\x`)] })?.kind).toBe("sandbox-boundary");
   });
 
   it("checks redirect values independently of a data-only command", () => {

@@ -33,7 +33,7 @@ import {
 } from "../../shared/powershell-recursive-traversal.js";
 
 import { createPermissionPathEvidence, resolvePathForPolicy, type PermissionPathEvidence } from "../sensitive-paths.js";
-import { isPowerShellFilesystemSyntax, localDriveAlias, modelShellPath } from "../../shared/shell-native-path.js";
+import { isPowerShellFilesystemSyntax, localDriveAlias, modelShellPath, powerShellProviderPathReadings } from "../../shared/shell-native-path.js";
 import { resolveShellFilesystemPath } from "../../shared/shell-filesystem-path.js";
 import { inspectImplicitGitWriteTargets, inspectPosixShellPermissionPaths, inspectUnknownNativeWriteArguments, inspectUnknownNativeWriteLocation } from "../../tools/shell-path-policy.js";
 import { shellQuote } from "../../lib/shell-resolver.js";
@@ -1412,18 +1412,18 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
     }
     if (!literalPath && /[*?\[\]]/.test(value)) unproven = true;
     if (!inspectHostFiles) {
-      if (value.includes("\0") || !posix.isAbsolute(value) && directory === null) {
-        unproven = true;
-        if (effect === "write") unknownProtectedWrite ??= "The shell write location may be a protected directory.";
-        return;
+      // The guest runs Linux pwsh, whose provider reads `\` as a separator.
+      for (const reading of powerShellProviderPathReadings(value, true)) {
+        if (reading.includes("\0") || !posix.isAbsolute(reading) && directory === null) {
+          unproven = true;
+          if (effect === "write") unknownProtectedWrite ??= "The shell write location may be a protected directory.";
+          continue;
+        }
+        const guestPath = resolveGuestShellPath(reading, directory);
+        paths.push({ ...evidenceForPath({ lexical: guestPath, canonical: guestPath, effect }), ...(deleting ? { deleteIntent: true as const } : {}) });
       }
-      const guestPath = resolveGuestShellPath(value, directory);
-      paths.push({ ...evidenceForPath({ lexical: guestPath, canonical: guestPath, effect }), ...(deleting ? { deleteIntent: true as const } : {}) });
       return;
     }
-    const absolute = /^(?:[a-z]:[\\/]|[\\/])/i.test(value);
-    if (!absolute && directory === null && effect === "write") unknownProtectedWrite ??= "The shell write location may be a protected directory.";
-    const base = directory ?? cwd;
     const uncRelative = isUncPath(value) ? win32.relative(cwd, value) : undefined;
     if (effect === "write" && !binding.dynamic && uncRelative !== undefined
       && (!isUncPath(cwd) || win32.isAbsolute(uncRelative) || uncRelative === ".." || uncRelative.startsWith("..\\"))) {
@@ -1432,6 +1432,13 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
         ...(deleting ? { deleteIntent: true as const } : {}) });
       return;
     }
+    // pwsh on a POSIX host reads `\` as a separator, so `..\x` leaves the folder just as `../x` does.
+    for (const reading of powerShellProviderPathReadings(value)) addHostReading(reading, effect, deleting, directory);
+  };
+  const addHostReading = (value: string, effect: "read" | "write", deleting: boolean, directory: string | null) => {
+    const absolute = /^(?:[a-z]:[\\/]|[\\/])/i.test(value);
+    if (!absolute && directory === null && effect === "write") unknownProtectedWrite ??= "The shell write location may be a protected directory.";
+    const base = directory ?? cwd;
     const modeled = modelShellPath(value, { dialect: "powershell", location: base });
     const lexical = absolute ? value : base + "/" + value;
     let canonical = modeled.normalizedPath;
@@ -1547,7 +1554,9 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
         unproven = true;
       } else if (conditional || !target || target.dynamic || /[*?\[\]]/.test(target.value) || currentDirectory === null) currentDirectory = null;
       else {
-        try { currentDirectory = resolveShellFilesystemPath(target.value, currentDirectory); }
+        // A location with two possible readings has no single next directory.
+        const [reading, alternate] = powerShellProviderPathReadings(target.value);
+        try { currentDirectory = reading !== undefined && alternate === undefined ? resolveShellFilesystemPath(reading, currentDirectory) : null; }
         catch { currentDirectory = null; }
       }
     }

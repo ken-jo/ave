@@ -1,6 +1,6 @@
 import { hostname } from "node:os";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { isAmbiguousNativeSpelling, isWindowsNetworkOrDevicePath, localDriveAlias, modelShellPath, withoutStreamSuffixes } from "../shell-native-path.js";
+import { isAmbiguousNativeSpelling, isWindowsNetworkOrDevicePath, localDriveAlias, modelShellPath, powerShellProviderPathReadings, withoutStreamSuffixes } from "../shell-native-path.js";
 import { setWindowsDriveQueryForTest } from "../windows-drive-locality.js";
 
 // The shared setup answers every drive as local; these cases need a host with no X: drive, as the query reports it.
@@ -134,4 +134,25 @@ it.each([String.raw`HKCU:\Software\Foo`, String.raw`HKLM:\Software\Foo`, String.
 });
 it.runIf(process.platform === "win32").each([String.raw`C:\fixture`, "d:/fixture"])("retains absolute single-letter drive %s", path => {
   expect(modelShellPath(path, { dialect: "powershell", location: process.cwd() }).nativePath).toBe(path);
+});
+
+describe("PowerShell provider path readings", () => {
+  it.each([
+    [String.raw`..\x`, ["../x"]],
+    [String.raw`sub\..\..\x`, ["sub/../../x"]],
+    [String.raw`..\x/y`, ["../x/y", String.raw`..\x/y`]],
+    [String.raw`../outside/..\p`, ["../outside/../p", String.raw`../outside/..\p`]],
+    [String.raw`\x`, ["/x"]],
+    ["\\x\\", ["/x/"]],
+    [String.raw`/outside/..\p`, ["/outside/../p", String.raw`/outside/..\p`]],
+    // An existing rooted mixed spelling that ends in `\` stays literal too.
+    ["/outside/..\\p\\", ["/outside/../p/", "/outside/..\\p\\"]],
+    ["../x", ["../x"]],
+  ])("reads %s as pwsh on a POSIX host does", (path, readings) => {
+    expect(powerShellProviderPathReadings(path, true)).toEqual(readings);
+  });
+
+  it.each([String.raw`..\x`, String.raw`\x`, String.raw`C:\x`, String.raw`/outside/..\p`])("keeps %s as spelled for Windows pwsh", path => {
+    expect(powerShellProviderPathReadings(path, false)).toEqual([path]);
+  });
 });

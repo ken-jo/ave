@@ -257,3 +257,54 @@ it("retains a protected source as a read through the explicit copy alias", () =>
   expect(decision.forceModal).toBeUndefined();
   expect(decision.pipelineRequest?.floor).toBeUndefined();
 });
+
+// pwsh reads `\` as a provider path separator on every host (the alternate separator on Linux and macOS).
+it.each([
+  [String.raw`Remove-Item ..\x`, "x"],
+  [String.raw`Set-Content ..\x -Value a`, "x"],
+  [String.raw`Set-Content -LiteralPath ..\x -Value a`, "x"],
+  [String.raw`Copy-Item a ..\x`, "x"],
+  [String.raw`Remove-Item workspace-sub\..\..\x`, "x"],
+  [String.raw`Set-Location ..\; Remove-Item x`, "x"],
+])("binds a backslash parent spelling outside the project in %s", (command, relative) => {
+  mkdirSync(join(project, "workspace-sub"));
+  const result = inspectPowerShellPermissionPaths(command, project);
+  expect(result.paths.some(path => path.canonical === join(root, relative) && path.effect === "write")).toBe(true);
+  expect(result.paths.some(path => path.effect === "write" && path.canonical.startsWith(project))).toBe(false);
+});
+
+it.each([String.raw`Remove-Item ..\x`, String.raw`Set-Content ..\..\x -Value a`, String.raw`Copy-Item a ..\x`])(
+  "marks a backslash parent write in %s as a project escape", (command) => {
+    const result = inspectPowerShellPermissionPaths(command, project);
+    expect(result.paths.some(path => path.effect === "write" && path.projectEscape)).toBe(true);
+  },
+);
+
+it.skipIf(process.platform === "win32")("reads a leading backslash as the POSIX root", () => {
+  const result = inspectPowerShellPermissionPaths(String.raw`Remove-Item \x`, project);
+  expect(result.paths).toEqual([expect.objectContaining({ canonical: "/x", effect: "write", deleteIntent: true })]);
+});
+
+it("binds the folded reading of a relative mixed spelling outside the project", () => {
+  const result = inspectPowerShellPermissionPaths(String.raw`Remove-Item ..\x/y`, project);
+  expect(result.paths.some(path => path.canonical === join(root, "x", "y") && path.effect === "write" && path.projectEscape)).toBe(true);
+});
+
+it.skipIf(process.platform === "win32")("keeps the literal reading of a relative mixed spelling", () => {
+  // pwsh may keep a mixed spelling literally; that reading names a file inside the outside folder.
+  const result = inspectPowerShellPermissionPaths(String.raw`Remove-Item ../external/..\workspace\f`, project);
+  expect(result.paths.map(path => path.canonical)).toEqual(expect.arrayContaining([join(project, "f"), join(outside, String.raw`..\workspace\f`)]));
+  expect(result.paths.some(path => path.canonical === join(outside, String.raw`..\workspace\f`) && path.projectEscape)).toBe(true);
+});
+
+it.skipIf(process.platform === "win32")("keeps both readings of a rooted path that mixes separators", () => {
+  // pwsh keeps an existing rooted mixed spelling literally, so the outside literal name stays an escape.
+  const result = inspectPowerShellPermissionPaths(`Remove-Item ${outside}/..\\workspace\\f`, project);
+  expect(result.paths.map(path => path.canonical)).toEqual(expect.arrayContaining([join(project, "f"), `${outside}/..\\workspace\\f`]));
+  expect(result.paths.some(path => path.canonical === `${outside}/..\\workspace\\f` && path.projectEscape)).toBe(true);
+});
+
+it.skipIf(process.platform === "win32")("leaves the location unknown after a rooted mixed Set-Location", () => {
+  const result = inspectPowerShellPermissionPaths(`Set-Location ${outside}/..\\workspace; Set-Content x -Value a`, project);
+  expect(result.unknownProtectedWrite).toBeDefined();
+});
