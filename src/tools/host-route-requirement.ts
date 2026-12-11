@@ -34,7 +34,7 @@ function psDriveCommandCount(command: string): number {
   let index = 0;
   const inString = () => quoted.length > 0 && quoted.at(-1) === -1;
   while (index < command.length) {
-    const char = command[index]!;
+    const char = command.charAt(index);
     if (inString()) {
       if (char === "`") index += 2;
       else if (char === "\"") { quoted.pop(); index += 1; commandPosition = false; }
