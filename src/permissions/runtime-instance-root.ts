@@ -37,6 +37,17 @@ export class MxcRuntimeRootUnsupportedFilesystemError extends MxcRuntimeRootErro
   }
 }
 
+/** On Linux this process's root was removed while Ave ran (a cache cleaner, a person emptying the cache folder). It is
+ * not created again: a bubblewrap holder already running would read the new directory, because removing the folder
+ * detached its mask. Ave refuses until it restarts (owner decision 2026-12-11, "거부 유지 + 재시작 안내"). */
+export class MxcRuntimeRootRemovedError extends MxcRuntimeRootError {
+  override readonly code = "mxc-runtime-root-removed";
+  constructor(options?: ErrorOptions) {
+    super("Container runtime root was removed while Ave ran; restart Ave to run isolated commands again", options);
+    this.name = "MxcRuntimeRootRemovedError";
+  }
+}
+
 /** The refusal of a directory that is not the one start-up established: kept as it is by every caller that words a refusal. */
 export const RUNTIME_ROOT_REPLACED = "Container runtime root is no longer the directory established when the sandbox started";
 

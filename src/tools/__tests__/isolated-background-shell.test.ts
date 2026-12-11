@@ -18,7 +18,7 @@ import { runWithEffectGateContext } from "../../permissions/effect-enforcement.j
 import type { LinuxContainerShellExit } from "../../sandbox/linux-container-shell.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { t } from "../../i18n/index.js";
-import { MxcRuntimeRootError, MxcRuntimeRootUnsupportedFilesystemError } from "../../permissions/mxc-runtime-root.js";
+import { MxcRuntimeRootError, MxcRuntimeRootRemovedError, MxcRuntimeRootUnsupportedFilesystemError } from "../../permissions/mxc-runtime-root.js";
 import { setAgentTerminalObservationSink } from "../agent-terminal-observation.js";
 import { prepareMxcPosixShellLaunch } from "../mxc-posix-shell-launch.js";
 import { preparedShellCommand } from "../prepared-shell-invocation.js";
@@ -236,6 +236,16 @@ describe.skipIf(process.platform === "win32")("isolated background Bash", () => 
     expect(result.output).not.toBe(t("sandboxPolicy.containerRuntimeUnavailable"));
     expect(run.releaseWorkload).not.toHaveBeenCalled();
     expect(run.finish).toHaveBeenCalledExactlyOnceWith({ kind: "not-run", reason: "container-runtime-unsupported-filesystem" });
+  });
+
+  it("tells a Linux user whose isolation folder was deleted to restart Ave", async () => {
+    const run = fixture();
+    vi.mocked(prepareMxcPosixShellLaunch).mockRejectedValueOnce(new MxcRuntimeRootRemovedError());
+    const result = await run.start(false);
+    expect(result).toMatchObject({ isError: true, output: t("sandboxPolicy.containerRuntimeRemoved"),
+      metadata: { sandboxed: false, sandboxAttempted: true, isolation: "unavailable" } });
+    expect(result.output).not.toBe(t("sandboxPolicy.containerRuntimeUnavailable"));
+    expect(run.finish).toHaveBeenCalledExactlyOnceWith({ kind: "not-run", reason: "container-runtime-removed" });
   });
 
   it("releases a confirmed background launch refusal and its egress before returning", async () => {

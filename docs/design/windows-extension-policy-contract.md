@@ -749,8 +749,10 @@ check (`assertMxcHolderStaging`) take the staging parent from it.
     different instances see each other's placeholders, and one journal lock
     serialises them. An instance's own root holds only its per-run state
     (staging, `holder-*` admission folders, background shells).
-  - A removed Linux root is still refused rather than established again,
-    pending an owner decision. A bubblewrap holder keeps other instances' roots
+  - A removed Linux root is refused until Ave restarts, never established
+    again (owner decision 2026-12-11, "거부 유지 + 재시작 안내"). The refusal
+    has its own reason (`container-runtime-removed`, `MxcRuntimeRootRemovedError`)
+    and tells the user in plain words to restart Ave. A bubblewrap holder keeps other instances' roots
     out with a mount over the shared parent, and removing that directory on
     the host detaches the mount in every holder's namespace. Measured on Linux:
     a holder started before the cache was wiped reads a directory created

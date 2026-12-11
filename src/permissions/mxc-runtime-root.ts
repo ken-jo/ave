@@ -14,7 +14,8 @@ import { aveHome } from "../shared/ave-home.js";
 import { AVE_HOME_ISOLATION_GUARD_ACTIVE } from "../shared/ave-home-test-guard.js";
 import { MxcProcessContractError } from "./mxc-extension-errors.js";
 import {
-  claimStaleInstanceRoots, createInstanceRoot, MxcRuntimeRootError, MxcRuntimeRootUnsupportedFilesystemError, posixInstanceRootPlatform,
+  claimStaleInstanceRoots, createInstanceRoot, MxcRuntimeRootError, MxcRuntimeRootRemovedError, MxcRuntimeRootUnsupportedFilesystemError,
+  posixInstanceRootPlatform,
   removeExitedInstanceRoots, removeTreeWithoutFollowingLinks, RUNTIME_ROOT_REPLACED, type HeldInstanceRoot, type InstanceRootPlatform,
 } from "./runtime-instance-root.js";
 import { flockInstanceLocks, sqliteInstanceLocks } from "./runtime-instance-locks.js";
@@ -25,7 +26,7 @@ import {
 
 const log = createLogger("mxc-runtime-root");
 
-export { MxcRuntimeRootError, MxcRuntimeRootUnsupportedFilesystemError } from "./runtime-instance-root.js";
+export { MxcRuntimeRootError, MxcRuntimeRootRemovedError, MxcRuntimeRootUnsupportedFilesystemError } from "./runtime-instance-root.js";
 
 /** What the selector reads from the host. Production uses `currentMxcRuntimeHost()`; a test replaces single fields. */
 export interface MxcRuntimeHost {
@@ -631,11 +632,17 @@ export function _forgetMxcRuntimeRootForTest(cacheHome: string): void {
  * (ancestors held, private directory, outside the Ave home, a fresh mark). The root lives in the account's cache
  * directory, which cache cleaners and people empty while Ave runs; without this one removal refused every container
  * start until Ave restarted. Only an absent root is re-established: a root that is there but is not the one
- * established (another directory, or this process's mark gone) still refuses. Linux keeps refusing an absent root:
- * its placeholder journal and holder markers live in the root and are reconciled only at start-up.
+ * established (another directory, or this process's mark gone) still refuses.
+ *
+ * Linux refuses an absent root until Ave restarts, and says so (`MxcRuntimeRootRemovedError`; owner decision
+ * 2026-12-11, "거부 유지 + 재시작 안내"). A bubblewrap holder keeps the runtime area out with a mount over it, and
+ * removing the folder on the host detaches that mount in every running holder: measured on Linux, a holder started
+ * before the removal reads a directory created at the same path afterwards. Creating the root again would hand it to them.
  */
 function reestablishAbsentMacRuntimeRoot(host: MxcRuntimeHost, absent: unknown): EstablishedRoot {
-  if (host.platform !== "darwin" || (absent as NodeJS.ErrnoException | undefined)?.code !== "ENOENT") {
+  const removed = (absent as NodeJS.ErrnoException | undefined)?.code === "ENOENT";
+  if (host.platform === "linux" && removed) throw new MxcRuntimeRootRemovedError({ cause: absent });
+  if (host.platform !== "darwin" || !removed) {
     return refuse("Container runtime root is no longer there", absent);
   }
   let root: EstablishedRoot;

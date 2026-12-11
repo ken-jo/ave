@@ -21,7 +21,7 @@ import Database from "better-sqlite3";
 import { MxcProcessContractError } from "../mxc-extension-errors.js";
 import { sweepMxcLinuxPlaceholders } from "../mxc-linux-placeholders.js";
 import {
-  AVE_APP_ID, canonicalWhereItExists, createMxcRunStaging, currentMxcRuntimeHost, establishMxcRuntimeRoot, mxcCacheHome, MxcRuntimeRootError,
+  AVE_APP_ID, canonicalWhereItExists, createMxcRunStaging, currentMxcRuntimeHost, establishMxcRuntimeRoot, mxcCacheHome, MxcRuntimeRootError, MxcRuntimeRootRemovedError,
   _forgetMxcRuntimeRootForTest, mxcRunSocketPath, mxcRuntimeRootFloorPath, mxcStagingParent, removeMxcRunStaging,
   mxcRetainedRuntimeRoots, requireMxcContainerStartRoot, requireMxcRuntimeRoot, sweepMxcRunStaging,
   type MxcRuntimeHost,
@@ -469,13 +469,24 @@ describe.runIf(posix)("the root is established at start-up or not at all", () =>
     const root = establishMxcRuntimeRoot(host);
     removeMxcRunStaging(createMxcRunStaging(host));
     rmSync(root, { recursive: true });
-    expect(() => createMxcRunStaging(host)).toThrow(/no longer there/u);
+    // Owner decision 2026-12-11 ("거부 유지 + 재시작 안내"): refused until a restart, never created again.
+    expect(() => createMxcRunStaging(host)).toThrow(MxcRuntimeRootRemovedError);
+    expect(() => createMxcRunStaging(host)).toThrow(/restart Ave/u);
     expect(existsSync(root)).toBe(false);
     // The same path, another directory.
     mkdirSync(root, { mode: 0o700 });
     expect(() => createMxcRunStaging(host)).toThrow(/no longer the directory established/u);
     expect(() => establishMxcRuntimeRoot(host)).toThrow(/no longer the directory established/u);
     expect(readdirSync(root)).toEqual([]);
+  });
+
+  it("on Linux, refuses after the whole cache folder is emptied and creates nothing in it again", () => {
+    const host = hostOf({ platform: "linux" });
+    establishMxcRuntimeRoot(host);
+    rmSync(join(host.cacheHome, AVE_APP_ID), { recursive: true });
+    expect(() => createMxcRunStaging(host)).toThrow(MxcRuntimeRootRemovedError);
+    expect(() => requireMxcContainerStartRoot(host)).toThrow(MxcRuntimeRootRemovedError);
+    expect(existsSync(join(host.cacheHome, AVE_APP_ID))).toBe(false);
   });
 
   it("tells a replaced root by the mark it left inside, whatever inode the replacement got", () => {
