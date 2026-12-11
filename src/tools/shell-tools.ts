@@ -3441,7 +3441,8 @@ async function runPosixContainerShell(input: {
                   : "transportFailed" in exit && exit.transportFailed ? t("sandboxPolicy.containerShellTransportFailed")
                     : failure ? t("sandboxPolicy.containerShellRefused", { reason: failure.code })
                       : noExitCode ? t("sandboxPolicy.containerShellNoExitCode") : "";
-        const output = await annotateWithSandboxViolations(egress.token, [format, ending].filter(Boolean).join("\n"), undefined, policyNotices);
+        const output = await annotateWithSandboxViolations(egress.token, [format, ending].filter(Boolean).join("\n"), undefined, policyNotices,
+          interrupted ? undefined : exit.code);
         result = {
           output, isError: interrupted || exit.code !== 0,
           reportedCwd: collector.reportedCwd(),
@@ -5759,7 +5760,7 @@ async function spawnPowerShellInMxc(
             // The refusals recorded under this call's token outlive its release.
             const text = await annotateWithSandboxViolations(egressToken, watch.output(output.format(
               watch.timedOut || watch.aborted || failedPin(pin) ? undefined : { code, signal: exitSignal },
-            )), undefined, policyNotices);
+            )), undefined, policyNotices, watch.timedOut || watch.aborted || failedPin(pin) || exitSignal !== null ? undefined : code);
             completed = {
               output: watch.timedOut
                 ? `PowerShell command timed out after ${resolveShellTimeoutMs(timeoutSeconds) / 1000} seconds. ${TERMINAL_TAB_HINT}\n${text}`

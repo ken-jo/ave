@@ -2389,11 +2389,13 @@ export async function annotateWithSandboxViolations(
   text: string,
   command?: string,
   notices: readonly string[] = [],
+  exitCode?: number | null,
 ): Promise<string> {
   const joined = [text, ...new Set(notices)].filter(Boolean).join("\n");
   const relayed = egressRelayViolationLines(commandId);
   const annotated = relayed.length === 0 ? joined : `${joined}${EOL}<sandbox_violations>${EOL}${relayed.join(EOL)}${EOL}</sandbox_violations>`;
-  if (annotated.includes("`.git` metadata is protected; rerun outside the sandbox after approval")) return annotated;
+  // A command that succeeded was not stopped by the metadata protection.
+  if (exitCode === 0 || annotated.includes("`.git` metadata is protected; rerun outside the sandbox after approval")) return annotated;
   const deniedMetadata = /\.git(?:[\\/\s:'"`]|$)/iu.test(annotated)
     && /(?:permission denied|operation not permitted|read.only file system|sandbox.*deny|sandbox.*violation|invalid gitfile format|not a directory)/iu.test(annotated);
   // Protected metadata can make repository creation fail before a direct write error is reported. This only explains the existing host-approval route.

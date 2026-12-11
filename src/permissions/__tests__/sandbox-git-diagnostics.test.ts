@@ -32,7 +32,14 @@ describe("protected Git metadata diagnostics", () => {
     expect(output).toContain("`.git` metadata is protected; rerun outside the sandbox after approval");
   });
 
-  it.each(["git status succeeded", ".git/HEAD changed", "ordinary: Permission denied"])("preserves unrelated output: %s", async message => {
+  it("leaves a command that exited zero without the approval route", async () => {
+    const warning = "warning: unable to access '.git/objects/info/alternates': Permission denied\nOn branch main";
+    expect(await annotateWithSandboxViolations("command", warning, "git status", [], 0)).toBe(warning);
+    expect(await annotateWithSandboxViolations("command", warning, "git status", [], 1))
+      .toContain("`.git` metadata is protected; rerun outside the sandbox after approval");
+  });
+
+  it.each(["git status succeeded",".git/HEAD changed", "ordinary: Permission denied"])("preserves unrelated output: %s", async message => {
     expect(await annotateWithSandboxViolations("command", message)).toBe(message);
   });
 });
