@@ -4614,8 +4614,8 @@ export function validatePowerShellAst(ast: PowerShellAstSummary): string | null 
     const names = gatedPowerShellCommandNames(command.name ?? "");
     if (names.some((name) => isDefinitePowerShellRecursion(name, command.arguments.slice(1)))) return POWERSHELL_RECURSIVE_TRAVERSAL_REASON;
     if (!names.some((name) => FILESYSTEM_COMMANDS.has(name))) continue;
-    const dynamic = command.arguments.slice(1).find((argument) => argument.kind === "dynamic"
-      || (argument.kind === "parameter" && argument.argument?.kind === "dynamic"));
+    const value = (argument: PowerShellArgument) => argument.kind === "parameter" ? argument.argument : argument;
+    const dynamic = command.arguments.slice(1).find((argument) => { const operand = value(argument); return operand?.kind === "dynamic" && operand.elements === undefined; });
     if (dynamic) return `dynamic path argument is not allowed: ${dynamic.text}`;
   }
   return null;
@@ -4792,6 +4792,13 @@ function findPowerShellAstPathViolationInDecision(
   if (structural) return { kind: "dynamic-path", reason: `PowerShell command blocked: ${structural}` };
   const inspect = (argument: PowerShellArgument, effect: "read" | "write", literalPath = false, networkUrls = false): ShellPathPolicyViolation | null => {
     if (argument.kind === "parameter") return argument.argument ? inspect(argument.argument, effect, literalPath, networkUrls) : null;
+    // A literal string array is a static path list: each element is checked as its own literal operand.
+    if (argument.kind === "dynamic" && argument.elements !== undefined) {
+      for (const element of argument.elements) {
+        const violation = inspect({ kind: "literal", text: element, value: element }, effect, literalPath, networkUrls); if (violation) return violation;
+      }
+      return null;
+    }
     if (argument.kind !== "literal") return { kind: "dynamic-path", reason: "PowerShell path argument is unresolved", candidate: argument.text };
     const path = argument.value;
     // A network URL names a destination the egress proxy and its card govern. `file:`, UNC and empty-authority forms stay paths.

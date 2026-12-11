@@ -3,7 +3,7 @@
 interface PowerShellExtent { start?: number; end?: number }
 export type PowerShellValueArgument =
   | ({ kind: "literal"; text: string; value: string } & PowerShellExtent)
-  | ({ kind: "dynamic"; text: string; scriptBlock?: true } & PowerShellExtent);
+  | ({ kind: "dynamic"; text: string; scriptBlock?: true; /** A literal string array's values, each a path operand of its own. */ elements?: string[] } & PowerShellExtent);
 export type PowerShellArgument = PowerShellValueArgument
   | ({ kind: "parameter"; text: string; name: string; argument?: PowerShellValueArgument } & PowerShellExtent);
 export interface PowerShellAstSummary {
@@ -37,7 +37,8 @@ export function normalizePowerShellAstSummary(raw: unknown): PowerShellAstSummar
     if (typeof item.text !== "string") throw new Error("Invalid PowerShell AST argument source");
     if (item.kind === "literal" && typeof item.value === "string") return { kind: "literal", text: item.text, value: item.value, ...extent(item) };
     if (item.kind === "dynamic" && (item.scriptBlock == null || item.scriptBlock === true)) {
-      return { kind: "dynamic", text: item.text, ...(item.scriptBlock === true ? { scriptBlock: true as const } : {}), ...extent(item) };
+      return { kind: "dynamic", text: item.text, ...(item.scriptBlock === true ? { scriptBlock: true as const } : {}),
+        ...(item.elements == null ? {} : { elements: strings(item.elements) }), ...extent(item) };
     }
     throw new Error("Invalid PowerShell AST value argument");
   };
@@ -95,6 +96,10 @@ function Describe-Argument($node) {
   }
   $described = [ordered]@{ kind = 'dynamic'; text = $node.Extent.Text; start = $node.Extent.StartOffset; end = $node.Extent.EndOffset }
   if ($node -is [System.Management.Automation.Language.ScriptBlockExpressionAst]) { $described.scriptBlock = $true }
+  if ($node -is [System.Management.Automation.Language.ArrayLiteralAst] -and
+      @($node.Elements | Where-Object { $_ -isnot [System.Management.Automation.Language.StringConstantExpressionAst] }).Count -eq 0) {
+    $described.elements = @($node.Elements | ForEach-Object { [string]$_.Value })
+  }
   return $described
 }
 $commands = @(

@@ -205,6 +205,30 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
   });
 
   it.each([
+    `New-Item -ItemType Directory '이미지','새폴더테스트'`,
+    `New-Item -ItemType Directory -Path "a", 'b'`,
+    `Remove-Item a.txt, b.txt`,
+    `Get-Content -LiteralPath 'x[1].txt','y.txt'`,
+  ])("checks each element of the literal string array %s as a path", (command) => {
+    expect(violation(command)).toBeNull();
+  });
+
+  it.each([
+    [`New-Item -ItemType Directory 'a', $b`, /dynamic path argument|unresolved/u],
+    [`New-Item -ItemType Directory 'a', "$x"`, /dynamic path argument|unresolved/u],
+    [`New-Item -ItemType Directory 'a', ('b')`, /dynamic path argument|unresolved/u],
+    [`New-Item -ItemType Directory 'a', @(${"'b'"})`, /dynamic path argument|unresolved/u],
+    [`Remove-Item @('a', 'b')`, /dynamic path argument|unresolved/u],
+    [String.raw`Remove-Item 'a', 'C:\Windows\ave-x7-outside'`, /outside|allowed|boundary|protected|denied/iu],
+    [`Remove-Item 'a', '*.txt'`, /wildcard/u],
+    [`Get-CimInstance -ClassName 'Win32_BIOS','Win32_Volume'`, /literal/u],
+    [`Get-Variable -Name 'a','b'`, /named literally/u],
+  ])("keeps %s refused", (command, reason) => {
+    const found = violation(command);
+    expect(typeof found === "string" ? found : found?.reason).toMatch(reason);
+  });
+
+  it.each([
     `Get-CimInstance CIM_LogicalElement`,
     `Get-CimInstance Win32_PageFile`,
     `Get-CimInstance Win32_Process`,
