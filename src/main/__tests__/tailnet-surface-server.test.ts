@@ -17,6 +17,8 @@ import type { ConversationSurfaceRuntime } from "../../engine/conversation-surfa
 import type { TailnetPairedSharingRuntime } from "../tailnet-paired-sharing-runtime.js";
 import { writeJsonAtomic, type FeatureNamespaceHandle } from "../storage/feature-namespace.js";
 import { resolveTailnetObserverApply } from "../tailnet-observer-apply.js";
+import { createPlatformConversationTimeline } from "../../engine/conversation-platform-protocol.js";
+import { createSharedConversationProjectionStore } from "../../engine/shared-conversation-projection.js";
 import { createTailnetObserverConfigService } from "../tailnet-observer-config-service.js";
 import { createTailnetPairingShareStore, type TailnetShareActorId } from "../tailnet-pairing-share-store.js";
 import * as featureNamespace from "../storage/feature-namespace.js";
@@ -463,6 +465,35 @@ describe("Tailnet observer lifecycle", () => {
     })).rejects.toThrow("tailnet-paired-sharing-runtime-unavailable");
     expect(f.startServer).not.toHaveBeenCalled();
     expect(getTailnetPairedSharingRuntime()).toBeNull();
+  });
+
+  it("loads and starts the real HTTP surface through the default startServer import", async () => {
+    const probe = createServer();
+    await new Promise<void>(resolve => probe.listen(0, "127.0.0.1", resolve));
+    const port = (probe.address() as { port: number }).port;
+    await new Promise<void>(resolve => probe.close(() => resolve()));
+    const f = options({
+      AVE_TAILNET_OBSERVER: "1",
+      AVE_TAILNET_OBSERVER_AUTHORIZATION: CAPABILITY_ENV,
+      AVE_TAILNET_OBSERVER_PORT: String(port),
+    });
+    const { startServer: _injected, ...realStart } = f.input.dependencies;
+    const sharedProjection = createSharedConversationProjectionStore(createPlatformConversationTimeline());
+
+    try {
+      await expect(maybeStartTailnetObserverServer({
+        ...f.input,
+        conversationSurfaceRuntime: { sharedProjection } as ConversationSurfaceRuntime,
+        dependencies: realStart,
+      })).resolves.toEqual({ port });
+      // The lazily imported surface is the listener: it answers on the loopback port it was given.
+      const response = await fetch(`http://127.0.0.1:${port}/`);
+      expect(response.status).toBeGreaterThanOrEqual(400);
+      await stopTailnetObserverServer();
+      await expect(fetch(`http://127.0.0.1:${port}/`)).rejects.toThrow();
+    } finally {
+      sharedProjection.stop();
+    }
   });
 
   it("starts only the separate literal-loopback observer and closes it idempotently", async () => {

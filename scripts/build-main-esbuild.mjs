@@ -12,7 +12,10 @@ import { dirname, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   MAIN_BUNDLE_BUDGETS,
+  accountWorstPlatformPinBanner,
   analyzeMainBundleMetafile,
+  mainBundlePlatformPinBanner,
+  worstMainBundlePlatformPinBannerBytes,
   assertMainBundleBudget,
   createMainBundleManifest,
   formatMainBundleBudget,
@@ -44,6 +47,13 @@ if (process.platform === "win32") {
 }
 // The macOS holder label sweep helper: its signing-stable image digest is compiled in, as the Windows path helper's is.
 const holderSweepSha256 = process.platform === "darwin" ? buildMacosHolderSweep({ root: repoRoot, ifStale: true }).imageSha256 : null;
+// Every platform pin the main bundle can carry: the one list both the banner each output starts with and the
+// worst-host budget accounting are built from, so a pin cannot reach the banner without being counted.
+const MAIN_BUNDLE_PLATFORM_PINS = Object.freeze([
+  { platform: "win32", sha256: pathKindSha256, declaration: windowsPathKindBundlePinDeclaration },
+  { platform: "darwin", sha256: holderSweepSha256, declaration: macosHolderSweepBundlePinDeclaration },
+]);
+const platformPinBanner = mainBundlePlatformPinBanner(MAIN_BUNDLE_PLATFORM_PINS);
 await buildSkillScripts();
 if (!mxcVerificationBuild()) rmSync(resolve(outdir, "mxc-packaged-probe.js"), { force: true });
 
@@ -93,8 +103,7 @@ const buildOptions = {
   // `__dirname` / `__filename` locally, so a banner shim is not needed.
   banner: {
     js:
-      (pathKindSha256 === null ? "" : `${windowsPathKindBundlePinDeclaration(pathKindSha256)}\n`) +
-      (holderSweepSha256 === null ? "" : `${macosHolderSweepBundlePinDeclaration(holderSweepSha256)}\n`) +
+      platformPinBanner +
       `import { createRequire as __aveCreateRequire } from "node:module";\n` +
       `const require = __aveCreateRequire(import.meta.url);\n`,
   },
@@ -158,9 +167,12 @@ if (watchMode) {
   }]));
   writeFileSync(resolve(outdir, "headless-manifest.json"), `${JSON.stringify(headlessManifest, null, 2)}\n`, "utf8");
 
-  const bundleMeasurement = analyzeMainBundleMetafile(result.metafile, {
+  const bundleMeasurement = accountWorstPlatformPinBanner(analyzeMainBundleMetafile(result.metafile, {
     entryPoint: resolve(repoRoot, "src", "main.ts"),
     requiredAsyncEntryPoint: resolve(repoRoot, "src", "desktop-boot.ts"),
+  }), {
+    emittedPinBannerBytes: Buffer.byteLength(platformPinBanner),
+    worstPinBannerBytes: worstMainBundlePlatformPinBannerBytes(MAIN_BUNDLE_PLATFORM_PINS),
   });
   // CI shows the measurement on the job summary, also when a ceiling is exceeded.
   if (process.env.GITHUB_STEP_SUMMARY) {

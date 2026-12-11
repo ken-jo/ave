@@ -5,7 +5,10 @@ import { build, type Metafile, type OutputFile } from "esbuild";
 import { describe, expect, it } from "vitest";
 import {
   MAIN_BUNDLE_BUDGETS,
+  accountWorstPlatformPinBanner,
   analyzeMainBundleMetafile,
+  mainBundlePlatformPinBanner,
+  worstMainBundlePlatformPinBannerBytes,
   assertMainBundleBudget,
   createMainBundleBudgets,
   createMainBundleManifest,
@@ -15,6 +18,8 @@ import {
   isSafeMainBundleManifestPath,
 } from "../../scripts/lib/main-bundle-budget.mjs";
 import { MAIN_BUNDLE_EXTERNALS } from "../../scripts/lib/main-bundle-externals.mjs";
+import { macosHolderSweepBundlePinDeclaration } from "../../scripts/lib/macos-holder-sweep-package.mjs";
+import { windowsPathKindBundlePinDeclaration } from "../../scripts/lib/windows-path-kind-package.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -361,6 +366,100 @@ describe("main bundle budget", () => {
       initialBytes: Number.MAX_SAFE_INTEGER,
       totalBytes: Number.MAX_SAFE_INTEGER,
     })).toThrow(/boot entry remains statically reachable/);
+  });
+
+  it("measures every build host as the one with the longest platform pin banner", () => {
+    const linux = analyzeMainBundleMetafile(syntheticMetafile, {
+      entryPoint: "/repo/src/main.ts",
+      requiredAsyncEntryPoint: "/repo/src/boot.ts",
+    });
+    const pin = "0".repeat(64);
+    const banners = [
+      "",
+      `${windowsPathKindBundlePinDeclaration(pin)}\n`,
+      `${macosHolderSweepBundlePinDeclaration(pin)}\n`,
+    ].map((banner) => Buffer.byteLength(banner));
+    const worst = Math.max(...banners);
+    // The same commit on each host: every emitted file carries that host's banner.
+    const accounted = banners.map((banner) => accountWorstPlatformPinBanner({
+      ...linux,
+      entryBytes: linux.entryBytes + banner,
+      initialBytes: linux.initialBytes + (banner * linux.initialFiles),
+      totalBytes: linux.totalBytes + (banner * linux.totalFiles),
+    }, { emittedPinBannerBytes: banner, worstPinBannerBytes: worst }));
+    for (const measurement of accounted) {
+      expect(measurement.entryBytes).toBe(linux.entryBytes + worst);
+      expect(measurement.initialBytes).toBe(linux.initialBytes + (worst * linux.initialFiles));
+      expect(measurement.totalBytes).toBe(linux.totalBytes + (worst * linux.totalFiles));
+      expect(measurement.asyncBytes).toBe(measurement.totalBytes - measurement.initialBytes);
+    }
+    expect(accounted[0].host).toEqual({
+      entryBytes: linux.entryBytes,
+      initialBytes: linux.initialBytes,
+      totalBytes: linux.totalBytes,
+      pinBannerBytesPerFile: 0,
+    });
+    expect(formatMainBundleBudget(accounted[0])).toContain(
+      `initial=${linux.initialBytes + (worst * linux.initialFiles)} `,
+    );
+    expect(formatMainBundleBudget(accounted[0])).toContain(`host-initial=${linux.initialBytes} `);
+    expect(formatMainBundleSummary(accounted[0], MAIN_BUNDLE_BUDGETS)).toContain("Measured as the worst build host");
+    // A Linux pass must not hide a macOS or Windows overrun.
+    expect(() => assertMainBundleBudget(accounted[0], {
+      entryBytes: 1_000,
+      initialBytes: linux.initialBytes + (worst * linux.initialFiles) - 1,
+      totalBytes: 10_000,
+    })).toThrow(/initialBytes .* exceeds/);
+  });
+
+  it("rejects a pin banner longer than the worst host's or not a byte count", () => {
+    const measurement = analyzeMainBundleMetafile(syntheticMetafile, {
+      entryPoint: "/repo/src/main.ts",
+      requiredAsyncEntryPoint: "/repo/src/boot.ts",
+    });
+    expect(() => accountWorstPlatformPinBanner(measurement, { emittedPinBannerBytes: 102, worstPinBannerBytes: 101 }))
+      .toThrow(/exceeds the worst platform pin banner/);
+    expect(() => accountWorstPlatformPinBanner(measurement, { emittedPinBannerBytes: -1, worstPinBannerBytes: 101 }))
+      .toThrow(/emittedPinBannerBytes is not a non-negative integer/);
+    expect(() => accountWorstPlatformPinBanner(measurement, { emittedPinBannerBytes: 0, worstPinBannerBytes: 1.5 }))
+      .toThrow(/worstPinBannerBytes is not a non-negative integer/);
+  });
+
+  it("builds the banner and the worst-host length from one pin list", () => {
+    const pin = "b".repeat(64);
+    const pins = [
+      { platform: "win32" as const, sha256: null, declaration: windowsPathKindBundlePinDeclaration },
+      { platform: "darwin" as const, sha256: null, declaration: macosHolderSweepBundlePinDeclaration },
+    ];
+    const [windowsLine, macosLine] = pins.map(({ declaration }) => `${declaration(pin)}\n`) as [string, string];
+    const lines = [windowsLine, macosLine];
+    expect(mainBundlePlatformPinBanner(pins)).toBe("");
+    expect(worstMainBundlePlatformPinBannerBytes(pins)).toBe(Math.max(...lines.map((line) => Buffer.byteLength(line))));
+    pins.forEach((_, index) => {
+      const host = pins.map((entry, at) => (at === index ? { ...entry, sha256: pin } : entry));
+      expect(mainBundlePlatformPinBanner(host)).toBe(lines[index]);
+      expect(Buffer.byteLength(mainBundlePlatformPinBanner(host))).toBeLessThanOrEqual(worstMainBundlePlatformPinBannerBytes(host));
+    });
+    // A second pin on one platform adds to that platform's banner, and so to the worst host.
+    const twoOnMac = [...pins, { platform: "darwin" as const, sha256: pin, declaration: windowsPathKindBundlePinDeclaration }];
+    expect(worstMainBundlePlatformPinBannerBytes(twoOnMac)).toBe(Buffer.byteLength(macosLine) + Buffer.byteLength(windowsLine));
+    expect(() => mainBundlePlatformPinBanner([{ ...pins[0], sha256: "not-a-digest" }])).toThrow(/is not a SHA-256/);
+    expect(() => worstMainBundlePlatformPinBannerBytes([])).toThrow(/no main bundle platform pins/);
+  });
+
+  it("keeps every platform pin of the build in the one list the banner and the budget read", () => {
+    const buildSource = readFileSync(resolve("scripts/build-main-esbuild.mjs"), "utf8");
+    const list = /const MAIN_BUNDLE_PLATFORM_PINS = Object\.freeze\(\[([\s\S]*?)\]\);/u.exec(buildSource)?.[1] ?? "";
+    expect(list).not.toBe("");
+    // Each pin define the bundle compiles in has its declaration in the list, and nothing outside the list calls one.
+    const defines = buildSource.match(/__AVE_[A-Z_]+_SHA256__:/gu) ?? [];
+    const entries = list.match(/declaration: [A-Za-z]+BundlePinDeclaration \}/gu) ?? [];
+    expect(entries).toHaveLength(defines.length);
+    expect(buildSource.match(/[A-Za-z]+BundlePinDeclaration\(/gu)).toBeNull();
+    expect(buildSource).toContain("const platformPinBanner = mainBundlePlatformPinBanner(MAIN_BUNDLE_PLATFORM_PINS);");
+    expect(buildSource).toContain("worstPinBannerBytes: worstMainBundlePlatformPinBannerBytes(MAIN_BUNDLE_PLATFORM_PINS),");
+    expect(buildSource).toContain("emittedPinBannerBytes: Buffer.byteLength(platformPinBanner),");
+    expect(buildSource).toMatch(/js:\s*\n\s*platformPinBanner \+/u);
   });
 
   it("reports the measured legacy initial-load reduction", () => {

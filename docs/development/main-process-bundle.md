@@ -52,6 +52,28 @@ remain outside that closure until runtime requests them. Total bytes still
 include every emitted chunk, so moving code behind an async edge cannot hide
 overall bundle growth.
 
+## Worst Build Host
+
+Every emitted main-process file starts with the build host's platform pin
+banner: one `const` line carrying the Windows path helper's image digest on
+Windows, the macOS holder helper's on macOS, and nothing on Linux. The packaging
+hooks check that line in each file, so it repeats in all of them. On one commit
+the raw measurement therefore differs by host: about 100 bytes per file, near
+25 KB of initial bytes, so a Linux CI pass would not protect the Windows and
+macOS builds that ship.
+
+The budget therefore measures every host as the worst host.
+`accountWorstPlatformPinBanner` swaps the banner the host emitted, per file, for
+the longest banner any host emits. The build keeps every platform pin in one
+list (`MAIN_BUNDLE_PLATFORM_PINS`); the emitted banner and the worst-host length
+are both computed from it, so a pin cannot reach the banner uncounted. The enforced and printed `entry`,
+`initial` and `total` are those accounted figures, and the build also prints the
+raw host figures as `host-entry`, `host-initial` and `host-total`.
+
+The pin `define` also keeps or drops a few dozen bytes of platform-gated helper
+code. That residual is not modelled: it is two to three orders of magnitude below
+the startup headroom.
+
 ## Packaging Contract
 
 One-shot builds remove the prior `dist/src/main/chunks` directory before
