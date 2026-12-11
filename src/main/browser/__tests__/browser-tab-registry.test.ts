@@ -497,6 +497,17 @@ describe("BrowserTabRegistry", () => {
     expect(registry.activeBrowserTab(1)).toBeUndefined();
   });
 
+  it("shows a root conversation's own page in its window when it selects it, without waiting for the view", async () => {
+    const { registry, ops } = setup();
+    const opening = registry.requestTabOp(1, { op: "new", url: "https://a.example/", actor: ACTOR });
+    attachTab(registry, { tabId: "shown-page", webContentsId: 95, requestId: ops.at(-1)?.request.requestId }, 1, "about:blank");
+    const opened = await opening;
+    if (!opened.ok) throw new Error("Missing owned page");
+    await expect(registry.requestTabOp(1, { op: "select", tabId: opened.tabId, actor: ACTOR })).resolves.toEqual({ ok: true, tabId: opened.tabId });
+    expect(ops.at(-1)?.request).toMatchObject({ op: "select", tabId: "shown-page" });
+    expect(registry.defaultBrowserTab(1, ACTOR.sessionId)).toEqual({ ok: true, handle: opened.tabId });
+  });
+
   it("keeps explicit root owner selection authoritative over the visible tab", async () => {
     const { registry, ops } = setup();
     for (const [index, tabId] of ["first", "second"].entries()) {

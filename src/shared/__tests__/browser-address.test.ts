@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ADDRESS_SEARCH_ENGINE_IDS, ADDRESS_SEARCH_ENGINES, isAddressSearchEngine, resolveAddressBarInput } from "../browser-address.js";
+import { ADDRESS_SEARCH_ENGINE_IDS, ADDRESS_SEARCH_ENGINES, browserAddressForDisplay, isAddressSearchEngine, resolveAddressBarInput } from "../browser-address.js";
 
 describe("resolveAddressBarInput", () => {
   it.each([
@@ -53,5 +53,40 @@ describe("resolveAddressBarInput", () => {
       expect(isAddressSearchEngine(id)).toBe(true);
     }
     expect(isAddressSearchEngine("toString")).toBe(false);
+  });
+});
+
+describe("browserAddressForDisplay", () => {
+  it("shows percent-encoded letters as the letters a person typed", () => {
+    expect(browserAddressForDisplay("https://ko.wikipedia.org/wiki/%EC%84%B8%EC%A2%85%EB%8C%80%EC%99%95"))
+      .toBe("https://ko.wikipedia.org/wiki/세종대왕");
+    expect(browserAddressForDisplay("https://example.com/search?q=%ED%95%9C%EA%B8%80#%EC%9C%84"))
+      .toBe("https://example.com/search?q=한글#위");
+  });
+
+  it("re-encodes to the same address, so submitting the shown text opens the same page", () => {
+    const url = "https://ko.wikipedia.org/wiki/%EC%84%B8%EC%A2%85%EB%8C%80%EC%99%95?x=%2F%3F%26";
+    expect(resolveAddressBarInput(browserAddressForDisplay(url), "google")).toEqual({ kind: "url", url });
+  });
+
+  it.each([
+    ["reserved and ASCII escapes", "https://example.com/a%2Fb?x=%26%3D%25%20#%23"],
+    ["malformed UTF-8", "https://example.com/%EC%84"],
+    ["a lone continuation byte", "https://example.com/%80abc"],
+    ["a right-to-left override", "https://example.com/%E2%80%AEgnp.exe"],
+    ["a zero-width space", "https://example.com/a%E2%80%8Bb"],
+    ["a no-break space", "https://example.com/a%C2%A0b"],
+  ])("keeps %s escaped", (_label, url) => {
+    expect(browserAddressForDisplay(url)).toBe(url);
+  });
+
+  it("decodes the safe letters around an escape it keeps", () => {
+    expect(browserAddressForDisplay("https://example.com/%ED%95%9C%E2%80%AE%EA%B8%80"))
+      .toBe("https://example.com/한%E2%80%AE글");
+  });
+
+  it("leaves text that is not an address alone", () => {
+    expect(browserAddressForDisplay("")).toBe("");
+    expect(browserAddressForDisplay("about:blank")).toBe("about:blank");
   });
 });

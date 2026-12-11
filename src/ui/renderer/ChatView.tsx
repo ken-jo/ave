@@ -584,8 +584,10 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, acceptsPend
       browserTabHostRef.current.workspaceTabs.openAgentBrowserTab(url, requestId, active, owner);
     },
     openLinkTab: (url, openerTabId, active) => browserTabHostRef.current.workspaceTabs.openBrowserTabAt(url, openerTabId, active),
+    // Selecting is how the agent shows a page (browser_tabs select): like the window's own activate, it opens a closed panel.
     selectTab: (tabId) => {
       browserTabHostRef.current.workspaceTabs.setActiveTabId(tabId);
+      browserTabHostRef.current.onSidePanelOpenChange(true);
     },
     closeTab: (tabId) => browserTabHostRef.current.workspaceTabs.closeTab(tabId),
   }), [api]);

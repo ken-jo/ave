@@ -75,3 +75,29 @@ export function resolveAddressBarInput(value: string, engine: AddressSearchEngin
   const url = normalizeBrowserNavigationUrl(trimmed);
   return url === null ? search() : { kind: "url", url };
 }
+
+/** Characters an address bar keeps escaped even inside a decoded run: they render invisibly, reorder the text around them,
+ * or read as a different separator, so showing them raw would let an address look like another (Chrome's
+ * `UnescapeRule::NORMAL` keeps the same classes). */
+const UNSAFE_DISPLAY_CHARACTER = /[\p{Cc}\p{Cf}\p{Z}\p{Co}\p{Cn}\p{Cs}]/u;
+const UTF8 = new TextDecoder("utf-8", { fatal: true });
+
+/**
+ * The address as a person reads it: runs of percent-escaped UTF-8 that spell letters are shown as those letters
+ * (`%EC%84%B8` → `세`). Display only; the page's real address is unchanged. ASCII escapes (`%2F`, `%3F`, `%25`, `%20`) stay
+ * escaped because decoding them would change what the address names, and so do malformed sequences and invisible,
+ * reordering or space characters. Every decoded letter is non-ASCII, which the URL parser escapes again byte for byte,
+ * so entering the shown text opens the same address.
+ */
+export function browserAddressForDisplay(url: string): string {
+  return url.replace(/(?:%[89A-Fa-f][0-9A-Fa-f])+/g, (run) => {
+    const bytes = Uint8Array.from(run.slice(1).split("%"), (hex) => Number.parseInt(hex, 16));
+    let text: string;
+    try { text = UTF8.decode(bytes); } catch { return run; }
+    let shown = "";
+    for (const character of text) {
+      shown += UNSAFE_DISPLAY_CHARACTER.test(character) ? encodeURIComponent(character) : character;
+    }
+    return shown;
+  });
+}

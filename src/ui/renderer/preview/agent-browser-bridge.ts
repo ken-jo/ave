@@ -32,6 +32,15 @@ export function openLinkTabInHost(url: string, openerTabId: string, active: bool
 
 const hosts: BrowserTabHost[] = [];
 
+/** Show a tab from trusted window chrome the way the agent's select shows it: through the host that holds the tab. False
+ * when no host holds it. */
+export function showBrowserTab(tabId: string): boolean {
+  const host = hosts.find((candidate) => candidate.hasTab(tabId));
+  if (!host) return false;
+  host.selectTab(tabId);
+  return true;
+}
+
 /** Close from trusted window chrome through the same host that handles tab operations. */
 export function closeBrowserTab(tabId: string): void {
   const host = hosts.find((candidate) => candidate.hasTab(tabId));

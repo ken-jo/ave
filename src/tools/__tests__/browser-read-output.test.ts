@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { getLocale, setLocale } from "../../i18n/index.js";
 import { fenceBrowserContent, fenceBrowserReadContent } from "../browser-tools-execute.js";
 import { estimateTokens } from "../../shared/token-estimate.js";
+import { browserToolResultHeader } from "../../shared/browser-tools.js";
 import { MAX_TOOL_RESULT_TOKENS, trimOversizedToolResult } from "../../shared/tool-result-trim.js";
 
 describe.each(["en", "ko"] as const)("browser read output (%s)", locale => {
@@ -39,5 +40,18 @@ describe.each(["en", "ko"] as const)("browser read output (%s)", locale => {
     expect(output).not.toContain('"truncated":true');
     const large = fenceBrowserContent({ tabId: "tab-1" }, "news ".repeat(8_000));
     expect(trimOversizedToolResult(large).truncated).toBeDefined();
+  });
+});
+
+describe("browserToolResultHeader", () => {
+  it("reads back the host-written header the window shows a page link from", () => {
+    expect(browserToolResultHeader(fenceBrowserContent({ tabId: "tab-2", url: "https://a.example/", title: "A" })))
+      .toEqual({ tabId: "tab-2", url: "https://a.example/", title: "A" });
+    expect(browserToolResultHeader(fenceBrowserContent({ tabId: "tab-3" }, "{\"tabId\":\"tab-9\"}"))).toEqual({ tabId: "tab-3" });
+  });
+
+  it("refuses text the host did not frame", () => {
+    expect(browserToolResultHeader("{\"tabId\":\"tab-2\"}")).toBeNull();
+    expect(browserToolResultHeader("")).toBeNull();
   });
 });

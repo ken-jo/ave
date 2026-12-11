@@ -127,6 +127,24 @@ describe("main-area terminal and web panels", () => {
     expect(browser.setActiveSurface).toHaveBeenLastCalledWith({ kind: "browser", tabId: page });
   });
 
+  it("shows a background agent page in the closed side panel when the agent selects it", async () => {
+    const { container, api } = await renderApp({ hasApiKey: true, browserTabs: true });
+    const browser = api as unknown as { browserTabs: { emitBrowserTabOp: (request: unknown) => void } };
+    await emitAgentTabNew(container, api, { requestId: "background-page", url: "about:blank" });
+    const page = await waitFor(() => {
+      const host = document.querySelector('[data-testid="chat-side-panel-browser-tab-host"]');
+      expect(host).not.toBeNull();
+      return host!.getAttribute("data-tab-id")!;
+    });
+    const panel = () => container.querySelector('[data-testid="chat-side-panel-motion"]');
+    // Opened in the background: the panel stays as the user left it.
+    expect(panel()?.getAttribute("aria-hidden")).not.toBe("false");
+    // browser_tabs({ select }) is the agent showing the page because the user asked to see it.
+    await act(async () => browser.browserTabs.emitBrowserTabOp({ requestId: "show-page", op: "select", tabId: page }));
+    await waitFor(() => expect(panel()?.getAttribute("aria-hidden")).toBe("false"));
+    expect(getActiveSurface()?.tabId).toBe(page);
+  });
+
   it("clears the active report when the agent closes the last side page", async () => {
     const { container, api } = await renderApp({ hasApiKey: true, browserTabs: true });
     const browser = api as unknown as {

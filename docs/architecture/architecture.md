@@ -1987,7 +1987,15 @@ still excludes a different caller. Release revokes only the matching
 lease, so a late cleanup cannot release a newer controller.
 
 Agent-created tabs open in the background by default and remain for human
-handoff after a turn. An explicit agent close destroys only a creator-owned tab
+handoff after a turn. `browser_tabs` `select` is how the agent shows a page:
+the holding chat selects the tab and opens its side panel if it is closed,
+without moving keyboard focus. A conversation's select of its own page also
+records it as its working tab and does not wait for the view; a delegated
+child's select of its own page only records its working tab, so concurrent
+children never move the user's view. Below a turn's folded work, each page its
+`browser_tab_new` or `browser_navigate` calls left open is named once, while it
+is still open, with a control that shows it through the same host path. The address field shows percent-escaped
+UTF-8 letters decoded, for display only. An explicit agent close destroys only a creator-owned tab
 within that authorized one-step relationship. Closing a borrowed tab
 through the tool releases its association and reports that the page was retained.
 User chrome close destroys the actual tab; window/app shutdown releases its

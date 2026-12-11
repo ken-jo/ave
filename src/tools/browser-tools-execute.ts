@@ -8,7 +8,7 @@ import type { BrowserObservationAction, BrowserObservationElement } from "../sha
 import { toolSessionId } from "./base.js";
 import { neutralizeFenceClose, neutralizeFenceOpen } from "../shared/fence-sanitizer.js";
 import { validateExternalUrl } from "../shared/external-url.js";
-import { BROWSER_OUTPUT_MAX_CHARS, BROWSER_PAGE_STRING_MAX_CHARS, BROWSER_TOOL, type BrowserToolName } from "../shared/browser-tools.js";
+import { BROWSER_CONTENT_FENCE_OPEN, BROWSER_OUTPUT_MAX_CHARS, BROWSER_PAGE_STRING_MAX_CHARS, BROWSER_TOOL, type BrowserToolName } from "../shared/browser-tools.js";
 import { browserControlLifecycle } from "../main/browser/browser-control-lifecycle.js";
 import { withDismissedDialogs } from "../main/browser/browser-page-dialogs.js";
 import { awaitBrowserPopupNavigation } from "../main/browser/browser-popup-navigation.js";
@@ -45,8 +45,6 @@ const NO_WINDOW = "the browser tools are available only to a conversation in an 
 function failure(error: string): ToolExecutionResult {
   return { output: fenceBrowserContent({ error }), isError: true };
 }
-
-const FENCE_OPEN = '<browser-content trust="untrusted-web-data">';
 
 function neutralize(value: string): string {
   return neutralizeFenceOpen(neutralizeFenceClose(value, "browser-content"), "browser-content");
@@ -90,7 +88,7 @@ function boundedHeader(value: unknown, budget: number, state: { truncated: boole
 
 // Neutralize all page strings before framing so content cannot close or forge a trust boundary.
 export function fenceBrowserContent(header: unknown, body?: string): string {
-  const prefix = `${FENCE_OPEN}\n${t("be_browserTools.untrusted")}\n`;
+  const prefix = `${BROWSER_CONTENT_FENCE_OPEN}\n${t("be_browserTools.untrusted")}\n`;
   const suffix = "\n</browser-content>";
   const separator = body === undefined ? "" : "\n";
   const budget = BROWSER_OUTPUT_MAX_CHARS - prefix.length - suffix.length - separator.length;

@@ -1200,3 +1200,31 @@ describe("TranscriptRenderer failed-turn rows", () => {
     expect(view.queryByTestId("failed-turn-mark")).toBeNull();
   });
 });
+
+describe("pages the agent opened", () => {
+  it("stays in view below a finished turn's folded work, so the page is one click away", async () => {
+    const { act } = await import("@testing-library/react");
+    const { fenceBrowserContent } = await import("../../../tools/browser-tools-execute.js");
+    const { registerBrowserTabHost, __resetBrowserTabBridgeForTest } = await import("../preview/agent-browser-bridge.js");
+    const state = { revision: 1, tabs: [{ tabId: "tab-2", rendererTabId: "browser:7", kind: "embedded", mode: "human",
+      owner: { sessionId: "s1" }, lease: null, generation: 1, openerTabId: null }] };
+    const selectTab = vi.fn();
+    registerBrowserTabHost({ browserTabs: { onTabOp: () => () => undefined, onControl: () => () => undefined, getState: async () => state } } as never,
+      { sessionId: () => "s1", hasTab: (id) => id === "browser:7", selectTab, closeTab: vi.fn() });
+    try {
+      await act(async () => { await Promise.resolve(); });
+      const opened: ChatEntry = { kind: "tool_group", groupId: "g", groupIds: ["g"], status: "done", tools: [{ toolUseId: "t1",
+        name: "browser_tab_new", displayOrder: 0, status: "done", result: fenceBrowserContent({ tabId: "tab-2", url: "https://a.example/", title: "A page" }) }] };
+      const view = renderCore(<TranscriptRenderer entries={[userEntry("open it"), opened, assistant("opened")]} streaming={false} currentSessionId="s1" />);
+      const group = view.getByTestId("work-group");
+      expect(group.querySelector('[aria-expanded="false"]')).not.toBeNull();
+      const line = view.getByTestId("browser-tool-page-line");
+      expect(group.contains(line)).toBe(false);
+      expect(line.textContent).toBe("A page");
+      fireEvent.click(view.getByRole("button", { name: "페이지 보기" }));
+      expect(selectTab).toHaveBeenCalledWith("browser:7");
+    } finally {
+      __resetBrowserTabBridgeForTest();
+    }
+  });
+});
