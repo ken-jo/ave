@@ -912,9 +912,13 @@ describe("ensureAveHomePrivate", () => {
     expect(after.protected).toBe(true);
     expect(after.rules).toEqual([token.currentUserSid, "S-1-5-18"].map((sid) => expect.objectContaining({ ...OWNER_RULE, sid })));
     expect(after.rules?.some(({ sid }) => sid === "S-1-5-32-545")).toBe(false);
-    // SetSecurityInfo marks the DACL auto-inherited (AI); the user's SID may render as an alias such as LA.
+    // SetSecurityInfo marks the DACL auto-inherited (AI). The managed reader may list SY first, and the built-in
+    // Administrator renders as the LA alias.
     const access = sddl(dir, "Access");
-    expect(access).toMatch(/^D:PAI\(A;OICI;FA;;;[^;)]+\)\(A;OICI;FA;;;SY\)$/);
+    const user = token.currentUserSid.endsWith("-500") ? ["LA", token.currentUserSid] : [token.currentUserSid];
+    const aces = /^D:PAI\(A;OICI;FA;;;([^;)]+)\)\(A;OICI;FA;;;([^;)]+)\)$/.exec(access)?.slice(1) ?? [];
+    expect(aces.filter((sid) => sid === "SY")).toHaveLength(1);
+    expect(aces.filter((sid) => sid !== "SY").map((sid) => user.includes(sid))).toEqual([true]);
     expect(ensureAveHomePrivate(dir)).toMatchObject({ enforcement: "win32-dacl" });
     expect(sddl(dir, "Access")).toBe(access);
   });
