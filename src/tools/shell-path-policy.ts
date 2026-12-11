@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { readShellOptionValue as readOptionValue } from "../shared/shell-option-value.js";
 import { classifySedArgumentSlots } from "../shared/shell-sed-arguments.js";
 import { literalShellBodies, type LiteralBodyBudget } from "../shared/shell-literal-bodies.js";
@@ -1479,8 +1480,11 @@ const MULTI_CALL_BINARIES: ReadonlySet<string> = new Set(["busybox", "toybox"]);
 // and exact-action grants judge the whole command), so path evidence follows the operand separately, as the bare
 // command would get it.
 const PRIVILEGE_ESCALATION_COMMANDS: ReadonlySet<string> = new Set(["sudo", "doas", "su", "pkexec", "runuser", "run0"]);
-// Components of a directory below the start that no command names, used only to tell which write targets depend on it.
-const ESCALATION_PROBE_COMPONENTS = ["ave-unresolved-working-directory", ..."0123456789abcdef"];
+// A directory below the start, named afresh for each check, used only to tell which write targets depend on the start. A
+// fixed name could be planted as a link back to the start (a cloned repository can ship one), which would hide the move.
+function escalationProbeName(): string {
+  return `ave-unresolved-start-${randomUUID()}`;
+}
 
 // The directory a wrapped command starts in is proven only for these spellings; every other wrapper, option set or
 // unknown option leaves it unresolved (sudo(8) -i/--login and -D, su(1)/runuser(1) -/-l/--login, polkit pkexec.c
@@ -2143,7 +2147,11 @@ function findShellPathPolicyViolationInDecision(
           if (unresolvedDirectory) {
             // The same text from a directory below the start, in the host's own path syntax: a write that moves with it
             // is relative to the unknown start.
-            const probe = (facts.guestPosixPaths ? posix.join : join)(directory, ...ESCALATION_PROBE_COMPONENTS);
+            const probe = (facts.guestPosixPaths ? posix.join : join)(directory, escalationProbeName());
+            // A probe that exists cannot stand for an unknown directory; the start stays unknown.
+            if (!facts.guestPosixPaths && localFs.lstat(admitLocalRoute(probe).verdict) !== undefined) {
+              onUnknownWrite?.("The wrapped command's working directory is not proven, so its relative write targets are unresolved.");
+            }
             const elsewhere = inspectPosixShellPermissionPaths(text, probe, facts, undefined, budget, inspectPowerShellBody);
             const writes = new Set(nested.paths.filter((path) => path.effect === "write").map((path) => path.canonical));
             if (elsewhere.paths.some((path) => path.effect === "write" && !writes.has(path.canonical))

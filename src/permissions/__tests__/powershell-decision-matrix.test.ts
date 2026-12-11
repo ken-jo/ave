@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -249,7 +249,7 @@ describe("Privilege-escalation wrappers on POSIX host routes", () => {
   // The operand runs in the directory the wrapper names, so its relative targets resolve there.
   it.each([
     ["sudo -D ../x touch notes.txt", "touch ../x/notes.txt"], ["run0 --chdir=../x cp a b", "cp ../x/a ../x/b"],
-    ["run0 -D /etc tar -xf a.tar -C out", "tar -xf /etc/a.tar -C /etc/out"], ["pkexec --keep-cwd --user x touch ../x", "touch ../x"],
+    ["run0 -D ../x tar -xf a.tar -C out", "tar -xf ../x/a.tar -C ../x/out"], ["pkexec --keep-cwd --user x touch ../x", "touch ../x"],
     ["pkexec --keep-cwd touch notes.txt", "touch notes.txt"], ["doas -u x touch ../x", "touch ../x"],
     ["su root -c 'touch ../x'", "touch ../x"], ["runuser -u x -- touch notes.txt", "touch notes.txt"],
     ["run0 -D /etc -u x touch notes.txt", "touch /etc/notes.txt"],
@@ -257,9 +257,29 @@ describe("Privilege-escalation wrappers on POSIX host routes", () => {
     expect([...HOST_ROUTES(wrapped), ...HOST_ROUTES(wrapped, "bash")]).toEqual([...HOST_ROUTES(bare), ...HOST_ROUTES(bare, "bash")]);
   });
 
+  // Ignoring -D would leave `out` inside the project; the named directory moves it outside.
+  it("resolves the operand's target in the directory -D names", () => {
+    expect([...HOST_ROUTES("run0 -D ../x tar -xf a.tar -C out"), ...HOST_ROUTES("run0 -D ../x tar -xf a.tar -C out", "bash")])
+      .toEqual(Array(8).fill(ESCAPE));
+  });
+
   it.each(["touch notes.txt", "tar -xf a.tar -C ../x", "cp a ../x", "rm -rf ~/", "tar -xf a.tar"])("sudo %s is judged as the bare command", command => {
     expect([...HOST_ROUTES(`sudo ${command}`), ...HOST_ROUTES(`sudo ${command}`, "bash")])
       .toEqual([...HOST_ROUTES(command), ...HOST_ROUTES(command, "bash")]);
+  });
+});
+
+// An unproven start directory is probed below the start. Links planted there (a cloned repository can ship them) must
+// not make the probe land on the start, which would hide every write that moves with it.
+describe("Escalation start directories with planted links", () => {
+  const planted = ["ave-unresolved-working-directory", ..."0123456789abcdef"];
+  beforeAll(() => {
+    for (const name of planted) symlinkSync(project, join(project, name), process.platform === "win32" ? "junction" : "dir");
+  });
+  afterAll(() => { for (const name of planted) rmSync(join(project, name), { force: true }); });
+  it.each(["sudo -i touch notes.txt", "run0 -i touch notes.txt", "su - root -c 'touch notes.txt'", 'sudo -D "$X" touch notes.txt',
+    "pkexec tee .ssh/authorized_keys"])("%s", command => {
+    expect([...HOST_ROUTES(command), ...HOST_ROUTES(command, "bash")]).toEqual(Array(8).fill(PROTECTED));
   });
 });
 
