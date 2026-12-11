@@ -100,7 +100,7 @@ import { recheckWindowsContainerBackendAfterShellFailure, type WindowsBackendObs
 import { prepareMxcPosixShellLaunch } from "./mxc-posix-shell-launch.js";
 import { MxcCwdChangedError } from "../permissions/mxc-shell-supervisor-client.js";
 import { isSeatbeltProfileTooLarge } from "../permissions/seatbelt-profile.js";
-import { MxcRuntimeRootError } from "../permissions/mxc-runtime-root.js";
+import { MxcRuntimeRootError, MxcRuntimeRootUnsupportedFilesystemError } from "../permissions/mxc-runtime-root.js";
 import { prepareMxcShellLaunch, type MxcParserPreparationStage, type MxcShellLaunch, type MxcShellPreparationStage } from "./mxc-shell-launch.js";
 import { deferWatchedReceipt } from "../permissions/windows-watched-rows.js";
 import { createContainedShellLifecycle } from "./contained-shell-lifecycle.js";
@@ -3454,6 +3454,7 @@ async function runPosixContainerShell(input: {
           const outcome: ObservedCommandOutcome = observedOutcome ?? (started
             ? { kind: "ran", exitCode: null, status: "failed" }
             : { kind: "not-run", reason: input.signal?.aborted ? "cancelled-before-start"
+              : error instanceof MxcRuntimeRootUnsupportedFilesystemError ? "container-runtime-unsupported-filesystem"
               : error instanceof MxcRuntimeRootError ? "container-runtime-unavailable" : "container-refused" });
           if (collector) collector.finishObservation(outcome);
           // A launch refused before its block opened names its own cause; other refusals keep the caller's generic block.
@@ -3477,7 +3478,8 @@ async function runPosixContainerShell(input: {
           : isSeatbeltProfileTooLarge(error) ? { output: t("sandboxPolicy.containerShellProfileTooLarge"), isError: true,
             metadata: { sandboxed: false, sandboxAttempted: true, isolation: "unavailable" } }
           // The cause and its fix in plain words; the internal reason stays in the log.
-          : error instanceof MxcRuntimeRootError ? { output: t("sandboxPolicy.containerRuntimeUnavailable"), isError: true,
+          : error instanceof MxcRuntimeRootError ? { output: t(error instanceof MxcRuntimeRootUnsupportedFilesystemError
+            ? "sandboxPolicy.containerRuntimeUnsupportedFilesystem" : "sandboxPolicy.containerRuntimeUnavailable"), isError: true,
             metadata: { sandboxed: false, sandboxAttempted: true, isolation: "unavailable" } }
           : { output: t(process.platform === "linux" ? "sandboxPolicy.linuxContainerShellRefused" : "sandboxPolicy.containerShellRefused",
             { reason: shellFailureText([error], "code") }), isError: true,
