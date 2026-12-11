@@ -493,16 +493,17 @@ describe("checkpointed project file writes", () => {
     const names = ["a.heic", "b.heic", "c.icns", "d.icns", "e.pdf", "f.txt", "g.md", "h.csv", "i.txt", "j.heic", "k.heic"];
     for (const name of names) await writeFile(join(project, name), name);
     const moves = names.map((name) => ({
+      name,
       sourcePath: join(project, name),
       destinationPath: join(project, /\.(heic|icns)$/.test(name) ? "images" : "docs", name),
     }));
     await turn(async () => {
-      for (const move of moves) expect((await run("move_file", move))[0].is_error).toBeFalsy();
+      for (const { sourcePath, destinationPath } of moves) expect((await run("move_file", { sourcePath, destinationPath }))[0].is_error).toBeFalsy();
     });
     expect(requestAndWait).not.toHaveBeenCalled();
-    for (const move of moves) expect(await readFile(move.destinationPath, "utf8")).toBe(move.sourcePath.split("/").at(-1));
+    for (const move of moves) expect(await readFile(move.destinationPath, "utf8")).toBe(move.name);
     expect(await restoreCodeCheckpoint(sessionId, "turn", { cwd: project, extraAllowedDirectories: [] })).toEqual({ ok: true });
-    for (const move of moves) expect(await readFile(move.sourcePath, "utf8")).toBe(move.sourcePath.split("/").at(-1));
+    for (const move of moves) expect(await readFile(move.sourcePath, "utf8")).toBe(move.name);
   });
 
   it.each(["strict"] as const)("approves a %s outside write with exactly one directory card", async (mode) => {
