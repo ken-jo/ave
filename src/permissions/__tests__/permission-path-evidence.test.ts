@@ -249,6 +249,11 @@ describe("permission path facts", () => {
     expect(inspectPowerShellPermissionPaths("New-Item -Name $n", project).unproven).toBe(true);
   });
 
+  it("binds New-Item's parent past the values of its other parameters", () => {
+    const written = inspectPowerShellPermissionPaths("New-Item -Name 'hooks/pre-commit' -Type File -Value x", project).paths.filter((path) => path.effect === "write");
+    expect(written.map((path) => path.lexical.replaceAll("\\", "/"))).toEqual([`${project.replaceAll("\\", "/")}/hooks/pre-commit`]);
+  });
+
   it("reports secret reads and protected endpoints from parsed shell bindings", () => {
     const copied = inspectShellPermissionPaths("cp .env ordinary", project);
     expect(copied.paths.find((path) => path.secret !== null)?.effect).toBe("read");
