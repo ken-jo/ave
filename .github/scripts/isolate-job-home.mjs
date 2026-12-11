@@ -220,18 +220,38 @@ function assertContainedSteps(root, identity, readReceipts) {
   }
 }
 
+const RENAME_ATTEMPTS = 3;
+const RENAME_RETRY_CODES = new Set(["EPERM", "EACCES", "EBUSY"]);
+
 // Quarantine: verify identity, rename to a fresh tombstone, verify it, then remove only the tombstone.
 async function removeOwnedRoot(root, identity, { readIdentity, rename, remove, readReceipts, run, diagnostic }) {
   assertOwnedRoot(root, identity, readIdentity);
   if (readReceipts) assertContainedSteps(root, identity, readReceipts);
-  const warnings = await assertNoJobRootWriters(root, run);
+  let warnings = await assertNoJobRootWriters(root, run);
   assertOwnedRoot(root, identity, readIdentity);
-  const tombstone = `${root}.cleanup-${randomUUID()}`;
-  try {
-    rename(root, tombstone);
-  } catch (cause) {
-    await reportCleanupFailure(root, cause, { run, diagnostic });
-    throw new Error(`Cannot clean up job root ${root}: rename to ${tombstone} failed (${cause?.message ?? cause}). Directory left in place.`, { cause });
+  let tombstone;
+  for (let attempt = 1; ; attempt++) {
+    tombstone = `${root}.cleanup-${randomUUID()}`;
+    try {
+      rename(root, tombstone);
+      break;
+    } catch (cause) {
+      if (attempt < RENAME_ATTEMPTS && RENAME_RETRY_CODES.has(cause?.code)) {
+        // A transient handle can refuse the rename. Retry only after a fresh complete scan finds no writer.
+        const failure = `Cleanup rename attempt ${attempt} of ${RENAME_ATTEMPTS} failed with ${cause.code}`;
+        let rescan;
+        try {
+          rescan = await assertNoJobRootWriters(root, run);
+        } catch (error) {
+          throw new Error(`${error.message}\n${failure}`, { cause: error });
+        }
+        warnings = [...warnings, `${failure}; a new writer scan found no writer`, ...rescan];
+        assertOwnedRoot(root, identity, readIdentity);
+        continue;
+      }
+      await reportCleanupFailure(root, cause, { run, diagnostic });
+      throw new Error(`Cannot clean up job root ${root}: rename to ${tombstone} failed (${cause?.message ?? cause}). Directory left in place.`, { cause });
+    }
   }
   try {
     assertOwnedRoot(tombstone, identity, readIdentity);
@@ -281,8 +301,9 @@ function writeCleanupDiagnostics(lines, diagnostic) {
  * under the root, and the payload matches by cwd or argument. One pass over
  * every process (image, command line, cwd) refuses on a match or an unfinished
  * scan and lists unreadable values. The verified root is renamed to
- * <root>.cleanup-<uuid>, re-verified and removed; a rename or removal failure
- * refuses with its error.
+ * <root>.cleanup-<uuid>, re-verified and removed. A sharing failure on rename
+ * is retried a bounded number of times, each only after a new complete scan finds
+ * no writer; the last rename failure and any removal failure refuse with their error.
  * Residual: a DCOM-launched process that holds only data files under the root
  * with delete sharing, and has no image, cwd or argument reference there, is
  * not detected; nor is a sandbox payload that outlives its runner while its

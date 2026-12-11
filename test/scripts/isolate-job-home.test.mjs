@@ -171,6 +171,14 @@ function runInjectedQuery(injection, transform = script => script) {
     return runFixtureQuery(windowsPowerShellPath(), args, { ...options, env }, done);
   };
 }
+// Replace the native process rows the query scans with the given PowerShell statements.
+const PROCESS_ROWS_CALL = "  ReadProcessRows | ForEach-Object {";
+function processRows(rows) {
+  return script => {
+    assert.ok(script.includes(PROCESS_ROWS_CALL), "process row call site");
+    return script.replace(PROCESS_ROWS_CALL, () => `  & {\n${rows}\n  } | ForEach-Object {`);
+  };
+}
 async function within(promise, ms, message) {
   const timer = new AbortController();
   try {
@@ -302,6 +310,7 @@ describe("Windows job root writer precondition", () => {
     now = 3_000;
     t.mock.timers.tick(3_000);
     stdout.write('{"kind":"processScanStarted"}\n');
+    now = 3_040;
     stdout.write('{"kind":"processProgress","inspected":1}\n');
     stdout.write('{"kind":"processUnreadable","pid":42,"reason":"metadata unavailable"}\n');
     now = 8_100;
@@ -312,6 +321,7 @@ describe("Windows job root writer precondition", () => {
     await result;
     assert.match(output({ diagnostic }), /scan started after 3000 ms/);
     assert.match(output({ diagnostic }), /inspected 1 process rows in 5100 ms/);
+    assert.match(output({ diagnostic }), /^Cleanup writer scan passed on attempt 1 of 3: startup 3000 ms, first process row 40 ms, process scan 5100 ms, total 8100 ms$/m);
     assert.doesNotMatch(output({ diagnostic }), /reached row/);
     assert.deepEqual(readdirSync(job.parent), ["shared"]);
   });
@@ -329,7 +339,10 @@ describe("Windows job root writer precondition", () => {
       const stdout = new PassThrough({ encoding: "utf8" });
       const kill = mock.fn();
       let close;
+      let attempts = 0;
       const result = cleanupJobRoot(root, { ...job.options, run: (_command, _args, _options, done) => {
+        // An incomplete first scan is repeated; the later attempts fail at once and keep the refusal.
+        if (++attempts > 1) return done(new Error("Query unavailable"));
         close = done;
         return { stdout, kill };
       } });
@@ -345,21 +358,128 @@ describe("Windows job root writer precondition", () => {
       await refusal;
       job.assertPreserved();
       assert.equal(kill.mock.callCount(), outcome === "expired enumeration" ? 1 : 0);
+      assert.equal(attempts, outcome === "writer match" ? 1 : 3);
     });
   }
 
-  it("reports the writer query deadline and the unfinished process scan", async t => {
+  function scans(...outcomes) {
+    return mock.fn((_command, _args, options, done) => {
+      const outcome = outcomes.shift();
+      if (outcome === "incomplete") return done(new Error("Query unavailable"));
+      return done(null, queryRecords({ preflight: isPreflightQuery(options), processes: outcome === "writer" ? [PROCESS_DETAILS] : [] }));
+    });
+  }
+  function refusedRenames(job, failures) {
+    return mock.fn((from, to) => {
+      if (failures-- > 0) throw Object.assign(new Error("Rename blocked"), { code: "EPERM", syscall: "rename" });
+      job.options.rename(from, to);
+    });
+  }
+
+  it("repeats an incomplete writer scan and removes the root after a complete one", async t => {
+    const job = fixture(t);
+    const run = scans("incomplete", "clean");
+    const diagnostic = mock.fn();
+    await cleanupJobRoot(root, { ...job.options, run, diagnostic });
+    assert.equal(run.mock.callCount(), 2);
+    assert.deepEqual(readdirSync(job.parent), ["shared"]);
+    const lines = output({ diagnostic });
+    assert.match(lines, /^Cleanup writer scan attempt 1 of 3 was incomplete\nCleanup query failed: Query unavailable$/m);
+    assert.match(lines, /^Cleanup writer scan passed on attempt 2 of 3: startup \d+ ms, first process row not reported, process scan \d+ ms, total \d+ ms$/m);
+  });
+
+  it("refuses cleanup when every writer scan attempt is incomplete", async t => {
+    const job = fixture(t);
+    const run = scans("incomplete", "incomplete", "incomplete", "clean");
+    const rename = mock.fn(job.options.rename);
+    await assert.rejects(cleanupJobRoot(root, { ...job.options, run, rename }), error => {
+      assertReportedRoot(error, root);
+      assert.match(error.message, /writer evidence is incomplete/);
+      assert.equal(error.message.match(/^Cleanup writer scan attempt \d of 3 was incomplete$/gm)?.length, 3);
+      return true;
+    });
+    assert.equal(run.mock.callCount(), 3);
+    assert.equal(rename.mock.callCount(), 0);
+    job.assertPreserved();
+  });
+
+  it("rescans before retrying a refused rename and removes the root when no writer is found", async t => {
+    const job = fixture(t);
+    const run = scans("clean", "clean");
+    const rename = refusedRenames(job, 1);
+    const diagnostic = mock.fn();
+    await cleanupJobRoot(root, { ...job.options, run, rename, diagnostic });
+    assert.equal(rename.mock.callCount(), 2);
+    assert.equal(run.mock.callCount(), 2);
+    assert.deepEqual(readdirSync(job.parent), ["shared"]);
+    assert.match(output({ diagnostic }), /^Cleanup rename attempt 1 of 3 failed with EPERM; a new writer scan found no writer$/m);
+  });
+
+  it("refuses a rename retry when the rescan finds a writer", async t => {
+    const job = fixture(t);
+    const run = scans("clean", "writer", "clean");
+    const rename = refusedRenames(job, 1);
+    await assert.rejects(cleanupJobRoot(root, { ...job.options, run, rename }), error => {
+      assertReportedRoot(error, root);
+      assert.match(error.message, /live processes can still access the job root/);
+      assert.match(error.message, /^Cleanup rename attempt 1 of 3 failed with EPERM$/m);
+      return true;
+    });
+    assert.equal(rename.mock.callCount(), 1);
+    assert.equal(run.mock.callCount(), 2);
+    job.assertPreserved();
+  });
+
+  it("refuses a rename retry when the rescan is incomplete on every attempt", async t => {
+    const job = fixture(t);
+    const run = scans("clean", "incomplete", "incomplete", "incomplete");
+    const rename = refusedRenames(job, 1);
+    await assert.rejects(cleanupJobRoot(root, { ...job.options, run, rename }), /writer evidence is incomplete/);
+    assert.equal(rename.mock.callCount(), 1);
+    job.assertPreserved();
+  });
+
+  it("refuses with the rename error after the last rename attempt", async t => {
+    const job = fixture(t);
+    const run = scans("clean", "clean", "clean", "clean");
+    const rename = refusedRenames(job, 3);
+    const diagnostic = mock.fn();
+    await assert.rejects(cleanupJobRoot(root, { ...job.options, run, rename, diagnostic }), error => {
+      assertReportedRoot(error, root);
+      assert.match(error.message.split("\n")[0], /rename to \S+ failed \(Rename blocked\)\. Directory left in place\.$/);
+      assert.equal(error.cause?.code, "EPERM");
+      return true;
+    });
+    assert.equal(rename.mock.callCount(), 3);
+    // Two rescans before the retries, then one post-failure diagnostic.
+    assert.equal(run.mock.callCount(), 4);
+    job.assertPreserved();
+  });
+
+  it("reports the writer query deadline and the unfinished process scan on every attempt", async t => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
-    const result = assertNoJobRootWriters(root, () => {});
-    t.mock.timers.tick(5_000);
-    await assert.rejects(result, /startup reached its 5000 ms deadline\nCleanup process scan did not report completion/);
+    const run = mock.fn(() => {});
+    const refusal = assert.rejects(assertNoJobRootWriters(root, run), error => {
+      assert.equal(error.message.match(/startup reached its 5000 ms deadline\nCleanup process scan did not report completion/g)?.length, 3);
+      assert.match(error.message, /^Cleanup writer scan attempt 3 of 3 was incomplete$/m);
+      return true;
+    });
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      assert.equal(run.mock.callCount(), attempt);
+      t.mock.timers.tick(5_000);
+      await nextTurn();
+    }
+    await refusal;
+    assert.equal(run.mock.callCount(), 3);
   });
 
   it("terminates a query at its deadline and leaves no descendants", { skip: process.platform !== "win32" }, async () => {
-    const stalled = runInjectedQuery("function Get-CimInstance($Class, $Property, $Filter) { Start-Sleep -Seconds 30 }");
+    const stalled = runInjectedQuery("", processRows("  Start-Sleep -Seconds 30"));
     let child;
     let exited;
     await assert.rejects(assertNoJobRootWriters(root, (...args) => {
+      // Only the first attempt stalls; the repeated attempts fail at once.
+      if (child) return args[3](new Error("Query unavailable"));
       child = stalled(...args);
       exited = once(child, "exit");
       return child;
@@ -629,8 +749,10 @@ describe("Windows job root writer precondition", () => {
     const done = runInJob(process.execPath, args, { root: job.localRoot, identity: job.options.identity, manifest, launcher });
     return { receipts, pidFile, done };
   }
-  const scanLocalRoot = (job, injection = "") => runInjectedQuery(injection, script => script
-    .replace(`$root = ${powerShellLiteral(root)}`, `$root = ${powerShellLiteral(job.localRoot)}`));
+  const scanLocalRoot = (job, rows = "") => runInjectedQuery("", script => {
+    script = script.replace(`$root = ${powerShellLiteral(root)}`, `$root = ${powerShellLiteral(job.localRoot)}`);
+    return rows ? processRows(rows)(script) : script;
+  });
 
   function wrapperJob(t) {
     const job = fixture(t);
@@ -742,8 +864,8 @@ describe("Windows job root writer precondition", () => {
       { name: "a failed NtQueryInformationProcess call", nativeFailure: "NtQueryInformationProcess failed" },
       { name: "a failed ReadProcessMemory call", nativeFailure: "ReadProcessMemory failed" },
       { name: "a cwd over the byte limit", nativeFailure: "cwd exceeds 4096 bytes" },
-      { name: "a missing CIM ExecutablePath", field: "ExecutablePath", value: "$null", reason: "missing CIM ExecutablePath" },
-      { name: "a missing CIM CommandLine", field: "CommandLine", value: "$null", reason: "missing CIM CommandLine" },
+      { name: "a missing image path", field: "ExecutablePath", value: "$null", reason: "missing process image path" },
+      { name: "a missing command line", field: "CommandLine", value: "$null", reason: "missing process command line" },
       { name: "a path conversion error", field: "ExecutablePath", value: '"C:\\example`0.exe"', reason: "path conversion failed (image)" },
     ];
     for (const { name, nativeFailure, field, value, reason = nativeFailure } of processCases) {
@@ -824,10 +946,8 @@ describe("Windows job root writer precondition", () => {
     });
 
     const NEWER_IDLE_ROWS = [
-      "function Get-CimInstance($Class, $Property) {",
       "  1..600 | ForEach-Object { [pscustomobject]@{ ProcessId = 0; CreationDate = [datetime]::MaxValue } }",
-      "  CimCmdlets\\Get-CimInstance -ClassName $Class -Property $Property",
-      "}",
+      "  ReadProcessRows",
     ].join("\n");
     for (const [reference, injection] of [["cwd", ""], ["image", ""], ["cwd", NEWER_IDLE_ROWS]]) {
       const behind = injection ? " behind 600 newer idle rows" : "";
@@ -869,10 +989,8 @@ describe("Windows job root writer precondition", () => {
     it("sees the query process after the process match limit", async t => {
       const job = fixture(t);
       const matches = [
-        "function Get-CimInstance($Class, $Property) {",
         `  1..21 | ForEach-Object { [pscustomobject]@{ ProcessId = 900000 + $_; ExecutablePath = ${powerShellLiteral(join(job.localRoot, "example.exe"))} } }`,
-        "  CimCmdlets\\Get-CimInstance -ClassName $Class -Property $Property",
-        "}",
+        "  ReadProcessRows",
       ].join("\n");
       await assert.rejects(cleanupJobRoot(root, { ...job.options, run: scanLocalRoot(job, matches) }), error => {
         assertReportedRoot(error, root);
@@ -1600,7 +1718,7 @@ describe("Windows job root cleanup diagnostics", () => {
         const { birthtimeMs } = statSync(file);
         const error = blockedRemoval();
         const seams = cleanupSeams(error);
-        seams.run = runInjectedQuery(`function Get-CimInstance($Class, $Property, $Filter) { ${action} }`);
+        seams.run = runInjectedQuery("", processRows(`  ${action}`));
         await assert.rejects(cleanupWindowsJobRoot(root, seams), caught => caught === error);
         const lines = output(seams);
         const candidate = lines.split("\n").find(line => line.startsWith(`candidate path=${JSON.stringify(file)} `));
@@ -1664,7 +1782,9 @@ describe("Windows job root query", () => {
     const [, , options] = run.mock.calls[0].arguments;
     const script = options.env[QUERY_VARIABLE];
     assert.ok(script.includes("$root = 'C:\\fixture''s'"));
-    assert.match(script, /Get-CimInstance Win32_Process/);
+    assert.match(script, /CreateToolhelp32Snapshot\(2, 0\)/);
+    assert.ok(script.split("\n").includes(PROCESS_ROWS_CALL));
+    assert.doesNotMatch(script, /Get-CimInstance|Win32_Process/);
     assert.match(script, /NtQueryDirectoryFile\(\$handle,/);
     assert.match(script, /NtQuerySecurityObject\(\$handle,/);
     assert.doesNotMatch(script, /Get-ChildItem|Set-Acl|SetAttributes|icacls|takeown|Stop-Process|Remove-Item|-Recurse|Environment/i);

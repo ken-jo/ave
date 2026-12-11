@@ -3,12 +3,11 @@ import { stabilizeFixtureAncestorStats } from "../../__tests__/support/fixture-a
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { execFile, spawnSync } from "node:child_process";
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { promisify } from "node:util";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { resolveWindowsPathKindHelper } from "../../main/windows-path-kind-launcher.js";
@@ -108,6 +107,52 @@ afterEach(async () => {
   vi.restoreAllMocks();
   await cleanupTmpDir(root);
 });
+
+interface BoundedGitResult {
+  readonly code: number | null;
+  readonly signal: NodeJS.Signals | null;
+  readonly stderr: string;
+}
+
+/** Kill the whole tree: Git's transport helper outlives a git.exe that is killed alone and keeps the workspace busy. */
+function killGitTree(child: ChildProcess): void {
+  if (child.pid === undefined) return;
+  if (process.platform === "win32") {
+    spawnSync(join(process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe"), ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true });
+  } else {
+    try { process.kill(-child.pid, "SIGKILL"); } catch { /* The group already exited. */ }
+  }
+}
+
+/** Run Git with a deadline that kills its process tree and reports a timeout separately from Git's own refusal. */
+async function runGitBounded(args: readonly string[], env: NodeJS.ProcessEnv, timeoutMs: number): Promise<BoundedGitResult> {
+  const child = spawn("git", args, {
+    cwd, env, stdio: ["ignore", "ignore", "pipe"], windowsHide: true, detached: process.platform !== "win32",
+  });
+  let stderr = "";
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (chunk: string) => { if (stderr.length < 64 * 1024) stderr += chunk; });
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    killGitTree(child);
+  }, timeoutMs);
+  try {
+    // once() rejects if the child emits "error", for example when Git cannot start.
+    const [code, signal] = await once(child, "close") as [number | null, NodeJS.Signals | null];
+    if (timedOut) throw new Error(`git ${args.join(" ")} timed out after ${timeoutMs} ms; its process tree was killed`);
+    return { code, signal, stderr };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Git refused: it exited on its own with a non-zero status rather than being killed. */
+function expectGitRefused(result: BoundedGitResult): void {
+  expect(result.signal, result.stderr).toBeNull();
+  expect(result.code, result.stderr).toEqual(expect.any(Number));
+  expect(result.code, result.stderr).not.toBe(0);
+}
 
 function native(args: readonly string[], extra: Record<string, string> = {}, input?: string) {
   return spawnSync("git", ["-C", cwd, ...args], {
@@ -461,8 +506,6 @@ describe("native repository read controls", () => {
       writeFileSync(marker, "request\n");
       response.writeHead(404).end("synthetic missing repository");
     });
-    const runGit = promisify(execFile);
-    const options = { cwd, timeout: 10_000, maxBuffer: 1024 * 1024 };
     const loopback = { NO_PROXY: "127.0.0.1", no_proxy: "127.0.0.1" };
     try {
       const listening = once(server, "listening");
@@ -478,24 +521,22 @@ describe("native repository read controls", () => {
       configure("remote.origin.promisor", "true");
       // Git for Windows stores loose objects read-only; unlink clears that attribute.
       unlinkSync(join(cwd, ".git", "objects", object.slice(0, 2), object.slice(2)));
-      // The HTTP server must keep servicing requests while Git is running.
-      await expect(runGit("git", ["show", "--no-patch", "HEAD"], { ...options, env: { ...environment, ...loopback } }))
-        .rejects.toMatchObject({ code: expect.any(Number) });
+      // The HTTP server must keep servicing requests while Git is running. The lazy fetch can be slow on a loaded runner.
+      expectGitRefused(await runGitBounded(["show", "--no-patch", "HEAD"], { ...environment, ...loopback }, 30_000));
       expect(readFileSync(marker, "utf8")).toBe("request\n");
       rmSync(marker);
       const invocation = guardedInvocation(plan, {
         GIT_NO_LAZY_FETCH: "0", GIT_ALLOW_PROTOCOL: "http", ...loopback,
       });
       const before = metadataState();
-      await expect(runGit("git", invocation.args, { ...options, env: invocation.env }))
-        .rejects.toMatchObject({ code: expect.any(Number) });
+      expectGitRefused(await runGitBounded(invocation.args, invocation.env, 10_000));
       expect(metadataState()).toEqual(before);
       expect(existsSync(invocation.env.GIT_INDEX_FILE!)).toBe(false);
       expect(existsSync(marker)).toBe(false);
     } finally {
       if (server.listening) await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     }
-  }));
+  }), 60_000);
 
   it("pins the files backend when mutable config selects an outside reference-store URI", control(() => {
     const plan = checked(["show", "--no-patch", "HEAD"]);
