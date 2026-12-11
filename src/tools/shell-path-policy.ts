@@ -25,6 +25,8 @@ import { CURL_OPTION_TABLE, WGET_OPTION_TABLE, WGETRC_COMMAND_TABLE, type ShellO
 import { shellFloorParserBudgetExceeded } from "../permissions/rules/shell-floor-policy.js";
 import { MAX_SHELL_ANALYSIS_TOKENS } from "../shared/shell-analysis-limits.js";
 import { POWERSHELL_COMMAND_POLICIES } from "../permissions/rules/powershell-command-policy.js";
+import { wrapperCommand } from "../permissions/rules/shell-prefix-policy.js";
+import { shellQuote } from "../lib/shell-resolver.js";
 
 type ShellPathPolicyViolationKind =
   | "dynamic-path"
@@ -1468,9 +1470,10 @@ export function archiveProgram(head: string): ArchiveProgram | undefined {
 // Multi-call binaries run their first operand as the applet of that name.
 const MULTI_CALL_BINARIES: ReadonlySet<string> = new Set(["busybox", "toybox"]);
 
-// sudo(8), doas(1), su(1), pkexec(1) and systemd's run0(1) run their operand as another account, which may write where
-// this account cannot; the bash validator refuses sudo, su and doas, but no grammar here proves what the operand writes.
-const PRIVILEGE_ESCALATION_COMMANDS: ReadonlySet<string> = new Set(["sudo", "doas", "su", "pkexec", "run0"]);
+// sudo(8), doas(1), pkexec(1), runuser(1) and systemd's run0(1) run an argv operand as another account. The command
+// view keeps them visible (the bash validator refuses sudo on the projected head, and the reviewer and exact-action
+// grants judge the whole command), so path evidence follows the operand separately, as the bare command would get it.
+const PRIVILEGE_ESCALATION_COMMANDS: ReadonlySet<string> = new Set(["sudo", "doas", "pkexec", "runuser", "run0"]);
 
 /** A long option spelled as any prefix, of at least `minimum` characters, of one of the given names. */
 function abbreviatesLongOption(option: string, names: readonly string[], minimum = 4): boolean {
@@ -2055,7 +2058,18 @@ function findShellPathPolicyViolationInDecision(
           && event.effective.wrappers.length === 0 && !event.fromPipe && event.activeFunctions.length === 0 && event.definedFunctions.length === 0;
       }
       if (evidence && PRIVILEGE_ESCALATION_COMMANDS.has(commandName(verb))) {
-        onUnknownWrite?.("A privilege-escalation wrapper runs its command as another account, whose write targets are unproven.");
+        // Only an operand the wrapper grammar proves; an uncertain option or a `-c` text payload stays with the layers
+        // that already judge the wrapper (reviewer, grants, nested-shell inspection).
+        const inner = wrapperCommand(argv);
+        const operand = argv.slice(inner.index);
+        if (inner.code === undefined && inner.ordinaryAsk === undefined && inner.candidateRange === undefined && operand.length > 0) {
+          const text = operand.map((value, index) => value === undefined ? words[inner.index + index]?.source.raw ?? "" : shellQuote(value)).join(" ");
+          const nested = inspectPosixShellPermissionPaths(text, projectedCwd ?? cwd, facts, undefined, { tokens: literalBudget.tokens, depth: literalBudget.depth + 1 }, inspectPowerShellBody, undefined, observeDirectory);
+          evidence.push(...nested.paths);
+          if (nested.unknownProtectedWrite) onUnknownWrite?.(nested.unknownProtectedWrite);
+          if (nested.unproven?.kind === "analysis-limit") throw new ShellExecutionError("Shell analysis total token limit exceeded");
+          if (nested.unproven) unresolvedEvidence ??= nested.unproven;
+        }
       }
       let implicitGitCommand: string | undefined;
       if (evidence && verb.toLowerCase().replace(/\.exe$/u, "") === "git") {

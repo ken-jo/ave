@@ -375,7 +375,7 @@ it.each(["tar -xPf a.tar", "tar xPf a.tar", "tar -xf a.tar --absolute-names", "t
   "unzip -: a.zip", "7z x a.7z -spf", "7z x a.7z -spf2", "7z x a.7z -o$d",
   "bsdtar -xPf a.tar", "bsdtar -xf a.tar --absolute-paths", "bsdtar -xf a.tar -s ,^,../,", "gtar -xf a.tar --transform=s,^,../,", "gnutar -xPf a.tar",
   "pax -rf a.tar", "cpio -i -F a.cpio", "cpio -pdm out", "busybox cpio -i -F a.cpio", "busybox tar -xPf a.tar", "star -x -/ -f a.tar",
-  "sudo tar -xf a.tar", "pkexec cp a b"])("leaves the archive write target unknown in %s", (command) => {
+  "sudo tar -xPf a.tar", "pkexec tar -xPf a.tar", "sudo rm -rf ~/"])("leaves the archive write target unknown in %s", (command) => {
   expect(inspectPowerShellPermissionPaths(command, project).unknownProtectedWrite).toBeDefined();
 });
 
