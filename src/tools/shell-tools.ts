@@ -5544,7 +5544,8 @@ async function spawnPowerShellInMxc(
       },
       ...(parserResponse === undefined && markTiming !== undefined ? { markTiming } : {}),
       ...(markParserTiming !== undefined ? { markParserTiming } : {}),
-      // The parser reads only its empty working directory and writes only its HOME.
+      // A parser launch runs no command code, so its rows are scoped to its working directory and HOME: an empty folder
+      // before the card, the project after consent (write roots outside the project are left out of that scope).
       ...(parserResponse !== undefined ? { rowScope: [cwd, sandboxHome.path] } : {}),
     }, lifecycle));
     signal?.throwIfAborted();
