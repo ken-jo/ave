@@ -122,13 +122,11 @@ import {
 import { detachWorkspaceRootSessions } from "./memory/workspace-root-session-lifecycle.js";
 import { wireWorkApprovalsChanged } from "./boot/steps/work-approvals-wiring.js";
 import { wireRoutinesScheduler } from "./boot/steps/routines-wiring.js";
-import { setupRemoteA2A } from "./boot/steps/remote-a2a-setup.js";
+import { deferredRemoteA2AFactories, setupRemoteA2A } from "./boot/steps/remote-a2a-setup.js";
 import { setupMcp } from "./boot/steps/mcp-setup.js";
 import { initSandboxGate, recoverBackgroundShellTranscripts } from "./boot/steps/sandbox-init.js";
 import { markSandboxGatePendingAtBoot } from "./permissions/sandbox-capability.js";
-import { createA2ARemoteRuntime } from "./main/a2a-remote-runtime.js";
 import { snapshotA2ARemoteGates } from "./main/a2a-remote-gates.js";
-import { createRemoteA2AActionController } from "./main/remote-a2a-action-controller.js";
 import { buildSingleFlightAgentActionApprover } from "./permissions/agent-action-approver.js";
 import { PluginBundleLifecycle } from "./plugins/plugin-bundle-lifecycle.js";
 import { configureChatGptPlanRuntime } from "./main/chatgpt-plan/runtime.js";
@@ -352,21 +350,17 @@ export async function bootstrap(
   // the status channel later compares against is exactly what this run used.
   const remoteA2ABootGates = snapshotA2ARemoteGates(settingsService);
   const remoteA2A = await setupRemoteA2A({
-    createRuntime: () =>
-      createA2ARemoteRuntime({
-        gates: remoteA2ABootGates,
+    ...deferredRemoteA2AFactories({
+      gates: remoteA2ABootGates,
+      runtime: {
         encryption: host.encryption,
         settings: settingsService,
         agentActionApprover: remoteA2AAgentActionApprover,
         projectRoot,
         audit: auditRemoteA2A,
-      }),
-    createController: (runtime) =>
-      createRemoteA2AActionController({
-        runtime,
-        config: settingsService.get("a2aRemote"),
-        projectRoot,
-      }),
+      },
+      controller: () => ({ config: settingsService.get("a2aRemote"), projectRoot }),
+    }),
     audit: auditRemoteA2A,
     logError: (err, message) => log.error({ err }, message),
   });

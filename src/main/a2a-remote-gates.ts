@@ -1,6 +1,10 @@
 import type { SettingsService } from "../data/settings-store.js";
 import { resolveEnvBackedBoolean } from "../shared/env-backed-settings.js";
 
+// The receiver bearer's secret key. It lives here, not in the runtime module, so the boot-time receiver lifecycle can name it without loading
+// the remote runtime (store, client, transport) that stays unloaded while both gates are off.
+export const A2A_REMOTE_RECEIVER_SECRET_KEY = "a2a.remote.receiver-bearer";
+
 export interface A2ARemoteGateSnapshot {
   outboundRouting: boolean;
   receiverProfile: boolean;
@@ -27,4 +31,9 @@ export function snapshotA2ARemoteGates(
       false,
     ),
   });
+}
+
+// Remote A2A exists only when at least one gate is on; with both off there is no runtime to build.
+export function isA2ARemoteEnabled(gates: Readonly<A2ARemoteGateSnapshot>): boolean {
+  return gates.outboundRouting || gates.receiverProfile;
 }

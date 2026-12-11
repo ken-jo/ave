@@ -37,7 +37,8 @@ import {
   resetRemoteA2AReceiverServerForTests,
   stopRemoteA2AReceiverServer,
 } from "../a2a-remote-receiver-server.js";
-import { A2A_REMOTE_RECEIVER_SECRET_KEY, createA2ARemoteRuntime } from "../a2a-remote-runtime.js";
+import { createA2ARemoteRuntime } from "../a2a-remote-runtime.js";
+import { A2A_REMOTE_RECEIVER_SECRET_KEY } from "../a2a-remote-gates.js";
 
 const DIGEST = "a".repeat(64);
 const SPEC_DIGEST = "c".repeat(64);

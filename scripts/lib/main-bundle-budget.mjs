@@ -189,6 +189,70 @@ export function analyzeMainBundleMetafile(metafile, { entryPoint, requiredAsyncE
   };
 }
 
+const PIN_SHA256 = /^[a-f0-9]{64}$/u;
+const SAMPLE_PIN_SHA256 = "0".repeat(64);
+
+/**
+ * The banner every emitted main output starts with: one declaration line per platform pin this host built (`sha256`
+ * not null). `pins` is the build's single list of `{ platform, sha256, declaration }`.
+ */
+export function mainBundlePlatformPinBanner(pins) {
+  return pins.filter((pin) => pin.sha256 !== null).map((pin) => {
+    if (typeof pin.sha256 !== "string" || !PIN_SHA256.test(pin.sha256)) {
+      throw new Error(`platform pin for ${pin.platform} is not a SHA-256`);
+    }
+    return `${pin.declaration(pin.sha256)}\n`;
+  }).join("");
+}
+
+/** The longest banner any build host emits from the same list: per platform, the sum of its pins' declaration lines. */
+export function worstMainBundlePlatformPinBannerBytes(pins) {
+  const byPlatform = new Map();
+  for (const pin of pins) {
+    const line = Buffer.byteLength(`${pin.declaration(SAMPLE_PIN_SHA256)}\n`);
+    byPlatform.set(pin.platform, (byPlatform.get(pin.platform) ?? 0) + line);
+  }
+  if (byPlatform.size === 0) throw new Error("no main bundle platform pins");
+  return Math.max(...byPlatform.values());
+}
+
+/**
+ * Every emitted main output starts with the build host's platform pin banner (build-main-esbuild.mjs): the Windows
+ * path helper's digest on Windows, the macOS holder helper's on macOS, none on Linux. The line repeats in each file,
+ * so one commit measures about 25 KB apart across build hosts, and a pass on a Linux runner would not protect the
+ * Windows and macOS builds that ship. Every host therefore reports the worst host: the banner this host emitted is
+ * swapped, per output file, for the longest banner any host emits. The raw host measurement stays in `host`.
+ * The pins' define also keeps or drops a few dozen bytes of platform-gated helper code; that residual is not
+ * modelled here (docs/development/main-process-bundle.md).
+ */
+export function accountWorstPlatformPinBanner(measurement, { emittedPinBannerBytes, worstPinBannerBytes }) {
+  for (const [key, value] of Object.entries({ emittedPinBannerBytes, worstPinBannerBytes })) {
+    if (!Number.isSafeInteger(value) || value < 0) throw new Error(`${key} is not a non-negative integer`);
+  }
+  if (emittedPinBannerBytes > worstPinBannerBytes) {
+    throw new Error(`emitted pin banner ${emittedPinBannerBytes} exceeds the worst platform pin banner ${worstPinBannerBytes}`);
+  }
+  const perFile = worstPinBannerBytes - emittedPinBannerBytes;
+  const entryBytes = measurement.entryBytes + perFile;
+  const initialBytes = measurement.initialBytes + (perFile * measurement.initialFiles);
+  const totalBytes = measurement.totalBytes + (perFile * measurement.totalFiles);
+  return {
+    ...measurement,
+    entryBytes,
+    initialBytes,
+    totalBytes,
+    asyncBytes: totalBytes - initialBytes,
+    legacyInitialReduction: 1 - (initialBytes / LEGACY_SINGLE_MAIN_BUNDLE_BYTES),
+    host: {
+      entryBytes: measurement.entryBytes,
+      initialBytes: measurement.initialBytes,
+      totalBytes: measurement.totalBytes,
+      pinBannerBytesPerFile: emittedPinBannerBytes,
+    },
+    worstPinBannerBytesPerFile: worstPinBannerBytes,
+  };
+}
+
 export function assertMainBundleBudget(measurement, budgets) {
   const failures = [];
   if (!measurement.hasRequiredAsyncBoundary) {
@@ -249,6 +313,11 @@ export function formatMainBundleSummary(measurement, budgets) {
     ...rows,
     `| async (lazy) | ${bytes(measurement.asyncBytes)} | — | — |`,
     "",
+    ...(measurement.host ? [
+      `Measured as the worst build host: each output's ${bytes(measurement.host.pinBannerBytesPerFile)}-byte platform pin banner is counted as ${bytes(measurement.worstPinBannerBytesPerFile)} bytes. `
+        + `This host emitted entry ${bytes(measurement.host.entryBytes)}, initial ${bytes(measurement.host.initialBytes)}, total ${bytes(measurement.host.totalBytes)}.`,
+      "",
+    ] : []),
     ...(Number.isSafeInteger(budgets?.lazyAllowanceBytes) ? [
       `Total ceiling = entry budget (${bytes(budgets.entryBytes)}) + initial budget (${bytes(budgets.initialBytes)}) + lazy allowance (${bytes(budgets.lazyAllowanceBytes)}).`,
       "Initial includes entry; the extra entry budget and lazy allowance reserve headroom for non-initial outputs.",
@@ -267,6 +336,12 @@ export function formatMainBundleBudget(measurement) {
     `total=${measurement.totalBytes}`,
     `files=${measurement.initialFiles}/${measurement.totalFiles}`,
     `legacy-initial-reduction=${reduction}%`,
+    ...(measurement.host ? [
+      `host-entry=${measurement.host.entryBytes}`,
+      `host-initial=${measurement.host.initialBytes}`,
+      `host-total=${measurement.host.totalBytes}`,
+      `pin-banner=${measurement.host.pinBannerBytesPerFile}->${measurement.worstPinBannerBytesPerFile}`,
+    ] : []),
   ].join(" ");
 }
 
