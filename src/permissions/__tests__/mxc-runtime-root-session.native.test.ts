@@ -1,6 +1,6 @@
 import { lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildNativeShellSupervisor } from "../../__tests__/support/mxc-shell-supervisor-native.js";
 import { configureHostResources } from "../../main/host-resources.js";
@@ -63,5 +63,29 @@ describe.runIf(NATIVE)("a session's container shell calls keep the runtime root"
     expect(second, String(second.output)).toMatchObject({ isError: false, metadata: { sandboxed: true } });
     expect(String(second.output)).toContain("문서");
     expect(lstatSync(runtime).isDirectory()).toBe(true);
+  }, 120_000);
+
+  it("keeps another Ave process's runtime root out of reach, as this process's own is", async () => {
+    // Another running instance's root beside this one's, with something of its own inside.
+    const sibling = join(dirname(runtime), "0000beef");
+    mkdirSync(sibling, { mode: 0o700 });
+    writeFileSync(join(sibling, "other-instance.txt"), "the other instance's own");
+    const result = await new BashTool().execute({ command: `cat "${join(sibling, "other-instance.txt")}"; ls "${dirname(runtime)}"` }, {
+      cwd: project, extraAllowedDirectories: [], metadata: { toolUseId: "sibling-root" } });
+    expect(result.metadata).toMatchObject({ sandboxed: true });
+    const output = String(result.output);
+    expect(output).not.toContain("the other instance's own");
+    // Neither the file nor the directory listing every instance's root is readable.
+    expect(output).toMatch(/cat: .*other-instance\.txt: Operation not permitted/u);
+    expect(output).toMatch(/ls: .*mxc-runtime: Operation not permitted/u);
+  }, 120_000);
+
+  it("refuses to start a command in another Ave process's runtime root", async () => {
+    const sibling = join(dirname(runtime), "0000beef");
+    mkdirSync(sibling, { mode: 0o700 });
+    const result = await new BashTool().execute({ command: "pwd" }, {
+      cwd: sibling, extraAllowedDirectories: [sibling], metadata: { toolUseId: "sibling-cwd" } });
+    expect(result, String(result.output)).toMatchObject({ isError: true });
+    expect(String(result.output)).not.toContain(`${sibling}\n`);
   }, 120_000);
 });

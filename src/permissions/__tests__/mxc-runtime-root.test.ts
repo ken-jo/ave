@@ -6,8 +6,8 @@
  */
 import { spawnSync } from "node:child_process";
 import {
-  chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync,
-  writeFileSync,
+  chmodSync, closeSync, constants as fsConstants, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync,
+  openSync, writeFileSync,
 } from "node:fs";
 import { createServer } from "node:net";
 import { homedir, tmpdir, userInfo } from "node:os";
@@ -21,7 +21,7 @@ import { MxcProcessContractError } from "../mxc-extension-errors.js";
 import {
   AVE_APP_ID, canonicalWhereItExists, createMxcRunStaging, currentMxcRuntimeHost, establishMxcRuntimeRoot, mxcCacheHome, MxcRuntimeRootError,
   _forgetMxcRuntimeRootForTest, mxcRunSocketPath, mxcRuntimeRootFloorPath, mxcStagingParent, removeMxcRunStaging,
-  requireMxcContainerStartRoot, requireMxcRuntimeRoot, sweepMxcRunStaging,
+  mxcRetainedRuntimeRoots, requireMxcContainerStartRoot, requireMxcRuntimeRoot, sweepMxcRunStaging,
   type MxcRuntimeHost,
 } from "../mxc-runtime-root.js";
 
@@ -54,6 +54,10 @@ const overlaps = (left: string, right: string): boolean =>
   left === right || left.startsWith(`${right}/`) || right.startsWith(`${left}/`);
 const mode = (path: string): number => lstatSync(path).mode & 0o777;
 const ROOT = (): string => join(base, AVE_APP_ID, "mxc-runtime");
+/** The root a process establishes under `parent`: its own `<8 hex>` directory on macOS, the shared parent elsewhere. */
+const ownRootUnder = (parent: string): unknown => process.platform === "darwin"
+  ? expect.stringMatching(new RegExp(`^${parent.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}/[0-9a-f]{8}$`, "u"))
+  : parent;
 
 /** A leftover as a crashed process would leave it: a marker, a tree with a file in it, and optionally a retired tree. */
 function leftover(parent: string, id: string, owner: { pid: number; start: string; instance?: string }): string {
@@ -138,7 +142,7 @@ it.runIf(posix)("keeps the startup root when a test switches to packaged resourc
     const root = establishMxcRuntimeRoot();
     resources.mockReturnValue({ resourcePath: scratch, isPackaged: true });
     expect(requireMxcRuntimeRoot()).toBe(root);
-    expect(mxcRuntimeRootFloorPath()).toBe(root);
+    expect(root).toEqual(ownRootUnder(mxcRuntimeRootFloorPath()));
   } finally {
     resources.mockRestore();
     _forgetMxcRuntimeRootForTest(join(scratch, "mxc-cache"));
@@ -230,7 +234,7 @@ describe.runIf(posix)("runtime root selection", () => {
     // Naming the root creates nothing.
     expect(readdirSync(base)).toEqual([]);
     const root = establishMxcRuntimeRoot(hostOf());
-    expect(root).toBe(ROOT());
+    expect(root).toEqual(ownRootUnder(ROOT()));
     expect(mode(root)).toBe(0o700);
     expect(lstatSync(root).uid).toBe(uid);
     expect(establishMxcRuntimeRoot(hostOf())).toBe(root);
@@ -255,7 +259,7 @@ describe.runIf(posix)("runtime root selection", () => {
     const linked = join(scratch, "cache-link");
     symlinkSync(base, linked);
     expect(mxcRuntimeRootFloorPath(linked)).toBe(ROOT());
-    expect(establishMxcRuntimeRoot(hostOf({ cacheHome: linked }))).toBe(ROOT());
+    expect(establishMxcRuntimeRoot(hostOf({ cacheHome: linked }))).toEqual(ownRootUnder(ROOT()));
   });
 
   it("creates a cache directory that is not there yet", () => {
@@ -341,7 +345,7 @@ describe.runIf(posix)("runtime root fails closed", () => {
     // Sticky, as a shared temp directory is: its entries cannot be replaced by another account.
     chmodSync(open, 0o1777);
     _forgetMxcRuntimeRootForTest(join(open, "cache"));
-    expect(establishMxcRuntimeRoot(hostOf({ cacheHome: join(open, "cache") }))).toBe(join(open, "cache", AVE_APP_ID, "mxc-runtime"));
+    expect(establishMxcRuntimeRoot(hostOf({ cacheHome: join(open, "cache") }))).toEqual(ownRootUnder(join(open, "cache", AVE_APP_ID, "mxc-runtime")));
   });
 
   it("refuses an app cache directory that other accounts can write", () => {
@@ -494,11 +498,84 @@ describe.runIf(posix)("the root is established at start-up or not at all", () =>
     const running = `.established-424243-${"b".repeat(32)}`;
     for (const name of [gone, running, "unrelated"]) writeFileSync(join(ROOT(), name), "");
     processes.set(424243, "another instance");
-    establishMxcRuntimeRoot(hostOf());
+    const root = establishMxcRuntimeRoot(hostOf());
     const names = readdirSync(ROOT());
     // A pid names a process only inside one pid namespace: an instance in another one may hold the mark.
     expect(names).toEqual(expect.arrayContaining([gone, running, "unrelated"]));
-    expect(names.filter((name) => name.startsWith(`.established-${process.pid}-`))).toHaveLength(1);
+    expect(readdirSync(root).filter((name) => name.startsWith(`.established-${process.pid}-`))).toHaveLength(1);
+  });
+});
+
+describe.runIf(darwin)("each macOS process has its own runtime root", () => {
+  /** `O_EXLOCK` from macOS `<sys/fcntl.h>`, with read-write, no-follow and non-blocking. */
+  const LOCK = fsConstants.O_RDWR | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK | 0x20;
+  const held: number[] = [];
+  afterEach(() => { for (const fd of held.splice(0)) closeSync(fd); });
+
+  /** Another process's root as it left it: a lock file beside it, held while that process runs, and something inside. */
+  function instanceRoot(id: string, running: boolean, inside = "home"): string {
+    mkdirSync(ROOT(), { recursive: true, mode: 0o700 });
+    chmodSync(dirname(ROOT()), 0o700);
+    const root = join(ROOT(), id);
+    writeFileSync(`${root}.lock`, "", { mode: 0o600 });
+    if (running) held.push(openSync(`${root}.lock`, LOCK));
+    mkdirSync(join(root, inside), { recursive: true, mode: 0o700 });
+    return root;
+  }
+
+  it("holds its own root's lock for as long as it runs, so no other start-up can take it", () => {
+    const root = establishMxcRuntimeRoot(hostOf());
+    expect(() => openSync(`${root}.lock`, LOCK)).toThrow(expect.objectContaining({ code: "EAGAIN" }));
+    // A new process: this one's lock is released, as the kernel releases it at exit.
+    _forgetMxcRuntimeRootForTest(base);
+    const next = establishMxcRuntimeRoot(hostOf());
+    expect(next).not.toBe(root);
+    expect(existsSync(root)).toBe(false);
+    expect(existsSync(`${root}.lock`)).toBe(false);
+  });
+
+  it("gives a second process a root of its own and leaves the first one's in place", () => {
+    const first = instanceRoot("0000000a", true);
+    const second = establishMxcRuntimeRoot(hostOf());
+    expect(second).not.toBe(first);
+    expect(dirname(second)).toBe(dirname(first));
+    expect(mode(second)).toBe(0o700);
+    expect(readdirSync(first)).toEqual(["home"]);
+  });
+
+  it("removes at start-up only the roots whose lock it can take, and nothing else under the parent", () => {
+    const gone = instanceRoot("0000000b", false);
+    const live = instanceRoot("0000000c", true);
+    const unlocked = join(ROOT(), "0000000d");
+    mkdirSync(unlocked, { mode: 0o700 });
+    // What a version before per-process roots left directly under the parent, some of it a running instance's.
+    const earlier = ["staging", "s", "shell-ABC123"];
+    for (const name of earlier) mkdirSync(join(ROOT(), name), { mode: 0o700 });
+    writeFileSync(join(ROOT(), `.established-424242-${"a".repeat(32)}`), "");
+    const own = establishMxcRuntimeRoot(hostOf());
+    expect(existsSync(gone)).toBe(false);
+    expect(existsSync(`${gone}.lock`)).toBe(false);
+    for (const kept of [live, `${live}.lock`, unlocked, own, ...earlier.map((name) => join(ROOT(), name))]) {
+      expect(existsSync(kept), kept).toBe(true);
+    }
+    expect(readdirSync(ROOT())).toContain(`.established-424242-${"a".repeat(32)}`);
+  });
+
+  it("keeps an exited process's root that still holds a background shell, for that shell's recovery", () => {
+    const withShell = instanceRoot("0000000f", false, "shell-ABC123");
+    const live = instanceRoot("0000001f", true, "shell-DEF456");
+    establishMxcRuntimeRoot(hostOf());
+    expect(existsSync(join(withShell, "shell-ABC123"))).toBe(true);
+    // The kept root, and the shared parent where earlier versions kept background shells; never a running one's.
+    expect(mxcRetainedRuntimeRoots(hostOf())).toEqual([withShell, ROOT()]);
+    expect(existsSync(live)).toBe(true);
+  });
+
+  it("never takes over another process's root, even one whose owner is gone", () => {
+    const gone = instanceRoot("00000010", false, "shell-ABC123");
+    const own = establishMxcRuntimeRoot(hostOf());
+    expect(own).not.toBe(gone);
+    expect(readdirSync(gone)).toEqual(["shell-ABC123"]);
   });
 });
 
@@ -543,6 +620,13 @@ describe.runIf(posix)("run staging layout", () => {
     removeMxcRunStaging(run);
   });
 
+  it("leaves a macOS socket name nine bytes under a sixteen-character account's own runtime root", () => {
+    const directory = `/Users/${"a".repeat(16)}/Library/Caches/${AVE_APP_ID}/mxc-runtime/0123abcd/s/89abcdef`;
+    const run = { socketDirectory: () => directory } as unknown as Parameters<typeof mxcRunSocketPath>[0];
+    expect(mxcRunSocketPath(run, "ctl.sock1", "darwin")).toBe(`${directory}/ctl.sock1`);
+    expect(() => mxcRunSocketPath(run, "ctl.sock10", "darwin")).toThrow(/104 bytes, over the 103-byte limit/u);
+  });
+
   it("keeps sockets in a private directory outside the run's grant, on a path a socket address can hold", async () => {
     // A cache directory about as long as a real one; the test scratch under the per-user temp directory is longer.
     const short = realpathSync(mkdtempSync("/tmp/ave-rt-"));
@@ -551,7 +635,7 @@ describe.runIf(posix)("run staging layout", () => {
     const run = createMxcRunStaging(hostOf({ cacheHome: short }));
     const directory = run.socketDirectory();
     expect(run.socketDirectory()).toBe(directory);
-    expect(directory).toBe(join(short, AVE_APP_ID, "mxc-runtime", "s", run.root.slice(-32, -24)));
+    expect(directory).toBe(join(establishMxcRuntimeRoot(hostOf({ cacheHome: short })), "s", run.root.slice(-32, -24)));
     expect(mode(directory)).toBe(0o700);
     expect(overlaps(directory, run.root)).toBe(false);
     const path = mxcRunSocketPath(run, "ctl.sock");

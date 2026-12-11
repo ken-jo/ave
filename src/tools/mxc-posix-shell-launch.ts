@@ -14,7 +14,7 @@ import { buildBubblewrapShellRequest, linuxContainerPolicyModel, projectLinuxSav
 import { ContainerPlaceholderChangedError, holdMxcLinuxPlaceholders, takeMxcLinuxPlaceholderRecoveryNotice } from "../permissions/mxc-linux-placeholders.js";
 import { gitExclusions, posixPathFoldsCase, posixPolicyLookups, rankPosixContainerRows } from "../permissions/mxc-posix.js";
 import { requireLinuxShellLaunchReadiness } from "../permissions/mxc-linux-launch-readiness.js";
-import { requireMxcContainerStartRoot } from "../permissions/mxc-runtime-root.js";
+import { mxcRuntimeRootsArea, requireMxcContainerStartRoot } from "../permissions/mxc-runtime-root.js";
 import { MxcCwdChangedError, stageMxcShellRequest, startMxcShellSupervisor, writeMxcShellRequest, type MxcShellRunAuthorizer } from "../permissions/mxc-shell-supervisor-client.js";
 import { captureShellWorkingDirectoryIdentity, type ShellWorkingDirectoryIdentity } from "../permissions/shell-working-directory-identity.js";
 import { policyFloorRow } from "../permissions/policy-model.js";
@@ -71,7 +71,9 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
   const cwdIdentity = linux ? undefined : input.cwdIdentity ?? captureShellWorkingDirectoryIdentity(input.cwd);
   if (!linux && cwdIdentity === undefined) throw new MxcCwdChangedError();
   const hostHome = getPolicyHome();
-  const inRuntime = protectedReadDenyMatcher([runtimeRoot]);
+  // Every instance's root, not only this one's: on macOS each Ave process has its own beside the others.
+  const runtimeArea = mxcRuntimeRootsArea(runtimeRoot);
+  const inRuntime = protectedReadDenyMatcher([runtimeArea]);
   if (inRuntime(input.cwd) !== undefined) throw new Error("Container shell working directory is inside the sandbox runtime root");
   const admittedPath = (path: string) => inRuntime(path) === undefined && aveHomeReadBoundaryCovering(path) === undefined;
   const sensitive = getDefaultSensitiveWriteDenyEntries();
@@ -91,7 +93,7 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
   const protectedFloor = getProtectedReadDenyFloor().filter(path => !userDenyRead.includes(path));
   const lookups = posixPolicyLookups(hostHome, false);
   const allowRead = ["/", ...input.allowRead.filter(admittedPath)];
-  const denyRead = [...input.denyRead, runtimeRoot];
+  const denyRead = [...input.denyRead, runtimeArea];
   const reads = linux ? await projectLinuxSavedSessionDenies({
     denyRead, userDenyRead, lookups, grants: [...allowRead, ...mandatory.allowWrite, ...input.floorPierces], signal: lifecycle.signal,
   }) : { denyRead, userDenyRead, rows: [] };
