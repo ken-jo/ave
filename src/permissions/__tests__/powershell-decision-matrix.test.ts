@@ -271,6 +271,7 @@ describe("Privilege-escalation wrappers on POSIX host routes", () => {
 
 // An unproven start directory is probed below the start. Links planted there (a cloned repository can ship them) must
 // not make the probe land on the start, which would hide every write that moves with it.
+// Regression guard for the old fixed-name probe; shell-path-policy-escalation-probe.test.ts proves the live existence guard.
 describe("Escalation start directories with planted links", () => {
   const planted = ["ave-unresolved-working-directory", ..."0123456789abcdef"];
   beforeAll(() => {
