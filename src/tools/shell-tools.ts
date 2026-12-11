@@ -4417,7 +4417,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
     try {
       if (parsesInMxc && mxcCwdIdentity == null) return mxcSpawnFailure("working directory admission is unavailable");
       const parsed = mxcCwdIdentity != null
-        ? await parsePowerShellAstInMxc(input.command, ctx, input.timeoutSeconds, hostShellPlan, markMxcTiming)
+        ? await parsePowerShellAstInMxc(input.command, resolvedCwd, mxcCwdIdentity, ctx, input.timeoutSeconds, hostShellPlan, markMxcTiming)
         : takePreCardPowerShellParse(ctx, input.command, resolvedCwd, hostShellPlan)
           ?? await parsePowerShellAst(input.command, startupPinned || hostSpawnAuthorization !== undefined);
       if ("failure" in parsed) return parsed.failure;
@@ -5161,25 +5161,24 @@ function startMxcPowerShellTiming(): MxcPowerShellTiming | undefined {
   };
 }
 
-// Like the pre-card parse, the container gets a fresh empty working directory and no write root: it parses only the text.
-async function parsePowerShellAstInMxc(command: string, ctx: ToolExecutionContext, timeoutSeconds: number, plan: HostShellExecutionPlan, markTiming?: MxcPowerShellTiming): Promise<PowerShellAstSummary | { failure: ToolExecutionResult }> {
-  const parseCwd = realpathSync.native(mkdtempSync(join(tmpdir(), "ave-ps-parse-")));
-  try {
-    const identity = captureShellWorkingDirectoryIdentity(parseCwd);
-    if (identity == null) throw new Error("PowerShell parser working directory is not available");
-    markTiming?.("parser-write-roots-ready");
-    const response = createPowerShellParserResponse();
-    const result = await spawnPowerShellInMxc(powerShellAstParserFor(command), parseCwd, identity, [], timeoutSeconds, plan, ctx.abortSignal, undefined, undefined,
-      typeof ctx.metadata.toolUseId === "string" ? ctx.metadata.toolUseId : undefined, response, [], undefined, boundarySessionOf(ctx),
-      undefined, [], markTiming);
-    if (result.isError) return { failure: result };
-    let summary: unknown;
-    // What the container wrote is never echoed into the result.
-    try { summary = JSON.parse(response.read()); } catch { throw new Error("PowerShell parser response is not valid JSON"); }
-    return normalizePowerShellAstSummary(summary);
-  } finally {
-    rmSync(parseCwd, { recursive: true, force: true });
-  }
+async function parsePowerShellAstInMxc(command: string, cwd: string, identity: ShellWorkingDirectoryIdentity, ctx: ToolExecutionContext, timeoutSeconds: number, plan: HostShellExecutionPlan, markTiming?: MxcPowerShellTiming): Promise<PowerShellAstSummary | { failure: ToolExecutionResult }> {
+  const sessionId = boundarySessionOf(ctx);
+  const parserScript = powerShellAstParserFor(command);
+  const writePaths = withLocalityDecision(() => deriveSandboxWritePaths({
+    ...(ctx.ownerPluginSandboxRoot !== undefined ? { ownerPluginSandboxRoot: ctx.ownerPluginSandboxRoot } : {}),
+    allowedDirectories: containerShellAllowedDirectories(identity.realpath, ctx.extraAllowedDirectories),
+  }, sessionId));
+  markTiming?.("parser-write-roots-ready");
+  const response = createPowerShellParserResponse();
+  const result = await spawnPowerShellInMxc(parserScript, cwd, identity, writePaths, timeoutSeconds, plan, ctx.abortSignal, undefined, undefined,
+    typeof ctx.metadata.toolUseId === "string" ? ctx.metadata.toolUseId : undefined, response, [], undefined, sessionId,
+    undefined, [], markTiming);
+  if (result.isError) return { failure: result };
+  const text = response.read();
+  let summary: unknown;
+  // What the container wrote is never echoed into the result.
+  try { summary = JSON.parse(text); } catch { throw new Error("PowerShell parser response is not valid JSON"); }
+  return normalizePowerShellAstSummary(summary);
 }
 
 /** A parse made before the card, kept for the execution that follows it only while text, cwd and plan stay the same. */
