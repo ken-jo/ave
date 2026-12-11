@@ -1,4 +1,5 @@
 import type { BrowserChallenge } from "./browser-challenge.js";
+import { isRecord } from "./is-record.js";
 
 /** Share registration and risk-classification names so renamed tools cannot escape their rules. */
 export const BROWSER_TOOL = {
@@ -21,6 +22,20 @@ export const BROWSER_TOOL = {
 } as const;
 
 export type BrowserToolName = (typeof BROWSER_TOOL)[keyof typeof BROWSER_TOOL];
+
+/** Opens every browser tool result. The host writes the line after the notice as one JSON header; page text follows it. */
+export const BROWSER_CONTENT_FENCE_OPEN = '<browser-content trust="untrusted-web-data">';
+
+/** The host-written JSON header of a browser tool result (its `tabId`, `url`, `title`), or null for text the host did not
+ * frame that way. Page strings inside it are already neutralized; a person's view still treats them as page text. */
+export function browserToolResultHeader(output: string): Record<string, unknown> | null {
+  if (!output.startsWith(`${BROWSER_CONTENT_FENCE_OPEN}\n`)) return null;
+  const header = output.split("\n", 3)[2];
+  if (header === undefined || !header.startsWith("{")) return null;
+  let value: unknown;
+  try { value = JSON.parse(header); } catch { return null; }
+  return isRecord(value) ? value : null;
+}
 
 export const BROWSER_PAGE_STRING_MAX_CHARS = 200;
 export const BROWSER_OUTPUT_MAX_CHARS = 50_000;

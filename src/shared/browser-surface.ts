@@ -45,6 +45,9 @@ export type BrowserTabOpRequest =
   /** `inTabId` loads the page into that existing, still empty renderer tab (a pane chat's own page) instead of a new one. */
   | { readonly requestId: string; readonly op: "new"; readonly url: string; readonly active: boolean; readonly sessionId?: string; readonly ownerSessionId?: string; readonly inTabId?: string }
   | { readonly requestId: string; readonly op: "select"; readonly tabId: string }
+  /** A conversation's select of its own page: show it, but only where the chat holding the tab is `sessionId` itself, so a
+   * background conversation never changes what the user is looking at. */
+  | { readonly requestId: string; readonly op: "show"; readonly tabId: string; readonly sessionId: string }
   | { readonly requestId: string; readonly op: "close"; readonly tabId: string }
   | { readonly requestId: string; readonly op: "wake" | "sleep"; readonly tabId: string }
   /** Focus this existing renderer slot without selecting or moving another surface. */
@@ -82,6 +85,12 @@ export function parseBrowserTabOpRequest(value: unknown): BrowserTabOpRequest | 
     if (preserveFocus !== undefined && (typeof preserveFocus !== "boolean" || receiptId === undefined)) return null;
     if (typeof record.tabId !== "string" || record.tabId.length === 0 || !hasOnlyKeys(value, ["requestId", "op", "tabId", "receiptId", "preserveFocus"]) || (receiptId !== undefined && (typeof receiptId !== "string" || receiptId.length === 0))) return null;
     return { requestId: record.requestId, op: "restore-focus", tabId: record.tabId, ...(typeof receiptId === "string" ? { receiptId } : {}), ...(typeof preserveFocus === "boolean" ? { preserveFocus } : {}) };
+  }
+  if (record.op === "show") {
+    const sessionId = (value as { sessionId?: unknown }).sessionId;
+    if (typeof record.tabId !== "string" || record.tabId.length === 0 || typeof sessionId !== "string" || sessionId.length === 0
+      || !hasOnlyKeys(value, ["requestId", "op", "tabId", "sessionId"])) return null;
+    return { requestId: record.requestId, op: "show", tabId: record.tabId, sessionId };
   }
   if ((record.op === "select" || record.op === "close" || record.op === "wake" || record.op === "sleep" || record.op === "focus" || record.op === "capture-focus") && typeof record.tabId === "string") {
     if (record.tabId.length === 0 || !hasOnlyKeys(value, ["requestId", "op", "tabId"])) return null;

@@ -63,6 +63,16 @@ describe.each([
     expect(address().value).toBe("https://a.example/redirected");
   });
 
+  it("shows a percent-encoded address as readable letters and opens the page itself when it is entered again", async () => {
+    const encoded = "https://ko.example/wiki/%EC%84%B8%EC%A2%85";
+    const page = guest(encoded);
+    act(() => setWebSurfaceElement(TAB, page.element));
+    const { onNavigate, address } = mount(ids, { fallbackUrl: null });
+    expect(address().value).toBe("https://ko.example/wiki/세종");
+    await act(async () => { fireEvent.click(screen.getByTestId(ids.go)); });
+    expect(onNavigate).toHaveBeenCalledWith(encoded);
+  });
+
   it("drops the draft when focus leaves the field for the page", () => {
     const page = guest("https://a.example/start");
     act(() => setWebSurfaceElement(TAB, page.element));
