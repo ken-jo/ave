@@ -1,5 +1,3 @@
-
-
 import { hostname, platform, userInfo } from "node:os";
 import type { ActiveRolePrompt } from "../data/role-presets.js";
 import type { NoteEntry, PromptMemorySource } from "../memory/memory-manager.js";
@@ -10,6 +8,7 @@ import {
   type SkillCatalogEntry,
 } from "../main/skill-store.js";
 import type { ToolCatalogEntry, ToolRegistry, ToolSchemaEntry } from "../tools/registry.js";
+import { stripAgentsMarkers } from "../shared/managed-agents-markers.js";
 import { estimateTokens } from "../shared/token-estimate.js";
 import { t } from "../i18n/index.js";
 import { createLogger } from "../lib/logger.js";
@@ -404,6 +403,13 @@ export class SystemPromptBuilder {
     });
 
     this.sources.push({
+      id: 1.25,
+      name: "Host Safety",
+      refresh: "static",
+      build: () => t("be_systemPromptBuilder.hostSafety"),
+    });
+
+    this.sources.push({
       id: 1.5,
       name: "Active Role Prompt",
       refresh: "per-turn",
@@ -424,25 +430,9 @@ export class SystemPromptBuilder {
       name: "AGENTS.md",
       refresh: "on-change",
       build: () => {
-        const content = memoryManager.getAgentsMd();
-        // Emit custom user text last within the global block so packaged updates cannot demote personal edits.
-        const custom = memoryManager.getAgentsCustomMd().trim();
-        if (!content && !custom) return "";
-        return [
-          "<ave-agents-context>",
-          ...(content ? [content] : []),
-          ...(custom
-            ? [
-                "",
-                `<ave-agents-custom-context>`,
-                t("be_systemPromptBuilder.agentsCustomContextIntro"),
-                "",
-                custom,
-                "</ave-agents-custom-context>",
-              ]
-            : []),
-          "</ave-agents-context>",
-        ].join("\n");
+        const content = stripAgentsMarkers(memoryManager.getAgentsMd());
+        if (!content.trim()) return "";
+        return ["<ave-agents-context>", content, "</ave-agents-context>"].join("\n");
       },
     });
 

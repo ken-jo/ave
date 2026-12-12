@@ -1,0 +1,161 @@
+import { chmodSync, linkSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useTempDirs as registerTempDirs } from "../../__tests__/test-helpers.js";
+import { committedDirectorySyncError } from "../../lib/atomic-file.js";
+import * as appVersion from "../../shared/app-version.js";
+import * as authority from "../../shared/ave-home-authority.js";
+import { configureHostResources } from "../host-resources.js";
+import { seedAveHomeDocs } from "../seed-ave-home-docs.js";
+
+const fixture = registerTempDirs("ave-managed-agents-");
+const begin = "<!-- AVE:BEGIN MANAGED build=1.2.3 -->";
+const end = "<!-- AVE:END MANAGED -->";
+const body = "# Ave Runtime Assistant Contract\n\nRuntime rules.\n";
+const block = (newline = "\n") => (`${begin}\n${body}${end}`).replaceAll("\n", newline);
+let path: string;
+
+beforeEach(() => {
+  const root = fixture();
+  const resources = join(root, "resources");
+  mkdirSync(resources);
+  writeFileSync(join(resources, "AGENTS.md"), body);
+  configureHostResources({ resourcePath: resources, isPackaged: false });
+  const home = join(root, "home");
+  mkdirSync(home);
+  vi.stubEnv("AVE_HOME", home);
+  path = join(home, "AGENTS.md");
+  vi.spyOn(appVersion, "getAveAppVersion").mockReturnValue("1.2.3");
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
+
+describe("managed home instructions", () => {
+  it.each(["absent", "empty"])("publishes just the block for an %s document", async (shape) => {
+    if (shape === "empty") writeFileSync(path, "");
+    expect(await seedAveHomeDocs()).toMatchObject({ agentsRefreshStatus: null });
+    expect(readFileSync(path, "utf8")).toBe(`${block()}\n`);
+  });
+
+  it("prepends after the BOM while preserving unmarked user bytes", async () => {
+    const user = "안녕하세요\r\n# Preferences\nLast line";
+    writeFileSync(path, `\ufeff${user}`);
+    await seedAveHomeDocs();
+    expect(readFileSync(path)).toEqual(Buffer.from(`\ufeff${block()}\n${user}`));
+  });
+
+  it("preserves the bytes and mtime of the current build", async () => {
+    const current = `\ufeff${block().replace("Runtime rules.", "Local edits.")}\r\n# User`;
+    writeFileSync(path, current);
+    const before = statSync(path, { bigint: true });
+    const create = vi.spyOn(authority, "createAveHomeAuthorityFileIf");
+    const replace = vi.spyOn(authority, "replaceAveHomeAuthorityFileIf");
+    await seedAveHomeDocs();
+    expect(create).not.toHaveBeenCalled();
+    expect(replace).not.toHaveBeenCalled();
+    expect(readFileSync(path)).toEqual(Buffer.from(current));
+    expect(statSync(path, { bigint: true }).mtimeNs).toBe(before.mtimeNs);
+  });
+
+  it("replaces only the managed span using its original newline and EOF shape", async () => {
+    const user = "\ufeffFirst line\nLast user line\r\n";
+    writeFileSync(path, user + block("\r\n").replace("Runtime rules.", "Prior build rules."));
+    vi.mocked(appVersion.getAveAppVersion).mockReturnValue("2.0.0");
+    await seedAveHomeDocs();
+    expect(readFileSync(path)).toEqual(Buffer.from(user + block("\r\n").replace("1.2.3", "2.0.0")));
+  });
+
+  it("restores a removed block at startup", async () => {
+    await seedAveHomeDocs();
+    const user = "Instructions from the user.";
+    writeFileSync(path, user);
+    await seedAveHomeDocs();
+    expect(readFileSync(path, "utf8")).toBe(`${block()}\n${user}`);
+  });
+
+  it("refuses a read-only target without changing it", async () => {
+    const user = "Keep these instructions.";
+    writeFileSync(path, user);
+    chmodSync(path, 0o400);
+    const before = statSync(path, { bigint: true });
+    try {
+      expect(await seedAveHomeDocs()).toMatchObject({ agentsRefreshStatus: "read-only" });
+      expect(readFileSync(path, "utf8")).toBe(user);
+      expect(statSync(path, { bigint: true }).mtimeNs).toBe(before.mtimeNs);
+    } finally {
+      chmodSync(path, 0o600);
+    }
+  });
+
+  it("refuses the final publication after a competing write", async () => {
+    writeFileSync(path, "Original user text.\n");
+    const replace = authority.replaceAveHomeAuthorityFileIf;
+    const replacement = "Competing user text.\n";
+    vi.spyOn(authority, "replaceAveHomeAuthorityFileIf").mockImplementationOnce(
+      (file, content, precondition, mode) => replace(file, content, precondition, mode, () => {
+        writeFileSync(path, replacement);
+      }),
+    );
+    expect(await seedAveHomeDocs()).toMatchObject({ agentsRefreshStatus: "changed" });
+    expect(readFileSync(path, "utf8")).toBe(replacement);
+  });
+
+  it("refuses a linked target", async () => {
+    const original = join(dirname(path), "source.md");
+    writeFileSync(original, "User instructions.\n");
+    linkSync(original, path);
+    expect(await seedAveHomeDocs()).toMatchObject({ agentsRefreshStatus: "blocked" });
+    expect(readFileSync(original, "utf8")).toBe("User instructions.\n");
+    expect(statSync(path).nlink).toBe(2);
+  });
+
+  it("keeps the original and drops the candidate when staging fails", async () => {
+    const original = "User instructions.\n";
+    writeFileSync(path, original);
+    const replace = authority.replaceAveHomeAuthorityFileIf;
+    vi.spyOn(authority, "replaceAveHomeAuthorityFileIf").mockImplementationOnce(
+      (name, text, precondition, mode) => replace(name, text, precondition, mode, () => {
+        throw new Error("Injected staging failure");
+      }),
+    );
+    expect(await seedAveHomeDocs()).toMatchObject({ agentsRefreshStatus: "blocked" });
+    expect(readFileSync(path, "utf8")).toBe(original);
+    expect(readdirSync(dirname(path))).toEqual(["AGENTS.md"]);
+  });
+
+  it("reports a durability warning after a committed replacement", async () => {
+    const original = "User instructions.\n";
+    writeFileSync(path, original);
+    const replace = authority.replaceAveHomeAuthorityFileIf;
+    vi.spyOn(authority, "replaceAveHomeAuthorityFileIf").mockImplementationOnce(
+      (name, text, precondition, mode) => {
+        replace(name, text, precondition, mode);
+        throw committedDirectorySyncError(new Error("Injected directory sync failure"));
+      },
+    );
+    expect(await seedAveHomeDocs()).toMatchObject({ agentsRefreshStatus: "durability-warning" });
+    expect(readFileSync(path, "utf8")).toBe(`${block()}\n${original}`);
+  });
+
+  it("refuses an invalid packaged body", async () => {
+    const resourcePath = join(fixture(), "invalid");
+    mkdirSync(resourcePath);
+    writeFileSync(join(resourcePath, "AGENTS.md"), Buffer.from([0xff, 0xff]));
+    configureHostResources({ resourcePath, isPackaged: true });
+    writeFileSync(path, "Original");
+    expect(await seedAveHomeDocs()).toMatchObject({ agentsRefreshStatus: "invalid-package" });
+    expect(readFileSync(path, "utf8")).toBe("Original");
+  });
+
+  it.each([
+    [begin, "orphaned"],
+    [`${begin}\n${end}\n${begin}\n${end}`, "duplicate"],
+  ])("refuses invalid marker text (%s) and preserves the source", async (text) => {
+    writeFileSync(path, text);
+    expect(await seedAveHomeDocs()).toMatchObject({ agentsRefreshStatus: "invalid-markers" });
+    expect(readFileSync(path, "utf8")).toBe(text);
+  });
+});

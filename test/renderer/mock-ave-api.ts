@@ -1,3 +1,4 @@
+import type { AgentsMdGetResult, AgentsMdSaveResult } from "../../src/shared/agents-md-contract.js";
 import { createMemoryMapApi } from "../../src/__tests__/support/memory-map-api.js";
 import { DEFAULT_SETTINGS } from "../../src/data/settings-defaults.js";
 import { DEFAULT_CORP_CA_COMMON_NAME } from "../../src/shared/corp-ca-common-name.js";
@@ -164,7 +165,6 @@ export const MOCK_DEFAULT_SETTINGS = {
     installedLanguagePacks: [],
   },
   routine: {},
-  homeDocs: { keepLatest: false },
   privacy: { piiRedactEnabled: false },
   // Global shortcuts are off with no accelerator chosen; the persisted default in `settings-defaults.ts`.
   shortcuts: { toggleWindow: null, enabled: false, bindings: {} },
@@ -838,32 +838,14 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
     memoryUpdateIndexSections: vi.fn(async () => ({ ok: true })),
     memoryListSessions: vi.fn(async () => []),
     memorySearchSessions: vi.fn(async () => []),
-    memoryGetAgentsMd: vi.fn(async () => "# Agents"),
-    memoryUpdateAgentsMd: vi.fn(async () => undefined),
+    memoryGetAgentsMd: vi.fn(async (): Promise<AgentsMdGetResult> => ({ ok: true, document: { text: "# Agents", baseline: "a".repeat(64) }, refreshStatus: null })),
+    memoryUpdateAgentsMd: vi.fn(async (_baseline: string, text: string): Promise<AgentsMdSaveResult> => ({ ok: true, document: { text, baseline: "b".repeat(64) } })),
     memoryGetUserPrefs: vi.fn(async () => "# Preferences"),
     memoryUpdateUserPrefs: vi.fn(async () => undefined),
     memoryRefreshUserPrefs: vi.fn(async () => ({ ok: true, content: "# Refreshed Preferences" })),
     memoryRefreshLongTerm: vi.fn(async () => ({ ok: true, global: { status: "up-to-date", sourceCount: 0 } })),
 
-    homeDocsStatus: vi.fn(async () => ({
-      agentsDisplayPath: "~/.ave/AGENTS.md",
-      customDisplayPath: "~/.ave/agents.custom.md",
-      markers: [],
-      mergedContent: null,
-    })),
-    homeDocsReadMarker: vi.fn(async () => ({ ok: true, content: "", live: "" })),
-    homeDocsApplyPackaged: vi.fn(async () => ({ ok: true, movedToCustom: false })),
-    homeDocsKeepMine: vi.fn(async () => ({ ok: true })),
-    homeDocsGetCustom: vi.fn(async () => ""),
-    homeDocsUpdateCustom: vi.fn(async () => ({ ok: true })),
-    homeDocsMerge: vi.fn(async () => ({
-      ok: true,
-      content: "# Merged",
-      mergedAt: "2026-09-03T00:00:00.000Z",
-      sources: ["~/.ave/AGENTS.md"],
-    })),
-    homeDocsApplyMerged: vi.fn(async () => ({ ok: true })),
-    homeDocsDiscardMerged: vi.fn(async () => ({ ok: true })),
+    homeDocsStatus: vi.fn(async (): Promise<import("../../src/ipc/domains/home-docs.js").HomeDocsStatus> => ({ markers: [] })),
 
     uninstallMarketplacePlugin: vi.fn(async () => ({ ok: true })),
     // A namespace, not a function: the map's `Mock` type does not describe it.

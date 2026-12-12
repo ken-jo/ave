@@ -1,3 +1,6 @@
+import * as appVersion from "../app-version.js";
+import { seedAveHomeDocs } from "../../main/seed-ave-home-docs.js";
+import { configureHostResources } from "../../main/host-resources.js";
 import { unknownToolEffects } from "../../__tests__/support/tool-effect-resolver.js";
 // Home content trust (slice 3): the manifest, the load gate, R4 write admission, R5 intents and the review actions.
 import { useConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
@@ -132,6 +135,51 @@ describe("home content trust manifest", () => {
     expect(boot(dir).pending).toBe(true);
     expect(getAveHomeTrustReview()?.rows.map(({ key }) => key)).toEqual(["AGENTS.md"]);
   });
+  it("records a build refresh without changing boot confinement or creating a review", async () => {
+    const dir = home();
+    expect(boot(dir).pending).toBe(false);
+    configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
+    const version = vi.spyOn(appVersion, "getAveAppVersion").mockReturnValue("1.0.0");
+    try {
+      expect(await seedAveHomeDocs()).toMatchObject({ agentsRefreshStatus: null });
+      const path = join(dir, "AGENTS.md");
+      const before = readFileSync(path, "utf8");
+      const tail = "User instructions\r\n";
+      writeUtf8FileAtomicSync(path, before + tail);
+
+      expect(boot(dir).pending).toBe(false);
+      expect(getAveHomeTrustReview()?.rows ?? []).toEqual([]);
+      version.mockReturnValue("2.0.0");
+
+      expect(await seedAveHomeDocs()).toMatchObject({ agentsRefreshStatus: null });
+      expect(readFileSync(path, "utf8")).toBe(before.replace("1.0.0", "2.0.0") + tail);
+      expect(readAveHomeInputSync(path).status).toBe("trusted");
+      expect(isAveHomeTrustPendingAtBoot()).toBe(false);
+      expect(getAveHomeTrustReview()?.rows ?? []).toEqual([]);
+      expect(boot(dir).pending).toBe(false);
+      expect(getAveHomeTrustReview()?.rows ?? []).toEqual([]);
+    } finally {
+      version.mockRestore();
+    }
+  });
+
+  it("keeps a changed user area pending and leaves its bytes in place", async () => {
+    const dir = home();
+    expect(boot(dir).pending).toBe(false);
+    configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
+    const path = join(dir, "AGENTS.md");
+    const original = "<!-- AVE:BEGIN MANAGED build=1.0.0 -->\n# Rules\n<!-- AVE:END MANAGED -->\nOriginal\n";
+    writeUtf8FileAtomicSync(path, original);
+    const edited = original.replace("Original", "External change");
+    writeFileSync(path, edited);
+
+    expect(boot(dir).pending).toBe(true);
+    expect(getAveHomeTrustReview()?.rows).toEqual([expect.objectContaining({ key: "AGENTS.md", reason: "changed" })]);
+    expect(await seedAveHomeDocs()).toMatchObject({ agentsRefreshStatus: "blocked" });
+    expect(readFileSync(path, "utf8")).toBe(edited);
+    expect(readAveHomeInputSync(path).status).toBe("untrusted");
+  });
+
   it("starts a new home fresh and trusts what Ave writes", () => {
     const dir = home();
     expect(boot(dir)).toEqual({ pending: false, state: "fresh" });

@@ -4,6 +4,7 @@ import {
   closeSync,
   fstatSync,
   fsyncSync,
+  linkSync,
   mkdirSync,
   openSync,
   renameSync,
@@ -272,6 +273,20 @@ export function replaceUtf8FileAtomicSyncIf(
   ));
 }
 
+/** Publish a flushed candidate only when the destination is still absent. */
+export function createUtf8FileAtomicSyncIf(filePath: string, content: string, precondition: () => boolean): boolean {
+  return guardAtomicWrite(filePath, content, () => writeUtf8FileAtomicSyncInternal(
+    filePath,
+    content,
+    PRIVATE_FILE_MODE,
+    DEFAULT_PARENT_DIRECTORY_SYNC_RUNTIME,
+    precondition,
+    undefined,
+    undefined,
+    true,
+  ));
+}
+
 function writeUtf8FileAtomicSyncInternal(
   filePath: string,
   content: string,
@@ -280,6 +295,7 @@ function writeUtf8FileAtomicSyncInternal(
   precondition?: () => boolean,
   onStaged?: OnAtomicFileStaged,
   onCommitted?: () => void,
+  createOnly = false,
 ): boolean {
   const parentDir = dirname(filePath);
   guardAtomicWritePhase(filePath, () => mkdirSync(parentDir, { recursive: true, mode: 0o700 }));
@@ -288,12 +304,14 @@ function writeUtf8FileAtomicSyncInternal(
     `.${basename(filePath)}.${pid}.${randomUUID()}.tmp`,
   );
   let fd: number | undefined;
+  let ownsStage = false;
   let committed = false;
   let operationError: unknown;
   let discardEvidence: (() => void) | undefined;
 
   try {
     fd = observeDirectoryMutation(parentDir, () => guardAtomicWritePhase(filePath, () => openSync(tempPath, "wx", mode)));
+    ownsStage = true;
     const stagedFd = fd;
     guardAtomicWritePhase(filePath, () => writeFileSync(stagedFd, content, { encoding: "utf8" }));
     fsyncSync(fd);
@@ -308,7 +326,23 @@ function writeUtf8FileAtomicSyncInternal(
     const validate = () => {
       if (precondition && !precondition()) throw ATOMIC_WRITE_REFUSED;
     };
-    if (onCommitted) {
+    if (createOnly) {
+      observeDirectoryMutation(parentDir, () => guardAtomicWritePhase(filePath, () => {
+        validate();
+        try {
+          linkSync(tempPath, filePath);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "EEXIST") throw ATOMIC_WRITE_REFUSED;
+          throw error;
+        }
+        committed = true;
+        try {
+          unlinkSync(tempPath);
+        } catch (cause) {
+          throw Object.assign(new Error("atomic file committed but stage cleanup failed", { cause }), { committed: true });
+        }
+      }));
+    } else if (precondition || onCommitted) {
       const admit = directorySyncRuntime.withRenameAdmission ?? ((write: () => void) => guardAtomicWritePhase(filePath, write));
       replaceStagedFile(tempPath, filePath, {
         ...directorySyncRuntime,
@@ -316,11 +350,11 @@ function writeUtf8FileAtomicSyncInternal(
           validate();
           rename();
           committed = true;
-          onCommitted();
+          onCommitted?.();
         }),
       });
     } else {
-      replaceStagedFile(tempPath, filePath, directorySyncRuntime, validate);
+      replaceStagedFile(tempPath, filePath, directorySyncRuntime);
     }
     committed = true;
     syncDirectorySync(parentDir, directorySyncRuntime);
@@ -338,7 +372,7 @@ function writeUtf8FileAtomicSyncInternal(
         cleanupErrors.push(error);
       }
     }
-    if (!committed) {
+    if (!committed && ownsStage) {
       try {
         // If the evidence cannot be withdrawn, keep the stage so recovery can still recognize it.
         discardEvidence?.();

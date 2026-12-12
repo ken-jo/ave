@@ -1,11 +1,10 @@
 import "../../../../../test/renderer/setup.js";
 import { describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { deferred } from "../../../../../test/renderer/helpers.js";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { RolesTab } from "../RolesTab.js";
 import type { AveApi } from "../../types.js";
 import { SavedToastProvider } from "../../context/SavedToastContext.js";
-import { makeMockAveApi, MOCK_DEFAULT_SETTINGS } from "../../../../../test/renderer/mock-ave-api.js";
+import { makeMockAveApi } from "../../../../../test/renderer/mock-ave-api.js";
 import { t } from "../../../../i18n/runtime.js";
 
 function renderRolesTab(api: Record<string, unknown>) {
@@ -60,186 +59,63 @@ describe("RolesTab — instructions, not memories", () => {
   });
 });
 
-describe("RolesTab — ~/.ave reference doc upgrades", () => {
-  it("shows the live doc path and no marker list when nothing is pending", async () => {
-    const { api } = makeMockAveApi();
-    const docs = deferred<Awaited<ReturnType<AveApi["homeDocsStatus"]>>>();
-    api.homeDocsStatus.mockReturnValue(docs.promise);
-    renderRolesTab(api);
-
-    await waitFor(() => expect(api.homeDocsStatus).toHaveBeenCalled());
-    await act(async () => {
-      docs.resolve({
-        agentsDisplayPath: "~/.ave/AGENTS.md",
-        customDisplayPath: "~/.ave/agents.custom.md",
-        markers: [],
-        mergedContent: null,
-      });
-      await docs.promise;
-    });
-    expect(await screen.findByText("~/.ave/AGENTS.md")).toBeInTheDocument();
-    expect(screen.queryByTestId("roles-tab:upgrade-markers")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("roles-tab:merged-result")).not.toBeInTheDocument();
-  });
-
-  it("offers apply / keep-mine / diff per actionable marker and read-only for the rest", async () => {
-    const { api } = makeMockAveApi();
-    api.homeDocsStatus.mockResolvedValue({
-      agentsDisplayPath: "~/.ave/AGENTS.md",
-      customDisplayPath: "~/.ave/agents.custom.md",
-      markers: [
-        {
-          markerPath: "AGENTS.md.new",
-          sourcePath: "AGENTS.md",
-          markerDisplayPath: "~/.ave/AGENTS.md.new",
-          sourceDisplayPath: "~/.ave/AGENTS.md",
-          actionable: true,
-        },
-        {
-          markerPath: "skills/report.md.new",
-          sourcePath: "skills/report.md",
-          markerDisplayPath: "~/.ave/skills/report.md.new",
-          sourceDisplayPath: "~/.ave/skills/report.md",
-          actionable: false,
-        },
-      ],
-      mergedContent: null,
-    });
-    api.homeDocsReadMarker.mockResolvedValue({ ok: true, content: "packaged v2", live: "mine" });
-    renderRolesTab(api);
-
-    expect(await screen.findByTestId("roles-tab:upgrade-markers")).toBeInTheDocument();
-    // The pending markers belong to the AGENTS.md section, not a surface of their own: a marker rendered outside it has no
-    // path shown beside it.
-    expect(screen.getByTestId("roles-tab:agents-section")).toContainElement(
-      screen.getByTestId("roles-tab:upgrade-markers"),
-    );
-    expect(screen.getByText("이 파일은 직접 열어 확인하세요.")).toBeInTheDocument();
-    expect(
-      screen.queryByTestId("roles-tab:marker-apply:skills/report.md.new"),
-    ).not.toBeInTheDocument();
-
-    fireEvent.click(screen.getByTestId("roles-tab:marker-diff:AGENTS.md.new"));
-    expect(await screen.findByTestId("file-edit-diff")).toBeInTheDocument();
-
-    fireEvent.click(screen.getByTestId("roles-tab:marker-apply:AGENTS.md.new"));
-    await waitFor(() =>
-      expect(api.homeDocsApplyPackaged).toHaveBeenCalledWith("AGENTS.md.new"),
-    );
-  });
-
-  it("reports the custom split when applying moved the user's content aside", async () => {
-    const { api } = makeMockAveApi();
-    api.homeDocsStatus.mockResolvedValue({
-      agentsDisplayPath: "~/.ave/AGENTS.md",
-      customDisplayPath: "~/.ave/agents.custom.md",
-      markers: [
-        {
-          markerPath: "AGENTS.md.new",
-          sourcePath: "AGENTS.md",
-          markerDisplayPath: "~/.ave/AGENTS.md.new",
-          sourceDisplayPath: "~/.ave/AGENTS.md",
-          actionable: true,
-        },
-      ],
-      mergedContent: null,
-    });
-    api.homeDocsApplyPackaged.mockResolvedValue({ ok: true, movedToCustom: true });
-    renderRolesTab(api);
-
-    fireEvent.click(await screen.findByTestId("roles-tab:marker-apply:AGENTS.md.new"));
-
-    expect(
-      await screen.findByText("배포본을 적용했습니다. 사용자가 쓴 내용은 agents.custom.md 로 옮겼습니다."),
-    ).toBeInTheDocument();
-  });
-
-  it("edits AGENTS.md while keep-latest is off", async () => {
+describe("RolesTab home instructions", () => {
+  it("loads the editor text and saves the draft against its baseline", async () => {
     const { api } = makeMockAveApi();
     renderRolesTab(api);
-
     const editor = await screen.findByTestId("roles-tab:agents-editor");
-    expect((editor as HTMLTextAreaElement).value).toBe("# Agents");
-    expect(screen.queryByTestId("roles-tab:packaged-view")).not.toBeInTheDocument();
-
-    fireEvent.change(editor, { target: { value: "# Edited" } });
-    fireEvent.click(screen.getByText(t("rolesTab.saveAgentsButton")));
-    await waitFor(() => expect(api.memoryUpdateAgentsMd).toHaveBeenCalledWith("# Edited"));
-    expect(api.homeDocsUpdateCustom).not.toHaveBeenCalled();
+    await waitFor(() => expect(editor).toHaveValue("# Agents"));
+    expect(screen.getByText(t("rolesTab.agentsManagedHint"))).toBeVisible();
+    fireEvent.change(editor, { target: { value: "# Revised" } });
+    fireEvent.click(screen.getByRole("button", { name: t("rolesTab.saveAgentsButton") }));
+    await waitFor(() => expect(api.memoryUpdateAgentsMd).toHaveBeenCalledWith("a".repeat(64), "# Revised"));
   });
 
-  it("edits agents.custom.md and shows AGENTS.md read-only while keep-latest is on", async () => {
-    const { api } = makeMockAveApi({
-      settings: { ...MOCK_DEFAULT_SETTINGS, homeDocs: { keepLatest: true } },
-    });
-    api.homeDocsGetCustom.mockResolvedValue("# My rules");
+  it("shows one localized refusal and keeps the file available in the editor", async () => {
+    const { api } = makeMockAveApi();
+    const text = "Keep user text\n<!-- AVE:END MANAGED -->";
+    api.memoryGetAgentsMd.mockResolvedValue({ ok: true, document: { text, baseline: "a".repeat(64) }, refreshStatus: "invalid-markers" });
     renderRolesTab(api);
+    const label = t("rolesTab.agentsInvalidMarkers");
+    expect(await screen.findByText(label)).toBeVisible();
+    expect(screen.getAllByText(label)).toHaveLength(1);
+    expect(screen.getByTestId("roles-tab:agents-editor")).toHaveValue(text);
+  });
 
+  it("keeps a stale draft while reloading the new file and lets the user recover it", async () => {
+    const { api } = makeMockAveApi();
+    api.memoryUpdateAgentsMd.mockResolvedValueOnce({ ok: false, error: "agents-doc-changed" });
+    renderRolesTab(api);
     const editor = await screen.findByTestId("roles-tab:agents-editor");
-    await waitFor(() => expect((editor as HTMLTextAreaElement).value).toBe("# My rules"));
-    expect(screen.getByTestId("roles-tab:packaged-view")).toBeInTheDocument();
-    expect(screen.getByText(t("rolesTab.packagedBadge"))).toBeInTheDocument();
+    await waitFor(() => expect(editor).toHaveValue("# Agents"));
+    fireEvent.change(editor, { target: { value: "# My draft" } });
+    fireEvent.click(screen.getByRole("button", { name: t("rolesTab.saveAgentsButton") }));
+    expect(await screen.findByText(t("formatIpcError.agentsDocChanged"))).toBeVisible();
+    expect(editor).toHaveValue("# My draft");
 
-    fireEvent.change(editor, { target: { value: "# My edited rules" } });
-    fireEvent.click(screen.getByText(t("rolesTab.saveAgentsButton")));
-    await waitFor(() =>
-      expect(api.homeDocsUpdateCustom).toHaveBeenCalledWith("# My edited rules"),
-    );
-    expect(api.memoryUpdateAgentsMd).not.toHaveBeenCalled();
+    api.memoryGetAgentsMd.mockResolvedValue({ ok: true, document: { text: "# External edit", baseline: "c".repeat(64) }, refreshStatus: null });
+    fireEvent.click(screen.getByRole("button", { name: t("rolesTab.reloadAgentsButton") }));
+    await waitFor(() => expect(editor).toHaveValue("# External edit"));
+    fireEvent.click(screen.getByRole("button", { name: t("rolesTab.restoreAgentsDraftButton") }));
+    expect(editor).toHaveValue("# My draft");
+    fireEvent.click(screen.getByRole("button", { name: t("rolesTab.saveAgentsButton") }));
+    await waitFor(() => expect(api.memoryUpdateAgentsMd).toHaveBeenLastCalledWith("c".repeat(64), "# My draft"));
   });
 
-  it("runs the merge, shows the result read-only, and applies it against the loaded baseline", async () => {
-    const { api } = makeMockAveApi();
-    renderRolesTab(api);
-
-    fireEvent.click(await screen.findByTestId("roles-tab:merge-agents"));
-
-    const merged = await screen.findByTestId("roles-tab:merged-result");
-    expect(merged).toBeInTheDocument();
-    expect(await screen.findByText("병합 결과가 준비됐습니다. 확인 후 적용하세요.")).toBeInTheDocument();
-
-    fireEvent.click(screen.getByTestId("roles-tab:merged-apply"));
-    await waitFor(() => expect(api.homeDocsApplyMerged).toHaveBeenCalledWith("# Agents"));
-  });
-
-  it("surfaces a merge conflict as localized text rather than the host code", async () => {
-    const { api } = makeMockAveApi();
-    api.homeDocsMerge.mockResolvedValue({ ok: false, error: "agents-doc-changed" });
-    renderRolesTab(api);
-
-    fireEvent.click(await screen.findByTestId("roles-tab:merge-agents"));
-
-    expect(
-      await screen.findByText("병합을 시작한 뒤 문서가 바뀌었습니다. 다시 읽어 온 다음 병합하세요."),
-    ).toBeInTheDocument();
-    expect(screen.queryByText("agents-doc-changed")).not.toBeInTheDocument();
-  });
-
-  it("restores a merge left waiting from a previous session", async () => {
+  it("displays read-only offers for skills and role prompts", async () => {
     const { api } = makeMockAveApi();
     api.homeDocsStatus.mockResolvedValue({
-      agentsDisplayPath: "~/.ave/AGENTS.md",
-      customDisplayPath: "~/.ave/agents.custom.md",
-      markers: [],
-      mergedContent: "# Pending merge",
+      markers: ["skills/guide.md", "prompts/reviewer.md"].map((sourcePath) => ({
+        sourcePath,
+        markerPath: `${sourcePath}.new`,
+        sourceDisplayPath: `~/.ave/${sourcePath}`,
+        markerDisplayPath: `~/.ave/${sourcePath}.new`,
+      })),
     });
     renderRolesTab(api);
-
-    expect(await screen.findByTestId("roles-tab:merged-result")).toBeInTheDocument();
-    fireEvent.click(screen.getByTestId("roles-tab:merged-discard"));
-    await waitFor(() => expect(api.homeDocsDiscardMerged).toHaveBeenCalledOnce());
-    expect(await screen.findByText("병합한 문서를 버렸습니다.")).toBeInTheDocument();
-  });
-
-  it("persists the keep-latest toggle through settings", async () => {
-    const { api } = makeMockAveApi();
-    renderRolesTab(api);
-
-    fireEvent.click(await screen.findByTestId("roles-tab:keep-latest"));
-
-    await waitFor(() =>
-      expect(api.updateSettings).toHaveBeenCalledWith({ homeDocs: { keepLatest: true } }),
-    );
+    expect(await screen.findByText("~/.ave/skills/guide.md.new")).toBeVisible();
+    expect(screen.getByText("~/.ave/prompts/reviewer.md.new")).toBeVisible();
+    expect(screen.getAllByText(t("rolesTab.markerReadOnlyNote"))).toHaveLength(2);
   });
 });
 

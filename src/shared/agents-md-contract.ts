@@ -1,0 +1,32 @@
+export interface AgentsMdEditorDocument {
+  text: string;
+  baseline: string;
+}
+
+export type AgentsMdRefreshStatus = "changed" | "read-only" | "blocked" | "durability-warning" | "invalid-markers" | "invalid-package";
+
+export const AGENTS_MD_REFRESH_MESSAGES = {
+  "changed": "rolesTab.agentsRefreshChanged",
+  "read-only": "rolesTab.agentsRefreshReadOnly",
+  "blocked": "rolesTab.agentsRefreshBlocked",
+  "durability-warning": "rolesTab.agentsWriteWarning",
+  "invalid-markers": "rolesTab.agentsInvalidMarkers",
+  "invalid-package": "rolesTab.agentsInvalidPackage",
+} as const satisfies Record<AgentsMdRefreshStatus, string>;
+
+type AgentsMdError =
+  | "agents-doc-changed"
+  | "agents-doc-blocked"
+  | "agents-doc-invalid-markers"
+  | "agents-doc-read-only"
+  | "invalid-arguments";
+
+export type AgentsMdReadResult =
+  | { ok: true; document: AgentsMdEditorDocument }
+  | { ok: false; error: AgentsMdError };
+
+export type AgentsMdGetResult = AgentsMdReadResult & { refreshStatus: AgentsMdRefreshStatus | null };
+
+export type AgentsMdSaveResult =
+  | { ok: true; document: AgentsMdEditorDocument | null; durabilityWarning?: true }
+  | { ok: false; error: AgentsMdError };

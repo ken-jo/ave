@@ -1,49 +1,94 @@
 import {
-  closeSync,
   existsSync,
-  fstatSync,
   readFileSync,
   readdirSync,
 } from "node:fs";
 import { basename, join, dirname, parse as parsePath } from "node:path";
 import { fileURLToPath } from "node:url";
 import { AGENTS_DOC_NAME, aveHome } from "../shared/ave-home.js";
-import { sha256Hex } from "../lib/hex-digest-equal.js";
+import { getAveAppVersion } from "../shared/app-version.js";
+import { readAgentsMdSnapshot, writeAgentsMdSnapshot } from "../shared/agents-md-store.js";
+import type { AgentsMdRefreshStatus } from "../shared/agents-md-contract.js";
+import { formatManagedAgentsBlock, inspectAgentsMarkers } from "../shared/managed-agents-markers.js";
 import { isMissingPathError } from "../lib/atomic-file.js";
 import { getConfiguredHostResources } from "./host-resources.js";
 import { batchAveHomeInputWritesSync, writeAveHomeInputFileSync } from "../shared/ave-home-trust.js";
-import { bindAveHomeFilesSync, openNoFollowReadOnlyFileSync, replaceAveHomeAuthorityFileIf } from "../shared/ave-home-authority.js";
+import { bindAveHomeFilesSync } from "../shared/ave-home-authority.js";
 
 export interface AveHomeDocUpgradeMarker {
   sourcePath: string;
   markerPath: string;
 }
 
-const UPGRADE_MARKER_DOC_DIRS = ["", "skills", "prompts"] as const;
+const UPGRADE_MARKER_DOC_DIRS = ["skills", "prompts"] as const;
 
 interface SeedOneOptions {
   upgradePolicy: "marker" | "seed-only";
-  replaceableHashesResource?: string;
 }
 
-// Never overwrite user edits or pending upgrade markers; replace AGENTS.md only after no-follow validation and an exact shipped-byte match. Offer each
-// divergent packaged version once; agent profiles are seed-only and seeding failures must not block boot.
-export function seedAveHomeDocs(): { seeded: string[]; upgraded: string[] } {
-  const result = { seeded: [] as string[], upgraded: [] as string[] };
+interface SeededAveHomeDocs {
+  seeded: string[];
+  upgraded: string[];
+  agentsRefreshStatus: AgentsMdRefreshStatus | null;
+}
+
+let agentsRefreshStatus: AgentsMdRefreshStatus | null = null;
+
+export function getAgentsRefreshStatus(): AgentsMdRefreshStatus | null {
+  return agentsRefreshStatus;
+}
+
+async function refreshAgentsMd(home: string): Promise<AgentsMdRefreshStatus | null> {
+  const source = resolvePackagedResource(AGENTS_DOC_NAME);
+  if (source === null) return "invalid-package";
+  let packaged: Buffer;
+  try {
+    packaged = readFileSync(source);
+  } catch {
+    return "invalid-package";
+  }
+  const body = packaged.toString("utf8");
+  if (!Buffer.from(body, "utf8").equals(packaged) || !body.trim() || body.includes("\0") || /\r(?!\n)/.test(body)
+    || inspectAgentsMarkers(body).kind !== "unmarked") return "invalid-package";
+
+  try {
+    const target = join(home, AGENTS_DOC_NAME);
+    const snapshot = readAgentsMdSnapshot(target);
+    if (snapshot === null) return "blocked";
+    const { text } = snapshot;
+    const block = inspectAgentsMarkers(text);
+    if (block.kind === "invalid") return "invalid-markers";
+    const build = getAveAppVersion();
+    if (block.kind === "managed" && block.build === build) return null;
+
+    const start = block.kind === "managed" ? block.start : Number(text.startsWith("\ufeff"));
+    const end = block.kind === "managed" ? block.end : start;
+    const newline = block.kind === "managed" ? block.newline : "\n";
+    const endNewline = block.kind === "managed" && block.endNewline === "" ? "" : newline;
+    const replacement = formatManagedAgentsBlock(build, body, newline, endNewline);
+    if (inspectAgentsMarkers(replacement).kind !== "managed") return "invalid-package";
+    const next = text.slice(0, start) + replacement + text.slice(end);
+    const result = await writeAgentsMdSnapshot(target, snapshot, next);
+    return result === "written" ? null : result;
+  } catch {
+    return "blocked";
+  }
+}
+
+// Refresh the home instructions before consumers load them. Agent profiles are seed-only.
+export async function seedAveHomeDocs(): Promise<SeededAveHomeDocs> {
+  const result: SeededAveHomeDocs = { seeded: [], upgraded: [], agentsRefreshStatus: null };
   const home = aveHome();
 
   try {
     bindAveHomeFilesSync(home).mkdir(home, { recursive: true, mode: 0o700 });
-  } catch (err) {
-    console.warn("[seed-ave-home-docs] failed to ensure home dir:", err);
+  } catch {
+    agentsRefreshStatus = result.agentsRefreshStatus = "blocked";
     return result;
   }
 
+  agentsRefreshStatus = result.agentsRefreshStatus = await refreshAgentsMd(home);
   batchAveHomeInputWritesSync(() => {
-    seedOne(home, AGENTS_DOC_NAME, result, {
-      upgradePolicy: "marker",
-      replaceableHashesResource: "AGENTS.md.replaceable-sha256",
-    });
     seedDir(home, "agents", result, { upgradePolicy: "seed-only" });
     seedDir(home, "skills", result, { upgradePolicy: "marker" });
     seedDir(home, "prompts", result, { upgradePolicy: "marker" });
@@ -54,7 +99,7 @@ export function seedAveHomeDocs(): { seeded: string[]; upgraded: string[] } {
 export function listAveHomeDocUpgradeMarkers(home = aveHome()): AveHomeDocUpgradeMarker[] {
   const markers: AveHomeDocUpgradeMarker[] = [];
   for (const subdir of UPGRADE_MARKER_DOC_DIRS) {
-    const dir = subdir.length > 0 ? join(home, subdir) : home;
+    const dir = join(home, subdir);
     let entries: string[];
     try {
       entries = readdirSync(dir);
@@ -64,7 +109,7 @@ export function listAveHomeDocUpgradeMarkers(home = aveHome()): AveHomeDocUpgrad
     }
     for (const entry of entries) {
       if (!isUpgradeMarkerName(entry)) continue;
-      const markerPath = subdir.length > 0 ? join(subdir, entry) : entry;
+      const markerPath = join(subdir, entry);
       markers.push({
         markerPath,
         sourcePath: sourcePathForUpgradeMarker(markerPath),
@@ -72,94 +117,6 @@ export function listAveHomeDocUpgradeMarkers(home = aveHome()): AveHomeDocUpgrad
     }
   }
   return markers.sort((a, b) => a.markerPath.localeCompare(b.markerPath));
-}
-
-// Accept marker paths only from the host’s current marker listing; never join arbitrary IPC paths onto home.
-function resolveUpgradeMarker(
-  markerPath: string,
-  home: string,
-): AveHomeDocUpgradeMarker | null {
-  return listAveHomeDocUpgradeMarkers(home)
-    .find((marker) => marker.markerPath === markerPath) ?? null;
-}
-
-// Bytes of a pending upgrade marker, or `null` when it is not one.
-export function readAveHomeDocUpgradeMarker(
-  markerPath: string,
-  home = aveHome(),
-): string | null {
-  const marker = resolveUpgradeMarker(markerPath, home);
-  if (marker === null) return null;
-  const buf = readMarkerIfPresent(join(home, marker.markerPath));
-  return buf === null ? null : buf.toString("utf8");
-}
-
-// Bytes of the live doc a marker offers to replace, or `null` when either is absent. The source path is derived from the validated marker rather than
-// accepted from the caller, so this reaches no file the marker listing does not already name.
-export function readAveHomeDocSource(
-  markerPath: string,
-  home = aveHome(),
-): string | null {
-  const marker = resolveUpgradeMarker(markerPath, home);
-  if (marker === null) return null;
-  const buf = readMarkerIfPresent(join(home, marker.sourcePath));
-  return buf === null ? null : buf.toString("utf8");
-}
-
-// Report whether an upgrade marker was removed so keeping the user’s version differs from an already-settled offer.
-export function discardAveHomeDocUpgradeMarker(
-  markerPath: string,
-  home = aveHome(),
-): boolean {
-  const marker = resolveUpgradeMarker(markerPath, home);
-  if (marker === null) return false;
-  try {
-    const target = join(home, marker.markerPath);
-    bindAveHomeFilesSync(target).unlink(target);
-    return true;
-  } catch (err) {
-    if (isMissingPathError(err)) return false;
-    throw err;
-  }
-}
-
-// Applying one version retires all byte-identical offers so dated siblings cannot re-offer the live document.
-export function retireAppliedAveHomeDocUpgradeMarkers(
-  markerPath: string,
-  appliedBytes: string,
-  home = aveHome(),
-): void {
-  const marker = resolveUpgradeMarker(markerPath, home);
-  if (marker === null) return;
-  const appliedMarker = join(home, marker.markerPath);
-  const applied = Buffer.from(appliedBytes, "utf8");
-  for (const sibling of upgradeMarkerPathsFor(home, marker.sourcePath)) {
-    if (sibling !== appliedMarker) {
-      const bytes = readMarkerIfPresent(sibling);
-      if (bytes === null || !bytes.equals(applied)) continue;
-    }
-    try {
-      bindAveHomeFilesSync(sibling).unlink(sibling);
-    } catch (err) {
-      if (isMissingPathError(err)) continue;
-      console.warn(`[seed-ave-home-docs] failed to retire ${sibling}:`, err);
-    }
-  }
-}
-
-// Do not relabel shipped reference bytes as user customization; recognize exact allowlisted versions and the current packaged copy.
-export function isShippedAgentsMdContent(content: string): boolean {
-  const buf = Buffer.from(content, "utf8");
-  if (readReplaceableHashes("AGENTS.md.replaceable-sha256").has(sha256Hex(buf))) {
-    return true;
-  }
-  const packagedSource = resolvePackagedResource(AGENTS_DOC_NAME);
-  if (packagedSource === null) return false;
-  try {
-    return readFileSync(packagedSource).equals(buf);
-  } catch {
-    return false;
-  }
 }
 
 function isUpgradeMarkerName(name: string): boolean {
@@ -204,25 +161,6 @@ function readMarkerIfPresent(markerPath: string): Buffer | null {
   }
 }
 
-// Prune only dated markers with exact allowlisted shipped bytes; preserve undated offers and documents without an allowlist.
-function pruneSupersededMarkers(
-  markerPaths: string[],
-  undatedMarker: string,
-  replaceableHashes: Set<string>,
-): void {
-  if (replaceableHashes.size === 0) return;
-  for (const markerPath of markerPaths) {
-    if (markerPath === undatedMarker) continue;
-    try {
-      const markerBuf = readRegularFileNoFollow(markerPath);
-      if (markerBuf === null || !replaceableHashes.has(sha256Hex(markerBuf))) continue;
-      bindAveHomeFilesSync(markerPath).unlink(markerPath);
-    } catch (err) {
-      console.warn(`[seed-ave-home-docs] failed to prune ${markerPath}:`, err);
-    }
-  }
-}
-
 function seedOne(
   home: string,
   filename: string,
@@ -246,10 +184,6 @@ function seedOne(
 
   const target = join(home, filename);
   const upgradeTarget = join(home, `${filename}.new`);
-  const replaceableHashes = options.replaceableHashesResource
-    ? readReplaceableHashes(options.replaceableHashesResource)
-    : new Set<string>();
-
   if (!existsSync(target)) {
     try {
       // COPYFILE_EXCL closes the TOCTOU window between existsSync and the write: if another process (concurrent boot from a second app instance, background
@@ -267,7 +201,7 @@ function seedOne(
 
   if (options.upgradePolicy === "seed-only") return;
 
-  // Read the target directly and compare bytes; unsupported or failed predecessor replacement falls back to a non-clobbering .new offer.
+  // Offer only a packaged version that differs from the live file and previously offered versions.
   try {
     // Byte-identical content is an idempotent no-op even when this platform cannot safely perform an in-place path replacement. This read may follow a
     // user-owned symlink, but it never writes through it.
@@ -278,20 +212,6 @@ function seedOne(
       // Non-regular or transiently unavailable targets continue to the fail-closed `.new` path below.
     }
     if (observedBuf?.equals(packagedBuf)) return;
-
-    const currentBuf = replaceableHashes.size > 0
-      ? readRegularFileNoFollow(target)
-      : null;
-    if (currentBuf !== null) {
-      const currentHash = sha256Hex(currentBuf);
-      if (
-        replaceableHashes.has(currentHash) &&
-        replaceKnownPackagedCopy(target, packagedBuf, currentHash)
-      ) {
-        result.upgraded.push(filename);
-        return;
-      }
-    }
 
     // Never overwrite pending offers; compare every sibling so each packaged version is offered only once.
     const markerPaths = upgradeMarkerPathsFor(home, filename);
@@ -308,72 +228,8 @@ function seedOne(
     writeAveHomeInputFileSync(offerTarget, packagedBuf, { mode: 0o600 });
     enforceUserFileMode(offerTarget);
     result.upgraded.push(filename);
-    pruneSupersededMarkers(markerPaths, upgradeTarget, replaceableHashes);
   } catch (err) {
     console.warn(`[seed-ave-home-docs] failed to compare ${filename}:`, err);
-  }
-}
-
-function readReplaceableHashes(resourceName: string): Set<string> {
-  const resource = resolvePackagedResource(resourceName);
-  if (resource === null) return new Set();
-
-  try {
-    const lines = readFileSync(resource, "utf8")
-      .split(/\r?\n/)
-      .map((line) => line.trim().toLowerCase())
-      .filter((line) => /^[a-f0-9]{64}$/.test(line));
-    return new Set(lines);
-  } catch (err) {
-    console.warn("[seed-ave-home-docs] failed to read replaceable hash list:", err);
-    return new Set();
-  }
-}
-
-// Refuse symlinks and non-files before hashing a user-owned target.
-function readRegularFileNoFollow(target: string): Buffer | null {
-  let fd: number | null = null;
-  try {
-    // A pre-open lstat check creates its own path-swap race. Require the descriptor-level primitive instead; platforms without O_NOFOLLOW fail closed into
-    // the non-clobbering `.new` path.
-    fd = openNoFollowReadOnlyFileSync(target) ?? null;
-    if (fd === null) return null;
-    if (!fstatSync(fd).isFile()) return null;
-    return readFileSync(fd);
-  } catch {
-    return null;
-  } finally {
-    if (fd !== null) closeSync(fd);
-  }
-}
-
-// Stage and fsync the successor, then recheck regular-file identity and allowlisted hash immediately before rename.
-// Failed preconditions preserve the original and use the non-clobbering offer path.
-function replaceKnownPackagedCopy(
-  target: string,
-  packagedBuf: Buffer,
-  expectedHash: string,
-): boolean {
-  try {
-    return replaceAveHomeAuthorityFileIf(
-      target,
-      packagedBuf.toString("utf8"),
-      () => {
-        const latest = readRegularFileNoFollow(target);
-        return latest !== null && sha256Hex(latest) === expectedHash;
-      },
-      0o600,
-    );
-  } catch (err) {
-    if ((err as { committed?: boolean }).committed === true) {
-      console.warn(
-        "[seed-ave-home-docs] packaged copy replaced, but parent directory durability sync failed:",
-        err,
-      );
-      return true;
-    }
-    console.warn("[seed-ave-home-docs] failed to replace known packaged copy:", err);
-    return false;
   }
 }
 

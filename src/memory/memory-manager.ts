@@ -7,12 +7,14 @@ import { bindAveHomeFilesSync, openReadOnlyFileSync, replaceAveHomeAuthorityFile
 import { readAveHomeInputSync, writeAveHomeInputFileSync } from "../shared/ave-home-trust.js";
 import { createLogger } from "../lib/logger.js";
 import {
-  AGENTS_CUSTOM_DOC_NAME,
   WindowsAveHomeDaclRefusedError,
   AGENTS_DOC_NAME,
   aveHome,
 } from "../shared/ave-home.js";
 import { t } from "../i18n/index.js";
+import type { AgentsMdReadResult, AgentsMdSaveResult } from "../shared/agents-md-contract.js";
+import { agentsMdEditorDocument, readAgentsMdSnapshot, restoreAgentsMdLineEndings, writeAgentsMdSnapshot } from "../shared/agents-md-store.js";
+import { inspectAgentsMarkers } from "../shared/managed-agents-markers.js";
 import { projectRootEquals, projectRootKey } from "../shared/project-identity.js";
 import { discoverProjectAgentsMd, type ProjectAgentsMd } from "./project-agents-md.js";
 import { estimateTokens } from "../shared/token-estimate.js";
@@ -38,7 +40,7 @@ import {
 
 const log = createLogger("memory");
 
-/** A home document (AGENTS.md, agents.custom.md, user-preferences.md, memories/MEMORY.md) is read as one verified buffer: one
+/** A home document (AGENTS.md, user-preferences.md, memories/MEMORY.md) is read as one verified buffer: one
  * pending review in the home content trust manifest is not injected and reads as absent. Other paths read as before. */
 function readHomeDocIfPresent(path: string): string | null {
   const input = readAveHomeInputSync(path);
@@ -432,7 +434,6 @@ function truncateTextToTokenBudget(value: string, tokenBudget: number): string {
 // Require every prompt-memory reader; absent wiring must fail instead of masquerading as empty memory.
 export interface PromptMemorySource {
   getAgentsMd(): string;
-  getAgentsCustomMd(): string;
   getProjectAgentsMd(projectRoot: string): ProjectAgentsMd;
   getPromptUserPreferences(): string;
   getPromptMemoryIndex(): string;
@@ -452,7 +453,6 @@ export class MemoryManager implements PromptMemorySource {
   private persistentContextFileState = new Map<string, number>();
 
   private agentsMd: string = "";
-  private agentsCustomMd: string = "";
   private memoryIndex: string = "";
   private userPreferences: string = "";
 
@@ -484,7 +484,6 @@ export class MemoryManager implements PromptMemorySource {
 
   load(): void {
     this.agentsMd = this.readFile(AGENTS_DOC_NAME);
-    this.agentsCustomMd = this.readFile(AGENTS_CUSTOM_DOC_NAME);
     this.memoryIndex = this.readMemoryIndex();
     this.userPreferences = this.readFile("user-preferences.md");
   }
@@ -494,7 +493,7 @@ export class MemoryManager implements PromptMemorySource {
     this.snapshotPersistentContextFiles();
     this.watchDirectoryForPersistentContext(
       this.aveDir,
-      new Set([AGENTS_DOC_NAME, AGENTS_CUSTOM_DOC_NAME, "user-preferences.md"]),
+      new Set([AGENTS_DOC_NAME, "user-preferences.md"]),
     );
     this.watchDirectoryForPersistentContext(this.memoryDir, new Set(["MEMORY.md"]));
     this.startPersistentContextPoller();
@@ -521,11 +520,6 @@ export class MemoryManager implements PromptMemorySource {
 
   getAgentsMd(): string {
     return this.agentsMd;
-  }
-
-  // Keep user context separate from packaged context so editors and merge jobs retain distinct sources.
-  getAgentsCustomMd(): string {
-    return this.agentsCustomMd;
   }
 
   private projectAgentsMdCache: { root: string; sig: string; value: ProjectAgentsMd } | null = null;
@@ -1194,44 +1188,46 @@ export class MemoryManager implements PromptMemorySource {
     return outcome;
   }
 
-  async updateAgentsMd(content: string): Promise<void> {
-    const targetPath = join(this.aveDir, AGENTS_DOC_NAME);
-    await withAveHomeAuthorityLock(targetPath, async () => {
-      writeHomeDocSync(targetPath, content);
-    });
-    this.agentsMd = content;
+  getAgentsMdEditorDocument(): AgentsMdReadResult {
+    try {
+      const snapshot = readAgentsMdSnapshot(join(this.aveDir, AGENTS_DOC_NAME));
+      if (snapshot !== null) return { ok: true, document: agentsMdEditorDocument(snapshot) };
+    } catch {
+      // Roles renders the stable error without including filesystem details.
+    }
+    return { ok: false, error: "agents-doc-blocked" };
   }
 
-  async updateAgentsCustomMd(content: string): Promise<void> {
-    const targetPath = join(this.aveDir, AGENTS_CUSTOM_DOC_NAME);
-    await withAveHomeAuthorityLock(targetPath, async () => {
-      writeHomeDocSync(targetPath, content);
-    });
-    this.agentsCustomMd = content;
-  }
+  async updateAgentsMdIfUnchanged(baseline: string, draft: string): Promise<AgentsMdSaveResult> {
+    const target = join(this.aveDir, AGENTS_DOC_NAME);
+    let snapshot: ReturnType<typeof readAgentsMdSnapshot>;
+    try {
+      snapshot = readAgentsMdSnapshot(target);
+    } catch {
+      return { ok: false, error: "agents-doc-blocked" };
+    }
+    if (snapshot === null || agentsMdEditorDocument(snapshot).baseline !== baseline) return { ok: false, error: "agents-doc-changed" };
 
-  // Compare-and-swap prevents a delayed model merge from overwriting a newer manual edit.
-  async updateAgentsMdIfUnchanged(expectedContent: string, nextContent: string): Promise<boolean> {
-    const didWrite = await this.replaceHomeDocIfUnchanged(
-      AGENTS_DOC_NAME,
-      expectedContent,
-      nextContent,
-    );
-    this.agentsMd = didWrite ? nextContent : this.readFile(AGENTS_DOC_NAME);
-    return didWrite;
-  }
+    const next = restoreAgentsMdLineEndings(snapshot.text, draft);
+    if (next === null || Buffer.from(next, "utf8").toString("utf8") !== next) return { ok: false, error: "agents-doc-blocked" };
+    if (inspectAgentsMarkers(next).kind === "invalid") return { ok: false, error: "agents-doc-invalid-markers" };
+    if (snapshot.text === next) return { ok: true, document: agentsMdEditorDocument(snapshot) };
 
-  async updateAgentsCustomMdIfUnchanged(
-    expectedContent: string,
-    nextContent: string,
-  ): Promise<boolean> {
-    const didWrite = await this.replaceHomeDocIfUnchanged(
-      AGENTS_CUSTOM_DOC_NAME,
-      expectedContent,
-      nextContent,
-    );
-    this.agentsCustomMd = didWrite ? nextContent : this.readFile(AGENTS_CUSTOM_DOC_NAME);
-    return didWrite;
+    const outcome = await writeAgentsMdSnapshot(target, snapshot, next);
+    switch (outcome) {
+      case "changed": return { ok: false, error: "agents-doc-changed" };
+      case "read-only": return { ok: false, error: "agents-doc-read-only" };
+      case "blocked": return { ok: false, error: "agents-doc-blocked" };
+      default: {
+        const read = this.getAgentsMdEditorDocument();
+        this.agentsMd = read.ok ? read.document.text : "";
+        return {
+          ok: true,
+          document: read.ok ? read.document : null,
+          ...(outcome === "durability-warning" ? { durabilityWarning: true } : {}),
+        };
+      }
+    }
   }
 
   // Missing docs compare as empty; commit under the shared lock only if the reviewed text remains current.
@@ -1277,7 +1273,6 @@ export class MemoryManager implements PromptMemorySource {
 
   private ensureStructure(): void {
     // Use exclusive creation to eliminate check-then-write races.
-    this.writeDefaultIfAbsent(join(this.aveDir, "AGENTS.md"), t("be_memoryManager.defaultAgentsMd"));
     this.writeDefaultIfAbsent(join(this.aveDir, "user-preferences.md"), t("be_memoryManager.defaultUserPrefs"));
     this.writeDefaultIfAbsent(join(this.memoryDir, "MEMORY.md"), getDefaultMemoryIndex());
   }
@@ -1323,7 +1318,6 @@ export class MemoryManager implements PromptMemorySource {
   private persistentContextFiles(): string[] {
     return [
       join(this.aveDir, AGENTS_DOC_NAME),
-      join(this.aveDir, AGENTS_CUSTOM_DOC_NAME),
       join(this.aveDir, "user-preferences.md"),
       join(this.memoryDir, "MEMORY.md"),
     ];

@@ -4,15 +4,20 @@ import { createBootHostFixture } from "../../../__tests__/support/host-runtime.j
 
 const h = vi.hoisted(() => ({
   warn: vi.fn(),
+  fire: vi.fn(),
+  agentsRefreshStatus: vi.fn<() => string | null>(() => null),
   notificationOptions: vi.fn(),
   readPartitions: vi.fn(async (): Promise<string[] | null> => null),
   wirePersistence: vi.fn(),
   seedPartitions: vi.fn(),
 }));
 
+vi.mock("../../../main/seed-ave-home-docs.js", () => ({ getAgentsRefreshStatus: h.agentsRefreshStatus }));
+
 vi.mock("../../../main/notification-service.js", () => ({
   NotificationService: class {
     constructor(options: unknown) { h.notificationOptions(options); }
+    fire = h.fire;
   },
 }));
 
@@ -51,6 +56,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.clearAllMocks();
   h.readPartitions.mockResolvedValue(null);
+  h.agentsRefreshStatus.mockReturnValue(null);
 });
 
 afterEach(() => {
@@ -106,4 +112,26 @@ it("fails closed on corrupt live partition state and emits a warning", async () 
     "plugin_auth_partition_load_failed",
   );
   expect(h.wirePersistence).not.toHaveBeenCalled();
+});
+
+it.each(["skills", "prompts"])("notifies once when an offer is pending in %s", async (directory) => {
+  const ctx = makeContext();
+  ctx.aveHomeDocUpgradeMarkers = [{
+    markerPath: [directory, "report.md.new"].join("/"),
+    sourcePath: [directory, "report.md"].join("/"),
+  }];
+
+  await setupNotifications(ctx);
+  expect(h.fire).toHaveBeenCalledExactlyOnceWith({
+    kind: "system",
+    title: "be_boot.upgradeNotificationTitle",
+    body: "be_boot.upgradeNotificationBody",
+  });
+});
+
+it("records a localized marker refusal once at boot without sending a notification", async () => {
+  h.agentsRefreshStatus.mockReturnValue("invalid-markers");
+  await setupNotifications(makeContext());
+  expect(h.warn).toHaveBeenCalledExactlyOnceWith("rolesTab.agentsInvalidMarkers");
+  expect(h.fire).not.toHaveBeenCalled();
 });

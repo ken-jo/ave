@@ -16,6 +16,7 @@ import { afterEach, beforeEach, describe, expect, it, vi, type TestContext } fro
 import {
   PRIVATE_DIR_MODE,
   PRIVATE_FILE_MODE,
+  createUtf8FileAtomicSyncIf,
   isCommittedAtomicWriteError,
   isMissingPathError,
   replaceStagedFile,
@@ -220,7 +221,24 @@ describe("replaceStagedFile", () => {
   });
 });
 
+it("refuses atomic creation if an entry appears at publication", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ave-create-exclusive-"));
+  const target = join(dir, "instructions.md");
+  try {
+    const created = createUtf8FileAtomicSyncIf(target, "Candidate", () => {
+      writeFileSync(target, "Concurrent write", { flag: "wx" });
+      return true;
+    });
+    expect(created).toBe(false);
+    expect(readFileSync(target, "utf8")).toBe("Concurrent write");
+    expect(readdirSync(dir)).toEqual(["instructions.md"]);
+  } finally {
+    await cleanupTmpDir(dir);
+  }
+});
+
 describe("writeUtf8FileAtomicSync", () => {
+
   it("creates a missing parent namespace before the atomic write", () => {
     const target = join(dir, "nested", "settings.json");
 

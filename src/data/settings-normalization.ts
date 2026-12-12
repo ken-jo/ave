@@ -112,7 +112,6 @@ import type {
   ChatSettings,
   DiagnosticsSettings,
   FeatureFlags,
-  HomeDocsSettings,
   LLMSettings,
   LLMSettingsPatch,
   MarketplaceSettings,
@@ -1108,14 +1107,6 @@ export function normalizeTelemetry(input: unknown): TelemetrySettings {
 }
 
 export const TELEMETRY_TEXT_KEYS = ["endpoint", "crashReportEndpoint"] as const;
-
-/** Require real booleans; truthy strings must not enable document moves on update. */
-export function normalizeHomeDocs(input: unknown): HomeDocsSettings {
-  const result: HomeDocsSettings = { ...DEFAULT_SETTINGS.homeDocs };
-  if (!isRecord(input)) return result;
-  acceptField(result, "keepLatest", input.keepLatest, isBooleanValue, "homeDocs", STORED_FIELD);
-  return result;
-}
 
 /** Clearing an endpoint deletes its key; warnings name the field without exposing address contents. */
 export function acceptTelemetryText(

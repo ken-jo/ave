@@ -2124,7 +2124,7 @@ describe("SubAgentRunner — sourceTools allowlist", () => {
 });
 
 describe("SubAgentRunner — the child's agent context", () => {
-  it("composes the sub-agent store's agents.custom.md after its AGENTS.md", async () => {
+  it("uses the child's home instruction file and static safety guidance", async () => {
     const toolRegistry = new ToolRegistry();
     const provider = new ScriptedProvider([[
       { type: "text_delta", text: "done" },
@@ -2135,7 +2135,6 @@ describe("SubAgentRunner — the child's agent context", () => {
       systemPromptBuilder: createSystemPromptBuilder({
         memoryManager: makePromptMemorySource({
           getAgentsMd: () => "PARENT packaged reference",
-          getAgentsCustomMd: () => "PARENT own rules",
         }),
         toolRegistry,
         pluginRuntime: pluginCardRuntimeFixture(process.cwd()),
@@ -2145,8 +2144,7 @@ describe("SubAgentRunner — the child's agent context", () => {
       parentDeps,
       toolRegistry,
       subAgentMemoryManager: fakeSubAgentMemoryManager({
-        getAgentsMd: () => "CHILD packaged reference",
-        getAgentsCustomMd: () => "CHILD own rules",
+        getAgentsMd: () => "<!-- AVE:BEGIN MANAGED build=1.2.3 -->\nCHILD packaged reference\n<!-- AVE:END MANAGED -->\nCHILD own rules",
       }),
     });
     const { hasProviderSpy, refreshProviderSpy } = patchLoopProvider(provider);
@@ -2155,8 +2153,9 @@ describe("SubAgentRunner — the child's agent context", () => {
       await runner.spawn({ toolScope: PARENT_ALL_TOOL_SCOPE, title: "child", instructions: "summarize", maxRounds: 1 });
 
       const childPrompt = provider.observedSystemPrompts[0] ?? "";
-      expect(childPrompt).toContain("<ave-agents-custom-context>");
       expect(childPrompt).toContain("CHILD packaged reference");
+      expect(childPrompt).not.toContain("AVE:BEGIN MANAGED");
+      expect(childPrompt).toContain("~/.ave/secrets/");
       // Put the user-owned prompt half last so it wins conflicts.
       expect(childPrompt.indexOf("CHILD packaged reference"))
         .toBeLessThan(childPrompt.indexOf("CHILD own rules"));

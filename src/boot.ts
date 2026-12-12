@@ -263,14 +263,10 @@ export async function bootstrap(
 
   recordBootPhase("scratch-directory");
 
-  // Seed user-facing docs into `~/.ave/` before any other component reads
-  // home state. AGENTS.md is the LLM-facing system reference; on first boot
-  // it is copied from packaged resources, and on subsequent upgrades a
-  // `.new` sibling is dropped next to the user's edited copy for diff/merge.
-  // Non-fatal — failures log and continue.
+  // Refresh home documents after trust evaluation and before any consumer loads them.
   let aveHomeDocUpgradeMarkers: AveHomeDocUpgradeMarker[] = [];
   try {
-    const seeded = seedAveHomeDocs();
+    const seeded = await seedAveHomeDocs();
     if (seeded.seeded.length > 0) {
       log.info(`boot: seeded ave-home docs: ${seeded.seeded.join(", ")}`);
     }

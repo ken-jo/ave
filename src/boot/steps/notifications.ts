@@ -1,3 +1,5 @@
+import { getAgentsRefreshStatus } from "../../main/seed-ave-home-docs.js";
+import { AGENTS_MD_REFRESH_MESSAGES } from "../../shared/agents-md-contract.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
 /** Seed authentication partitions before plugin uninstall can run. */
 import { NotificationService } from "../../main/notification-service.js";
@@ -30,6 +32,8 @@ export async function setupNotifications(ctx: BootContext): Promise<void> {
     }),
     isOsNotificationsEnabled: () => ctx.settingsService.get("alerts").osNotificationsEnabled,
   });
+  const agentsRefreshStatus = getAgentsRefreshStatus();
+  if (agentsRefreshStatus !== null) log.warn(t(AGENTS_MD_REFRESH_MESSAGES[agentsRefreshStatus]));
   if (aveHomeDocUpgradeMarkers.length > 0) {
     const markerSummary =
       aveHomeDocUpgradeMarkers.length === 1

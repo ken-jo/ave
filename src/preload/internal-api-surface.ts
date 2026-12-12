@@ -431,29 +431,14 @@ export function buildInternalApiSurface() {
     invokeWithOptionalMemoryOptions(CHANNELS.memory.sessionsList, opts),
   memorySearchSessions: async (query: string, opts?: MemoryProjectOptions) =>
     invokeMemorySearch(CHANNELS.memory.sessionsSearch, query, opts),
-  memoryGetAgentsMd: async () => ipcRenderer.invoke(CHANNELS.memory.agentsMdGet) as Promise<string>,
-  memoryUpdateAgentsMd: async (content: string) => ipcRenderer.invoke(CHANNELS.memory.agentsMdUpdate, content),
+  memoryGetAgentsMd: async () => ipcRenderer.invoke(CHANNELS.memory.agentsMdGet),
+  memoryUpdateAgentsMd: async (baseline: string, content: string) => ipcRenderer.invoke(CHANNELS.memory.agentsMdUpdate, baseline, content),
   memoryGetUserPrefs: async () => ipcRenderer.invoke(CHANNELS.memory.userPrefsGet) as Promise<string>,
   memoryUpdateUserPrefs: async (content: string) => ipcRenderer.invoke(CHANNELS.memory.userPrefsUpdate, content),
   memoryRefreshUserPrefs: async () => ipcRenderer.invoke(CHANNELS.memory.userPrefsRefresh),
   memoryRefreshLongTerm: async () => ipcRenderer.invoke(CHANNELS.memory.longTermRefresh),
 
   homeDocsStatus: async () => ipcRenderer.invoke(CHANNELS.homeDocs.upgradeMarkersList),
-  homeDocsReadMarker: async (markerPath: string) =>
-    ipcRenderer.invoke(CHANNELS.homeDocs.markerRead, markerPath),
-  homeDocsApplyPackaged: async (markerPath: string) =>
-    ipcRenderer.invoke(CHANNELS.homeDocs.packagedApply, markerPath),
-  homeDocsKeepMine: async (markerPath: string) =>
-    ipcRenderer.invoke(CHANNELS.homeDocs.markerKeepMine, markerPath),
-  homeDocsGetCustom: async () =>
-    ipcRenderer.invoke(CHANNELS.homeDocs.customGet) as Promise<string>,
-  homeDocsUpdateCustom: async (content: string) =>
-    ipcRenderer.invoke(CHANNELS.homeDocs.customUpdate, content),
-  homeDocsMerge: async (markerPath?: string) =>
-    ipcRenderer.invoke(CHANNELS.homeDocs.mergeRun, markerPath),
-  homeDocsApplyMerged: async (expectedContent: string) =>
-    ipcRenderer.invoke(CHANNELS.homeDocs.mergeApply, expectedContent),
-  homeDocsDiscardMerged: async () => ipcRenderer.invoke(CHANNELS.homeDocs.mergeDiscard),
 
   listPersonaPromptSummaries: async () => ipcRenderer.invoke(CHANNELS.prompts.listSummaries),
   listPersonaPrompts: async () => ipcRenderer.invoke(CHANNELS.prompts.list),
