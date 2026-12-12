@@ -1,5 +1,5 @@
 import { ConversationShellRouteChangedError } from "../permissions/host-shell-execution-plan-issuance.js";
-import { POWERSHELL_PROVIDER_VARIABLE_REASON } from "../permissions/rules/powershell-exfiltration.js";
+import { POWERSHELL_PROVIDER_VARIABLE_REASON, powerShellProviderVariable } from "../permissions/rules/powershell-exfiltration.js";
 import { redactTerminalOutput, redactTerminalText } from "../observation/terminal-adapter.js";
 import { TERMINAL_OBSERVATION_LIMITS } from "../shared/agent-observation.js";
 import type { CommandNotRunReason, CommandRoute } from "../shared/agent-observation.js";
@@ -4415,6 +4415,10 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
           : captureShellWorkingDirectoryIdentity(resolvedCwd)
       : undefined;
     const markMxcTiming = parsesInMxc ? startMxcPowerShellTiming() : undefined;
+    // The admission scan needs no parser, so its refusal does not wait on the parser or its installation.
+    if (powerShellProviderVariable(input.command) !== undefined) {
+      return { output: `PowerShell command blocked: ${POWERSHELL_PROVIDER_VARIABLE_REASON}`, isError: true };
+    }
     let commandAst: PowerShellAstSummary;
     try {
       if (parsesInMxc && mxcCwdIdentity == null) return mxcSpawnFailure("working directory admission is unavailable");
