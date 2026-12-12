@@ -40,7 +40,7 @@ import {
   batchAveHomeInputWritesSync,
   aveHomeTreeDigest,
   classifyWindowsHomeEvidence,
-  claimAgentsMdPendingNotice,
+  deliverAgentsMdPendingNotice,
   initialAveHomeTrustManifest,
   readAveHomeTreeDigestSync,
   removeNoFollow,
@@ -200,11 +200,13 @@ describe("home content trust manifest", () => {
 
     expect(boot(dir).pending).toBe(true);
     expect(await seedAveHomeDocs()).toMatchObject({ agentsRefreshStatus: "pending-review" });
-    expect(claimAgentsMdPendingNotice()).toBe(true);
-    expect(claimAgentsMdPendingNotice()).toBe(false);
+    const deliver = vi.fn(() => true);
+    expect(deliverAgentsMdPendingNotice(deliver)).toBe(true);
+    expect(deliverAgentsMdPendingNotice(deliver)).toBe(false);
     expect(boot(dir).pending).toBe(true);
     expect(await seedAveHomeDocs()).toMatchObject({ agentsRefreshStatus: "pending-review" });
-    expect(claimAgentsMdPendingNotice()).toBe(false);
+    expect(deliverAgentsMdPendingNotice(deliver)).toBe(false);
+    expect(deliver).toHaveBeenCalledOnce();
     expect(readFileSync(path, "utf8")).toBe("External instructions");
   });
 
@@ -214,14 +216,14 @@ describe("home content trust manifest", () => {
     const path = put(dir, "AGENTS.md", "Instructions to leave pending");
     expect(boot(dir).pending).toBe(true);
     await seedAveHomeDocs();
-    expect(claimAgentsMdPendingNotice()).toBe(true);
+    expect(deliverAgentsMdPendingNotice(() => true)).toBe(true);
     expect(getAveHomeTrustReview()?.rows).toEqual([expect.objectContaining({ key: "AGENTS.md" })]);
 
     // Leaving the review without approval does not submit a home trust action.
     expect(boot(dir).pending).toBe(true);
     await seedAveHomeDocs();
 
-    expect(claimAgentsMdPendingNotice()).toBe(false);
+    expect(deliverAgentsMdPendingNotice(() => true)).toBe(false);
     expect(readFileSync(path, "utf8")).toBe("Instructions to leave pending");
     expect(manifest(dir).entries[manifestKey("AGENTS.md")]).toBeUndefined();
   });

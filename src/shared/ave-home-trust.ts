@@ -846,11 +846,12 @@ export function isAveHomeTrustPendingAtBoot(): boolean {
   return active?.pendingAtBoot === true;
 }
 
-export function claimAgentsMdPendingNotice(): boolean {
+export function deliverAgentsMdPendingNotice(deliver: () => boolean): boolean {
   const trust = active;
   if (!trust || trust.unavailable || trust.manifest.agentsMdPendingNotice || !isAveHomeConfigurationOwner()) return false;
   try {
     if (!isPendingAgentsMdEdit(readAveHomeInputSync(join(trust.home, AGENTS_DOC_NAME), { requireRegularFile: true }))) return false;
+    if (!deliver()) return false;
     trust.manifest.agentsMdPendingNotice = true;
     persist(trust);
     return true;

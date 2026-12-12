@@ -2,7 +2,7 @@ import { t } from "../../i18n/index.js";
 import { basename } from "node:path";
 import { createLogger } from "../../lib/logger.js";
 import { acknowledgeHomeBoundaryRepair, AVE_HOME_RUNTIME_DIRECTORY, type AveHomePrivacy } from "../../shared/ave-home.js";
-import { claimAgentsMdPendingNotice, hasOtherPendingHomeInputs, type AveHomeTrustVerdict } from "../../shared/ave-home-trust.js";
+import { deliverAgentsMdPendingNotice, hasOtherPendingHomeInputs, type AveHomeTrustVerdict } from "../../shared/ave-home-trust.js";
 import { AGENTS_MD_REFRESH_MESSAGES } from "../../shared/agents-md-contract.js";
 import { getAgentsRefreshStatus } from "../../main/seed-ave-home-docs.js";
 import type { BootContext } from "../context.js";
@@ -69,13 +69,12 @@ export function notifyHomeTrustPending(
 ): void {
   if (!verdict.pending) return;
   if (verdict.unavailable === undefined && getAgentsRefreshStatus() === "pending-review") {
-    if (claimAgentsMdPendingNotice()) {
+    deliverAgentsMdPendingNotice(() => {
       const body = t(AGENTS_MD_REFRESH_MESSAGES["pending-review"]);
       log.warn(body);
-      if (ctx.host.desktop) {
-        ctx.notificationService.deliver({ kind: "system", title: "AGENTS.md", body, bypassFocusGate: true });
-      }
-    }
+      return ctx.host.desktop !== undefined
+        && ctx.notificationService.deliver({ kind: "system", title: "AGENTS.md", body, bypassFocusGate: true }).accepted;
+    });
     if (!hasOtherPendingHomeInputs()) return;
   }
   const body = verdict.unavailable === "recovery" ? t("homePrivacy.configurationRecovery")
