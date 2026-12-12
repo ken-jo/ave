@@ -5741,6 +5741,8 @@ export const en = {
   "shellExecution.shellNotContainedOneTime": "The OS sandbox cannot contain shell commands on this computer. If you approve this command, it will run once without the sandbox.",
   "shellExecution.sandboxInstallHint": "To restore the OS sandbox, install {packages} on this computer and restart Ave.",
   "shellExecution.location": "Execution location: current host ({platform}).",
+  "shellExecution.locationIsolated": "Execution location: an isolated environment on this computer.",
+  "shellExecution.locationThisComputer": "Execution location: this computer.",
   "shellExecution.temporaryHome": "Shell HOME and configuration: temporary for each command; the user's login profile is not loaded.",
   "shellExecution.hostHome": "Shell HOME: host home with a filtered, non-login environment.",
   "shellExecution.isolatedAuthentication": "Host CLI login state is not inherited. Signing in through a separate terminal does not authenticate this isolated shell.",

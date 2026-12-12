@@ -5743,6 +5743,8 @@ export const ko: Record<MessageCatalogKey, string> = {
   "shellExecution.shellNotContainedOneTime": "이 컴퓨터에서는 OS 샌드박스가 셸 명령을 격리할 수 없습니다. 승인하면 이 명령은 샌드박스 없이 한 번 실행됩니다.",
   "shellExecution.sandboxInstallHint": "OS 샌드박스를 다시 사용하려면 이 컴퓨터에 다음을 설치한 뒤 Ave를 다시 시작하세요: {packages}",
   "shellExecution.location": "실행 위치: 현재 호스트({platform}).",
+  "shellExecution.locationIsolated": "실행 위치: 이 컴퓨터의 격리된 환경.",
+  "shellExecution.locationThisComputer": "실행 위치: 이 컴퓨터.",
   "shellExecution.temporaryHome": "셸 HOME과 설정: 명령마다 임시 공간을 사용하며 사용자 로그인 프로필은 읽지 않습니다.",
   "shellExecution.hostHome": "셸 HOME: 호스트 홈을 사용하며 환경변수를 선별하고 로그인 프로필은 읽지 않습니다.",
   "shellExecution.isolatedAuthentication": "호스트 CLI 로그인 상태는 전달되지 않습니다. 별도 터미널에서 로그인해도 이 격리된 셸에 인증이 전달되지 않습니다.",
