@@ -6903,6 +6903,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "toolApprovalDialog.reasonAutomationPaused": "자동 승인이 일시 중지되어 직접 승인이 필요합니다.",
   "toolApprovalDialog.reasonReviewRequired": "이 요청은 실행 전에 자동 검토가 필요합니다.",
   "toolApprovalDialog.reasonReviewerHumanRequired": "자동 검토가 직접 판단을 요청했습니다.",
+  "toolApprovalDialog.reasonDestinationRuleAsk": "저장된 사이트 규칙에 따라 브라우저가 이곳으로 이동하기 전에 확인합니다.",
   "toolApprovalDialog.reasonRuleAnalysisAsk": "저장된 규칙과 이 명령을 끝까지 대조하지 못해 확인을 요청합니다.",
   "toolApprovalDialog.reasonSandboxUnavailable": "OS 격리를 사용할 수 없어, 승인해야 격리 없이 실행됩니다.",
   "toolApprovalDialog.reasonRuleAsk": "저장된 규칙({rule})에 따라 실행 전에 확인합니다.",

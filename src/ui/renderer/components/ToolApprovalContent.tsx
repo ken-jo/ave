@@ -140,6 +140,7 @@ function approvalAskReason(
     case "review-required": return translate("toolApprovalDialog.reasonReviewRequired");
     case "reviewer-human-required": return translate("toolApprovalDialog.reasonReviewerHumanRequired");
     case "rule-analysis-ask": return translate("toolApprovalDialog.reasonRuleAnalysisAsk");
+    case "destination-rule-ask": return translate("toolApprovalDialog.reasonDestinationRuleAsk");
     case "sandbox-unavailable": return translate("toolApprovalDialog.reasonSandboxUnavailable");
     // The host reason of these two is the matched rule and the deleted path, not a sentence.
     case "rule-ask": return translate("toolApprovalDialog.reasonRuleAsk", { rule: revealHiddenCharacters(request.reason, { lineBreaks: true }) });

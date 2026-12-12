@@ -184,7 +184,8 @@ function pipelineCardReasonCodes(): string[] {
 }
 
 describe("coded ask reasons on a Korean card", () => {
-  const codes = pipelineCardReasonCodes();
+  // A browser navigation asks through its own consent with the destination-rule code.
+  const codes = [...pipelineCardReasonCodes(), "destination-rule-ask"];
   const hostReason = "Host reason sentence in English.";
 
   it("finds the pipeline's card codes", () => {

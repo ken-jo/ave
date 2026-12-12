@@ -138,7 +138,7 @@ export interface ApprovalRequestTarget {
 const APPROVAL_REASON_CODES = ["protected-path", "project-escape", "secret-read", "file-write", "shell-analysis-limit", "other-principal"] as const;
 // Asks the ordinary card words in the user's language on any target; their host reason is an English audit literal.
 const WORDED_ASK_REASON_CODES = ["shell-approval", "network-approval", "external-tool", "exfiltration-guardrail", "manual-rerun", "automation-paused",
-  "review-required", "reviewer-human-required", "rule-analysis-ask", "rule-ask", "sandbox-unavailable", "critical-delete"] as const;
+  "review-required", "reviewer-human-required", "rule-analysis-ask", "rule-ask", "sandbox-unavailable", "critical-delete", "destination-rule-ask"] as const;
 
 // File reasons use a target. The analysis-limit reason applies to the entire shell command.
 export function approvalReasonFields(

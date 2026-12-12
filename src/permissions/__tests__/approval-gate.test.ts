@@ -161,7 +161,7 @@ describe("ApprovalGate", () => {
     ...[...(/PERMISSION_FLOOR_CODES = \[([^\]]*)\]/u.exec(pipelineSource)?.[1] ?? "").matchAll(/"([a-z-]+)"/gu)].map((match) => match[1] ?? ""),
     ...[...pipelineSource.matchAll(/(?:askHuman|applyMode)\(request, "([a-z-]+)"/gu)].map((match) => match[1] ?? ""),
     ...[...pipelineSource.matchAll(/outcome: "ask", reasonCode: "([a-z-]+)"/gu)].map((match) => match[1] ?? ""),
-  ])].filter((code) => !code.startsWith("user-owned-surface-"));
+  ])].filter((code) => !code.startsWith("user-owned-surface-")).concat("destination-rule-ask");
   it.each(pipelineCardCodes.filter((code) => !["protected-path", "project-escape", "secret-read", "file-write"].includes(code)))(
     "sends the %s reason code to the renderer on a shell card", (reasonCode) => {
       expect(approvalReasonFields({ reasonCode }, { fileTarget: false })).toEqual({ reasonCode });
