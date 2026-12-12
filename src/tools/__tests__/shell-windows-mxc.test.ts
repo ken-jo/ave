@@ -623,8 +623,8 @@ describe("builtin shell — Windows MXC containers", () => {
     const slow = (output: string) => {
       const child = hangingChild();
       setTimeout(() => {
-        (child["stdout"] as PassThrough).end(output);
-        (child["stderr"] as PassThrough).end();
+        (child.stdout as PassThrough).end(output);
+        (child.stderr as PassThrough).end();
         Object.assign(child, { exitCode: 0 });
         child.emit("exit", 0, null);
         child.emit("close", 0, null);
