@@ -1,8 +1,9 @@
+import { closeSync, constants, fstatSync, readSync } from "node:fs";
 import { win32 } from "node:path";
 import { t } from "../i18n/index.js";
 import { queryWindowsServicingValue } from "../main/windows-path-kind-launcher.js";
-import { admitLocalRoute } from "../shared/local-path-io.js";
-import { pinWindowsPaths, windowsObjectKey, windowsPathKey } from "../shared/windows-path-facts.js";
+import { admitLocalRoute, localFs } from "../shared/local-path-io.js";
+import { pinWindowsPaths, type WindowsPathFacts, windowsObjectKey, windowsPathKey } from "../shared/windows-path-facts.js";
 import { isWindowsPathAtOrUnder } from "../shared/windows-path-containment.js";
 import { isPlainWindowsPathComponent } from "../shared/windows-path-spelling.js";
 
@@ -18,6 +19,13 @@ export interface MxcGitMarker {
   readonly parent: string;
   readonly parentIdentity: string;
   readonly vacant: boolean;
+}
+
+export interface MxcStrayGitMarker {
+  readonly path: string;
+  readonly identity: string;
+  readonly changeTime: string;
+  assertCurrent(): void;
 }
 
 export function gitDiscoveryParentRefused(path: string): Error {
@@ -55,40 +63,116 @@ function isLocalPhysicalSpelling(path: string): boolean {
     && (path === root || path.slice(root.length).split("\\").every(isPlainWindowsPathComponent));
 }
 
-export function measureMxcGitMarkers({ project, cwd }: MxcGitDiscoveryScope): MxcGitMarker[] {
+export function measureMxcGitMarkers({ project, cwd }: MxcGitDiscoveryScope) {
+  const markers: MxcGitMarker[] = [];
+  const strays: MxcStrayGitMarker[] = [];
   for (const directory of [project, cwd]) {
     if (!isLocalPhysicalSpelling(directory)) throw gitDiscoveryParentRefused(directory);
   }
-  if (!isWindowsPathAtOrUnder(cwd, project)) return [];
+  if (!isWindowsPathAtOrUnder(cwd, project)) return { markers, strays };
   const localParents = windowsPathKey(cwd) === windowsPathKey(project) ? [cwd] : [cwd, project];
-  const local = measureMarkers(localParents);
-  if (local.some(marker => !marker.vacant)) return [];
+  measureMarkers(localParents, markers, strays);
+  if (markers.some(marker => !marker.vacant)) return { markers: [], strays };
   const ancestors: string[] = [];
   for (let current = cwd; win32.dirname(current) !== current;) {
     current = win32.dirname(current);
     if (windowsPathKey(current) !== windowsPathKey(project)) ancestors.push(current);
   }
-  return [...local, ...measureMarkers(ancestors)];
+  measureMarkers(ancestors, markers, strays);
+  return { markers, strays };
 }
 
-function measureMarkers(parents: readonly string[]): MxcGitMarker[] {
-  if (parents.length === 0) return [];
+function ordinaryRoute(path: string) {
+  const route = admitLocalRoute(path, { projectMissing: true });
+  if (route.followedLink || route.physical === undefined || windowsPathKey(route.physical) !== windowsPathKey(path)) {
+    throw gitDiscoveryParentRefused(path);
+  }
+  return route.verdict;
+}
+
+function pinMarkerPaths(paths: readonly string[]): readonly WindowsPathFacts[] {
+  try { return pinWindowsPaths(paths, { batch: true }); }
+  catch { throw gitDiscoveryParentRefused(paths.join(", ")); }
+}
+
+function markerFactsKey(facts: readonly WindowsPathFacts[]): string {
+  return JSON.stringify(facts.map(fact => [...fact.ancestors, fact].map(part => [
+    part.exists, part.canonical, part.volumeSerial, part.fileId,
+    part === fact || part === fact.ancestors.at(-1) ? part.changeTime : null, part.directory, part.reparseTag,
+  ])));
+}
+
+function hasGitHead(path: string, fact: WindowsPathFacts): boolean {
+  if (!fact.exists || fact.directory) return false;
+  const descriptor = localFs.open(ordinaryRoute(path), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  try {
+    const stat = fstatSync(descriptor, { bigint: true });
+    if (!stat.isFile() || fact.volumeSerialNumber === null || fact.fileIndex === null
+      || stat.dev !== BigInt(fact.volumeSerialNumber) || stat.ino !== BigInt(fact.fileIndex)) {
+      throw gitDiscoveryParentRefused(path);
+    }
+    // Discovery only examines the initial bytes of HEAD, including for detached object IDs.
+    const buffer = Buffer.alloc(255);
+    let length = 0;
+    while (length < buffer.length) {
+      const count = readSync(descriptor, buffer, length, buffer.length - length, null);
+      if (count === 0) break;
+      length += count;
+    }
+    return /^(?:ref:[\t\n\v\f\r ]*refs\/|[0-9a-fA-F]{40})/u.test(buffer.toString("latin1", 0, length));
+  } finally {
+    closeSync(descriptor);
+  }
+}
+
+function measureStray(path: string, marker: WindowsPathFacts): MxcStrayGitMarker | undefined {
+  if (!marker.exists || !marker.directory) return undefined;
+  const headPath = win32.join(path, "HEAD");
+  const objectsPath = win32.join(path, "objects");
+  const refsPath = win32.join(path, "refs");
+  const children = [win32.join(path, "commondir"), win32.join(path, "gitdir"), headPath, objectsPath, refsPath];
+  try {
+    const facts = pinMarkerPaths(children);
+    const [common, gitdir, head, objects, refs] = facts;
+    if (facts.length !== children.length || common === undefined || gitdir === undefined || head === undefined
+      || objects === undefined || refs === undefined || marker.changeTime === null) throw gitDiscoveryParentRefused(path);
+    const identity = windowsObjectKey(marker);
+    for (const [index, fact] of facts.entries()) {
+      const child = children[index];
+      const parent = fact.ancestors.at(-1);
+      if (child === undefined || fact.exists === null || parent?.exists !== true || windowsObjectKey(parent) !== identity
+        || parent.changeTime !== marker.changeTime || fact.ancestors.some(part => part.reparseTag !== 0)
+        || (fact.exists && (fact.canonical === null || windowsPathKey(fact.canonical) !== windowsPathKey(child)))) {
+        throw gitDiscoveryParentRefused(path);
+      }
+    }
+    // Indirection stays on the existing-marker path. Never follow it to prove absence.
+    if (common.exists || gitdir.exists || facts.some(fact => fact.reparseTag !== 0)) return undefined;
+    for (const [child, fact] of [[objectsPath, objects], [refsPath, refs]] as const) {
+      if (fact.exists && fact.directory) localFs.requireSearchAccess(ordinaryRoute(child));
+    }
+    const valid = hasGitHead(headPath, head) && objects.directory && refs.directory;
+    const key = markerFactsKey(facts);
+    const assertCurrent = (): void => {
+      if (markerFactsKey(pinMarkerPaths(children)) !== key) throw gitDiscoveryParentRefused(path);
+    };
+    assertCurrent();
+    return valid ? undefined : { path, identity, changeTime: marker.changeTime, assertCurrent };
+  } catch {
+    throw gitDiscoveryParentRefused(path);
+  }
+}
+
+function measureMarkers(parents: readonly string[], markers: MxcGitMarker[], strays: MxcStrayGitMarker[]): void {
+  if (parents.length === 0) return;
   const paths = parents.map(parent => win32.join(parent, ".git"));
   for (const path of paths) {
     // Prove locality before native pinning, including for an absent marker.
-    let physical: string | undefined;
-    try {
-      const route = admitLocalRoute(path, { projectMissing: true });
-      if (!route.followedLink) physical = route.physical;
-    } catch {
-      throw gitDiscoveryParentRefused(path);
-    }
-    if (physical === undefined || windowsPathKey(physical) !== windowsPathKey(path)) throw gitDiscoveryParentRefused(path);
+    try { ordinaryRoute(path); }
+    catch { throw gitDiscoveryParentRefused(path); }
   }
-  let facts: ReturnType<typeof pinWindowsPaths>;
-  try { facts = pinWindowsPaths(paths, { batch: true }); }
-  catch { throw gitDiscoveryParentRefused(paths.join(", ")); }
-  return parents.map((parent, index) => {
+  const facts = pinMarkerPaths(paths);
+  parents.forEach((parent, index) => {
     const path = win32.join(parent, ".git");
     const fact = facts[index];
     const anchor = fact?.ancestors.at(-1);
@@ -100,6 +184,8 @@ function measureMarkers(parents: readonly string[]): MxcGitMarker[] {
       || (fact.exists && (fact.canonical === null || windowsPathKey(fact.canonical) !== windowsPathKey(path)))) {
       throw gitDiscoveryParentRefused(path);
     }
-    return { path, parent, parentIdentity: windowsObjectKey(anchor), vacant: !fact.exists };
+    const stray = measureStray(path, fact);
+    if (stray === undefined) markers.push({ path, parent, parentIdentity: windowsObjectKey(anchor), vacant: !fact.exists });
+    else strays.push(stray);
   });
 }

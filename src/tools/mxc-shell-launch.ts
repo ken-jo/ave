@@ -1,7 +1,7 @@
 // Prepare invocation-scoped container launch resources. The invocation's lifecycle closes the proxy only after the launcher and its job
 // have exited, so a surviving process can never reach a port reused by another invocation.
 import { sealTargetObservation } from "../permissions/target-seal.js";
-import { gitDiscoveryParentRefused } from "../permissions/mxc-git-discovery.js";
+import { gitDiscoveryParentRefused, type MxcStrayGitMarker } from "../permissions/mxc-git-discovery.js";
 import { stripExtendedPathPrefix } from "../permissions/sandbox-path-spelling.js";
 import { resolvePathForPolicy } from "../permissions/sensitive-paths.js";
 import { captureShellWorkingDirectoryIdentity } from "../permissions/shell-working-directory-identity.js";
@@ -244,7 +244,9 @@ export function observeMxcShellFilesystem(input: MxcShellFilesystemInput, assert
   };
   const gitDiscovery = input.rowScope === undefined ? input.gitDiscovery : undefined;
   let initialGitPaths: readonly MxcRankedPath[] | undefined;
+  let initialStrays: readonly MxcStrayGitMarker[] | undefined;
   const assertGitPathsCurrent = (): void => {
+    for (const stray of initialStrays ?? []) stray.assertCurrent();
     if (initialGitPaths !== undefined && initialGitPaths.length > 0) {
       const paths = initialGitPaths.map(proof => proof.path);
       let current: readonly WindowsPathFacts[];
@@ -291,7 +293,11 @@ export function observeMxcShellFilesystem(input: MxcShellFilesystemInput, assert
     let rankedPaths: readonly MxcRankedPath[] = [];
     const scan = input.protectedReadScan;
     const grants = rankMxcFilesystem(shellPolicyModel({ ...scopedFilesystem, allowWrite, allowRead, denyRead, protectedFloor, userDenyRead }),
-      paths => { rankedPaths = paths; },
+      (paths, strays) => {
+        for (const stray of strays) stray.assertCurrent();
+        initialStrays ??= strays;
+        rankedPaths = paths;
+      },
       gitDiscovery === undefined ? undefined : { ...gitDiscovery, cwd: input.cwd, independentWriteDenies: independentWriteDenies ?? [] },
       scan === undefined ? undefined : {
         ...scan,
