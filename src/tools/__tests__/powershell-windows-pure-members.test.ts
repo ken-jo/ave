@@ -20,6 +20,9 @@ import { _powerShellCommandNamesForTest, POWERSHELL_PROVIDER_VARIABLE_REASON, po
 const powerShell = join(process.env.SystemRoot ?? String.raw`C:\Windows`, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
 const utf8Console = "[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false); [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false);\n";
 
+// Leave time for launch cleanup and assertions before the 45-second test and hook deadline.
+const POWER_SHELL_CHILD_BUDGET_MS = 35_000;
+
 const GLUED_COMMENT = ["$x =<# c #> 1; Set-Content $p x", "Write-Output a'b'<#; Set-Content $p x #>", "Write-Output a\"b\"<#; Set-Content $p x #>"];
 const FROM_VARIABLE = [
   "$p | Remove-Item", "\"$p\" | Remove-Item", "$p.Name | Remove-Item", "[string]$p | Remove-Item", "$" + "{p} | Remove-Item", "$" + "{env:p} | rm",
@@ -41,18 +44,32 @@ function parse(command: string) {
   return parsed.ast;
 }
 
-function runParser(script: string, input: string): string {
-  const launch = preparePowerShellLaunch(utf8Console + script, buildSafeChildEnv(), undefined, { hostShell: true });
+function runPowerShell(script: string, deadline: number, input?: string): string {
+  const launch = preparePowerShellLaunch(script, buildSafeChildEnv(), undefined, { hostShell: true });
   try {
-    const result = spawnSync(powerShell, launch.args, { env: launch.env, input: Buffer.from(input, "utf8"), windowsHide: true, timeout: 60_000, maxBuffer: 16 * 1024 * 1024 });
-    expect(result.status, result.error?.message ?? result.stderr?.toString("utf8")).toBe(0);
-    return result.stdout.toString("utf8");
+    const timeout = Math.floor(deadline - performance.now());
+    const timeoutMessage = `PowerShell command ${powerShell} timed out`;
+    if (timeout <= 0) throw new Error(timeoutMessage);
+    const result = spawnSync(powerShell, launch.args, {
+      env: launch.env,
+      input,
+      encoding: "utf8",
+      windowsHide: true,
+      timeout,
+      killSignal: "SIGKILL",
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT") {
+      throw new Error(timeoutMessage, { cause: result.error });
+    }
+    expect(result.status, result.error?.message ?? result.stderr).toBe(0);
+    return result.stdout;
   } finally {
     launch.cleanup();
   }
 }
 
-function parseBatch(commands: readonly string[]): ParsedCommand[] {
+function parseBatch(commands: readonly string[], deadline: number): ParsedCommand[] {
   // Keep the shipped parser body and give each input its own scope and output line.
   const parserBody = POWER_SHELL_AST_PARSER.replace(/^\$cmd = .*$/mu, () => "$cmd = $command");
   expect(parserBody).not.toBe(POWER_SHELL_AST_PARSER);
@@ -66,7 +83,7 @@ foreach ($command in (ConvertFrom-Json -InputObject $json)) {
   & $parse ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($command)))
 }`;
   const input = JSON.stringify(commands.map((command) => Buffer.from(command, "utf8").toString("base64")));
-  const output = runParser(script, input).trim().split(/\r?\n/u);
+  const output = runPowerShell(utf8Console + script, deadline, input).trim().split(/\r?\n/u);
   expect(output).toHaveLength(commands.length);
   return commands.map((command, index) => {
     const summary = output[index];
@@ -79,7 +96,7 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
   const project = process.platform === "win32" ? realpathSync(mkdtempSync(join(tmpdir(), "ave-ps-pure-"))) : "";
   beforeAll(() => {
     configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
-    parsedCorpus = parseBatch(commandsToParse);
+    parsedCorpus = parseBatch(commandsToParse, performance.now() + POWER_SHELL_CHILD_BUDGET_MS);
     for (const parsed of parsedCorpus) parsedByCommand.set(parsed.command, parsed);
   });
   afterAll(() => cleanupTmpDir(project));
@@ -386,15 +403,8 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
   });
 
   it("loads CimCmdlets on the host route only, so drive Free and Used are filled", () => {
-    const run = (hostShell: boolean) => {
-      const launch = preparePowerShellLaunch("[string]((Get-PSDrive C).Free -gt 0)", buildSafeChildEnv(), undefined, { hostShell });
-      try {
-        return spawnSync(powerShell, launch.args, { env: launch.env, windowsHide: true, timeout: 60_000 }).stdout.toString("utf8").trim();
-      } finally {
-        launch.cleanup();
-      }
-    };
-    expect(run(true)).toBe("True");
+    const deadline = performance.now() + POWER_SHELL_CHILD_BUDGET_MS;
+    expect(runPowerShell("[string]((Get-PSDrive C).Free -gt 0)", deadline).trim()).toBe("True");
     expect(createHash("sha256").update(POWERSHELL_MODULE_PRELUDE).digest("hex")).toBe("3a4175f1c823b3d472f01f37ca6e6509adeb3f7b1a9c1daf219381f1addd18d0");
     const contained = preparePowerShellLaunch("", buildSafeChildEnv(), undefined, { hostShell: false });
     try {
@@ -581,6 +591,7 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
     expect(findPowerShellAstPathViolationInDecision(parse(command), project, project, [], true, command)?.fromVariable).toBeUndefined();
   });
   it("observes a retargeted junction in the next AST path decision", async () => {
+    const deadline = performance.now() + POWER_SHELL_CHILD_BUDGET_MS;
     const root = realpathSync(mkdtempSync(join(tmpdir(), "ave-ps-junction-")));
     try {
       const cwd = join(root, "project");
@@ -591,7 +602,7 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
       mkdirSync(protectedDirectory);
       symlinkSync(inside, link, "junction");
       const command = "Write-Output example";
-      const ast = normalizePowerShellAstSummary(JSON.parse(runParser(POWER_SHELL_AST_PARSER, command)));
+      const ast = normalizePowerShellAstSummary(JSON.parse(runPowerShell(utf8Console + POWER_SHELL_AST_PARSER, deadline, command)));
       const check = () => {
         const fresh = findPowerShellAstPathViolation(ast, link, cwd, [], true, command);
         const uncached = withLocalityDecision(() =>
@@ -633,11 +644,12 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
       "Get-Content recovery.txt",
       "Write-Output @'\r\nfirst line\r\nsecond line\r\n'@",
     ];
+    const deadline = performance.now() + POWER_SHELL_CHILD_BUDGET_MS;
     const isolated = commands.map((command) => ({
       command,
-      ast: normalizePowerShellAstSummary(JSON.parse(runParser(POWER_SHELL_AST_PARSER, command))),
+      ast: normalizePowerShellAstSummary(JSON.parse(runPowerShell(utf8Console + POWER_SHELL_AST_PARSER, deadline, command))),
     }));
-    expect(parseBatch(commands)).toEqual(isolated);
+    expect(parseBatch(commands, deadline)).toEqual(isolated);
   });
 
   describe("gets the same path violations with a shared locality decision as with fresh decisions", () => {
