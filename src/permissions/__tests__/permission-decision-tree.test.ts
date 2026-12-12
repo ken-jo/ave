@@ -33,7 +33,7 @@ it("records both unattended decisions and retains every other table row", () => 
   const rows = tree.split("\n").filter(line => line.startsWith("|"));
   const retainedRows = rows.filter(line => !/^\| (W2 |W3 |unattended template stage )/.test(line));
   expect(createHash("sha256").update(`${retainedRows.join("\n")}\n`).digest("hex"))
-    .toBe("462dec8af27b9c371d26b18b1241cfa125e71863dfe19572fd8c7b9822a418db");
+    .toBe("af541ebc6d4a39be38b4fc997b88ee6bae37c8c6a865d7a7fc1ad5492fc45bdd");
   expect(rows.filter(line => /^\| W[23] /.test(line)).map(line => line.slice(2, 4))).toEqual(["W2", "W3"]);
   expect(rows.filter(line => /^\| W[23] /.test(line)).every(line => line.includes("owner decision 2026-12-07"))).toBe(true);
 });
@@ -43,6 +43,7 @@ it("records the lead's PowerShell variable-path row", () => {
   const row = tree.split("\n").find(line => line.startsWith("| PowerShell statement using provider-qualified variable notation"));
   expect(row).toContain("| deny | same | same |");
   expect(row).toContain("a standalone Remove-PSDrive (rdr) takes the protected-path floor");
+  expect(row).toContain("a name or input Ave cannot read that way takes the analysis-limit floor");
 });
 
 it("documents the saved-rule and attended read-only paths through the Windows Git Bash floor", () => {
