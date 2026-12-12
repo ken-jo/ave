@@ -147,11 +147,10 @@ describe.runIf(process.platform === "win32")("host shell spawn directory hold", 
     const closed = new Promise<void>(resolve => helper.once("close", () => resolve()));
     const terminate = helper.kill.bind(helper);
     const closeInput = stdin.destroy.bind(stdin);
-    // Keep the native handles alive until the event loop can report the helper's exit.
-    const destroy = vi.spyOn(stdin, "destroy").mockReturnValue(stdin);
-    const kill = vi.spyOn(helper, "kill").mockImplementation(() => {
-      setImmediate(() => { closeInput(); terminate(); });
-      return true;
+    // The helper sees end of input only on a later turn, so the release must wait for its exit.
+    const destroy = vi.spyOn(stdin, "destroy").mockImplementation(() => {
+      setImmediate(closeInput);
+      return stdin;
     });
     try {
       if (completion === "dispose") await held.dispose();
@@ -159,7 +158,6 @@ describe.runIf(process.platform === "win32")("host shell spawn directory hold", 
       rmSync(leaf, { recursive: true });
     } finally {
       destroy.mockRestore();
-      kill.mockRestore();
       closeInput();
       terminate();
       await closed;
@@ -302,12 +300,13 @@ describe.runIf(process.platform === "win32")("host shell spawn directory hold", 
       for (const order of ["verdict-first", "loss-first"] as const) {
         const held = await holdLeaf();
         const [helper] = helpers.spawned.slice(-1);
-        if (helper === undefined) throw new Error("no hold helper");
-        const kill = vi.spyOn(helper, "kill");
+        const input = helper?.stdin;
+        if (helper === undefined || input == null) throw new Error("no hold helper");
+        // Release ends the helper's input; the helper then stops the job and exits.
+        const release = vi.spyOn(input, "destroy");
         const { run } = launch(held, "setTimeout(() => {}, 200)");
         if (order === "loss-first") {
           helper.kill();
-          kill.mockClear();
           await new Promise(resolve => helper.once("exit", resolve));
         }
         // A helper lost around admission refuses the launch; one lost later leaves the run unconfirmed. Neither is ok.
@@ -315,8 +314,11 @@ describe.runIf(process.platform === "win32")("host shell spawn directory hold", 
         if (order === "loss-first") expect(verdict.kind).not.toBe("ok");
         else expect(verdict).toEqual({ kind: "ok", stopped: false });
         held.dispose();
+        const ended = release.mock.calls.length;
         held.dispose();
-        expect(kill).toHaveBeenCalledTimes(1);
+        expect(input.destroyed).toBe(true);
+        expect(ended).toBeGreaterThan(0);
+        expect(release).toHaveBeenCalledTimes(ended);
         hold = undefined;
       }
     });
