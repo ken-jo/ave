@@ -12,7 +12,7 @@ import { randomUUID } from "node:crypto";
 import * as decisionProjection from "../pipeline/audit-entries.js";
 import { t } from "../../i18n/index.js";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { ScriptHookManager } from "../../hooks/script-hook-manager.js";
 import { PermissionTestResources } from "../../permissions/__tests__/test-resources.js";
@@ -488,6 +488,9 @@ describe("executor automated approval pause", () => {
     let releasePermission!: () => void;
     const permissionReached = new Promise<void>((resolve) => { enterPermission = resolve; });
     const permissionHeld = new Promise<void>((resolve) => { releasePermission = resolve; });
+    // If the cancelled invocation never settles, the await below hangs past its finally; the hook is still released
+    // when the test ends, so the held invocation cannot outlive it.
+    onTestFinished(() => releasePermission());
     vi.spyOn(hooks, "runPermissionRequest").mockImplementationOnce(async (...args) => {
       enterPermission();
       await permissionHeld;

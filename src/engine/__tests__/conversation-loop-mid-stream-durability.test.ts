@@ -128,6 +128,11 @@ function signal(): { fire: () => void; fired: Promise<void> } {
   return { fire, fired };
 }
 
+/** Waits for a test event, failing at once with a clear message if the run settles before it fires. */
+function beforeSettled(event: Promise<void>, run: Promise<unknown>, name: string): Promise<void> {
+  return Promise.race([event, run.then(() => { throw new Error(`turn settled before ${name}`); })]);
+}
+
 /**
  * Polls on-disk state that no callback announces. It has no deadline of its own: the test timeout bounds it, and it
  * stops polling once the test finishes, so a slow host cannot fail it early.
@@ -183,7 +188,7 @@ describe("mid-stream durability", () => {
     let passed = false;
     try {
       const transcript = join(dir, "sessions", SESSION_ID + ".jsonl");
-      await started.fired;
+      await beforeSettled(started.fired, turn, "waiting_tool started");
       await waitFor(() => existsSync(transcript)
         && readFileSync(transcript, "utf8").includes('"toolUseId":"finished"'));
       cpSync(join(dir, "sessions"), join(crashed, "sessions"), { recursive: true });
@@ -222,7 +227,7 @@ describe("mid-stream durability", () => {
     const turn = loop.runTurn("write failure", undefined, undefined, { ...userKeyboardTurn() });
     const sidecar = turnInflightPath(join(dir, "sessions"), SESSION_ID);
     try {
-      await streamed.fired;
+      await beforeSettled(streamed.fired, turn, "the partial text streamed");
       await waitFor(() => existsSync(sidecar) && JSON.parse(readFileSync(sidecar, "utf8")).partial !== undefined);
       const transcript = join(dir, "sessions", SESSION_ID + ".jsonl");
       const denied = Object.assign(new Error("transcript write denied"), { code: "EACCES" });
@@ -317,7 +322,7 @@ describe("mid-stream durability", () => {
     const loop = buildLoop(memoryManager, toolRegistry, provider);
     const turn = loop.runTurn("부분 응답", undefined, undefined, { ...userKeyboardTurn() });
     const sidecar = turnInflightPath(join(dir, "sessions"), SESSION_ID);
-    await streamed.fired;
+    await beforeSettled(streamed.fired, turn, "the second answer streamed");
     // The first stream snapshot must not wait for the throttle interval.
     await waitFor(() => existsSync(sidecar) && JSON.parse(readFileSync(sidecar, "utf-8")).partial !== undefined);
 
@@ -353,7 +358,7 @@ describe("mid-stream durability", () => {
     ]);
     const loop = buildLoop(memoryManager, toolRegistry, provider);
     const turn = loop.runTurn("종료 테스트", undefined, undefined, { ...userKeyboardTurn() });
-    await streamed.fired;
+    await beforeSettled(streamed.fired, turn, "the partial answer streamed");
 
     const outcome = await interruptRunningTurnsForExit(3_000);
     expect(outcome).toEqual({ turns: 1, settled: true });
@@ -403,7 +408,7 @@ describe("mid-stream durability", () => {
     const turn = buildLoop(memoryManager, toolRegistry, provider).runTurn("도구 중 종료", undefined, undefined, {
       ...userKeyboardTurn(),
     });
-    await toolStarted.fired;
+    await beforeSettled(toolStarted.fired, turn, "slow_tool started");
     await interruptRunningTurnsForExit(3_000);
     await turn;
 
@@ -457,7 +462,7 @@ describe("mid-stream durability", () => {
         toolUseId: "tool-use-1",
         spawnId: "spawn-1",
       });
-      await blocked.fired;
+      await beforeSettled(blocked.fired, spawned, "the child streamed its partial");
 
       const childFiles = readdirSync(join(openFeatureNamespace("subagent", undefined, { role: "ordinary" }).dir, "sessions")).filter((f) => f.endsWith(".jsonl"));
       expect(childFiles).toHaveLength(1);

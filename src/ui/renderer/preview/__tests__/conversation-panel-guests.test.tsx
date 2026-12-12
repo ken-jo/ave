@@ -47,7 +47,9 @@ function reportCommit(): void {
   for (const resolve of commitWaiters.splice(0)) resolve();
 }
 const nextCommit = () => new Promise<void>((resolve) => { commitWaiters.push(resolve); });
-// One macrotask, then the scheduler's immediates that were queued ahead of it.
+// One macrotask, then the scheduler's immediates that were queued ahead of it. Limit: a commit-less chain of 0 ms
+// macrotasks is covered only up to about three hops, and a timer chain that never commits is not covered at all,
+// where the old 30 ms sleep covered both.
 const nextTurn = () => new Promise<void>((resolve) => { setTimeout(() => setImmediate(resolve), 0); });
 /**
  * Waits until React and the web-surface layer have nothing left queued: two event-loop turns pass with no new commit.
@@ -88,15 +90,25 @@ afterEach(async () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = previousActEnvironment;
 });
 
+/** A root whose render errors reject `failed`, so a mount that throws fails with its own error instead of hanging. */
+function createReportingRoot(name: string): { root: Root; failed: Promise<never> } {
+  let fail!: (error: unknown) => void;
+  const failed = new Promise<never>((_resolve, reject) => { fail = reject; });
+  failed.catch(() => {});
+  const root = createRoot(document.createElement("div"), {
+    onUncaughtError: (error) => fail(new Error(`${name} did not mount`, { cause: error })),
+  });
+  return { root, failed };
+}
+
 async function mountPane(initialSession: string): Promise<{ current: PaneHandle }> {
   const handle = { current: null as PaneHandle | null };
-  const root = createRoot(document.createElement("div"));
+  const { root, failed } = createReportingRoot("pane");
   roots.push(root);
   const mounted = nextCommit();
   root.render(<Pane initialSession={initialSession} onReady={(pane) => { handle.current = pane; }} />);
-  await mounted;
+  await Promise.race([mounted, failed]);
   await settle();
-  if (!handle.current) throw new Error("pane did not mount");
   return handle as { current: PaneHandle };
 }
 
@@ -167,15 +179,15 @@ function Stores({ onReady }: { onReady: (stores: { side: WorkspaceTabsStore; mai
 
 describe("a page handed in and out again before a commit, outside act", () => {
   async function mountStores(): Promise<{ side: WorkspaceTabsStore; main: MainSurfacesStore }> {
-    let stores: { side: WorkspaceTabsStore; main: MainSurfacesStore } | null = null;
-    const root = createRoot(document.createElement("div"));
+    type StoreHandles = { side: WorkspaceTabsStore; main: MainSurfacesStore };
+    const stores = { current: null as StoreHandles | null };
+    const { root, failed } = createReportingRoot("stores");
     roots.push(root);
     const mounted = nextCommit();
-    root.render(<Stores onReady={(each) => { stores = each; }} />);
-    await mounted;
+    root.render(<Stores onReady={(each) => { stores.current = each; }} />);
+    await Promise.race([mounted, failed]);
     await settle();
-    if (!stores) throw new Error("stores did not mount");
-    return stores;
+    return stores.current as StoreHandles;
   }
 
   it("is not kept live by a side store that adopted and released it in one tick", async () => {
