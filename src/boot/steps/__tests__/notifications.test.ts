@@ -1,13 +1,14 @@
 import { readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { useConfigurationOwner as registerConfigurationOwner } from "../../../__tests__/support/configuration-owner.js";
 import { setFixtureOwner } from "../../../__tests__/support/fixture-owner.js";
 import { _resetAveHomePrivacyForTest, ensureAveHomePrivate } from "../../../shared/ave-home.js";
 import { migrateAveHomeConfiguration } from "../../../shared/ave-home-configuration.js";
 import { useTempPaths as registerTempPaths } from "../../../__tests__/test-helpers.js";
-import { configureHostResources } from "../../../main/host-resources.js";
+import { SystemPromptBuilder } from "../../../prompts/system-prompt-builder.js";
+import { ToolRegistry } from "../../../tools/registry.js";
 import { MemoryManager } from "../../../memory/memory-manager.js";
-import { _resetAveHomeTrustForTest, AVE_HOME_INPUT_MAX_BYTES, evaluateAveHomeTrustAtBoot } from "../../../shared/ave-home-trust.js";
+import { _resetAveHomeTrustForTest, AVE_HOME_INPUT_MAX_BYTES, evaluateAveHomeTrustAtBoot, readAveHomeInputSync, writeAveHomeInputFileSync } from "../../../shared/ave-home-trust.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BootContext } from "../../context.js";
 import { createBootHostFixture } from "../../../__tests__/support/host-runtime.js";
@@ -18,17 +19,11 @@ const homeFixture = registerTempPaths("ave-boot-agents-", ".ave");
 const h = vi.hoisted(() => ({
   warn: vi.fn(),
   fire: vi.fn(),
-  agentsRefreshStatus: vi.fn<() => string | null>(() => null),
   notificationOptions: vi.fn(),
   readPartitions: vi.fn(async (): Promise<string[] | null> => null),
   wirePersistence: vi.fn(),
   seedPartitions: vi.fn(),
 }));
-
-vi.mock("../../../main/seed-ave-home-docs.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../../main/seed-ave-home-docs.js")>();
-  return { ...actual, getAgentsRefreshStatus: () => h.agentsRefreshStatus() ?? actual.getAgentsRefreshStatus() };
-});
 
 vi.mock("../../../main/notification-service.js", () => ({
   NotificationService: class {
@@ -73,7 +68,6 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.clearAllMocks();
   h.readPartitions.mockResolvedValue(null);
-  h.agentsRefreshStatus.mockReturnValue(null);
 });
 
 afterEach(() => {
@@ -146,11 +140,40 @@ it.each(["skills", "prompts"])("notifies once when an offer is pending in %s", a
   });
 });
 
-it("records a localized marker refusal once at boot without sending a notification", async () => {
-  h.agentsRefreshStatus.mockReturnValue("invalid-markers");
-  await setupNotifications(makeContext());
-  expect(h.warn).toHaveBeenCalledExactlyOnceWith(t("rolesTab.agentsInvalidMarkers"));
-  expect(h.fire).not.toHaveBeenCalled();
+it("reports the seeder refusal at boot and loads trusted malformed instructions unchanged", async () => {
+  const home = homeFixture();
+  const path = join(home, "AGENTS.md");
+  const text = "Before\n<!-- AVE:END MANAGED -->\nAfter";
+  vi.stubEnv("AVE_HOME", home);
+  const locale = getLocale();
+  setLocale("en");
+  try {
+    setFixtureOwner(dirname(home));
+    const privacy = ensureAveHomePrivate(home);
+    if (privacy.enforcement === "none") throw new Error(`Fixture home privacy failed: ${privacy.category}: ${privacy.reason}`);
+    migrateAveHomeConfiguration(home, privacy);
+    expect(evaluateAveHomeTrustAtBoot(home, privacy.enforcement === "win32-dacl" ? privacy.staleScan : undefined).pending).toBe(false);
+    writeAveHomeInputFileSync(path, text);
+    expect(readAveHomeInputSync(path).status).toBe("trusted");
+    expect(await seedAveHomeDocs()).toMatchObject({ agentsRefreshStatus: "invalid-markers" });
+
+    const memoryManager = new MemoryManager({ aveDir: home });
+    memoryManager.load();
+    const ctx = makeContext();
+    await setupNotifications(ctx);
+    expect(h.warn).toHaveBeenCalledExactlyOnceWith(
+      "Ave skipped the AGENTS.md refresh because the file has invalid or repeated markers. Fix the markers or remove the whole managed block.",
+    );
+    expect(h.fire).not.toHaveBeenCalled();
+    expect(readFileSync(path, "utf8")).toBe(text);
+    expect(memoryManager.getAgentsMd()).toBe(text);
+    expect(new SystemPromptBuilder({ memoryManager, toolRegistry: new ToolRegistry() }).build()).toContain(text);
+  } finally {
+    _resetAveHomeTrustForTest();
+    _resetAveHomePrivacyForTest();
+    setLocale(locale);
+    vi.unstubAllEnvs();
+  }
 });
 
 it("continues startup and reports an oversized home instruction file", async () => {
@@ -158,7 +181,6 @@ it("continues startup and reports an oversized home instruction file", async () 
   const path = join(home, "AGENTS.md");
   const original = Buffer.alloc(AVE_HOME_INPUT_MAX_BYTES + 1, 0x61);
   vi.stubEnv("AVE_HOME", home);
-  configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
   const locale = getLocale();
   setLocale("en");
   try {

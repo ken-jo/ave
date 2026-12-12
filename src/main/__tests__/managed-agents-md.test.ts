@@ -104,6 +104,18 @@ describe("managed home instructions", () => {
     expect(readFileSync(path)).toEqual(Buffer.from(user + block("\r\n").replace("1.2.3", "2.0.0")));
   });
 
+  it("keeps both exterior byte slices around a terminated managed block", async () => {
+    const prefix = "\ufeff먼저\nTitle\r\n";
+    const suffix = "다음 줄\n終端\r\nEOF";
+    const prior = block("\r\n").replace("Runtime rules.", "Prior build rules.");
+    writeFileSync(path, `${prefix}${prior}\r\n${suffix}`);
+    vi.mocked(appVersion.getAveAppVersion).mockReturnValue("2.0.0");
+    expect(await seedAveHomeDocs()).toMatchObject({ agentsRefreshStatus: null });
+    const replacement = block("\r\n").replace("1.2.3", "2.0.0");
+    const expected = `${prefix}${replacement}\r\n${suffix}`;
+    expect(readFileSync(path)).toEqual(Buffer.from(expected));
+  });
+
   it("restores a removed block at startup", async () => {
     await seedAveHomeDocs();
     const user = "Instructions from the user.";
@@ -182,7 +194,7 @@ describe("managed home instructions", () => {
     expect(statSync(path).nlink).toBe(2);
   });
 
-  it("keeps the original and drops the candidate when staging fails", async () => {
+  it("keeps the original and drops the candidate when the post-flush hook fails", async () => {
     const original = "User instructions.\n";
     writeFileSync(path, original);
     const replace = authority.replaceAveHomeAuthorityFileIf;
@@ -196,7 +208,7 @@ describe("managed home instructions", () => {
     expect(readdirSync(dirname(path))).toEqual(["AGENTS.md"]);
   });
 
-  it("reports a durability warning after a committed replacement", async () => {
+  it("maps a tagged directory-sync error to a durability warning after replacement", async () => {
     const original = "User instructions.\n";
     writeFileSync(path, original);
     const replace = authority.replaceAveHomeAuthorityFileIf;
@@ -221,9 +233,12 @@ describe("managed home instructions", () => {
   });
 
   it.each([
-    [begin, "orphaned"],
-    [`${begin}\n${end}\n${begin}\n${end}`, "duplicate"],
-  ])("refuses invalid marker text (%s) and preserves the source", async (text) => {
+    ["orphaned", begin],
+    ["duplicate", `${begin}\n${end}\n${begin}\n${end}`],
+    ["reversed", `${end}\n${begin}\n`],
+    ["nested", `${begin}\n${begin}\n${end}\n${end}\n`],
+    ["malformed", `<!-- AVE:BEGIN MANAGED build=? -->\n${end}\n`],
+  ])("refuses invalid marker text (%s) and preserves the source", async (_shape, text) => {
     writeFileSync(path, text);
     expect(await seedAveHomeDocs()).toMatchObject({ agentsRefreshStatus: "invalid-markers" });
     expect(readFileSync(path, "utf8")).toBe(text);
