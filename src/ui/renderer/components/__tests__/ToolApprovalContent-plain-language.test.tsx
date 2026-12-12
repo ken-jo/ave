@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 /** The default card view is read by people who cannot read code: no tool ids, OS names, UUIDs, raw JSON or host jargon outside "Review details". */
 import "../../../../../test/renderer/setup.js";
+import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import { ToolApprovalContent } from "../ToolApprovalContent.js";
@@ -168,5 +169,37 @@ describe("approval card default view in plain words", () => {
     expect(shown).not.toContain("/private/tmp/w1/cx5/ptmeasure");
     expect(screen.getByTestId("approval-shell-rule-scope-target")).toHaveTextContent("scratch-project");
     expect(detailsText()).toContain(root);
+  });
+});
+
+// Every code the decision pipeline can put on this card; a user-owned surface's codes go to that surface's own card.
+function pipelineCardReasonCodes(): string[] {
+  const source = readFileSync("src/permissions/decision-pipeline.ts", "utf8");
+  const floors = /PERMISSION_FLOOR_CODES = \[([^\]]*)\]/u.exec(source)?.[1] ?? "";
+  return [...new Set([
+    ...[...floors.matchAll(/"([a-z-]+)"/gu)].map((match) => match[1] ?? ""),
+    ...[...source.matchAll(/(?:askHuman|applyMode)\(request, "([a-z-]+)"/gu)].map((match) => match[1] ?? ""),
+    ...[...source.matchAll(/outcome: "ask", reasonCode: "([a-z-]+)"/gu)].map((match) => match[1] ?? ""),
+  ])].filter((code) => !code.startsWith("user-owned-surface-"));
+}
+
+describe("coded ask reasons on a Korean card", () => {
+  const codes = pipelineCardReasonCodes();
+  const hostReason = "Host reason sentence in English.";
+
+  it("finds the pipeline's card codes", () => {
+    expect(codes).toEqual(expect.arrayContaining(["shell-approval", "network-approval", "protected-path", "rule-ask", "review-required"]));
+  });
+
+  it.each(codes)("words %s in Korean instead of the host's English reason", (reasonCode) => {
+    renderCard(sandboxedShell({ reasonCode, reason: hostReason, ruleVerdict: undefined }));
+    const asked = screen.getByTestId("approval-ask-reason").textContent ?? "";
+    expect(asked).toMatch(/[가-힣]/u);
+    expect(asked).not.toBe(hostReason);
+    expect(detailsText()).toContain(asked);
+    // The other-principal details keep the principal's own text as a labelled source fact.
+    const panel = screen.getByTestId("tool-approval-panel").cloneNode(true) as HTMLElement;
+    panel.querySelector('[data-testid="approval-host-reason"]')?.remove();
+    if (reasonCode !== "rule-ask" && reasonCode !== "critical-delete") expect(panel.textContent).not.toContain(hostReason);
   });
 });

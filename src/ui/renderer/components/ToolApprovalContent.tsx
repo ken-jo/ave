@@ -120,7 +120,7 @@ function isBoilerplateApprovalReason(value: string): boolean {
 
 /** The host's reason for asking, worded from its code. A protected entry is a list name (`.git`) or one of two host namespaces. */
 function approvalAskReason(
-  request: Pick<ApprovalRequest, "reasonCode" | "reasonDetail" | "target" | "targetAbsent">,
+  request: Pick<ApprovalRequest, "reason" | "reasonCode" | "reasonDetail" | "target" | "targetAbsent">,
   translate: typeof t,
 ): string | null {
   switch (request.reasonCode) {
@@ -131,6 +131,19 @@ function approvalAskReason(
     case "file-write": return translate(request.targetAbsent === true ? "toolApprovalDialog.reasonFileCreate" : "toolApprovalDialog.reasonFileWrite");
     case "shell-analysis-limit": return translate("toolApprovalDialog.reasonShellAnalysisLimit");
     case "other-principal": return translate("toolApprovalDialog.reasonOtherPrincipal");
+    case "shell-approval": return translate("toolApprovalDialog.reasonShellApproval");
+    case "network-approval": return translate("toolApprovalDialog.reasonNetworkApproval");
+    case "external-tool": return translate("toolApprovalDialog.reasonExternalTool");
+    case "exfiltration-guardrail": return translate("toolApprovalDialog.reasonExfiltration");
+    case "manual-rerun": return translate("toolApprovalDialog.reasonManualRerun");
+    case "automation-paused": return translate("toolApprovalDialog.reasonAutomationPaused");
+    case "review-required": return translate("toolApprovalDialog.reasonReviewRequired");
+    case "reviewer-human-required": return translate("toolApprovalDialog.reasonReviewerHumanRequired");
+    case "rule-analysis-ask": return translate("toolApprovalDialog.reasonRuleAnalysisAsk");
+    case "sandbox-unavailable": return translate("toolApprovalDialog.reasonSandboxUnavailable");
+    // The host reason of these two is the matched rule and the deleted path, not a sentence.
+    case "rule-ask": return translate("toolApprovalDialog.reasonRuleAsk", { rule: revealHiddenCharacters(request.reason, { lineBreaks: true }) });
+    case "critical-delete": return translate("toolApprovalDialog.reasonCriticalDelete", { path: revealHiddenCharacters(request.reason, { lineBreaks: true }) });
     case "protected-path": {
       const entry = request.reasonDetail?.protectedEntry;
       if (entry === undefined) return translate("toolApprovalDialog.reasonProtectedPathGeneric");
