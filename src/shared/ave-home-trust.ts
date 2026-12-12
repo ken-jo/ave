@@ -13,7 +13,7 @@ import { randomUUID } from "node:crypto";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { isMissingPathError, setAtomicWriteGuard, type AtomicWriteTicket } from "../lib/atomic-file.js";
 import { AGENTS_DOC_NAME, assertAveHomeRootWritable, AveHomeConfigurationRefusedWriteError, aveHomeRefusalReason, isAveHomeConfigurationRefused, isInRefusedAveHome, removeWindowsItemNoFollow, repairWindowsHomeInheritance, repairWindowsItemAccess, scanWindowsHomeInheritance, type AveHomeRefusalReason, type StaleHomeInheritance, type StaleHomeScan, type WindowsHomeInheritanceRepair } from "./ave-home.js";
-import { AveHomeConfigurationNotOwnerError, isAveHomeConfigurationOwner, readAveHomeTrustManifestBytes, writeAveHomeTrustManifestSync } from "./ave-home-configuration-access.js";
+import { AveHomeConfigurationNotOwnerError, isAveHomeConfigurationOwner, readAcceptedAgentsNotice, readAveHomeTrustManifestBytes, writeAcceptedAgentsNotice, writeAveHomeTrustManifestSync } from "./ave-home-configuration-access.js";
 import { readWindowsDacls, windowsOwnerRules, type WindowsDaclFacts } from "./windows-path-facts.js";
 import { isWindowsWorkspaceForeignWriter, WINDOWS_WORKSPACE_TRUSTED_WRITERS } from "./windows-home-boundary.js";
 import { bindAveHomeAuthority, withAveHomeAuthorityLock } from "./ave-home-authority.js";
@@ -37,6 +37,7 @@ interface TrustManifest {
    */
   oneByOne?: true;
   agentsMdPendingNotice?: true;
+  agentsMdNoticeEpisode?: string;
   entries: Record<string, ManifestEntry>;
 }
 
@@ -63,6 +64,7 @@ interface ActiveTrust {
   /** Undefined while the manifest is usable; otherwise every input is untrusted and nothing can be approved. */
   readonly unavailable?: AveHomeRefusalReason;
   manifest: TrustManifest;
+  acceptedAgentsNotice?: string;
   /** Keys whose owner or ACL evidence withdraws trust for this run (R1). Evidence read later only adds to it. */
   readonly withdrawn: Map<string, AveHomeWithdrawnReason>;
   /** Keys whose permissions the review repaired this run. They stay withdrawn until the next boot reads their evidence again. */
@@ -522,7 +524,7 @@ function stage(trust: ActiveTrust, key: string, kind: "file" | "entry", hash: st
       const landed = landedHash(trust, key, kind, hash);
       dropInFlight(key, hash, false);
       settle(trust, key, landed);
-      if (approvedAgentsMdWrite?.trust === trust && key === foldKey(AGENTS_DOC_NAME)) delete trust.manifest.agentsMdPendingNotice;
+      if (approvedAgentsMdWrite?.trust === trust && key === foldKey(AGENTS_DOC_NAME)) clearAgentsNotice(trust.manifest);
       // Every intent is durable before its write. Distinct synchronous writes can share the final collapse.
       if (inputWriteBatchDepth > 0 && !hasOverlappingWrites) completedInputWrites.add(trust);
       else try { persist(trust); } catch { /* collapsed at the next boot */ }
@@ -686,7 +688,7 @@ function parseManifest(bytes: Buffer): TrustManifest | undefined {
   try { parsed = JSON.parse(bytes.toString("utf8")); }
   catch { return undefined; }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
-  const { version, state, entries, oneByOne, agentsMdPendingNotice } = parsed as Partial<TrustManifest>;
+  const { version, state, entries, oneByOne, agentsMdPendingNotice, agentsMdNoticeEpisode } = parsed as Partial<TrustManifest>;
   if (version !== 1 || (state !== "fresh" && state !== "bootstrapped:false" && state !== "bootstrapped:true")) return undefined;
   if (oneByOne !== undefined && oneByOne !== true) return undefined;
   if (!entries || typeof entries !== "object" || Array.isArray(entries)) return undefined;
@@ -698,7 +700,12 @@ function parseManifest(bytes: Buffer): TrustManifest | undefined {
     if (current === undefined && pendingWrite === undefined) continue;
     clean[key] = { ...(current !== undefined ? { current } : {}), ...(pendingWrite !== undefined ? { pendingWrite } : {}) };
   }
-  return { version: 1, state, ...(oneByOne ? { oneByOne } : {}), ...(agentsMdPendingNotice === true ? { agentsMdPendingNotice } : {}), entries: clean };
+  return {
+    version: 1, state, ...(oneByOne ? { oneByOne } : {}),
+    ...(agentsMdPendingNotice === true ? { agentsMdPendingNotice } : {}),
+    ...(typeof agentsMdNoticeEpisode === "string" && /^[0-9a-f-]{36}$/.test(agentsMdNoticeEpisode) ? { agentsMdNoticeEpisode } : {}),
+    entries: clean,
+  };
 }
 
 /** The hash of an input as it is on disk now, or undefined when it is absent, a link or unreadable. */
@@ -830,8 +837,8 @@ export function evaluateAveHomeTrustAtBoot(home: string, staleScan?: StaleHomeSc
     ...(staleScan?.stop === "error" ? { inheritanceUnchecked: true as const } : {}),
     ...(staleScan?.stop === "budget" ? { inheritanceScanOpen: true as const } : {}), pendingAtBoot: false };
   const rows = reviewRows(active);
-  if (manifest.agentsMdPendingNotice && !rows.some((row) => foldKey(row.key) === foldKey(AGENTS_DOC_NAME))) {
-    delete manifest.agentsMdPendingNotice;
+  if ((manifest.agentsMdNoticeEpisode || manifest.agentsMdPendingNotice) && !rows.some((row) => foldKey(row.key) === foldKey(AGENTS_DOC_NAME))) {
+    clearAgentsNotice(manifest);
     changed = true;
   }
   if (changed && isAveHomeConfigurationOwner()) persist(active);
@@ -846,15 +853,39 @@ export function isAveHomeTrustPendingAtBoot(): boolean {
   return active?.pendingAtBoot === true;
 }
 
+function clearAgentsNotice(manifest: TrustManifest): void {
+  delete manifest.agentsMdNoticeEpisode;
+  delete manifest.agentsMdPendingNotice;
+}
+
 export function deliverAgentsMdPendingNotice(deliver: () => boolean): boolean {
   const trust = active;
   if (!trust || trust.unavailable || trust.manifest.agentsMdPendingNotice || !isAveHomeConfigurationOwner()) return false;
   try {
     if (!isPendingAgentsMdEdit(readAveHomeInputSync(join(trust.home, AGENTS_DOC_NAME), { requireRegularFile: true }))) return false;
-    if (!deliver()) return false;
+    let episode = trust.manifest.agentsMdNoticeEpisode;
+    if (episode === undefined) {
+      episode = randomUUID();
+      trust.manifest.agentsMdNoticeEpisode = episode;
+      try { persist(trust); }
+      catch (error) {
+        delete trust.manifest.agentsMdNoticeEpisode;
+        throw error;
+      }
+    }
+    let delivered = false;
+    if (readAcceptedAgentsNotice(trust.home) !== episode) {
+      if (trust.acceptedAgentsNotice !== episode) {
+        if (!deliver()) return false;
+        trust.acceptedAgentsNotice = episode;
+        delivered = true;
+      }
+      // Keep acceptance durable even if the manifest checkpoint fails.
+      writeAcceptedAgentsNotice(trust.home, episode);
+    }
     trust.manifest.agentsMdPendingNotice = true;
     persist(trust);
-    return true;
+    return delivered;
   } catch {
     delete trust.manifest.agentsMdPendingNotice;
     return false;
@@ -1163,7 +1194,7 @@ function approveReviewRows(
     const key = foldKey(row.key);
     if (!refreshed || key !== agentsKey) trust.manifest.entries[key] = { current: row.hash! };
   }
-  if (agents) delete trust.manifest.agentsMdPendingNotice;
+  if (agents) clearAgentsNotice(trust.manifest);
   if (keys === undefined) trust.manifest.state = "bootstrapped:true";
   try {
     if (!refreshed || keys === undefined || selected.some((row) => foldKey(row.key) !== agentsKey)) persist(trust);
@@ -1197,9 +1228,9 @@ export function removeAveHomeTrustItem(snapshotId: string, key: string): void {
   assertAveHomeRootWritable(trust.home, row.path);
   removeNoFollow(row.path, trust.home);
   const manifestKey = foldKey(row.key);
-  if (trust.manifest.entries[manifestKey] !== undefined || (manifestKey === foldKey(AGENTS_DOC_NAME) && trust.manifest.agentsMdPendingNotice)) {
+  if (trust.manifest.entries[manifestKey] !== undefined || (manifestKey === foldKey(AGENTS_DOC_NAME) && (trust.manifest.agentsMdPendingNotice || trust.manifest.agentsMdNoticeEpisode))) {
     delete trust.manifest.entries[manifestKey];
-    if (manifestKey === foldKey(AGENTS_DOC_NAME)) delete trust.manifest.agentsMdPendingNotice;
+    if (manifestKey === foldKey(AGENTS_DOC_NAME)) clearAgentsNotice(trust.manifest);
     persist(trust);
   }
   reviewSnapshot = undefined;

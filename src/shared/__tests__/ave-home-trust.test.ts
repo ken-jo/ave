@@ -213,6 +213,37 @@ describe("home content trust manifest", () => {
     expect(readFileSync(path, "utf8")).toBe("External instructions");
   });
 
+  it("reuses an accepted notice after a manifest receipt failure and notifies for the next episode", () => {
+    const dir = home();
+    const path = put(dir, "AGENTS.md", "First external edit");
+    expect(boot(dir).pending).toBe(true);
+    const writeReceipt = vi.spyOn(configurationAccess, "writeAveHomeTrustManifestSync");
+    const deliver = vi.fn(() => true).mockImplementationOnce(() => {
+      writeReceipt.mockImplementationOnce(() => { throw new Error("Receipt write failed"); });
+      return true;
+    });
+    try {
+      deliverAgentsMdPendingNotice(deliver);
+      expect(writeReceipt).toHaveBeenCalled();
+      expect(deliver).toHaveBeenCalledOnce();
+      expect(boot(dir).pending).toBe(true);
+      deliverAgentsMdPendingNotice(deliver);
+      expect(deliver).toHaveBeenCalledOnce();
+
+      const review = getAveHomeTrustReview();
+      assert(review);
+      expect(approveAveHomeTrustItems(review.snapshotId, ["AGENTS.md"])).toBe(1);
+      writeFileSync(path, "Second external edit");
+      expect(boot(dir).pending).toBe(true);
+      expect(deliverAgentsMdPendingNotice(deliver)).toBe(true);
+      expect(boot(dir).pending).toBe(true);
+      expect(deliverAgentsMdPendingNotice(deliver)).toBe(false);
+      expect(deliver).toHaveBeenCalledTimes(2);
+    } finally {
+      writeReceipt.mockRestore();
+    }
+  });
+
   it("leaves the reviewed instructions untouched when the user declines approval", async () => {
     const dir = home();
     configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });

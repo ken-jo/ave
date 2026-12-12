@@ -21,6 +21,7 @@ export const AVE_HOME_CONFIGURATION_MARKER = ".ave-config-migrated";
 export const AVE_HOME_CONFIGURATION_MARKER_CONTENT = "ave-home-boundary-v1";
 /** Trust-state files inside `config/`. Each commit writes them fresh; none is ever adopted from an uncommitted `config/` (R3). */
 export const AVE_HOME_TRUST_MANIFEST = AVE_HOME_TRUST_MANIFEST_NAME;
+export const AVE_HOME_AGENTS_NOTICE = ".ave-agents-notice";
 export const AVE_HOME_CONFIGURATION_SOURCES = AVE_HOME_CONFIGURATION_SOURCES_NAME;
 
 /** Why boot refused the home's stores: its folder permissions, or a `config/` that holds user files but was never committed. */
@@ -359,6 +360,7 @@ function windowsConfigurationDirectory(root: string, config: string, key: string
 export function configurationHomeForFile(path: string): string | undefined {
   const candidate = configurationKey(path);
   for (const home of new Set([aveHome(), ...configurationHomes])) {
+    if (candidate === configurationKey(join(home, AVE_HOME_CONFIGURATION_DIRECTORY, AVE_HOME_AGENTS_NOTICE))) return home;
     for (const name of ["settings.json", "policy.json", "ave-secrets.json", AVE_HOME_TRUST_MANIFEST]) {
       if (candidate === configurationKey(join(home, name)) || candidate === configurationKey(join(home, "config", name))) return home;
     }
