@@ -183,11 +183,17 @@ describe("PowerShell provider-qualified variables on Windows", () => {
   it.each(["$" + "{D:/x} = 'a'", "$C:x = 'a'", "Write-Output \"$(\"it's\")\"; $" + "{C:x} = 'a'",
     "Write-Output 1,#it's\n$" + "{C:x} = 'a'", "Get-ChildItem @C:x",
     // The scan does not track quotes or comments, so a qualified form in a string or comment also refuses.
-    "Write-Output '$C:x'", "# $C:x", "$" + "{C:x} += 'a'", "$" + "{alias:Get-Content} = 'Remove-Item'; Get-Content .git/config", "$" + "{function:Get-Content} = { 'x' }",
+    "Write-Output '$C:x'", "# $C:x", "$" + "{C:x} += 'a'", "$" + "{function:Get-Content} = { 'x' }",
     "$HKCU:x = 'a'", "$" + "{workflow:x} = 'a'", "Remove-PSDrive env; New-PSDrive env FileSystem D:/; $" + "{env:x} = 'a'", "$" + "{env:x} = 'a'; ndr env FileSystem D:/", "Microsoft.PowerShell.Management\\New-PSDrive env FileSystem D:/; $env:x = 'a'",
     "& 'new-psdrive' env FileSystem D:/; $env:x = 'a'", "mount env FileSystem D:/ -Scope Global -Persist; $env:x = 'a'",
     "NEW-PSDRIVE workflow FileSystem D:/; $" + "{workflow:x} = 'a'",  "New-PSDrive -Name workflow -PSProvider FileSystem -Root D:/; $" + "{workflow:x} = 'a'", "$x = $" + "{C:x}", "Write-Output $" + "{D:/outside/secret}", "Write-Output \"$C:x\""])("%s", command => {
     expect(ROUTES.flatMap(route => MODES.map(mode => classify(command, "win32", mode, route)))).toEqual(Array(9).fill(DENIED));
+  });
+  // The protected-write backstop adds the analysis limit to the refusal.
+  it("$" + "{alias:Get-Content} = 'Remove-Item'; Get-Content .git/config", () => {
+    const command = "$" + "{alias:Get-Content} = 'Remove-Item'; Get-Content .git/config";
+    expect(ROUTES.flatMap(route => MODES.map(mode => classify(command, "win32", mode, route))))
+      .toEqual(Array(9).fill("deny/powershell-provider-variable/shell-analysis-limit/deny"));
   });
   it.each([
     ["$x = 1", [ASK, REVIEWED, ALLOW]], ["$script:x = 1", [ASK, REVIEWED, ALLOW]], ["$global:y", [ASK, REVIEWED, ALLOW]],
@@ -301,6 +307,16 @@ describe("Commands behind an assignment or in a here-string expansion", () => {
   });
   it("names the command behind a plain assignment", () => {
     expect(_powerShellCommandNamesForTest("$x = Get-Content a.txt")).toEqual({ limited: false, names: ["Get-Content"] });
+  });
+});
+
+describe("Protected-path write backstop", () => {
+  it.each(["foreach ($i in 1) { Write-Output .git }; Remove-Item x", "& { Write-Output .ssh }; Set-Content y z"])(
+    "%s takes the analysis limit in every cell", (command) => {
+      expect(new Set(ALL_CELLS(command))).toEqual(new Set([LIMIT]));
+    });
+  it.each(["$x = 1; Remove-Item .gitignore", "Remove-Item .git/x; Write-Output a", "foreach ($i in 1) { Write-Output .git }"])("keeps %s off the backstop", (command) => {
+    expect(new Set(ALL_CELLS(command)).has(LIMIT)).toBe(false);
   });
 });
 

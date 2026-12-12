@@ -1406,6 +1406,24 @@ function literalStageBodies(stage: StaticStage) {
   return literalShellBodies(argv, "powershell", stage.raw);
 }
 
+// A protected-path write the stage reading may have missed: a write cmdlet name and a protected-path literal in a
+// command that is not a plain sequence of pipelines.
+const FLOOR_WRITE_WORD = new RegExp(`(?<![\\w-])(?:${Object.entries(POWERSHELL_COMMAND_POLICIES)
+  .filter(([, policy]) => policy.effects.some((effect) => effect === "provider-write" || effect === "file-write"))
+  .flatMap(([name, policy]) => [name, ...policy.aliases]).map((name) => name.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")).join("|")})(?![\\w-])`, "iu");
+const PROTECTED_LITERAL = /(?<![\w.-])(?:\.git|\.ssh|\.ave|\.env|\.gnupg|\.aws)(?![\w-])/iu;
+
+function plainPipelines(pipelines: readonly PsPipeline[]): boolean {
+  return pipelines.every((pipeline) => pipeline.assign.length === 0 && pipeline.key === undefined && pipeline.stages.every((stage, index) =>
+    stageCommand(pipeline, index) === stage && !statementTail(stage.tokens)
+    && stage.tokens.every((token) => token.kind === "word" && token.nested.length === 0 && token.reason === undefined)));
+}
+
+function protectedWriteBackstop(parsed: ParsedPowerShellCommand, pipelines: readonly PsPipeline[]): boolean {
+  const text = parsed.command.replaceAll("`", "");
+  return FLOOR_WRITE_WORD.test(text) && PROTECTED_LITERAL.test(text) && !plainPipelines(pipelines);
+}
+
 function inspectParsed(parsed: ParsedPowerShellCommand, cwd: string | undefined, budget: LiteralBodyBudget, supplied?: ShellFloorContext): ShellFloorSignals {
   budget.tokens.count += parsed.context.visits.grammarRecords;
   if (budget.depth >= POWERSHELL_ANALYSIS_LIMITS.depth || budget.tokens.count > MAX_SHELL_ANALYSIS_TOKENS) return shellFloorBudgetSignals();
@@ -1487,6 +1505,7 @@ function inspectParsed(parsed: ParsedPowerShellCommand, cwd: string | undefined,
     if (inspectStageBodies(stage).limited) return { ...shellFloorBudgetSignals(), sensitive, exfiltration };
   }
   exfiltration ??= program.nestedUpload;
+  if (sensitive === null && exfiltration === null && protectedWriteBackstop(parsed, pipelines)) return shellFloorBudgetSignals();
   // A lexer-flagged token holds code the permission reading did not see: only a visible floor outranks the limit.
   if (parsed.facts.get("lexer-flagged") === true) return { ...shellFloorBudgetSignals(), sensitive, exfiltration,
     ...(sensitive !== null || exfiltration !== null ? { outcome: "visible-floor" as const } : {}) };
