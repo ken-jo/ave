@@ -80,6 +80,58 @@ describe("native PowerShell AST facts", () => {
     expect(check(command(name, args.map(parameter)))?.kind).toBe("sandbox-boundary");
   });
 
+  // The archive programs' output options, read by the native archive grammar. The elements are the summaries pwsh 7.6
+  // gives these commands: it splits `-o../x` into `-o` and `../x` and hands a native program each element as one argument.
+  const parameter = (name: string, argument?: string) => ({ kind: "parameter" as const, name, text: `-${name}${argument === undefined ? "" : `:${argument}`}`, ...(argument === undefined ? {} : { argument: literal(argument) }) });
+  it.each([
+    ["7z x a.7z -o../x", "7z", [literal("x"), literal("a.7z"), parameter("o"), literal("../x")]],
+    ['7z e a.7z -o"../x"', "7z", [literal("e"), literal("a.7z"), { kind: "literal" as const, text: '-o"../x"', value: "-o../x" }]],
+    ["tar -x -f a.tar --directory=../x", "tar", [parameter("x"), parameter("f"), literal("a.tar"), literal("--directory=../x")]],
+    ["tar -xfa.tar -C../x", "tar", [parameter("xfa"), literal(".tar"), parameter("C"), literal("../x")]],
+    ["tar -xf a.tar --one-top-level=../x", "tar", [parameter("xf"), literal("a.tar"), literal("--one-top-level=../x")]],
+    ["unzip a.zip -d../x", "unzip", [literal("a.zip"), parameter("d"), literal("../x")]],
+    ["bsdtar -xf a.tar -C../x", "bsdtar", [parameter("xf"), literal("a.tar"), parameter("C"), literal("../x")]],
+    ["gtar -xf a.tar --directory=../x", "gtar", [parameter("xf"), literal("a.tar"), literal("--directory=../x")]],
+    ["gnutar -xf a.tar --one-top-level=../x", "gnutar", [parameter("xf"), literal("a.tar"), literal("--one-top-level=../x")]],
+    ["bsdunzip a.zip -d../x", "bsdunzip", [literal("a.zip"), parameter("d"), literal("../x")]],
+    ["star -x -f a.tar C=../x", "star", [parameter("x"), parameter("f"), literal("a.tar"), literal("C=../x")]],
+    ["cpio -i -F a.cpio --directory=../x", "cpio", [parameter("i"), parameter("F"), literal("a.cpio"), literal("--directory=../x")]],
+    ["pax -w -f out.tar --x=../x", "pax", [parameter("w"), parameter("f"), literal("out.tar"), literal("--x=../x")]],
+  ])("asks about the archive output directory of %s", (_source, name, args) => {
+    expect(check(command(name, args))?.kind).toBe("sandbox-boundary");
+  });
+
+  // pwsh hands `-C:../x` to tar as one word, so tar's directory is `:../x`. POSIX hosts check it as `../x`; on Windows a `:`
+  // component is an ambiguous native path, refused before it is resolved.
+  it("refuses the colon-attached archive output directory of tar -xf a.tar -C:../x", () => {
+    expect(check(command("tar", [parameter("xf"), literal("a.tar"), parameter("C", "../x")]))?.kind)
+      .toBe(process.platform === "win32" ? "invalid-path" : "sandbox-boundary");
+  });
+
+  // A target only known at run time is unresolved, as the shell path policy reports it; a member-chosen target is left to
+  // the permission evidence, which asks about it.
+  it.each([
+    ["7z", [literal("x"), literal("a.7z"), { kind: "dynamic" as const, text: '"-o$d"' }]],
+    ["gtar", [parameter("xf"), literal("a.tar"), { kind: "dynamic" as const, text: '"--directory=$d"' }]],
+  ])("reports the runtime archive target of %s as unresolved %#", (name, args) => {
+    expect(check(command(name, args))?.kind).toBe("dynamic-path");
+  });
+  it.each([
+    ["bsdtar", [parameter("xPf"), literal("a.tar")]],
+    ["7z", [literal("x"), literal("a.7z"), parameter("spf")]],
+  ])("leaves the member-chosen target of %s to the permission evidence %#", (name, args) => {
+    expect(check(command(name, args))).toBeNull();
+  });
+
+  // pwsh passes `-oout/sub` whole; the option owns the rest of the word, so no suffix of it is guessed as a target.
+  it.each([
+    ["7z", [literal("x"), literal("a.7z"), parameter("oout/sub")]],
+    ["unzip", [literal("a.zip"), parameter("dout/sub")]],
+    ["tar", [parameter("xf"), literal("a.tar"), literal("--directory=out/sub")]],
+  ])("keeps the nested in-project output directory of %s %#", (name, args) => {
+    expect(check(command(name, args))).toBeNull();
+  });
+
   it.skipIf(process.platform === "win32")("passes a native command's backslash argument as spelled", () => {
     expect(check(command("rg", [literal(String.raw`\d+`), literal("src")]))).toBeNull();
   });

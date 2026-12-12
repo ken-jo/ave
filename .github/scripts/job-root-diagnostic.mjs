@@ -2,9 +2,12 @@ import { spawn } from "node:child_process";
 import { windowsPowerShellEnv, windowsPowerShellPath } from "../../scripts/lib/windows-powershell-env.mjs";
 
 const STARTUP_TIMEOUT_MS = 5_000;
-// Hosted scans have reached five seconds after startup. Allow more time for CIM
-// and process reads while keeping the scan and its subprocess bounded.
+// Hosted scans have reached five seconds after startup. Allow more time for the
+// process reads while keeping the scan and its subprocess bounded.
 const ENUMERATION_TIMEOUT_MS = 15_000;
+// A cold Windows PowerShell start on a loaded runner can miss the startup deadline
+// once; each attempt is a fresh, fully bounded query in a new process.
+const SCAN_ATTEMPTS = 3;
 const QUERY_TIMEOUT_MS = STARTUP_TIMEOUT_MS + ENUMERATION_TIMEOUT_MS;
 const OUTPUT_LIMIT = 64 * 1024;
 const RESULT_LIMIT = 20;
@@ -31,8 +34,8 @@ $pointerSize = [IntPtr]::Size
 $assembly = [AppDomain]::CurrentDomain.DefineDynamicAssembly(
   [Reflection.AssemblyName]::new('JobRootQuery'), [Reflection.Emit.AssemblyBuilderAccess]::Run)
 $interop = $assembly.DefineDynamicModule('Native').DefineType('Native', 'Public')
-function ImportReadMethod($dll, $name, $result, [type[]]$parameters) {
-  $method = $interop.DefinePInvokeMethod($name, $dll, 'Public, Static, PinvokeImpl',
+function ImportReadMethod($dll, $name, $result, [type[]]$parameters, $entry = $name) {
+  $method = $interop.DefinePInvokeMethod($name, $dll, $entry, 'Public, Static, PinvokeImpl',
     [Reflection.CallingConventions]::Standard, $result, $parameters,
     [Runtime.InteropServices.CallingConvention]::Winapi, [Runtime.InteropServices.CharSet]::Unicode)
   $method.SetImplementationFlags($method.GetMethodImplementationFlags() -bor [Reflection.MethodImplAttributes]::PreserveSig)
@@ -53,6 +56,20 @@ ImportReadMethod kernel32.dll ReadProcessMemory ([bool]) @($processHandleType, [
 ImportReadMethod kernel32.dll QueryFullProcessImageNameW ([bool]) @($processHandleType, [uint32], [Text.StringBuilder], $outLength)
 $fileTime = [long].MakeByRefType()
 ImportReadMethod kernel32.dll GetProcessTimes ([bool]) @($processHandleType, $fileTime, $fileTime, $fileTime, $fileTime)
+# The command-line query returns a pointer into its own output, so it takes an unmanaged buffer.
+ImportReadMethod ntdll.dll NtQueryProcessBuffer ([int]) @($processHandleType, [int], [IntPtr], [uint32], [IntPtr]) NtQueryInformationProcess
+ImportReadMethod kernel32.dll CreateToolhelp32Snapshot $handleType @([uint32], [uint32])
+ImportReadMethod kernel32.dll Process32FirstW ([bool]) @($handleType, [byte[]])
+# DefinePInvokeMethod cannot request SetLastError; a DllImport attribute can, so the walk's end is checked.
+function ImportLastErrorMethod($dll, $name, $result, [type[]]$parameters) {
+  $method = $interop.DefineMethod($name, 'Public, Static, PinvokeImpl', $result, $parameters)
+  $import = [Runtime.InteropServices.DllImportAttribute]
+  $method.SetCustomAttribute([Reflection.Emit.CustomAttributeBuilder]::new(
+    $import.GetConstructor([type[]]@([string])), [object[]]@($dll), [Reflection.PropertyInfo[]]@(), [object[]]@(),
+    [Reflection.FieldInfo[]]@($import.GetField('SetLastError'), $import.GetField('CharSet'), $import.GetField('ExactSpelling')),
+    [object[]]@($true, [Runtime.InteropServices.CharSet]::Unicode, $true)))
+}
+ImportLastErrorMethod kernel32.dll Process32NextW ([bool]) @($handleType, [byte[]])
 $native = $interop.CreateType()
 
 $readAttributes = 0x80
@@ -191,6 +208,81 @@ function LimitProcessPath($path) {
   return $path.Substring(0, [Math]::Min($path.Length, ${PROCESS_PATH_LIMIT}))
 }
 
+# PROCESSENTRY32W: dwSize, cntUsage, th32ProcessID, th32DefaultHeapID (ULONG_PTR), th32ModuleID,
+# cntThreads, th32ParentProcessID, pcPriClassBase, dwFlags, then szExeFile[MAX_PATH].
+$processEntryParent = $(if ($pointerSize -eq 8) { 16 } else { 12 }) + $pointerSize + 8
+$processEntryName = $processEntryParent + 12
+$processEntrySize = [int]([Math]::Ceiling(($processEntryName + 520) / $pointerSize) * $pointerSize)
+# A UNICODE_STRING header and the longest command line a UNICODE_STRING can describe.
+$commandLineBytes = 2 * $pointerSize + 65536
+
+function ReadProcessSnapshot {
+  # TH32CS_SNAPPROCESS copies the whole process list in one kernel call; walking the copy
+  # does not consult WMI or any other service. Only ERROR_NO_MORE_FILES ends it complete.
+  $snapshot = $native::CreateToolhelp32Snapshot(2, 0)
+  try {
+    if ($snapshot.IsInvalid) {
+      $script:processFailure = 'process snapshot failed'
+      return
+    }
+    $entry = [byte[]]::new($processEntrySize)
+    [BitConverter]::GetBytes([uint32]$processEntrySize).CopyTo($entry, 0)
+    if (!$native::Process32FirstW($snapshot, $entry)) {
+      $script:processFailure = 'process snapshot has no first entry'
+      return
+    }
+    $entries = [Collections.Generic.List[object]]::new()
+    do {
+      $name = [Text.Encoding]::Unicode.GetString($entry, $processEntryName, 520)
+      $end = $name.IndexOf([char]0)
+      if ($end -ge 0) { $name = $name.Substring(0, $end) }
+      $entries.Add(@{
+        id = [BitConverter]::ToUInt32($entry, 8); parent = [BitConverter]::ToUInt32($entry, $processEntryParent); name = $name
+      })
+    } while ($native::Process32NextW($snapshot, $entry))
+    $walkError = $marshal::GetLastWin32Error()
+    if ($walkError -ne 18) { $script:processFailure = "process snapshot walk failed with error $walkError" }
+    $entries
+  } finally { $snapshot.Dispose() }
+}
+
+function ReadProcessCommandLine($process) {
+  $buffer = $marshal::AllocHGlobal($commandLineBytes)
+  try {
+    # ProcessCommandLineInformation: a UNICODE_STRING whose text follows it in the same buffer.
+    if ($native::NtQueryProcessBuffer($process, 60, $buffer, $commandLineBytes, [IntPtr]::Zero) -ne 0) { return }
+    $length = $marshal::ReadInt16($buffer, 0) -band 0xffff
+    $text = $marshal::ReadIntPtr($buffer, $pointerSize)
+    $offset = $text.ToInt64() - $buffer.ToInt64()
+    if ($length -eq 0 -or ($length % 2) -or $offset -lt 2 * $pointerSize -or $offset + $length -gt $commandLineBytes) { return }
+    return $marshal::PtrToStringUni($text, $length / 2)
+  } finally { $marshal::FreeHGlobal($buffer) }
+}
+
+# Each row has the fields the writer checks read: image, command line, start time, parent and name.
+function ReadProcessRows {
+  foreach ($entry in (ReadProcessSnapshot)) {
+    $row = [pscustomobject]@{
+      ProcessId = $entry.id; ParentProcessId = $entry.parent; Name = $entry.name
+      ExecutablePath = $null; CommandLine = $null; CreationDate = $null
+    }
+    # PROCESS_QUERY_LIMITED_INFORMATION. The idle pseudo-process has nothing to open.
+    $process = if ($entry.id -ne 0) { $native::OpenProcess(0x1000, $false, $entry.id) }
+    try {
+      if ($process -and !$process.IsInvalid) {
+        $image = [Text.StringBuilder]::new(32768)
+        $length = [uint32]$image.Capacity
+        if ($native::QueryFullProcessImageNameW($process, 0, $image, [ref]$length)) { $row.ExecutablePath = $image.ToString() }
+        $row.CommandLine = ReadProcessCommandLine $process
+        $created = $exited = $kernel = $user = 0L
+        if ($native::GetProcessTimes($process, [ref]$created, [ref]$exited, [ref]$kernel, [ref]$user)) {
+          $row.CreationDate = [DateTime]::FromFileTimeUtc($created)
+        }
+      }
+    } finally { if ($process) { $process.Dispose() } }
+    $row
+  }
+}
 `;
 const CURRENT_DIRECTORY_PROBE = String.raw`
 function ReadProcessPointer($bytes, $offset, $size) {
@@ -304,10 +396,10 @@ function FindArgumentReference($commandLine) {
 }
 
 function FindProcessReference($row, $failures) {
-  if (!$row.ExecutablePath) { $failures.Add('missing CIM ExecutablePath') }
+  if (!$row.ExecutablePath) { $failures.Add('missing process image path') }
   elseif (TestJobPath $row.ExecutablePath 'image' $failures) { return 'image' }
 
-  if (!$row.CommandLine) { $failures.Add('missing CIM CommandLine') }
+  if (!$row.CommandLine) { $failures.Add('missing process command line') }
   elseif (FindArgumentReference $row.CommandLine) { return 'argument' }
   $cwd = ReadCurrentDirectory $row.ProcessId
   if ($cwd.reason) { $failures.Add($cwd.reason) }
@@ -384,14 +476,22 @@ function FindJobProcesses {
   $inspected = 0
   $matched = 0
   $sawQueryProcess = $false
-  # Rows stream unsorted; the deadline and the byte budget bound the scan.
-  Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,ExecutablePath,CommandLine,CreationDate,Name | ForEach-Object {
+  # Rows stream in snapshot order; the deadline and the byte budget bound the scan.
+  ReadProcessRows | ForEach-Object {
     $inspected++
     if ($inspected -eq 1 -or ($inspected -le ${PROCESS_PROGRESS_LIMIT} -and $inspected % 32 -eq 0)) {
       @{ kind = 'processProgress'; inspected = $inspected }
     }
     $row = $_
-    if ($row.ProcessId -eq $PID) { $sawQueryProcess = $true; return }
+    if ($row.ProcessId -eq $PID) {
+      $sawQueryProcess = $true
+      # Working control: the native reads must see this query's own image and arguments.
+      if ($preflight -and !($row.ExecutablePath -and $row.CommandLine -and
+        $row.CommandLine.IndexOf('-EncodedCommand', [StringComparison]::OrdinalIgnoreCase) -ge 0)) {
+        $script:processFailure = 'query process image or command line unreadable'
+      }
+      return
+    }
     if ($matched -gt ${RESULT_LIMIT}) { return }
     if ($null -eq $row.ProcessId) { $script:processFailure = 'process row without ProcessId'; return }
     # The idle pseudo-process has no user-mode process to inspect.
@@ -416,7 +516,7 @@ function FindJobProcesses {
     }
   }
   $script:processInspected = $inspected
-  if ($preflight -and !$sawQueryProcess) { $script:processFailure = 'query process missing from process rows' }
+  if ($preflight -and !$sawQueryProcess -and !$script:processFailure) { $script:processFailure = 'query process missing from process rows' }
 }
 
 function ReadEntryAcl($handle) {
@@ -753,20 +853,59 @@ function queryError(error) {
   return `Cleanup query failed: ${error?.code ?? error?.message ?? "unknown error"}`;
 }
 
+/**
+ * Before a refused rename is retried: the full inspection (entries, native file
+ * holders and processes) must finish without reaching any entry, holder-lookup,
+ * record or output bound, and find no holder and no writer. A root with more
+ * entries or files than the inspection covers cannot be proven clear.
+ */
+export async function inspectJobRootHolders(root, run) {
+  const evidence = [];
+  try {
+    const result = await inspectJobRoot(root, line => evidence.push(line), run, false);
+    return { clear: result.exhaustive && !result.holderFound && !result.writerFound, evidence };
+  } catch (error) {
+    if (evidence.length === 0) evidence.push(error.message);
+    return { clear: false, evidence };
+  }
+}
+
 export async function diagnoseJobRoot(root, diagnostic, run) {
   await inspectJobRoot(root, diagnostic, run, false);
 }
 
+/**
+ * Deletion needs one complete scan with no writer. A writer match refuses at once;
+ * an incomplete scan is repeated in a new query process, at most SCAN_ATTEMPTS times
+ * in all, and refuses when every attempt was incomplete. Each attempt keeps its own
+ * startup and enumeration deadlines, so the whole check stays bounded.
+ */
 export async function assertNoJobRootWriters(root, run) {
-  const evidence = [];
-  let reason = "live processes can still access the job root";
-  try {
-    if (!(await inspectJobRoot(root, line => evidence.push(line), run, true))) return evidence;
-  } catch (error) {
-    reason = "writer evidence is incomplete";
-    if (evidence.length === 0) evidence.push(error.message);
+  const earlier = [];
+  const refuse = (reason, evidence) => new Error(
+    [`Cannot clean up job root ${root}: ${reason}. Directory left in place.`, ...earlier, ...evidence].join("\n"));
+  for (let attempt = 1; attempt <= SCAN_ATTEMPTS; attempt++) {
+    const evidence = [];
+    let scan;
+    try {
+      scan = await inspectJobRoot(root, line => evidence.push(line), run, true);
+    } catch (error) {
+      if (evidence.length === 0) evidence.push(error.message);
+      // A match in an unfinished scan refuses as a match; only a scan without one is repeated.
+      if (error.writerFound) throw refuse("live processes can still access the job root", evidence);
+      earlier.push(`Cleanup writer scan attempt ${attempt} of ${SCAN_ATTEMPTS} was incomplete`, ...evidence);
+      continue;
+    }
+    if (scan.writerFound) throw refuse("live processes can still access the job root", evidence);
+    return [...earlier, ...evidence, formatScanTiming(attempt, scan.timing)];
   }
-  throw new Error([`Cannot clean up job root ${root}: ${reason}. Directory left in place.`, ...evidence].join("\n"));
+  throw refuse("writer evidence is incomplete", []);
+}
+
+function formatScanTiming(attempt, { startedMs, firstRowMs, finishedMs }) {
+  const after = (from, to) => (Number.isSafeInteger(from) && Number.isSafeInteger(to) ? `${to - from} ms` : "not reported");
+  return `Cleanup writer scan passed on attempt ${attempt} of ${SCAN_ATTEMPTS}: startup ${after(0, startedMs)},`
+    + ` first process row ${after(startedMs, firstRowMs)}, process scan ${after(startedMs, finishedMs)}, total ${after(0, finishedMs)}`;
 }
 
 async function inspectJobRoot(root, diagnostic, run = runJobRootQuery, preflight) {
@@ -794,7 +933,12 @@ async function inspectJobRoot(root, diagnostic, run = runJobRootQuery, preflight
   let fileCount = 0;
   let processCount = 0;
   let writerFound = false;
+  let holderFound = false;
+  // Every bound the entry, holder and process reports can reach; an exhaustive inspection reached none.
+  let exhaustive = true;
   let holdersOutputEnd = 0;
+  // Milliseconds since the query started; the success line reports them.
+  const timing = { startedMs: undefined, firstRowMs: undefined, finishedMs: undefined };
   function incomplete(row, ...flags) {
     for (const key of flags) {
       if (typeof row[key] !== "boolean") throw new Error(`Invalid cleanup ${row.kind} status field: ${key}`);
@@ -808,6 +952,7 @@ async function inspectJobRoot(root, diagnostic, run = runJobRootQuery, preflight
       if (fileCount++ < RESULT_LIMIT) emit(formatCandidate(row), FILE_OUTPUT_LIMIT);
     } else if (!filesComplete && row.kind === "files") {
       failed ||= row.failed;
+      exhaustive &&= !row.limited && !row.changed;
       filesComplete = true;
       if (row.empty && !row.failed) emit("Cleanup path scan found no surviving entries");
       if (row.changed) emit("Cleanup path scan skipped an entry whose directory or reparse attributes changed");
@@ -817,21 +962,25 @@ async function inspectJobRoot(root, diagnostic, run = runJobRootQuery, preflight
       if (row.kind === "holders") {
         failed ||= row.failed;
         holdersComplete = true;
+        exhaustive &&= !row.limited && !row.lookupLimited;
         if (row.failed) emit("Native file holder lookup was incomplete");
         if (row.recordLimited) emit(`Native file holder records exceeded the ${MAX_HOLDERS}-record limit`);
         if (row.byteLimited) emit(`Native file holder output reached its ${HOLDER_OUTPUT_LIMIT}-byte limit`);
         if (row.limited && !row.recordLimited && !row.byteLimited) emit("Native file holder output reached its reporting limit");
         if (row.lookupLimited) emit(`Native file holder lookup covered only the first ${RESULT_LIMIT} files`);
       } else if (row.kind === "holderFailure") {
+        exhaustive = false;
         if (typeof row.path !== "string" || !["unverified-path", "query"].includes(row.operation)) {
           throw new Error("Invalid native file holder operation");
         }
         emit(`Native file holder lookup failed path=${JSON.stringify(row.path)} operation=${row.operation}`, holdersOutputEnd);
       } else if (row.kind === "handleQuery") {
+        exhaustive = false;
         if (typeof row.path !== "string" || !Number.isInteger(row.status)) throw new Error("Invalid native file holder status");
         const suffix = row.limited ? ` (over ${MAX_HOLDERS} holder records)` : "";
         emit(`Native file holder lookup failed path=${JSON.stringify(row.path)} status=${row.status}${suffix}`, holdersOutputEnd);
       } else if (row.kind === "holder") {
+        holderFound = true;
         if (!isProcessId(row.pid)) throw new Error("Invalid native file holder PID");
         emit(formatProcess(row), holdersOutputEnd);
       } else {
@@ -840,6 +989,7 @@ async function inspectJobRoot(root, diagnostic, run = runJobRootQuery, preflight
     } else if (holdersComplete && !processesComplete) {
       if (row.kind === "processScanStarted" && !processScanStarted) {
         processScanStarted = true;
+        timing.startedMs = elapsedMs;
         emit(`Cleanup process scan started after ${elapsedMs} ms`, OUTPUT_LIMIT - STATUS_RESERVE - PROCESS_MATCH_RESERVE);
         return true;
       }
@@ -848,6 +998,8 @@ async function inspectJobRoot(root, diagnostic, run = runJobRootQuery, preflight
       }
       if (row.kind === "processes") {
         processesComplete = true;
+        timing.finishedMs = elapsedMs;
+        exhaustive &&= !row.limited && !row.failed;
         if (row.limited) emit("Cleanup process scan reached its inspection or reporting limit");
         if (row.matchLimited) emit(`Cleanup process scan exceeded ${RESULT_LIMIT} process matches`);
         if (row.byteLimited) emit(`Cleanup process output reached its ${OUTPUT_LIMIT}-byte budget`);
@@ -861,6 +1013,7 @@ async function inspectJobRoot(root, diagnostic, run = runJobRootQuery, preflight
           throw new Error("Invalid cleanup process progress");
         }
         processProgress = { inspected: row.inspected, elapsedMs };
+        if (row.inspected === 1) timing.firstRowMs ??= elapsedMs;
       } else if (row.kind === "process") {
         const { pid, reason } = row;
         if (!isProcessId(pid) || !["image", "cwd", "argument"].includes(reason)) {
@@ -910,7 +1063,7 @@ async function inspectJobRoot(root, diagnostic, run = runJobRootQuery, preflight
   // Process references are the precondition's live-reference evidence: an unfinished scan without a match refuses.
   if (failed || !filesComplete || !holdersComplete || processQueryIncomplete
     || (preflight && processScanIncomplete && !writerFound)) {
-    throw new Error("Cleanup query was incomplete");
+    throw Object.assign(new Error("Cleanup query was incomplete"), { writerFound });
   }
-  return writerFound;
+  return { writerFound, holderFound, exhaustive: exhaustive && !outputLimited, timing };
 }
