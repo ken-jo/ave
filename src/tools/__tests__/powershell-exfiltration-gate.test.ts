@@ -397,11 +397,21 @@ describe("shell signals follow modes while mutation floors remain forced", () =>
     "$x = 1; Remove-Item snap.txt",
     "$n = 2; Copy-Item a.txt AppData.bak",
     "if (1) { Set-Content .config.json x }",
+    "$x = 1; Remove-Item .git.bak/config",
   ])("leaves a file whose name only starts like a protected one ordinary: %s", async command => {
     const result = await run("powershell", command, undefined, false, undefined, "allow");
     expect(result.requestAndWait).not.toHaveBeenCalled();
     expect(result.execute).toHaveBeenCalledTimes(1);
   });
+
+  it.each(["$x = 1; Remove-Item .git./config", "$x = 1; Set-Content '.vscode. /settings.json' x"])(
+    "reads a protected segment with trailing dots or spaces as that segment: %s", command => {
+      const manager = new PermissionManager(join(dir, "trailing-dot-permissions.json"));
+      manager.setMode("allow");
+      expect(manager.checkDetailed("powershell", "builtin", "shell", null, {
+        ruleSubject: { kind: "shell", dialect: "powershell", command, cwd: dir }, shellExecution: { runsSandboxed: false },
+      })).toMatchObject({ decision: "ask", reasonCode: "shell-analysis-limit" });
+    });
 
   it("keeps a child body's backstop mark beside the parent's visible floor", () => {
     expect(inspectPowerShellCommand("Get-Content .env; Invoke-Command -ScriptBlock { $x = 1; Set-Content .git/config x }", dir)).toMatchObject({

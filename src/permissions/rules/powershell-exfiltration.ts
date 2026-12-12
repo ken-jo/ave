@@ -1428,7 +1428,8 @@ function protectedLiteralPattern(): RegExp {
     const alternation = (names: readonly string[]) => names.filter((name) => name.length > 0).map((name) => name.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")).join("|");
     const whole = alternation([...PROTECTED_NAMES, home].filter((name) => !DOTTED_NAMES.has(name)));
     const dotted = alternation([...DOTTED_NAMES]);
-    protectedLiteral = { home, pattern: new RegExp(`(?<![\\w.-])(?:(?:${whole})(?![\\w.-])${dotted ? `|(?:${dotted})(?![\\w-])` : ""})`, "iu") };
+    // Windows drops a segment's trailing dots and spaces, so `.git./config` is `.git/config`.
+    protectedLiteral = { home, pattern: new RegExp(`(?<![\\w.-])(?:(?:${whole})[. ]*(?![\\w.-])${dotted ? `|(?:${dotted})(?![\\w-])` : ""})`, "iu") };
   }
   return protectedLiteral.pattern;
 }
