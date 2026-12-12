@@ -28,7 +28,6 @@ import { runScriptHook, scriptHookRefusal } from "./invocation-services.js";
 import { HookInputMutationRequest, attachHookControlContext, hookInfluenceContext } from "../hooks/hook-influence.js";
 import { canReadVerifiedShellPaths } from "./shell-path-policy.js";
 import type { VerifiedReadPath } from "../permissions/rules/verified-read-inputs.js";
-import { inspectPowerShellPermissionPaths } from "../permissions/rules/powershell-exfiltration.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { hostTerminalApprovalFacts } from "./pipeline/host-terminal-approval.js";
 import { checkpointMutationIdentity, isCodeCheckpointAvailable, withRequiredCodeCheckpoint } from "../memory/code-checkpoints.js";
@@ -56,6 +55,7 @@ import {
   isCanonicalPowerShellTool,
   findPowerShellCommandPathViolation,
   findPowerShellAstPathViolationInDecision,
+  containedPreCardParseWanted,
   parsePowerShellAstBeforeCard,
   type PreCardPowerShellParse,
   validatePowerShellCommandStructure,
@@ -2534,7 +2534,7 @@ async function runToolInvocationAttempt(
           } else if (hostShellExecutionPlan !== undefined && isWindowsContainerShell(hostShellExecutionPlan) && typeof finalInput.command === "string"
             && invocationPermissionContext.disposableSubstrate === undefined && invocationPermissionContext.headless !== true && !ownerAwayTurn
             && registeredUnattendedStageOf(sessionId) === undefined
-            && inspectPowerShellPermissionPaths(finalInput.command, resolvedCwd, {}).unproven) {
+            && containedPreCardParseWanted(finalInput.command, resolvedCwd)) {
             // The tool refuses a dynamic path operand after consent on this route, so an attended request is refused before its card.
             // The approved run takes this parse instead of launching its own.
             const parsed = await parsePowerShellAstBeforeCard(finalInput.command, resolvedCwd, hostShellExecutionPlan, sessionId, abortSignal);

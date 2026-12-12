@@ -10,12 +10,21 @@ import { configureHostResources } from "../../main/host-resources.js";
 import { normalizePowerShellAstSummary, POWER_SHELL_AST_PARSER } from "../powershell-ast.js";
 import { POWERSHELL_MODULE_PRELUDE, preparePowerShellLaunch } from "../powershell-launch.js";
 import { buildSafeChildEnv } from "../safe-env.js";
-import { findPowerShellAstPathViolation, validatePowerShellAst } from "../shell-tools.js";
+import { containedPreCardParseWanted, findPowerShellAstPathViolation, findPowerShellAstPathViolationInDecision, validatePowerShellAst } from "../shell-tools.js";
 
 const powerShell = join(process.env.SystemRoot ?? String.raw`C:\Windows`, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
 const utf8Console = "[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false); [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false);\n";
 
+// Every parse in this file doubles as the corpus for the text gate in front of the contained parse before the card.
+const parsedCorpus: { command: string; ast: ReturnType<typeof normalizePowerShellAstSummary> }[] = [];
+
 function parse(command: string) {
+  const ast = parseOnce(command);
+  parsedCorpus.push({ command, ast });
+  return ast;
+}
+
+function parseOnce(command: string) {
   const launch = preparePowerShellLaunch(utf8Console + POWER_SHELL_AST_PARSER, buildSafeChildEnv(), undefined, { hostShell: true });
   try {
     const result = spawnSync(powerShell, launch.args, { env: launch.env, input: Buffer.from(command, "utf8"), windowsHide: true, timeout: 60_000 });
@@ -443,5 +452,21 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
   it("checks -Value as a link target when pipeline input may bind the type", () => {
     expect(violation(String.raw`Import-Csv t.csv | New-Item -Path . -Name j -Value '..\..\outside'`)).not.toBeNull();
     expect(violation("Get-Item a.txt | New-Item -Path . -Name z -ItemType File")).toBeNull();
+  });
+  it.each([
+    "$n = Get-ChildItem -Name -Filter *.csv | Select-Object -First 1; Get-Content $n", "$n = 's.csv'; Set-Content $n 'x'", "Get-Content a.txt -TotalCount $k",
+    "Select-String -Pattern $x -Path a.txt", "Get-ChildItem -Filter $f", "& $cmd", "python $n", "Get-Content (Join-Path a b)", "Get-Content @('a', $b)",
+    "Get-Content \"$d/a.txt\"", "Get-Content $" + "{n}", "Get-Content -Path:$p", "Copy-Item a.txt -Destination $env:TEMP",
+    "Get-ChildItem -Filter *.csv | Select-Object -First 1 | Get-Content", "Get-Content 's.csv'",
+  ])("parses %s into the gate corpus", (command) => {
+    expect(parse(command).errors).toEqual([]);
+  });
+  it("sends every command with an operand the parser finds dynamic through the gate before the card", () => {
+    const misses = parsedCorpus.filter(({ command, ast }) => {
+      const violation = findPowerShellAstPathViolationInDecision(ast, project, project, [], true, command);
+      return violation?.unresolvedOperand === true && !containedPreCardParseWanted(command, project);
+    }).map(({ command }) => command);
+    expect(parsedCorpus.length).toBeGreaterThan(100);
+    expect(misses).toEqual([]);
   });
 });

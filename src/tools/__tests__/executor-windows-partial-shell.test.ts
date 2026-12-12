@@ -393,7 +393,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
               ? turnExtensionPolicyContext.run({ allowExternalHooks: true, withholdSessionAuthority: true }, run) : run());
             const cards = send.mock.calls.filter(([channel]) => channel === "ave:approval:request").length;
             const parsedOn = parse.mock.calls.map(([, , plan]) => plan.substrate === "mxc" ? "container" : "host");
-            const refused = String(result?.content).includes("Use a literal path") ? " contained-dynamic-path" : "";
+            const refused = String(result?.content).includes("Use a literal") ? " contained-dynamic-path" : "";
             seen[`${name} ${origin}`] = `${cards > 0 ? `card${cards}+` : ""}${execute.mock.calls.length > 0 ? "run" : `deny${refused}`}`
               + (parsedOn.length > 0 ? ` [parse ${parsedOn.join(",")}]` : "");
           }
@@ -416,7 +416,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
             "literal headless": "run",
             "literal host": "run [parse host]",
             "literal live routine": "run",
-            "pipe chat": "run [parse container]",
+            "pipe chat": "run",
             "pipe detached routine": "deny",
             "pipe headless": "deny",
             "pipe host": "run [parse host]",
@@ -438,7 +438,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
             "literal headless": "run",
             "literal host": "run [parse host]",
             "literal live routine": "run",
-            "pipe chat": "run [parse container]",
+            "pipe chat": "run",
             "pipe detached routine": "deny",
             "pipe headless": "deny",
             "pipe host": "run [parse host]",
@@ -460,7 +460,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
             "literal headless": "deny",
             "literal host": "card1+run [parse host]",
             "literal live routine": "card1+run",
-            "pipe chat": "card1+run [parse container]",
+            "pipe chat": "card1+run",
             "pipe detached routine": "deny",
             "pipe headless": "deny",
             "pipe host": "card1+run [parse host]",
@@ -508,7 +508,36 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       }
     });
 
+    // main: card, then the tool refuses after consent
+    it("keeps the card when the parse before it returns nothing within its budget", async () => {
+      partialWindowsSandbox();
+      setWindowsSandboxSubstrate(windowsSubstrateFor({ shellRequested: true, workerRequested: false, mxc: { state: "available" }, windowsBuild: null }, "proxy-only"),
+        mxcShellCapability());
+      const parse = vi.spyOn(shellTools, "parsePowerShellAstBeforeCard").mockResolvedValue(undefined);
+      const manager = new PermissionManager(join(testRoot, "permissions.json"));
+      manager.setMode("strict");
+      const tool = new PowerShellTool();
+      const execute = vi.spyOn(tool, "execute").mockResolvedValue({ output: "refused after consent", isError: true });
+      const registry = new ToolRegistry();
+      registry.register(tool);
+      const { gate, send } = gateResolving("allow-once");
+      try {
+        await new ToolExecutor(registry, undefined, manager, undefined, gate).executeAll(
+          [{ id: "budget", name: tool.name, input: { command: ROWS.read.command } }],
+          { sessionId: "dynamic-budget", executionCwd: testRoot, permissionContext: permissionContext() });
+        expect(parse).toHaveBeenCalledOnce();
+        expect(send.mock.calls.filter(([channel]) => channel === "ave:approval:request")).toHaveLength(1);
+        expect(execute).toHaveBeenCalledOnce();
+        expect(execute.mock.calls[0]?.[1]?.preCardPowerShellParse).toBeUndefined();
+      } finally {
+        gate.disposeAll();
+        parse.mockRestore();
+      }
+    });
+
     it("hands the run it admits the parse made before its card, so the parser launches once", async () => {
+      // A variable operand passes the text gate; the parse finds nothing to refuse.
+      const command = "$p = Get-ChildItem -Filter *.csv | Select-Object -First 1; $p | Get-Content";
       partialWindowsSandbox();
       setWindowsSandboxSubstrate(windowsSubstrateFor({ shellRequested: true, workerRequested: false, mxc: { state: "available" }, windowsBuild: null }, "proxy-only"),
         mxcShellCapability());
@@ -522,12 +551,12 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       const { gate } = gateResolving("allow-once");
       try {
         const [result] = await new ToolExecutor(registry, undefined, manager, undefined, gate).executeAll(
-          [{ id: "handed", name: tool.name, input: { command: ROWS.pipe.command } }],
+          [{ id: "handed", name: tool.name, input: { command } }],
           { sessionId: "dynamic-handed", executionCwd: testRoot, permissionContext: permissionContext() });
         expect(result?.is_error).toBeUndefined();
         expect(parse).toHaveBeenCalledOnce();
         const ctx = execute.mock.calls[0]?.[1];
-        expect(ctx?.preCardPowerShellParse).toMatchObject({ command: ROWS.pipe.command, plan: { substrate: "mxc" }, ast: ROWS.pipe.ast });
+        expect(ctx?.preCardPowerShellParse).toMatchObject({ command, plan: { substrate: "mxc" }, ast: ROWS.pipe.ast });
         expect(ctx?.preCardPowerShellParse?.plan).toBe(ctx?.hostShellExecutionPlan);
       } finally {
         gate.disposeAll();

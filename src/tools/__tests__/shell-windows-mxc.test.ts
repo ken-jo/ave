@@ -85,7 +85,7 @@ vi.mock("../../permissions/sandbox-process-home.js", async (importOriginal) => {
   };
 });
 
-import { BashTool, PowerShellTool } from "../shell-tools.js";
+import { BashTool, parsePowerShellAstBeforeCard, PowerShellTool, PRE_CARD_PARSE_BUDGET_MS } from "../shell-tools.js";
 import { runWithAgentObservationInvocation, runWithAgentObservationTurn } from "../agent-observation-context.js";
 import { setAgentTerminalObservationSink, type AgentTerminalObservationSink } from "../agent-terminal-observation.js";
 import { MAX_POWERSHELL_PARSER_RESPONSE_BYTES } from "../powershell-parser-response.js";
@@ -162,6 +162,21 @@ function fakeChild(output: string, code: number, diagnostics = ""): EventEmitter
     child.emit("exit", code, null);
     child.emit("close", code, null);
   });
+  return child;
+}
+
+function hangingChild(): EventEmitter & Record<string, unknown> {
+  const child = new EventEmitter() as EventEmitter & Record<string, unknown>;
+  const stdout = new PassThrough();
+  const stderr = new PassThrough();
+  const kill = vi.fn(() => {
+    stdout.end();
+    stderr.end();
+    child["exitCode"] = 1;
+    queueMicrotask(() => { child.emit("exit", 1, null); child.emit("close", 1, null); });
+    return true;
+  });
+  Object.assign(child, { stdout, stderr, stdin: new PassThrough(), exitCode: null, signalCode: null, pid: 4243, killed: false, kill });
   return child;
 }
 
@@ -583,6 +598,20 @@ describe("builtin shell — Windows MXC containers", () => {
     expect(isParserLaunch(mxcLaunchMock.prepare.mock.calls[0]?.[0] as { commandLine: string })).toBe(launches === 2);
     expect(ctx.preCardPowerShellParse).toBeUndefined();
   });
+
+  it("gives up the parse before the card at its budget, container launch included", async () => {
+    bootMxcShells();
+    const cwd = realpathSync(mkdtempSync(join(tmpdir(), "ave-mxc-workspace-")));
+    const plan = context("pre-card-budget").hostShellExecutionPlan;
+    if (plan === undefined) throw new Error("Expected the container plan");
+    childProcessMock.spawn.mockImplementation((file: string) => file === WXC_EXEC ? hangingChild() : fakeChild("", 0));
+    const started = Date.now();
+    const parsed = await parsePowerShellAstBeforeCard("Get-Content $n", cwd, plan, "pre-card-budget").finally(() => rmSync(cwd, { recursive: true, force: true }));
+    const elapsed = Date.now() - started;
+    expect(parsed).toBeUndefined();
+    expect(elapsed).toBeGreaterThanOrEqual(PRE_CARD_PARSE_BUDGET_MS - 50);
+    expect(elapsed).toBeLessThan(PRE_CARD_PARSE_BUDGET_MS + 2_000);
+  }, 15_000);
 
   it("runs a PowerShell command through wxc-exec with this invocation's token and closes its listener after", async () => {
     bootMxcShells();

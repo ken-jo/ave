@@ -1,4 +1,5 @@
 import { ConversationShellRouteChangedError } from "../permissions/host-shell-execution-plan-issuance.js";
+import { inspectPowerShellPermissionPaths } from "../permissions/rules/powershell-exfiltration.js";
 import { redactTerminalOutput, redactTerminalText } from "../observation/terminal-adapter.js";
 import { TERMINAL_OBSERVATION_LIMITS } from "../shared/agent-observation.js";
 import type { CommandNotRunReason, CommandRoute } from "../shared/agent-observation.js";
@@ -5200,16 +5201,21 @@ export async function parsePowerShellAstBeforeCard(
 ): Promise<PreCardPowerShellParse | undefined> {
   if (process.platform !== "win32" || detectMxcShellCapability() === undefined) return undefined;
   let parseCwd: string | undefined;
+  // The budget is wall-clock from here, container launch included; past it the command keeps the path it has with no parse.
+  const budget = new AbortController();
+  const timer = setTimeout(() => budget.abort(), PRE_CARD_PARSE_BUDGET_MS);
+  const bounded = signal === undefined ? budget.signal : AbortSignal.any([signal, budget.signal]);
   try {
     parseCwd = realpathSync.native(mkdtempSync(join(tmpdir(), "ave-ps-parse-")));
     const identity = captureShellWorkingDirectoryIdentity(parseCwd);
     if (identity == null) return undefined;
     const markTiming = startMxcPowerShellTiming();
     const response = createPowerShellParserResponse();
-    const result = await spawnPowerShellInMxc(powerShellAstParserFor(command), parseCwd, identity, [], PRE_CARD_PARSE_TIMEOUT_SECONDS, plan, signal,
+    const result = await spawnPowerShellInMxc(powerShellAstParserFor(command), parseCwd, identity, [], PRE_CARD_PARSE_BUDGET_MS / 1000, plan, bounded,
       undefined, undefined, undefined, response, [], undefined, sessionId, undefined, [], markTiming);
-    if (result.isError) {
-      logger.debug({ reason: result.output }, "PowerShell pre-card parse unavailable");
+    if (signal?.aborted === true) throw signal.reason;
+    if (result.isError || budget.signal.aborted) {
+      logger.debug({ reason: budget.signal.aborted ? "budget" : result.output }, "PowerShell pre-card parse unavailable");
       return undefined;
     }
     return { command, cwd, plan, ast: normalizePowerShellAstSummary(JSON.parse(response.read())) };
@@ -5218,11 +5224,26 @@ export async function parsePowerShellAstBeforeCard(
     logger.debug({ reason: (error as Error).message }, "PowerShell pre-card parse unavailable");
     return undefined;
   } finally {
+    clearTimeout(timer);
     if (parseCwd !== undefined) rmSync(parseCwd, { recursive: true, force: true });
   }
 }
 
-const PRE_CARD_PARSE_TIMEOUT_SECONDS = 30;
+/** The parse before a card gives up after this long, and the command takes the path it takes with no parse. */
+export const PRE_CARD_PARSE_BUDGET_MS = 3_000;
+
+/**
+ * Every non-literal PowerShell argument (variable, splat, subexpression, script block, array) needs one of
+ * these characters. The text is scanned without regard to quoting, so a stray hit only costs a parse.
+ */
+export function powerShellTextMayHoldExpression(command: string): boolean {
+  return /[$@({,]/u.test(command);
+}
+
+/** A contained command is parsed before its card only when its text may hold an expression operand the text check cannot prove. */
+export function containedPreCardParseWanted(command: string, cwd: string): boolean {
+  return powerShellTextMayHoldExpression(command) && inspectPowerShellPermissionPaths(command, cwd, {}).unproven;
+}
 
 /** The pre-card parse when it was made for exactly this text, cwd and plan; consumed either way. */
 export function takePreCardPowerShellParse(ctx: ToolExecutionContext, command: string, cwd: string, plan: HostShellExecutionPlan): PowerShellAstSummary | undefined {
