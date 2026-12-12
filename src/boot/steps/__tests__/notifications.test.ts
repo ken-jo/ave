@@ -142,14 +142,10 @@ it.each(["skills", "prompts"])("notifies once when an offer is pending in %s", a
   });
 });
 
-const EN_AGENTS_NOTICE = "AGENTS.md changed outside Ave, so Ave did not update its block. Review the home change in Settings → Permissions.";
-
 it.each([
-  { first: "accepted", language: "en", body: EN_AGENTS_NOTICE, deliveries: [1, 1, 1] },
-  { first: "accepted", language: "ko", body: "Ave 외부에서 AGENTS.md가 변경되어 Ave 관리 블록을 갱신하지 않았습니다. 설정 → 권한에서 홈 변경 사항을 검토하세요.", deliveries: [1, 1, 1] },
-  { first: "headless", language: "en", body: EN_AGENTS_NOTICE, deliveries: [0, 1, 1] },
-  { first: "rejected", language: "en", body: EN_AGENTS_NOTICE, deliveries: [1, 2, 2] },
-] as const)("delivers the $language home review notice across boots when the first attempt is $first", async ({ first, language, body, deliveries }) => {
+  { language: "en", body: "AGENTS.md changed outside Ave, so Ave did not update its block. Review the home change in Settings → Permissions." },
+  { language: "ko", body: "Ave 외부에서 AGENTS.md가 변경되어 Ave 관리 블록을 갱신하지 않았습니다. 설정 → 권한에서 홈 변경 사항을 검토하세요." },
+] as const)("delivers the localized $language home review notice on each pending boot", async ({ language, body }) => {
   const home = homeFixture();
   vi.stubEnv("AVE_HOME", home);
   const locale = getLocale();
@@ -161,21 +157,19 @@ it.each([
     migrateAveHomeConfiguration(home, privacy);
     const path = join(home, "AGENTS.md");
     writeFileSync(path, "External instructions\r\n");
-    for (const [attempt, count] of deliveries.entries()) {
+    for (const count of [1, 2]) {
       _resetAveHomeTrustForTest();
       const verdict = evaluateAveHomeTrustAtBoot(home);
       expect(verdict.pending).toBe(true);
       await seedAveHomeDocs();
-      const ctx = makeContext(attempt === 0 && first === "headless"
-        ? createBootHostFixture()
-        : createBootHostFixture({ desktop: createDesktopHostFixture() }));
+      const ctx = makeContext(createBootHostFixture({ desktop: createDesktopHostFixture() }));
       await setupNotifications(ctx);
-      h.fire.mockReturnValue({ accepted: attempt > 0 || first !== "rejected" });
+      h.fire.mockReturnValue({ accepted: true });
       notifyHomeTrustPending(verdict, ctx);
       expect(h.fire).toHaveBeenCalledTimes(count);
     }
     for (const call of h.fire.mock.calls) {
-      expect(call).toEqual([{ kind: "system", title: "AGENTS.md", body, bypassFocusGate: true }]);
+      expect(call).toEqual([{ kind: "system", title: t("homePrivacy.contentPendingTitle"), body, bypassFocusGate: true }]);
     }
     expect(readFileSync(path, "utf8")).toBe("External instructions\r\n");
   } finally {

@@ -43,7 +43,6 @@ import {
   batchAveHomeInputWritesSync,
   aveHomeTreeDigest,
   classifyWindowsHomeEvidence,
-  deliverAgentsMdPendingNotice,
   initialAveHomeTrustManifest,
   readAveHomeTreeDigestSync,
   removeNoFollow,
@@ -196,68 +195,17 @@ describe("home content trust manifest", () => {
     expect(boot(dir).pending).toBe(false);
   });
 
-  it("issues one refresh notice across restarts while an external edit remains pending", async () => {
-    const dir = home();
-    const path = put(dir, "AGENTS.md", "External instructions");
-    configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
-
-    expect(boot(dir).pending).toBe(true);
-    expect(await seedAveHomeDocs()).toMatchObject({ agentsRefreshStatus: "pending-review" });
-    const deliver = vi.fn(() => true);
-    expect(deliverAgentsMdPendingNotice(deliver)).toBe(true);
-    expect(deliverAgentsMdPendingNotice(deliver)).toBe(false);
-    expect(boot(dir).pending).toBe(true);
-    expect(await seedAveHomeDocs()).toMatchObject({ agentsRefreshStatus: "pending-review" });
-    expect(deliverAgentsMdPendingNotice(deliver)).toBe(false);
-    expect(deliver).toHaveBeenCalledOnce();
-    expect(readFileSync(path, "utf8")).toBe("External instructions");
-  });
-
-  it("reuses an accepted notice after a manifest receipt failure and notifies for the next episode", () => {
-    const dir = home();
-    const path = put(dir, "AGENTS.md", "First external edit");
-    expect(boot(dir).pending).toBe(true);
-    const writeReceipt = vi.spyOn(configurationAccess, "writeAveHomeTrustManifestSync");
-    const deliver = vi.fn(() => true).mockImplementationOnce(() => {
-      writeReceipt.mockImplementationOnce(() => { throw new Error("Receipt write failed"); });
-      return true;
-    });
-    try {
-      deliverAgentsMdPendingNotice(deliver);
-      expect(writeReceipt).toHaveBeenCalled();
-      expect(deliver).toHaveBeenCalledOnce();
-      expect(boot(dir).pending).toBe(true);
-      deliverAgentsMdPendingNotice(deliver);
-      expect(deliver).toHaveBeenCalledOnce();
-
-      const review = getAveHomeTrustReview();
-      assert(review);
-      expect(approveAveHomeTrustItems(review.snapshotId, ["AGENTS.md"])).toBe(1);
-      writeFileSync(path, "Second external edit");
-      expect(boot(dir).pending).toBe(true);
-      expect(deliverAgentsMdPendingNotice(deliver)).toBe(true);
-      expect(boot(dir).pending).toBe(true);
-      expect(deliverAgentsMdPendingNotice(deliver)).toBe(false);
-      expect(deliver).toHaveBeenCalledTimes(2);
-    } finally {
-      writeReceipt.mockRestore();
-    }
-  });
-
   it("leaves the reviewed instructions untouched when the user declines approval", async () => {
     const dir = home();
     configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
     const path = put(dir, "AGENTS.md", "Instructions to leave pending");
     expect(boot(dir).pending).toBe(true);
-    await seedAveHomeDocs();
-    expect(deliverAgentsMdPendingNotice(() => true)).toBe(true);
+    expect(await seedAveHomeDocs()).toMatchObject({ agentsRefreshStatus: "pending-review" });
     expect(getAveHomeTrustReview()?.rows).toEqual([expect.objectContaining({ key: "AGENTS.md" })]);
 
     // Leaving the review without approval does not submit a home trust action.
     expect(boot(dir).pending).toBe(true);
-    await seedAveHomeDocs();
-
-    expect(deliverAgentsMdPendingNotice(() => true)).toBe(false);
+    expect(await seedAveHomeDocs()).toMatchObject({ agentsRefreshStatus: "pending-review" });
     expect(readFileSync(path, "utf8")).toBe("Instructions to leave pending");
     expect(manifest(dir).entries[manifestKey("AGENTS.md")]).toBeUndefined();
   });
