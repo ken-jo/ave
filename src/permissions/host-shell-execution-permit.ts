@@ -344,6 +344,7 @@ export interface HostShellSpawnDirectoryHold {
   readonly launcherArgs: readonly string[];
   /** The standard handles a held launch needs; undefined without a hold. */
   readonly stdio: HeldWindowsDirectory["stdio"] | undefined;
+  readonly keepJobPins?: NonNullable<HeldWindowsDirectory["keepJobPins"]>;
   /** Keep the hold for this started launcher and return its run; undefined without a hold. */
   bind(child: ChildProcess, policy?: HeldWindowsPolicy): HeldWindowsRun | undefined;
   /** Wait for release unless a child owns the hold. */
@@ -375,6 +376,7 @@ export async function holdHostShellSpawnDirectory(authorization: HostShellSpawnA
     command: held.command,
     launcherArgs: held.launcherArgs,
     stdio: held.stdio,
+    ...(held.keepJobPins === undefined ? {} : { keepJobPins: held.keepJobPins }),
     bind(child, policy) {
       const run = held.bind(child, policy);
       bound = true;

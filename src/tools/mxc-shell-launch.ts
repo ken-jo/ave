@@ -9,7 +9,7 @@ import { win32 as winPath } from "node:path";
 import { withLocalityDecision } from "../shared/local-path-io.js";
 import { holdWindowsOwnedDirectory, type HeldWindowsOwnedDirectory } from "../shared/verified-file-identity.js";
 import { windowsSystemRoot } from "../shared/windows-system-path.js";
-import { admitWindowsReparse, pinWindowsPaths, readWindowsDacls, windowsObjectKey, windowsPathKey, type WindowsDaclFacts, type WindowsPathFacts } from "../shared/windows-path-facts.js";
+import { admitWindowsReparse, pinWindowsPaths, readWindowsDacls, windowsObjectKey, windowsPathKey, type HeldWindowsDirectory, type WindowsDaclFacts, type WindowsPathFacts } from "../shared/windows-path-facts.js";
 
 import { appOwnedSandboxPrivateRoots, aveHomeReadBoundaryCovering, getProtectedReadDenyFloor, getUserReadDenies, insideOwnWindowsSandboxHome, protectedReadDenyMatcher } from "../permissions/os-sandbox.js";
 import { assertWriteGrantsOutsideConfinementState, declaredConfinementStatePaths } from "../permissions/confinement-state-paths.js";
@@ -116,8 +116,9 @@ function appendGitDirectoryTrust(env: Record<string, string>, worktree: string):
   return true;
 }
 
-function bindGitDirectoryTrust(marker: MxcRankedPath | undefined, env: Record<string, string>, lifecycle: ContainedShellLifecycle): (() => void) | undefined {
-  if (marker?.obligation.directory !== true) return undefined;
+function bindGitDirectoryTrust(marker: MxcRankedPath | undefined, env: Record<string, string>, lifecycle: ContainedShellLifecycle,
+  keepJobPins: HeldWindowsDirectory["keepJobPins"]): (() => void) | undefined {
+  if (marker?.obligation.directory !== true || keepJobPins === undefined) return undefined;
   let facts: WindowsDaclFacts | undefined;
   try { [facts] = readWindowsDacls([marker.path], { parent: true }); }
   catch { return undefined; }
@@ -146,7 +147,7 @@ function bindGitDirectoryTrust(marker: MxcRankedPath | undefined, env: Record<st
     matches = () => heldTree?.matches(parent.identity, user) === true && heldMarker?.matches(dacl.identity, user) === true
       && objects !== undefined && heldObjects?.matches(objects, user) === true;
     // Every descriptor must still describe the object on its retained handle.
-    if (!matches() || !appendGitDirectoryTrust(env, stripExtendedPathPrefix(worktree))) {
+    if (!matches() || !keepJobPins(held) || !appendGitDirectoryTrust(env, stripExtendedPathPrefix(worktree))) {
       release();
       return undefined;
     }
@@ -174,6 +175,7 @@ export interface PrepareMxcShellLaunchInput {
   readonly env: Readonly<Record<string, string>>;
   readonly timeoutMs: number;
   readonly directoryHeld?: boolean;
+  readonly keepJobPins?: NonNullable<HeldWindowsDirectory["keepJobPins"]>;
   readonly exists: (path: string) => boolean;
   readonly assertWorkingDirectory?: () => void;
   readonly assertCommand?: () => void;
@@ -350,7 +352,7 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
     };
   }, JSON.stringify);
   const env = containerShellEnvironment(input.env);
-  const assertGitTrust = bindGitDirectoryTrust(parentMarker, env, lifecycle);
+  const assertGitTrust = bindGitDirectoryTrust(parentMarker, env, lifecycle, input.keepJobPins);
   const assertSeal = (): void => {
     seal.verify();
     assertGitTrust?.();

@@ -327,13 +327,15 @@ describe("prepareMxcShellLaunch", () => {
     { scenario: "parent marker without an objects directory", discover: true, expected: false, objects: "missing" },
     { scenario: "parent marker whose objects directory is a junction", discover: true, expected: false, objects: "junction" },
     { scenario: "parent gitfile", discover: true, expected: false, gitfile: true },
+    { scenario: "parent without a job pin keeper", discover: true, expected: false, noKeeper: true },
+    { scenario: "parent whose pins the job keeper cannot retain", discover: true, expected: false, copyFails: true },
     { scenario: "no discovery", discover: false, expected: false },
     { scenario: "project repository", discover: true, expected: false, own: true },
     { scenario: "unproved owner", discover: true, expected: false, unproved: true },
     { scenario: "owner read fails", discover: true, expected: false, readFails: true },
     { scenario: "foreign metadata owner", discover: true, expected: false, foreign: true },
     { scenario: "non-PowerShell route", discover: false, expected: false, otherShell: true },
-  ])("scopes the prepared Git trust entry to $scenario", async ({ discover, expected, own, unproved, readFails, foreign, otherShell, existing, ownerChanges, deliveryChanges, markerChanges, holdFails, swapped, objects, gitfile }) => {
+  ])("scopes the prepared Git trust entry to $scenario", async ({ discover, expected, own, unproved, readFails, foreign, otherShell, existing, ownerChanges, deliveryChanges, markerChanges, holdFails, swapped, objects, gitfile, noKeeper, copyFails }) => {
     relay();
     configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
     const parent = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-git-trust-")));
@@ -379,11 +381,17 @@ describe("prepareMxcShellLaunch", () => {
     });
     const env = existing ? { ...INPUT.env, git_config_count: "1", GIT_CONFIG_KEY_0: "color.ui", GIT_CONFIG_VALUE_0: "never" } : INPUT.env;
     const lifecycle = createContainedShellLifecycle();
+    let pinsOffered: number | undefined;
+    const keepJobPins = vi.fn<NonNullable<PrepareMxcShellLaunchInput["keepJobPins"]>>(pins => {
+      pinsOffered = pins.length;
+      return !copyFails;
+    });
     try {
       const launch = await prepareMxcShellLaunch({
         ...INPUT, cwd, env, commandLine: otherShell ? INPUT.commandLine : "powershell.exe -NoProfile -Command git status",
         filesystem: { ...INPUT.filesystem, allowWrite: [cwd], denyWrite: [localMarker] },
         ...(discover && { gitDiscovery: { project: cwd, vacantWriteDenies: [localMarker] } }),
+        ...(!noKeeper && { keepJobPins }),
       }, lifecycle);
       const request = decodeRequest(launch.argv);
       const entries = (request.process.env as string[]).filter(value => /^GIT_CONFIG_/iu.test(value));
@@ -403,7 +411,11 @@ describe("prepareMxcShellLaunch", () => {
           expect(setMountPoint(marker, cwd)).toBe(145); // ERROR_DIR_NOT_EMPTY
         }
       }
-      if (discover && !own && !gitfile) expect(owner).toHaveBeenCalledExactlyOnceWith([marker], { parent: true });
+      if (expected || copyFails) {
+        expect(keepJobPins).toHaveBeenCalledOnce();
+        expect(pinsOffered).toBe(3);
+      } else expect(keepJobPins).not.toHaveBeenCalled();
+      if (discover && !own && !gitfile && !noKeeper) expect(owner).toHaveBeenCalledExactlyOnceWith([marker], { parent: true });
       else expect(owner).not.toHaveBeenCalled();
       expect(request.filesystem.readwritePaths).toEqual([cwd]);
       if (ownerChanges) {
@@ -435,6 +447,7 @@ describe("prepareMxcShellLaunch", () => {
         rmSync(join(released, "objects"), { recursive: true });
         // A held-object refusal ends with the holds: the emptied directory takes the same mount point.
         expect(setMountPoint(released, cwd)).toBe(0);
+        rmdirSync(released);
       }
     } finally {
       await lifecycle.dispose();

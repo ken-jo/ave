@@ -3,8 +3,9 @@ use crate::pin::{PinnedPath, hold, leaf_still_pinned};
 use crate::windows::*;
 use std::mem::size_of;
 use std::ptr::{null, null_mut};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 
 const HELLO: [u8; 4] = *b"AVH2";
 const RECHECK: [u8; 4] = *b"AVHQ";
@@ -13,6 +14,7 @@ const EVENT_MODIFY_STATE: u32 = 2;
 const CLOSE_SOURCE: u32 = 1;
 const KILL_ON_JOB_CLOSE: u32 = 0x2000;
 const EXTENDED_LIMIT_INFORMATION: i32 = 9;
+const BASIC_ACCOUNTING_INFORMATION: i32 = 1;
 const INFINITE: u32 = u32::MAX;
 
 #[repr(C)]
@@ -53,12 +55,24 @@ struct JobLimits {
     memory_limits: [usize; 4],
 }
 
+#[repr(C)]
+#[derive(Default)]
+struct JobAccounting {
+    times: [i64; 4],
+    page_faults: u32,
+    processes: u32,
+    active_processes: u32,
+    terminated_processes: u32,
+}
+
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetStartupInfoW(startup: *mut StartupInfo);
     fn CreateJobObjectW(security: *const SecurityAttributes, name: *const u16) -> Raw;
     fn SetInformationJobObject(job: Raw, class: i32, buffer: *const JobLimits, size: u32) -> i32;
     fn AssignProcessToJobObject(job: Raw, process: Raw) -> i32;
+    fn TerminateJobObject(job: Raw, code: u32) -> i32;
+    fn QueryInformationJobObject(job: Raw, class: i32, buffer: *mut JobAccounting, size: u32, returned: *mut u32) -> i32;
     fn GetProcessTimes(
         process: Raw,
         creation: *mut [u32; 2],
@@ -71,6 +85,7 @@ unsafe extern "system" {
 
 struct HeldDirectory {
     job: Handle,
+    closing: Mutex<bool>,
     channel: Handle,
     pinned: PinnedPath,
     leaf: Vec<u16>,
@@ -183,7 +198,7 @@ fn admit(held: &HeldDirectory) -> Option<()> {
     let waits = [proof.raw(), launcher.raw()];
     if reply(channel, b'C', remote as usize as u64).is_ok()
         && unsafe { WaitForMultipleObjects(2, waits.as_ptr(), 0, INFINITE) } == 0
-        && unsafe { AssignProcessToJobObject(held.job.raw(), launcher.raw()) } != 0
+        && assign(held, launcher.raw())
     {
         return Some(());
     }
@@ -199,6 +214,37 @@ fn admit(held: &HeldDirectory) -> Option<()> {
         )
     };
     None
+}
+
+fn assign(held: &HeldDirectory, launcher: Raw) -> bool {
+    let Ok(closing) = held.closing.lock() else {
+        return false;
+    };
+    !*closing && unsafe { AssignProcessToJobObject(held.job.raw(), launcher) } != 0
+}
+
+fn stop_job(held: &HeldDirectory) {
+    // Serialize shutdown with the last admission. After this, the job can only lose processes.
+    *held.closing.lock().unwrap_or_else(|error| error.into_inner()) = true;
+    let job = held.job.raw();
+    unsafe { TerminateJobObject(job, 1) };
+    loop {
+        let mut accounting = JobAccounting::default();
+        let checked = unsafe {
+            QueryInformationJobObject(
+                job,
+                BASIC_ACCOUNTING_INFORMATION,
+                &mut accounting,
+                size_of::<JobAccounting>() as u32,
+                null_mut(),
+            )
+        };
+        if checked != 0 && accounting.active_processes == 0 {
+            return;
+        }
+        // Keep the retained handles if the job's termination cannot be confirmed.
+        thread::sleep(Duration::from_millis(10));
+    }
 }
 
 fn serve(held: &HeldDirectory, recheck: fn(&PinnedPath, &[u16]) -> bool) {
@@ -228,15 +274,23 @@ pub(super) fn run_for_supervisor(args: &[Vec<u16>]) -> u8 {
     run_hold(args, Options::default(), true)
 }
 
-fn supervisor_reply(pinned: &PinnedPath, output: &mut String, limit: usize) -> Option<()> {
+fn process_creation_time() -> Option<u64> {
     let (mut creation, mut exit, mut kernel, mut user) = ([0; 2], [0; 2], [0; 2], [0; 2]);
     check(unsafe {
         GetProcessTimes(GetCurrentProcess(), &mut creation, &mut exit, &mut kernel, &mut user)
     }).ok()?;
-    let creation = u64::from(creation[0]) | (u64::from(creation[1]) << 32);
+    Some(u64::from(creation[0]) | (u64::from(creation[1]) << 32))
+}
+
+fn hold_reply(pinned: &PinnedPath, output: &mut String, limit: usize, for_supervisor: bool) -> Option<()> {
+    let creation = process_creation_time()?;
+    output.truncate(output.len().checked_sub(3)?);
+    if !for_supervisor {
+        output.push_str(&format!(",\"jobPinKeeper\":\"{creation}\"}}]\n"));
+        return (output.len() <= limit).then_some(());
+    }
     let handles = pinned.handles.iter().map(|h| format!("\"{}\"", h.raw() as usize))
         .collect::<Vec<_>>().join(",");
-    output.truncate(output.len().checked_sub(3)?);
     output.push_str(&format!(",\"creationTime\":\"{creation}\",\"handles\":[{handles}]}}]\n"));
     (output.len() <= limit).then_some(())
 }
@@ -251,7 +305,7 @@ fn run_hold(args: &[Vec<u16>], options: Options, for_supervisor: bool) -> u8 {
         diagnose("held directory reply exceeds the limit");
         return 3;
     };
-    if for_supervisor && supervisor_reply(&pinned, &mut output, options.reply_limit).is_none() {
+    if hold_reply(&pinned, &mut output, options.reply_limit, for_supervisor).is_none() {
         diagnose("could not describe held directory handles");
         return 3;
     }
@@ -268,6 +322,7 @@ fn run_hold(args: &[Vec<u16>], options: Options, for_supervisor: bool) -> u8 {
     }
     let held = Arc::new(HeldDirectory {
         job,
+        closing: Mutex::new(false),
         channel,
         pinned,
         leaf,
@@ -283,7 +338,8 @@ fn run_hold(args: &[Vec<u16>], options: Options, for_supervisor: bool) -> u8 {
     while read(input(), &mut byte) == Ok(1) {
         (options.on_input)(held.job.raw(), byte[0]);
     }
-    // Exit closes the job and all pins even if the channel thread is blocked.
+    stop_job(&held);
+    // Process exit closes the duplicated pins even if the channel thread is blocked.
     unsafe { TerminateProcess(GetCurrentProcess(), 0) };
     0
 }
@@ -298,6 +354,7 @@ mod tests {
         assert_eq!(std::mem::offset_of!(StartupInfo, extra_size), 66);
         assert_eq!(std::mem::offset_of!(StartupInfo, extra), 72);
         assert_eq!(size_of::<JobLimits>(), 144);
+        assert_eq!(size_of::<JobAccounting>(), 48);
     }
 
     #[test]

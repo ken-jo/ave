@@ -8,6 +8,7 @@ import { isWindowsPathKindHelperTimeout, windowsPathKindHelperUnavailable, withW
 import { WINDOWS_COMMAND_LINE_LIMIT, windowsCommandLineLength } from "./windows-command-line.js";
 import { decodeWindowsNativeReply, runWindowsNative } from "./windows-native-host.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
+import { retainWindowsDirectoryPinsInJobKeeper, type HeldWindowsOwnedDirectory } from "./verified-file-identity.js";
 
 /** Match native ledger output to requests; this spelling key is never object identity. */
 export function windowsPathKey(path: string): string {
@@ -303,6 +304,8 @@ export interface WindowsDirectoryHandleSource {
 export interface HeldWindowsDirectory {
   readonly facts: WindowsPathFacts;
   readonly source?: WindowsDirectoryHandleSource;
+  /** Copy pins to the helper that owns and confirms shutdown of this job, before binding a launcher. */
+  keepJobPins?(pins: readonly HeldWindowsOwnedDirectory[]): boolean;
   /** Job launcher arguments for a held command. */
   readonly launcherArgs: readonly string[];
   /** The job launcher invocation that starts `executable` with `launcherArgs`. */
@@ -331,7 +334,11 @@ export function holdWindowsDirectory(path: string, forSupervisor = false): Promi
   let child: ChildProcess;
   try {
     child = runWindowsNative(() => withWindowsPathKindHelper((helper) =>
-      spawn(helper, [forSupervisor ? "--hold-for-supervisor" : "--hold", path], { windowsHide: true, stdio: ["pipe", "pipe", "ignore", "pipe"] })));
+      spawn(helper, [forSupervisor ? "--hold-for-supervisor" : "--hold", path], {
+        windowsHide: true, stdio: ["pipe", "pipe", "ignore", "pipe"],
+        // The job pin keeper must survive the owning process long enough to react to pipe EOF.
+        detached: !forSupervisor,
+      })));
   } catch {
     return Promise.resolve(undefined);
   }
@@ -340,6 +347,7 @@ export function holdWindowsDirectory(path: string, forSupervisor = false): Promi
   let settled = false;
   let released = false;
   let lost = false;
+  let jobPinKeeper: string | undefined;
   let run: HeldWindowsRun | undefined;
   let onLost: (() => void) | undefined;
   const release = (): Promise<void> => {
@@ -347,7 +355,7 @@ export function holdWindowsDirectory(path: string, forSupervisor = false): Promi
     released = true;
     child.stdin?.destroy();
     channel.destroy();
-    child.kill();
+    if (jobPinKeeper === undefined) child.kill();
     onLost?.();
     return closed;
   };
@@ -508,6 +516,11 @@ export function holdWindowsDirectory(path: string, forSupervisor = false): Promi
   const held = (facts: WindowsPathFacts, source?: WindowsDirectoryHandleSource): HeldWindowsDirectory => ({
     facts,
     ...(source === undefined ? {} : { source }),
+    ...(jobPinKeeper === undefined ? {} : {
+      keepJobPins: (pins: readonly HeldWindowsOwnedDirectory[]): boolean =>
+        !released && !lost && run === undefined && child.pid !== undefined && jobPinKeeper !== undefined
+        && retainWindowsDirectoryPinsInJobKeeper(child.pid, jobPinKeeper, pins),
+    }),
     launcherArgs: ["--hold"],
     command: (executable, args, heldPolicy) => ({ executable: resolveWindowsJobLauncher(), args: [heldPolicy ? "--hold-policy-v1" : "--hold", executable, ...args] }),
     stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"],
@@ -555,10 +568,16 @@ export function holdWindowsDirectory(path: string, forSupervisor = false): Promi
         const output = decodeWindowsNativeReply(Buffer.concat(chunks, received));
         const [facts] = decodeWindowsPathFacts(output, 1, "--pin");
         if (facts === undefined || child.pid === undefined) { settle(undefined); return; }
-        if (!forSupervisor) { settle(held(facts)); return; }
-        const [{ creationTime, handles }] = JSON.parse(output) as { creationTime: unknown; handles: unknown }[];
+        const [{ creationTime, handles, jobPinKeeper: keeper }] = JSON.parse(output) as {
+          creationTime?: unknown; handles?: unknown; jobPinKeeper?: unknown;
+        }[];
         const isNativeValue = (value: unknown): value is string => typeof value === "string"
           && /^[1-9][0-9]{0,19}$/u.test(value) && BigInt(value) < 0xffffffffffffffffn;
+        if (!forSupervisor) {
+          if (isNativeValue(keeper)) jobPinKeeper = keeper;
+          settle(held(facts));
+          return;
+        }
         if (!isNativeValue(creationTime) || !Array.isArray(handles) || handles.length !== facts.ancestors.length + 1
           || !handles.every(isNativeValue)) { settle(undefined); return; }
         settle(held(facts, Object.freeze({ pid: child.pid, creationTime, handles: Object.freeze(handles) })));

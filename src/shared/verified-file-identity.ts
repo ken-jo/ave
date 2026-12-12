@@ -108,6 +108,48 @@ function bindWindowsHandleOwner() {
   };
 }
 
+let directoryPins: WeakMap<HeldWindowsOwnedDirectory, number | bigint> | undefined;
+let copyDirectoryPins: ReturnType<typeof bindCopyDirectoryPins> | undefined;
+
+function bindCopyDirectoryPins() {
+  const requireNative = typeof require === "function" ? require : createRequire(import.meta.url);
+  const ffi: typeof Ffi = requireNative("koffi");
+  const kernel = ffi.load("kernel32.dll");
+  const open = kernel.func("intptr_t __stdcall OpenProcess(uint32_t, int, uint32_t)");
+  const times = kernel.func("int __stdcall GetProcessTimes(intptr_t, void *, void *, void *, void *)");
+  const wait = kernel.func("uint32_t __stdcall WaitForSingleObject(intptr_t, uint32_t)");
+  const current = kernel.func("intptr_t __stdcall GetCurrentProcess()");
+  const duplicate = kernel.func("int __stdcall DuplicateHandle(intptr_t, intptr_t, intptr_t, void *, uint32_t, int, uint32_t)");
+  const close = kernel.func("int __stdcall CloseHandle(intptr_t)");
+  return (pid: number, creationTime: string, handles: readonly (number | bigint)[]): boolean => {
+    const helper = open(0x101040, 0, pid); // Synchronize, limited query and duplicate handle.
+    if (!helper) return false;
+    try {
+      const creation = Buffer.alloc(8);
+      if (!times(helper, creation, Buffer.alloc(8), Buffer.alloc(8), Buffer.alloc(8))
+        || creation.readBigUInt64LE().toString() !== creationTime) return false;
+      const parent = current();
+      const result = Buffer.alloc(8);
+      // The helper owns the copies from here. Even partial copies last until it exits.
+      return handles.every(handle => duplicate(parent, handle, helper, result, 0, 0, 2) !== 0)
+        && wait(helper, 0) === 258;
+    } finally {
+      close(helper);
+    }
+  };
+}
+
+export function retainWindowsDirectoryPinsInJobKeeper(pid: number, creationTime: string, pins: readonly HeldWindowsOwnedDirectory[]): boolean {
+  const handles = pins.map(pin => directoryPins?.get(pin));
+  if (handles.length === 0 || handles.some(handle => handle === undefined)) return false;
+  try {
+    copyDirectoryPins ??= bindCopyDirectoryPins();
+    return copyDirectoryPins(pid, creationTime, handles.filter(handle => handle !== undefined));
+  } catch {
+    return false;
+  }
+}
+
 export interface HeldWindowsOwnedDirectory {
   /** The held object identity, when it is an ordinary directory. */
   identity(): Pick<WindowsHandleMetadata, "volumeSerial" | "fileId"> | undefined;
@@ -127,7 +169,7 @@ export function holdWindowsOwnedDirectory(path: string): HeldWindowsOwnedDirecto
     const handle = handles.open(path, 0x200a0, 0x03);
     if (handle === undefined) return undefined;
     let released = false;
-    return {
+    const held: HeldWindowsOwnedDirectory = {
       identity() {
         if (released) return undefined;
         try {
@@ -150,9 +192,13 @@ export function holdWindowsOwnedDirectory(path: string): HeldWindowsOwnedDirecto
       release() {
         if (released) return;
         released = true;
+        directoryPins?.delete(held);
         if (!handles.close(handle)) throw new Error("Could not release the directory handle");
       },
     };
+    directoryPins ??= new WeakMap();
+    directoryPins.set(held, handle);
+    return held;
   } catch {
     return undefined;
   }
