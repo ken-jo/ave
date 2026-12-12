@@ -1,6 +1,7 @@
 import { chmodSync, linkSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { INVALID_MANAGED_AGENTS_MARKER_CASES } from "../../__tests__/support/managed-agents-marker-fixtures.js";
 import { useTempDirs as registerTempDirs } from "../../__tests__/test-helpers.js";
 import { committedDirectorySyncError } from "../../lib/atomic-file.js";
 import { AVE_HOME_INPUT_MAX_BYTES } from "../../shared/ave-home-trust.js";
@@ -61,28 +62,15 @@ describe("managed home instructions", () => {
     writeFileSync(path, `\ufeff${user}`);
     await seedAveHomeDocs();
     expect(readFileSync(path)).toEqual(Buffer.from(`\ufeff${block()}\n${user}`));
+    await seedAveHomeDocs();
+    expect(readFileSync(path)).toEqual(Buffer.from(`\ufeff${block()}\n${user}`));
   });
 
-  it.each([
-    ["```md", "```"],
-    ["   ~~~~ md", "   ~~~~~"],
-    ["````md", "```"],
-    ["~~~md", "```"],
-  ])("prepends without changing a fenced example (%s, %s)", async (open, close) => {
-    const user = `${open}\r\n${block("\r\n")}\r\n${close}\nExample 한글`;
-    writeFileSync(path, user);
-    expect(await seedAveHomeDocs()).toMatchObject({ agentsRefreshStatus: null });
-    expect(readFileSync(path)).toEqual(Buffer.from(`${block()}\n${user}`));
-  });
-
-  it.each([
-    ["top-level", `~~~md\r\n${block("\r\n")}\r\n~~~\r\n한글`],
-    ["ordered-list", `10. Example\r\n\r\n    ~~~md\r\n${block().split("\n").map((line) => `    ${line}`).join("\r\n")}\r\n    ~~~\r\n한글`],
-  ])("refreshes the real block and preserves the %s fenced example byte for byte", async (_scope, example) => {
-    writeFileSync(path, `${block()}\n${example}`);
+  it.each(INVALID_MANAGED_AGENTS_MARKER_CASES)("refuses invalid marker text (%s) and preserves the file bytes", async (_shape, text) => {
+    writeFileSync(path, text);
     vi.mocked(appVersion.getAveAppVersion).mockReturnValue("2.0.0");
-    expect(await seedAveHomeDocs()).toMatchObject({ agentsRefreshStatus: null });
-    expect(readFileSync(path)).toEqual(Buffer.from(`${block().replace("1.2.3", "2.0.0")}\n${example}`));
+    expect(await seedAveHomeDocs()).toMatchObject({ agentsRefreshStatus: "invalid-markers" });
+    expect(readFileSync(path)).toEqual(Buffer.from(text));
   });
 
   it("refreshes a block after an unclosed list-item fence", async () => {

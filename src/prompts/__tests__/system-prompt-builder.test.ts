@@ -40,23 +40,14 @@ describe("SystemPromptBuilder — Conversation Continuity Guard", () => {
     expect(prompt.indexOf("PACKAGED reference")).toBeLessThan(prompt.indexOf("MY OWN rules"));
     expect(prompt.indexOf("MY OWN rules")).toBeLessThan(prompt.indexOf("</ave-agents-context>"));
   });
-  it("keeps the literal delimiter lines in a fenced example", () => {
-    const example = "~~~md\n<!-- AVE:BEGIN MANAGED build=1.2.3 -->\nExample\n<!-- AVE:END MANAGED -->\n~~~";
-    const prompt = new SystemPromptBuilder({
-      memoryManager: makePromptMemorySource({ getAgentsMd: () => example }),
-      toolRegistry: new ToolRegistry(),
-    }).build();
-    expect(prompt).toContain(example);
-  });
-  it("strips the managed delimiters and keeps an ordered-list fenced example", () => {
+  it("loads trusted text unchanged when a list example adds a delimiter", () => {
     const example = "10. Example\n\n    ~~~md\n    <!-- AVE:END MANAGED -->\n    ~~~";
     const text = `<!-- AVE:BEGIN MANAGED build=1.2.3 -->\nRuntime instructions\n<!-- AVE:END MANAGED -->\n\n${example}`;
     const prompt = new SystemPromptBuilder({
       memoryManager: makePromptMemorySource({ getAgentsMd: () => text }),
       toolRegistry: new ToolRegistry(),
     }).build();
-    expect(prompt).toContain(`Runtime instructions\n\n${example}`);
-    expect(prompt).not.toContain("AVE:BEGIN MANAGED");
+    expect(prompt).toContain(text);
   });
   it("strips managed delimiters after an unclosed list-item fence", () => {
     const example = "- Example\n\n  ~~~md\n  Sample\n\n";

@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { CHANNELS } from "../../../contract/app-contract.js";
+import { INVALID_MANAGED_AGENTS_MARKER_CASES } from "../../../__tests__/support/managed-agents-marker-fixtures.js";
 import { useTempPaths as registerTempPaths } from "../../../__tests__/test-helpers.js";
 import { AVE_HOME_INPUT_MAX_BYTES } from "../../../shared/ave-home-trust.js";
 import { MemoryManager } from "../../../memory/memory-manager.js";
@@ -124,15 +125,13 @@ it("refuses a Roles save with mixed closing delimiters and preserves the file by
   expect(readFileSync(path)).toEqual(original);
 });
 
-it("saves an ordered-list fenced example beside the managed block", async () => {
-  const block = "<!-- AVE:BEGIN MANAGED build=1.2.3 -->\nAve rules\n<!-- AVE:END MANAGED -->";
-  const original = `${block}\n\n10. Example\n\n    \`\`\`md\n    <!-- AVE:END MANAGED -->\n    \`\`\`\n`;
+it.each(INVALID_MANAGED_AGENTS_MARKER_CASES)("refuses invalid marker text (%s) in a Roles draft and keeps the file bytes", async (_shape, draft) => {
+  const original = Buffer.from("\ufeff# User instructions\r\n기존 내용");
   writeFileSync(path, original);
   const memory = new MemoryManager({ aveDir: dirname(path) });
   const read = memory.getAgentsMdEditorDocument();
   if (!read.ok) throw new Error("Could not read the editor fixture");
-  const draft = `${original}\nUser instructions.\n`;
   expect(await memory.updateAgentsMdIfUnchanged(read.document.baseline, draft))
-    .toMatchObject({ ok: true, document: { text: draft } });
-  expect(readFileSync(path, "utf8")).toBe(draft);
+    .toEqual({ ok: false, error: "agents-doc-invalid-markers" });
+  expect(readFileSync(path)).toEqual(original);
 });
