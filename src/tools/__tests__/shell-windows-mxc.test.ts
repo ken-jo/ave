@@ -578,15 +578,18 @@ describe("builtin shell — Windows MXC containers", () => {
   });
 
   it.each([
-    ["the same text", "Write-Output hi", 1],
-    ["another text", "Write-Output other", 2],
-  ])("takes the parse made before the card for %s instead of launching the parser again", async (_label, parsedText, launches) => {
+    ["the same text", "Write-Output hi", "same", 1],
+    ["another text", "Write-Output other", "same", 2],
+    ["another working directory", "Write-Output hi", "cwd", 2],
+    ["another plan", "Write-Output hi", "plan", 2],
+  ] as const)("takes the parse made before the card for %s instead of launching the parser again", async (_label, parsedText, differs, launches) => {
     bootMxcShells();
     const cwd = realpathSync(mkdtempSync(join(tmpdir(), "ave-mxc-workspace-")));
     const ctx = { ...context("pre-card-parse"), cwd };
     const plan = ctx.hostShellExecutionPlan;
     if (plan === undefined) throw new Error("Expected the container plan");
-    ctx.preCardPowerShellParse = { command: parsedText, cwd, plan, ast: normalizePowerShellAstSummary({
+    ctx.preCardPowerShellParse = { command: parsedText, cwd: differs === "cwd" ? join(cwd, "other") : cwd, plan: differs === "plan" ? { ...plan } : plan,
+      ast: normalizePowerShellAstSummary({
       errors: [], redirections: [], unsupported: [], members: [],
       commands: [{ name: "Write-Output", text: parsedText, arguments: [
         { kind: "literal", text: "Write-Output", value: "Write-Output" }, { kind: "literal", text: parsedText.split(" ")[1], value: parsedText.split(" ")[1] },
