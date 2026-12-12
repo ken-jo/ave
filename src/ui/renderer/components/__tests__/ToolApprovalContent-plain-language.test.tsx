@@ -58,7 +58,7 @@ describe("approval card default view in plain words", () => {
     // The facts stay available.
     const details = detailsText();
     expect(details).toContain("builtin:bash");
-    expect(details).toContain("darwin");
+    expect(details).toContain("이 컴퓨터의 격리된 환경");
     expect(details).toContain(SESSION);
     // The host's own reason stays reachable for review: several sources share this code with different reasons.
     expect(details).toContain("another principal's request requires local allow-once approval");
