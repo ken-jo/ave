@@ -62,7 +62,7 @@ const entries: Readonly<Record<string, readonly string[]>> = {
   "src/shared/shell-execution.ts": ["inspectShellExecutionInDecision(command, cwd"],
   "src/shared/shell-filesystem-path.ts": ["physicalParentPath(absolute", "resolveFilesystemPath(path, cwd, maxMissingAncestors)"],
   "src/main/external-open-target.ts": ["resolveWindowsExternalOpenTarget(requested,", "windowsLinkChainVerdict(requested)", "authorize(target.real, pass)"],
-  "src/permissions/mxc-windows.ts": ["canonicalPatternSpellings(requestedPatterns, baseAllows)"],
+  "src/permissions/mxc-windows.ts": ["canonicalPatternSpellings(requestedPatterns, discoveryReach)"],
   "src/permissions/windows-grant-targets.ts": ["pinWindowsGrantTargetsInDecision(...args)"],
   "src/permissions/admitted-obligation.ts": ["admitLocalRoute(entry.target)"],
   "src/permissions/rules/git-repository-inputs.ts": ["inspectRepositoryInDecision("],

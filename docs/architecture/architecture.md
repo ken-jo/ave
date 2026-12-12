@@ -4308,6 +4308,10 @@ in its directory.
   exactly; a running launch keeps its claim until it ends, since its grants
   are fixed.
   Literal denies apply throughout the command.
+  Pattern deny canonicalization checks the reach of each admitted literal
+  prefix against the base allows (`baseAllows`) and the Git discovery
+  read-only rows (`markerReads`) in the same synchronous locality decision
+  as expansion. Only existing marker rows enter the read-only expansion rules.
   Pattern denies are enumerated at launch; a file another process creates during a command's lifetime that first matches the pattern is not covered until the next command.
   In the six installed x64 runs observed on 2026-11-11, node opens of the Ave
   home, config, browser-profile and user key-store boundaries were denied;
