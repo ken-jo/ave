@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join, resolve, win32 as winPath } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerMxcShellLaunchAdmissionFixture } from "../../__tests__/support/mxc-shell-launch-admission.js";
-import { deferred } from "../../__tests__/support/deferred.js";
+import { afterQueuedCallbacks, deferred } from "../../__tests__/support/deferred.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import * as osSandbox from "../../permissions/os-sandbox.js";
@@ -420,8 +420,15 @@ describe("prepareMxcShellLaunch", () => {
         changed = true;
         expect(() => release?.()).toThrow();
       }
-      // The holds end with the invocation.
-      await lifecycle.dispose();
+      // The holds outlive revocation and end only once the job has ended.
+      const job = deferred<void>();
+      lifecycle.jobStarted(job.promise);
+      lifecycle.revoke();
+      const disposed = lifecycle.dispose();
+      await afterQueuedCallbacks();
+      if (expected && !ownerChanges) expect(() => renameSync(marker, join(parent, "moved"))).toThrow();
+      job.resolve();
+      await disposed;
       if (expected) {
         const released = join(parent, "released");
         renameSync(marker, released);

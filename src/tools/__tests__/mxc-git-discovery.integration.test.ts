@@ -31,10 +31,13 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
     ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/iu.test(key))),
     GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(base, "empty.gitconfig") } });
 
-  async function run(cwd: string, command: string, extraAllowedDirectories: string[] = [], workingDirectory?: string) {
-    const context = { cwd, extraAllowedDirectories, metadata: {}, hostShellExecutionPlan: getHostShellExecutionPlan() };
+  async function run(cwd: string, command: string, extraAllowedDirectories: string[] = [], workingDirectory?: string,
+    options: { timeoutSeconds?: number; abortSignal?: AbortSignal } = {}) {
+    const context = { cwd, extraAllowedDirectories, metadata: {}, hostShellExecutionPlan: getHostShellExecutionPlan(),
+      ...(options.abortSignal === undefined ? {} : { abortSignal: options.abortSignal }) };
     expect(context.hostShellExecutionPlan.mode).toBe("os-sandbox");
-    const result = await new PowerShellTool().execute({ command, ...(workingDirectory === undefined ? {} : { cwd: workingDirectory }), timeoutSeconds: TIMEOUT_SECONDS }, context);
+    const result = await new PowerShellTool().execute({ command, ...(workingDirectory === undefined ? {} : { cwd: workingDirectory }),
+      timeoutSeconds: options.timeoutSeconds ?? TIMEOUT_SECONDS }, context);
     expect(result.metadata?.sandboxed, result.output).toBe(true);
     return result;
   }
@@ -186,6 +189,85 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
     expect(result.output).toContain(parent.split(sep).join("/"));
     expect(execFileSync("git", ["-C", parent, "log", "-1", "--format=%s"], { encoding: "utf8", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1",
       GIT_CONFIG_GLOBAL: join(base, "empty.gitconfig") } }).trim()).toBe("while held");
+    renameSync(marker, `${marker}-away`);
+    renameSync(`${marker}-away`, marker);
+  });
+
+  // The trust handles are released only after the hold helper closes its kill-on-close job, so no contained process,
+  // including one the command started, writes after the marker can move again.
+  it.for([
+    { ending: "normal exit", timeoutSeconds: TIMEOUT_SECONDS, cancel: false },
+    { ending: "timeout", timeoutSeconds: 4, cancel: false },
+    { ending: "cancel", timeoutSeconds: TIMEOUT_SECONDS, cancel: true },
+  ])("releases the trusted parent only after every contained process has stopped ($ending)", timeout, async ({ ending, timeoutSeconds, cancel }, testContext) => {
+    await ready(testContext.skip);
+    const parent = mkdtempSync(join(base, "ended-parent-"));
+    const project = join(parent, "project");
+    mkdirSync(project);
+    git(parent, "init", "-q");
+    const marker = join(parent, ".git");
+    const beat = join(project, "beat.txt");
+    // Bounded: a normal exit ends after ten beats, the others would run for thirty seconds.
+    const command = `foreach ($n in 1..${ending === "normal exit" ? 10 : 150}) { Add-Content -LiteralPath beat.txt -Value beat; Start-Sleep -Milliseconds 200 }`;
+    const abort = new AbortController();
+    const running = run(project, command, [], undefined, { timeoutSeconds, abortSignal: abort.signal });
+    const deadline = Date.now() + TOOL_TIMEOUT_POLICY.shellDefaultMs;
+    let settled = false;
+    void running.finally(() => { settled = true; }).catch(() => undefined);
+    while (!existsSync(beat) && !settled && Date.now() < deadline) await new Promise(settle => setTimeout(settle, 100));
+    // The trust hold is in place while the command writes; from then on the marker is probed until it can move.
+    expect(() => renameSync(marker, `${marker}-away`)).toThrow();
+    let sizeAtRelease: number | undefined;
+    const probe = (async () => {
+      const until = Date.now() + 3 * TOOL_TIMEOUT_POLICY.shellDefaultMs;
+      while (sizeAtRelease === undefined && Date.now() < until) {
+        try {
+          renameSync(marker, `${marker}-away`);
+          sizeAtRelease = statSync(beat).size;
+          renameSync(`${marker}-away`, marker);
+        } catch { await new Promise(settle => setTimeout(settle, 10)); }
+      }
+    })();
+    if (cancel) {
+      await new Promise(settle => setTimeout(settle, 1000));
+      abort.abort();
+    }
+    const result = await running.catch((error: unknown) => ({ output: String(error), metadata: {} }));
+    await probe;
+    expect(existsSync(beat), result.output).toBe(true);
+    expect(result.metadata, result.output).toMatchObject(ending === "normal exit" ? { returncode: 0 } : cancel ? { aborted: true } : { timedOut: true });
+    expect(sizeAtRelease, result.output).toBeTypeOf("number");
+    // Nothing the command started writes once the marker can move.
+    await new Promise(settle => setTimeout(settle, 1500));
+    expect(statSync(beat).size).toBe(sizeAtRelease);
+  });
+
+  // A host that dies closes the hold helper's pipes and the helper exits; its kill-on-close job then stops the run.
+  it("stops the contained run and releases the trusted parent when the hold helper exits", timeout, async (testContext) => {
+    await ready(testContext.skip);
+    const parent = mkdtempSync(join(base, "helper-exit-"));
+    const project = join(parent, "project");
+    mkdirSync(project);
+    git(parent, "init", "-q");
+    const marker = join(parent, ".git");
+    const beat = join(project, "beat.txt");
+    const running = run(project, "foreach ($n in 1..150) { Add-Content -LiteralPath beat.txt -Value beat; Start-Sleep -Milliseconds 200 }")
+      .catch((error: unknown) => ({ output: String(error), metadata: {} }));
+    const deadline = Date.now() + TOOL_TIMEOUT_POLICY.shellDefaultMs;
+    while (!existsSync(beat) && Date.now() < deadline) await new Promise(settle => setTimeout(settle, 100));
+    expect(existsSync(beat)).toBe(true);
+    // Only this worker's own helper holding this project is stopped.
+    const query = `Get-CimInstance Win32_Process -Filter "ParentProcessId=${process.pid} AND Name='ave-path-kind.exe'" | `
+      + `Where-Object { $_.CommandLine -like '*--hold*' -and $_.CommandLine -like '*${project}*' } | ForEach-Object { $_.ProcessId }`;
+    const helpers = execFileSync("powershell.exe", ["-NoProfile", "-Command", query], { encoding: "utf8" }).split(/\s+/u).filter(Boolean).map(Number);
+    expect(helpers).toHaveLength(1);
+    process.kill(helpers[0] ?? 0);
+    const result = await running;
+    expect(result.metadata, result.output).not.toMatchObject({ returncode: 0 });
+    const size = statSync(beat).size;
+    expect(size).toBeLessThan(150 * "beat\r\n".length);
+    await new Promise(settle => setTimeout(settle, 1500));
+    expect(statSync(beat).size).toBe(size);
     renameSync(marker, `${marker}-away`);
     renameSync(`${marker}-away`, marker);
   });
