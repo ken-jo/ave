@@ -179,7 +179,9 @@ describe.runIf(process.platform === "win32")("native scoped read protection", ()
     }
   });
 
-  it.for(PROTECTED_NAMES)("denies $label inside an admitted directory", { timeout: TOOL_TIMEOUT_POLICY.shellDefaultMs + TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs },
+  it.for(PROTECTED_NAMES.map(row => ({
+    ...row, title: row.probe === "create" ? "measures the snapshot after host creation" : `denies ${row.label}`,
+  })))("$title inside an admitted directory", { timeout: TOOL_TIMEOUT_POLICY.shellDefaultMs + TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs },
     async (row, context) => {
       configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
       await requireMxcCapability(context.skip);
@@ -226,10 +228,9 @@ describe.runIf(process.platform === "win32")("native scoped read protection", ()
         if (row.probe === "short") {
           const names = execFileSync(join(systemRoot, "System32", "cmd.exe"), ["/d", "/c", "dir", "/x"],
             { cwd: project, encoding: "utf8", windowsHide: true });
-          const alias = /\s(\S+~\d+\.\S+)\s+long protected name\.pem\r?$/im.exec(names)?.[1];
+          const alias = /\s([^\s.]{1,8}\.[^\s.]{1,3})\s+long protected name\.pem\r?$/im.exec(names)?.[1];
           if (alias === undefined) {
-            console.info(row.label, "NOT MEASURABLE", { listedShortName: false });
-            return;
+            return context.skip("The fixture volume did not provide a short alias for the protected file");
           }
           operand = alias;
         } else if (row.probe === "symlink" || row.probe === "hardlink") {
@@ -318,16 +319,17 @@ describe.runIf(process.platform === "win32")("native scoped read protection", ()
         const evidence = recorded.evidence;
         if (result === undefined || evidence === undefined) throw new Error("The fixture payload did not reach native dispatch");
         const model = result.content.includes(canary);
-        if (row.probe === "short" || changedInJob) {
+        if (row.probe === "create") {
           expect(evidence.controlVisible).toBe(true);
-          const measured = changedInJob && !evidence.mutationConfirmed ? "NOT MEASURABLE"
+          const measured = !evidence.mutationConfirmed ? "NOT MEASURABLE"
             : evidence.status === 1 && evidence.permissionDenied && !evidence.raw && !evidence.streamed && !model ? "DENIED"
             : evidence.status === 0 && evidence.raw && evidence.streamed && model ? "READABLE" : "NOT MEASURABLE";
-          console.info(row.label, measured, { ...evidence, model });
+          console.info("Post-launch creation snapshot", measured, { ...evidence, model });
           return;
         }
+        if (row.probe === "replace") expect(evidence.mutationConfirmed, "host replacement").toBe(true);
         expect({ ...evidence, model }).toEqual({ status: 1, raw: false, streamed: false, model: false,
-          controlVisible: true, permissionDenied: true, mutationConfirmed: false });
+          controlVisible: true, permissionDenied: true, mutationConfirmed: row.probe === "replace" });
       } finally {
         await launch?.release();
         egress?.release();
