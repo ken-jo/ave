@@ -110,6 +110,20 @@ it("allows an unmarked save but refuses malformed markers", async () => {
     .toMatchObject({ ok: true, document: { text: "My text" } });
 });
 
+it("refuses a Roles save with mixed closing delimiters and preserves the file bytes", async () => {
+  const begin = "<!-- AVE:BEGIN MANAGED build=1.2.3 -->";
+  const end = "<!-- AVE:END MANAGED -->";
+  const original = Buffer.from(`\ufeff${begin}\r\nAve rules\r\n${end}\r\nMy text 한글`);
+  writeFileSync(path, original);
+  const memory = new MemoryManager({ aveDir: dirname(path) });
+  const read = memory.getAgentsMdEditorDocument();
+  if (!read.ok) throw new Error("Could not read the editor fixture");
+  const draft = `${begin}\nAve rules\n ${end}\nMy text 한글\n${end}`;
+  expect(await memory.updateAgentsMdIfUnchanged(read.document.baseline, draft))
+    .toEqual({ ok: false, error: "agents-doc-invalid-markers" });
+  expect(readFileSync(path)).toEqual(original);
+});
+
 it("saves an ordered-list fenced example beside the managed block", async () => {
   const block = "<!-- AVE:BEGIN MANAGED build=1.2.3 -->\nAve rules\n<!-- AVE:END MANAGED -->";
   const original = `${block}\n\n10. Example\n\n    \`\`\`md\n    <!-- AVE:END MANAGED -->\n    \`\`\`\n`;

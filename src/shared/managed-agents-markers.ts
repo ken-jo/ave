@@ -1,7 +1,6 @@
 const BEGIN_MARKER = /^<!-- AVE:BEGIN MANAGED build=([A-Za-z0-9][A-Za-z0-9.+-]*) -->$/;
 const FENCE_LINE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const END_MARKER = "<!-- AVE:END MANAGED -->";
-// Managed delimiters start at column one. Indented examples are user content.
 const RESERVED_MARKER = /^<!--\s*AVE:(?:BEGIN|END)\b/;
 
 interface ManagedAgentsBlock {
@@ -35,7 +34,8 @@ export function inspectAgentsMarkers(text: string): ManagedAgentsBlock | { kind:
       const [, run, info] = fenceMatch;
       if (run && (run[0] === "~" || !info?.includes("`"))) fence = run;
     }
-    if (!RESERVED_MARKER.test(line)) continue;
+    // Marker-like lines outside literal content must not extend a replacement span.
+    if (/^(?: {4}| {0,3}\t)/.test(line) || !RESERVED_MARKER.test(line.trimStart())) continue;
     const offset = match.index + bomEnd;
     const build = BEGIN_MARKER.exec(line)?.[1];
     if (build && !opening && !block && newline) {

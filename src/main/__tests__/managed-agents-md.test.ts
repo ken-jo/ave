@@ -239,10 +239,11 @@ describe("managed home instructions", () => {
     ["duplicate", `${begin}\n${end}\n${begin}\n${end}`],
     ["reversed", `${end}\n${begin}\n`],
     ["nested", `${begin}\n${begin}\n${end}\n${end}\n`],
+    ["mixed closing delimiters", `${begin}\r\nManaged\r\n ${end}\r\nUser instructions 한글\r\n${end}`],
     ["malformed", `<!-- AVE:BEGIN MANAGED build=? -->\n${end}\n`],
   ])("refuses invalid marker text (%s) and preserves the source", async (_shape, text) => {
     writeFileSync(path, text);
     expect(await seedAveHomeDocs()).toMatchObject({ agentsRefreshStatus: "invalid-markers" });
-    expect(readFileSync(path, "utf8")).toBe(text);
+    expect(readFileSync(path)).toEqual(Buffer.from(text));
   });
 });
