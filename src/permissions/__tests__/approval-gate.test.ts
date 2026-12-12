@@ -43,8 +43,9 @@ import {
 
 } from "./test-helpers.js";
 import { sentApprovalCards } from "../../__tests__/test-helpers.js";
-import { setLocale } from "../../i18n/runtime.js";
+import { setLocale, t } from "../../i18n/runtime.js";
 import { loadLocaleMessages } from "../../i18n/messages/index.js";
+import { SANDBOX_UNAVAILABLE_REASON } from "../decision-pipeline.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 
 withSourceHostResources();
@@ -153,6 +154,16 @@ describe("ApprovalGate", () => {
     })).catch(() => undefined);
     const card = sentApprovalCards<ApprovalRequest>(wc).at(-1);
     expect(card?.reasonCode).toBe("other-principal");
+  });
+
+  // A specific no-sandbox cause is already a localized sentence the card shows; only the generic English fallback is worded.
+  it.each([
+    ["shellExecution.denyUnenforceableAsk", false], ["shellExecution.denyPathUnenforceableAsk", false], ["shellExecution.gitBashHostApproval", false], [undefined, true],
+  ] as const)("words the sandbox-unavailable floor with cause %s only when it is the generic fallback", (key, worded) => {
+    const reason = key === undefined ? SANDBOX_UNAVAILABLE_REASON : t(key);
+    expect(reason).not.toBe(key);
+    const fields = approvalReasonFields({ reasonCode: "sandbox-unavailable", pipelineRequest: { floor: { code: "sandbox-unavailable", reason } } }, { fileTarget: false });
+    expect(fields).toEqual(worded ? { reasonCode: "sandbox-unavailable" } : {});
   });
 
   // Every code the decision pipeline can put on an ordinary card reaches the renderer, which words it; a user-owned surface's codes go to that card.

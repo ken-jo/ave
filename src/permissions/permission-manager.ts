@@ -60,7 +60,7 @@ import { isDestructiveShellArgv, noReusableRuleReason, MAX_LITERAL_COMMAND_LENGT
 import { isStagedTurnSource } from "../shared/staged-origins.js";
 import { PERMISSION_REVIEWER_FRAMEWORK_VERSION } from "../shared/permission-reviewer-framework.js";
 import type { ApprovalMemory, UserApprovalHitPayload, UserApprovalVerdict } from "../shared/permissions-events.js";
-import { decidePermission, isProjectFileEdit, EXACT_HOST_RULE_REASON_CODE, GIT_BASH_HOST_RULE_REASON_CODE, HEADLESS_HOST_RULE_REASON_CODE, IN_PROJECT_READ_ONLY_REASON_CODE, NO_APPROVER_MESSAGE, SHELL_ANALYSIS_LIMIT_REASON, SHELL_UNRESOLVED_OPERAND_REASON, SHELL_CONVERSATION_REASON_CODE, VERIFIED_HOST_READ_REASON_CODE, type PermissionDecisionRequest } from "./decision-pipeline.js";
+import { decidePermission, isProjectFileEdit, EXACT_HOST_RULE_REASON_CODE, GIT_BASH_HOST_RULE_REASON_CODE, HEADLESS_HOST_RULE_REASON_CODE, IN_PROJECT_READ_ONLY_REASON_CODE, NO_APPROVER_MESSAGE, SANDBOX_UNAVAILABLE_REASON, SHELL_ANALYSIS_LIMIT_REASON, SHELL_UNRESOLVED_OPERAND_REASON, SHELL_CONVERSATION_REASON_CODE, VERIFIED_HOST_READ_REASON_CODE, type PermissionDecisionRequest } from "./decision-pipeline.js";
 import { isNativeShellRequest } from "./headless-decisions.js";
 import { registeredUnattendedStageOf, reportUnattendedDenial, unattendedStageOf } from "./unattended-lane-registry.js";
 import { unattendedGenerationTool } from "./unattended-lane.js";
@@ -2294,7 +2294,7 @@ export class PermissionManager {
     if (sandboxUnavailableAsk && !shellAnalysisLimited) {
       floor = context.floor ?? { code: "sandbox-unavailable", reason: gitBashHost ? t("shellExecution.gitBashHostApproval") : windowsDenyUnenforceableAtBoot() === "network" ? t("shellExecution.denyUnenforceableAsk")
         : windowsDenyUnenforceableAtBoot() === "path" ? t("shellExecution.denyPathUnenforceableAsk")
-        : "The OS sandbox is unavailable, so this shell command would run without isolation; it needs your approval once or for this session." };
+        : SANDBOX_UNAVAILABLE_REASON };
     }
     const floorSessionEligible = !gitBashHost && !unattended && sandboxUnavailableAsk && !competingFloor;
     const shadowedFloor = otherFloor !== undefined && otherFloor !== floor ? otherFloor : undefined;

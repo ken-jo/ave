@@ -28,7 +28,7 @@ import type { PermissionEvaluationContext } from "./evaluation-context.js";
 import { matchesReviewerApprovalBasis, type ReviewerApprovalBasis, type ReviewerDispatchOutcome } from "./permission-manager.js";
 import { matchesApprovalRuleBasis, type ApprovalRuleBasis } from "./approval-rule-evidence.js";
 import { pendingAnswerDefersAllowSaves, pendingRuleAsk, spendStandingAnswer, type PermissionQuestion, type StaleAnswerOutcome, type StandingAnswer } from "./pending-answer-policy.js";
-import { NO_APPROVER_MESSAGE, type PermissionDecisionRequest } from "./decision-pipeline.js";
+import { NO_APPROVER_MESSAGE, SANDBOX_UNAVAILABLE_REASON, type PermissionDecisionRequest } from "./decision-pipeline.js";
 import { isIssuedToolApprovalWait, withToolApprovalWait, type ToolApprovalWait } from "../tools/executor-ceiling.js";
 import { maskSensitiveData } from "../audit/dlp-filter.js";
 import { formatApprovalArgs, isExactApprovalText, maskArgsForDisplay, requestedOutputArgsError } from "../shared/approval-args-display.js";
@@ -142,7 +142,7 @@ const WORDED_ASK_REASON_CODES = ["shell-approval", "network-approval", "external
 
 // File reasons use a target. The analysis-limit reason applies to the entire shell command.
 export function approvalReasonFields(
-  result: { readonly reasonCode?: string; readonly pipelineRequest?: Pick<PermissionDecisionRequest, "pathFacts" | "shellAnalysisLimited"> },
+  result: { readonly reasonCode?: string; readonly pipelineRequest?: Pick<PermissionDecisionRequest, "pathFacts" | "shellAnalysisLimited" | "floor"> },
   card: {
     readonly fileTarget: boolean; readonly folderCard?: true;
     /** The card states its own external-content provenance (a host-terminal card after external content), so the other-principal code would repeat it. */
@@ -155,7 +155,11 @@ export function approvalReasonFields(
   if (result.reasonCode === "shell-analysis-limit") return { ...analysis, reasonCode: result.reasonCode };
   // The other-principal floor's host reason is an English audit literal; the code lets the card word it on any card kind.
   const otherPrincipal = result.reasonCode === "other-principal" && card.externalContentNote !== true ? "other-principal" as const : undefined;
-  const worded = card.folderCard === undefined && card.surfaceReviewFallback !== true ? WORDED_ASK_REASON_CODES.find((code) => code === result.reasonCode) : undefined;
+  // A specific no-sandbox cause is already a localized sentence; only the generic English fallback is worded.
+  const floorReason = result.pipelineRequest?.floor?.reason;
+  const specificSandbox = result.reasonCode === "sandbox-unavailable" && floorReason !== undefined && floorReason !== SANDBOX_UNAVAILABLE_REASON;
+  const worded = card.folderCard === undefined && card.surfaceReviewFallback !== true && !specificSandbox
+    ? WORDED_ASK_REASON_CODES.find((code) => code === result.reasonCode) : undefined;
   if (!card.fileTarget) {
     const code = worded ?? otherPrincipal;
     return code === undefined ? analysis : { ...analysis, reasonCode: code, ...deletedRootDetail(code, result) };

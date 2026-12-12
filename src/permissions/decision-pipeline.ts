@@ -13,6 +13,9 @@ const PERMISSION_FLOOR_CODES = ["protected-path", "critical-delete", "project-es
 export type PermissionFloorCode = typeof PERMISSION_FLOOR_CODES[number];
 
 /** A result's reason code when it names a floor; other reason codes (rule asks, file-write …) are not floors. */
+/** The no-sandbox floor's generic English reason; a specific cause carries its own localized sentence instead. */
+export const SANDBOX_UNAVAILABLE_REASON = "The OS sandbox is unavailable, so this shell command would run without isolation; it needs your approval once or for this session.";
+
 export function permissionFloorCode(reasonCode: string | undefined): PermissionFloorCode | undefined {
   return (PERMISSION_FLOOR_CODES as readonly string[]).includes(reasonCode ?? "") ? reasonCode as PermissionFloorCode : undefined;
 }
