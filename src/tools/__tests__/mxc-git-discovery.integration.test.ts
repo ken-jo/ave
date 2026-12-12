@@ -220,11 +220,10 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
     const metadata = snapshotMetadata(join(parent, ".git"));
     await expectGitVersion(project, [parent], nested);
     const topLevel = parent.split(sep).join("/");
-    const outsideGrant = await run(project, "git rev-parse --show-toplevel", [], nested);
-    // An ownership refusal still establishes that discovery reached this repository.
-    if (outsideGrant.isError) expect(outsideGrant.output).toContain("detected dubious ownership");
-    expect(outsideGrant.output).not.toMatch(/error reading|permission denied/iu);
-    expect(outsideGrant.output).toContain(topLevel);
+    const projectOnly = await run(project, "git rev-parse --show-toplevel", [], nested);
+    expect(projectOnly.metadata?.returncode, projectOnly.output).toBe(0);
+    expect(projectOnly.output).not.toMatch(/dubious ownership|error reading|permission denied/iu);
+    expect(projectOnly.output.trim().split(/\r?\n/u)).toContain(topLevel);
     const status = await run(project, "git status", [parent], nested);
     expect(status.metadata?.returncode, status.output).toBe(0);
     expect(status.output).not.toContain(HINT);
