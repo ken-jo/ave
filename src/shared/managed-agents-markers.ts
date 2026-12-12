@@ -43,9 +43,8 @@ export function inspectAgentsMarkers(text: string): ManagedAgentsBlock | { kind:
     let content = expanded.slice(listIndents.at(-1) ?? 0);
     if (!fence) {
       for (let item = LIST_ITEM.exec(content); item; item = LIST_ITEM.exec(content)) {
-        const markerWidth = item[1]!.length;
-        const padding = item[2]!.length;
-        const width = markerWidth + (padding >= 1 && padding <= 4 ? padding : 1);
+        const [, marker = "", padding = ""] = item;
+        const width = marker.length + (padding.length >= 1 && padding.length <= 4 ? padding.length : 1);
         listIndents.push((listIndents.at(-1) ?? 0) + width);
         content = content.slice(width);
       }
