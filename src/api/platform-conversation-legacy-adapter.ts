@@ -99,6 +99,7 @@ function projectPlatformConversationEventToLegacyChatFrame(
         type: "tool_output",
         ...legacyToolReference(event.tool),
         text: event.ownerDetail.text,
+        ...(event.ownerDetail.note === true ? { note: true } : {}),
       }));
     case "permission.reviewed":
       return streamFrame(streamChannel, withStreamId({

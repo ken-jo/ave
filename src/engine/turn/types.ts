@@ -19,6 +19,7 @@ import type { RequestInputProjection } from "../request-input-projection.js";
 import type { CompressionStatus } from "../../shared/compact-status.js";
 import type { FallbackStatus } from "../llm/vercel/fallback-chain.js";
 import type { ToolCallMeta } from "../../tools/executor.js";
+import type { ToolOutputOptions } from "../../tools/executor-contract.js";
 import type { ChatInputOrigin, GuidanceDropReason, RemoteControllerAuthority } from "../../shared/chat-origin.js";
 import type { PermissionReviewEvent } from "../../shared/permission-review-status.js";
 import type { ToolSource } from "../../tools/types.js";
@@ -94,7 +95,7 @@ export interface TurnCallbacks {
   onTextDelta?: (text: string) => void;
   onToolStart?: (name: string, input: Record<string, unknown>, meta: ToolCallMeta,
   ) => void;
-  onToolOutput?: (name: string, text: string, meta: ToolCallMeta) => void;
+  onToolOutput?: (name: string, text: string, meta: ToolCallMeta, options?: ToolOutputOptions) => void;
   onPermissionReview?: (event: PermissionReviewEvent) => void;
   onToolEnd?: (
     name: string,

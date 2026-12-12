@@ -1217,8 +1217,9 @@ async function runToolInvocationAttempt(
     const holdForPendingShellRoute = async (): Promise<void> => {
       if (!isWindowsShellRoutePending()) return;
       emitToolStart(callbacks, toolUse.name, finalInput, meta);
-      callbacks?.onToolOutput?.(toolUse.name, t("shellExecution.sandboxStarting"), meta);
-      await waitForShellRouteSettled(abortSignal);
+      callbacks?.onToolOutput?.(toolUse.name, t("shellExecution.sandboxStarting"), meta, { note: true });
+      try { await waitForShellRouteSettled(abortSignal); }
+      finally { callbacks?.onToolOutput?.(toolUse.name, "", meta, { note: true }); }
       emitToolStart(callbacks, toolUse.name, finalInput, meta);
     };
     if (hostShellInput !== undefined) await holdForPendingShellRoute();

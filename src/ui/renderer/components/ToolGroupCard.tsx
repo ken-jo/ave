@@ -105,7 +105,11 @@ function ToolBrowserPreview({ tool, inset = "px-3" }: { tool: Extract<ChatEntry,
 
 function LiveToolOutput({ tool }: { tool: Extract<ChatEntry, { kind: "tool_group" }>["tools"][number] }) {
   const tail = useMemo(() => liveOutputTail(tool.liveOutput ?? ""), [tool.liveOutput]);
-  if (tool.status !== "running" || tail.length === 0) return null;
+  if (tool.status !== "running") return null;
+  if (tool.liveNote) {
+    return <p className="mx-3 mb-1.5 text-tiny leading-[1.35] text-muted-foreground" data-testid="tool-live-output" data-variant="note">{tool.liveNote}</p>;
+  }
+  if (tail.length === 0) return null;
   return (
     <pre
       className="mx-3 mb-1.5 max-w-full overflow-hidden whitespace-pre-wrap break-words rounded bg-muted/(--opacity-stronger) px-2 py-1 font-mono text-tiny leading-[1.35] text-muted-foreground [overflow-wrap:anywhere]"

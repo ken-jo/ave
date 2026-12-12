@@ -606,22 +606,26 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       registry.register(tool);
       const { gate, send } = gateResolving("allow-once");
       const events: string[] = [];
-      const run = (input: Record<string, unknown>, headless = false) => new ToolExecutor(registry, undefined, manager, undefined, gate).executeAll(
+      const run = (input: Record<string, unknown>, headless = false, abortSignal?: AbortSignal) => new ToolExecutor(registry, undefined, manager, undefined, gate).executeAll(
         [{ id: "held", name: tool.name, input }],
-        { sessionId: "held-shell", executionCwd: testRoot, permissionContext: permissionContext(headless ? { headless: true } : {}), callbacks: {
+        { sessionId: "held-shell", executionCwd: testRoot, permissionContext: permissionContext(headless ? { headless: true } : {}),
+          ...(abortSignal === undefined ? {} : { abortSignal }), callbacks: {
           onToolStart: () => events.push("start"),
-          onToolOutput: (_name, text) => events.push(`output:${text}`),
+          onToolOutput: (_name, text, _meta, options) => events.push(`${options?.note === true ? "note" : "output"}:${text}`),
           onToolEnd: () => events.push("end"),
         } });
       const cards = () => send.mock.calls.filter(([channel]) => channel === "ave:approval:request");
       return { execute, gate, run, cards, events };
     };
 
-    it.each(["strict", "auto", "allow"] as const)("holds a %s chat shell, shows that it waits, then runs it contained with no card", async (mode) => {
+    it.each([
+      ...(["strict", "auto", "allow"] as const).map((mode) => ({ mode, headless: false })),
+      { mode: "allow" as const, headless: true },
+    ])("holds a $mode shell (headless: $headless), shows that it waits, then runs it contained with no card", async ({ mode, headless }) => {
       const h = held(mode);
       try {
-        const pending = h.run({ command: "Get-Location" });
-        const waiting = `output:${t("shellExecution.sandboxStarting")}`;
+        const pending = h.run({ command: "Get-Location" }, headless);
+        const waiting = `note:${t("shellExecution.sandboxStarting")}`;
         await vi.waitFor(() => expect(h.events).toContain(waiting));
         expect(h.execute).not.toHaveBeenCalled();
         expect(h.cards()).toHaveLength(0);
@@ -631,8 +635,28 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
         expect(h.cards()).toHaveLength(0);
         expect(h.execute).toHaveBeenCalledOnce();
         expect(h.execute.mock.calls[0]?.[1].hostShellExecutionPlan).toMatchObject({ sandboxed: true, substrate: "mxc" });
-        // The call's own start replaces the waiting row, so the notice does not outlive the hold.
-        expect(h.events.slice(h.events.indexOf(waiting) + 1)).toContain("start");
+        // The note is cleared and the call's own start replaces the waiting row, so the notice does not outlive the hold.
+        expect(h.events.slice(h.events.indexOf(waiting) + 1).slice(0, 2)).toEqual(["note:", "start"]);
+      } finally {
+        h.gate.disposeAll();
+      }
+    });
+
+    it("stops waiting on abort: no spawn, no card, and the note is cleared", async () => {
+      const h = held("allow");
+      const abort = new AbortController();
+      try {
+        const pending = h.run({ command: "Get-Location" }, false, abort.signal);
+        const waiting = `note:${t("shellExecution.sandboxStarting")}`;
+        await vi.waitFor(() => expect(h.events).toContain(waiting));
+        const started = Date.now();
+        abort.abort();
+        const [result] = await pending;
+        expect(Date.now() - started).toBeLessThan(bound);
+        expect(result?.is_error).toBe(true);
+        expect(h.execute).not.toHaveBeenCalled();
+        expect(h.cards()).toHaveLength(0);
+        expect(h.events.slice(h.events.indexOf(waiting) + 1)).toContain("note:");
       } finally {
         h.gate.disposeAll();
       }
