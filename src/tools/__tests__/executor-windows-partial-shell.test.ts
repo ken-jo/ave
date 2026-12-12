@@ -558,6 +558,34 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       }
     });
 
+    // main: a wildcard, home, provider or location path keeps its card, then the tool refuses after consent
+    it("keeps the card for a wildcard path the parse before it finds", async () => {
+      const command = "Get-ChildItem *.ts | % { $_.Name }";
+      partialWindowsSandbox();
+      setWindowsSandboxSubstrate(windowsSubstrateFor({ shellRequested: true, workerRequested: false, mxc: { state: "available" }, windowsBuild: null }, "proxy-only"),
+        mxcShellCapability());
+      const wildcard = ast({ name: "Get-ChildItem", text: "Get-ChildItem *.ts", arguments: [literal("Get-ChildItem"), literal("*.ts")] });
+      const parse = vi.spyOn(shellTools, "parsePowerShellAstBeforeCard").mockImplementation(async (text, cwd, plan) => ({ command: text, cwd, plan, ast: wildcard }));
+      const manager = new PermissionManager(join(testRoot, "permissions.json"));
+      manager.setMode("strict");
+      const tool = new PowerShellTool();
+      const execute = vi.spyOn(tool, "execute").mockResolvedValue({ output: "refused after consent", isError: true });
+      const registry = new ToolRegistry();
+      registry.register(tool);
+      const { gate, send } = gateResolving("allow-once");
+      try {
+        await new ToolExecutor(registry, undefined, manager, undefined, gate).executeAll(
+          [{ id: "wildcard", name: tool.name, input: { command } }],
+          { sessionId: "dynamic-wildcard", executionCwd: testRoot, permissionContext: permissionContext() });
+        expect(parse).toHaveBeenCalledOnce();
+        expect(send.mock.calls.filter(([channel]) => channel === "ave:approval:request")).toHaveLength(1);
+        expect(execute).toHaveBeenCalledOnce();
+      } finally {
+        gate.disposeAll();
+        parse.mockRestore();
+      }
+    });
+
     it("hands the run it admits the parse made before its card, so the parser launches once", async () => {
       // A variable operand passes the text gate; the parse finds nothing to refuse.
       const command = "$p = Get-ChildItem -Filter *.csv | Select-Object -First 1; $p | Get-Content";
