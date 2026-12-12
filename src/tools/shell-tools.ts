@@ -5317,23 +5317,26 @@ export function proveContainedVariableReads(parse: PreCardPowerShellParse, proje
   }
   if (usedBindings.size !== bindings.size) return;
   const resolvedAst = { ...ast, commands: resolvedCommands };
-  const violation = findPowerShellAstPathViolationInDecision(resolvedAst, cwd, project, [], true, command);
-  if (violation) return { violation };
-  const configured = userReadDenyCovering(getUserReadDenies());
-  const sensitive = createSensitivePathMatcher("read", undefined, canonicalizePathForMatch, { inspectKeyMaterial: false, keyMaterialByName: true });
-  for (const { value, label } of targets) {
-    const absolute = resolveShellFilesystemPath(value, cwd);
-    const canonical = canonicalizePathForMatch(absolute);
-    if (!isWindowsPathAtOrUnder(absolute, project) || !isWindowsPathAtOrUnder(canonical, project)) {
-      return { violation: { kind: "sandbox-boundary", reason: "PowerShell path is outside the project", candidate: label } satisfies ShellPathPolicyViolation };
+  const pathJudgment = withLocalityDecision(() => {
+    const violation = findPowerShellAstPathViolationInDecision(resolvedAst, cwd, project, [], true, command);
+    if (violation) return { violation };
+    const configured = userReadDenyCovering(getUserReadDenies());
+    const sensitive = createSensitivePathMatcher("read", undefined, canonicalizePathForMatch, { inspectKeyMaterial: false, keyMaterialByName: true });
+    for (const { value, label } of targets) {
+      const absolute = resolveShellFilesystemPath(value, cwd);
+      const canonical = canonicalizePathForMatch(absolute);
+      if (!isWindowsPathAtOrUnder(absolute, project) || !isWindowsPathAtOrUnder(canonical, project)) {
+        return { violation: { kind: "sandbox-boundary", reason: "PowerShell path is outside the project", candidate: label } satisfies ShellPathPolicyViolation };
+      }
+      const protectedName = [absolute, canonical].some(path => {
+        const spelling = `/${path.replaceAll("\\", "/").toLowerCase()}/`;
+        return sensitive(path) || configured(path) || protectedControlEntryFor(path)
+          || [".git", ...SANDBOX_LOADER_ENTRIES, ...SANDBOX_NAMED_ENTRIES].some(entry => spelling.includes(`/${entry}/`));
+      });
+      if (protectedName) return { violation: { kind: "sensitive-path", reason: `Sensitive path: PowerShell operand ${label}`, candidate: label } satisfies ShellPathPolicyViolation };
     }
-    const protectedName = [absolute, canonical].some(path => {
-      const spelling = `/${path.replaceAll("\\", "/").toLowerCase()}/`;
-      return sensitive(path) || configured(path) || protectedControlEntryFor(path)
-        || [".git", ...SANDBOX_LOADER_ENTRIES, ...SANDBOX_NAMED_ENTRIES].some(entry => spelling.includes(`/${entry}/`));
-    });
-    if (protectedName) return { violation: { kind: "sensitive-path", reason: `Sensitive path: PowerShell operand ${label}`, candidate: label } satisfies ShellPathPolicyViolation };
-  }
+  });
+  if (pathJudgment) return pathJudgment;
   // Pin the expected variable values before the child issues any read.
   const guard = [...guards].map(([name, value]) => `(${name} -isnot [string] -or ${name} -cne ${quotePowerShellPath(value)})`).join(" -or ");
   const guardedCommand = `${command.slice(0, end)}; if (${guard}) { throw 'PowerShell path value changed' }${command.slice(end)}`;
@@ -5360,7 +5363,7 @@ export async function prepareContainedPowerShellVariableRead(parse: PreCardPower
   const deadline = performance.now() + resolveShellTimeoutMs(timeoutSeconds ?? SHELL_DEFAULT_TIMEOUT_SECONDS);
   let home: ReturnType<typeof createSandboxProcessHome> | undefined;
   try {
-    const proof = withLocalityDecision(() => proveContainedVariableReads(parse, project));
+    const proof = proveContainedVariableReads(parse, project);
     if (!proof || proof.violation) return proof?.violation ? { violation: proof.violation } : undefined;
     const pinned = pinnedContainerParses.get(parse);
     if (pinned === undefined || pinned.capability !== detectMxcShellCapability()) return;
