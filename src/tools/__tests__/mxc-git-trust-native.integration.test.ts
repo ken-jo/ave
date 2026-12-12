@@ -14,7 +14,7 @@ import { initializeOsSandbox, resetOsSandbox } from "../../permissions/os-sandbo
 import { buildMandatorySandboxWritePolicy } from "../../permissions/sandbox-write-policy.js";
 import * as policyHome from "../../shared/policy-home.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
-import { readWindowsDacls } from "../../shared/windows-path-facts.js";
+import { holdWindowsDirectory, readWindowsDacls } from "../../shared/windows-path-facts.js";
 import { win32SystemBinary, windowsSystemRoot } from "../../shared/windows-system-path.js";
 
 // Native policy only: the command reaches the container without argument analysis, so a refusal here is the container's.
@@ -51,6 +51,9 @@ describe.runIf(process.platform === "win32")("contained access to a trusted pare
         context: { sessionId: undefined, workspaceRoot: project, approvalSurface: "unavailable" } });
       const policy = buildMandatorySandboxWritePolicy([project]);
       const localMarker = join(project, ".git");
+      // The trust entry needs a job keeper that takes the pins; a real held working directory supplies it.
+      const hold = await holdWindowsDirectory(project);
+      expect(hold?.keepJobPins).toBeDefined();
       // Each target gets the same owner-only change to the token user, which needs WRITE_OWNER on the object; the folder the
       // command creates in its writable project is the control.
       const command = [
@@ -67,6 +70,7 @@ describe.runIf(process.platform === "win32")("contained access to a trusted pare
         gitDiscovery: { project, vacantWriteDenies: [localMarker] },
         env: Object.fromEntries(Object.entries(gitEnv).filter((entry): entry is [string, string] => entry[1] !== undefined)),
         timeoutMs: TOOL_TIMEOUT_POLICY.shellDefaultMs, exists: existsSync,
+        ...(hold?.keepJobPins === undefined ? {} : { keepJobPins: hold.keepJobPins }),
       });
       let output = "";
       try {
@@ -83,6 +87,7 @@ describe.runIf(process.platform === "win32")("contained access to a trusted pare
       } finally {
         await launch.release();
         invocation.release();
+        await hold?.release();
       }
       expect(output).toMatch(/^STEP trust=1\s*$/mu);
       expect(output).toMatch(/^STEP ordinary=0\s*$/mu);
