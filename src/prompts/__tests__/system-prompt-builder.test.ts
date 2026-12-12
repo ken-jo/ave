@@ -40,6 +40,14 @@ describe("SystemPromptBuilder — Conversation Continuity Guard", () => {
     expect(prompt.indexOf("PACKAGED reference")).toBeLessThan(prompt.indexOf("MY OWN rules"));
     expect(prompt.indexOf("MY OWN rules")).toBeLessThan(prompt.indexOf("</ave-agents-context>"));
   });
+  it("keeps the literal delimiter lines in a fenced example", () => {
+    const example = "~~~md\n<!-- AVE:BEGIN MANAGED build=1.2.3 -->\nExample\n<!-- AVE:END MANAGED -->\n~~~";
+    const prompt = new SystemPromptBuilder({
+      memoryManager: makePromptMemorySource({ getAgentsMd: () => example }),
+      toolRegistry: new ToolRegistry(),
+    }).build();
+    expect(prompt).toContain(example);
+  });
   it("loads trusted text as-is when its managed markers are invalid", () => {
     const malformed = "Before\n<!-- AVE:END MANAGED -->\nAfter";
     const prompt = new SystemPromptBuilder({

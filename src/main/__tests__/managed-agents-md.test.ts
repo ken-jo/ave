@@ -47,6 +47,26 @@ describe("managed home instructions", () => {
     expect(readFileSync(path)).toEqual(Buffer.from(`\ufeff${block()}\n${user}`));
   });
 
+  it.each([
+    ["```md", "```"],
+    ["   ~~~~ md", "   ~~~~~"],
+    ["````md", "```"],
+    ["~~~md", "```"],
+  ])("prepends without changing a fenced example (%s, %s)", async (open, close) => {
+    const user = `${open}\r\n${block("\r\n")}\r\n${close}\nExample 한글`;
+    writeFileSync(path, user);
+    expect(await seedAveHomeDocs()).toMatchObject({ agentsRefreshStatus: null });
+    expect(readFileSync(path)).toEqual(Buffer.from(`${block()}\n${user}`));
+  });
+
+  it("refreshes the real block and preserves a fenced example byte for byte", async () => {
+    const example = `~~~md\r\n${block("\r\n")}\r\n~~~\r\n한글`;
+    writeFileSync(path, `${block()}\n${example}`);
+    vi.mocked(appVersion.getAveAppVersion).mockReturnValue("2.0.0");
+    expect(await seedAveHomeDocs()).toMatchObject({ agentsRefreshStatus: null });
+    expect(readFileSync(path)).toEqual(Buffer.from(`${block().replace("1.2.3", "2.0.0")}\n${example}`));
+  });
+
   it("preserves the bytes and mtime of the current build", async () => {
     const current = `\ufeff${block().replace("Runtime rules.", "Local edits.")}\r\n# User`;
     writeFileSync(path, current);

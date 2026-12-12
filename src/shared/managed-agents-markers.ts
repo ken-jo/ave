@@ -1,4 +1,5 @@
 const BEGIN_MARKER = /^<!-- AVE:BEGIN MANAGED build=([A-Za-z0-9][A-Za-z0-9.+-]*) -->$/;
+const FENCE_LINE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const END_MARKER = "<!-- AVE:END MANAGED -->";
 const RESERVED_MARKER = /^\s*<!--\s*AVE:(?:BEGIN|END)\b/;
 
@@ -18,8 +19,21 @@ export function inspectAgentsMarkers(text: string): ManagedAgentsBlock | { kind:
   const lines = text.slice(bomEnd).matchAll(/([^\n]*?)(\r?\n|$)/g);
   let opening: Pick<ManagedAgentsBlock, "build" | "start" | "bodyStart" | "newline"> | undefined;
   let block: ManagedAgentsBlock | undefined;
+  let fence: string | undefined;
   for (const match of lines) {
     const [full = "", line = "", newline = ""] = match;
+    const fenceMatch = FENCE_LINE.exec(line);
+    if (fence) {
+      const run = fenceMatch?.[1];
+      if (run && run[0] === fence[0] && run.length >= fence.length && /^[ \t]*$/.test(fenceMatch[2] ?? "")) {
+        fence = undefined;
+      }
+      continue;
+    }
+    if (fenceMatch) {
+      const [, run, info] = fenceMatch;
+      if (run && (run[0] === "~" || !info?.includes("`"))) fence = run;
+    }
     if (!RESERVED_MARKER.test(line)) continue;
     const offset = match.index + bomEnd;
     const build = BEGIN_MARKER.exec(line)?.[1];
