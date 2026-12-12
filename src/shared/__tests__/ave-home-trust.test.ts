@@ -5,6 +5,9 @@ import { configureHostResources } from "../../main/host-resources.js";
 import { unknownToolEffects } from "../../__tests__/support/tool-effect-resolver.js";
 // Home content trust (slice 3): the manifest, the load gate, R4 write admission, R5 intents and the review actions.
 import { useConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
+import * as fs from "node:fs";
+
+vi.mock("node:fs", async (original) => ({ ...await original<typeof import("node:fs")>() }));
 
 useConfigurationOwner();
 
@@ -249,6 +252,53 @@ describe("home content trust manifest", () => {
     expect(manifest(dir).entries[manifestKey("AGENTS.md")]).toBeUndefined();
     expect(readAveHomeInputSync(path).status).toBe("untrusted");
     expect(boot(dir).pending).toBe(true);
+  });
+
+  it("keeps a save after the final refresh check outside home trust", async () => {
+    const dir = home();
+    configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
+    const reviewed = "Reviewed external instructions\r\n";
+    const competing = "Unreviewed replacement after final check";
+    const path = put(dir, "AGENTS.md", reviewed);
+    const key = manifestKey("AGENTS.md");
+    expect(boot(dir).pending).toBe(true);
+    const review = getAveHomeTrustReview();
+    assert(review);
+    expect(review.rows).toEqual([expect.objectContaining({ key: "AGENTS.md", hash: sha256Hex(reviewed) })]);
+
+    const rename = fs.renameSync;
+    let staged: Buffer | undefined;
+    let entryBeforeRename: ReturnType<typeof manifest>["entries"][string] | undefined;
+    const intercept = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      if (to === path) {
+        staged = readFileSync(from);
+        writeFileSync(path, competing);
+        entryBeforeRename = manifest(dir).entries[key];
+      }
+      rename(from, to);
+    });
+    try {
+      expect(await approveHomeTrustAndRefreshAgents(review.snapshotId, ["AGENTS.md"])).toBe(1);
+    } finally {
+      intercept.mockRestore();
+    }
+
+    assert(staged);
+    expect(staged.toString("utf8")).toMatch(/^<!-- AVE:BEGIN MANAGED build=/);
+    expect(staged.subarray(-Buffer.byteLength(reviewed))).toEqual(Buffer.from(reviewed));
+    expect(entryBeforeRename).toEqual({ pendingWrite: sha256Hex(staged) });
+    expect(readFileSync(path)).toEqual(staged);
+    expect(manifest(dir).entries[key]).toEqual({ current: sha256Hex(staged) });
+    expect(getAveHomeTrustReview()?.rows).toEqual([]);
+
+    // A later startup must still reject those bytes if an external writer leaves them on disk.
+    writeFileSync(path, competing);
+    expect(boot(dir).pending).toBe(true);
+    expect(readAveHomeInputSync(path).status).toBe("untrusted");
+    expect(getAveHomeTrustReview()?.rows).toEqual([
+      expect.objectContaining({ key: "AGENTS.md", reason: "changed", hash: sha256Hex(competing) }),
+    ]);
+    expect(manifest(dir).entries[key]).toEqual({ current: sha256Hex(staged) });
   });
 
   it("starts a new home fresh and trusts what Ave writes", () => {
