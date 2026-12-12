@@ -4,7 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { INVALID_MANAGED_AGENTS_MARKER_CASES } from "../../__tests__/support/managed-agents-marker-fixtures.js";
 import { useTempDirs as registerTempDirs } from "../../__tests__/test-helpers.js";
 import { committedDirectorySyncError } from "../../lib/atomic-file.js";
-import { AVE_HOME_INPUT_MAX_BYTES } from "../../shared/ave-home-trust.js";
+import { MemoryManager } from "../../memory/memory-manager.js";
+import { AVE_HOME_INPUT_MAX_BYTES, readAveHomeInputSync } from "../../shared/ave-home-trust.js";
 import * as appVersion from "../../shared/app-version.js";
 import * as authority from "../../shared/ave-home-authority.js";
 import { configureHostResources } from "../host-resources.js";
@@ -71,6 +72,27 @@ describe("managed home instructions", () => {
     vi.mocked(appVersion.getAveAppVersion).mockReturnValue("2.0.0");
     expect(await seedAveHomeDocs()).toMatchObject({ agentsRefreshStatus: "invalid-markers" });
     expect(readFileSync(path)).toEqual(Buffer.from(text));
+  });
+
+  it.each([
+    ["bare CR throughout", "\r"],
+    ["bare CR at the opening marker and LF afterward", "\n"],
+  ])("refuses startup refresh and Roles save with %s and preserves the file bytes", async (_shape, bodyNewline) => {
+    const text = `${begin}\rManaged instructions${bodyNewline}${end}`;
+    const bytes = Buffer.from(text);
+    writeFileSync(path, bytes);
+    expect(readAveHomeInputSync(path).status).toBe("trusted");
+    vi.mocked(appVersion.getAveAppVersion).mockReturnValue("2.0.0");
+    expect(await seedAveHomeDocs()).toMatchObject({ agentsRefreshStatus: "invalid-markers" });
+    expect(readFileSync(path)).toEqual(bytes);
+
+    const memory = new MemoryManager({ aveDir: dirname(path) });
+    const read = memory.getAgentsMdEditorDocument();
+    if (!read.ok) throw new Error("Could not read the editor fixture");
+    const draft = `${begin}\nUpdated managed instructions\n${end}`;
+    expect(await memory.updateAgentsMdIfUnchanged(read.document.baseline, draft))
+      .toEqual({ ok: false, error: "agents-doc-invalid-markers" });
+    expect(readFileSync(path)).toEqual(bytes);
   });
 
   it("refreshes a block after an unclosed list-item fence", async () => {
