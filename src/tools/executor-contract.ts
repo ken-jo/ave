@@ -126,6 +126,8 @@ export interface ToolPermissionContext {
   // Host-selected guest for grading process and filesystem effects; never supplied by tools or wire data.
   disposableSubstrate?: DisposableSubstrate;
   disposableShellRoute?: boolean;
+  /** Bound to the contained parse and complete filesystem policy before the permission check. */
+  containedPowerShellRead?: PermissionCheckContext["containedPowerShellRead"];
   /** Effective cwd from the issued guest route; never supplied by tools or wire data. */
   guestCwd?: string;
   /** Host-derived app identity and optional opaque one-shot grant. Never copied into tool metadata. */

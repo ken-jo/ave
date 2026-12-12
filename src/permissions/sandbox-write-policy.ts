@@ -21,7 +21,7 @@ import { policyFloorRow } from "./policy-model.js";
 export function isSandboxGitMetadataEntry(entry: string): boolean {
   return entry === ".git" || entry.startsWith(".git/");
 }
-const SANDBOX_LOADER_ENTRIES = [
+export const SANDBOX_LOADER_ENTRIES = [
   ".bash_profile", ".githooks", ".pre-commit-config.yaml", "lefthook.yml",
   ".idea/workspace.xml",
   ".envrc", ".mise.toml", "mise.toml", ".tool-versions", ".npmrc", ".yarnrc.yml", "bunfig.toml", ".husky",
@@ -76,7 +76,7 @@ export function assertSandboxWritePolicySize(entries: readonly FilesystemPathEnt
 }
 const MAX_MISSING_PATH_ANCESTORS = 64;
 const MAX_REPOSITORY_ANCESTORS = 256;
-const GIT_CONTROL_ENTRIES = [
+export const GIT_CONTROL_ENTRIES = [
   "hooks", "config", "config.worktree", "commondir", "gitdir",
   "objects/info/alternates", "objects/info/http-alternates", "remotes", "branches",
 ] as const;

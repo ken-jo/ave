@@ -145,12 +145,18 @@ export function validateLinkedWorktreeGitdir(root: string, options?: { readonly 
  * Read-only grants for the linked worktrees of `roots`: each valid worktree's gitdir and common dir. A common dir at or under an
  * approved root is already reachable there and gets no nested grant.
  */
-export function linkedWorktreeGitReads(roots: readonly string[]): string[] {
+export function linkedWorktreeGitReads(roots: readonly string[],
+  onVerified?: (worktree: string, gitdir: string, common: string) => void): string[] {
   const approved = withLocalityDecision(() => roots.flatMap((root) => [root, tryNativeRealpath(root) ?? root]));
   const reads: string[] = [];
   for (const root of roots) {
     const verdict = validateLinkedWorktreeGitdir(root);
-    if (!verdict.ok || approved.some((covering) => atOrUnder(verdict.common, covering))) continue;
+    if (!verdict.ok) continue;
+    if (onVerified !== undefined) {
+      const physical = tryNativeRealpath(root);
+      if (physical !== undefined) onVerified(physical, verdict.gitdir, verdict.common);
+    }
+    if (approved.some((covering) => atOrUnder(verdict.common, covering))) continue;
     for (const path of [verdict.gitdir, verdict.common]) {
       if (!reads.some((seen) => pathKey(seen) === pathKey(path))) reads.push(path);
     }

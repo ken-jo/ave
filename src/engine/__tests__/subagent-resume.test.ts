@@ -23,6 +23,8 @@ import {
 import { ParentDirectiveMailbox } from "../parent-directive-mailbox.js";
 import type { LLMProvider, StreamEvent, StreamTurnParams,
 } from "../llm/types.js";
+import { SystemPromptBuilder } from "../../prompts/system-prompt-builder.js";
+import { makePromptMemorySource } from "../../prompts/__tests__/test-helpers.js";
 import { createAgentSpawnTool } from "../../tools/agent-spawn.js";
 import { createAgentSendTool } from "../../tools/agent-send.js";
 import type { AgentSpawnEvent } from "../../shared/subagent-events.js";
@@ -46,12 +48,14 @@ class ScriptedProvider implements LLMProvider {
   public turnsServed = 0;
   public observedToolNames: string[][] = [];
   public observedMessages: unknown[] = [];
+  public observedSystemPrompts: string[] = [];
 
   constructor(private readonly turns: StreamEvent[][]) {}
 
   async *streamTurn(params: StreamTurnParams): AsyncIterable<StreamEvent> {
     this.observedToolNames.push((params.tools ?? []).map((tool) => tool.name));
     this.observedMessages.push(structuredClone(params.messages));
+    this.observedSystemPrompts.push(params.systemPrompt);
     const idx = this.turnsServed++;
     yield* this.turns[idx] ?? this.turns[this.turns.length - 1] ?? [
       { type: "text_delta", text: "(out-of-script)" },
@@ -173,6 +177,39 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
       ]),
     );
   }
+  it("sends the guidance once to the provider for fresh and resumed children", async () => {
+    const toolRegistry = new ToolRegistry();
+    toolRegistry.register(noopTool("noop"));
+    const runner = new SubAgentRunner({
+      parentDeps: makeSubagentLoopDeps(toolRegistry, {
+        systemPromptBuilder: new SystemPromptBuilder({ memoryManager: makePromptMemorySource(), toolRegistry }),
+        networkFetch: async () => Response.error(),
+      }),
+      toolRegistry,
+      subAgentMemoryManager: makeSubStore(),
+    });
+    const fresh = waitingSpawnProvider();
+    let restore = patchProvider(fresh);
+    const spawned = await runner.spawn({
+      title: "Inspect the fixture",
+      instructions: "Summarize the fixture",
+      toolScope: exactToolScope(["noop"]),
+      maxRounds: 2,
+    }).finally(restore);
+
+    const resumed = new ScriptedProvider(endTurnScript("ok"));
+    restore = patchProvider(resumed);
+    await runner.resume(spawned.childSessionId, "Continue the summary", "Inspect the fixture").finally(restore);
+
+    expect(fresh.observedSystemPrompts.length).toBeGreaterThan(0);
+    expect(resumed.observedSystemPrompts.length).toBeGreaterThan(0);
+    const guidance = t("be_systemPromptBuilder.secretExposureGuidance");
+    expect(guidance).not.toBe("be_systemPromptBuilder.secretExposureGuidance");
+    for (const provider of [fresh, resumed]) {
+      for (const prompt of provider.observedSystemPrompts) expect(prompt.split(guidance)).toHaveLength(2);
+    }
+  });
+
   function makeAgentMailboxEntry(
     recipientChildSessionId: string,
     messageId = "message-idle-resume",

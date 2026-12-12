@@ -79,6 +79,10 @@ export const TOOL_TIMEOUT_POLICY = {
   mxcExtensionReadinessMs: 30_000,
   // How long a shell, hook or terminal command waits for the Windows container start check (about 8 s measured) before a retry refusal.
   windowsShellRouteSettleWaitMs: 15_000,
+  // Includes native directory admission, container startup, and parser completion before an approval decision.
+  windowsPowerShellPreCardParseMs: 3_000,
+  // Cold container startup can outlast the default budget for a candidate literal variable read.
+  windowsPowerShellVariableReadPreCardParseMs: 15_000,
   // Share the exact workload-identity handshake budget with the protocol.
   workloadBrokerPreEffectHandshakeMs: 15_000,
   // Receipt transport grace does not extend the operation deadline.

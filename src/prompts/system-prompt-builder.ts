@@ -404,6 +404,13 @@ export class SystemPromptBuilder {
     });
 
     this.sources.push({
+      id: 1.1,
+      name: "Secret Exposure Guidance",
+      refresh: "static",
+      build: () => t("be_systemPromptBuilder.secretExposureGuidance"),
+    });
+
+    this.sources.push({
       id: 1.5,
       name: "Active Role Prompt",
       refresh: "per-turn",
