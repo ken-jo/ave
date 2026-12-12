@@ -5235,8 +5235,9 @@ export async function parsePowerShellAstBeforeCard(
   if (process.platform !== "win32" || detectMxcShellCapability() === undefined) return undefined;
   let parseCwd: string | undefined;
   // The budget is wall-clock from here, container launch included; past it the command keeps the path it has with no parse.
+  const budgetMs = isWindowsContainerShell(plan) ? preCardParseBudgetMs : HOST_PRE_CARD_PARSE_BUDGET_MS;
   const budget = new AbortController();
-  const timer = setTimeout(() => budget.abort(), preCardParseBudgetMs);
+  const timer = setTimeout(() => budget.abort(), budgetMs);
   const bounded = signal === undefined ? budget.signal : AbortSignal.any([signal, budget.signal]);
   try {
     parseCwd = realpathSync.native(mkdtempSync(join(tmpdir(), "ave-ps-parse-")));
@@ -5244,7 +5245,7 @@ export async function parsePowerShellAstBeforeCard(
     if (identity == null) return undefined;
     const markTiming = startMxcPowerShellTiming();
     const response = createPowerShellParserResponse();
-    const result = await spawnPowerShellInMxc(powerShellAstParserFor(command), parseCwd, identity, [], preCardParseBudgetMs / 1000, plan, bounded,
+    const result = await spawnPowerShellInMxc(powerShellAstParserFor(command), parseCwd, identity, [], budgetMs / 1000, plan, bounded,
       undefined, undefined, undefined, response, [], undefined, sessionId, undefined, [], markTiming);
     if (signal?.aborted === true) throw signal.reason;
     if (result.isError || budget.signal.aborted) {
@@ -5262,8 +5263,10 @@ export async function parsePowerShellAstBeforeCard(
   }
 }
 
-/** The parse before a card gives up after this long, and the command takes the path it takes with no parse. */
+/** A container-route parse before its card gives up after this long, and the command takes the path it takes with no parse. */
 export const PRE_CARD_PARSE_BUDGET_MS = 3_000;
+/** The host route's parse before its card raises an unknown operand to ask-human, so it keeps the longer budget. */
+const HOST_PRE_CARD_PARSE_BUDGET_MS = 30_000;
 let preCardParseBudgetMs = PRE_CARD_PARSE_BUDGET_MS;
 
 /** Launch-count tests measure a parse that runs to completion, whatever the machine load. */

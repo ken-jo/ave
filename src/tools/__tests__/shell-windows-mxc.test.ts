@@ -616,6 +616,23 @@ describe("builtin shell — Windows MXC containers", () => {
     expect(elapsed).toBeLessThan(PRE_CARD_PARSE_BUDGET_MS + 2_000);
   }, 15_000);
 
+  it("keeps the host route's parse before the card past the container budget", async () => {
+    bootMxcShells();
+    const cwd = realpathSync(mkdtempSync(join(tmpdir(), "ave-mxc-workspace-")));
+    const plan = getHostShellExecutionPlan("host");
+    expect(plan.mode).toBe("plain");
+    childProcessMock.spawn.mockImplementation((file: string) => file === WXC_EXEC ? hangingChild() : fakeChild("", 0));
+    const abort = new AbortController();
+    const parsing = parsePowerShellAstBeforeCard("Get-Content $n", cwd, plan, "pre-card-host-budget", abort.signal);
+    const outcome = await Promise.race([
+      parsing.then(() => "settled", () => "settled"),
+      new Promise((resolve) => { setTimeout(() => resolve("waiting"), PRE_CARD_PARSE_BUDGET_MS + 1_000); }),
+    ]);
+    abort.abort(new Error("test done"));
+    await parsing.catch(() => undefined).finally(() => rmSync(cwd, { recursive: true, force: true }));
+    expect(outcome).toBe("waiting");
+  }, 15_000);
+
   it("runs a PowerShell command through wxc-exec with this invocation's token and closes its listener after", async () => {
     bootMxcShells();
     const cwd = realpathSync(mkdtempSync(join(tmpdir(), "ave-mxc-workspace-")));
