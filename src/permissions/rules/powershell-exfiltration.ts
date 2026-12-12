@@ -595,9 +595,17 @@ const INNER_DASH_VARIANT = /^.+[\u2013-\u2015]/su;
  * Marks every command-name token, and reports whether the lexer's reading is unproven: a name whose escape does not
  * read as plain text or that keeps a dash variant, or a bare word the native parser may split or spell differently.
  */
-function unprovenPowerShellReading(pipelines: readonly PsPipeline[]): boolean {
+function unprovenPowerShellReading(pipelines: readonly PsPipeline[], redirects: readonly PsRedirection[] = []): boolean {
   let unproven = false;
   const pending = [...pipelines];
+  const readToken = (token: PsToken) => {
+    if (token.kind === "group") pending.push(...token.body);
+    else {
+      unproven ||= !token.quoted && (UNPROVEN_BARE_TEXT.test(token.raw) || INNER_DASH_VARIANT.test(token.raw));
+      for (const body of token.nested) pending.push(...body);
+    }
+  };
+  for (const redirect of redirects) readToken(redirect.target);
   for (let pipeline = pending.pop(); pipeline !== undefined; pipeline = pending.pop()) {
     for (const stage of pipeline.stages) {
       const [head, target] = stage.tokens;
@@ -609,13 +617,7 @@ function unprovenPowerShellReading(pipelines: readonly PsPipeline[]): boolean {
           unproven ||= value === undefined || SPELLING_VARIANT.test(value) || /`[\r\n]/u.test(name.raw);
         }
       }
-      for (const token of stage.tokens) {
-        if (token.kind === "group") pending.push(...token.body);
-        else {
-          unproven ||= !token.quoted && (UNPROVEN_BARE_TEXT.test(token.raw) || INNER_DASH_VARIANT.test(token.raw));
-          for (const body of token.nested) pending.push(...body);
-        }
-      }
+      for (const token of stage.tokens) readToken(token);
     }
   }
   return unproven;
@@ -1146,7 +1148,9 @@ export function parsePowerShellCommand(command: string, resolver?: VerifiedArgvR
     // parser reads them. A lexer refusal, or an unproven reading, is the analysis limit in every mode and on every
     // route. Only a redirection the lexer does not model keeps its read pipelines; its target reaches the path floors.
     const read = syntax.pipelines ?? (syntax.reason === UNSUPPORTED_REDIRECTION ? syntax.permissionPipelines : undefined);
-    if (read === undefined || unprovenPowerShellReading(read)) analysisLimited = true;
+    if (read === undefined || unprovenPowerShellReading(read, context.facts.get("filesystem-redirections") as PsRedirection[] | undefined)) {
+      analysisLimited = true;
+    }
     if (syntax.pipelines !== null) context.facts.set("static-program", staticProgram(syntax.pipelines, context));
   } catch (error) {
     if (!(error instanceof PowerShellStructuralLimitError)) throw error;

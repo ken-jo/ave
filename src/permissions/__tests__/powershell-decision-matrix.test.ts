@@ -324,6 +324,10 @@ function commandSpellingCorpus(seed: number): string[] {
   }
   const targets = [target, `'${target}'`, `"${target}"`, insert(target, 3, "`"), ...QUOTES.map(([open, close]) => `${open}${target}${close}`)];
   for (const spelled of targets) for (const operator of [" > ", " >", " >> ", " 2> ", " 3> ", " *> "]) corpus.push(`Write-Output x${operator}${spelled}`);
+  for (const separator of SEPARATORS) corpus.push(`Write-Output x 3>${separator}${target}`, `Write-Output x${separator}3> ${target}`, `Write-Output x >${separator}${target}`);
+  // A redirection the lexer does not model keeps its read pipelines, so it must not hide an unproven name or target.
+  const named = corpus.length;
+  for (let index = 0; index < named; index += 1) if (random() < 0.5) corpus.push(`${corpus[index]}${random() < 0.5 ? " 3> out.txt" : " 2>&1"}`);
   return corpus;
 }
 
