@@ -15,7 +15,7 @@ export interface MxcGitDiscoveryScope {
   readonly onCeiling?: (directory: string) => void;
 }
 
-export interface MxcGitMarker {
+interface MxcGitMarker {
   readonly path: string;
   readonly parent: string;
   readonly parentIdentity: string;
