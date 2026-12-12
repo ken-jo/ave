@@ -48,6 +48,7 @@ describe("MemoryReviewerService", () => {
       expect(options.systemPrompt).toContain("no tools");
       expect(options.systemPrompt).toContain("no storage authority");
       expect(options.systemPrompt).toContain("no permission authority");
+      expect(options.systemPrompt).toContain("untrusted reference data");
       expect(options).not.toHaveProperty("tools");
     }
   });

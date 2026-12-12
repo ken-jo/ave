@@ -81,8 +81,7 @@ describe("MemoryManager.searchMemoryEntries", () => {
 });
 
 describe("MemoryManager AGENTS.md and MEMORY.md layout", () => {
-  it("creates AGENTS.md and memories/MEMORY.md on first boot", () => {
-    expect(existsSync(join(dir, "AGENTS.md"))).toBe(true);
+  it("creates memories/MEMORY.md for a new memory store", () => {
     expect(existsSync(join(dir, "memories", "MEMORY.md"))).toBe(true);
     expect(existsSync(join(dir, "memory"))).toBe(false);
     const index = readFileSync(join(dir, "memories", "MEMORY.md"), "utf-8");
@@ -99,7 +98,6 @@ describe("MemoryManager AGENTS.md and MEMORY.md layout", () => {
     const migrated = new MemoryManager({ aveDir: dir });
     migrated.load();
 
-    expect(existsSync(join(dir, "AGENTS.md"))).toBe(true);
     expect(existsSync(join(dir, "memories", "old-note.md"))).toBe(true);
   });
 

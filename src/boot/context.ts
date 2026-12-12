@@ -45,7 +45,6 @@ import type { RoutineEngine } from "../routines/routine-engine.js";
 import type { PostTurnHookChain } from "../hooks/post-turn-hook-chain.js";
 import type { ConversationLoop } from "../engine/conversation-loop.js";
 import type { PreferenceRefreshService } from "../memory/preference-refresh-service.js";
-import type { AgentsDocMergeService } from "../memory/agents-doc-merge-service.js";
 import type { MemoryConsolidationService, MemoryMaintenanceCoordinator } from "../memory/memory-consolidation-service.js";
 import type { McpManager } from "../mcp/mcp-manager.js";
 import type { PluginLoopbackManager } from "../mcp/plugin-loopback-manager.js";
@@ -196,7 +195,6 @@ export class BootContext {
   declare chatGroupLifecycle: ChatGroupLifecycle;
   declare findChatGroupLoop: (chatGroupId: string) => ConversationLoop | undefined;
   declare preferenceRefreshService: PreferenceRefreshService;
-  declare agentsDocMergeService: AgentsDocMergeService;
   declare memoryConsolidationService: MemoryConsolidationService;
   declare memoryMaintenanceCoordinator: MemoryMaintenanceCoordinator;
   declare workBoardEngine: WorkBoardEngine;
@@ -308,7 +306,6 @@ const BOOT_CONTEXT_FIELDS = [
   "chatGroupLifecycle",
   "findChatGroupLoop",
   "preferenceRefreshService",
-  "agentsDocMergeService",
   "memoryConsolidationService",
   "memoryMaintenanceCoordinator",
   "workBoardEngine",

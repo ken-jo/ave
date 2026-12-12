@@ -1906,6 +1906,8 @@ describe("home content review IPC", () => {
     const parent = mkdtempSync(join(tmpdir(), "ave-home-review-ipc-"));
     setFixtureOwner(parent);
     const home = join(parent, ".ave");
+    vi.stubEnv("AVE_HOME", home);
+    onTestFinished(() => { vi.unstubAllEnvs(); });
     const privacy = ensureAveHomePrivate(home);
     writeFileSync(join(home, "AGENTS.md"), "# instructions");
     migrateAveHomeConfiguration(home, privacy);
@@ -1959,6 +1961,9 @@ describe("home content review IPC", () => {
         .toMatchObject({ ok: false, error: "stale" });
       expect(await invoke(PERMISSIONS.homeTrustApprove, { snapshotId: review.snapshotId, keys: ["AGENTS.md"], intent: USER_INTENT }))
         .toEqual({ ok: true, approved: 1 });
+      const refreshed = readFileSync(join(parent, ".ave", "AGENTS.md"), "utf8");
+      expect(refreshed).toMatch(/^<!-- AVE:BEGIN MANAGED build=/);
+      expect(refreshed.endsWith("# instructions")).toBe(true);
       expect(events).toContainEqual({ event: "home_trust_action", action: "home_content_approved" });
     } finally {
       (await import("../../../shared/ave-home-trust.js"))._resetAveHomeTrustForTest();

@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { getLocale, loadLocaleMessages, setLocale } from "../../i18n/index.js";
+import { formatManagedAgentsBlock } from "../../shared/managed-agents-markers.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { SystemPromptBuilder } from "../system-prompt-builder.js";
@@ -127,4 +130,25 @@ describe("SystemPromptBuilder — AVE_DEV_PROMPT_SOURCE_DUMP gate (no behavior c
 
     expect(prod).toBe(dev);
   });
+});
+
+it.each(["en", "ko"] as const)("fits the shipped static prompt and managed instructions budget in %s", async (locale) => {
+  const previous = getLocale();
+  await loadLocaleMessages(locale);
+  setLocale(locale);
+  try {
+    const body = readFileSync(new URL("../../../resources/AGENTS.md", import.meta.url), "utf8");
+    const builder = new SystemPromptBuilder({
+      memoryManager: makePromptMemorySource({ getAgentsMd: () => formatManagedAgentsBlock("1.2.3", body, "\n", "\n") }),
+      toolRegistry: new ToolRegistry(),
+    });
+    const { sources } = builder.getSourceSizeBreakdown();
+    const shippedIds = new Set(builder.listSources().filter((source) => source.refresh === "static" || source.id === 2).map(({ id }) => id));
+    const shipped = sources.filter(({ id }) => shippedIds.has(id));
+    const tokens = shipped.reduce((sum, source) => sum + source.estTokens, 0);
+    process.stdout.write(`Static prompt and managed instructions (${locale}): ${tokens} tokens\n`);
+    expect(tokens).toBeLessThanOrEqual(1_998);
+  } finally {
+    setLocale(previous);
+  }
 });

@@ -1075,7 +1075,6 @@ describe("preload — plugin webview asset URLs", () => {
 
   it.each([
     ["memoryGetAgentsMd", "ave:memory:agents-md:get"],
-    ["memoryUpdateAgentsMd", "ave:memory:agents-md:update", "# Agents"],
     ["memoryUpdateIndexSections", "ave:memory:index:sections:update", { urgentMemory: "Keep this." }],
     ["memoryGetUserPrefs", "ave:memory:user-prefs:get"],
     ["memoryUpdateUserPrefs", "ave:memory:user-prefs:update", "# Preferences"],
@@ -1092,6 +1091,14 @@ describe("preload — plugin webview asset URLs", () => {
     } else {
       expect(mockInvoke).toHaveBeenCalledWith(channel, payload);
     }
+  });
+
+  it("passes the home instructions baseline and draft to the save channel", async () => {
+    const api = await loadAveApi();
+    const baseline = "a".repeat(64);
+    await (api.memoryUpdateAgentsMd as (baseline: string, content: string) => Promise<unknown>)(baseline, "# Agents");
+
+    expect(mockInvoke).toHaveBeenCalledWith("ave:memory:agents-md:update", baseline, "# Agents");
   });
 
   it("exposes memoryUpdateIndexIfUnchanged with expected and next content", async () => {

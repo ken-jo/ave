@@ -89,15 +89,11 @@ describe("desktop packaging", () => {
     );
   });
 
-  it("packages runtime guidance with its safe replacement hash inventory", () => {
+  it("packages the runtime guidance used for the managed block", () => {
     const pkg = readPackageJson();
     expect(pkg.build.extraResources).toEqual(
       expect.arrayContaining([
         { from: "resources/AGENTS.md", to: "AGENTS.md" },
-        {
-          from: "resources/AGENTS.md.replaceable-sha256",
-          to: "AGENTS.md.replaceable-sha256",
-        },
       ]),
     );
   });

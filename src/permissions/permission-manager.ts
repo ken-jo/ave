@@ -31,7 +31,7 @@ import { JudgeContractError, JudgeFailure, isSameOrStricter, type JudgeLane, typ
 import { resolveJudge, type JudgeEngineDeps, type JudgeGate, type JudgeOutcome } from "./judge/judge-engine.js";
 import { DEFAULT_JUDGE_SETTINGS, type JudgeBreakerSettings } from "./judge/judge-settings.js";
 import { dirname, normalize, resolve } from "node:path";
-import { AGENTS_CUSTOM_DOC_NAME, AGENTS_DOC_NAME, AGENTS_MERGED_DOC_NAME, aveHome } from "../shared/ave-home.js";
+import { AGENTS_DOC_NAME, aveHome } from "../shared/ave-home.js";
 import { exactCanonicalStringify } from "../shared/exact-json.js";
 import { spendStandingAnswer, type StandingAnswer } from "./pending-answer-policy.js";
 import { createHash } from "node:crypto";
@@ -2179,7 +2179,7 @@ export class PermissionManager {
         headlessEditTargetEligible = path.effect === "write" && path.runtimePath !== undefined && evidence.secret === null &&
           !evidence.protectedControl && !evidence.projectEscape &&
           [path.lexical, path.runtimePath].every(spelling =>
-            ![AGENTS_DOC_NAME, AGENTS_CUSTOM_DOC_NAME, AGENTS_MERGED_DOC_NAME].some(name =>
+            ![AGENTS_DOC_NAME, "agents.custom.md", "AGENTS.md.merged"].some(name =>
               spelling.split(/[\\/]/u).at(-1)?.toLowerCase() === name.toLowerCase()));
       }
       if (insideRuleProject && insideGrantScope) {
