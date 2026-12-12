@@ -85,7 +85,7 @@ vi.mock("../../permissions/sandbox-process-home.js", async (importOriginal) => {
   };
 });
 
-import { BashTool, parsePowerShellAstBeforeCard, PowerShellTool, PRE_CARD_PARSE_BUDGET_MS } from "../shell-tools.js";
+import { _setPreCardParseBudgetForTest, BashTool, parsePowerShellAstBeforeCard, PowerShellTool, PRE_CARD_PARSE_BUDGET_MS } from "../shell-tools.js";
 import { runWithAgentObservationInvocation, runWithAgentObservationTurn } from "../agent-observation-context.js";
 import { setAgentTerminalObservationSink, type AgentTerminalObservationSink } from "../agent-terminal-observation.js";
 import { MAX_POWERSHELL_PARSER_RESPONSE_BYTES } from "../powershell-parser-response.js";
@@ -615,6 +615,49 @@ describe("builtin shell — Windows MXC containers", () => {
     expect(elapsed).toBeGreaterThanOrEqual(PRE_CARD_PARSE_BUDGET_MS - 50);
     expect(elapsed).toBeLessThan(PRE_CARD_PARSE_BUDGET_MS + 2_000);
   }, 15_000);
+
+  it("parses fresh after the parse before the card gives up, runs an ordinary command and refuses a dynamic operand", async () => {
+    bootMxcShells();
+    const cwd = realpathSync(mkdtempSync(join(tmpdir(), "ave-mxc-workspace-")));
+    // Each parse after consent answers past the card's budget, which stays lowered: it runs on the command's own timeout.
+    const slow = (output: string) => {
+      const child = hangingChild();
+      setTimeout(() => {
+        (child["stdout"] as PassThrough).end(output);
+        (child["stderr"] as PassThrough).end();
+        Object.assign(child, { exitCode: 0 });
+        child.emit("exit", 0, null);
+        child.emit("close", 0, null);
+      }, 300);
+      return child;
+    };
+    _setPreCardParseBudgetForTest(100);
+    try {
+      const plan = context("pre-card-gave-up").hostShellExecutionPlan;
+      if (plan === undefined) throw new Error("Expected the container plan");
+      const launch = childProcessMock.spawn.getMockImplementation();
+      if (launch === undefined) throw new Error("Expected the launch mock");
+      childProcessMock.spawn.mockImplementation((file: string) => file === WXC_EXEC ? hangingChild() : fakeChild("", 0));
+      expect(await parsePowerShellAstBeforeCard("Write-Output hi", cwd, plan, "pre-card-gave-up")).toBeUndefined();
+      childProcessMock.spawn.mockImplementation((file: string, args: readonly string[], options: unknown) =>
+        args.includes(PARSER_REQUEST) ? slow(PARSED) : launch(file, args, options));
+      mxcLaunchMock.prepare.mockClear();
+      const ran = await executePowerShell({ ...context("pre-card-gave-up"), cwd });
+      expect(ran).toMatchObject({ isError: false, metadata: { sandboxed: true } });
+      expect(mxcLaunchMock.prepare).toHaveBeenCalledTimes(2);
+      expect(isParserLaunch(mxcLaunchMock.prepare.mock.calls[0]?.[0] as { commandLine: string })).toBe(true);
+      const dynamic = JSON.stringify({ errors: [], redirections: [], unsupported: [], members: [], commands: [{ name: "Get-Content", text: "Get-Content $n", arguments: [
+        { kind: "literal", text: "Get-Content", value: "Get-Content" }, { kind: "dynamic", text: "$n" }] }] });
+      childProcessMock.spawn.mockImplementation((_file: string, args: readonly string[]) =>
+        args.includes(PARSER_REQUEST) ? slow(dynamic) : fakeChild(`${CONTAINER_OUTPUT}\n`, 0));
+      const refused = await executePowerShell({ ...context("pre-card-gave-up-dynamic"), cwd }, "Get-Content $n");
+      expect(refused).toMatchObject({ isError: true });
+      expect(refused.output).toContain("$n");
+    } finally {
+      _setPreCardParseBudgetForTest();
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
 
   it("keeps the host route's parse before the card past the container budget", async () => {
     bootMxcShells();
