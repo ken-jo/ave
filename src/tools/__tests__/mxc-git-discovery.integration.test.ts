@@ -1,9 +1,10 @@
 import { execFile, execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, type TestContext, vi } from "vitest";
+import { cardGate } from "../../__tests__/support/forced-shell-card.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { requireMxcCapability } from "../../__tests__/support/mxc-capability.js";
 import { quotePowerShell } from "../../__tests__/support/powershell-literal.js";
@@ -14,6 +15,7 @@ import { openEgressInvocation } from "../../permissions/egress-invocations.js";
 import * as osSandbox from "../../permissions/os-sandbox.js";
 import { establishMxcRuntimeRoot, establishMxcSandboxHomesParent } from "../../permissions/mxc-runtime-root.js";
 import * as mxc from "../../permissions/mxc-windows.js";
+import { PermissionManager } from "../../permissions/permission-manager.js";
 import { __resetActiveSandboxCapabilityForTest, __resetSandboxRequestedAtBootForTest, __resetWindowsSandboxSubstrateForTest,
   getHostShellExecutionPlan, setActiveSandboxCapability, setShellSandboxRequestedAtBoot, setWindowsSandboxSubstrate } from "../../permissions/sandbox-capability.js";
 import * as policyHome from "../../shared/policy-home.js";
@@ -22,7 +24,9 @@ import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { windowsSystemRoot } from "../../shared/windows-system-path.js";
 import { listWatchedQuarantine, WATCHED_ROW_VIOLATION, watchedProtectedRows } from "../../permissions/windows-watched-rows.js";
 import { createContainedShellLifecycle } from "../contained-shell-lifecycle.js";
+import { ToolExecutor } from "../executor.js";
 import { prepareMxcShellLaunch, type MxcShellLaunch } from "../mxc-shell-launch.js";
+import { ToolRegistry } from "../registry.js";
 import { PowerShellTool } from "../shell-tools.js";
 import { buildSafeChildEnv } from "../safe-env.js";
 
@@ -39,10 +43,12 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
     GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(base, "empty.gitconfig") } });
 
   async function run(cwd: string, command: string, extraAllowedDirectories: string[] = [],
-    { inspectPreLaunchResult = false } = {}) {
+    { cwdOverride, inspectPreLaunchResult = false }: { cwdOverride?: string; inspectPreLaunchResult?: boolean } = {}) {
     const context = { cwd, extraAllowedDirectories, metadata: {}, hostShellExecutionPlan: getHostShellExecutionPlan() };
     expect(context.hostShellExecutionPlan.mode).toBe("os-sandbox");
-    const result = await new PowerShellTool().execute({ command, timeoutSeconds: TIMEOUT_SECONDS }, context);
+    const result = await new PowerShellTool().execute({
+      command, timeoutSeconds: TIMEOUT_SECONDS, ...(cwdOverride === undefined ? {} : { cwd: cwdOverride }),
+    }, context);
     if (!inspectPreLaunchResult) expect(result.metadata?.sandboxed, result.output).toBe(true);
     return result;
   }
@@ -277,6 +283,115 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
       transport.mockRestore();
       vi.unstubAllEnvs();
     }
+  });
+
+  it.for(["ordinary", "prepared variable read"] as const)(
+    "keeps the physical project behind a junction for a %s launch", timeout, async (mode, { skip }) => {
+      await ready(skip);
+      const directory = mkdtempSync(join(base, "junction-project-"));
+      const parent = join(directory, "repo");
+      const project = join(parent, "project");
+      const alias = join(directory, "project-alias");
+      const marker = join(parent, ".git");
+      const config = join(marker, "config");
+      mkdirSync(project, { recursive: true });
+      symlinkSync(project, alias, "junction");
+      git(parent, "init", "-q");
+      writeFileSync(join(parent, "control.txt"), "parent-read-control");
+      writeFileSync(join(project, "notes.txt"), "prepared-read-control");
+
+      const readControl = `Get-Content -LiteralPath ${quotePowerShell(join(parent, "control.txt"))} -ErrorAction Stop`;
+      const readConfig = `Get-Content -LiteralPath ${quotePowerShell(config)} -ErrorAction Stop`;
+      const echoCeiling = 'Write-Output "CEILING=$env:GIT_CEILING_DIRECTORIES"';
+      const transport = vi.spyOn(mxc, "openMxcRequestTransport");
+      try {
+        if (mode === "ordinary") {
+          const status = await run(alias, `${echoCeiling}; ${readControl}; git status; exit $LASTEXITCODE`, [parent]);
+          expect(status.metadata?.returncode, status.output).toBe(128);
+          expect(status.output).toContain("fatal: not a git repository");
+          expect(status.output).toContain("parent-read-control");
+          expect(status.output.split(/\r?\n/u)).toContain(`CEILING=${parent}`);
+          const read = await run(alias, readConfig, [parent]);
+          expect(read.isError, read.output).toBe(true);
+          expect(transport.mock.lastCall?.[0].filesystem.deniedPaths).toContain(marker);
+          return;
+        }
+
+        const gitExecutable = systemGitCandidates("win32", process.env.PATH).find(existsSync);
+        if (gitExecutable === undefined) throw new Error("Git fixture executable is unavailable");
+        const probe = [
+          echoCeiling, readControl, `& ${quotePowerShell(gitExecutable)} status`,
+          '"GIT-STATUS=$LASTEXITCODE"',
+          `try { ${readConfig} | Out-Null; "CONFIG-READABLE" } catch { "CONFIG-REFUSED" }`,
+        ].join("; ");
+        // Keep admission on the variable read and probe the native child under that prepared policy.
+        const buildCommandLine = mxc.powerShellMxcCommandLine;
+        const commandLine = vi.spyOn(mxc, "powerShellMxcCommandLine").mockImplementation((systemRoot, command, cwd) =>
+          buildCommandLine(systemRoot, command.includes("throw 'PowerShell path value changed'") ? `${command}; ${probe}` : command, cwd));
+        const { gate } = cardGate("allow-once");
+        try {
+          const permissions = new PermissionManager(join(directory, "permissions.json"));
+          permissions.setMode("strict");
+          const registry = new ToolRegistry();
+          const tool = new PowerShellTool();
+          registry.register(tool);
+          const executor = new ToolExecutor(registry, undefined, permissions, undefined, gate);
+          const batch = await executor.executeConversationBatch(
+            [{ id: randomUUID(), name: tool.name, input: { command: "$p = 'notes.txt'; Get-Content $p" } }],
+            { sessionId: randomUUID(), executionCwd: alias, interceptedMetaToolHandler: async () => null,
+              permissionContext: { trustOrigin: "llm-tool-arg", approvalSurface: "interactive", additionalDirectories: [parent] } },
+          );
+          if (batch.outcome !== "completed") throw new Error(`Unexpected batch outcome: ${batch.outcome}`);
+          // The proof needs each operand under the project in both spellings, so an alias project falls back to the
+          // dynamic-path block as on main and no prepared child is launched.
+          const content = batch.results[0]?.content;
+          expect(batch.results[0]?.is_error, content).toBe(true);
+          expect(content).toContain("dynamic path argument is not allowed");
+          expect(commandLine.mock.calls.some(([, command]) => command.includes("throw 'PowerShell path value changed'"))).toBe(false);
+          expect(transport.mock.calls.some(([request]) => request.process.env.some(entry => entry.startsWith("GIT_CEILING_DIRECTORIES=")))).toBe(false);
+        } finally {
+          commandLine.mockRestore();
+          gate.disposeAll();
+        }
+      } finally {
+        transport.mockRestore();
+      }
+    },
+  );
+
+  it("runs an extra allowed working directory outside the project without a Git ceiling", timeout, async ({ skip }) => {
+    await ready(skip);
+    const directory = mkdtempSync(join(base, "outside-project-"));
+    const project = join(directory, "project");
+    const outside = join(directory, "outside");
+    mkdirSync(project);
+    mkdirSync(outside);
+    const result = await run(project, 'Write-Output "CEILING=[$env:GIT_CEILING_DIRECTORIES]"', [outside], { cwdOverride: outside });
+    expect(result.metadata?.returncode, result.output).toBe(0);
+    expect(result.output).toMatch(/^CEILING=\[\]\r?$/mu);
+  });
+
+  it("includes a working-directory junction that points into the physical project", timeout, async ({ skip }) => {
+    await ready(skip);
+    const directory = mkdtempSync(join(base, "junction-cwd-"));
+    const project = join(directory, "project");
+    const target = join(project, "nested");
+    const alias = join(directory, "cwd-alias");
+    mkdirSync(target, { recursive: true });
+    symlinkSync(target, alias, "junction");
+    const result = await run(project, 'Write-Output "CEILING=$env:GIT_CEILING_DIRECTORIES"', [], { cwdOverride: alias });
+    expect(result.metadata?.returncode, result.output).toBe(0);
+    expect(result.output.split(/\r?\n/u)).toContain(`CEILING=${directory}`);
+  });
+
+  it("refuses a missing working directory during cwd admission", timeout, async ({ skip }) => {
+    await ready(skip);
+    const project = mkdtempSync(join(base, "missing-cwd-"));
+    const result = await run(project, "Write-Output unreachable", [], {
+      cwdOverride: join(project, "missing"), inspectPreLaunchResult: true,
+    });
+    expect(result.isError).toBe(true);
+    expect(result.output).toBe("PowerShell spawn failed: working directory admission is unavailable");
   });
 
   it("returns native no-repo diagnostics for a plain project", timeout, async (testContext) => {

@@ -5,6 +5,7 @@ import { admitLocalRoute } from "../shared/local-path-io.js";
 import { pinWindowsPaths, windowsObjectKey, windowsPathKey } from "../shared/windows-path-facts.js";
 import { isWindowsPathAtOrUnder } from "../shared/windows-path-containment.js";
 import { isPlainWindowsPathComponent } from "../shared/windows-path-spelling.js";
+import { captureShellWorkingDirectoryIdentity } from "./shell-working-directory-identity.js";
 
 export interface MxcGitDiscoveryScope {
   readonly project: string;
@@ -21,8 +22,24 @@ export interface MxcGitMarker {
   readonly vacant: boolean;
 }
 
-export function gitDiscoveryParentRefused(path: string): Error {
-  return new Error(t("sandboxPolicy.windowsGitDiscoveryParentRefused", { path }));
+export function gitDiscoveryParentRefused(path: string, cause?: unknown): Error {
+  return new Error(t("sandboxPolicy.windowsGitDiscoveryParentRefused", { path }), { cause });
+}
+
+function requireGitDiscoveryDirectory(path: string): string {
+  try {
+    const identity = captureShellWorkingDirectoryIdentity(path);
+    if (identity !== undefined) return identity.realpath;
+  } catch (error) {
+    throw gitDiscoveryParentRefused(path, error);
+  }
+  throw gitDiscoveryParentRefused(path);
+}
+
+export function admitMxcGitDiscoveryProject(project: string, cwd: string): string | undefined {
+  const physicalProject = requireGitDiscoveryDirectory(project);
+  const physicalCwd = requireGitDiscoveryDirectory(cwd);
+  return isWindowsPathAtOrUnder(physicalCwd, physicalProject) ? physicalProject : undefined;
 }
 
 export function supportsVacantGitRows(version: string, build: string, ubr: number): boolean {
@@ -56,6 +73,18 @@ function isLocalPhysicalSpelling(path: string): boolean {
     && (path === root || path.slice(root.length).split("\\").every(isPlainWindowsPathComponent));
 }
 
+export class MxcGitDiscoveryCeilingError extends Error {
+  constructor(path: string) {
+    super(t("sandboxPolicy.windowsGitDiscoveryCeilingRefused", { path }));
+  }
+}
+
+export function assertMxcGitDiscoveryCeiling(directory: string | undefined): asserts directory is string {
+  if (directory === undefined || /[;\uD800-\uDFFF]/u.test(directory) || !isLocalPhysicalSpelling(directory)) {
+    throw new MxcGitDiscoveryCeilingError(directory ?? "");
+  }
+}
+
 export function measureMxcGitMarkers({ project, cwd, onCeiling }: MxcGitDiscoveryScope): {
   readonly markers: readonly MxcGitMarker[];
   readonly protectedMarkers: readonly string[];
@@ -63,6 +92,7 @@ export function measureMxcGitMarkers({ project, cwd, onCeiling }: MxcGitDiscover
   for (const directory of [project, cwd]) {
     if (!isLocalPhysicalSpelling(directory)) throw gitDiscoveryParentRefused(directory);
   }
+  if (!isWindowsPathAtOrUnder(cwd, project)) return { markers: [], protectedMarkers: [] };
   const protectedMarkers: string[] = [];
   const ceiling = win32.dirname(project);
   if (ceiling !== project) {
@@ -72,7 +102,6 @@ export function measureMxcGitMarkers({ project, cwd, onCeiling }: MxcGitDiscover
       if (win32.dirname(current) === current) break;
     }
   }
-  if (!isWindowsPathAtOrUnder(cwd, project)) return { markers: [], protectedMarkers };
   const localParents = windowsPathKey(cwd) === windowsPathKey(project) ? [cwd] : [cwd, project];
   const local = measureMarkers(localParents);
   if (local.some(marker => !marker.vacant)) return { markers: [], protectedMarkers };

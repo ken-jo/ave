@@ -11,7 +11,7 @@ import { configureHostResources } from "../../main/host-resources.js";
 import * as osSandbox from "../../permissions/os-sandbox.js";
 import { windowsPathKindHelperUnavailable } from "../../main/windows-path-kind-launcher.js";
 import * as helperPath from "../../main/windows-path-kind-launcher.js";
-import { t } from "../../i18n/index.js";
+import { getLocale, setLocale, t } from "../../i18n/index.js";
 import { closed, echoParentProxy, openTunnel, probePort, within } from "../../__tests__/support/proxy-tunnel-probe.js";
 import { deferWatchedReceipt, isWatchedWorkspaceConsumable, listWatchedQuarantine, pruneWatchedRows, WATCHED_ROW_VIOLATION, watchedProtectedRows } from "../../permissions/windows-watched-rows.js";
 
@@ -224,7 +224,8 @@ vi.mock("../../permissions/windows-confinement-evidence.js", () => {
 import { prepareMxcShellLaunch, rowsWithinLaunchScope, type PrepareMxcShellLaunchInput } from "../mxc-shell-launch.js";
 import { observeWindowsBackend, reportWindowsBackendLoss } from "../../permissions/windows-confinement-evidence.js";
 import { createContainedShellLifecycle } from "../contained-shell-lifecycle.js";
-import { MXC_REQUEST_CHARACTER_LIMIT, openMxcRequestTransport, probeMxcPowerShellStart } from "../../permissions/mxc-windows.js";
+import { buildMxcShellRequest, MXC_REQUEST_CHARACTER_LIMIT, openMxcRequestTransport, probeMxcPowerShellStart } from "../../permissions/mxc-windows.js";
+import { admitMxcGitDiscoveryProject, measureMxcGitMarkers } from "../../permissions/mxc-git-discovery.js";
 import { ObligationRefusedError } from "../../permissions/admitted-obligation.js";
 import { mxcConfinementStatePaths } from "../../permissions/mxc-runtime-root.js";
 import { egressInvocationOwner, onEgressInvocationReleased, openEgressInvocation } from "../../permissions/egress-invocations.js";
@@ -248,12 +249,15 @@ function endRoute(): () => void {
 
 const WS = String.raw`C:\work\repo`;
 beforeEach(() => {
+  const locale = getLocale();
+  setLocale("en");
   vi.stubEnv("SystemRoot", "C:\\Windows");
   h.drive.clear();
   h.replaced.clear();
   h.afterRanking.mockReset();
   h.listed.length = 0;
   onDrive(WS);
+  return () => { setLocale(locale); };
 });
 registerMxcShellLaunchAdmissionFixture("tok");
 const INPUT = {
@@ -311,14 +315,18 @@ describe("prepareMxcShellLaunch", () => {
       try {
         const launch = await prepareMxcShellLaunch({
           ...INPUT, cwd,
-          env: { ...INPUT.env, git_ceiling_directories: root },
+          env: {
+            ...INPUT.env, Git_Dir: marker, git_Work_Tree: parent, gIt_CoMmOn_DiR: marker,
+            Git_Discovery_Across_FileSystem: "1", git_ceiling_directories: root, GIT_Ceiling_Directories: cwd,
+          },
           filesystem: { ...INPUT.filesystem, allowWrite: [cwd], denyWrite: [localMarker] },
           gitDiscovery: { project: cwd, vacantWriteDenies: [localMarker] },
           ...(mode === "protected scan" ? { protectedReadScan: { deadline: Number.POSITIVE_INFINITY } } : {}),
         }, lifecycle);
         const request = decodeRequest(launch.argv);
         const env = request.process.env as string[];
-        expect(env.filter(entry => /^GIT_CEILING_DIRECTORIES=/iu.test(entry))).toEqual([`GIT_CEILING_DIRECTORIES=${parent}`]);
+        expect(env.filter(entry => /^GIT_(?:DIR|WORK_TREE|COMMON_DIR|DISCOVERY_ACROSS_FILESYSTEM|CEILING_DIRECTORIES)=/iu.test(entry)))
+          .toEqual([`GIT_CEILING_DIRECTORIES=${parent}`]);
         expect(env.some(entry => /^GIT_CONFIG_KEY_[0-9]+=safe[.]directory$/iu.test(entry))).toBe(false);
         expect(request.filesystem.readwritePaths).toEqual([cwd]);
         expect(request.filesystem.readonlyPaths).toContain(localMarker);
@@ -332,6 +340,94 @@ describe("prepareMxcShellLaunch", () => {
       }
     },
   );
+
+  it.runIf(process.platform === "win32")("launches a drive-root project without a Git ceiling", async () => {
+    relay();
+    vi.spyOn(windowsDriveLocality, "queryDriveIdentity").mockReturnValue({ local: true });
+    const lifecycle = createContainedShellLifecycle();
+    try {
+      const launch = await prepareMxcShellLaunch({
+        ...INPUT,
+        gitDiscovery: { project: winPath.parse(WS).root, vacantWriteDenies: [] },
+      }, lifecycle);
+      const env = decodeRequest(launch.argv).process.env as string[];
+      expect(env.some(entry => /^GIT_CEILING_DIRECTORIES=/iu.test(entry))).toBe(false);
+    } finally {
+      await lifecycle.dispose();
+    }
+  });
+
+  it.each([undefined, "", "relative", "C:\\work\\bad\0name", "C:\\work\\bad\ud800name"])("refuses required ceiling %j at serialization", ceiling => {
+    expect(() => buildMxcShellRequest({
+      ...INPUT,
+      grants: { readwrite: [WS], readonly: [], denied: [] },
+      proxyUrl: "http://127.0.0.1:60080",
+      gitDiscovery: { ceiling },
+    })).toThrow(t("sandboxPolicy.windowsGitDiscoveryCeilingRefused", { path: ceiling ?? "" }));
+  });
+
+  it.runIf(process.platform === "win32")("refuses a project whose parent would split the Git ceiling", async () => {
+    relay();
+    vi.spyOn(windowsDriveLocality, "queryDriveIdentity").mockReturnValue({ local: true });
+    const cwd = String.raw`C:\work\ancestor;other\project`;
+    onDrive(cwd);
+    const lifecycle = createContainedShellLifecycle();
+    try {
+      await expect(prepareMxcShellLaunch({
+        ...INPUT, cwd,
+        filesystem: { ...INPUT.filesystem, allowWrite: [cwd] },
+        gitDiscovery: { project: cwd, vacantWriteDenies: [] },
+      }, lifecycle)).rejects.toThrow(t("sandboxPolicy.windowsGitDiscoveryCeilingRefused", { path: winPath.dirname(cwd) }));
+      expect(openMxcRequestTransport).not.toHaveBeenCalled();
+    } finally {
+      await lifecycle.dispose();
+    }
+  });
+
+  it.runIf(process.platform === "win32")("measures discovery from the physical project behind an alias", () => {
+    vi.spyOn(windowsDriveLocality, "queryDriveIdentity").mockReturnValue({ local: true });
+    const alias = String.raw`C:\work\aliases\project`;
+    const parent = String.raw`C:\work\parent`;
+    const project = winPath.join(parent, "project");
+    const interior = winPath.join(project, "sub");
+    const cwd = winPath.join(interior, "cwd");
+    onDrive(cwd);
+    onDrive(alias, "link", project);
+    const cwdAlias = winPath.join(parent, "cwd-alias");
+    onDrive(cwdAlias, "link", cwd);
+    const physicalProject = admitMxcGitDiscoveryProject(alias, cwdAlias);
+    expect(physicalProject).toBe(project);
+    if (physicalProject === undefined) throw new Error("Fixture project was outside discovery");
+    const onCeiling = vi.fn();
+    const measured = measureMxcGitMarkers({
+      project: physicalProject, cwd, onCeiling, vacantWriteDenies: [], independentWriteDenies: [],
+    });
+    expect(onCeiling).toHaveBeenCalledExactlyOnceWith(parent);
+    expect(measured.protectedMarkers).toEqual([parent, winPath.dirname(parent), winPath.parse(parent).root]
+      .map(directory => winPath.join(directory, ".git")));
+    expect(measured.markers.map(marker => marker.path)).toEqual([cwd, project, interior].map(directory => winPath.join(directory, ".git")));
+  });
+
+  it.runIf(process.platform === "win32")("localizes refusals for an unresolved project or working directory", () => {
+    vi.spyOn(windowsDriveLocality, "queryDriveIdentity").mockReturnValue({ local: true });
+    const missing = winPath.join(WS, "missing");
+    expect(() => admitMxcGitDiscoveryProject(missing, WS))
+      .toThrow(t("sandboxPolicy.windowsGitDiscoveryParentRefused", { path: missing }));
+    expect(() => admitMxcGitDiscoveryProject(WS, missing))
+      .toThrow(t("sandboxPolicy.windowsGitDiscoveryParentRefused", { path: missing }));
+  });
+
+  it.runIf(process.platform === "win32")("omits discovery for a resolved working directory outside the project", () => {
+    vi.spyOn(windowsDriveLocality, "queryDriveIdentity").mockReturnValue({ local: true });
+    const cwd = winPath.join(winPath.dirname(WS), "elsewhere");
+    onDrive(cwd);
+    expect(admitMxcGitDiscoveryProject(WS, cwd)).toBeUndefined();
+    const onCeiling = vi.fn();
+    expect(measureMxcGitMarkers({
+      project: WS, cwd, onCeiling, vacantWriteDenies: [], independentWriteDenies: [],
+    })).toEqual({ markers: [], protectedMarkers: [] });
+    expect(onCeiling).not.toHaveBeenCalled();
+  });
 
   it.runIf(process.platform === "win32")("refuses the replacement already present at the first policy snapshot", async () => {
     relay();

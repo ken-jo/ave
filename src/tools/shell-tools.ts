@@ -148,6 +148,7 @@ import {
   type HostShellSpawnAuthorization,
   type HostShellSpawnDirectoryHold,
 } from "../permissions/host-shell-execution-permit.js";
+import { admitMxcGitDiscoveryProject } from "../permissions/mxc-git-discovery.js";
 import { captureShellWorkingDirectoryIdentity, matchesShellWorkingDirectoryIdentity, type ShellWorkingDirectoryIdentity } from "../permissions/shell-working-directory-identity.js";
 import { hostShellWorkingDirectoryPrelude } from "./host-shell-cwd-guard.js";
 import { attachHostShellControlChannel, authorizeShellStart, hostShellGrantAuthorizer } from "./host-shell-control-channel.js";
@@ -5393,6 +5394,7 @@ export async function prepareContainedPowerShellVariableRead(parse: PreCardPower
     const cwdIdentity = captureShellWorkingDirectoryIdentity(parse.cwd);
     if (cwdIdentity === undefined) return;
     const cwd = cwdIdentity.realpath;
+    const physicalProject = admitMxcGitDiscoveryProject(project, cwd);
     const assertWorkingDirectory = () => {
       if (!matchesShellWorkingDirectoryIdentity(parse.cwd, cwdIdentity)) throw new HostShellDirectoryHoldError();
     };
@@ -5407,7 +5409,8 @@ export async function prepareContainedPowerShellVariableRead(parse: PreCardPower
     const sensitiveDenyWrite = await runWithSandboxWritePreflight(signal, () => withLocalityDecision(getDefaultSensitiveWriteDenyPaths));
     const { filesystem, vacantWriteDenies } = powerShellMxcFilesystem([...writePaths, sandboxHome.path], readPolicy, sensitiveDenyWrite);
     const policy = boundary.run(() => observeMxcShellFilesystem({ cwd, filesystem, sandboxHome: sandboxHome.path,
-      gitDiscovery: { project: win32Path.normalize(project), vacantWriteDenies }, protectedReadScan: scan, assertWorkingDirectory }));
+      ...(physicalProject === undefined ? {} : { gitDiscovery: { project: physicalProject, vacantWriteDenies } }),
+      protectedReadScan: scan, assertWorkingDirectory }));
     const prepared: PreparedPowerShellVariableRead = {
       ...pinned, ...proof, cwdIdentity, filesystem, scan, boundary, policy, refusal,
       claimHome() {
@@ -5865,6 +5868,8 @@ async function spawnPowerShellInMxc(
     const sandboxHome = protectedRead === undefined ? createSandboxProcessHome() : protectedRead.claimHome();
     failurePrefix = "";
     lifecycle.defer(() => sandboxHome.cleanup());
+    const physicalProject = parserResponse === undefined && projectDirectory !== undefined
+      ? admitMxcGitDiscoveryProject(projectDirectory, cwd) : undefined;
     markParserTiming?.("home-ready");
     assertWorkingDirectory();
     const cwdHold = parserResponse !== undefined && signal !== undefined
@@ -5935,12 +5940,7 @@ async function spawnPowerShellInMxc(
       // A parser launch runs no command code, so its rows are scoped to its working directory and HOME: an empty folder
       // before the card, the project after consent (write roots outside the project are left out of that scope).
       ...(parserResponse !== undefined ? { rowScope: [cwd, sandboxHome.path] } : {}),
-      ...(parserResponse === undefined && projectDirectory !== undefined ? {
-        gitDiscovery: {
-          project: win32Path.normalize(projectDirectory),
-          vacantWriteDenies,
-        },
-      } : {}),
+      ...(physicalProject === undefined ? {} : { gitDiscovery: { project: physicalProject, vacantWriteDenies } }),
     }, lifecycle));
     signal?.throwIfAborted();
     if (!await refreshRemoteControllerBoundToSession(gate?.permissionContext?.remoteControllerAuthority, gate?.sessionId)) throw controllerRevoked;

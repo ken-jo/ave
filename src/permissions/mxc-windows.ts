@@ -18,7 +18,7 @@ import { admitLocalPath, admitLocalRoute, localFs, withLocalityDecision } from "
 import { expandWindowsEnvRefs, stripExtendedPathPrefix } from "./sandbox-path-spelling.js";
 import { expandLeadingTilde } from "../shared/home-tilde.js";
 import { parseStrictJson } from "../shared/strict-json.js";
-import { gitDiscoveryParentRefused, hostSupportsVacantGitRows, measureMxcGitMarkers, type MxcGitDiscoveryScope } from "./mxc-git-discovery.js";
+import { assertMxcGitDiscoveryCeiling, gitDiscoveryParentRefused, hostSupportsVacantGitRows, measureMxcGitMarkers, type MxcGitDiscoveryScope } from "./mxc-git-discovery.js";
 import { windowsObjectKey, windowsPathKey } from "../shared/windows-path-facts.js";
 import { openMxcPolicyPipe } from "./mxc-policy-pipe.js";
 import { isPolicyFloorRow, userDenyCoversPierce, type PolicyModel, type PolicyRow } from "./policy-model.js";
@@ -1865,8 +1865,9 @@ export interface MxcShellRequestInput {
   readonly commandLine: string;
   readonly cwd: string;
   readonly grants: MxcFilesystemGrants;
-  // The child's whole environment. Proxy variables are dropped: MXC sets them.
+  // The child's whole environment. Proxy and Git discovery variables are set from launch policy.
   readonly env: Readonly<Record<string, string>>;
+  readonly gitDiscovery?: { readonly ceiling: string | undefined };
   // `http://127.0.0.1:<port>` of this invocation's own listener.
   readonly proxyUrl: string;
   // MXC's own timeout, a backstop behind the host's lifetime watch.
@@ -1875,6 +1876,9 @@ export interface MxcShellRequestInput {
 
 // Variables MXC derives from `runtimeConfig.networkProxy`; a caller value would contradict it.
 const PROXY_ENV_KEYS = new Set(["http_proxy", "https_proxy", "all_proxy", "no_proxy", "ftp_proxy"]);
+const GIT_DISCOVERY_ENV_KEYS = new Set([
+  "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_DISCOVERY_ACROSS_FILESYSTEM", "GIT_CEILING_DIRECTORIES",
+]);
 // MXC refuses a caller-owned environment block without these (schema.md, "Environment").
 const REQUIRED_ENV_KEYS = ["SYSTEMROOT", "LOCALAPPDATA"] as const;
 
@@ -1890,9 +1894,16 @@ export function buildMxcShellRequest(input: MxcShellRequestInput): MxcContainerR
   const env: string[] = [];
   const present = new Set<string>();
   for (const [key, value] of Object.entries(input.env)) {
-    if (key.length === 0 || key.includes("=") || PROXY_ENV_KEYS.has(key.toLowerCase())) continue;
+    const canonicalKey = key.toUpperCase();
+    if (key.length === 0 || key.includes("=") || PROXY_ENV_KEYS.has(key.toLowerCase())
+      || GIT_DISCOVERY_ENV_KEYS.has(canonicalKey)) continue;
     env.push(`${key}=${value}`);
-    present.add(key.toUpperCase());
+    present.add(canonicalKey);
+  }
+  if (input.gitDiscovery !== undefined) {
+    const { ceiling } = input.gitDiscovery;
+    assertMxcGitDiscoveryCeiling(ceiling);
+    env.push(`GIT_CEILING_DIRECTORIES=${ceiling}`);
   }
   const missing = REQUIRED_ENV_KEYS.filter((key) => !present.has(key));
   if (missing.length > 0) throw new Error(`MXC environment is missing ${missing.join(", ")}`);

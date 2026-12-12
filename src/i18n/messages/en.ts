@@ -5426,6 +5426,7 @@ export const en = {
   "sandboxPolicy.tooLarge": "Sandbox repository protection is too large; grant fewer or narrower write folders and retry",
   "sandboxPolicy.namedEntryLinksToWriteRoot": "Sandbox protection cannot be applied: {entry} in a work folder is a link to that work folder or to a folder that holds it, so writes there cannot be confined. Remove or retarget the link and retry",
   "sandboxPolicy.namedEntryLinksToWriteBoundary": "Sandbox writes refused because {entry} resolves to a folder that includes a write root or its .ave folder. Remove or retarget the link and retry.",
+  "sandboxPolicy.windowsGitDiscoveryCeilingRefused": "Contained shell could not start because the Git discovery boundary {path} is not one local directory.",
   "sandboxPolicy.windowsGitDiscoveryParentRefused": "Contained shell could not start because the parent directory for {path} could not be verified.",
   "sandboxPolicy.windowsGitDiscoveryUnsupported": "Contained shell could not start because Windows has not verified read-only protection for a missing .git path. Install a Windows update that includes KB5132057 and restart Ave.",
   "sandboxPolicy.windowsProtectedWriteRefused": "Windows sandbox writes refused because the protected path {path} cannot be enforced.",

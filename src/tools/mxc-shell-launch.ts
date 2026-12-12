@@ -322,15 +322,9 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
     }
     preparedReadPolicy.seal.verify();
   }
-  const { observation: { grants, gitCeiling }, seal, assertGitPathsCurrent } =
+  const { observation: { grants, gitDiscovery, gitCeiling }, seal, assertGitPathsCurrent } =
     preparedReadPolicy ?? observeMxcShellFilesystem(input, assertRuntimeRoot, issuedHome);
   const env = containerShellEnvironment(input.env);
-  if (gitCeiling !== undefined) {
-    for (const key of Object.keys(env)) {
-      if (key.toUpperCase() === "GIT_CEILING_DIRECTORIES") delete env[key];
-    }
-    env.GIT_CEILING_DIRECTORIES = gitCeiling;
-  }
   // The seal is observed again only where the policy reaches the container: at activation and at each pipe write.
   // Steps before those release nothing, so they keep the cheap checks.
   const assertDispatch = (sealed: boolean): void => withLocalityDecision(() => {
@@ -352,6 +346,8 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
     cwd: winPath.normalize(input.cwd),
     grants,
     env,
+    ...(gitDiscovery === undefined || winPath.dirname(gitDiscovery.project) === gitDiscovery.project
+      ? {} : { gitDiscovery: { ceiling: gitCeiling } }),
     proxyUrl: listener.url,
     timeoutMs: input.timeoutMs + MXC_TIMEOUT_MARGIN_MS,
   });
