@@ -146,7 +146,6 @@ import {
   normalizeMainLayout,
   isCloseBehavior,
   normalizeTelemetry,
-  normalizeHomeDocs,
   acceptTelemetryText,
   TELEMETRY_TEXT_KEYS,
 } from "./settings-normalization.js";
@@ -559,8 +558,6 @@ export interface AppSettings {
   webSearch: WebSearchSettings;
   marketplace: MarketplaceSettings;
   routine: RoutineSettings;
-  /** How `~/.ave` reference docs follow the shipped ones. */
-  homeDocs: HomeDocsSettings;
   permissions?: { ownerAwayAutoSkipMinutes: number };
   privacy: PrivacySettings;
   updates: UpdateSettings;
@@ -718,13 +715,6 @@ export interface TelemetrySettings {
   crashReportingEnabled?: boolean;
   /** True once the user records a telemetry choice in settings. */
   telemetryPromptAnswered?: boolean;
-}
-
-/** How the `~/.ave` reference docs follow the shipped ones. Default OFF, and off is the behavior that shipped before this setting: a divergent packaged doc is offered as an upgrade marker and nothing moves until
- * the user answers. Turning it on changes where the user's own content lives, not whether it survives; `agents.custom.md` holds it, and the system prompt reads it after the live doc so it still wins on conflict. */
-export interface HomeDocsSettings {
-  /** Keep the live `~/.ave/AGENTS.md` on the packaged version, carrying the user's own content in `agents.custom.md` from then on. */
-  keepLatest: boolean;
 }
 
 export interface PrivacySettings {
@@ -1453,16 +1443,6 @@ export class SettingsService {
     }
     if (partial.routine) {
       this.settings.routine = { ...this.settings.routine, ...partial.routine };
-    }
-    if (partial.homeDocs) {
-      // Field-level validation (mirrors `system`/`telemetry`): a non-boolean keepLatest read as truthy would move the user's
-      // AGENTS.md into agents.custom.md on the next packaged update, which is a file move a malformed payload must not be able to trigger.
-      const nextHomeDocs: HomeDocsSettings = { ...this.settings.homeDocs };
-      acceptField(
-        nextHomeDocs, "keepLatest", partial.homeDocs.keepLatest,
-        isBooleanValue, "homeDocs", PATCHED_FIELD,
-      );
-      this.settings.homeDocs = nextHomeDocs;
     }
     if (partial.permissions) {
       this.settings.permissions = { ...this.settings.permissions, ownerAwayAutoSkipMinutes: partial.permissions.ownerAwayAutoSkipMinutes };
@@ -2399,7 +2379,6 @@ export class SettingsService {
         webSearch: normalizeWebSearch(parsed.webSearch),
         marketplace: hold ? visibleMarketplace : marketplace,
         routine: normalizedRoutine,
-        homeDocs: normalizeHomeDocs(parsed.homeDocs),
         permissions: {
           ownerAwayAutoSkipMinutes: isOwnerAwayAutoSkipMinutes(parsed.permissions?.ownerAwayAutoSkipMinutes)
             ? parsed.permissions.ownerAwayAutoSkipMinutes : DEFAULT_OWNER_AWAY_AUTO_SKIP_MINUTES,

@@ -36,6 +36,7 @@ import { canonicalizePathForMatch, caseFoldForMatch, judgedPathNamesOpenedFile }
 import { fileTargetSealFailureKey, openSealedReadTarget, TargetIdentityChangedError, type TargetSeal } from "../permissions/target-seal.js";
 import { registeredUnattendedStageOf } from "../permissions/unattended-lane-registry.js";
 import { resolvePhysicalFilesystemPath } from "../shared/shell-filesystem-path.js";
+import { displayHostPath } from "../shared/display-safe-text.js";
 import type { ApprovalMemoryScope } from "../shared/permissions-events.js";
 import { consumeExecutionGrantForBuiltinToolInvocation } from "../permissions/execution-router.js";
 import {
@@ -511,7 +512,7 @@ export class ReadFileTool extends FileTool<typeof ReadFileInputSchema> {
       await handle.close();
     }
     ctx.fileTargetSeal?.verify();
-    const shown = fitReadWindow(target, input.offset, window.lines, whole.lineCount);
+    const shown = fitReadWindow(displayHostPath(target), input.offset, window.lines, whole.lineCount);
     const sessionId = sessionIdOf(ctx);
     if (sessionId !== undefined) {
       const key = ctx.fileTargetSeal?.pathFor !== undefined ? judged : await fileReadKey(target);

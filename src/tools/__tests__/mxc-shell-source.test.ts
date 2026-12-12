@@ -39,7 +39,7 @@ function isUnavailableMetadata(metadata: string): boolean {
 
 describe("stage workspace session contract", () => {
   it("every sandboxed shell composes its boundary snapshot for the calling session", () => {
-    expect(shellTools.match(/createAveHomeBoundarySnapshot\(/gu)).toHaveLength(2);
+    expect(shellTools.match(/createAveHomeBoundarySnapshot\(/gu)).toHaveLength(3);
     const posixRunner = shellTools.slice(shellTools.indexOf("async function runPosixContainerShell("), shellTools.indexOf("export async function spawnWithSandbox("));
     expect(posixRunner.match(/createAveHomeBoundarySnapshot\(/gu)).toEqual(["createAveHomeBoundarySnapshot("]);
     expect(posixRunner).toContain("const boundary = createAveHomeBoundarySnapshot(input.sessionId);");
@@ -55,12 +55,26 @@ describe("stage workspace session contract", () => {
     }
     expect(bashSection.match(/boundarySessionOf\(ctx\)/gu)).toHaveLength(1);
     // The parser and the workload each capture the session once and use it for both policies.
-    expect(powershellSection.match(/boundarySessionOf\(ctx\)/gu)).toHaveLength(2);
+    expect(powershellSection.match(/const sessionId = boundarySessionOf\(ctx\);/gu)).toHaveLength(2);
+    // The workload also checks that its prepared read belongs to the calling session.
+    expect(powershellSection.match(/boundarySessionOf\(ctx\)/gu)).toHaveLength(3);
     expect(shellTools.match(/deriveSandboxWritePaths\(\{[\s\S]*?\}, sessionId\)/gu)).toHaveLength(3);
     const windowsRunner = powershellSection.slice(powershellSection.indexOf("async function spawnPowerShellInMxc("), powershellSection.indexOf("async function spawnPowerShell("));
     expect(windowsRunner.match(/createAveHomeBoundarySnapshot\(/gu)).toEqual(["createAveHomeBoundarySnapshot("]);
-    expect(windowsRunner).toContain("const boundarySnapshot = createAveHomeBoundarySnapshot(sessionId);");
+    expect(windowsRunner).toContain("const boundarySnapshot = protectedRead?.boundary ?? createAveHomeBoundarySnapshot(sessionId);");
     expect(windowsRunner).toContain("launch = await boundarySnapshot.run(() => prepareMxcShellLaunch({");
+  });
+
+  it("qualifies a contained PowerShell variable read with the calling session and reuses its prepared policy at launch", () => {
+    const prepareRead = powershellSection.slice(powershellSection.indexOf("export async function prepareContainedPowerShellVariableRead("), powershellSection.indexOf("export async function parsePowerShellAstBeforeCard("));
+    expect(prepareRead.match(/createAveHomeBoundarySnapshot\(/gu)).toEqual(["createAveHomeBoundarySnapshot("]);
+    expect(prepareRead).toContain("const boundary = createAveHomeBoundarySnapshot(pinned.sessionId);");
+    expect(prepareRead).toContain("const policy = boundary.run(() => observeMxcShellFilesystem({");
+    expect(prepareRead).toContain("cwdIdentity, filesystem, scan, boundary, policy, refusal,");
+    expect(powershellSection).toContain("pinnedContainerParses.set(parsed, { parse: parsed, capability, sessionId });");
+    expect(powershellSection).toContain("protectedRead.sessionId !== boundarySessionOf(ctx)");
+    const windowsRunner = powershellSection.slice(powershellSection.indexOf("async function spawnPowerShellInMxc("), powershellSection.indexOf("async function spawnPowerShell("));
+    expect(windowsRunner).toContain("protectedReadScan: protectedRead.scan, preparedReadPolicy: protectedRead.policy");
   });
 });
 

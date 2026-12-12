@@ -388,6 +388,72 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     const literal = (text: string) => ({ kind: "literal" as const, value: text, text });
     const ast = (...commands: PowerShellAstSummary["commands"]): PowerShellAstSummary =>
       ({ errors: [], unsupported: [], members: [], redirections: [], commands });
+    it("limits contained variable reads to ordinary literal targets with complete coverage", async () => {
+      partialWindowsSandbox();
+      setWindowsSandboxSubstrate(windowsSubstrateFor({ shellRequested: true, workerRequested: false,
+        mxc: { state: "available" }, windowsBuild: null }, "proxy-only"), mxcShellCapability());
+      writeFileSync(join(testRoot, "notes.txt"), "ordinary fixture\n");
+      writeFileSync(join(testRoot, ".env"), "protected fixture\n");
+      const read = (operand: string): PowerShellAstSummary["commands"][number] => ({
+        name: "Get-Content", text: `Get-Content ${operand}`,
+        arguments: [literal("Get-Content"), { kind: "dynamic", text: operand }],
+      });
+      const rows: { command: string; summary: PowerShellAstSummary; expected: string; incomplete?: true }[] = [
+        { command: "$p='notes.txt'; Get-Content $p", summary: ast(read("$p")), expected: "contained" },
+        { command: "$p='notes.txt'; Get-Content $p", summary: ast(read("$p")), expected: "dynamic", incomplete: true },
+        { command: "$p='.env'; Get-Content $p", summary: ast(read("$p")), expected: "protected" },
+        { command: "$p=$env:X; Get-Content $p", summary: ast(read("$p")), expected: "dynamic" },
+        { command: "Get-ChildItem | % { Get-Content $_ }", summary: ast(
+          { name: "Get-ChildItem", text: "Get-ChildItem", arguments: [literal("Get-ChildItem")] },
+          { name: "%", text: "% { Get-Content $_ }", piped: true,
+            arguments: [literal("%"), { kind: "dynamic", text: "{ Get-Content $_ }", scriptBlock: true }] }, read("$_")), expected: "dynamic" },
+        { command: "$p=(cmd); Get-Content $p", summary: ast({ name: "cmd", text: "cmd", arguments: [literal("cmd")] }, read("$p")), expected: "dynamic" },
+        { command: "$p='notes.txt'; $q='.env'; Get-Content $p; Get-Content $q", summary: ast(read("$p"), read("$q")), expected: "protected" },
+        { command: "$p='notes.txt'; $q=$env:X; Get-Content $p; Get-Content $q", summary: ast(read("$p"), read("$q")), expected: "dynamic" },
+      ];
+      const parse = vi.spyOn(shellTools, "parsePowerShellAstBeforeCard").mockImplementation(async (command, cwd, plan) => {
+        const row = rows.find(item => item.command === command);
+        if (!row) return;
+        const literalAssignments = [...command.matchAll(/\$(\w+)='([^']*)'/gu)].map(match => ({
+          start: match.index, end: match.index + match[0].length, name: match[1] ?? "", value: match[2] ?? "",
+        }));
+        return { command, cwd, plan, ast: { ...row.summary, literalAssignments } };
+      });
+      let coverageComplete = true;
+      const prepare = vi.spyOn(shellTools, "prepareContainedPowerShellVariableRead").mockImplementation(async (parsed, project) => {
+        const proof = shellTools.proveContainedVariableReads(parsed, project);
+        if (proof?.violation) return { violation: proof.violation };
+        if (coverageComplete && proof) return { analysisCommand: proof.analysisCommand, dispose: () => {} };
+      });
+      const manager = new PermissionManager(join(testRoot, "permissions.json"));
+      manager.setMode("strict");
+      const tool = new PowerShellTool();
+      const execute = vi.spyOn(tool, "execute").mockResolvedValue({ output: "executed", isError: false, metadata: { sandboxed: true } });
+      const registry = new ToolRegistry();
+      registry.register(tool);
+      const { gate, send } = gateResolving("allow-once");
+      const executor = new ToolExecutor(registry, undefined, manager, undefined, gate);
+      try {
+        const actual = [];
+        for (const { command, incomplete } of rows) {
+          coverageComplete = !incomplete;
+          execute.mockClear();
+          send.mockClear();
+          const [result] = await executor.executeAll([{ id: "read", name: tool.name, input: { command } }],
+            { sessionId: "contained-variable-read", executionCwd: testRoot, permissionContext: permissionContext() });
+          const cards = send.mock.calls.filter(([channel]) => channel === "ave:approval:request").length;
+          const outcome = cards ? "card" : execute.mock.calls.length ? "contained"
+            : /Use a literal/u.test(String(result?.content)) ? "dynamic"
+              : /Sensitive path/u.test(String(result?.content)) ? "protected" : String(result?.content);
+          actual.push({ command, outcome });
+        }
+        expect(actual).toEqual(rows.map(({ command, expected }) => ({ command, outcome: expected })));
+      } finally {
+        gate.disposeAll();
+        parse.mockRestore();
+        prepare.mockRestore();
+      }
+    });
     const ROWS = {
       read: { command: "$n = Get-ChildItem -Name -Filter *.csv | Select-Object -First 1; Get-Content $n", ast: ast(
         { name: "Get-ChildItem", text: "Get-ChildItem -Name -Filter *.csv", arguments: [literal("Get-ChildItem"),

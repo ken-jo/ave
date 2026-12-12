@@ -1,19 +1,18 @@
-import { useCallback, useEffect, useState, useRef } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Badge } from "../../../components/ui/badge.js";
 import { Button } from "../../../components/ui/button.js";
 import { Input } from "../../../components/ui/input.js";
-import { Switch } from "../../../components/ui/switch.js";
 import { Textarea } from "../../../components/ui/textarea.js";
 import type { RolePreset } from "../../../data/role-presets.js";
-import { isIpcErrorResult, type AveApi } from "../types.js";
+import type { AveApi } from "../types.js";
+import { AGENTS_MD_REFRESH_MESSAGES, type AgentsMdRefreshStatus } from "../../../shared/agents-md-contract.js";
 import type { HomeDocsStatus } from "../../../ipc/domains/home-docs.js";
 import { useNotifySaved } from "../context/SavedToastContext.js";
 import { SettingsPageHeader, SettingsSection } from "../components/PageShell.js";
-import { FileEditDiff } from "../components/FileEditDiff.js";
 import { useTranslation } from "../../../i18n/react.js";
 import { errorMessage } from "../../../shared/error-message.js";
 import { formatIpcError } from "../format-ipc-error.js";
-import { useSettingsControl, useSettingsControls, useSettingsDocumentRead, useSettingsEditor } from "../context/SettingsEditorContext.js";
+import { useSettingsControls } from "../context/SettingsEditorContext.js";
 
 const EMPTY_DRAFT: RolePreset = { id: "", name: "", systemPromptAdd: "" };
 
@@ -28,15 +27,11 @@ export function RolesTab({ api }: { api: AveApi }) {
   const [draft, setDraft] = useState<RolePreset>(EMPTY_DRAFT);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [agentsDraft, setAgentsDraft] = useState("");
-  const [agentsBase, setAgentsBase] = useState("");
-  const [customDraft, setCustomDraft] = useState("");
-  const [customBase, setCustomBase] = useState("");
-  const [keepLatest, setKeepLatest] = useState(false);
+  const [agentsBase, setAgentsBase] = useState<string | null>(null);
+  const [agentsRefreshStatus, setAgentsRefreshStatus] = useState<AgentsMdRefreshStatus | null>(null);
+  const [agentsConflict, setAgentsConflict] = useState(false);
+  const [previousAgentsDraft, setPreviousAgentsDraft] = useState<string | null>(null);
   const [homeDocs, setHomeDocs] = useState<HomeDocsStatus | null>(null);
-  const [markerDiff, setMarkerDiff] = useState<
-    { markerPath: string; live: string; content: string } | null
-  >(null);
-  const [merged, setMerged] = useState<string | null>(null);
   const [memoryIndex, setMemoryIndex] = useState("");
   const [memoryIndexBase, setMemoryIndexBase] = useState("");
   const [userPrefsDraft, setUserPrefsDraft] = useState("");
@@ -47,15 +42,8 @@ export function RolesTab({ api }: { api: AveApi }) {
   const [saving, setSaving] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const settingsRevision = useRef(0);
-
-  const keepLatestControl = useSettingsControl({ id: "homeDocs.keepLatest", section: "roles-agents", label: t("rolesTab.keepLatestLabel") });
-  const agentsDocumentId = keepLatest ? "homeDocuments.customAgents" : "homeDocuments.agents";
   useSettingsControls([
-    { id: agentsDocumentId, section: "roles-agents", label: t(keepLatest ? "rolesTab.customAgentsLabel" : "rolesTab.sectionAgents"),
-      ...(keepLatest ? { modified: customBase !== "" } : {}),
-      disabledReason: t(keepLatest ? "rolesTab.customResetUnavailable" : "rolesTab.documentResetUnavailable") },
-    ...(keepLatest ? [{ id: "homeDocuments.agents", section: "roles-agents", label: t("rolesTab.packagedAgents"), disabledReason: t("rolesTab.documentResetUnavailable") }] : []),
+    { id: "homeDocuments.agents", section: "roles-agents", label: t("rolesTab.sectionAgents"), disabledReason: t("rolesTab.documentResetUnavailable") },
     { id: "homeDocuments.memory", section: "roles-memory", label: t("rolesTab.sectionMemory"), disabledReason: t("rolesTab.documentResetUnavailable") },
     { id: "homeDocuments.preferences", section: "roles-preferences", label: t("rolesTab.sectionPreferences"), disabledReason: t("rolesTab.documentResetUnavailable") },
     ...rolePresets.map((preset) => ({ id: `personaPrompts.${preset.id}`, section: "roles-presets", label: preset.name,
@@ -63,16 +51,7 @@ export function RolesTab({ api }: { api: AveApi }) {
       disabledReason: t(preset.isDefault || preset.origin ? "rolesTab.suppliedPersonaResetUnavailable" : "rolesTab.personaResetUnavailable") })),
   ]);
 
-  const readSettings = useSettingsDocumentRead(() => api.getSettings());
-  const editorSettings = useSettingsEditor()?.settings;
-  useEffect(() => {
-    if (editorSettings) {
-      settingsRevision.current++;
-      setKeepLatest(editorSettings.homeDocs.keepLatest);
-    }
-  }, [editorSettings]);
   const loadSources = useCallback(async () => {
-    const revision = settingsRevision.current;
     setLoading(true);
     setError(null);
     const failures: string[] = [];
@@ -86,29 +65,21 @@ export function RolesTab({ api }: { api: AveApi }) {
       setRolesLoaded(false);
     }
 
-    const [agents, memory, prefs, docs, custom, settings] = await Promise.allSettled([
+    const [agents, memory, prefs, docs] = await Promise.allSettled([
       api.memoryGetAgentsMd(),
       api.memoryGetIndex(),
       api.memoryGetUserPrefs(),
       api.homeDocsStatus(),
-      api.homeDocsGetCustom(),
-      readSettings(),
     ]);
     if (agents.status === "fulfilled") {
-      setAgentsDraft(agents.value);
-      setAgentsBase(agents.value);
-    } else failures.push(`AGENTS.md: ${errorMessage(agents.reason)}`);
-    if (docs.status === "fulfilled") {
-      setHomeDocs(docs.value);
-      setMerged(docs.value.mergedContent);
-    } else failures.push(`~/.ave: ${errorMessage(docs.reason)}`);
-    if (custom.status === "fulfilled") {
-      setCustomDraft(custom.value);
-      setCustomBase(custom.value);
-    } else failures.push(`agents.custom.md: ${errorMessage(custom.reason)}`);
-    if (settings.status === "fulfilled") {
-      if (revision === settingsRevision.current) setKeepLatest(settings.value.homeDocs.keepLatest);
-    } else failures.push(`settings: ${errorMessage(settings.reason)}`);
+      setAgentsRefreshStatus(agents.value.refreshStatus);
+      if (agents.value.ok) {
+        setAgentsDraft(agents.value.document.text);
+        setAgentsBase(agents.value.document.baseline);
+      } else failures.push(formatIpcError(agents.value.error, undefined));
+    } else failures.push(t("formatIpcError.agentsDocBlocked"));
+    if (docs.status === "fulfilled") setHomeDocs(docs.value);
+    else failures.push(t("rolesTab.upgradeOffersUnavailable"));
     if (memory.status === "fulfilled") {
       setMemoryIndex(memory.value);
       setMemoryIndexBase(memory.value);
@@ -121,7 +92,7 @@ export function RolesTab({ api }: { api: AveApi }) {
       setError(failures.join("\n"));
     }
     setLoading(false);
-  }, [api, readSettings]);
+  }, [api, t]);
 
   useEffect(() => {
     void loadSources();
@@ -140,11 +111,6 @@ export function RolesTab({ api }: { api: AveApi }) {
       unsubscribe?.();
     };
   }, [api, loadSources]);
-
-  useEffect(() => api.onSettingsUpdated((settings) => {
-    settingsRevision.current++;
-    setKeepLatest(settings.homeDocs.keepLatest);
-  }), [api]);
 
   const reloadPersonaPrompts = useCallback(async () => {
     const { prompts } = await api.listPersonaPrompts();
@@ -207,151 +173,46 @@ export function RolesTab({ api }: { api: AveApi }) {
   };
 
   const saveAgents = async () => {
+    if (agentsBase === null || agentsConflict) return;
     setSaving("agents");
     setError(null);
+    setStatus(null);
     try {
-      // Keep-latest moves authorship: the live doc is the packaged reference from then on, and the editor writes what the user
-      // owns.
-      if (keepLatest) {
-        const result = await api.homeDocsUpdateCustom(customDraft);
-        if (!result.ok) throw new Error(formatIpcError(result.error, undefined));
-        setCustomBase(customDraft);
-      } else {
-        await api.memoryUpdateAgentsMd(agentsDraft);
-        setAgentsBase(agentsDraft);
+      const result = await api.memoryUpdateAgentsMd(agentsBase, agentsDraft);
+      if (!result.ok) {
+        setAgentsConflict(result.error === "agents-doc-changed");
+        setError(formatIpcError(result.error, undefined));
+        return;
       }
-      setStatus(t("rolesTab.statusAgentsSaved"));
+      setAgentsBase(result.document?.baseline ?? null);
+      setAgentsConflict(result.document === null);
+      if (result.document) setAgentsDraft(result.document.text);
+      setPreviousAgentsDraft(null);
+      setStatus(t(result.cleanupWarning ? "rolesTab.agentsCleanupWarning"
+        : result.durabilityWarning ? "rolesTab.agentsWriteWarning" : "rolesTab.statusAgentsSaved"));
       notifySaved();
-    } catch (err) {
-      setError(errorMessage(err));
+    } catch {
+      setError(t("formatIpcError.agentsDocBlocked"));
     } finally {
       setSaving(null);
     }
   };
 
-  const reloadHomeDocs = useCallback(async () => {
-    const [docs, agents, custom] = await Promise.all([
-      api.homeDocsStatus(),
-      api.memoryGetAgentsMd(),
-      api.homeDocsGetCustom(),
-    ]);
-    setHomeDocs(docs);
-    setMerged(docs.mergedContent);
-    setAgentsDraft(agents);
-    setAgentsBase(agents);
-    setCustomDraft(custom);
-    setCustomBase(custom);
-  }, [api]);
-
-  const toggleKeepLatest = async (next: boolean) => {
-    setSaving("home-docs-keep-latest");
-    setError(null);
+  const reloadAgents = async () => {
+    setSaving("agents");
     try {
-      const result = await api.updateSettings({ homeDocs: { keepLatest: next } });
-      if (isIpcErrorResult(result)) throw new Error(formatIpcError(result.error, undefined));
-      setKeepLatest(next);
-      notifySaved();
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setSaving(null);
-    }
-  };
-
-  const showMarkerDiff = async (markerPath: string) => {
-    setSaving("home-docs-diff");
-    setError(null);
-    try {
-      const result = await api.homeDocsReadMarker(markerPath);
-      if (!result.ok) throw new Error(formatIpcError(result.error, undefined));
-      setMarkerDiff({ markerPath, live: result.live, content: result.content });
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setSaving(null);
-    }
-  };
-
-  const applyPackaged = async (markerPath: string) => {
-    setSaving("home-docs-apply");
-    setError(null);
-    try {
-      const result = await api.homeDocsApplyPackaged(markerPath);
-      if (!result.ok) throw new Error(formatIpcError(result.error, undefined));
-      setMarkerDiff(null);
-      await reloadHomeDocs();
-      setStatus(
-        result.movedToCustom
-          ? t("rolesTab.statusPackagedAppliedWithCustom")
-          : t("rolesTab.statusPackagedApplied"),
-      );
-      notifySaved();
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setSaving(null);
-    }
-  };
-
-  const keepMine = async (markerPath: string) => {
-    setSaving("home-docs-keep-mine");
-    setError(null);
-    try {
-      const result = await api.homeDocsKeepMine(markerPath);
-      if (!result.ok) throw new Error(formatIpcError(result.error, undefined));
-      setMarkerDiff(null);
-      await reloadHomeDocs();
-      setStatus(t("rolesTab.statusKeptMine"));
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setSaving(null);
-    }
-  };
-
-  const runMerge = async (markerPath?: string) => {
-    setSaving("home-docs-merge");
-    setError(null);
-    try {
-      const result = await api.homeDocsMerge(markerPath);
-      if (!result.ok) throw new Error(formatIpcError(result.error, undefined));
-      setMerged(result.content);
-      setStatus(t("rolesTab.statusMerged"));
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setSaving(null);
-    }
-  };
-
-  const applyMerged = async () => {
-    setSaving("home-docs-apply-merged");
-    setError(null);
-    try {
-      // The baseline is what this surface last loaded, so an edit that landed while the model was working is a conflict rather
-      // than a silent loss.
-      const result = await api.homeDocsApplyMerged(keepLatest ? customBase : agentsBase);
-      if (!result.ok) throw new Error(formatIpcError(result.error, undefined));
-      setMerged(null);
-      await reloadHomeDocs();
-      setStatus(t("rolesTab.statusMergedApplied"));
-      notifySaved();
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setSaving(null);
-    }
-  };
-
-  const discardMerged = async () => {
-    setSaving("home-docs-discard-merged");
-    setError(null);
-    try {
-      await api.homeDocsDiscardMerged();
-      setMerged(null);
-      setStatus(t("rolesTab.statusMergedDiscarded"));
-    } catch (err) {
-      setError(errorMessage(err));
+      const result = await api.memoryGetAgentsMd();
+      if (!result.ok) {
+        setError(formatIpcError(result.error, undefined));
+        return;
+      }
+      setPreviousAgentsDraft(agentsDraft);
+      setAgentsDraft(result.document.text);
+      setAgentsBase(result.document.baseline);
+      setAgentsConflict(false);
+      setError(null);
+    } catch {
+      setError(t("formatIpcError.agentsDocBlocked"));
     } finally {
       setSaving(null);
     }
@@ -492,9 +353,7 @@ export function RolesTab({ api }: { api: AveApi }) {
   const preferencesBusy =
     saving === "preferences" || saving === "refresh-preferences";
 
-  const homeDocsBusy = saving?.startsWith("home-docs") === true;
   const markers = homeDocs?.markers ?? [];
-  const agentsMarker = markers.find((marker) => marker.actionable);
 
   return (
     <div className="min-w-0 space-y-6">
@@ -517,69 +376,40 @@ export function RolesTab({ api }: { api: AveApi }) {
         }
       >
         <div className="space-y-3" data-testid="roles-tab:agents-section">
-          <div className="flex min-w-0 flex-wrap items-center justify-between gap-3">
-            <span className="min-w-0 truncate font-mono text-micro text-muted-foreground">
-              {keepLatest
-                ? homeDocs?.customDisplayPath ?? ""
-                : homeDocs?.agentsDisplayPath ?? ""}
-            </span>
-            <div className="flex shrink-0 items-center gap-2">
-              <span className="text-micro text-muted-foreground">
-                {t("rolesTab.keepLatestLabel")}
-              </span>
-              <Switch
-                {...keepLatestControl}
-                checked={keepLatest}
-                onCheckedChange={(next: boolean) => void toggleKeepLatest(next)}
-                disabled={homeDocsBusy}
-                aria-label={t("rolesTab.keepLatestLabel")}
-                data-testid="roles-tab:keep-latest"
-              />
-            </div>
-          </div>
-          <p className="text-micro text-muted-foreground">{t("rolesTab.keepLatestHint")}</p>
-
+          <span className="block min-w-0 truncate font-mono text-micro text-muted-foreground">~/.ave/AGENTS.md</span>
+          <p className="text-micro text-muted-foreground">{t("rolesTab.agentsManagedHint")}</p>
+          {agentsRefreshStatus ? (
+            <p role="status" className="text-micro text-muted-foreground">
+              {t(AGENTS_MD_REFRESH_MESSAGES[agentsRefreshStatus])}
+            </p>
+          ) : null}
           <Textarea
-            data-setting-id={agentsDocumentId}
+            data-setting-id="homeDocuments.agents"
             aria-label={t("rolesTab.sectionAgents")}
-            value={keepLatest ? customDraft : agentsDraft}
-            onChange={(event) =>
-              keepLatest
-                ? setCustomDraft(event.target.value)
-                : setAgentsDraft(event.target.value)
-            }
+            value={agentsDraft}
+            onChange={(event) => setAgentsDraft(event.target.value)}
+            disabled={agentsBase === null || saving === "agents"}
             className="min-h-[320px] font-mono text-micro"
             data-testid="roles-tab:agents-editor"
           />
-          <div className="flex justify-end">
-            <Button
-              size="sm"
-              onClick={saveAgents}
-              disabled={saving === "agents"}
-            >
-              {saving === "agents"
-                ? t("rolesTab.savingLabel")
-                : t("rolesTab.saveAgentsButton")}
+          <div className="flex flex-wrap justify-end gap-2">
+            {agentsConflict ? (
+              <Button size="sm" variant="outline" disabled={saving === "agents"} onClick={reloadAgents}>
+                {t("rolesTab.reloadAgentsButton")}
+              </Button>
+            ) : null}
+            {previousAgentsDraft !== null ? (
+              <Button size="sm" variant="outline" disabled={saving === "agents"} onClick={() => {
+                setAgentsDraft(previousAgentsDraft);
+                setPreviousAgentsDraft(null);
+              }}>
+                {t("rolesTab.restoreAgentsDraftButton")}
+              </Button>
+            ) : null}
+            <Button size="sm" onClick={saveAgents} disabled={agentsBase === null || saving === "agents" || agentsConflict}>
+              {saving === "agents" ? t("rolesTab.savingLabel") : t("rolesTab.saveAgentsButton")}
             </Button>
           </div>
-
-          {keepLatest ? (
-            <div className="space-y-2" data-testid="roles-tab:packaged-view">
-              <div className="flex min-w-0 items-center gap-2">
-                <Badge variant="secondary">{t("rolesTab.packagedBadge")}</Badge>
-                <span className="min-w-0 truncate font-mono text-micro text-muted-foreground">
-                  {homeDocs?.agentsDisplayPath ?? ""}
-                </span>
-              </div>
-              <Textarea
-                data-setting-id="homeDocuments.agents"
-                aria-label={t("rolesTab.packagedAgents")}
-            value={agentsDraft}
-                readOnly
-                className="min-h-[160px] font-mono text-micro"
-              />
-            </div>
-          ) : null}
 
           {markers.length > 0 ? (
             <div className="space-y-2" data-testid="roles-tab:upgrade-markers">
@@ -587,107 +417,11 @@ export function RolesTab({ api }: { api: AveApi }) {
                 {t("rolesTab.upgradeMarkersTitle", { count: String(markers.length) })}
               </div>
               {markers.map((marker) => (
-                <div
-                  key={marker.markerPath}
-                  className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md border border-border px-3 py-2"
-                >
-                  <span className="min-w-0 truncate font-mono text-micro">
-                    {marker.markerDisplayPath}
-                  </span>
-                  {marker.actionable ? (
-                    <div className="flex shrink-0 flex-wrap gap-2">
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={homeDocsBusy}
-                        onClick={() => void showMarkerDiff(marker.markerPath)}
-                        data-testid={`roles-tab:marker-diff:${marker.markerPath}`}
-                      >
-                        {t("rolesTab.viewDiffButton")}
-                      </Button>
-                      <Button
-                        size="sm"
-                        disabled={homeDocsBusy}
-                        onClick={() => void applyPackaged(marker.markerPath)}
-                        data-testid={`roles-tab:marker-apply:${marker.markerPath}`}
-                      >
-                        {t("rolesTab.applyPackagedButton")}
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={homeDocsBusy}
-                        onClick={() => void keepMine(marker.markerPath)}
-                        data-testid={`roles-tab:marker-keep:${marker.markerPath}`}
-                      >
-                        {t("rolesTab.keepMineButton")}
-                      </Button>
-                    </div>
-                  ) : (
-                    <span className="shrink-0 text-micro text-muted-foreground">
-                      {t("rolesTab.markerReadOnlyNote")}
-                    </span>
-                  )}
+                <div key={marker.markerPath} className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md border border-border px-3 py-2">
+                  <span className="min-w-0 truncate font-mono text-micro">{marker.markerDisplayPath}</span>
+                  <span className="shrink-0 text-micro text-muted-foreground">{t("rolesTab.markerReadOnlyNote")}</span>
                 </div>
               ))}
-            </div>
-          ) : null}
-
-          {markerDiff ? (
-            <FileEditDiff
-              data={{
-                path: homeDocs?.agentsDisplayPath ?? markerDiff.markerPath,
-                tool: "write_file",
-                hunks: [{ oldText: markerDiff.live, newText: markerDiff.content }],
-              }}
-            />
-          ) : null}
-
-          <div className="flex justify-end">
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={homeDocsBusy}
-              onClick={() => void runMerge(agentsMarker?.markerPath)}
-              data-testid="roles-tab:merge-agents"
-            >
-              {saving === "home-docs-merge"
-                ? t("rolesTab.mergingLabel")
-                : t("rolesTab.mergeButton")}
-            </Button>
-          </div>
-
-          {merged !== null ? (
-            <div className="space-y-2" data-testid="roles-tab:merged-result">
-              <div className="text-micro font-medium text-foreground">
-                {t("rolesTab.mergedTitle")}
-              </div>
-              <Textarea
-                data-settings-transient="true"
-                aria-label={t("rolesTab.mergedTitle")}
-            value={merged}
-                readOnly
-                className="min-h-[240px] font-mono text-micro"
-              />
-              <div className="flex flex-wrap justify-end gap-2">
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={homeDocsBusy}
-                  onClick={() => void discardMerged()}
-                  data-testid="roles-tab:merged-discard"
-                >
-                  {t("rolesTab.discardMergedButton")}
-                </Button>
-                <Button
-                  size="sm"
-                  disabled={homeDocsBusy}
-                  onClick={() => void applyMerged()}
-                  data-testid="roles-tab:merged-apply"
-                >
-                  {t("rolesTab.applyMergedButton")}
-                </Button>
-              </div>
             </div>
           ) : null}
         </div>

@@ -1,22 +1,28 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, type TestContext, vi } from "vitest";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { requireMxcCapability } from "../../__tests__/support/mxc-capability.js";
+import { quotePowerShell } from "../../__tests__/support/powershell-literal.js";
 import { mxcShellCapability, planWindowsSandbox, windowsProxyOnlyCapability } from "../../boot/steps/windows-sandbox-plan.js";
 import { getLocale, setLocale } from "../../i18n/index.js";
 import { configureHostResources } from "../../main/host-resources.js";
+import { openEgressInvocation } from "../../permissions/egress-invocations.js";
 import { initializeOsSandbox, resetOsSandbox } from "../../permissions/os-sandbox.js";
 import { establishMxcRuntimeRoot, establishMxcSandboxHomesParent } from "../../permissions/mxc-runtime-root.js";
+import { powerShellMxcCommandLine } from "../../permissions/mxc-windows.js";
 import { __resetActiveSandboxCapabilityForTest, __resetSandboxRequestedAtBootForTest, __resetWindowsSandboxSubstrateForTest,
   getHostShellExecutionPlan, setActiveSandboxCapability, setShellSandboxRequestedAtBoot, setWindowsSandboxSubstrate } from "../../permissions/sandbox-capability.js";
 import * as policyHome from "../../shared/policy-home.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import * as windowsPathFacts from "../../shared/windows-path-facts.js";
-import { WATCHED_ROW_VIOLATION } from "../../permissions/windows-watched-rows.js";
+import { windowsSystemRoot } from "../../shared/windows-system-path.js";
+import { WATCHED_ROW_VIOLATION, watchedProtectedRows } from "../../permissions/windows-watched-rows.js";
+import { createContainedShellLifecycle } from "../contained-shell-lifecycle.js";
+import { prepareMxcShellLaunch, type MxcShellLaunch } from "../mxc-shell-launch.js";
 import { PowerShellTool } from "../shell-tools.js";
 
 const TIMEOUT_SECONDS = TOOL_TIMEOUT_POLICY.shellDefaultMs / 1000;
@@ -423,6 +429,92 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
     expect(write.isError, write.output).toBe(true);
     expect(existsSync(join(project, ".git"))).toBe(false);
   });
+
+  it.for(["ordinary", "protected scan"] as const)("refuses creating a vacant ancestor marker and keeps the tripwire with %s launch", timeout,
+    async (mode, { skip }) => {
+      await ready(skip);
+      const parent = realpathSync(mkdtempSync(join(base, "vacant-ancestor-")));
+      const project = join(parent, "project");
+      const marker = join(parent, ".git");
+      const projectMarker = join(project, ".git");
+      const control = join(parent, "write-control.txt");
+      const home = join(base, "policy-home");
+      mkdirSync(project);
+      writeFileSync(join(project, "notes.txt"), "read-control");
+      const denyRead: string[] = [];
+      for (let directory = dirname(parent); ; directory = dirname(directory)) {
+        denyRead.push(join(directory, ".git"));
+        if (directory === dirname(directory)) break;
+      }
+      const systemRoot = windowsSystemRoot();
+      const script = [
+        "$p = 'notes.txt'; Get-Content -LiteralPath $p -ErrorAction Stop",
+        `Set-Content -LiteralPath ${quotePowerShell(control)} -Value pass -ErrorAction Stop`,
+        `try { New-Item -ItemType Directory -Path ${quotePowerShell(marker)} -ErrorAction Stop | Out-Null; exit 97 } catch { 'MARKER-CREATE-REFUSED' }`,
+      ].join("; ");
+      const commandLine = powerShellMxcCommandLine(systemRoot, script, project);
+
+      async function withLaunch(check: (launch: MxcShellLaunch) => Promise<void> | void): Promise<MxcShellLaunch> {
+        const egress = openEgressInvocation({ kind: "shell", toolName: "powershell", toolUseId: undefined, requiresListener: true,
+          context: { sessionId: undefined, workspaceRoot: project, approvalSurface: "unavailable" } });
+        const lifecycle = createContainedShellLifecycle();
+        try {
+          const launch = await prepareMxcShellLaunch({
+            egressToken: egress.token, cwd: project, commandLine,
+            filesystem: { allowWrite: [project, parent], allowRead: [], denyRead, denyWrite: [projectMarker, marker] },
+            env: { SYSTEMROOT: systemRoot, LOCALAPPDATA: project, HOME: project, USERPROFILE: project },
+            timeoutMs: TOOL_TIMEOUT_POLICY.shellDefaultMs, exists: existsSync,
+            gitDiscovery: { project, vacantWriteDenies: [projectMarker, marker] },
+            ...(mode === "protected scan" ? { protectedReadScan: { deadline: performance.now() + TOOL_TIMEOUT_POLICY.shellDefaultMs } } : {}),
+          }, lifecycle);
+          await check(launch);
+          return launch;
+        } finally {
+          try { expect(await lifecycle.dispose()).toEqual([]); }
+          finally { egress.release(); }
+        }
+      }
+
+      const previousHome = process.env.AVE_HOME;
+      process.env.AVE_HOME = home;
+      try {
+        await withLaunch(launch => {
+          expect(existsSync(marker)).toBe(false);
+          mkdirSync(marker);
+          try {
+            expect(() => launch.activate()).toThrow(marker);
+            expect(watchedProtectedRows()).not.toContain(marker);
+          } finally { rmdirSync(marker); }
+        });
+
+        const launch = await withLaunch(async active => {
+          const [launcher, ...args] = active.argv;
+          if (launcher === undefined) throw new Error("Native launcher was not prepared");
+          active.activate();
+          expect(watchedProtectedRows()).toContain(marker);
+          const stdout = await new Promise<string>((resolveOutput, reject) => {
+            const child = execFile(launcher, args, { cwd: dirname(launcher), windowsHide: true,
+              timeout: TOOL_TIMEOUT_POLICY.shellDefaultMs }, (error, output) => {
+              if (error) reject(error);
+              else resolveOutput(output);
+            });
+            active.bindChild(child);
+          });
+          expect(stdout).toContain("read-control");
+          expect(stdout).toContain("MARKER-CREATE-REFUSED");
+          expect(readFileSync(control, "utf8").trim()).toBe("pass");
+          expect(existsSync(marker)).toBe(false);
+          // Only the host creates a marker, to exercise the command-end backstop independently of the kernel deny.
+          mkdirSync(marker);
+        });
+        expect(launch.watchedNotice).toContain(WATCHED_ROW_VIOLATION);
+        expect(launch.watchedNotice).toContain(JSON.stringify(marker));
+        expect(existsSync(marker)).toBe(false);
+      } finally {
+        if (previousHome === undefined) delete process.env.AVE_HOME;
+        else process.env.AVE_HOME = previousHome;
+      }
+    });
 
   function snapshotMetadata(directory: string): [string, string][] {
     return readdirSync(directory, { recursive: true, withFileTypes: true }).map(entry => {

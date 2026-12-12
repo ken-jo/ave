@@ -1,8 +1,7 @@
 import "../../../../../test/renderer/setup.js";
 import { describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, waitFor } from "@testing-library/react";
+import { fireEvent, render, waitFor } from "@testing-library/react";
 import { DEFAULT_SETTINGS } from "../../../../data/settings-defaults.js";
-import { deferred } from "../../../../__tests__/support/deferred.js";
 import { makeMockAveApi } from "../../../../../test/renderer/mock-ave-api.js";
 import { SettingsEditorProvider } from "../../context/SettingsEditorContext.js";
 import { SavedToastProvider } from "../../context/SavedToastContext.js";
@@ -71,26 +70,24 @@ describe("data settings control registrations", () => {
   });
 
   it("registers document owners and saved personas without offering a destructive document reset", async () => {
-    const { api } = installApi((settings) => { settings.homeDocs.keepLatest = true; });
-    api.homeDocsGetCustom.mockResolvedValue("User-owned custom instructions");
+    const { api } = installApi();
+    api.memoryGetAgentsMd.mockResolvedValue({ ok: true, document: { text: "User instructions", baseline: "a".repeat(64) }, refreshStatus: null });
     api.listPersonaPrompts.mockResolvedValue({ prompts: [{ id: "review-persona", name: "Review persona", systemPromptAdd: "Review the proposal" }] });
     const view = renderEditor(api, <RolesTab api={api as unknown as AveApi} />);
-    await waitFor(() => expect(view.getByTestId("roles-tab:agents-editor")).toHaveValue("User-owned custom instructions"));
+    await waitFor(() => expect(view.getByTestId("roles-tab:agents-editor")).toHaveValue("User instructions"));
     await waitFor(() => assertEditableControlCoverage(view.container));
-    const customRow = await waitFor(() => {
-      const row = view.container.querySelector('[data-setting-registered="true"][data-setting-id="homeDocuments.customAgents"]');
+    const agentsRow = await waitFor(() => {
+      const row = view.container.querySelector('[data-setting-registered="true"][data-setting-id="homeDocuments.agents"]');
       expect(row).not.toBeNull();
-      if (row === null) throw new Error("Custom instruction setting row is missing.");
+      if (row === null) throw new Error("Home instruction setting row is missing.");
       return row;
     });
-    expect(customRow).toHaveAttribute("data-setting-modified", "true");
-    expect(customRow.querySelector("button")).toBeDisabled();
-    expect(customRow).toHaveTextContent(t("rolesTab.customResetUnavailable"));
+    expect(agentsRow.querySelector("button")).toBeDisabled();
+    expect(agentsRow).toHaveTextContent(t("rolesTab.documentResetUnavailable"));
     fireEvent.click(view.getByRole("button", { name: t("rolesTab.editButton") }));
     expect(view.getByLabelText(t("rolesTab.namePlaceholder"))).toHaveAttribute("data-setting-id", "personaPrompts.review-persona");
     expect(view.getByLabelText(t("rolesTab.systemPromptPlaceholder"))).toHaveAttribute("data-setting-id", "personaPrompts.review-persona");
     assertEditableControlCoverage(view.container);
-    expect(api.homeDocsUpdateCustom).not.toHaveBeenCalled();
     expect(api.memoryUpdateAgentsMd).not.toHaveBeenCalled();
     expect(api.memoryUpdateUserPrefs).not.toHaveBeenCalled();
     expect(api.deletePersonaPrompt).not.toHaveBeenCalled();
@@ -105,26 +102,4 @@ describe("data settings control registrations", () => {
     await waitFor(() => expect(view.getByRole("checkbox", { name: t("diagnosticsTab.bundleIncludeCrashDumps") })).not.toBeChecked());
   });
 
-  it("resets keep-latest through its setting without clearing any document", async () => {
-    const { api } = installApi((settings) => { settings.homeDocs.keepLatest = true; });
-    const view = renderEditor(api, <RolesTab api={api as unknown as AveApi} />, true);
-    await waitFor(() => expect(view.getByTestId("roles-tab:keep-latest")).toHaveAttribute("aria-checked", "true"));
-    const reset = await view.findByRole("button", { name: t("settingsEditor.resetLabel", { label: t("rolesTab.keepLatestLabel") }) });
-    fireEvent.click(reset);
-    await waitFor(() => expect(api.updateSettings).toHaveBeenCalledWith({ homeDocs: { keepLatest: DEFAULT_SETTINGS.homeDocs.keepLatest } }));
-    await waitFor(() => expect(view.getByTestId("roles-tab:keep-latest")).toHaveAttribute("aria-checked", "false"));
-    expect(api.homeDocsUpdateCustom).not.toHaveBeenCalled();
-    expect(api.memoryUpdateAgentsMd).not.toHaveBeenCalled();
-  });
-
-  it("keeps a newer setting broadcast when the initial document-source settings read arrives late", async () => {
-    const { api, settings } = installApi((current) => { current.homeDocs.keepLatest = true; });
-    const initial = deferred<typeof DEFAULT_SETTINGS>();
-    api.getSettings.mockReturnValueOnce(initial.promise);
-    const view = render(<SavedToastProvider value={vi.fn()}><RolesTab api={api as unknown as AveApi} /></SavedToastProvider>);
-    await waitFor(() => expect(api.getSettings).toHaveBeenCalledOnce());
-    await act(async () => { await api.updateSettings({ homeDocs: { keepLatest: false } }); });
-    await act(async () => { initial.resolve(settings); });
-    expect(view.getByTestId("roles-tab:keep-latest")).toHaveAttribute("aria-checked", "false");
-  });
 });

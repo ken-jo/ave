@@ -28,7 +28,7 @@ import type { PermissionEvaluationContext } from "./evaluation-context.js";
 import { matchesReviewerApprovalBasis, type ReviewerApprovalBasis, type ReviewerDispatchOutcome } from "./permission-manager.js";
 import { matchesApprovalRuleBasis, type ApprovalRuleBasis } from "./approval-rule-evidence.js";
 import { pendingAnswerDefersAllowSaves, pendingRuleAsk, spendStandingAnswer, type PermissionQuestion, type StaleAnswerOutcome, type StandingAnswer } from "./pending-answer-policy.js";
-import { NO_APPROVER_MESSAGE, type PermissionDecisionRequest } from "./decision-pipeline.js";
+import { NO_APPROVER_MESSAGE, SANDBOX_UNAVAILABLE_REASON, type PermissionDecisionRequest } from "./decision-pipeline.js";
 import { isIssuedToolApprovalWait, withToolApprovalWait, type ToolApprovalWait } from "../tools/executor-ceiling.js";
 import { maskSensitiveData } from "../audit/dlp-filter.js";
 import { formatApprovalArgs, isExactApprovalText, maskArgsForDisplay, requestedOutputArgsError } from "../shared/approval-args-display.js";
@@ -136,34 +136,56 @@ export interface ApprovalRequestTarget {
 
 // The tree stages whose card reason the renderer words itself; any other stage keeps the host's reason text.
 const APPROVAL_REASON_CODES = ["protected-path", "project-escape", "secret-read", "file-write", "shell-analysis-limit", "other-principal"] as const;
+// Asks the ordinary card words in the user's language on any target; their host reason is an English audit literal.
+const WORDED_ASK_REASON_CODES = ["shell-approval", "network-approval", "external-tool", "exfiltration-guardrail", "manual-rerun", "automation-paused",
+  "review-required", "reviewer-human-required", "rule-analysis-ask", "rule-ask", "sandbox-unavailable", "critical-delete", "destination-rule-ask"] as const;
 
 // File reasons use a target. The analysis-limit reason applies to the entire shell command.
 export function approvalReasonFields(
-  result: { readonly reasonCode?: string; readonly pipelineRequest?: Pick<PermissionDecisionRequest, "pathFacts" | "shellAnalysisLimited"> },
+  result: { readonly reasonCode?: string; readonly pipelineRequest?: Pick<PermissionDecisionRequest, "pathFacts" | "shellAnalysisLimited" | "floor"> },
   card: {
     readonly fileTarget: boolean; readonly folderCard?: true;
     /** The card states its own external-content provenance (a host-terminal card after external content), so the other-principal code would repeat it. */
     readonly externalContentNote?: boolean;
+    /** A user-owned surface review fallback: the ordinary card draws it with the host's reason, as the gate forwards no code for it. */
+    readonly surfaceReviewFallback?: boolean;
   },
 ): Pick<ApprovalRequest, "reasonCode" | "reasonDetail" | "shellAnalysisLimited"> {
   const analysis = result.pipelineRequest?.shellAnalysisLimited ? { shellAnalysisLimited: true as const } : {};
   if (result.reasonCode === "shell-analysis-limit") return { ...analysis, reasonCode: result.reasonCode };
   // The other-principal floor's host reason is an English audit literal; the code lets the card word it on any card kind.
   const otherPrincipal = result.reasonCode === "other-principal" && card.externalContentNote !== true ? "other-principal" as const : undefined;
-  if (!card.fileTarget) return otherPrincipal === undefined ? analysis : { ...analysis, reasonCode: otherPrincipal };
+  // A specific no-sandbox cause is already a localized sentence; only the generic English fallback is worded.
+  const floorReason = result.pipelineRequest?.floor?.reason;
+  const specificSandbox = result.reasonCode === "sandbox-unavailable" && floorReason !== undefined && floorReason !== SANDBOX_UNAVAILABLE_REASON;
+  const worded = card.folderCard === undefined && card.surfaceReviewFallback !== true && !specificSandbox
+    ? WORDED_ASK_REASON_CODES.find((code) => code === result.reasonCode) : undefined;
+  if (!card.fileTarget) {
+    const code = worded ?? otherPrincipal;
+    return code === undefined ? analysis : { ...analysis, reasonCode: code, ...deletedRootDetail(code, result) };
+  }
   const reasonCode = APPROVAL_REASON_CODES.find((code) => code === result.reasonCode
-    && (card.folderCard === undefined || code === "protected-path" || code === "project-escape")) ?? otherPrincipal;
+    && (card.folderCard === undefined || code === "protected-path" || code === "project-escape")) ?? worded ?? otherPrincipal;
   const facts = result.pipelineRequest?.pathFacts;
   const protectedEntry = reasonCode === "protected-path" ? facts?.protectedEntry : undefined;
   const secretPattern = facts?.secretPattern;
+  const deletedRoot = deletedRootDetail(reasonCode, result).reasonDetail?.deletedRoot;
   return {
     ...analysis,
     ...(reasonCode === undefined ? {} : { reasonCode }),
-    ...(protectedEntry === undefined && secretPattern === undefined ? {} : { reasonDetail: {
+    ...(protectedEntry === undefined && secretPattern === undefined && deletedRoot === undefined ? {} : { reasonDetail: {
       ...(protectedEntry === undefined ? {} : { protectedEntry }),
       ...(secretPattern === undefined ? {} : { secretPattern }),
+      ...(deletedRoot === undefined ? {} : { deletedRoot }),
     } }),
   };
+}
+
+function deletedRootDetail(
+  reasonCode: string | undefined, result: { readonly pipelineRequest?: Pick<PermissionDecisionRequest, "pathFacts"> },
+): Pick<ApprovalRequest, "reasonDetail"> {
+  const deletedRoot = reasonCode === "critical-delete" ? result.pipelineRequest?.pathFacts?.deletedRoot : undefined;
+  return deletedRoot === undefined ? {} : { reasonDetail: { deletedRoot } };
 }
 
 // A target whose resolved location differs from its spelling carries both; the comparison uses the matcher's own normalization.
@@ -309,7 +331,7 @@ export interface ApprovalRequest {
   // Sensitive target paths hard-block before the dock and cannot be overridden.
   target?: ApprovalRequestTarget;
   // Display-only: the protected entry (a list name such as `.git`, or `application-home` / `runtime-settings-file`) and the secret pattern the path evidence matched.
-  reasonDetail?: { protectedEntry?: string; secretPattern?: string };
+  reasonDetail?: { protectedEntry?: string; secretPattern?: string; deletedRoot?: string };
   // Sensitive-pattern metadata is diagnostic only; requestAndWait owns the authoritative hard block before any dock.
   sensitivePathPattern?: string | null;
   // Cache key for approval record/lookup symmetry. Propagated from executor's approvalCacheKeyFor result so the renderer can record and look up entries using the same key that dispatchReviewer uses. Without this field the renderer receives undefined and the record key mismatches the lookup key → approval cache hit rate 0% for tools like routine_schedule / bash / fs_write.
@@ -2073,10 +2095,10 @@ export class ApprovalGate {
       ...(userOwnedSurface !== undefined && requestedSurfaceReviewFallback === true ? { userOwnedSurfaceReviewFallback: true as const } : {}),
       // Only the card a code belongs to is sent it. A surface card shows its own sentence for the decision that asked; a card that stopped being one here
       // (forced, a child's, not a tool card), or a review fallback the ordinary card draws, shows the host's reason and gets no surface code. Any other
-      // card gets only a code the ordinary card words itself (a file reason, the analysis limit, or the other-principal floor).
+      // card gets only a code the ordinary card words itself (a file reason, the analysis limit, the other-principal floor or a worded ask).
       ...(requestedReasonCode !== undefined && (userOwnedSurface !== undefined
         ? requestedSurfaceReviewFallback !== true
-        : APPROVAL_REASON_CODES.some((code) => code === requestedReasonCode))
+        : [...APPROVAL_REASON_CODES, ...WORDED_ASK_REASON_CODES].some((code) => code === requestedReasonCode))
         ? { reasonCode: requestedReasonCode } : {}),
       ...(executionPlanAudit === undefined
         ? {}

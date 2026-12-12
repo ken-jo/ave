@@ -20,6 +20,7 @@ import {
   getHostWxcExecIdentity,
   isWindowsPathAtOrUnder,
   MxcLauncherIntegrityError,
+  type MxcProtectedReadScan,
   type MxcRankedPath,
   mxcRankedGrantIdentity,
   openMxcRequestTransport,
@@ -185,6 +186,9 @@ export interface PrepareMxcShellLaunchInput {
   /** The only roots this launch needs. Grants outside them and deny rows that cannot touch them are left out. */
   readonly rowScope?: readonly string[];
   readonly gitDiscovery?: { readonly project: string; readonly vacantWriteDenies: readonly string[] };
+  /** Host-side policy evidence for the contained payload. Parser children do not request this scan. */
+  readonly protectedReadScan?: MxcProtectedReadScan;
+  readonly preparedReadPolicy?: ReturnType<typeof observeMxcShellFilesystem>;
 }
 
 /**
@@ -217,54 +221,28 @@ function matchesRankedPath({ path, obligation }: MxcRankedPath, facts: WindowsPa
     });
 }
 
-/** Margin MXC's own timeout keeps behind the host's lifetime watch. */
-const MXC_TIMEOUT_MARGIN_MS = 30_000;
+type MxcShellFilesystemInput = Pick<PrepareMxcShellLaunchInput,
+  "cwd" | "filesystem" | "sandboxHome" | "rowScope" | "gitDiscovery" | "protectedReadScan" | "assertWorkingDirectory">;
 
-/**
- * Every resource is registered with `lifecycle` as it is allocated, and every failure is thrown raw: the
- * lifecycle's owner disposes and formats. Ending the invocation (its release, its cancellation, a route
- * change) revokes the lifecycle, which stops all forwarding at once.
- */
-export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, lifecycle: ContainedShellLifecycle): Promise<MxcShellLaunch> {
-  const markTiming = input.markParserTiming ?? input.markTiming;
-  // The HOME issuance this launch holds through every wait below.
-  const issuedHome = issuedContainerHome(input.sandboxHome);
-  const capability = detectMxcShellCapability();
-  if (capability === undefined) throw new Error("Container shell route is unavailable");
-  // Before anything is allocated: a runtime root that was not proved private refuses every container start.
+function bindMxcShellRuntimeRoot() {
   const runtimeRoot = requireMxcContainerStartRoot();
-  const assertRuntimeRoot = (): void => {
-    if (requireMxcContainerStartRoot() !== runtimeRoot) throw new Error("Container runtime root changed before spawn");
+  return {
+    runtimeRoot,
+    assertRuntimeRoot() {
+      if (requireMxcContainerStartRoot() !== runtimeRoot) throw new Error("Container runtime root changed before spawn");
+    },
   };
-  const token = input.egressToken;
-  const isRouteCurrent = (): boolean => detectMxcShellCapability() === capability;
-  const egress = openShellEgressAdmission({ token, lifecycle, isRouteCurrent, releaseOnRevoke: true });
-  const { assertAdmission } = egress;
-  assertAdmission();
-  let wxcExec: string;
-  let launcherIdentity: string;
-  // Taken before the launcher check starts, so its failure reaches only the evidence it was measured against.
-  const backendObservation = observeWindowsBackend("container", "shell");
-  try {
-    launcherIdentity = getHostWxcExecIdentity();
-    wxcExec = await resolveHostWxcExecPath(launcherIdentity);
-  } catch (error) {
-    if (error instanceof MxcLauncherIntegrityError) reportWindowsBackendLoss(backendObservation);
-    // The resolver's failures name the launcher's absolute path.
-    throw new Error("Contained shell launcher could not be verified on this installation");
-  }
-  if (!input.exists(wxcExec)) {
-    reportWindowsBackendLoss(backendObservation);
-    throw new Error("Contained shell launcher is missing from this installation");
-  }
-  input.markParserTiming?.("launcher-verified");
+}
+
+export function observeMxcShellFilesystem(input: MxcShellFilesystemInput, assertRuntimeRoot = bindMxcShellRuntimeRoot().assertRuntimeRoot,
+  issuedHome = issuedContainerHome(input.sandboxHome)) {
   // The invocation's own HOME lies in the runtime root's state; it is passed only while live and still the issuance held.
   const ownHome = (): string | undefined => {
     if (issuedHome === undefined) return undefined;
     const held = heldIssuedContainerHome(issuedHome);
     return insideOwnWindowsSandboxHome(issuedHome.home, issuedHome.home) ? held : undefined;
   };
-  // A grant would carve the Ave home deny open, so inside that home only a re-allowed child is granted.
+  const gitDiscovery = input.rowScope === undefined ? input.gitDiscovery : undefined;
   let initialGitPaths: readonly MxcRankedPath[] | undefined;
   const assertGitPathsCurrent = (): void => {
     if (initialGitPaths !== undefined && initialGitPaths.length > 0) {
@@ -277,9 +255,10 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
       });
     }
   };
-  const { observation: { grants, parentMarker }, seal } = sealTargetObservation(() => {
+  const sealed = sealTargetObservation(() => {
     assertGitPathsCurrent();
     assertRuntimeRoot();
+    // A grant would carve the Ave home deny open, so inside that home only a re-allowed child is granted.
     const insideBoundary = (path: string): boolean => aveHomeReadBoundaryCovering(path) !== undefined;
     // The container runtime root is closed to reads and writes alike: a grant inside it would outrank its deny. Only this invocation's own HOME is granted there, and the deny is restated so it holds beneath a granted ancestor.
     const privateRoots = appOwnedSandboxPrivateRoots();
@@ -310,15 +289,19 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
       ...(floorPierces === undefined ? {} : { floorPierces: scopedGrants(floorPierces) }),
     };
     let rankedPaths: readonly MxcRankedPath[] = [];
+    const scan = input.protectedReadScan;
     const grants = rankMxcFilesystem(shellPolicyModel({ ...scopedFilesystem, allowWrite, allowRead, denyRead, protectedFloor, userDenyRead }),
-      paths => { rankedPaths = paths; }, scope === undefined && input.gitDiscovery !== undefined ? {
-        ...input.gitDiscovery, cwd: input.cwd, independentWriteDenies: independentWriteDenies ?? [],
-      } : undefined);
+      paths => { rankedPaths = paths; },
+      gitDiscovery === undefined ? undefined : { ...gitDiscovery, cwd: input.cwd, independentWriteDenies: independentWriteDenies ?? [] },
+      scan === undefined ? undefined : {
+        ...scan,
+        requiredPaths: [...(scan.requiredPaths ?? []), resolvePathForPolicy(input.cwd), ...(issuedHome === undefined ? [] : [issuedHome.home])],
+      });
     const gitPaths = rankedPaths.filter(proof => proof.obligation.origin.source === "git-discovery");
     initialGitPaths ??= gitPaths;
     const allowed = [...grants.readwrite, ...grants.readonly];
     const cwdPaths = allowed.some(path => isWindowsPathAtOrUnder(input.cwd, path)) ? [input.cwd] : [];
-    const paths = [...new Set([...cwdPaths, ...allowed, ...grants.denied]
+    const paths = [...new Set([...cwdPaths, ...allowed, ...grants.denied, ...gitPaths.map(proof => proof.path)]
       .map(path => {
         const normalized = winPath.normalize(path);
         return normalized === winPath.parse(normalized).root ? normalized : normalized.replace(/\\+$/u, "");
@@ -348,9 +331,61 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
       grants,
       grantIdentity: mxcRankedGrantIdentity(grants),
       grantFacts,
+      gitDiscovery,
       parentMarker,
     };
   }, JSON.stringify);
+  return { ...sealed, assertGitPathsCurrent };
+}
+
+/** Margin MXC's own timeout keeps behind the host's lifetime watch. */
+const MXC_TIMEOUT_MARGIN_MS = 30_000;
+
+/**
+ * Every resource is registered with `lifecycle` as it is allocated, and every failure is thrown raw: the
+ * lifecycle's owner disposes and formats. Ending the invocation (its release, its cancellation, a route
+ * change) revokes the lifecycle, which stops all forwarding at once.
+ */
+export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, lifecycle: ContainedShellLifecycle): Promise<MxcShellLaunch> {
+  const markTiming = input.markParserTiming ?? input.markTiming;
+  const issuedHome = issuedContainerHome(input.sandboxHome);
+  const capability = detectMxcShellCapability();
+  if (capability === undefined) throw new Error("Container shell route is unavailable");
+  // Before anything is allocated: a runtime root that was not proved private refuses every container start.
+  const { runtimeRoot, assertRuntimeRoot } = bindMxcShellRuntimeRoot();
+  const token = input.egressToken;
+  const isRouteCurrent = (): boolean => detectMxcShellCapability() === capability;
+  const egress = openShellEgressAdmission({ token, lifecycle, isRouteCurrent, releaseOnRevoke: true });
+  const { assertAdmission } = egress;
+  assertAdmission();
+  let wxcExec: string;
+  let launcherIdentity: string;
+  // Taken before the launcher check starts, so its failure reaches only the evidence it was measured against.
+  const backendObservation = observeWindowsBackend("container", "shell");
+  try {
+    launcherIdentity = getHostWxcExecIdentity();
+    wxcExec = await resolveHostWxcExecPath(launcherIdentity);
+  } catch (error) {
+    if (error instanceof MxcLauncherIntegrityError) reportWindowsBackendLoss(backendObservation);
+    // The resolver's failures name the launcher's absolute path.
+    throw new Error("Contained shell launcher could not be verified on this installation");
+  }
+  if (!input.exists(wxcExec)) {
+    reportWindowsBackendLoss(backendObservation);
+    throw new Error("Contained shell launcher is missing from this installation");
+  }
+  input.markParserTiming?.("launcher-verified");
+  const { preparedReadPolicy } = input;
+  if (preparedReadPolicy !== undefined) {
+    if (input.protectedReadScan === undefined || preparedReadPolicy.observation.home !== input.sandboxHome
+        || preparedReadPolicy.observation.cwd !== resolvePathForPolicy(input.cwd)
+        || JSON.stringify(preparedReadPolicy.observation.gitDiscovery) !== JSON.stringify(input.gitDiscovery)) {
+      throw new Error("Contained read policy no longer matches the launch");
+    }
+    preparedReadPolicy.seal.verify();
+  }
+  const { observation: { grants, parentMarker }, seal, assertGitPathsCurrent } =
+    preparedReadPolicy ?? observeMxcShellFilesystem(input, assertRuntimeRoot, issuedHome);
   const env = containerShellEnvironment(input.env);
   const assertGitTrust = bindGitDirectoryTrust(parentMarker, env, lifecycle, input.keepJobPins);
   const assertSeal = (): void => {
@@ -389,7 +424,10 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
       assertDispatch(false);
       if (egress.active) input.assertDelivery?.();
     }),
-    assertBeforeRelease: () => withLocalityDecision(assertSeal),
+    assertBeforeRelease: () => withLocalityDecision(() => {
+      if (input.protectedReadScan === undefined) assertSeal();
+      else assertDispatch(true);
+    }),
   });
   lifecycle.defer(() => transport.release());
   assertAdmission();

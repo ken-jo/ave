@@ -12,6 +12,8 @@ import { renderApproval } from "./support/render-approval.js";
 import { TerminalObservationCommands } from "../TerminalObservationContent.js";
 import type { ApprovalRequest } from "../../types.js";
 import { buildHostShellExecutionPlan, getHostShellExecutionPlanAuditProjection } from "../../../../permissions/host-shell-execution-plan.js";
+import { buildPermissionEvaluationContext } from "../../../../permissions/evaluation-context.js";
+import { formatEvaluationLimits } from "../permissions/PermissionEvaluationContextPanel.js";
 
 function request(host: boolean): ApprovalRequest {
   return {
@@ -86,6 +88,17 @@ describe("explicit host execution approval", () => {
     expect(container.querySelector('[data-testid="tool-approval-shell-facts"]')?.textContent).toContain(t("shellExecution.hostHome"));
     expect(container.querySelector("details")?.open).toBe(true);
     expect(container.textContent).toContain("-final-marker");
+  });
+
+  it("spells one drive working directory the same in the cwd line and the evaluation limits", () => {
+    const executionCwd = "d:/work/project";
+    const evaluationContext = buildPermissionEvaluationContext({
+      policyMode: "auto", headless: false, source: "builtin", category: "shell", trustOrigin: "llm-tool-arg",
+      executionCwd, allowedDirectories: [executionCwd], pathFields: [], targetFilePaths: [], sensitivePathsAdjacent: [],
+    });
+    const { container } = renderApproval({ ...request(true), executionCwd, evaluationContext }, () => undefined);
+    expect(container.querySelector('[data-testid="tool-approval-execution-cwd"]')?.textContent).toContain("D:\\work\\project");
+    expect(formatEvaluationLimits(evaluationContext)).toContain("cwd=D:\\work\\project");
   });
 
   it("does not derive the host execution warning from model-provided arguments", () => {

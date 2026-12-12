@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { getLocale, setLocale, t } from "../../i18n/runtime.js";
 import { buildHostShellExecutionPlan, getHostShellExecutionPlanAuditProjection, HOME_PRIVACY_HELPER_UNAVAILABLE_SHELL_DENIAL } from "../../permissions/host-shell-execution-plan.js";
-import { commandRouteBackendDetail, commandRouteLabel, preStartCommandRouteOf, shellExecutionEnvironmentLines, shellExecutionEnvironmentPrompt } from "../shell-execution-environment.js";
+import { commandRouteBackendDetail, commandRouteLabel, preStartCommandRouteOf, shellExecutionEnvironmentFacts, shellExecutionEnvironmentLines, shellExecutionEnvironmentPrompt } from "../shell-execution-environment.js";
 
 function helperUnavailablePlan() {
   return buildHostShellExecutionPlan({ platform: "win32", requestedSandbox: false,
@@ -135,6 +135,21 @@ describe("shell execution environment", () => {
     expect(lines).toContain(t("shellExecution.temporaryHome"));
     expect(lines).toContain(t("shellExecution.isolatedAuthentication"));
     expect(lines).not.toContain(t("shellExecution.hostHome"));
+  });
+
+  it.each([
+    ["contained", () => plan(true), "shellExecution.locationIsolated"],
+    ["host", () => plan(false), "shellExecution.locationThisComputer"],
+    ["explicit host", () => buildHostShellExecutionPlan({ platform: "darwin", requestedSandbox: true, executionMode: "host", activeCapability: { reason: "Fixture execution environment", kind: "os-sandbox", confidence: "verified", platform: "darwin", confines: { filesystem: true, process: true, network: true } } }), "shellExecution.locationThisComputer"],
+    ["degraded", () => buildHostShellExecutionPlan({ platform: "darwin", requestedSandbox: true,
+      activeCapability: { reason: "Fixture sandbox unavailable", kind: "none", confidence: "verified", platform: "darwin" } }), "shellExecution.locationThisComputer"],
+  ] as const)("names the %s route's location on the card from its route, without the platform id", (_route, build, key) => {
+    const routePlan = build();
+    expect(routePlan.mode === "os-sandbox").toBe(key === "shellExecution.locationIsolated");
+    const facts = shellExecutionEnvironmentFacts(routePlan);
+    expect(facts[0]).toBe(t(key));
+    expect(facts.join("\n")).not.toContain("darwin");
+    expect(shellExecutionEnvironmentLines(routePlan)).toContain(t("shellExecution.location", { platform: "darwin" }));
   });
 
   it("describes the actual plain child even when a sandbox was requested", () => {

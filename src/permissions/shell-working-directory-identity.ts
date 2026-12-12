@@ -72,10 +72,10 @@ export function matchesShellWorkingDirectoryIdentity(
 
 
 /** Windows: hold the approved directory and its ancestors against rename and delete. The child still opens its cwd by path, so this proves nothing inside the child. */
-export async function pinShellWorkingDirectory(identity: ShellWorkingDirectoryIdentity, forSupervisor = false): Promise<HeldWindowsDirectory | undefined> {
+export async function pinShellWorkingDirectory(identity: ShellWorkingDirectoryIdentity, forSupervisor = false, signal?: AbortSignal): Promise<HeldWindowsDirectory | undefined> {
   const { pending } = withLocalityDecision(() => {
     admitLocalPath(identity.realpath);
-    return { pending: holdWindowsDirectory(identity.realpath, forSupervisor) };
+    return { pending: holdWindowsDirectory(identity.realpath, forSupervisor, signal) };
   });
   const held = await pending;
   if (held === undefined) return undefined;
