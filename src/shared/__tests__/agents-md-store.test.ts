@@ -1,11 +1,11 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { useTempPaths } from "../../__tests__/test-helpers.js";
+import { useTempPaths as registerTempPaths } from "../../__tests__/test-helpers.js";
 import { readAgentsMdSnapshot, writeAgentsMdSnapshot } from "../agents-md-store.js";
 import { AveHomeInputSizeLimitError } from "../ave-home-trust.js";
 
-const tempDocument = useTempPaths("ave-agents-size-", "AGENTS.md");
+const tempDocument = registerTempPaths("ave-agents-size-", "AGENTS.md");
 const LIMIT = 16 * 1024 * 1024;
 let path: string;
 
