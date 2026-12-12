@@ -85,12 +85,14 @@ describe.each([
     });
 
     const unsupportedRedirection = { shape: "unsupported redirection", command: "echo hi > out.txt", denyPattern: "PowerShell(Get-Date *)" };
-    describe.each<{ shape: string; command: string; denyPattern?: string }>([
-      { shape: "an escaped brace in a variable name", command: `${escapedVariableStart}}; Write-Output s` },
-      { shape: "a quote in a braced expansion", command: `${quotedExpansionStart}}"; Write-Output s` },
+    // Without a saved deny, a lexer refusal takes the analysis limit; only the redirection keeps its read pipelines and
+    // the ordinary decision.
+    describe.each<{ shape: string; command: string; denyPattern?: string; refused?: true }>([
+      { shape: "an escaped brace in a variable name", command: `${escapedVariableStart}}; Write-Output s`, refused: true },
+      { shape: "a quote in a braced expansion", command: `${quotedExpansionStart}}"; Write-Output s`, refused: true },
       unsupportedRedirection,
-      { shape: "an unsupported quote delimiter", command: "echo ‘hi’", denyPattern: "PowerShell(Get-Date *)" },
-    ])("unreadable command with $shape", ({ command, denyPattern }) => {
+      { shape: "an unsupported quote delimiter", command: "echo ‘hi’", denyPattern: "PowerShell(Get-Date *)", refused: true },
+    ])("unreadable command with $shape", ({ command, denyPattern, refused }) => {
       it.each(["strict", "auto", "allow"] as const)("refuses in %s mode with a saved deny", async (executionMode) => {
         const withDeny = await evaluate({ executionMode, denyPattern });
         const result = withDeny(command);
@@ -102,12 +104,12 @@ describe.each([
 
       it("keeps the ordinary shell approval in default mode without a saved deny", async () => {
         const withoutDeny = await evaluate({ saveDeny: false, executionMode: "strict" });
-        expect(withoutDeny(command)).toMatchObject({ decision: "ask", reasonCode: "shell-approval" });
+        expect(withoutDeny(command)).toMatchObject({ decision: "ask", reasonCode: refused ? "shell-analysis-limit" : "shell-approval" });
       });
 
       it("keeps the ordinary allow-mode decision without a saved deny", async () => {
         const withoutDeny = await evaluate({ saveDeny: false });
-        expect(withoutDeny(command)).toMatchObject({ decision: "allow", reasonCode: "allow-mode" });
+        expect(withoutDeny(command)).toMatchObject(refused ? { decision: "ask", reasonCode: "shell-analysis-limit" } : { decision: "allow", reasonCode: "allow-mode" });
       });
     });
 

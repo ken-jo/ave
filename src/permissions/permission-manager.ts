@@ -51,7 +51,8 @@ import { parseShellFloorCommand } from "./rules/shell-exfiltration.js";
 import { inspectShellCommand } from "./rules/literal-shell-inspection.js";
 import { ShellFloorContext, shellFloorInputExceeded, shellFloorParserBudgetExceeded } from "./rules/shell-floor-policy.js";
 import { prepareShellFloorInput, type ShellFloorInput } from "./rules/shell-literal-data.js";
-import { inspectPowerShellCommand, inspectPowerShellPermissionPaths, isLiteralPowerShellPwdOrEcho, parsePowerShellCommand, powerShellRuleShape } from "./rules/powershell-exfiltration.js";
+import { inspectPowerShellCommand, inspectPowerShellPermissionPaths, isLiteralPowerShellPwdOrEcho, parsePowerShellCommand, POWERSHELL_PROVIDER_VARIABLE_REASON,
+  powerShellProviderVariable, powerShellRuleShape, POWERSHELL_ALIAS_DEFINITION_REASON, POWERSHELL_DRIVE_MAPPING_REASON, POWERSHELL_DRIVE_REMOVAL_REASON, powerShellDriveMutation } from "./rules/powershell-exfiltration.js";
 import { isActiveBrokerGuestSubstrate, type DisposablePathPolicyRelaxation } from "./execution-router.js";
 import { getActiveWorkloadBrokerProjection, isWorkloadBrokerActive } from "../workload/runtime.js";
 import { analyzeShellForRules } from "./rules/shell-rule-matcher.js";
@@ -2223,12 +2224,23 @@ export class PermissionManager {
     const parsedPowerShell = command !== undefined && ruleSubject?.dialect === "powershell" && !analysisLimited
       ? bound && "syntax" in bound ? bound : parsePowerShellCommand(command) : undefined;
     analysisLimited ||= parsed !== undefined && !parsed.analysis.ok && shellFloorParserBudgetExceeded(parsed.analysis.reason) || parsedPowerShell?.analysisLimited === true;
+    // The tool never maps a drive or defines an alias, so those refuse before any card; removal can unmap a persisted drive, so it always asks.
+    const driveMutation = command !== undefined && ruleSubject?.dialect === "powershell" ? powerShellDriveMutation(parsedPowerShell ?? command) : undefined;
+    // Unsupported tool structure, refused before any card; the tool's own parse refuses it again after consent.
+    if (command !== undefined && ruleSubject?.dialect === "powershell" && powerShellProviderVariable(command, parsedPowerShell) !== undefined) {
+      admissionDenial ??= { code: "powershell-provider-variable", reason: POWERSHELL_PROVIDER_VARIABLE_REASON };
+    }
+    if (driveMutation === "alias") admissionDenial ??= { code: "powershell-alias-definition", reason: POWERSHELL_ALIAS_DEFINITION_REASON };
+    if (driveMutation === "map") admissionDenial ??= { code: "powershell-drive-mapping", reason: POWERSHELL_DRIVE_MAPPING_REASON };
+    if (driveMutation === "remove") floor ??= { code: "protected-path", reason: POWERSHELL_DRIVE_REMOVAL_REASON };
     const analysisCwd = brokerGuestRoute ? context.guestCwd : ruleSubject?.cwd;
     const shellSignals = !analysisLimited && parsed ? inspectShellCommand(parsed, analysisCwd,
       brokerGuestRoute ? new ShellFloorContext("bash", { inspectHostFiles: false }) : undefined)
       : !analysisLimited && parsedPowerShell ? inspectPowerShellCommand(parsedPowerShell, analysisCwd, undefined, context.hostShellExecutionPlan,
         brokerGuestRoute ? new ShellFloorContext("powershell", { inspectHostFiles: false }) : undefined) : undefined;
     const shellInspectionExhausted = analysisLimited || shellSignals?.analysisLimited === true;
+    // The protected-write backstop limits a command whose path reading still holds: a protected write it resolves keeps its floor.
+    const pathsReadable = !analysisLimited && shellSignals?.protectedWriteBackstop === true;
     analysisLimited ||= shellInspectionExhausted;
     if (shellSignals?.exfiltration) exfiltration ??= { reason: shellSignals.exfiltration };
     const shellShape = parsed && !analysisLimited && !ruleProofLimited ? analyzeShellForRules(parsed, ruleSubject?.cwd) : undefined;
@@ -2236,7 +2248,7 @@ export class PermissionManager {
     const shellPaths = !shellInspectionExhausted && command !== undefined && analysisCwd !== undefined && ruleSubject?.dialect === "bash"
       ? inspectShellPermissionPaths(command, analysisCwd, { dialect: ruleSubject.dialect, environment: shellExecution.environmentSnapshot ?? {},
           ...(brokerGuestRoute ? { guestPosixPaths: true as const, guestCwd: analysisCwd } : {}) }, parsed, cwdBatch?.observeDirectory) : undefined;
-    const powerShellPaths = !shellInspectionExhausted && command !== undefined && ruleSubject?.dialect === "powershell" && analysisCwd !== undefined
+    const powerShellPaths = (!shellInspectionExhausted || pathsReadable) && command !== undefined && ruleSubject?.dialect === "powershell" && analysisCwd !== undefined
       ? inspectPowerShellPermissionPaths(parsedPowerShell ?? command, analysisCwd, shellExecution.environmentSnapshot ?? {}, undefined,
         { inspectHostFiles: !brokerGuestRoute }) : undefined;
     const shellAnalysisLimited = context.shellAnalysisLimited === true || floor?.code === "shell-analysis-limit" || shellInspectionExhausted ||

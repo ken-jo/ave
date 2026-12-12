@@ -304,7 +304,7 @@ describe("PowerShell static floor analysis", () => {
   });
 
   it("counts assignment records before structural refusal without rewriting chains", () => {
-    const inline = (records: number) => `${"$a=".repeat(records - 1)}x`;
+    const inline = (records: number) => `${"$a=".repeat(records - 1)}1`;
     const spaced = (records: number) => `${"$a = ".repeat(records - 1)}x`;
     const samples = [100, 200, 400].map((records) => _inspectPowerShellForTest(inline(records), CWD));
     expect(samples.map((result) => result.visits.grammarRecords)).toEqual([100, 200, 400]);

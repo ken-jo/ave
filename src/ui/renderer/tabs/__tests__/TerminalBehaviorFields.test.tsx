@@ -82,6 +82,22 @@ describe("terminal behaviour settings", () => {
     expect(shell).toHaveValue("");
   });
 
+  it("describes the Windows default shell instead of a login shell", async () => {
+    const platformName = vi.spyOn(window.navigator, "platform", "get").mockReturnValue("Win32");
+    try {
+      theme.appearance = { terminal: { ...DEFAULT_TERMINAL_BEHAVIOR, shell: "C:\\Tools\\nu.exe" } };
+      render(<TerminalBehaviorFields />);
+      const shell = screen.getByTestId("terminal-shell-path");
+      expect(shell).toHaveAttribute("placeholder", t("appearanceTab.terminalShellPlaceholderWindows"));
+      expect(screen.getByTestId("terminal-shell-hint")).toHaveTextContent(t("appearanceTab.terminalShellHintWindows"));
+      expect(screen.getByTestId("terminal-shell-reset")).toHaveTextContent(t("appearanceTab.terminalShellResetWindows"));
+      fireEvent.change(shell, { target: { value: "nu.exe" } });
+      expect(screen.getByTestId("terminal-shell-hint")).toHaveTextContent(t("appearanceTab.terminalShellInvalidWindows"));
+    } finally {
+      platformName.mockRestore();
+    }
+  });
+
   it("says so and shows the saved value again when a save is refused", async () => {
     api.updateSettings.mockRejectedValueOnce(new Error("Invalid terminal setting: scrollback"));
     render(<TerminalBehaviorFields />);

@@ -92,7 +92,6 @@ it("keeps quoted flag-like path operands as paths", () => {
 
 it.each([
   "Set-Content -Path $target -Value x",
-  "Set-Content -Path “$target” -Value x",
   "cp.exe $source out.txt",
   "Set-Content -Path $(Get-Location) -Value x",
   "Set-Content -Path '*.txt' -Value x",
@@ -122,6 +121,12 @@ it.each([
 ])("retains a possibly protected mutation target in %s", (command) => {
   const result = inspectPowerShellPermissionPaths(command, project);
   expect(result.unknownProtectedWrite).toEqual(expect.any(String));
+});
+
+// The lexer does not model curly quote delimiters or a quote inside a bare word, so the whole command is unproven
+// (the analysis limit).
+it.each(["Set-Content -Path “$target” -Value x", '7z e a.7z -o"../x"'])("leaves %s unproven", (command) => {
+  expect(inspectPowerShellPermissionPaths(command, project).unproven).toBe(true);
 });
 
 it.each([
@@ -358,7 +363,7 @@ it.each(["unzip a.zip -d ../x", String.raw`unzip a.zip -d ..\x`, "unzip a.zip -d
 // `--directory=dir` (or any unambiguous prefix), `--directory dir` and `--one-top-level=dir`; unzip `-d exdir` and
 // `-dexdir`; 7-Zip `-o{dir}`, under each name the programs install as.
 const ARCHIVE_PARENT_TARGETS = [
-  "7z x a.7z -o../x", String.raw`7z x a.7z -o..\x`, '7z e a.7z -o"../x"', "7zr x a.7z -o../x", "7za x a.7z -o../x",
+  "7z x a.7z -o../x", String.raw`7z x a.7z -o..\x`, "7zr x a.7z -o../x", "7za x a.7z -o../x",
   "tar -x -f a.tar --directory=../x", "tar.exe -x -f a.tar --directory=../x", "tar -xf a.tar --dir=../x", "tar -xf a.tar --directory ../x",
   "tar -xfa.tar -C../x", "tar -C ../x -xf a.tar", "tar -xf a.tar --one-top-level=../x",
   "unzip a.zip -d../x", "unzip -d ../x a.zip", String.raw`unzip a.zip -d..\x`,

@@ -261,7 +261,7 @@ describe("shell confinement and escape rules", () => {
 
     it.each([
       "tree src", "rg term", "node walker.js src", "cmd /c dir /s", "iex 'Get-ChildItem'", "& $cmd src",
-      "Get-ChildItem @options", "Get-ChildItem 'unterminated",
+      "Get-ChildItem @options",
       "zip $flags a.zip d", "Compress-Archive src a.zip", "Compress-Archive -Path $p a.zip",
       "tar --c x.tar", "tar --a x.tar", "tar --u x.tar", "tar --lz4 -t -f x.tar",
       "xcopy src out /s/d:$date", "findstr /s/c:$needle notes.txt",
@@ -274,6 +274,13 @@ describe("shell confinement and escape rules", () => {
       expect(result.forceModal).toBeUndefined();
       manager.setMode("allow");
       expect(checkPowerShell(command).decision).toBe("allow");
+    });
+
+    it("takes the analysis limit for traversal input the lexer refuses", () => {
+      for (const mode of ["strict", "allow"] as const) {
+        manager.setMode(mode);
+        expect(checkPowerShell("Get-ChildItem 'unterminated")).toMatchObject({ decision: "ask", reasonCode: "shell-analysis-limit" });
+      }
     });
 
     it.each(["tar $mode x.tar", "tar @flags x.tar", "7z $op x.7z", "xcopy $from out",

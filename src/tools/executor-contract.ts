@@ -27,6 +27,8 @@ import type {
   ToolTrustOrigin,
 } from "./types.js";
 
+export interface ToolOutputOptions { note?: true }
+
 export interface ToolCallMeta {
   groupId: string;
   toolUseId: string;
@@ -73,8 +75,9 @@ export interface ToolResult {
 
 export interface ToolExecutorCallbacks {
   onToolStart?: (name: string, input: Record<string, unknown>, meta: ToolCallMeta) => void;
-  // Coalesced, capped display output; final results still arrive through onToolEnd.
-  onToolOutput?: (name: string, text: string, meta: ToolCallMeta) => void;
+  // Coalesced, capped display output; final results still arrive through onToolEnd. A note replaces the row's status
+  // line instead of joining the output; an empty note clears it.
+  onToolOutput?: (name: string, text: string, meta: ToolCallMeta, options?: ToolOutputOptions) => void;
   onPermissionReview?: (event: PermissionReviewEvent) => void;
   onToolEnd?: (
     name: string,

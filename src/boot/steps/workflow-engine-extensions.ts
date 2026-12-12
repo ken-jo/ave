@@ -117,7 +117,7 @@ export function workflowEngineExtensions(store: WorkBoardStore, templates: Pick<
     unattendedAllowed: version => qualifyUnattended(version, effects),
     lane: {
       ...unattendedLaneHooks,
-      admit: async ({ runKey, stageId, envelope, workspaceRoot }) => {
+      admit: async ({ runKey, stageId, envelope, workspaceRoot, signal }) => {
         const unavailable = { ok: false, code: "lane-unavailable" } as const;
         const [, item, runId] = /^work-board:([1-9]\d*)#([^#]+)$/.exec(runKey) ?? [];
         const itemId = Number(item);
@@ -133,7 +133,7 @@ export function workflowEngineExtensions(store: WorkBoardStore, templates: Pick<
             activate: () => activateUnattendedAdmission(runKey, stageId, { envelope, workspaceRoot }),
           };
           // A pending container start check holds the proof (tree U3); past the bound its blocked plan proves nothing.
-          await waitForShellRouteSettled();
+          await waitForShellRouteSettled(signal);
           let toolchainRoots: readonly string[] | undefined;
           const prove = () => {
             const plan = getHostShellExecutionPlan("default", "shell");

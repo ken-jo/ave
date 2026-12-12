@@ -35,6 +35,8 @@ export type ChatStreamEvent = {
   queueDelivery?: QueueDelivery;
   guidanceDropReason?: GuidanceDropReason;
   text?: string;
+  /** A tool_output that replaces the row's status note instead of joining its output. */
+  note?: boolean;
   origin?: string;
   /** Bind durable history ids so row actions do not depend on mutable transcript positions. */
   messageId?: string;
@@ -144,15 +146,17 @@ export type ToolEntryItem = {
   startedAt?: number;
   /** Keep only a bounded live output tail; completion replaces it with the final result. */
   liveOutput?: string;
+  /** A status note shown while the tool waits; cleared by an empty note and on completion. */
+  liveNote?: string;
 };
 
 export const LIVE_TOOL_OUTPUT_TAIL_CHARS = 16 * 1024;
 
 function applyToolOutput(
   entries: ChatEntry[],
-  payload: { groupId: string; toolUseId: string; text: string },
+  payload: { groupId: string; toolUseId: string; text: string; note?: true },
 ): ChatEntry[] {
-  if (payload.text.length === 0) return entries;
+  if (payload.text.length === 0 && payload.note !== true) return entries;
   const groupIdx = findLastIdx(
     entries,
     (entry): entry is Extract<ChatEntry, { kind: "tool_group" }> =>
@@ -165,6 +169,11 @@ function applyToolOutput(
   );
   if (toolIdx < 0) return entries;
   const tool = group.tools[toolIdx]!;
+  if (payload.note === true) {
+    const next = [...entries];
+    next[groupIdx] = { ...group, tools: group.tools.map((entry: ToolEntryItem, index: number) => index === toolIdx ? { ...entry, liveNote: payload.text } : entry) };
+    return next;
+  }
   const combined = (tool.liveOutput ?? "") + payload.text;
   const liveOutput = combined.length > LIVE_TOOL_OUTPUT_TAIL_CHARS
     ? combined.slice(combined.length - LIVE_TOOL_OUTPUT_TAIL_CHARS)
@@ -893,7 +902,7 @@ export function applyToolEnd(
   const group = next[groupIdx] as ToolGroupEntry;
   const tools = group.tools.map((tool: ToolEntryItem) => {
     if (tool.toolUseId !== payload.toolUseId) return tool;
-    const { startedAt: _startedAt, liveOutput: _liveOutput, ...rest } = tool;
+    const { startedAt: _startedAt, liveOutput: _liveOutput, liveNote: _liveNote, ...rest } = tool;
     return {
       ...rest,
       status: (payload.cancelled
@@ -1253,7 +1262,7 @@ export function applyTranscriptFrame(entries: ChatEntry[], ev: ChatStreamEvent):
     }
     case "tool_output": {
       if (!ev.groupId || ev.toolUseId === undefined || typeof ev.text !== "string") return entries;
-      return applyToolOutput(entries, { groupId: ev.groupId, toolUseId: ev.toolUseId, text: ev.text });
+      return applyToolOutput(entries, { groupId: ev.groupId, toolUseId: ev.toolUseId, text: ev.text, ...(ev.note === true ? { note: true as const } : {}) });
     }
     case "tool_end": {
       if (!ev.name || !ev.groupId || ev.toolUseId === undefined) return entries;

@@ -54,6 +54,21 @@ describe("live tool output", () => {
     expect(liveOutputOf(entries)).toBeUndefined();
   });
 
+  it("keeps a status note apart from the output, clears it with an empty note and on completion", () => {
+    const tool = (entries: ChatEntry[]) => {
+      const group = entries.find((entry) => entry.kind === "tool_group");
+      return group?.kind === "tool_group" ? group.tools[0] : undefined;
+    };
+    let entries = applyTranscriptFrame(started(), { ...frame("Preparing"), note: true });
+    expect(tool(entries)).toMatchObject({ liveNote: "Preparing" });
+    expect(tool(entries)?.liveOutput).toBeUndefined();
+    entries = applyTranscriptFrame(entries, { ...frame(""), note: true });
+    expect(tool(entries)?.liveNote).toBe("");
+    entries = applyTranscriptFrame(entries, { ...frame("Preparing"), note: true });
+    entries = applyToolEnd(entries, { groupId: "group-1", toolUseId: "tool-1", result: "done" });
+    expect(tool(entries)?.liveNote).toBeUndefined();
+  });
+
   it("keeps only the bounded tail", () => {
     const entries = applyTranscriptFrame(started(), frame("x".repeat(LIVE_TOOL_OUTPUT_TAIL_CHARS + 10) + "end"));
     const live = liveOutputOf(entries)!;

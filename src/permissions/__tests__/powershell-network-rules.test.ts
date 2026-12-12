@@ -370,11 +370,18 @@ describe("PowerShell encoded code and literal rule proof", () => {
     "pwsh -enc AAAA", 'pwsh -enc "!!!!"', "pwsh –e ????",
     "pwsh -enc ('L' + 'R')", "$env:X='P'; pwsh -enc $env:X", "pwsh -enc $(Get-Content p.txt)",
     "pwsh -enc @a", "& $p -enc !!!", "wsl pwsh -enc $X", "env pwsh -enc $X", "pwsh-preview -enc $X",
-    "pwsh -WorkingDirectory -c -enc AAAA", 'pwsh -enc "AAAA', "pwsh --% -e $args",
+    "pwsh -WorkingDirectory -c -enc AAAA", "pwsh --% -e $args",
   ])("does not prove a carrier even when its payload is unreadable: %s", (command) => {
     manager.setRules(([{ pattern: "PowerShell(pwsh *)", action: "allow" }] satisfies PermissionRule[]).map(withCurrentShellRuleVersion));
     expect(powershell(command, true)).toMatchObject({ decision: "ask", reasonCode: "shell-approval" });
     expect(powershell(command, false)).toMatchObject({ decision: "ask", reasonCode: "shell-approval" });
+    expect(buildShellRuleApproval("powershell", command, dir, { allow: true, deny: true }).exactRule).toBeNull();
+  });
+
+  it("takes the analysis limit for a carrier the lexer cannot read, whatever the rule", () => {
+    const command = 'pwsh -enc "AAAA';
+    manager.setRules(([{ pattern: "PowerShell(pwsh *)", action: "allow" }] satisfies PermissionRule[]).map(withCurrentShellRuleVersion));
+    for (const sandboxed of [true, false]) expect(powershell(command, sandboxed)).toMatchObject({ decision: "ask", reasonCode: "shell-analysis-limit" });
     expect(buildShellRuleApproval("powershell", command, dir, { allow: true, deny: true }).exactRule).toBeNull();
   });
 
