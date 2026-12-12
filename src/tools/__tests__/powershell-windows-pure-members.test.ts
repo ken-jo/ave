@@ -16,6 +16,7 @@ const powerShell = join(process.env.SystemRoot ?? String.raw`C:\Windows`, "Syste
 const utf8Console = "[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false); [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false);\n";
 
 // Every parse in this file doubles as the corpus for the text gate in front of the contained parse before the card.
+const GLUED_COMMENT = ["$x =<# c #> 1; Set-Content $p x", "Write-Output a'b'<#; Set-Content $p x #>", "Write-Output a\"b\"<#; Set-Content $p x #>"];
 const FROM_VARIABLE = [
   "$p | Remove-Item", "\"$p\" | Remove-Item", "$p.Name | Remove-Item", "[string]$p | Remove-Item", "$" + "{p} | Remove-Item", "$" + "{env:p} | rm",
   "$p `\n| Remove-Item", "$p |\nRemove-Item", "$(Get-Item x) | Remove-Item", "& $p", "& \"$p\" x", ". $p",
@@ -468,6 +469,7 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
     "if ($true) { Get-Content $p }", "$p = 'a.txt'\nGet-Content $p", "Get-Content a.txt 2>&1 > $out", "$env:TEMP; Get-Content ~\\a.txt",
     "1..3 | % { Get-Content $_ }", "-not $x; Remove-Item $p", "\"a\" + $b | Set-Content x.txt", "$x = \"$p\"; Get-Content $x",
     "2to3 -w $p", "2to3 $p", "1.exe $p", "Get-Item x; 2to3 -w $p", "Write-Output a<#; Set-Content $p x #>",
+    ...GLUED_COMMENT,
     ...FROM_VARIABLE,
   ])("parses %s into the gate corpus", (command) => {
     expect(parse(command).errors).toEqual([]);
@@ -477,6 +479,9 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
     "Write-Output a <# $x #> b", "0x1F; $PID", "1kb; \"pid=$PID\"",
   ])("keeps %s, whose variables are only in expression statements, out of the parse before the card", (command) => {
     expect(containedPreCardParseWanted(command, project)).toBe(false);
+  });
+  it.each(GLUED_COMMENT)("sends %s, whose <# follows no separator, to the parse before the card", (command) => {
+    expect(containedPreCardParseWanted(command, project)).toBe(true);
   });
   it.each(FROM_VARIABLE)("finds that the target or command of %s comes from a variable or a subexpression", (command) => {
     expect(findPowerShellAstPathViolationInDecision(parse(command), project, project, [], true, command)).toMatchObject({ kind: "dynamic-path", fromVariable: true });

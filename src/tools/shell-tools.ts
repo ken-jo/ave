@@ -5306,8 +5306,9 @@ function powerShellTextMayHoldExpression(command: string): boolean {
       context = "start"; pipedVariable = false; index += 1; continue;
     }
     if (char === "#" && tokenStart) { const end = command.indexOf("\n", index); index = end < 0 ? command.length : end; continue; }
-    // Inside a bare word `<#` is text, as PowerShell reads it.
-    if (char === "<" && command[index + 1] === "#" && !/[^\s;|&(){},'"]/u.test(command[index - 1] ?? " ")) {
+    // `<#` after anything but a separator may be text or a comment by rules this scan does not follow; the parser decides.
+    if (char === "<" && command[index + 1] === "#") {
+      if (!/[\s;|({]/u.test(command[index - 1] ?? " ")) return true;
       const end = command.indexOf("#>", index + 2); index = end < 0 ? command.length : end + 2; continue;
     }
     if (/\s/u.test(char)) { index += 1; continue; }
