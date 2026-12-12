@@ -347,15 +347,15 @@ describe("Protected-path write backstop", () => {
 
 describe("PowerShell 7 operators", () => {
   const FLOOR = /^deny\/|\/ask-forced$/u;
-  const CELLS = (command: string) => (["win32", "darwin"] as const).flatMap((platform) => (["strict", "auto", "allow"] as const).flatMap((mode) =>
+  const osCells = (command: string) => (["win32", "darwin"] as const).flatMap((platform) => (["strict", "auto", "allow"] as const).flatMap((mode) =>
     ([true, false, "explicit-host"] as const).map((route) => classify(command, platform, mode, route))));
-  it.each(["$x ??= 'a'", "$x??=1", "$x = $null ?? 'b'", "(Get-Item a)?.Name", "(Get-Item a)?[0]", "${a}?.b", "${a}?[0]", "$x = $true ? 'a' : 'b'"])(
+  it.each(["$x ??= 'a'", "$x??=1", "$x = $null ?? 'b'", "(Get-Item a)?.Name", "(Get-Item a)?[0]", "$" + "{a}?.b", "$" + "{a}?[0]", "$x = $true ? 'a' : 'b'"])(
     "%s takes the analysis limit on every OS", (command) => {
-      expect(new Set(CELLS(command))).toEqual(new Set([LIMIT]));
+      expect(new Set(osCells(command))).toEqual(new Set([LIMIT]));
     });
   it.each(["Write-Output a && Remove-Item .git/config", "Write-Output a || Set-Content .git/config y", "$x ??= Remove-Item .git/config",
     "$true ? (Remove-Item .git/config) : 1"])("%s reaches a floor or the limit on every OS", (command) => {
-    expect(CELLS(command).filter((outcome) => !FLOOR.test(outcome))).toEqual([]);
+    expect(osCells(command).filter((outcome) => !FLOOR.test(outcome))).toEqual([]);
   });
 });
 
@@ -457,7 +457,7 @@ const SHAPE_EXCLUSIONS: Record<string, string> = {
 // PowerShell 7 operators that Windows PowerShell 5.1 cannot tokenize, so the enumerated set lacks them.
 const POWERSHELL_7_ASSIGNMENTS = ["??="];
 
-const NATIVE_GRAMMAR_SCRIPT = String.raw`
+const NATIVE_GRAMMAR_SCRIPT = `
 $traits = [System.Management.Automation.Language.TokenTraits]
 $flags = [System.Management.Automation.Language.TokenFlags]
 $kinds = [Enum]::GetValues([System.Management.Automation.Language.TokenKind])
@@ -567,15 +567,15 @@ describe.runIf(process.platform === "win32")("PowerShell command spellings again
   it("composes wrappers two deep, splits every tokenizer assignment operator, and produces every statement and expression type", () => {
     const bare = commandSpellingCorpus(948);
     const pick = seededPick(948);
-    const sample = (count: number) => Array.from({ length: count }, () => bare[pick(bare.length)]!);
+    const sample = (count: number) => Array.from({ length: count }, () => bare[pick(bare.length)] ?? "");
     const wrappers = [...STAGE_WRAPPERS, ...COMPOSED_WRAPPERS];
     const grammar = nativeGrammar();
     const corpus: string[] = [];
     for (const wrapper of COMPOSED_WRAPPERS) for (const stage of sample(40)) corpus.push(wrapper.replace("%s", () => stage));
     const pairs = corpus.length;
     for (const outer of wrappers) for (const inner of wrappers) {
-      const [stage] = sample(1);
-      corpus.push(outer.replace("%s", () => inner.replace("%s", () => stage!)));
+      const stage = sample(1)[0] ?? "";
+      corpus.push(outer.replace("%s", () => inner.replace("%s", () => stage)));
     }
     const pairCount = corpus.length - pairs;
     const operators = [...grammar.assignment, ...POWERSHELL_7_ASSIGNMENTS];
