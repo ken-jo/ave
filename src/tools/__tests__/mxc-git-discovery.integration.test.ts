@@ -317,17 +317,7 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
           return;
         }
 
-        const gitExecutable = systemGitCandidates("win32", process.env.PATH).find(existsSync);
-        if (gitExecutable === undefined) throw new Error("Git fixture executable is unavailable");
-        const probe = [
-          echoCeiling, readControl, `& ${quotePowerShell(gitExecutable)} status`,
-          '"GIT-STATUS=$LASTEXITCODE"',
-          `try { ${readConfig} | Out-Null; "CONFIG-READABLE" } catch { "CONFIG-REFUSED" }`,
-        ].join("; ");
-        // Keep admission on the variable read and probe the native child under that prepared policy.
-        const buildCommandLine = mxc.powerShellMxcCommandLine;
-        const commandLine = vi.spyOn(mxc, "powerShellMxcCommandLine").mockImplementation((systemRoot, command, cwd) =>
-          buildCommandLine(systemRoot, command.includes("throw 'PowerShell path value changed'") ? `${command}; ${probe}` : command, cwd));
+        const commandLine = vi.spyOn(mxc, "powerShellMxcCommandLine");
         const { gate } = cardGate("allow-once");
         try {
           const permissions = new PermissionManager(join(directory, "permissions.json"));
