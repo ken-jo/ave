@@ -37,6 +37,13 @@ const checkingReader = `
   waitForGo();
 `;
 
+// Lets a checking reader's grandchild go, also when a row fails before the second write, then removes the signal.
+async function releaseHold(go: string): Promise<void> {
+  writeFileSync(`${go}.written`, "");
+  await new Promise((resolveWait) => { setTimeout(resolveWait, 100); });
+  rmSync(`${go}.written`, { force: true });
+}
+
 // Blocks the host synchronously until the reader's process object is signaled, so its checks provably run after the exit.
 function readerExit(go: string, pid: () => number | undefined): () => void {
   return () => {
@@ -177,7 +184,7 @@ describe.skipIf(process.platform !== "win32")("native policy pipe EOF", () => {
       expect(existsSync(pipe)).toBe(false);
     } finally {
       try { await transport?.release(); }
-      finally { rmSync(root, { recursive: true, force: true }); rmSync(go, { force: true }); rmSync(`${go}.written`, { force: true }); }
+      finally { rmSync(root, { recursive: true, force: true }); rmSync(go, { force: true }); await releaseHold(go); }
     }
   });
 
@@ -485,7 +492,7 @@ describe.skipIf(process.platform !== "win32")("native held policy delivery", () 
         expect(readdirSync(root)).toEqual([]);
       } finally {
         try { await transport?.release(); }
-        finally { rmSync(root, { recursive: true, force: true }); rmSync(go, { force: true }); rmSync(`${go}.written`, { force: true }); }
+        finally { rmSync(root, { recursive: true, force: true }); rmSync(go, { force: true }); await releaseHold(go); }
       }
     });
   });
