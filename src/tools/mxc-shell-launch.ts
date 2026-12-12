@@ -125,7 +125,8 @@ export interface PrepareMxcShellLaunchInput {
 /**
  * Rows that can concern a launch confined to its roots: at, above or beneath one of them. A pattern or a relative spelling
  * is kept. A row spelled through an alias of a root is left out. Only parser launches are scoped this way and they run no
- * command code: the pre-card parse has a fresh empty folder and its own HOME, the post-consent parse the project and its write roots.
+ * command code, and their roots are their working directory and HOME: a fresh empty folder before the card, the project after
+ * consent. Write roots outside the project are not in that scope.
  */
 export function rowsWithinLaunchScope(rows: readonly string[], roots: readonly string[]): string[] {
   const related = (path: string) => roots.some(root => isWindowsPathAtOrUnder(path, root) || isWindowsPathAtOrUnder(root, path));
