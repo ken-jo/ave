@@ -83,6 +83,7 @@ import { createLiveOutputStream, toolOutputProgressFromMetadata, type ToolOutput
 import {
   findResolvedShellPathViolation,
   findShellPathPolicyViolation,
+  nativeArchiveWriteTargets,
   type ShellPathPolicyViolation,
 } from "./shell-path-policy.js";
 export type { PowerShellAstSummary } from "./powershell-ast.js";
@@ -4866,6 +4867,14 @@ function isPowerShellForce(parameter: PowerShellParameter): boolean {
   return isPowerShellParameterPrefix(parameter, "force", 2) && isPowerShellSwitchEnabled(parameter);
 }
 
+/** The word pwsh hands a native program for one static command element; a runtime value has none. */
+function nativeArgumentWord(argument: PowerShellArgument): string | undefined {
+  if (argument.kind === "literal") return argument.value;
+  if (argument.kind !== "parameter") return undefined;
+  if (argument.argument === undefined) return argument.text;
+  return argument.argument.kind === "literal" ? `-${argument.name}:${argument.argument.value}` : undefined;
+}
+
 export function findPowerShellAstPathViolation(...args: Parameters<typeof findPowerShellAstPathViolationInDecision>): ShellPathPolicyViolation | null {
   return withLocalityDecision(() => findPowerShellAstPathViolationInDecision(...args));
 }
@@ -4987,6 +4996,12 @@ export function findPowerShellAstPathViolationInDecision(
     const linkTarget = name === "new-item" && (newItemMayLink(command.arguments) || (piped && newItemTypeParameter(command.arguments) < 0));
     if (linkTarget && !hasNamedNewItemValue(command.arguments)) {
       return { kind: "dynamic-path", reason: "PowerShell New-Item link target is unresolved", candidate: command.text };
+    }
+    // The native archive grammar owns the archive programs' output options; pwsh passes each element as one argument.
+    const archive = nativeArchiveWriteTargets([command.name ?? "", ...command.arguments.slice(1).map(nativeArgumentWord)]);
+    if (archive?.unresolved) return { kind: "dynamic-path", reason: `PowerShell ${archive.unresolved}`, candidate: command.text };
+    for (const target of archive?.targets ?? []) {
+      const violation = inspect({ kind: "literal", text: target, value: target }, "write"); if (violation) return violation;
     }
     let positional = 0;
     for (let index = 1; index < command.arguments.length; index += 1) {

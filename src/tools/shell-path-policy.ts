@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { readShellOptionValue as readOptionValue } from "../shared/shell-option-value.js";
 import { classifySedArgumentSlots } from "../shared/shell-sed-arguments.js";
 import { literalShellBodies, type LiteralBodyBudget } from "../shared/shell-literal-bodies.js";
@@ -25,6 +26,8 @@ import { CURL_OPTION_TABLE, WGET_OPTION_TABLE, WGETRC_COMMAND_TABLE, type ShellO
 import { shellFloorParserBudgetExceeded } from "../permissions/rules/shell-floor-policy.js";
 import { MAX_SHELL_ANALYSIS_TOKENS } from "../shared/shell-analysis-limits.js";
 import { POWERSHELL_COMMAND_POLICIES } from "../permissions/rules/powershell-command-policy.js";
+import { wrapperCommand, wrapperOptions } from "../permissions/rules/shell-prefix-policy.js";
+import { shellQuote } from "../lib/shell-resolver.js";
 
 type ShellPathPolicyViolationKind =
   | "dynamic-path"
@@ -1017,6 +1020,16 @@ function classifyFindstrOperandSlots(argv: readonly string[], verbIndex: number)
 }
 
 function classifyOperandSlots(argv: readonly string[]): OperandSlotClassification {
+  const slots = classifyCommandOperandSlots(argv);
+  const multiCall = argv[0] !== undefined && MULTI_CALL_BINARIES.has(commandName(argv[0]));
+  const archiveArgv = multiCall ? argv.slice(1) : argv;
+  const program = archiveArgv[0] === undefined ? undefined : archiveProgram(archiveArgv[0]);
+  return program !== undefined && archiveMembersChooseTargets(program, archiveArgv, multiCall)
+    ? { ...slots, unknownWriteTarget: slots.unknownWriteTarget ?? "The archive's members choose their own write targets." }
+    : slots;
+}
+
+function classifyCommandOperandSlots(argv: readonly string[]): OperandSlotClassification {
   const skip = new Set<number>();
   const extraCandidates: ShellPathCandidate[] = [];
   const nestedCommands: { value: string; index: number }[] = [];
@@ -1026,7 +1039,7 @@ function classifyOperandSlots(argv: readonly string[]): OperandSlotClassificatio
   const verbIndex = 0;
   const head = argv[verbIndex];
   if (head === undefined) return empty;
-  const verb = transferCommandVerb(head) ?? stripCommandPath(head).toLowerCase();
+  const verb = archiveProgram(head) ?? transferCommandVerb(head) ?? stripCommandPath(head).toLowerCase();
   const tarCreation = verb === "tar" && tarCreatesArchive(argv);
   const filePolicy = nativeOperandPolicy(head, verb);
   if (filePolicy?.native !== undefined && filePolicy.destination?.position !== undefined) {
@@ -1498,8 +1511,146 @@ const DIRECT_PATH_MUTATORS = new Set(["tee", "mv", "touch", "mkdir", "mkfifo", "
 const SHELL_DATA_ONLY_COMMANDS = new Set(["echo", "printf", "tr", "true", "false", ":", "pwd"]);
 const NON_OUTPUT_COMMANDS = new Set(["ls", "cat", "head", "tail", "grep", "egrep", "fgrep", "rg", "ag", "ack", "find", "ssh", "git", "test", "["]);
 
+// The archive programs whose output targets this grammar owns, by every name they install under.
+type ArchiveProgram = "tar" | "unzip" | "7z" | "cpio" | "pax";
+
+// libarchive installs bsdtar, bsdcpio and bsdunzip (macOS ships /usr/bin/bsdtar, and its cpio is bsdcpio); GNU tar
+// installs as gtar or gnutar beside another tar; Schily star shares tar's -x, -f and -C; p7zip installs 7z, 7za and
+// 7zr, and 7-Zip's own Linux and macOS build installs 7zz; pax is POSIX (/bin/pax on macOS).
+const ARCHIVE_PROGRAMS: ReadonlyMap<string, ArchiveProgram> = new Map([
+  ["tar", "tar"], ["bsdtar", "tar"], ["gtar", "tar"], ["gnutar", "tar"], ["star", "tar"],
+  ["unzip", "unzip"], ["bsdunzip", "unzip"],
+  ["7z", "7z"], ["7za", "7z"], ["7zr", "7z"], ["7zz", "7z"],
+  ["cpio", "cpio"], ["bsdcpio", "cpio"],
+  ["pax", "pax"],
+]);
+
+function commandName(head: string): string {
+  return stripCommandPath(head).replace(/\.exe$/iu, "").toLowerCase();
+}
+
+/** The archive program a command head runs, whatever its directory, `.exe` suffix or letter case. */
+export function archiveProgram(head: string): ArchiveProgram | undefined {
+  return ARCHIVE_PROGRAMS.get(commandName(head));
+}
+
+// Multi-call binaries run their first operand as the applet of that name.
+const MULTI_CALL_BINARIES: ReadonlySet<string> = new Set(["busybox", "toybox"]);
+
+// sudo(8), doas(1), su(1), pkexec(1), runuser(1) and systemd's run0(1) run an argv operand, or su's -c text, as another
+// account. The command view keeps them visible (the bash validator refuses sudo on the projected head, and the reviewer
+// and exact-action grants judge the whole command), so path evidence follows the operand separately, as the bare
+// command would get it.
+const PRIVILEGE_ESCALATION_COMMANDS: ReadonlySet<string> = new Set(["sudo", "doas", "su", "pkexec", "runuser", "run0"]);
+// A directory below the start, named afresh for each check, used only to tell which write targets depend on the start. A
+// fixed name could be planted as a link back to the start (a cloned repository can ship one), which would hide the move.
+function escalationProbeName(): string {
+  return `ave-unresolved-start-${randomUUID()}`;
+}
+
+// The directory a wrapped command starts in is proven only for these spellings; every other wrapper, option set or
+// unknown option leaves it unresolved (sudo(8) -i/--login and -D, su(1)/runuser(1) -/-l/--login, polkit pkexec.c
+// chdir to the target's home unless --keep-cwd, systemd run.c parse_argv_sudo_mode ~ for -u/--area/-i/--login).
+function escalationDirectory(program: string, options: readonly { name: string; value?: string | undefined }[]): { directory?: string } | undefined {
+  const has = (...names: string[]) => options.some((option) => names.includes(option.name));
+  const chdir = (option: { value?: string | undefined } | undefined) =>
+    option === undefined ? {} : option.value === undefined || option.value === "" || option.value.startsWith("~") ? undefined : { directory: option.value };
+  switch (program) {
+    case "doas": return {};
+    case "su": case "runuser": return has("-", "-l", "--login") ? undefined : {};
+    case "pkexec": return has("--keep-cwd") ? {} : undefined;
+    case "sudo": return has("-i", "--login") ? undefined : chdir(options.findLast((option) => ["-D", "--chdir"].includes(option.name)));
+    case "run0": {
+      if (has("--machine")) return undefined;
+      const last = options.findLast((option) => ["-D", "--chdir", "-i", "--login"].includes(option.name));
+      if (last !== undefined) return ["-i", "--login"].includes(last.name) ? undefined : chdir(last);
+      return has("-u", "--user", "--area") ? undefined : {};
+    }
+    default: return undefined;
+  }
+}
+
+/**
+ * The shell texts an escalation wrapper may run, with the directory they start in when the wrapper grammar proves it.
+ * A wrapper the grammar cannot prove yields every word that could start its command, so a missing option fails closed.
+ */
+function escalatedOperands(argv: readonly (string | undefined)[], words: readonly ShellWord[]): { texts: string[]; directory?: string; unresolvedDirectory: boolean } {
+  const render = (from: number) => argv.slice(from).map((value, index) => value === undefined ? words[from + index]?.source.raw ?? "" : shellQuote(value)).join(" ");
+  const inner = wrapperCommand(argv);
+  const options = inner.ordinaryAsk === undefined && inner.candidateRange === undefined
+    ? wrapperOptions(argv, inner.code === undefined ? inner.index : argv.length) : undefined;
+  if (options === undefined) {
+    const texts: string[] = [];
+    for (let index = 1; index < argv.length; index++) {
+      const word = argv[index];
+      if (word?.startsWith("-") === true) continue;
+      texts.push(render(index));
+      // A word with shell syntax may be a -c or -s payload.
+      if (word !== undefined && /[\s;&|<>]/u.test(word)) texts.push(word);
+    }
+    return { texts, unresolvedDirectory: true };
+  }
+  const place = escalationDirectory(commandName(argv[0] ?? ""), options);
+  const where = place === undefined ? { unresolvedDirectory: true } : { ...place, unresolvedDirectory: false };
+  if (inner.code !== undefined) {
+    const text = argv[inner.code.range.from];
+    return { texts: text === undefined ? [] : [text], ...where };
+  }
+  if (inner.index >= argv.length) return { texts: [], ...where };
+  // sudo -s/-i and run0 --via-shell/-i/--login hand a single operand to a shell.
+  const viaShell = options.some((option) => ["-s", "-i", "--shell", "--login", "--via-shell"].includes(option.name));
+  const only = argv[inner.index];
+  return { texts: [viaShell && inner.index === argv.length - 1 && only !== undefined ? only : render(inner.index)], ...where };
+}
+
+/** A long option spelled as any prefix, of at least `minimum` characters, of one of the given names. */
+function abbreviatesLongOption(option: string, names: readonly string[], minimum = 4): boolean {
+  const [name = ""] = option.split("=", 1);
+  return name.startsWith("--") && name.length >= minimum && names.some((candidate) => candidate.startsWith(name));
+}
+
+// Long options GNU tar and bsdtar accept by any unambiguous prefix that keep or rewrite member paths on extraction.
+const TAR_MEMBER_PATH_OPTIONS = ["--absolute-names", "--absolute-paths", "--transform", "--xform"];
+
+/**
+ * Whether an extraction lets the archive's own member names choose where files land: tar `-P`/`--absolute-names`
+ * (bsdtar `--absolute-paths`), `--transform`/`--xform` and bsdtar `-s`; unzip `-:`; 7-Zip `-spf`/`-spf2`.
+ */
+function archiveMembersChooseTargets(program: ArchiveProgram, argv: readonly string[], multiCall: boolean): boolean {
+  const separator = argv.indexOf("--");
+  const options = argv.slice(1, separator < 0 ? undefined : separator);
+  if (program === "tar") {
+    // star keeps leading slashes with -/, keeps /../ names with -.., and -copy writes into its last operand.
+    if (options.some((option) => /^--?(?:\/|\.\.|copy)$/u.test(option))) return true;
+    if (parseTarListing(argv) || tarCreatesArchive(argv)) return false;
+    return options.some((option, index) => {
+      if (option.startsWith("--")) return abbreviatesLongOption(option, TAR_MEMBER_PATH_OPTIONS);
+      // A short cluster, or the dashless first word, ends where a path-valued option takes the rest of the word.
+      const cluster = option.startsWith("-") ? option.slice(1) : index === 0 && /^[A-Za-z]+$/u.test(option) ? option : "";
+      return /^[^fCTX]*[Ps]/u.test(cluster);
+    });
+  }
+  if (program === "unzip") return options.some((option) => /^-[^d]*:/u.test(option));
+  // pax -r (read, or -rw copy) creates every member under the name it carries, absolute or with `..`.
+  if (program === "pax") return options.some((option) => /^-[^-bfopsxBGTU]*r/u.test(option));
+  if (program === "cpio") {
+    const copyIn = options.some((option) => /^-[^-CDEFHIMORW]*i/u.test(option) || abbreviatesLongOption(option, ["--extract"]));
+    const copyPass = options.some((option) => /^-[^-CDEFHIMORW]*p/u.test(option) || abbreviatesLongOption(option, ["--pass-through"]));
+    if (!copyIn && !copyPass) return false;
+    // GNU cpio's --absolute-filenames undoes --no-absolute-filenames when it comes later; any spelling of it asks.
+    if (options.some((option) => abbreviatesLongOption(option, ["--insecure", "--absolute-filenames"]))) return true;
+    // bsdcpio refuses absolute and `..` names unless --insecure. GNU cpio keeps both in copy-in unless
+    // --no-absolute-filenames, and the flag covers copy-in only; busybox cpio has no such option.
+    if (!multiCall && commandName(argv[0] ?? "") === "bsdcpio") return false;
+    return multiCall || copyPass || !options.some((option) => abbreviatesLongOption(option, ["--no-absolute-filenames"], 6));
+  }
+  const command = options.find((option) => !option.startsWith("-"))?.toLowerCase();
+  return (command === undefined || command === "x" || command === "e") && options.some((option) => /^-spf/iu.test(option));
+}
+
 function tarCreatesArchive(argv: readonly string[]): boolean {
-  return argv.some(arg => ["--create", "--append", "--update", "--concatenate"].includes(arg) || /^-[^-]*[cruA]/u.test(arg));
+  // In a short cluster a path-valued option takes the rest of the word: the `r` of `-xfa.tar` is file name, not -r.
+  return argv.some(arg => ["--create", "--append", "--update", "--concatenate"].includes(arg) || /^-[^-fCTX]*[cruA]/u.test(arg));
 }
 
 function isUnknownWriteTarget(verb: string, index: number, argv: readonly (string | undefined)[], knownArgv: readonly string[], slots: OperandSlotClassification, word?: ShellWord): boolean {
@@ -1526,7 +1677,8 @@ function isUnknownWriteTarget(verb: string, index: number, argv: readonly (strin
   if (["cp", "mv", "install", "ln"].includes(verb) && (previous === "-t" || previous === "--target-directory"
     || raw.startsWith("--target-directory=") || /^-t[^-]/u.test(raw) || raw === "-t" && argv[index] === undefined)) return true;
   if (verb === "dd") return raw.startsWith("of=");
-  if (verb === "tar") {
+  const archive = archiveProgram(verb);
+  if (archive === "tar") {
     if (parseTarListing(knownArgv)) return false;
     const creates = tarCreatesArchive(knownArgv);
     if (previous === "-C" || previous === "--directory" || raw.startsWith("--directory=")) return true;
@@ -1535,7 +1687,7 @@ function isUnknownWriteTarget(verb: string, index: number, argv: readonly (strin
     const separator = argv.indexOf("--");
     return separator < 0 || index < separator;
   }
-  if (["unzip", "7z", "7za", "7zz"].includes(verb)) {
+  if (archive === "unzip" || archive === "7z" || archive === "cpio" || archive === "pax") {
     const separator = argv.indexOf("--");
     return previous === "-d" || raw.startsWith("-o") || separator < 0 || index < separator;
   }
@@ -1588,6 +1740,32 @@ export function inspectUnknownNativeWriteLocation(argv: readonly (string | undef
     }
   }
   return undefined;
+}
+
+/**
+ * The output targets of an archive program, read by the native archive grammar this module owns, or undefined for any
+ * other command. Each glued option value is expanded the way {@link operandPaths} reads an unknown short option.
+ * `unresolved` names a target operand only known at run time; member-chosen targets stay with the permission evidence.
+ */
+export function nativeArchiveWriteTargets(argv: readonly (string | undefined)[]): { targets: readonly string[]; unresolved?: string } | undefined {
+  const head = argv[0];
+  const program = head === undefined ? undefined : archiveProgram(head);
+  if (head === undefined || program === undefined) return undefined;
+  const knownArgv = argv.map((value) => value ?? "");
+  const slots = classifyOperandSlots(knownArgv);
+  const targets: string[] = [];
+  let unresolved: string | undefined;
+  for (let index = 1; index < argv.length; index++) {
+    const value = argv[index];
+    if (!isUnknownWriteTarget(program, index, argv, knownArgv, slots)) continue;
+    if (value === undefined) {
+      unresolved ??= "The native command's write target is unresolved and may be protected.";
+      continue;
+    }
+    const candidates = slots.extraCandidates.filter((candidate) => candidate.index === index).map((candidate) => candidate.value);
+    targets.push(...(candidates.length > 0 ? candidates : operandPaths(value, true, program)));
+  }
+  return { targets, ...(unresolved ? { unresolved } : {}) };
 }
 
 function gitActionOperand(args: readonly (string | undefined)[], valueOptions: readonly string[] = []): string | undefined {
@@ -1867,8 +2045,15 @@ function findShellPathPolicyViolationInDecision(
         if (sensitive) throw new PathPolicyError({ kind: "sensitive-path", reason: `Sensitive path: command operand ${label} matches ${sensitive}`, candidate: label, path: candidate });
       }
     }
-    // Drive-relative targets depend on a per-drive cwd that was not captured.
-    if (process.platform === "win32" && /^[A-Za-z]:(?![\\/])/.test(path)) decline("drive-relative command operand is unresolved");
+    // Drive-relative targets depend on a per-drive cwd that was not captured, so a write there is unresolved.
+    if (process.platform === "win32" && /^[A-Za-z]:(?![\\/])/.test(path)) {
+      if (effect === "write") onUnknownWrite?.("The drive-relative write target depends on that drive's unresolved working directory.");
+      if (evidence) {
+        unresolvedEvidence ??= { kind: "dynamic-path", reason: "Shell path policy: drive-relative command operand is unresolved", candidate: label };
+        return;
+      }
+      decline("drive-relative command operand is unresolved");
+    }
     if (!isAbsolute(path) && cwd === null) {
       if (effect === "write") onUnknownWrite?.("The write target's working directory is unresolved.");
       if (evidence) {
@@ -2010,6 +2195,42 @@ function findShellPathPolicyViolationInDecision(
         targetProof.simpleDataCommand &&= ["echo", "printf"].includes(head) && event.original.assignments.length === 0
           && event.original.words.every((word) => staticShellWord(word) !== undefined)
           && event.effective.wrappers.length === 0 && !event.fromPipe && event.activeFunctions.length === 0 && event.definedFunctions.length === 0;
+      }
+      if (evidence && PRIVILEGE_ESCALATION_COMMANDS.has(commandName(verb))) {
+        // Path evidence only: the wrapper stays visible to the reviewer, grants and the bash validator. The operand
+        // starts in the directory the grammar proves; otherwise a write whose target depends on it is unresolved.
+        const operand = escalatedOperands(argv, words);
+        const base = projectedCwd ?? cwd;
+        // The named directory resolves as `env -C` and `cd` do; one that cannot be resolved leaves the start unknown.
+        const resolveDirectory = facts.guestPosixPaths ? resolveGuestShellPath : (path: string, from: string) => resolveShellFilesystemPath(path, from, { dialect: "bash" });
+        let directory = base;
+        let unresolvedDirectory = operand.unresolvedDirectory;
+        if (operand.directory !== undefined) {
+          try { directory = resolveDirectory(operand.directory, base); } catch { unresolvedDirectory = true; }
+        }
+        const budget = { tokens: literalBudget.tokens, depth: literalBudget.depth + 1 };
+        for (const text of operand.texts) {
+          const nested = inspectPosixShellPermissionPaths(text, directory, facts, undefined, budget, inspectPowerShellBody, undefined, observeDirectory);
+          if (nested.unproven?.kind === "analysis-limit") throw new ShellExecutionError("Shell analysis total token limit exceeded");
+          if (unresolvedDirectory) {
+            // The same text from a directory below the start, in the host's own path syntax: a write that moves with it
+            // is relative to the unknown start.
+            const probe = (facts.guestPosixPaths ? posix.join : join)(directory, escalationProbeName());
+            // A probe that exists cannot stand for an unknown directory; the start stays unknown.
+            if (!facts.guestPosixPaths && localFs.lstat(admitLocalRoute(probe).verdict) !== undefined) {
+              onUnknownWrite?.("The wrapped command's working directory is not proven, so its relative write targets are unresolved.");
+            }
+            const elsewhere = inspectPosixShellPermissionPaths(text, probe, facts, undefined, budget, inspectPowerShellBody);
+            const writes = new Set(nested.paths.filter((path) => path.effect === "write").map((path) => path.canonical));
+            if (elsewhere.paths.some((path) => path.effect === "write" && !writes.has(path.canonical))
+              || (elsewhere.unknownProtectedWrite !== undefined && nested.unknownProtectedWrite === undefined)) {
+              onUnknownWrite?.("The wrapped command's working directory is not proven, so its relative write targets are unresolved.");
+            }
+          }
+          evidence.push(...nested.paths);
+          if (nested.unknownProtectedWrite) onUnknownWrite?.(nested.unknownProtectedWrite);
+          if (nested.unproven) unresolvedEvidence ??= nested.unproven;
+        }
       }
       let implicitGitCommand: string | undefined;
       if (evidence && verb.toLowerCase().replace(/\.exe$/u, "") === "git") {
@@ -2189,6 +2410,10 @@ function operandPaths(value: string, option: boolean, verb: string): string[] {
     return [];
   }
   if (value === "-" && ["cat", "sed", "awk", "head", "tail", "sort", "diff", "tee"].includes(verb)) return [];
+  // star spells its output directory C=dir.
+  if (/^C=/u.test(value) && archiveProgram(verb) === "tar") return [value.slice(2)];
+  // 7-Zip's -o{dir} and unzip's -d{exdir} own the rest of their word; other glued options keep every possible suffix.
+  if (option && (archiveProgram(verb) === "7z" && /^-o./iu.test(value) || archiveProgram(verb) === "unzip" && /^-d./u.test(value))) return [value.slice(2)];
   let paths = [value];
   if (option && value.startsWith("-") && value.length > 1) {
     const equals = value.indexOf("=");

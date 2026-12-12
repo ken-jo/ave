@@ -26,8 +26,18 @@ interface WrapperGrammar {
 const WRAPPER_GRAMMAR: Readonly<Record<string, WrapperGrammar>> = {
   exec: { flags: ["-c", "-l"], values: ["-a"] },
   xargs: { flags: ["-0", "-r", "-t", "-x", "-p", "--null", "--no-run-if-empty", "--verbose", "--exit", "--interactive"], values: ["-I", "-L", "-n", "-P", "-s", "-d", "-E", "-a", "--arg-file", "--delimiter", "--max-args", "--max-procs", "--replace"], runtimeArgv: true },
-  sudo: { flags: ["-A", "-b", "-B", "-E", "-H", "-i", "-k", "-K", "-n", "-P", "-S", "-s", "-v", "-e", "-l", "--askpass", "--background", "--bell", "--preserve-env", "--set-home", "--login", "--reset-timestamp", "--remove-timestamp", "--non-interactive", "--preserve-groups", "--stdin", "--shell", "--validate", "--edit", "--list"], values: ["-u", "-g", "-C", "-h", "-p", "-r", "-t", "-U", "-D", "--user", "--group"], assignments: true },
+  sudo: { flags: ["-A", "-b", "-B", "-E", "-H", "-i", "-k", "-K", "-n", "-P", "-S", "-s", "-v", "-e", "-l", "--askpass", "--background", "--bell", "--preserve-env", "--set-home", "--login", "--reset-timestamp", "--remove-timestamp", "--non-interactive", "--preserve-groups", "--stdin", "--shell", "--validate", "--edit", "--list"], values: ["-u", "-g", "-C", "-h", "-p", "-r", "-t", "-U", "-D", "--user", "--group", "--chdir"], assignments: true },
   doas: { flags: ["-L", "-n", "-s"], values: ["-u", "-C"] },
+  // https://github.com/polkit-org/polkit/blob/main/src/programs/pkexec.c (argument loop): --user/-u value, then argv.
+  pkexec: { flags: ["--disable-internal-agent", "--keep-cwd"], values: ["--user", "-u"], noCommand: ["--version", "--help"] },
+  // https://github.com/systemd/systemd/blob/main/src/run/run.c (parse_argv_sudo_mode): options then argv; no argv starts a shell.
+  run0: {
+    flags: ["--slice-inherit", "-k", "--reset-timestamp", "-K", "--remove-timestamp", "--via-shell", "-i", "--login", "--pty", "--pty-late", "--pipe",
+      "--empower", "--same-root-dir", "-n", "--non-interactive", "--no-ask-password", "--no-pager"],
+    values: ["--unit", "--property", "--description", "--slice", "-u", "--user", "-g", "--group", "--nice", "-D", "--chdir", "--setenv",
+      "--background", "--shell-prompt-prefix", "--lightweight", "--area", "--machine"],
+    noCommand: ["-h", "--help", "-V", "--version", "-v", "--validate", "--introspect-cli"],
+  },
   env: { flags: ["-i", "-0", "-v", "--ignore-environment", "--null", "--debug"], values: ["-u", "-C", "--unset", "--chdir"], assignments: true },
   timeout: { flags: ["-v", "--verbose", "--foreground", "--preserve-status"], values: ["-s", "-k", "--signal", "--kill-after"], operand: /^\d+(?:\.\d+)?[smhd]?$/ },
   // https://www.gnu.org/software/coreutils/manual/html_node/nice-invocation.html: -N adjustment.
@@ -62,6 +72,42 @@ const WRAPPER_GRAMMAR: Readonly<Record<string, WrapperGrammar>> = {
   // https://github.com/microsoft/WSL/blob/master/localization/strings/en-US/Resources.resw (MessageWslUsage).
   wsl: { flags: ["--system"], values: ["-d", "-u", "--distribution", "--distribution-id", "--user", "--cd", "--shell-type"], boundary: ["-e", "--exec"], noCommand: ["-l", "--list", "--status", "--shutdown"], shell: true },
 };
+
+/**
+ * The options the outermost wrapper's grammar consumes in `argv[1..end)`, each with its value when it takes one, or
+ * undefined when that wrapper has no declared grammar. A value is undefined when its word is not a static literal.
+ */
+export function wrapperOptions(argv: readonly (string | undefined)[], end: number): { name: string; value?: string | undefined }[] | undefined {
+  const head = argv[0];
+  const program = head === undefined ? undefined : (head.split(/[\\/]/).pop() ?? head).toLowerCase().replace(/\.exe$/i, "");
+  const grammar = program !== undefined && Object.hasOwn(WRAPPER_GRAMMAR, program) ? WRAPPER_GRAMMAR[program] : undefined;
+  if (grammar === undefined) return undefined;
+  const takesValue = (name: string) => grammar.values?.includes(name) === true || grammar.code?.includes(name) === true;
+  const options: { name: string; value?: string | undefined }[] = [];
+  for (let index = 1; index < end; index += 1) {
+    const token = argv[index];
+    if (token === undefined || token === "--") return token === "--" ? options : undefined;
+    if (token === "-") { options.push({ name: token }); continue; }
+    if (!token.startsWith("-")) continue;
+    if (token.startsWith("--")) {
+      const equals = token.indexOf("=");
+      const name = equals < 0 ? token : token.slice(0, equals);
+      if (!takesValue(name)) options.push({ name });
+      else if (equals >= 0) options.push({ name, value: token.slice(equals + 1) });
+      else { options.push({ name, value: argv[index + 1] }); index += 1; }
+      continue;
+    }
+    for (let at = 1; at < token.length; at += 1) {
+      const name = `-${token[at]}`;
+      if (!takesValue(name)) { options.push({ name }); continue; }
+      const attached = token.slice(at + 1);
+      if (attached !== "") options.push({ name, value: attached });
+      else { options.push({ name, value: argv[index + 1] }); index += 1; }
+      break;
+    }
+  }
+  return options;
+}
 
 // The inner argv boundary or a wrapper's explicit shell-command payload. Uncertain positions retain floor-only candidates, never an allow-rule boundary. Setup values retain proven arity. By default, at most sixteen wrappers are followed.
 export function wrapperCommand(argv: readonly (string | undefined)[], maxDepth = 16, start = 0): { index: number; code?: { range: { from: number; to: number } }; ordinaryAsk?: string; candidateRange?: { from: number; to: number }; nestedDialect?: true; runtimeArgv?: true } {
