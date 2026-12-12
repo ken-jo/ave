@@ -82,6 +82,18 @@ describe("RolesTab home instructions", () => {
     expect(screen.getByTestId("roles-tab:agents-editor")).toHaveValue(text);
   });
 
+  it("shows the size refusal and keeps the editor draft", async () => {
+    const { api } = makeMockAveApi();
+    api.memoryUpdateAgentsMd.mockResolvedValueOnce({ ok: false, error: "agents-doc-too-large" });
+    renderRolesTab(api);
+    const editor = await screen.findByTestId("roles-tab:agents-editor");
+    await waitFor(() => expect(editor).toHaveValue("# Agents"));
+    fireEvent.change(editor, { target: { value: "# My draft" } });
+    fireEvent.click(screen.getByRole("button", { name: t("rolesTab.saveAgentsButton") }));
+    expect(await screen.findByText("AGENTS.md는 16 MiB 이하여야 합니다.")).toBeVisible();
+    expect(editor).toHaveValue("# My draft");
+  });
+
   it("keeps a stale draft while reloading the new file and lets the user recover it", async () => {
     const { api } = makeMockAveApi();
     api.memoryUpdateAgentsMd.mockResolvedValueOnce({ ok: false, error: "agents-doc-changed" });

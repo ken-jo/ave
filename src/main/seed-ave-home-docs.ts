@@ -12,7 +12,7 @@ import type { AgentsMdRefreshStatus } from "../shared/agents-md-contract.js";
 import { formatManagedAgentsBlock, inspectAgentsMarkers } from "../shared/managed-agents-markers.js";
 import { isMissingPathError } from "../lib/atomic-file.js";
 import { getConfiguredHostResources } from "./host-resources.js";
-import { batchAveHomeInputWritesSync, writeAveHomeInputFileSync } from "../shared/ave-home-trust.js";
+import { AveHomeInputSizeLimitError, batchAveHomeInputWritesSync, writeAveHomeInputFileSync } from "../shared/ave-home-trust.js";
 import { bindAveHomeFilesSync } from "../shared/ave-home-authority.js";
 
 export interface AveHomeDocUpgradeMarker {
@@ -70,8 +70,8 @@ async function refreshAgentsMd(home: string): Promise<AgentsMdRefreshStatus | nu
     const next = text.slice(0, start) + replacement + text.slice(end);
     const result = await writeAgentsMdSnapshot(target, snapshot, next);
     return result === "written" ? null : result;
-  } catch {
-    return "blocked";
+  } catch (error) {
+    return error instanceof AveHomeInputSizeLimitError ? "too-large" : "blocked";
   }
 }
 

@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useTempDirs as registerTempDirs } from "../../__tests__/test-helpers.js";
 import { committedDirectorySyncError } from "../../lib/atomic-file.js";
+import { AVE_HOME_INPUT_MAX_BYTES } from "../../shared/ave-home-trust.js";
 import * as appVersion from "../../shared/app-version.js";
 import * as authority from "../../shared/ave-home-authority.js";
 import { configureHostResources } from "../host-resources.js";
@@ -94,6 +95,15 @@ describe("managed home instructions", () => {
     writeFileSync(path, user);
     await seedAveHomeDocs();
     expect(readFileSync(path, "utf8")).toBe(`${block()}\n${user}`);
+  });
+
+  it("refuses a refresh whose proposed bytes exceed the trust read limit", async () => {
+    const user = "한".repeat(Math.floor(AVE_HOME_INPUT_MAX_BYTES / 3));
+    writeFileSync(path, user);
+    const before = statSync(path, { bigint: true });
+    expect(await seedAveHomeDocs()).toMatchObject({ agentsRefreshStatus: "too-large" });
+    expect(statSync(path, { bigint: true }).mtimeNs).toBe(before.mtimeNs);
+    expect(readFileSync(path, "utf8") === user).toBe(true);
   });
 
   it("refuses a read-only target without changing it", async () => {

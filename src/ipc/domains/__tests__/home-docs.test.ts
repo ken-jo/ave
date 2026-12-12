@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { CHANNELS } from "../../../contract/app-contract.js";
 import { useTempPaths as registerTempPaths } from "../../../__tests__/test-helpers.js";
+import { AVE_HOME_INPUT_MAX_BYTES } from "../../../shared/ave-home-trust.js";
 import { MemoryManager } from "../../../memory/memory-manager.js";
 import { invokeAppIpcHandler } from "./test-helpers.js";
 import { registerHomeDocsHandlers } from "../home-docs.js";
@@ -53,6 +54,17 @@ it("rescans skill and role-prompt offers with paths and display labels", async (
       },
     ],
   });
+});
+
+it("refuses editor text whose UTF-8 bytes exceed the home document limit", async () => {
+  writeFileSync(path, "# Original");
+  const memory = new MemoryManager({ aveDir: dirname(path) });
+  const read = memory.getAgentsMdEditorDocument();
+  if (!read.ok) throw new Error("Could not read the editor fixture");
+  const draft = "한".repeat(Math.floor(AVE_HOME_INPUT_MAX_BYTES / 3) + 1);
+  expect(await memory.updateAgentsMdIfUnchanged(read.document.baseline, draft))
+    .toEqual({ ok: false, error: "agents-doc-too-large" });
+  expect(readFileSync(path, "utf8")).toBe("# Original");
 });
 
 it("refuses a stale editor baseline and keeps the newer file", async () => {

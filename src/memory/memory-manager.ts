@@ -4,7 +4,7 @@ import { join, resolve, basename } from "node:path";
 import { isValidSessionId } from "../shared/session-id.js";
 import { isMissingPathError } from "../lib/atomic-file.js";
 import { bindAveHomeFilesSync, openReadOnlyFileSync, replaceAveHomeAuthorityFileIf, withAveHomeAuthorityLock } from "../shared/ave-home-authority.js";
-import { readAveHomeInputSync, writeAveHomeInputFileSync } from "../shared/ave-home-trust.js";
+import { AveHomeInputSizeLimitError, readAveHomeInputSync, writeAveHomeInputFileSync } from "../shared/ave-home-trust.js";
 import { createLogger } from "../lib/logger.js";
 import {
   WindowsAveHomeDaclRefusedError,
@@ -42,8 +42,8 @@ const log = createLogger("memory");
 
 /** A home document (AGENTS.md, user-preferences.md, memories/MEMORY.md) is read as one verified buffer: one
  * pending review in the home content trust manifest is not injected and reads as absent. Other paths read as before. */
-function readHomeDocIfPresent(path: string): string | null {
-  const input = readAveHomeInputSync(path);
+function readHomeDocIfPresent(path: string, requireRegularFile = false): string | null {
+  const input = readAveHomeInputSync(path, { requireRegularFile });
   return input.status === "trusted" ? input.bytes.toString("utf-8") : null;
 }
 
@@ -1192,8 +1192,8 @@ export class MemoryManager implements PromptMemorySource {
     try {
       const snapshot = readAgentsMdSnapshot(join(this.aveDir, AGENTS_DOC_NAME));
       if (snapshot !== null) return { ok: true, document: agentsMdEditorDocument(snapshot) };
-    } catch {
-      // Roles renders the stable error without including filesystem details.
+    } catch (error) {
+      if (error instanceof AveHomeInputSizeLimitError) return { ok: false, error: "agents-doc-too-large" };
     }
     return { ok: false, error: "agents-doc-blocked" };
   }
@@ -1203,8 +1203,8 @@ export class MemoryManager implements PromptMemorySource {
     let snapshot: ReturnType<typeof readAgentsMdSnapshot>;
     try {
       snapshot = readAgentsMdSnapshot(target);
-    } catch {
-      return { ok: false, error: "agents-doc-blocked" };
+    } catch (error) {
+      return { ok: false, error: error instanceof AveHomeInputSizeLimitError ? "agents-doc-too-large" : "agents-doc-blocked" };
     }
     if (snapshot === null || agentsMdEditorDocument(snapshot).baseline !== baseline) return { ok: false, error: "agents-doc-changed" };
 
@@ -1217,6 +1217,7 @@ export class MemoryManager implements PromptMemorySource {
     switch (outcome) {
       case "changed": return { ok: false, error: "agents-doc-changed" };
       case "read-only": return { ok: false, error: "agents-doc-read-only" };
+      case "too-large": return { ok: false, error: "agents-doc-too-large" };
       case "blocked": return { ok: false, error: "agents-doc-blocked" };
       default: {
         const read = this.getAgentsMdEditorDocument();
@@ -1289,7 +1290,13 @@ export class MemoryManager implements PromptMemorySource {
 
   private readFile(name: string): string {
     const path = join(this.aveDir, name);
-    return readHomeDocIfPresent(path) ?? "";
+    const isAgentsDoc = name === AGENTS_DOC_NAME;
+    try {
+      return readHomeDocIfPresent(path, isAgentsDoc) ?? "";
+    } catch (error) {
+      if (isAgentsDoc && error instanceof AveHomeInputSizeLimitError) return "";
+      throw error;
+    }
   }
 
   private readMemoryIndex(): string {

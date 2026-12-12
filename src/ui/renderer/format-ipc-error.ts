@@ -237,6 +237,7 @@ export const COMMON_IPC_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   // straight back, so a rejected one means the offer was answered elsewhere —
   // not that the user typed something wrong. Both codes therefore say the same
   // thing to the reader.
+  "agents-doc-too-large": "formatIpcError.agentsDocTooLarge",
   "agents-doc-blocked": "formatIpcError.agentsDocBlocked",
   "agents-doc-invalid-markers": "formatIpcError.agentsDocInvalidMarkers",
   "agents-doc-read-only": "formatIpcError.agentsDocReadOnly",

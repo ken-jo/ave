@@ -1,6 +1,19 @@
+import { readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { useConfigurationOwner as registerConfigurationOwner } from "../../../__tests__/support/configuration-owner.js";
+import { setFixtureOwner } from "../../../__tests__/support/fixture-owner.js";
+import { _resetAveHomePrivacyForTest, ensureAveHomePrivate } from "../../../shared/ave-home.js";
+import { migrateAveHomeConfiguration } from "../../../shared/ave-home-configuration.js";
+import { useTempPaths as registerTempPaths } from "../../../__tests__/test-helpers.js";
+import { configureHostResources } from "../../../main/host-resources.js";
+import { MemoryManager } from "../../../memory/memory-manager.js";
+import { _resetAveHomeTrustForTest, AVE_HOME_INPUT_MAX_BYTES, evaluateAveHomeTrustAtBoot } from "../../../shared/ave-home-trust.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BootContext } from "../../context.js";
 import { createBootHostFixture } from "../../../__tests__/support/host-runtime.js";
+
+registerConfigurationOwner();
+const homeFixture = registerTempPaths("ave-boot-agents-", ".ave");
 
 const h = vi.hoisted(() => ({
   warn: vi.fn(),
@@ -12,7 +25,10 @@ const h = vi.hoisted(() => ({
   seedPartitions: vi.fn(),
 }));
 
-vi.mock("../../../main/seed-ave-home-docs.js", () => ({ getAgentsRefreshStatus: h.agentsRefreshStatus }));
+vi.mock("../../../main/seed-ave-home-docs.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../../main/seed-ave-home-docs.js")>();
+  return { ...actual, getAgentsRefreshStatus: () => h.agentsRefreshStatus() ?? actual.getAgentsRefreshStatus() };
+});
 
 vi.mock("../../../main/notification-service.js", () => ({
   NotificationService: class {
@@ -33,7 +49,8 @@ vi.mock("../../../main/plugin-auth-partition-tracker.js", () => ({
   seedPluginAuthPartitions: h.seedPartitions,
 }));
 
-vi.mock("../../../i18n/index.js", () => ({ t: vi.fn((key: string) => key) }));
+import { getLocale, setLocale, t } from "../../../i18n/index.js";
+import { seedAveHomeDocs } from "../../../main/seed-ave-home-docs.js";
 vi.mock("../../../lib/logger.js", () => ({
   createLogger: vi.fn(() => ({ warn: h.warn, info: vi.fn() })),
 }));
@@ -124,14 +141,47 @@ it.each(["skills", "prompts"])("notifies once when an offer is pending in %s", a
   await setupNotifications(ctx);
   expect(h.fire).toHaveBeenCalledExactlyOnceWith({
     kind: "system",
-    title: "be_boot.upgradeNotificationTitle",
-    body: "be_boot.upgradeNotificationBody",
+    title: t("be_boot.upgradeNotificationTitle"),
+    body: t("be_boot.upgradeNotificationBody", { markerSummary: `~/.ave/${directory}/report.md.new` }),
   });
 });
 
 it("records a localized marker refusal once at boot without sending a notification", async () => {
   h.agentsRefreshStatus.mockReturnValue("invalid-markers");
   await setupNotifications(makeContext());
-  expect(h.warn).toHaveBeenCalledExactlyOnceWith("rolesTab.agentsInvalidMarkers");
+  expect(h.warn).toHaveBeenCalledExactlyOnceWith(t("rolesTab.agentsInvalidMarkers"));
   expect(h.fire).not.toHaveBeenCalled();
+});
+
+it("continues startup and reports an oversized home instruction file", async () => {
+  const home = homeFixture();
+  const path = join(home, "AGENTS.md");
+  const original = Buffer.alloc(AVE_HOME_INPUT_MAX_BYTES + 1, 0x61);
+  vi.stubEnv("AVE_HOME", home);
+  configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
+  const locale = getLocale();
+  setLocale("en");
+  try {
+    setFixtureOwner(dirname(home));
+    const privacy = ensureAveHomePrivate(home);
+    if (privacy.enforcement === "none") throw new Error(`Fixture home privacy failed: ${privacy.category}: ${privacy.reason}`);
+    migrateAveHomeConfiguration(home, privacy);
+    writeFileSync(path, original);
+    expect(evaluateAveHomeTrustAtBoot(home, privacy.enforcement === "win32-dacl" ? privacy.staleScan : undefined).pending).toBe(true);
+    const seeded = await seedAveHomeDocs();
+    const memory = new MemoryManager({ aveDir: home });
+    memory.load();
+    expect(memory.getAgentsMd()).toHaveLength(0);
+    const ctx = makeContext();
+    await setupNotifications(ctx);
+    expect(ctx.notificationService).toBeDefined();
+    expect(seeded.agentsRefreshStatus).toBe("too-large");
+    expect(h.warn).toHaveBeenCalledExactlyOnceWith("Ave skipped the AGENTS.md refresh because the file is or would be larger than 16 MiB.");
+    expect(readFileSync(path).equals(original)).toBe(true);
+  } finally {
+    _resetAveHomeTrustForTest();
+    _resetAveHomePrivacyForTest();
+    setLocale(locale);
+    vi.unstubAllEnvs();
+  }
 });

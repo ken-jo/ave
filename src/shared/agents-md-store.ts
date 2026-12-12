@@ -5,9 +5,9 @@ import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { isCommittedAtomicWriteError } from "../lib/atomic-file.js";
 import { FileLockReleaseError } from "../lib/with-file-lock.js";
 import { createAveHomeAuthorityFileIf, replaceAveHomeAuthorityFileIf, withAveHomeAuthorityLock } from "./ave-home-authority.js";
-import { readAveHomeInputSync } from "./ave-home-trust.js";
+import { AVE_HOME_INPUT_MAX_BYTES, AveHomeInputSizeLimitError, readAveHomeInputSync } from "./ave-home-trust.js";
 
-type AgentsMdWriteResult = "written" | Extract<AgentsMdRefreshStatus, "changed" | "read-only" | "blocked" | "durability-warning">;
+type AgentsMdWriteResult = "written" | Extract<AgentsMdRefreshStatus, "changed" | "read-only" | "blocked" | "durability-warning" | "too-large">;
 
 interface AgentsMdSnapshot {
   entry: BigIntStats | undefined;
@@ -26,6 +26,7 @@ function isReadOnly(entry: BigIntStats | undefined): boolean {
 export function readAgentsMdSnapshot(path: string): AgentsMdSnapshot | null {
   const entry = lstatSync(path, { bigint: true, throwIfNoEntry: false });
   if (entry && (!entry.isFile() || entry.nlink !== 1n)) return null;
+  if (entry && entry.size > BigInt(AVE_HOME_INPUT_MAX_BYTES)) throw new AveHomeInputSizeLimitError("AGENTS.md exceeds the size limit");
   const read = readAveHomeInputSync(path, { requireRegularFile: true });
   if (read.status === "untrusted") return null;
   const bytes = read.status === "trusted" ? read.bytes : Buffer.alloc(0);
@@ -46,6 +47,7 @@ export function agentsMdEditorDocument(snapshot: AgentsMdSnapshot): AgentsMdEdit
 }
 
 export async function writeAgentsMdSnapshot(path: string, snapshot: AgentsMdSnapshot, next: string): Promise<AgentsMdWriteResult> {
+  if (Buffer.byteLength(next, "utf8") > AVE_HOME_INPUT_MAX_BYTES) return "too-large";
   if (isReadOnly(snapshot.entry)) return "read-only";
   let refusal: "changed" | "read-only" = "changed";
   const precondition = () => {
