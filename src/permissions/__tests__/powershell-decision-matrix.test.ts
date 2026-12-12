@@ -7,7 +7,7 @@ import { cleanupTmpDir, removeLinkOnly } from "../../__tests__/support/tmp-dir-t
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { POWERSHELL_COMMAND_NAME_ROWS, POWERSHELL_UNICODE_SEPARATORS } from "../../__tests__/support/powershell-command-name-rows.js";
 import { decidePermission } from "../decision-pipeline.js";
-import { _powerShellCommandNamesForTest, TOKEN_REASONS } from "../rules/powershell-exfiltration.js";
+import { _powerShellCommandNamesForTest, type TOKEN_REASONS } from "../rules/powershell-exfiltration.js";
 import { buildHostShellExecutionPlan } from "../host-shell-execution-plan.js";
 import { PermissionManager } from "../permission-manager.js";
 import { __issueHostShellExecutionPlanForTest } from "../sandbox-capability.js";

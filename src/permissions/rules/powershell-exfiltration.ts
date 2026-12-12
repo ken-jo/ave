@@ -579,7 +579,7 @@ function stageCommand(pipeline: PsPipeline, stageIndex: number): PsCommand | nul
   if (pipeline.assign.length > 0 || pipeline.key !== undefined) {
     const inline = head?.kind === "word" && !head.quoted && operator !== 1 ? /^[^=]*=(.*)$/su.exec(head.text) : null;
     // A command name glued to the operator is not split here; a glued value (`a=1`) is not a command.
-    result = inline !== null && /^[\p{L}_&.`]/u.test(inline[1]!) ? null : { tokens: tokens.slice(operator >= 0 ? operator + 1 : 1) };
+    result = inline !== null && /^[\p{L}_&.`]/u.test(inline[1] ?? "") ? null : { tokens: tokens.slice(operator >= 0 ? operator + 1 : 1) };
   } else if (head?.kind === "word" && !head.quoted && /^[$@[(]/u.test(head.text) && operator > 0) result = null;
   commandAfterAssignment.set(command, result);
   if (result !== null && result !== command) assignmentStage.set(result, command);
