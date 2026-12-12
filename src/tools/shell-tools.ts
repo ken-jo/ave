@@ -5273,10 +5273,54 @@ export function _setPreCardParseBudgetForTest(ms: number = PRE_CARD_PARSE_BUDGET
 
 /**
  * Every non-literal PowerShell argument (variable, splat, subexpression, script block, array) needs one of
- * these characters. The text is scanned without regard to quoting, so a stray hit only costs a parse.
+ * `$ @ ( { ,`. Such a character counts in a command's own elements and after a redirect. A plain variable in an
+ * expression statement (`"pid=$PID"`, `$x = …`) does not, unless the statement pipes into a command. Text outside
+ * printable ASCII is scanned without regard to quoting, so a stray hit only costs a parse.
  */
 function powerShellTextMayHoldExpression(command: string): boolean {
-  return /[$@({,]/u.test(command);
+  if (!/^[\x20-\x7e\t\r\n]*$/u.test(command)) return /[$@({,]/u.test(command);
+  let context: "start" | "command" | "expression" = "start";
+  let pipedVariable = false;
+  const variableEnd = (at: number): number | undefined => {
+    if (command[at + 1] === "{") { const close = command.indexOf("}", at + 2); return close < 0 ? undefined : close + 1; }
+    const name = /^[\w:?^$]+/u.exec(command.slice(at + 1));
+    return name === null ? undefined : at + 1 + name[0].length;
+  };
+  for (let index = 0; index < command.length;) {
+    const char = command[index] ?? "";
+    const tokenStart = index === 0 || /[\s;|]/u.test(command[index - 1] ?? "");
+    if (char === "\n" || char === ";" || char === "|" || (char === "&" && command[index + 1] === "&")) {
+      if (char === "|" && pipedVariable) return true;
+      context = "start"; pipedVariable = false; index += 1; continue;
+    }
+    if (char === "#" && tokenStart) { const end = command.indexOf("\n", index); index = end < 0 ? command.length : end; continue; }
+    if (char === "<" && command[index + 1] === "#") { const end = command.indexOf("#>", index + 2); index = end < 0 ? command.length : end + 2; continue; }
+    if (/\s/u.test(char)) { index += 1; continue; }
+    if (char === "`") { index += 2; continue; }
+    if (context === "start") context = /[\w.&\\/~]/u.test(char) && !/\d/u.test(char) ? "command" : "expression";
+    if (char === "'") { const end = command.indexOf("'", index + 1); index = end < 0 ? command.length : end + 1; continue; }
+    if (char === "\"") {
+      for (index += 1; index < command.length && command[index] !== "\""; index += 1) {
+        if (command[index] === "`") { index += 1; continue; }
+        if (command[index] !== "$") continue;
+        if (context === "command" || command[index + 1] === "(") return true;
+        pipedVariable = true;
+      }
+      index += 1; continue;
+    }
+    if (context === "command" && /[$@({,]/u.test(char)) return true;
+    if (char === "$") {
+      const end = variableEnd(index);
+      if (end === undefined) return true;
+      pipedVariable = true; index = end; continue;
+    }
+    if (/[@({,]/u.test(char)) return true;
+    // A redirect target is read as a command element; an assignment starts a new pipeline.
+    if (char === ">") context = "command";
+    else if (char === "=" && context === "expression") { context = "start"; pipedVariable = false; }
+    index += 1;
+  }
+  return false;
 }
 
 /** A contained command is parsed before its card only when its text may hold an expression operand the text check cannot prove. */

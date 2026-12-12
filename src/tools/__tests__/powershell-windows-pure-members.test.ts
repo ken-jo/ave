@@ -458,8 +458,18 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
     "Select-String -Pattern $x -Path a.txt", "Get-ChildItem -Filter $f", "& $cmd", "python $n", "Get-Content (Join-Path a b)", "Get-Content @('a', $b)",
     "Get-Content \"$d/a.txt\"", "Get-Content $" + "{n}", "Get-Content -Path:$p", "Copy-Item a.txt -Destination $env:TEMP",
     "Get-ChildItem -Filter *.csv | Select-Object -First 1 | Get-Content", "Get-Content 's.csv'",
+    "Get-ChildItem -Name; \"pid=$PID\"", "$p | Get-Content", "\"$p\" | Remove-Item", "$x = $p; $x | Get-Item", "'x' > $p", "\"x\" >> \"$d/a.txt\"",
+    "$x = Get-Content $p", "$n += 1; Get-Content $n", "\"$(Get-Content $p)\"", "$a.Replace('a', $b) | Get-Content", "[IO.File]::ReadAllText($p)",
+    "# it's\nGet-Content $p", "<# ' #> Get-Content $p", "Get-Content \"$p\"", "Get-Content `$p", "Get-Content '$p'", "Get-Content \"a(b).txt\"",
+    "if ($true) { Get-Content $p }", "$p = 'a.txt'\nGet-Content $p", "Get-Content a.txt 2>&1 > $out", "$env:TEMP; Get-Content ~\\a.txt",
+    "1..3 | % { Get-Content $_ }", "-not $x; Remove-Item $p", "\"a\" + $b | Set-Content x.txt", "$x = \"$p\"; Get-Content $x",
   ])("parses %s into the gate corpus", (command) => {
     expect(parse(command).errors).toEqual([]);
+  });
+  it.each([
+    "Get-ChildItem -Name; \"pid=$PID\"", "Get-ChildItem -Name; $PID", "$x = 1; Get-ChildItem -Name", "Get-ChildItem -Name # $x",
+  ])("keeps %s, whose variables are only in expression statements, out of the parse before the card", (command) => {
+    expect(containedPreCardParseWanted(command, project)).toBe(false);
   });
   it("sends every command with an operand the parser finds dynamic through the gate before the card", () => {
     const misses = parsedCorpus.filter(({ command, ast }) => {
