@@ -110,6 +110,9 @@ const EMPTY_ENUM_OPTION_LABEL = '""';
 
 const UNSUPPORTED_ELICITATION_SCHEMA: ElicitationSchemaParseResult = { supported: false, fields: [] };
 
+// A worded code whose host reason names a source, signal or analysis keeps that reason as a details row.
+const HOST_REASON_DETAIL_CODES: ReadonlySet<string> = new Set(["other-principal", "exfiltration-guardrail", "rule-analysis-ask"]);
+
 function isBoilerplateApprovalReason(value: string): boolean {
   const normalized = value.trim();
   return !normalized || /^user confirmation required(?:\s*\([^)]*\))?[.!]?$/i.test(normalized)
@@ -120,7 +123,7 @@ function isBoilerplateApprovalReason(value: string): boolean {
 
 /** The host's reason for asking, worded from its code. A protected entry is a list name (`.git`) or one of two host namespaces. */
 function approvalAskReason(
-  request: Pick<ApprovalRequest, "reasonCode" | "reasonDetail" | "target" | "targetAbsent">,
+  request: Pick<ApprovalRequest, "reason" | "reasonCode" | "reasonDetail" | "target" | "targetAbsent">,
   translate: typeof t,
 ): string | null {
   switch (request.reasonCode) {
@@ -131,6 +134,24 @@ function approvalAskReason(
     case "file-write": return translate(request.targetAbsent === true ? "toolApprovalDialog.reasonFileCreate" : "toolApprovalDialog.reasonFileWrite");
     case "shell-analysis-limit": return translate("toolApprovalDialog.reasonShellAnalysisLimit");
     case "other-principal": return translate("toolApprovalDialog.reasonOtherPrincipal");
+    case "shell-approval": return translate("toolApprovalDialog.reasonShellApproval");
+    case "network-approval": return translate("toolApprovalDialog.reasonNetworkApproval");
+    case "external-tool": return translate("toolApprovalDialog.reasonExternalTool");
+    case "exfiltration-guardrail": return translate("toolApprovalDialog.reasonExfiltration");
+    case "manual-rerun": return translate("toolApprovalDialog.reasonManualRerun");
+    case "automation-paused": return translate("toolApprovalDialog.reasonAutomationPaused");
+    case "review-required": return translate("toolApprovalDialog.reasonReviewRequired");
+    case "reviewer-human-required": return translate("toolApprovalDialog.reasonReviewerHumanRequired");
+    case "rule-analysis-ask": return translate("toolApprovalDialog.reasonRuleAnalysisAsk");
+    case "destination-rule-ask": return translate("toolApprovalDialog.reasonDestinationRuleAsk");
+    case "sandbox-unavailable": return translate("toolApprovalDialog.reasonSandboxUnavailable");
+    // The host reason of a rule ask is the matched rule, not a sentence.
+    case "rule-ask": return translate("toolApprovalDialog.reasonRuleAsk", { rule: revealHiddenCharacters(request.reason, { lineBreaks: true }) });
+    case "critical-delete": {
+      const root = request.reasonDetail?.deletedRoot;
+      return root === undefined ? request.reason
+        : translate("toolApprovalDialog.reasonCriticalDelete", { path: revealHiddenCharacters(displayHostPath(root), { lineBreaks: true }) });
+    }
     case "protected-path": {
       const entry = request.reasonDetail?.protectedEntry;
       if (entry === undefined) return translate("toolApprovalDialog.reasonProtectedPathGeneric");
@@ -1241,7 +1262,7 @@ export function ToolApprovalContent({
                     <div className="mt-2 space-y-1" data-testid="tool-approval-host-execution">
                       <p className="text-body-sm font-semibold text-destructive">{tHook("shellExecution.hostWarning")}</p>
                       <p className="break-all font-mono text-micro" data-testid="tool-approval-execution-cwd">
-                        {tHook("shellExecution.cwd", { path: request.executionCwd ?? "" })}
+                        {tHook("shellExecution.cwd", { path: displayHostPath(request.executionCwd ?? "") })}
                       </p>
                       {explicitHostExecution ? <>
                         <p className="text-micro">{tHook("shellExecution.justification")}</p>
@@ -1299,7 +1320,7 @@ export function ToolApprovalContent({
                     <code className="font-mono">{revealHiddenCharacters(rememberScopeTools(request), { lineBreaks: true })}</code>
                   </p>
                 ) : null}
-                {request.reasonCode === "other-principal" && request.reason.trim() ? (
+                {request.reasonCode !== undefined && HOST_REASON_DETAIL_CODES.has(request.reasonCode) && request.reason.trim() ? (
                   <p className="break-all text-tiny text-muted-foreground" data-testid="approval-host-reason">
                     {tHook("toolApprovalDialog.rowHostReason")}:{" "}
                     <code className="font-mono">{revealHiddenCharacters(request.reason.trim(), { lineBreaks: true })}</code>

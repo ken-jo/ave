@@ -233,3 +233,17 @@ for (const surface of ["browser", "host-terminal"] as const) for (const choice o
     });
   });
 }
+
+it("allows a consistent host terminal read from the surface review alone, without the risk grade", async () => {
+  const classify = vi.fn(() => { throw new Error("General risk must not run"); });
+  wire({ classify, reviewUserOwnedSurface: async () => ({ consistent: true, reason: "Requested listing" }) });
+  manager.setMode("allow");
+  manager.setUserOwnedSurfaceChoice("session", "host-terminal", "auto");
+  await runWithHostTerminalTurn({ sessionId: "session", turnId: "turn" }, async () => {
+    const context: PermissionCheckContext = { sessionId: "session", trustOrigin: "llm-tool-arg", hostTerminalTurn: { kind: "terminal-command", lane: "manual", commandSha256: "a".repeat(64), tabId: "terminal", terminalSessionId: "pty", sessionId: "session", turnId: "turn", shell: "zsh", cwd: directory, physicalCwd: directory, cwdDevice: "1", cwdInode: "2", controlGeneration: 1, cwdForMatch: directory } };
+    const initial = manager.checkDetailed("terminal_run", "builtin", "shell", undefined, context);
+    const review = await manager.dispatchReviewer("terminal_run", reviewInput(initial, { category: "shell", finalInput: { command: "ls" } }));
+    expect(manager.resolveReviewedPermission(initial, review)).toMatchObject({ decision: "allow", reasonCode: "user-owned-surface-reviewed" });
+  });
+  expect(classify).not.toHaveBeenCalled();
+});

@@ -408,6 +408,16 @@ describe("file native tools", () => {
     expect(past.output).toContain("no lines at offset 10; the file has 3 lines");
   });
 
+  it.runIf(process.platform === "win32")("read_file names an added folder's file with a capital drive letter and keeps ctx.cwd", async () => {
+    // An added folder's root reaches ctx.cwd in its comparison spelling, with a lowercase drive letter.
+    const context = { ...ctx(), cwd: workDir.charAt(0).toLowerCase() + workDir.slice(1) };
+    const read = await new ReadFileTool().execute({ path: "src/a.ts" }, context);
+    expect(read.isError, read.output).toBe(false);
+    expect(read.output.split("\n")[0]).toMatch(/^[A-Z]:\\/u);
+    expect(read.output.split("\n")[0]).toContain(`${workDir.charAt(0).toUpperCase()}${workDir.slice(1)}`);
+    expect(context.cwd.charAt(0)).toBe(workDir.charAt(0).toLowerCase());
+  });
+
   it("read_file returns the lines that fit and the offset to continue from", async () => {
     const lines = Array.from({ length: 400 }, (_, index) => `line ${index + 1} ${"content ".repeat(12)}`);
     expect(trimOversizedToolResult(lines.join("\n")).truncated).toBeDefined();

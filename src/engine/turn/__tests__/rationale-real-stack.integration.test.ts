@@ -360,9 +360,11 @@ describe("foreground rationale real-stack integration", () => {
       expect(Object.keys(modalRequests[0] ?? {}).sort()).toEqual([
         "allowedChoices", "approvalMemory", "approvalPurpose", "args", "category", "createdAt",
         "evaluationContext", "exactRecordAllowed", "hmac", "id", "nonce", "persistentAllowAllowed",
-        "persistentApprovalCwd", "reason", "requireExplicit", "reviewerVerdict", "sandboxCapability",
+        "persistentApprovalCwd", "reason", "reasonCode", "requireExplicit", "reviewerVerdict", "sandboxCapability",
         "sensitivePathPattern", "sessionId", "source", "toolCategory", "toolName", "trustOrigin",
       ]);
+      // The reason code is a fixed display code the card words, never host text.
+      expect(modalRequests[0]?.reasonCode).toBe("reviewer-human-required");
       expect(modalRequests[0]?.args).toEqual({ payload: "bounded workspace update" });
       expect(Object.keys((modalRequests[0]?.args ?? {}) as Record<string, unknown>)).toEqual(["payload"]);
       expect(modalRequests[0]?.allowedChoices).toBeUndefined();

@@ -446,6 +446,14 @@ describe("ordinary exfiltration guardrail", () => {
         .toMatchObject({ outcome: "ask-forced", reasonCode: "protected-path" });
     });
   }
+  it.each([
+    ["low", "allow", "reviewer-allow"],
+    ["medium", "allow", "reviewer-allow"],
+    ["high", "ask", "reviewer-human-required"],
+  ] as const)("treats a reviewer %s on an ordinary shell review as %s", (level, outcome, reasonCode) => {
+    const evidence = request({ mode: "auto", tool: SHELL, exfiltration: { reason: "Upload signal." }, rationaleAvailable: true });
+    expect(decidePermission({ ...evidence, reviewer: { status: "success", level } })).toMatchObject({ outcome, reasonCode });
+  });
   it("keeps reviewer model choice for an anchored foreground upload", () => {
     const evidence = request({ mode: "auto", tool: SHELL, exfiltration: { reason: "Upload signal." }, rationaleAvailable: true });
     expect(decidePermission({ ...evidence, reviewer: { status: "success", level: "low" } }))

@@ -1,6 +1,6 @@
 import "../../__tests__/support/trusted-powershell.js";
 // Risk composition cannot downgrade rule verdicts; provider input is DLP-redacted, errors follow the configured fallback, and missing model configuration fails boot.
-import { describe, it, expect, vi } from "vitest";
+import { afterAll, describe, it, expect, vi } from "vitest";
 import {
   UnavailableRiskClassifier,
   RuleBasedRiskClassifier,
@@ -18,6 +18,7 @@ import { foldPathForMatch, makeRiskClassifierContext as ctx } from "./test-helpe
 import { createSkillLoadTool } from "../../tools/skill-load.js";
 import { PermissionManager } from "../permission-manager.js";
 import { join } from "node:path";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { inspectShellCommand } from "../rules/literal-shell-inspection.js";
 import { NO_APPROVER_MESSAGE } from "../decision-pipeline.js";
@@ -1718,5 +1719,69 @@ describe("LlmRiskClassifier — retry policy (#865)", () => {
     // Rule verdict for a read on allowed path → low (rule classifier default).
     expect(v.level).toBe("low");
     expect(provider.complete).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("PowerShell commands with the read-only proof", () => {
+  const work = realpathSync.native(mkdtempSync(join(tmpdir(), "ave-ps-read-")));
+  const project = join(work, "project");
+  mkdirSync(join(project, ".git"), { recursive: true });
+  writeFileSync(join(project, "a.txt"), "x");
+  afterAll(() => rmSync(work, { recursive: true, force: true }));
+  const host = { kind: "none" as const, confidence: "verified" as const, platform: "win32" as const, reason: "none" };
+  const shell = (command: string) => ctx({
+    category: "shell", source: "builtin", toolName: "powershell", finalInput: { command },
+    executionCwd: project, allowedDirectories: [foldPathForMatch(project)], sandboxCapability: host,
+  });
+  const rb = new RuleBasedRiskClassifier();
+
+  it.runIf(process.platform === "win32").each([
+    "Get-ChildItem",
+    "Get-ChildItem -Name",
+    "Get-ChildItem a.txt",
+    "dir -Recurse",
+    // Hidden names are listed, not read.
+    "gci -Force",
+  ])("grades %s low", (command) => {
+    expect(rb.classify(shell(command))).toMatchObject({ level: "low", reason: "shell proven read-only" });
+  });
+
+  it.runIf(process.platform === "win32").each([
+    ["variable-fed path", "$p='a.txt'; Get-ChildItem $p"],
+    ["dynamic subexpression path", "Get-ChildItem $(Get-Location)"],
+    ["read the decision does not prove", "Get-Content a.txt"],
+    ["search the decision does not prove", "Select-String x a.txt"],
+    ["unknown cmdlet", "Invoke-Frobnicate a.txt"],
+    ["redirect", "Get-ChildItem > out.txt"],
+    ["assignment", "$x = Get-ChildItem"],
+    ["protected path", "Get-ChildItem .git/config"],
+    ["protected folder", "gci .git"],
+    ["secret name", "gci .env"],
+    ["outside-root path", `Get-ChildItem '${work}'`],
+    ["analysis-limit input", `Get-ChildItem ${"a.txt ".repeat(5000)}`],
+    ["write", "Set-Content a.txt y"],
+    ["new item", "New-Item b.txt"],
+  ])("keeps a %s at medium or above", (_label, command) => {
+    const verdict = rb.classify(shell(command));
+    expect(verdict.reason).not.toBe("shell proven read-only");
+    expect(["medium", "high"]).toContain(verdict.level);
+  });
+
+  it.runIf(process.platform === "win32").each([
+    ["medium", "medium"],
+    ["low", "low"],
+  ] as const)("keeps a stored %s ceiling over a now-low proven read: %s", (stored, expected) => {
+    const rule = rb.classify(shell("Get-ChildItem -Name"));
+    expect(rule.level).toBe("low");
+    expect(maxVerdict(rule, { level: stored, reason: "stored approval verdict at approval time" }).level).toBe(expected);
+  });
+
+  it.runIf(process.platform === "win32")("lets a reviewer low stand only on a proven read", async () => {
+    const provider = { complete: vi.fn(async () => ({ text: `{"level":"low","reason":"plain read"}`, tokensIn: 10, tokensOut: 5, costUsd: 0.0001 })) };
+    const llm = new LlmRiskClassifier(provider, "gpt-4o-mini");
+    expect(await llm.classify(shell("Get-ChildItem -Name"))).toMatchObject({ level: "low" });
+    expect(JSON.stringify(provider.complete.mock.calls.at(-1))).toContain("shell proven read-only");
+    expect(await llm.classify(shell("$p='a.txt'; Get-ChildItem $p"))).toMatchObject({ level: "medium" });
+    expect(JSON.stringify(provider.complete.mock.calls.at(-1))).not.toContain("shell proven read-only");
   });
 });

@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 /** The default card view is read by people who cannot read code: no tool ids, OS names, UUIDs, raw JSON or host jargon outside "Review details". */
 import "../../../../../test/renderer/setup.js";
+import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import { ToolApprovalContent } from "../ToolApprovalContent.js";
 import type { ApprovalRequest } from "../../types.js";
 import { TEST_IDS } from "../../../../shared/test-ids.js";
@@ -57,7 +58,7 @@ describe("approval card default view in plain words", () => {
     // The facts stay available.
     const details = detailsText();
     expect(details).toContain("builtin:bash");
-    expect(details).toContain("darwin");
+    expect(details).toContain("이 컴퓨터의 격리된 환경");
     expect(details).toContain(SESSION);
     // The host's own reason stays reachable for review: several sources share this code with different reasons.
     expect(details).toContain("another principal's request requires local allow-once approval");
@@ -168,5 +169,59 @@ describe("approval card default view in plain words", () => {
     expect(shown).not.toContain("/private/tmp/w1/cx5/ptmeasure");
     expect(screen.getByTestId("approval-shell-rule-scope-target")).toHaveTextContent("scratch-project");
     expect(detailsText()).toContain(root);
+  });
+});
+
+// Every code the decision pipeline can put on this card; a user-owned surface's codes go to that surface's own card.
+function pipelineCardReasonCodes(): string[] {
+  const source = readFileSync("src/permissions/decision-pipeline.ts", "utf8");
+  const floors = /PERMISSION_FLOOR_CODES = \[([^\]]*)\]/u.exec(source)?.[1] ?? "";
+  return [...new Set([
+    ...[...floors.matchAll(/"([a-z-]+)"/gu)].map((match) => match[1] ?? ""),
+    ...[...source.matchAll(/(?:askHuman|applyMode)\(request, "([a-z-]+)"/gu)].map((match) => match[1] ?? ""),
+    ...[...source.matchAll(/outcome: "ask", reasonCode: "([a-z-]+)"/gu)].map((match) => match[1] ?? ""),
+  ])].filter((code) => !code.startsWith("user-owned-surface-"));
+}
+
+describe("coded ask reasons on a Korean card", () => {
+  // A browser navigation asks through its own consent with the destination-rule code.
+  const codes = [...pipelineCardReasonCodes(), "destination-rule-ask"];
+  const hostReason = "Host reason sentence in English.";
+
+  it("finds the pipeline's card codes", () => {
+    expect(codes).toEqual(expect.arrayContaining(["shell-approval", "network-approval", "protected-path", "rule-ask", "review-required"]));
+  });
+
+  it.each(codes)("words %s in Korean instead of the host's English reason", (reasonCode) => {
+    renderCard(sandboxedShell({ reasonCode, reason: hostReason, ruleVerdict: undefined,
+      ...(reasonCode === "critical-delete" ? { reasonDetail: { deletedRoot: "/workspace/project" } } : {}) }));
+    const asked = screen.getByTestId("approval-ask-reason").textContent ?? "";
+    expect(asked).toMatch(/[가-힣]/u);
+    expect(asked).not.toBe(hostReason);
+    expect(detailsText()).toContain(asked);
+    // The other-principal details keep the principal's own text as a labelled source fact.
+    const panel = screen.getByTestId("tool-approval-panel").cloneNode(true) as HTMLElement;
+    panel.querySelector('[data-testid="approval-host-reason"]')?.remove();
+    if (reasonCode !== "rule-ask") expect(panel.textContent).not.toContain(hostReason);
+  });
+
+  it.each([
+    ["exfiltration-guardrail", "Network request carries an exfiltration signal: query-secret"],
+    ["rule-analysis-ask", "Shell rule analysis could not prove the operand."],
+  ])("keeps the %s host detail as a details row under the worded ask", (reasonCode, reason) => {
+    renderCard(sandboxedShell({ reasonCode, reason, ruleVerdict: undefined }));
+    expect(screen.getByTestId("approval-ask-reason").textContent).not.toContain(reason);
+    expect(screen.getByTestId("approval-host-reason")).toHaveTextContent(reason);
+  });
+
+  it("names the deleted root on a critical-delete card and keeps the host sentence when no root is known", () => {
+    renderCard(sandboxedShell({ reasonCode: "critical-delete", reason: "Deleting this root requires a fresh human approval.",
+      reasonDetail: { deletedRoot: "/workspace/project" }, ruleVerdict: undefined }));
+    const asked = screen.getByTestId("approval-ask-reason").textContent ?? "";
+    expect(asked).toContain("/workspace/project");
+    expect(asked).not.toContain("Deleting this root");
+    cleanup();
+    renderCard(sandboxedShell({ reasonCode: "critical-delete", reason: "Deleting this root requires a fresh human approval.", ruleVerdict: undefined }));
+    expect(screen.getByTestId("approval-ask-reason")).toHaveTextContent("Deleting this root requires a fresh human approval.");
   });
 });
