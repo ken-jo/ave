@@ -3,7 +3,7 @@
 import "../../../../../test/renderer/setup.js";
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import { ToolApprovalContent } from "../ToolApprovalContent.js";
 import type { ApprovalRequest } from "../../types.js";
 import { TEST_IDS } from "../../../../shared/test-ids.js";
@@ -193,7 +193,8 @@ describe("coded ask reasons on a Korean card", () => {
   });
 
   it.each(codes)("words %s in Korean instead of the host's English reason", (reasonCode) => {
-    renderCard(sandboxedShell({ reasonCode, reason: hostReason, ruleVerdict: undefined }));
+    renderCard(sandboxedShell({ reasonCode, reason: hostReason, ruleVerdict: undefined,
+      ...(reasonCode === "critical-delete" ? { reasonDetail: { deletedRoot: "/workspace/project" } } : {}) }));
     const asked = screen.getByTestId("approval-ask-reason").textContent ?? "";
     expect(asked).toMatch(/[가-힣]/u);
     expect(asked).not.toBe(hostReason);
@@ -201,6 +202,17 @@ describe("coded ask reasons on a Korean card", () => {
     // The other-principal details keep the principal's own text as a labelled source fact.
     const panel = screen.getByTestId("tool-approval-panel").cloneNode(true) as HTMLElement;
     panel.querySelector('[data-testid="approval-host-reason"]')?.remove();
-    if (reasonCode !== "rule-ask" && reasonCode !== "critical-delete") expect(panel.textContent).not.toContain(hostReason);
+    if (reasonCode !== "rule-ask") expect(panel.textContent).not.toContain(hostReason);
+  });
+
+  it("names the deleted root on a critical-delete card and keeps the host sentence when no root is known", () => {
+    renderCard(sandboxedShell({ reasonCode: "critical-delete", reason: "Deleting this root requires a fresh human approval.",
+      reasonDetail: { deletedRoot: "/workspace/project" }, ruleVerdict: undefined }));
+    const asked = screen.getByTestId("approval-ask-reason").textContent ?? "";
+    expect(asked).toContain("/workspace/project");
+    expect(asked).not.toContain("Deleting this root");
+    cleanup();
+    renderCard(sandboxedShell({ reasonCode: "critical-delete", reason: "Deleting this root requires a fresh human approval.", ruleVerdict: undefined }));
+    expect(screen.getByTestId("approval-ask-reason")).toHaveTextContent("Deleting this root requires a fresh human approval.");
   });
 });

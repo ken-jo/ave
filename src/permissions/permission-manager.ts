@@ -2277,7 +2277,7 @@ export class PermissionManager {
         ? [analysisCwd, getActiveWorkloadBrokerProjection()?.workload.home].filter((path): path is string => typeof path === "string" && /^\/(?!\/)/u.test(path) && !path.includes("\0"))
         : [projectRulesCwd ?? ruleSubject?.cwd ?? process.cwd()];
       const criticalDelete = evidence.deleteIntent ? criticalDeleteTargetFor(evidence, deleteRoots, { inspectHostFiles: !brokerGuestRoute }) : undefined;
-      if (criticalDelete) floor ??= { code: "critical-delete", reason: criticalDelete };
+      if (criticalDelete) floor ??= { code: "critical-delete", reason: criticalDelete, target: criticalDelete };
       if (evidence.projectEscape || (headlessGitBashFloor && analysisCwd !== undefined &&
         !validateSandboxPath(evidence.runtimePath ?? evidence.canonical, analysisCwd, shellAllowedDirectories).allowed)) {
         floor ??= { code: "project-escape", reason: "The shell target escapes the project boundary." };
@@ -2518,7 +2518,8 @@ export class PermissionManager {
       })),
       admissionDenial, floor, exfiltration, rules, secretRead, manualRerun: context.manualRerun,
       ...(shellAnalysisLimited ? { shellAnalysisLimited: true as const } : {}),
-      ...(pathFacts.protectedEntry !== undefined || pathFacts.secretPattern !== undefined ? { pathFacts } : {}),
+      ...(floor?.code === "critical-delete" && floor.target !== undefined ? { pathFacts: { ...pathFacts, deletedRoot: floor.target } }
+        : pathFacts.protectedEntry !== undefined || pathFacts.secretPattern !== undefined ? { pathFacts } : {}),
       ...(floorSessionEligible ? { floorSessionEligible: true as const } : {}),
       ...(shadowedFloor === undefined ? {} : { competingFloor: shadowedFloor }),
       ...(context.fileWritePolicy || headlessProjectEdit ? { fileWrite: {

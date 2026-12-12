@@ -37,7 +37,8 @@ export interface PermissionDecisionRequest {
   // The canonical key is for policy matching. Envelope membership requires the native resolved runtimePath.
   paths?: readonly { lexical: string; canonical: string; runtimePath?: string; effect: "read" | "write" }[];
   admissionDenial?: { code: string; reason: string };
-  floor?: { code: PermissionFloorCode; reason: string };
+  /** A critical-delete floor names the root it deletes in target; its reason may be a sentence. */
+  floor?: { code: PermissionFloorCode; reason: string; target?: string };
   shellAnalysisLimited?: true;
   // The floor is sandbox-unavailable with no other floor behind it, so its card may offer "This session".
   floorSessionEligible?: true;
@@ -58,7 +59,7 @@ export interface PermissionDecisionRequest {
   inProjectReadOnly?: true;
   secretRead?: boolean;
   // Display-only: what the path evidence matched, for the card's reason line. No stage reads it.
-  pathFacts?: { protectedEntry?: string; secretPattern?: string };
+  pathFacts?: { protectedEntry?: string; secretPattern?: string; deletedRoot?: string };
   fileWrite?: { insideProject: boolean; checkpointAvailable: boolean; directoryApproved?: boolean; headlessEdit?: { targetEligible: boolean; projectGrant?: string; approvalGeneration?: string } };
   shell?: { sandboxed: boolean; readOnlyProven: boolean; unproven: boolean; destructive: boolean; escalated?: boolean; ordinaryHost?: true; verifiedHostRead?: true; headlessTargetBlocked?: true; headlessExecution?: true };
   reviewer?: { level?: "low" | "medium" | "high"; status: "success" | "error" | "abort"; breakerOpen?: boolean };

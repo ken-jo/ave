@@ -2873,7 +2873,7 @@ async function runToolInvocationAttempt(
     });
     if (canonicalFileTool?.name === "delete_file") {
       const criticalTarget = canonicalTargets.map((target) => criticalDeleteTargetFor({ lexical: target.filePath, canonical: target.canonicalPath }, [executionCwd])).find((target) => target !== undefined);
-      if (criticalTarget) invocationPermissionContext.floor = { code: "critical-delete", reason: "Deleting this root requires a fresh human approval." };
+      if (criticalTarget) invocationPermissionContext.floor = { code: "critical-delete", reason: "Deleting this root requires a fresh human approval.", target: criticalTarget };
     }
 
     const sensitiveTarget = initialPathScope !== undefined ? initialPathScope.sensitiveTarget : brokeredFileRouteSelected

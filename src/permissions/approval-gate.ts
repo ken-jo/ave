@@ -158,21 +158,30 @@ export function approvalReasonFields(
   const worded = card.folderCard === undefined && card.surfaceReviewFallback !== true ? WORDED_ASK_REASON_CODES.find((code) => code === result.reasonCode) : undefined;
   if (!card.fileTarget) {
     const code = worded ?? otherPrincipal;
-    return code === undefined ? analysis : { ...analysis, reasonCode: code };
+    return code === undefined ? analysis : { ...analysis, reasonCode: code, ...deletedRootDetail(code, result) };
   }
   const reasonCode = APPROVAL_REASON_CODES.find((code) => code === result.reasonCode
     && (card.folderCard === undefined || code === "protected-path" || code === "project-escape")) ?? worded ?? otherPrincipal;
   const facts = result.pipelineRequest?.pathFacts;
   const protectedEntry = reasonCode === "protected-path" ? facts?.protectedEntry : undefined;
   const secretPattern = facts?.secretPattern;
+  const deletedRoot = deletedRootDetail(reasonCode, result).reasonDetail?.deletedRoot;
   return {
     ...analysis,
     ...(reasonCode === undefined ? {} : { reasonCode }),
-    ...(protectedEntry === undefined && secretPattern === undefined ? {} : { reasonDetail: {
+    ...(protectedEntry === undefined && secretPattern === undefined && deletedRoot === undefined ? {} : { reasonDetail: {
       ...(protectedEntry === undefined ? {} : { protectedEntry }),
       ...(secretPattern === undefined ? {} : { secretPattern }),
+      ...(deletedRoot === undefined ? {} : { deletedRoot }),
     } }),
   };
+}
+
+function deletedRootDetail(
+  reasonCode: string | undefined, result: { readonly pipelineRequest?: Pick<PermissionDecisionRequest, "pathFacts"> },
+): Pick<ApprovalRequest, "reasonDetail"> {
+  const deletedRoot = reasonCode === "critical-delete" ? result.pipelineRequest?.pathFacts?.deletedRoot : undefined;
+  return deletedRoot === undefined ? {} : { reasonDetail: { deletedRoot } };
 }
 
 // A target whose resolved location differs from its spelling carries both; the comparison uses the matcher's own normalization.
@@ -318,7 +327,7 @@ export interface ApprovalRequest {
   // Sensitive target paths hard-block before the dock and cannot be overridden.
   target?: ApprovalRequestTarget;
   // Display-only: the protected entry (a list name such as `.git`, or `application-home` / `runtime-settings-file`) and the secret pattern the path evidence matched.
-  reasonDetail?: { protectedEntry?: string; secretPattern?: string };
+  reasonDetail?: { protectedEntry?: string; secretPattern?: string; deletedRoot?: string };
   // Sensitive-pattern metadata is diagnostic only; requestAndWait owns the authoritative hard block before any dock.
   sensitivePathPattern?: string | null;
   // Cache key for approval record/lookup symmetry. Propagated from executor's approvalCacheKeyFor result so the renderer can record and look up entries using the same key that dispatchReviewer uses. Without this field the renderer receives undefined and the record key mismatches the lookup key → approval cache hit rate 0% for tools like routine_schedule / bash / fs_write.

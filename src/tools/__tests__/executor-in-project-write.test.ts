@@ -450,6 +450,14 @@ describe("checkpointed project file writes", () => {
     expect(requestAndWait).toHaveBeenCalledTimes(1);
   });
 
+  it("names the root a delete_file card would delete instead of its host sentence", async () => {
+    await run("delete_file", { path: project });
+    expect(requestAndWait).toHaveBeenCalledTimes(1);
+    const request = requestAndWait.mock.calls[0]?.[0] as { reasonCode?: string; reason?: string; reasonDetail?: { deletedRoot?: string } } | undefined;
+    expect(request).toMatchObject({ reasonCode: "critical-delete" });
+    expect(request?.reasonDetail?.deletedRoot).toBe(project);
+  });
+
   it.each(["add", "update", "delete"])("preserves a legacy exact patch deny for %s", async (operation) => {
     const path = join(project, "denied");
     if (operation !== "add") await writeFile(path, "before\n");

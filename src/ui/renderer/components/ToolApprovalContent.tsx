@@ -142,9 +142,13 @@ function approvalAskReason(
     case "rule-analysis-ask": return translate("toolApprovalDialog.reasonRuleAnalysisAsk");
     case "destination-rule-ask": return translate("toolApprovalDialog.reasonDestinationRuleAsk");
     case "sandbox-unavailable": return translate("toolApprovalDialog.reasonSandboxUnavailable");
-    // The host reason of these two is the matched rule and the deleted path, not a sentence.
+    // The host reason of a rule ask is the matched rule, not a sentence.
     case "rule-ask": return translate("toolApprovalDialog.reasonRuleAsk", { rule: revealHiddenCharacters(request.reason, { lineBreaks: true }) });
-    case "critical-delete": return translate("toolApprovalDialog.reasonCriticalDelete", { path: revealHiddenCharacters(request.reason, { lineBreaks: true }) });
+    case "critical-delete": {
+      const root = request.reasonDetail?.deletedRoot;
+      return root === undefined ? request.reason
+        : translate("toolApprovalDialog.reasonCriticalDelete", { path: revealHiddenCharacters(displayHostPath(root), { lineBreaks: true }) });
+    }
     case "protected-path": {
       const entry = request.reasonDetail?.protectedEntry;
       if (entry === undefined) return translate("toolApprovalDialog.reasonProtectedPathGeneric");
