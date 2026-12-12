@@ -16,6 +16,8 @@ export interface PowerShellAstSummary {
   unsupported: string[];
   /** Member invocations: the statically resolved type of a static call, and a constant member name. */
   members?: Array<{ type: string | null; member: string | null }>;
+  /** Unconditional leading literal assignments, followed only by standalone commands. */
+  literalAssignments?: Array<{ start: number; end: number }>;
   /** The parser itself could not run; `errors` holds why. */
   parserFailed?: true;
 }
@@ -62,8 +64,15 @@ export function normalizePowerShellAstSummary(raw: unknown): PowerShellAstSummar
     return value;
   };
   if (!Array.isArray(input.members)) throw new Error("Missing PowerShell AST collections");
+  if (input.literalAssignments != null && !Array.isArray(input.literalAssignments)) throw new Error("Invalid PowerShell assignment list");
+  const literalAssignments = input.literalAssignments?.map((value) => {
+    const { start, end } = extent(record(value));
+    if (start === undefined || end === undefined || end <= start) throw new Error("Invalid PowerShell assignment extent");
+    return { start, end };
+  });
   return {
     errors: strings(input.errors), unsupported: strings(input.unsupported),
+    ...(literalAssignments?.length ? { literalAssignments } : {}),
     members: input.members.map((value) => {
       const item = record(value);
       return { type: optionalString(item.type), member: optionalString(item.member) };
@@ -197,12 +206,33 @@ $members = @(
       [ordered]@{ type = $type; member = $member }
     }
 )
+function Get-LiteralAssignments($scriptAst) {
+  if ($scriptAst.ParamBlock -or $scriptAst.DynamicParamBlock -or $scriptAst.BeginBlock -or $scriptAst.ProcessBlock -or
+      -not $scriptAst.EndBlock.Unnamed -or $scriptAst.EndBlock.Traps.Count) { return }
+  $assignments = @()
+  $sawCommand = $false
+  foreach ($statement in $scriptAst.EndBlock.Statements) {
+    if ($statement -is [System.Management.Automation.Language.AssignmentStatementAst] -and -not $sawCommand) {
+      if ($statement.Operator -ne 'Equals' -or $statement.Left -isnot [System.Management.Automation.Language.VariableExpressionAst] -or
+          $statement.Right -isnot [System.Management.Automation.Language.CommandExpressionAst] -or
+          $statement.Right.Expression -isnot [System.Management.Automation.Language.StringConstantExpressionAst] -or
+          $statement.Right.Redirections.Count) { return }
+      $assignments += [ordered]@{ start = $statement.Extent.StartOffset; end = $statement.Extent.EndOffset }
+      continue
+    }
+    if ($statement -isnot [System.Management.Automation.Language.PipelineAst] -or $statement.PipelineElements.Count -ne 1 -or
+        $statement.PipelineElements[0] -isnot [System.Management.Automation.Language.CommandAst] -or $statement.Background) { return }
+    $sawCommand = $true
+  }
+  if ($sawCommand) { return $assignments }
+}
 [ordered]@{
   errors = @($errors | ForEach-Object { $_.Message })
   commands = $commands
   redirections = $redirections
   unsupported = $unsupported
   members = $members
+  literalAssignments = @(Get-LiteralAssignments $ast)
 } | ConvertTo-Json -Depth 16 -Compress
 `.replace(/^[ \t]*#.*\n/gm, "").replace(/^[ \t]+/gm, "");
 }

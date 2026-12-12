@@ -5,20 +5,26 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { prepareOwnedMxcShellLaunch } from "../../__tests__/support/contained-shell-launch.js";
+import { cardGate } from "../../__tests__/support/forced-shell-card.js";
 import { requireMxcCapability } from "../../__tests__/support/mxc-capability.js";
 import { registerMxcShellLaunchAdmissionFixture } from "../../__tests__/support/mxc-shell-launch-admission.js";
 import { quotePowerShell } from "../../__tests__/support/powershell-literal.js";
+import { mxcShellCapability, planWindowsSandbox, windowsProxyOnlyCapability } from "../../boot/steps/windows-sandbox-plan.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { openEgressInvocation } from "../../permissions/egress-invocations.js";
+import { establishMxcRuntimeRoot, establishMxcSandboxHomesParent } from "../../permissions/mxc-runtime-root.js";
 import * as mxc from "../../permissions/mxc-windows.js";
 import { initializeOsSandbox, resetOsSandbox } from "../../permissions/os-sandbox.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
+import { __resetActiveSandboxCapabilityForTest, __resetSandboxRequestedAtBootForTest, __resetWindowsSandboxSubstrateForTest,
+  setActiveSandboxCapability, setShellSandboxRequestedAtBoot, setWindowsSandboxSubstrate } from "../../permissions/sandbox-capability.js";
 import * as policyHome from "../../shared/policy-home.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { windowsSystemRoot } from "../../shared/windows-system-path.js";
 import { createDynamicTool } from "../base.js";
 import { ToolExecutor } from "../executor.js";
 import { ToolRegistry } from "../registry.js";
+import { _setPreCardParseBudgetForTest, PowerShellTool } from "../shell-tools.js";
 import { userPermissionContext } from "./tool-context-fixture.js";
 
 type ReadFixture = {
@@ -61,6 +67,52 @@ const PROTECTED_NAMES: readonly ReadFixture[] = [
 
 describe.runIf(process.platform === "win32")("native scoped read protection", () => {
   registerMxcShellLaunchAdmissionFixture();
+
+  it("reads an ordinary file through a contained literal variable", { timeout: 4 * TOOL_TIMEOUT_POLICY.shellDefaultMs }, async ({ skip }) => {
+    configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
+    const capability = await requireMxcCapability(skip);
+    const directory = realpathSync(mkdtempSync(join(tmpdir(), "ave-ordinary-variable-")));
+    const project = join(directory, "project");
+    const policy = vi.spyOn(policyHome, "policyHomeAnchors").mockReturnValue([join(directory, "policy-home")]);
+    const marker = randomUUID();
+    const { gate, cards } = cardGate("deny-once");
+    try {
+      mkdirSync(project);
+      writeFileSync(join(project, "notes.txt"), marker);
+      writeFileSync(join(project, ".env"), randomUUID());
+      establishMxcRuntimeRoot();
+      establishMxcSandboxHomesParent();
+      await initializeOsSandbox({ allowedDomains: [], windows: { externalConfinement: true } }, async () => false);
+      const { substrate } = planWindowsSandbox({ shellRequested: true, workerRequested: false,
+        mxc: { state: "available" }, windowsBuild: capability.windowsBuild });
+      setWindowsSandboxSubstrate(substrate, mxcShellCapability());
+      setActiveSandboxCapability(windowsProxyOnlyCapability(substrate));
+      setShellSandboxRequestedAtBoot(true);
+      _setPreCardParseBudgetForTest(TOOL_TIMEOUT_POLICY.shellDefaultMs);
+      const permissions = new PermissionManager(join(directory, "permissions.json"));
+      permissions.setMode("strict");
+      const registry = new ToolRegistry();
+      const tool = new PowerShellTool();
+      const execute = vi.spyOn(tool, "execute");
+      registry.register(tool);
+      const [result] = await new ToolExecutor(registry, undefined, permissions, undefined, gate).executeAll(
+        [{ id: "ordinary-variable", name: tool.name, input: { command: "$p='notes.txt'; Get-Content $p" } }],
+        { sessionId: randomUUID(), executionCwd: project, permissionContext: userPermissionContext() },
+      );
+      expect(result?.content).toContain(marker);
+      expect(cards()).toHaveLength(0);
+      expect((await execute.mock.results[0]?.value)?.metadata?.sandboxed).toBe(true);
+    } finally {
+      gate.disposeAll();
+      _setPreCardParseBudgetForTest();
+      __resetActiveSandboxCapabilityForTest();
+      __resetSandboxRequestedAtBootForTest();
+      __resetWindowsSandboxSubstrateForTest();
+      await resetOsSandbox();
+      policy.mockRestore();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
 
   it.for(PROTECTED_NAMES)("denies $label inside an admitted directory", { timeout: TOOL_TIMEOUT_POLICY.shellDefaultMs + TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs },
     async (row, context) => {
