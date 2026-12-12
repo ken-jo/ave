@@ -326,8 +326,8 @@ const HELD_POLICY_REPORT_BYTES = 16;
 
 /** Hold a directory and every ancestor against rename and delete until `release`; undefined when the helper did not hold it.
  * The handles and the kill-on-close job live in the helper, so its exit stops the launcher and everything it started. */
-export function holdWindowsDirectory(path: string, forSupervisor = false): Promise<HeldWindowsDirectory | undefined> {
-  if (!isAbsolute(path)) return Promise.resolve(undefined);
+export function holdWindowsDirectory(path: string, forSupervisor = false, signal?: AbortSignal): Promise<HeldWindowsDirectory | undefined> {
+  if (!isAbsolute(path) || signal?.aborted === true) return Promise.resolve(undefined);
   let child: ChildProcess;
   try {
     child = runWindowsNative(() => withWindowsPathKindHelper((helper) =>
@@ -522,6 +522,7 @@ export function holdWindowsDirectory(path: string, forSupervisor = false): Promi
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
       if (result === undefined) {
         child.stdout?.destroy();
         void release().then(() => resolve(undefined));
@@ -534,7 +535,9 @@ export function holdWindowsDirectory(path: string, forSupervisor = false): Promi
       lost = true;
       onLost?.();
     };
-    const timer = setTimeout(() => settle(undefined), TOOL_TIMEOUT_POLICY.windowsPathKindQueryMs);
+    const abort = () => settle(undefined);
+    const timer = setTimeout(abort, TOOL_TIMEOUT_POLICY.windowsPathKindQueryMs);
+    signal?.addEventListener("abort", abort, { once: true });
     child.on("error", failed);
     child.once("exit", failed);
     child.stdin?.on("error", failed);

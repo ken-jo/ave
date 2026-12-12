@@ -362,12 +362,12 @@ const NO_DIRECTORY_HOLD: HostShellSpawnDirectoryHold = Object.freeze({
  * is the verdict, and every path without one is unconfirmed. Acquisition failure, an identity mismatch or an observed loss
  * refuses before spawn. Nothing is proven inside the child, and a held leaf whose contents can be removed can still become
  * a junction in place. */
-export async function holdHostShellSpawnDirectory(authorization: HostShellSpawnAuthorization | undefined, identity = authorization?.cwdIdentity): Promise<HostShellSpawnDirectoryHold> {
+export async function holdHostShellSpawnDirectory(authorization: HostShellSpawnAuthorization | undefined, identity = authorization?.cwdIdentity, signal?: AbortSignal): Promise<HostShellSpawnDirectoryHold> {
   if (identity === undefined || process.platform !== "win32") return NO_DIRECTORY_HOLD;
   if (authorization !== undefined && !sameShellWorkingDirectoryIdentity(identity, authorization.cwdIdentity)) {
     throw new HostShellDirectoryHoldError();
   }
-  const held = await pinShellWorkingDirectory(identity);
+  const held = await pinShellWorkingDirectory(identity, false, signal);
   if (held === undefined) throw new HostShellDirectoryHoldError();
   let bound = false;
   return {

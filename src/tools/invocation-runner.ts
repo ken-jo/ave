@@ -56,6 +56,7 @@ import {
   findPowerShellCommandPathViolation,
   findPowerShellAstPathViolationInDecision,
   containedPreCardParseWanted,
+  prepareContainedPowerShellVariableRead,
   parsePowerShellAstBeforeCard,
   type PreCardPowerShellParse,
   validatePowerShellCommandStructure,
@@ -511,6 +512,7 @@ async function runToolInvocationAttempt(
     let conversationRouteSelection: ConversationShellRouteSelection | undefined;
     let preparedShellInvocation: PreparedShellInvocation | undefined;
     let preCardPowerShellParse: PreCardPowerShellParse | undefined;
+    let releasePowerShellReadPolicy: (() => void) | undefined;
     let shellApprovalDirectory: ShellApprovalDirectory | undefined;
     let verifiedShellCommand: VerifiedShellCommand | undefined;
     let commandRoute: CommandRoute | undefined;
@@ -1635,6 +1637,7 @@ async function runToolInvocationAttempt(
       ...(approvalCacheKey ? { approvalCacheKey } : {}),
       approvalMemory,
       shellAnalysisLimited: undefined,
+      containedPowerShellRead: undefined,
       disposableSubstrate,
       get disposableShellRoute() { return disposableShellRouteSelected(); },
       guestCwd: isBrokerGuestRoutePlan(executionRoutePlan) ? executionRoutePlan.cwd : undefined,
@@ -2547,7 +2550,19 @@ async function runToolInvocationAttempt(
             // Only an operand the parser leaves unresolved, or a pipeline target or command that comes from a variable or a subexpression;
             // wildcard, home, provider and location paths keep their card and the refusal after consent.
             if (violation?.kind === "dynamic-path" && (violation.unresolvedOperand === true || violation.fromVariable === true) && violation.parserFailed !== true) {
-              invocationPermissionContext.admissionDenial = { code: "contained-dynamic-path", reason: containedDynamicPathReason(violation) };
+              const reason = containedDynamicPathReason(violation);
+              const prepared = parsed !== undefined && violation.unresolvedOperand === true
+                ? await prepareContainedPowerShellVariableRead(parsed, executionCwd, invocationRuntimeAllowedDirectories,
+                  typeof finalInput.timeoutSeconds === "number" ? finalInput.timeoutSeconds : undefined, reason, abortSignal)
+                : undefined;
+              if (prepared && "violation" in prepared && prepared.violation.kind === "sensitive-path") {
+                shellPathViolation = prepared.violation;
+              } else if (prepared && "analysisCommand" in prepared) {
+                releasePowerShellReadPolicy = prepared.dispose;
+                invocationPermissionContext.containedPowerShellRead = { command: finalInput.command, cwd: resolvedCwd, analysis: prepared.analysisCommand };
+              } else {
+                invocationPermissionContext.admissionDenial = { code: "contained-dynamic-path", reason };
+              }
             }
           }
         } else {
@@ -3408,6 +3423,7 @@ async function runToolInvocationAttempt(
         ? await generationAccess.runWithLease(generationLease, executeAdmitted)
         : await executeAdmitted();
     } finally {
+      releasePowerShellReadPolicy?.();
       conversationRouteSelection?.release();
       shellApprovalDirectory?.dispose();
       disposePreparedShellInvocation(preparedShellInvocation);

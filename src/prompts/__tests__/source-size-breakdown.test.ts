@@ -78,6 +78,7 @@ describe("SystemPromptBuilder — getSourceSizeBreakdown", () => {
   it("includes the expected representative source labels (tools + memory)", () => {
     const builder = makeBuilderWithMemory();
     const labels = builder.getSourceSizeBreakdown().sources.map((s) => s.label);
+    expect(labels).toContain("Secret Exposure Guidance");
     expect(labels).toContain("Tool Schemas");
     expect(labels).toContain("Memory & Knowledge");
   });
@@ -147,7 +148,8 @@ it.each(["en", "ko"] as const)("fits the shipped static prompt and managed instr
     const shipped = sources.filter(({ id }) => shippedIds.has(id));
     const tokens = shipped.reduce((sum, source) => sum + source.estTokens, 0);
     process.stdout.write(`Static prompt and managed instructions (${locale}): ${tokens} tokens\n`);
-    expect(tokens).toBeLessThanOrEqual(1_998);
+    // PR 956 static host sources plus the 1.1 secret-exposure guidance (owner 2026-12-12); measure any further growth.
+    expect(tokens).toBeLessThanOrEqual(2_033);
   } finally {
     setLocale(previous);
   }

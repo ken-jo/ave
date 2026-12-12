@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { setLocale } from "../../i18n/index.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { WIN32_POWERSHELL_UTF8_CONSOLE } from "../../shared/powershell-startup-policy.js";
@@ -9,6 +9,7 @@ import { WINDOWS_COMMAND_LINE_LIMIT, WINDOWS_COMMAND_LINE_MARGIN, windowsCommand
 
 import {
   MXC_BASH_UNAVAILABLE_MESSAGE,
+  MxcProtectedReadCoverageError,
   buildMxcShellRequest,
   classifyMxcStartProbe,
   detectMxcPrerequisites,
@@ -20,11 +21,13 @@ import {
   pinnedWxcExecSha256,
   probeMxcPowerShellStart,
   powerShellMxcCommandLine,
+  rankMxcFilesystem,
   wxcExecPathFor,
   type DetectMxcSupportDeps,
   type MxcRunResult,
 } from "../mxc-windows.js";
 import { rankAdmittedMxcLists, rankMxcLists } from "../../__tests__/support/mxc-policy-rows.js";
+import { shellPolicyModel } from "../../tools/mxc-shell-launch.js";
 import { HOST_CONTAINER_ABSENCE_PROBE } from "../../__tests__/support/mxc-probe-report.js";
 
 const PROBE_BASE_CONTAINER = JSON.stringify({
@@ -344,6 +347,64 @@ describe("isWindowsPathAtOrUnder", () => {
 
 describe("rankMxcFilesystem", () => {
   beforeEach(() => setLocale("en"));
+  it.runIf(process.platform === "win32")("refuses when a protected read deny covers a required home grant", () => {
+    configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
+    const directory = realpathSync(mkdtempSync(join(tmpdir(), "ave-required-home-")));
+    try {
+      const home = join(directory, ".ave", "issued-home");
+      mkdirSync(home, { recursive: true });
+      const model = shellPolicyModel({
+        allowWrite: [home], allowRead: [], denyRead: [], denyWrite: [], protectedFloor: [],
+      });
+      expect(rankMxcFilesystem(model).readwrite).toEqual([home]);
+      expect(() => rankMxcFilesystem(model, undefined, {
+        deadline: Number.POSITIVE_INFINITY, requiredPaths: [home],
+      })).toThrow(MxcProtectedReadCoverageError);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it.runIf(process.platform === "win32")("refuses when a protected read deny covers an ancestor of the required cwd", () => {
+    configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
+    const directory = realpathSync(mkdtempSync(join(tmpdir(), "ave-required-cwd-")));
+    try {
+      const project = join(directory, "project");
+      const cwd = join(project, ".ssh", "sub");
+      mkdirSync(cwd, { recursive: true });
+      const model = shellPolicyModel({
+        allowWrite: [], allowRead: [project], denyRead: [], denyWrite: [], protectedFloor: [],
+      });
+      expect(rankMxcFilesystem(model).readonly).toEqual([project]);
+      const scan = { deadline: Number.POSITIVE_INFINITY };
+      expect(rankMxcFilesystem(model, undefined, scan).denied).toContain(join(project, ".ssh"));
+      expect(() => rankMxcFilesystem(model, undefined, {
+        ...scan, requiredPaths: [cwd],
+      })).toThrow(MxcProtectedReadCoverageError);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it.runIf(process.platform === "win32")("keeps a required cwd grant in the managed workspace", () => {
+    configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
+    const directory = realpathSync(mkdtempSync(join(tmpdir(), "ave-required-workspace-")));
+    try {
+      const home = join(directory, ".ave");
+      const cwd = join(home, "workspace", "project");
+      mkdirSync(cwd, { recursive: true });
+      vi.stubEnv("AVE_HOME", home);
+      const model = shellPolicyModel({
+        allowWrite: [], allowRead: [cwd], denyRead: [], denyWrite: [], protectedFloor: [],
+      });
+      expect(rankMxcFilesystem(model, undefined, {
+        deadline: Number.POSITIVE_INFINITY, requiredPaths: [cwd],
+      }).readonly).toEqual([cwd]);
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
   const home = "C:\\Users\\u";
   const repo = "C:\\Users\\u\\src\\repo";
   const sandboxHome = "C:\\Users\\u\\AppData\\Roaming\\Ave\\sandbox-homes\\h1";

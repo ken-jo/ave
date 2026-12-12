@@ -268,6 +268,7 @@ export interface PermissionCheckContext {
   admissionDenial?: PermissionDecisionRequest["admissionDenial"];
   paths?: PermissionDecisionRequest["paths"];
   shellReadOnlyProven?: boolean;
+  containedPowerShellRead?: Readonly<{ command: string; cwd: string; analysis: string }>;
   shellAnalysisLimited?: true;
   /** The limit is an operand only known at run time, not an exhausted analysis. */
   shellUnresolvedOperand?: true;
@@ -2234,9 +2235,13 @@ export class PermissionManager {
     if (driveMutation === "map") admissionDenial ??= { code: "powershell-drive-mapping", reason: POWERSHELL_DRIVE_MAPPING_REASON };
     if (driveMutation === "remove") floor ??= { code: "protected-path", reason: POWERSHELL_DRIVE_REMOVAL_REASON };
     const analysisCwd = brokerGuestRoute ? context.guestCwd : ruleSubject?.cwd;
+    const containedRead = context.containedPowerShellRead;
+    const containedReadAnalysis = containedRead !== undefined && shellExecution.runsSandboxed && !brokerGuestRoute
+      && ruleSubject?.dialect === "powershell" && containedRead.command === command && containedRead.cwd === analysisCwd
+      ? parsePowerShellCommand(containedRead.analysis) : undefined;
     const shellSignals = !analysisLimited && parsed ? inspectShellCommand(parsed, analysisCwd,
       brokerGuestRoute ? new ShellFloorContext("bash", { inspectHostFiles: false }) : undefined)
-      : !analysisLimited && parsedPowerShell ? inspectPowerShellCommand(parsedPowerShell, analysisCwd, undefined, context.hostShellExecutionPlan,
+      : !analysisLimited && parsedPowerShell ? inspectPowerShellCommand(containedReadAnalysis ?? parsedPowerShell, analysisCwd, undefined, context.hostShellExecutionPlan,
         brokerGuestRoute ? new ShellFloorContext("powershell", { inspectHostFiles: false }) : undefined) : undefined;
     const shellInspectionExhausted = analysisLimited || shellSignals?.analysisLimited === true;
     // The protected-write backstop limits a command whose path reading still holds: a protected write it resolves keeps its floor.
@@ -2249,7 +2254,7 @@ export class PermissionManager {
       ? inspectShellPermissionPaths(command, analysisCwd, { dialect: ruleSubject.dialect, environment: shellExecution.environmentSnapshot ?? {},
           ...(brokerGuestRoute ? { guestPosixPaths: true as const, guestCwd: analysisCwd } : {}) }, parsed, cwdBatch?.observeDirectory) : undefined;
     const powerShellPaths = (!shellInspectionExhausted || pathsReadable) && command !== undefined && ruleSubject?.dialect === "powershell" && analysisCwd !== undefined
-      ? inspectPowerShellPermissionPaths(parsedPowerShell ?? command, analysisCwd, shellExecution.environmentSnapshot ?? {}, undefined,
+      ? inspectPowerShellPermissionPaths(containedReadAnalysis ?? parsedPowerShell ?? command, analysisCwd, shellExecution.environmentSnapshot ?? {}, undefined,
         { inspectHostFiles: !brokerGuestRoute }) : undefined;
     const shellAnalysisLimited = context.shellAnalysisLimited === true || floor?.code === "shell-analysis-limit" || shellInspectionExhausted ||
       shellPaths?.unproven?.kind === "analysis-limit" || powerShellPaths?.evidenceLimitExceeded === true;
@@ -2488,7 +2493,7 @@ export class PermissionManager {
       !headlessTargetBlocked && isConfinedHostShellExecution(hostPlan, context.disposableSubstrate) && pinnedPowerShellRead &&
       insideApprovedRoot(requestedRuleSubject.cwd, context.approvedRoots ?? []) &&
       insideApprovedRoot(conversationCwd, context.approvedRoots ?? []);
-    const readOnlyProven = context.shellReadOnlyProven ?? (headlessPinnedRead ||
+    const readOnlyProven = context.shellReadOnlyProven ?? (headlessPinnedRead || containedReadAnalysis !== undefined ||
       (command !== undefined && !analysisLimited && !ruleProofLimited && isReadOnlyCommand(command, parsed, ruleSubject?.kind === "shell" ? ruleSubject.dialect : "bash")));
     const request: PermissionDecisionRequest = {
       ...(shellConversationSubject === undefined ? {} : { shellConversationSubject,
