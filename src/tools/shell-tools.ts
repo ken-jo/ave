@@ -5280,6 +5280,8 @@ export function _setPreCardParseBudgetForTest(ms: number = PRE_CARD_PARSE_BUDGET
  * expression statement (`"pid=$PID"`, `$x = …`) does not, unless the statement pipes into a command. Text outside
  * printable ASCII is scanned without regard to quoting, so a stray hit only costs a parse.
  */
+const POWERSHELL_NUMBER = /^(?:0x[\da-f]+|(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(?:[dl]|u[ly]?|[sy]|us|n)?(?:[kmgtp]b)?(?=$|[\s;|&(){}<>,=+*%!/-])/iu;
+
 function powerShellTextMayHoldExpression(command: string): boolean {
   if (!/^[\x20-\x7e\t\r\n]*$/u.test(command)) return /[$@({,]/u.test(command);
   let context: "start" | "command" | "expression" = "start";
@@ -5297,10 +5299,14 @@ function powerShellTextMayHoldExpression(command: string): boolean {
       context = "start"; pipedVariable = false; index += 1; continue;
     }
     if (char === "#" && tokenStart) { const end = command.indexOf("\n", index); index = end < 0 ? command.length : end; continue; }
-    if (char === "<" && command[index + 1] === "#") { const end = command.indexOf("#>", index + 2); index = end < 0 ? command.length : end + 2; continue; }
+    // Inside a bare word `<#` is text, as PowerShell reads it.
+    if (char === "<" && command[index + 1] === "#" && !/[^\s;|&(){},'"]/u.test(command[index - 1] ?? " ")) {
+      const end = command.indexOf("#>", index + 2); index = end < 0 ? command.length : end + 2; continue;
+    }
     if (/\s/u.test(char)) { index += 1; continue; }
     if (char === "`") { index += 2; continue; }
-    if (context === "start") context = /[\w.&\\/~]/u.test(char) && !/\d/u.test(char) ? "command" : "expression";
+    // A statement starting with a digit is a number only when its first word is a whole numeric literal (`2to3`, `1.exe` are commands).
+    if (context === "start") context = /[\w.&\\/~]/u.test(char) && !POWERSHELL_NUMBER.test(command.slice(index)) ? "command" : "expression";
     if (char === "'") { const end = command.indexOf("'", index + 1); index = end < 0 ? command.length : end + 1; continue; }
     if (char === "\"") {
       for (index += 1; index < command.length && command[index] !== "\""; index += 1) {

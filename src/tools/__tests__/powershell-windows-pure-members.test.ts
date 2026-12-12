@@ -463,11 +463,13 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
     "# it's\nGet-Content $p", "<# ' #> Get-Content $p", "Get-Content \"$p\"", "Get-Content `$p", "Get-Content '$p'", "Get-Content \"a(b).txt\"",
     "if ($true) { Get-Content $p }", "$p = 'a.txt'\nGet-Content $p", "Get-Content a.txt 2>&1 > $out", "$env:TEMP; Get-Content ~\\a.txt",
     "1..3 | % { Get-Content $_ }", "-not $x; Remove-Item $p", "\"a\" + $b | Set-Content x.txt", "$x = \"$p\"; Get-Content $x",
+    "2to3 -w $p", "2to3 $p", "1.exe $p", "Get-Item x; 2to3 -w $p", "Write-Output a<#; Set-Content $p x #>",
   ])("parses %s into the gate corpus", (command) => {
     expect(parse(command).errors).toEqual([]);
   });
   it.each([
     "Get-ChildItem -Name; \"pid=$PID\"", "Get-ChildItem -Name; $PID", "$x = 1; Get-ChildItem -Name", "Get-ChildItem -Name # $x",
+    "Write-Output a <# $x #> b", "0x1F; $PID", "1kb; \"pid=$PID\"",
   ])("keeps %s, whose variables are only in expression statements, out of the parse before the card", (command) => {
     expect(containedPreCardParseWanted(command, project)).toBe(false);
   });
