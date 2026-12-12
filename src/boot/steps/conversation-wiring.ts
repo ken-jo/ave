@@ -20,7 +20,6 @@ import { updateApprovalSurface } from "../../permissions/approval-surface-regist
 import { retainedDescendantWorkspaceRoots } from "../../permissions/workspace-root-reconciler.js";
 import { broadcastPermissionConfigChangedFromHost } from "../permission-config-broadcast.js";
 import { PreferenceRefreshService } from "../../memory/preference-refresh-service.js";
-import { AgentsDocMergeService } from "../../memory/agents-doc-merge-service.js";
 import { MemoryConsolidationService, MemoryMaintenanceCoordinator, sessionMemoryProject } from "../../memory/memory-consolidation-service.js";
 import { SkillMemoryService } from "../../memory/skill-memory-service.js";
 import { SkillMemoryStore } from "../../memory/skill-memory-store.js";
@@ -427,10 +426,6 @@ export async function wireConversation(
     memoryReviewer,
     isIdleRefreshEnabled: () => settingsService.get("features")?.idlePreferenceRefresh ?? false,
   });
-  const agentsDocMergeService = new AgentsDocMergeService({
-    memoryManager,
-    memoryReviewer,
-  });
   const memoryConsolidationService = new MemoryConsolidationService({
     memoryManager,
     memoryReviewer,
@@ -612,7 +607,6 @@ export async function wireConversation(
   ctx.postTurnHookChain = postTurnHookChain;
   ctx.conversationLoop = conversationLoop;
   ctx.preferenceRefreshService = preferenceRefreshService;
-  ctx.agentsDocMergeService = agentsDocMergeService;
   ctx.memoryConsolidationService = memoryConsolidationService;
   ctx.memoryMaintenanceCoordinator = memoryMaintenanceCoordinator;
   ctx.workBoardEngine = workBoardEngine;

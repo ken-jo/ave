@@ -16,10 +16,12 @@ import { afterEach, beforeEach, describe, expect, it, vi, type TestContext } fro
 import {
   PRIVATE_DIR_MODE,
   PRIVATE_FILE_MODE,
+  createUtf8FileAtomicSyncIf,
   isCommittedAtomicWriteError,
   isMissingPathError,
   replaceStagedFile,
   replaceUtf8FileAtomicSyncIf,
+  setAtomicWriteGuard,
   syncExistingFileSync,
   writeUtf8FileAtomic,
   writeUtf8FileAtomicSync,
@@ -37,6 +39,7 @@ import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 const staging = vi.hoisted(() => ({
   beforeOpen: undefined as ((path: string) => void) | undefined,
   beforeRename: undefined as (() => void) | undefined,
+  beforeUnlink: undefined as ((path: string) => void) | undefined,
 }));
 const atStaging = (path: unknown) => {
   if (!String(path).endsWith(".tmp") || !staging.beforeOpen) return;
@@ -49,6 +52,10 @@ vi.mock("node:fs", async (importOriginal) => {
   return {
     ...actual,
     openSync: (...args: Parameters<typeof actual.openSync>) => { atStaging(args[0]); return actual.openSync(...args); },
+    unlinkSync: (...args: Parameters<typeof actual.unlinkSync>) => {
+      if (String(args[0]).endsWith(".tmp")) staging.beforeUnlink?.(String(args[0]));
+      return actual.unlinkSync(...args);
+    },
     renameSync: (...args: Parameters<typeof actual.renameSync>) => {
       staging.beforeRename?.();
       return actual.renameSync(...args);
@@ -69,7 +76,36 @@ beforeEach(() => {
 afterEach(async () => {
   staging.beforeOpen = undefined;
   staging.beforeRename = undefined;
+  staging.beforeUnlink = undefined;
   await cleanupTmpDir(dir);
+});
+
+it.runIf(process.platform === "win32")("keeps a different file substituted for the published stage during cleanup", () => {
+  const target = join(dir, "created.txt");
+  let stagePath = "";
+  let committed: unknown;
+  const ticket = { committed: vi.fn(), failed: vi.fn() };
+  staging.beforeUnlink = (path) => {
+    stagePath = path;
+    const retained = join(dir, "retained.txt");
+    renameSync(path, retained);
+    writeFileSync(path, "Other writer's file");
+    throw Object.assign(new Error("Transient stage lock"), { code: "EBUSY" });
+  };
+  setAtomicWriteGuard(() => ticket);
+  try {
+    createUtf8FileAtomicSyncIf(target, "Published bytes", () => true);
+  } catch (error) {
+    committed = error;
+  } finally {
+    setAtomicWriteGuard(undefined);
+  }
+  expect(ticket.committed).toHaveBeenCalledOnce();
+  expect(ticket.failed).not.toHaveBeenCalled();
+  expect(isCommittedAtomicWriteError(committed)).toBe(true);
+  expect(committed).toMatchObject({ code: "ATOMIC_FILE_STAGE_CLEANUP_FAILED" });
+  expect(readFileSync(target, "utf8")).toBe("Published bytes");
+  expect(readFileSync(stagePath, "utf8")).toBe("Other writer's file");
 });
 
 it("refuses a guarded atomic write when authority expires between replacement attempts", async () => {
@@ -220,7 +256,24 @@ describe("replaceStagedFile", () => {
   });
 });
 
+it("refuses atomic creation if an entry appears at publication", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ave-create-exclusive-"));
+  const target = join(dir, "instructions.md");
+  try {
+    const created = createUtf8FileAtomicSyncIf(target, "Candidate", () => {
+      writeFileSync(target, "Concurrent write", { flag: "wx" });
+      return true;
+    });
+    expect(created).toBe(false);
+    expect(readFileSync(target, "utf8")).toBe("Concurrent write");
+    expect(readdirSync(dir)).toEqual(["instructions.md"]);
+  } finally {
+    await cleanupTmpDir(dir);
+  }
+});
+
 describe("writeUtf8FileAtomicSync", () => {
+
   it("creates a missing parent namespace before the atomic write", () => {
     const target = join(dir, "nested", "settings.json");
 

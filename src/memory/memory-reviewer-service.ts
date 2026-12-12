@@ -5,7 +5,6 @@ const MEMORY_REVIEW_TASKS = [
   "preference",
   "consolidation",
   "recap",
-  "merge",
   "skill-improvement",
 ] as const;
 
@@ -13,23 +12,20 @@ export type MemoryReviewTask = (typeof MEMORY_REVIEW_TASKS)[number];
 
 type MemoryReviewerLane = "foreground" | "background";
 
-// User-visible recaps and merges take priority over queued idle maintenance.
+// User-visible recaps take priority over queued idle maintenance.
 const MEMORY_REVIEWER_TASK_LANES: Readonly<Record<MemoryReviewTask, MemoryReviewerLane>> = {
   capture: "background",
   preference: "background",
   consolidation: "background",
   recap: "foreground",
-  merge: "foreground",
   "skill-improvement": "background",
 };
 
-// Merges need a whole-document output ceiling; truncation could produce incomplete standing instructions.
 export const MEMORY_REVIEWER_MAX_TOKENS: Readonly<Record<MemoryReviewTask, number>> = {
   capture: 380,
   preference: 1_600,
   consolidation: 1_400,
   recap: 1_200,
-  merge: 8_000,
   "skill-improvement": 2_500,
 };
 
@@ -72,8 +68,6 @@ const TASK_INSTRUCTIONS: Readonly<Record<MemoryReviewTask, string>> = {
   recap:
     "Create an accurate, compact recap of the supplied context only. Do not add facts that are not supported by that context.",
   "skill-improvement": "Select at most three durable, skill-specific lessons actually stated by the owner. Return a JSON array of objects with exactly skill (the supplied skill id), anchor (an id listed for that skill), body (a verbatim excerpt from that anchor), and description (a short verbatim phrase from that excerpt). Return [] when the record lacks a reusable lesson. Do not infer instructions or supplement the evidence.",
-  merge:
-    "Combine the supplied documents into one document, preserving every instruction the user wrote. Do not add guidance that appears in neither.",
 };
 
 // Wrap trusted task contracts with shared reviewer instructions; the narrow caller type owns capability isolation.

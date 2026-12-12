@@ -10,7 +10,6 @@ import { fakeMarketplace } from "../../src/ui/renderer/tabs/git-marketplace/__te
 import { DEFAULT_SETTINGS } from "../../src/data/settings-defaults.js";
 import { t } from "../../src/i18n/runtime.js";
 import { DocumentSettingsContent } from "../../src/ui/renderer/tabs/DocumentSettingsContent.js";
-import { RolesTab } from "../../src/ui/renderer/tabs/RolesTab.js";
 import { requiredFixture } from "../../src/__tests__/support/required-fixture.js";
 import { deferred } from "../../src/__tests__/support/deferred.js";
 import { SettingsEditorProvider } from "../../src/ui/renderer/context/SettingsEditorContext.js";
@@ -56,20 +55,18 @@ it("retries a failed consent projection from the store instead of its invalid he
   await waitFor(() => expect(view.getByRole("checkbox", { name: t("diagnosticsTab.bundleIncludeCrashDumps") })).toBeEnabled());
 });
 
-it.each(["documents", "diagnostics", "roles"] as const)("updates the mounted %s projection after the editor reloads", async (section) => {
+it.each(["documents", "diagnostics"] as const)("updates the mounted %s projection after the editor reloads", async (section) => {
   const fixture = installSettingsEditor();
   const initial = structuredClone(DEFAULT_SETTINGS);
-  initial.homeDocs.keepLatest = false;
   fixture.api.getSettings.mockResolvedValue(initial);
   const next = structuredClone(initial);
   next.documents.openMode = "link";
   next.diagnostics.includeCrashDumps = true;
-  next.homeDocs.keepLatest = true;
   const panel = section === "documents" ? <DocumentSettingsContent />
-    : section === "diagnostics" ? <DiagnosticsSection defaultDateFrom="" defaultDateTo="" /> : <RolesTab api={fixture.api as never} />;
+    : <DiagnosticsSection defaultDateFrom="" defaultDateTo="" />;
   const view = render(fixture.content(panel));
   const control = () => section === "documents" ? requiredFixture(view.container.querySelector('[data-testid="document-open-mode"] [data-value="link"]'))
-    : section === "diagnostics" ? view.getByRole("checkbox", { name: t("diagnosticsTab.bundleIncludeCrashDumps") }) : view.getByTestId("roles-tab:keep-latest");
+    : view.getByRole("checkbox", { name: t("diagnosticsTab.bundleIncludeCrashDumps") });
   await waitFor(() => expect(control()).toBeEnabled());
   fixture.api.getSettings.mockResolvedValue(next);
   view.rerender(fixture.content(panel, 1));

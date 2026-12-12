@@ -62,7 +62,6 @@ export function assembleAppServices(
     revokePluginOperationSession: ctx.revokePluginOperationSession,
     idleScheduler: ctx.idleScheduler,
     preferenceRefreshService: ctx.preferenceRefreshService,
-    agentsDocMergeService: ctx.agentsDocMergeService,
     memoryConsolidationService: ctx.memoryConsolidationService,
     memoryMaintenanceCoordinator: ctx.memoryMaintenanceCoordinator,
     bashAstValidator: ctx.bashAstValidator,

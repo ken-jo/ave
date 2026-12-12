@@ -1,3 +1,4 @@
+import { translate } from "../i18n/index.js";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,16 +9,6 @@ const runtimeContract = readFileSync(
   resolve(repoRoot, "resources/AGENTS.md"),
   "utf8",
 );
-const seedSource = readFileSync(
-  resolve(repoRoot, "src/main/seed-ave-home-docs.ts"),
-  "utf8",
-);
-
-const authoritySource = readFileSync(
-  resolve(repoRoot, "src/shared/ave-home-authority.ts"),
-  "utf8",
-);
-
 describe("packaged runtime AGENTS.md contract", () => {
   it("stays within the lean prompt budget", () => {
     expect(Buffer.byteLength(runtimeContract, "utf8")).toBeLessThanOrEqual(8_000);
@@ -30,7 +21,7 @@ describe("packaged runtime AGENTS.md contract", () => {
   });
 
   it("tells the reply to follow the request rather than the contract", () => {
-    expect(runtimeContract).toContain("Write the reply in the language of the request.");
+    expect(translate("en", "be_systemPromptBuilder.completionDiscipline")).toContain("Use the request's language");
   });
 
   it("keeps durable runtime sources of truth without stale implementation notes", () => {
@@ -49,12 +40,4 @@ describe("packaged runtime AGENTS.md contract", () => {
     expect(runtimeContract).not.toMatch(/architecture v\d|§\d/i);
   });
 
-  it("fails closed when descriptor-level no-follow validation is unavailable", () => {
-    expect(seedSource).toMatch(
-      /fd\s*=\s*openNoFollowReadOnlyFileSync\(target\)\s*\?\?\s*null;\s*if\s*\(fd\s*===\s*null\)\s*return\s+null;/,
-    );
-    expect(authoritySource).toMatch(
-      /function openNoFollowReadOnlyFileSync\([^)]*\): number \| undefined \{\s*const noFollow = constants\.O_NOFOLLOW;\s*if \(typeof noFollow === "number"\) return openSync\(path, constants\.O_RDONLY \| noFollow\);\s*\}/,
-    );
-  });
 });

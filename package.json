@@ -418,10 +418,6 @@
         "to": "AGENTS.md"
       },
       {
-        "from": "resources/AGENTS.md.replaceable-sha256",
-        "to": "AGENTS.md.replaceable-sha256"
-      },
-      {
         "from": "resources/agents",
         "to": "agents",
         "filter": [

@@ -1,3 +1,4 @@
+import { CHANNELS } from "../../../contract/app-contract.js";
 import type { MemorySaveNotices } from "../../../memory/memory-save-notices.js";
 import { installNativeChatWindow, invokeNativeChatHandler as invokeRegisteredHandler, nativeChatFrameEvent as hostFrameEvent } from "../../../__tests__/support/native-chat-window.js";
 import { beforeAll, describe, it, expect, vi, beforeEach } from "vitest";
@@ -114,8 +115,8 @@ function makeMinimalDeps(loop: ReturnType<typeof makeConversationLoop>) {
       updateMemoryIndexIfUnchanged: vi.fn(() => true),
       updateMemoryIndexSections: vi.fn(),
       getAgentsMd: vi.fn(() => ""),
-      getAgentsCustomMd: vi.fn(() => ""),
-      updateAgentsMd: vi.fn(),
+      getAgentsMdEditorDocument: vi.fn(),
+      updateAgentsMdIfUnchanged: vi.fn(),
       getUserPreferences: vi.fn(() => ""),
       updateUserPreferences: vi.fn(),
     },
@@ -453,4 +454,20 @@ describe("ave:chat:guide keyboard provenance", () => {
     expect(loop.queueUserGuidance).toHaveBeenCalledWith("shorter please");
     expect(loop.queueGuidance).not.toHaveBeenCalled();
   });
+});
+
+it("reads home instructions with a baseline and validates the guarded save contract", async () => {
+  const deps = await setupHandlers(makeConversationLoop(SESSION_ID));
+  const baseline = "a".repeat(64);
+  const document = { text: "User instructions.", baseline };
+  deps.memoryManager.getAgentsMdEditorDocument.mockReturnValue({ ok: true, document });
+  deps.memoryManager.updateAgentsMdIfUnchanged.mockResolvedValue({ ok: true, document });
+
+  expect(await invokeRegisteredHandler(handlers, CHANNELS.memory.agentsMdGet))
+    .toEqual({ ok: true, document, refreshStatus: null });
+  expect(await invokeRegisteredHandler(handlers, CHANNELS.memory.agentsMdUpdate, "invalid", "Draft"))
+    .toEqual({ ok: false, error: "invalid-arguments" });
+  expect(await invokeRegisteredHandler(handlers, CHANNELS.memory.agentsMdUpdate, baseline, "Draft"))
+    .toEqual({ ok: true, document });
+  expect(deps.memoryManager.updateAgentsMdIfUnchanged).toHaveBeenCalledExactlyOnceWith(baseline, "Draft");
 });

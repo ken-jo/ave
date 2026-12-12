@@ -3,7 +3,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { sameFileIdentity } from "../lib/file-identity.js";
 import { createSerialQueue, type SerialQueue } from "../lib/with-file-lock.js";
 import { withDirectoryMutationObserver } from "../lib/directory-mutation-observer.js";
-import { assertAveHomeRootWritable, aveHome, aveHomeConfigurationDirectory, AVE_HOME_CONFIGURATION_DIRECTORY, AVE_HOME_TRUST_MANIFEST, AveHomeConfigurationRefusedWriteError, AveHomeConfigurationUntrustedError, configurationHomeForFile, isAveHomeConfigurationAuthorityAbsent, isAveHomeConfigurationRefused, verifyAveHomeConfiguration } from "./ave-home.js";
+import { assertAveHomeRootWritable, aveHome, aveHomeConfigurationDirectory, AVE_HOME_AGENTS_NOTICE, AVE_HOME_CONFIGURATION_DIRECTORY, AVE_HOME_TRUST_MANIFEST, AveHomeConfigurationRefusedWriteError, AveHomeConfigurationUntrustedError, configurationHomeForFile, isAveHomeConfigurationAuthorityAbsent, isAveHomeConfigurationRefused, verifyAveHomeConfiguration } from "./ave-home.js";
 import { assertBoundAtomicWrite, replaceUtf8FileAtomicSyncIf, withBoundAtomicWrite, writeUtf8FileAtomicSync } from "../lib/atomic-file.js";
 import { bindAveHomeAuthority } from "./ave-home-authority.js";
 import { isWindowsHomeRootSafe } from "./windows-home-boundary.js";
@@ -142,7 +142,14 @@ export function aveHomeTrustManifestPath(home: string): string {
  * `config/` (a manifest in an uncommitted `config/` is never adopted, R3), or has no manifest yet.
  */
 export function readAveHomeTrustManifestBytes(home: string): Buffer | undefined {
-  const path = aveHomeTrustManifestPath(home);
+  return readTrustStateFile(home, aveHomeTrustManifestPath(home));
+}
+
+export function readAcceptedAgentsNotice(home: string): string | undefined {
+  return readTrustStateFile(home, join(resolve(home), AVE_HOME_CONFIGURATION_DIRECTORY, AVE_HOME_AGENTS_NOTICE))?.toString("utf8");
+}
+
+function readTrustStateFile(home: string, path: string): Buffer | undefined {
   try {
     if (isAveHomeConfigurationRefused(home)) return undefined;
     if (aveHomeConfigurationDirectory(home) !== dirname(path)) return undefined;
@@ -159,8 +166,15 @@ export function readAveHomeTrustManifestBytes(home: string): Buffer | undefined 
  * write is synchronous so a recorded input write can stage its intent before its own bytes land.
  */
 export function writeAveHomeTrustManifestSync(home: string, content: string): void {
+  writeTrustStateFile(home, aveHomeTrustManifestPath(home), content);
+}
+
+export function writeAcceptedAgentsNotice(home: string, episode: string): void {
+  writeTrustStateFile(home, join(resolve(home), AVE_HOME_CONFIGURATION_DIRECTORY, AVE_HOME_AGENTS_NOTICE), episode);
+}
+
+function writeTrustStateFile(home: string, path: string, content: string): void {
   assertOwner();
-  const path = aveHomeTrustManifestPath(home);
   if (isAveHomeConfigurationRefused(home)) throw new AveHomeConfigurationRefusedWriteError(path, "record the review of your Ave folder");
   if (aveHomeConfigurationDirectory(home) !== dirname(path)) throw new AveHomeConfigurationUntrustedError(path, "Configuration directory is not committed");
   verifyWriteBoundary(home, path);

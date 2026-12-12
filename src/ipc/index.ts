@@ -133,7 +133,7 @@ export function registerIpcHandlers(
   registerChatHandlers(deps);
   registerSideChatHandlers(deps);
   registerPromptHandlers(deps);
-  registerHomeDocsHandlers(deps);
+  registerHomeDocsHandlers();
   registerUsageHandlers(deps);
   registerGitRuntimeHandlers(deps);
   // Bundled sign-in pruning waits while a package install, update or uninstall is open.

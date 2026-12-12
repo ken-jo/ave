@@ -21,6 +21,7 @@ export const AVE_HOME_CONFIGURATION_MARKER = ".ave-config-migrated";
 export const AVE_HOME_CONFIGURATION_MARKER_CONTENT = "ave-home-boundary-v1";
 /** Trust-state files inside `config/`. Each commit writes them fresh; none is ever adopted from an uncommitted `config/` (R3). */
 export const AVE_HOME_TRUST_MANIFEST = AVE_HOME_TRUST_MANIFEST_NAME;
+export const AVE_HOME_AGENTS_NOTICE = ".ave-agents-notice";
 export const AVE_HOME_CONFIGURATION_SOURCES = AVE_HOME_CONFIGURATION_SOURCES_NAME;
 
 /** Why boot refused the home's stores: its folder permissions, or a `config/` that holds user files but was never committed. */
@@ -359,6 +360,7 @@ function windowsConfigurationDirectory(root: string, config: string, key: string
 export function configurationHomeForFile(path: string): string | undefined {
   const candidate = configurationKey(path);
   for (const home of new Set([aveHome(), ...configurationHomes])) {
+    if (candidate === configurationKey(join(home, AVE_HOME_CONFIGURATION_DIRECTORY, AVE_HOME_AGENTS_NOTICE))) return home;
     for (const name of ["settings.json", "policy.json", "ave-secrets.json", AVE_HOME_TRUST_MANIFEST]) {
       if (candidate === configurationKey(join(home, name)) || candidate === configurationKey(join(home, "config", name))) return home;
     }
@@ -532,16 +534,7 @@ export function defaultAveHome(): string {
   return resolve(join(homedir(), ".ave"));
 }
 
-/** Keep live, user-overlay, and merge-artifact names shared across seeding, prompt reads, IPC, and merging. */
-
-/** Live agent context. Seeded from packaged resources; read on every turn. */
 export const AGENTS_DOC_NAME = "AGENTS.md";
-
-/** Compose the keep-latest user overlay after the live document so user choices win. */
-export const AGENTS_CUSTOM_DOC_NAME = "agents.custom.md";
-
-/** Merge output is review-only until explicitly applied to the live document. */
-export const AGENTS_MERGED_DOC_NAME = "AGENTS.md.merged";
 
 /** Report actual protection: POSIX modes do not establish Windows ACL isolation. */
 export type AveHomePrivacy =

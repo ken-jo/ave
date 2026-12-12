@@ -381,7 +381,9 @@ describe("permission manager pipeline integration", () => {
     manager.setMode("auto");
     expect(check(targets)).toMatchObject({ decision: "allow", requiresCodeCheckpoint: true });
     manager.setMode("strict");
-    expect(check([...targets.slice(0, -1), path("AGENTS.md")])).toMatchObject({ decision: "deny", reasonCode: "no-approver" });
+    for (const name of ["AGENTS.md", "Agents.Custom.Md", "agents.md.merged"]) {
+      expect(check([...targets.slice(0, -1), path(name)])).toMatchObject({ decision: "deny", reasonCode: "no-approver" });
+    }
   });
 
   it.each(["absolute", "relative", "dot segment"])("checks contained shell operands against an approved %s directory alias", (spelling) => {

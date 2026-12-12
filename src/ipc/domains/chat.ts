@@ -1,3 +1,5 @@
+import { getAgentsRefreshStatus } from "../../main/seed-ave-home-docs.js";
+import { SHA256_HEX } from "../../lib/hex-digest-equal.js";
 import { ChatGroupAddressError, type ChatGroupRecord } from "../../boot/chat-group-lifecycle.js";
 import { registerConversationDeleteCore } from "../../main/conversation-delete-core.js";
 import { BrokerOwnedSessionCleanupError } from "../../engine/conversation-loop.js";
@@ -2292,11 +2294,14 @@ export function registerChatHandlers(deps: IpcDeps): void {
   }
   ipcMain.handle(CHANNELS.memory.agentsMdGet, (e) => {
     if (!admitHostRendererSender(e, CHANNELS.memory.agentsMdGet)) return UNAUTHORIZED_FRAME;
-    return memoryManager.getAgentsMd();
+    return { ...memoryManager.getAgentsMdEditorDocument(), refreshStatus: getAgentsRefreshStatus() };
   });
-  ipcMain.handle(CHANNELS.memory.agentsMdUpdate, async (e, content: string) => {
+  ipcMain.handle(CHANNELS.memory.agentsMdUpdate, async (e, baseline: unknown, content: unknown) => {
     if (!admitHostRendererSender(e, CHANNELS.memory.agentsMdUpdate)) return UNAUTHORIZED_FRAME;
-    return memoryManager.updateAgentsMd(content);
+    if (typeof baseline !== "string" || !SHA256_HEX.test(baseline) || typeof content !== "string") {
+      return { ok: false, error: "invalid-arguments" } as const;
+    }
+    return memoryManager.updateAgentsMdIfUnchanged(baseline, content);
   });
   ipcMain.handle(CHANNELS.memory.userPrefsGet, (e) => {
     if (!admitHostRendererSender(e, CHANNELS.memory.userPrefsGet)) return UNAUTHORIZED_FRAME;

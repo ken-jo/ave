@@ -63,7 +63,7 @@ src/shared/__tests__/mcp-app-partition.test.ts text eol=lf
 *.command text eol=lf
 build/**/*.txt text eol=lf
 build/*.svg text eol=lf
-resources/AGENTS.md* text eol=lf
+resources/AGENTS.md text eol=lf
 
 # App-owned git hook shims must stay LF (sh chokes on CRLF shebangs)
 scripts/hooks/pre-commit text eol=lf

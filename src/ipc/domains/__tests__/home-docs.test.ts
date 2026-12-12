@@ -1,17 +1,16 @@
-import { collectPermissionEvents } from "../../../__tests__/support/permission-events.js";
-// Use real upgrade markers so eligibility follows the seeder's grammar.
-import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync, lstatSync, statSync, symlinkSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { CHANNELS } from "../../../contract/app-contract.js";
+import { useTempPaths as registerTempPaths } from "../../../__tests__/test-helpers.js";
+import { AVE_HOME_INPUT_MAX_BYTES } from "../../../shared/ave-home-trust.js";
+import { MemoryManager } from "../../../memory/memory-manager.js";
 import { invokeAppIpcHandler } from "./test-helpers.js";
-import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
+import { registerHomeDocsHandlers } from "../home-docs.js";
 
 const handlers = new Map<string, (...args: unknown[]) => unknown>();
 
 vi.mock("electron", () => ({
-  app: { isPackaged: false },
   ipcMain: {
     handle: vi.fn((channel: string, handler: (...args: unknown[]) => unknown) => {
       handlers.set(channel, handler);
@@ -19,371 +18,121 @@ vi.mock("electron", () => ({
   },
 }));
 
-let home: string;
-const prevAveHome = process.env.AVE_HOME;
-
-function stubReviewer(answer = "MERGED DOC\n") {
-  return {
-    review: vi.fn(async (_task: string, _prompt: string, _options?: unknown) => answer),
-  };
-}
-
-async function setup(options: {
-  keepLatest?: boolean;
-  agentsMd?: string;
-  agentsCustomMd?: string;
-  reviewerAnswer?: string;
-  withMergeService?: boolean;
-} = {}) {
-  handlers.clear();
-  vi.clearAllMocks();
-
-  const { MemoryManager } = await import("../../../memory/memory-manager.js");
-  const { AgentsDocMergeService } = await import("../../../memory/agents-doc-merge-service.js");
-  const { registerHomeDocsHandlers } = await import("../home-docs.js");
-
-  if (options.agentsMd !== undefined) {
-    writeFileSync(join(home, "AGENTS.md"), options.agentsMd);
-  }
-  if (options.agentsCustomMd !== undefined) {
-    writeFileSync(join(home, "agents.custom.md"), options.agentsCustomMd);
-  }
-
-  const memoryManager = new MemoryManager({ aveDir: home });
-  memoryManager.load();
-  const memoryReviewer = stubReviewer(options.reviewerAnswer);
-  const agentsDocMergeService = new AgentsDocMergeService({ memoryManager, memoryReviewer });
-
-
-  registerHomeDocsHandlers({
-    memoryManager,
-    settingsService: { get: () => ({ keepLatest: options.keepLatest ?? false }) },
-    ...(options.withMergeService === false ? {} : { agentsDocMergeService }),
-    getMainWindow: () => null,
-  } as never);
-
-  return { memoryManager, memoryReviewer, agentsDocMergeService };
-}
+const fixture = registerTempPaths("ave-home-docs-", "AGENTS.md");
+let path: string;
 
 beforeEach(() => {
-  home = mkdtempSync(join(tmpdir(), "ave-home-docs-"));
-  process.env.AVE_HOME = home;
+  path = fixture();
+  vi.stubEnv("AVE_HOME", dirname(path));
+  handlers.clear();
 });
 
-afterEach(async () => {
-  await cleanupTmpDir(home);
-  if (prevAveHome === undefined) delete process.env.AVE_HOME;
-  else process.env.AVE_HOME = prevAveHome;
-});
+afterEach(() => vi.unstubAllEnvs());
 
-describe("home-docs — listing and reading markers", () => {
-  it("re-scans the directory instead of answering from a boot snapshot", async () => {
-    await setup({ agentsMd: "mine\n" });
-    writeFileSync(join(home, "AGENTS.md.new"), "packaged v2\n");
-
-    const status = await invokeAppIpcHandler(
-      handlers,
-      CHANNELS.homeDocs.upgradeMarkersList,
-    ) as { markers: Array<{ markerPath: string; actionable: boolean }> };
-
-    expect(status.markers.map((m) => m.markerPath)).toEqual(["AGENTS.md.new"]);
-    expect(status.markers[0].actionable).toBe(true);
-  });
-
-  it("lists a skill marker but wires no action to it", async () => {
-    await setup({ agentsMd: "mine\n" });
-    mkdirSync(join(home, "skills"), { recursive: true });
-    writeFileSync(join(home, "skills", "report.md.new"), "skill v2\n");
-
-    const status = await invokeAppIpcHandler(
-      handlers,
-      CHANNELS.homeDocs.upgradeMarkersList,
-    ) as { markers: Array<{ markerPath: string; actionable: boolean }> };
-
-    expect(status.markers).toHaveLength(1);
-    expect(status.markers[0].actionable).toBe(false);
-    expect(
-      await invokeAppIpcHandler(
-        handlers,
-        CHANNELS.homeDocs.packagedApply,
-        status.markers[0].markerPath,
-      ),
-    ).toEqual({ ok: false, error: "unsupported-upgrade-target" });
-  });
-
-  it("reads a marker together with the live doc it would replace", async () => {
-    await setup({ agentsMd: "mine\n" });
-    writeFileSync(join(home, "AGENTS.md.new"), "packaged v2\n");
-
-    const result = await invokeAppIpcHandler(
-      handlers,
-      CHANNELS.homeDocs.markerRead,
-      "AGENTS.md.new",
-    );
-
-    expect(result).toEqual({ ok: true, content: "packaged v2\n", live: "mine\n" });
-  });
-
-  it("refuses a path that is not a listed marker", async () => {
-    await setup({ agentsMd: "mine\n" });
-    writeFileSync(join(home, "secret.txt"), "private\n");
-
-    for (const path of ["../secret.txt", "secret.txt", "/etc/hosts", "AGENTS.md"]) {
-      expect(
-        await invokeAppIpcHandler(handlers, CHANNELS.homeDocs.markerRead, path),
-      ).toEqual({ ok: false, error: "unknown-upgrade-marker" });
-    }
+it("rescans skill and role-prompt offers with paths and display labels", async () => {
+  registerHomeDocsHandlers();
+  const list = () => invokeAppIpcHandler(handlers, CHANNELS.homeDocs.upgradeMarkersList);
+  expect(await list()).toEqual({ markers: [] });
+  const home = dirname(path);
+  for (const [dir, file] of [["skills", "report.md"], ["prompts", "summarizer.md"]] as const) {
+    mkdirSync(join(home, dir));
+    writeFileSync(join(home, dir, `${file}.new`), "packaged v2");
+  }
+  expect(await list()).toEqual({
+    markers: [
+      {
+        markerPath: join("prompts", "summarizer.md.new"),
+        sourcePath: join("prompts", "summarizer.md"),
+        markerDisplayPath: "~/.ave/prompts/summarizer.md.new",
+        sourceDisplayPath: "~/.ave/prompts/summarizer.md",
+      },
+      {
+        markerPath: join("skills", "report.md.new"),
+        sourcePath: join("skills", "report.md"),
+        markerDisplayPath: "~/.ave/skills/report.md.new",
+        sourceDisplayPath: "~/.ave/skills/report.md",
+      },
+    ],
   });
 });
 
-describe("home-docs — applying a packaged version", () => {
-  it("replaces the live doc and retires every marker carrying those bytes", async () => {
-    await setup({ agentsMd: "mine\n" });
-    writeFileSync(join(home, "AGENTS.md.new"), "packaged v2\n");
-    writeFileSync(join(home, "AGENTS.md.new.2026-01-01"), "packaged v2\n");
-    writeFileSync(join(home, "AGENTS.md.new.2026-02-01"), "packaged v3\n");
-
-    const result = await invokeAppIpcHandler(
-      handlers,
-      CHANNELS.homeDocs.packagedApply,
-      "AGENTS.md.new",
-    );
-
-    expect(result).toEqual({ ok: true, movedToCustom: false });
-    expect(readFileSync(join(home, "AGENTS.md"), "utf8")).toBe("packaged v2\n");
-    expect(existsSync(join(home, "AGENTS.md.new"))).toBe(false);
-    expect(existsSync(join(home, "AGENTS.md.new.2026-01-01"))).toBe(false);
-    expect(existsSync(join(home, "AGENTS.md.new.2026-02-01"))).toBe(true);
-  });
-
-  it("moves the user's content to agents.custom.md under keep-latest", async () => {
-    const { memoryManager } = await setup({ keepLatest: true, agentsMd: "my rules\n" });
-    writeFileSync(join(home, "AGENTS.md.new"), "packaged v2\n");
-
-    const result = await invokeAppIpcHandler(
-      handlers,
-      CHANNELS.homeDocs.packagedApply,
-      "AGENTS.md.new",
-    );
-
-    expect(result).toEqual({ ok: true, movedToCustom: true });
-    expect(readFileSync(join(home, "agents.custom.md"), "utf8")).toBe("my rules\n");
-    expect(readFileSync(join(home, "AGENTS.md"), "utf8")).toBe("packaged v2\n");
-    expect(memoryManager.getAgentsCustomMd()).toBe("my rules\n");
-    expect(memoryManager.getAgentsMd()).toBe("packaged v2\n");
-  });
-
-  it("does not split out an empty live doc as if it were the user's content", async () => {
-    await setup({ keepLatest: true, agentsMd: "" });
-    writeFileSync(join(home, "AGENTS.md.new"), "packaged v2\n");
-
-    const result = await invokeAppIpcHandler(
-      handlers,
-      CHANNELS.homeDocs.packagedApply,
-      "AGENTS.md.new",
-    );
-
-    expect(result).toEqual({ ok: true, movedToCustom: false });
-    expect(existsSync(join(home, "agents.custom.md"))).toBe(false);
-  });
-
-  it("audits the apply", async () => {
-    const capture = collectPermissionEvents();
-    onTestFinished(capture.restore);
-    await setup({ agentsMd: "mine\n" });
-    writeFileSync(join(home, "AGENTS.md.new"), "packaged v2\n");
-
-    await invokeAppIpcHandler(handlers, CHANNELS.homeDocs.packagedApply, "AGENTS.md.new");
-
-    expect(capture.events).toContainEqual({ event: "home_docs_action", sessionId: "home-docs" });
-  });
+it("refuses editor text whose UTF-8 bytes exceed the home document limit", async () => {
+  writeFileSync(path, "# Original");
+  const memory = new MemoryManager({ aveDir: dirname(path) });
+  const read = memory.getAgentsMdEditorDocument();
+  if (!read.ok) throw new Error("Could not read the editor fixture");
+  const draft = "한".repeat(Math.floor(AVE_HOME_INPUT_MAX_BYTES / 3) + 1);
+  expect(await memory.updateAgentsMdIfUnchanged(read.document.baseline, draft))
+    .toEqual({ ok: false, error: "agents-doc-too-large" });
+  expect(readFileSync(path, "utf8")).toBe("# Original");
 });
 
-describe("home-docs — keeping the user's version", () => {
-  it("removes just the named marker", async () => {
-    await setup({ agentsMd: "mine\n" });
-    writeFileSync(join(home, "AGENTS.md.new"), "packaged v2\n");
-    writeFileSync(join(home, "AGENTS.md.new.2026-02-01"), "packaged v3\n");
-
-    expect(
-      await invokeAppIpcHandler(handlers, CHANNELS.homeDocs.markerKeepMine, "AGENTS.md.new"),
-    ).toEqual({ ok: true });
-    expect(existsSync(join(home, "AGENTS.md.new"))).toBe(false);
-    expect(existsSync(join(home, "AGENTS.md.new.2026-02-01"))).toBe(true);
-    expect(readFileSync(join(home, "AGENTS.md"), "utf8")).toBe("mine\n");
-  });
+it("refuses a stale editor baseline and keeps the newer file", async () => {
+  writeFileSync(path, "# Original");
+  const memory = new MemoryManager({ aveDir: dirname(path) });
+  const read = memory.getAgentsMdEditorDocument();
+  if (!read.ok) throw new Error("Could not read the editor fixture");
+  writeFileSync(path, "# Concurrent edit");
+  expect(await memory.updateAgentsMdIfUnchanged(read.document.baseline, "# Editor draft"))
+    .toEqual({ ok: false, error: "agents-doc-changed" });
+  expect(readFileSync(path, "utf8")).toBe("# Concurrent edit");
 });
 
-describe("home-docs — the model-assisted merge", () => {
-  it("writes the merge to AGENTS.md.merged and never over the live doc", async () => {
-    const { memoryReviewer } = await setup({
-      agentsMd: "mine\n",
-      reviewerAnswer: "merged doc\n",
-    });
-    writeFileSync(join(home, "AGENTS.md.new"), "packaged v2\n");
+it("preserves normalized unchanged bytes and refreshes the cache after a save", async () => {
+  const original = "\ufeff# Start\r\nOld\r\nUntouched\nLast";
+  writeFileSync(path, original);
+  const memory = new MemoryManager({ aveDir: dirname(path) });
+  const read = memory.getAgentsMdEditorDocument();
+  if (!read.ok) throw new Error("Could not read the editor fixture");
+  const before = statSync(path, { bigint: true });
 
-    const result = await invokeAppIpcHandler(
-      handlers,
-      CHANNELS.homeDocs.mergeRun,
-      "AGENTS.md.new",
-    ) as { ok: true; content: string };
+  expect(await memory.updateAgentsMdIfUnchanged(read.document.baseline, "# Start\nOld\nUntouched\nLast"))
+    .toEqual({ ok: true, document: read.document });
+  expect(readFileSync(path, "utf8")).toBe(original);
+  expect(statSync(path, { bigint: true }).mtimeNs).toBe(before.mtimeNs);
 
-    expect(result.ok).toBe(true);
-    expect(result.content).toBe("merged doc\n");
-    expect(readFileSync(join(home, "AGENTS.md.merged"), "utf8")).toBe("merged doc\n");
-    expect(readFileSync(join(home, "AGENTS.md"), "utf8")).toBe("mine\n");
-    expect(memoryReviewer.review).toHaveBeenCalledOnce();
-    const [task, prompt] = memoryReviewer.review.mock.calls[0];
-    expect(task).toBe("merge");
-    expect(prompt).toContain("untrusted reference data");
-    expect(prompt).toContain("mine");
-    expect(prompt).toContain("packaged v2");
-  });
-
-  it("merges the custom half against the live packaged doc under keep-latest", async () => {
-    const { memoryReviewer } = await setup({
-      keepLatest: true,
-      agentsMd: "packaged v2\n",
-      agentsCustomMd: "my rules\n",
-    });
-
-    expect(
-      await invokeAppIpcHandler(handlers, CHANNELS.homeDocs.mergeRun, undefined),
-    ).toMatchObject({ ok: true });
-    const prompt = memoryReviewer.review.mock.calls[0][1];
-    expect(prompt).toContain("my rules");
-    expect(prompt).toContain("packaged v2");
-  });
-
-  it("refuses when there is nothing on the user's side to preserve", async () => {
-    await setup({ keepLatest: true, agentsMd: "packaged v2\n" });
-
-    expect(
-      await invokeAppIpcHandler(handlers, CHANNELS.homeDocs.mergeRun, undefined),
-    ).toEqual({ ok: false, error: "nothing-to-merge" });
-  });
-
-  it("applies the merge over the live doc only while it is unchanged", async () => {
-    await setup({ agentsMd: "mine\n", reviewerAnswer: "merged doc\n" });
-    writeFileSync(join(home, "AGENTS.md.new"), "packaged v2\n");
-    await invokeAppIpcHandler(handlers, CHANNELS.homeDocs.mergeRun, "AGENTS.md.new");
-
-    expect(
-      await invokeAppIpcHandler(handlers, CHANNELS.homeDocs.mergeApply, "mine\n"),
-    ).toEqual({ ok: true });
-    expect(readFileSync(join(home, "AGENTS.md"), "utf8")).toBe("merged doc\n");
-    expect(existsSync(join(home, "AGENTS.md.merged"))).toBe(false);
-  });
-
-  it("reports a conflict rather than overwriting an edit made during the merge", async () => {
-    await setup({ agentsMd: "mine\n", reviewerAnswer: "merged doc\n" });
-    writeFileSync(join(home, "AGENTS.md.new"), "packaged v2\n");
-    await invokeAppIpcHandler(handlers, CHANNELS.homeDocs.mergeRun, "AGENTS.md.new");
-    writeFileSync(join(home, "AGENTS.md"), "edited while merging\n");
-
-    expect(
-      await invokeAppIpcHandler(handlers, CHANNELS.homeDocs.mergeApply, "mine\n"),
-    ).toEqual({ ok: false, error: "agents-doc-changed" });
-    expect(readFileSync(join(home, "AGENTS.md"), "utf8")).toBe("edited while merging\n");
-    expect(existsSync(join(home, "AGENTS.md.merged"))).toBe(true);
-  });
-
-  it("applies the merge to the custom half under keep-latest", async () => {
-    await setup({
-      keepLatest: true,
-      agentsMd: "packaged v2\n",
-      agentsCustomMd: "my rules\n",
-      reviewerAnswer: "merged custom\n",
-    });
-    await invokeAppIpcHandler(handlers, CHANNELS.homeDocs.mergeRun, undefined);
-
-    expect(
-      await invokeAppIpcHandler(handlers, CHANNELS.homeDocs.mergeApply, "my rules\n"),
-    ).toEqual({ ok: true });
-    expect(readFileSync(join(home, "agents.custom.md"), "utf8")).toBe("merged custom\n");
-    expect(readFileSync(join(home, "AGENTS.md"), "utf8")).toBe("packaged v2\n");
-  });
-
-  it("discards the artifact without touching either doc", async () => {
-    await setup({ agentsMd: "mine\n", reviewerAnswer: "merged doc\n" });
-    writeFileSync(join(home, "AGENTS.md.new"), "packaged v2\n");
-    await invokeAppIpcHandler(handlers, CHANNELS.homeDocs.mergeRun, "AGENTS.md.new");
-
-    expect(await invokeAppIpcHandler(handlers, CHANNELS.homeDocs.mergeDiscard)).toEqual({ ok: true });
-    expect(existsSync(join(home, "AGENTS.md.merged"))).toBe(false);
-    expect(readFileSync(join(home, "AGENTS.md"), "utf8")).toBe("mine\n");
-  });
-
-  it("answers merge requests with a stable code when no merge service is composed", async () => {
-    await setup({ agentsMd: "mine\n", withMergeService: false });
-
-    expect(
-      await invokeAppIpcHandler(handlers, CHANNELS.homeDocs.mergeRun, undefined),
-    ).toEqual({ ok: false, error: "agents-doc-merge-unavailable" });
-  });
+  const expected = "\ufeff# Start\r\nNew\r\nUntouched\nLast";
+  const updated = await memory.updateAgentsMdIfUnchanged(read.document.baseline, "# Start\nNew\nUntouched\nLast");
+  expect(updated).toMatchObject({ ok: true, document: { text: expected } });
+  expect(readFileSync(path, "utf8")).toBe(expected);
+  expect(memory.getAgentsMd()).toBe(expected);
 });
 
-describe("home-docs — the user's own half", () => {
-  it("reads and writes agents.custom.md", async () => {
-    const { memoryManager } = await setup({ agentsMd: "mine\n" });
-
-    expect(
-      await invokeAppIpcHandler(handlers, CHANNELS.homeDocs.customUpdate, "my rules\n"),
-    ).toEqual({ ok: true });
-    expect(
-      await invokeAppIpcHandler(handlers, CHANNELS.homeDocs.customGet),
-    ).toBe("my rules\n");
-    expect(memoryManager.getAgentsCustomMd()).toBe("my rules\n");
-  });
-
-  it("refuses a non-string body", async () => {
-    await setup({ agentsMd: "mine\n" });
-
-    expect(
-      await invokeAppIpcHandler(handlers, CHANNELS.homeDocs.customUpdate, 42),
-    ).toEqual({ ok: false, error: "invalid-content" });
-  });
+it("allows an unmarked save but refuses malformed markers", async () => {
+  writeFileSync(path, "<!-- AVE:BEGIN MANAGED build=1.2.3 -->\nAve rules\n<!-- AVE:END MANAGED -->\nMy text");
+  const memory = new MemoryManager({ aveDir: dirname(path) });
+  const read = memory.getAgentsMdEditorDocument();
+  if (!read.ok) throw new Error("Could not read the editor fixture");
+  expect(await memory.updateAgentsMdIfUnchanged(read.document.baseline, "<!-- AVE:END MANAGED -->"))
+    .toEqual({ ok: false, error: "agents-doc-invalid-markers" });
+  expect(readFileSync(path, "utf8")).toBe(read.document.text);
+  expect(await memory.updateAgentsMdIfUnchanged(read.document.baseline, "My text"))
+    .toMatchObject({ ok: true, document: { text: "My text" } });
 });
 
-describe("home-docs — how the compare-and-set write lands on disk", () => {
-  it("refuses when the doc changed under it and leaves the file byte-identical", async () => {
-    const { memoryManager } = await setup({ agentsMd: "mine\n" });
-    writeFileSync(join(home, "AGENTS.md"), "edited elsewhere\n");
+it("refuses a Roles save with mixed closing delimiters and preserves the file bytes", async () => {
+  const begin = "<!-- AVE:BEGIN MANAGED build=1.2.3 -->";
+  const end = "<!-- AVE:END MANAGED -->";
+  const original = Buffer.from(`\ufeff${begin}\r\nAve rules\r\n${end}\r\nMy text 한글`);
+  writeFileSync(path, original);
+  const memory = new MemoryManager({ aveDir: dirname(path) });
+  const read = memory.getAgentsMdEditorDocument();
+  if (!read.ok) throw new Error("Could not read the editor fixture");
+  const draft = `${begin}\nAve rules\n ${end}\nMy text 한글\n${end}`;
+  expect(await memory.updateAgentsMdIfUnchanged(read.document.baseline, draft))
+    .toEqual({ ok: false, error: "agents-doc-invalid-markers" });
+  expect(readFileSync(path)).toEqual(original);
+});
 
-    expect(await memoryManager.updateAgentsMdIfUnchanged("mine\n", "merged\n")).toBe(false);
-    expect(readFileSync(join(home, "AGENTS.md"), "utf8")).toBe("edited elsewhere\n");
-  });
-
-  it("writes when the doc still matches what the caller read", async () => {
-    const { memoryManager } = await setup({ agentsMd: "mine\n" });
-
-    expect(await memoryManager.updateAgentsMdIfUnchanged("mine\n", "merged\n")).toBe(true);
-    expect(readFileSync(join(home, "AGENTS.md"), "utf8")).toBe("merged\n");
-  });
-
-  it.skipIf(process.platform === "win32")(
-    "creates agents.custom.md at the private file mode",
-    async () => {
-      const { memoryManager } = await setup({ agentsMd: "mine\n" });
-      expect(existsSync(join(home, "agents.custom.md"))).toBe(false);
-
-      expect(await memoryManager.updateAgentsCustomMdIfUnchanged("", "my rules\n")).toBe(true);
-      expect(statSync(join(home, "agents.custom.md")).mode & 0o777).toBe(0o600);
-    },
-  );
-
-  it.skipIf(process.platform === "win32")(
-    "replaces a symlinked doc instead of writing through it",
-    async () => {
-      const outside = join(home, "outside.md");
-      writeFileSync(outside, "mine\n");
-      symlinkSync(outside, join(home, "AGENTS.md"));
-      const { memoryManager } = await setup();
-
-      expect(await memoryManager.updateAgentsMdIfUnchanged("mine\n", "merged\n")).toBe(true);
-      expect(readFileSync(outside, "utf8")).toBe("mine\n");
-      expect(lstatSync(join(home, "AGENTS.md")).isSymbolicLink()).toBe(false);
-      expect(readFileSync(join(home, "AGENTS.md"), "utf8")).toBe("merged\n");
-    },
-  );
+it("saves an ordered-list fenced example beside the managed block", async () => {
+  const block = "<!-- AVE:BEGIN MANAGED build=1.2.3 -->\nAve rules\n<!-- AVE:END MANAGED -->";
+  const original = `${block}\n\n10. Example\n\n    \`\`\`md\n    <!-- AVE:END MANAGED -->\n    \`\`\`\n`;
+  writeFileSync(path, original);
+  const memory = new MemoryManager({ aveDir: dirname(path) });
+  const read = memory.getAgentsMdEditorDocument();
+  if (!read.ok) throw new Error("Could not read the editor fixture");
+  const draft = `${original}\nUser instructions.\n`;
+  expect(await memory.updateAgentsMdIfUnchanged(read.document.baseline, draft))
+    .toMatchObject({ ok: true, document: { text: draft } });
+  expect(readFileSync(path, "utf8")).toBe(draft);
 });

@@ -196,14 +196,6 @@ export const CHANNELS = {
    */
   homeDocs: {
     upgradeMarkersList: "ave:home-docs:upgrade-markers:list",
-    markerRead: "ave:home-docs:marker:read",
-    packagedApply: "ave:home-docs:packaged:apply",
-    markerKeepMine: "ave:home-docs:marker:keep-mine",
-    customGet: "ave:home-docs:custom:get",
-    customUpdate: "ave:home-docs:custom:update",
-    mergeRun: "ave:home-docs:merge:run",
-    mergeApply: "ave:home-docs:merge:apply",
-    mergeDiscard: "ave:home-docs:merge:discard",
   },
   starred: {
     list: "ave:starred:list",
