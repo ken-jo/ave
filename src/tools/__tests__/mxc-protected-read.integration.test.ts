@@ -75,13 +75,16 @@ describe.runIf(process.platform === "win32")("native scoped read protection", ()
     const capability = await requireMxcCapability(skip);
     const directory = realpathSync(mkdtempSync(join(tmpdir(), "ave-ordinary-variable-")));
     const project = join(directory, "project");
+    const protectedPath = join(project, ".env");
     const policy = vi.spyOn(policyHome, "policyHomeAnchors").mockReturnValue([join(directory, "policy-home")]);
+    const transport = vi.spyOn(mxc, "openMxcRequestTransport");
+    const rank = vi.spyOn(mxc, "rankMxcFilesystem");
     const marker = randomUUID();
     const { gate, cards } = cardGate("allow-once");
     try {
       mkdirSync(project);
       writeFileSync(join(project, "notes.txt"), marker);
-      writeFileSync(join(project, ".env"), randomUUID());
+      writeFileSync(protectedPath, randomUUID());
       establishMxcRuntimeRoot();
       establishMxcSandboxHomesParent();
       await initializeOsSandbox({ allowedDomains: [], windows: { externalConfinement: true } }, async () => false);
@@ -100,13 +103,16 @@ describe.runIf(process.platform === "win32")("native scoped read protection", ()
       const run = async (command: string) => {
         const previousCards = cards().length;
         execute.mockClear();
+        transport.mockClear();
         const batch = await executor.executeConversationBatch(
           [{ id: randomUUID(), name: tool.name, input: { command } }],
           { sessionId: randomUUID(), executionCwd: project, interceptedMetaToolHandler: async () => null,
             permissionContext: { trustOrigin: "llm-tool-arg", approvalSurface: "interactive" } },
         );
         if (batch.outcome !== "completed") throw new Error(`Unexpected batch outcome: ${batch.outcome}`);
-        return { result: batch.results[0], cards: cards().length - previousCards,
+        const payloads = transport.mock.calls.map(([request]) => request)
+          .filter(request => request.process.cwd.toLowerCase() === project.toLowerCase());
+        return { result: batch.results[0], cards: cards().length - previousCards, payloads,
           executed: execute.mock.calls.length, sandboxed: (await execute.mock.results[0]?.value)?.metadata?.sandboxed };
       };
 
@@ -127,6 +133,9 @@ describe.runIf(process.platform === "win32")("native scoped read protection", ()
       expect.soft(variable.result?.content).toContain(marker);
       expect.soft(variable.sandboxed).toBe(true);
       expect.soft(variable.cards).toBe(literal.cards);
+      expect.soft(variable.payloads).toHaveLength(1);
+      expect.soft(variable.payloads[0]?.filesystem.deniedPaths.map(path => path.toLowerCase()))
+        .toContain(protectedPath.toLowerCase());
       expect.soft(protectedLiteral).toMatchObject({ cards: 0, executed: 0, result: { is_error: true, content: expect.stringMatching(/sensitive path/i) } });
       expect.soft(runtimePath).toMatchObject({ cards: 0, executed: 0, result: { is_error: true, content: expect.stringContaining("Use a literal") } });
       for (const read of [". Get-Content $p", "& Get-Content $p", "Get-Content $p 2>&1"]) {
@@ -147,12 +156,24 @@ describe.runIf(process.platform === "win32")("native scoped read protection", ()
       for (const read of [literalWithRule, variableWithRule]) {
         expect.soft(read).toMatchObject({ cards: 1, executed: 1, sandboxed: true, result: { content: expect.stringContaining(marker) } });
       }
+
+      permissions.setRules([]);
+      linkSync(protectedPath, join(project, "linked.txt"));
+      rank.mockClear();
+      const incomplete = await run("$p = 'notes.txt'; Get-Content $p");
+      expect.soft(rank.mock.results).toContainEqual({
+        type: "throw", value: expect.objectContaining({ message: expect.stringMatching(/Incomplete protected read coverage: .*link/i) }),
+      });
+      expect.soft(incomplete).toMatchObject({ cards: 0, executed: 0, payloads: [],
+        result: { is_error: true, content: expect.stringContaining("Use a literal") } });
     } finally {
       gate.disposeAll();
       __resetActiveSandboxCapabilityForTest();
       __resetSandboxRequestedAtBootForTest();
       __resetWindowsSandboxSubstrateForTest();
       await resetOsSandbox();
+      rank.mockRestore();
+      transport.mockRestore();
       policy.mockRestore();
       rmSync(directory, { recursive: true, force: true });
     }
