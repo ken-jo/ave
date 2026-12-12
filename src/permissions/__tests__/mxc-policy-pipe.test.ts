@@ -448,7 +448,7 @@ describe.skipIf(process.platform !== "win32")("native held policy delivery", () 
       const pipe = PIPE.slice(0, -32) + randomBytes(16).toString("hex");
       const root = mkdtempSync(join(tmpdir(), "mxc-held-policy-gate-"));
       const go = join(root, "..", `${randomBytes(8).toString("hex")}.go`);
-        let readerPid: number | undefined;
+      let readerPid: number | undefined;
       const exits = readerExit(go, () => readerPid);
       let writesAtExit: number | undefined;
       let writes = 0;
