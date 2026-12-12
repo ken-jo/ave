@@ -47,6 +47,7 @@ export function toolGroupRevision(group: ToolGroupEntry): string {
         tool.durationMs ?? "",
         tool.startedAt ?? "",
         textRevision(tool.liveOutput),
+        tool.liveNote ?? "",
         valueRevision(tool.uiPayload),
         tool.browserPreview?.dataUrl.length ?? "",
       ].join(":"))

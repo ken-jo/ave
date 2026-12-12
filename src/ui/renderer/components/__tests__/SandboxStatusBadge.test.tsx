@@ -197,10 +197,10 @@ describe("SandboxStatusBadge — extension backend", () => {
 
   it.each(["en", "ko"] as const)("shows one short composer badge with both details for each combination in %s", (locale) => {
     const labels = locale === "en" ? {
-      off: "Sandbox off", checking: "Sandbox checking", on: "Sandbox on", unknown: "Sandbox unknown",
+      off: "Sandbox off", checking: "Preparing sandbox", on: "Sandbox on", unknown: "Sandbox unknown",
       limited: "Sandbox limited", blocked: "Sandbox blocked", shellOn: "Shell sandbox on",
     } : {
-      off: "샌드박스 꺼짐", checking: "샌드박스 확인 중", on: "샌드박스 켜짐", unknown: "샌드박스 상태 미확인",
+      off: "샌드박스 꺼짐", checking: "샌드박스 준비 중", on: "샌드박스 켜짐", unknown: "샌드박스 상태 미확인",
       limited: "샌드박스 일부 제한", blocked: "샌드박스 차단", shellOn: "셸 샌드박스 켜짐",
     };
     const extensionLabels = {
@@ -255,7 +255,7 @@ describe("SandboxStatusBadge — extension backend", () => {
   });
 
   it.each([
-    ["checking", "Sandbox checking", "sandboxStatus.extensionsChecking"],
+    ["checking", "Preparing sandbox", "sandboxStatus.extensionsChecking"],
     ["rejected", "Sandbox limited", "sandboxStatus.extensionsRejected"],
     ["unavailable", "Sandbox limited", "sandboxStatus.extensionsUnavailable"],
   ] as const)("warns about a requested %s extension plan while shells are healthy", (readiness, label, key) => {
@@ -351,7 +351,7 @@ describe("SandboxStatusBadge — Windows MXC check settling after boot", () => {
     render(<SandboxStatusBadge capability={checking} />);
     expect(screen.queryByTestId("sandbox-off-status")).toBeNull();
     const badge = screen.getByTestId("sandbox-checking-status");
-    expect(badge.textContent).toBe("샌드박스 확인 중");
+    expect(badge.textContent).toBe("샌드박스 준비 중");
     expect(badge).toHaveAccessibleDescription(expect.stringContaining("권한과 승인 절차"));
   });
 
