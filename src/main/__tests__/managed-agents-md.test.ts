@@ -85,6 +85,14 @@ describe("managed home instructions", () => {
     expect(readFileSync(path)).toEqual(Buffer.from(`${block().replace("1.2.3", "2.0.0")}\n${example}`));
   });
 
+  it("refreshes a block after an unclosed list-item fence", async () => {
+    const example = "- Example\r\n\r\n  ~~~md\r\n  Sample\r\n\r\n";
+    writeFileSync(path, `${example}${block()}\nUser instructions`);
+    vi.mocked(appVersion.getAveAppVersion).mockReturnValue("2.0.0");
+    expect(await seedAveHomeDocs()).toMatchObject({ agentsRefreshStatus: null });
+    expect(readFileSync(path)).toEqual(Buffer.from(`${example}${block().replace("1.2.3", "2.0.0")}\nUser instructions`));
+  });
+
   it("preserves the bytes and mtime of the current build", async () => {
     const current = `\ufeff${block().replace("Runtime rules.", "Local edits.")}\r\n# User`;
     writeFileSync(path, current);

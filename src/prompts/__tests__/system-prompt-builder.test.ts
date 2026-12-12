@@ -58,6 +58,17 @@ describe("SystemPromptBuilder — Conversation Continuity Guard", () => {
     expect(prompt).toContain(`Runtime instructions\n\n${example}`);
     expect(prompt).not.toContain("AVE:BEGIN MANAGED");
   });
+  it("strips managed delimiters after an unclosed list-item fence", () => {
+    const example = "- Example\n\n  ~~~md\n  Sample\n\n";
+    const text = `${example}<!-- AVE:BEGIN MANAGED build=1.2.3 -->\nRuntime instructions\n<!-- AVE:END MANAGED -->`;
+    const prompt = new SystemPromptBuilder({
+      memoryManager: makePromptMemorySource({ getAgentsMd: () => text }),
+      toolRegistry: new ToolRegistry(),
+    }).build();
+    expect(prompt).toContain(`${example}Runtime instructions`);
+    expect(prompt).not.toContain("AVE:BEGIN MANAGED");
+    expect(prompt).not.toContain("AVE:END MANAGED");
+  });
   it("loads trusted text as-is when its managed markers are invalid", () => {
     const malformed = "Before\n<!-- AVE:END MANAGED -->\nAfter";
     const prompt = new SystemPromptBuilder({
