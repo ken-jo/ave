@@ -1740,6 +1740,8 @@ describe("PowerShell commands with the read-only proof", () => {
     "Get-ChildItem -Name",
     "Get-ChildItem a.txt",
     "dir -Recurse",
+    // Hidden names are listed, not read.
+    "gci -Force",
   ])("grades %s low", (command) => {
     expect(rb.classify(shell(command))).toMatchObject({ level: "low", reason: "shell proven read-only" });
   });
@@ -1753,6 +1755,8 @@ describe("PowerShell commands with the read-only proof", () => {
     ["redirect", "Get-ChildItem > out.txt"],
     ["assignment", "$x = Get-ChildItem"],
     ["protected path", "Get-ChildItem .git/config"],
+    ["protected folder", "gci .git"],
+    ["secret name", "gci .env"],
     ["outside-root path", `Get-ChildItem '${work}'`],
     ["analysis-limit input", `Get-ChildItem ${"a.txt ".repeat(5000)}`],
     ["write", "Set-Content a.txt y"],
