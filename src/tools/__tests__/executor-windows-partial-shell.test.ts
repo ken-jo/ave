@@ -414,7 +414,9 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       const parse = vi.spyOn(shellTools, "parsePowerShellAstBeforeCard").mockImplementation(async (command, cwd, plan) => {
         const row = rows.find(item => item.command === command);
         if (!row) return;
-        const literalAssignments = [...command.matchAll(/\$\w+='[^']*'/gu)].map(match => ({ start: match.index, end: match.index + match[0].length }));
+        const literalAssignments = [...command.matchAll(/\$(\w+)='([^']*)'/gu)].map(match => ({
+          start: match.index, end: match.index + match[0].length, name: match[1] ?? "", value: match[2] ?? "",
+        }));
         return { command, cwd, plan, ast: { ...row.summary, literalAssignments } };
       });
       let coverageComplete = true;

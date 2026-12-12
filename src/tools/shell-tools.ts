@@ -4932,7 +4932,7 @@ export function findPowerShellAstPathViolation(...args: Parameters<typeof findPo
  * What a variable operand names when the script proves it: "~" (refused as home) for a home or environment root, or
  * the path when the variable is assigned one literal once in the same script. Null when anything about it is unknown.
  */
-function knownPowerShellVariableTarget(text: string, source: string | undefined, singleAssignment = false): string | null {
+function knownPowerShellVariableTarget(text: string, source: string | undefined): string | null {
   const operand = /^"([^"`]*)"$/u.exec(text)?.[1] ?? text;
   if (/^\$(?:home|\{home\})(?![\w:])/iu.test(operand) || /^\$\{?env:/iu.test(operand)) return "~";
   const variable = /^\$(?:([a-z_]\w*)|\{([a-z_]\w*)\})(?![\w:])([^$`]*)$/iu.exec(operand);
@@ -4940,8 +4940,7 @@ function knownPowerShellVariableTarget(text: string, source: string | undefined,
   if (name === undefined || source === undefined) return null;
   const assignments = source.match(new RegExp(`\\$(?:${name}|\\{${name}\\})\\s*[-+*/]?=(?!=)`, "giu")) ?? [];
   const literal = new RegExp(`(?:^|[;\\n])\\s*\\$(?:${name}|\\{${name}\\})\\s*=\\s*(?:'([^']*)'|"([^"$\`]*)")\\s*(?=;|\\r?\\n|$)`, "iu").exec(source);
-  if (assignments.length !== 1 || !literal || (singleAssignment && (literal.index !== 0 || literal[0].length !== source.length))
-      || rebindsPowerShellVariable(name, source)) return null;
+  if (assignments.length !== 1 || !literal || rebindsPowerShellVariable(name, source)) return null;
   return (literal[1] ?? literal[2] ?? "") + (variable?.[3] ?? "");
 }
 
@@ -5285,6 +5284,9 @@ export function proveContainedVariableReads(parse: PreCardPowerShellParse, proje
   const assignments = ast.literalAssignments;
   const end = assignments?.at(-1)?.end;
   if (!assignments || end === undefined || ast.redirections.length !== 0 || validatePowerShellAstStructure(ast)) return;
+  const bindings = new Map(assignments.map(({ name, value }) => [name.toLowerCase(), value]));
+  if (bindings.size !== assignments.length) return;
+  const usedBindings = new Set<string>();
   const resolvedCommands: PowerShellAstSummary["commands"] = [];
   const analysisCommands: string[] = [];
   const guards = new Map<string, string>();
@@ -5300,21 +5302,20 @@ export function proveContainedVariableReads(parse: PreCardPowerShellParse, proje
     let value: string;
     if (operand.kind === "literal") value = operand.value;
     else {
-      if (!/^\$(?:[a-z_]\w*|\{[a-z_]\w*\})$/iu.test(operand.text)) return;
-      const matches = assignments.flatMap(({ start, end }) => {
-        const target = knownPowerShellVariableTarget(operand.text, command.slice(start, end), true);
-        return target === null ? [] : [target];
-      });
-      const [match] = matches;
-      if (match === undefined || matches.length !== 1) return;
+      const variable = /^\$(?:([a-zA-Z_]\w*)|\{([a-zA-Z_]\w*)\})$/u.exec(operand.text);
+      const binding = (variable?.[1] ?? variable?.[2])?.toLowerCase();
+      if (binding === undefined) return;
+      const match = bindings.get(binding);
+      if (match === undefined) return;
       value = match;
+      usedBindings.add(binding);
       guards.set(operand.text, value);
     }
     targets.push({ value, label: operand.text });
     resolvedCommands.push({ ...statement, arguments: [head, ...(parameter ? [parameter] : []), { ...operand, kind: "literal", value }] });
     analysisCommands.push(`${name}${parameter ? ` -${parameterName}` : ""} ${quotePowerShellPath(value)}`);
   }
-  if (guards.size === 0) return;
+  if (usedBindings.size !== bindings.size) return;
   const resolvedAst = { ...ast, commands: resolvedCommands };
   const violation = findPowerShellAstPathViolationInDecision(resolvedAst, cwd, project, [], true, command);
   if (violation) return { violation };
@@ -5333,7 +5334,7 @@ export function proveContainedVariableReads(parse: PreCardPowerShellParse, proje
     });
     if (protectedName) return { violation: { kind: "sensitive-path", reason: `Sensitive path: PowerShell operand ${label}`, candidate: label } satisfies ShellPathPolicyViolation };
   }
-  // A read-only automatic variable can reject an otherwise literal assignment.
+  // Pin the expected variable values before the child issues any read.
   const guard = [...guards].map(([name, value]) => `(${name} -isnot [string] -or ${name} -cne ${quotePowerShellPath(value)})`).join(" -or ");
   const guardedCommand = `${command.slice(0, end)}; if (${guard}) { throw 'PowerShell path value changed' }${command.slice(end)}`;
   return { resolvedAst, guardedCommand, analysisCommand: analysisCommands.join("; ") };

@@ -17,7 +17,7 @@ export interface PowerShellAstSummary {
   /** Member invocations: the statically resolved type of a static call, and a constant member name. */
   members?: Array<{ type: string | null; member: string | null }>;
   /** Unconditional leading literal assignments, followed only by standalone unadorned commands. */
-  literalAssignments?: Array<{ start: number; end: number }>;
+  literalAssignments?: Array<{ start: number; end: number; name: string; value: string }>;
   /** The parser itself could not run; `errors` holds why. */
   parserFailed?: true;
 }
@@ -66,9 +66,13 @@ export function normalizePowerShellAstSummary(raw: unknown): PowerShellAstSummar
   if (!Array.isArray(input.members)) throw new Error("Missing PowerShell AST collections");
   if (input.literalAssignments != null && !Array.isArray(input.literalAssignments)) throw new Error("Invalid PowerShell assignment list");
   const literalAssignments = input.literalAssignments?.map((value) => {
-    const { start, end } = extent(record(value));
-    if (start === undefined || end === undefined || end <= start) throw new Error("Invalid PowerShell assignment extent");
-    return { start, end };
+    const item = record(value);
+    const { start, end } = extent(item);
+    if (start === undefined || end === undefined || end <= start ||
+        typeof item.name !== "string" || !/^[a-zA-Z_]\w*$/u.test(item.name) || typeof item.value !== "string") {
+      throw new Error("Invalid PowerShell literal assignment");
+    }
+    return { start, end, name: item.name, value: item.value };
   });
   return {
     errors: strings(input.errors), unsupported: strings(input.unsupported),
@@ -93,6 +97,7 @@ export function normalizePowerShellAstSummary(raw: unknown): PowerShellAstSummar
 // Comment lines and indentation are dropped: the contained parse carries the script on its command line.
 function powerShellAstParser(source: string): string {
   return `
+$initialVariables = @(Get-Variable -Scope Global | ForEach-Object Name)
 $ErrorActionPreference = 'Stop'
 $cmd = ${source}
 $tokens = $null
@@ -207,8 +212,13 @@ $members = @(
     }
 )
 function Get-LiteralAssignments($scriptAst) {
-  if ($scriptAst.ParamBlock -or $scriptAst.DynamicParamBlock -or $scriptAst.BeginBlock -or $scriptAst.ProcessBlock -or
+  if ($scriptAst.ParamBlock -or $scriptAst.DynamicParamBlock -or $scriptAst.BeginBlock -or $scriptAst.ProcessBlock -or $scriptAst.CleanBlock -or
+      $scriptAst.ScriptRequirements -or
       -not $scriptAst.EndBlock.Unnamed -or $scriptAst.EndBlock.Traps.Count) { return }
+  # Some automatic variables exist only in a specific execution context.
+  $contextVariables = @('args', 'ConsoleFileName', 'event', 'eventargs', 'eventsubscriber', 'foreach', 'input',
+    'lastexitcode', 'matches', 'myinvocation', 'nestedpromptlevel', 'ofs', 'psboundparameters', 'pscmdlet',
+    'pscommandpath', 'psdebugcontext', 'psitem', 'psscriptroot', 'pssenderinfo', 'sender', 'stacktrace', 'switch', 'this', '_')
   $assignments = @()
   $sawCommand = $false
   foreach ($statement in $scriptAst.EndBlock.Statements) {
@@ -216,8 +226,11 @@ function Get-LiteralAssignments($scriptAst) {
       if ($statement.Operator -ne 'Equals' -or $statement.Left -isnot [System.Management.Automation.Language.VariableExpressionAst] -or
           $statement.Right -isnot [System.Management.Automation.Language.CommandExpressionAst] -or
           $statement.Right.Expression -isnot [System.Management.Automation.Language.StringConstantExpressionAst] -or
-          $statement.Right.Redirections.Count) { return }
-      $assignments += [ordered]@{ start = $statement.Extent.StartOffset; end = $statement.Extent.EndOffset }
+          $statement.Right.Redirections.Count -or -not $statement.Left.VariablePath.IsUnqualified) { return }
+      $name = $statement.Left.VariablePath.UserPath
+      if ($name -cnotmatch '^[a-zA-Z_][a-zA-Z_0-9]*$' -or $name -in $initialVariables -or $name -in $contextVariables) { return }
+      $assignments += [ordered]@{ start = $statement.Extent.StartOffset; end = $statement.Extent.EndOffset;
+        name = $name; value = $statement.Right.Expression.Value }
       continue
     }
     if ($statement -isnot [System.Management.Automation.Language.PipelineAst] -or $statement.PipelineElements.Count -ne 1 -or $statement.Background) { return }

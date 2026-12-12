@@ -134,6 +134,12 @@ describe.runIf(process.platform === "win32")("native scoped read protection", ()
           cards: 0, executed: 0, result: { is_error: true, content: expect.stringContaining("Use a literal") },
         });
       }
+      for (const extra of ["$env:AVE_TEST_FIXTURE = 'fixture'", "$local:other = 'fixture'", "$LASTEXITCODE = 'fixture'",
+        "$ErrorActionPreference = 'Stop'", "$unused = 'fixture'", "'extra statement'"]) {
+        expect.soft(await run(`${extra}; $p = 'notes.txt'; Get-Content $p`), extra).toMatchObject({
+          cards: 0, executed: 0, result: { is_error: true, content: expect.stringContaining("Use a literal") },
+        });
+      }
 
       permissions.setRules([{ pattern: "powershell", action: "ask" }]);
       const literalWithRule = await run("Get-Content notes.txt");
