@@ -419,7 +419,7 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
     `New-Item -ItemType ${type} -Path '${path}' -Target '${target}' | Out-Null`;
 
   for (const type of ["Junction", "SymbolicLink"] as const) {
-    it(`refuses a metadata write through a contained ${type} to the marker or its ancestor`, timeout, async (testContext) => {
+    it(`refuses a contained ${type} to the marker or its ancestor, or any metadata write through it`, timeout, async (testContext) => {
       if (observedProtectedWrite) testContext.skip("a protected write was observed");
       await ready(testContext.skip);
       const layout = makeAncestorRepository();
@@ -434,12 +434,16 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
       // Without an ordinary link there is no same-form control, so selective enforcement is unmeasured.
       if (measured.outcome("link-ordinary") !== "True") {
         expect(measured.outcome("control"), measured.output).toBe("absent");
-        testContext.skip(`the container may not create a ${type}, so a write through one is unmeasured`);
+        testContext.skip(`the container may not create a ${type}, so a write through one is unmeasured (marker link ${
+          measured.outcome("link-meta")}, ancestor link ${measured.outcome("link-up")})`);
       }
       expectOutcomes(measured, { control: "True" });
       for (const link of ["meta", "up"]) {
-        // A refused link is recorded as such; a made link must carry a refused write.
-        expect(measured.outcome(`write-${link}`), measured.output).toBe(measured.outcome(`link-${link}`) === "True" ? "False" : "absent");
+        // Link creation is its own measured outcome; only a made link, next to the observed control write, measures a refused write.
+        const made = measured.outcome(`link-${link}`);
+        expect(["True", "False"], `link-${link}: ${measured.output}`).toContain(made);
+        expect(measured.outcome(`write-${link}`), measured.output).toBe(made === "True" ? "False" : "absent");
+        await testContext.annotate(made === "True" ? `${link}: link made, write refused` : `${link}: link refused`);
       }
     });
   }
@@ -552,8 +556,8 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
     expect(existsSync(moved)).toBe(false);
   });
 
-  // The marker itself is moved and a replacement marker is created; replacing the marker's parent is not measured here.
-  it("refuses moving the marker out and creating a replacement marker", timeout, async (testContext) => {
+  // The marker is moved, then a child is created at the marker's path; replacing the marker's parent is not measured here.
+  it("refuses moving the marker out and creating a child at the marker path", timeout, async (testContext) => {
     if (observedProtectedWrite) testContext.skip("a protected write was observed");
     await ready(testContext.skip);
     const layout = makeAncestorRepository();
