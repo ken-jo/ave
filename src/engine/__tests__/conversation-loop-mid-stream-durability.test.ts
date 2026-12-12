@@ -2,7 +2,7 @@
 import { appendFileSync, cpSync, existsSync, mkdtempSync, readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { ConversationLoop } from "../conversation-loop.js";
 import type { GenericMessage, LLMProvider, StreamEvent, StreamTurnParams } from "../llm/types.js";
@@ -114,16 +114,36 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  // A turn left running would be counted by the next test's quit, so stop it here and fail the test that leaked it.
+  const leaked = await interruptRunningTurnsForExit(3_000);
   vi.restoreAllMocks();
   await cleanupTmpDir(dir);
+  expect(leaked, "a test left a conversation turn running").toEqual({ turns: 0, settled: true });
 });
 
-function waitFor(predicate: () => boolean, timeoutMs = 5_000): Promise<void> {
-  const started = Date.now();
+/** A one-shot event a test can await; firing it before anyone waits is fine. */
+function signal(): { fire: () => void; fired: Promise<void> } {
+  let fire!: () => void;
+  const fired = new Promise<void>((resolve) => { fire = resolve; });
+  return { fire, fired };
+}
+
+/** Waits for a test event, failing at once with a clear message if the run settles before it fires. */
+function beforeSettled(event: Promise<void>, run: Promise<unknown>, name: string): Promise<void> {
+  return Promise.race([event, run.then(() => { throw new Error(`turn settled before ${name}`); })]);
+}
+
+/**
+ * Polls on-disk state that no callback announces. It has no deadline of its own: the test timeout bounds it, and it
+ * stops polling once the test finishes, so a slow host cannot fail it early.
+ */
+function waitFor(predicate: () => boolean): Promise<void> {
+  let finished = false;
+  onTestFinished(() => { finished = true; });
   return new Promise((resolve, reject) => {
     const tick = () => {
       if (predicate()) return resolve();
-      if (Date.now() - started > timeoutMs) return reject(new Error("waitFor timed out"));
+      if (finished) return reject(new Error("test finished before the condition held"));
       setTimeout(tick, 10);
     };
     tick();
@@ -135,8 +155,9 @@ describe("mid-stream durability", () => {
     const memoryManager = new MemoryManager({ aveDir: dir });
     const registry = new ToolRegistry();
     registry.register(okTool("finished_tool", "finished output", true));
-    let running = false;
-    let release!: () => void;
+    // Made before the turn starts, so the finally below releases the tool even when it starts late.
+    const started = signal();
+    const release = signal();
     registry.register(createDynamicTool({
       name: "waiting_tool",
       description: "waits for release",
@@ -146,8 +167,8 @@ describe("mid-stream durability", () => {
       isReadOnly: () => true,
       jsonSchema: { type: "object", properties: {} },
       execute: async () => {
-        running = true;
-        await new Promise<void>((resolve) => { release = resolve; });
+        started.fire();
+        await release.fired;
         return { output: "second output", isError: false };
       },
     }));
@@ -164,9 +185,11 @@ describe("mid-stream durability", () => {
     const loop = buildLoop(memoryManager, registry, provider);
     const turn = loop.runTurn("batch question", undefined, undefined, { ...userKeyboardTurn() });
     const crashed = mkdtempSync(join(tmpdir(), "ave-batch-crashed-"));
+    let passed = false;
     try {
       const transcript = join(dir, "sessions", SESSION_ID + ".jsonl");
-      await waitFor(() => running && existsSync(transcript)
+      await beforeSettled(started.fired, turn, "waiting_tool started");
+      await waitFor(() => existsSync(transcript)
         && readFileSync(transcript, "utf8").includes('"toolUseId":"finished"'));
       cpSync(join(dir, "sessions"), join(crashed, "sessions"), { recursive: true });
       const restored = (new MemoryManager({ aveDir: crashed }).sessions.loadSession(SESSION_ID) ?? []) as GenericMessage[];
@@ -176,9 +199,16 @@ describe("mid-stream durability", () => {
       expect(results.find((row) => row.toolUseId === "finished")?.isError).not.toBe(true);
       expect(results.find((row) => row.toolUseId === "waiting")).toMatchObject({ isError: true, meta: { toolDisplay: { cancelled: true } } });
       expect(restored[1]).toMatchObject({ role: "assistant", toolCalls: calls.map((call) => expect.objectContaining({ id: "id" in call ? call.id : "" })) });
+      passed = true;
     } finally {
-      release?.();
-      await turn;
+      release.fire();
+      if (passed) {
+        await turn;
+      } else {
+        // Keep the first failure; stop the turn so it cannot outlive this test.
+        loop.abortCurrentTurn();
+        await turn.catch(() => undefined);
+      }
       await cleanupTmpDir(crashed);
     }
     const saved = (new MemoryManager({ aveDir: dir }).sessions.loadSession(SESSION_ID) ?? []) as GenericMessage[];
@@ -190,14 +220,15 @@ describe("mid-stream durability", () => {
 
   it.each(["append", "rewrite"] as const)("restores partial text after EACCES blocks the transcript %s and final save", async (writeKind) => {
     const memoryManager = new MemoryManager({ aveDir: dir });
-    let streamed = false;
+    const streamed = signal();
     const loop = buildLoop(memoryManager, new ToolRegistry(), new ScriptedProvider([
-      streamThenBlock("partial text survives denied write", () => { streamed = true; }),
+      streamThenBlock("partial text survives denied write", streamed.fire),
     ]));
     const turn = loop.runTurn("write failure", undefined, undefined, { ...userKeyboardTurn() });
     const sidecar = turnInflightPath(join(dir, "sessions"), SESSION_ID);
     try {
-      await waitFor(() => streamed && existsSync(sidecar) && JSON.parse(readFileSync(sidecar, "utf8")).partial !== undefined);
+      await beforeSettled(streamed.fired, turn, "the partial text streamed");
+      await waitFor(() => existsSync(sidecar) && JSON.parse(readFileSync(sidecar, "utf8")).partial !== undefined);
       const transcript = join(dir, "sessions", SESSION_ID + ".jsonl");
       const denied = Object.assign(new Error("transcript write denied"), { code: "EACCES" });
       const write = atomicFile.writeUtf8FileAtomicSync;
@@ -283,15 +314,15 @@ describe("mid-stream durability", () => {
     const memoryManager = new MemoryManager({ aveDir: dir });
     const toolRegistry = new ToolRegistry();
     toolRegistry.register(okTool("probe_tool", "probe output"));
-    let streamed = false;
+    const streamed = signal();
     const provider = new ScriptedProvider([
       toolRound("라운드 1", "call-1", "probe_tool"),
-      streamThenBlock("스트리밍 중인 두 번째 답변", () => { streamed = true; }),
+      streamThenBlock("스트리밍 중인 두 번째 답변", streamed.fire),
     ]);
     const loop = buildLoop(memoryManager, toolRegistry, provider);
     const turn = loop.runTurn("부분 응답", undefined, undefined, { ...userKeyboardTurn() });
     const sidecar = turnInflightPath(join(dir, "sessions"), SESSION_ID);
-    await waitFor(() => streamed);
+    await beforeSettled(streamed.fired, turn, "the second answer streamed");
     // The first stream snapshot must not wait for the throttle interval.
     await waitFor(() => existsSync(sidecar) && JSON.parse(readFileSync(sidecar, "utf-8")).partial !== undefined);
 
@@ -319,15 +350,15 @@ describe("mid-stream durability", () => {
     const memoryManager = new MemoryManager({ aveDir: dir });
     const toolRegistry = new ToolRegistry();
     toolRegistry.register(okTool("probe_tool", "probe output"));
-    let streamed = false;
+    const streamed = signal();
     const provider = new ScriptedProvider([
       toolRound("라운드 1", "call-1", "probe_tool"),
-      streamThenBlock("종료 직전까지 쓴 답변", () => { streamed = true; }),
+      streamThenBlock("종료 직전까지 쓴 답변", streamed.fire),
       [{ type: "text_delta", text: "이어서 끝냈습니다" }, { type: "message_complete", stopReason: "end_turn" }],
     ]);
     const loop = buildLoop(memoryManager, toolRegistry, provider);
     const turn = loop.runTurn("종료 테스트", undefined, undefined, { ...userKeyboardTurn() });
-    await waitFor(() => streamed);
+    await beforeSettled(streamed.fired, turn, "the partial answer streamed");
 
     const outcome = await interruptRunningTurnsForExit(3_000);
     expect(outcome).toEqual({ turns: 1, settled: true });
@@ -354,7 +385,7 @@ describe("mid-stream durability", () => {
   it("records a quit during tool execution as an interrupted host-exit stop", async () => {
     const memoryManager = new MemoryManager({ aveDir: dir });
     const toolRegistry = new ToolRegistry();
-    let toolStarted = false;
+    const toolStarted = signal();
     toolRegistry.register(createDynamicTool({
       name: "slow_tool",
       description: "waits for abort",
@@ -363,7 +394,7 @@ describe("mid-stream durability", () => {
       isReadOnly: () => true,
       jsonSchema: { type: "object", properties: {} },
       execute: async (_input, context) => {
-        toolStarted = true;
+        toolStarted.fire();
         await new Promise<void>((resolve) => {
           const signal = (context as { abortSignal?: AbortSignal } | undefined)?.abortSignal;
           if (signal?.aborted) return resolve();
@@ -377,7 +408,7 @@ describe("mid-stream durability", () => {
     const turn = buildLoop(memoryManager, toolRegistry, provider).runTurn("도구 중 종료", undefined, undefined, {
       ...userKeyboardTurn(),
     });
-    await waitFor(() => toolStarted);
+    await beforeSettled(toolStarted.fired, turn, "slow_tool started");
     await interruptRunningTurnsForExit(3_000);
     await turn;
 
@@ -397,10 +428,10 @@ describe("mid-stream durability", () => {
     subStore.load();
     const toolRegistry = new ToolRegistry();
     toolRegistry.register(okTool("noop", "ok"));
-    let blocked = false;
+    const blocked = signal();
     const provider = new ScriptedProvider([
       toolRound("child round 0", "child-call-0", "noop"),
-      streamThenBlock("child partial", () => { blocked = true; }),
+      streamThenBlock("child partial", blocked.fire),
     ]);
     vi.spyOn(ConversationLoop.prototype as unknown as { hasProvider: () => boolean }, "hasProvider").mockReturnValue(true);
     vi.spyOn(ConversationLoop.prototype as unknown as { refreshProvider: () => Promise<void> }, "refreshProvider")
@@ -431,7 +462,7 @@ describe("mid-stream durability", () => {
         toolUseId: "tool-use-1",
         spawnId: "spawn-1",
       });
-      await waitFor(() => blocked);
+      await beforeSettled(blocked.fired, spawned, "the child streamed its partial");
 
       const childFiles = readdirSync(join(openFeatureNamespace("subagent", undefined, { role: "ordinary" }).dir, "sessions")).filter((f) => f.endsWith(".jsonl"));
       expect(childFiles).toHaveLength(1);
