@@ -99,6 +99,9 @@ function visibleUploadReason(command: string): string | null {
 
 // Lexer
 
+// Every reason the lexer can flag a token with; each one takes the analysis limit.
+export const TOKEN_REASONS = { expansion: "runtime here-string expansion", escape: "unsupported here-string escape" } as const;
+
 interface PsWord {
   kind: "word";
   // Source text of the token.
@@ -110,7 +113,7 @@ interface PsWord {
   adjacent?: true;
   // `$(…)` bodies inside the word or an expandable string.
   nested: PsPipeline[][];
-  reason?: string;
+  reason?: (typeof TOKEN_REASONS)[keyof typeof TOKEN_REASONS];
 }
 
 interface PsGroup {
@@ -387,12 +390,12 @@ class Lexer {
     let text = this.source.slice(contentStart, end.index);
     this.index = end.index + end[0].length;
     const nested: PsPipeline[][] = [];
-    let reason: string | undefined;
+    let reason: PsWord["reason"];
     if (quote === "\"") {
-      if (subexpressionBodies(text).length > 0) reason = "runtime here-string expansion";
+      if (subexpressionBodies(text).length > 0) reason = TOKEN_REASONS.expansion;
       text = text.replace(/`(.)/gs, (raw, char: string) => {
 
-        if (/[0abefuv$]/.test(char)) { reason = "unsupported here-string escape"; return raw; }
+        if (/[0abefuv$]/.test(char)) { reason = TOKEN_REASONS.escape; return raw; }
         return CONTROL_ESCAPES[char] ?? char;
       });
     }

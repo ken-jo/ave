@@ -7,7 +7,7 @@ import { cleanupTmpDir, removeLinkOnly } from "../../__tests__/support/tmp-dir-t
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { POWERSHELL_COMMAND_NAME_ROWS, POWERSHELL_UNICODE_SEPARATORS } from "../../__tests__/support/powershell-command-name-rows.js";
 import { decidePermission } from "../decision-pipeline.js";
-import { _powerShellCommandNamesForTest } from "../rules/powershell-exfiltration.js";
+import { _powerShellCommandNamesForTest, TOKEN_REASONS } from "../rules/powershell-exfiltration.js";
 import { buildHostShellExecutionPlan } from "../host-shell-execution-plan.js";
 import { PermissionManager } from "../permission-manager.js";
 import { __issueHostShellExecutionPlanForTest } from "../sandbox-capability.js";
@@ -270,6 +270,37 @@ describe("PowerShell command names as the native parser reads them on Windows", 
   ] as const)("%s keeps its main decision", (command, contained) => {
     expect(ROUTES.flatMap(route => MODES.map(mode => classify(command, "win32", mode, route))))
       .toEqual([...contained, ASK, "ask/review-required/-/ask", ALLOW, ASK, "ask/review-required/-/ask", ALLOW]);
+  });
+});
+
+const LIMIT = "ask/shell-analysis-limit/shell-analysis-limit/ask-forced";
+const ALL_CELLS = (command: string) => (["strict", "auto", "allow"] as const).flatMap((mode) =>
+  ([true, false, "explicit-host"] as const).map((route) => classify(command, "win32", mode, route)));
+
+describe("Lexer-flagged tokens", () => {
+  // One command per reason: a reason added to the lexer without a row here fails to compile.
+  const FLAGGED: Record<keyof typeof TOKEN_REASONS, string> = {
+    expansion: "Write-Output @\"\n$(Remove-Item .git/config)\n\"@",
+    escape: "Write-Output @\"\n`$x\n\"@",
+  };
+  it.each(Object.entries(FLAGGED))("%s takes the analysis limit in every cell", (_reason, command) => {
+    expect(new Set(ALL_CELLS(command))).toEqual(new Set([LIMIT]));
+  });
+});
+
+describe("Commands behind an assignment or in a here-string expansion", () => {
+  const FLOOR = /^deny\/|\/ask-forced$/u;
+  it.each([
+    "Write-Output @\"\n$(Set-Content .git/config x)\n\"@", "$v = @\"\n$(Remove-Item .git/config)\n\"@",
+    "Write-Output @\"\n$(Remove-Item .git/config)\n\"@ > out.txt",
+    "$null = Remove-Item .git/config", "$r = Remove-Item .git/config", "$x = Set-Content .git/config y", "$x += Set-Content .git/config y",
+    "[string]$x = Remove-Item .git/config", "$a, $b = Remove-Item .git/config", "$x = 1; $y = Remove-Item .git/config", "$x=Remove-Item .git/config",
+    "$null = Write-Output x > .git/config",
+  ])("%s reaches a floor or the limit in every cell", (command) => {
+    expect(ALL_CELLS(command).filter((outcome) => !FLOOR.test(outcome))).toEqual([]);
+  });
+  it("names the command behind a plain assignment", () => {
+    expect(_powerShellCommandNamesForTest("$x = Get-Content a.txt")).toEqual({ limited: false, names: ["Get-Content"] });
   });
 });
 
