@@ -1,4 +1,4 @@
-// Each shell command gets its own container, filesystem policy and kernel-bound proxy listener; deny/read-only entries outrank write grants, and a missing target is denied rather than held read-only, except the absent alternates names described at absentAlternatesName. Killing the launcher tears down descendants, and containers cannot terminate host processes (docs/architecture/architecture.md).
+// Each shell command gets its own container, filesystem policy and kernel-bound proxy listener; deny/read-only entries outrank write grants, and a missing target is denied rather than held read-only, except explicitly held vacant protected names. Killing the launcher tears down descendants, and containers cannot terminate host processes (docs/architecture/architecture.md).
 // Use the signed CLI to relay stdio/exit while the embedded runtime lacks required native support. Plugin workers retain their separate sandbox because proxy mode forbids direct loopback control; terminals remain user-owned and need background descendants to survive.
 import { win32 as winPath } from "node:path";
 import { t } from "../i18n/index.js";
@@ -18,6 +18,8 @@ import { admitLocalPath, admitLocalRoute, localFs, withLocalityDecision } from "
 import { expandWindowsEnvRefs, stripExtendedPathPrefix } from "./sandbox-path-spelling.js";
 import { expandLeadingTilde } from "../shared/home-tilde.js";
 import { parseStrictJson } from "../shared/strict-json.js";
+import { gitDiscoveryParentRefused, hostSupportsVacantGitRows, measureMxcGitMarkers, type MxcGitDiscoveryScope } from "./mxc-git-discovery.js";
+import { windowsObjectKey, windowsPathKey } from "../shared/windows-path-facts.js";
 import { openMxcPolicyPipe } from "./mxc-policy-pipe.js";
 import { isPolicyFloorRow, userDenyCoversPierce, type PolicyModel, type PolicyRow } from "./policy-model.js";
 import {
@@ -1422,10 +1424,27 @@ export interface MxcRankedPath {
   readonly requiredWriteDeny?: true;
 }
 
-export function rankMxcFilesystem(model: PolicyModel, retainPaths?: (paths: readonly MxcRankedPath[]) => void): MxcFilesystemGrants {
+export function rankMxcFilesystem(
+  model: PolicyModel,
+  retainPaths?: (paths: readonly MxcRankedPath[]) => void,
+  gitDiscovery?: MxcGitDiscoveryScope,
+): MxcFilesystemGrants {
   return withLocalityDecision(() => {
     const { patterns, userPatterns, required, otherWriteDenies, rows } = obligationRowsOf(model);
-    return rankAdmittedMxcFilesystem(admitMxcObligationRows(rows), patterns, userPatterns, required, otherWriteDenies, retainPaths);
+    const markers = gitDiscovery === undefined ? [] : measureMxcGitMarkers(gitDiscovery);
+    const discoveryRows = markers.map(({ path }): ObligationRow => ({
+      spelling: { path, literal: true }, polarity: { effect: "deny", access: "write" }, source: "git-discovery",
+    }));
+    const set = admitMxcObligationRows([...rows, ...discoveryRows]);
+    const discovery = new Map(set.admitted.filter(entry => entry.origin.source === "git-discovery")
+      .map(entry => [windowsPathKey(entry.target), entry]));
+    for (const marker of markers) {
+      const entry = discovery.get(windowsPathKey(marker.path));
+      if (entry === undefined || entry.parent === null || windowsObjectKey(entry.parent) !== marker.parentIdentity
+        || (marker.vacant && windowsPathKey(entry.anchorTarget) !== windowsPathKey(marker.parent))
+        || marker.vacant !== (entry.kind === "missing")) throw gitDiscoveryParentRefused(marker.path);
+    }
+    return rankAdmittedMxcFilesystem(set, patterns, userPatterns, required, otherWriteDenies, retainPaths, gitDiscovery);
   });
 }
 
@@ -1442,6 +1461,7 @@ function rankAdmittedMxcFilesystem(
   set: ObligationSet, requestedPatterns: readonly string[], userPatterns: readonly string[], required: ReadonlySet<string>,
   otherWriteDenies: ReadonlySet<string>,
   retainPaths?: (paths: readonly MxcRankedPath[]) => void,
+  gitDiscovery?: MxcGitDiscoveryScope,
 ): MxcFilesystemGrants {
   requireEnforceable(set);
   if (set.scope.principal !== "mxc") throw new TypeError("Filesystem obligations were issued for another principal");
@@ -1469,10 +1489,30 @@ function rankAdmittedMxcFilesystem(
     && baseAllows.some(grant => grant.polarity.access === "read" && within(deny, grant) && !inside(deny, grant)));
   const readDenies = allReadDenies.filter(deny => !lifted.includes(deny)
     && !(deny.origin.source === "read-mask" && baseAllows.some(grant => within(deny, grant) && !inside(deny, grant))));
+  const vacantWriteDenies = new Set(gitDiscovery?.vacantWriteDenies.map(windowsPathKey));
+  const independentWriteDenies = new Set(gitDiscovery?.independentWriteDenies.map(path => windowsPathKey(expandMxcPolicyPath(path))));
+  const markerReads = writeDenies.filter(entry => entry.origin.source === "git-discovery"
+    && !readDenies.some(deny => within(deny, entry) && (deny.origin.source !== "read-mask"
+      || !baseAllows.some(grant => inside(deny, grant) && within(grant, entry))))
+    && !writeDenies.some(deny => deny.origin.source !== "git-discovery" && within(deny, entry)
+      && (inside(deny, entry) || independentWriteDenies.has(windowsPathKey(deny.origin.row))
+        || (entry.kind === "missing" && !vacantWriteDenies.has(windowsPathKey(deny.origin.row)))))
+    && !requestedPatterns.some(pattern => userPatternCovers(normalizedPatternSpelling(pattern), entry.target)));
+  const vacantMarker = markerReads.find(entry => entry.kind === "missing");
+  // A vacant read-only row reads as missing and blocks creation with an existing parent and a supporting runtime (microsoft/mxc#1555, KB5132057).
+  if (vacantMarker !== undefined && !hostSupportsVacantGitRows()) {
+    throw new Error(t("sandboxPolicy.windowsGitDiscoveryUnsupported"));
+  }
+  for (const entry of markerReads) {
+    const unrepresentable = readDenies.find(deny => inside(entry, deny) && deny.kind === "missing"
+      && (entry.kind === "missing" || windowsPathKey(deny.anchorTarget) !== windowsPathKey(winPath.dirname(deny.target))));
+    if (unrepresentable !== undefined) throw new Error(t("sandboxPolicy.windowsProtectedWriteRefused", { path: unrepresentable.target }));
+  }
+  const discoveryReach = [...baseAllows, ...markerReads];
   let patterns: CanonicalPatternDeny[] = [];
   let patternOutcomes: ReadonlyMap<string, PatternOutcome> = new Map();
   const patternDenies = requestedPatterns.length === 0 ? [] : withLocalityDecision(() => {
-    patterns = canonicalPatternSpellings(requestedPatterns, baseAllows);
+    patterns = canonicalPatternSpellings(requestedPatterns, discoveryReach);
     for (const { requested, pattern } of patterns) {
       if (!userPatterns.includes(requested)) continue;
       const pierce = pierces.find(entry => userPatternCovers(pattern, entry.target));
@@ -1480,7 +1520,8 @@ function rankAdmittedMxcFilesystem(
     }
     const rules: MxcRule[] = [
       ...baseAllows.map(entry => ({ path: entry.target, kind: entry.polarity.access === "write" ? "readwrite" as const : "readonly" as const })),
-      ...readDenies.filter(deny => baseAllows.some(grant => inside(grant, deny))).map(entry => ({ path: entry.target, kind: "deny" as const })),
+      ...markerReads.filter(entry => entry.kind !== "missing").map(entry => ({ path: entry.target, kind: "readonly" as const })),
+      ...readDenies.filter(deny => discoveryReach.some(grant => inside(grant, deny))).map(entry => ({ path: entry.target, kind: "deny" as const })),
     ];
     const { matches, outcomes } = expandPatternDenies(patterns, rules, path => {
       const route = admitLocalRoute(path, { projectMissing: true });
@@ -1497,11 +1538,14 @@ function rankAdmittedMxcFilesystem(
   });
   const allows = baseAllows.filter(grant => !patternDenies.some(deny => within(deny, grant)));
   const writes = allows.filter(entry => entry.polarity.access === "write" && !writeDenies.some(deny => within(deny, entry)));
-  const reads = allows.filter(entry => !writes.includes(entry));
+  const heldMarkers = markerReads.filter(entry => !patternDenies.some(deny => within(deny, entry)));
+  const reads = [...allows.filter(entry => !writes.includes(entry)), ...heldMarkers];
   const activeReadDenies = [...readDenies.filter(deny => allows.some(grant => inside(grant, deny))), ...patternDenies];
   const denied = [...activeReadDenies];
-  const heldAbsent: AdmittedObligation[] = [];
+  const heldAbsent = heldMarkers.filter(entry => entry.kind === "missing" && writes.some(grant => inside(grant, entry)));
+  const markerKeys = new Set(heldMarkers.map(entry => windowsPathKey(entry.target)));
   for (const deny of writeDenies) {
+    if (markerKeys.has(windowsPathKey(deny.target))) continue;
     if (!writes.some(grant => inside(grant, deny))) continue;
     const denyDepth = Math.max(-1, ...activeReadDenies.filter(read => within(read, deny)).map(read => read.chain.length));
     const grantDepth = Math.max(-1, ...allows.filter(grant => within(grant, deny)).map(grant => grant.chain.length));
@@ -1564,8 +1608,16 @@ function rankAdmittedMxcFilesystem(
       .flatMap(deny => baseAllows.filter(grant => within(deny, grant) && !inside(deny, grant))
         .map(grant => ({ reason: "read-mask-carve-out" as const, row: deny.origin.row, grant: grant.origin.row }))),
   ];
+  for (const marker of heldMarkers) {
+    if (!result.readonly.some(path => windowsPathKey(path) === windowsPathKey(marker.target))
+      || result.denied.some(path => isWindowsPathAtOrUnder(marker.target, path)
+        && !baseAllows.some(grant => strictlyUnder(grant.target, path) && within(grant, marker)))
+      || result.readwrite.some(path => isWindowsPathAtOrUnder(path, marker.target))) {
+      throw new Error(t("sandboxPolicy.windowsProtectedWriteRefused", { path: marker.target }));
+    }
+  }
   assertMxcDenyOutcomes({ denies: [...allReadDenies, ...writeDenies, ...patternDenies], exceptions, patterns,
-    outcomes: patternOutcomes, reachable: baseAllows, reach: allows, result });
+    outcomes: patternOutcomes, reachable: discoveryReach, reach: allows, result });
   if (retainPaths !== undefined) {
     const emitted = new Set([...result.readwrite, ...result.readonly, ...result.denied].map(foldPath));
     retainPaths([...writes.map(obligation => ({ path: obligation.target, obligation })),
