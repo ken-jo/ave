@@ -11,6 +11,7 @@ export interface MxcGitDiscoveryScope {
   readonly cwd: string;
   readonly vacantWriteDenies: readonly string[];
   readonly independentWriteDenies: readonly string[];
+  readonly onCeiling?: (directory: string) => void;
 }
 
 export interface MxcGitMarker {
@@ -55,20 +56,32 @@ function isLocalPhysicalSpelling(path: string): boolean {
     && (path === root || path.slice(root.length).split("\\").every(isPlainWindowsPathComponent));
 }
 
-export function measureMxcGitMarkers({ project, cwd }: MxcGitDiscoveryScope): MxcGitMarker[] {
+export function measureMxcGitMarkers({ project, cwd, onCeiling }: MxcGitDiscoveryScope): {
+  readonly markers: readonly MxcGitMarker[];
+  readonly protectedMarkers: readonly string[];
+} {
   for (const directory of [project, cwd]) {
     if (!isLocalPhysicalSpelling(directory)) throw gitDiscoveryParentRefused(directory);
   }
-  if (!isWindowsPathAtOrUnder(cwd, project)) return [];
+  const protectedMarkers: string[] = [];
+  const ceiling = win32.dirname(project);
+  if (ceiling !== project) {
+    onCeiling?.(ceiling);
+    for (let current = ceiling; ; current = win32.dirname(current)) {
+      protectedMarkers.push(win32.join(current, ".git"));
+      if (win32.dirname(current) === current) break;
+    }
+  }
+  if (!isWindowsPathAtOrUnder(cwd, project)) return { markers: [], protectedMarkers };
   const localParents = windowsPathKey(cwd) === windowsPathKey(project) ? [cwd] : [cwd, project];
   const local = measureMarkers(localParents);
-  if (local.some(marker => !marker.vacant)) return [];
-  const ancestors: string[] = [];
-  for (let current = cwd; win32.dirname(current) !== current;) {
+  if (local.some(marker => !marker.vacant)) return { markers: [], protectedMarkers };
+  const interiorParents: string[] = [];
+  for (let current = cwd; windowsPathKey(current) !== windowsPathKey(project);) {
     current = win32.dirname(current);
-    if (windowsPathKey(current) !== windowsPathKey(project)) ancestors.push(current);
+    if (windowsPathKey(current) !== windowsPathKey(project)) interiorParents.push(current);
   }
-  return [...local, ...measureMarkers(ancestors)];
+  return { markers: [...local, ...measureMarkers(interiorParents)], protectedMarkers };
 }
 
 function measureMarkers(parents: readonly string[]): MxcGitMarker[] {

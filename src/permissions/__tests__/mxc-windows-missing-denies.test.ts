@@ -1061,17 +1061,37 @@ describe.runIf(process.platform === "win32")("contained Git discovery rows", () 
     }), undefined, { project, cwd: project, vacantWriteDenies: [marker], independentWriteDenies: independent });
   }
 
-  it("emits exact read-only names and watches only the writable vacant markers", () => withMxcWorkspace(parent => {
+  it("keeps the local vacant row and watches the denied ancestor marker", () => withMxcWorkspace(parent => {
     vi.spyOn(gitDiscovery, "hostSupportsVacantGitRows").mockReturnValue(true);
     const project = join(parent, "project");
     mkdirSync(project);
     const marker = join(project, ".git");
     const ancestor = join(parent, ".git");
     const result = rank(project, parent);
-    expect(result.readonly).toEqual(expect.arrayContaining([marker, ancestor, join(win32.parse(parent).root, ".git")]));
+    expect(result.readonly).toContain(marker);
+    expect(result.readonly).not.toContain(ancestor);
+    expect(result.denied).toContain(ancestor);
     expect(result.denied).not.toContain(marker);
     expect(result.watched).toEqual([watchedUnder(project)(marker), watchedUnder(parent)(ancestor)]);
     expect(result.readwrite).toEqual(expect.arrayContaining([project, parent]));
+  }));
+
+  it("keeps a distinct vacant working-directory marker and its watch", () => withMxcWorkspace(parent => {
+    vi.spyOn(gitDiscovery, "hostSupportsVacantGitRows").mockReturnValue(true);
+    const project = join(parent, "project");
+    const cwd = join(project, "nested");
+    const projectMarker = join(project, ".git");
+    const cwdMarker = join(cwd, ".git");
+    const paths = [projectMarker, cwdMarker];
+    mkdirSync(cwd, { recursive: true });
+    const result = rankMxcFilesystem(shellPolicyModel({
+      allowWrite: [project], allowRead: [], denyRead: [], denyWrite: paths, protectedFloor: [],
+    }), undefined, { project, cwd, vacantWriteDenies: paths, independentWriteDenies: [] });
+    expect(result.readonly).toEqual(expect.arrayContaining(paths));
+    expect(result.watched).toEqual(expect.arrayContaining([
+      watchedUnder(project)(projectMarker),
+      watchedUnder(cwd)(cwdMarker),
+    ]));
   }));
 
   it("refuses an unproved host before ranking a vacant Git marker", () => withMxcWorkspace(parent => {
@@ -1079,22 +1099,6 @@ describe.runIf(process.platform === "win32")("contained Git discovery rows", () 
     const project = join(parent, "project");
     mkdirSync(project);
     expect(() => rank(project, parent)).toThrow(t("sandboxPolicy.windowsGitDiscoveryUnsupported"));
-  }));
-
-  it("keeps literal and pattern read denies inside an existing ancestor marker", () => withMxcWorkspace(parent => {
-    vi.spyOn(gitDiscovery, "hostSupportsVacantGitRows").mockReturnValue(true);
-    const project = join(parent, "project");
-    mkdirSync(project);
-    const ancestor = join(parent, ".git");
-    mkdirSync(ancestor);
-    const exact = join(ancestor, "private");
-    const matched = join(ancestor, "hidden.txt");
-    writeFileSync(exact, "deny");
-    writeFileSync(matched, "deny");
-    const result = rank(project, parent, [exact, join(ancestor, "hidden.*")]);
-    expect(result.readonly).toContain(ancestor);
-    expect(result.denied).toEqual(expect.arrayContaining([exact, matched]));
-    expect(result.readwrite).not.toContain(ancestor);
   }));
 
   it("keeps an exact user read deny and an independent write deny above discovery", () => withMxcWorkspace(parent => {
@@ -1106,18 +1110,6 @@ describe.runIf(process.platform === "win32")("contained Git discovery rows", () 
       expect(result.readonly).not.toContain(marker);
       expect(result.denied).toContain(marker);
     }
-  }));
-
-  it("does not use an independent ancestor write deny as a discovery read grant", () => withMxcWorkspace(parent => {
-    vi.spyOn(gitDiscovery, "hostSupportsVacantGitRows").mockReturnValue(true);
-    const project = join(parent, "project");
-    const ancestor = join(parent, ".git");
-    mkdirSync(project);
-    mkdirSync(ancestor);
-    const result = rankMxcFilesystem(shellPolicyModel({
-      allowWrite: [project], allowRead: [], denyRead: [], denyWrite: [], independentWriteDenies: [ancestor], protectedFloor: [],
-    }), undefined, { project, cwd: project, vacantWriteDenies: [], independentWriteDenies: [ancestor] });
-    expect(result.readonly).not.toContain(ancestor);
   }));
 
   it("refuses an unrepresentable descendant read deny under a vacant marker", () => withMxcWorkspace(parent => {
@@ -1172,17 +1164,6 @@ describe.runIf(process.platform === "win32")("contained Git discovery rows", () 
     expect(outside.denied).toContain(unrelated);
   }));
 
-  it("refuses a pattern deny beneath a vacant ancestor marker", () => withMxcWorkspace(parent => {
-    vi.spyOn(gitDiscovery, "hostSupportsVacantGitRows").mockReturnValue(true);
-    const project = join(parent, "project");
-    mkdirSync(project);
-    const ancestor = join(parent, ".git");
-    expect(() => rankMxcFilesystem(shellPolicyModel({
-      allowWrite: [project], allowRead: [], denyRead: [], denyWrite: [], protectedFloor: [], userDenyRead: [join(ancestor, "*.txt")],
-    }), undefined, { project, cwd: project, vacantWriteDenies: [], independentWriteDenies: [] }))
-      .toThrow("Windows sandbox policy left a deny without an outcome");
-  }));
-
   it("refuses a pattern prefix spelled beneath a project grant that resolves into an ancestor marker", () => withMxcWorkspace(parent => {
     vi.spyOn(gitDiscovery, "hostSupportsVacantGitRows").mockReturnValue(true);
     const project = join(parent, "project");
@@ -1195,8 +1176,9 @@ describe.runIf(process.platform === "win32")("contained Git discovery rows", () 
       allowWrite: [project], allowRead: [], denyRead: [], denyWrite: [], protectedFloor: [], userDenyRead: [denied],
     });
     const scope = { project, cwd: project, vacantWriteDenies: [], independentWriteDenies: [] };
-    // Control: the same marker spelled by its own path is walked.
-    expect(rankMxcFilesystem(policy(join(ancestor, "*.txt")), undefined, scope).denied).toContain(join(ancestor, "hidden.txt"));
+    const result = rankMxcFilesystem(policy(join(ancestor, "*.txt")), undefined, scope);
+    expect(result.readonly).not.toContain(ancestor);
+    expect(result.denied).not.toContain(join(ancestor, "hidden.txt"));
     expect(() => rankMxcFilesystem(policy(join(project, "linked", "*.txt")), undefined, scope))
       .toThrow("its literal prefix overlaps a grant but resolves outside every grant");
   }));

@@ -1,13 +1,11 @@
 import childProcess from "node:child_process";
-import { createRequire } from "node:module";
-import type * as Ffi from "koffi";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve, win32 as winPath } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerMxcShellLaunchAdmissionFixture } from "../../__tests__/support/mxc-shell-launch-admission.js";
-import { afterQueuedCallbacks, deferred } from "../../__tests__/support/deferred.js";
+import { deferred } from "../../__tests__/support/deferred.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import * as osSandbox from "../../permissions/os-sandbox.js";
@@ -186,6 +184,7 @@ vi.mock("../../permissions/egress-host-listener.js", () => ({
 
 vi.mock("../../permissions/os-sandbox.js", () => ({
   aveHomeReadBoundaryCovering: h.boundary,
+  aveHomeReadBoundaryRoots: () => [],
   appOwnedSandboxPrivateRoots: h.privateRoots,
   // Stand-ins with the real functions' meaning: a path at or under a root, and a path at or inside a HOME the host still holds.
   protectedReadDenyMatcher: (roots: readonly string[]) => (path: string) =>
@@ -225,7 +224,6 @@ vi.mock("../../permissions/windows-confinement-evidence.js", () => {
 import { prepareMxcShellLaunch, rowsWithinLaunchScope, type PrepareMxcShellLaunchInput } from "../mxc-shell-launch.js";
 import { observeWindowsBackend, reportWindowsBackendLoss } from "../../permissions/windows-confinement-evidence.js";
 import { createContainedShellLifecycle } from "../contained-shell-lifecycle.js";
-import * as fileIdentity from "../../shared/verified-file-identity.js";
 import { MXC_REQUEST_CHARACTER_LIMIT, openMxcRequestTransport, probeMxcPowerShellStart } from "../../permissions/mxc-windows.js";
 import { ObligationRefusedError } from "../../permissions/admitted-obligation.js";
 import { mxcConfinementStatePaths } from "../../permissions/mxc-runtime-root.js";
@@ -281,29 +279,6 @@ function thrownBy(effect: () => unknown): unknown {
   throw new Error("expected a refusal");
 }
 
-// Set mount-point data on an existing directory as a host writer would: FILE_WRITE_ATTRIBUTES only. Returns the Win32 error.
-function setMountPoint(directory: string, target: string): number {
-  const kernel = (createRequire(import.meta.url)("koffi") as typeof Ffi).load("kernel32.dll");
-  const open = kernel.func("intptr_t __stdcall CreateFileW(str16, uint32_t, uint32_t, void *, uint32_t, uint32_t, intptr_t)");
-  const control = kernel.func("int __stdcall DeviceIoControl(intptr_t, uint32_t, void *, uint32_t, void *, uint32_t, _Out_ uint32_t *, void *)");
-  const close = kernel.func("int __stdcall CloseHandle(intptr_t)");
-  const lastError = kernel.func("uint32_t __stdcall GetLastError()");
-  const handle = open(`\\\\?\\${directory}`, 0x100, 0x07, null, 3, 0x02200000, 0);
-  if (BigInt(handle) === -1n) return lastError();
-  try {
-    const substitute = Buffer.from(`\\??\\${target}\\\0`, "utf16le");
-    const data = Buffer.alloc(18 + substitute.length);
-    data.writeUInt32LE(0xa0000003, 0); // IO_REPARSE_TAG_MOUNT_POINT
-    data.writeUInt16LE(10 + substitute.length, 4);
-    data.writeUInt16LE(substitute.length - 2, 10);
-    data.writeUInt16LE(substitute.length, 12);
-    substitute.copy(data, 16);
-    return control(handle, 0x900a4, data, data.length, null, 0, [0], null) ? 0 : lastError();
-  } finally {
-    close(handle);
-  }
-}
-
 function decodeRequest(argv: readonly string[]): Record<string, any> {
   expect(argv[1]).toBe("--config-base64");
   return JSON.parse(Buffer.from(argv[2] ?? "", "base64").toString("utf8"));
@@ -316,144 +291,47 @@ afterEach(() => {
 });
 
 describe("prepareMxcShellLaunch", () => {
-  it.runIf(process.platform === "win32").each([
-    { scenario: "verified parent", discover: true, expected: true },
-    { scenario: "verified parent with existing config", discover: true, expected: true, existing: true },
-    { scenario: "verified parent whose ownership changes before activation", discover: true, expected: true, ownerChanges: true },
-    { scenario: "verified parent whose ownership changes before held policy delivery", discover: true, expected: true, deliveryChanges: true },
-    { scenario: "verified parent whose marker identity changes before held policy delivery", discover: true, expected: true, markerChanges: true },
-    { scenario: "verified parent whose marker cannot be held", discover: true, expected: false, holdFails: true },
-    { scenario: "parent marker replaced by another repository after the owner read", discover: true, expected: false, swapped: true },
-    { scenario: "parent marker without an objects directory", discover: true, expected: false, objects: "missing" },
-    { scenario: "parent marker whose objects directory is a junction", discover: true, expected: false, objects: "junction" },
-    { scenario: "parent gitfile", discover: true, expected: false, gitfile: true },
-    { scenario: "parent without a job pin keeper", discover: true, expected: false, noKeeper: true },
-    { scenario: "parent whose pins the job keeper cannot retain", discover: true, expected: false, copyFails: true },
-    { scenario: "no discovery", discover: false, expected: false },
-    { scenario: "project repository", discover: true, expected: false, own: true },
-    { scenario: "unproved owner", discover: true, expected: false, unproved: true },
-    { scenario: "owner read fails", discover: true, expected: false, readFails: true },
-    { scenario: "foreign metadata owner", discover: true, expected: false, foreign: true },
-    { scenario: "non-PowerShell route", discover: false, expected: false, otherShell: true },
-  ])("scopes the prepared Git trust entry to $scenario", async ({ discover, expected, own, unproved, readFails, foreign, otherShell, existing, ownerChanges, deliveryChanges, markerChanges, holdFails, swapped, objects, gitfile, noKeeper, copyFails }) => {
-    relay();
-    configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
-    const parent = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-git-trust-")));
-    const cwd = join(parent, "project");
-    mkdirSync(cwd);
-    const marker = join(parent, ".git");
-    if (gitfile) writeFileSync(marker, "gitdir: elsewhere\n");
-    else mkdirSync(marker);
-    if (objects === "junction") {
-      mkdirSync(join(parent, "elsewhere"));
-      symlinkSync(join(parent, "elsewhere"), join(marker, "objects"), "junction");
-    } else if (!gitfile && objects !== "missing") mkdirSync(join(marker, "objects"));
-    const localMarker = winPath.join(cwd, ".git");
-    if (own) mkdirSync(localMarker);
-    const readDacls = windowsPathFacts.readWindowsDacls;
-    const owner = vi.spyOn(windowsPathFacts, "readWindowsDacls").mockImplementation((paths, options) => {
-      if (readFails) throw windowsPathKindHelperUnavailable("Owner read failed");
-      const rows = readDacls(paths, options);
-      if (swapped) {
-        renameSync(marker, join(parent, "proved-git"));
-        mkdirSync(marker);
-        writeFileSync(join(marker, "HEAD"), "ref: refs/heads/other\n");
+  it.runIf(process.platform === "win32").each(["ordinary", "protected scan"] as const)(
+    "keeps the enclosing repository outside %s discovery",
+    async (mode) => {
+      relay();
+      configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
+      const root = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-git-policy-")));
+      const parent = join(root, "repo");
+      const cwd = join(parent, "project");
+      const profile = join(root, "profile");
+      const marker = join(parent, ".git");
+      const localMarker = join(cwd, ".git");
+      mkdirSync(cwd, { recursive: true });
+      mkdirSync(marker);
+      mkdirSync(profile);
+      vi.stubEnv("USERPROFILE", profile);
+      vi.stubEnv("HOME", profile);
+      const lifecycle = createContainedShellLifecycle();
+      try {
+        const launch = await prepareMxcShellLaunch({
+          ...INPUT, cwd,
+          env: { ...INPUT.env, git_ceiling_directories: root },
+          filesystem: { ...INPUT.filesystem, allowWrite: [cwd], denyWrite: [localMarker] },
+          gitDiscovery: { project: cwd, vacantWriteDenies: [localMarker] },
+          ...(mode === "protected scan" ? { protectedReadScan: { deadline: Number.POSITIVE_INFINITY } } : {}),
+        }, lifecycle);
+        const request = decodeRequest(launch.argv);
+        const env = request.process.env as string[];
+        expect(env.filter(entry => /^GIT_CEILING_DIRECTORIES=/iu.test(entry))).toEqual([`GIT_CEILING_DIRECTORIES=${parent}`]);
+        expect(env.some(entry => /^GIT_CONFIG_KEY_[0-9]+=safe[.]directory$/iu.test(entry))).toBe(false);
+        expect(request.filesystem.readwritePaths).toEqual([cwd]);
+        expect(request.filesystem.readonlyPaths).toContain(localMarker);
+        expect(request.filesystem.readonlyPaths).not.toContain(parent);
+        expect(request.filesystem.readonlyPaths).not.toContain(marker);
+        renameSync(marker, join(parent, "moved"));
+        expect(() => launch.activate()).not.toThrow();
+      } finally {
+        try { await lifecycle.dispose(); }
+        finally { vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }); }
       }
-      return rows.map(row => ({
-        // The fixture owner stands in for the token user, so the rows do not depend on how the runner is elevated.
-        ...row, currentUserSid: row.dacl?.owner ?? row.currentUserSid,
-        dacl: unproved || !row.dacl ? null : { ...row.dacl, owner: foreign ? "S-1-5-21-1-2-3-1002" : row.dacl.owner },
-      }));
-    });
-    let changed = false;
-    const hold = fileIdentity.holdWindowsOwnedDirectory;
-    vi.spyOn(fileIdentity, "holdWindowsOwnedDirectory").mockImplementation(path => {
-      if (holdFails && windowsPathFacts.windowsPathKey(path) === windowsPathFacts.windowsPathKey(marker)) return undefined;
-      const held = hold(path);
-      if (held === undefined) return undefined;
-      return {
-        ...held,
-        matches: (identity, user) => held.matches(
-          changed && markerChanges ? { ...identity, fileId: "0x00000000000000000000000000000000" } : identity,
-          changed && !markerChanges ? "S-1-5-21-1-2-3-1002" : user,
-        ),
-      };
-    });
-    const env = existing ? { ...INPUT.env, git_config_count: "1", GIT_CONFIG_KEY_0: "color.ui", GIT_CONFIG_VALUE_0: "never" } : INPUT.env;
-    const lifecycle = createContainedShellLifecycle();
-    let pinsOffered: number | undefined;
-    const keepJobPins = vi.fn<NonNullable<PrepareMxcShellLaunchInput["keepJobPins"]>>(pins => {
-      pinsOffered = pins.length;
-      return !copyFails;
-    });
-    try {
-      const launch = await prepareMxcShellLaunch({
-        ...INPUT, cwd, env, commandLine: otherShell ? INPUT.commandLine : "powershell.exe -NoProfile -Command git status",
-        filesystem: { ...INPUT.filesystem, allowWrite: [cwd], denyWrite: [localMarker] },
-        ...(discover && { gitDiscovery: { project: cwd, vacantWriteDenies: [localMarker] } }),
-        ...(!noKeeper && { keepJobPins }),
-      }, lifecycle);
-      const request = decodeRequest(launch.argv);
-      const entries = (request.process.env as string[]).filter(value => /^GIT_CONFIG_/iu.test(value));
-      const index = existing ? 1 : 0;
-      expect(entries).toEqual(expect.arrayContaining(existing ? ["GIT_CONFIG_KEY_0=color.ui", "GIT_CONFIG_VALUE_0=never"] : []));
-      expect(entries).toHaveLength(expected ? 3 + index * 2 : 0);
-      if (expected) {
-        expect(entries.map(entry => entry.replace(/^git_config_count=/iu, "GIT_CONFIG_COUNT="))).toContain(`GIT_CONFIG_COUNT=${index + 1}`);
-        expect(entries).toContain(`GIT_CONFIG_KEY_${index}=safe.directory`);
-        expect(entries).toContain(`GIT_CONFIG_VALUE_${index}=${parent}`);
-        if (!ownerChanges) {
-          expect(() => renameSync(marker, join(parent, "moved"))).toThrow();
-          expect(() => renameSync(parent, `${parent}-moved`)).toThrow();
-          // The held objects directory keeps the marker non-empty, so it cannot become a mount point.
-          expect(() => renameSync(join(marker, "objects"), join(parent, "objects-moved"))).toThrow();
-          expect(() => rmdirSync(join(marker, "objects"))).toThrow();
-          expect(setMountPoint(marker, cwd)).toBe(145); // ERROR_DIR_NOT_EMPTY
-        }
-      }
-      if (expected || copyFails) {
-        expect(keepJobPins).toHaveBeenCalledOnce();
-        expect(pinsOffered).toBe(3);
-      } else expect(keepJobPins).not.toHaveBeenCalled();
-      if (discover && !own && !gitfile && !noKeeper) expect(owner).toHaveBeenCalledExactlyOnceWith([marker], { parent: true });
-      else expect(owner).not.toHaveBeenCalled();
-      expect(request.filesystem.readwritePaths).toEqual([cwd]);
-      if (ownerChanges) {
-        changed = true;
-        expect(() => launch.activate()).toThrow();
-        expect(h.openRelay.mock.calls[0]?.[1].acceptsConnections()).toBe(false);
-      }
-      if (deliveryChanges || markerChanges) {
-        launch.activate();
-        const admission = vi.mocked(openMxcRequestTransport).mock.lastCall?.[2];
-        const release = typeof admission === "object" ? admission.assertBeforeRelease : undefined;
-        expect(release).toBeTypeOf("function");
-        release?.();
-        changed = true;
-        expect(() => release?.()).toThrow();
-      }
-      // The holds outlive revocation and end only once the job has ended.
-      const job = deferred<void>();
-      lifecycle.jobStarted(job.promise);
-      lifecycle.revoke();
-      const disposed = lifecycle.dispose();
-      await afterQueuedCallbacks();
-      if (expected && !ownerChanges) expect(() => renameSync(marker, join(parent, "moved"))).toThrow();
-      job.resolve();
-      await disposed;
-      if (expected) {
-        const released = join(parent, "released");
-        renameSync(marker, released);
-        rmSync(join(released, "objects"), { recursive: true });
-        // A held-object refusal ends with the holds: the emptied directory takes the same mount point.
-        expect(setMountPoint(released, cwd)).toBe(0);
-        rmdirSync(released);
-      }
-    } finally {
-      await lifecycle.dispose();
-      rmSync(parent, { recursive: true, force: true });
-    }
-  });
+    },
+  );
 
   it.runIf(process.platform === "win32")("refuses the replacement already present at the first policy snapshot", async () => {
     relay();

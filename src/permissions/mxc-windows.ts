@@ -1550,11 +1550,15 @@ export function rankMxcFilesystem(
   const scan = discoveryOrScan !== undefined && "deadline" in discoveryOrScan ? discoveryOrScan : protectedReadScan;
   return withLocalityDecision(() => {
     const { patterns, userPatterns, required, otherWriteDenies, rows } = obligationRowsOf(model);
-    const markers = gitDiscovery === undefined ? [] : measureMxcGitMarkers(gitDiscovery);
+    const measured = gitDiscovery === undefined ? undefined : measureMxcGitMarkers(gitDiscovery);
+    const markers = measured?.markers ?? [];
     const discoveryRows = markers.map(({ path }): ObligationRow => ({
       spelling: { path, literal: true }, polarity: { effect: "deny", access: "write" }, source: "git-discovery",
     }));
-    const admitted = admitMxcObligationRows([...rows, ...discoveryRows]);
+    const protectedMarkerDenies = (measured?.protectedMarkers ?? []).map((path): ObligationRow => ({
+      spelling: { path, literal: true }, polarity: { effect: "deny", access: "read" }, source: "protected-launch-read",
+    }));
+    const admitted = admitMxcObligationRows([...rows, ...discoveryRows, ...protectedMarkerDenies]);
     const discovery = new Map(admitted.admitted.filter(entry => entry.origin.source === "git-discovery")
       .map(entry => [windowsPathKey(entry.target), entry]));
     for (const marker of markers) {
@@ -1768,9 +1772,12 @@ function rankAdmittedMxcFilesystem(
   });
   const raised = deniedPaths.map(({ path }) => path);
   const readwrite = dedupe(writes.map(entry => entry.target)).map(withoutTrailingSeparator);
-  const watchedRows = [...watched, ...heldAbsent].map(deny => ({ path: deny.target, anchor: deny.anchorTarget,
+  // A ceilinged marker in a writable tree still needs the host tripwire even when its exact deny blocks child creation.
+  const deniedVacantMarkers = activeReadDenies.filter(deny => deny.origin.source === "protected-launch-read" && deny.kind === "missing"
+    && foldPath(deny.anchorTarget) === foldPath(winPath.dirname(deny.target)) && writes.some(grant => inside(grant, deny)));
+  const watchedRows = [...watched, ...heldAbsent, ...deniedVacantMarkers].map(deny => ({ path: deny.target, anchor: deny.anchorTarget,
     volumeSerial: deny.anchor.volumeSerial, fileId: deny.anchor.fileId }));
-  const coveredVacantPaths = new Set([...coveredVacantMarkers].map(marker => foldPath(marker.target)));
+  const coveredVacantPaths = new Set([...coveredVacantMarkers, ...deniedVacantMarkers].map(marker => foldPath(marker.target)));
   const retainedWatches = watchedRows.filter((row, index) => watchedRows.findIndex(other => foldPath(other.path) === foldPath(row.path)) === index
     && (coveredVacantPaths.has(foldPath(row.path)) || !raised.some(deny => isWindowsPathAtOrUnder(row.path, deny))));
   const result: MxcFilesystemGrants = {

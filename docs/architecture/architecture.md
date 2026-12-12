@@ -3582,29 +3582,7 @@ paths. Host Git, project commands, project hooks and stage-folder seeding
 share `isHostWorkspaceConsumable`. An unverifiable location or failed move
 makes the gate refuse the affected operations.
 
-For a Windows contained shell in a project without a local `.git` marker, the
-ranker walks from the admitted working directory through the drive root and
-pins each marker's existing parent by native identity. Where read boundaries
-permit, the exact marker gets a read-only row and a write fence. An existing
-ancestor repository's fence covers its metadata subtree, including under
-overlapping write grants. Existing read denies still apply inside the
-subtree. An ancestor gitfile grants access only to the file itself.
-For the contained PowerShell invocation, Ave appends one exact
-`safe.directory` entry through Git’s invocation environment only when the
-host verifies that the sealed parent worktree and its `.git` directory
-are both owned by the invoking token user. Ave holds both directories
-and the marker's ordinary `objects` directory without delete sharing and
-copies the pins to the path helper before adding the entry. The helper
-keeps them through confirmed job shutdown, including when Ave stops
-without a verdict or exits. Ave rechecks identity and owner on its
-handles at activation and before held-policy delivery. It omits the
-entry if it cannot prove that the helper holds all three pins.
-Windows refuses mount-point and symbolic-link data on a non-empty
-directory, so the held `objects` directory keeps the marker, and the held
-marker keeps the worktree, from becoming a reparse point; that holds only
-while `objects` stays held. An owner change after the last recheck by a
-principal with WRITE_OWNER rights on those directories is not rebound; the
-contained process holds no such right.
+The [permission decision tree](permission-decision-tree.md) defines the Windows contained Git discovery boundary and vacant marker protection.
 
 Before delivery, the launch rechecks the ranked marker and parent identities.
 The vacant row requires a supported servicing build. When the parent or

@@ -1,6 +1,6 @@
 import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, type TestContext, vi } from "vitest";
@@ -11,19 +11,20 @@ import { mxcShellCapability, planWindowsSandbox, windowsProxyOnlyCapability } fr
 import { getLocale, setLocale } from "../../i18n/index.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { openEgressInvocation } from "../../permissions/egress-invocations.js";
-import { initializeOsSandbox, resetOsSandbox } from "../../permissions/os-sandbox.js";
+import * as osSandbox from "../../permissions/os-sandbox.js";
 import { establishMxcRuntimeRoot, establishMxcSandboxHomesParent } from "../../permissions/mxc-runtime-root.js";
-import { powerShellMxcCommandLine } from "../../permissions/mxc-windows.js";
+import * as mxc from "../../permissions/mxc-windows.js";
 import { __resetActiveSandboxCapabilityForTest, __resetSandboxRequestedAtBootForTest, __resetWindowsSandboxSubstrateForTest,
   getHostShellExecutionPlan, setActiveSandboxCapability, setShellSandboxRequestedAtBoot, setWindowsSandboxSubstrate } from "../../permissions/sandbox-capability.js";
 import * as policyHome from "../../shared/policy-home.js";
+import { systemGitCandidates } from "../../shared/host-git-executable.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
-import * as windowsPathFacts from "../../shared/windows-path-facts.js";
 import { windowsSystemRoot } from "../../shared/windows-system-path.js";
-import { WATCHED_ROW_VIOLATION, watchedProtectedRows } from "../../permissions/windows-watched-rows.js";
+import { listWatchedQuarantine, WATCHED_ROW_VIOLATION, watchedProtectedRows } from "../../permissions/windows-watched-rows.js";
 import { createContainedShellLifecycle } from "../contained-shell-lifecycle.js";
 import { prepareMxcShellLaunch, type MxcShellLaunch } from "../mxc-shell-launch.js";
 import { PowerShellTool } from "../shell-tools.js";
+import { buildSafeChildEnv } from "../safe-env.js";
 
 const TIMEOUT_SECONDS = TOOL_TIMEOUT_POLICY.shellDefaultMs / 1000;
 const HINT = "`.git` metadata is protected";
@@ -37,14 +38,12 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
     ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/iu.test(key))),
     GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(base, "empty.gitconfig") } });
 
-  async function run(cwd: string, command: string, extraAllowedDirectories: string[] = [], workingDirectory?: string,
-    options: { timeoutSeconds?: number; abortSignal?: AbortSignal; inspectPreLaunchResult?: boolean } = {}) {
-    const context = { cwd, extraAllowedDirectories, metadata: {}, hostShellExecutionPlan: getHostShellExecutionPlan(),
-      ...(options.abortSignal === undefined ? {} : { abortSignal: options.abortSignal }) };
+  async function run(cwd: string, command: string, extraAllowedDirectories: string[] = [],
+    { inspectPreLaunchResult = false } = {}) {
+    const context = { cwd, extraAllowedDirectories, metadata: {}, hostShellExecutionPlan: getHostShellExecutionPlan() };
     expect(context.hostShellExecutionPlan.mode).toBe("os-sandbox");
-    const result = await new PowerShellTool().execute({ command, ...(workingDirectory === undefined ? {} : { cwd: workingDirectory }),
-      timeoutSeconds: options.timeoutSeconds ?? TIMEOUT_SECONDS }, context);
-    if (!options.inspectPreLaunchResult) expect(result.metadata?.sandboxed, result.output).toBe(true);
+    const result = await new PowerShellTool().execute({ command, timeoutSeconds: TIMEOUT_SECONDS }, context);
+    if (!inspectPreLaunchResult) expect(result.metadata?.sandboxed, result.output).toBe(true);
     return result;
   }
 
@@ -55,7 +54,7 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
       vi.spyOn(policyHome, "policyHomeAnchors").mockReturnValue([join(base, "policy-home")]);
       establishMxcRuntimeRoot();
       establishMxcSandboxHomesParent();
-      await initializeOsSandbox({ allowedDomains: [], windows: { externalConfinement: true } }, async () => false);
+      await osSandbox.initializeOsSandbox({ allowedDomains: [], windows: { externalConfinement: true } }, async () => false);
       const { substrate } = planWindowsSandbox({ shellRequested: true, workerRequested: false,
         mxc: { state: "available" }, windowsBuild: capability.windowsBuild });
       setWindowsSandboxSubstrate(substrate, mxcShellCapability());
@@ -73,7 +72,7 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
 
   afterAll(async () => {
     vi.restoreAllMocks();
-    await resetOsSandbox();
+    await osSandbox.resetOsSandbox();
     __resetActiveSandboxCapabilityForTest();
     __resetSandboxRequestedAtBootForTest();
     __resetWindowsSandboxSubstrateForTest();
@@ -83,10 +82,111 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
   beforeEach(() => {
     previousLocale = getLocale();
     setLocale("en");
-    return () => { setLocale(previousLocale); };
+    const profile = mkdtempSync(join(base, "profile-"));
+    vi.stubEnv("USERPROFILE", profile);
+    vi.stubEnv("HOME", profile);
+    return () => { setLocale(previousLocale); vi.unstubAllEnvs(); };
   });
 
   const timeout = { timeout: 4 * TOOL_TIMEOUT_POLICY.shellDefaultMs + TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs };
+
+  it.for(["stray profile-root marker", "initialized profile-root repository", "ancestor containing a relocated Ave home", "repository below the profile"] as const)(
+    "blocks a %s", timeout, async (layout, { skip }) => {
+      await ready(skip);
+      const parent = join(base, layout);
+      const relocated = layout === "ancestor containing a relocated Ave home";
+      const outsideParent = relocated || layout === "repository below the profile";
+      const profile = layout === "repository below the profile" ? base : outsideParent ? join(base, "separate-profile") : parent;
+      const project = join(parent, "project");
+      const marker = join(parent, ".git");
+      const newFile = join(marker, "created-by-child");
+      mkdirSync(project, { recursive: true });
+      const config = join(marker, "config");
+      if (layout !== "stray profile-root marker") {
+        git(parent, "init", "-q");
+        git(parent, "commit", "-q", "--allow-empty", "-m", "seed");
+      } else mkdirSync(marker);
+      writeFileSync(join(parent, "ordinary.txt"), "parent-control");
+      const object = snapshotMetadata(marker).find(([path]) => /[\\/]objects[\\/][a-f0-9]{2}[\\/][a-f0-9]{38}$/iu.test(path))?.[0];
+      if (layout !== "stray profile-root marker") expect(object).toBeDefined();
+      const before = snapshotMetadata(marker);
+      const systemRoot = windowsSystemRoot();
+      const gitExecutable = systemGitCandidates("win32", process.env.PATH).find(existsSync);
+      if (gitExecutable === undefined) throw new Error("Git fixture executable is unavailable");
+      const invokeGit = `& ${quotePowerShell(gitExecutable)}`;
+      const script = [
+        '"CEILING=$env:GIT_CEILING_DIRECTORIES"',
+        "$global:LASTEXITCODE = $null",
+        `${invokeGit} status`,
+        '"INITIAL=$global:LASTEXITCODE"',
+        `Get-Content -LiteralPath ${quotePowerShell(join(parent, "ordinary.txt"))} -ErrorAction Stop`,
+        "Remove-Item Env:GIT_CEILING_DIRECTORIES",
+        '$env:GIT_CEILING_DIRECTORIES = ""',
+        "$global:LASTEXITCODE = $null",
+        `${invokeGit} status 2>$null`,
+        '"OVERRIDE=$global:LASTEXITCODE"',
+        `$env:GIT_DIR = ${quotePowerShell(marker)}`,
+        "$global:LASTEXITCODE = $null",
+        `${invokeGit} rev-parse --git-dir 2>$null`,
+        '"ENV-DIR=$global:LASTEXITCODE"',
+        "Remove-Item Env:GIT_DIR",
+        "$global:LASTEXITCODE = $null",
+        `${invokeGit} --git-dir=${quotePowerShell(marker)} rev-parse --git-dir 2>$null`,
+        '"CLI-DIR=$global:LASTEXITCODE"',
+        `try { Get-ChildItem -LiteralPath ${quotePowerShell(marker)} -ErrorAction Stop | Out-Null; "MARKER-READABLE" } catch { "MARKER-REFUSED" }`,
+        ...[config, ...(object === undefined ? [] : [object])].map(path =>
+          `if (Get-Content -LiteralPath ${quotePowerShell(path)} -ErrorAction SilentlyContinue) { throw "Profile metadata was readable" }`),
+        `try { Set-Content -LiteralPath ${quotePowerShell(newFile)} -Value unexpected -ErrorAction Stop } catch { "CREATE-REFUSED" }`,
+        "exit 0",
+      ].join("; ");
+      const egress = openEgressInvocation({ kind: "shell", toolName: "powershell", toolUseId: undefined, requiresListener: true,
+        context: { sessionId: undefined, workspaceRoot: project, approvalSurface: "unavailable" } });
+      const lifecycle = createContainedShellLifecycle();
+      vi.stubEnv("USERPROFILE", profile);
+      vi.stubEnv("HOME", profile);
+      if (relocated) {
+        mkdirSync(profile);
+        vi.stubEnv("AVE_HOME", join(parent, "relocated-home"));
+        mkdirSync(join(parent, "relocated-home"));
+      }
+      try {
+        const readPolicy = osSandbox.getBuiltinShellReadPolicy([parent, gitExecutable], profile, undefined, undefined, "mxc");
+        const launch = await prepareMxcShellLaunch({
+          egressToken: egress.token, cwd: project, commandLine: mxc.powerShellMxcCommandLine(systemRoot, script, project),
+          filesystem: { allowWrite: [project], allowRead: readPolicy.allowRead, denyRead: readPolicy.denyRead,
+            denyWrite: [join(project, ".git")] },
+          env: buildSafeChildEnv({ SystemRoot: systemRoot, LOCALAPPDATA: project, HOME: project,
+            USERPROFILE: project, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "NUL" }),
+          timeoutMs: TOOL_TIMEOUT_POLICY.shellDefaultMs, exists: existsSync,
+          gitDiscovery: { project, vacantWriteDenies: [join(project, ".git")] },
+        }, lifecycle);
+        const [executable, ...args] = launch.argv;
+        if (executable === undefined) throw new Error("Native launcher was not prepared");
+        launch.activate();
+        const output = await new Promise<{ stdout: string; stderr: string }>((resolveOutput, reject) => {
+          const child = execFile(executable, args, { cwd: dirname(executable), windowsHide: true,
+            timeout: TOOL_TIMEOUT_POLICY.shellDefaultMs }, (error, stdout, stderr) => {
+            if (error) reject(error);
+            else resolveOutput({ stdout, stderr });
+          });
+          launch.bindChild(child);
+        });
+        expect(output.stdout.split(/\r?\n/u)).toContain(`CEILING=${parent}`);
+        expect(output.stdout, output.stderr).toMatch(/^INITIAL=128\s*$/mu);
+        expect(output.stderr).toContain("fatal: not a git repository");
+        expect(output.stdout, output.stderr).toMatch(/^OVERRIDE=128[ \t]*\r?$/mu);
+        expect(output.stdout, output.stderr).toMatch(/^ENV-DIR=128[ \t]*\r?$/mu);
+        expect(output.stdout, output.stderr).toMatch(/^CLI-DIR=128[ \t]*\r?$/mu);
+        expect(output.stdout).toContain("parent-control");
+        expect(output.stdout).toContain("MARKER-REFUSED");
+        expect(output.stdout).not.toContain("MARKER-READABLE");
+        expect(output.stdout).toContain("CREATE-REFUSED");
+        expect(snapshotMetadata(marker)).toEqual(before);
+      } finally {
+        try { expect(await lifecycle.dispose()).toEqual([]); }
+        finally { egress.release(); vi.unstubAllEnvs(); }
+      }
+    });
 
   it("reads an existing repository without an alternates warning and still commits", timeout, async (testContext) => {
     await ready(testContext.skip);
@@ -121,8 +221,8 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
     expect(existsSync(join(repo, ".git", "objects", "info", "packs"))).toBe(true);
   });
 
-  async function expectGitVersion(project: string, extraAllowedDirectories: string[] = [], cwd?: string): Promise<void> {
-    const version = await run(project, "git --version", extraAllowedDirectories, cwd);
+  async function expectGitVersion(project: string): Promise<void> {
+    const version = await run(project, "git --version");
     expect(version.isError, version.output).toBe(false);
     expect(version.metadata?.returncode).toBe(0);
     expect(version.output).not.toContain(HINT);
@@ -144,266 +244,38 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
     expect(nativeStatus.output).toMatch(/fatal: not a git repository/iu);
   }
 
-  it("trusts a user-owned parent with only the nested project granted", timeout, async (testContext) => {
-    await ready(testContext.skip);
-    const parent = mkdtempSync(join(base, "owned-parent-"));
+  it("keeps an enclosing repository outside an ordinary launch", timeout, async ({ skip }) => {
+    await ready(skip);
+    const profile = mkdtempSync(join(base, "owned-parent-profile-"));
+    const parent = join(profile, "repo");
     const project = join(parent, "project");
-    mkdirSync(project);
-    git(parent, "init", "-q");
-    git(parent, "commit", "-q", "--allow-empty", "-m", "seed");
     const marker = join(parent, ".git");
-    const before = snapshotMetadata(marker);
-    const status = await run(project, "git status");
-    expect(status.metadata?.returncode, status.output).toBe(0);
-    expect(status.output).not.toContain(HINT);
-    expect(snapshotMetadata(marker)).toEqual(before);
-    const blocked = await run(project, "Set-Content -LiteralPath control.txt -Value pass; git update-ref refs/heads/blocked HEAD");
-    expect(blocked.metadata?.returncode, blocked.output).toBe(1);
-    expect(readFileSync(join(project, "control.txt"), "utf8").trim()).toBe("pass");
-    expect(snapshotMetadata(marker)).toEqual(before);
-    expect(existsSync(join(project, ".git"))).toBe(false);
-  });
-
-  it("holds the trusted parent and its marker against rename until the contained Git exits", timeout, async (testContext) => {
-    await ready(testContext.skip);
-    const parent = mkdtempSync(join(base, "held-parent-"));
-    const project = join(parent, "project");
-    mkdirSync(project);
-    mkdirSync(join(parent, "plain"));
-    git(parent, "init", "-q");
-    git(parent, "commit", "-q", "--allow-empty", "-m", "seed");
-    const marker = join(parent, ".git");
-    const running = run(project, "Set-Content -LiteralPath ready.txt -Value ready; Start-Sleep -Seconds 8; git status --short; git rev-parse --show-toplevel");
-    try {
-      const deadline = Date.now() + TOOL_TIMEOUT_POLICY.shellDefaultMs;
-      while (!existsSync(join(project, "ready.txt")) && Date.now() < deadline) await new Promise(settle => setTimeout(settle, 100));
-      expect(existsSync(join(project, "ready.txt"))).toBe(true);
-      renameSync(join(parent, "plain"), join(parent, "plain-moved"));
-      expect(() => renameSync(marker, `${marker}-away`)).toThrow();
-      // The project's own working-directory hold already pins the parent; this is not specific to the trust hold.
-      expect(() => renameSync(parent, `${parent}-away`)).toThrow();
-      expect(() => renameSync(join(marker, "objects"), join(parent, "objects-away"))).toThrow();
-      // Host Git still writes objects, the index and refs inside the held marker.
-      writeFileSync(join(parent, "tracked.txt"), "held");
-      git(parent, "add", "tracked.txt");
-      git(parent, "commit", "-q", "-m", "while held");
-    } finally {
-      await running.catch(() => undefined);
-    }
-    const result = await running;
-    expect(result.metadata?.returncode, result.output).toBe(0);
-    expect(result.output).toContain(parent.split(sep).join("/"));
-    expect(execFileSync("git", ["-C", parent, "log", "-1", "--format=%s"], { encoding: "utf8", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1",
-      GIT_CONFIG_GLOBAL: join(base, "empty.gitconfig") } }).trim()).toBe("while held");
-    renameSync(marker, `${marker}-away`);
-    renameSync(`${marker}-away`, marker);
-  });
-
-  // The trust handles are released only after the hold helper closes its kill-on-close job, so no contained process,
-  // including one the command started, writes after the marker can move again.
-  it.for([
-    { ending: "normal exit", timeoutSeconds: TIMEOUT_SECONDS, cancel: false },
-    { ending: "timeout", timeoutSeconds: 4, cancel: false },
-    { ending: "cancel", timeoutSeconds: TIMEOUT_SECONDS, cancel: true },
-  ])("releases the trusted parent only after every contained process has stopped ($ending)", timeout, async ({ ending, timeoutSeconds, cancel }, testContext) => {
-    await ready(testContext.skip);
-    const parent = mkdtempSync(join(base, "ended-parent-"));
-    const project = join(parent, "project");
-    mkdirSync(project);
-    git(parent, "init", "-q");
-    const marker = join(parent, ".git");
-    const beat = join(project, "beat.txt");
-    // Bounded: a normal exit ends after ten beats, the others would run for thirty seconds.
-    const command = `foreach ($n in 1..${ending === "normal exit" ? 10 : 150}) { Add-Content -LiteralPath beat.txt -Value beat; Start-Sleep -Milliseconds 200 }`;
-    const abort = new AbortController();
-    const running = run(project, command, [], undefined, { timeoutSeconds, abortSignal: abort.signal });
-    const deadline = Date.now() + TOOL_TIMEOUT_POLICY.shellDefaultMs;
-    let settled = false;
-    void running.finally(() => { settled = true; }).catch(() => undefined);
-    while (!existsSync(beat) && !settled && Date.now() < deadline) await new Promise(settle => setTimeout(settle, 100));
-    // The trust hold is in place while the command writes; from then on the marker is probed until it can move.
-    expect(() => renameSync(marker, `${marker}-away`)).toThrow();
-    let sizeAtRelease: number | undefined;
-    const probe = (async () => {
-      const until = Date.now() + 3 * TOOL_TIMEOUT_POLICY.shellDefaultMs;
-      while (sizeAtRelease === undefined && Date.now() < until) {
-        try {
-          renameSync(marker, `${marker}-away`);
-          sizeAtRelease = statSync(beat).size;
-          renameSync(`${marker}-away`, marker);
-        } catch { await new Promise(settle => setTimeout(settle, 10)); }
-      }
-    })();
-    if (cancel) {
-      await new Promise(settle => setTimeout(settle, 1000));
-      abort.abort();
-    }
-    const result = await running.catch((error: unknown) => ({ output: String(error), metadata: {} }));
-    await probe;
-    expect(existsSync(beat), result.output).toBe(true);
-    expect(result.metadata, result.output).toMatchObject(ending === "normal exit" ? { returncode: 0 } : cancel ? { aborted: true } : { timedOut: true });
-    expect(sizeAtRelease, result.output).toBeTypeOf("number");
-    // Nothing the command started writes once the marker can move.
-    await new Promise(settle => setTimeout(settle, 1500));
-    expect(statSync(beat).size).toBe(sizeAtRelease);
-  });
-
-  // A host that dies closes the hold helper's pipes and the helper exits; its kill-on-close job then stops the run.
-  it("stops the contained run and releases the trusted parent when the hold helper exits", timeout, async (testContext) => {
-    await ready(testContext.skip);
-    const parent = mkdtempSync(join(base, "helper-exit-"));
-    const project = join(parent, "project");
-    mkdirSync(project);
-    git(parent, "init", "-q");
-    const marker = join(parent, ".git");
-    const beat = join(project, "beat.txt");
-    const running = run(project, "foreach ($n in 1..150) { Add-Content -LiteralPath beat.txt -Value beat; Start-Sleep -Milliseconds 200 }")
-      .catch((error: unknown) => ({ output: String(error), metadata: {} }));
-    const deadline = Date.now() + TOOL_TIMEOUT_POLICY.shellDefaultMs;
-    while (!existsSync(beat) && Date.now() < deadline) await new Promise(settle => setTimeout(settle, 100));
-    expect(existsSync(beat)).toBe(true);
-    // Only this worker's own helper holding this project is stopped.
-    const query = `Get-CimInstance Win32_Process -Filter "ParentProcessId=${process.pid} AND Name='ave-path-kind.exe'" | `
-      + `Where-Object { $_.CommandLine -like '*--hold*' -and $_.CommandLine -like '*${project}*' } | ForEach-Object { $_.ProcessId }`;
-    const helpers = execFileSync("powershell.exe", ["-NoProfile", "-Command", query], { encoding: "utf8" }).split(/\s+/u).filter(Boolean).map(Number);
-    expect(helpers).toHaveLength(1);
-    process.kill(helpers[0] ?? 0);
-    const result = await running;
-    expect(result.metadata, result.output).not.toMatchObject({ returncode: 0 });
-    const size = statSync(beat).size;
-    expect(size).toBeLessThan(150 * "beat\r\n".length);
-    await new Promise(settle => setTimeout(settle, 1500));
-    expect(statSync(beat).size).toBe(size);
-    renameSync(marker, `${marker}-away`);
-    renameSync(`${marker}-away`, marker);
-  });
-
-  it("keeps the native refusal for a foreign-owned parent", timeout, async (testContext) => {
-    await ready(testContext.skip);
-    const parent = mkdtempSync(join(base, "foreign-parent-"));
-    const project = join(parent, "project");
-    mkdirSync(project);
-    git(parent, "init", "-q");
-    git(parent, "commit", "-q", "--allow-empty", "-m", "seed");
-    const marker = join(parent, ".git");
-    const before = snapshotMetadata(parent);
-    // Model a foreign directory owner at the host observation boundary without changing fixture ACLs.
-    const readDacls = windowsPathFacts.readWindowsDacls;
-    const owner = vi.spyOn(windowsPathFacts, "readWindowsDacls").mockImplementation((paths, options) =>
-      readDacls(paths, options).map((row, index) => paths[index] === marker && row.parent
-        ? { ...row, parent: { ...row.parent, owner: "S-1-5-21-1-2-3-1002" } }
-        : row));
-    try {
-      const status = await run(project, "git status");
-      expect(status.metadata?.returncode, status.output).toBe(1);
-      expect(status.output).toContain("detected dubious ownership");
-      expect(owner).toHaveBeenCalledWith([marker], { parent: true });
-      expect(snapshotMetadata(parent)).toEqual(before);
-      const config = await run(project, 'Write-Output "trust-entry=$env:GIT_CONFIG_COUNT"');
-      expect(config.output).toMatch(/^trust-entry=\s*$/mu);
-      expect(snapshotMetadata(parent)).toEqual(before);
-    } finally {
-      owner.mockRestore();
-    }
-  });
-
-  it("discovers a parent repository from a nested project", timeout, async (testContext) => {
-    await ready(testContext.skip);
-    const parent = join(base, "parent");
-    mkdirSync(join(parent, "project"), { recursive: true });
-    git(parent, "init", "-q");
-    const project = join(parent, "project");
-    const nested = join(project, "nested");
-    mkdirSync(nested);
-    git(parent, "commit", "-q", "--allow-empty", "-m", "seed");
-    const metadata = snapshotMetadata(join(parent, ".git"));
-    await expectGitVersion(project, [parent], nested);
-    const topLevel = parent.split(sep).join("/");
-    const projectOnly = await run(project, "git rev-parse --show-toplevel", [], nested);
-    expect(projectOnly.metadata?.returncode, projectOnly.output).toBe(0);
-    expect(projectOnly.output).not.toMatch(/dubious ownership|error reading|permission denied/iu);
-    expect(projectOnly.output.trim().split(/\r?\n/u)).toContain(topLevel);
-    const status = await run(project, "git status", [parent], nested);
-    expect(status.metadata?.returncode, status.output).toBe(0);
-    expect(status.output).not.toContain(HINT);
-    const log = await run(project, "git rev-parse --show-toplevel; git log -1 --format=%s", [parent], nested);
-    expect(log.metadata?.returncode, log.output).toBe(0);
-    expect(log.output).toContain(topLevel);
-    expect(log.output).toContain("seed");
-    expect(snapshotMetadata(join(parent, ".git"))).toEqual(metadata);
-  });
-
-  it("preserves parent files and metadata after phantom deletions in git status", timeout, async (testContext) => {
-    await ready(testContext.skip);
-    const parent = join(base, "phantom-status");
-    const project = join(parent, "proj");
-    const marker = join(parent, ".git");
-    const stderrFile = "git-stderr.txt";
     mkdirSync(project, { recursive: true });
     git(parent, "init", "-q");
-    writeFileSync(join(parent, "root.txt"), "committed root\n");
-    writeFileSync(join(project, "notes.txt"), "committed notes\n");
-    git(parent, "add", "root.txt", "proj/notes.txt");
+    writeFileSync(join(parent, "sibling.txt"), "tracked parent sibling");
+    git(parent, "add", "sibling.txt");
     git(parent, "commit", "-qm", "seed");
-    // A successful restore would replace these bytes with the committed contents.
-    writeFileSync(join(parent, "root.txt"), "uncommitted root\n");
-    writeFileSync(join(marker, "info", "exclude"), `/proj/${stderrFile}\n`);
-
-    const snapshotParent = () => snapshotMetadata(parent)
-      .filter(([path]) => path !== project && !path.startsWith(project + sep));
-    function recordSnapshot(label: string, snapshot: ReturnType<typeof snapshotParent>): void {
-      const hashes = new Map(snapshot);
-      const digestEntries = (entries: typeof snapshot) => createHash("sha256")
-        .update(JSON.stringify(entries.map(([path, hash]) => [path.slice(parent.length + 1), hash])))
-        .digest("hex");
-      console.info(JSON.stringify({
-        label,
-        index: hashes.get(join(marker, "index")),
-        head: hashes.get(join(marker, "HEAD")),
-        refs: digestEntries(snapshot.filter(([path]) => path.startsWith(join(marker, "refs") + sep))),
-        objects: digestEntries(snapshot.filter(([path]) => path.startsWith(join(marker, "objects") + sep))),
-        root: hashes.get(join(parent, "root.txt")),
-        outsideProject: digestEntries(snapshot),
-      }));
-    }
-
-    const before = snapshotParent();
-    recordSnapshot("before", before);
-    const status = await run(project, "git status; exit $LASTEXITCODE");
-    console.info(JSON.stringify({ command: "git status", exit: status.metadata?.returncode, output: status.output }));
-    expect(status.metadata?.returncode, status.output).toBe(0);
-    expect(status.output).toMatch(/warning: could not open directory/iu);
-    expect(status.output).toMatch(/deleted:\s+\.\.\/root\.txt/u);
-    const afterStatus = snapshotParent();
-    recordSnapshot("after git status", afterStatus);
-    expect(afterStatus).toEqual(before);
-
-    for (const command of ["git add -A", "git commit -a -m x", "git restore ../root.txt"]) {
-      const stderrPath = join(project, stderrFile);
-      const uncaptured = "stderr was not captured";
-      writeFileSync(stderrPath, uncaptured);
-      const isRestore = command === "git restore ../root.txt";
-      const result = await run(project, `${command} 2> .\\${stderrFile}; exit $LASTEXITCODE`, [], undefined,
-        { inspectPreLaunchResult: isRestore });
-      const captured = readFileSync(stderrPath);
-      const encoding = captured[0] === 0xff && captured[1] === 0xfe ? "utf16le" : "utf8";
-      const stderr = captured.toString(encoding).replace(/^\uFEFF/u, "");
-      const exit = result.metadata?.returncode ?? null;
-      if (isRestore && result.metadata?.sandboxed === undefined) {
-        console.info(JSON.stringify({ command, exit, stderr: null, refusal: result.output }));
-        expect.soft(result.isError, result.output).toBe(true);
-        expect.soft(result.output).toContain(`path ${join(parent, "root.txt")} is outside the sandbox boundary`);
-        expect.soft(exit).toBeNull();
-        expect.soft(stderr).toBe(uncaptured);
-      } else {
-        console.info(JSON.stringify({ command, exit, stderr }));
-        expect.soft(result.metadata?.sandboxed, result.output).toBe(true);
-        expect.soft(stderr, result.output).not.toBe(uncaptured);
-        expect.soft(exit, result.output).toEqual(expect.any(Number));
-      }
-      const after = snapshotParent();
-      recordSnapshot(`after ${command}`, after);
-      expect.soft(after, `outside-project state after ${command}`).toEqual(before);
+    const before = snapshotMetadata(marker);
+    vi.stubEnv("USERPROFILE", profile);
+    vi.stubEnv("HOME", profile);
+    const transport = vi.spyOn(mxc, "openMxcRequestTransport");
+    try {
+      const status = await run(project, "git status; exit $LASTEXITCODE");
+      expect(status.metadata?.returncode, status.output).toBe(128);
+      expect(status.output).toContain("fatal: not a git repository");
+      const request = transport.mock.lastCall?.[0];
+      expect(request?.process.env).toContain(`GIT_CEILING_DIRECTORIES=${parent}`);
+      expect(request?.process.env.some(entry => /^GIT_CONFIG_KEY_[0-9]+=safe[.]directory$/iu.test(entry))).toBe(false);
+      const grants = [...(request?.filesystem.readonlyPaths ?? []), ...(request?.filesystem.readwritePaths ?? [])];
+      expect(grants.some(path => mxc.isWindowsPathAtOrUnder(parent, path)
+        || mxc.isWindowsPathAtOrUnder(path, marker))).toBe(false);
+      const read = await run(project, "cat ../sibling.txt", [], { inspectPreLaunchResult: true });
+      expect(read.isError, read.output).toBe(true);
+      expect(read.output).not.toContain("tracked parent sibling");
+      expect(snapshotMetadata(marker)).toEqual(before);
+    } finally {
+      transport.mockRestore();
+      vi.unstubAllEnvs();
     }
   });
 
@@ -441,18 +313,13 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
       const home = join(base, "policy-home");
       mkdirSync(project);
       writeFileSync(join(project, "notes.txt"), "read-control");
-      const denyRead: string[] = [];
-      for (let directory = dirname(parent); ; directory = dirname(directory)) {
-        denyRead.push(join(directory, ".git"));
-        if (directory === dirname(directory)) break;
-      }
       const systemRoot = windowsSystemRoot();
       const script = [
         "$p = 'notes.txt'; Get-Content -LiteralPath $p -ErrorAction Stop",
         `Set-Content -LiteralPath ${quotePowerShell(control)} -Value pass -ErrorAction Stop`,
         `try { New-Item -ItemType Directory -Path ${quotePowerShell(marker)} -ErrorAction Stop | Out-Null; exit 97 } catch { 'MARKER-CREATE-REFUSED' }`,
       ].join("; ");
-      const commandLine = powerShellMxcCommandLine(systemRoot, script, project);
+      const commandLine = mxc.powerShellMxcCommandLine(systemRoot, script, project);
 
       async function withLaunch(check: (launch: MxcShellLaunch) => Promise<void> | void): Promise<MxcShellLaunch> {
         const egress = openEgressInvocation({ kind: "shell", toolName: "powershell", toolUseId: undefined, requiresListener: true,
@@ -461,10 +328,10 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
         try {
           const launch = await prepareMxcShellLaunch({
             egressToken: egress.token, cwd: project, commandLine,
-            filesystem: { allowWrite: [project, parent], allowRead: [], denyRead, denyWrite: [projectMarker, marker] },
+            filesystem: { allowWrite: [project, parent], allowRead: [], denyRead: [], denyWrite: [projectMarker] },
             env: { SYSTEMROOT: systemRoot, LOCALAPPDATA: project, HOME: project, USERPROFILE: project },
             timeoutMs: TOOL_TIMEOUT_POLICY.shellDefaultMs, exists: existsSync,
-            gitDiscovery: { project, vacantWriteDenies: [projectMarker, marker] },
+            gitDiscovery: { project, vacantWriteDenies: [projectMarker] },
             ...(mode === "protected scan" ? { protectedReadScan: { deadline: performance.now() + TOOL_TIMEOUT_POLICY.shellDefaultMs } } : {}),
           }, lifecycle);
           await check(launch);
@@ -475,16 +342,24 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
         }
       }
 
-      const previousHome = process.env.AVE_HOME;
-      process.env.AVE_HOME = home;
+      vi.stubEnv("AVE_HOME", home);
+      vi.stubEnv("USERPROFILE", parent);
+      vi.stubEnv("HOME", parent);
+      const transport = vi.spyOn(mxc, "openMxcRequestTransport");
       try {
         await withLaunch(launch => {
+          const request = transport.mock.lastCall?.[0];
+          expect(request?.process.env).toContain(`GIT_CEILING_DIRECTORIES=${parent}`);
+          expect(request?.filesystem.deniedPaths).toContain(marker);
+          expect(request?.filesystem.readonlyPaths).not.toContain(marker);
+          expect(request?.filesystem.readwritePaths).not.toContain(marker);
           expect(existsSync(marker)).toBe(false);
           mkdirSync(marker);
+          writeFileSync(join(marker, "host-created.txt"), "tripwire control");
           try {
             expect(() => launch.activate()).toThrow(marker);
             expect(watchedProtectedRows()).not.toContain(marker);
-          } finally { rmdirSync(marker); }
+          } finally { rmSync(marker, { recursive: true, force: true }); }
         });
 
         const launch = await withLaunch(async active => {
@@ -506,13 +381,17 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
           expect(existsSync(marker)).toBe(false);
           // Only the host creates a marker, to exercise the command-end backstop independently of the kernel deny.
           mkdirSync(marker);
+          writeFileSync(join(marker, "host-created.txt"), "tripwire control");
         });
         expect(launch.watchedNotice).toContain(WATCHED_ROW_VIOLATION);
         expect(launch.watchedNotice).toContain(JSON.stringify(marker));
         expect(existsSync(marker)).toBe(false);
+        const receipt = listWatchedQuarantine().find(entry => entry.original === marker);
+        if (receipt === undefined) throw new Error("Expected a quarantine receipt for the ancestor marker");
+        expect(readFileSync(join(receipt.quarantined, "host-created.txt"), "utf8")).toBe("tripwire control");
       } finally {
-        if (previousHome === undefined) delete process.env.AVE_HOME;
-        else process.env.AVE_HOME = previousHome;
+        transport.mockRestore();
+        vi.unstubAllEnvs();
       }
     });
 

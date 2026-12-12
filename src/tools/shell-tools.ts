@@ -5940,7 +5940,6 @@ async function spawnPowerShellInMxc(
           project: win32Path.normalize(projectDirectory),
           vacantWriteDenies,
         },
-        ...(cwdHold.keepJobPins === undefined ? {} : { keepJobPins: cwdHold.keepJobPins }),
       } : {}),
     }, lifecycle));
     signal?.throwIfAborted();

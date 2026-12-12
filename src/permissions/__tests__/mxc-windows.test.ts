@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { setLocale } from "../../i18n/index.js";
 import { configureHostResources } from "../../main/host-resources.js";
@@ -348,7 +348,7 @@ describe("isWindowsPathAtOrUnder", () => {
 
 describe("rankMxcFilesystem", () => {
   beforeEach(() => setLocale("en"));
-  it.runIf(process.platform === "win32")("keeps the project and vacant ancestor marker with protected read scanning", () => {
+  it.runIf(process.platform === "win32")("ranks the local marker and denies the ancestor with or without read scanning", () => {
     configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
     const parent = realpathSync(mkdtempSync(join(tmpdir(), "ave-scan-discovery-")));
     const supported = vi.spyOn(gitDiscovery, "hostSupportsVacantGitRows").mockReturnValue(true);
@@ -359,36 +359,32 @@ describe("rankMxcFilesystem", () => {
       const protectedFile = join(project, ".env");
       mkdirSync(project);
       writeFileSync(protectedFile, "fixture");
-      const denyRead: string[] = [];
-      for (let directory = dirname(parent); ; directory = dirname(directory)) {
-        denyRead.push(join(directory, ".git"));
-        if (directory === dirname(directory)) break;
-      }
       const model = shellPolicyModel({
-        allowWrite: [project, parent], allowRead: [], denyRead, denyWrite: [marker, ancestor], protectedFloor: [],
+        allowWrite: [project, parent], allowRead: [], denyRead: [], denyWrite: [marker], protectedFloor: [],
       });
-      const scope = { project, cwd: project, vacantWriteDenies: [marker, ancestor], independentWriteDenies: [] };
+      const scope = { project, cwd: project, vacantWriteDenies: [marker], independentWriteDenies: [] };
       const scan = { deadline: Number.POSITIVE_INFINITY, requiredPaths: [project] };
       const ordinary = rankMxcFilesystem(model, undefined, scope);
       const scanned = rankMxcFilesystem(model, undefined, scope, scan);
       expect(scanned.readwrite).toContain(project);
-      expect(scanned.readonly).toEqual(expect.arrayContaining([marker, ancestor]));
+      expect(scanned.readonly).toContain(marker);
+      expect(scanned.readonly).not.toContain(ancestor);
+      expect(scanned.denied).toContain(ancestor);
       expect(scanned.watched).toHaveLength(2);
       expect(scanned.watched).toEqual(ordinary.watched);
       expect(scanned.denied).toContain(protectedFile);
 
       mkdirSync(ancestor);
-      expect(rankMxcFilesystem(model, undefined, scan).denied).toContain(ancestor);
-      expect(() => rankMxcFilesystem(model, undefined, scope, scan)).toThrow(expect.objectContaining({
-        cause: expect.objectContaining({ message: expect.stringContaining(ancestor) }),
-      }));
+      const existing = rankMxcFilesystem(model, undefined, scope, scan);
+      expect(existing.denied).toContain(ancestor);
+      expect(existing.watched?.some(row => row.path === ancestor)).toBe(false);
     } finally {
       supported.mockRestore();
       rmSync(parent, { recursive: true, force: true });
     }
   });
 
-  it.runIf(process.platform === "win32")("holds a vacant discovery marker through an existing protected ancestor deny", () => {
+  it.runIf(process.platform === "win32")("watches a vacant enclosing marker beneath a protected ancestor", () => {
     configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
     const directory = realpathSync(mkdtempSync(join(tmpdir(), "ave-scan-denied-discovery-")));
     const supported = vi.spyOn(gitDiscovery, "hostSupportsVacantGitRows").mockReturnValue(true);
@@ -397,25 +393,16 @@ describe("rankMxcFilesystem", () => {
       const project = join(parent, "project");
       const ancestor = join(parent, ".git");
       mkdirSync(project, { recursive: true });
-      const denyRead: string[] = [];
-      for (let current = directory; ; current = dirname(current)) {
-        denyRead.push(join(current, ".git"));
-        if (current === dirname(current)) break;
-      }
-      const model = shellPolicyModel({ allowWrite: [directory, project], allowRead: [], denyRead, denyWrite: [], protectedFloor: [] });
+      const model = shellPolicyModel({ allowWrite: [directory, project], allowRead: [], denyRead: [], denyWrite: [], protectedFloor: [] });
       const scope = { project, cwd: project, vacantWriteDenies: [], independentWriteDenies: [] };
       const scan = { deadline: Number.POSITIVE_INFINITY };
       const ordinary = rankMxcFilesystem(model, undefined, scope);
-      const retainPaths = vi.fn();
-      const scanned = rankMxcFilesystem(model, retainPaths, scope, scan);
+      const scanned = rankMxcFilesystem(model, undefined, scope, scan);
       expect(scanned.readwrite).toEqual([directory]);
       expect(scanned.denied).toContain(parent);
       expect(scanned.readonly).not.toContain(ancestor);
       expect(scanned.watched).toContainEqual(expect.objectContaining({ path: ancestor, anchor: parent }));
       expect(scanned.watched).toEqual(ordinary.watched);
-      expect(retainPaths).toHaveBeenCalledWith(expect.arrayContaining([expect.objectContaining({
-        path: ancestor, obligation: expect.objectContaining({ kind: "missing", anchorTarget: parent }),
-      })]));
       expect(() => rankMxcFilesystem(model, undefined, scope, { ...scan, requiredPaths: [project] }))
         .toThrow("Protected read deny covers a required launch path");
     } finally {
