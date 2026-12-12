@@ -210,8 +210,12 @@ export function observeMxcShellFilesystem(input: MxcShellFilesystemInput, assert
       ...(floorPierces === undefined ? {} : { floorPierces: scopedGrants(floorPierces) }),
     };
     let rankedPaths: readonly MxcRankedPath[] = [];
+    const scan = input.protectedReadScan;
     const grants = rankMxcFilesystem(shellPolicyModel({ ...scopedFilesystem, allowWrite, allowRead, denyRead, protectedFloor, userDenyRead }),
-      paths => { rankedPaths = paths; }, input.protectedReadScan);
+      paths => { rankedPaths = paths; }, scan === undefined ? undefined : {
+        ...scan,
+        requiredPaths: [...(scan.requiredPaths ?? []), resolvePathForPolicy(input.cwd), ...(issuedHome === undefined ? [] : [issuedHome.home])],
+      });
     const allowed = [...grants.readwrite, ...grants.readonly];
     const cwdPaths = allowed.some(path => isWindowsPathAtOrUnder(input.cwd, path)) ? [input.cwd] : [];
     const paths = [...new Set([...cwdPaths, ...allowed, ...grants.denied]

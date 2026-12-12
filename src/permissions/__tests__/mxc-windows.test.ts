@@ -9,6 +9,7 @@ import { WINDOWS_COMMAND_LINE_LIMIT, WINDOWS_COMMAND_LINE_MARGIN, windowsCommand
 
 import {
   MXC_BASH_UNAVAILABLE_MESSAGE,
+  MxcProtectedReadCoverageError,
   buildMxcShellRequest,
   classifyMxcStartProbe,
   detectMxcPrerequisites,
@@ -20,11 +21,13 @@ import {
   pinnedWxcExecSha256,
   probeMxcPowerShellStart,
   powerShellMxcCommandLine,
+  rankMxcFilesystem,
   wxcExecPathFor,
   type DetectMxcSupportDeps,
   type MxcRunResult,
 } from "../mxc-windows.js";
 import { rankAdmittedMxcLists, rankMxcLists } from "../../__tests__/support/mxc-policy-rows.js";
+import { shellPolicyModel } from "../../tools/mxc-shell-launch.js";
 import { HOST_CONTAINER_ABSENCE_PROBE } from "../../__tests__/support/mxc-probe-report.js";
 
 const PROBE_BASE_CONTAINER = JSON.stringify({
@@ -344,6 +347,23 @@ describe("isWindowsPathAtOrUnder", () => {
 
 describe("rankMxcFilesystem", () => {
   beforeEach(() => setLocale("en"));
+  it.runIf(process.platform === "win32")("refuses when a protected read deny covers a required home grant", () => {
+    configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
+    const directory = realpathSync(mkdtempSync(join(tmpdir(), "ave-required-home-")));
+    try {
+      const home = join(directory, ".ave", "issued-home");
+      mkdirSync(home, { recursive: true });
+      const model = shellPolicyModel({
+        allowWrite: [home], allowRead: [], denyRead: [], denyWrite: [], protectedFloor: [],
+      });
+      expect(rankMxcFilesystem(model).readwrite).toEqual([home]);
+      expect(() => rankMxcFilesystem(model, undefined, {
+        deadline: Number.POSITIVE_INFINITY, requiredPaths: [home],
+      })).toThrow(MxcProtectedReadCoverageError);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
   const home = "C:\\Users\\u";
   const repo = "C:\\Users\\u\\src\\repo";
   const sandboxHome = "C:\\Users\\u\\AppData\\Roaming\\Ave\\sandbox-homes\\h1";

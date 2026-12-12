@@ -4,7 +4,7 @@ import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSyn
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, inject, it, vi } from "vitest";
 import { prepareOwnedMxcShellLaunch } from "../../__tests__/support/contained-shell-launch.js";
 import { cardGate } from "../../__tests__/support/forced-shell-card.js";
 import { deferred } from "../../__tests__/support/deferred.js";
@@ -73,22 +73,50 @@ const PROTECTED_NAMES: readonly ReadFixture[] = [
 describe.runIf(process.platform === "win32")("native scoped read protection", () => {
   registerMxcShellLaunchAdmissionFixture();
 
-  it("applies the contained read decision through the conversation batch", { timeout: 4 * TOOL_TIMEOUT_POLICY.shellDefaultMs }, async ({ skip }) => {
+  it.for(["runner cache", "isolated local app data"] as const)("applies the contained read decision through the conversation batch with %s", { timeout: 4 * TOOL_TIMEOUT_POLICY.shellDefaultMs }, async (layout, { skip }) => {
     configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
     const capability = await requireMxcCapability(skip);
-    const directory = realpathSync(mkdtempSync(join(tmpdir(), "ave-ordinary-variable-")));
+    const explicitScratch = inject("explicitTestTmpRoot");
+    const scratchRoot = explicitScratch ?? join(inject("realAccountHome"), ".ave-test-tmp");
+    const runScratch = realpathSync(tmpdir());
+    expect(dirname(runScratch).toLowerCase()).toBe(realpathSync(scratchRoot).toLowerCase());
+    const directory = realpathSync(mkdtempSync(join(runScratch, "ave-ordinary-variable-")));
     const project = join(directory, "project");
     const protectedPath = join(project, ".env");
-    const policy = vi.spyOn(policyHome, "policyHomeAnchors").mockReturnValue([join(directory, "policy-home")]);
+    const syntheticAveHome = join(directory, "policy-home");
+    const policy = vi.spyOn(policyHome, "policyHomeAnchors").mockReturnValue([syntheticAveHome]);
     const transport = vi.spyOn(mxc, "openMxcRequestTransport");
     const rank = vi.spyOn(mxc, "rankMxcFilesystem");
+    const buildCommandLine = mxc.powerShellMxcCommandLine;
+    const commandLine = vi.spyOn(mxc, "powerShellMxcCommandLine").mockImplementation((systemRoot, command, cwd) => {
+      const argv = buildCommandLine(systemRoot, command, cwd);
+      if (!command.includes("throw 'PowerShell path value changed'")) return argv;
+      // Observe the child's language mode before the console prelude, after admission has checked the original command.
+      const script = argv.lastIndexOf(" ") + 1;
+      const body = Buffer.from(argv.slice(script), "base64").toString("utf16le");
+      const withMode = `"$($ExecutionContext.SessionState.LanguageMode)";${body}`;
+      return argv.slice(0, script) + Buffer.from(withMode, "utf16le").toString("base64");
+    });
     const marker = randomUUID();
     const { gate, cards } = cardGate("allow-once");
+    const localAppData = join(directory, "mxc-cache");
     try {
+      if (layout === "isolated local app data") {
+        // The test runtime selector takes mxc-cache beneath the sandbox base.
+        mkdirSync(join(localAppData, "Temp"), { recursive: true });
+        mkdirSync(syntheticAveHome);
+        vi.stubEnv("AVE_TEST_SANDBOX_BASE", directory);
+        vi.stubEnv("LOCALAPPDATA", localAppData);
+        vi.stubEnv("AVE_HOME", syntheticAveHome);
+      }
       mkdirSync(project);
       writeFileSync(join(project, "notes.txt"), marker);
       writeFileSync(protectedPath, randomUUID());
-      establishMxcRuntimeRoot();
+      const runtimeRoot = establishMxcRuntimeRoot();
+      if (layout === "isolated local app data") {
+        expect(mxc.isWindowsPathAtOrUnder(runtimeRoot, localAppData)).toBe(true);
+        expect(runtimeRoot.toLowerCase().split("\\")).not.toContain(".ave");
+      }
       establishMxcSandboxHomesParent();
       await initializeOsSandbox({ allowedDomains: [], windows: { externalConfinement: true } }, async () => false);
       const { substrate } = planWindowsSandbox({ shellRequested: true, workerRequested: false,
@@ -132,14 +160,23 @@ describe.runIf(process.platform === "win32")("native scoped read protection", ()
       });
       const variable = await run("$p = 'notes.txt'; Get-Content $p").finally(() => hold.mockRestore());
       const literal = await run("Get-Content notes.txt");
+      expect.soft(literal.result?.content).toContain(marker);
+      expect.soft(literal.cards).toBe(0);
+      expect.soft(literal.sandboxed).toBe(true);
+      if (layout === "runner cache" && explicitScratch == null) {
+        expect.soft(rank.mock.results).toContainEqual({ type: "throw", value: expect.objectContaining({
+          message: "Incomplete protected read coverage: Protected read deny covers a required launch path",
+        }) });
+        expect(variable).toMatchObject({ cards: 0, executed: 0, payloads: [],
+          result: { is_error: true, content: expect.stringContaining("Use a literal") } });
+        return;
+      }
       const protectedLiteral = await run("$p = '.env'; Get-Content $p");
       const runtimePath = await run("$p = $env:AVE_TEST_PATH; Get-Content $p");
       const alternateQuotes = await run("$p = 'notes’ + ’.txt'; Get-Content $p");
 
-      expect.soft(literal.result?.content).toContain(marker);
-      expect.soft(literal.cards).toBe(0);
-      expect.soft(literal.sandboxed).toBe(true);
       expect.soft(variable.result?.content).toContain(marker);
+      expect.soft(variable.result?.content).toMatch(/^FullLanguage\r?$/m);
       expect.soft(variable.sandboxed).toBe(true);
       expect.soft(variable.cards).toBe(literal.cards);
       expect.soft(variable.payloads).toHaveLength(1);
@@ -164,6 +201,7 @@ describe.runIf(process.platform === "win32")("native scoped read protection", ()
       permissions.setRules([{ pattern: "powershell", action: "ask" }]);
       const literalWithRule = await run("Get-Content notes.txt");
       const variableWithRule = await run("$p = 'notes.txt'; Get-Content $p");
+      expect.soft(variableWithRule.result?.content).toMatch(/^FullLanguage\r?$/m);
       for (const read of [literalWithRule, variableWithRule]) {
         expect.soft(read).toMatchObject({ cards: 1, executed: 1, sandboxed: true, result: { content: expect.stringContaining(marker) } });
       }
@@ -354,8 +392,10 @@ describe.runIf(process.platform === "win32")("native scoped read protection", ()
       __resetWindowsSandboxSubstrateForTest();
       await resetOsSandbox();
       rank.mockRestore();
+      commandLine.mockRestore();
       transport.mockRestore();
       policy.mockRestore();
+      if (layout === "isolated local app data") vi.unstubAllEnvs();
       rmSync(directory, { recursive: true, force: true });
     }
   });

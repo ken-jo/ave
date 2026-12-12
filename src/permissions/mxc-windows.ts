@@ -1451,6 +1451,7 @@ export interface MxcProtectedReadScan {
   readonly deadline: number;
   readonly signal?: AbortSignal;
   readonly gitLayouts?: readonly Readonly<{ marker: string; gitdir: string; common: string }>[];
+  readonly requiredPaths?: readonly string[];
 }
 
 export class MxcProtectedReadCoverageError extends Error {
@@ -1551,7 +1552,7 @@ export function rankMxcFilesystem(model: PolicyModel, retainPaths?: (paths: read
         assertWithinDeadline();
       };
       const ranked = rankAdmittedMxcFilesystem(admitted, patterns, userPatterns, required, otherWriteDenies,
-        retainPaths, spend, scan.gitLayouts);
+        retainPaths, spend, scan.gitLayouts, scan.requiredPaths);
       assertWithinDeadline();
       return ranked;
     } catch (error) {
@@ -1575,6 +1576,7 @@ function rankAdmittedMxcFilesystem(
   retainPaths?: (paths: readonly MxcRankedPath[]) => void,
   spend?: () => void,
   gitLayouts: NonNullable<MxcProtectedReadScan["gitLayouts"]> = [],
+  requiredPaths: readonly string[] = [],
 ): MxcFilesystemGrants {
   requireEnforceable(set);
   if (set.scope.principal !== "mxc") throw new TypeError("Filesystem obligations were issued for another principal");
@@ -1655,6 +1657,9 @@ function rankAdmittedMxcFilesystem(
   }
   const protectedReads = spend === undefined ? undefined : scanProtectedReadRows([...writes, ...reads], denied, spend, gitLayouts);
   if (protectedReads !== undefined) {
+    if (protectedReads.denies.some(deny => requiredPaths.some(path => isWindowsPathAtOrUnder(path, deny.target)))) {
+      throw new Error("Protected read deny covers a required launch path");
+    }
     const survives = (grant: AdmittedObligation): boolean => !protectedReads.denies.some(deny => {
       if (obligationWithin(deny, grant) && !isWindowsPathAtOrUnder(grant.target, deny.target)) {
         throw new Error("Protected object is reachable through another grant spelling");
