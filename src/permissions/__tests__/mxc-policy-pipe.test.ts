@@ -20,13 +20,17 @@ import { createContainedShellLifecycle } from "../../tools/contained-shell-lifec
 
 const PIPE = String.raw`\\.\pipe\ave-mxc-0123456789abcdef0123456789abcdef`;
 
-// Reads the policy, opens the existence-check connection, and exits once the go file appears. A short-lived
-// grandchild keeps its output open, so the host sees the helper's outcome before the reader's close.
+// A detached grandchild keeps the reader's output open until the second write (`<go>.written`), so the host sees that
+// write before the reader's close. A grandchild that is not detached is killed with the reader's job when the reader exits.
+const holdOutput = `  const hold = 'const end = Date.now() + 30000; const poll = setInterval(() => { if (require("node:fs").existsSync(process.argv[1]) || Date.now() > end) clearInterval(poll); }, 10);';
+  require("node:child_process").spawn(process.execPath, ["-e", hold, go + ".written"], { stdio: ["ignore", "inherit", "inherit"], windowsHide: true, detached: true }).unref();
+`;
+
+// Reads the policy, opens the existence-check connection, and exits once the go file appears.
 const checkingReader = `
   const fs = require("node:fs");
-  require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 5000)"], { stdio: ["ignore", "inherit", "inherit"], windowsHide: true });
   const [pipe, go] = process.argv.slice(1);
-  const fd = fs.openSync(pipe, "r");
+${holdOutput}  const fd = fs.openSync(pipe, "r");
   const chunks = [];
   const buffer = Buffer.alloc(1024);
   for (let count; (count = fs.readSync(fd, buffer, 0, buffer.length, null)) > 0;) chunks.push(Buffer.from(buffer.subarray(0, count)));
@@ -35,6 +39,13 @@ const checkingReader = `
   const waitForGo = () => { if (fs.existsSync(go)) { fs.closeSync(check); process.stdout.write(String(Buffer.concat(chunks).length)); } else setTimeout(waitForGo, 10); };
   waitForGo();
 `;
+
+// Lets a checking reader's grandchild go, also when a row fails before the second write, then removes the signal.
+async function releaseHold(go: string): Promise<void> {
+  writeFileSync(`${go}.written`, "");
+  await new Promise((resolveWait) => { setTimeout(resolveWait, 100); });
+  rmSync(`${go}.written`, { force: true });
+}
 
 // Blocks the host synchronously until the reader's process object is signaled, so its checks provably run after the exit.
 function readerExit(go: string, pid: () => number | undefined): () => void {
@@ -142,12 +153,14 @@ describe.skipIf(process.platform !== "win32")("native policy pipe EOF", () => {
     const exits = readerExit(go, () => reader?.pid);
     let writesAtExit: number | undefined;
     let writes = 0;
+    let writesAtClose: number | undefined;
     // Admission runs once at each authorization and on both sides of each release check, so after the first write the
     // second check is the next offer's authorization.
     let checksAfterFirstWrite = 0;
     const assertBeforeRelease = () => {
       writes += 1;
       if (step === "delivery" && writes === 2) { writesAtExit = writes; exits(); }
+      if (writes === 2) writeFileSync(`${go}.written`, "");
     };
     const assertStillValid = () => {
       if (step === "authorization" && writes === 1) {
@@ -163,19 +176,22 @@ describe.skipIf(process.platform !== "win32")("native policy pipe EOF", () => {
         reader = childProcess.execFile(process.execPath, ["-e", checkingReader, pipe, go], {
           windowsHide: true, timeout: TOOL_TIMEOUT_POLICY.mxcRequestTransportMs, env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
         }, (error, stdout) => resolveResult({ error, stdout }));
+        reader.once("close", () => { writesAtClose = writes; });
         owned.bindChild(reader);
       });
       expect(result).toEqual({ error: null, stdout: String(payload.length) });
       // Exited at the second offer's delivery check, or during its authorization before that delivery.
       expect(writesAtExit).toBe(step === "delivery" ? 2 : 1);
       expect(writes).toBe(2);
+      // The reader's close, which releases the transport, came after the offer it exited before.
+      expect(writesAtClose).toBe(2);
       await expect(owned.release()).resolves.toBeUndefined();
       expect(readdirSync(root)).toEqual([]);
       expect(acl()).toBe(aclBefore);
       expect(existsSync(pipe)).toBe(false);
     } finally {
       try { await transport?.release(); }
-      finally { rmSync(root, { recursive: true, force: true }); rmSync(go, { force: true }); }
+      finally { rmSync(root, { recursive: true, force: true }); rmSync(go, { force: true }); await releaseHold(go); }
     }
   });
 
@@ -446,7 +462,7 @@ describe.skipIf(process.platform !== "win32")("native held policy delivery", () 
       const pipe = PIPE.slice(0, -32) + randomBytes(16).toString("hex");
       const root = mkdtempSync(join(tmpdir(), "mxc-held-policy-gate-"));
       const go = join(root, "..", `${randomBytes(8).toString("hex")}.go`);
-        let readerPid: number | undefined;
+      let readerPid: number | undefined;
       const exits = readerExit(go, () => readerPid);
       let writesAtExit: number | undefined;
       let writes = 0;
@@ -454,6 +470,7 @@ describe.skipIf(process.platform !== "win32")("native held policy delivery", () 
       const assertBeforeRelease = () => {
         writes += 1;
         if (step === "delivery" && writes === 2) { writesAtExit = writes; exits(); }
+        if (writes === 2) writeFileSync(`${go}.written`, "");
       };
       const assertStillValid = () => {
         if (step === "authorization" && writes === 1) {
@@ -467,8 +484,11 @@ describe.skipIf(process.platform !== "win32")("native held policy delivery", () 
           root, signal: new AbortController().signal, assertStillValid, assertBeforeRelease, held: true,
         });
         transport = owned;
-        const script = checkingReader.replace("const [pipe, go] = process.argv.slice(1);", `const [pipe] = process.argv.slice(1); const go = ${JSON.stringify(go)};`);
+        // The held launcher's job counts a lingering grandchild as a process it had to stop.
+        const script = checkingReader.replace(holdOutput, "").replace("const [pipe, go] = process.argv.slice(1);", `const [pipe] = process.argv.slice(1); const go = ${JSON.stringify(go)};`);
         const launcher = start(held, script, pipe);
+        let writesAtClose: number | undefined;
+        const closed = new Promise<void>((resolveClose) => launcher.child.once("close", () => { writesAtClose = writes; resolveClose(); }));
         const bindHeldPolicy = owned.bindHeldPolicy;
         if (bindHeldPolicy === undefined) throw new Error("Native held policy binder is unavailable");
         const failed = vi.fn();
@@ -478,11 +498,14 @@ describe.skipIf(process.platform !== "win32")("native held policy delivery", () 
         expect(failed).not.toHaveBeenCalled();
         expect(writesAtExit).toBe(step === "delivery" ? 2 : 1);
         expect(writes).toBe(2);
+        // The launcher's close, which releases the held policy, came after the offer the reader exited before.
+        await closed;
+        expect(writesAtClose).toBe(2);
         await expect(owned.release()).resolves.toBeUndefined();
         expect(readdirSync(root)).toEqual([]);
       } finally {
         try { await transport?.release(); }
-        finally { rmSync(root, { recursive: true, force: true }); rmSync(go, { force: true }); }
+        finally { rmSync(root, { recursive: true, force: true }); rmSync(go, { force: true }); await releaseHold(go); }
       }
     });
   });
