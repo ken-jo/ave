@@ -32,13 +32,13 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
     GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(base, "empty.gitconfig") } });
 
   async function run(cwd: string, command: string, extraAllowedDirectories: string[] = [], workingDirectory?: string,
-    options: { timeoutSeconds?: number; abortSignal?: AbortSignal } = {}) {
+    options: { timeoutSeconds?: number; abortSignal?: AbortSignal; inspectPreLaunchResult?: boolean } = {}) {
     const context = { cwd, extraAllowedDirectories, metadata: {}, hostShellExecutionPlan: getHostShellExecutionPlan(),
       ...(options.abortSignal === undefined ? {} : { abortSignal: options.abortSignal }) };
     expect(context.hostShellExecutionPlan.mode).toBe("os-sandbox");
     const result = await new PowerShellTool().execute({ command, ...(workingDirectory === undefined ? {} : { cwd: workingDirectory }),
       timeoutSeconds: options.timeoutSeconds ?? TIMEOUT_SECONDS }, context);
-    expect(result.metadata?.sandboxed, result.output).toBe(true);
+    if (!options.inspectPreLaunchResult) expect(result.metadata?.sandboxed, result.output).toBe(true);
     return result;
   }
 
@@ -325,6 +325,80 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
     expect(log.output).toContain(topLevel);
     expect(log.output).toContain("seed");
     expect(snapshotMetadata(join(parent, ".git"))).toEqual(metadata);
+  });
+
+  it("preserves parent files and metadata after phantom deletions in git status", timeout, async (testContext) => {
+    await ready(testContext.skip);
+    const parent = join(base, "phantom-status");
+    const project = join(parent, "proj");
+    const marker = join(parent, ".git");
+    const stderrFile = "git-stderr.txt";
+    mkdirSync(project, { recursive: true });
+    git(parent, "init", "-q");
+    writeFileSync(join(parent, "root.txt"), "committed root\n");
+    writeFileSync(join(project, "notes.txt"), "committed notes\n");
+    git(parent, "add", "root.txt", "proj/notes.txt");
+    git(parent, "commit", "-qm", "seed");
+    // A successful restore would replace these bytes with the committed contents.
+    writeFileSync(join(parent, "root.txt"), "uncommitted root\n");
+    writeFileSync(join(marker, "info", "exclude"), `/proj/${stderrFile}\n`);
+
+    const snapshotParent = () => snapshotMetadata(parent)
+      .filter(([path]) => path !== project && !path.startsWith(project + sep));
+    function recordSnapshot(label: string, snapshot: ReturnType<typeof snapshotParent>): void {
+      const hashes = new Map(snapshot);
+      const digestEntries = (entries: typeof snapshot) => createHash("sha256")
+        .update(JSON.stringify(entries.map(([path, hash]) => [path.slice(parent.length + 1), hash])))
+        .digest("hex");
+      console.info(JSON.stringify({
+        label,
+        index: hashes.get(join(marker, "index")),
+        head: hashes.get(join(marker, "HEAD")),
+        refs: digestEntries(snapshot.filter(([path]) => path.startsWith(join(marker, "refs") + sep))),
+        objects: digestEntries(snapshot.filter(([path]) => path.startsWith(join(marker, "objects") + sep))),
+        root: hashes.get(join(parent, "root.txt")),
+        outsideProject: digestEntries(snapshot),
+      }));
+    }
+
+    const before = snapshotParent();
+    recordSnapshot("before", before);
+    const status = await run(project, "git status; exit $LASTEXITCODE");
+    console.info(JSON.stringify({ command: "git status", exit: status.metadata?.returncode, output: status.output }));
+    expect(status.metadata?.returncode, status.output).toBe(0);
+    expect(status.output).toMatch(/warning: could not open directory/iu);
+    expect(status.output).toMatch(/deleted:\s+\.\.\/root\.txt/u);
+    const afterStatus = snapshotParent();
+    recordSnapshot("after git status", afterStatus);
+    expect(afterStatus).toEqual(before);
+
+    for (const command of ["git add -A", "git commit -a -m x", "git restore ../root.txt"]) {
+      const stderrPath = join(project, stderrFile);
+      const uncaptured = "stderr was not captured";
+      writeFileSync(stderrPath, uncaptured);
+      const isRestore = command === "git restore ../root.txt";
+      const result = await run(project, `${command} 2> .\\${stderrFile}; exit $LASTEXITCODE`, [], undefined,
+        { inspectPreLaunchResult: isRestore });
+      const captured = readFileSync(stderrPath);
+      const encoding = captured[0] === 0xff && captured[1] === 0xfe ? "utf16le" : "utf8";
+      const stderr = captured.toString(encoding).replace(/^\uFEFF/u, "");
+      const exit = result.metadata?.returncode ?? null;
+      if (isRestore && result.metadata?.sandboxed === undefined) {
+        console.info(JSON.stringify({ command, exit, stderr: null, refusal: result.output }));
+        expect.soft(result.isError, result.output).toBe(true);
+        expect.soft(result.output).toContain(`path ${join(parent, "root.txt")} is outside the sandbox boundary`);
+        expect.soft(exit).toBeNull();
+        expect.soft(stderr).toBe(uncaptured);
+      } else {
+        console.info(JSON.stringify({ command, exit, stderr }));
+        expect.soft(result.metadata?.sandboxed, result.output).toBe(true);
+        expect.soft(stderr, result.output).not.toBe(uncaptured);
+        expect.soft(exit, result.output).toEqual(expect.any(Number));
+      }
+      const after = snapshotParent();
+      recordSnapshot(`after ${command}`, after);
+      expect.soft(after, `outside-project state after ${command}`).toEqual(before);
+    }
   });
 
   it("returns native no-repo diagnostics for a plain project", timeout, async (testContext) => {
