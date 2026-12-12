@@ -4939,7 +4939,7 @@ export function findPowerShellAstPathViolationInDecision(
     const variableCommand = refusal.reason === DYNAMIC_COMMAND_INVOCATION && ast.commands.some((command) => command.name === null
       && command.arguments[0]?.kind === "dynamic" && command.arguments[0].scriptBlock !== true);
     return { kind: "dynamic-path", reason: `PowerShell command blocked: ${refusal.reason}`, ...(ast.parserFailed ? { parserFailed: true as const } : {}),
-      ...(variableCommand ? { variableBound: true as const } : {}) };
+      ...(variableCommand ? { fromVariable: true as const } : {}) };
   }
   // Every literal operand is still checked, so a conclusive violation outranks an unresolved one.
   let unresolved: ShellPathPolicyViolation | null = refusal
@@ -5016,7 +5016,7 @@ export function findPowerShellAstPathViolationInDecision(
     // Pipeline input binds New-Item's -Path, -Name and -ItemType by property name wherever the command leaves them unset.
     const piped = name === "new-item" && command.piped === true;
     if (piped && (itemName === undefined || powerShellOperand(command.arguments.filter((_, index) => !itemName?.indices.includes(index)), isPowerShellTargetParameter) === undefined)) {
-      return { kind: "dynamic-path", reason: "PowerShell pipeline path is unresolved", candidate: command.text, ...(command.pipedVariable ? { variableBound: true as const } : {}) };
+      return { kind: "dynamic-path", reason: "PowerShell pipeline path is unresolved", candidate: command.text, ...(command.pipedVariable ? { fromVariable: true as const } : {}) };
     }
     const linkTarget = name === "new-item" && (newItemMayLink(command.arguments) || (piped && newItemTypeParameter(command.arguments) < 0));
     if (linkTarget && !hasNamedNewItemValue(command.arguments)) {
@@ -5057,7 +5057,7 @@ export function findPowerShellAstPathViolationInDecision(
     }
     // A write cmdlet with no path operand takes its target from the pipeline.
     if (effect === "write" && FILESYSTEM_COMMANDS.has(name) && !hasPowerShellTargetOperand(command.arguments)) {
-      return { kind: "dynamic-path", reason: "PowerShell pipeline path is unresolved", candidate: command.text, ...(command.pipedVariable ? { variableBound: true as const } : {}) };
+      return { kind: "dynamic-path", reason: "PowerShell pipeline path is unresolved", candidate: command.text, ...(command.pipedVariable ? { fromVariable: true as const } : {}) };
     }
   }
   return unresolved;
