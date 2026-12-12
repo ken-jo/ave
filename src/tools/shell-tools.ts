@@ -5336,7 +5336,7 @@ export function proveContainedVariableReads(parse: PreCardPowerShellParse, proje
       if (protectedName) return { violation: { kind: "sensitive-path", reason: `Sensitive path: PowerShell operand ${label}`, candidate: label } satisfies ShellPathPolicyViolation };
     }
   });
-  if (pathJudgment) return pathJudgment;
+  if (pathJudgment) return { violation: pathJudgment.violation };
   // Pin the expected variable values before the child issues any read.
   const guard = [...guards].map(([name, value]) => `(${name} -isnot [string] -or ${name} -cne ${quotePowerShellPath(value)})`).join(" -or ");
   const guardedCommand = `${command.slice(0, end)}; if (${guard}) { throw 'PowerShell path value changed' }${command.slice(end)}`;

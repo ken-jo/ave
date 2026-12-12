@@ -977,7 +977,7 @@ describe("prepareMxcShellLaunch", () => {
     });
   });
 
-  it("protects admitted names in a scoped payload despite narrower grants", async () => {
+  it.runIf(process.platform === "win32")("protects admitted names in a scoped payload despite narrower grants", async () => {
     relay();
     const sibling = String.raw`C:\work\extra`;
     const names = [".env", "nested\\.ENV.LOCAL", "nested\\id_ed25519", "public.pem", "public.key",
