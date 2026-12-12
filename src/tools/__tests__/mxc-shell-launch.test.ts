@@ -32,6 +32,8 @@ const h = vi.hoisted(() => ({
   listed: [] as string[],
   replaced: new Set<string>(),
   afterRanking: vi.fn(),
+  gitServicingSupported: vi.fn(() => true),
+  readGitServicingValue: undefined as undefined | ((name: string) => string),
   // Keep native scratch paths on the same volume outside the synthetic fixture tree.
   synthetic: /^(?:\\\\\?\\)?c:\\(?:(?:work|users\\(?:alice|bob))(?:\\|$)|users\\?$|$)/iu,
   // The runtime root start-up proved, or the refusal of one that was not.
@@ -43,6 +45,16 @@ const h = vi.hoisted(() => ({
   observe: undefined as undefined | ((check: string) => void),
   afterTransport: undefined as undefined | (() => void),
 }));
+
+vi.mock("node:child_process", async importOriginal => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  return { ...actual, execFileSync: ((file: string, args?: readonly string[], options?: unknown) => {
+    if (h.readGitServicingValue !== undefined && /\\reg\.exe$/iu.test(file)) {
+      return h.readGitServicingValue(args?.[3] ?? "");
+    }
+    return Reflect.apply(actual.execFileSync, actual, [file, args, options]);
+  }) as typeof actual.execFileSync };
+});
 vi.mock("../../permissions/mxc-runtime-root.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../permissions/mxc-runtime-root.js")>(),
   requireMxcContainerStartRoot: () => h.startRoot(),
@@ -184,7 +196,7 @@ vi.mock("../../permissions/os-sandbox.js", () => ({
 }));
 vi.mock("../../permissions/mxc-git-discovery.js", async importOriginal => ({
   ...await importOriginal<typeof import("../../permissions/mxc-git-discovery.js")>(),
-  hostSupportsVacantGitRows: () => true,
+  hostSupportsVacantGitRows: h.gitServicingSupported,
 }));
 vi.mock("../../permissions/mxc-windows.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../permissions/mxc-windows.js")>();
@@ -196,11 +208,11 @@ vi.mock("../../permissions/mxc-windows.js", async (importOriginal) => {
     },
     getHostWxcExecIdentity: () => "verified-launcher",
     resolveHostWxcExecPath: h.wxcExec,
-    openMxcRequestTransport: async (...args: Parameters<typeof actual.openMxcRequestTransport>) => {
+    openMxcRequestTransport: vi.fn(async (...args: Parameters<typeof actual.openMxcRequestTransport>) => {
       const transport = await actual.openMxcRequestTransport(...args);
       h.afterTransport?.();
       return transport;
-    },
+    }),
   };
 });
 vi.mock("../../permissions/windows-confinement-evidence.js", () => {
@@ -211,7 +223,7 @@ vi.mock("../../permissions/windows-confinement-evidence.js", () => {
 import { prepareMxcShellLaunch, rowsWithinLaunchScope, type PrepareMxcShellLaunchInput } from "../mxc-shell-launch.js";
 import { observeWindowsBackend, reportWindowsBackendLoss } from "../../permissions/windows-confinement-evidence.js";
 import { createContainedShellLifecycle } from "../contained-shell-lifecycle.js";
-import { MXC_REQUEST_CHARACTER_LIMIT, probeMxcPowerShellStart } from "../../permissions/mxc-windows.js";
+import { MXC_REQUEST_CHARACTER_LIMIT, openMxcRequestTransport, probeMxcPowerShellStart } from "../../permissions/mxc-windows.js";
 import { ObligationRefusedError } from "../../permissions/admitted-obligation.js";
 import { mxcConfinementStatePaths } from "../../permissions/mxc-runtime-root.js";
 import { egressInvocationOwner, onEgressInvocationReleased, openEgressInvocation } from "../../permissions/egress-invocations.js";
@@ -627,6 +639,51 @@ describe("prepareMxcShellLaunch", () => {
       expect(existsSync(children[1])).toBe(true);
       expect(listWatchedQuarantine()).toEqual([]);
     } finally {
+      await lifecycle.dispose();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it.runIf(process.platform === "win32").each([
+    { evidence: "unsupported", ubr: "UBR REG_DWORD 0x275a" },
+    { evidence: "malformed", ubr: "UBR REG_SZ 0x280b" },
+    { evidence: "inconclusive", ubr: undefined },
+  ])("refuses launch before transport or spawn with $evidence Git servicing evidence", async ({ ubr }) => {
+    // Each scenario represents a fresh host, before its first servicing query.
+    vi.resetModules();
+    const { hostSupportsVacantGitRows } = await vi.importActual<typeof import("../../permissions/mxc-git-discovery.js")>(
+      "../../permissions/mxc-git-discovery.js",
+    );
+    const queried: string[] = [];
+    h.readGitServicingValue = name => {
+      queried.push(name);
+      if (name === "DisplayVersion") return "DisplayVersion REG_SZ 26H2";
+      if (name === "CurrentBuildNumber") return "CurrentBuildNumber REG_SZ 26300";
+      if (ubr === undefined) throw new Error("Servicing value unavailable");
+      return ubr;
+    };
+    const spawn = vi.spyOn(childProcess, "spawn").mockImplementation(() => { throw new Error("Unexpected process start"); });
+    relay();
+    configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-git-servicing-")));
+    const cwd = join(root, "project");
+    mkdirSync(cwd);
+    const marker = join(cwd, ".git");
+    const lifecycle = createContainedShellLifecycle();
+    try {
+      await h.gitServicingSupported.withImplementation(hostSupportsVacantGitRows, async () => {
+        const result = prepareMxcShellLaunch({
+          ...INPUT, cwd, filesystem: { ...INPUT.filesystem, allowWrite: [cwd], denyWrite: [marker] },
+          gitDiscovery: { project: cwd, vacantWriteDenies: [marker] },
+        }, lifecycle);
+        await expect(result).rejects.toThrow(t("sandboxPolicy.windowsGitDiscoveryUnsupported"));
+      });
+      expect(queried).toEqual(["DisplayVersion", "CurrentBuildNumber", "UBR"]);
+      expect(h.openRelay).not.toHaveBeenCalled();
+      expect(openMxcRequestTransport).not.toHaveBeenCalled();
+      expect(spawn).not.toHaveBeenCalled();
+    } finally {
+      h.readGitServicingValue = undefined;
       await lifecycle.dispose();
       rmSync(root, { recursive: true, force: true });
     }
