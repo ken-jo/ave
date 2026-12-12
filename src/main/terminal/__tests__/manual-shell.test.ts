@@ -1,10 +1,19 @@
 import { mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, win32 } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { removeLinksUnder } from "../../../__tests__/support/tmp-dir-teardown.js";
 import { configureHostResources } from "../../host-resources.js";
 import { isLaunchableFile, resolveManualShell, windowsSystemDirectory } from "../manual-shell.js";
+
+const systemDirectoryQuery = vi.hoisted(() => ({ fails: false }));
+vi.mock("../../windows-path-kind-launcher.js", async (original) => {
+  const actual = await original<typeof import("../../windows-path-kind-launcher.js")>();
+  return { ...actual, queryWindowsSystemDirectorySync: () => {
+    if (systemDirectoryQuery.fails) throw new Error("system directory query failed");
+    return actual.queryWindowsSystemDirectorySync();
+  } };
+});
 
 const directories: string[] = [];
 const noWindowsDirectory = (): undefined => undefined;
@@ -195,6 +204,18 @@ describe("native manual interpreter", () => {
     expect(resolveManualShell("win32", poisoned, (path) => { checked.push(path); return isFile(path); }, "", fixtureSystem).command).toBe(fixturePowerShell);
     expect(resolveManualShell("win32", poisoned, (path) => { checked.push(path); return isFile(path); }, "", () => "C:\\fixtures\\empty\\System32").command).toBe(poisoned.COMSPEC);
     expect(checked.filter((path) => path.includes("poison"))).toEqual([]);
+  });
+
+  it("starts COMSPEC when the system directory query fails", () => {
+    systemDirectoryQuery.fails = true;
+    try {
+      expect(windowsSystemDirectory()).toBeUndefined();
+      const env = { PATH: "C:\\fixtures\\missing", COMSPEC: "C:\\Windows\\System32\\cmd.exe" };
+      expect(resolveManualShell("win32", env, () => true, "", windowsSystemDirectory).command).toBe("C:\\fixtures\\missing\\pwsh.exe");
+      expect(resolveManualShell("win32", env, (path) => !path.endsWith("pwsh.exe"), "", windowsSystemDirectory).command).toBe(env.COMSPEC);
+    } finally {
+      systemDirectoryQuery.fails = false;
+    }
   });
 
   it.runIf(process.platform === "win32")("asks Windows for its system directory whatever the environment says", () => {
