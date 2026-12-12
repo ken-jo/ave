@@ -652,6 +652,60 @@ describe("builtin shell — Windows MXC containers", () => {
     expect(childProcessMock.spawn).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["Get-Content $n", TOOL_TIMEOUT_POLICY.windowsPowerShellPreCardParseMs, 0],
+    ["$n = 'notes.txt'; Get-Content $n", TOOL_TIMEOUT_POLICY.windowsPowerShellVariableReadPreCardParseMs, 1],
+  ] as const)("discards the parser response at the elapsed cutoff for %s", async (command, budgetMs, overdueMs) => {
+    bootMxcShells();
+    const cwd = realpathSync(mkdtempSync(join(tmpdir(), "ave-mxc-workspace-")));
+    const plan = context("elapsed-parse").hostShellExecutionPlan;
+    if (plan === undefined) throw new Error("Expected the container plan");
+    const response = JSON.stringify({
+      errors: [], redirections: [], unsupported: [], members: [],
+      literalAssignments: command.startsWith("$n =") ? [{ start: 0, end: command.indexOf(";"), name: "n", value: "notes.txt" }] : [],
+      commands: [{ name: "Get-Content", text: "Get-Content $n", arguments: [
+        { kind: "literal", text: "Get-Content", value: "Get-Content" }, { kind: "dynamic", text: "$n" },
+      ] }],
+    });
+    const clock = vi.spyOn(performance, "now").mockReturnValue(100);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    childProcessMock.spawn.mockImplementation(() => {
+      // Only the monotonic clock moves. The completion can win the timer race.
+      clock.mockReturnValue(100 + budgetMs + overdueMs);
+      return fakeChild(response, 0);
+    });
+    try {
+      const parsed = await parsePowerShellAstBeforeCard(command, cwd, plan, "elapsed-parse");
+      expect(mxcLaunchMock.prepare.mock.calls.map(([input]) => isParserLaunch(input as { commandLine: string }))).toEqual([true]);
+      expect(mxcLaunchMock.release).toHaveBeenCalledTimes(1);
+      expect(parsed).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+      clock.mockRestore();
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves parent cancellation while the contained parser is preparing", async () => {
+    bootMxcShells();
+    const cwd = realpathSync(mkdtempSync(join(tmpdir(), "ave-mxc-workspace-")));
+    const plan = context("cancelled-parse").hostShellExecutionPlan;
+    if (plan === undefined) throw new Error("Expected the container plan");
+    const paused = pauseParserDirectoryHold();
+    const parent = new AbortController();
+    const cancelled = new Error("Parent cancelled");
+    const parsing = parsePowerShellAstBeforeCard("Get-Content $n", cwd, plan, "cancelled-parse", parent.signal);
+    try {
+      await paused.entered;
+      parent.abort(cancelled);
+      await expect(parsing).rejects.toBe(cancelled);
+    } finally {
+      await Promise.all([parsing.catch(() => undefined), paused.release()]);
+      rmSync(cwd, { recursive: true, force: true });
+    }
+    expect(childProcessMock.spawn).not.toHaveBeenCalled();
+  });
+
   it("parses fresh after the parse before the card gives up, runs an ordinary command and refuses a dynamic operand", async () => {
     bootMxcShells();
     const cwd = realpathSync(mkdtempSync(join(tmpdir(), "ave-mxc-workspace-")));

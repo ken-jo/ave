@@ -5469,10 +5469,12 @@ export async function parsePowerShellAstBeforeCard(
   try {
     let ast: PowerShellAstSummary | undefined;
     if (contained) {
-      // The wall-clock bound includes native directory admission and container launch.
+      // Include directory admission, launch, response decoding and cleanup in the elapsed budget.
+      const cutoff = performance.now() + budgetMs;
       const outcome = await runWithCeiling(parse, budgetMs, signal, "PowerShell pre-card parse");
-      if (!outcome.ok) {
-        if (outcome.reason !== "ceiling") throw outcome.error;
+      if (!outcome.ok && outcome.reason !== "ceiling") throw outcome.error;
+      signal?.throwIfAborted();
+      if (!outcome.ok || performance.now() >= cutoff) {
         logger.debug({ reason: "budget" }, "PowerShell pre-card parse unavailable");
         return undefined;
       }
