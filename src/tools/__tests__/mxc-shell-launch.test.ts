@@ -375,7 +375,8 @@ describe("prepareMxcShellLaunch", () => {
       }
       if (deliveryChanges || markerChanges) {
         launch.activate();
-        const release = vi.mocked(openMxcRequestTransport).mock.lastCall?.[2]?.assertBeforeRelease;
+        const admission = vi.mocked(openMxcRequestTransport).mock.lastCall?.[2];
+        const release = typeof admission === "object" ? admission.assertBeforeRelease : undefined;
         expect(release).toBeTypeOf("function");
         release?.();
         changed = true;
