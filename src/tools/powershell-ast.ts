@@ -16,7 +16,7 @@ export interface PowerShellAstSummary {
   unsupported: string[];
   /** Member invocations: the statically resolved type of a static call, and a constant member name. */
   members?: Array<{ type: string | null; member: string | null }>;
-  /** Unconditional leading literal assignments, followed only by standalone commands. */
+  /** Unconditional leading literal assignments, followed only by standalone unadorned commands. */
   literalAssignments?: Array<{ start: number; end: number }>;
   /** The parser itself could not run; `errors` holds why. */
   parserFailed?: true;
@@ -220,8 +220,10 @@ function Get-LiteralAssignments($scriptAst) {
       $assignments += [ordered]@{ start = $statement.Extent.StartOffset; end = $statement.Extent.EndOffset }
       continue
     }
-    if ($statement -isnot [System.Management.Automation.Language.PipelineAst] -or $statement.PipelineElements.Count -ne 1 -or
-        $statement.PipelineElements[0] -isnot [System.Management.Automation.Language.CommandAst] -or $statement.Background) { return }
+    if ($statement -isnot [System.Management.Automation.Language.PipelineAst] -or $statement.PipelineElements.Count -ne 1 -or $statement.Background) { return }
+    $single = $statement.PipelineElements[0]
+    if ($single -isnot [System.Management.Automation.Language.CommandAst] -or
+        $single.InvocationOperator -ne 'Unknown' -or $single.Redirections.Count) { return }
     $sawCommand = $true
   }
   if ($sawCommand) { return $assignments }

@@ -129,6 +129,11 @@ describe.runIf(process.platform === "win32")("native scoped read protection", ()
       expect.soft(variable.cards).toBe(literal.cards);
       expect.soft(protectedLiteral).toMatchObject({ cards: 0, executed: 0, result: { is_error: true, content: expect.stringMatching(/sensitive path/i) } });
       expect.soft(runtimePath).toMatchObject({ cards: 0, executed: 0, result: { is_error: true, content: expect.stringContaining("Use a literal") } });
+      for (const read of [". Get-Content $p", "& Get-Content $p", "Get-Content $p 2>&1"]) {
+        expect.soft(await run(`$p = 'notes.txt'; ${read}`), read).toMatchObject({
+          cards: 0, executed: 0, result: { is_error: true, content: expect.stringContaining("Use a literal") },
+        });
+      }
 
       permissions.setRules([{ pattern: "powershell", action: "ask" }]);
       const literalWithRule = await run("Get-Content notes.txt");
