@@ -5,6 +5,7 @@ import {
   fstatSync,
   fsyncSync,
   linkSync,
+  lstatSync,
   mkdirSync,
   openSync,
   renameSync,
@@ -27,6 +28,7 @@ import {
  * sets the DACL instead. Declared here because `lib/` is the lowest layer that writes files; the feature-namespace store, the log sink, the session search index and the secret document store all read them from here. */
 export const PRIVATE_FILE_MODE = 0o600;
 export const PRIVATE_DIR_MODE = 0o700;
+const STAGE_CLEANUP_ERROR_CODE = "ATOMIC_FILE_STAGE_CLEANUP_FAILED";
 const DIRECTORY_SYNC_ERROR_CODE = "ATOMIC_FILE_DIRECTORY_SYNC_FAILED";
 const ATOMIC_WRITE_REFUSED = Symbol("Atomic write precondition failed");
 
@@ -127,6 +129,10 @@ export function guardAtomicWrite<T>(filePath: string, content: string | Uint8Arr
   return result;
 }
 
+function waitForFileLockRetry(milliseconds: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
+}
+
 /** Rename a staged entry with the shared lock policy. Guard failures abort without retry. */
 export function replaceStagedFile(
   from: string,
@@ -136,9 +142,7 @@ export function replaceStagedFile(
 ): void {
   const rename = runtime.rename ?? renameSync;
   const withRenameAdmission = runtime.withRenameAdmission ?? ((write) => guardAtomicWritePhase(to, write));
-  const wait = runtime.wait ?? ((milliseconds: number) => {
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
-  });
+  const wait = runtime.wait ?? waitForFileLockRetry;
   // Policy (codes, curve, budget) comes from transient-fs-lock-retry.ts so this ladder and the async one in plugin-artifact-store.ts cannot drift apart again; they previously
   // disagreed 60ms vs 1750ms. The SYNC budget is the small one on purpose: this blocks the caller, and for the settings/secret/ session writers that caller is the Electron main thread.
   for (let attempt = 1; ; attempt += 1) {
@@ -225,10 +229,35 @@ export function committedDirectorySyncError(cause: unknown): Error & { committed
   );
 }
 
-/** Whether `error` is the one thrown above: the rename landed, only the parent-directory sync did not. A caller that can verify the bytes on disk treats it as a commit; every other error is a failed write. Strict
- * `instanceof Error` because that is what this module throws; the two earlier per-store copies disagreed on whether a bare `{ committed: true }` object counted, and only one answer describes what is actually thrown. */
+/** The destination was published before an error in directory sync or stage cleanup. */
 export function isCommittedAtomicWriteError(error: unknown): error is Error & { committed: true } {
   return error instanceof Error && (error as { committed?: unknown }).committed === true;
+}
+
+export function isCommittedAtomicStageCleanupError(error: unknown): boolean {
+  return isCommittedAtomicWriteError(error) && (error as NodeJS.ErrnoException).code === STAGE_CLEANUP_ERROR_CODE;
+}
+
+function removePublishedStage(filePath: string, stagePath: string, identity: AtomicFileIdentity): void {
+  for (let attempt = 1; ; attempt += 1) {
+    assertAtomicWritePhase(filePath);
+    const entry = lstatSync(stagePath, { bigint: true, throwIfNoEntry: false });
+    if (!entry) return;
+    if (!entry.isFile() || entry.dev !== identity.dev || entry.ino !== identity.ino || entry.birthtimeNs !== identity.birthtimeNs) {
+      throw new Error("Atomic file stage changed before cleanup");
+    }
+    try {
+      unlinkSync(stagePath);
+      return;
+    } catch (error) {
+      if (isMissingPathError(error)) return;
+      const code = (error as NodeJS.ErrnoException).code;
+      if (platform !== "win32" || code === undefined || !RENAME_FILE_LOCK_CODES.has(code) || attempt >= SYNC_UI_BLOCKING_ATTEMPTS) {
+        throw error;
+      }
+      waitForFileLockRetry(transientFsLockDelayMs(attempt));
+    }
+  }
 }
 
 /** Stage exclusively beside the target, fsync before rename, and remove uncommitted staging on failure.
@@ -315,6 +344,7 @@ function writeUtf8FileAtomicSyncInternal(
     const stagedFd = fd;
     guardAtomicWritePhase(filePath, () => writeFileSync(stagedFd, content, { encoding: "utf8" }));
     fsyncSync(fd);
+    const stageIdentity = createOnly ? fstatSync(fd, { bigint: true }) : undefined;
     if (onStaged) {
       const { dev, ino, birthtimeNs } = fstatSync(fd, { bigint: true });
       onStaged({ dev, ino, birthtimeNs }, tempPath, (discard) => { discardEvidence = discard; });
@@ -326,7 +356,7 @@ function writeUtf8FileAtomicSyncInternal(
     const validate = () => {
       if (precondition && !precondition()) throw ATOMIC_WRITE_REFUSED;
     };
-    if (createOnly) {
+    if (stageIdentity) {
       observeDirectoryMutation(parentDir, () => guardAtomicWritePhase(filePath, () => {
         validate();
         try {
@@ -337,9 +367,12 @@ function writeUtf8FileAtomicSyncInternal(
         }
         committed = true;
         try {
-          unlinkSync(tempPath);
+          removePublishedStage(filePath, tempPath, stageIdentity);
         } catch (cause) {
-          throw Object.assign(new Error("atomic file committed but stage cleanup failed", { cause }), { committed: true });
+          throw Object.assign(new Error("atomic file committed but stage cleanup failed", { cause }), {
+            code: STAGE_CLEANUP_ERROR_CODE,
+            committed: true as const,
+          });
         }
       }));
     } else if (precondition || onCommitted) {

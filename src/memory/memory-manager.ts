@@ -1226,6 +1226,7 @@ export class MemoryManager implements PromptMemorySource {
           ok: true,
           document: read.ok ? read.document : null,
           ...(outcome === "durability-warning" ? { durabilityWarning: true } : {}),
+          ...(outcome === "cleanup-warning" ? { cleanupWarning: true } : {}),
         };
       }
     }

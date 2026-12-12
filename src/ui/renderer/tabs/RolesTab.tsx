@@ -188,7 +188,8 @@ export function RolesTab({ api }: { api: AveApi }) {
       setAgentsConflict(result.document === null);
       if (result.document) setAgentsDraft(result.document.text);
       setPreviousAgentsDraft(null);
-      setStatus(t(result.durabilityWarning ? "rolesTab.agentsWriteWarning" : "rolesTab.statusAgentsSaved"));
+      setStatus(t(result.cleanupWarning ? "rolesTab.agentsCleanupWarning"
+        : result.durabilityWarning ? "rolesTab.agentsWriteWarning" : "rolesTab.statusAgentsSaved"));
       notifySaved();
     } catch {
       setError(t("formatIpcError.agentsDocBlocked"));

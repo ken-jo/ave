@@ -1,5 +1,5 @@
 import { chmodSync, linkSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useTempDirs as registerTempDirs } from "../../__tests__/test-helpers.js";
 import { committedDirectorySyncError } from "../../lib/atomic-file.js";
@@ -8,6 +8,20 @@ import * as appVersion from "../../shared/app-version.js";
 import * as authority from "../../shared/ave-home-authority.js";
 import { configureHostResources } from "../host-resources.js";
 import { seedAveHomeDocs } from "../seed-ave-home-docs.js";
+
+const stage = vi.hoisted(() => ({ beforeUnlink: vi.fn<(name: string) => void>() }));
+
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...actual,
+    unlinkSync: (...args: Parameters<typeof actual.unlinkSync>) => {
+      const name = String(args[0]);
+      if (basename(name).startsWith(".AGENTS.md.") && name.endsWith(".tmp")) stage.beforeUnlink(name);
+      actual.unlinkSync(...args);
+    },
+  };
+});
 
 const fixture = registerTempDirs("ave-managed-agents-");
 const begin = "<!-- AVE:BEGIN MANAGED build=1.2.3 -->";
@@ -30,6 +44,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  stage.beforeUnlink.mockReset();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
 });
@@ -131,6 +146,31 @@ describe("managed home instructions", () => {
     );
     expect(await seedAveHomeDocs()).toMatchObject({ agentsRefreshStatus: "changed" });
     expect(readFileSync(path, "utf8")).toBe(replacement);
+  });
+
+  it.runIf(process.platform === "win32")("retries stage cleanup after publication and refreshes the resulting file", async () => {
+    stage.beforeUnlink.mockImplementationOnce(() => {
+      expect(statSync(path).nlink).toBe(2);
+      throw Object.assign(new Error("Transient stage lock"), { code: "EBUSY" });
+    });
+    expect(await seedAveHomeDocs()).toMatchObject({ agentsRefreshStatus: null });
+    expect(stage.beforeUnlink).toHaveBeenCalledTimes(2);
+    expect(statSync(path).nlink).toBe(1);
+    expect(readdirSync(dirname(path))).toEqual(["AGENTS.md"]);
+    vi.mocked(appVersion.getAveAppVersion).mockReturnValue("2.0.0");
+    expect(await seedAveHomeDocs()).toMatchObject({ agentsRefreshStatus: null });
+    expect(readFileSync(path, "utf8")).toBe(`${block().replace("1.2.3", "2.0.0")}\n`);
+  });
+
+  it("reports an unresolved cleanup failure as a committed publication", async () => {
+    stage.beforeUnlink.mockImplementation(() => {
+      expect(statSync(path).nlink).toBe(2);
+      throw Object.assign(new Error("Stage cleanup failed"), { code: "EIO" });
+    });
+    expect(await seedAveHomeDocs()).toMatchObject({ agentsRefreshStatus: "cleanup-warning" });
+    expect(stage.beforeUnlink).toHaveBeenCalledOnce();
+    expect(readFileSync(path, "utf8")).toBe(`${block()}\n`);
+    expect(statSync(path).nlink).toBe(2);
   });
 
   it("refuses a linked target", async () => {

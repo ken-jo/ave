@@ -3,13 +3,14 @@ export interface AgentsMdEditorDocument {
   baseline: string;
 }
 
-export type AgentsMdRefreshStatus = "changed" | "read-only" | "blocked" | "durability-warning" | "invalid-markers" | "invalid-package" | "too-large";
+export type AgentsMdRefreshStatus = "changed" | "read-only" | "blocked" | "durability-warning" | "cleanup-warning" | "invalid-markers" | "invalid-package" | "too-large";
 
 export const AGENTS_MD_REFRESH_MESSAGES = {
   "changed": "rolesTab.agentsRefreshChanged",
   "read-only": "rolesTab.agentsRefreshReadOnly",
   "blocked": "rolesTab.agentsRefreshBlocked",
   "too-large": "rolesTab.agentsRefreshTooLarge",
+  "cleanup-warning": "rolesTab.agentsCleanupWarning",
   "durability-warning": "rolesTab.agentsWriteWarning",
   "invalid-markers": "rolesTab.agentsInvalidMarkers",
   "invalid-package": "rolesTab.agentsInvalidPackage",
@@ -30,5 +31,5 @@ export type AgentsMdReadResult =
 export type AgentsMdGetResult = AgentsMdReadResult & { refreshStatus: AgentsMdRefreshStatus | null };
 
 export type AgentsMdSaveResult =
-  | { ok: true; document: AgentsMdEditorDocument | null; durabilityWarning?: true }
+  | { ok: true; document: AgentsMdEditorDocument | null; durabilityWarning?: true; cleanupWarning?: true }
   | { ok: false; error: AgentsMdError };

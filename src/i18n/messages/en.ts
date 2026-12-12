@@ -8013,6 +8013,7 @@ export const en = {
   "rolesTab.agentsRefreshReadOnly": "Ave skipped the AGENTS.md refresh because the file is read-only.",
   "rolesTab.agentsRefreshTooLarge": "Ave skipped the AGENTS.md refresh because the file is or would be larger than 16 MiB.",
   "rolesTab.agentsRefreshBlocked": "Ave could not safely refresh AGENTS.md. Check the file and home trust status.",
+  "rolesTab.agentsCleanupWarning": "Ave saved AGENTS.md, but could not remove its staging file.",
   "rolesTab.agentsWriteWarning": "Ave saved AGENTS.md, but could not confirm that the file operation finished cleanly.",
   "rolesTab.reloadAgentsButton": "Reload file",
   "rolesTab.restoreAgentsDraftButton": "Restore draft",
