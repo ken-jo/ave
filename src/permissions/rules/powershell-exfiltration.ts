@@ -1925,7 +1925,8 @@ export function powerShellProviderVariable(source: string, parsed?: PowerShellCo
     || ((command.analysisLimited || command.syntax.pipelines === null) && POWERSHELL_DRIVE_MUTATION.test(normalizeDashes(normalizedEscapes(source))));
   for (let index = 0; index < source.length; index += 1) {
     const char = source.charAt(index);
-    if (char === "`" && source[index + 1] === "$") { index += 1; continue; }
+    // A backtick escapes the next character, so only an odd run of backticks hides a `$`.
+    if (char === "`") { index += 1; continue; }
     const tokenStart = char === "$" || (char === "@" && (index === 0 || !/[\p{L}\p{Nd}_.\-@]/u.test(source.charAt(index - 1))));
     if (!tokenStart) continue;
     const found = providerVariableAt(source, index, mutatesDrive);

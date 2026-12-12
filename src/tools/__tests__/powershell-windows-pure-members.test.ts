@@ -464,12 +464,13 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
     "Write-Output \"it's $" + "{C:x}\"", "$" + "{alias:Get-Content} = 'Remove-Item'; Get-Content .git/config", "$" + "{function:Get-Content} = { 'x' }", "$HKCU:x = 'a'", "$" + "{cert:x}",
     "$Alias:gc = 'x'", "Remove-PSDrive env; New-PSDrive env FileSystem D:/; $" + "{env:x} = 'a'", "$" + "{env:x} = 'a'; ndr env FileSystem D:/", "Microsoft.PowerShell.Management\\New-PSDrive env FileSystem D:/; $env:x = 'a'",
     "& 'new-psdrive' env FileSystem D:/; $env:x = 'a'", ". 'Remove-PSDrive' env; $env:x", "mount env FileSystem D:/ -Scope Global -Persist; $env:x = 'a'", "rdr env; Write-Output $env:PATH",
-    "NEW-PSDRIVE workflow FileSystem D:/; $" + "{workflow:x} = 'a'", "$" + "{workflow:x} = 'a'", "$Workflow:x", "Write-Output @\"\n$C:x\n\"@", "# it's\n$" + "{C:x} = 'a'"];
+    "NEW-PSDRIVE workflow FileSystem D:/; $" + "{workflow:x} = 'a'", "$" + "{workflow:x} = 'a'", "$Workflow:x", "Write-Output @\"\n$C:x\n\"@", "# it's\n$" + "{C:x} = 'a'",
+    "Write-Output ``$C:x", "\"``$" + "{C:x}\"", "\"``$C:x\"", "$x = \"a``$C:x\"", "Write-Output @\"\n``$C:x\n\"@"];
   const ORDINARY_VARIABLES = ["$x = 1", "$script:x = 1", "$global:y", "$local:z = 1", "$private:p = 1", "Invoke-Command -ScriptBlock { $using:x }", "Write-Output $env:PATH",
     "$env:X = 'a'", "$env:FOO = '1'", "$" + "{env:X} = 'a'", "New-PSDrive x FileSystem D:/", "Remove-PSDrive x; $variable:v", "$variable:v", "$sCript:x = 1", "$x::y",
-    "Get-Content mount.txt; Write-Output $env:PATH", "git log --grep mount; Write-Output $env:PATH", "Write-Output a@b:c"];
+    "Get-Content mount.txt; Write-Output $env:PATH", "git log --grep mount; Write-Output $env:PATH", "Write-Output a@b:c", "Write-Output ```$C:x"];
   // The decision does not track quotes or comments, so it also refuses these; the parser reads them as text.
-  const DECISION_ONLY = ["Write-Output '$C:x'", "Write-Output @'\n$C:x\n'@", "# $C:x"];
+  const DECISION_ONLY = ["Write-Output '$C:x'", "Write-Output @'\n$C:x\n'@", "# $C:x", "``$" + "{C:/outside/x}", "a``$C:x"];
   it.each(PROVIDER_VARIABLES)("refuses the provider-qualified variable in %s as unsupported structure", (command) => {
     const ast = parse(command);
     expect(ast.unsupported).toContain("ProviderVariable");
