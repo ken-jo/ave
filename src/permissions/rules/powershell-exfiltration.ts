@@ -1418,13 +1418,17 @@ const PROTECTED_NAMES = [...new Set([
   ...SENSITIVE_PATH_ENTRIES.filter((entry) => entry.anchor === "home").map((entry) => entry.segments[0] ?? ""),
   ...SENSITIVE_PATH_PATTERNS.map((pattern) => pattern.split("/").at(-1) ?? "").filter((name) => /^\.[\w.-]+$/u.test(name)),
 ])];
+// Names matched as a whole path segment, except those whose sensitive pattern also covers a dotted suffix (`.env.*`).
+const DOTTED_NAMES = new Set(PROTECTED_NAMES.filter((name) => SENSITIVE_PATH_PATTERNS.includes(`**/${name}.*`)));
 let protectedLiteral: { home: string; pattern: RegExp } | undefined;
 function protectedLiteralPattern(): RegExp {
   let home = "";
   try { home = posix.basename(aveHome().replaceAll("\\", "/")); } catch { /* no configured home: the fixed names still apply */ }
   if (protectedLiteral?.home !== home) {
-    const names = [...PROTECTED_NAMES, home].filter((name) => name.length > 0).map((name) => name.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"));
-    protectedLiteral = { home, pattern: new RegExp(`(?<![\\w.-])(?:${names.join("|")})(?![\\w-])`, "iu") };
+    const escape = (names: readonly string[]) => names.filter((name) => name.length > 0).map((name) => name.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")).join("|");
+    const whole = escape([...PROTECTED_NAMES, home].filter((name) => !DOTTED_NAMES.has(name)));
+    const dotted = escape([...DOTTED_NAMES]);
+    protectedLiteral = { home, pattern: new RegExp(`(?<![\\w.-])(?:(?:${whole})(?![\\w.-])${dotted ? `|(?:${dotted})(?![\\w-])` : ""})`, "iu") };
   }
   return protectedLiteral.pattern;
 }
@@ -1527,6 +1531,7 @@ function inspectParsed(parsed: ParsedPowerShellCommand, cwd: string | undefined,
   if (sensitive === null && exfiltration === null && (childBackstop || protectedWriteBackstop(parsed, pipelines))) {
     return { ...shellFloorBudgetSignals(), protectedWriteBackstop: true };
   }
+  if (childBackstop) return { ...shellFloorBudgetSignals(), sensitive, exfiltration, outcome: "visible-floor", protectedWriteBackstop: true };
   // A lexer-flagged token holds code the permission reading did not see: only a visible floor outranks the limit.
   if (parsed.facts.get("lexer-flagged") === true) return { ...shellFloorBudgetSignals(), sensitive, exfiltration,
     ...(sensitive !== null || exfiltration !== null ? { outcome: "visible-floor" as const } : {}) };
