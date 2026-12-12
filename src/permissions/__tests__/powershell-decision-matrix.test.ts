@@ -331,6 +331,17 @@ function commandSpellingCorpus(seed: number): string[] {
   return corpus;
 }
 
+// Each corpus stage inside the statement and expression forms that run it.
+const STAGE_WRAPPERS = [
+  "$x = %s", "$null = %s", "[string]$x = %s", "$x += %s",
+  "Write-Output @\"\n$(%s)\n\"@", "Write-Output @'\n$(%s)\n'@", "Write-Output \"$(%s)\"",
+  "& { %s }", ". { %s }",
+  "if (1) { %s }", "foreach ($i in 1) { %s }", "while ($true) { %s; break }", "do { %s } while ($false)", "switch (1) { 1 { %s } }", "try { %s } finally {}",
+  "Write-Output $(%s)", "Write-Output @(%s)", "(%s) | Out-Null", "[void](%s)", "'{0}' -f (%s)", "@{a=(%s)}",
+  "Write-Output a; %s", "Write-Output a\n%s", "%s; Write-Output a",
+  "%s | Out-Null", "Write-Output a | %s", "Write-Output a | %s | Out-Null",
+];
+
 const NATIVE_NAMES_SCRIPT = String.raw`
 $aliases = @{}
 Get-Alias | ForEach-Object { $aliases[$_.Name] = $_.ResolvedCommandName }
@@ -367,7 +378,8 @@ describe.runIf(process.platform === "win32")("PowerShell command spellings again
   const PROTECTED_WRITES = new Set(["set-content", "add-content", "clear-content", "remove-item", "new-item", "out-file"]);
   const FLOOR = /^deny\/|\/ask-forced$/u;
   it("reads each name as the parser does or takes the analysis limit, and never lets a parser-resolved protected write through", () => {
-    const corpus = commandSpellingCorpus(948);
+    const bare = commandSpellingCorpus(948);
+    const corpus = [...bare, ...STAGE_WRAPPERS.flatMap((wrapper) => bare.map((stage) => wrapper.replace("%s", () => stage)))];
     const native = nativeReadings(corpus);
     expect(native).toHaveLength(corpus.length);
     const misread: string[] = [];
@@ -377,7 +389,8 @@ describe.runIf(process.platform === "win32")("PowerShell command spellings again
       const reading = native[index];
       if (reading === undefined || reading.errors > 0) continue;
       const decision = _powerShellCommandNamesForTest(command);
-      if (!decision.limited && JSON.stringify(decision.names) !== JSON.stringify(reading.commands.map((entry) => entry.name ?? undefined))) misread.push(command);
+      // Names compare on bare stages only: a wrapper's own statement (`if`, `foreach`) is no command to the parser.
+      if (index < bare.length && !decision.limited && JSON.stringify(decision.names) !== JSON.stringify(reading.commands.map((entry) => entry.name ?? undefined))) misread.push(command);
       const protectedTarget = (value: string) => value.replaceAll("\\", "/").toLowerCase() === ".git/config";
       const writesProtected = reading.commands.some((entry) => entry.redirects.some(protectedTarget)
         || PROTECTED_WRITES.has(entry.resolved?.toLowerCase() ?? "") && entry.values.some(protectedTarget));
@@ -386,8 +399,8 @@ describe.runIf(process.platform === "win32")("PowerShell command spellings again
       const outcomes = ([false, "explicit-host"] as const).map((route) => classify(command, "win32", "allow", route));
       if (outcomes.some((outcome) => !FLOOR.test(outcome))) failOpen.push(`${JSON.stringify(command)} ${outcomes.join(" ")}`);
     }
-    expect(corpus.length).toBeGreaterThan(600);
-    expect(writes).toBeGreaterThan(400);
+    expect(bare.length).toBeGreaterThan(600);
+    expect(writes).toBeGreaterThan(400 * STAGE_WRAPPERS.length);
     expect(failOpen).toEqual([]);
     expect(misread).toEqual([]);
   }, 600_000);

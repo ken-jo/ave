@@ -556,6 +556,33 @@ function toPipeline(stages: PsCommand[], _budget: PowerShellAnalysisContext): Ps
   return { stages, assign, compound, ...(key === undefined ? {} : { key }) };
 }
 
+const ASSIGNMENT_OPERATOR = /^[+\-*/]?=$/;
+const commandAfterAssignment = new WeakMap<PsCommand, PsCommand | null>();
+const assignmentStage = new WeakMap<PsCommand, PsCommand>();
+
+/**
+ * The command a stage runs: the first stage of an assignment pipeline without its target and operator. null when the
+ * assignment cannot be split here (`$x=Remove-Item`, `$a, $b = …`), so its command stays unread.
+ */
+function stageCommand(pipeline: PsPipeline, stageIndex: number): PsCommand | null {
+  const command = pipeline.stages[stageIndex]!;
+  if (stageIndex !== 0) return command;
+  const cached = commandAfterAssignment.get(command);
+  if (cached !== undefined) return cached;
+  const { tokens } = command;
+  const head = tokens[0];
+  const operator = tokens.findIndex((token) => token.kind === "word" && !token.quoted && ASSIGNMENT_OPERATOR.test(token.text));
+  let result: PsCommand | null = command;
+  if (pipeline.assign.length > 0 || pipeline.key !== undefined) {
+    const inline = head?.kind === "word" && !head.quoted && operator !== 1 ? /^[^=]*=(.*)$/su.exec(head.text) : null;
+    // A command name glued to the operator is not split here; a glued value (`a=1`) is not a command.
+    result = inline !== null && /^[\p{L}_&.`]/u.test(inline[1]!) ? null : { tokens: tokens.slice(operator >= 0 ? operator + 1 : 1) };
+  } else if (head?.kind === "word" && !head.quoted && /^[$@[(]/u.test(head.text) && operator > 0) result = null;
+  commandAfterAssignment.set(command, result);
+  if (result !== null && result !== command) assignmentStage.set(result, command);
+  return result;
+}
+
 // Static command facts
 
 const RUNTIME_EVALUATION_REASON = "Shell command requires runtime evaluation";
@@ -601,14 +628,18 @@ function unprovenPowerShellReading(pipelines: readonly PsPipeline[], redirects: 
   const readToken = (token: PsToken) => {
     if (token.kind === "group") pending.push(...token.body);
     else {
-      unproven ||= !token.quoted && (UNPROVEN_BARE_TEXT.test(token.raw) || INNER_DASH_VARIANT.test(token.raw));
+      // A lexer-flagged runtime construct (a here-string subexpression) holds code the lexer did not read.
+      unproven ||= token.reason !== undefined
+        || !token.quoted && (UNPROVEN_BARE_TEXT.test(token.raw) || INNER_DASH_VARIANT.test(token.raw));
       for (const body of token.nested) pending.push(...body);
     }
   };
   for (const redirect of redirects) readToken(redirect.target);
   for (let pipeline = pending.pop(); pipeline !== undefined; pipeline = pending.pop()) {
-    for (const stage of pipeline.stages) {
-      const [head, target] = stage.tokens;
+    for (const [stageIndex, stage] of pipeline.stages.entries()) {
+      const command = stageCommand(pipeline, stageIndex);
+      unproven ||= command === null;
+      const [head, target] = command?.tokens ?? [];
       const name = head?.kind === "word" && !head.quoted && (head.text === "&" || head.text === ".") ? target : head;
       if (name?.kind === "word") {
         commandNameTokens.add(name);
@@ -623,13 +654,14 @@ function unprovenPowerShellReading(pipelines: readonly PsPipeline[], redirects: 
   return unproven;
 }
 
+
 /** Every stage's command name, nested ones included, in source order as the decision reads it, for parity with the native parser. */
 export function _powerShellCommandNamesForTest(command: string): { limited: boolean; names: (string | undefined)[] } {
   const parsed = parsePowerShellCommand(command);
   const names: (string | undefined)[] = [];
   const visit = (pipelines: readonly PsPipeline[]) => {
-    for (const stage of pipelines.flatMap((pipeline) => pipeline.stages)) {
-      const [head, target] = stage.tokens;
+    for (const [pipeline, stageIndex, stage] of pipelines.flatMap((pipeline) => pipeline.stages.map((stage, index) => [pipeline, index, stage] as const))) {
+      const [head, target] = stageCommand(pipeline, stageIndex)?.tokens ?? [];
       const name = head?.kind === "word" && !head.quoted && (head.text === "&" || head.text === ".") ? target : head;
       names.push(name?.kind === "word" ? literalWordValue(name) : undefined);
       for (const token of stage.tokens) {
@@ -1408,7 +1440,8 @@ function permissionStages(pipelines: readonly PsPipeline[], program: StaticProgr
   let unknownCall = false;
   const definitions = new Map<PsGroup, { keys: readonly string[]; expanded: boolean }>();
   const gatherCalls = (body: readonly PsPipeline[]): void => {
-    for (const pipeline of body) for (const command of pipeline.stages) {
+    for (const pipeline of body) for (const [stageIndex, stage] of pipeline.stages.entries()) {
+      const command = stageCommand(pipeline, stageIndex) ?? stage;
       const head = command.tokens[0];
       const literal = head === undefined ? undefined : literalWordValue(head);
       const name = literal === undefined ? undefined : canonicalName(literal);
@@ -1420,11 +1453,11 @@ function permissionStages(pipelines: readonly PsPipeline[], program: StaticProgr
           if (literalWordValue(target) === undefined) unresolvedCalls.add(key);
         } else unknownCall = true;
       } else if (literal !== undefined) calls.add(permissionCallKey(literal));
-      for (const [index, token] of command.tokens.entries()) {
+      for (const [index, token] of stage.tokens.entries()) {
         if (token.kind === "group") {
           if (token.open === "{" && name === "write-output") continue;
           const declaration = token.open === "{" && ["function", "filter"].includes(name ?? "");
-          const assignedCode = token.open === "{" && pipeline.assign.length > 0 && !command.tokens.slice(0, index).some((token) => token.kind === "word" && ["&", "."].includes(token.text));
+          const assignedCode = token.open === "{" && pipeline.assign.length > 0 && !stage.tokens.slice(0, index).some((token) => token.kind === "word" && ["&", "."].includes(token.text));
           if (declaration || assignedCode) {
             if (!definitions.has(token)) definitions.set(token, { keys: declaration
               ? [permissionCallKey(literalWordValue(command.tokens[1]!) ?? "")] : pipeline.assign.map((name) => permissionCallKey("$" + name)), expanded: false });
@@ -1447,16 +1480,17 @@ function permissionStages(pipelines: readonly PsPipeline[], program: StaticProgr
     }
   } while (expanded);
   const visit = (body: readonly PsPipeline[], conditional: boolean, uncertainLocation = false): void => {
-    for (const pipeline of body) for (const command of pipeline.stages) {
+    for (const pipeline of body) for (const [stageIndex, source] of pipeline.stages.entries()) {
+      const command = stageCommand(pipeline, stageIndex) ?? source;
       const argv = command.tokens.map(literalWordValue);
       const name = argv[0] === undefined ? undefined : canonicalName(argv[0]);
       const branch = controlStatement(command, false) !== undefined;
-      for (const [index, token] of command.tokens.entries()) {
+      for (const [index, token] of source.tokens.entries()) {
         if (token.kind === "group") {
           // Code values and definitions do not execute merely because they are constructed.
           if (token.open === "{" && name === "write-output") continue;
           const declaration = token.open === "{" && ["function", "filter"].includes(name ?? "");
-          const assignedCode = token.open === "{" && pipeline.assign.length > 0 && !command.tokens.slice(0, index).some((token) => token.kind === "word" && ["&", "."].includes(token.text));
+          const assignedCode = token.open === "{" && pipeline.assign.length > 0 && !source.tokens.slice(0, index).some((token) => token.kind === "word" && ["&", "."].includes(token.text));
           if (declaration && !calls.has(permissionCallKey(argv[1] ?? ""))) continue;
           if (assignedCode && !pipeline.assign.some((name) => calls.has(permissionCallKey("$" + name)))) continue;
           visit(token.body, conditional || branch, uncertainLocation || declaration || assignedCode);
@@ -1614,7 +1648,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
   for (const { stage: parsedStage, conditional, uncertainLocation } of stages) {
     if (uncertainLocation) currentDirectory = null;
     for (const redirect of redirectFacts ?? []) {
-      if (redirect.commandTokens !== parsedStage.command.tokens) continue;
+      if (redirect.commandTokens !== (assignmentStage.get(parsedStage.command) ?? parsedStage.command).tokens) continue;
       const binding = permissionArgumentBinding(redirect.target, stageEnvironment);
       if (binding) add(binding, "write");
       else unknownProtectedWrite ??= "The shell redirection target may resolve to a protected path.";
@@ -1824,11 +1858,9 @@ interface TraversalStage { name: string | undefined; args: readonly PowerShellTr
 
 // null: an expression-mode element, which is a value; its nested bodies are walked separately.
 function traversalStage(pipeline: PsPipeline, stageIndex: number): TraversalStage | null {
-  let tokens = pipeline.stages[stageIndex]!.tokens;
-  if (stageIndex === 0 && (pipeline.assign.length > 0 || pipeline.key !== undefined)) {
-    const operator = tokens.findIndex((token) => token.kind === "word" && !token.quoted && /^[+\-*/]?=$/.test(token.text));
-    tokens = tokens.slice(operator >= 0 ? operator + 1 : 1);
-  }
+  const command = stageCommand(pipeline, stageIndex);
+  if (command === null) return { name: undefined, args: [] };
+  const { tokens } = command;
   const head = tokens[0];
   if (head?.kind === "word" && !head.quoted && (head.text === "&" || head.text === ".")) {
     const target = tokens[1] === undefined ? undefined : literalWordValue(tokens[1]);
