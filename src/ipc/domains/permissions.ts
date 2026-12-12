@@ -28,7 +28,7 @@ const UPSTREAM_PROXY_DIAGNOSTIC_URL = "https://example.com/";
 import { errorMessage } from "../../shared/error-message.js";
 import { exactCanonicalStringify } from "../../shared/exact-json.js";
 import { AveHomeConfigurationRefusedWriteError, aveHome, getAveHomePrivacyDiagnostic, isAveHomeConfigurationRefused } from "../../shared/ave-home.js";
-import { AveHomeTrustReviewError, getAveHomeTrustReview, isAveHomeTrustPendingAtBoot, removeAveHomeTrustItem, repairAveHomeTrustItemAccess, setAveHomeTrustReviewChangeListener, type AveHomeTrustReviewView } from "../../shared/ave-home-trust.js";
+import { approveAveHomeTrustItems, AveHomeTrustReviewError, getAveHomeTrustReview, isAveHomeTrustPendingAtBoot, removeAveHomeTrustItem, repairAveHomeTrustItemAccess, setAveHomeTrustReviewChangeListener, type AveHomeTrustReviewView } from "../../shared/ave-home-trust.js";
 import { approveHomeTrustAndRefreshAgents } from "../../main/seed-ave-home-docs.js";
 import { AveHomeConfigurationNotOwnerError } from "../../shared/ave-home-configuration-access.js";
 import { envForcedValueForSettingsPath, resolveEnvBackedBoolean } from "../../shared/env-backed-settings.js";
@@ -651,7 +651,8 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
       return { ok: false, error: "invalid-payload", message: "snapshotId and an optional non-empty keys list are required" };
     }
     return homeTrustAction("home_content_approved", async () => {
-      const approved = await approveHomeTrustAndRefreshAgents(body.snapshotId as string, keys as string[] | undefined);
+      const approved = await approveHomeTrustAndRefreshAgents((refresh) =>
+        approveAveHomeTrustItems(body.snapshotId as string, keys as string[] | undefined, refresh));
       return { ok: true as const, approved, detail: { keys: keys ?? "all", approved } };
     });
   });

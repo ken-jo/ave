@@ -5,7 +5,6 @@ import { createUtf8FileAtomicSyncIf, isCommittedAtomicStageCleanupError, replace
 import { renameDirectory, renameFileOnceSync, retryOnTransientFsLock } from "../lib/transient-fs-lock-retry.js";
 import { withFileLock, type FileLockOptions } from "../lib/with-file-lock.js";
 import { assertAveHomeAuthorityEffect, aveHome } from "./ave-home.js";
-import { approveAveHomeTrustItemsWithAgentsRefresh } from "./ave-home-trust.js";
 
 /** A host-issued effect bound to its logical authority destination. */
 const EFFECT_ROOT = Symbol("Ave home authority root");
@@ -49,11 +48,6 @@ export function createAveHomeAuthorityFileIf(...args: Parameters<typeof createUt
     if (isCommittedAtomicStageCleanupError(error)) return "cleanup-warning";
     throw error;
   }
-}
-
-export function bindAveHomeAgentsReview(snapshotId: string, keys?: readonly string[]) {
-  return (refresh: (path: string, hash: string) => boolean): Promise<number> =>
-    approveAveHomeTrustItemsWithAgentsRefresh(snapshotId, keys, refresh);
 }
 
 export function openReadOnlyFileSync(path: string, options?: { noFollow: true }): number {

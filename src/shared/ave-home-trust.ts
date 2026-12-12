@@ -1101,8 +1101,18 @@ function reviewRow(rows: readonly AveHomeTrustRow[], key: string): AveHomeTrustR
  * replacement derived from that hash under the caller's authority lock. Without keys
  * this is "approve all", offered only under the D1① rule. The caller has already checked the host sender and a user gesture.
  */
-export function approveAveHomeTrustItems(snapshotId: string, keys?: readonly string[]): number {
-  return approveReviewRows(snapshotId, keys);
+export function approveAveHomeTrustItems(snapshotId: string, keys?: readonly string[]): number;
+export function approveAveHomeTrustItems(
+  snapshotId: string,
+  keys: readonly string[] | undefined,
+  refresh: (path: string, hash: string) => boolean,
+): Promise<number>;
+export function approveAveHomeTrustItems(
+  snapshotId: string,
+  keys?: readonly string[],
+  refresh?: (path: string, hash: string) => boolean,
+): number | Promise<number> {
+  return refresh === undefined ? approveReviewRows(snapshotId, keys) : approveWithAgentsRefresh(snapshotId, keys, refresh);
 }
 
 function approveReviewRows(
@@ -1163,7 +1173,7 @@ function approveReviewRows(
   return selected.length;
 }
 
-export async function approveAveHomeTrustItemsWithAgentsRefresh(
+async function approveWithAgentsRefresh(
   snapshotId: string,
   keys: readonly string[] | undefined,
   refresh: (path: string, hash: string) => boolean,

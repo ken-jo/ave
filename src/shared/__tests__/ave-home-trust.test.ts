@@ -186,7 +186,7 @@ describe("home content trust manifest", () => {
     expect(readFileSync(path, "utf8")).toBe(edited);
     expect(readAveHomeInputSync(path).status).toBe("untrusted");
 
-    expect(await approveHomeTrustAndRefreshAgents(review.snapshotId, ["AGENTS.md"])).toBe(1);
+    expect(await approveHomeTrustAndRefreshAgents((refresh) => approveAveHomeTrustItems(review.snapshotId, ["AGENTS.md"], refresh))).toBe(1);
     const refreshed = readFileSync(path);
     expect(refreshed.equals(Buffer.from(edited))).toBe(false);
     expect(refreshed.subarray(refreshed.indexOf("External change"))).toEqual(Buffer.from("External change\r\n끝"));
@@ -243,7 +243,7 @@ describe("home content trust manifest", () => {
     const stage = vi.spyOn(authority, "replaceAveHomeAuthorityFileIf").mockImplementationOnce((target, content, check, mode) =>
       replace(target, content, check, mode, () => writeFileSync(path, competing)));
     try {
-      await expect(approveHomeTrustAndRefreshAgents(review.snapshotId, ["AGENTS.md"]))
+      await expect(approveHomeTrustAndRefreshAgents((refresh) => approveAveHomeTrustItems(review.snapshotId, ["AGENTS.md"], refresh)))
         .rejects.toMatchObject({ code: "stale" });
     } finally {
       stage.mockRestore();
@@ -278,7 +278,7 @@ describe("home content trust manifest", () => {
       rename(from, to);
     });
     try {
-      expect(await approveHomeTrustAndRefreshAgents(review.snapshotId, ["AGENTS.md"])).toBe(1);
+      expect(await approveHomeTrustAndRefreshAgents((refresh) => approveAveHomeTrustItems(review.snapshotId, ["AGENTS.md"], refresh))).toBe(1);
     } finally {
       intercept.mockRestore();
     }

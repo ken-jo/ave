@@ -13,7 +13,7 @@ import { formatManagedAgentsBlock, inspectAgentsMarkers } from "../shared/manage
 import { isMissingPathError } from "../lib/atomic-file.js";
 import { getConfiguredHostResources } from "./host-resources.js";
 import { AveHomeInputSizeLimitError, AveHomeTrustReviewError, batchAveHomeInputWritesSync, readAveHomeInputSync, writeAveHomeInputFileSync } from "../shared/ave-home-trust.js";
-import { bindAveHomeAgentsReview, bindAveHomeFilesSync } from "../shared/ave-home-authority.js";
+import { bindAveHomeFilesSync } from "../shared/ave-home-authority.js";
 import { FileLockReleaseError } from "../lib/with-file-lock.js";
 
 export interface AveHomeDocUpgradeMarker {
@@ -78,9 +78,11 @@ function prepareAgentsMdRefresh(
   }
 }
 
-export async function approveHomeTrustAndRefreshAgents(snapshotId: string, keys?: readonly string[]): Promise<number> {
+export async function approveHomeTrustAndRefreshAgents(
+  approve: (refresh: (path: string, hash: string) => boolean) => Promise<number>,
+): Promise<number> {
   try {
-    return await bindAveHomeAgentsReview(snapshotId, keys)((target, hash) => {
+    return await approve((target, hash) => {
       const prepared = prepareAgentsMdRefresh(target, hash);
       if (prepared === null || typeof prepared === "string") {
         agentsRefreshStatus = prepared;
