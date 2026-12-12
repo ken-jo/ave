@@ -106,7 +106,7 @@ import { recheckWindowsContainerBackendAfterShellFailure, type WindowsBackendObs
 import { prepareMxcPosixShellLaunch } from "./mxc-posix-shell-launch.js";
 import { MxcCwdChangedError } from "../permissions/mxc-shell-supervisor-client.js";
 import { isSeatbeltProfileTooLarge } from "../permissions/seatbelt-profile.js";
-import { MxcRuntimeRootError, MxcRuntimeRootRemovedError, MxcRuntimeRootUnsupportedFilesystemError, requireMxcContainerStartRoot } from "../permissions/mxc-runtime-root.js";
+import { MxcRuntimeRootError, MxcRuntimeRootRemovedError, MxcRuntimeRootUnsupportedFilesystemError } from "../permissions/mxc-runtime-root.js";
 import { observeMxcShellFilesystem, prepareMxcShellLaunch, type MxcParserPreparationStage, type MxcShellLaunch, type MxcShellPreparationStage } from "./mxc-shell-launch.js";
 import { deferWatchedReceipt } from "../permissions/windows-watched-rows.js";
 import { createContainedShellLifecycle } from "./contained-shell-lifecycle.js";
@@ -5383,12 +5383,8 @@ export async function prepareContainedPowerShellVariableRead(parse: PreCardPower
     const readPolicy = getBuiltinShellReadPolicy([cwd, ...writePaths, sandboxHome.path, ...linked.reads], undefined, sandboxHome.path, boundary, "mxc");
     const sensitiveDenyWrite = await runWithSandboxWritePreflight(signal, () => withLocalityDecision(getDefaultSensitiveWriteDenyPaths));
     const filesystem = powerShellMxcFilesystem([...writePaths, sandboxHome.path], readPolicy, sensitiveDenyWrite);
-    const runtimeRoot = requireMxcContainerStartRoot();
-    const assertRuntimeRoot = () => {
-      if (requireMxcContainerStartRoot() !== runtimeRoot) throw new Error("Container runtime root changed before spawn");
-    };
     const policy = boundary.run(() => observeMxcShellFilesystem({ cwd, filesystem, sandboxHome: sandboxHome.path,
-      protectedReadScan: scan, assertWorkingDirectory }, assertRuntimeRoot));
+      protectedReadScan: scan, assertWorkingDirectory }));
     const prepared: PreparedPowerShellVariableRead = {
       ...pinned, ...proof, cwdIdentity, filesystem, scan, boundary, policy, refusal,
       claimHome() {

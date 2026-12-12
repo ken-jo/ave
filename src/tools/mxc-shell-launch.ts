@@ -159,7 +159,14 @@ function matchesRankedPath({ path, obligation }: MxcRankedPath, facts: WindowsPa
 type MxcShellFilesystemInput = Pick<PrepareMxcShellLaunchInput,
   "cwd" | "filesystem" | "sandboxHome" | "rowScope" | "protectedReadScan" | "assertWorkingDirectory">;
 
-export function observeMxcShellFilesystem(input: MxcShellFilesystemInput, assertRuntimeRoot: () => void,
+function bindMxcShellRuntimeRoot(): () => void {
+  const runtimeRoot = requireMxcContainerStartRoot();
+  return () => {
+    if (requireMxcContainerStartRoot() !== runtimeRoot) throw new Error("Container runtime root changed before spawn");
+  };
+}
+
+export function observeMxcShellFilesystem(input: MxcShellFilesystemInput, assertRuntimeRoot = bindMxcShellRuntimeRoot(),
   issuedHome = issuedContainerHome(input.sandboxHome)) {
   // The invocation's own HOME lies in the runtime root's state; it is passed only while live and still the issuance held.
   const ownHome = (): string | undefined => {
@@ -247,10 +254,7 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
   const capability = detectMxcShellCapability();
   if (capability === undefined) throw new Error("Container shell route is unavailable");
   // Before anything is allocated: a runtime root that was not proved private refuses every container start.
-  const runtimeRoot = requireMxcContainerStartRoot();
-  const assertRuntimeRoot = (): void => {
-    if (requireMxcContainerStartRoot() !== runtimeRoot) throw new Error("Container runtime root changed before spawn");
-  };
+  const assertRuntimeRoot = bindMxcShellRuntimeRoot();
   const token = input.egressToken;
   const isRouteCurrent = (): boolean => detectMxcShellCapability() === capability;
   const egress = openShellEgressAdmission({ token, lifecycle, isRouteCurrent, releaseOnRevoke: true });
