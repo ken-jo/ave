@@ -127,7 +127,7 @@ export type PlatformConversationEvent =
     readonly kind: "tool.output.delta";
     readonly tool: ConversationToolReference;
     /** Command output can hold user and private material. */
-    readonly ownerDetail: { readonly text: string };
+    readonly ownerDetail: { readonly text: string; readonly note?: true };
   }
   | { readonly kind: "permission.reviewed"; readonly review: ConversationPermissionReview }
   | {

@@ -417,6 +417,33 @@ function observeDenials() {
   };
 }
 
+it("aborts a lane admission still waiting at the stage deadline", async () => {
+  const waiting = deferred<AbortSignal | undefined>();
+  const lane: NonNullable<StageRunEngineDeps["lane"]> = {
+    ...observeDenials().lane,
+    admit: async ({ signal }) => {
+      waiting.resolve(signal);
+      await new Promise(resolve => signal?.addEventListener("abort", resolve, { once: true }));
+      return { ok: false, code: "lane-unavailable" };
+    },
+  };
+  const h = await stageRunHarness({ workflow: { lane } });
+  await h.runThenEnd(async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const started = await startScheduled(h);
+      const signal = await within(waiting.promise, "the lane admission", beforeUnblock);
+      expect(signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(signal?.aborted).toBe(true);
+      await within(h.untilStage(started.itemId, "report", "failed"), "the budget failure during admission", beforeUnblock);
+      expect(h.children).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 it("the third lane denial ends the stage and lists the calls", async () => {
   const observer = observeDenials();
   const h = await stageRunHarness({ workflow: { lane: observer.lane }, interruptChild: vi.fn() });

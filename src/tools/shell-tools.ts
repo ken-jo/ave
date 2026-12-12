@@ -1,5 +1,5 @@
 import { ConversationShellRouteChangedError } from "../permissions/host-shell-execution-plan-issuance.js";
-import { POWERSHELL_PROVIDER_VARIABLE_REASON, powerShellProviderVariable } from "../permissions/rules/powershell-exfiltration.js";
+import { inspectPowerShellPermissionPaths, POWERSHELL_PROVIDER_VARIABLE_REASON, powerShellProviderVariable } from "../permissions/rules/powershell-exfiltration.js";
 import { redactTerminalOutput, redactTerminalText } from "../observation/terminal-adapter.js";
 import { TERMINAL_OBSERVATION_LIMITS } from "../shared/agent-observation.js";
 import type { CommandNotRunReason, CommandRoute } from "../shared/agent-observation.js";
@@ -4422,10 +4422,11 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
     let commandAst: PowerShellAstSummary;
     try {
       if (parsesInMxc && mxcCwdIdentity == null) return mxcSpawnFailure("working directory admission is unavailable");
-      const parsed = mxcCwdIdentity != null
-        ? await parsePowerShellAstInMxc(input.command, resolvedCwd, mxcCwdIdentity, ctx, input.timeoutSeconds, hostShellPlan, markMxcTiming)
-        : takePreCardPowerShellParse(ctx, input.command, resolvedCwd, hostShellPlan)
-          ?? await parsePowerShellAst(input.command, startupPinned || hostSpawnAuthorization !== undefined);
+      // The parser's summary depends only on the text, so a pre-card parse of the same text, cwd and plan stands in for a second launch.
+      const parsed = takePreCardPowerShellParse(ctx, input.command, resolvedCwd, hostShellPlan)
+        ?? (mxcCwdIdentity != null
+          ? await parsePowerShellAstInMxc(input.command, resolvedCwd, mxcCwdIdentity, ctx, input.timeoutSeconds, hostShellPlan, markMxcTiming)
+          : await parsePowerShellAst(input.command, startupPinned || hostSpawnAuthorization !== undefined));
       if ("failure" in parsed) return parsed.failure;
       commandAst = parsed;
     } catch (error) {
@@ -4576,6 +4577,8 @@ export async function validatePowerShellCommandStructure(
   return validatePowerShellAstStructure(await parser(command));
 }
 
+const DYNAMIC_COMMAND_INVOCATION = "dynamic command invocation is not allowed";
+
 export function validatePowerShellAstStructure(ast: PowerShellAstSummary): string | null {
   if (ast.unsupported.includes("ProviderVariable")) return POWERSHELL_PROVIDER_VARIABLE_REASON;
   if (ast.errors.length > 0) {
@@ -4584,7 +4587,7 @@ export function validatePowerShellAstStructure(ast: PowerShellAstSummary): strin
   for (const command of ast.commands) {
     const names = gatedPowerShellCommandNames(command.name ?? "");
     if (!names[0]) {
-      return "dynamic command invocation is not allowed";
+      return DYNAMIC_COMMAND_INVOCATION;
     }
     for (const name of names) {
       const blocked = BLOCKED_COMMANDS.get(name);
@@ -4633,6 +4636,19 @@ export function validatePowerShellAst(ast: PowerShellAstSummary): string | null 
   return powerShellAstRefusal(ast)?.reason ?? null;
 }
 
+/**
+ * Whether an operand binds a path: a named -Path or -LiteralPath value, or a positional operand. A value that
+ * follows another parameter name (-TotalCount $k, -Filter $f) does not.
+ */
+function bindsPowerShellPath(argument: PowerShellArgument, previous: PowerShellArgument | undefined): boolean {
+  const pathName = (name: string) => {
+    const lower = name.toLowerCase();
+    return lower === "lp" || lower === "pspath" || (lower.length >= 2 && "path".startsWith(lower)) || (lower.length >= 3 && "literalpath".startsWith(lower));
+  };
+  if (argument.kind === "parameter") return pathName(argument.name);
+  return previous?.kind !== "parameter" || previous.argument !== undefined || pathName(previous.name);
+}
+
 /** A dynamic filesystem operand is an unknown effect, reported only after every conclusive refusal. */
 function powerShellAstRefusal(ast: PowerShellAstSummary): { reason: string; unresolvedOperand?: true } | null {
   const structural = validatePowerShellAstStructure(ast);
@@ -4644,8 +4660,13 @@ function powerShellAstRefusal(ast: PowerShellAstSummary): { reason: string; unre
   const value = (argument: PowerShellArgument) => argument.kind === "parameter" ? argument.argument : argument;
   for (const [index, command] of ast.commands.entries()) {
     if (!(names[index] ?? []).some((name) => FILESYSTEM_COMMANDS.has(name))) continue;
-    const dynamic = command.arguments.slice(1).find((argument) => { const operand = value(argument); return operand?.kind === "dynamic" && (operand.elements === undefined || operand.partial === true); });
-    if (dynamic) return { reason: `dynamic path argument is not allowed: ${dynamic.text}`, unresolvedOperand: true };
+    const operands = command.arguments.slice(1);
+    const at = operands.findIndex((argument) => { const operand = value(argument); return operand?.kind === "dynamic" && (operand.elements === undefined || operand.partial === true); });
+    const dynamic = operands[at];
+    if (dynamic) {
+      const kind = bindsPowerShellPath(dynamic, operands[at - 1]) ? "dynamic path argument" : "dynamic argument";
+      return { reason: `${kind} is not allowed: ${dynamic.text}`, unresolvedOperand: true };
+    }
   }
   return null;
 }
@@ -4920,7 +4941,10 @@ export function findPowerShellAstPathViolationInDecision(
   if (cwdError) return { kind: cwdError.startsWith("Sensitive") ? "sensitive-path" : "sandbox-boundary", reason: cwdError, path: cwd };
   const refusal = powerShellAstRefusal(ast);
   if (refusal && !refusal.unresolvedOperand) {
-    return { kind: "dynamic-path", reason: `PowerShell command blocked: ${refusal.reason}`, ...(ast.parserFailed ? { parserFailed: true as const } : {}) };
+    const variableCommand = refusal.reason === DYNAMIC_COMMAND_INVOCATION && ast.commands.some((command) => command.name === null
+      && command.arguments[0]?.kind === "dynamic" && command.arguments[0].scriptBlock !== true);
+    return { kind: "dynamic-path", reason: `PowerShell command blocked: ${refusal.reason}`, ...(ast.parserFailed ? { parserFailed: true as const } : {}),
+      ...(variableCommand ? { fromVariable: true as const } : {}) };
   }
   // Every literal operand is still checked, so a conclusive violation outranks an unresolved one.
   let unresolved: ShellPathPolicyViolation | null = refusal
@@ -4997,7 +5021,7 @@ export function findPowerShellAstPathViolationInDecision(
     // Pipeline input binds New-Item's -Path, -Name and -ItemType by property name wherever the command leaves them unset.
     const piped = name === "new-item" && command.piped === true;
     if (piped && (itemName === undefined || powerShellOperand(command.arguments.filter((_, index) => !itemName?.indices.includes(index)), isPowerShellTargetParameter) === undefined)) {
-      return { kind: "dynamic-path", reason: "PowerShell pipeline path is unresolved", candidate: command.text };
+      return { kind: "dynamic-path", reason: "PowerShell pipeline path is unresolved", candidate: command.text, ...(command.pipedVariable ? { fromVariable: true as const } : {}) };
     }
     const linkTarget = name === "new-item" && (newItemMayLink(command.arguments) || (piped && newItemTypeParameter(command.arguments) < 0));
     if (linkTarget && !hasNamedNewItemValue(command.arguments)) {
@@ -5038,7 +5062,7 @@ export function findPowerShellAstPathViolationInDecision(
     }
     // A write cmdlet with no path operand takes its target from the pipeline.
     if (effect === "write" && FILESYSTEM_COMMANDS.has(name) && !hasPowerShellTargetOperand(command.arguments)) {
-      return { kind: "dynamic-path", reason: "PowerShell pipeline path is unresolved", candidate: command.text };
+      return { kind: "dynamic-path", reason: "PowerShell pipeline path is unresolved", candidate: command.text, ...(command.pipedVariable ? { fromVariable: true as const } : {}) };
     }
   }
   return unresolved;
@@ -5220,16 +5244,24 @@ export async function parsePowerShellAstBeforeCard(
 ): Promise<PreCardPowerShellParse | undefined> {
   if (process.platform !== "win32" || detectMxcShellCapability() === undefined) return undefined;
   let parseCwd: string | undefined;
+  // A contained command's budget is wall-clock from here, container launch included; past it the command keeps the path it has
+  // with no parse. The host route's budget is only the parser's own timeout.
+  const contained = isWindowsContainerShell(plan);
+  const budgetMs = contained ? preCardParseBudgetMs : HOST_PRE_CARD_PARSE_BUDGET_MS;
+  const budget = new AbortController();
+  const timer = contained ? setTimeout(() => budget.abort(), budgetMs) : undefined;
+  const bounded = !contained ? signal : signal === undefined ? budget.signal : AbortSignal.any([signal, budget.signal]);
   try {
     parseCwd = realpathSync.native(mkdtempSync(join(tmpdir(), "ave-ps-parse-")));
     const identity = captureShellWorkingDirectoryIdentity(parseCwd);
     if (identity == null) return undefined;
     const markTiming = startMxcPowerShellTiming();
     const response = createPowerShellParserResponse();
-    const result = await spawnPowerShellInMxc(powerShellAstParserFor(command), parseCwd, identity, [], PRE_CARD_PARSE_TIMEOUT_SECONDS, plan, signal,
+    const result = await spawnPowerShellInMxc(powerShellAstParserFor(command), parseCwd, identity, [], budgetMs / 1000, plan, bounded,
       undefined, undefined, undefined, response, [], undefined, sessionId, undefined, [], markTiming);
-    if (result.isError) {
-      logger.debug({ reason: result.output }, "PowerShell pre-card parse unavailable");
+    if (signal?.aborted === true) throw signal.reason;
+    if (result.isError || budget.signal.aborted) {
+      logger.debug({ reason: budget.signal.aborted ? "budget" : result.output }, "PowerShell pre-card parse unavailable");
       return undefined;
     }
     return { command, cwd, plan, ast: normalizePowerShellAstSummary(JSON.parse(response.read())) };
@@ -5238,11 +5270,85 @@ export async function parsePowerShellAstBeforeCard(
     logger.debug({ reason: (error as Error).message }, "PowerShell pre-card parse unavailable");
     return undefined;
   } finally {
+    clearTimeout(timer);
     if (parseCwd !== undefined) rmSync(parseCwd, { recursive: true, force: true });
   }
 }
 
-const PRE_CARD_PARSE_TIMEOUT_SECONDS = 30;
+/** A container-route parse before its card gives up after this long, and the command takes the path it takes with no parse. */
+export const PRE_CARD_PARSE_BUDGET_MS = 3_000;
+/** The host route's parse before its card raises an unknown operand to ask-human, so it keeps the longer budget. */
+const HOST_PRE_CARD_PARSE_BUDGET_MS = 30_000;
+let preCardParseBudgetMs = PRE_CARD_PARSE_BUDGET_MS;
+
+/** Launch-count tests measure a parse that runs to completion, whatever the machine load. */
+export function _setPreCardParseBudgetForTest(ms: number = PRE_CARD_PARSE_BUDGET_MS): void {
+  preCardParseBudgetMs = ms;
+}
+
+/**
+ * Every non-literal PowerShell argument (variable, splat, subexpression, script block, array) needs one of
+ * `$ @ ( { ,`. Such a character counts in a command's own elements and after a redirect. A plain variable in an
+ * expression statement (`"pid=$PID"`, `$x = …`) does not, unless the statement pipes into a command. Text outside
+ * printable ASCII is scanned without regard to quoting, so a stray hit only costs a parse.
+ */
+const POWERSHELL_NUMBER = /^(?:0x[\da-f]+|(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(?:[dl]|u[ly]?|[sy]|us|n)?(?:[kmgtp]b)?(?=$|[\s;|&(){}<>,=+*%!/-])/iu;
+
+function powerShellTextMayHoldExpression(command: string): boolean {
+  if (!/^[\x20-\x7e\t\r\n]*$/u.test(command)) return /[$@({,]/u.test(command);
+  let context: "start" | "command" | "expression" = "start";
+  let pipedVariable = false;
+  const variableEnd = (at: number): number | undefined => {
+    if (command[at + 1] === "{") { const close = command.indexOf("}", at + 2); return close < 0 ? undefined : close + 1; }
+    const name = /^[\w:?^$]+/u.exec(command.slice(at + 1));
+    return name === null ? undefined : at + 1 + name[0].length;
+  };
+  for (let index = 0; index < command.length;) {
+    const char = command[index] ?? "";
+    const tokenStart = index === 0 || /[\s;|]/u.test(command[index - 1] ?? "");
+    if (char === "\n" || char === ";" || char === "|" || (char === "&" && command[index + 1] === "&")) {
+      if (char === "|" && pipedVariable) return true;
+      context = "start"; pipedVariable = false; index += 1; continue;
+    }
+    if (char === "#" && tokenStart) { const end = command.indexOf("\n", index); index = end < 0 ? command.length : end; continue; }
+    // `<#` after anything but a separator may be text or a comment by rules this scan does not follow; the parser decides.
+    if (char === "<" && command[index + 1] === "#") {
+      if (!/[\s;|({]/u.test(command[index - 1] ?? " ")) return true;
+      const end = command.indexOf("#>", index + 2); index = end < 0 ? command.length : end + 2; continue;
+    }
+    if (/\s/u.test(char)) { index += 1; continue; }
+    if (char === "`") { index += 2; continue; }
+    // A statement starting with a digit is a number only when its first word is a whole numeric literal (`2to3`, `1.exe` are commands).
+    if (context === "start") context = /[\w.&\\/~]/u.test(char) && !POWERSHELL_NUMBER.test(command.slice(index)) ? "command" : "expression";
+    if (char === "'") { const end = command.indexOf("'", index + 1); index = end < 0 ? command.length : end + 1; continue; }
+    if (char === "\"") {
+      for (index += 1; index < command.length && command[index] !== "\""; index += 1) {
+        if (command[index] === "`") { index += 1; continue; }
+        if (command[index] !== "$") continue;
+        if (context === "command" || command[index + 1] === "(") return true;
+        pipedVariable = true;
+      }
+      index += 1; continue;
+    }
+    if (context === "command" && /[$@({,]/u.test(char)) return true;
+    if (char === "$") {
+      const end = variableEnd(index);
+      if (end === undefined) return true;
+      pipedVariable = true; index = end; continue;
+    }
+    if (/[@({,]/u.test(char)) return true;
+    // A redirect target is read as a command element; an assignment starts a new pipeline.
+    if (char === ">") context = "command";
+    else if (char === "=" && context === "expression") { context = "start"; pipedVariable = false; }
+    index += 1;
+  }
+  return false;
+}
+
+/** A contained command is parsed before its card only when its text may hold an expression operand the text check cannot prove. */
+export function containedPreCardParseWanted(command: string, cwd: string): boolean {
+  return powerShellTextMayHoldExpression(command) && inspectPowerShellPermissionPaths(command, cwd, {}).unproven;
+}
 
 /** The pre-card parse when it was made for exactly this text, cwd and plan; consumed either way. */
 export function takePreCardPowerShellParse(ctx: ToolExecutionContext, command: string, cwd: string, plan: HostShellExecutionPlan): PowerShellAstSummary | undefined {
@@ -5567,7 +5673,8 @@ async function spawnPowerShellInMxc(
       },
       ...(parserResponse === undefined && markTiming !== undefined ? { markTiming } : {}),
       ...(markParserTiming !== undefined ? { markParserTiming } : {}),
-      // The parser reads only its empty working directory and writes only its HOME.
+      // A parser launch runs no command code, so its rows are scoped to its working directory and HOME: an empty folder
+      // before the card, the project after consent (write roots outside the project are left out of that scope).
       ...(parserResponse !== undefined ? { rowScope: [cwd, sandboxHome.path] } : {}),
     }, lifecycle));
     signal?.throwIfAborted();

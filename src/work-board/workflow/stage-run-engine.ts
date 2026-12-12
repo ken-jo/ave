@@ -77,7 +77,7 @@ class LaneAdmissionError extends Error {
 }
 
 interface LaneHooks {
-  admit(a: { runKey: string; stageId: string; envelope: StageEnvelope | undefined; workspaceRoot: string }): Promise<
+  admit(a: { runKey: string; stageId: string; envelope: StageEnvelope | undefined; workspaceRoot: string; signal?: AbortSignal }): Promise<
     { ok: true; activate?: () => () => void; toolchainReadRoots?: readonly string[] } | ({ ok: false } & LaneBlock)
   >;
   sessionLinked(a: { runKey: string; stageId: string; sessionId: string; envelope: StageEnvelope; workspaceRoot: string }): LaneBlock | undefined;
@@ -1501,7 +1501,7 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
       if (lane === "unattended") {
         const laneHooks = deps.lane;
         const admitted = laneHooks
-          ? await beforeDeadline(() => laneHooks.admit({ runKey, stageId, envelope: stage.envelope, workspaceRoot: stageRoot }))
+          ? await beforeDeadline(() => laneHooks.admit({ runKey, stageId, envelope: stage.envelope, workspaceRoot: stageRoot, ...(deadline ? { signal: deadline.signal } : {}) }))
           : isAllReadOnlyVersion(version) ? { ok: true as const } : { ok: false as const, code: "lane-unavailable" as const };
         if (!admitted.ok) {
           const { ok: _ok, ...blocked } = admitted;

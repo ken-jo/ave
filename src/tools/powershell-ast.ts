@@ -9,8 +9,9 @@ export type PowerShellArgument = PowerShellValueArgument
   | ({ kind: "parameter"; text: string; name: string; argument?: PowerShellValueArgument } & PowerShellExtent);
 export interface PowerShellAstSummary {
   errors: string[];
-  /** `piped`: an earlier pipeline element feeds the command its input. */
-  commands: Array<{ name: string | null; text: string; arguments: PowerShellArgument[]; piped?: true }>;
+  /** `piped`: an earlier pipeline element feeds the command its input; `pipedVariable`: the pipeline starts with an expression
+   * that reads a variable or a subexpression. */
+  commands: Array<{ name: string | null; text: string; arguments: PowerShellArgument[]; piped?: true; pipedVariable?: true }>;
   redirections: PowerShellArgument[];
   unsupported: string[];
   /** Member invocations: the statically resolved type of a static call, and a constant member name. */
@@ -71,8 +72,11 @@ export function normalizePowerShellAstSummary(raw: unknown): PowerShellAstSummar
     commands: input.commands.map((value) => {
       const item = record(value);
       if ((item.name !== null && typeof item.name !== "string") || typeof item.text !== "string" || !Array.isArray(item.arguments)
-        || (item.piped != null && typeof item.piped !== "boolean")) throw new Error("Invalid PowerShell AST command");
-      return { name: item.name, text: item.text, arguments: item.arguments.map(argument), ...(item.piped === true ? { piped: true as const } : {}) };
+        || (item.piped != null && typeof item.piped !== "boolean") || (item.pipedVariable != null && typeof item.pipedVariable !== "boolean")) {
+        throw new Error("Invalid PowerShell AST command");
+      }
+      return { name: item.name, text: item.text, arguments: item.arguments.map(argument), ...(item.piped === true ? { piped: true as const } : {}),
+        ...(item.piped === true && item.pipedVariable === true ? { pipedVariable: true as const } : {}) };
     }),
   };
 }
@@ -116,6 +120,10 @@ $commands = @(
         name = $_.GetCommandName()
         text = $_.Extent.Text
         piped = $_.Parent -is [System.Management.Automation.Language.PipelineAst] -and $_.Parent.PipelineElements.IndexOf($_) -gt 0
+        pipedVariable = $_.Parent -is [System.Management.Automation.Language.PipelineAst] -and
+          $_.Parent.PipelineElements[0] -is [System.Management.Automation.Language.CommandExpressionAst] -and
+          $_.Parent.PipelineElements[0].Find({ param($inner) $inner -is [System.Management.Automation.Language.VariableExpressionAst] -or
+            $inner -is [System.Management.Automation.Language.SubExpressionAst] }, $true) -ne $null
         arguments = @($_.CommandElements | ForEach-Object { Describe-Argument $_ })
       }
     }

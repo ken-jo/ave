@@ -64,6 +64,15 @@ describe("ToolGroupCard live output", () => {
     expect(texts()).toEqual(["first", "second"]);
   });
 
+  it("shows a status note as plain text in place of the output", () => {
+    renderGroup([shellTool("t1", { liveNote: "Preparing sandbox", liveOutput: "out\n" })]);
+    const live = screen.getByTestId("tool-live-output");
+    expect(live.tagName).toBe("P");
+    expect(live.dataset.variant).toBe("note");
+    expect(live.className).not.toContain("font-mono");
+    expect(live.textContent).toBe("Preparing sandbox");
+  });
+
   it("shows nothing once the tool has completed", () => {
     renderGroup([shellTool("t1", { status: "done", result: "ok", liveOutput: "stale" })]);
     expect(screen.queryByTestId("tool-live-output")).toBeNull();

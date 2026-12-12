@@ -42,7 +42,7 @@ describe("system executable admission", () => {
     for (const key of ["SystemRoot", "SYSTEMROOT", "windir", "WINDIR"]) vi.stubEnv(key, undefined);
     expect(() => win32SystemBinary("icacls")).toThrow(/system root/i);
     expect(readWindowsDirectoryDacls(["fixture"])).toEqual([expect.objectContaining({ category: "system-root-missing", error: expect.any(String) })]);
-    expect(() => resolveManualShell("win32", {})).toThrow(/system root/i);
+    expect(() => resolveManualShell("win32", {}, undefined, "", () => undefined)).toThrow(/system root/i);
     expect(() => sanitizedAcpSubscriptionEnvironment("grok-build", "C:\\fixture\\runtime", {}, "win32")).toThrow(/system root/i);
     expect(() => sanitizedCodexConversationEnvironment("C:\\fixture\\runtime", "C:\\fixture\\sqlite", "C:\\fixture\\tmp", {}, "win32")).toThrow(/system root/i);
     expect(() => powerShellMxcCommandLine("", "exit 0", "C:\\fixture")).toThrow(/system root/i);

@@ -2,7 +2,7 @@ import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { IpcMainInvokeEvent, WebContents } from "electron";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { allowOnceCardAnswer } from "../../../__tests__/support/approval-card-answer.js";
 import { deferred } from "../../../__tests__/support/deferred.js";
 import { makeRecentlyDeniedStore } from "../../../__tests__/support/recently-denied.js";
@@ -209,6 +209,8 @@ describe.skipIf(!helperPresent)("host shell admission native helper launch budge
   }
 
   it("bounds the pre-card PowerShell parse's own helper launches, cold and with the installation proof cached", async () => {
+    shellTools._setPreCardParseBudgetForTest(60_000);
+    onTestFinished(() => shellTools._setPreCardParseBudgetForTest());
     // Admission's own decisions are attributed; every other launch before the card is the parse's.
     const parseLaunches = async () => {
       const parse = vi.spyOn(shellTools, "parsePowerShellAstBeforeCard");

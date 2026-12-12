@@ -198,7 +198,7 @@ export async function runStreamedTurn(
           },
           ownerDetail: { input: toolInput },
         }),
-      onToolOutput: (name, text, meta) =>
+      onToolOutput: (name, text, meta, options) =>
         send({
           kind: "tool.output.delta",
           tool: {
@@ -211,7 +211,7 @@ export async function runStreamedTurn(
             ...(meta.pluginId === undefined ? {} : { pluginId: meta.pluginId }),
             ...(meta.mcpServerId === undefined ? {} : { mcpServerId: meta.mcpServerId }),
           },
-          ownerDetail: { text },
+          ownerDetail: { text, ...(options?.note === true ? { note: true as const } : {}) },
         }),
       onPermissionReview: (event) =>
         send({
