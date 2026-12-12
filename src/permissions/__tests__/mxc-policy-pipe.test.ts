@@ -487,6 +487,8 @@ describe.skipIf(process.platform !== "win32")("native held policy delivery", () 
         // The held launcher's job counts a lingering grandchild as a process it had to stop.
         const script = checkingReader.replace(holdOutput, "").replace("const [pipe, go] = process.argv.slice(1);", `const [pipe] = process.argv.slice(1); const go = ${JSON.stringify(go)};`);
         const launcher = start(held, script, pipe);
+        let writesAtClose: number | undefined;
+        const closed = new Promise<void>((resolveClose) => launcher.child.once("close", () => { writesAtClose = writes; resolveClose(); }));
         const bindHeldPolicy = owned.bindHeldPolicy;
         if (bindHeldPolicy === undefined) throw new Error("Native held policy binder is unavailable");
         const failed = vi.fn();
@@ -496,6 +498,9 @@ describe.skipIf(process.platform !== "win32")("native held policy delivery", () 
         expect(failed).not.toHaveBeenCalled();
         expect(writesAtExit).toBe(step === "delivery" ? 2 : 1);
         expect(writes).toBe(2);
+        // The launcher's close, which releases the held policy, came after the offer the reader exited before.
+        await closed;
+        expect(writesAtClose).toBe(2);
         await expect(owned.release()).resolves.toBeUndefined();
         expect(readdirSync(root)).toEqual([]);
       } finally {
