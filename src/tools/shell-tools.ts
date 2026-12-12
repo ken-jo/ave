@@ -5239,11 +5239,13 @@ export async function parsePowerShellAstBeforeCard(
 ): Promise<PreCardPowerShellParse | undefined> {
   if (process.platform !== "win32" || detectMxcShellCapability() === undefined) return undefined;
   let parseCwd: string | undefined;
-  // The budget is wall-clock from here, container launch included; past it the command keeps the path it has with no parse.
-  const budgetMs = isWindowsContainerShell(plan) ? preCardParseBudgetMs : HOST_PRE_CARD_PARSE_BUDGET_MS;
+  // A contained command's budget is wall-clock from here, container launch included; past it the command keeps the path it has
+  // with no parse. The host route's budget is only the parser's own timeout.
+  const contained = isWindowsContainerShell(plan);
+  const budgetMs = contained ? preCardParseBudgetMs : HOST_PRE_CARD_PARSE_BUDGET_MS;
   const budget = new AbortController();
-  const timer = setTimeout(() => budget.abort(), budgetMs);
-  const bounded = signal === undefined ? budget.signal : AbortSignal.any([signal, budget.signal]);
+  const timer = contained ? setTimeout(() => budget.abort(), budgetMs) : undefined;
+  const bounded = !contained ? signal : signal === undefined ? budget.signal : AbortSignal.any([signal, budget.signal]);
   try {
     parseCwd = realpathSync.native(mkdtempSync(join(tmpdir(), "ave-ps-parse-")));
     const identity = captureShellWorkingDirectoryIdentity(parseCwd);
