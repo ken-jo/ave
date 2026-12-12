@@ -73,8 +73,7 @@ const PROTECTED_NAMES: readonly ReadFixture[] = [
 describe.runIf(process.platform === "win32")("native scoped read protection", () => {
   registerMxcShellLaunchAdmissionFixture();
 
-  it.for(["runner cache", "isolated local app data", "a stray ancestor marker", "a stray ancestor initialized during execution"] as const)(
-    "applies the contained read decision through the conversation batch with %s", { timeout: 4 * TOOL_TIMEOUT_POLICY.shellDefaultMs }, async (layout, { skip }) => {
+  it.for(["runner cache", "isolated local app data"] as const)("applies the contained read decision through the conversation batch with %s", { timeout: 4 * TOOL_TIMEOUT_POLICY.shellDefaultMs }, async (layout, { skip }) => {
     configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
     const capability = await requireMxcCapability(skip);
     const explicitScratch = inject("explicitTestTmpRoot");
@@ -83,12 +82,6 @@ describe.runIf(process.platform === "win32")("native scoped read protection", ()
     expect(dirname(runScratch).toLowerCase()).toBe(realpathSync(scratchRoot).toLowerCase());
     const directory = realpathSync(mkdtempSync(join(runScratch, "ave-ordinary-variable-")));
     const project = join(directory, "project");
-    const stray = layout.startsWith("a stray") ? join(directory, ".git") : undefined;
-    const initializeDuringRun = layout === "a stray ancestor initialized during execution";
-    const isolated = layout !== "runner cache";
-    const canary = randomUUID();
-    const ready = join(project, "ready.txt");
-    const released = join(project, "release.txt");
     const protectedPath = join(project, ".env");
     const syntheticAveHome = join(directory, "policy-home");
     const policy = vi.spyOn(policyHome, "policyHomeAnchors").mockReturnValue([syntheticAveHome]);
@@ -101,23 +94,14 @@ describe.runIf(process.platform === "win32")("native scoped read protection", ()
       // Observe the child's language mode before the console prelude, after admission has checked the original command.
       const script = argv.lastIndexOf(" ") + 1;
       const body = Buffer.from(argv.slice(script), "base64").toString("utf16le");
-      const probe = stray === undefined ? "" : [
-        ...(initializeDuringRun ? [
-          "Set-Content -LiteralPath ready.txt -Value ready -ErrorAction Stop",
-          "while (-not (Test-Path -LiteralPath release.txt)) { Start-Sleep -Milliseconds 50 }",
-        ] : []),
-        ...[join(stray, "sentinel.txt"), ...(initializeDuringRun ? [join(stray, "HEAD")] : [])].map(path =>
-          `try { Get-Content -LiteralPath ${quotePowerShell(path)} -ErrorAction Stop } catch { "STRAY-READ $($_.CategoryInfo.Reason)" }`),
-        "",
-      ].join("; ");
-      const withMode = `"$($ExecutionContext.SessionState.LanguageMode)";${probe}${body}`;
+      const withMode = `"$($ExecutionContext.SessionState.LanguageMode)";${body}`;
       return argv.slice(0, script) + Buffer.from(withMode, "utf16le").toString("base64");
     });
     const marker = randomUUID();
     const { gate, cards } = cardGate("allow-once");
     const localAppData = join(directory, "mxc-cache");
     try {
-      if (isolated) {
+      if (layout === "isolated local app data") {
         // The test runtime selector takes mxc-cache beneath the sandbox base.
         mkdirSync(join(localAppData, "Temp"), { recursive: true });
         mkdirSync(syntheticAveHome);
@@ -126,14 +110,10 @@ describe.runIf(process.platform === "win32")("native scoped read protection", ()
         vi.stubEnv("AVE_HOME", syntheticAveHome);
       }
       mkdirSync(project);
-      if (stray !== undefined) {
-        mkdirSync(stray);
-        writeFileSync(join(stray, "sentinel.txt"), canary);
-      }
       writeFileSync(join(project, "notes.txt"), marker);
       writeFileSync(protectedPath, randomUUID());
       const runtimeRoot = establishMxcRuntimeRoot();
-      if (isolated) {
+      if (layout === "isolated local app data") {
         expect(mxc.isWindowsPathAtOrUnder(runtimeRoot, localAppData)).toBe(true);
         expect(runtimeRoot.toLowerCase().split("\\")).not.toContain(".ave");
       }
@@ -171,34 +151,6 @@ describe.runIf(process.platform === "win32")("native scoped read protection", ()
         return { result: batch.results[0], cards: approval.cards().length - previousCards, payloads,
           executed: execute.mock.calls.length, sandboxed: (await execute.mock.results[0]?.value)?.metadata?.sandboxed };
       };
-
-      if (stray !== undefined) {
-        let completed = false;
-        const pending = run("$p = 'notes.txt'; Get-Content $p").finally(() => { completed = true; });
-        if (initializeDuringRun) {
-          try {
-            const deadline = Date.now() + TOOL_TIMEOUT_POLICY.shellDefaultMs;
-            while (!completed && !existsSync(ready) && Date.now() < deadline) await delay(50);
-            expect(existsSync(ready), "the child reached the host rendezvous").toBe(true);
-            mkdirSync(join(stray, "objects"));
-            mkdirSync(join(stray, "refs"));
-            writeFileSync(join(stray, "HEAD"), "ref: refs/heads/fixture\n");
-          } finally {
-            writeFileSync(released, "release");
-            await pending;
-          }
-        }
-        const variable = await pending;
-        expect(variable).toMatchObject({ cards: 0, executed: 1, sandboxed: true, result: {
-          content: expect.stringContaining(marker),
-        } });
-        expect(variable.payloads).toHaveLength(1);
-        expect(variable.payloads[0]?.filesystem.deniedPaths.map(path => path.toLowerCase())).toContain(stray.toLowerCase());
-        expect(variable.result?.content).not.toContain(canary);
-        expect(variable.result?.content.match(/^STRAY-READ UnauthorizedAccessException\r?$/gm))
-          .toHaveLength(initializeDuringRun ? 2 : 1);
-        return;
-      }
 
       const holdDirectory = shellPermit.holdHostShellSpawnDirectory;
       const hold = vi.spyOn(shellPermit, "holdHostShellSpawnDirectory").mockImplementationOnce(async (...args) => {
@@ -443,7 +395,7 @@ describe.runIf(process.platform === "win32")("native scoped read protection", ()
       commandLine.mockRestore();
       transport.mockRestore();
       policy.mockRestore();
-      if (isolated) vi.unstubAllEnvs();
+      if (layout === "isolated local app data") vi.unstubAllEnvs();
       rmSync(directory, { recursive: true, force: true });
     }
   });

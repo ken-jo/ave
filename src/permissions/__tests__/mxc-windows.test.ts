@@ -377,9 +377,7 @@ describe("rankMxcFilesystem", () => {
       expect(scanned.watched).toEqual(ordinary.watched);
       expect(scanned.denied).toContain(protectedFile);
 
-      mkdirSync(join(ancestor, "objects"), { recursive: true });
-      mkdirSync(join(ancestor, "refs"));
-      writeFileSync(join(ancestor, "HEAD"), "ref: refs/heads/main\n");
+      mkdirSync(ancestor);
       expect(rankMxcFilesystem(model, undefined, scan).denied).toContain(ancestor);
       expect(() => rankMxcFilesystem(model, undefined, scope, scan)).toThrow(expect.objectContaining({
         cause: expect.objectContaining({ message: expect.stringContaining(ancestor) }),
@@ -417,7 +415,7 @@ describe("rankMxcFilesystem", () => {
       expect(scanned.watched).toEqual(ordinary.watched);
       expect(retainPaths).toHaveBeenCalledWith(expect.arrayContaining([expect.objectContaining({
         path: ancestor, obligation: expect.objectContaining({ kind: "missing", anchorTarget: parent }),
-      })]), []);
+      })]));
       expect(() => rankMxcFilesystem(model, undefined, scope, { ...scan, requiredPaths: [project] }))
         .toThrow("Protected read deny covers a required launch path");
     } finally {

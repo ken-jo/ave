@@ -327,7 +327,6 @@ describe("prepareMxcShellLaunch", () => {
     { scenario: "parent marker without an objects directory", discover: true, expected: false, objects: "missing" },
     { scenario: "parent marker whose objects directory is a junction", discover: true, expected: false, objects: "junction" },
     { scenario: "parent gitfile", discover: true, expected: false, gitfile: true },
-    { scenario: "parent marker with a common directory", discover: true, expected: false, commonDirectory: true },
     { scenario: "parent without a job pin keeper", discover: true, expected: false, noKeeper: true },
     { scenario: "parent whose pins the job keeper cannot retain", discover: true, expected: false, copyFails: true },
     { scenario: "no discovery", discover: false, expected: false },
@@ -336,7 +335,7 @@ describe("prepareMxcShellLaunch", () => {
     { scenario: "owner read fails", discover: true, expected: false, readFails: true },
     { scenario: "foreign metadata owner", discover: true, expected: false, foreign: true },
     { scenario: "non-PowerShell route", discover: false, expected: false, otherShell: true },
-  ])("scopes the prepared Git trust entry to $scenario", async ({ discover, expected, own, unproved, readFails, foreign, otherShell, existing, ownerChanges, deliveryChanges, markerChanges, holdFails, swapped, objects, gitfile, commonDirectory, noKeeper, copyFails }) => {
+  ])("scopes the prepared Git trust entry to $scenario", async ({ discover, expected, own, unproved, readFails, foreign, otherShell, existing, ownerChanges, deliveryChanges, markerChanges, holdFails, swapped, objects, gitfile, noKeeper, copyFails }) => {
     relay();
     configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
     const parent = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-git-trust-")));
@@ -344,27 +343,13 @@ describe("prepareMxcShellLaunch", () => {
     mkdirSync(cwd);
     const marker = join(parent, ".git");
     if (gitfile) writeFileSync(marker, "gitdir: elsewhere\n");
-    else {
-      mkdirSync(marker);
-      writeFileSync(join(marker, "HEAD"), "ref: refs/heads/fixture\n");
-      mkdirSync(join(marker, "refs"));
-    }
+    else mkdirSync(marker);
     if (objects === "junction") {
       mkdirSync(join(parent, "elsewhere"));
       symlinkSync(join(parent, "elsewhere"), join(marker, "objects"), "junction");
-    } else if (commonDirectory) {
-      const common = join(parent, "common");
-      mkdirSync(join(common, "objects"), { recursive: true });
-      mkdirSync(join(common, "refs"));
-      writeFileSync(join(marker, "commondir"), "../common\n");
     } else if (!gitfile && objects !== "missing") mkdirSync(join(marker, "objects"));
     const localMarker = winPath.join(cwd, ".git");
-    if (own) {
-      mkdirSync(localMarker);
-      writeFileSync(join(localMarker, "HEAD"), "ref: refs/heads/fixture\n");
-      mkdirSync(join(localMarker, "objects"));
-      mkdirSync(join(localMarker, "refs"));
-    }
+    if (own) mkdirSync(localMarker);
     const readDacls = windowsPathFacts.readWindowsDacls;
     const owner = vi.spyOn(windowsPathFacts, "readWindowsDacls").mockImplementation((paths, options) => {
       if (readFails) throw windowsPathKindHelperUnavailable("Owner read failed");
@@ -430,11 +415,8 @@ describe("prepareMxcShellLaunch", () => {
         expect(keepJobPins).toHaveBeenCalledOnce();
         expect(pinsOffered).toBe(3);
       } else expect(keepJobPins).not.toHaveBeenCalled();
-      if (discover && !own && !gitfile && !noKeeper && objects !== "missing") {
-        expect(owner).toHaveBeenCalledExactlyOnceWith([marker], { parent: true });
-      } else expect(owner).not.toHaveBeenCalled();
-      if (objects === "missing") expect(request.filesystem.deniedPaths).toContain(marker);
-      if (gitfile || commonDirectory) expect(request.filesystem.readonlyPaths).toContain(marker);
+      if (discover && !own && !gitfile && !noKeeper) expect(owner).toHaveBeenCalledExactlyOnceWith([marker], { parent: true });
+      else expect(owner).not.toHaveBeenCalled();
       expect(request.filesystem.readwritePaths).toEqual([cwd]);
       if (ownerChanges) {
         changed = true;
@@ -463,8 +445,6 @@ describe("prepareMxcShellLaunch", () => {
         const released = join(parent, "released");
         renameSync(marker, released);
         rmSync(join(released, "objects"), { recursive: true });
-        rmSync(join(released, "refs"), { recursive: true });
-        rmSync(join(released, "HEAD"));
         // A held-object refusal ends with the holds: the emptied directory takes the same mount point.
         expect(setMountPoint(released, cwd)).toBe(0);
         rmdirSync(released);

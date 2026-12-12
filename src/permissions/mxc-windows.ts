@@ -18,7 +18,7 @@ import { admitLocalPath, admitLocalRoute, localFs, withLocalityDecision } from "
 import { expandWindowsEnvRefs, stripExtendedPathPrefix } from "./sandbox-path-spelling.js";
 import { expandLeadingTilde } from "../shared/home-tilde.js";
 import { parseStrictJson } from "../shared/strict-json.js";
-import { gitDiscoveryParentRefused, hostSupportsVacantGitRows, measureMxcGitMarkers, type MxcGitDiscoveryScope, type MxcStrayGitMarker } from "./mxc-git-discovery.js";
+import { gitDiscoveryParentRefused, hostSupportsVacantGitRows, measureMxcGitMarkers, type MxcGitDiscoveryScope } from "./mxc-git-discovery.js";
 import { windowsObjectKey, windowsPathKey } from "../shared/windows-path-facts.js";
 import { openMxcPolicyPipe } from "./mxc-policy-pipe.js";
 import { isPolicyFloorRow, userDenyCoversPierce, type PolicyModel, type PolicyRow } from "./policy-model.js";
@@ -1469,7 +1469,7 @@ export class MxcProtectedReadCoverageError extends Error {
 function scanProtectedReadRows(
   grants: readonly AdmittedObligation[], masks: readonly AdmittedObligation[], spend: () => void,
   gitLayouts: NonNullable<MxcProtectedReadScan["gitLayouts"]>,
-): Map<string, string> {
+): { readonly denies: readonly AdmittedObligation[]; readonly classes: ReadonlyMap<string, string> } {
   const matchSensitive = createSensitivePathMatcher("read", undefined, path => path, { inspectKeyMaterial: false });
   const controls = [...SANDBOX_LOADER_ENTRIES, ...SANDBOX_NAMED_ENTRIES];
   const gitControls: readonly string[] = [...GIT_CONTROL_ENTRIES, "info/attributes", "ave.id", "ave-pins"];
@@ -1528,19 +1528,8 @@ function scanProtectedReadRows(
       if (match !== undefined) classes.set(match.path, `git-control:${entry}`);
     }
   }
-  return classes;
-}
-
-function admitProtectedReadRows(classes: Map<string, string>, strays: readonly MxcStrayGitMarker[], spend?: () => void) {
-  const bySpelling = new Map([...classes.keys()].map(path => [foldPath(path), path]));
-  for (const stray of strays) {
-    const key = foldPath(stray.path);
-    const path = bySpelling.get(key) ?? stray.path;
-    classes.set(path, ".git");
-    bySpelling.set(key, path);
-  }
   const matched = admitMxcObligationRows([...classes.keys()].sort().map(path => {
-    spend?.();
+    spend();
     return { spelling: { path, literal: true }, polarity: { effect: "deny", access: "read" }, source: "protected-launch-read" };
   }));
   requireEnforceable(matched);
@@ -1548,18 +1537,12 @@ function admitProtectedReadRows(classes: Map<string, string>, strays: readonly M
   if (denies.length !== classes.size || denies.some(deny => deny.kind === "missing" || !classes.has(deny.target))) {
     throw new Error("Protected entry changed during policy assembly");
   }
-  const byPath = new Map(denies.map(deny => [foldPath(deny.target), deny]));
-  for (const stray of strays) {
-    const deny = byPath.get(foldPath(stray.path));
-    if (deny?.kind !== "dir" || deny.identity === null || windowsObjectKey(deny.identity) !== stray.identity
-      || deny.changeTime !== stray.changeTime) throw gitDiscoveryParentRefused(stray.path);
-  }
   return { denies, classes };
 }
 
 export function rankMxcFilesystem(
   model: PolicyModel,
-  retainPaths?: (paths: readonly MxcRankedPath[], strays: readonly MxcStrayGitMarker[]) => void,
+  retainPaths?: (paths: readonly MxcRankedPath[]) => void,
   discoveryOrScan?: MxcGitDiscoveryScope | MxcProtectedReadScan,
   protectedReadScan?: MxcProtectedReadScan,
 ): MxcFilesystemGrants {
@@ -1567,8 +1550,7 @@ export function rankMxcFilesystem(
   const scan = discoveryOrScan !== undefined && "deadline" in discoveryOrScan ? discoveryOrScan : protectedReadScan;
   return withLocalityDecision(() => {
     const { patterns, userPatterns, required, otherWriteDenies, rows } = obligationRowsOf(model);
-    const { markers, strays } = gitDiscovery === undefined ? { markers: [], strays: [] } : measureMxcGitMarkers(gitDiscovery);
-    const retain = retainPaths === undefined ? undefined : (paths: readonly MxcRankedPath[]) => retainPaths(paths, strays);
+    const markers = gitDiscovery === undefined ? [] : measureMxcGitMarkers(gitDiscovery);
     const discoveryRows = markers.map(({ path }): ObligationRow => ({
       spelling: { path, literal: true }, polarity: { effect: "deny", access: "write" }, source: "git-discovery",
     }));
@@ -1582,7 +1564,7 @@ export function rankMxcFilesystem(
         || marker.vacant !== (entry.kind === "missing")) throw gitDiscoveryParentRefused(marker.path);
     }
     if (scan === undefined) {
-      return rankAdmittedMxcFilesystem(admitted, patterns, userPatterns, required, otherWriteDenies, retain, gitDiscovery, strays);
+      return rankAdmittedMxcFilesystem(admitted, patterns, userPatterns, required, otherWriteDenies, retainPaths, gitDiscovery);
     }
     try {
       scan.signal?.throwIfAborted();
@@ -1596,7 +1578,7 @@ export function rankMxcFilesystem(
         assertWithinDeadline();
       };
       const ranked = rankAdmittedMxcFilesystem(admitted, patterns, userPatterns, required, otherWriteDenies,
-        retain, gitDiscovery, strays, spend, scan.gitLayouts, scan.requiredPaths);
+        retainPaths, gitDiscovery, spend, scan.gitLayouts, scan.requiredPaths);
       assertWithinDeadline();
       return ranked;
     } catch (error) {
@@ -1619,7 +1601,6 @@ function rankAdmittedMxcFilesystem(
   otherWriteDenies: ReadonlySet<string>,
   retainPaths?: (paths: readonly MxcRankedPath[]) => void,
   gitDiscovery?: MxcGitDiscoveryScope,
-  strays: readonly MxcStrayGitMarker[] = [],
   spend?: () => void,
   gitLayouts: NonNullable<MxcProtectedReadScan["gitLayouts"]> = [],
   requiredPaths: readonly string[] = [],
@@ -1726,12 +1707,10 @@ function rankAdmittedMxcFilesystem(
     if (!denied.includes(deny) && reads.some(grant => inside(grant, deny))) denied.push(deny);
   }
   // Discovery rows held for vacancy block creation. Pattern reach includes them, but the object walk does not.
-  const scannedReads = spend === undefined ? undefined : scanProtectedReadRows(
+  const protectedReads = spend === undefined ? undefined : scanProtectedReadRows(
     [...writes, ...reads].filter(entry => entry.origin.source !== "git-discovery" || entry.kind !== "missing"),
     denied, spend, gitLayouts,
   );
-  const protectedReads = scannedReads === undefined && strays.length === 0 ? undefined
-    : admitProtectedReadRows(scannedReads ?? new Map(), strays, spend);
   const coveredVacantMarkers = new Set<AdmittedObligation>();
   if (protectedReads !== undefined) {
     if (protectedReads.denies.some(deny => requiredPaths.some(path => isWindowsPathAtOrUnder(path, deny.target)))) {
