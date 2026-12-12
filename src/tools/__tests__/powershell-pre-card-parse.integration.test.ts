@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, readdirSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { requireMxcCapability } from "../../__tests__/support/mxc-capability.js";
 import { mxcShellCapability, planWindowsSandbox, windowsProxyOnlyCapability } from "../../boot/steps/windows-sandbox-plan.js";
@@ -12,11 +12,14 @@ import { __resetActiveSandboxCapabilityForTest, __resetSandboxRequestedAtBootFor
   getHostShellExecutionPlan, setActiveSandboxCapability, setShellSandboxRequestedAtBoot, setWindowsSandboxSubstrate } from "../../permissions/sandbox-capability.js";
 import * as policyHome from "../../shared/policy-home.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
-import { findPowerShellAstPathViolation, parsePowerShellAstBeforeCard } from "../shell-tools.js";
+import { _setPreCardParseBudgetForTest, findPowerShellAstPathViolation, parsePowerShellAstBeforeCard } from "../shell-tools.js";
 
 const TIMEOUT = { timeout: TOOL_TIMEOUT_POLICY.shellDefaultMs + TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs };
 
 describe.runIf(process.platform === "win32")("host-plan PowerShell parse before the card", () => {
+  // These rows check what a completed parse sees; a cold container start may outlast the product budget.
+  beforeEach(() => _setPreCardParseBudgetForTest(TIMEOUT.timeout));
+  afterEach(() => _setPreCardParseBudgetForTest());
   it("parses in the container from an empty directory of its own", TIMEOUT, async (testContext) => {
     configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
     const base = realpathSync(mkdtempSync(join(tmpdir(), "ave-pre-card-")));
