@@ -164,7 +164,7 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
     git(parent, "init", "-q");
     git(parent, "commit", "-q", "--allow-empty", "-m", "seed");
     const marker = join(parent, ".git");
-    const running = run(project, "Set-Content -LiteralPath ready.txt -Value ready; Start-Sleep -Seconds 8; git rev-parse --show-toplevel");
+    const running = run(project, "Set-Content -LiteralPath ready.txt -Value ready; Start-Sleep -Seconds 8; git status --short; git rev-parse --show-toplevel");
     try {
       const deadline = Date.now() + TOOL_TIMEOUT_POLICY.shellDefaultMs;
       while (!existsSync(join(project, "ready.txt")) && Date.now() < deadline) await new Promise(settle => setTimeout(settle, 100));
@@ -173,12 +173,19 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
       expect(() => renameSync(marker, `${marker}-away`)).toThrow();
       // The project's own working-directory hold already pins the parent; this is not specific to the trust hold.
       expect(() => renameSync(parent, `${parent}-away`)).toThrow();
+      expect(() => renameSync(join(marker, "objects"), join(parent, "objects-away"))).toThrow();
+      // Host Git still writes objects, the index and refs inside the held marker.
+      writeFileSync(join(parent, "tracked.txt"), "held");
+      git(parent, "add", "tracked.txt");
+      git(parent, "commit", "-q", "-m", "while held");
     } finally {
       await running.catch(() => undefined);
     }
     const result = await running;
     expect(result.metadata?.returncode, result.output).toBe(0);
     expect(result.output).toContain(parent.split(sep).join("/"));
+    expect(execFileSync("git", ["-C", parent, "log", "-1", "--format=%s"], { encoding: "utf8", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1",
+      GIT_CONFIG_GLOBAL: join(base, "empty.gitconfig") } }).trim()).toBe("while held");
     renameSync(marker, `${marker}-away`);
     renameSync(`${marker}-away`, marker);
   });

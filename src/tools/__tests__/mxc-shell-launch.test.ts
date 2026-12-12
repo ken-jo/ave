@@ -1,4 +1,6 @@
 import childProcess from "node:child_process";
+import { createRequire } from "node:module";
+import type * as Ffi from "koffi";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
@@ -279,6 +281,29 @@ function thrownBy(effect: () => unknown): unknown {
   throw new Error("expected a refusal");
 }
 
+// Set mount-point data on an existing directory as a host writer would: FILE_WRITE_ATTRIBUTES only. Returns the Win32 error.
+function setMountPoint(directory: string, target: string): number {
+  const kernel = (createRequire(import.meta.url)("koffi") as typeof Ffi).load("kernel32.dll");
+  const open = kernel.func("intptr_t __stdcall CreateFileW(str16, uint32_t, uint32_t, void *, uint32_t, uint32_t, intptr_t)");
+  const control = kernel.func("int __stdcall DeviceIoControl(intptr_t, uint32_t, void *, uint32_t, void *, uint32_t, _Out_ uint32_t *, void *)");
+  const close = kernel.func("int __stdcall CloseHandle(intptr_t)");
+  const lastError = kernel.func("uint32_t __stdcall GetLastError()");
+  const handle = open(`\\\\?\\${directory}`, 0x100, 0x07, null, 3, 0x02200000, 0);
+  if (BigInt(handle) === -1n) return lastError();
+  try {
+    const substitute = Buffer.from(`\\??\\${target}\\\0`, "utf16le");
+    const data = Buffer.alloc(18 + substitute.length);
+    data.writeUInt32LE(0xa0000003, 0); // IO_REPARSE_TAG_MOUNT_POINT
+    data.writeUInt16LE(10 + substitute.length, 4);
+    data.writeUInt16LE(substitute.length - 2, 10);
+    data.writeUInt16LE(substitute.length, 12);
+    substitute.copy(data, 16);
+    return control(handle, 0x900a4, data, data.length, null, 0, [0], null) ? 0 : lastError();
+  } finally {
+    close(handle);
+  }
+}
+
 function decodeRequest(argv: readonly string[]): Record<string, any> {
   expect(argv[1]).toBe("--config-base64");
   return JSON.parse(Buffer.from(argv[2] ?? "", "base64").toString("utf8"));
@@ -299,20 +324,28 @@ describe("prepareMxcShellLaunch", () => {
     { scenario: "verified parent whose marker identity changes before held policy delivery", discover: true, expected: true, markerChanges: true },
     { scenario: "verified parent whose marker cannot be held", discover: true, expected: false, holdFails: true },
     { scenario: "parent marker replaced by another repository after the owner read", discover: true, expected: false, swapped: true },
+    { scenario: "parent marker without an objects directory", discover: true, expected: false, objects: "missing" },
+    { scenario: "parent marker whose objects directory is a junction", discover: true, expected: false, objects: "junction" },
+    { scenario: "parent gitfile", discover: true, expected: false, gitfile: true },
     { scenario: "no discovery", discover: false, expected: false },
     { scenario: "project repository", discover: true, expected: false, own: true },
     { scenario: "unproved owner", discover: true, expected: false, unproved: true },
     { scenario: "owner read fails", discover: true, expected: false, readFails: true },
     { scenario: "foreign metadata owner", discover: true, expected: false, foreign: true },
     { scenario: "non-PowerShell route", discover: false, expected: false, otherShell: true },
-  ])("scopes the prepared Git trust entry to $scenario", async ({ discover, expected, own, unproved, readFails, foreign, otherShell, existing, ownerChanges, deliveryChanges, markerChanges, holdFails, swapped }) => {
+  ])("scopes the prepared Git trust entry to $scenario", async ({ discover, expected, own, unproved, readFails, foreign, otherShell, existing, ownerChanges, deliveryChanges, markerChanges, holdFails, swapped, objects, gitfile }) => {
     relay();
     configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
     const parent = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-git-trust-")));
     const cwd = join(parent, "project");
     mkdirSync(cwd);
     const marker = join(parent, ".git");
-    mkdirSync(marker);
+    if (gitfile) writeFileSync(marker, "gitdir: elsewhere\n");
+    else mkdirSync(marker);
+    if (objects === "junction") {
+      mkdirSync(join(parent, "elsewhere"));
+      symlinkSync(join(parent, "elsewhere"), join(marker, "objects"), "junction");
+    } else if (!gitfile && objects !== "missing") mkdirSync(join(marker, "objects"));
     const localMarker = winPath.join(cwd, ".git");
     if (own) mkdirSync(localMarker);
     const readDacls = windowsPathFacts.readWindowsDacls;
@@ -364,9 +397,13 @@ describe("prepareMxcShellLaunch", () => {
         if (!ownerChanges) {
           expect(() => renameSync(marker, join(parent, "moved"))).toThrow();
           expect(() => renameSync(parent, `${parent}-moved`)).toThrow();
+          // The held objects directory keeps the marker non-empty, so it cannot become a mount point.
+          expect(() => renameSync(join(marker, "objects"), join(parent, "objects-moved"))).toThrow();
+          expect(() => rmdirSync(join(marker, "objects"))).toThrow();
+          expect(setMountPoint(marker, cwd)).toBe(145); // ERROR_DIR_NOT_EMPTY
         }
       }
-      if (discover && !own) expect(owner).toHaveBeenCalledExactlyOnceWith([marker], { parent: true });
+      if (discover && !own && !gitfile) expect(owner).toHaveBeenCalledExactlyOnceWith([marker], { parent: true });
       else expect(owner).not.toHaveBeenCalled();
       expect(request.filesystem.readwritePaths).toEqual([cwd]);
       if (ownerChanges) {
@@ -385,7 +422,13 @@ describe("prepareMxcShellLaunch", () => {
       }
       // The holds end with the invocation.
       await lifecycle.dispose();
-      renameSync(marker, join(parent, "released"));
+      if (expected) {
+        const released = join(parent, "released");
+        renameSync(marker, released);
+        rmSync(join(released, "objects"), { recursive: true });
+        // A held-object refusal ends with the holds: the emptied directory takes the same mount point.
+        expect(setMountPoint(released, cwd)).toBe(0);
+      }
     } finally {
       await lifecycle.dispose();
       rmSync(parent, { recursive: true, force: true });

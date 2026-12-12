@@ -109,6 +109,8 @@ function bindWindowsHandleOwner() {
 }
 
 export interface HeldWindowsOwnedDirectory {
+  /** The held object identity, when it is an ordinary directory. */
+  identity(): Pick<WindowsHandleMetadata, "volumeSerial" | "fileId"> | undefined;
   matches(identity: Pick<WindowsHandleMetadata, "volumeSerial" | "fileId">, owner: string): boolean;
   release(): void;
 }
@@ -126,6 +128,15 @@ export function holdWindowsOwnedDirectory(path: string): HeldWindowsOwnedDirecto
     if (handle === undefined) return undefined;
     let released = false;
     return {
+      identity() {
+        if (released) return undefined;
+        try {
+          const facts = handles.metadata(handle);
+          return facts !== undefined && (facts.attributes & (0x10 | 0x400)) === 0x10 ? facts : undefined;
+        } catch {
+          return undefined;
+        }
+      },
       matches(identity, owner) {
         if (released) return false;
         try {

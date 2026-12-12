@@ -3593,11 +3593,16 @@ For the contained PowerShell invocation, Ave appends one exact
 `safe.directory` entry through Git’s invocation environment only when the
 host verifies that the sealed parent worktree and its `.git` directory
 are both owned by the invoking token user. Ave holds both directories
-without delete sharing from the proof until the contained process exits,
-and rechecks their identity and owner on those handles at activation and
-before policy delivery; when it cannot hold them, it omits the entry. An
-owner change by a principal with WRITE_OWNER rights on those directories
-while they are held is not rebound.
+and the marker's ordinary `objects` directory without delete sharing from
+the proof until the contained process exits, and rechecks their identity
+and owner on those handles at activation and, on the held-policy route,
+before policy delivery; when it cannot hold all three, it omits the entry.
+Windows refuses mount-point and symbolic-link data on a non-empty
+directory, so the held `objects` directory keeps the marker, and the held
+marker keeps the worktree, from becoming a reparse point; that holds only
+while `objects` stays held. An owner change after the last recheck by a
+principal with WRITE_OWNER rights on those directories is not rebound; the
+contained process holds no such right.
 
 Before delivery, the launch rechecks the ranked marker and parent identities.
 The vacant row requires a supported servicing build. When the parent or

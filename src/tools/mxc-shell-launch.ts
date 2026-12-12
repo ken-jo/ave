@@ -7,7 +7,7 @@ import { resolvePathForPolicy } from "../permissions/sensitive-paths.js";
 import { captureShellWorkingDirectoryIdentity } from "../permissions/shell-working-directory-identity.js";
 import { win32 as winPath } from "node:path";
 import { withLocalityDecision } from "../shared/local-path-io.js";
-import { holdWindowsOwnedDirectory } from "../shared/verified-file-identity.js";
+import { holdWindowsOwnedDirectory, type HeldWindowsOwnedDirectory } from "../shared/verified-file-identity.js";
 import { windowsSystemRoot } from "../shared/windows-system-path.js";
 import { admitWindowsReparse, pinWindowsPaths, readWindowsDacls, windowsObjectKey, windowsPathKey, type WindowsDaclFacts, type WindowsPathFacts } from "../shared/windows-path-facts.js";
 
@@ -127,24 +127,35 @@ function bindGitDirectoryTrust(marker: MxcRankedPath | undefined, env: Record<st
   const worktree = facts.ancestors.at(-1)?.canonical;
   if (worktree == null || !user || dacl?.owner !== user || parent?.owner !== user) return undefined;
 
-  const heldTree = holdWindowsOwnedDirectory(worktree);
-  if (heldTree === undefined) return undefined;
-  let heldMarker: ReturnType<typeof holdWindowsOwnedDirectory>;
-  let adopted = false;
+  // The worktree, the marker and the marker's objects directory stay in place for the run. Windows sets mount-point and
+  // symbolic-link data only on an empty directory, so the held child keeps the marker from becoming a reparse point and
+  // the held marker does the same for the worktree.
+  const held: HeldWindowsOwnedDirectory[] = [];
+  const release = (): void => { for (const handle of held.splice(0).reverse()) handle.release(); };
+  const hold = (path: string): HeldWindowsOwnedDirectory | undefined => {
+    const handle = holdWindowsOwnedDirectory(path);
+    if (handle !== undefined) held.push(handle);
+    return handle;
+  };
+  let matches: () => boolean;
   try {
-    heldMarker = holdWindowsOwnedDirectory(marker.path);
-    const matches = (): boolean => heldTree.matches(parent.identity, user) && heldMarker?.matches(dacl.identity, user) === true;
-    // Both descriptors must still describe the objects on the retained handles.
-    if (!matches() || !appendGitDirectoryTrust(env, stripExtendedPathPrefix(worktree))) return undefined;
-    lifecycle.defer(() => heldTree.release());
-    lifecycle.defer(() => heldMarker?.release());
-    adopted = true;
-    return () => { if (!matches()) throw gitDiscoveryParentRefused(marker.path); };
-  } finally {
-    if (!adopted) {
-      try { heldMarker?.release(); } finally { heldTree.release(); }
+    const heldTree = hold(worktree);
+    const heldMarker = heldTree && hold(marker.path);
+    const heldObjects = heldMarker && hold(winPath.join(marker.path, "objects"));
+    const objects = heldObjects?.identity();
+    matches = () => heldTree?.matches(parent.identity, user) === true && heldMarker?.matches(dacl.identity, user) === true
+      && objects !== undefined && heldObjects?.matches(objects, user) === true;
+    // Every descriptor must still describe the object on its retained handle.
+    if (!matches() || !appendGitDirectoryTrust(env, stripExtendedPathPrefix(worktree))) {
+      release();
+      return undefined;
     }
+  } catch (error) {
+    release();
+    throw error;
   }
+  lifecycle.defer(release);
+  return () => { if (!matches()) throw gitDiscoveryParentRefused(marker.path); };
 }
 
 export type MxcShellPreparationStage = "sandbox-prep" | "egress-prep" | "inline-policy-ready" | "policy-pipe-ready";
