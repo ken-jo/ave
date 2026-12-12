@@ -5446,7 +5446,7 @@ export async function parsePowerShellAstBeforeCard(
   const budgetMs = contained
     ? preCardParseBudgetForTestMs ?? (isContainedVariableReadCandidate(command)
       ? TOOL_TIMEOUT_POLICY.windowsPowerShellVariableReadPreCardParseMs
-      : PRE_CARD_PARSE_BUDGET_MS)
+      : TOOL_TIMEOUT_POLICY.windowsPowerShellPreCardParseMs)
     : HOST_PRE_CARD_PARSE_BUDGET_MS;
   const parse = async (parseSignal: AbortSignal | undefined) => {
     const parseCwd = realpathSync.native(mkdtempSync(join(tmpdir(), "ave-ps-parse-")));
@@ -5495,8 +5495,6 @@ export async function parsePowerShellAstBeforeCard(
   }
 }
 
-/** Default container budget before the command takes the path it takes with no parse. */
-export const PRE_CARD_PARSE_BUDGET_MS = TOOL_TIMEOUT_POLICY.windowsPowerShellPreCardParseMs;
 /** The host route's parse before its card raises an unknown operand to ask-human, so it keeps the longer budget. */
 const HOST_PRE_CARD_PARSE_BUDGET_MS = 30_000;
 let preCardParseBudgetForTestMs: number | undefined;
