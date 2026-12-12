@@ -220,6 +220,7 @@ vi.mock("../../permissions/windows-confinement-evidence.js", () => {
   return { observeWindowsBackend: vi.fn(() => observation), reportWindowsBackendLoss: vi.fn() };
 });
 
+import * as gitDiscovery from "../../permissions/mxc-git-discovery.js";
 import { prepareMxcShellLaunch, rowsWithinLaunchScope, type PrepareMxcShellLaunchInput } from "../mxc-shell-launch.js";
 import { observeWindowsBackend, reportWindowsBackendLoss } from "../../permissions/windows-confinement-evidence.js";
 import { createContainedShellLifecycle } from "../contained-shell-lifecycle.js";
@@ -290,6 +291,61 @@ afterEach(() => {
 });
 
 describe("prepareMxcShellLaunch", () => {
+  it.runIf(process.platform === "win32").each([
+    { scenario: "verified parent", discover: true, expected: true },
+    { scenario: "verified parent with existing config", discover: true, expected: true, existing: true },
+    { scenario: "verified parent whose ownership changes before activation", discover: true, expected: true, ownerChanges: true },
+    { scenario: "no discovery", discover: false, expected: false },
+    { scenario: "project repository", discover: true, expected: false, own: true },
+    { scenario: "unproved owner", discover: true, expected: false, unproved: true },
+    { scenario: "foreign metadata owner", discover: true, expected: false, foreign: true },
+    { scenario: "non-PowerShell route", discover: false, expected: false, otherShell: true },
+  ])("scopes the prepared Git trust entry to $scenario", async ({ discover, expected, own, unproved, foreign, otherShell, existing, ownerChanges }) => {
+    relay();
+    configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
+    const parent = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-git-trust-")));
+    const cwd = join(parent, "project");
+    mkdirSync(cwd);
+    const marker = join(parent, ".git");
+    mkdirSync(marker);
+    const localMarker = winPath.join(cwd, ".git");
+    if (own) mkdirSync(localMarker);
+    const user = "S-1-5-21-1-2-3-1001";
+    const owner = vi.spyOn(gitDiscovery, "observeMxcGitOwner").mockReturnValue(unproved ? undefined : {
+      user, worktree: user, marker: foreign ? "S-1-5-21-1-2-3-1002" : user,
+    });
+    const env = existing ? { ...INPUT.env, git_config_count: "1", GIT_CONFIG_KEY_0: "color.ui", GIT_CONFIG_VALUE_0: "never" } : INPUT.env;
+    const lifecycle = createContainedShellLifecycle();
+    try {
+      const launch = await prepareMxcShellLaunch({
+        ...INPUT, cwd, env, commandLine: otherShell ? INPUT.commandLine : "powershell.exe -NoProfile -Command git status",
+        filesystem: { ...INPUT.filesystem, allowWrite: [cwd], denyWrite: [localMarker] },
+        ...(discover && { gitDiscovery: { project: cwd, vacantWriteDenies: [localMarker] } }),
+      }, lifecycle);
+      const request = decodeRequest(launch.argv);
+      const entries = (request.process.env as string[]).filter(value => /^GIT_CONFIG_/iu.test(value));
+      const index = existing ? 1 : 0;
+      expect(entries).toEqual(expect.arrayContaining(existing ? ["GIT_CONFIG_KEY_0=color.ui", "GIT_CONFIG_VALUE_0=never"] : []));
+      expect(entries).toHaveLength(expected ? 3 + index * 2 : 0);
+      if (expected) {
+        expect(entries.map(entry => entry.replace(/^git_config_count=/iu, "GIT_CONFIG_COUNT="))).toContain("GIT_CONFIG_COUNT=" + (index + 1));
+        expect(entries).toContain("GIT_CONFIG_KEY_" + index + "=safe.directory");
+        expect(entries).toContain("GIT_CONFIG_VALUE_" + index + "=" + parent);
+      }
+      if (discover && !own) expect(owner).toHaveBeenCalledWith(parent, marker);
+      else expect(owner).not.toHaveBeenCalled();
+      expect(request.filesystem.readwritePaths).toEqual([cwd]);
+      if (ownerChanges) {
+        owner.mockReturnValue(undefined);
+        expect(() => launch.activate()).toThrow();
+        expect(h.openRelay.mock.calls[0]?.[1].acceptsConnections()).toBe(false);
+      }
+    } finally {
+      await lifecycle.dispose();
+      rmSync(parent, { recursive: true, force: true });
+    }
+  });
+
   it.runIf(process.platform === "win32")("refuses the replacement already present at the first policy snapshot", async () => {
     relay();
     const admitted = captureShellWorkingDirectoryIdentity(WS);

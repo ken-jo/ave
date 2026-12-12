@@ -1,7 +1,8 @@
 // Prepare invocation-scoped container launch resources. The invocation's lifecycle closes the proxy only after the launcher and its job
 // have exited, so a surviving process can never reach a port reused by another invocation.
 import { sealTargetObservation } from "../permissions/target-seal.js";
-import { gitDiscoveryParentRefused } from "../permissions/mxc-git-discovery.js";
+import { gitDiscoveryParentRefused, observeMxcGitOwner } from "../permissions/mxc-git-discovery.js";
+import { stripExtendedPathPrefix } from "../permissions/sandbox-path-spelling.js";
 import { resolvePathForPolicy } from "../permissions/sensitive-paths.js";
 import { captureShellWorkingDirectoryIdentity } from "../permissions/shell-working-directory-identity.js";
 import { win32 as winPath } from "node:path";
@@ -95,6 +96,22 @@ export function shellPolicyModel(lists: MxcShellPolicyLists, literalAndPatternFl
       ...(lists.floorPierces ?? []).map((path) => policyGrantRow(path, "ro", "floor-pierce", literalLaunchGrants)),
     ],
   });
+}
+
+// Windows environment names are case-insensitive. Preserve every existing indexed pair and its spelling.
+function appendGitDirectoryTrust(env: Record<string, string>, worktree: string): void {
+  const names = new Map(Object.keys(env).map(name => [name.toUpperCase(), name]));
+  const countKey = names.get("GIT_CONFIG_COUNT") ?? "GIT_CONFIG_COUNT";
+  const value = env[countKey] ?? "0";
+  if (!/^\d+$/u.test(value)) return;
+  const count = Number(value);
+  if (!Number.isSafeInteger(count + 1)) return;
+  const key = "GIT_CONFIG_KEY_" + count;
+  const entry = "GIT_CONFIG_VALUE_" + count;
+  if (names.has(key) || names.has(entry)) return;
+  env[countKey] = String(count + 1);
+  env[key] = "safe.directory";
+  env[entry] = worktree;
 }
 
 export type MxcShellPreparationStage = "sandbox-prep" | "egress-prep" | "inline-policy-ready" | "policy-pipe-ready";
@@ -214,7 +231,7 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
       });
     }
   };
-  const { observation: { grants }, seal } = sealTargetObservation(() => {
+  const { observation: { grants, gitTrust }, seal } = sealTargetObservation(() => {
     assertGitPathsCurrent();
     assertRuntimeRoot();
     const insideBoundary = (path: string): boolean => aveHomeReadBoundaryCovering(path) !== undefined;
@@ -269,6 +286,25 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
       || rankedPaths.some(proof => !matchesRankedPath(proof, byPath.get(windowsPathKey(proof.path))))) {
       throw new Error("Container filesystem grant changed before spawn");
     }
+    // Only the nearest existing discovery marker can name the parent repository. A gitfile does not prove its target.
+    const parentMarker = gitPaths.filter(proof => proof.obligation.kind !== "missing")
+      .sort((left, right) => right.path.length - left.path.length)[0];
+    let gitTrust: { worktree: string; user: string } | undefined;
+    if (parentMarker?.obligation.directory === true) {
+      const marker = byPath.get(windowsPathKey(parentMarker.path));
+      const canonicalWorktree = marker?.ancestors.at(-1)?.canonical;
+      const canonicalMarker = marker?.canonical;
+      if (canonicalWorktree != null && canonicalMarker != null) {
+        const worktree = stripExtendedPathPrefix(canonicalWorktree);
+        const owner = observeMxcGitOwner(worktree, stripExtendedPathPrefix(canonicalMarker));
+        // Bind the owner read to the exact same marker and ancestor identities before recording it in the seal.
+        const [current] = pinWindowsPaths([parentMarker.path], { batch: true });
+        if (!matchesRankedPath(parentMarker, current)) throw gitDiscoveryParentRefused(parentMarker.path);
+        if (owner !== undefined && owner.user === owner.worktree && owner.user === owner.marker) {
+          gitTrust = { worktree, user: owner.user };
+        }
+      }
+    }
     const grantFacts = facts.map(row => [...row.ancestors, row].map(part => [part.exists,
       part.exists === true ? windowsObjectKey(part) : null, part.canonical, part.directory, part.reparseTag, part.reparseTarget]));
     assertWriteGrantsOutsideConfinementState(grants.readwrite, statePaths, undefined, home);
@@ -282,6 +318,7 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
       grants,
       grantIdentity: mxcRankedGrantIdentity(grants),
       grantFacts,
+      gitTrust,
     };
   }, JSON.stringify);
   // The seal is observed again only where the policy reaches the container: at activation and at each pipe write.
@@ -300,6 +337,7 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
   input.markParserTiming?.("dispatch-verified");
   const systemRoot = windowsSystemRoot();
   const env = containerShellEnvironment(input.env);
+  if (gitTrust !== undefined) appendGitDirectoryTrust(env, gitTrust.worktree);
   if (!Object.keys(env).some((key) => key.toUpperCase() === "SYSTEMROOT")) env["SYSTEMROOT"] = systemRoot;
   const request = buildMxcShellRequest({
     commandLine: input.commandLine,

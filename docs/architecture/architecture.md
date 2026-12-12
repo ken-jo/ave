@@ -3589,6 +3589,11 @@ permit, the exact marker gets a read-only row and a write fence. An existing
 ancestor repository's fence covers its metadata subtree, including under
 overlapping write grants. Existing read denies still apply inside the
 subtree. An ancestor gitfile grants access only to the file itself.
+For the contained PowerShell invocation, Ave appends one exact
+`safe.directory` entry through Git’s invocation environment only when the
+host verifies that the sealed parent worktree and its `.git` directory
+are both owned by the invoking token user. Ave rechecks that proof with
+the launch seal.
 
 Before delivery, the launch rechecks the ranked marker and parent identities.
 The vacant row requires a supported servicing build. When the parent or

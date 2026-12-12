@@ -15,6 +15,7 @@ import { __resetActiveSandboxCapabilityForTest, __resetSandboxRequestedAtBootFor
   getHostShellExecutionPlan, setActiveSandboxCapability, setShellSandboxRequestedAtBoot, setWindowsSandboxSubstrate } from "../../permissions/sandbox-capability.js";
 import * as policyHome from "../../shared/policy-home.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
+import * as gitDiscovery from "../../permissions/mxc-git-discovery.js";
 import { WATCHED_ROW_VIOLATION } from "../../permissions/windows-watched-rows.js";
 import { PowerShellTool } from "../shell-tools.js";
 
@@ -133,6 +134,55 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
     expect(nativeStatus.metadata?.returncode, nativeStatus.output).toBe(128);
     expect(nativeStatus.output).toMatch(/fatal: not a git repository/iu);
   }
+
+  it("trusts a user-owned parent with only the nested project granted", timeout, async (testContext) => {
+    await ready(testContext.skip);
+    const parent = mkdtempSync(join(base, "owned-parent-"));
+    const project = join(parent, "project");
+    mkdirSync(project);
+    git(parent, "init", "-q");
+    git(parent, "commit", "-q", "--allow-empty", "-m", "seed");
+    const marker = join(parent, ".git");
+    const before = snapshotMetadata(marker);
+    const status = await run(project, "git status");
+    expect(status.metadata?.returncode, status.output).toBe(0);
+    expect(status.output).not.toContain(HINT);
+    expect(snapshotMetadata(marker)).toEqual(before);
+    const blocked = await run(project, "Set-Content -LiteralPath control.txt -Value pass; git update-ref refs/heads/blocked HEAD");
+    expect(blocked.metadata?.returncode, blocked.output).toBe(1);
+    expect(readFileSync(join(project, "control.txt"), "utf8").trim()).toBe("pass");
+    expect(snapshotMetadata(marker)).toEqual(before);
+    expect(existsSync(join(project, ".git"))).toBe(false);
+  });
+
+  it("keeps the native refusal for a foreign-owned parent", timeout, async (testContext) => {
+    await ready(testContext.skip);
+    const parent = mkdtempSync(join(base, "foreign-parent-"));
+    const project = join(parent, "project");
+    mkdirSync(project);
+    git(parent, "init", "-q");
+    git(parent, "commit", "-q", "--allow-empty", "-m", "seed");
+    const marker = join(parent, ".git");
+    const before = snapshotMetadata(parent);
+    // Model a foreign directory owner at the host observation boundary without changing fixture ACLs.
+    const observe = gitDiscovery.observeMxcGitOwner;
+    const owner = vi.spyOn(gitDiscovery, "observeMxcGitOwner").mockImplementation((worktree, path) =>
+      worktree === parent && path === marker
+        ? { user: "S-1-5-21-1-2-3-1001", worktree: "S-1-5-21-1-2-3-1002", marker: "S-1-5-21-1-2-3-1001" }
+        : observe(worktree, path));
+    try {
+      const status = await run(project, "git status");
+      expect(status.metadata?.returncode, status.output).toBe(1);
+      expect(status.output).toContain("detected dubious ownership");
+      expect(owner).toHaveBeenCalledWith(parent, marker);
+      expect(snapshotMetadata(parent)).toEqual(before);
+      const config = await run(project, 'Write-Output "trust-entry=${env:GIT_CONFIG_COUNT}"');
+      expect(config.output).toMatch(/^trust-entry=\s*$/mu);
+      expect(snapshotMetadata(parent)).toEqual(before);
+    } finally {
+      owner.mockRestore();
+    }
+  });
 
   it("discovers a parent repository from a nested project", timeout, async (testContext) => {
     await ready(testContext.skip);

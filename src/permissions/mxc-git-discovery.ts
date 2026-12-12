@@ -1,4 +1,8 @@
+import { execFileSync } from "node:child_process";
 import { win32 } from "node:path";
+import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
+import { win32SystemBinary } from "../shared/windows-system-path.js";
+import { buildSafeChildEnv } from "../tools/safe-env.js";
 import { t } from "../i18n/index.js";
 import { queryWindowsServicingValue } from "../main/windows-path-kind-launcher.js";
 import { admitLocalRoute } from "../shared/local-path-io.js";
@@ -102,4 +106,33 @@ function measureMarkers(parents: readonly string[]): MxcGitMarker[] {
     }
     return { path, parent, parentIdentity: windowsObjectKey(anchor), vacant: !fact.exists };
   });
+}
+
+/** Read both owners with READ_CONTROL from the host, using the launch user's token. */
+export function observeMxcGitOwner(worktree: string, marker: string): { user: string; worktree: string; marker: string } | undefined {
+  try {
+    const executable = win32SystemBinary("WindowsPowerShell/v1.0/powershell.exe");
+    const output = execFileSync(executable, ["-NoProfile", "-NonInteractive", "-Command",
+      "$ErrorActionPreference = 'Stop'; " +
+      "$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User; " +
+      "$owner = [System.Security.AccessControl.AccessControlSections]::Owner; " +
+      "$worktree = [System.IO.Directory]::GetAccessControl($env:AVE_GIT_WORKTREE, $owner).GetOwner($sid.GetType()); " +
+      "$marker = [System.IO.Directory]::GetAccessControl($env:AVE_GIT_MARKER, $owner).GetOwner($sid.GetType()); " +
+      "$sid.Value; $worktree.Value; $marker.Value"], {
+      cwd: win32.dirname(executable),
+      env: buildSafeChildEnv({ AVE_GIT_WORKTREE: worktree, AVE_GIT_MARKER: marker }),
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: TOOL_TIMEOUT_POLICY.windowsAclRequestMs,
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    const [user, worktreeOwner, markerOwner, extra] = output.split(/\r?\n/u);
+    const isSid = (value: string | undefined): value is string => value !== undefined && /^S-1-(?:[0-9]+-)+[0-9]+$/u.test(value);
+    if (extra === undefined && isSid(user) && isSid(worktreeOwner) && isSid(markerOwner)) {
+      return { user, worktree: worktreeOwner, marker: markerOwner };
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
 }
