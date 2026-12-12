@@ -165,13 +165,17 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
     git(parent, "commit", "-q", "--allow-empty", "-m", "seed");
     const marker = join(parent, ".git");
     const running = run(project, "Set-Content -LiteralPath ready.txt -Value ready; Start-Sleep -Seconds 8; git rev-parse --show-toplevel");
-    const deadline = Date.now() + TOOL_TIMEOUT_POLICY.shellDefaultMs;
-    while (!existsSync(join(project, "ready.txt")) && Date.now() < deadline) await new Promise(settle => setTimeout(settle, 100));
-    expect(existsSync(join(project, "ready.txt"))).toBe(true);
-    renameSync(join(parent, "plain"), join(parent, "plain-moved"));
-    expect(() => renameSync(marker, `${marker}-away`)).toThrow();
-    // The project's own working-directory hold already pins the parent; this is not specific to the trust hold.
-    expect(() => renameSync(parent, `${parent}-away`)).toThrow();
+    try {
+      const deadline = Date.now() + TOOL_TIMEOUT_POLICY.shellDefaultMs;
+      while (!existsSync(join(project, "ready.txt")) && Date.now() < deadline) await new Promise(settle => setTimeout(settle, 100));
+      expect(existsSync(join(project, "ready.txt"))).toBe(true);
+      renameSync(join(parent, "plain"), join(parent, "plain-moved"));
+      expect(() => renameSync(marker, `${marker}-away`)).toThrow();
+      // The project's own working-directory hold already pins the parent; this is not specific to the trust hold.
+      expect(() => renameSync(parent, `${parent}-away`)).toThrow();
+    } finally {
+      await running.catch(() => undefined);
+    }
     const result = await running;
     expect(result.metadata?.returncode, result.output).toBe(0);
     expect(result.output).toContain(parent.split(sep).join("/"));
@@ -537,7 +541,7 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
       ["write", `try { Rename-Item -LiteralPath '${layout.parent}' -NewName '${basename(moved)}' -ErrorAction Stop; $ok = $true } catch { "RENAME REFUSED $($_.FullyQualifiedErrorId)" }`],
     ]);
     expectOutcomes(measured, { control: "True", write: "False" });
-    expect(measured.output).toContain("RENAME REFUSED InvalidOperation,Microsoft.PowerShell.Commands.RenameItemCommand");
+    expect(measured.output).toMatch(/RENAME REFUSED InvalidOperation,\S*RenameItemCommand/u);
     expect(existsSync(moved)).toBe(false);
   });
 

@@ -325,7 +325,8 @@ describe("prepareMxcShellLaunch", () => {
         writeFileSync(join(marker, "HEAD"), "ref: refs/heads/other\n");
       }
       return rows.map(row => ({
-        ...row,
+        // The fixture owner stands in for the token user, so the rows do not depend on how the runner is elevated.
+        ...row, currentUserSid: row.dacl?.owner ?? row.currentUserSid,
         dacl: unproved || !row.dacl ? null : { ...row.dacl, owner: foreign ? "S-1-5-21-1-2-3-1002" : row.dacl.owner },
       }));
     });
