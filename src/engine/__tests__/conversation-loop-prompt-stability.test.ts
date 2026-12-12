@@ -9,12 +9,40 @@ import { makePromptMemorySource } from "../../prompts/__tests__/test-helpers.js"
 import { makeBasicConversationLoopDeps } from "./support/conversation-loop-fixtures.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
 
+import { randomUUID } from "node:crypto";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PassThrough } from "node:stream";
+import { createChatGroupLifecycle } from "../../boot/chat-group-lifecycle.js";
+import {
+  createConversationLoop,
+  createRoutineConversationLoop,
+  createSideChatConversationLoop,
+} from "../../boot/conversation.js";
+import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { t } from "../../i18n/index.js";
+import { runExecTurn } from "../../main/exec-mode.js";
+import { MemoryManager } from "../../memory/memory-manager.js";
+import { ApprovalGate } from "../../permissions/approval-gate.js";
+import { RoutineEngine } from "../../routines/routine-engine.js";
+import { createDynamicTool } from "../../tools/base.js";
+import { patchLoopProvider } from "./support/subagent-loop-fixtures.js";
+
+const offlineFetch: typeof fetch = async () => Response.error();
+
 class RecordingProvider implements LLMProvider {
   readonly vendor = "claude" as const;
   readonly requests: StreamTurnParams[] = [];
 
+  constructor(private readonly firstTurn?: StreamEvent[]) {}
+
   async *streamTurn(input: StreamTurnParams): AsyncIterable<StreamEvent> {
     this.requests.push(input);
+    if (this.requests.length === 1 && this.firstTurn) {
+      yield* this.firstTurn;
+      return;
+    }
     yield { type: "text_delta", text: `answer ${this.requests.length}` };
     yield { type: "message_complete", stopReason: "end_turn" };
   }
@@ -36,6 +64,7 @@ function makeLoop(provider: LLMProvider): { loop: ConversationLoop; builder: Sys
   const loop = new ConversationLoop(makeBasicConversationLoopDeps({
     systemPromptBuilder: builder,
     disableSessionPersistence: true,
+    networkFetch: offlineFetch,
   }));
   (loop as { provider: LLMProvider | null }).provider = provider;
   return { loop, builder };
@@ -129,5 +158,121 @@ describe("system prompt stability across turns", () => {
     const stored = loop.history.getMessages().filter((m) => m.role === "user");
     expect(stored.map((m) => m.meta?.hostParts?.length)).toEqual([1, 1]);
     expect(stored[0]!.content).toBe("plan the release budget");
+  });
+});
+
+describe("secret exposure guidance at the provider boundary", () => {
+  function expectGuidance(requests: StreamTurnParams[]): void {
+    expect(requests.length).toBeGreaterThan(0);
+    const guidance = t("be_systemPromptBuilder.secretExposureGuidance");
+    expect(guidance).not.toBe("be_systemPromptBuilder.secretExposureGuidance");
+    for (const request of requests) expect(request.systemPrompt.split(guidance)).toHaveLength(2);
+  }
+
+  it.each(["main chat", "group chat", "pane chat", "routine", "headless exec"] as const)(
+    "sends the guidance once for %s",
+    async (route) => {
+      const root = await mkdtemp(join(tmpdir(), "ave-guidance-route-"));
+      const memoryManager = new MemoryManager({ aveDir: root });
+      const toolRegistry = new ToolRegistry();
+      const systemPromptBuilder = new SystemPromptBuilder({ memoryManager, toolRegistry });
+      const provider = new RecordingProvider();
+      const { hasProviderSpy, refreshProviderSpy } = patchLoopProvider(provider);
+      const headlessGate = new ApprovalGate(null, undefined, undefined, undefined, { onDenied: () => {} });
+      const deps = {
+        ...makeBasicConversationLoopDeps({ toolRegistry, memoryManager, systemPromptBuilder }),
+        networkFetch: offlineFetch,
+        pluginRuntime: {
+          listPluginCards: () => [],
+          clearSessionActivated: () => {},
+        },
+        getDefaultProject: () => ({ projectRoot: root, projectName: "Fixture" }),
+        authorizeProject: (projectRoot: string) => ({ projectRoot }),
+      } as unknown as Parameters<typeof createConversationLoop>[0];
+
+      let loop: ConversationLoop | undefined;
+      try {
+        if (route === "routine") {
+          const engine = new RoutineEngine({ createConversationLoop: ({ scope }) => createRoutineConversationLoop(deps, { scope }) });
+          await engine.runRoutine({ id: "fixture", trigger: "schedule", prePrompt: "Summarize the fixture" });
+        } else if (route === "headless exec") {
+          loop = createConversationLoop({ ...deps, approvalGate: headlessGate });
+          const output = new PassThrough();
+          const errors = new PassThrough();
+          let stderr = "";
+          errors.on("data", (chunk: Buffer) => { stderr += chunk.toString(); });
+          const code = await runExecTurn({
+            conversationLoop: loop,
+            permissionManager: deps.permissionManager,
+            approvalGate: headlessGate,
+            settingsService: deps.settingsService,
+            stdout: output,
+            stderr: errors,
+            readStdin: async () => "",
+            isAuthorizedProjectRoot: (path) => path === root,
+          }, { secret: null, turn: { cwd: root, prompt: "Summarize the fixture", approveMode: "default", output: "json" } });
+          expect(code, stderr).toBe(0);
+        } else {
+          if (route === "pane chat") {
+            loop = createSideChatConversationLoop({ ...deps, sideChatMemoryManager: memoryManager, paneWindowId: 1 });
+          } else if (route === "group chat") {
+            const groups = createChatGroupLifecycle(() => createConversationLoop(deps));
+            loop = groups.reserve(new AbortController().signal, "fixture-tile", "Fixture group").loop!;
+          } else {
+            loop = createConversationLoop(deps);
+          }
+          await loop.runTurn("Summarize the fixture", undefined, undefined, userKeyboardTurn());
+        }
+        expectGuidance(provider.requests);
+      } finally {
+        hasProviderSpy.mockRestore();
+        refreshProviderSpy.mockRestore();
+        headlessGate.disposeAll();
+        await loop?.cleanupSession();
+        memoryManager.sessions.closeSearchIndex();
+        await cleanupTmpDir(root);
+      }
+    },
+  );
+
+  it("keeps a synthetic read value out of the guidance and host notes", async () => {
+    const sentinel = `fixture-read-${randomUUID()}`;
+    const provider = new RecordingProvider([
+      { type: "tool_call", id: "inspect", name: "inspect_fixture", input: {} },
+      { type: "message_complete", stopReason: "tool_use" },
+    ]);
+    const toolRegistry = new ToolRegistry();
+    toolRegistry.register(createDynamicTool({
+      name: "inspect_fixture",
+      description: "Inspect a synthetic record.",
+      category: "read",
+      source: "builtin",
+      isReadOnly: () => true,
+      jsonSchema: { type: "object", properties: {} },
+      execute: async () => ({ output: sentinel, isError: false }),
+    }));
+    const builder = new SystemPromptBuilder({ memoryManager: makePromptMemorySource(), toolRegistry });
+    const loop = new ConversationLoop(makeBasicConversationLoopDeps({
+      systemPromptBuilder: builder,
+      toolRegistry,
+      disableSessionPersistence: true,
+      networkFetch: offlineFetch,
+    }));
+    (loop as { provider: LLMProvider | null }).provider = provider;
+    await loop.runTurn("Inspect the synthetic record", undefined, undefined, userKeyboardTurn());
+
+    expect(provider.requests).toHaveLength(2);
+    const messages = provider.requests[1]!.messages;
+    expect(messages.filter((message) => message.role === "tool_result")).toEqual([
+      expect.objectContaining({ toolUseId: "inspect", content: sentinel }),
+    ]);
+    for (const request of provider.requests) {
+      expect(request.systemPrompt).not.toContain(sentinel);
+      const notes = request.messages.map((message) =>
+        message.role === "tool_result" ? { ...message, content: undefined } : message,
+      );
+      expect(JSON.stringify(notes)).not.toContain(sentinel);
+    }
+    expectGuidance(provider.requests);
   });
 });

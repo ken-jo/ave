@@ -75,6 +75,7 @@ describe("SystemPromptBuilder — getSourceSizeBreakdown", () => {
   it("includes the expected representative source labels (tools + memory)", () => {
     const builder = makeBuilderWithMemory();
     const labels = builder.getSourceSizeBreakdown().sources.map((s) => s.label);
+    expect(labels).toContain("Secret Exposure Guidance");
     expect(labels).toContain("Tool Schemas");
     expect(labels).toContain("Memory & Knowledge");
   });
