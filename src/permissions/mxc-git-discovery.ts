@@ -1,12 +1,10 @@
-import { execFileSync } from "node:child_process";
 import { win32 } from "node:path";
 import { t } from "../i18n/index.js";
+import { queryWindowsServicingValue } from "../main/windows-path-kind-launcher.js";
 import { admitLocalRoute } from "../shared/local-path-io.js";
-import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { pinWindowsPaths, windowsObjectKey, windowsPathKey } from "../shared/windows-path-facts.js";
 import { isWindowsPathAtOrUnder } from "../shared/windows-path-containment.js";
 import { isPlainWindowsPathComponent } from "../shared/windows-path-spelling.js";
-import { win32SystemBinary } from "../shared/windows-system-path.js";
 
 export interface MxcGitDiscoveryScope {
   readonly project: string;
@@ -26,8 +24,6 @@ export function gitDiscoveryParentRefused(path: string): Error {
   return new Error(t("sandboxPolicy.windowsGitDiscoveryParentRefused", { path }));
 }
 
-const SERVICING_KEY = String.raw`HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion`;
-
 export function supportsVacantGitRows(version: string, build: string, ubr: number): boolean {
   return ((version === "25H2" && build === "26200") || (version === "26H2" && build === "26300"))
     && Number.isSafeInteger(ubr) && ubr >= 10075 && ubr <= 0xffff_ffff;
@@ -38,10 +34,8 @@ let servicingAllowsVacantRows: boolean | undefined;
 export function hostSupportsVacantGitRows(): boolean {
   if (servicingAllowsVacantRows !== undefined) return servicingAllowsVacantRows;
   try {
-    const query = (name: string, type: string): string => {
-      const output = execFileSync(win32SystemBinary("reg.exe"), ["query", SERVICING_KEY, "/v", name, "/reg:64"], {
-        encoding: "utf8", windowsHide: true, timeout: TOOL_TIMEOUT_POLICY.windowsPathKindQueryMs,
-      });
+    const query = (name: Parameters<typeof queryWindowsServicingValue>[0], type: string): string => {
+      const output = queryWindowsServicingValue(name);
       return output.split(/\r?\n/u).map(line => line.trim().split(/\s+/u))
         .find(fields => fields.length === 3 && fields[0] === name && fields[1] === type)?.[2] ?? "";
     };
