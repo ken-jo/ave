@@ -1,5 +1,5 @@
 import { rethrowLocalityFailure, withLocalityDecision } from "../../shared/local-path-io.js";
-import { isDestructiveShellArgv, noReusableRuleReason } from "../rules/shell-prefix-values.js";
+import { isDestructiveShellArgv, MAX_LITERAL_COMMAND_LENGTH, noReusableRuleReason } from "../rules/shell-prefix-values.js";
 // Disabled mode yields LOW while mandatory gates still apply. Model review composes conservatively with deterministic evidence and redacts provider input.
 import type { ToolCategory, ToolSource, ToolTrustOrigin } from "../../tools/types.js";
 import { isIP } from "node:net";
@@ -10,6 +10,7 @@ import { selectDeclaredPathValues } from "../../shared/dotted-field-value.js";
 import { extractShellCommands } from "../../shared/shell-command-fields.js";
 import { stripCommandPath, tokenizeShell, type ShellLeaf } from "../../shared/shell-tokenizer.js";
 import {
+  isReadOnlyCommand,
   isReadOnlyShellLeaf,
   longOptionAbbreviates,
   namesProgramToRun,
@@ -27,6 +28,7 @@ import {
   createSensitivePathMatcher,
   foldCanonicalPathSeparators,
   isSensitivePath,
+  protectedControlEntryFor,
   resolvePathForPolicy,
 } from "../sensitive-paths.js";
 import { isPathAllowed } from "../allowed-directories.js";
@@ -40,8 +42,9 @@ import type { RiskLevel } from "../../shared/permission-review-status.js";
 import { posix, resolve as resolvePath } from "node:path";
 import { SHELL_EXFIL_VERDICT_REASON } from "../rules/shell-exfiltration.js";
 import { inspectShellCommand } from "../rules/literal-shell-inspection.js";
-import { inspectPowerShellCommand } from "../rules/powershell-exfiltration.js";
-import { ShellFloorContext } from "../rules/shell-floor-policy.js";
+import { inspectPowerShellCommand, inspectPowerShellPermissionPaths, parsePowerShellCommand } from "../rules/powershell-exfiltration.js";
+import { ShellFloorContext, shellFloorInputExceeded } from "../rules/shell-floor-policy.js";
+import { prepareShellFloorInput } from "../rules/shell-literal-data.js";
 import { isBrowserToolName, isBrowserUrlToolName } from "../../shared/browser-tools.js";
 import { reviewUserOwnedSurface, type UserOwnedSurfaceReviewInput, type UserOwnedSurfaceReviewResult } from "./user-owned-surface-reviewer.js";
 import { exactCanonicalStringify } from "../../shared/exact-json.js";
@@ -1312,6 +1315,23 @@ function isInsideAllowed(path: string, allowed: readonly string[]): boolean {
   return isPathAllowed(path, { directories: allowed });
 }
 
+/**
+ * The decision's read-only-shell proof for one PowerShell command (analysis in budget, rule proof in length, every leaf
+ * read-only), plus a working directory and parsed operands that are all ordinary reads inside the allowed directories.
+ */
+function isProvenPowerShellRead(command: string, cwd: string | undefined, allowed: readonly string[]): boolean {
+  if (cwd === undefined || command.length > MAX_LITERAL_COMMAND_LENGTH) return false;
+  const floorInput = prepareShellFloorInput(command, "powershell");
+  if (floorInput === null || shellFloorInputExceeded(floorInput.parsed ?? floorInput.command)) return false;
+  if (parsePowerShellCommand(command).analysisLimited || !isReadOnlyCommand(command, undefined, "powershell")) return false;
+  const facts = inspectPowerShellPermissionPaths(command, cwd);
+  return !facts.unproven && facts.credentialStore === null && facts.unknownProtectedWrite === undefined && facts.evidenceLimitExceeded === undefined
+    && isInsideAllowed(caseFoldForMatch(canonicalizePathForMatch(cwd)), allowed)
+    && facts.paths.every((path) => path.effect === "read" && path.secret === null && path.admissionDenial === null
+      && path.protectedControl === undefined && !path.projectEscape && !isSensitivePath(path.canonical, "read") && protectedControlEntryFor(path.canonical) === undefined
+      && isInsideAllowed(caseFoldForMatch(foldCanonicalPathSeparators(path.canonical)), allowed));
+}
+
 const RULES: Array<(ctx: ToolInvocationContext) => RiskVerdict | null> = [
   // File-sourced uploads receive a HIGH ordinary-review assessment on every substrate. The pipeline applies modes and model choice; the sandbox egress policy remains the network boundary.
   (ctx) => {
@@ -1379,6 +1399,10 @@ const RULES: Array<(ctx: ToolInvocationContext) => RiskVerdict | null> = [
     const inspect = ctx.toolName === "powershell" ? inspectPowerShellCommand : inspectShellCommand;
     const unproven = commands.some((command) => inspect(command, shellInvocationCwd(ctx)).outcome === "unproven");
     if (!destructive && !unproven) return null;
+    if (ctx.toolName === "powershell" && commands.length > 0
+      && commands.every((command) => isProvenPowerShellRead(command, shellInvocationCwd(ctx), ctx.allowedDirectories))) {
+      return { level: "low", reason: "shell proven read-only" };
+    }
     const level = !destructive && commands.length > 0 && commands.every((command) => REVERSIBLE_SHELL_RE.test(command)) ? "low" : "medium";
     return { level, reason: destructive ? "shell destructive floor: irreversible command" : "shell requires runtime evaluation" };
   },
