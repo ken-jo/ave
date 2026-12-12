@@ -375,7 +375,7 @@ function writeUtf8FileAtomicSyncInternal(
           });
         }
       }));
-    } else if (precondition || onCommitted) {
+    } else if (onCommitted) {
       const admit = directorySyncRuntime.withRenameAdmission ?? ((write: () => void) => guardAtomicWritePhase(filePath, write));
       replaceStagedFile(tempPath, filePath, {
         ...directorySyncRuntime,
@@ -383,11 +383,11 @@ function writeUtf8FileAtomicSyncInternal(
           validate();
           rename();
           committed = true;
-          onCommitted?.();
+          onCommitted();
         }),
       });
     } else {
-      replaceStagedFile(tempPath, filePath, directorySyncRuntime);
+      replaceStagedFile(tempPath, filePath, directorySyncRuntime, validate);
     }
     committed = true;
     syncDirectorySync(parentDir, directorySyncRuntime);
