@@ -8,6 +8,11 @@ vi.mock("../../shared/windows-path-facts.js", async original => (await import(".
 vi.mock("../../shared/windows-configuration-handles.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationHandles(await original()));
 vi.mock("node:fs", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedDriveFs(await original()));
 
+import { cardGate } from "../../__tests__/support/forced-shell-card.js";
+import { PermissionManager } from "../../permissions/permission-manager.js";
+import { ToolExecutor } from "../executor.js";
+import { ToolRegistry } from "../registry.js";
+import * as powerShellAst from "../powershell-ast.js";
 import { EventEmitter } from "node:events";
 import * as backendEvidence from "../../permissions/windows-confinement-evidence.js";
 import { PassThrough } from "node:stream";
@@ -603,9 +608,8 @@ describe("builtin shell — Windows MXC containers", () => {
     expect(ctx.preCardPowerShellParse).toBeUndefined();
   });
 
-  function pauseParserDirectoryHold() {
+  function pauseParserDirectoryHold(resume = deferred<void>()) {
     const entered = deferred<void>();
-    const resume = deferred<void>();
     const cleaned = deferred<void>();
     const hold = vi.mocked(holdHostShellSpawnDirectory);
     const holdDirectory = hold.getMockImplementation();
@@ -650,6 +654,167 @@ describe("builtin shell — Windows MXC containers", () => {
       rmSync(cwd, { recursive: true, force: true });
     }
     expect(childProcessMock.spawn).not.toHaveBeenCalled();
+  });
+
+
+  it("keeps the three-second non-candidate budget and settles no later than an abort-and-wait parse", async () => {
+    bootMxcShells();
+    const cwd = realpathSync(mkdtempSync(join(tmpdir(), "ave-mxc-workspace-")));
+    const plan = context("non-candidate-budget").hostShellExecutionPlan;
+    if (plan === undefined) throw new Error("Expected the container plan");
+    const referenceHold = deferred<void>();
+    const paused = pauseParserDirectoryHold(referenceHold);
+    const referenceBudget = new AbortController();
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const start = Date.now();
+    const headSettled = vi.fn((ast: unknown) => ({ ast, elapsed: Date.now() - start }));
+    const mainSettled = vi.fn((ast: unknown) => ({ ast, elapsed: Date.now() - start }));
+    // The previous parse requested abort at 3 s and still awaited its preparation.
+    const referenceTimer = setTimeout(() => referenceBudget.abort(), 3_000);
+    const reference = referenceHold.promise.then(() => mainSettled(referenceBudget.signal.aborted ? undefined : PARSED));
+    const head = parsePowerShellAstBeforeCard("Get-Content $n", cwd, plan, "non-candidate-budget").then(headSettled);
+    try {
+      await paused.entered;
+      await vi.advanceTimersByTimeAsync(2_999);
+      expect(headSettled).not.toHaveBeenCalled();
+      expect(referenceBudget.signal.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(referenceBudget.signal.aborted).toBe(true);
+      expect(headSettled).toHaveBeenCalledExactlyOnceWith(undefined);
+      expect(mainSettled).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(400);
+      referenceHold.resolve();
+      await paused.release();
+      const [actual, previous] = await Promise.all([head, reference]);
+      expect(actual.elapsed).toBeLessThanOrEqual(previous.elapsed);
+      expect(actual.ast).toBe(previous.ast);
+      expect(actual.ast).toBeUndefined();
+    } finally {
+      clearTimeout(referenceTimer);
+      referenceHold.resolve();
+      await Promise.all([head, reference, paused.release()]);
+      vi.useRealTimers();
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("cancels stalled non-candidate preparation and cleans up on every discard", async () => {
+    bootMxcShells();
+    const cwd = realpathSync(mkdtempSync(join(tmpdir(), "ave-mxc-workspace-")));
+    const plan = context("stalled-preparation").hostShellExecutionPlan;
+    if (plan === undefined) throw new Error("Expected the container plan");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const hold = vi.mocked(holdHostShellSpawnDirectory);
+    try {
+      for (let run = 0; run < 20; run++) {
+        const entered = deferred<string>();
+        const release = deferred<void>();
+        const pending = new Set<Promise<never>>();
+        hold.mockImplementationOnce((_authorization, identity, signal) => {
+          if (identity === undefined) throw new Error("Expected the parser directory");
+          const cancel = () => release.resolve();
+          signal?.addEventListener("abort", cancel, { once: true });
+          const preparation = release.promise.then(() => {
+            throw signal?.reason ?? new Error("Test cleanup");
+          }).finally(() => {
+            pending.delete(preparation);
+            signal?.removeEventListener("abort", cancel);
+          });
+          pending.add(preparation);
+          entered.resolve(identity.realpath);
+          return preparation;
+        });
+        const parsing = parsePowerShellAstBeforeCard("Get-Content $n", cwd, plan, "stalled-preparation");
+        try {
+          const parseDirectory = await entered.promise;
+          expect(existsSync(parseDirectory)).toBe(true);
+          expect(pending.size).toBe(1);
+          await vi.advanceTimersByTimeAsync(3_000);
+          await expect(parsing).resolves.toBeUndefined();
+          expect(pending.size).toBe(0);
+          expect(existsSync(parseDirectory)).toBe(false);
+          expect(sandboxHomeMock.onCleanup).toHaveBeenCalledTimes(run + 1);
+          expect(childProcessMock.spawn).not.toHaveBeenCalled();
+          expect(vi.getTimerCount()).toBe(0);
+        } finally {
+          release.resolve();
+          await vi.advanceTimersByTimeAsync(0);
+          await parsing;
+        }
+      }
+    } finally {
+      vi.useRealTimers();
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("leaves the no-parse card and dispatch unchanged when a parser responds after discard", async () => {
+    bootMxcShells();
+    const cwd = realpathSync(mkdtempSync(join(tmpdir(), "ave-mxc-workspace-")));
+    const command = "Get-Content $n";
+    const tool = new PowerShellTool();
+    const execute = vi.spyOn(tool, "execute");
+    const registry = new ToolRegistry();
+    registry.register(tool);
+    const permissions = new PermissionManager(join(cwd, "permissions.json"));
+    permissions.setMode("strict");
+    const { gate, cards } = cardGate("deny-once");
+    const child = hangingChild();
+    const started = deferred<void>();
+    const results = vi.fn();
+    const decode = vi.spyOn(powerShellAst, "normalizePowerShellAstSummary");
+    const lateAst = JSON.stringify({ errors: [], redirections: [], unsupported: [], members: [],
+      commands: [{ name: "Get-Content", text: command, arguments: [
+        { kind: "literal", text: "Get-Content", value: "Get-Content" }, { kind: "dynamic", text: "$n" },
+      ] }],
+    });
+    Object.assign(child, { kill: vi.fn(() => true) });
+    childProcessMock.spawn.mockImplementation((_file: string, args: readonly string[]) => {
+      if (!args.includes(PARSER_REQUEST)) return fakeChild("", 0);
+      started.resolve();
+      return child;
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const batch = new ToolExecutor(registry, undefined, permissions, undefined, gate).executeAll(
+      [{ id: "late-parse", name: tool.name, input: { command } }],
+      { sessionId: "late-parse", executionCwd: cwd, permissionContext: { trustOrigin: "llm-tool-arg", approvalSurface: "interactive" } },
+    ).then(results);
+    const finishParser = () => {
+      if (child.exitCode !== null) return;
+      (child.stdout as PassThrough).end(lateAst);
+      (child.stderr as PassThrough).end();
+      child.exitCode = 0;
+      child.emit("exit", 0, null);
+      child.emit("close", 0, null);
+    };
+    try {
+      await started.promise;
+      expect(cards()).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(3_000);
+      await vi.waitFor(() => expect(results).toHaveBeenCalledOnce());
+      const originalCards = structuredClone(cards());
+      expect(originalCards).toHaveLength(1);
+      expect(execute).not.toHaveBeenCalled();
+      expect(mxcLaunchMock.prepare.mock.calls.map(([input]) => isParserLaunch(input as { commandLine: string }))).toEqual([true]);
+
+      finishParser();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mxcLaunchMock.release).toHaveBeenCalledOnce();
+      expect(cards()).toEqual(originalCards);
+      expect(results).toHaveBeenCalledOnce();
+      expect(execute).not.toHaveBeenCalled();
+      expect(decode).not.toHaveBeenCalled();
+      expect(mxcLaunchMock.prepare).toHaveBeenCalledOnce();
+    } finally {
+      finishParser();
+      decode.mockRestore();
+      gate.disposeAll();
+      await vi.advanceTimersByTimeAsync(3_000);
+      await batch;
+      vi.useRealTimers();
+      rmSync(cwd, { recursive: true, force: true });
+    }
   });
 
   it.each([

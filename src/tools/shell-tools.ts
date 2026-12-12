@@ -5442,6 +5442,7 @@ export async function parsePowerShellAstBeforeCard(
   const capability = detectMxcShellCapability();
   if (capability === undefined) return undefined;
   const contained = isWindowsContainerShell(plan);
+  // Non-candidates keep the three-second budget and may settle earlier than an abort-and-wait parse.
   const budgetMs = contained
     ? preCardParseBudgetForTestMs ?? (isContainedVariableReadCandidate(command)
       ? TOOL_TIMEOUT_POLICY.windowsPowerShellVariableReadPreCardParseMs
@@ -5839,7 +5840,9 @@ async function spawnPowerShellInMxc(
     lifecycle.defer(() => sandboxHome.cleanup());
     markParserTiming?.("home-ready");
     assertWorkingDirectory();
-    const cwdHold = await holdHostShellSpawnDirectory(spawnAuthorization, cwdIdentity);
+    const cwdHold = parserResponse !== undefined && signal !== undefined
+      ? await holdHostShellSpawnDirectory(spawnAuthorization, cwdIdentity, signal)
+      : await holdHostShellSpawnDirectory(spawnAuthorization, cwdIdentity);
     lifecycle.defer(() => cwdHold.dispose());
     signal?.throwIfAborted();
     const holdStdio = cwdHold.stdio;
