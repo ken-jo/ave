@@ -1,7 +1,7 @@
 /** Labels must preserve visible resource distinctions and stored order; write hostile characters as explicit escapes. */
 import { describe, expect, it } from "vitest";
 import {
-  displaySafeLabel, hasControlChars, hasHiddenCharacters, hasInvisibleOrReorderingChars, hasNonWhitespaceControlChars, revealHiddenCharacters, displayUrl, displayUrlSummary,
+  displaySafeLabel, hasControlChars, hasHiddenCharacters, hasInvisibleOrReorderingChars, hasNonWhitespaceControlChars, revealHiddenCharacters, displayHostPath, displayUrl, displayUrlSummary,
 } from "../display-safe-text.js";
 
 const cp = (value: number) => String.fromCodePoint(value);
@@ -141,6 +141,20 @@ describe("revealHiddenCharacters", () => {
     const value = "/Users/me/보고서 최종/notes v2.md";
     expect(revealHiddenCharacters(value, { lineBreaks: true })).toBe(value);
     expect(hasHiddenCharacters(value)).toBe(false);
+  });
+});
+
+describe("displayHostPath", () => {
+  it("spells a Windows drive path with a capital drive letter and backslashes", () => {
+    expect(displayHostPath("d:/a/b")).toBe("D:\\a\\b");
+    expect(displayHostPath("d:\\a/b")).toBe("D:\\a\\b");
+    expect(displayHostPath("C:/Users/alice")).toBe("C:\\Users\\alice");
+  });
+
+  it("leaves POSIX and UNC paths as they are", () => {
+    expect(displayHostPath("/Users/alice/x")).toBe("/Users/alice/x");
+    expect(displayHostPath("//server/share/x")).toBe("//server/share/x");
+    expect(displayHostPath("\\\\server\\share")).toBe("\\\\server\\share");
   });
 });
 

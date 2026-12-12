@@ -1255,7 +1255,7 @@ export function ToolApprovalContent({
                     <div className="mt-2 space-y-1" data-testid="tool-approval-host-execution">
                       <p className="text-body-sm font-semibold text-destructive">{tHook("shellExecution.hostWarning")}</p>
                       <p className="break-all font-mono text-micro" data-testid="tool-approval-execution-cwd">
-                        {tHook("shellExecution.cwd", { path: request.executionCwd ?? "" })}
+                        {tHook("shellExecution.cwd", { path: displayHostPath(request.executionCwd ?? "") })}
                       </p>
                       {explicitHostExecution ? <>
                         <p className="text-micro">{tHook("shellExecution.justification")}</p>
