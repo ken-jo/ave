@@ -123,6 +123,7 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
     await expectGitVersion(project);
     const status = await run(project, "git status");
     expect(status.isError, status.output).toBe(true);
+    expect(status.metadata?.returncode, status.output).toBe(1);
     expect(status.output).toMatch(/fatal: not a git repository/iu);
     expect(status.output).not.toMatch(/permission denied|error reading/iu);
     expect(status.output).not.toContain("Ave: this folder is not a git repository");
