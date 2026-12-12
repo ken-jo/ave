@@ -182,6 +182,10 @@ vi.mock("../../permissions/os-sandbox.js", () => ({
   getUserReadDenies: h.userDenies,
   getWindowsProxyPortRange: () => [60080, 60089],
 }));
+vi.mock("../../permissions/mxc-git-discovery.js", async importOriginal => ({
+  ...await importOriginal<typeof import("../../permissions/mxc-git-discovery.js")>(),
+  hostSupportsVacantGitRows: () => true,
+}));
 vi.mock("../../permissions/mxc-windows.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../permissions/mxc-windows.js")>();
   return { ...actual,
@@ -622,6 +626,68 @@ describe("prepareMxcShellLaunch", () => {
       expect(launch.watchedNotice).toBeUndefined();
       expect(existsSync(children[1])).toBe(true);
       expect(listWatchedQuarantine()).toEqual([]);
+    } finally {
+      await lifecycle.dispose();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  for (const change of ["missing", "replaced"] as const) {
+    it.runIf(process.platform === "win32")(`refuses activation with a ${change} Git marker parent`, async () => {
+      relay();
+      configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
+      const root = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-git-parent-")));
+      const cwd = join(root, "project");
+      mkdirSync(cwd);
+      const marker = join(cwd, ".git");
+      const lifecycle = createContainedShellLifecycle();
+      try {
+        const launch = await prepareMxcShellLaunch({ ...INPUT, cwd,
+          filesystem: { ...INPUT.filesystem, allowWrite: [cwd], denyWrite: [marker] },
+          gitDiscovery: { project: cwd, vacantWriteDenies: [marker] },
+        }, lifecycle);
+        if (change === "missing") rmdirSync(cwd);
+        else {
+          renameSync(cwd, join(root, "old-project"));
+          mkdirSync(cwd);
+        }
+        expect(() => launch.activate()).toThrow(t("sandboxPolicy.windowsGitDiscoveryParentRefused", { path: marker }));
+        expect(watchedProtectedRows()).not.toContain(marker);
+        expect(await lifecycle.dispose()).toEqual([]);
+        expect(launch.watchedNotice).toBeUndefined();
+      } finally {
+        await lifecycle.dispose();
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+  }
+
+  it.runIf(process.platform === "win32")("blocks host consumers when a watched Git marker appears", async () => {
+    relay();
+    configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-git-watch-")));
+    const cwd = join(root, "project");
+    const home = join(root, "home");
+    mkdirSync(cwd);
+    mkdirSync(home);
+    vi.stubEnv("AVE_HOME", home);
+    const marker = join(cwd, ".git");
+    const lifecycle = createContainedShellLifecycle();
+    try {
+      const launch = await prepareMxcShellLaunch({ ...INPUT, cwd,
+        filesystem: { ...INPUT.filesystem, allowWrite: [cwd], denyWrite: [marker] },
+        gitDiscovery: { project: cwd, vacantWriteDenies: [marker] },
+      }, lifecycle);
+      expect(watchedProtectedRows()).not.toContain(marker);
+      launch.activate();
+      expect(watchedProtectedRows()).toContain(marker);
+      lifecycle.jobStarted(Promise.resolve());
+      // Model a host-side change after activation without granting this name to a child process.
+      mkdirSync(marker);
+      expect(isWatchedWorkspaceConsumable(cwd)).toBe(false);
+      expect(await lifecycle.dispose()).toEqual([]);
+      expect(launch.watchedNotice).toContain(WATCHED_ROW_VIOLATION);
+      expect(existsSync(marker)).toBe(false);
     } finally {
       await lifecycle.dispose();
       rmSync(root, { recursive: true, force: true });

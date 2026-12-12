@@ -1,6 +1,7 @@
 // Prepare invocation-scoped container launch resources. The invocation's lifecycle closes the proxy only after the launcher and its job
 // have exited, so a surviving process can never reach a port reused by another invocation.
 import { sealTargetObservation } from "../permissions/target-seal.js";
+import { gitDiscoveryParentRefused } from "../permissions/mxc-git-discovery.js";
 import { resolvePathForPolicy } from "../permissions/sensitive-paths.js";
 import { captureShellWorkingDirectoryIdentity } from "../permissions/shell-working-directory-identity.js";
 import { win32 as winPath } from "node:path";
@@ -120,6 +121,7 @@ export interface PrepareMxcShellLaunchInput {
   readonly markParserTiming?: (stage: MxcParserPreparationStage) => void;
   /** The only roots this launch needs. Grants outside them and deny rows that cannot touch them are left out. */
   readonly rowScope?: readonly string[];
+  readonly gitDiscovery?: { readonly project: string; readonly vacantWriteDenies: readonly string[] };
 }
 
 /**
@@ -200,7 +202,20 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
     return insideOwnWindowsSandboxHome(issuedHome.home, issuedHome.home) ? held : undefined;
   };
   // A grant would carve the Ave home deny open, so inside that home only a re-allowed child is granted.
+  let initialGitPaths: readonly MxcRankedPath[] | undefined;
+  const assertGitPathsCurrent = (): void => {
+    if (initialGitPaths !== undefined && initialGitPaths.length > 0) {
+      const paths = initialGitPaths.map(proof => proof.path);
+      let current: readonly WindowsPathFacts[];
+      try { current = pinWindowsPaths(paths, { batch: true }); }
+      catch { throw gitDiscoveryParentRefused(paths.join(", ")); }
+      initialGitPaths.forEach((proof, index) => {
+        if (!matchesRankedPath(proof, current[index])) throw gitDiscoveryParentRefused(proof.path);
+      });
+    }
+  };
   const { observation: { grants }, seal } = sealTargetObservation(() => {
+    assertGitPathsCurrent();
     assertRuntimeRoot();
     const insideBoundary = (path: string): boolean => aveHomeReadBoundaryCovering(path) !== undefined;
     // The container runtime root is closed to reads and writes alike: a grant inside it would outrank its deny. Only this invocation's own HOME is granted there, and the deny is restated so it holds beneath a granted ancestor.
@@ -233,7 +248,11 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
     };
     let rankedPaths: readonly MxcRankedPath[] = [];
     const grants = rankMxcFilesystem(shellPolicyModel({ ...scopedFilesystem, allowWrite, allowRead, denyRead, protectedFloor, userDenyRead }),
-      paths => { rankedPaths = paths; });
+      paths => { rankedPaths = paths; }, scope === undefined && input.gitDiscovery !== undefined ? {
+        ...input.gitDiscovery, cwd: input.cwd, independentWriteDenies: independentWriteDenies ?? [],
+      } : undefined);
+    const gitPaths = rankedPaths.filter(proof => proof.obligation.origin.source === "git-discovery");
+    initialGitPaths ??= gitPaths;
     const allowed = [...grants.readwrite, ...grants.readonly];
     const cwdPaths = allowed.some(path => isWindowsPathAtOrUnder(input.cwd, path)) ? [input.cwd] : [];
     const paths = [...new Set([...cwdPaths, ...allowed, ...grants.denied]
@@ -244,6 +263,8 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
     const facts = pinWindowsPaths(paths, { batch: true });
     const byPath = new Map(paths.map((path, index) => [windowsPathKey(path), facts[index]]));
     const witnessed = new Set(rankedPaths.map(({ path }) => windowsPathKey(path)));
+    const changedGitPath = gitPaths.find(proof => !matchesRankedPath(proof, byPath.get(windowsPathKey(proof.path))));
+    if (changedGitPath !== undefined) throw gitDiscoveryParentRefused(changedGitPath.path);
     if ([...allowed, ...grants.denied].some(path => !witnessed.has(windowsPathKey(path)))
       || rankedPaths.some(proof => !matchesRankedPath(proof, byPath.get(windowsPathKey(proof.path))))) {
       throw new Error("Container filesystem grant changed before spawn");
@@ -333,7 +354,10 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
         assertSpawnDirectory?.();
       };
       if (claim === undefined) withLocalityDecision(assertStillValid);
-      else claim.start(assertStillValid);
+      else withLocalityDecision(() => {
+        assertGitPathsCurrent();
+        claim.start(assertStillValid);
+      });
       const observation = observeWindowsBackend("container", "shell");
       egress.activate();
       input.markParserTiming?.("seal-verified-at-activation");
