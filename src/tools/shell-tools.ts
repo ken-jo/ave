@@ -7,7 +7,7 @@ import { currentAgentObservationIdentity, requireObservedCommandRoute } from "./
 import { raceWithAbort } from "../shared/abortable-deadline.js";
 import { refreshRemoteControllerBoundToSession, isRemoteControllerBoundToSession } from "../shared/chat-origin.js";
 import { attachSandboxBlock, sandboxBlockForResult, issueFilesystemSandboxBlock } from "../shared/sandbox-block.js";
-import { captureToolApprovalWait } from "./executor-ceiling.js";
+import { captureToolApprovalWait, runWithCeiling } from "./executor-ceiling.js";
 import type {
   ToolOutputArtifactInfo,
   ToolOutputCapture,
@@ -5407,6 +5407,30 @@ export async function prepareContainedPowerShellVariableRead(parse: PreCardPower
   }
 }
 
+// This textual check selects the wait budget. Only the pinned AST can prove a read.
+function isContainedVariableReadCandidate(command: string): boolean {
+  const assignment = /[ \t;\r\n]*\$([a-z_]\w*)[ \t]*=[ \t]*'(?:[^'\r\n]|'')*'[ \t]*(?:;|\r?\n)/iuy;
+  const read = /[ \t;\r\n]*([a-z]+-[a-z]+)[ \t]+(?:-(?:literal)?path[ \t]+)?\$(?:([a-z_]\w*)|\{([a-z_]\w*)\})(?:[ \t]*(?:;|\r?\n)[ \t;\r\n]*|[ \t]*$)/iuy;
+  const bindings = new Set<string>();
+  let offset = 0;
+  for (let match = assignment.exec(command); match; match = assignment.exec(command)) {
+    const [, name = ""] = match;
+    bindings.add(name.toLowerCase());
+    offset = assignment.lastIndex;
+  }
+  if (bindings.size === 0 || offset === command.length) return false;
+  const unused = new Set(bindings);
+  read.lastIndex = offset;
+  for (let match = read.exec(command); match; match = read.exec(command)) {
+    const [, verb = "", plain, braced = ""] = match;
+    const name = (plain ?? braced).toLowerCase();
+    if (!POWERSHELL_PATH_READS.has(verb.toLowerCase()) || !bindings.has(name)) return false;
+    unused.delete(name);
+    offset = read.lastIndex;
+  }
+  return offset === command.length && unused.size === 0;
+}
+
 /**
  * Parses a host-plan PowerShell command in the contained parser before its card. The container gets a fresh empty
  * working directory and no write root, so nothing of the command's own directory is granted. Undefined
@@ -5418,28 +5442,46 @@ export async function parsePowerShellAstBeforeCard(
   if (process.platform !== "win32") return undefined;
   const capability = detectMxcShellCapability();
   if (capability === undefined) return undefined;
-  let parseCwd: string | undefined;
-  // A contained command's budget is wall-clock from here, container launch included; past it the command keeps the path it has
-  // with no parse. The host route's budget is only the parser's own timeout.
   const contained = isWindowsContainerShell(plan);
-  const budgetMs = contained ? preCardParseBudgetMs : HOST_PRE_CARD_PARSE_BUDGET_MS;
-  const budget = new AbortController();
-  const timer = contained ? setTimeout(() => budget.abort(), budgetMs) : undefined;
-  const bounded = !contained ? signal : signal === undefined ? budget.signal : AbortSignal.any([signal, budget.signal]);
-  try {
-    parseCwd = realpathSync.native(mkdtempSync(join(tmpdir(), "ave-ps-parse-")));
-    const identity = captureShellWorkingDirectoryIdentity(parseCwd);
-    if (identity == null) return undefined;
-    const markTiming = startMxcPowerShellTiming();
-    const response = createPowerShellParserResponse();
-    const result = await spawnPowerShellInMxc(powerShellAstParserFor(command), parseCwd, identity, [], budgetMs / 1000, plan, bounded,
-      undefined, undefined, undefined, response, [], undefined, sessionId, undefined, [], markTiming);
-    if (signal?.aborted === true) throw signal.reason;
-    if (result.isError || budget.signal.aborted) {
-      logger.debug({ reason: budget.signal.aborted ? "budget" : result.output }, "PowerShell pre-card parse unavailable");
-      return undefined;
+  const budgetMs = contained
+    ? preCardParseBudgetForTestMs ?? (isContainedVariableReadCandidate(command)
+      ? TOOL_TIMEOUT_POLICY.windowsPowerShellVariableReadPreCardParseMs
+      : PRE_CARD_PARSE_BUDGET_MS)
+    : HOST_PRE_CARD_PARSE_BUDGET_MS;
+  const parse = async (parseSignal: AbortSignal | undefined) => {
+    const parseCwd = realpathSync.native(mkdtempSync(join(tmpdir(), "ave-ps-parse-")));
+    try {
+      const identity = captureShellWorkingDirectoryIdentity(parseCwd);
+      if (identity == null) return undefined;
+      const response = createPowerShellParserResponse();
+      const result = await spawnPowerShellInMxc(powerShellAstParserFor(command), parseCwd, identity, [], budgetMs / 1000, plan, parseSignal,
+        undefined, undefined, undefined, response, [], undefined, sessionId, undefined, [], startMxcPowerShellTiming());
+      parseSignal?.throwIfAborted();
+      if (result.isError) {
+        logger.debug({ reason: result.output }, "PowerShell pre-card parse unavailable");
+        return undefined;
+      }
+      return normalizePowerShellAstSummary(JSON.parse(response.read()));
+    } finally {
+      rmSync(parseCwd, { recursive: true, force: true });
     }
-    const parsed = { command, cwd, plan, ast: normalizePowerShellAstSummary(JSON.parse(response.read())) };
+  };
+  try {
+    let ast: PowerShellAstSummary | undefined;
+    if (contained) {
+      // The wall-clock bound includes native directory admission and container launch.
+      const outcome = await runWithCeiling(parse, budgetMs, signal, "PowerShell pre-card parse");
+      if (!outcome.ok) {
+        if (outcome.reason !== "ceiling") throw outcome.error;
+        logger.debug({ reason: "budget" }, "PowerShell pre-card parse unavailable");
+        return undefined;
+      }
+      ast = outcome.value;
+    } else {
+      ast = await parse(signal);
+    }
+    if (ast === undefined) return undefined;
+    const parsed = { command, cwd, plan, ast };
     if (contained && detectMxcShellCapability() === capability) {
       pinnedContainerParses.set(parsed, { parse: parsed, capability, sessionId });
     }
@@ -5448,21 +5490,18 @@ export async function parsePowerShellAstBeforeCard(
     if (error instanceof UnattendedShellIsolationError || error instanceof ConversationShellRouteChangedError || signal?.aborted === true) throw error;
     logger.debug({ reason: (error as Error).message }, "PowerShell pre-card parse unavailable");
     return undefined;
-  } finally {
-    clearTimeout(timer);
-    if (parseCwd !== undefined) rmSync(parseCwd, { recursive: true, force: true });
   }
 }
 
-/** A container-route parse before its card gives up after this long, and the command takes the path it takes with no parse. */
+/** Default container budget before the command takes the path it takes with no parse. */
 export const PRE_CARD_PARSE_BUDGET_MS = TOOL_TIMEOUT_POLICY.windowsPowerShellPreCardParseMs;
 /** The host route's parse before its card raises an unknown operand to ask-human, so it keeps the longer budget. */
 const HOST_PRE_CARD_PARSE_BUDGET_MS = 30_000;
-let preCardParseBudgetMs: number = PRE_CARD_PARSE_BUDGET_MS;
+let preCardParseBudgetForTestMs: number | undefined;
 
 /** Launch-count tests measure a parse that runs to completion, whatever the machine load. */
-export function _setPreCardParseBudgetForTest(ms: number = PRE_CARD_PARSE_BUDGET_MS): void {
-  preCardParseBudgetMs = ms;
+export function _setPreCardParseBudgetForTest(ms?: number): void {
+  preCardParseBudgetForTestMs = ms;
 }
 
 /**
@@ -5803,6 +5842,7 @@ async function spawnPowerShellInMxc(
     assertWorkingDirectory();
     const cwdHold = await holdHostShellSpawnDirectory(spawnAuthorization, cwdIdentity);
     lifecycle.defer(() => cwdHold.dispose());
+    signal?.throwIfAborted();
     const holdStdio = cwdHold.stdio;
     if (holdStdio === undefined) throw new HostShellDirectoryHoldError();
     assertWorkingDirectory();

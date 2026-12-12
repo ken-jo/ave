@@ -7,6 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
 import { prepareOwnedMxcShellLaunch } from "../../__tests__/support/contained-shell-launch.js";
 import { cardGate } from "../../__tests__/support/forced-shell-card.js";
+import { deferred } from "../../__tests__/support/deferred.js";
 import { requireMxcCapability } from "../../__tests__/support/mxc-capability.js";
 import { registerMxcShellLaunchAdmissionFixture } from "../../__tests__/support/mxc-shell-launch-admission.js";
 import { quotePowerShell } from "../../__tests__/support/powershell-literal.js";
@@ -99,9 +100,9 @@ describe.runIf(process.platform === "win32")("native scoped read protection", ()
       const tool = new PowerShellTool();
       const execute = vi.spyOn(tool, "execute");
       registry.register(tool);
-      const executor = new ToolExecutor(registry, undefined, permissions, undefined, gate);
-      const run = async (command: string) => {
-        const previousCards = cards().length;
+      const run = async (command: string, approval = { gate, cards }) => {
+        const executor = new ToolExecutor(registry, undefined, permissions, undefined, approval.gate);
+        const previousCards = approval.cards().length;
         execute.mockClear();
         transport.mockClear();
         const batch = await executor.executeConversationBatch(
@@ -112,7 +113,7 @@ describe.runIf(process.platform === "win32")("native scoped read protection", ()
         if (batch.outcome !== "completed") throw new Error(`Unexpected batch outcome: ${batch.outcome}`);
         const payloads = transport.mock.calls.map(([request]) => request)
           .filter(request => request.process.cwd.toLowerCase() === project.toLowerCase());
-        return { result: batch.results[0], cards: cards().length - previousCards, payloads,
+        return { result: batch.results[0], cards: approval.cards().length - previousCards, payloads,
           executed: execute.mock.calls.length, sandboxed: (await execute.mock.results[0]?.value)?.metadata?.sandboxed };
       };
 
@@ -126,6 +127,7 @@ describe.runIf(process.platform === "win32")("native scoped read protection", ()
       const literal = await run("Get-Content notes.txt");
       const protectedLiteral = await run("$p = '.env'; Get-Content $p");
       const runtimePath = await run("$p = $env:AVE_TEST_PATH; Get-Content $p");
+      const alternateQuotes = await run("$p = 'notes’ + ’.txt'; Get-Content $p");
 
       expect.soft(literal.result?.content).toContain(marker);
       expect.soft(literal.cards).toBe(0);
@@ -138,6 +140,8 @@ describe.runIf(process.platform === "win32")("native scoped read protection", ()
         .toContain(protectedPath.toLowerCase());
       expect.soft(protectedLiteral).toMatchObject({ cards: 0, executed: 0, result: { is_error: true, content: expect.stringMatching(/sensitive path/i) } });
       expect.soft(runtimePath).toMatchObject({ cards: 0, executed: 0, result: { is_error: true, content: expect.stringContaining("Use a literal") } });
+      // The alternate quote delimiters make the assignment a concatenation in the pinned AST.
+      expect.soft(alternateQuotes).toMatchObject({ cards: 0, executed: 0, result: { is_error: true, content: expect.stringContaining("Use a literal") } });
       for (const read of [". Get-Content $p", "& Get-Content $p", "Get-Content $p 2>&1"]) {
         expect.soft(await run(`$p = 'notes.txt'; ${read}`), read).toMatchObject({
           cards: 0, executed: 0, result: { is_error: true, content: expect.stringContaining("Use a literal") },
@@ -158,6 +162,47 @@ describe.runIf(process.platform === "win32")("native scoped read protection", ()
       }
 
       permissions.setRules([]);
+      for (const [command, budgetMs] of [
+        ["Get-Content $p", 3_000],
+        ["$p = 'notes.txt'; Get-Content $p", 15_000],
+      ] as const) {
+        const approval = cardGate("deny-once");
+        const parserStarted = deferred<string>();
+        const releaseParser = deferred<void>();
+        const hung = vi.spyOn(shellPermit, "holdHostShellSpawnDirectory").mockImplementationOnce(async (_authorization, identity) => {
+          if (identity === undefined) throw new Error("Expected the parser directory");
+          parserStarted.resolve(identity.realpath);
+          await releaseParser.promise;
+          throw new Error("Release the test parser");
+        });
+        const outcomes = vi.fn();
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        const done = run(command, approval).then(outcomes);
+        const parseCwd = await parserStarted.promise;
+        try {
+          await vi.advanceTimersByTimeAsync(budgetMs - 1);
+          expect(approval.cards()).toHaveLength(0);
+          expect(outcomes).not.toHaveBeenCalled();
+          await vi.advanceTimersByTimeAsync(1);
+          await done;
+          expect(outcomes).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            cards: 1, executed: 0, result: expect.objectContaining({ is_error: true }),
+          }));
+          await vi.advanceTimersByTimeAsync(30_000);
+          expect(approval.cards()).toHaveLength(1);
+          expect(outcomes).toHaveBeenCalledTimes(1);
+          expect(execute).not.toHaveBeenCalled();
+          expect(transport).not.toHaveBeenCalled();
+        } finally {
+          vi.useRealTimers();
+          releaseParser.resolve();
+          await done;
+          await vi.waitFor(() => expect(existsSync(parseCwd)).toBe(false));
+          hung.mockRestore();
+          approval.gate.disposeAll();
+        }
+      }
+
       linkSync(protectedPath, join(project, "linked.txt"));
       rank.mockClear();
       const incomplete = await run("$p = 'notes.txt'; Get-Content $p");
