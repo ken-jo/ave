@@ -7,13 +7,14 @@ import { basename, join, dirname, parse as parsePath } from "node:path";
 import { fileURLToPath } from "node:url";
 import { AGENTS_DOC_NAME, aveHome } from "../shared/ave-home.js";
 import { getAveAppVersion } from "../shared/app-version.js";
-import { readAgentsMdSnapshot, writeAgentsMdSnapshot } from "../shared/agents-md-store.js";
+import { publishAgentsMdSnapshot, readAgentsMdSnapshot, writeAgentsMdSnapshot, type AgentsMdSnapshot } from "../shared/agents-md-store.js";
 import type { AgentsMdRefreshStatus } from "../shared/agents-md-contract.js";
 import { formatManagedAgentsBlock, inspectAgentsMarkers } from "../shared/managed-agents-markers.js";
 import { isMissingPathError } from "../lib/atomic-file.js";
 import { getConfiguredHostResources } from "./host-resources.js";
-import { AveHomeInputSizeLimitError, batchAveHomeInputWritesSync, writeAveHomeInputFileSync } from "../shared/ave-home-trust.js";
+import { approveAveHomeTrustItemsWithAgentsRefresh, AveHomeInputSizeLimitError, AveHomeTrustReviewError, batchAveHomeInputWritesSync, isPendingAgentsMdEdit, readAveHomeInputSync, writeAveHomeInputFileSync } from "../shared/ave-home-trust.js";
 import { bindAveHomeFilesSync } from "../shared/ave-home-authority.js";
+import { FileLockReleaseError } from "../lib/with-file-lock.js";
 
 export interface AveHomeDocUpgradeMarker {
   sourcePath: string;
@@ -38,7 +39,10 @@ export function getAgentsRefreshStatus(): AgentsMdRefreshStatus | null {
   return agentsRefreshStatus;
 }
 
-async function refreshAgentsMd(home: string): Promise<AgentsMdRefreshStatus | null> {
+function prepareAgentsMdRefresh(
+  target: string,
+  approvedHash?: string,
+): { snapshot: AgentsMdSnapshot; next: string } | AgentsMdRefreshStatus | null {
   const source = resolvePackagedResource(AGENTS_DOC_NAME);
   if (source === null) return "invalid-package";
   let packaged: Buffer;
@@ -52,9 +56,10 @@ async function refreshAgentsMd(home: string): Promise<AgentsMdRefreshStatus | nu
     || inspectAgentsMarkers(body).kind !== "unmarked") return "invalid-package";
 
   try {
-    const target = join(home, AGENTS_DOC_NAME);
-    const snapshot = readAgentsMdSnapshot(target);
-    if (snapshot === null) return "blocked";
+    const snapshot = readAgentsMdSnapshot(target, approvedHash);
+    if (snapshot === null) {
+      return isPendingAgentsMdEdit(readAveHomeInputSync(target, { requireRegularFile: true })) ? "pending-review" : "blocked";
+    }
     const { text } = snapshot;
     const block = inspectAgentsMarkers(text);
     if (block.kind === "invalid") return "invalid-markers";
@@ -67,11 +72,31 @@ async function refreshAgentsMd(home: string): Promise<AgentsMdRefreshStatus | nu
     const endNewline = block.kind === "managed" && block.endNewline === "" ? "" : newline;
     const replacement = formatManagedAgentsBlock(build, body, newline, endNewline);
     if (inspectAgentsMarkers(replacement).kind !== "managed") return "invalid-package";
-    const next = text.slice(0, start) + replacement + text.slice(end);
-    const result = await writeAgentsMdSnapshot(target, snapshot, next);
-    return result === "written" ? null : result;
+    return { snapshot, next: text.slice(0, start) + replacement + text.slice(end) };
   } catch (error) {
     return error instanceof AveHomeInputSizeLimitError ? "too-large" : "blocked";
+  }
+}
+
+export async function approveHomeTrustAndRefreshAgents(snapshotId: string, keys?: readonly string[]): Promise<number> {
+  try {
+    return await approveAveHomeTrustItemsWithAgentsRefresh(snapshotId, keys, (target, hash) => {
+      const prepared = prepareAgentsMdRefresh(target, hash);
+      if (prepared === null || typeof prepared === "string") {
+        agentsRefreshStatus = prepared;
+        return false;
+      }
+      const result = publishAgentsMdSnapshot(target, prepared.snapshot, prepared.next, hash);
+      if (result === "changed") throw new AveHomeTrustReviewError("stale", "The review changed. Reopen it and try again.");
+      agentsRefreshStatus = result === "written" ? null : result;
+      return result === "written" || result === "cleanup-warning" || result === "durability-warning";
+    });
+  } catch (error) {
+    if (error instanceof FileLockReleaseError && typeof error.result === "number") {
+      agentsRefreshStatus ??= "durability-warning";
+      return error.result;
+    }
+    throw error;
   }
 }
 
@@ -87,7 +112,12 @@ export async function seedAveHomeDocs(): Promise<SeededAveHomeDocs> {
     return result;
   }
 
-  agentsRefreshStatus = result.agentsRefreshStatus = await refreshAgentsMd(home);
+  const target = join(home, AGENTS_DOC_NAME);
+  const prepared = prepareAgentsMdRefresh(target);
+  const refresh = typeof prepared === "object" && prepared !== null
+    ? await writeAgentsMdSnapshot(target, prepared.snapshot, prepared.next)
+    : prepared;
+  agentsRefreshStatus = result.agentsRefreshStatus = refresh === "written" ? null : refresh;
   batchAveHomeInputWritesSync(() => {
     seedDir(home, "agents", result, { upgradePolicy: "seed-only" });
     seedDir(home, "skills", result, { upgradePolicy: "marker" });

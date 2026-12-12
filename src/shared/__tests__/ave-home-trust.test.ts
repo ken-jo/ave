@@ -1,5 +1,6 @@
 import * as appVersion from "../app-version.js";
-import { seedAveHomeDocs } from "../../main/seed-ave-home-docs.js";
+import * as authority from "../ave-home-authority.js";
+import { approveHomeTrustAndRefreshAgents, seedAveHomeDocs } from "../../main/seed-ave-home-docs.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { unknownToolEffects } from "../../__tests__/support/tool-effect-resolver.js";
 // Home content trust (slice 3): the manifest, the load gate, R4 write admission, R5 intents and the review actions.
@@ -22,7 +23,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { homedir, tmpdir } from "node:os";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { useTempPaths } from "../../__tests__/test-helpers.js";
 import { setFixtureOwner } from "../../__tests__/support/fixture-owner.js";
 import { writeUtf8FileAtomicSync } from "../../lib/atomic-file.js";
@@ -39,6 +40,7 @@ import {
   batchAveHomeInputWritesSync,
   aveHomeTreeDigest,
   classifyWindowsHomeEvidence,
+  claimAgentsMdPendingNotice,
   initialAveHomeTrustManifest,
   readAveHomeTreeDigestSync,
   removeNoFollow,
@@ -163,21 +165,88 @@ describe("home content trust manifest", () => {
     }
   });
 
-  it("keeps a changed user area pending and leaves its bytes in place", async () => {
+  it("refuses an external edit until approval and records the refreshed bytes", async () => {
     const dir = home();
     expect(boot(dir).pending).toBe(false);
     configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
     const path = join(dir, "AGENTS.md");
     const original = "<!-- AVE:BEGIN MANAGED build=1.0.0 -->\n# Rules\n<!-- AVE:END MANAGED -->\nOriginal\n";
     writeUtf8FileAtomicSync(path, original);
-    const edited = original.replace("Original", "External change");
+    const edited = original.replace("Original\n", "External change\r\n끝");
     writeFileSync(path, edited);
 
     expect(boot(dir).pending).toBe(true);
-    expect(getAveHomeTrustReview()?.rows).toEqual([expect.objectContaining({ key: "AGENTS.md", reason: "changed" })]);
-    expect(await seedAveHomeDocs()).toMatchObject({ agentsRefreshStatus: "blocked" });
+    const review = getAveHomeTrustReview();
+    assert(review);
+    expect(review.rows).toEqual([expect.objectContaining({ key: "AGENTS.md", reason: "changed" })]);
+    expect(await seedAveHomeDocs()).toMatchObject({ agentsRefreshStatus: "pending-review" });
     expect(readFileSync(path, "utf8")).toBe(edited);
     expect(readAveHomeInputSync(path).status).toBe("untrusted");
+
+    expect(await approveHomeTrustAndRefreshAgents(review.snapshotId, ["AGENTS.md"])).toBe(1);
+    const refreshed = readFileSync(path);
+    expect(refreshed.equals(Buffer.from(edited))).toBe(false);
+    expect(refreshed.subarray(refreshed.indexOf("External change"))).toEqual(Buffer.from("External change\r\n끝"));
+    expect(manifest(dir).entries[manifestKey("AGENTS.md")]).toEqual({ current: sha256Hex(refreshed) });
+    expect(readAveHomeInputSync(path)).toEqual({ status: "trusted", bytes: refreshed });
+    expect(getAveHomeTrustReview()?.rows).toEqual([]);
+    expect(boot(dir).pending).toBe(false);
+  });
+
+  it("issues one refresh notice across restarts while an external edit remains pending", async () => {
+    const dir = home();
+    const path = put(dir, "AGENTS.md", "External instructions");
+    configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
+
+    expect(boot(dir).pending).toBe(true);
+    expect(await seedAveHomeDocs()).toMatchObject({ agentsRefreshStatus: "pending-review" });
+    expect(claimAgentsMdPendingNotice()).toBe(true);
+    expect(claimAgentsMdPendingNotice()).toBe(false);
+    expect(boot(dir).pending).toBe(true);
+    expect(await seedAveHomeDocs()).toMatchObject({ agentsRefreshStatus: "pending-review" });
+    expect(claimAgentsMdPendingNotice()).toBe(false);
+    expect(readFileSync(path, "utf8")).toBe("External instructions");
+  });
+
+  it("leaves the reviewed instructions untouched when the user declines approval", async () => {
+    const dir = home();
+    configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
+    const path = put(dir, "AGENTS.md", "Instructions to leave pending");
+    expect(boot(dir).pending).toBe(true);
+    await seedAveHomeDocs();
+    expect(claimAgentsMdPendingNotice()).toBe(true);
+    expect(getAveHomeTrustReview()?.rows).toEqual([expect.objectContaining({ key: "AGENTS.md" })]);
+
+    // Leaving the review without approval does not submit a home trust action.
+    expect(boot(dir).pending).toBe(true);
+    await seedAveHomeDocs();
+
+    expect(claimAgentsMdPendingNotice()).toBe(false);
+    expect(readFileSync(path, "utf8")).toBe("Instructions to leave pending");
+    expect(manifest(dir).entries[manifestKey("AGENTS.md")]).toBeUndefined();
+  });
+
+  it("keeps a competing save pending when it lands after the approved refresh was staged", async () => {
+    const dir = home();
+    configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
+    const path = put(dir, "AGENTS.md", "Reviewed external instructions");
+    expect(boot(dir).pending).toBe(true);
+    const review = getAveHomeTrustReview();
+    assert(review);
+    const replace = authority.replaceAveHomeAuthorityFileIf;
+    const competing = "Unreviewed replacement";
+    const stage = vi.spyOn(authority, "replaceAveHomeAuthorityFileIf").mockImplementationOnce((target, content, check, mode) =>
+      replace(target, content, check, mode, () => writeFileSync(path, competing)));
+    try {
+      await expect(approveHomeTrustAndRefreshAgents(review.snapshotId, ["AGENTS.md"]))
+        .rejects.toMatchObject({ code: "stale" });
+    } finally {
+      stage.mockRestore();
+    }
+    expect(readFileSync(path, "utf8")).toBe(competing);
+    expect(manifest(dir).entries[manifestKey("AGENTS.md")]).toBeUndefined();
+    expect(readAveHomeInputSync(path).status).toBe("untrusted");
+    expect(boot(dir).pending).toBe(true);
   });
 
   it("starts a new home fresh and trusts what Ave writes", () => {

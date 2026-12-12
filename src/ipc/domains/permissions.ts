@@ -28,7 +28,8 @@ const UPSTREAM_PROXY_DIAGNOSTIC_URL = "https://example.com/";
 import { errorMessage } from "../../shared/error-message.js";
 import { exactCanonicalStringify } from "../../shared/exact-json.js";
 import { AveHomeConfigurationRefusedWriteError, aveHome, getAveHomePrivacyDiagnostic, isAveHomeConfigurationRefused } from "../../shared/ave-home.js";
-import { approveAveHomeTrustItems, AveHomeTrustReviewError, getAveHomeTrustReview, isAveHomeTrustPendingAtBoot, removeAveHomeTrustItem, repairAveHomeTrustItemAccess, setAveHomeTrustReviewChangeListener, type AveHomeTrustReviewView } from "../../shared/ave-home-trust.js";
+import { AveHomeTrustReviewError, getAveHomeTrustReview, isAveHomeTrustPendingAtBoot, removeAveHomeTrustItem, repairAveHomeTrustItemAccess, setAveHomeTrustReviewChangeListener, type AveHomeTrustReviewView } from "../../shared/ave-home-trust.js";
+import { approveHomeTrustAndRefreshAgents } from "../../main/seed-ave-home-docs.js";
 import { AveHomeConfigurationNotOwnerError } from "../../shared/ave-home-configuration-access.js";
 import { envForcedValueForSettingsPath, resolveEnvBackedBoolean } from "../../shared/env-backed-settings.js";
 import {
@@ -134,13 +135,13 @@ function requireUserKeyboardIntent(payload: unknown): { ok: true } | { ok: false
 }
 
 /** Run one review action; its known refusals reach the card as their own message, and every success is audited. */
-function homeTrustAction<T extends { ok: true; detail: Record<string, unknown> }>(
+async function homeTrustAction<T extends { ok: true; detail: Record<string, unknown> }>(
   action: string,
-  run: () => T,
-): Omit<T, "detail"> | { ok: false; error: string; message: string } {
+  run: () => T | Promise<T>,
+): Promise<Omit<T, "detail"> | { ok: false; error: string; message: string }> {
   let result: T;
   try {
-    result = run();
+    result = await run();
   } catch (error) {
     if (error instanceof AveHomeTrustReviewError) return { ok: false, error: error.code, message: error.message };
     if (error instanceof AveHomeConfigurationNotOwnerError) return { ok: false, error: "not-owner", message: error.message };
@@ -649,8 +650,8 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
       || (keys !== undefined && (!Array.isArray(keys) || keys.length === 0 || !keys.every((key) => typeof key === "string")))) {
       return { ok: false, error: "invalid-payload", message: "snapshotId and an optional non-empty keys list are required" };
     }
-    return homeTrustAction("home_content_approved", () => {
-      const approved = approveAveHomeTrustItems(body.snapshotId as string, keys as string[] | undefined);
+    return homeTrustAction("home_content_approved", async () => {
+      const approved = await approveHomeTrustAndRefreshAgents(body.snapshotId as string, keys as string[] | undefined);
       return { ok: true as const, approved, detail: { keys: keys ?? "all", approved } };
     });
   });

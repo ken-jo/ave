@@ -33,7 +33,9 @@ export async function setupNotifications(ctx: BootContext): Promise<void> {
     isOsNotificationsEnabled: () => ctx.settingsService.get("alerts").osNotificationsEnabled,
   });
   const agentsRefreshStatus = getAgentsRefreshStatus();
-  if (agentsRefreshStatus !== null) log.warn(t(AGENTS_MD_REFRESH_MESSAGES[agentsRefreshStatus]));
+  if (agentsRefreshStatus !== null && agentsRefreshStatus !== "pending-review") {
+    log.warn(t(AGENTS_MD_REFRESH_MESSAGES[agentsRefreshStatus]));
+  }
   if (aveHomeDocUpgradeMarkers.length > 0) {
     const markerSummary =
       aveHomeDocUpgradeMarkers.length === 1

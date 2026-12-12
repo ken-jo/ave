@@ -8015,6 +8015,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "rolesTab.agentsRefreshReadOnly": "AGENTS.md가 읽기 전용이어서 Ave가 갱신하지 않았습니다.",
   "rolesTab.agentsRefreshTooLarge": "현재 또는 갱신 후의 AGENTS.md가 16 MiB를 초과하여 Ave가 갱신을 건너뛰었습니다.",
   "rolesTab.agentsRefreshBlocked": "Ave가 AGENTS.md를 안전하게 갱신하지 못했습니다. 파일과 홈 신뢰 상태를 확인하세요.",
+  "rolesTab.agentsRefreshPendingReview": "Ave 외부에서 AGENTS.md가 변경되어 Ave 관리 블록을 갱신하지 않았습니다. 설정 → 권한에서 홈 변경 사항을 검토하세요.",
   "rolesTab.agentsCleanupWarning": "Ave가 AGENTS.md를 저장했지만 임시 파일을 제거하지 못했습니다.",
   "rolesTab.agentsWriteWarning": "Ave가 AGENTS.md를 저장했지만 파일 작업이 정상적으로 끝났는지 확인하지 못했습니다.",
   "rolesTab.reloadAgentsButton": "파일 다시 읽기",

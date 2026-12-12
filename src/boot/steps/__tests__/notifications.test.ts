@@ -28,6 +28,7 @@ const h = vi.hoisted(() => ({
 vi.mock("../../../main/notification-service.js", () => ({
   NotificationService: class {
     constructor(options: unknown) { h.notificationOptions(options); }
+    deliver = h.fire;
     fire = h.fire;
   },
 }));
@@ -51,6 +52,7 @@ vi.mock("../../../lib/logger.js", () => ({
 }));
 
 import { setupNotifications } from "../notifications.js";
+import { notifyHomeTrustPending } from "../home-privacy-notice.js";
 import { createDesktopHostFixture } from "../../../__tests__/support/host-runtime.js";
 
 function makeContext(host = createBootHostFixture()): BootContext {
@@ -138,6 +140,40 @@ it.each(["skills", "prompts"])("notifies once when an offer is pending in %s", a
     title: t("be_boot.upgradeNotificationTitle"),
     body: t("be_boot.upgradeNotificationBody", { markerSummary: `~/.ave/${directory}/report.md.new` }),
   });
+});
+
+it.each([
+  ["en", "AGENTS.md changed outside Ave, so Ave did not update its block. Review the home change in Settings → Permissions."],
+  ["ko", "Ave 외부에서 AGENTS.md가 변경되어 Ave 관리 블록을 갱신하지 않았습니다. 설정 → 권한에서 홈 변경 사항을 검토하세요."],
+] as const)("shows the %s home review notice once across boot attempts", async (language, body) => {
+  const home = homeFixture();
+  vi.stubEnv("AVE_HOME", home);
+  const locale = getLocale();
+  setLocale(language);
+  try {
+    setFixtureOwner(dirname(home));
+    const privacy = ensureAveHomePrivate(home);
+    if (privacy.enforcement === "none") throw new Error(`Fixture home privacy failed: ${privacy.category}: ${privacy.reason}`);
+    migrateAveHomeConfiguration(home, privacy);
+    const path = join(home, "AGENTS.md");
+    writeFileSync(path, "External instructions\r\n");
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      _resetAveHomeTrustForTest();
+      const verdict = evaluateAveHomeTrustAtBoot(home);
+      expect(verdict.pending).toBe(true);
+      await seedAveHomeDocs();
+      const ctx = makeContext(createBootHostFixture({ desktop: createDesktopHostFixture() }));
+      await setupNotifications(ctx);
+      notifyHomeTrustPending(verdict, ctx);
+    }
+    expect(h.fire).toHaveBeenCalledExactlyOnceWith({ kind: "system", title: "AGENTS.md", body, bypassFocusGate: true });
+    expect(readFileSync(path, "utf8")).toBe("External instructions\r\n");
+  } finally {
+    _resetAveHomeTrustForTest();
+    _resetAveHomePrivacyForTest();
+    setLocale(locale);
+    vi.unstubAllEnvs();
+  }
 });
 
 it("reports the seeder refusal at boot and loads trusted malformed instructions unchanged", async () => {

@@ -12,11 +12,11 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { isMissingPathError, setAtomicWriteGuard, type AtomicWriteTicket } from "../lib/atomic-file.js";
-import { assertAveHomeRootWritable, AveHomeConfigurationRefusedWriteError, aveHomeRefusalReason, isAveHomeConfigurationRefused, isInRefusedAveHome, removeWindowsItemNoFollow, repairWindowsHomeInheritance, repairWindowsItemAccess, scanWindowsHomeInheritance, type AveHomeRefusalReason, type StaleHomeInheritance, type StaleHomeScan, type WindowsHomeInheritanceRepair } from "./ave-home.js";
+import { AGENTS_DOC_NAME, assertAveHomeRootWritable, AveHomeConfigurationRefusedWriteError, aveHomeRefusalReason, isAveHomeConfigurationRefused, isInRefusedAveHome, removeWindowsItemNoFollow, repairWindowsHomeInheritance, repairWindowsItemAccess, scanWindowsHomeInheritance, type AveHomeRefusalReason, type StaleHomeInheritance, type StaleHomeScan, type WindowsHomeInheritanceRepair } from "./ave-home.js";
 import { AveHomeConfigurationNotOwnerError, isAveHomeConfigurationOwner, readAveHomeTrustManifestBytes, writeAveHomeTrustManifestSync } from "./ave-home-configuration-access.js";
 import { readWindowsDacls, windowsOwnerRules, type WindowsDaclFacts } from "./windows-path-facts.js";
 import { isWindowsWorkspaceForeignWriter, WINDOWS_WORKSPACE_TRUSTED_WRITERS } from "./windows-home-boundary.js";
-import { bindAveHomeAuthority } from "./ave-home-authority.js";
+import { bindAveHomeAuthority, withAveHomeAuthorityLock } from "./ave-home-authority.js";
 
 export type AveHomeTrustState = "fresh" | "bootstrapped:false" | "bootstrapped:true";
 
@@ -35,6 +35,7 @@ interface TrustManifest {
    * (D3①), or the manifest was missing or unreadable and recreated. "Approve all" is never offered; each item is reviewed.
    */
   oneByOne?: true;
+  agentsMdPendingNotice?: true;
   entries: Record<string, ManifestEntry>;
 }
 
@@ -80,6 +81,8 @@ let active: ActiveTrust | undefined;
 let inputWriteBatchDepth = 0;
 const completedInputWrites = new Set<ActiveTrust>();
 let reviewSnapshot: { id: string; rows: readonly AveHomeTrustRow[] } | undefined;
+// Only the synchronous publication of a selected AGENTS.md snapshot can use this approval.
+let approvedAgentsMdWrite: { trust: ActiveTrust; path: string; hash: string } | undefined;
 
 /** The largest covered input that is read. A larger file is refused, so a writer must not grow its own file past this. */
 export const AVE_HOME_INPUT_MAX_BYTES = 16 * 1024 * 1024;
@@ -108,7 +111,7 @@ const COVERED_FILES: readonly string[] = Object.freeze([
   "work-board/templates.json",
   "work-board/workflow-runs.json",
   "marketplaces/sources.json",
-  "AGENTS.md",
+  AGENTS_DOC_NAME,
   "user-preferences.md",
   "memories/MEMORY.md",
   // Marketplace install records: their digests vouch for installed packages, like a plugin install receipt.
@@ -374,6 +377,10 @@ export async function readAveHomeInput(path: string): Promise<AveHomeInput> {
   return readAveHomeInputSync(path);
 }
 
+export function isPendingAgentsMdEdit(input: AveHomeInput): input is Extract<AveHomeInput, { status: "untrusted" }> {
+  return input.status === "untrusted" && (input.reason === "new" || input.reason === "changed");
+}
+
 function readRefusedInput(path: string): AveHomeInput {
   try {
     const entry = lstatSync(path);
@@ -447,7 +454,13 @@ function admitWrite(path: string, action: string): { trust: ActiveTrust; key: st
   if (gate.trust.unavailable !== undefined) throw new AveHomeConfigurationRefusedWriteError(path, action, gate.trust.unavailable);
   const current = gate.kind === "entry" ? readAveHomeEntrySync(path) : readAveHomeInputSync(path);
   // Rewriting a pending item from its absent view would erase content the user has not reviewed: review first.
-  if (current.status === "untrusted") throw new AveHomeConfigurationRefusedWriteError(path, action, "pending");
+  if (current.status === "untrusted") {
+    const approval = approvedAgentsMdWrite;
+    if ("kind" in current || approval?.trust !== gate.trust || approval.path !== path
+      || !isPendingAgentsMdEdit(current) || sha256Hex(current.bytes) !== approval.hash) {
+      throw new AveHomeConfigurationRefusedWriteError(path, action, "pending");
+    }
+  }
   return { trust: gate.trust, key: gate.key, kind: gate.kind };
 }
 
@@ -512,6 +525,7 @@ function stage(trust: ActiveTrust, key: string, kind: "file" | "entry", hash: st
       const landed = landedHash(trust, key, kind, hash);
       dropInFlight(key, hash, false);
       settle(trust, key, landed);
+      if (approvedAgentsMdWrite?.trust === trust && key === foldKey(AGENTS_DOC_NAME)) delete trust.manifest.agentsMdPendingNotice;
       // Every intent is durable before its write. Distinct synchronous writes can share the final collapse.
       if (inputWriteBatchDepth > 0 && !hasOverlappingWrites) completedInputWrites.add(trust);
       else try { persist(trust); } catch { /* collapsed at the next boot */ }
@@ -675,7 +689,7 @@ function parseManifest(bytes: Buffer): TrustManifest | undefined {
   try { parsed = JSON.parse(bytes.toString("utf8")); }
   catch { return undefined; }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
-  const { version, state, entries, oneByOne } = parsed as Partial<TrustManifest>;
+  const { version, state, entries, oneByOne, agentsMdPendingNotice } = parsed as Partial<TrustManifest>;
   if (version !== 1 || (state !== "fresh" && state !== "bootstrapped:false" && state !== "bootstrapped:true")) return undefined;
   if (oneByOne !== undefined && oneByOne !== true) return undefined;
   if (!entries || typeof entries !== "object" || Array.isArray(entries)) return undefined;
@@ -687,7 +701,7 @@ function parseManifest(bytes: Buffer): TrustManifest | undefined {
     if (current === undefined && pendingWrite === undefined) continue;
     clean[key] = { ...(current !== undefined ? { current } : {}), ...(pendingWrite !== undefined ? { pendingWrite } : {}) };
   }
-  return { version: 1, state, ...(oneByOne ? { oneByOne } : {}), entries: clean };
+  return { version: 1, state, ...(oneByOne ? { oneByOne } : {}), ...(agentsMdPendingNotice === true ? { agentsMdPendingNotice } : {}), entries: clean };
 }
 
 /** The hash of an input as it is on disk now, or undefined when it is absent, a link or unreadable. */
@@ -818,8 +832,13 @@ export function evaluateAveHomeTrustAtBoot(home: string, staleScan?: StaleHomeSc
     ...(staleInheritance !== undefined ? { staleInheritance } : {}),
     ...(staleScan?.stop === "error" ? { inheritanceUnchecked: true as const } : {}),
     ...(staleScan?.stop === "budget" ? { inheritanceScanOpen: true as const } : {}), pendingAtBoot: false };
+  const rows = reviewRows(active);
+  if (manifest.agentsMdPendingNotice && !rows.some((row) => foldKey(row.key) === foldKey(AGENTS_DOC_NAME))) {
+    delete manifest.agentsMdPendingNotice;
+    changed = true;
+  }
   if (changed && isAveHomeConfigurationOwner()) persist(active);
-  const pending = reviewRows(active).length > 0;
+  const pending = rows.length > 0;
   active = { ...active, pendingAtBoot: pending };
   setAtomicWriteGuard(guardWrite, guardWritePhase);
   return { pending, state: manifest.state };
@@ -828,6 +847,24 @@ export function evaluateAveHomeTrustAtBoot(home: string, staleScan?: StaleHomeSc
 /** Whether this boot found any untrusted input; read by sandbox-init to force confinement. Never consults settings. */
 export function isAveHomeTrustPendingAtBoot(): boolean {
   return active?.pendingAtBoot === true;
+}
+
+export function claimAgentsMdPendingNotice(): boolean {
+  const trust = active;
+  if (!trust || trust.unavailable || trust.manifest.agentsMdPendingNotice || !isAveHomeConfigurationOwner()) return false;
+  try {
+    if (!isPendingAgentsMdEdit(readAveHomeInputSync(join(trust.home, AGENTS_DOC_NAME), { requireRegularFile: true }))) return false;
+    trust.manifest.agentsMdPendingNotice = true;
+    persist(trust);
+    return true;
+  } catch {
+    delete trust.manifest.agentsMdPendingNotice;
+    return false;
+  }
+}
+
+export function hasOtherPendingHomeInputs(): boolean {
+  return active !== undefined && reviewRows(active).some((row) => foldKey(row.key) !== foldKey(AGENTS_DOC_NAME));
 }
 
 export interface AveHomeTrustRow {
@@ -1062,10 +1099,19 @@ function reviewRow(rows: readonly AveHomeTrustRow[], key: string): AveHomeTrustR
 }
 
 /**
- * Approve rows of the served snapshot, recording exactly the hashes it rendered; nothing is re-read at click time. Without keys
+ * Approve rows of the served snapshot, recording the hashes it rendered. An approved managed document can publish a
+ * replacement derived from that hash under the caller's authority lock. Without keys
  * this is "approve all", offered only under the D1① rule. The caller has already checked the host sender and a user gesture.
  */
 export function approveAveHomeTrustItems(snapshotId: string, keys?: readonly string[]): number {
+  return approveReviewRows(snapshotId, keys);
+}
+
+function approveReviewRows(
+  snapshotId: string,
+  keys: readonly string[] | undefined,
+  refreshAgentsMd?: (path: string, hash: string) => boolean,
+): number {
   const { trust, rows } = reviewTarget(snapshotId);
   if (!isAveHomeConfigurationOwner()) throw new AveHomeConfigurationNotOwnerError();
   let selected: readonly AveHomeTrustRow[];
@@ -1087,13 +1133,50 @@ export function approveAveHomeTrustItems(snapshotId: string, keys?: readonly str
     }
   }
   assertAveHomeRootWritable(trust.home, trust.home, "approve trusted files");
+  const agentsKey = foldKey(AGENTS_DOC_NAME);
+  const agents = selected.find((row) => foldKey(row.key) === agentsKey);
+  const hash = agents?.hash;
+  let refreshed = false;
+  if (agents && hash !== undefined && refreshAgentsMd) {
+    const assertCurrent = () => {
+      const current = readAveHomeInputSync(agents.path, { requireRegularFile: true });
+      if (!isPendingAgentsMdEdit(current) || sha256Hex(current.bytes) !== hash) {
+        throw new AveHomeTrustReviewError("stale", "The review changed. Reopen it and try again.");
+      }
+    };
+    assertCurrent();
+    approvedAgentsMdWrite = { trust, path: agents.path, hash };
+    try { refreshed = refreshAgentsMd(agents.path, hash); }
+    finally { approvedAgentsMdWrite = undefined; }
+    if (!refreshed) assertCurrent();
+  }
   const before = structuredClone(trust.manifest);
-  for (const row of selected) trust.manifest.entries[foldKey(row.key)] = { current: row.hash! };
+  for (const row of selected) {
+    const key = foldKey(row.key);
+    if (!refreshed || key !== agentsKey) trust.manifest.entries[key] = { current: row.hash! };
+  }
+  if (agents) delete trust.manifest.agentsMdPendingNotice;
   if (keys === undefined) trust.manifest.state = "bootstrapped:true";
-  try { persist(trust); }
+  try {
+    if (!refreshed || keys === undefined || selected.some((row) => foldKey(row.key) !== agentsKey)) persist(trust);
+  }
   catch (error) { trust.manifest = before; throw error; }
   reviewSnapshot = undefined;
   return selected.length;
+}
+
+export async function approveAveHomeTrustItemsWithAgentsRefresh(
+  snapshotId: string,
+  keys: readonly string[] | undefined,
+  refresh: (path: string, hash: string) => boolean,
+): Promise<number> {
+  const { rows } = reviewTarget(snapshotId);
+  if (!isAveHomeConfigurationOwner()) throw new AveHomeConfigurationNotOwnerError();
+  const agents = rows.find((row) => foldKey(row.key) === foldKey(AGENTS_DOC_NAME));
+  if (!agents?.approvable || (keys && !keys.some((key) => reviewRow(rows, key) === agents))) {
+    return approveAveHomeTrustItems(snapshotId, keys);
+  }
+  return withAveHomeAuthorityLock(agents.path, async () => approveReviewRows(snapshotId, keys, refresh), { createTarget: false });
 }
 
 /** Delete one item of the served snapshot after the user confirmed (D4①), through no-follow removal: a link is removed, never followed. */
@@ -1106,8 +1189,9 @@ export function removeAveHomeTrustItem(snapshotId: string, key: string): void {
   assertAveHomeRootWritable(trust.home, row.path);
   removeNoFollow(row.path, trust.home);
   const manifestKey = foldKey(row.key);
-  if (trust.manifest.entries[manifestKey] !== undefined) {
+  if (trust.manifest.entries[manifestKey] !== undefined || (manifestKey === foldKey(AGENTS_DOC_NAME) && trust.manifest.agentsMdPendingNotice)) {
     delete trust.manifest.entries[manifestKey];
+    if (manifestKey === foldKey(AGENTS_DOC_NAME)) delete trust.manifest.agentsMdPendingNotice;
     persist(trust);
   }
   reviewSnapshot = undefined;

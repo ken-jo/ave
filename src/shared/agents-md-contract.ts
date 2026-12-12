@@ -3,12 +3,13 @@ export interface AgentsMdEditorDocument {
   baseline: string;
 }
 
-export type AgentsMdRefreshStatus = "changed" | "read-only" | "blocked" | "durability-warning" | "cleanup-warning" | "invalid-markers" | "invalid-package" | "too-large";
+export type AgentsMdRefreshStatus = "changed" | "read-only" | "blocked" | "pending-review" | "durability-warning" | "cleanup-warning" | "invalid-markers" | "invalid-package" | "too-large";
 
 export const AGENTS_MD_REFRESH_MESSAGES = {
   "changed": "rolesTab.agentsRefreshChanged",
   "read-only": "rolesTab.agentsRefreshReadOnly",
   "blocked": "rolesTab.agentsRefreshBlocked",
+  "pending-review": "rolesTab.agentsRefreshPendingReview",
   "too-large": "rolesTab.agentsRefreshTooLarge",
   "cleanup-warning": "rolesTab.agentsCleanupWarning",
   "durability-warning": "rolesTab.agentsWriteWarning",
