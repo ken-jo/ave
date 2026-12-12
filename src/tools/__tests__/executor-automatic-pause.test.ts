@@ -12,7 +12,7 @@ import { randomUUID } from "node:crypto";
 import * as decisionProjection from "../pipeline/audit-entries.js";
 import { t } from "../../i18n/index.js";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { ScriptHookManager } from "../../hooks/script-hook-manager.js";
 import { PermissionTestResources } from "../../permissions/__tests__/test-resources.js";
@@ -186,14 +186,30 @@ async function rationaleContinuation(surface: "native" | "unavailable" = "native
 function manualGate() {
   const cards: ApprovalRequest[] = [];
   const parkedAt = new Map<string, number>();
+  const cardWaiters: Array<{ count: number; resolve: () => void }> = [];
   const nativeWebContents = {
     isDestroyed: () => false,
     send(channel: string, request: ApprovalRequest) {
       if (channel === "ave:approval:request") {
         parkedAt.set(request.id, Date.now());
         cards.push(request);
+        for (const waiter of cardWaiters.splice(0)) {
+          if (cards.length >= waiter.count) waiter.resolve();
+          else cardWaiters.push(waiter);
+        }
       }
     },
+  };
+  // Waits for the card itself rather than polling against a deadline, which a slow reviewer on a loaded host
+  // outlasts. An invocation that settles without showing the card fails at once instead of hanging.
+  const cardsReached = async (count: number, pending: Promise<unknown>): Promise<void> => {
+    const reached = cards.length >= count
+      ? Promise.resolve()
+      : new Promise<void>((resolve) => { cardWaiters.push({ count, resolve }); });
+    await Promise.race([reached, pending.then((results) => {
+      throw new Error(`invocation settled before card ${count} was shown: ${JSON.stringify(results)}`);
+    })]);
+    expect(cards).toHaveLength(count);
   };
   const gate = new ApprovalGate(nativeWebContents as never);
   const answer = (card: ApprovalRequest, choice: "allow-once" | "allow-always" | "deny-once") => gate.resolveFromDesktopRenderer(card.id, {
@@ -201,7 +217,7 @@ function manualGate() {
   }, nativeWebContents as never);
   const approve = (card: ApprovalRequest) => answer(card, "allow-once");
   const deny = (card: ApprovalRequest) => answer(card, "deny-once");
-  return { gate, cards, answer, approve, deny, parkedAt, nativeWebContents };
+  return { gate, cards, cardsReached, answer, approve, deny, parkedAt, nativeWebContents };
 }
 
 function heldHandlerFinalizers(toolUseId: string, count: number) {
@@ -304,9 +320,6 @@ describe("executor automated approval pause", () => {
     await held.waits[0].reached;
     await current.pause();
     held.waits[0].release();
-    let settled = false;
-    void pending.then(() => { settled = true; });
-    await vi.waitFor(() => expect(settled).toBe(true), { timeout: 5000 });
     const [result] = await pending;
     expect(result.is_error).toBe(true);
     expect(result.content).toContain("Hook input mutation is not allowed after handler entry");
@@ -323,7 +336,7 @@ describe("executor automated approval pause", () => {
     const registry = new ToolRegistry();
     registry.register(makeWriteProbeTool(execute));
     const { hooks, reached, release } = heldPreToolUse();
-    const { gate, cards, approve, nativeWebContents } = manualGate();
+    const { gate, cards, cardsReached, approve, nativeWebContents } = manualGate();
     const executor = new ToolExecutor(registry, undefined, f.manager, undefined, gate, hooks);
     const pending = executor.executeAll([{ id: "cancel-late-card", name: "write_probe", input: { path: join(f.root, "held.txt") } }], {
       sessionId: SESSION_ID, executionCwd: f.root, abortSignal: controller.signal,
@@ -333,7 +346,7 @@ describe("executor automated approval pause", () => {
     await f.pause();
     if (by === "timeout-before-stop") vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     release();
-    await vi.waitFor(() => expect(cards).toHaveLength(1));
+    await cardsReached(1, pending);
     expect(gate.pendingCount).toBe(1);
     if (by === "timeout-before-stop") vi.advanceTimersByTime(TOOL_TIMEOUT_POLICY.approvalGateUserWaitMs);
     if (by === "refusal-before-quit") {
@@ -352,9 +365,6 @@ describe("executor automated approval pause", () => {
       controller.abort(by === "quit" || by === "refusal-before-quit" ? new HostExitAbortError() : new Error("caller cancelled pending late card"));
     }
     if (by === "stop-before-scope") expect(cancelScope()).toBe(false);
-    let settled = false;
-    void pending.then(() => { settled = true; });
-    await vi.waitFor(() => expect(settled).toBe(true), { timeout: 1_000 });
     const [result] = await pending;
     expect(result.is_error).toBe(true);
     expect(execute).not.toHaveBeenCalled();
@@ -388,7 +398,7 @@ describe("executor automated approval pause", () => {
     const registry = new ToolRegistry();
     registry.register(makeWriteProbeTool(execute));
     const { hooks, reached, release } = heldPreToolUse();
-    const { gate, cards, deny } = manualGate();
+    const { gate, cards, cardsReached, deny } = manualGate();
     const executor = new ToolExecutor(registry, undefined, f.manager, undefined, gate, hooks);
     const pending = executor.executeAll([{ id: "deny-late-card", name: "write_probe", input: { path: join(f.root, "held.txt") } }], {
       sessionId: SESSION_ID, executionCwd: f.root, abortSignal: quit.signal,
@@ -397,7 +407,7 @@ describe("executor automated approval pause", () => {
     await reached;
     await f.pause();
     release();
-    await vi.waitFor(() => expect(cards).toHaveLength(1));
+    await cardsReached(1, pending);
     // The person's answer settles the gate; the quit lands before the awaiting executor runs again.
     expect(deny(cards[0])?.choice).toBe("deny-once");
     quit.abort(new HostExitAbortError());
@@ -416,7 +426,7 @@ describe("executor automated approval pause", () => {
     const registry = new ToolRegistry();
     registry.register(makeWriteProbeTool(execute));
     const { hooks, reached, release } = heldPreToolUse();
-    const { gate, cards, approve } = manualGate();
+    const { gate, cards, cardsReached, approve } = manualGate();
     const executor = new ToolExecutor(registry, undefined, f.manager, undefined, gate, hooks);
     const pending = executor.executeAll([{ id: "plugin-late-card", name: "write_probe", input: { path: join(f.root, "held.txt") } }], {
       sessionId: SESSION_ID, executionCwd: f.root,
@@ -425,7 +435,7 @@ describe("executor automated approval pause", () => {
     await reached;
     await f.pause();
     release();
-    await vi.waitFor(() => expect(cards).toHaveLength(1));
+    await cardsReached(1, pending);
     expect(approve(cards[0])?.choice).toBe("allow-once");
     const [result] = await pending;
     expect(result.is_error, result.content).not.toBe(true);
@@ -440,7 +450,7 @@ describe("executor automated approval pause", () => {
     const registry = new ToolRegistry();
     registry.register(makeWriteProbeTool(vi.fn(async () => "wrote")));
     const held = heldHandlerFinalizers("bound-late-card", 1);
-    const { gate, cards, approve } = manualGate();
+    const { gate, cards, cardsReached, approve } = manualGate();
     const answered: ApprovalDecision[] = [];
     const requestAndWait = gate.requestAndWait.bind(gate);
     vi.spyOn(gate, "requestAndWait").mockImplementation(async (request) => {
@@ -456,7 +466,7 @@ describe("executor automated approval pause", () => {
     await held.waits[0].reached;
     await f.pause();
     held.waits[0].release();
-    await vi.waitFor(() => expect(cards).toHaveLength(1));
+    await cardsReached(1, pending);
     approve(cards[0]);
     const [result] = await pending;
     expect(result.is_error, result.content).not.toBe(true);
@@ -478,6 +488,9 @@ describe("executor automated approval pause", () => {
     let releasePermission!: () => void;
     const permissionReached = new Promise<void>((resolve) => { enterPermission = resolve; });
     const permissionHeld = new Promise<void>((resolve) => { releasePermission = resolve; });
+    // If the cancelled invocation never settles, the await below hangs past its finally; the hook is still released
+    // when the test ends, so the held invocation cannot outlive it.
+    onTestFinished(() => releasePermission());
     vi.spyOn(hooks, "runPermissionRequest").mockImplementationOnce(async (...args) => {
       enterPermission();
       await permissionHeld;
@@ -495,9 +508,6 @@ describe("executor automated approval pause", () => {
     await permissionReached;
     try {
       controller.abort(new Error("caller cancelled held permission hook"));
-      let settled = false;
-      void pending.then(() => { settled = true; });
-      await vi.waitFor(() => expect(settled).toBe(true), { timeout: 1_000 });
       expect((await pending)[0].is_error).toBe(true);
       expect(cards).toHaveLength(0);
       expect(execute).not.toHaveBeenCalled();
@@ -534,7 +544,7 @@ describe("executor automated approval pause", () => {
       jsonSchema: { type: "object", properties: { path: { type: "string" } }, required: ["path"] }, execute,
     }));
     const { hooks, reached, release } = heldPreToolUse();
-    const { gate, cards, approve } = manualGate();
+    const { gate, cards, cardsReached, approve } = manualGate();
     const executor = new ToolExecutor(registry, undefined, f.manager, undefined, gate, hooks);
     const pending = executor.executeAll([{ id: "interrupt-late-approved-handler", name: "write_probe", input: { path: join(f.root, "held.txt") } }], {
       sessionId: SESSION_ID, executionCwd: f.root, abortSignal: controller.signal,
@@ -543,7 +553,7 @@ describe("executor automated approval pause", () => {
     await reached;
     await f.pause();
     release();
-    await vi.waitFor(() => expect(cards).toHaveLength(1));
+    await cardsReached(1, pending);
     if (interruption === "execution ceiling") vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     approve(cards[0]);
     await handlerReached;
@@ -600,7 +610,7 @@ describe("executor automated approval pause", () => {
     if (source === "remembered") await remember(f.root, input);
     if (source === "fresh native") f.setLevel("high");
     const { hooks, reached, release } = heldPreToolUse();
-    const { gate, cards, approve } = manualGate();
+    const { gate, cards, cardsReached, approve } = manualGate();
     const executor = new ToolExecutor(registry, undefined, f.manager, undefined, gate, hooks);
     const pending = executor.executeAll([{ id: "common-gate-write", name: "write_probe", input }], {
       sessionId: SESSION_ID, executionCwd: f.root,
@@ -612,7 +622,7 @@ describe("executor automated approval pause", () => {
     order.push("pre-hook-finished");
     release();
     if (source === "late native" || source === "fresh native") {
-      await vi.waitFor(() => expect(cards).toHaveLength(1));
+      await cardsReached(1, pending);
       expect(execute).not.toHaveBeenCalled();
       order.push("late-card-approved");
       approve(cards[0]);
@@ -631,7 +641,7 @@ describe("executor automated approval pause", () => {
     const registry = new ToolRegistry();
     registry.register(makeWriteProbeTool(execute));
     const { hooks, reached, release } = heldPreToolUse();
-    const { gate, cards, approve } = manualGate();
+    const { gate, cards, cardsReached, approve } = manualGate();
     const executor = new ToolExecutor(registry, undefined, f.manager, undefined, gate, hooks);
     const pending = executor.executeAll([{ id: "tampered-pending-card", name: "write_probe", input: { path: join(f.root, "held.txt") } }], {
       sessionId: SESSION_ID, executionCwd: f.root,
@@ -640,7 +650,7 @@ describe("executor automated approval pause", () => {
     await reached;
     await f.pause();
     release();
-    await vi.waitFor(() => expect(cards).toHaveLength(1));
+    await cardsReached(1, pending);
     vi.spyOn(console, "log").mockImplementation(() => { throw new Error("sink unavailable"); });
     const settled = pending.then((results) => ({ results, error: undefined }), (error: unknown) => ({ results: undefined, error }));
     approve(cards[0]);
@@ -656,7 +666,7 @@ describe("executor automated approval pause", () => {
     const registry = new ToolRegistry();
     registry.register(makeWriteProbeTool(execute));
     const { hooks, reached, release } = heldPreToolUse();
-    const { gate, cards, approve, parkedAt } = manualGate();
+    const { gate, cards, cardsReached, approve, parkedAt } = manualGate();
     const executor = new ToolExecutor(registry, undefined, f.manager, undefined, gate, hooks);
     const pending = executor.executeAll([{ id: "long-wait-card", name: "write_probe", input: { path: join(f.root, "held.txt") } }], {
       sessionId: SESSION_ID, executionCwd: f.root,
@@ -671,7 +681,7 @@ describe("executor automated approval pause", () => {
       return requestAndWait(request);
     });
     release();
-    await vi.waitFor(() => expect(cards).toHaveLength(1));
+    await cardsReached(1, pending);
     let settled = false;
     void pending.then(() => { settled = true; });
     await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.globalCeilingMs + 1);
@@ -695,7 +705,7 @@ describe("executor automated approval pause", () => {
     const registry = new ToolRegistry();
     registry.register(makeWriteProbeTool(execute));
     const { hooks, reached, release } = heldPreToolUse();
-    const { gate, cards, approve } = manualGate();
+    const { gate, cards, cardsReached, approve } = manualGate();
     const executor = new ToolExecutor(registry, undefined, current.manager, undefined, gate, hooks);
     const pending = executor.executeAll([{ id: "held-automatic-write", name: "write_probe", input: { path: join(current.root, "held.txt") } }], {
       sessionId: SESSION_ID, executionCwd: current.root,
@@ -706,7 +716,7 @@ describe("executor automated approval pause", () => {
     expect(execute).not.toHaveBeenCalled();
     await current.pause();
     release();
-    await vi.waitFor(() => expect(cards).toHaveLength(1));
+    await cardsReached(1, pending);
     expect(execute).not.toHaveBeenCalled();
     expect(cards[0]).toMatchObject({ sessionId: SESSION_ID, toolName: "write_probe", });
     expect(cards[0].reason).toBe("Automated approval is paused for this turn; human approval is required.");
@@ -768,7 +778,7 @@ describe("executor automated approval pause", () => {
     registry.register(makeWriteProbeTool(execute));
     const { hooks, reached, release } = heldPreToolUse();
     vi.spyOn(console, "log").mockImplementation(() => { throw new Error("sink unavailable"); });
-    const { gate, cards, approve } = manualGate();
+    const { gate, cards, cardsReached, approve } = manualGate();
     const executor = new ToolExecutor(registry, undefined, current.manager, undefined, gate, hooks);
     const pending = executor.executeAll([{ id: "held-ask-audit-failed", name: "write_probe", input: { path: join(current.root, "held.txt") } }], {
       sessionId: SESSION_ID, executionCwd: current.root,
@@ -777,7 +787,7 @@ describe("executor automated approval pause", () => {
     await reached;
     await current.pause();
     release();
-    await vi.waitFor(() => expect(cards).toHaveLength(1));
+    await cardsReached(1, pending);
     expect(execute).not.toHaveBeenCalled();
     approve(cards[0]);
     expect((await pending)[0].is_error).toBeUndefined();
@@ -819,7 +829,7 @@ describe("executor automated approval pause", () => {
     const registry = new ToolRegistry();
     registry.register(makeWriteProbeTool(execute));
     const { hooks, reached, release } = heldPreToolUse();
-    const { gate, cards, approve } = manualGate();
+    const { gate, cards, cardsReached, approve } = manualGate();
     const executor = new ToolExecutor(registry, undefined, current.manager, undefined, gate, hooks);
     const pending = executor.executeAll([{ id: "held-human-write", name: "write_probe", input: { path: join(current.root, "held.txt") } }], {
       sessionId: SESSION_ID, executionCwd: current.root,
@@ -827,7 +837,7 @@ describe("executor automated approval pause", () => {
     });
     await reached;
     release();
-    await vi.waitFor(() => expect(cards).toHaveLength(1));
+    await cardsReached(1, pending);
     await current.pause();
     approve(cards[0]);
     const [result] = await pending;
@@ -849,7 +859,7 @@ describe("executor automated approval pause", () => {
     registry.register(shell);
     const mint = vi.spyOn(hostShellPermits, "mintHostShellExecutionPermit");
     const held = heldHandlerFinalizers("late-host-permit", 2);
-    const { gate, cards, approve } = manualGate();
+    const { gate, cards, cardsReached, approve } = manualGate();
     const request = vi.spyOn(gate, "requestAndWait");
     const executor = new ToolExecutor(registry, undefined, f.manager, undefined, gate, undefined);
     const pending = executor.executeAll([{ id: "late-host-permit", name: "bash", input: { command, executionMode: "host", justification: "Read fixture output" } }], {
@@ -862,7 +872,7 @@ describe("executor automated approval pause", () => {
     expect(cards).toHaveLength(0);
     await f.pause();
     held.waits[0].release();
-    await vi.waitFor(() => expect(cards).toHaveLength(1));
+    await cardsReached(1, pending);
     expect(execute).not.toHaveBeenCalled();
     expect(request.mock.calls[0]?.[0]).toMatchObject({
       approvalCacheKey: expect.any(String),
@@ -921,7 +931,7 @@ describe("executor automated approval pause", () => {
     const execute = vi.spyOn(shell, "execute").mockResolvedValue({ output: "contained fixture", isError: false });
     registry.register(shell);
     const held = heldHandlerFinalizers(toolUseId, 1);
-    const { gate, cards, answer } = manualGate();
+    const { gate, cards, cardsReached, answer } = manualGate();
     const executor = new ToolExecutor(registry, undefined, f.manager, undefined, gate);
     const turn = new AbortController();
     const saving = deferred<void>();
@@ -936,7 +946,7 @@ describe("executor automated approval pause", () => {
       expect(held.observed()?.permissionResult).toMatchObject({ decision: "allow", reasonCode: "reviewer-allow" });
       await f.pause();
       held.waits[0].release();
-      await vi.waitFor(() => expect(cards).toHaveLength(1));
+      await cardsReached(1, pending);
       const card = requiredFixture(cards[0]);
       expect(card.commandRoute?.kind).toBe("host");
       const snapshot = requiredFixture(gate.getRequestSnapshot(card.id));
@@ -983,7 +993,7 @@ describe("executor automated approval pause", () => {
     registry.register(shell);
     const mint = vi.spyOn(hostShellPermits, "mintHostShellExecutionPermit");
     const held = heldHandlerFinalizers("late-host-shutdown", 1);
-    const { gate, cards, approve } = manualGate();
+    const { gate, cards, cardsReached, approve } = manualGate();
     const turn = new AbortController();
     const resolveSurface = userOwnedSurface.resolveUserOwnedSurfaceApproval;
     vi.spyOn(userOwnedSurface, "resolveUserOwnedSurfaceApproval").mockImplementation(async (args) => {
@@ -1000,7 +1010,7 @@ describe("executor automated approval pause", () => {
     expect(mint).toHaveBeenCalledTimes(1);
     await f.pause();
     held.waits[0].release();
-    await vi.waitFor(() => expect(cards).toHaveLength(1));
+    await cardsReached(1, pending);
     approve(cards[0]);
     const [result] = await pending;
     expect(result.is_error).toBe(true);
@@ -1047,7 +1057,7 @@ describe("executor automated approval pause", () => {
     const execute = vi.spyOn(shell, "execute");
     registry.register(shell);
     const held = heldHandlerFinalizers("late-recheck", 2);
-    const { gate, cards, approve, deny } = manualGate();
+    const { gate, cards, cardsReached, approve, deny } = manualGate();
     const executor = new ToolExecutor(registry, undefined, f.manager, undefined, gate, undefined);
     const pending = executor.executeAll([{ id: "late-recheck", name: "bash", input: { command, executionMode: "host", justification: "Read fixture output" } }], {
       sessionId: SESSION_ID, executionCwd: f.root,
@@ -1057,7 +1067,7 @@ describe("executor automated approval pause", () => {
       await held.waits[0].reached;
       await f.pause();
       held.waits[0].release();
-      await vi.waitFor(() => expect(cards).toHaveLength(1));
+      await cardsReached(1, pending);
       registerRunSession("work-board:7#run-a", "sibling-stage-session", { stageId: "build", stageName: "Build", lane: "attended" });
       f.manager.addRunRule("sibling-stage-session", "Bash(npm test)");
       // What the card's bound check says of the pending call when it is judged.
@@ -1079,7 +1089,7 @@ describe("executor automated approval pause", () => {
       if (reasked) {
         await held.waits[1].reached;
         held.waits[1].release();
-        await vi.waitFor(() => expect(cards).toHaveLength(2));
+        await cardsReached(2, pending);
         deny(cards[1]);
       }
       const [result] = await pending;
@@ -1108,7 +1118,7 @@ describe("executor automated approval pause", () => {
     const registry = new ToolRegistry();
     registry.register(makeWriteProbeTool(execute));
     const held = heldHandlerFinalizers("late-write", 2);
-    const { gate, cards, approve, deny } = manualGate();
+    const { gate, cards, cardsReached, approve, deny } = manualGate();
     const executor = new ToolExecutor(registry, undefined, f.manager, undefined, gate, undefined);
     const pending = executor.executeAll([{ id: "late-write", name: "write_probe", input: { path: join(f.root, "late.txt") } }], {
       sessionId: SESSION_ID, executionCwd: f.root,
@@ -1118,7 +1128,7 @@ describe("executor automated approval pause", () => {
       await held.waits[0].reached;
       await f.pause();
       held.waits[0].release();
-      await vi.waitFor(() => expect(cards).toHaveLength(1));
+      await cardsReached(1, pending);
       registerRunSession("work-board:7#run-a", "sibling-stage-session", { stageId: "build", stageName: "Build", lane: "attended" });
       f.manager.addRunRule("sibling-stage-session", "Bash(npm test)");
       const original = f.manager.recheckPermission.bind(f.manager);
@@ -1179,13 +1189,13 @@ describe("executor automated approval pause", () => {
     const registry = new ToolRegistry();
     registry.register(makeWriteProbeTool(execute));
     const held = heldHandlerFinalizers("normal-human-policy-race", 1);
-    const { gate, cards, approve } = manualGate();
+    const { gate, cards, cardsReached, approve } = manualGate();
     const executor = new ToolExecutor(registry, undefined, f.manager, undefined, gate, undefined);
     const pending = executor.executeAll([{ id: "normal-human-policy-race", name: "write_probe", input: { path: join(f.root, "approved.txt") } }], {
       sessionId: SESSION_ID, executionCwd: f.root,
       permissionContext: userPermissionContext({ trustOrigin: "llm-tool-arg", additionalDirectories: [f.root] }),
     });
-    await vi.waitFor(() => expect(cards).toHaveLength(1));
+    await cardsReached(1, pending);
     approve(cards[0]);
     await held.waits[0].reached;
     expect(held.observed()?.approvedPolicyEpoch).toBe(f.manager.getPolicyEpoch());
