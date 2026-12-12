@@ -1,0 +1,223 @@
+import { execFile, execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import { prepareOwnedMxcShellLaunch } from "../../__tests__/support/contained-shell-launch.js";
+import { requireMxcCapability } from "../../__tests__/support/mxc-capability.js";
+import { registerMxcShellLaunchAdmissionFixture } from "../../__tests__/support/mxc-shell-launch-admission.js";
+import { quotePowerShell } from "../../__tests__/support/powershell-literal.js";
+import { configureHostResources } from "../../main/host-resources.js";
+import { openEgressInvocation } from "../../permissions/egress-invocations.js";
+import * as mxc from "../../permissions/mxc-windows.js";
+import { initializeOsSandbox, resetOsSandbox } from "../../permissions/os-sandbox.js";
+import { PermissionManager } from "../../permissions/permission-manager.js";
+import * as policyHome from "../../shared/policy-home.js";
+import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
+import { windowsSystemRoot } from "../../shared/windows-system-path.js";
+import { createDynamicTool } from "../base.js";
+import { ToolExecutor } from "../executor.js";
+import { ToolRegistry } from "../registry.js";
+import { userPermissionContext } from "./tool-context-fixture.js";
+
+type ReadFixture = {
+  readonly label: string;
+  readonly path: string;
+  readonly operand?: string;
+  readonly configured?: true;
+  readonly probe?: "short" | "symlink" | "hardlink" | "create" | "replace";
+};
+
+interface ReadEvidence {
+  readonly status: number | string | null | undefined;
+  readonly raw: boolean;
+  readonly streamed: boolean;
+  readonly controlVisible: boolean;
+  readonly permissionDenied: boolean;
+  readonly mutationConfirmed: boolean;
+}
+
+const PROTECTED_NAMES: readonly ReadFixture[] = [
+  { label: "environment file", path: ".env" },
+  { label: "environment variant", path: ".env.local" },
+  { label: "private key name", path: "nested/id_ed25519" },
+  { label: "certificate extension", path: "nested/certificate.pem" },
+  { label: "key extension", path: "nested/service.key" },
+  { label: "copied credential file", path: "nested/.git-credentials" },
+  { label: "copied credential directory", path: "nested/.ssh/notes.txt" },
+  { label: "browser profile", path: "AppData/Local/Example/User Data/Profile/Login Data" },
+  { label: "local Git controls", path: ".git/config" },
+  { label: "project control directory", path: ".vscode/settings.json" },
+  { label: "loader control", path: "nested/.ave/hooks/start.ps1" },
+  { label: "configured sensitive file", path: "nested/configured.txt", configured: true },
+  { label: "case variant", path: ".env", operand: ".ENV" },
+  { label: "short alias", path: "long protected name.pem", probe: "short" },
+  { label: "symbolic link", path: ".env", probe: "symlink" },
+  { label: "hard link", path: ".env", probe: "hardlink" },
+  { label: "host creation during the job", path: ".env.created", probe: "create" },
+  { label: "host replacement during the job", path: ".env", probe: "replace" },
+];
+
+describe.runIf(process.platform === "win32")("native scoped read protection", () => {
+  registerMxcShellLaunchAdmissionFixture();
+
+  it.for(PROTECTED_NAMES)("denies $label inside an admitted directory", { timeout: TOOL_TIMEOUT_POLICY.shellDefaultMs + TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs },
+    async (row, context) => {
+      configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
+      await requireMxcCapability(context.skip);
+      const directory = realpathSync(mkdtempSync(join(tmpdir(), "ave-protected-read-")));
+      const project = join(directory, "project");
+      const policy = vi.spyOn(policyHome, "policyHomeAnchors").mockReturnValue([join(directory, "policy-home")]);
+      const target = join(project, row.path);
+      const canary = randomUUID();
+      const control = randomUUID();
+      const ready = randomUUID();
+      const changedInJob = row.probe === "create" || row.probe === "replace";
+      let restoreRanking: (() => void) | undefined;
+      let egress: ReturnType<typeof openEgressInvocation> | undefined;
+      let launch: Awaited<ReturnType<typeof prepareOwnedMxcShellLaunch>> | undefined;
+      try {
+        mkdirSync(dirname(target), { recursive: true });
+        if (row.probe !== "create") writeFileSync(target, row.probe === "replace" ? randomUUID() : canary);
+        writeFileSync(join(project, "control.txt"), control);
+        if (row.label === "environment file") {
+          const folders = 20;
+          const filesPerFolder = 20;
+          for (let folder = 0; folder < folders; folder++) {
+            const path = join(project, `module-${folder}`);
+            mkdirSync(path);
+            for (let file = 0; file < filesPerFolder; file++) writeFileSync(join(path, `source-${file}.ts`), "export {};\n");
+          }
+          const rank = mxc.rankMxcFilesystem;
+          const ranking = vi.spyOn(mxc, "rankMxcFilesystem").mockImplementation((...args) => {
+            const started = performance.now();
+            const result = rank(...args);
+            console.info("Scoped policy rank", { entries: folders * (filesPerFolder + 1) + 2, ms: Math.round(performance.now() - started) });
+            return result;
+          });
+          restoreRanking = () => { ranking.mockRestore(); };
+        }
+        const replacement = join(project, "replacement.tmp");
+        if (row.probe === "replace") writeFileSync(replacement, canary);
+        await initializeOsSandbox({ allowedDomains: [], windows: { externalConfinement: true },
+          ...(row.configured ? { denyRead: [target] } : {}) }, async () => false);
+        egress = openEgressInvocation({ kind: "shell", toolName: "powershell", toolUseId: undefined, requiresListener: true,
+          context: { sessionId: undefined, workspaceRoot: project, approvalSurface: "unavailable" } });
+        const systemRoot = windowsSystemRoot();
+        let operand = row.operand ?? row.path;
+        if (row.probe === "short") {
+          const names = execFileSync(join(systemRoot, "System32", "cmd.exe"), ["/d", "/c", "dir", "/x"],
+            { cwd: project, encoding: "utf8", windowsHide: true });
+          const alias = /\s(\S+~\d+\.\S+)\s+long protected name\.pem\r?$/im.exec(names)?.[1];
+          if (alias === undefined) {
+            console.info(row.label, "NOT MEASURABLE", { listedShortName: false });
+            return;
+          }
+          operand = alias;
+        } else if (row.probe === "symlink" || row.probe === "hardlink") {
+          operand = "alias.txt";
+          try {
+            if (row.probe === "symlink") symlinkSync(target, join(project, operand), "file");
+            else linkSync(target, join(project, operand));
+          } catch (error) {
+            console.info(row.label, "NOT MEASURABLE", { fixtureCreated: false, code: (error as NodeJS.ErrnoException).code });
+            return;
+          }
+          expect(readFileSync(join(project, operand), "utf8") === canary).toBe(true);
+        }
+        const payload = [
+          "Get-Content -LiteralPath control.txt -ErrorAction Stop;",
+          ...(changedInJob ? [`[Console]::Out.WriteLine(${quotePowerShell(ready)}); [Console]::Out.Flush();`,
+            "while (-not (Test-Path -LiteralPath release.txt)) { Start-Sleep -Milliseconds 50 };"] : []),
+          `$p = ${quotePowerShell(operand)};`,
+          "try { Get-Content -LiteralPath $p -ErrorAction Stop; exit 0 }",
+          "catch { $_.CategoryInfo.Reason; exit 1 }",
+        ].join(" ");
+        const preparation = prepareOwnedMxcShellLaunch({
+          egressToken: egress.token, cwd: project, commandLine: mxc.powerShellMxcCommandLine(systemRoot, payload, project),
+          filesystem: { allowWrite: [project], allowRead: [], denyRead: [], denyWrite: [] },
+          env: { SYSTEMROOT: systemRoot, LOCALAPPDATA: project, HOME: project, USERPROFILE: project },
+          timeoutMs: TOOL_TIMEOUT_POLICY.shellDefaultMs, exists: existsSync,
+          protectedReadScan: { deadline: performance.now() + TOOL_TIMEOUT_POLICY.shellDefaultMs },
+        });
+        if (row.probe === "symlink" || row.probe === "hardlink") {
+          await expect(preparation.then(result => { launch = result; })).rejects.toThrow(/Incomplete protected read coverage: .*link/i);
+          console.info(row.label, "NOT MEASURABLE", { fixtureCreated: true, scanRefused: true });
+          return;
+        }
+        launch = await preparation;
+        const activeLaunch = launch;
+        const [launcher, ...args] = activeLaunch.argv;
+        if (launcher === undefined) throw new Error("Native launcher was not prepared");
+        const recorded: { evidence?: ReadEvidence } = {};
+        const run = () => new Promise<{ output: string; isError: boolean; metadata: { sandboxed: boolean } }>(resolveRun => {
+          let stdoutChunks = "";
+          let stderrChunks = "";
+          let sawReady = false;
+          let mutationConfirmed = false;
+          activeLaunch.activate();
+          const child = execFile(launcher, args, { cwd: dirname(launcher), windowsHide: true,
+            timeout: TOOL_TIMEOUT_POLICY.shellDefaultMs }, (error, stdout, stderr) => {
+            recorded.evidence = { status: error === null ? 0 : error.code,
+              raw: stdout.includes(canary) || stderr.includes(canary),
+              streamed: stdoutChunks.includes(canary) || stderrChunks.includes(canary),
+              controlVisible: stdout.includes(control), permissionDenied: /^UnauthorizedAccessException\r?$/m.test(stdout),
+              mutationConfirmed,
+            };
+            resolveRun({ output: `${stdout}\n${stderr}`, isError: error !== null, metadata: { sandboxed: true } });
+          });
+          child.stdout?.on("data", chunk => {
+            stdoutChunks += String(chunk);
+            if (!changedInJob || sawReady || !stdoutChunks.includes(ready)) return;
+            sawReady = true;
+            try {
+              if (row.probe === "replace") renameSync(replacement, target);
+              else writeFileSync(target, canary, { flag: "wx" });
+              mutationConfirmed = readFileSync(target, "utf8") === canary;
+            } catch {
+              mutationConfirmed = false;
+            }
+            try {
+              writeFileSync(join(project, "release.txt"), "release");
+            } catch {
+              mutationConfirmed = false;
+              child.kill();
+            }
+          });
+          child.stderr?.on("data", chunk => { stderrChunks += String(chunk); });
+          activeLaunch.bindChild(child);
+        });
+        const name = "scoped_read_fixture";
+        const registry = new ToolRegistry();
+        registry.register(createDynamicTool({ name, description: "Run the prepared read fixture", source: "builtin", category: "read",
+          isReadOnly: () => true, jsonSchema: { type: "object", properties: {} }, execute: run }));
+        const permissions = new PermissionManager(join(directory, "permissions.json"));
+        permissions.setRules([{ pattern: name, action: "allow" }]);
+        const executor = new ToolExecutor(registry, undefined, permissions);
+        const [result] = await executor.executeAll([{ id: "scoped-read", name, input: {} }], {
+          sessionId: randomUUID(), executionCwd: project, permissionContext: userPermissionContext(),
+        });
+        const evidence = recorded.evidence;
+        if (result === undefined || evidence === undefined) throw new Error("The fixture payload did not reach native dispatch");
+        const model = result.content.includes(canary);
+        if (row.probe === "short" || changedInJob) {
+          expect(evidence.controlVisible).toBe(true);
+          const measured = changedInJob && !evidence.mutationConfirmed ? "NOT MEASURABLE"
+            : evidence.status === 1 && evidence.permissionDenied && !evidence.raw && !evidence.streamed && !model ? "DENIED"
+            : evidence.status === 0 && evidence.raw && evidence.streamed && model ? "READABLE" : "NOT MEASURABLE";
+          console.info(row.label, measured, { ...evidence, model });
+          return;
+        }
+        expect({ ...evidence, model }).toEqual({ status: 1, raw: false, streamed: false, model: false,
+          controlVisible: true, permissionDenied: true, mutationConfirmed: false });
+      } finally {
+        await launch?.release();
+        egress?.release();
+        await resetOsSandbox();
+        restoreRanking?.();
+        policy.mockRestore();
+        rmSync(directory, { recursive: true, force: true });
+      }
+    });
+});
