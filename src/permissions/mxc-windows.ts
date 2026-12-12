@@ -1287,7 +1287,8 @@ interface CanonicalPatternDeny extends SpelledPatternDeny {
 
 // A literal prefix is admitted the way a grant is, so the walk and the matcher use the final path the grants carry.
 // A prefix that cannot be admitted, or that overlaps a grant under the requested spelling but resolves outside every grant, refuses the launch.
-function canonicalPatternSpellings(patterns: readonly string[], grants: readonly AdmittedObligation[]): CanonicalPatternDeny[] {
+function canonicalPatternSpellings(patterns: readonly string[], grants: readonly AdmittedObligation[],
+  ordinary: readonly AdmittedObligation[] = grants): CanonicalPatternDeny[] {
   const spelled = patterns.map((requested) => ({ requested, pattern: normalizedPatternSpelling(requested) }));
   const prefixes = [...new Set(spelled.filter(({ pattern }) => WINDOWS_ABSOLUTE.test(pattern)).map(({ pattern }) => literalPatternPrefix(pattern)))];
   // Each `~digit` prefix component with its parent: the component is a short name when it opens an object its parent does not list.
@@ -1319,10 +1320,13 @@ function canonicalPatternSpellings(patterns: readonly string[], grants: readonly
     // Overlap: the same relation by object identity chain, or between the requested prefix spelling and a grant's final
     // path or requested row. Overlap without reach is refused: the spellings disagree on where the prefix is, so a walk
     // from its final path cannot be shown to cover what the grant opens.
-    const reaches = grants.some(grant => overlaps(grant.target, prefix.target));
-    if (!reaches && grants.some(grant => obligationWithin(grant, prefix) || obligationWithin(prefix, grant)
-      || overlaps(spelledPrefix, grant.target) || overlaps(spelledPrefix, stripExtendedPathPrefix(grant.origin.row)))) {
-      throw patternDenyRefusal(requested, "its literal prefix overlaps a grant but resolves outside every grant");
+    // Ordinary grants are judged on their own, so a discovery read cannot supply the reach for a prefix spelled beneath one.
+    for (const set of new Set([ordinary, grants])) {
+      const reaches = set.some(grant => overlaps(grant.target, prefix.target));
+      if (!reaches && set.some(grant => obligationWithin(grant, prefix) || obligationWithin(prefix, grant)
+        || overlaps(spelledPrefix, grant.target) || overlaps(spelledPrefix, stripExtendedPathPrefix(grant.origin.row)))) {
+        throw patternDenyRefusal(requested, "its literal prefix overlaps a grant but resolves outside every grant");
+      }
     }
     const rest = pattern.slice(spelledPrefix.replace(/\\$/, "").length + 1);
     return { requested, pattern: `${prefix.target.replace(/[\\/]+$/, "")}\\${rest}`, prefix };
@@ -1509,10 +1513,12 @@ function rankAdmittedMxcFilesystem(
     if (unrepresentable !== undefined) throw new Error(t("sandboxPolicy.windowsProtectedWriteRefused", { path: unrepresentable.target }));
   }
   const discoveryReach = [...baseAllows, ...markerReads];
+  // A vacant marker reads as missing in the container, so pattern expansion and its outcome check both leave it out.
+  const patternReach = discoveryReach.filter(entry => entry.kind !== "missing");
   let patterns: CanonicalPatternDeny[] = [];
   let patternOutcomes: ReadonlyMap<string, PatternOutcome> = new Map();
   const patternDenies = requestedPatterns.length === 0 ? [] : withLocalityDecision(() => {
-    patterns = canonicalPatternSpellings(requestedPatterns, discoveryReach);
+    patterns = canonicalPatternSpellings(requestedPatterns, discoveryReach, baseAllows);
     for (const { requested, pattern } of patterns) {
       if (!userPatterns.includes(requested)) continue;
       const pierce = pierces.find(entry => userPatternCovers(pattern, entry.target));
@@ -1617,7 +1623,7 @@ function rankAdmittedMxcFilesystem(
     }
   }
   assertMxcDenyOutcomes({ denies: [...allReadDenies, ...writeDenies, ...patternDenies], exceptions, patterns,
-    outcomes: patternOutcomes, reachable: discoveryReach, reach: allows, result });
+    outcomes: patternOutcomes, reachable: patternReach, reach: allows, result });
   if (retainPaths !== undefined) {
     const emitted = new Set([...result.readwrite, ...result.readonly, ...result.denied].map(foldPath));
     retainPaths([...writes.map(obligation => ({ path: obligation.target, obligation })),

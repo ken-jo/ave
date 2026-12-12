@@ -1172,6 +1172,37 @@ describe.runIf(process.platform === "win32")("contained Git discovery rows", () 
     expect(outside.denied).toContain(unrelated);
   }));
 
+  it("leaves a pattern deny beneath a vacant ancestor marker outside reach", () => withMxcWorkspace(parent => {
+    vi.spyOn(gitDiscovery, "hostSupportsVacantGitRows").mockReturnValue(true);
+    const project = join(parent, "project");
+    mkdirSync(project);
+    const ancestor = join(parent, ".git");
+    const result = rankMxcFilesystem(shellPolicyModel({
+      allowWrite: [project], allowRead: [], denyRead: [], denyWrite: [], protectedFloor: [], userDenyRead: [join(ancestor, "*.txt")],
+    }), undefined, { project, cwd: project, vacantWriteDenies: [], independentWriteDenies: [] });
+    // The vacant marker reads as missing in the container, so nothing beneath it can match.
+    expect(result.readonly).toContain(ancestor);
+    expect(result.readwrite).toEqual([project]);
+  }));
+
+  it("refuses a pattern prefix spelled beneath a project grant that resolves into an ancestor marker", () => withMxcWorkspace(parent => {
+    vi.spyOn(gitDiscovery, "hostSupportsVacantGitRows").mockReturnValue(true);
+    const project = join(parent, "project");
+    mkdirSync(project);
+    const ancestor = join(parent, ".git");
+    mkdirSync(ancestor);
+    writeFileSync(join(ancestor, "hidden.txt"), "deny");
+    symlinkSync(ancestor, join(project, "linked"), "junction");
+    const policy = (denied: string) => shellPolicyModel({
+      allowWrite: [project], allowRead: [], denyRead: [], denyWrite: [], protectedFloor: [], userDenyRead: [denied],
+    });
+    const scope = { project, cwd: project, vacantWriteDenies: [], independentWriteDenies: [] };
+    // Control: the same marker spelled by its own path is walked.
+    expect(rankMxcFilesystem(policy(join(ancestor, "*.txt")), undefined, scope).denied).toContain(join(ancestor, "hidden.txt"));
+    expect(() => rankMxcFilesystem(policy(join(project, "linked", "*.txt")), undefined, scope))
+      .toThrow("its literal prefix overlaps a grant but resolves outside every grant");
+  }));
+
   it("uses an already reopened path beneath a read mask without reopening its siblings", () => withMxcWorkspace(parent => {
     vi.spyOn(gitDiscovery, "hostSupportsVacantGitRows").mockReturnValue(true);
     const project = join(parent, "project");
