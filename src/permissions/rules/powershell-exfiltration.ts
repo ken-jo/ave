@@ -37,7 +37,7 @@ import {
 import { createPermissionPathEvidence, resolvePathForPolicy, type PermissionPathEvidence } from "../sensitive-paths.js";
 import { isPowerShellFilesystemSyntax, localDriveAlias, modelShellPath, powerShellProviderPathReadings } from "../../shared/shell-native-path.js";
 import { resolveShellFilesystemPath } from "../../shared/shell-filesystem-path.js";
-import { inspectImplicitGitWriteTargets, inspectPosixShellPermissionPaths, inspectUnknownNativeWriteArguments, inspectUnknownNativeWriteLocation } from "../../tools/shell-path-policy.js";
+import { archiveProgram, inspectImplicitGitWriteTargets, inspectPosixShellPermissionPaths, inspectUnknownNativeWriteArguments, inspectUnknownNativeWriteLocation } from "../../tools/shell-path-policy.js";
 import { shellQuote } from "../../lib/shell-resolver.js";
 import { homedir } from "node:os";
 import { posix, win32 } from "node:path";
@@ -1572,13 +1572,16 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
       { inspectHostFiles, onRepositoryCreation: () => { createsRepository = true; } });
     unknownProtectedWrite ??= implicitWrite;
     if (stage.proof.kind === "static-complete" && stage.proof.dataOnly) continue;
-    if (policy === undefined || policy.native) {
+    // The archive programs are native binaries whose output options the native archive grammar owns.
+    const archive = stage.name !== undefined && archiveProgram(stage.name) !== undefined;
+    if (policy === undefined || policy.native || archive) {
       credentialStore ??= nativeCredentialStore(stage, work);
       const values = stage.command.tokens.map((token, index) => stage.argv[index] === undefined ? permissionArgumentBinding(token, stageEnvironment) : { value: stage.argv[index]!, dynamic: false });
       const source = values.map((binding, index) => binding && !binding.dynamic ? shellQuote(binding.value) : stage.raw[index]!).join(" ");
       unknownProtectedWrite ??= inspectUnknownNativeWriteArguments(values.map((binding) => binding && !binding.dynamic ? binding.value : undefined), stage.raw);
-      // An unlisted cmdlet binds provider paths, so its arguments are also judged under the reading pwsh gives `\`.
-      const foldedSource = policy === undefined && stage.name !== undefined && (bindsPowerShellProviderPaths(stage.name) || inlineCommandNames.has(stage.name))
+      // An unlisted cmdlet binds provider paths, so its arguments are also judged under the reading pwsh gives `\`; the
+      // archive programs keep that stricter reading too (see bindsPowerShellProviderPaths).
+      const foldedSource = (policy === undefined || archive) && stage.name !== undefined && (bindsPowerShellProviderPaths(stage.name) || inlineCommandNames.has(stage.name))
         ? values.map((binding, index) => {
           const [reading] = index > 0 && binding && !binding.dynamic ? powerShellProviderPathReadings(binding.value, inspectHostFiles ? undefined : true) : [];
           return reading !== undefined ? shellQuote(reading) : binding && !binding.dynamic ? shellQuote(binding.value) : stage.raw[index] ?? "";

@@ -127,6 +127,56 @@ describe("content inventory loss", () => {
       expect(persistedMarker()).toBeUndefined();
     }));
 
+    // SourceSyncer names the revision it is publishing before it writes the snapshot, so a first publication (or one a crash
+    // interrupted before the pin) is the syncer's own record. Only that one named snapshot is accounted for.
+    describe("beside a source publication in progress", () => {
+      const current = "c".repeat(40);
+      const other = "a".repeat(40);
+      const source = () => join(fixture.root, "marketplaces", "fixture-source");
+      const publishing = async (marker: string | null, snapshots: string[]) => {
+        await fs.mkdir(join(source(), "snapshots"), { recursive: true });
+        await writeAuthorityFileAtomicAtPath(join(source(), "state.json"), JSON.stringify({
+          enabled: true, pinnedCommit: null, ...(marker && { publishing: marker }),
+        }));
+        for (const commit of snapshots) await writeAuthorityFileAtomicAtPath(join(source(), "snapshots", `${commit}.json`), "{}");
+      };
+
+      it("keeps marketplace selection verified beside the snapshot the state names", () => withHome(async () => {
+        await writeSettings({});
+        await skippedDefault();
+        await publishing(current, [current]);
+        const settings = new SettingsService(options());
+        expect(settings.getSavedMarketplaceContentSelection().status).toBe("verified");
+        await settings.patch({ features: { onboardingCompleted: false } });
+        expect(await backups()).toEqual([]);
+        expect(persistedMarker()).toBeUndefined();
+      }));
+
+      it("holds marketplace selection beside a snapshot of another revision", () => withHome(async () => {
+        await writeSettings({});
+        await skippedDefault();
+        await publishing(current, [current, other]);
+        const settings = new SettingsService(options());
+        expect(settings.getSavedMarketplaceContentSelection()).toMatchObject({ status: "unavailable", retainedPayload: true });
+      }));
+
+      // A home stuck before the syncer named its publications: the first start holds, the sync names the snapshot, and the
+      // next start is verified. A settings save during the held start persists the recovery marker, which this does not lift.
+      it("verifies on the next start once the syncer names a snapshot an earlier start held", () => withHome(async () => {
+        await writeSettings({});
+        await skippedDefault();
+        await publishing(null, [current]);
+        const held = new SettingsService(options());
+        expect(held.getSavedMarketplaceContentSelection()).toMatchObject({ status: "unavailable", retainedPayload: true });
+        await publishing(current, [current]);
+        const reopened = new SettingsService(options());
+        expect(reopened.getSavedMarketplaceContentSelection().status).toBe("verified");
+        await reopened.patch({ features: { onboardingCompleted: false } });
+        expect(await backups()).toEqual([]);
+        expect(persistedMarker()).toBeUndefined();
+      }));
+    });
+
     it("names the backup of a readable settings file for recovery, not corruption", () => withHome(async () => {
       await writeSettings({});
       await skippedDefault();

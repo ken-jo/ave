@@ -6,7 +6,7 @@ import { appendFileSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFil
 import { posix, resolve, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { windowsPowerShellEnv, windowsPowerShellPath } from "../../scripts/lib/windows-powershell-env.mjs";
-import { assertNoJobRootWriters, diagnoseJobRoot } from "./job-root-diagnostic.mjs";
+import { assertNoJobRootWriters, diagnoseJobRoot, inspectJobRootHolders } from "./job-root-diagnostic.mjs";
 import { JOB_RECEIPTS } from "./run-in-job.mjs";
 
 function systemVolume(systemRoot) {
@@ -220,18 +220,46 @@ function assertContainedSteps(root, identity, readReceipts) {
   }
 }
 
+const RENAME_ATTEMPTS = 3;
+const RENAME_RETRY_CODES = new Set(["EPERM", "EACCES", "EBUSY"]);
+
 // Quarantine: verify identity, rename to a fresh tombstone, verify it, then remove only the tombstone.
 async function removeOwnedRoot(root, identity, { readIdentity, rename, remove, readReceipts, run, diagnostic }) {
   assertOwnedRoot(root, identity, readIdentity);
   if (readReceipts) assertContainedSteps(root, identity, readReceipts);
-  const warnings = await assertNoJobRootWriters(root, run);
+  let warnings = await assertNoJobRootWriters(root, run);
   assertOwnedRoot(root, identity, readIdentity);
-  const tombstone = `${root}.cleanup-${randomUUID()}`;
-  try {
-    rename(root, tombstone);
-  } catch (cause) {
-    await reportCleanupFailure(root, cause, { run, diagnostic });
-    throw new Error(`Cannot clean up job root ${root}: rename to ${tombstone} failed (${cause?.message ?? cause}). Directory left in place.`, { cause });
+  let tombstone;
+  for (let attempt = 1; ; attempt++) {
+    tombstone = `${root}.cleanup-${randomUUID()}`;
+    try {
+      rename(root, tombstone);
+      break;
+    } catch (cause) {
+      const renameFailure = () => new Error(
+        `Cannot clean up job root ${root}: rename to ${tombstone} failed (${cause?.message ?? cause}). Directory left in place.`, { cause });
+      if (attempt < RENAME_ATTEMPTS && RENAME_RETRY_CODES.has(cause?.code)) {
+        // A refused rename means a handle may still be open under the root. Retry only after an
+        // exhaustive inspection finds no file holder or writer, then a fresh complete writer scan.
+        const failure = `Cleanup rename attempt ${attempt} of ${RENAME_ATTEMPTS} failed with ${cause.code}`;
+        const holders = await inspectJobRootHolders(root, run);
+        if (!holders.clear) {
+          writeFailureDiagnostics(cause, [`${failure}; the inspection was not exhaustive or found a holder or writer`, ...holders.evidence], diagnostic);
+          throw renameFailure();
+        }
+        let rescan;
+        try {
+          rescan = await assertNoJobRootWriters(root, run);
+        } catch (error) {
+          throw new Error(`${error.message}\n${failure}`, { cause: error });
+        }
+        warnings = [...warnings, `${failure}; an exhaustive inspection and a new writer scan found no holder or writer`, ...rescan];
+        assertOwnedRoot(root, identity, readIdentity);
+        continue;
+      }
+      await reportCleanupFailure(root, cause, { run, diagnostic });
+      throw renameFailure();
+    }
   }
   try {
     assertOwnedRoot(tombstone, identity, readIdentity);
@@ -281,8 +309,16 @@ function writeCleanupDiagnostics(lines, diagnostic) {
  * under the root, and the payload matches by cwd or argument. One pass over
  * every process (image, command line, cwd) refuses on a match or an unfinished
  * scan and lists unreadable values. The verified root is renamed to
- * <root>.cleanup-<uuid>, re-verified and removed; a rename or removal failure
- * refuses with its error.
+ * <root>.cleanup-<uuid>, re-verified and removed. A sharing failure on rename
+ * means a handle may still be open under the root, so it is retried a bounded
+ * number of times, each only after the full inspection (entries, native file
+ * holders and processes) finishes within all of its bounds with no holder or
+ * writer and a new complete writer scan agrees. A root with more entries or files
+ * than that inspection covers refuses with the rename error, as does the last
+ * rename failure; any removal failure refuses with its error.
+ * Residual: the holder lookup covers files only, so a directory handle held under
+ * the root by an outside process (a watcher, say) is not seen before a rename
+ * retry; that retry fails again and refuses with the rename error.
  * Residual: a DCOM-launched process that holds only data files under the root
  * with delete sharing, and has no image, cwd or argument reference there, is
  * not detected; nor is a sandbox payload that outlives its runner while its
@@ -310,13 +346,21 @@ export async function diagnoseCleanupFailure(root, remove, options) {
   }
 }
 
+function failureHeader(error) {
+  return `Job root cleanup failed: code=${JSON.stringify(error.code)} syscall=${JSON.stringify(error.syscall)} path=${JSON.stringify(error.path)}`;
+}
+
+function writeFailureDiagnostics(error, evidence, diagnostic) {
+  const lines = [failureHeader(error), ...evidence];
+  setImmediate(() => writeCleanupDiagnostics(lines, diagnostic));
+}
+
 async function reportCleanupFailure(root, error, { run, diagnostic } = {}) {
   const lines = [];
   try {
-    lines.push(`Job root cleanup failed: code=${JSON.stringify(error.code)} syscall=${JSON.stringify(error.syscall)} path=${JSON.stringify(error.path)}`);
     await diagnoseJobRoot(root, line => lines.push(line), run);
   } catch { lines.push("Cleanup diagnostic failed or timed out"); }
-  setImmediate(() => writeCleanupDiagnostics(lines, diagnostic));
+  writeFailureDiagnostics(error, lines, diagnostic);
 }
 async function main() {
   if (process.argv.includes("--cleanup")) {

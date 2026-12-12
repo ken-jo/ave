@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -7,6 +7,8 @@ import { sourceStatusDetail } from "../../../ui/renderer/tabs/git-marketplace/la
 import { FakeVolume, nodeFolders, TEST_FOLDER_LIMITS, writeFolderFiles } from "../../__tests__/fixtures/folder-fs.js";
 import { folderService } from "../../__tests__/fixtures/folder-service.js";
 import type { FolderStat } from "../folder-fs.js";
+import { contentLedgerOrigins } from "../../content/ledger.js";
+import { retainedCommitsFrom } from "../retained.js";
 import mixedHostProtocols from "../../__tests__/fixtures/mixed-host-protocols.json" with { type: "json" };
 
 const skill = (name: string) => `${JSON.stringify({ schemaVersion: 2, kind: "skill", name, version: "1.0.0", minAppVersion: "0.12.0", payload: { entry: "SKILL.md" } })}\n`;
@@ -117,6 +119,36 @@ describe("folder source reads", () => {
     } finally {
       await reopened.service.close();
     }
+  });
+
+  // A first-run home seals an empty content ledger; the syncer reads retained commits from it, so its own first
+  // publication must not read as unaccounted source history.
+  it("records the first pin of a folder source beside a sealed, empty content ledger", async () => {
+    writeFolderFiles(folder, {
+      "marketplace.json": index([{ kind: "skill", name: "alpha", path: "skills/alpha" }]),
+      "skills/alpha/ave-package.json": skill("alpha"),
+      "skills/alpha/SKILL.md": "Write alpha.\n",
+    });
+    const ledger = join(root, "packages", "ledger.json");
+    mkdirSync(dirname(ledger), { recursive: true });
+    writeFileSync(ledger, `${JSON.stringify({ version: 1, packages: [], legacySettings: {} }, null, 2)}\n`);
+    const harness = await folderService({
+      root, folders: nodeFolders(), retainedCommits: retainedCommitsFrom([contentLedgerOrigins(ledger, undefined, "retained")]),
+    });
+    try {
+      const preview = await harness.service.previewSource({ input: folder, auth: "none" });
+      if (preview.type !== "marketplace") throw new Error(`expected a marketplace preview, got ${preview.type}`);
+      const view = await harness.service.addSource({ previewId: preview.previewId, id: "team" });
+      expect(view.pinnedCommit).toMatch(/^local-[0-9a-f]{64}$/u);
+      const state = await harness.registry.readState("team");
+      expect(state).toMatchObject({ pinnedCommit: view.pinnedCommit, lastSync: { result: "ok" } });
+      expect(state).not.toHaveProperty("publishing");
+
+      writeFolderFiles(folder, { "skills/alpha/SKILL.md": "Write alpha, better.\n" });
+      const edited = await harness.syncer.sync("team");
+      expect(edited).toMatchObject({ status: "ok", changed: true });
+      expect(await harness.registry.readState("team")).not.toHaveProperty("publishing");
+    } finally { await harness.service.close(); }
   });
 
   it("pins a local- revision that changes when a package's SKILL.md is edited, and runs no git command", async () => {
