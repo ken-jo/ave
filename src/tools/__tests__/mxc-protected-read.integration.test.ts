@@ -26,6 +26,8 @@ import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { windowsSystemRoot } from "../../shared/windows-system-path.js";
 import { createDynamicTool } from "../base.js";
 import { ToolExecutor } from "../executor.js";
+import { normalizePowerShellAstSummary } from "../powershell-ast.js";
+import * as parserResponse from "../powershell-parser-response.js";
 import { ToolRegistry } from "../registry.js";
 import { PowerShellTool } from "../shell-tools.js";
 import { userPermissionContext } from "./tool-context-fixture.js";
@@ -111,8 +113,13 @@ describe.runIf(process.platform === "win32")("native scoped read protection", ()
             permissionContext: { trustOrigin: "llm-tool-arg", approvalSurface: "interactive" } },
         );
         if (batch.outcome !== "completed") throw new Error(`Unexpected batch outcome: ${batch.outcome}`);
+        expect(batch.results).toHaveLength(1);
         const payloads = transport.mock.calls.map(([request]) => request)
-          .filter(request => request.process.cwd.toLowerCase() === project.toLowerCase());
+          .filter(({ process }) => {
+            if (process.cwd.toLowerCase() !== project.toLowerCase()) return false;
+            const encodedScript = process.commandLine.split(" ").at(-1) ?? "";
+            return !Buffer.from(encodedScript, "base64").toString("utf16le").includes("::ParseInput(");
+          });
         return { result: batch.results[0], cards: approval.cards().length - previousCards, payloads,
           executed: execute.mock.calls.length, sandboxed: (await execute.mock.results[0]?.value)?.metadata?.sandboxed };
       };
@@ -162,45 +169,174 @@ describe.runIf(process.platform === "win32")("native scoped read protection", ()
       }
 
       permissions.setRules([]);
-      for (const [command, budgetMs] of [
-        ["Get-Content $p", 3_000],
-        ["$p = 'notes.txt'; Get-Content $p", 15_000],
-      ] as const) {
-        const approval = cardGate("deny-once");
-        const parserStarted = deferred<string>();
-        const releaseParser = deferred<void>();
-        const hung = vi.spyOn(shellPermit, "holdHostShellSpawnDirectory").mockImplementationOnce(async (_authorization, identity) => {
+      const newResponse = parserResponse.createPowerShellParserResponse;
+      const noParse = async (command: string, approval: ReturnType<typeof cardGate>) => {
+        const unavailable = vi.spyOn(shellPermit, "holdHostShellSpawnDirectory")
+          .mockRejectedValueOnce(new Error("Parser unavailable"));
+        try {
+          return await run(command, approval);
+        } finally {
+          unavailable.mockRestore();
+        }
+      };
+      const pauseDirectoryHold = () => {
+        const started = deferred<string>();
+        const resume = deferred<void>();
+        const hold = vi.spyOn(shellPermit, "holdHostShellSpawnDirectory").mockImplementationOnce(async (_authorization, identity) => {
           if (identity === undefined) throw new Error("Expected the parser directory");
-          parserStarted.resolve(identity.realpath);
-          await releaseParser.promise;
+          started.resolve(identity.realpath);
+          await resume.promise;
           throw new Error("Release the test parser");
         });
+        return { started: started.promise, release: () => { resume.resolve(); hold.mockRestore(); } };
+      };
+      for (const [command, budgetMs] of [
+        ["Get-Content $p", TOOL_TIMEOUT_POLICY.windowsPowerShellPreCardParseMs],
+        ["$p = 'notes.txt'; Get-Content $p", TOOL_TIMEOUT_POLICY.windowsPowerShellVariableReadPreCardParseMs],
+      ] as const) {
+        const baselineApproval = cardGate("deny-once");
+        const baseline = await noParse(command, baselineApproval).finally(() => baselineApproval.gate.disposeAll());
+        const compareDenied = (result: Awaited<ReturnType<typeof run>>, approval: ReturnType<typeof cardGate>) => {
+          expect(baseline).toMatchObject({ cards: 1, executed: 0, payloads: [], result: { is_error: true } });
+          expect(approval.cards().map(card => card.kind)).toEqual(baselineApproval.cards().map(card => card.kind));
+          expect(result).toMatchObject({ cards: baseline.cards, executed: baseline.executed,
+            result: { content: baseline.result?.content, is_error: true } });
+          expect(result.payloads).toHaveLength(baseline.payloads.length);
+        };
+        const lateApproval = cardGate("deny-once");
+        const lateOutcome = vi.fn();
+        const responseArrived = deferred<void>();
+        const cleanup = deferred<void>();
+        const parserDirectory = deferred<string>();
+        const held = vi.spyOn(shellPermit, "holdHostShellSpawnDirectory").mockImplementationOnce(async (...args) => {
+          const identity = args[1];
+          if (identity === undefined) throw new Error("Expected the parser directory");
+          const directoryHold = await holdDirectory(...args);
+          parserDirectory.resolve(identity.realpath);
+          return { ...directoryHold, dispose: async () => {
+            await cleanup.promise;
+            await directoryHold.dispose();
+          } };
+        });
+        const response = newResponse();
+        const chunks: Buffer[] = [];
+        const collect = vi.spyOn(parserResponse, "createPowerShellParserResponse").mockReturnValueOnce({
+          read: response.read,
+          collect(chunk) {
+            chunks.push(Buffer.from(chunk));
+            responseArrived.resolve();
+          },
+        });
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        const late = run(command, lateApproval).then(result => { lateOutcome(result); return result; });
+        let lateDirectory: string | undefined;
+        try {
+          await Promise.race([responseArrived.promise, late.then(() => { throw new Error("The parser did not deliver a response"); })]);
+          const parseCwd = await parserDirectory.promise;
+          lateDirectory = parseCwd;
+          expect(lateApproval.cards()).toHaveLength(0);
+          expect(lateOutcome).not.toHaveBeenCalled();
+          await vi.advanceTimersByTimeAsync(budgetMs);
+          vi.useRealTimers();
+          await vi.waitFor(() => expect(lateOutcome).toHaveBeenCalledTimes(1));
+          compareDenied(await late, lateApproval);
+
+          for (const chunk of chunks) response.collect(chunk);
+          const ast = normalizePowerShellAstSummary(JSON.parse(response.read()));
+          expect(ast.commands).toMatchObject([{ name: "Get-Content" }]);
+          expect(ast.errors).toEqual([]);
+          cleanup.resolve();
+          await vi.waitFor(() => expect(existsSync(parseCwd)).toBe(false));
+          expect(lateApproval.cards()).toHaveLength(1);
+          expect(lateOutcome).toHaveBeenCalledTimes(1);
+          expect(execute).not.toHaveBeenCalled();
+          expect(transport).toHaveBeenCalledTimes(1);
+        } finally {
+          vi.useRealTimers();
+          cleanup.resolve();
+          held.mockRestore();
+          collect.mockRestore();
+          lateApproval.gate.disposeAll();
+          await late;
+          const parseCwd = lateDirectory;
+          if (parseCwd !== undefined) await vi.waitFor(() => expect(existsSync(parseCwd)).toBe(false));
+        }
+
+        const approval = cardGate("deny-once");
+        const paused = pauseDirectoryHold();
         const outcomes = vi.fn();
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-        const done = run(command, approval).then(outcomes);
-        const parseCwd = await parserStarted.promise;
+        const done = run(command, approval).then(result => { outcomes(result); return result; });
+        const parseCwd = await paused.started;
         try {
           await vi.advanceTimersByTimeAsync(budgetMs - 1);
           expect(approval.cards()).toHaveLength(0);
           expect(outcomes).not.toHaveBeenCalled();
           await vi.advanceTimersByTimeAsync(1);
+          compareDenied(await done, approval);
+        } finally {
+          vi.useRealTimers();
+          paused.release();
           await done;
-          expect(outcomes).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-            cards: 1, executed: 0, result: expect.objectContaining({ is_error: true }),
-          }));
-          await vi.advanceTimersByTimeAsync(30_000);
+          await vi.waitFor(() => expect(existsSync(parseCwd)).toBe(false));
           expect(approval.cards()).toHaveLength(1);
           expect(outcomes).toHaveBeenCalledTimes(1);
           expect(execute).not.toHaveBeenCalled();
           expect(transport).not.toHaveBeenCalled();
-        } finally {
-          vi.useRealTimers();
-          releaseParser.resolve();
-          await done;
-          await vi.waitFor(() => expect(existsSync(parseCwd)).toBe(false));
-          hung.mockRestore();
           approval.gate.disposeAll();
         }
+
+        const elapsedApproval = cardGate("deny-once");
+        const elapsedResponse = newResponse();
+        const elapsed = vi.spyOn(parserResponse, "createPowerShellParserResponse").mockReturnValueOnce({
+          collect: elapsedResponse.collect,
+          read() {
+            const bytes = elapsedResponse.read();
+            const now = performance.now() + budgetMs;
+            clock.mockReturnValue(now);
+            return bytes;
+          },
+        });
+        const clock = vi.spyOn(performance, "now");
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        try {
+          compareDenied(await run(command, elapsedApproval), elapsedApproval);
+        } finally {
+          vi.useRealTimers();
+          clock.mockRestore();
+          elapsed.mockRestore();
+          elapsedApproval.gate.disposeAll();
+        }
+      }
+
+      const approvedCommand = "$p = 'notes.txt'; Get-Content $p";
+      const approvedBaseline = cardGate("allow-once");
+      const mainOutcome = await noParse(approvedCommand, approvedBaseline).finally(() => approvedBaseline.gate.disposeAll());
+      const approved = cardGate("allow-once");
+      const paused = pauseDirectoryHold();
+      const freshResponse = vi.spyOn(parserResponse, "createPowerShellParserResponse");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const approvedOutcome = run(approvedCommand, approved);
+      const parseCwd = await paused.started;
+      try {
+        expect(freshResponse).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.windowsPowerShellVariableReadPreCardParseMs);
+        vi.useRealTimers();
+        const result = await approvedOutcome;
+        expect(approved.cards()).toHaveLength(1);
+        expect(approved.cards().map(card => card.kind)).toEqual(approvedBaseline.cards().map(card => card.kind));
+        expect(freshResponse).toHaveBeenCalledTimes(2);
+        expect(mainOutcome).toMatchObject({ cards: 1, executed: 1, payloads: [],
+          result: { is_error: true, content: "PowerShell command blocked: dynamic path argument is not allowed: $p" } });
+        expect(result).toMatchObject({ cards: 1, executed: 1, payloads: [],
+          result: { is_error: true, content: mainOutcome.result?.content } });
+      } finally {
+        vi.useRealTimers();
+        paused.release();
+        await approvedOutcome;
+        await vi.waitFor(() => expect(existsSync(parseCwd)).toBe(false));
+        freshResponse.mockRestore();
+        approved.gate.disposeAll();
       }
 
       linkSync(protectedPath, join(project, "linked.txt"));
