@@ -172,7 +172,7 @@ function hangingChild(): EventEmitter & Record<string, unknown> {
   const kill = vi.fn(() => {
     stdout.end();
     stderr.end();
-    child["exitCode"] = 1;
+    Object.assign(child, { exitCode: 1 });
     queueMicrotask(() => { child.emit("exit", 1, null); child.emit("close", 1, null); });
     return true;
   });
