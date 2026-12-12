@@ -223,6 +223,7 @@ vi.mock("../../permissions/windows-confinement-evidence.js", () => {
 import { prepareMxcShellLaunch, rowsWithinLaunchScope, type PrepareMxcShellLaunchInput } from "../mxc-shell-launch.js";
 import { observeWindowsBackend, reportWindowsBackendLoss } from "../../permissions/windows-confinement-evidence.js";
 import { createContainedShellLifecycle } from "../contained-shell-lifecycle.js";
+import * as fileIdentity from "../../shared/verified-file-identity.js";
 import { MXC_REQUEST_CHARACTER_LIMIT, openMxcRequestTransport, probeMxcPowerShellStart } from "../../permissions/mxc-windows.js";
 import { ObligationRefusedError } from "../../permissions/admitted-obligation.js";
 import { mxcConfinementStatePaths } from "../../permissions/mxc-runtime-root.js";
@@ -294,13 +295,17 @@ describe("prepareMxcShellLaunch", () => {
     { scenario: "verified parent", discover: true, expected: true },
     { scenario: "verified parent with existing config", discover: true, expected: true, existing: true },
     { scenario: "verified parent whose ownership changes before activation", discover: true, expected: true, ownerChanges: true },
+    { scenario: "verified parent whose ownership changes before held policy delivery", discover: true, expected: true, deliveryChanges: true },
+    { scenario: "verified parent whose marker identity changes before held policy delivery", discover: true, expected: true, markerChanges: true },
+    { scenario: "verified parent whose marker cannot be held", discover: true, expected: false, holdFails: true },
+    { scenario: "parent marker replaced by another repository after the owner read", discover: true, expected: false, swapped: true },
     { scenario: "no discovery", discover: false, expected: false },
     { scenario: "project repository", discover: true, expected: false, own: true },
     { scenario: "unproved owner", discover: true, expected: false, unproved: true },
     { scenario: "owner read fails", discover: true, expected: false, readFails: true },
     { scenario: "foreign metadata owner", discover: true, expected: false, foreign: true },
     { scenario: "non-PowerShell route", discover: false, expected: false, otherShell: true },
-  ])("scopes the prepared Git trust entry to $scenario", async ({ discover, expected, own, unproved, readFails, foreign, otherShell, existing, ownerChanges }) => {
+  ])("scopes the prepared Git trust entry to $scenario", async ({ discover, expected, own, unproved, readFails, foreign, otherShell, existing, ownerChanges, deliveryChanges, markerChanges, holdFails, swapped }) => {
     relay();
     configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
     const parent = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-git-trust-")));
@@ -310,15 +315,33 @@ describe("prepareMxcShellLaunch", () => {
     mkdirSync(marker);
     const localMarker = winPath.join(cwd, ".git");
     if (own) mkdirSync(localMarker);
-    const user = "S-1-5-21-1-2-3-1001";
     const readDacls = windowsPathFacts.readWindowsDacls;
     const owner = vi.spyOn(windowsPathFacts, "readWindowsDacls").mockImplementation((paths, options) => {
       if (readFails) throw windowsPathKindHelperUnavailable("Owner read failed");
-      return readDacls(paths, options).map(row => ({
-        ...row, currentUserSid: user,
-        parent: row.parent && { ...row.parent, owner: user },
-        dacl: unproved || !row.dacl ? null : { ...row.dacl, owner: foreign ? "S-1-5-21-1-2-3-1002" : user },
+      const rows = readDacls(paths, options);
+      if (swapped) {
+        renameSync(marker, join(parent, "proved-git"));
+        mkdirSync(marker);
+        writeFileSync(join(marker, "HEAD"), "ref: refs/heads/other\n");
+      }
+      return rows.map(row => ({
+        ...row,
+        dacl: unproved || !row.dacl ? null : { ...row.dacl, owner: foreign ? "S-1-5-21-1-2-3-1002" : row.dacl.owner },
       }));
+    });
+    let changed = false;
+    const hold = fileIdentity.holdWindowsOwnedDirectory;
+    vi.spyOn(fileIdentity, "holdWindowsOwnedDirectory").mockImplementation(path => {
+      if (holdFails && windowsPathFacts.windowsPathKey(path) === windowsPathFacts.windowsPathKey(marker)) return undefined;
+      const held = hold(path);
+      if (held === undefined) return undefined;
+      return {
+        ...held,
+        matches: (identity, user) => held.matches(
+          changed && markerChanges ? { ...identity, fileId: "0x00000000000000000000000000000000" } : identity,
+          changed && !markerChanges ? "S-1-5-21-1-2-3-1002" : user,
+        ),
+      };
     });
     const env = existing ? { ...INPUT.env, git_config_count: "1", GIT_CONFIG_KEY_0: "color.ui", GIT_CONFIG_VALUE_0: "never" } : INPUT.env;
     const lifecycle = createContainedShellLifecycle();
@@ -337,15 +360,30 @@ describe("prepareMxcShellLaunch", () => {
         expect(entries.map(entry => entry.replace(/^git_config_count=/iu, "GIT_CONFIG_COUNT="))).toContain(`GIT_CONFIG_COUNT=${index + 1}`);
         expect(entries).toContain(`GIT_CONFIG_KEY_${index}=safe.directory`);
         expect(entries).toContain(`GIT_CONFIG_VALUE_${index}=${parent}`);
+        if (!ownerChanges) {
+          expect(() => renameSync(marker, join(parent, "moved"))).toThrow();
+          expect(() => renameSync(parent, `${parent}-moved`)).toThrow();
+        }
       }
       if (discover && !own) expect(owner).toHaveBeenCalledExactlyOnceWith([marker], { parent: true });
       else expect(owner).not.toHaveBeenCalled();
       expect(request.filesystem.readwritePaths).toEqual([cwd]);
       if (ownerChanges) {
-        owner.mockImplementation(() => { throw windowsPathKindHelperUnavailable("Owner read failed"); });
+        changed = true;
         expect(() => launch.activate()).toThrow();
         expect(h.openRelay.mock.calls[0]?.[1].acceptsConnections()).toBe(false);
       }
+      if (deliveryChanges || markerChanges) {
+        launch.activate();
+        const release = vi.mocked(openMxcRequestTransport).mock.lastCall?.[2]?.assertBeforeRelease;
+        expect(release).toBeTypeOf("function");
+        release?.();
+        changed = true;
+        expect(() => release?.()).toThrow();
+      }
+      // The holds end with the invocation.
+      await lifecycle.dispose();
+      renameSync(marker, join(parent, "released"));
     } finally {
       await lifecycle.dispose();
       rmSync(parent, { recursive: true, force: true });

@@ -3592,8 +3592,12 @@ subtree. An ancestor gitfile grants access only to the file itself.
 For the contained PowerShell invocation, Ave appends one exact
 `safe.directory` entry through Git’s invocation environment only when the
 host verifies that the sealed parent worktree and its `.git` directory
-are both owned by the invoking token user. Ave rechecks that proof with
-the launch seal.
+are both owned by the invoking token user. Ave holds both directories
+without delete sharing from the proof until the contained process exits,
+and rechecks their identity and owner on those handles at activation and
+before policy delivery; when it cannot hold them, it omits the entry. An
+owner change by a principal with WRITE_OWNER rights on those directories
+while they are held is not rebound.
 
 Before delivery, the launch rechecks the ranked marker and parent identities.
 The vacant row requires a supported servicing build. When the parent or

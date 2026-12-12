@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, type TestContext, vi } from "vitest";
@@ -153,6 +153,30 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
     expect(readFileSync(join(project, "control.txt"), "utf8").trim()).toBe("pass");
     expect(snapshotMetadata(marker)).toEqual(before);
     expect(existsSync(join(project, ".git"))).toBe(false);
+  });
+
+  it("holds the trusted parent and its marker against rename until the contained Git exits", timeout, async (testContext) => {
+    await ready(testContext.skip);
+    const parent = mkdtempSync(join(base, "held-parent-"));
+    const project = join(parent, "project");
+    mkdirSync(project);
+    mkdirSync(join(parent, "plain"));
+    git(parent, "init", "-q");
+    git(parent, "commit", "-q", "--allow-empty", "-m", "seed");
+    const marker = join(parent, ".git");
+    const running = run(project, "Set-Content -LiteralPath ready.txt -Value ready; Start-Sleep -Seconds 8; git rev-parse --show-toplevel");
+    const deadline = Date.now() + TOOL_TIMEOUT_POLICY.shellDefaultMs;
+    while (!existsSync(join(project, "ready.txt")) && Date.now() < deadline) await new Promise(settle => setTimeout(settle, 100));
+    expect(existsSync(join(project, "ready.txt"))).toBe(true);
+    renameSync(join(parent, "plain"), join(parent, "plain-moved"));
+    expect(() => renameSync(marker, `${marker}-away`)).toThrow();
+    // The project's own working-directory hold already pins the parent; this is not specific to the trust hold.
+    expect(() => renameSync(parent, `${parent}-away`)).toThrow();
+    const result = await running;
+    expect(result.metadata?.returncode, result.output).toBe(0);
+    expect(result.output).toContain(parent.split(sep).join("/"));
+    renameSync(marker, `${marker}-away`);
+    renameSync(`${marker}-away`, marker);
   });
 
   it("keeps the native refusal for a foreign-owned parent", timeout, async (testContext) => {
