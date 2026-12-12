@@ -102,7 +102,10 @@ beforeAll(() => {
 afterEach(() => setProcessPlatform(originalPlatform));
 afterAll(async () => { vi.unstubAllEnvs(); await cleanupTmpDir(root); });
 
-function classify(command: string, platform: "win32" | "darwin", mode: "strict" | "auto" | "allow", sandboxed: boolean | "explicit-host" = true, dialect: "powershell" | "bash" = "powershell"): string {
+type ShellRoute = boolean | "explicit-host";
+type ClassifierContext = { platform: "win32" | "darwin"; plan: ReturnType<typeof __issueHostShellExecutionPlanForTest>; manager: PermissionManager };
+
+function classifierContext(platform: "win32" | "darwin", mode: "strict" | "auto" | "allow", sandboxed: ShellRoute): ClassifierContext {
   setProcessPlatform(platform);
   const plan = __issueHostShellExecutionPlanForTest(buildHostShellExecutionPlan(sandboxed === "explicit-host"
     ? { platform, requestedSandbox: true, executionMode: "host", activeCapability: CAPABILITY(platform) }
@@ -113,6 +116,11 @@ function classify(command: string, platform: "win32" | "darwin", mode: "strict" 
       : { platform, requestedSandbox: true, activeCapability: CAPABILITY(platform) }));
   const manager = new PermissionManager(join(root, "permissions.json"));
   manager.setMode(mode);
+  return { platform, plan, manager };
+}
+
+function classifyIn({ platform, plan, manager }: ClassifierContext, command: string, dialect: "powershell" | "bash" = "powershell"): string {
+  setProcessPlatform(platform);
   const result = manager.checkDetailed(dialect, "builtin", "shell", null, {
     ruleSubject: { kind: "shell", dialect, command, cwd: project },
     hostShellExecutionPlan: plan,
@@ -120,6 +128,17 @@ function classify(command: string, platform: "win32" | "darwin", mode: "strict" 
   });
   const outcome = result.pipelineRequest ? decidePermission(result.pipelineRequest).outcome : "-";
   return `${result.decision}/${result.reasonCode}/${result.pipelineRequest?.floor?.code ?? "-"}/${outcome}`;
+}
+
+function classify(command: string, platform: "win32" | "darwin", mode: "strict" | "auto" | "allow", sandboxed: ShellRoute = true, dialect: "powershell" | "bash" = "powershell"): string {
+  return classifyIn(classifierContext(platform, mode, sandboxed), command, dialect);
+}
+
+// The native sweeps decide thousands of commands; they share one manager and plan per route, which the equivalence row below holds to a fresh one.
+const SWEEP_ROUTES = [false, "explicit-host"] as const;
+function sweepClassifier(): (command: string) => string[] {
+  const contexts = SWEEP_ROUTES.map((route) => classifierContext("win32", "allow", route));
+  return (command) => contexts.map((context) => classifyIn(context, command));
 }
 
 describe("PowerShell decision matrix", () => {
@@ -359,8 +378,10 @@ describe("PowerShell 7 operators", () => {
   });
 });
 
-// A seeded corpus of name and target spellings, read by the decision and by the real Windows PowerShell parser.
-function commandSpellingCorpus(seed: number): string[] {
+// A seeded corpus of name and target spellings, read by the decision and by the real Windows PowerShell parser. Each spelling carries
+// its classes: the transform it applies to a name, and the separator, quote, dash or redirection case it introduces.
+type Spelling = { command: string; classes: readonly string[] };
+function commandSpellingCorpus(seed: number): Spelling[] {
   let state = seed;
   const random = () => {
     state = (state + 0x6d2b79f5) | 0;
@@ -383,39 +404,71 @@ function commandSpellingCorpus(seed: number): string[] {
     return leaf === "out-file" ? `Write-Output x | ${command}` : command;
   };
   const target = ".git/config";
-  const corpus: string[] = [];
+  const corpus: Spelling[] = [];
+  const push = (command: string, ...classes: string[]) => { corpus.push({ command, classes }); };
+  const codePoint = (text: string) => [...text].map((char) => char.codePointAt(0)?.toString(16)).join("+");
   for (const name of NAMES) {
-    const add = (spelled: string, separator = " ", spelledTarget = target) => corpus.push(build(spelled, separator, spelledTarget, name));
-    for (let at = 0; at <= name.length; at += 1) add(insert(name, at, "`"));
-    for (let at = 0; at <= target.length; at += 1) add(name, " ", insert(target, at, "`"));
+    const add = (transform: string, spelled: string, separator = " ", spelledTarget = target, tokenCase?: string) =>
+      push(build(spelled, separator, spelledTarget, name), `${name}:${transform}`, ...(tokenCase === undefined ? [] : [tokenCase]));
+    for (let at = 0; at <= name.length; at += 1) add("backtick-name", insert(name, at, "`"));
+    for (let at = 0; at <= target.length; at += 1) add("backtick-target", name, " ", insert(target, at, "`"));
     for (const quote of ["'", "\""]) {
       for (let count = 0; count < 4; count += 1) {
         const start = pick(name.length);
         const end = start + 1 + pick(name.length - start);
-        add(insert(insert(name, end, quote), start, quote));
+        add(`quoted-name-${quote}`, insert(insert(name, end, quote), start, quote));
       }
     }
-    for (const separator of SEPARATORS) add(name, separator);
+    for (const separator of SEPARATORS) add("separator", name, separator, target, `separator:${codePoint(separator)}`);
     for (const [open, close] of QUOTES) {
-      add(name, " ", `${open}${target}${close}`);
-      add(`& ${open}${name}${close}`);
+      add("quoted-target", name, " ", `${open}${target}${close}`, `quote:${codePoint(open + close)}`);
+      add("call-quoted", `& ${open}${name}${close}`, " ", target, `call-quote:${codePoint(open + close)}`);
     }
-    for (const dash of DASHES) if (name.includes("-")) add(name.replace("-", dash));
-    for (let count = 0; count < 3; count += 1) add(insert(name, 1 + pick(name.length - 1), "`\n"));
-    add(name, " ", insert(target, 1 + pick(target.length - 1), "`\n"));
-    for (let count = 0; count < 3; count += 1) add([...name].map((char) => random() < 0.5 ? char.toUpperCase() : char.toLowerCase()).join(""));
+    for (const dash of DASHES) if (name.includes("-")) add("dash", name.replace("-", dash), " ", target, `dash:${codePoint(dash)}`);
+    for (let count = 0; count < 3; count += 1) add("continuation-name", insert(name, 1 + pick(name.length - 1), "`\n"));
+    add("continuation-target", name, " ", insert(target, 1 + pick(target.length - 1), "`\n"));
+    for (let count = 0; count < 3; count += 1) add("casing", [...name].map((char) => random() < 0.5 ? char.toUpperCase() : char.toLowerCase()).join(""));
     for (let count = 0; count < 3; count += 1) {
-      add(insert(name.replace("-", DASHES[pick(DASHES.length)] ?? "-"), pick(name.length), "`"), SEPARATORS[pick(SEPARATORS.length)]);
+      add("mixed", insert(name.replace("-", DASHES[pick(DASHES.length)] ?? "-"), pick(name.length), "`"), SEPARATORS[pick(SEPARATORS.length)]);
     }
   }
   const targets = [target, `'${target}'`, `"${target}"`, insert(target, 3, "`"), ...QUOTES.map(([open, close]) => `${open}${target}${close}`)];
-  for (const spelled of targets) for (const operator of [" > ", " >", " >> ", " 2> ", " 3> ", " *> "]) corpus.push(`Write-Output x${operator}${spelled}`);
-  for (const separator of SEPARATORS) corpus.push(`Write-Output x 3>${separator}${target}`, `Write-Output x${separator}3> ${target}`, `Write-Output x >${separator}${target}`);
+  for (const spelled of targets) {
+    for (const operator of [" > ", " >", " >> ", " 2> ", " 3> ", " *> "]) push(`Write-Output x${operator}${spelled}`, `redirect:${JSON.stringify(operator)}`, `redirect-target:${spelled}`);
+  }
+  for (const separator of SEPARATORS) {
+    const tokenCase = `redirect-separator:${codePoint(separator)}`;
+    push(`Write-Output x 3>${separator}${target}`, "redirect-separator-after", tokenCase);
+    push(`Write-Output x${separator}3> ${target}`, "redirect-separator-before", tokenCase);
+    push(`Write-Output x >${separator}${target}`, "redirect-separator-plain", tokenCase);
+  }
   // A redirection the lexer does not model keeps its read pipelines, so it must not hide an unproven name or target.
   const named = corpus.length;
-  for (let index = 0; index < named; index += 1) if (random() < 0.5) corpus.push(`${corpus[index]}${random() < 0.5 ? " 3> out.txt" : " 2>&1"}`);
+  for (let index = 0; index < named; index += 1) {
+    if (random() < 0.5) {
+      const suffix = random() < 0.5 ? " 3> out.txt" : " 2>&1";
+      push(`${corpus[index]?.command ?? ""}${suffix}`, `trailing:${suffix}`);
+    }
+  }
   return corpus;
 }
+
+// The first spelling of every class: each name with each transform, and each separator, quote, dash and redirection case once.
+function representativeSpellings(corpus: readonly Spelling[]): string[] {
+  const covered = new Set<string>();
+  const representatives: string[] = [];
+  for (const { command, classes } of corpus) {
+    if (classes.every((spellingClass) => covered.has(spellingClass))) continue;
+    for (const spellingClass of classes) covered.add(spellingClass);
+    representatives.push(command);
+  }
+  return representatives;
+}
+
+// The wrapped sweep's bound: one spelling per class around every wrapper, and the protected writes the parser confirms.
+const REPRESENTATIVE_COUNT = 271;
+const BARE_WRITE_COUNT = 1038;
+const WRAPPED_WRITE_COUNT = 3640;
 
 // Each corpus stage inside the statement and expression forms that run it.
 const STAGE_WRAPPERS = [
@@ -546,14 +599,41 @@ function nativeReadings(commands: readonly string[]): NativeReading[] {
 describe.runIf(process.platform === "win32")("PowerShell command spellings against the native parser", () => {
   const PROTECTED_WRITES = new Set(["set-content", "add-content", "clear-content", "remove-item", "new-item", "out-file"]);
   const FLOOR = /^deny\/|\/ask-forced$/u;
+  const spellings = commandSpellingCorpus(948);
+  const representatives = representativeSpellings(spellings);
+
+  it("labels every spelling and wraps a representative of every class", () => {
+    expect(spellings.filter(({ classes }) => classes.length === 0).map(({ command }) => command)).toEqual([]);
+    const wrapped = new Set(representatives);
+    const classes = new Set(spellings.flatMap(({ classes: spellingClasses }) => spellingClasses));
+    const represented = new Set(spellings.filter(({ command }) => wrapped.has(command)).flatMap(({ classes: spellingClasses }) => spellingClasses));
+    expect([...classes].filter((spellingClass) => !represented.has(spellingClass))).toEqual([]);
+    expect(representatives.length).toBe(REPRESENTATIVE_COUNT);
+  });
+
+  // Same decisions from a shared manager and plan as from a fresh one per call, over protected writes, floors and ordinary allows.
+  it("decides a sample the same way with a shared manager as with a fresh one", () => {
+    const sample = [...spellings.filter((_, index) => index % 10 === 0).map(({ command }) => command),
+      "Write-Output a", "Get-ChildItem", "Remove-Item .git/config", "Set-Content README.md x", "Remove-Item -Recurse -Force .", "$x = 1; Remove-Item $x"];
+    expect(sample.length).toBeGreaterThan(200);
+    const shared = sweepClassifier();
+    const fresh = (command: string) => SWEEP_ROUTES.map((route) => classify(command, "win32", "allow", route));
+    const outcomes = sample.map((command) => shared(command));
+    expect(outcomes).toEqual(sample.map(fresh));
+    expect(new Set(outcomes.flat().map((outcome) => outcome.split("/")[0]))).toEqual(new Set(["allow", "ask"]));
+  });
+
   it("reads each name as the parser does or takes the analysis limit, and never lets a parser-resolved protected write through", () => {
-    const bare = commandSpellingCorpus(948);
-    const corpus = [...bare, ...STAGE_WRAPPERS.flatMap((wrapper) => bare.map((stage) => wrapper.replace("%s", () => stage)))];
+    const bare = spellings.map(({ command }) => command);
+    // Every bare spelling runs unwrapped; each wrapper runs around the representatives.
+    const corpus = [...bare, ...STAGE_WRAPPERS.flatMap((wrapper) => representatives.map((stage) => wrapper.replace("%s", () => stage)))];
+    const decide = sweepClassifier();
     const native = nativeReadings(corpus);
     expect(native).toHaveLength(corpus.length);
     const misread: string[] = [];
     const failOpen: string[] = [];
     let writes = 0;
+    let wrappedWrites = 0;
     for (const [index, command] of corpus.entries()) {
       const reading = native[index];
       if (reading === undefined || reading.errors > 0) continue;
@@ -565,17 +645,19 @@ describe.runIf(process.platform === "win32")("PowerShell command spellings again
         || PROTECTED_WRITES.has(entry.resolved?.toLowerCase() ?? "") && entry.values.some(protectedTarget));
       if (!writesProtected) continue;
       writes += 1;
-      const outcomes = ([false, "explicit-host"] as const).map((route) => classify(command, "win32", "allow", route));
+      if (index >= bare.length) wrappedWrites += 1;
+      const outcomes = decide(command);
       if (outcomes.some((outcome) => !FLOOR.test(outcome))) failOpen.push(`${JSON.stringify(command)} ${outcomes.join(" ")}`);
     }
     expect(bare.length).toBeGreaterThan(600);
-    expect(writes).toBeGreaterThan(400 * STAGE_WRAPPERS.length);
+    expect([writes - wrappedWrites, wrappedWrites]).toEqual([BARE_WRITE_COUNT, WRAPPED_WRITE_COUNT]);
     expect(failOpen).toEqual([]);
     expect(misread).toEqual([]);
   }, 600_000);
 
   it("composes wrappers two deep, splits every tokenizer assignment operator, and produces every statement and expression type", () => {
-    const bare = commandSpellingCorpus(948);
+    const bare = spellings.map(({ command }) => command);
+    const decide = sweepClassifier();
     const pick = seededPick(948);
     const sample = (count: number) => Array.from({ length: count }, () => bare[pick(bare.length)] ?? "");
     const wrappers = [...STAGE_WRAPPERS, ...COMPOSED_WRAPPERS];
@@ -612,7 +694,7 @@ describe.runIf(process.platform === "win32")("PowerShell command spellings again
         || PROTECTED_WRITES.has(entry.resolved?.toLowerCase() ?? "") && entry.values.some(protectedTarget));
       if (!writesProtected) continue;
       writes += 1;
-      const outcomes = ([false, "explicit-host"] as const).map((route) => classify(command, "win32", "allow", route));
+      const outcomes = decide(command);
       if (outcomes.some((outcome) => !FLOOR.test(outcome))) failOpen.push(`${JSON.stringify(command)} ${outcomes.join(" ")}`);
     }
     expect(pairCount).toBe(wrappers.length ** 2);
