@@ -661,6 +661,29 @@ const commandNameTokens = new WeakSet<PsToken>();
 // dash variant inside a word (it folds one only where a parameter starts); a control character is unproven too.
 const UNPROVEN_BARE_TEXT = /[\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]|`[\r\n]|(?![\t\n\r])\p{Cc}/u;
 const INNER_DASH_VARIANT = /^.+[\u2013-\u2015]/su;
+const BLOCK_STATEMENTS = new Set(["if", "elseif", "else", "switch", "foreach", "for", "while", "do", "until", "try", "catch", "finally", "trap",
+  "function", "filter", "workflow", "data", "class", "enum", "configuration"]);
+const STATEMENT_CONTINUATIONS = new Set(["else", "elseif", "catch", "finally", "while", "until"]);
+
+/**
+ * Whether a block statement is followed by more text in the same stage. The native parser ends the statement at its
+ * block and starts a new one (`if (1) {} Remove-Item x`), which this reading would take as arguments.
+ */
+function statementTail(tokens: readonly PsToken[]): boolean {
+  const head = tokens[0];
+  if (head?.kind !== "word" || head.quoted || !BLOCK_STATEMENTS.has(head.text.toLowerCase())) return false;
+  const block = tokens.findIndex((token) => token.kind === "group" && token.open === "{");
+  if (block < 0) return false;
+  let previous = "";
+  for (const token of tokens.slice(block + 1)) {
+    if (token.kind === "group") { previous = ""; continue; }
+    const text = token.quoted ? "" : token.text.toLowerCase();
+    const catchType = text.startsWith("[") && (previous === "catch" || previous === "," || previous.startsWith("["));
+    if (!STATEMENT_CONTINUATIONS.has(text) && !catchType && text !== ",") return true;
+    previous = text;
+  }
+  return false;
+}
 
 /**
  * Marks every command-name token, and reports whether the lexer's reading is unproven: a name whose escape does not
@@ -691,6 +714,7 @@ function unprovenPowerShellReading(pipelines: readonly PsPipeline[], redirects: 
         unproven ||= value === undefined || SPELLING_VARIANT.test(value) || /`[\r\n]/u.test(word.raw);
       }
       for (const token of stage.tokens) readToken(token);
+      unproven ||= command !== null && statementTail(command.tokens);
     }
   }
   return unproven;
