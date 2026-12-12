@@ -314,7 +314,11 @@ class Lexer {
         pushToken(token);
         continue;
       }
-      pushToken(this.parseBareword());
+      // `?.`, `?[` or `??` glued to a group is a PowerShell 7 operator, not a wildcard word.
+      const glued = /[)}\]]/.test(src[this.index - 1] ?? "") && char === "?";
+      const bare = this.parseBareword();
+      if (glued) bare.adjacent = true;
+      pushToken(bare);
     }
     if (closer !== undefined) throw new PsUnreadable("unterminated group");
     endPipeline();
@@ -661,6 +665,10 @@ const commandNameTokens = new WeakSet<PsToken>();
 // dash variant inside a word (it folds one only where a parameter starts); a control character is unproven too.
 const UNPROVEN_BARE_TEXT = /[\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]|`[\r\n]|(?![\t\n\r])\p{Cc}/u;
 const INNER_DASH_VARIANT = /^.+[\u2013-\u2015]/su;
+// PowerShell 7 operators the 5.1 reading does not model: `??`, `??=`, and `?.`/`?[` after a braced variable or a group
+// (a word glued to a group, checked where the word is read).
+const POWERSHELL_7_OPERATOR = /^\?\?$|\?\?=|[})\]]\?(?:\?|\.|\[)/u;
+
 const BLOCK_STATEMENTS = new Set(["if", "elseif", "else", "switch", "foreach", "for", "while", "do", "until", "try", "catch", "finally", "trap",
   "function", "filter", "workflow", "data", "class", "enum", "configuration"]);
 const STATEMENT_CONTINUATIONS = new Set(["else", "elseif", "catch", "finally", "while", "until"]);
@@ -695,7 +703,8 @@ function unprovenPowerShellReading(pipelines: readonly PsPipeline[], redirects: 
   const readToken = (token: PsToken) => {
     if (token.kind === "group") pending.push(...token.body);
     else {
-      unproven ||= !token.quoted && (UNPROVEN_BARE_TEXT.test(token.raw) || INNER_DASH_VARIANT.test(token.raw));
+      unproven ||= !token.quoted && (UNPROVEN_BARE_TEXT.test(token.raw) || INNER_DASH_VARIANT.test(token.raw) || POWERSHELL_7_OPERATOR.test(token.raw)
+        || token.adjacent === true && /^\?(?:\?|\.|\[)/u.test(token.raw));
       for (const body of token.nested) pending.push(...body);
     }
   };
@@ -715,6 +724,8 @@ function unprovenPowerShellReading(pipelines: readonly PsPipeline[], redirects: 
       }
       for (const token of stage.tokens) readToken(token);
       unproven ||= command !== null && statementTail(command.tokens);
+      // A ternary `?` stands after the stage head; at the head it is the Where-Object alias.
+      unproven ||= stage.tokens.slice(1).some((token) => token.kind === "word" && !token.quoted && token.raw === "?");
     }
   }
   return unproven;
