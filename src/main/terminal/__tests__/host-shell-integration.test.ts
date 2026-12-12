@@ -9,6 +9,7 @@ import { prepareHostShellIntegration, type HostShellIntegration } from "../host-
 import { aveHome, ensureAveHomePrivate, readWindowsDirectoryDacls } from "../../../shared/ave-home.js";
 import { configureHostResources } from "../../host-resources.js";
 import { isOwnerOnlyDacl } from "../../../shared/windows-path-facts.js";
+import { win32SystemBinary } from "../../../shared/windows-system-path.js";
 import { TerminalBlockTracker } from "../terminal-blocks.js";
 import { generatePwshHostHooks, powerShellQuote, pwshNoncePrologue, TERMINAL_EDIT_LINE_QUERY } from "../shell-integration.js";
 import { TERMINAL_TEST_MODERN_BASH, TERMINAL_TEST_PWSH, TERMINAL_TEST_UTF8_LOCALE, TERMINAL_TEST_ZSH, waitForTerminal } from "../../../__tests__/support/terminal-markers.js";
@@ -338,6 +339,17 @@ describe("pwsh host startup (inline command)", () => {
     expect(tracker.supportsEditLineQuery()).toBe(false);
   });
 });
+
+it.runIf(process.platform === "win32")("draws a fresh prompt token on each prompt in Windows PowerShell", () => {
+  const script = ["$global:__ave_nonce = 'example-nonce'", generatePwshHostHooks(), "prompt", "prompt"].join("\n");
+  const result = spawnSync(win32SystemBinary("WindowsPowerShell/v1.0/powershell.exe"), ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], { encoding: "utf8", timeout: 60_000 });
+  const tokens = [...result.stdout.matchAll(/\u001b\]133;B;([0-9a-f]+)\u0007/gu)].map((match) => match[1]);
+  expect(result.stdout).toContain("\u001b]133;D;0;example-nonce\u0007");
+  expect(tokens).toHaveLength(2);
+  expect(tokens.every((token) => token?.length === 32 && !/^0+$/u.test(token))).toBe(true);
+  expect(tokens[0]).not.toBe(tokens[1]);
+  expect(result.stderr).not.toContain("Exception");
+}, 60_000);
 
 // A named interpreter that cannot be found fails here instead of silently skipping the native suite. A Store (MSIX) install's
 // `pwsh.exe` alias cannot be opened by path; name the real executable under C:\\Program Files\\WindowsApps\\… instead.
