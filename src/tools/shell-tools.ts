@@ -5236,7 +5236,7 @@ export async function parsePowerShellAstBeforeCard(
   let parseCwd: string | undefined;
   // The budget is wall-clock from here, container launch included; past it the command keeps the path it has with no parse.
   const budget = new AbortController();
-  const timer = setTimeout(() => budget.abort(), PRE_CARD_PARSE_BUDGET_MS);
+  const timer = setTimeout(() => budget.abort(), preCardParseBudgetMs);
   const bounded = signal === undefined ? budget.signal : AbortSignal.any([signal, budget.signal]);
   try {
     parseCwd = realpathSync.native(mkdtempSync(join(tmpdir(), "ave-ps-parse-")));
@@ -5244,7 +5244,7 @@ export async function parsePowerShellAstBeforeCard(
     if (identity == null) return undefined;
     const markTiming = startMxcPowerShellTiming();
     const response = createPowerShellParserResponse();
-    const result = await spawnPowerShellInMxc(powerShellAstParserFor(command), parseCwd, identity, [], PRE_CARD_PARSE_BUDGET_MS / 1000, plan, bounded,
+    const result = await spawnPowerShellInMxc(powerShellAstParserFor(command), parseCwd, identity, [], preCardParseBudgetMs / 1000, plan, bounded,
       undefined, undefined, undefined, response, [], undefined, sessionId, undefined, [], markTiming);
     if (signal?.aborted === true) throw signal.reason;
     if (result.isError || budget.signal.aborted) {
@@ -5264,6 +5264,12 @@ export async function parsePowerShellAstBeforeCard(
 
 /** The parse before a card gives up after this long, and the command takes the path it takes with no parse. */
 export const PRE_CARD_PARSE_BUDGET_MS = 3_000;
+let preCardParseBudgetMs = PRE_CARD_PARSE_BUDGET_MS;
+
+/** Launch-count tests measure a parse that runs to completion, whatever the machine load. */
+export function _setPreCardParseBudgetForTest(ms: number = PRE_CARD_PARSE_BUDGET_MS): void {
+  preCardParseBudgetMs = ms;
+}
 
 /**
  * Every non-literal PowerShell argument (variable, splat, subexpression, script block, array) needs one of
