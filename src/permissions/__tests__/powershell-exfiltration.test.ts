@@ -679,8 +679,8 @@ describe("checkDetailed applies the floors by dialect", () => {
     expect(pm.checkDetailed("powershell", "builtin", "shell", null, ps(command))).toMatchObject({ decision: "allow", reasonCode: "allow-mode" });
   });
 
-  it("asks a human for exhausted path evidence on either route despite grants", async () => {
-    const command = `Get-Content (${"'a' + ".repeat(3000)}'b')`;
+  // Input the lexer refuses is the analysis limit too: the host routes cannot ask the real parser whether it is a syntax error.
+  it.each([`Get-Content (${"'a' + ".repeat(3000)}'b')`, "Write-Host 'unterminated"])("asks a human for exhausted or unreadable path evidence on either route despite grants: %s", async (command) => {
     const pm = new PermissionManager(join(dir, "permissions.json"));
     await pm.addAlwaysAllowedPersist(ps(command).approvalCacheKey, "write");
     pm.setRules([{ pattern: "powershell", source: "builtin", action: "allow" }]);
@@ -695,7 +695,7 @@ describe("checkDetailed applies the floors by dialect", () => {
   });
 
   it.each([
-    "Write-Host 'unterminated", "iex $code", "Get-Content $missing", "Invoke-Item payload.bat", "Set-Content build.ps1 Get-Date; build.ps1",
+    "iex $code", "Get-Content $missing", "Invoke-Item payload.bat", "Set-Content build.ps1 Get-Date; build.ps1",
   ])("keeps parser, code and runtime-state uncertainty in ordinary mode and grant policy: %s", async command => {
     const pm = new PermissionManager(join(dir, "permissions.json"));
     const pending = pm.checkDetailed("powershell", "builtin", "shell", null, ps(command));

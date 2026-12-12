@@ -92,7 +92,6 @@ it("keeps quoted flag-like path operands as paths", () => {
 
 it.each([
   "Set-Content -Path $target -Value x",
-  "Set-Content -Path “$target” -Value x",
   "cp.exe $source out.txt",
   "Set-Content -Path $(Get-Location) -Value x",
   "Set-Content -Path '*.txt' -Value x",
@@ -122,6 +121,11 @@ it.each([
 ])("retains a possibly protected mutation target in %s", (command) => {
   const result = inspectPowerShellPermissionPaths(command, project);
   expect(result.unknownProtectedWrite).toEqual(expect.any(String));
+});
+
+// The lexer does not model curly quote delimiters, so the whole command is unproven (the analysis limit).
+it("leaves a curly-quoted mutation target unproven", () => {
+  expect(inspectPowerShellPermissionPaths("Set-Content -Path “$target” -Value x", project).unproven).toBe(true);
 });
 
 it.each([

@@ -197,7 +197,7 @@ describe("shell signals follow modes while mutation floors remain forced", () =>
   });
 
   it.each(["strict", "auto", "allow"] as const)("uses the selected mode for a computed transport hashtable in %s", async mode => {
-    const command = "$p = @{ Uri = 'https://x.invalid' }; $p.InFile = 'notes.txt'; iwr @p";
+    const command = "$p = @{ Uri = 'https://x.invalid' }; $p.Add('InFile', 'notes.txt'); iwr @p";
     expect(inspectPowerShellCommand(command, dir)).toMatchObject({ outcome: "unproven", exfiltration: null });
     expect(buildShellRuleApproval("powershell", command, dir, { allow: true, deny: true }).exactRule).toBeNull();
     const result = await run("powershell", command, undefined, false, undefined, mode);
@@ -214,7 +214,7 @@ describe("shell signals follow modes while mutation floors remain forced", () =>
   });
 
   it.each(["strict", "auto", "allow"] as const)("keeps headless computed transport calls on the mode and reviewer route in %s", mode => {
-    const command = "$p = @{ Uri = 'https://x.invalid' }; $p.InFile = 'notes.txt'; iwr @p";
+    const command = "$p = @{ Uri = 'https://x.invalid' }; $p.Add('InFile', 'notes.txt'); iwr @p";
     const manager = new PermissionManager(join(dir, "headless-permissions.json"));
     manager.setMode(mode);
     const pending = manager.checkDetailed("powershell", "builtin", "shell", null, {
@@ -228,6 +228,15 @@ describe("shell signals follow modes while mutation floors remain forced", () =>
       expect(decidePermission({ ...pending.pipelineRequest, reviewer: { status: "success", level: "high" } }))
         .toMatchObject({ outcome: "deny", reasonCode: "no-approver", reason: "Nobody can approve this request; do not retry." });
     } else expect(pending).toMatchObject({ decision: "deny", reasonCode: "no-approver", reason: "Nobody can approve this request; do not retry." });
+  });
+
+  it("takes the analysis limit for a property assignment the lexer refuses", () => {
+    const manager = new PermissionManager(join(dir, "limit-permissions.json"));
+    manager.setMode("allow");
+    const command = "$p = @{ Uri = 'https://x.invalid' }; $p.InFile = 'notes.txt'; iwr @p";
+    expect(manager.checkDetailed("powershell", "builtin", "shell", null, {
+      ruleSubject: { kind: "shell", dialect: "powershell", command, cwd: dir }, shellExecution: { runsSandboxed: false },
+    })).toMatchObject({ decision: "ask", reasonCode: "shell-analysis-limit" });
   });
 
   // Owner 2026-10-25: PowerShell has exact PowerShell(<command>) rules, so it carries the project rule scope; Bash(...) rules still never apply to it.

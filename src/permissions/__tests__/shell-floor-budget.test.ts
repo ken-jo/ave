@@ -41,11 +41,11 @@ describe("bounded visible floor inspection", () => {
   });
 
   it("keeps ordinary syntax refusal separate from structural limits", () => {
-    for (const inspect of [shellFloors.inspectShellCommand, inspectPowerShellCommand]) {
-      const refused = inspect("echo 'unterminated", CWD);
-      expect(refused.analysisLimited).toBeUndefined();
-      expect(refused.ordinaryAsk).toEqual(expect.any(String));
-    }
+    const refused = shellFloors.inspectShellCommand("echo 'unterminated", CWD);
+    expect(refused.analysisLimited).toBeUndefined();
+    expect(refused.ordinaryAsk).toEqual(expect.any(String));
+    // PowerShell input the lexer refuses is the analysis limit: nothing before the card proves it a syntax error.
+    expect(inspectPowerShellCommand("echo 'unterminated", CWD).analysisLimited).toBe(true);
   });
 
   it("closes a real parser recursion refusal", () => {
@@ -75,7 +75,7 @@ describe("bounded visible floor inspection", () => {
   });
 
   it("scans fallback path spans without overlapping source ranges", () => {
-    const source = `printf p0 p1 p2 p3; echo 'unterminated`;
+    const source = "printf p0 p1 p2 p3; Write-Output x 3> hi";
     const paths = vi.spyOn(shellFloorSyntax, "sensitivePathInArgumentText");
     try {
       expect(inspectPowerShellVisibleText(source, CWD).analysisLimited).toBeUndefined();

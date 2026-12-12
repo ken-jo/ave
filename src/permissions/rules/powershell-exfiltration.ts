@@ -148,6 +148,7 @@ const WORD_END = /[\s;|&(){},'"]/;
 const MAX_DEPTH = 32;
 
 const UNSUPPORTED_ESCAPE = "unsupported escape";
+const UNSUPPORTED_REDIRECTION = "unsupported redirection";
 
 // The tokenizer's complete IsDash set, including parameter and operator spellings.
 function normalizeDashes(text: string): string {
@@ -415,7 +416,7 @@ class Lexer {
 
       const char = src[this.index]!;
       if (char === "`") { text += this.readEscape(); continue; }
-      if (char === "<") throw new PsUnreadable("unsupported redirection");
+      if (char === "<") throw new PsUnreadable(UNSUPPORTED_REDIRECTION);
       if (char === ">") break;
       if (char === "$" && src[this.index + 1] === "(") {
         const group = this.parseGroup("$(");
@@ -585,12 +586,17 @@ const SPELLING_VARIANT = /[`\u2013-\u2015]/u;
 
 const commandNameTokens = new WeakSet<PsToken>();
 
+// Outside quotes the native parser splits on these separators, keeps an escaped line break in the token, and keeps a
+// dash variant inside a word (it folds one only where a parameter starts); a control character is unproven too.
+const UNPROVEN_BARE_TEXT = /[\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]|`[\r\n]|(?![\t\n\r])\p{Cc}/u;
+const INNER_DASH_VARIANT = /^.+[\u2013-\u2015]/su;
+
 /**
- * Marks every command-name token, and reports whether one has an escape that does not read as plain text or a dash
- * variant the native parser keeps.
+ * Marks every command-name token, and reports whether the lexer's reading is unproven: a name whose escape does not
+ * read as plain text or that keeps a dash variant, or a bare word the native parser may split or spell differently.
  */
-function markCommandNames(pipelines: readonly PsPipeline[]): boolean {
-  let unreadable = false;
+function unprovenPowerShellReading(pipelines: readonly PsPipeline[]): boolean {
+  let unproven = false;
   const pending = [...pipelines];
   for (let pipeline = pending.pop(); pipeline !== undefined; pipeline = pending.pop()) {
     for (const stage of pipeline.stages) {
@@ -600,25 +606,37 @@ function markCommandNames(pipelines: readonly PsPipeline[]): boolean {
         commandNameTokens.add(name);
         if (SPELLING_VARIANT.test(name.raw)) {
           const value = literalWordValue(name);
-          unreadable ||= value === undefined || SPELLING_VARIANT.test(value);
+          unproven ||= value === undefined || SPELLING_VARIANT.test(value) || /`[\r\n]/u.test(name.raw);
         }
       }
       for (const token of stage.tokens) {
         if (token.kind === "group") pending.push(...token.body);
-        else for (const body of token.nested) pending.push(...body);
+        else {
+          unproven ||= !token.quoted && (UNPROVEN_BARE_TEXT.test(token.raw) || INNER_DASH_VARIANT.test(token.raw));
+          for (const body of token.nested) pending.push(...body);
+        }
       }
     }
   }
-  return unreadable;
+  return unproven;
 }
 
-/** Each top-level stage's command name as the decision reads it, for parity with the native parser. */
+/** Every stage's command name, nested ones included, in source order as the decision reads it, for parity with the native parser. */
 export function _powerShellCommandNamesForTest(command: string): { limited: boolean; names: (string | undefined)[] } {
   const parsed = parsePowerShellCommand(command);
-  const names = (parsed.syntax.pipelines ?? []).flatMap((pipeline) => pipeline.stages.map(({ tokens: [head, target] }) => {
-    const name = head?.kind === "word" && !head.quoted && (head.text === "&" || head.text === ".") ? target : head;
-    return name === undefined ? undefined : literalWordValue(name);
-  }));
+  const names: (string | undefined)[] = [];
+  const visit = (pipelines: readonly PsPipeline[]) => {
+    for (const stage of pipelines.flatMap((pipeline) => pipeline.stages)) {
+      const [head, target] = stage.tokens;
+      const name = head?.kind === "word" && !head.quoted && (head.text === "&" || head.text === ".") ? target : head;
+      names.push(name?.kind === "word" ? literalWordValue(name) : undefined);
+      for (const token of stage.tokens) {
+        if (token.kind === "group") visit(token.body);
+        else for (const body of token.nested) visit(body);
+      }
+    }
+  };
+  visit(parsed.syntax.pipelines ?? []);
   return { limited: parsed.analysisLimited || parsed.syntax.pipelines === null, names };
 }
 
@@ -1091,7 +1109,7 @@ function lex(command: string, context: PowerShellAnalysisContext): LexedPowerShe
       return { pipelines: null, reason: "unsupported quote delimiter", readable: lexer.readable, permissionPipelines: pipelines };
     }
     if (context.facts.get("unproven-redirection") === true) {
-      return { pipelines: null, reason: "unsupported redirection", readable: lexer.readable, permissionPipelines: pipelines };
+      return { pipelines: null, reason: UNSUPPORTED_REDIRECTION, readable: lexer.readable, permissionPipelines: pipelines };
     }
     return { pipelines };
   }
@@ -1124,8 +1142,11 @@ export function parsePowerShellCommand(command: string, resolver?: VerifiedArgvR
   try {
     context.enter(command);
     syntax = lex(command, context);
-    // An escape that reads as a control character may sit in a command name, so the input is unreadable.
-    if (syntax.pipelines === null ? syntax.reason === UNSUPPORTED_ESCAPE : markCommandNames(syntax.pipelines)) analysisLimited = true;
+    // The one fallback: a command is read by name only when the lexer proves every name and bare word as the native
+    // parser reads them. A lexer refusal, or an unproven reading, is the analysis limit in every mode and on every
+    // route. Only a redirection the lexer does not model keeps its read pipelines; its target reaches the path floors.
+    const read = syntax.pipelines ?? (syntax.reason === UNSUPPORTED_REDIRECTION ? syntax.permissionPipelines : undefined);
+    if (read === undefined || unprovenPowerShellReading(read)) analysisLimited = true;
     if (syntax.pipelines !== null) context.facts.set("static-program", staticProgram(syntax.pipelines, context));
   } catch (error) {
     if (!(error instanceof PowerShellStructuralLimitError)) throw error;

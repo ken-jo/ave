@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { POWERSHELL_COMMAND_NAME_ROWS } from "../../__tests__/support/powershell-command-name-rows.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { normalizePowerShellAstSummary, POWER_SHELL_AST_PARSER } from "../powershell-ast.js";
@@ -490,18 +491,11 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
       expect(violation(command)).not.toBeNull();
     });
   // The decision reads each command name as the native parser resolves it, or refuses to read it.
-  it.each([
-    "Set-Content .git/config x", "set-content .git/config x", "SET-CONTENT .git/config x", "Microsoft.PowerShell.Management\\Set-Content .git/config x",
-    "& 'Set-Content' .git/config x", "& \"Set-Content\" .git/config x", ". 'Set-Content' .git/config x", "sc .git/config x", "rm .git/config",
-    "Set-C`ontent .git/config x", "Remove-It`em .git/config", "Rem`ove-Item .git/config", "r`m .git/config", "d`el .git/config",
-    "Microsoft.PowerShell.Management\\Remove-It`em .git/config", "& \"Rem`ove-Item\" .git/config", "& 'Rem`ove-Item' .git/config",
-    "Remove-PS`Drive`t x", "Set\u2013Content .git/config x", "Set\u2014Content .git/config x", "Set\u2015Content .git/config x",
-    "& \"Set\u2013Content\" .git/config x", "Get-Content a`b.txt",
-  ])("reads the command name in %s as the parser does", (command) => {
+  // A name the decision cannot read takes the analysis limit; the decision matrix asserts that outcome for these rows.
+  it.each(POWERSHELL_COMMAND_NAME_ROWS)("reads every command name in %s as the parser does", (command) => {
     const native = parse(command).commands.map((entry) => entry.name ?? undefined);
     const decision = _powerShellCommandNamesForTest(command);
     if (!decision.limited) expect(decision.names).toEqual(native);
-    else expect(command).toMatch(/[`\u2013-\u2015]/u);
   });
   it.each(["Remove-PS`Drive`t x", "& 'Rem`ove-Item' .git/config", "Set\u2013Content .git/config x", "& \"Set\u2013Content\" .git/config x"])(
     "leaves the unreadable name in %s to the analysis limit", (command) => {

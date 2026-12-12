@@ -1,10 +1,13 @@
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
+import { POWERSHELL_COMMAND_NAME_ROWS, POWERSHELL_UNICODE_SEPARATORS } from "../../__tests__/support/powershell-command-name-rows.js";
 import { decidePermission } from "../decision-pipeline.js";
+import { _powerShellCommandNamesForTest } from "../rules/powershell-exfiltration.js";
 import { buildHostShellExecutionPlan } from "../host-shell-execution-plan.js";
 import { PermissionManager } from "../permission-manager.js";
 import { __issueHostShellExecutionPlanForTest } from "../sandbox-capability.js";
@@ -238,6 +241,7 @@ describe("PowerShell command names as the native parser reads them on Windows", 
     "& 'Set-Content' .git/config x", "& \"Set-Content\" .git/config x", ". 'Set-Content' .git/config x", "Microsoft.PowerShell.Management\\Set-Content .git/config x",
     "SET-CONTENT .git/config x", "set-content .git/config x", "sc .git/config x", "ac .git/config x", "ni .git/config -Force", "rm .git/config",
     "del .git/config", "ri .git/config", "cp x .git/config", "copy x .git/config", "mv x .git/config", "move x .git/config", "md .git/x",
+    "Write-Output x > .git/config", "Write-Output x >> '.git/config'",
   ])("%s takes the protected floor", (command) => {
     expect(ROUTES.flatMap(route => MODES.map(mode => classify(command, "win32", mode, route)))).toEqual(Array(9).fill(PROTECTED));
   });
@@ -245,10 +249,21 @@ describe("PowerShell command names as the native parser reads them on Windows", 
   it.each([
     "Remove-It`em .git/config", "Copy-It`em x .git/config", "Move-It`em x .git/config", "New-It`em .git/config -ItemType File -Force", "d`el .git/config",
     "Microsoft.PowerShell.Management\\Remove-It`em .git/config", "& 'Rem`ove-Item' .git/config", "Set\u2013Content .git/config x",
-    "Set-Content .git/config x; Write-Output \"`a\"",
+    "Set-Content .git/config x; Write-Output \"`a\"", "Set-C`\nontent .git/config x",
+    // main: the lexer refused these and the decision read them as ordinary; the native parser runs Remove-Item or Set-Content.
+    "Rem'ove'-Item .git/config", "Re\"mov\"e-Item .git/config", "Re'move-I'tem .git/config", "Remove-I''tem .git/config", "Remove-Item'' .git/config",
+    "Remove-Item'' .git/config; Write-Output \"`a\"", "Write-Output 1;\u00a0Set-Content .git/config x", "Write-Output x\u00a0|\u00a0Out-File .git/config",
+    ...POWERSHELL_UNICODE_SEPARATORS.map((separator) => `Set-Content${separator}.git/config x`),
+    // PowerShell reads curly quotes as quote delimiters; the lexer does not model them.
+    "Set-Content \u2018.git/config\u2019 x", "Set-Content \u201c.git/config\u201d x", "Remove-Item \u201e.git/config\u201d", "& \u2018Set-Content\u2019 .git/config x",
+    "Write-Output x > \u2018.git/config\u2019", "Write-Output x >\u201c.git/config\u201d",
   ])("%s reaches the analysis limit", (command) => {
     expect(ROUTES.flatMap(route => MODES.map(mode => classify(command, "win32", mode, route)))).toEqual(Array(9).fill(LIMIT));
   });
+  it.each(POWERSHELL_COMMAND_NAME_ROWS.filter((command) => _powerShellCommandNamesForTest(command).limited))(
+    "%s, a name the decision cannot read, takes the analysis limit", (command) => {
+      expect(ROUTES.flatMap(route => MODES.map(mode => classify(command, "win32", mode, route)))).toEqual(Array(9).fill(LIMIT));
+    });
   // Controls: a plain name, and an escaped path argument, which stays unread.
   it.each([
     ["Get-Content ab.txt", [SANDBOX, SANDBOX, SANDBOX]], ["Get-Content a`qb.txt", [ASK, "ask/review-required/-/ask", ALLOW]],
@@ -256,4 +271,120 @@ describe("PowerShell command names as the native parser reads them on Windows", 
     expect(ROUTES.flatMap(route => MODES.map(mode => classify(command, "win32", mode, route))))
       .toEqual([...contained, ASK, "ask/review-required/-/ask", ALLOW, ASK, "ask/review-required/-/ask", ALLOW]);
   });
+});
+
+// A seeded corpus of name and target spellings, read by the decision and by the real Windows PowerShell parser.
+function commandSpellingCorpus(seed: number): string[] {
+  let state = seed;
+  const random = () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let value = Math.imul(state ^ (state >>> 15), 1 | state);
+    value = (value + Math.imul(value ^ (value >>> 7), 61 | value)) ^ value;
+    return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
+  };
+  const pick = (length: number) => Math.floor(random() * length);
+  const insert = (text: string, at: number, piece: string) => text.slice(0, at) + piece + text.slice(at);
+  const NAMES = ["Set-Content", "Add-Content", "Clear-Content", "Remove-Item", "New-Item", "Out-File", "sc", "ac", "rm", "del", "ri", "ni",
+    "Microsoft.PowerShell.Management\\Set-Content", "Microsoft.PowerShell.Utility\\Out-File", "Get-Content", "Write-Output"];
+  const SEPARATORS = ["\t", "\u0085", "\u00a0", "\u1680", "\u2000", "\u2001", "\u2002", "\u2003", "\u2004", "\u2005", "\u2006", "\u2007", "\u2008",
+    "\u2009", "\u200a", "\u2028", "\u2029", "\u202f", "\u205f", "\u3000"];
+  const DASHES = ["\u2010", "\u2011", "\u2012", "\u2013", "\u2014", "\u2015", "\u2212", "\ufe63", "\uff0d"];
+  const QUOTES = [["\u2018", "\u2019"], ["\u2019", "\u2018"], ["\u201a", "\u2019"], ["\u201b", "\u201b"], ["\u201c", "\u201d"], ["\u201d", "\u201c"], ["\u201e", "\u201d"],
+    ["'", "\u2019"], ["\u201c", "\""]] as const;
+  const build = (name: string, separator: string, target: string, base = name) => {
+    const leaf = base.slice(base.lastIndexOf("\\") + 1).toLowerCase();
+    const command = `${name}${separator}${target}${["set-content", "add-content", "sc", "ac"].includes(leaf) ? " x" : ""}`;
+    return leaf === "out-file" ? `Write-Output x | ${command}` : command;
+  };
+  const target = ".git/config";
+  const corpus: string[] = [];
+  for (const name of NAMES) {
+    const add = (spelled: string, separator = " ", spelledTarget = target) => corpus.push(build(spelled, separator, spelledTarget, name));
+    for (let at = 0; at <= name.length; at += 1) add(insert(name, at, "`"));
+    for (let at = 0; at <= target.length; at += 1) add(name, " ", insert(target, at, "`"));
+    for (const quote of ["'", "\""]) {
+      for (let count = 0; count < 4; count += 1) {
+        const start = pick(name.length);
+        const end = start + 1 + pick(name.length - start);
+        add(insert(insert(name, end, quote), start, quote));
+      }
+    }
+    for (const separator of SEPARATORS) add(name, separator);
+    for (const [open, close] of QUOTES) {
+      add(name, " ", `${open}${target}${close}`);
+      add(`& ${open}${name}${close}`);
+    }
+    for (const dash of DASHES) if (name.includes("-")) add(name.replace("-", dash));
+    for (let count = 0; count < 3; count += 1) add(insert(name, 1 + pick(name.length - 1), "`\n"));
+    add(name, " ", insert(target, 1 + pick(target.length - 1), "`\n"));
+    for (let count = 0; count < 3; count += 1) add([...name].map((char) => random() < 0.5 ? char.toUpperCase() : char.toLowerCase()).join(""));
+    for (let count = 0; count < 3; count += 1) {
+      add(insert(name.replace("-", DASHES[pick(DASHES.length)] ?? "-"), pick(name.length), "`"), SEPARATORS[pick(SEPARATORS.length)]);
+    }
+  }
+  const targets = [target, `'${target}'`, `"${target}"`, insert(target, 3, "`"), ...QUOTES.map(([open, close]) => `${open}${target}${close}`)];
+  for (const spelled of targets) for (const operator of [" > ", " >", " >> ", " 2> ", " 3> ", " *> "]) corpus.push(`Write-Output x${operator}${spelled}`);
+  return corpus;
+}
+
+const NATIVE_NAMES_SCRIPT = String.raw`
+$aliases = @{}
+Get-Alias | ForEach-Object { $aliases[$_.Name] = $_.ResolvedCommandName }
+$items = [Console]::In.ReadToEnd() | ConvertFrom-Json
+$out = foreach ($encoded in $items) {
+  $source = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($encoded))
+  $tokens = $null; $errors = $null
+  $ast = [System.Management.Automation.Language.Parser]::ParseInput($source, [ref]$tokens, [ref]$errors)
+  $commands = @($ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.CommandAst] }, $true) | ForEach-Object {
+    $name = $_.GetCommandName()
+    $resolved = $null
+    if ($name) { $leaf = $name.Substring($name.LastIndexOf('\') + 1); $resolved = if ($aliases.ContainsKey($leaf)) { $aliases[$leaf] } else { $leaf } }
+    $redirects = @($_.Redirections | Where-Object { $_ -is [System.Management.Automation.Language.FileRedirectionAst] -and $_.Location -is [System.Management.Automation.Language.StringConstantExpressionAst] } | ForEach-Object { $_.Location.Value })
+    [ordered]@{ name = $name; resolved = $resolved; values = @($_.CommandElements | Where-Object { $_ -is [System.Management.Automation.Language.StringConstantExpressionAst] } | ForEach-Object { $_.Value }); redirects = $redirects }
+  })
+  [ordered]@{ errors = $errors.Count; commands = $commands }
+}
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+ConvertTo-Json -InputObject @($out) -Depth 6 -Compress
+`;
+
+type NativeReading = { errors: number; commands: { name: string | null; resolved: string | null; values: string[]; redirects: string[] }[] };
+
+function nativeReadings(commands: readonly string[]): NativeReading[] {
+  const powerShell = join(process.env.SystemRoot ?? String.raw`C:\Windows`, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const result = spawnSync(powerShell, ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(NATIVE_NAMES_SCRIPT, "utf16le").toString("base64")], {
+    input: JSON.stringify(commands.map((command) => Buffer.from(command, "utf8").toString("base64"))), windowsHide: true, timeout: 120_000, maxBuffer: 64 * 1024 * 1024,
+  });
+  expect(result.status, result.stderr?.toString("utf8")).toBe(0);
+  return JSON.parse(result.stdout.toString("utf8")) as NativeReading[];
+}
+
+describe.runIf(process.platform === "win32")("PowerShell command spellings against the native parser", () => {
+  const PROTECTED_WRITES = new Set(["set-content", "add-content", "clear-content", "remove-item", "new-item", "out-file"]);
+  const FLOOR = /^deny\/|\/ask-forced$/u;
+  it("reads each name as the parser does or takes the analysis limit, and never lets a parser-resolved protected write through", () => {
+    const corpus = commandSpellingCorpus(948);
+    const native = nativeReadings(corpus);
+    expect(native).toHaveLength(corpus.length);
+    const misread: string[] = [];
+    const failOpen: string[] = [];
+    let writes = 0;
+    for (const [index, command] of corpus.entries()) {
+      const reading = native[index];
+      if (reading === undefined || reading.errors > 0) continue;
+      const decision = _powerShellCommandNamesForTest(command);
+      if (!decision.limited && JSON.stringify(decision.names) !== JSON.stringify(reading.commands.map((entry) => entry.name ?? undefined))) misread.push(command);
+      const protectedTarget = (value: string) => value.replaceAll("\\", "/").toLowerCase() === ".git/config";
+      const writesProtected = reading.commands.some((entry) => entry.redirects.some(protectedTarget)
+        || PROTECTED_WRITES.has(entry.resolved?.toLowerCase() ?? "") && entry.values.some(protectedTarget));
+      if (!writesProtected) continue;
+      writes += 1;
+      const outcomes = ([false, "explicit-host"] as const).map((route) => classify(command, "win32", "allow", route));
+      if (outcomes.some((outcome) => !FLOOR.test(outcome))) failOpen.push(`${JSON.stringify(command)} ${outcomes.join(" ")}`);
+    }
+    expect(corpus.length).toBeGreaterThan(600);
+    expect(writes).toBeGreaterThan(400);
+    expect(failOpen).toEqual([]);
+    expect(misread).toEqual([]);
+  }, 600_000);
 });
