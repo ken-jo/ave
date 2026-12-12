@@ -44,7 +44,6 @@ import { SHELL_EXFIL_VERDICT_REASON } from "../rules/shell-exfiltration.js";
 import { inspectShellCommand } from "../rules/literal-shell-inspection.js";
 import { inspectPowerShellCommand, inspectPowerShellPermissionPaths, parsePowerShellCommand } from "../rules/powershell-exfiltration.js";
 import { ShellFloorContext, shellFloorInputExceeded } from "../rules/shell-floor-policy.js";
-import { prepareShellFloorInput } from "../rules/shell-literal-data.js";
 import { isBrowserToolName, isBrowserUrlToolName } from "../../shared/browser-tools.js";
 import { reviewUserOwnedSurface, type UserOwnedSurfaceReviewInput, type UserOwnedSurfaceReviewResult } from "./user-owned-surface-reviewer.js";
 import { exactCanonicalStringify } from "../../shared/exact-json.js";
@@ -1320,9 +1319,7 @@ function isInsideAllowed(path: string, allowed: readonly string[]): boolean {
  * read-only), plus a working directory and parsed operands that are all ordinary reads inside the allowed directories.
  */
 function isProvenPowerShellRead(command: string, cwd: string | undefined, allowed: readonly string[]): boolean {
-  if (cwd === undefined || command.length > MAX_LITERAL_COMMAND_LENGTH) return false;
-  const floorInput = prepareShellFloorInput(command, "powershell");
-  if (floorInput === null || shellFloorInputExceeded(floorInput.parsed ?? floorInput.command)) return false;
+  if (cwd === undefined || command.length > MAX_LITERAL_COMMAND_LENGTH || shellFloorInputExceeded(command)) return false;
   if (parsePowerShellCommand(command).analysisLimited || !isReadOnlyCommand(command, undefined, "powershell")) return false;
   const facts = inspectPowerShellPermissionPaths(command, cwd);
   return !facts.unproven && facts.credentialStore === null && facts.unknownProtectedWrite === undefined && facts.evidenceLimitExceeded === undefined
