@@ -34,11 +34,35 @@ function Pane({ initialSession, onReady }: { initialSession: string; onReady: (p
     panelOpen: open,
     setPanelOpen: setOpen,
   });
-  useEffect(() => { onReady({ store, setOpen, setSession }); });
+  useEffect(() => { onReady({ store, setOpen, setSession }); reportCommit(); });
   return null;
 }
 
-const settle = () => new Promise((resolve) => setTimeout(resolve, 30));
+// Every Pane and Stores render reports its commit, so waits follow React's own events instead of a fixed sleep that a
+// stalled worker outlasts.
+let commits = 0;
+const commitWaiters: Array<() => void> = [];
+function reportCommit(): void {
+  commits += 1;
+  for (const resolve of commitWaiters.splice(0)) resolve();
+}
+const nextCommit = () => new Promise<void>((resolve) => { commitWaiters.push(resolve); });
+// One macrotask, then the scheduler's immediates that were queued ahead of it.
+const nextTurn = () => new Promise<void>((resolve) => { setTimeout(() => setImmediate(resolve), 0); });
+/**
+ * Waits until React and the web-surface layer have nothing left queued: two event-loop turns pass with no new commit.
+ * A render queued by an action runs in the first turn and its effects in the next, so a cascade keeps the wait going.
+ * Counting commits instead of awaiting one keeps an action that rightly commits nothing from hanging.
+ */
+async function settle(): Promise<void> {
+  let seen = commits;
+  let quiet = 0;
+  while (quiet < 2) {
+    await nextTurn();
+    if (commits === seen) quiet += 1;
+    else { seen = commits; quiet = 0; }
+  }
+}
 const live = (tabId: string) => getWebSurfaces().some((surface) => surface.tabId === tabId);
 
 let previousActEnvironment: boolean | undefined;
@@ -47,6 +71,8 @@ const retired: string[] = [];
 let stopRetirement: () => void = () => {};
 
 beforeEach(() => {
+  commits = 0;
+  commitWaiters.length = 0;
   const scope = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
   previousActEnvironment = scope.IS_REACT_ACT_ENVIRONMENT;
   scope.IS_REACT_ACT_ENVIRONMENT = false;
@@ -66,7 +92,9 @@ async function mountPane(initialSession: string): Promise<{ current: PaneHandle 
   const handle = { current: null as PaneHandle | null };
   const root = createRoot(document.createElement("div"));
   roots.push(root);
+  const mounted = nextCommit();
   root.render(<Pane initialSession={initialSession} onReady={(pane) => { handle.current = pane; }} />);
+  await mounted;
   await settle();
   if (!handle.current) throw new Error("pane did not mount");
   return handle as { current: PaneHandle };
@@ -133,7 +161,7 @@ describe("a parked page's guest, outside act", () => {
 function Stores({ onReady }: { onReady: (stores: { side: WorkspaceTabsStore; main: MainSurfacesStore }) => void }) {
   const side = useWorkspaceTabs();
   const main = useMainSurfaces();
-  useEffect(() => { onReady({ side, main }); });
+  useEffect(() => { onReady({ side, main }); reportCommit(); });
   return null;
 }
 
@@ -142,7 +170,9 @@ describe("a page handed in and out again before a commit, outside act", () => {
     let stores: { side: WorkspaceTabsStore; main: MainSurfacesStore } | null = null;
     const root = createRoot(document.createElement("div"));
     roots.push(root);
+    const mounted = nextCommit();
     root.render(<Stores onReady={(each) => { stores = each; }} />);
+    await mounted;
     await settle();
     if (!stores) throw new Error("stores did not mount");
     return stores;
