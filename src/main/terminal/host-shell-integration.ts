@@ -30,8 +30,8 @@ export function prepareHostShellIntegration(launch: ManualShellLaunch, env: Node
     command: launch.command, args: [...launch.args], env: shellEnv, nonce,
     marksPromptEnd: false, integrationUnavailableReason: reason, cleanup() {},
   });
-  const shell = basename(launch.command).replace(/\.exe$/iu, "");
-  if (shell === "pwsh") return preparePwsh(launch, shellEnv, nonce, native);
+  const shell = basename(launch.command).replace(/\.exe$/iu, "").toLowerCase();
+  if (shell === "pwsh" || shell === "powershell") return preparePwsh(launch, shellEnv, nonce, native);
   if (shell !== "zsh" && shell !== "bash") {
     return native("unsupported-shell");
   }

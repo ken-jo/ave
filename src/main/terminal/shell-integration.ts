@@ -364,7 +364,7 @@ export function generatePwshHostHooks(): string {
     "  $e = [char]27; $bel = [char]7; $n = $global:__ave_nonce",
     "  $status = if ($ok) { 0 } elseif ($code -is [int] -and $code -ne 0) { $code } else { 1 }",
     "  $bytes = [byte[]]::new(16)",
-    "  [System.Security.Cryptography.RandomNumberGenerator]::Fill($bytes)",
+    "  [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)",
     "  $token = -join ($bytes | ForEach-Object { $_.ToString('x2') })",
     "  $keys = 'emacs'",
     "  try { if ((Get-PSReadLineOption).EditMode -eq 'Vi') { $keys = 'vi' } } catch { }",

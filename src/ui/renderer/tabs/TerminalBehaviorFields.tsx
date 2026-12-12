@@ -48,6 +48,8 @@ export function TerminalBehaviorFields() {
     });
   };
   const shellValid = isTerminalShellPath(shellDraft.trim());
+  // Windows terminals start PowerShell by default, not a login shell.
+  const windows = window.navigator.platform === "Win32";
   const commitShell = (): void => {
     const shell = shellDraft.trim();
     if (!isTerminalShellPath(shell) || shell === shown.shell) return;
@@ -99,16 +101,18 @@ export function TerminalBehaviorFields() {
       <div className="space-y-1" data-setting-id="appearance.terminal.shell">
         <label htmlFor="terminal-shell-path" className="text-dense text-muted-foreground">{t("appearanceTab.terminalShell")}</label>
         <input id="terminal-shell-path" type="text" spellCheck={false} autoComplete="off" value={shellDraft} data-testid="terminal-shell-path"
-          placeholder={t("appearanceTab.terminalShellPlaceholder")} aria-invalid={!shellValid} aria-describedby="terminal-shell-hint"
+          placeholder={t(windows ? "appearanceTab.terminalShellPlaceholderWindows" : "appearanceTab.terminalShellPlaceholder")} aria-invalid={!shellValid} aria-describedby="terminal-shell-hint"
           className="h-8 w-full max-w-md rounded border border-input bg-background px-2 font-mono text-micro aria-invalid:border-destructive"
           onChange={(event) => setShellDraft(event.target.value)} onBlur={commitShell}
           onKeyDown={(event) => { if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); commitShell(); } }} />
         <p id="terminal-shell-hint" className={shellValid ? "text-dense text-muted-foreground" : "text-dense text-destructive"} data-testid="terminal-shell-hint">
-          {shellValid ? t("appearanceTab.terminalShellHint") : t("appearanceTab.terminalShellInvalid")}
+          {shellValid
+            ? t(windows ? "appearanceTab.terminalShellHintWindows" : "appearanceTab.terminalShellHint")
+            : t(windows ? "appearanceTab.terminalShellInvalidWindows" : "appearanceTab.terminalShellInvalid")}
         </p>
         {shown.shell !== DEFAULT_TERMINAL_BEHAVIOR.shell ? (
           <button type="button" className="rounded border border-input px-2 py-1 text-micro hover:bg-muted" data-testid="terminal-shell-reset"
-            onClick={() => { setShellDraft(""); update({ shell: "" }); }}>{t("appearanceTab.terminalShellReset")}</button>
+            onClick={() => { setShellDraft(""); update({ shell: "" }); }}>{t(windows ? "appearanceTab.terminalShellResetWindows" : "appearanceTab.terminalShellReset")}</button>
         ) : null}
       </div>
     </div>
