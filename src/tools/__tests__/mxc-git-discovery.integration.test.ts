@@ -176,7 +176,7 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
       expect(status.output).toContain("detected dubious ownership");
       expect(owner).toHaveBeenCalledWith(parent, marker);
       expect(snapshotMetadata(parent)).toEqual(before);
-      const config = await run(project, 'Write-Output "trust-entry=${env:GIT_CONFIG_COUNT}"');
+      const config = await run(project, 'Write-Output "trust-entry=$env:GIT_CONFIG_COUNT"');
       expect(config.output).toMatch(/^trust-entry=\s*$/mu);
       expect(snapshotMetadata(parent)).toEqual(before);
     } finally {

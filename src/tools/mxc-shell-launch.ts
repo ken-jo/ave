@@ -106,8 +106,8 @@ function appendGitDirectoryTrust(env: Record<string, string>, worktree: string):
   if (!/^\d+$/u.test(value)) return;
   const count = Number(value);
   if (!Number.isSafeInteger(count + 1)) return;
-  const key = "GIT_CONFIG_KEY_" + count;
-  const entry = "GIT_CONFIG_VALUE_" + count;
+  const key = `GIT_CONFIG_KEY_${count}`;
+  const entry = `GIT_CONFIG_VALUE_${count}`;
   if (names.has(key) || names.has(entry)) return;
   env[countKey] = String(count + 1);
   env[key] = "safe.directory";

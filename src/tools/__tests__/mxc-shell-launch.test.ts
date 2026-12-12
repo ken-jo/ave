@@ -328,9 +328,9 @@ describe("prepareMxcShellLaunch", () => {
       expect(entries).toEqual(expect.arrayContaining(existing ? ["GIT_CONFIG_KEY_0=color.ui", "GIT_CONFIG_VALUE_0=never"] : []));
       expect(entries).toHaveLength(expected ? 3 + index * 2 : 0);
       if (expected) {
-        expect(entries.map(entry => entry.replace(/^git_config_count=/iu, "GIT_CONFIG_COUNT="))).toContain("GIT_CONFIG_COUNT=" + (index + 1));
-        expect(entries).toContain("GIT_CONFIG_KEY_" + index + "=safe.directory");
-        expect(entries).toContain("GIT_CONFIG_VALUE_" + index + "=" + parent);
+        expect(entries.map(entry => entry.replace(/^git_config_count=/iu, "GIT_CONFIG_COUNT="))).toContain(`GIT_CONFIG_COUNT=${index + 1}`);
+        expect(entries).toContain(`GIT_CONFIG_KEY_${index}=safe.directory`);
+        expect(entries).toContain(`GIT_CONFIG_VALUE_${index}=${parent}`);
       }
       if (discover && !own) expect(owner).toHaveBeenCalledWith(parent, marker);
       else expect(owner).not.toHaveBeenCalled();
