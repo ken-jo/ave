@@ -26,7 +26,7 @@ type Principal = "os-sandbox" | "mxc" | "host-lookup";
 export type ObligationPurpose =
   | "sandbox-config" | "per-exec" | "worker-grant" | "mxc-launch"
   | "shell-cwd" | "pm-cwd-identity" | "git-pin" | "preview";
-export type ObligationSource = "floor" | "read-mask" | "settings" | "per-command" | "live-grant" | "worker-request" | "command-operand";
+export type ObligationSource = "floor" | "read-mask" | "settings" | "per-command" | "live-grant" | "worker-request" | "command-operand" | "git-discovery";
 type EnforcementMode = "acl-exact" | "acl-subtree" | "acl-placeholder" | "mxc-rule" | "lookup";
 
 export type UnresolvedReason =

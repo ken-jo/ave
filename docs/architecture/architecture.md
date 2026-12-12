@@ -3582,6 +3582,34 @@ paths. Host Git, project commands, project hooks and stage-folder seeding
 share `isHostWorkspaceConsumable`. An unverifiable location or failed move
 makes the gate refuse the affected operations.
 
+For a Windows contained shell in a project without a local `.git` marker, the
+ranker walks from the admitted working directory through the drive root and
+pins each marker's existing parent by native identity. Where read boundaries
+permit, the exact marker gets a read-only row and a write fence. An existing
+ancestor repository's fence covers its metadata subtree, including under
+overlapping write grants. Existing read denies still apply inside the
+subtree. An ancestor gitfile grants access only to the file itself.
+For the contained PowerShell invocation, Ave appends one exact
+`safe.directory` entry through Git’s invocation environment only when the
+host verifies that the sealed parent worktree and its `.git` directory
+are both owned by the invoking token user. Ave holds both directories
+and the marker's ordinary `objects` directory without delete sharing from
+the proof until the contained process exits, and rechecks their identity
+and owner on those handles at activation and, on the held-policy route,
+before policy delivery; when it cannot hold all three, it omits the entry.
+Windows refuses mount-point and symbolic-link data on a non-empty
+directory, so the held `objects` directory keeps the marker, and the held
+marker keeps the worktree, from becoming a reparse point; that holds only
+while `objects` stays held. An owner change after the last recheck by a
+principal with WRITE_OWNER rights on those directories is not rebound; the
+contained process holds no such right.
+
+Before delivery, the launch rechecks the ranked marker and parent identities.
+The vacant row requires a supported servicing build. When the parent or
+capability cannot be verified, the contained launch is refused. A vacant
+marker reachable by a write grant also carries an identity-pinned watched
+claim from launch activation.
+
 **Trusted Windows host launch** (owner decision 2026-12-03). An otherwise
 admitted independent Windows plugin entry child, local stdio MCP server or
 plugin command hook may ask the present local desktop owner to approve the
@@ -4285,6 +4313,10 @@ in its directory.
   exactly; a running launch keeps its claim until it ends, since its grants
   are fixed.
   Literal denies apply throughout the command.
+  Pattern deny canonicalization checks the reach of each admitted literal
+  prefix against the base allows (`baseAllows`) and the Git discovery
+  read-only rows (`markerReads`) in the same synchronous locality decision
+  as expansion. Only existing marker rows enter the read-only expansion rules.
   Pattern denies are enumerated at launch; a file another process creates during a command's lifetime that first matches the pattern is not covered until the next command.
   In the six installed x64 runs observed on 2026-11-11, node opens of the Ave
   home, config, browser-profile and user key-store boundaries were denied;

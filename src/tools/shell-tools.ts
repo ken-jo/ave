@@ -4525,7 +4525,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
           input.timeoutSeconds, hostShellPlan, ctx.abortSignal, outputCapture,
           outputProgress,
           typeof ctx.metadata.toolUseId === "string" ? ctx.metadata.toolUseId : undefined,
-          undefined, [...runtimeReads, ...linkedGitReads], verified, sessionId, hostSpawnAuthorization, commandReadPaths, markMxcTiming, workbookIdentity,
+          undefined, [...runtimeReads, ...linkedGitReads], verified, sessionId, hostSpawnAuthorization, commandReadPaths, markMxcTiming, workbookIdentity, ctx.cwd,
         ), ctx.verifiedShellCommand, verifiedIdentity, ctx.abortSignal,
           { command: input.command, cwd: spawnCwd, plan: hostShellPlan });
         const block = sandboxBlockForResult(checked.result);
@@ -5575,6 +5575,7 @@ async function spawnPowerShellInMxc(
   commandReadPaths: readonly string[] = [],
   markTiming?: MxcPowerShellTiming,
   workbookIdentity?: string,
+  projectDirectory?: string,
 ): Promise<ToolExecutionResult> {
   if (detectMxcShellCapability() === undefined) {
     return mxcSpawnFailure("container shell route is no longer available");
@@ -5699,6 +5700,12 @@ async function spawnPowerShellInMxc(
       // A parser launch runs no command code, so its rows are scoped to its working directory and HOME: an empty folder
       // before the card, the project after consent (write roots outside the project are left out of that scope).
       ...(parserResponse !== undefined ? { rowScope: [cwd, sandboxHome.path] } : {}),
+      ...(parserResponse === undefined && projectDirectory !== undefined ? {
+        gitDiscovery: {
+          project: win32Path.normalize(projectDirectory),
+          vacantWriteDenies: mandatory.windowsVacantGitMarkers,
+        },
+      } : {}),
     }, lifecycle));
     signal?.throwIfAborted();
     if (!await refreshRemoteControllerBoundToSession(gate?.permissionContext?.remoteControllerAuthority, gate?.sessionId)) throw controllerRevoked;

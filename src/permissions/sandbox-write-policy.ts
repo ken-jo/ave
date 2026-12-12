@@ -845,12 +845,18 @@ function addGitControlPaths(
   routingPins: Set<string>,
   budget: GitDiscoveryBudget,
   discovery?: GitControlDiscovery,
+  vacantMarkers?: string[],
 ): boolean {
   if (discovery?.isPathExcluded?.(marker)) return true;
   let entry;
   try { entry = lstatSync(marker); }
   catch (error) {
-    if (isMissingPath(error)) { paths.add(marker); discovery?.markers.set(marker, undefined); return true; }
+    if (isMissingPath(error)) {
+      paths.add(marker);
+      discovery?.markers.set(marker, undefined);
+      vacantMarkers?.push(marker);
+      return true;
+    }
     if (["EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "")) {
       return false;
     }
@@ -1040,6 +1046,7 @@ export function buildMandatorySandboxWritePolicy(
   allowWrite: string[];
   denyWrite: FilesystemPathEntry[];
   windowsRequiredWriteDenies: readonly string[];
+  windowsVacantGitMarkers: readonly string[];
   routingPins: readonly string[];
   /** `link`: for `routing-link`, the protected name that is a symbolic link the container cannot mask. */
   narrowedWriteRoots: readonly { root: string; reason: "entry-budget" | "path-budget" | "filesystem-access" | "routing-link"; link?: string }[];
@@ -1123,6 +1130,7 @@ export function buildMandatorySandboxWritePolicy(
     }
   };
   const discovered = new Set<string>();
+  const windowsVacantGitMarkers: string[] = [];
   const discoveredRoutingPins = new Set<string>();
   // Roots are joined with the host separator, so depth follows it rather than the policy platform.
   const separatorPattern = sep === "\\" ? /[\\/]/u : /\//u;
@@ -1131,7 +1139,8 @@ export function buildMandatorySandboxWritePolicy(
     if (revoked.has(root)) continue;
     const local = new Set<string>();
     const localRoutingPins = new Set<string>();
-    if (!addGitControlPaths(join(root, ".git"), local, localRoutingPins, budget, gitDiscovery)
+    const marker = join(root, ".git");
+    if (!addGitControlPaths(marker, local, localRoutingPins, budget, gitDiscovery, process.platform === "win32" ? windowsVacantGitMarkers : undefined)
       || !addNestedGitControlPaths(root, local, localRoutingPins, budget, gitDiscovery)) {
       const pathBytes = [...local, ...localRoutingPins].reduce((bytes, path) => bytes + Buffer.byteLength(path), 0);
       revoke(root, budget.entries <= 0 ? "entry-budget" : pathBytes > MAX_GIT_ROOT_POLICY_BYTES ? "path-budget" : "filesystem-access");
@@ -1209,6 +1218,7 @@ export function buildMandatorySandboxWritePolicy(
   return {
     allowWrite: roots.filter(root => !revoked.has(root)), denyWrite: backendEntries,
     windowsRequiredWriteDenies: [...windowsRequiredWriteDenies].map(nativeWriteDenyPath),
+    windowsVacantGitMarkers,
     routingPins: [...routingPins],
     narrowedWriteRoots: [...narrowed].map(([root, entry]) => ({ root, ...entry })),
     ...(gitDiscovery ? { gitControlSnapshot: finishGitControlSnapshot(

@@ -13,10 +13,11 @@ import { establishMxcRuntimeRoot, establishMxcSandboxHomesParent } from "../../p
 import { __resetActiveSandboxCapabilityForTest, __resetSandboxRequestedAtBootForTest, __resetWindowsSandboxSubstrateForTest,
   getHostShellExecutionPlan, setActiveSandboxCapability, setShellSandboxRequestedAtBoot, setWindowsSandboxSubstrate } from "../../permissions/sandbox-capability.js";
 import * as policyHome from "../../shared/policy-home.js";
+import { resolveTrustedPowerShellExecutable } from "../../shared/powershell-executable.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { parsePowerShellAstBeforeCard, PowerShellTool } from "../shell-tools.js";
 
-interface Launch { rows: string[]; grants: { readwrite: string[]; readonly: string[]; denied: string[] } }
+interface Launch { discovery: Parameters<typeof mxcWindows.rankMxcFilesystem>[2]; rows: string[]; grants: { readwrite: string[]; readonly: string[]; denied: string[] } }
 type Contained = { base: string; project: string; launches: () => Launch[] };
 
 async function inContainer(skip: TestContext["skip"], denyRead: (base: string) => string[], body: (contained: Contained) => Promise<void>): Promise<void> {
@@ -34,10 +35,12 @@ async function inContainer(skip: TestContext["skip"], denyRead: (base: string) =
     setWindowsSandboxSubstrate(substrate, mxcShellCapability());
     setActiveSandboxCapability(windowsProxyOnlyCapability(substrate));
     setShellSandboxRequestedAtBoot(true);
+    // Boot warms the same trusted installation proof before interactive parser requests.
+    expect(resolveTrustedPowerShellExecutable()?.kind).toBe("windows-powershell");
     const rank = vi.spyOn(mxcWindows, "rankMxcFilesystem");
     const launches = (): Launch[] => rank.mock.calls.map((call, index) => {
       const grants = rank.mock.results[index]?.value as Launch["grants"];
-      return { rows: call[0].rows.map(row => row.path), grants: { readwrite: [...grants.readwrite], readonly: [...grants.readonly], denied: [...grants.denied] } };
+      return { discovery: call[2], rows: call[0].rows.map(row => row.path), grants: { readwrite: [...grants.readwrite], readonly: [...grants.readonly], denied: [...grants.denied] } };
     });
     await body({ base, project, launches });
   } finally {
@@ -60,6 +63,7 @@ const HOME_FLOOR_NAMES = [
 
 // The parser's working directory and HOME, read back from its one write grant and one read grant.
 function expectMinimalParserPolicy(launch: Launch): void {
+  expect(launch.discovery).toBeUndefined();
   const [home = ""] = launch.grants.readwrite;
   const [cwd = ""] = launch.grants.readonly;
   expect(launch.grants.readwrite).toEqual([home]);

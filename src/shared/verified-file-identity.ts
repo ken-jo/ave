@@ -32,9 +32,9 @@ export interface WindowsHandleMetadata {
   readonly attributes: number;
 }
 
-let windowsHandleMetadataReader: ((path: string) => WindowsHandleMetadata | undefined) | undefined;
+let windowsFileHandles: ReturnType<typeof bindWindowsFileHandles> | undefined;
 
-function bindWindowsHandleMetadata(): (path: string) => WindowsHandleMetadata | undefined {
+function bindWindowsFileHandles() {
   const requireNative = typeof require === "function" ? require : createRequire(import.meta.url);
   const ffi: typeof Ffi = requireNative("koffi");
   const kernel = ffi.load("kernel32.dll");
@@ -42,16 +42,17 @@ function bindWindowsHandleMetadata(): (path: string) => WindowsHandleMetadata | 
   const legacy = kernel.func("int __stdcall GetFileInformationByHandle(intptr_t, void *)");
   const query = kernel.func("int __stdcall GetFileInformationByHandleEx(intptr_t, int, void *, uint32_t)");
   const close = kernel.func("int __stdcall CloseHandle(intptr_t)");
-  return path => {
-    // FILE_READ_ATTRIBUTES only, OPEN_EXISTING, no-follow and directory-capable: the object is never opened for its data.
-    const handle = open(path, 0x80, 0x07, null, 3, 0x00200000 | 0x02000000, 0);
-    if (BigInt(handle) === -1n) return undefined;
-    let observed: WindowsHandleMetadata | undefined;
-    try {
+  return {
+    open: (path: string, access: number, share: number): number | bigint | undefined => {
+      // OPEN_EXISTING, OPEN_REPARSE_POINT and BACKUP_SEMANTICS.
+      const handle = open(toNamespacedPath(path), access, share, null, 3, 0x00200000 | 0x02000000, 0) as number | bigint;
+      return BigInt(handle) === -1n ? undefined : handle;
+    },
+    metadata(handle: number | bigint): WindowsHandleMetadata | undefined {
       const info = Buffer.alloc(52); // BY_HANDLE_FILE_INFORMATION
       const id = Buffer.alloc(24); // FILE_ID_INFO
       if (!legacy(handle, info) || !query(handle, 18, id, id.length)) return undefined;
-      observed = {
+      return {
         volumeSerial: `0x${id.readBigUInt64LE(0).toString(16).padStart(16, "0")}`,
         fileId: `0x${Buffer.from(id.subarray(8)).reverse().toString("hex")}`,
         dev: BigInt(info.readUInt32LE(28)),
@@ -60,19 +61,98 @@ function bindWindowsHandleMetadata(): (path: string) => WindowsHandleMetadata | 
         size: (BigInt(info.readUInt32LE(32)) << 32n) | BigInt(info.readUInt32LE(36)),
         attributes: info.readUInt32LE(0),
       };
-    } finally {
-      // A failed close fails the observation closed.
-      if (!close(handle)) observed = undefined;
-    }
-    return observed;
+    },
+    close,
   };
 }
 
 /** One no-follow, metadata-only handle observation of a Windows path; undefined when it cannot be taken. */
 export function windowsHandleMetadata(path: string): WindowsHandleMetadata | undefined {
   try {
-    windowsHandleMetadataReader ??= bindWindowsHandleMetadata();
-    return windowsHandleMetadataReader(toNamespacedPath(path));
+    windowsFileHandles ??= bindWindowsFileHandles();
+    const handles = windowsFileHandles;
+    const handle = handles.open(path, 0x80, 0x07);
+    if (handle === undefined) return undefined;
+    let observed: WindowsHandleMetadata | undefined;
+    try {
+      observed = handles.metadata(handle);
+    } finally {
+      if (!handles.close(handle)) observed = undefined;
+    }
+    return observed;
+  } catch {
+    return undefined;
+  }
+}
+
+let readWindowsHandleOwner: ReturnType<typeof bindWindowsHandleOwner> | undefined;
+
+function bindWindowsHandleOwner() {
+  const requireNative = typeof require === "function" ? require : createRequire(import.meta.url);
+  const ffi: typeof Ffi = requireNative("koffi");
+  const security = ffi.load("advapi32.dll");
+  const getSecurity = security.func("uint32_t __stdcall GetSecurityInfo(intptr_t, int, uint32_t, _Out_ void **, void *, void *, void *, _Out_ void **)");
+  const stringify = security.func("bool __stdcall ConvertSidToStringSidW(const void *, _Out_ void **)");
+  const free = ffi.load("kernel32.dll").func("void * __stdcall LocalFree(void *)");
+  return (handle: number | bigint): string | undefined => {
+    const owner = [null];
+    const descriptor = [null];
+    if (getSecurity(handle, 1, 1, owner, null, null, null, descriptor) !== 0) return undefined;
+    try {
+      const text = [null];
+      if (owner[0] === null || !stringify(owner[0], text)) return undefined;
+      try { return ffi.decode.string16(text[0]); } finally { free(text[0]); }
+    } finally {
+      free(descriptor[0]);
+    }
+  };
+}
+
+export interface HeldWindowsOwnedDirectory {
+  /** The held object identity, when it is an ordinary directory. */
+  identity(): Pick<WindowsHandleMetadata, "volumeSerial" | "fileId"> | undefined;
+  matches(identity: Pick<WindowsHandleMetadata, "volumeSerial" | "fileId">, owner: string): boolean;
+  release(): void;
+}
+
+/** Pin an ordinary directory against rename and delete while allowing traversal and writes. */
+export function holdWindowsOwnedDirectory(path: string): HeldWindowsOwnedDirectory | undefined {
+  if (process.platform !== "win32") return undefined;
+  try {
+    windowsFileHandles ??= bindWindowsFileHandles();
+    const handles = windowsFileHandles;
+    readWindowsHandleOwner ??= bindWindowsHandleOwner();
+    const readOwner = readWindowsHandleOwner;
+    // The retained shell directory hold: traverse, attributes and owner reads; no delete sharing.
+    const handle = handles.open(path, 0x200a0, 0x03);
+    if (handle === undefined) return undefined;
+    let released = false;
+    return {
+      identity() {
+        if (released) return undefined;
+        try {
+          const facts = handles.metadata(handle);
+          return facts !== undefined && (facts.attributes & (0x10 | 0x400)) === 0x10 ? facts : undefined;
+        } catch {
+          return undefined;
+        }
+      },
+      matches(identity, owner) {
+        if (released) return false;
+        try {
+          const facts = handles.metadata(handle);
+          return facts !== undefined && (facts.attributes & (0x10 | 0x400)) === 0x10
+            && facts.volumeSerial === identity.volumeSerial && facts.fileId === identity.fileId && readOwner(handle) === owner;
+        } catch {
+          return false;
+        }
+      },
+      release() {
+        if (released) return;
+        released = true;
+        if (!handles.close(handle)) throw new Error("Could not release the directory handle");
+      },
+    };
   } catch {
     return undefined;
   }

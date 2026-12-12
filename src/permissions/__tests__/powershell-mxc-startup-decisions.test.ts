@@ -1,9 +1,10 @@
+import { execFileSync } from "node:child_process";
 import { requestBoundShellCard } from "../../__tests__/support/host-shell-approval.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { ApprovalGate, type ApprovalRequest } from "../approval-gate.js";
 import { saveApprovalCardRule } from "../approval-rule-save.js";
 import { buildPermissionEvaluationContext } from "../evaluation-context.js";
-import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -286,6 +287,24 @@ describe("repository creation on the contained route", () => {
     for (const plan of [MXC_PLAN, HOST_PLAN]) {
       expect(decide(command, plan, { headless: true })).toMatchObject({ decision: "deny", reasonCode: "no-approver" });
     }
+  });
+
+  it.runIf(process.platform === "win32")("denies a clone from a local fixture before any card or destination creation", () => {
+    const source = join(root, "source");
+    const dest = join(project, "copy");
+    mkdirSync(source);
+    execFileSync("git", ["init", "-q", "--template="], {
+      cwd: source, stdio: "ignore", env: {
+        ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/iu.test(key))),
+        GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(root, "fixture.gitconfig"),
+      },
+    });
+    expect(existsSync(join(source, ".git"))).toBe(true);
+    const command = `git clone '${source.replaceAll("'", "''")}' copy`;
+    const result = decide(command, MXC_PLAN);
+    expect(result).toMatchObject({ decision: "deny", reasonCode: "contained-host-required" });
+    expect(result.pipelineRequest && decidePermission(result.pipelineRequest).outcome).toBe("deny");
+    expect(existsSync(dest)).toBe(false);
   });
 
   const unresolvedOrNested = ["git init $d", "git -C $d init", "cmd /c git init", "powershell -Command 'git init'",

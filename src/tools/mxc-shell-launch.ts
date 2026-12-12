@@ -1,12 +1,15 @@
 // Prepare invocation-scoped container launch resources. The invocation's lifecycle closes the proxy only after the launcher and its job
 // have exited, so a surviving process can never reach a port reused by another invocation.
 import { sealTargetObservation } from "../permissions/target-seal.js";
+import { gitDiscoveryParentRefused } from "../permissions/mxc-git-discovery.js";
+import { stripExtendedPathPrefix } from "../permissions/sandbox-path-spelling.js";
 import { resolvePathForPolicy } from "../permissions/sensitive-paths.js";
 import { captureShellWorkingDirectoryIdentity } from "../permissions/shell-working-directory-identity.js";
 import { win32 as winPath } from "node:path";
 import { withLocalityDecision } from "../shared/local-path-io.js";
+import { holdWindowsOwnedDirectory, type HeldWindowsOwnedDirectory } from "../shared/verified-file-identity.js";
 import { windowsSystemRoot } from "../shared/windows-system-path.js";
-import { admitWindowsReparse, pinWindowsPaths, windowsObjectKey, windowsPathKey, type WindowsPathFacts } from "../shared/windows-path-facts.js";
+import { admitWindowsReparse, pinWindowsPaths, readWindowsDacls, windowsObjectKey, windowsPathKey, type WindowsDaclFacts, type WindowsPathFacts } from "../shared/windows-path-facts.js";
 
 import { appOwnedSandboxPrivateRoots, aveHomeReadBoundaryCovering, getProtectedReadDenyFloor, getUserReadDenies, insideOwnWindowsSandboxHome, protectedReadDenyMatcher } from "../permissions/os-sandbox.js";
 import { assertWriteGrantsOutsideConfinementState, declaredConfinementStatePaths } from "../permissions/confinement-state-paths.js";
@@ -96,6 +99,65 @@ export function shellPolicyModel(lists: MxcShellPolicyLists, literalAndPatternFl
   });
 }
 
+// Windows environment names are case-insensitive. Preserve every existing indexed pair and its spelling.
+function appendGitDirectoryTrust(env: Record<string, string>, worktree: string): boolean {
+  const names = new Map(Object.keys(env).map(name => [name.toUpperCase(), name]));
+  const countKey = names.get("GIT_CONFIG_COUNT") ?? "GIT_CONFIG_COUNT";
+  const value = env[countKey] ?? "0";
+  if (!/^\d+$/u.test(value)) return false;
+  const count = Number(value);
+  if (!Number.isSafeInteger(count + 1)) return false;
+  const key = `GIT_CONFIG_KEY_${count}`;
+  const entry = `GIT_CONFIG_VALUE_${count}`;
+  if (names.has(key) || names.has(entry)) return false;
+  env[countKey] = String(count + 1);
+  env[key] = "safe.directory";
+  env[entry] = worktree;
+  return true;
+}
+
+function bindGitDirectoryTrust(marker: MxcRankedPath | undefined, env: Record<string, string>, lifecycle: ContainedShellLifecycle): (() => void) | undefined {
+  if (marker?.obligation.directory !== true) return undefined;
+  let facts: WindowsDaclFacts | undefined;
+  try { [facts] = readWindowsDacls([marker.path], { parent: true }); }
+  catch { return undefined; }
+  if (facts === undefined) return undefined;
+  if (!matchesRankedPath(marker, facts)) throw gitDiscoveryParentRefused(marker.path);
+  const { currentUserSid: user, dacl, parent } = facts;
+  const worktree = facts.ancestors.at(-1)?.canonical;
+  if (worktree == null || !user || dacl?.owner !== user || parent?.owner !== user) return undefined;
+
+  // The worktree, the marker and the marker's objects directory stay in place for the run. Windows sets mount-point and
+  // symbolic-link data only on an empty directory, so the held child keeps the marker from becoming a reparse point and
+  // the held marker does the same for the worktree.
+  const held: HeldWindowsOwnedDirectory[] = [];
+  const release = (): void => { for (const handle of held.splice(0).reverse()) handle.release(); };
+  const hold = (path: string): HeldWindowsOwnedDirectory | undefined => {
+    const handle = holdWindowsOwnedDirectory(path);
+    if (handle !== undefined) held.push(handle);
+    return handle;
+  };
+  let matches: () => boolean;
+  try {
+    const heldTree = hold(worktree);
+    const heldMarker = heldTree && hold(marker.path);
+    const heldObjects = heldMarker && hold(winPath.join(marker.path, "objects"));
+    const objects = heldObjects?.identity();
+    matches = () => heldTree?.matches(parent.identity, user) === true && heldMarker?.matches(dacl.identity, user) === true
+      && objects !== undefined && heldObjects?.matches(objects, user) === true;
+    // Every descriptor must still describe the object on its retained handle.
+    if (!matches() || !appendGitDirectoryTrust(env, stripExtendedPathPrefix(worktree))) {
+      release();
+      return undefined;
+    }
+  } catch (error) {
+    release();
+    throw error;
+  }
+  lifecycle.defer(release);
+  return () => { if (!matches()) throw gitDiscoveryParentRefused(marker.path); };
+}
+
 export type MxcShellPreparationStage = "sandbox-prep" | "egress-prep" | "inline-policy-ready" | "policy-pipe-ready";
 export type MxcParserPreparationStage = MxcShellPreparationStage | "launcher-verified" | "dispatch-verified" | "seal-verified-at-activation";
 
@@ -120,6 +182,7 @@ export interface PrepareMxcShellLaunchInput {
   readonly markParserTiming?: (stage: MxcParserPreparationStage) => void;
   /** The only roots this launch needs. Grants outside them and deny rows that cannot touch them are left out. */
   readonly rowScope?: readonly string[];
+  readonly gitDiscovery?: { readonly project: string; readonly vacantWriteDenies: readonly string[] };
 }
 
 /**
@@ -200,7 +263,20 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
     return insideOwnWindowsSandboxHome(issuedHome.home, issuedHome.home) ? held : undefined;
   };
   // A grant would carve the Ave home deny open, so inside that home only a re-allowed child is granted.
-  const { observation: { grants }, seal } = sealTargetObservation(() => {
+  let initialGitPaths: readonly MxcRankedPath[] | undefined;
+  const assertGitPathsCurrent = (): void => {
+    if (initialGitPaths !== undefined && initialGitPaths.length > 0) {
+      const paths = initialGitPaths.map(proof => proof.path);
+      let current: readonly WindowsPathFacts[];
+      try { current = pinWindowsPaths(paths, { batch: true }); }
+      catch { throw gitDiscoveryParentRefused(paths.join(", ")); }
+      initialGitPaths.forEach((proof, index) => {
+        if (!matchesRankedPath(proof, current[index])) throw gitDiscoveryParentRefused(proof.path);
+      });
+    }
+  };
+  const { observation: { grants, parentMarker }, seal } = sealTargetObservation(() => {
+    assertGitPathsCurrent();
     assertRuntimeRoot();
     const insideBoundary = (path: string): boolean => aveHomeReadBoundaryCovering(path) !== undefined;
     // The container runtime root is closed to reads and writes alike: a grant inside it would outrank its deny. Only this invocation's own HOME is granted there, and the deny is restated so it holds beneath a granted ancestor.
@@ -233,7 +309,11 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
     };
     let rankedPaths: readonly MxcRankedPath[] = [];
     const grants = rankMxcFilesystem(shellPolicyModel({ ...scopedFilesystem, allowWrite, allowRead, denyRead, protectedFloor, userDenyRead }),
-      paths => { rankedPaths = paths; });
+      paths => { rankedPaths = paths; }, scope === undefined && input.gitDiscovery !== undefined ? {
+        ...input.gitDiscovery, cwd: input.cwd, independentWriteDenies: independentWriteDenies ?? [],
+      } : undefined);
+    const gitPaths = rankedPaths.filter(proof => proof.obligation.origin.source === "git-discovery");
+    initialGitPaths ??= gitPaths;
     const allowed = [...grants.readwrite, ...grants.readonly];
     const cwdPaths = allowed.some(path => isWindowsPathAtOrUnder(input.cwd, path)) ? [input.cwd] : [];
     const paths = [...new Set([...cwdPaths, ...allowed, ...grants.denied]
@@ -244,10 +324,15 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
     const facts = pinWindowsPaths(paths, { batch: true });
     const byPath = new Map(paths.map((path, index) => [windowsPathKey(path), facts[index]]));
     const witnessed = new Set(rankedPaths.map(({ path }) => windowsPathKey(path)));
+    const changedGitPath = gitPaths.find(proof => !matchesRankedPath(proof, byPath.get(windowsPathKey(proof.path))));
+    if (changedGitPath !== undefined) throw gitDiscoveryParentRefused(changedGitPath.path);
     if ([...allowed, ...grants.denied].some(path => !witnessed.has(windowsPathKey(path)))
       || rankedPaths.some(proof => !matchesRankedPath(proof, byPath.get(windowsPathKey(proof.path))))) {
       throw new Error("Container filesystem grant changed before spawn");
     }
+    // Only the nearest existing discovery marker can name the parent repository. A gitfile does not prove its target.
+    const parentMarker = gitPaths.filter(proof => proof.obligation.kind !== "missing")
+      .sort((left, right) => right.path.length - left.path.length)[0];
     const grantFacts = facts.map(row => [...row.ancestors, row].map(part => [part.exists,
       part.exists === true ? windowsObjectKey(part) : null, part.canonical, part.directory, part.reparseTag, part.reparseTarget]));
     assertWriteGrantsOutsideConfinementState(grants.readwrite, statePaths, undefined, home);
@@ -261,13 +346,20 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
       grants,
       grantIdentity: mxcRankedGrantIdentity(grants),
       grantFacts,
+      parentMarker,
     };
   }, JSON.stringify);
+  const env = containerShellEnvironment(input.env);
+  const assertGitTrust = bindGitDirectoryTrust(parentMarker, env, lifecycle);
+  const assertSeal = (): void => {
+    seal.verify();
+    assertGitTrust?.();
+  };
   // The seal is observed again only where the policy reaches the container: at activation and at each pipe write.
   // Steps before those release nothing, so they keep the cheap checks.
   const assertDispatch = (sealed: boolean): void => withLocalityDecision(() => {
     assertAdmission();
-    if (sealed) seal.verify();
+    if (sealed) assertSeal();
     input.assertCommand?.();
     if (getHostWxcExecIdentity() !== launcherIdentity) throw new Error("Contained shell launcher changed before spawn");
   });
@@ -278,7 +370,6 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
   assertDispatch(false);
   input.markParserTiming?.("dispatch-verified");
   const systemRoot = windowsSystemRoot();
-  const env = containerShellEnvironment(input.env);
   if (!Object.keys(env).some((key) => key.toUpperCase() === "SYSTEMROOT")) env["SYSTEMROOT"] = systemRoot;
   const request = buildMxcShellRequest({
     commandLine: input.commandLine,
@@ -296,7 +387,7 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
       assertDispatch(false);
       if (egress.active) input.assertDelivery?.();
     }),
-    assertBeforeRelease: () => withLocalityDecision(() => seal.verify()),
+    assertBeforeRelease: () => withLocalityDecision(assertSeal),
   });
   lifecycle.defer(() => transport.release());
   assertAdmission();
@@ -333,7 +424,10 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
         assertSpawnDirectory?.();
       };
       if (claim === undefined) withLocalityDecision(assertStillValid);
-      else claim.start(assertStillValid);
+      else withLocalityDecision(() => {
+        assertGitPathsCurrent();
+        claim.start(assertStillValid);
+      });
       const observation = observeWindowsBackend("container", "shell");
       egress.activate();
       input.markParserTiming?.("seal-verified-at-activation");

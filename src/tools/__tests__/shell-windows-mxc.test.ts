@@ -7,6 +7,10 @@ vi.mock("../../permissions/confinement-state-paths.js", async (original) => {
 vi.mock("../../shared/windows-path-facts.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedWindowsPathFacts(await original()));
 vi.mock("../../shared/windows-configuration-handles.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationHandles(await original()));
 vi.mock("node:fs", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedDriveFs(await original()));
+vi.mock("../../permissions/mxc-git-discovery.js", async original => ({
+  ...await original<typeof import("../../permissions/mxc-git-discovery.js")>(),
+  hostSupportsVacantGitRows: () => true,
+}));
 
 import { EventEmitter } from "node:events";
 import * as backendEvidence from "../../permissions/windows-confinement-evidence.js";
@@ -1681,10 +1685,10 @@ describe("builtin shell — Windows MXC containers", () => {
       releaseListenerCleanups.push(onEgressInvocationReleased((token) => {
         if (observerError !== undefined && token === input.egressToken) throw observerError;
       }));
-      // Every host-derived field is fixed, so a POSIX run reaches the transport as a Windows one does.
+      // The transport-only workspace has its own filesystem policy and no project discovery scope.
       return prepareMxcShellLaunch({
         ...input,
-        ...(request === undefined ? { cwd: workspace, filesystem: {
+        ...(request === undefined ? { cwd: workspace, gitDiscovery: undefined, filesystem: {
           allowWrite: ORIGINAL_PLATFORM === "win32" ? [workspace] : [], allowRead: [], denyRead: [], denyWrite: [],
         } } : { ...request, filesystem: {
           ...request.filesystem,
