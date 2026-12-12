@@ -561,7 +561,7 @@ export const en = {
   "appearanceTab.terminalShellPlaceholder": "Login shell",
   "appearanceTab.terminalShellPlaceholderWindows": "Default shell",
   "appearanceTab.terminalShellHint": "Absolute path of the shell new terminals start. Empty uses your login shell. Open terminals keep their shell.",
-  "appearanceTab.terminalShellHintWindows": "Absolute path of the .exe new terminals start. Empty uses PowerShell 7 if it is installed, otherwise Windows PowerShell. Open terminals keep their shell.",
+  "appearanceTab.terminalShellHintWindows": "Absolute path of the .exe new terminals start. Empty uses PowerShell 7 if it is installed, otherwise Windows PowerShell, otherwise cmd. Open terminals keep their shell.",
   "appearanceTab.terminalShellInvalid": "Enter an absolute path, such as /bin/zsh.",
   "appearanceTab.terminalShellInvalidWindows": "Enter an absolute path, such as C:\\Program Files\\PowerShell\\7\\pwsh.exe.",
   "appearanceTab.terminalShellReset": "Use login shell",

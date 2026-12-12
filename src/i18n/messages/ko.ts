@@ -563,7 +563,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "appearanceTab.terminalShellPlaceholder": "로그인 셸",
   "appearanceTab.terminalShellPlaceholderWindows": "기본 셸",
   "appearanceTab.terminalShellHint": "새 터미널이 시작할 셸의 절대 경로입니다. 비워 두면 로그인 셸을 씁니다. 이미 열린 터미널은 그대로입니다.",
-  "appearanceTab.terminalShellHintWindows": "새 터미널이 시작할 셸(.exe)의 절대 경로입니다. 비워 두면 PowerShell 7이 설치되어 있으면 그것을, 없으면 Windows PowerShell을 씁니다. 이미 열린 터미널은 그대로입니다.",
+  "appearanceTab.terminalShellHintWindows": "새 터미널이 시작할 셸(.exe)의 절대 경로입니다. 비워 두면 PowerShell 7이 설치되어 있으면 그것을, 없으면 Windows PowerShell을, 그것도 없으면 cmd를 씁니다. 이미 열린 터미널은 그대로입니다.",
   "appearanceTab.terminalShellInvalid": "/bin/zsh 같은 절대 경로를 입력하세요.",
   "appearanceTab.terminalShellInvalidWindows": "C:\\Program Files\\PowerShell\\7\\pwsh.exe 같은 절대 경로를 입력하세요.",
   "appearanceTab.terminalShellReset": "로그인 셸 사용",
