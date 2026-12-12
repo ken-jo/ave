@@ -75,8 +75,10 @@ describe("managed home instructions", () => {
     expect(readFileSync(path)).toEqual(Buffer.from(`${block()}\n${user}`));
   });
 
-  it("refreshes the real block and preserves a fenced example byte for byte", async () => {
-    const example = `~~~md\r\n${block("\r\n")}\r\n~~~\r\n한글`;
+  it.each([
+    ["top-level", `~~~md\r\n${block("\r\n")}\r\n~~~\r\n한글`],
+    ["ordered-list", `10. Example\r\n\r\n    ~~~md\r\n${block().split("\n").map((line) => `    ${line}`).join("\r\n")}\r\n    ~~~\r\n한글`],
+  ])("refreshes the real block and preserves the %s fenced example byte for byte", async (_scope, example) => {
     writeFileSync(path, `${block()}\n${example}`);
     vi.mocked(appVersion.getAveAppVersion).mockReturnValue("2.0.0");
     expect(await seedAveHomeDocs()).toMatchObject({ agentsRefreshStatus: null });

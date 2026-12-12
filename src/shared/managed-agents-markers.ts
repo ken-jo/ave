@@ -1,7 +1,8 @@
 const BEGIN_MARKER = /^<!-- AVE:BEGIN MANAGED build=([A-Za-z0-9][A-Za-z0-9.+-]*) -->$/;
 const FENCE_LINE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const END_MARKER = "<!-- AVE:END MANAGED -->";
-const RESERVED_MARKER = /^\s*<!--\s*AVE:(?:BEGIN|END)\b/;
+// Managed delimiters start at column one. Indented examples are user content.
+const RESERVED_MARKER = /^<!--\s*AVE:(?:BEGIN|END)\b/;
 
 interface ManagedAgentsBlock {
   kind: "managed";

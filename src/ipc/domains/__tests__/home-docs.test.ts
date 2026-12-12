@@ -109,3 +109,16 @@ it("allows an unmarked save but refuses malformed markers", async () => {
   expect(await memory.updateAgentsMdIfUnchanged(read.document.baseline, "My text"))
     .toMatchObject({ ok: true, document: { text: "My text" } });
 });
+
+it("saves an ordered-list fenced example beside the managed block", async () => {
+  const block = "<!-- AVE:BEGIN MANAGED build=1.2.3 -->\nAve rules\n<!-- AVE:END MANAGED -->";
+  const original = `${block}\n\n10. Example\n\n    \`\`\`md\n    <!-- AVE:END MANAGED -->\n    \`\`\`\n`;
+  writeFileSync(path, original);
+  const memory = new MemoryManager({ aveDir: dirname(path) });
+  const read = memory.getAgentsMdEditorDocument();
+  if (!read.ok) throw new Error("Could not read the editor fixture");
+  const draft = `${original}\nUser instructions.\n`;
+  expect(await memory.updateAgentsMdIfUnchanged(read.document.baseline, draft))
+    .toMatchObject({ ok: true, document: { text: draft } });
+  expect(readFileSync(path, "utf8")).toBe(draft);
+});
