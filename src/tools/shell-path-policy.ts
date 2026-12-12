@@ -1975,6 +1975,23 @@ export function findShellPathPolicyViolation(...args: Parameters<typeof findShel
   return withLocalityDecision(() => findShellPathPolicyViolationInDecision(...args));
 }
 
+/** Reuse filesystem facts within one synchronous shell path decision. */
+export function createShellPathCanonicalizer(): (path: string) => string {
+  const chainFacts = new Map<string, { canonical: string; missing: boolean }>();
+  const chainFactsHooks = {
+    knownPath: (path: string) => chainFacts.get(path),
+    onLocalPath: (path: string, canonical: string, missing: boolean) => { chainFacts.set(path, { canonical, missing }); },
+  };
+  const canonMemo = new Map<string, string>();
+  return (path: string): string => {
+    const hit = canonMemo.get(path);
+    if (hit !== undefined) return hit;
+    const resolved = canonicalizePathForMatch(path, undefined, chainFactsHooks);
+    canonMemo.set(path, resolved);
+    return resolved;
+  };
+}
+
 function findShellPathPolicyViolationInDecision(
   command: string, cwd: string, sandboxRoot: string, extraAllowedDirectories: readonly string[],
   blockReadsOutsideWorkingDirectories: boolean,
@@ -1988,24 +2005,7 @@ function findShellPathPolicyViolationInDecision(
   argumentView?: { rootAlreadyParsed: true; literalBodiesAlreadyInspected: boolean },
   observeDirectory = observeWindowsShellDirectories,
 ): ShellPathPolicyViolation | null {
-  // One decision-scoped cache for the sensitive-path scan, which canonicalizes the same Ave-home chain
-  // for every operand. `chainFacts` shares the Step 1 lstat walk so the common prefix is walked once;
-  // `canonMemo` returns one result per distinct spelling. Output comes from the free canonicalizer's
-  // unchanged Step 2, so it stays byte-identical (incl. win32 8.3/casing expansion); only I/O is saved.
-  // Scope is this single call (not process-wide), preserving the per-decision symlink re-walk.
-  const chainFacts = new Map<string, { canonical: string; missing: boolean }>();
-  const chainFactsHooks = {
-    knownPath: (path: string) => chainFacts.get(path),
-    onLocalPath: (path: string, canonical: string, missing: boolean) => { chainFacts.set(path, { canonical, missing }); },
-  };
-  const canonMemo = new Map<string, string>();
-  const canonicalize = (path: string): string => {
-    const hit = canonMemo.get(path);
-    if (hit !== undefined) return hit;
-    const resolved = canonicalizePathForMatch(path, undefined, chainFactsHooks);
-    canonMemo.set(path, resolved);
-    return resolved;
-  };
+  const canonicalize = createShellPathCanonicalizer();
   const opaqueEvidenceForPath = evidence ? createPermissionPathEvidence(sandboxRoot, undefined, { inspectHostFiles: false }) : undefined;
   const evidenceForPath = facts.guestPosixPaths ? opaqueEvidenceForPath : evidence ? createPermissionPathEvidence(sandboxRoot, canonicalize, {
     resolveNativePath: path => resolveShellFilesystemPath(path, cwd, { dialect: facts.dialect }),

@@ -82,6 +82,7 @@ import { createShellExecutableGuard, markShellExecutableRefusal, SHELL_EXECUTABL
 import { clearShellSessionCwd, recordShellSessionCwd } from "./shell-session-cwd.js";
 import { createLiveOutputStream, toolOutputProgressFromMetadata, type ToolOutputProgressSink } from "./tool-output-progress.js";
 import {
+  createShellPathCanonicalizer,
   findResolvedShellPathViolation,
   findShellPathPolicyViolation,
   nativeArchiveWriteTargets,
@@ -4936,8 +4937,9 @@ export function findPowerShellAstPathViolationInDecision(
   blockReadsOutsideWorkingDirectories: boolean,
   source?: string,
   onReadPath?: (path: string) => void,
+  canonicalize = createShellPathCanonicalizer(),
 ): ShellPathPolicyViolation | null {
-  const cwdError = validateShellWorkingDirectory(cwd, sandboxRoot, extraAllowedDirectories);
+  const cwdError = validateShellWorkingDirectory(cwd, sandboxRoot, extraAllowedDirectories, canonicalize);
   if (cwdError) return { kind: cwdError.startsWith("Sensitive") ? "sensitive-path" : "sandbox-boundary", reason: cwdError, path: cwd };
   const refusal = powerShellAstRefusal(ast);
   if (refusal && !refusal.unresolvedOperand) {
@@ -4985,7 +4987,7 @@ export function findPowerShellAstPathViolationInDecision(
         return { kind: "invalid-path", reason: "PowerShell path cannot be resolved", candidate: argument.text };
       }
       if (effect === "read") onReadPath?.(absolute);
-      const violation = findResolvedShellPathViolation(absolute, argument.text, sandboxRoot, extraAllowedDirectories, effect, blockReadsOutsideWorkingDirectories);
+      const violation = findResolvedShellPathViolation(absolute, argument.text, sandboxRoot, extraAllowedDirectories, effect, blockReadsOutsideWorkingDirectories, canonicalize);
       if (violation) return violation;
     }
     return null;
