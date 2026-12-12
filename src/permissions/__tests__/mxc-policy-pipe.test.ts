@@ -20,12 +20,13 @@ import { createContainedShellLifecycle } from "../../tools/contained-shell-lifec
 
 const PIPE = String.raw`\\.\pipe\ave-mxc-0123456789abcdef0123456789abcdef`;
 
-// Reads the policy, opens the existence-check connection, and exits once the go file appears. A short-lived
-// grandchild keeps its output open, so the host sees the helper's outcome before the reader's close.
+// Reads the policy, opens the existence-check connection, and exits once the go file appears. A grandchild
+// keeps its output open until the second write (`<go>.written`), so the host sees that write before the reader's close.
 const checkingReader = `
   const fs = require("node:fs");
-  require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 5000)"], { stdio: ["ignore", "inherit", "inherit"], windowsHide: true });
   const [pipe, go] = process.argv.slice(1);
+  const hold = 'const end = Date.now() + 30000; const poll = setInterval(() => { if (require("node:fs").existsSync(process.argv[1]) || Date.now() > end) clearInterval(poll); }, 10);';
+  require("node:child_process").spawn(process.execPath, ["-e", hold, go + ".written"], { stdio: ["ignore", "inherit", "inherit"], windowsHide: true }).unref();
   const fd = fs.openSync(pipe, "r");
   const chunks = [];
   const buffer = Buffer.alloc(1024);
@@ -148,6 +149,7 @@ describe.skipIf(process.platform !== "win32")("native policy pipe EOF", () => {
     const assertBeforeRelease = () => {
       writes += 1;
       if (step === "delivery" && writes === 2) { writesAtExit = writes; exits(); }
+      if (writes === 2) writeFileSync(`${go}.written`, "");
     };
     const assertStillValid = () => {
       if (step === "authorization" && writes === 1) {
@@ -175,7 +177,7 @@ describe.skipIf(process.platform !== "win32")("native policy pipe EOF", () => {
       expect(existsSync(pipe)).toBe(false);
     } finally {
       try { await transport?.release(); }
-      finally { rmSync(root, { recursive: true, force: true }); rmSync(go, { force: true }); }
+      finally { rmSync(root, { recursive: true, force: true }); rmSync(go, { force: true }); rmSync(`${go}.written`, { force: true }); }
     }
   });
 
@@ -454,6 +456,7 @@ describe.skipIf(process.platform !== "win32")("native held policy delivery", () 
       const assertBeforeRelease = () => {
         writes += 1;
         if (step === "delivery" && writes === 2) { writesAtExit = writes; exits(); }
+        if (writes === 2) writeFileSync(`${go}.written`, "");
       };
       const assertStillValid = () => {
         if (step === "authorization" && writes === 1) {
@@ -482,7 +485,7 @@ describe.skipIf(process.platform !== "win32")("native held policy delivery", () 
         expect(readdirSync(root)).toEqual([]);
       } finally {
         try { await transport?.release(); }
-        finally { rmSync(root, { recursive: true, force: true }); rmSync(go, { force: true }); }
+        finally { rmSync(root, { recursive: true, force: true }); rmSync(go, { force: true }); rmSync(`${go}.written`, { force: true }); }
       }
     });
   });
