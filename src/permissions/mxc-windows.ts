@@ -1513,8 +1513,6 @@ function rankAdmittedMxcFilesystem(
     if (unrepresentable !== undefined) throw new Error(t("sandboxPolicy.windowsProtectedWriteRefused", { path: unrepresentable.target }));
   }
   const discoveryReach = [...baseAllows, ...markerReads];
-  // A vacant marker reads as missing in the container, so pattern expansion and its outcome check both leave it out.
-  const patternReach = discoveryReach.filter(entry => entry.kind !== "missing");
   let patterns: CanonicalPatternDeny[] = [];
   let patternOutcomes: ReadonlyMap<string, PatternOutcome> = new Map();
   const patternDenies = requestedPatterns.length === 0 ? [] : withLocalityDecision(() => {
@@ -1623,7 +1621,7 @@ function rankAdmittedMxcFilesystem(
     }
   }
   assertMxcDenyOutcomes({ denies: [...allReadDenies, ...writeDenies, ...patternDenies], exceptions, patterns,
-    outcomes: patternOutcomes, reachable: patternReach, reach: allows, result });
+    outcomes: patternOutcomes, reachable: discoveryReach, reach: allows, result });
   if (retainPaths !== undefined) {
     const emitted = new Set([...result.readwrite, ...result.readonly, ...result.denied].map(foldPath));
     retainPaths([...writes.map(obligation => ({ path: obligation.target, obligation })),
