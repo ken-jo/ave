@@ -234,6 +234,8 @@ function endedByPluginRuntimeShutdown(error: unknown): boolean {
 
 function containedDynamicPathReason({ reason, candidate }: ShellPathPolicyViolation): string {
   const named = candidate === undefined || reason.includes(candidate) ? reason : `${reason}: ${candidate}`;
+  // Path advice fits only a path operand; a count, pattern, filter or command name needs a literal value.
+  if (!/path argument|pipeline path/u.test(reason)) return `${named}. Use a literal value instead.`;
   return `${named}. Use a literal path, or pipe the item into the command (for example Get-ChildItem -Filter *.csv | Select-Object -First 1 | Get-Content).`;
 }
 

@@ -4628,6 +4628,19 @@ export function validatePowerShellAst(ast: PowerShellAstSummary): string | null 
   return powerShellAstRefusal(ast)?.reason ?? null;
 }
 
+/**
+ * Whether an operand binds a path: a named -Path or -LiteralPath value, or a positional operand. A value that
+ * follows another parameter name (-TotalCount $k, -Filter $f) does not.
+ */
+function bindsPowerShellPath(argument: PowerShellArgument, previous: PowerShellArgument | undefined): boolean {
+  const pathName = (name: string) => {
+    const lower = name.toLowerCase();
+    return lower === "lp" || lower === "pspath" || (lower.length >= 2 && "path".startsWith(lower)) || (lower.length >= 3 && "literalpath".startsWith(lower));
+  };
+  if (argument.kind === "parameter") return pathName(argument.name);
+  return previous?.kind !== "parameter" || previous.argument !== undefined || pathName(previous.name);
+}
+
 /** A dynamic filesystem operand is an unknown effect, reported only after every conclusive refusal. */
 function powerShellAstRefusal(ast: PowerShellAstSummary): { reason: string; unresolvedOperand?: true } | null {
   const structural = validatePowerShellAstStructure(ast);
@@ -4639,8 +4652,13 @@ function powerShellAstRefusal(ast: PowerShellAstSummary): { reason: string; unre
   const value = (argument: PowerShellArgument) => argument.kind === "parameter" ? argument.argument : argument;
   for (const [index, command] of ast.commands.entries()) {
     if (!(names[index] ?? []).some((name) => FILESYSTEM_COMMANDS.has(name))) continue;
-    const dynamic = command.arguments.slice(1).find((argument) => { const operand = value(argument); return operand?.kind === "dynamic" && (operand.elements === undefined || operand.partial === true); });
-    if (dynamic) return { reason: `dynamic path argument is not allowed: ${dynamic.text}`, unresolvedOperand: true };
+    const operands = command.arguments.slice(1);
+    const at = operands.findIndex((argument) => { const operand = value(argument); return operand?.kind === "dynamic" && (operand.elements === undefined || operand.partial === true); });
+    const dynamic = operands[at];
+    if (dynamic) {
+      const kind = bindsPowerShellPath(dynamic, operands[at - 1]) ? "dynamic path argument" : "dynamic argument";
+      return { reason: `${kind} is not allowed: ${dynamic.text}`, unresolvedOperand: true };
+    }
   }
   return null;
 }

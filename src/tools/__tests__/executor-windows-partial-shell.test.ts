@@ -342,11 +342,15 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
         { name: "Get-ChildItem", text: "Get-ChildItem -Filter *.csv", arguments: [literal("Get-ChildItem"), { kind: "parameter", text: "-Filter", name: "Filter" }, literal("*.csv")] },
         { name: "Select-Object", text: "Select-Object -First 1", arguments: [literal("Select-Object"), { kind: "parameter", text: "-First", name: "First" }, literal("1")], piped: true },
         { name: "Get-Content", text: "Get-Content", arguments: [literal("Get-Content")], piped: true }) },
+      count: { command: "Get-Content s.csv -TotalCount $k", ast: ast(
+        { name: "Get-Content", text: "Get-Content s.csv -TotalCount $k", arguments: [literal("Get-Content"), literal("s.csv"),
+          { kind: "parameter", text: "-TotalCount", name: "TotalCount" }, { kind: "dynamic", text: "$k" }] }) },
       literal: { command: "Get-Content 's.csv'", ast: ast(
         { name: "Get-Content", text: "Get-Content 's.csv'", arguments: [literal("Get-Content"), { kind: "literal", value: "s.csv", text: "'s.csv'" }] }) },
     } as const;
     const ORIGINS = ["chat", "host", "headless", "live routine", "detached routine"] as const;
 
+    let advice = "";
     async function outcomes(mode: "strict" | "auto" | "allow") {
       partialWindowsSandbox();
       setWindowsSandboxSubstrate(windowsSubstrateFor({ shellRequested: true, workerRequested: false, mxc: { state: "available" }, windowsBuild: null }, "proxy-only"),
@@ -394,6 +398,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
             const cards = send.mock.calls.filter(([channel]) => channel === "ave:approval:request").length;
             const parsedOn = parse.mock.calls.map(([, , plan]) => plan.substrate === "mxc" ? "container" : "host");
             const refused = String(result?.content).includes("Use a literal") ? " contained-dynamic-path" : "";
+            if (name === "count" && origin === "chat" && mode === "strict") advice = String(result?.content);
             seen[`${name} ${origin}`] = `${cards > 0 ? `card${cards}+` : ""}${execute.mock.calls.length > 0 ? "run" : `deny${refused}`}`
               + (parsedOn.length > 0 ? ` [parse ${parsedOn.join(",")}]` : "");
           }
@@ -408,9 +413,17 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     it("denies a variable path operand before the card in every mode and leaves every other row as it was", async () => {
       const seen: Record<string, Record<string, string>> = {};
       for (const mode of ["strict", "auto", "allow"] as const) seen[mode] = await outcomes(mode);
+      // A dynamic value that binds no path gets no path advice.
+      expect(advice).toContain("dynamic argument is not allowed: $k. Use a literal value instead.");
+      expect(advice).not.toContain("pipe the item");
       expect(seen).toMatchInlineSnapshot(`
         {
           "allow": {
+            "count chat": "deny contained-dynamic-path [parse container]",
+            "count detached routine": "deny",
+            "count headless": "deny",
+            "count host": "card1+run [parse host]",
+            "count live routine": "run",
             "literal chat": "run",
             "literal detached routine": "run",
             "literal headless": "run",
@@ -433,6 +446,11 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
             "write live routine": "card1+run",
           },
           "auto": {
+            "count chat": "deny contained-dynamic-path [parse container]",
+            "count detached routine": "deny",
+            "count headless": "deny",
+            "count host": "card1+run [parse host]",
+            "count live routine": "run",
             "literal chat": "run",
             "literal detached routine": "run",
             "literal headless": "run",
@@ -455,6 +473,11 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
             "write live routine": "card1+run",
           },
           "strict": {
+            "count chat": "deny contained-dynamic-path [parse container]",
+            "count detached routine": "deny",
+            "count headless": "deny",
+            "count host": "card1+run [parse host]",
+            "count live routine": "card1+run",
             "literal chat": "run",
             "literal detached routine": "deny",
             "literal headless": "deny",
