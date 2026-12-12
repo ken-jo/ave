@@ -73,7 +73,7 @@ function isLocalPhysicalSpelling(path: string): boolean {
     && (path === root || path.slice(root.length).split("\\").every(isPlainWindowsPathComponent));
 }
 
-export class MxcGitDiscoveryCeilingError extends Error {
+class MxcGitDiscoveryCeilingError extends Error {
   constructor(path: string) {
     super(t("sandboxPolicy.windowsGitDiscoveryCeilingRefused", { path }));
   }
