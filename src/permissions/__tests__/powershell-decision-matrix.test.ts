@@ -524,13 +524,23 @@ ConvertTo-Json -InputObject @($out) -Depth 6 -Compress
 
 type NativeReading = { errors: number; commands: { name: string | null; resolved: string | null; values: string[]; redirects: string[] }[]; types: string[] };
 
+// One parser process per batch keeps each spawn far below its timeout on a loaded runner.
+const NATIVE_BATCH = 1_000;
+
 function nativeReadings(commands: readonly string[]): NativeReading[] {
   const powerShell = join(process.env.SystemRoot ?? String.raw`C:\Windows`, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-  const result = spawnSync(powerShell, ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(NATIVE_NAMES_SCRIPT, "utf16le").toString("base64")], {
-    input: JSON.stringify(commands.map((command) => Buffer.from(command, "utf8").toString("base64"))), windowsHide: true, timeout: 120_000, maxBuffer: 64 * 1024 * 1024,
-  });
-  expect(result.status, result.stderr?.toString("utf8")).toBe(0);
-  return JSON.parse(result.stdout.toString("utf8")) as NativeReading[];
+  const readings: NativeReading[] = [];
+  for (let start = 0; start < commands.length; start += NATIVE_BATCH) {
+    const batch = commands.slice(start, start + NATIVE_BATCH);
+    const result = spawnSync(powerShell, ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(NATIVE_NAMES_SCRIPT, "utf16le").toString("base64")], {
+      input: JSON.stringify(batch.map((command) => Buffer.from(command, "utf8").toString("base64"))), windowsHide: true, timeout: 120_000, maxBuffer: 64 * 1024 * 1024,
+    });
+    expect(result.status, result.stderr?.toString("utf8")).toBe(0);
+    const parsed = JSON.parse(result.stdout.toString("utf8")) as NativeReading[];
+    expect(parsed).toHaveLength(batch.length);
+    readings.push(...parsed);
+  }
+  return readings;
 }
 
 describe.runIf(process.platform === "win32")("PowerShell command spellings against the native parser", () => {
