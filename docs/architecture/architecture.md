@@ -3582,6 +3582,20 @@ paths. Host Git, project commands, project hooks and stage-folder seeding
 share `isHostWorkspaceConsumable`. An unverifiable location or failed move
 makes the gate refuse the affected operations.
 
+For a Windows contained shell in a project without a local `.git` marker, the
+ranker walks from the admitted working directory through the drive root and
+pins each marker's existing parent by native identity. Where read boundaries
+permit, the exact marker gets a read-only row and a write fence. An existing
+ancestor repository's fence covers its metadata subtree, including under
+overlapping write grants. Existing read denies still apply inside the
+subtree. An ancestor gitfile grants access only to the file itself.
+
+Before delivery, the launch rechecks the ranked marker and parent identities.
+The vacant row requires a supported servicing build. When the parent or
+capability cannot be verified, the contained launch is refused. A vacant
+marker reachable by a write grant also carries an identity-pinned watched
+claim from launch activation.
+
 **Trusted Windows host launch** (owner decision 2026-12-03). An otherwise
 admitted independent Windows plugin entry child, local stdio MCP server or
 plugin command hook may ask the present local desktop owner to approve the
