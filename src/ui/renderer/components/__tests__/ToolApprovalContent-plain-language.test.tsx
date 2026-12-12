@@ -205,6 +205,15 @@ describe("coded ask reasons on a Korean card", () => {
     if (reasonCode !== "rule-ask") expect(panel.textContent).not.toContain(hostReason);
   });
 
+  it.each([
+    ["exfiltration-guardrail", "Network request carries an exfiltration signal: query-secret"],
+    ["rule-analysis-ask", "Shell rule analysis could not prove the operand."],
+  ])("keeps the %s host detail as a details row under the worded ask", (reasonCode, reason) => {
+    renderCard(sandboxedShell({ reasonCode, reason, ruleVerdict: undefined }));
+    expect(screen.getByTestId("approval-ask-reason").textContent).not.toContain(reason);
+    expect(screen.getByTestId("approval-host-reason")).toHaveTextContent(reason);
+  });
+
   it("names the deleted root on a critical-delete card and keeps the host sentence when no root is known", () => {
     renderCard(sandboxedShell({ reasonCode: "critical-delete", reason: "Deleting this root requires a fresh human approval.",
       reasonDetail: { deletedRoot: "/workspace/project" }, ruleVerdict: undefined }));

@@ -110,6 +110,9 @@ const EMPTY_ENUM_OPTION_LABEL = '""';
 
 const UNSUPPORTED_ELICITATION_SCHEMA: ElicitationSchemaParseResult = { supported: false, fields: [] };
 
+// A worded code whose host reason names a source, signal or analysis keeps that reason as a details row.
+const HOST_REASON_DETAIL_CODES: ReadonlySet<string> = new Set(["other-principal", "exfiltration-guardrail", "rule-analysis-ask"]);
+
 function isBoilerplateApprovalReason(value: string): boolean {
   const normalized = value.trim();
   return !normalized || /^user confirmation required(?:\s*\([^)]*\))?[.!]?$/i.test(normalized)
@@ -1317,7 +1320,7 @@ export function ToolApprovalContent({
                     <code className="font-mono">{revealHiddenCharacters(rememberScopeTools(request), { lineBreaks: true })}</code>
                   </p>
                 ) : null}
-                {request.reasonCode === "other-principal" && request.reason.trim() ? (
+                {request.reasonCode !== undefined && HOST_REASON_DETAIL_CODES.has(request.reasonCode) && request.reason.trim() ? (
                   <p className="break-all text-tiny text-muted-foreground" data-testid="approval-host-reason">
                     {tHook("toolApprovalDialog.rowHostReason")}:{" "}
                     <code className="font-mono">{revealHiddenCharacters(request.reason.trim(), { lineBreaks: true })}</code>
