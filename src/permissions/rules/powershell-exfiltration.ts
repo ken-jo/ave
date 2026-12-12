@@ -466,7 +466,7 @@ function word(raw: string, text: string, quoted: boolean, nested: PsPipeline[][]
 
 function originalRecordCount(token: PsToken, analysis: PowerShellAnalysisContext): number {
   if (token.kind !== "word" || token.quoted) return 1;
-  if (/^[+\-*/]?=$/.test(token.text)) return 0;
+  if (ASSIGNMENT_OPERATOR.test(token.text)) return 0;
   const text = token.text;
   let cursor = 0;
   const visit = (): string | undefined => {
@@ -535,6 +535,10 @@ function subexpressionBodies(text: string): string[] {
 }
 
 const VARIABLE = /^(?:\[[^\]]*\])*\$(?:\{([^}]+)\}|([\w:?]+))$/;
+// Every assignment operator: `=`, the arithmetic compounds and the null-coalescing `??=`.
+const ASSIGNMENT_OPERATOR = /^(?:[+\-*/%]|\?\?)?=$/;
+// A word that starts with an assignment operator, glued (`=Remove-Item`) or not.
+const ASSIGNMENT_PREFIX = /^(?:[+\-*/%]|\?\?)?=/;
 
 // Assignments are structural refusal markers. Their tokens stay untouched;
 // no value is rewritten, evaluated or reparsed.
@@ -546,12 +550,12 @@ function toPipeline(stages: PsCommand[], _budget: PowerShellAnalysisContext): Ps
   const head = first.tokens[0];
   const second = first.tokens[1];
   if (head?.kind === "word" && !head.quoted) {
-    const inline = /^((?:\[[^\]]*\])*\$(?:\{[^}]+\}|[\w:]+))([+\-*/]?=)/.exec(head.text);
+    const inline = /^((?:\[[^\]]*\])*\$(?:\{[^}]+\}|[\w:]+))((?:[+\-*/%]|\?\?)?=)/.exec(head.text);
     const name = inline === null ? VARIABLE.exec(head.text) : VARIABLE.exec(inline[1]!);
     if (inline !== null && name !== null) {
       assign.push((name[1] ?? name[2]!).toLowerCase());
       compound = inline[2] !== "=";
-    } else if (second?.kind === "word" && !second.quoted && /^[+\-*/]?=$/.test(second.text)) {
+    } else if (second?.kind === "word" && !second.quoted && ASSIGNMENT_OPERATOR.test(second.text)) {
       if (name !== null) assign.push((name[1] ?? name[2]!).toLowerCase());
       else key = head.text;
       compound = second.text !== "=";
@@ -560,13 +564,24 @@ function toPipeline(stages: PsCommand[], _budget: PowerShellAnalysisContext): Ps
   return { stages, assign, compound, ...(key === undefined ? {} : { key }) };
 }
 
-const ASSIGNMENT_OPERATOR = /^[+\-*/]?=$/;
 const commandAfterAssignment = new WeakMap<PsCommand, PsCommand | null>();
 const assignmentStage = new WeakMap<PsCommand, PsCommand>();
 
+/** A variable, cast or index head followed by an assignment operator, spaced or glued to either side. */
+function assignmentShaped(tokens: readonly PsToken[]): boolean {
+  const head = tokens[0];
+  if (head?.kind !== "word" || head.quoted || !/^[$@[(]/u.test(head.text)) return false;
+  return /^[^=]*=/su.test(head.text) || tokens.slice(1).some((token) => token.kind === "word" && !token.quoted && ASSIGNMENT_PREFIX.test(token.text));
+}
+
+// Targets glued to their operators at the start of a word (`$a=$b=`), and the start of a command name.
+const GLUED_TARGETS = /^(?:(?:\[[^\]]*\])*\$(?:\{[^}]+\}|[\w:]+)(?:[+\-*/%]|\?\?)?=)+/u;
+const COMMAND_START = /^[\p{L}_&.`]/u;
+
 /**
- * The command a stage runs: the first stage of an assignment pipeline without its target and operator. null when the
- * assignment cannot be split here (`$x=Remove-Item`, `$a, $b = …`), so its command stays unread.
+ * The command a stage runs: the first stage of an assignment pipeline, or of an assignment chain (`$x = $y = …`),
+ * without its targets and operators, or of a `return`/`exit`/`throw` statement without its keyword. null when the
+ * assignment cannot be split here (`$x=Remove-Item`, `$x =Remove-Item`, `$a, $b = …`), so its command stays unread.
  */
 function stageCommand(pipeline: PsPipeline, stageIndex: number): PsCommand | null {
   const command = pipeline.stages[stageIndex]!;
@@ -580,8 +595,33 @@ function stageCommand(pipeline: PsPipeline, stageIndex: number): PsCommand | nul
   if (pipeline.assign.length > 0 || pipeline.key !== undefined) {
     const inline = head?.kind === "word" && !head.quoted && operator !== 1 ? /^[^=]*=(.*)$/su.exec(head.text) : null;
     // A command name glued to the operator is not split here; a glued value (`a=1`) is not a command.
-    result = inline !== null && /^[\p{L}_&.`]/u.test(inline[1] ?? "") ? null : { tokens: tokens.slice(operator >= 0 ? operator + 1 : 1) };
-  } else if (head?.kind === "word" && !head.quoted && /^[$@[(]/u.test(head.text) && operator > 0) result = null;
+    result = inline !== null && COMMAND_START.test((inline[1] ?? "").replace(GLUED_TARGETS, "")) ? null
+      : { tokens: tokens.slice(operator >= 0 ? operator + 1 : 1) };
+  } else if (assignmentShaped(tokens)) result = null;
+  // `return`, `exit` and `throw` run the pipeline that follows them.
+  else if (head?.kind === "word" && !head.quoted && /^(?:return|exit|throw)$/iu.test(head.text) && tokens.length > 1) result = { tokens: tokens.slice(1) };
+  if (result !== null && result !== command) {
+    let start = tokens.length - result.tokens.length;
+    for (;;) {
+      const target = tokens[start];
+      const next = tokens[start + 1];
+      if (target?.kind !== "word" || target.quoted || !/^[$@[(]/u.test(target.text)) break;
+      const glued = /^[^=]*=(.*)$/su.exec(target.text);
+      let rest: string;
+      if (glued !== null) {
+        rest = glued[1] ?? "";
+        start += 1;
+      } else if (next?.kind === "word" && !next.quoted && ASSIGNMENT_PREFIX.test(next.text)) {
+        rest = next.text.replace(ASSIGNMENT_PREFIX, "");
+        start += 2;
+      } else break;
+      if (COMMAND_START.test(rest.replace(GLUED_TARGETS, ""))) {
+        result = null;
+        break;
+      }
+    }
+    if (result !== null && start !== tokens.length - result.tokens.length) result = { tokens: tokens.slice(start) };
+  }
   commandAfterAssignment.set(command, result);
   if (result !== null && result !== command) assignmentStage.set(result, command);
   return result;
