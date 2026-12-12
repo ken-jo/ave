@@ -100,7 +100,7 @@ import {
 import { absentGitMarkerNote, annotateWithSandboxViolations, getBuiltinShellReadPolicy, getDefaultSensitiveWriteDenyPaths, runWithSandboxWritePreflight } from "../permissions/os-sandbox.js";
 import { createAveHomeBoundarySnapshot } from "../permissions/ave-home-boundary-snapshot.js";
 import { openEgressInvocation, type ShellEgressContext } from "../permissions/egress-invocations.js";
-import { isWindowsPathAtOrUnder, mayIndicateMxcShellStartupFailure, mxcLauncherBackendCause, mxcLauncherBackendHresult, MXC_BASH_UNAVAILABLE_MESSAGE, powerShellMxcCommandLine } from "../permissions/mxc-windows.js";
+import { isWindowsPathAtOrUnder, mayIndicateMxcShellStartupFailure, mxcLauncherBackendCause, mxcLauncherBackendHresult, MXC_BASH_UNAVAILABLE_MESSAGE, type MxcProtectedReadScan, powerShellMxcCommandLine } from "../permissions/mxc-windows.js";
 import { recheckWindowsContainerBackendAfterShellFailure, type WindowsBackendObservation } from "../permissions/windows-confinement-evidence.js";
 import { prepareMxcPosixShellLaunch } from "./mxc-posix-shell-launch.js";
 import { MxcCwdChangedError } from "../permissions/mxc-shell-supervisor-client.js";
@@ -4420,6 +4420,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
       return { output: `PowerShell command blocked: ${POWERSHELL_PROVIDER_VARIABLE_REASON}`, isError: true };
     }
     let commandAst: PowerShellAstSummary;
+    let protectedReadPayload = false;
     try {
       if (parsesInMxc && mxcCwdIdentity == null) return mxcSpawnFailure("working directory admission is unavailable");
       // The parser's summary depends only on the text, so a pre-card parse of the same text, cwd and plan stands in for a second launch.
@@ -4429,6 +4430,16 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
           : await parsePowerShellAst(input.command, startupPinned || hostSpawnAuthorization !== undefined));
       if ("failure" in parsed) return parsed.failure;
       commandAst = parsed;
+      const protectedRead = protectedReadPayloads.get(parsed);
+      protectedReadPayloads.delete(parsed);
+      if (protectedRead !== undefined) {
+        if (protectedRead.parse.command !== input.command || protectedRead.parse.cwd !== resolvedCwd
+          || protectedRead.parse.plan !== hostShellPlan || protectedRead.sessionId !== boundarySessionOf(ctx)
+          || protectedRead.capability !== detectMxcShellCapability()) {
+          return mxcSpawnFailure("protected read scope changed");
+        }
+        protectedReadPayload = true;
+      }
     } catch (error) {
       if (error instanceof UnattendedShellIsolationError || error instanceof ConversationShellRouteChangedError) throw error;
       return { output: `PowerShell parser failed: ${(error as Error).message}`, isError: true,
@@ -4514,8 +4525,15 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
       if (command === null) return { output: "PowerShell command blocked: host script runtime has no parser extent", isError: true };
       if (isWindowsContainerShell(hostShellPlan)) {
         if (mxcCwdIdentity == null) return mxcSpawnFailure("working directory admission is unavailable");
+        if (protectedReadPayload && (command !== input.command || verified !== undefined)) {
+          return mxcSpawnFailure("protected read command changed before launch");
+        }
         // Rule realhome-linked-gitdir: a validated linked worktree's gitdir and common dir, read-only, for this launch only.
-        const linkedGitReads = linkedWorktreeGitReads(containerShellAllowedDirectories(spawnCwd, ctx.extraAllowedDirectories));
+        const gitLayouts: NonNullable<MxcProtectedReadScan["gitLayouts"]>[number][] | undefined = protectedReadPayload ? [] : undefined;
+        const linkedGitReads = linkedWorktreeGitReads(containerShellAllowedDirectories(spawnCwd, ctx.extraAllowedDirectories),
+          gitLayouts === undefined ? undefined : (worktree, gitdir, common) => {
+            gitLayouts.push({ marker: win32Path.join(worktree, ".git"), gitdir, common });
+          });
         const checked = await checkedShellResult(() => spawnPowerShellInMxc(
           command,
           resolvedCwd,
@@ -4525,6 +4543,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
           outputProgress,
           typeof ctx.metadata.toolUseId === "string" ? ctx.metadata.toolUseId : undefined,
           undefined, [...runtimeReads, ...linkedGitReads], verified, sessionId, hostSpawnAuthorization, commandReadPaths, markMxcTiming, workbookIdentity,
+          gitLayouts,
         ), ctx.verifiedShellCommand, verifiedIdentity, ctx.abortSignal,
           { command: input.command, cwd: spawnCwd, plan: hostShellPlan });
         const block = sandboxBlockForResult(checked.result);
@@ -5234,6 +5253,21 @@ export interface PreCardPowerShellParse {
   readonly ast: PowerShellAstSummary;
 }
 
+interface PinnedContainerParse {
+  readonly parse: PreCardPowerShellParse;
+  readonly capability: NonNullable<ReturnType<typeof detectMxcShellCapability>>;
+  readonly sessionId: string | undefined;
+}
+
+const pinnedContainerParses = new WeakMap<PreCardPowerShellParse, PinnedContainerParse>();
+const protectedReadPayloads = new WeakMap<PowerShellAstSummary, PinnedContainerParse>();
+
+/** Record only the container parse used by the attended dynamic-operand decision. */
+export function bindProtectedReadPayload(parse: PreCardPowerShellParse): void {
+  const pinned = pinnedContainerParses.get(parse);
+  if (pinned !== undefined && pinnedContainerParses.delete(parse)) protectedReadPayloads.set(parse.ast, pinned);
+}
+
 /**
  * Parses a host-plan PowerShell command in the contained parser before its card. The container gets a fresh empty
  * working directory and no write root, so nothing of the command's own directory is granted. Undefined
@@ -5242,7 +5276,9 @@ export interface PreCardPowerShellParse {
 export async function parsePowerShellAstBeforeCard(
   command: string, cwd: string, plan: HostShellExecutionPlan, sessionId: string | undefined, signal?: AbortSignal,
 ): Promise<PreCardPowerShellParse | undefined> {
-  if (process.platform !== "win32" || detectMxcShellCapability() === undefined) return undefined;
+  if (process.platform !== "win32") return undefined;
+  const capability = detectMxcShellCapability();
+  if (capability === undefined) return undefined;
   let parseCwd: string | undefined;
   // A contained command's budget is wall-clock from here, container launch included; past it the command keeps the path it has
   // with no parse. The host route's budget is only the parser's own timeout.
@@ -5264,7 +5300,11 @@ export async function parsePowerShellAstBeforeCard(
       logger.debug({ reason: budget.signal.aborted ? "budget" : result.output }, "PowerShell pre-card parse unavailable");
       return undefined;
     }
-    return { command, cwd, plan, ast: normalizePowerShellAstSummary(JSON.parse(response.read())) };
+    const parsed = { command, cwd, plan, ast: normalizePowerShellAstSummary(JSON.parse(response.read())) };
+    if (contained && detectMxcShellCapability() === capability) {
+      pinnedContainerParses.set(parsed, { parse: parsed, capability, sessionId });
+    }
+    return parsed;
   } catch (error) {
     if (error instanceof UnattendedShellIsolationError || error instanceof ConversationShellRouteChangedError || signal?.aborted === true) throw error;
     logger.debug({ reason: (error as Error).message }, "PowerShell pre-card parse unavailable");
@@ -5552,11 +5592,13 @@ async function spawnPowerShellInMxc(
   commandReadPaths: readonly string[] = [],
   markTiming?: MxcPowerShellTiming,
   workbookIdentity?: string,
+  gitLayouts?: MxcProtectedReadScan["gitLayouts"],
 ): Promise<ToolExecutionResult> {
   if (detectMxcShellCapability() === undefined) {
     return mxcSpawnFailure("container shell route is no longer available");
   }
   const waitForClose = verified !== undefined && verifiedShellRequiresResultCheck(verified.handle, verified.identity);
+  const policyDeadline = gitLayouts === undefined ? undefined : performance.now() + resolveShellTimeoutMs(timeoutSeconds);
   signal?.throwIfAborted();
   const systemRoot = windowsSystemRoot();
   const installation = resolveTrustedPowerShellExecutable();
@@ -5673,6 +5715,7 @@ async function spawnPowerShellInMxc(
       },
       ...(parserResponse === undefined && markTiming !== undefined ? { markTiming } : {}),
       ...(markParserTiming !== undefined ? { markParserTiming } : {}),
+      ...(policyDeadline === undefined ? {} : { protectedReadScan: { deadline: policyDeadline, signal: lifecycle.signal, gitLayouts } }),
       // A parser launch runs no command code, so its rows are scoped to its working directory and HOME: an empty folder
       // before the card, the project after consent (write roots outside the project are left out of that scope).
       ...(parserResponse !== undefined ? { rowScope: [cwd, sandboxHome.path] } : {}),

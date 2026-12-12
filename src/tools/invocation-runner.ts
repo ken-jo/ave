@@ -56,6 +56,7 @@ import {
   findPowerShellCommandPathViolation,
   findPowerShellAstPathViolationInDecision,
   containedPreCardParseWanted,
+  bindProtectedReadPayload,
   parsePowerShellAstBeforeCard,
   type PreCardPowerShellParse,
   validatePowerShellCommandStructure,
@@ -2547,6 +2548,9 @@ async function runToolInvocationAttempt(
             // Only an operand the parser leaves unresolved, or a pipeline target or command that comes from a variable or a subexpression;
             // wildcard, home, provider and location paths keep their card and the refusal after consent.
             if (violation?.kind === "dynamic-path" && (violation.unresolvedOperand === true || violation.fromVariable === true) && violation.parserFailed !== true) {
+              if (parsed !== undefined && (violation.unresolvedOperand === true || violation.candidate !== undefined)) {
+                bindProtectedReadPayload(parsed);
+              }
               invocationPermissionContext.admissionDenial = { code: "contained-dynamic-path", reason: containedDynamicPathReason(violation) };
             }
           }

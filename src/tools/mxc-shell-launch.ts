@@ -17,6 +17,7 @@ import {
   getHostWxcExecIdentity,
   isWindowsPathAtOrUnder,
   MxcLauncherIntegrityError,
+  type MxcProtectedReadScan,
   type MxcRankedPath,
   mxcRankedGrantIdentity,
   openMxcRequestTransport,
@@ -120,6 +121,8 @@ export interface PrepareMxcShellLaunchInput {
   readonly markParserTiming?: (stage: MxcParserPreparationStage) => void;
   /** The only roots this launch needs. Grants outside them and deny rows that cannot touch them are left out. */
   readonly rowScope?: readonly string[];
+  /** Host-side policy evidence for the contained payload. Parser children do not request this scan. */
+  readonly protectedReadScan?: MxcProtectedReadScan;
 }
 
 /**
@@ -233,7 +236,7 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
     };
     let rankedPaths: readonly MxcRankedPath[] = [];
     const grants = rankMxcFilesystem(shellPolicyModel({ ...scopedFilesystem, allowWrite, allowRead, denyRead, protectedFloor, userDenyRead }),
-      paths => { rankedPaths = paths; });
+      paths => { rankedPaths = paths; }, input.protectedReadScan);
     const allowed = [...grants.readwrite, ...grants.readonly];
     const cwdPaths = allowed.some(path => isWindowsPathAtOrUnder(input.cwd, path)) ? [input.cwd] : [];
     const paths = [...new Set([...cwdPaths, ...allowed, ...grants.denied]
@@ -296,7 +299,10 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
       assertDispatch(false);
       if (egress.active) input.assertDelivery?.();
     }),
-    assertBeforeRelease: () => withLocalityDecision(() => seal.verify()),
+    assertBeforeRelease: () => withLocalityDecision(() => {
+      if (input.protectedReadScan === undefined) seal.verify();
+      else assertDispatch(true);
+    }),
   });
   lifecycle.defer(() => transport.release());
   assertAdmission();
