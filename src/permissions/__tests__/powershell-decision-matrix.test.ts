@@ -310,6 +310,31 @@ describe("Commands behind an assignment or in a here-string expansion", () => {
   });
 });
 
+describe("Commands in block arguments, statement bodies and statement tails", () => {
+  const FLOOR = /^deny\/|\/ask-forced$/u;
+  it.each([
+    "$x = Get-ChildItem | ForEach-Object { Remove-Item .git/config }", "$x = 1 | % { Remove-Item .git/config }",
+    "$x = Get-ChildItem | Where-Object { Remove-Item .git/config }", "$x = 1..2 | ForEach-Object -Process { Set-Content .git/config y }",
+    "$x = if (1) { Remove-Item .git/config }", "$x = if (1) { 'a' } else { Remove-Item .git/config }", "$x = foreach ($i in 1) { Remove-Item .git/config }",
+    "$x = switch (1) { 1 { Remove-Item .git/config } }", "$x = try { Remove-Item .git/config } catch {}", "$x = do { Remove-Item .git/config } while ($false)",
+    "$x = trap {} Remove-Item .git/config", "$x = { Remove-Item .git/config }; & $x", "$x = { Remove-Item .git/config }",
+    "$x %= Remove-Item .git/config", "$x =Remove-Item .git/config", "$x = $y = Remove-Item .git/config", "$x = $y += Remove-Item .git/config",
+    "$a=$a=Remove-Item .git/config", "$x = $y =Remove-Item .git/config",
+    "if (1) {} Remove-Item .git/config", "foreach ($i in 1) {} Remove-Item .git/config", "try {} finally {} Remove-Item .git/config",
+    "function f {} Remove-Item .git/config", "do {} while ($false) Remove-Item .git/config", "if (1) {} else {} Remove-Item .git/config",
+    "& { return Remove-Item .git/config }", "& { exit Remove-Item .git/config }", "try { throw Remove-Item .git/config } catch {}",
+  ])("%s reaches a floor or the limit in every cell", (command) => {
+    expect(ALL_CELLS(command).filter((outcome) => !FLOOR.test(outcome))).toEqual([]);
+  });
+  it.each([
+    "$x = { Get-ChildItem }", "$x = Get-ChildItem | % { $_.Name }", "$x = $y = 1", "$x %= 2",
+    "if ($a) { 1 } elseif ($b) { 2 } else { 3 }", "try {} catch [System.IO.IOException], [System.Exception] {} finally {}",
+    "do { Write-Output a } until ($true)", "function f { Write-Output a }; f", "return $x", "Get-ChildItem file?.txt",
+  ])("keeps %s ordinary", (command) => {
+    expect(new Set(ALL_CELLS(command)).has(LIMIT)).toBe(false);
+  });
+});
+
 describe("Protected-path write backstop", () => {
   it.each(["foreach ($i in 1) { Write-Output .git }; Remove-Item x", "& { Write-Output .ssh }; Set-Content y z"])(
     "%s takes the analysis limit in every cell", (command) => {
@@ -317,6 +342,20 @@ describe("Protected-path write backstop", () => {
     });
   it.each(["$x = 1; Remove-Item .gitignore", "Remove-Item .git/x; Write-Output a", "foreach ($i in 1) { Write-Output .git }"])("keeps %s off the backstop", (command) => {
     expect(new Set(ALL_CELLS(command)).has(LIMIT)).toBe(false);
+  });
+});
+
+describe("PowerShell 7 operators", () => {
+  const FLOOR = /^deny\/|\/ask-forced$/u;
+  const CELLS = (command: string) => (["win32", "darwin"] as const).flatMap((platform) => (["strict", "auto", "allow"] as const).flatMap((mode) =>
+    ([true, false, "explicit-host"] as const).map((route) => classify(command, platform, mode, route))));
+  it.each(["$x ??= 'a'", "$x??=1", "$x = $null ?? 'b'", "(Get-Item a)?.Name", "(Get-Item a)?[0]", "${a}?.b", "${a}?[0]", "$x = $true ? 'a' : 'b'"])(
+    "%s takes the analysis limit on every OS", (command) => {
+      expect(new Set(CELLS(command))).toEqual(new Set([LIMIT]));
+    });
+  it.each(["Write-Output a && Remove-Item .git/config", "Write-Output a || Set-Content .git/config y", "$x ??= Remove-Item .git/config",
+    "$true ? (Remove-Item .git/config) : 1"])("%s reaches a floor or the limit on every OS", (command) => {
+    expect(CELLS(command).filter((outcome) => !FLOOR.test(outcome))).toEqual([]);
   });
 });
 
@@ -389,6 +428,78 @@ const STAGE_WRAPPERS = [
   "%s | Out-Null", "Write-Output a | %s", "Write-Output a | %s | Out-Null",
 ];
 
+// Shapes the single-level wrappers left out: block arguments and statement bodies after `=`, a statement after a block
+// statement on the same line, the keyword-led pipelines, and one producer for each statement or expression type.
+const COMPOSED_WRAPPERS = [
+  "$x = 1 | % { %s }", "$x = Get-ChildItem | ForEach-Object { %s }", "$x = 1 | Where-Object { %s }", "$x = 1 | Sort-Object { %s }",
+  "$x = 1..2 | ForEach-Object -Process { %s }", "$x = if (1) { %s }", "$x = if (0) { 'a' } else { %s }", "$x = foreach ($i in 1) { %s }",
+  "$x = switch (1) { 1 { %s } }", "$x = try { %s } catch {}", "$x = do { %s } while ($false)", "$x = for (;;) { %s; break }", "$x = trap {} %s",
+  "if (1) {} %s", "trap {} %s", "function g {} %s", "try {} finally {} %s",
+  "while ($true) { break (%s) }", "foreach ($i in 1) { continue (%s) }", "& { return %s }", "& { exit %s }", "try { throw %s } catch {}",
+  "data -SupportedCommand Set-Content, Add-Content, Clear-Content, Remove-Item, New-Item, Out-File, Write-Output { %s }",
+  "trap { %s; continue } throw 'x'", "function f { %s }; f", "filter f { %s }; 1 | f",
+  "class C { static [void] M() { %s } }; [C]::M()", "class B { B($a) {} }; class C : B { C() : base((%s)) {} }; [C]::new()",
+  "configuration C { Node 'localhost' { %s } }; C", "workflow w { sequence { %s } }; w",
+  "[ValidateNotNull()]$x = %s", "Write-Output 1, (%s)", "Write-Output (1 + (%s))", "Write-Output (-not (%s))", "Write-Output $a[(%s)]",
+  "Write-Output $a.(%s)", "[string]::Concat((%s))", "for ($i = (%s); $false;) {}", "switch ((%s)) { default {} }", "if ((%s)) {}",
+  "foreach ($i in (%s)) {}", "function f($p = (%s)) {}; f", "& { param($p = (%s)) }", "$a = @{ k = %s }", "try {} finally { %s }",
+  "do { %s } until ($true)", "for ($i = 0; $i -lt 1; $i++) { %s }", "if (0) {} elseif (1) { %s }", "try { 1/0 } catch { %s }",
+  "switch -Regex ('a') { 'a' { %s } }",
+];
+// Statement and expression types the corpus cannot produce without a parse error, or that cannot hold a pipeline in 5.1.
+const SHAPE_EXCLUSIONS: Record<string, string> = {
+  ErrorStatementAst: "produced only for input with parse errors, which the sweep skips",
+  ErrorExpressionAst: "produced only for input with parse errors, which the sweep skips",
+  UsingStatementAst: "must precede every other statement and takes only constants (`using module @{…}` holds a hashtable of constants)",
+  BaseCtorInvokeMemberExpressionAst: "the 5.1 AST walk reports a `: base(…)` call as InvokeMemberExpressionAst; the corpus has that wrapper",
+  UsingExpressionAst: "Windows PowerShell 5.1 accepts only a variable or its member after `$using:`",
+};
+// PowerShell 7 operators that Windows PowerShell 5.1 cannot tokenize, so the enumerated set lacks them.
+const POWERSHELL_7_ASSIGNMENTS = ["??="];
+
+const NATIVE_GRAMMAR_SCRIPT = String.raw`
+$traits = [System.Management.Automation.Language.TokenTraits]
+$flags = [System.Management.Automation.Language.TokenFlags]
+$kinds = [Enum]::GetValues([System.Management.Automation.Language.TokenKind])
+$assignment = @($kinds | Where-Object { $traits::HasTrait($_, $flags::AssignmentOperator) } | ForEach-Object { $traits::Text($_) })
+$binary = @($kinds | Where-Object { $traits::HasTrait($_, $flags::BinaryOperator) } | ForEach-Object { $traits::Text($_) })
+$astType = [System.Management.Automation.Language.Ast]
+$all = @($astType.Assembly.GetTypes() | Where-Object { $astType.IsAssignableFrom($_) -and $_.IsPublic })
+function Get-Parts([Type]$t) { if ($t.IsGenericType) { $t.GetGenericArguments() | ForEach-Object { Get-Parts $_ } } else { $t } }
+$props = @{}
+foreach ($t in $all) { $props[$t.FullName] = @($t.GetProperties() | Where-Object { $_.Name -ne 'Parent' } | ForEach-Object { Get-Parts $_.PropertyType } | Where-Object { $astType.IsAssignableFrom($_) }) }
+$contains = New-Object 'System.Collections.Generic.HashSet[string]'
+foreach ($t in $all) { if ([System.Management.Automation.Language.PipelineBaseAst].IsAssignableFrom($t)) { [void]$contains.Add($t.FullName) } }
+do {
+  $changed = $false
+  foreach ($t in $all) {
+    if ($contains.Contains($t.FullName)) { continue }
+    foreach ($p in $props[$t.FullName]) {
+      if (@($all | Where-Object { $contains.Contains($_.FullName) -and $p.IsAssignableFrom($_) }).Count -gt 0) { [void]$contains.Add($t.FullName); $changed = $true; break }
+    }
+  }
+} while ($changed)
+$shapes = @($all | Where-Object { -not $_.IsAbstract -and $contains.Contains($_.FullName) -and ([System.Management.Automation.Language.StatementAst].IsAssignableFrom($_) -or [System.Management.Automation.Language.ExpressionAst].IsAssignableFrom($_)) } | ForEach-Object { $_.Name })
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+ConvertTo-Json -InputObject ([ordered]@{ assignment = $assignment; binary = $binary; shapes = $shapes }) -Compress
+`;
+
+function nativeGrammar(): { assignment: string[]; binary: string[]; shapes: string[] } {
+  const powerShell = join(process.env.SystemRoot ?? String.raw`C:\Windows`, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const result = spawnSync(powerShell, ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(NATIVE_GRAMMAR_SCRIPT, "utf16le").toString("base64")],
+    { windowsHide: true, timeout: 120_000 });
+  expect(result.status, result.stderr?.toString("utf8")).toBe(0);
+  return JSON.parse(result.stdout.toString("utf8")) as { assignment: string[]; binary: string[]; shapes: string[] };
+}
+
+function seededPick(seed: number): (length: number) => number {
+  let state = seed;
+  return (length) => {
+    state = (Math.imul(state, 1_103_515_245) + 12_345) | 0;
+    return ((state >>> 8) % length + length) % length;
+  };
+}
+
 const NATIVE_NAMES_SCRIPT = String.raw`
 $aliases = @{}
 Get-Alias | ForEach-Object { $aliases[$_.Name] = $_.ResolvedCommandName }
@@ -404,13 +515,14 @@ $out = foreach ($encoded in $items) {
     $redirects = @($_.Redirections | Where-Object { $_ -is [System.Management.Automation.Language.FileRedirectionAst] -and $_.Location -is [System.Management.Automation.Language.StringConstantExpressionAst] } | ForEach-Object { $_.Location.Value })
     [ordered]@{ name = $name; resolved = $resolved; values = @($_.CommandElements | Where-Object { $_ -is [System.Management.Automation.Language.StringConstantExpressionAst] } | ForEach-Object { $_.Value }); redirects = $redirects }
   })
-  [ordered]@{ errors = $errors.Count; commands = $commands }
+  $types = @($ast.FindAll({ param($node) $true }, $true) | ForEach-Object { $_.GetType().Name } | Sort-Object -Unique)
+  [ordered]@{ errors = $errors.Count; commands = $commands; types = $types }
 }
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 ConvertTo-Json -InputObject @($out) -Depth 6 -Compress
 `;
 
-type NativeReading = { errors: number; commands: { name: string | null; resolved: string | null; values: string[]; redirects: string[] }[] };
+type NativeReading = { errors: number; commands: { name: string | null; resolved: string | null; values: string[]; redirects: string[] }[]; types: string[] };
 
 function nativeReadings(commands: readonly string[]): NativeReading[] {
   const powerShell = join(process.env.SystemRoot ?? String.raw`C:\Windows`, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
@@ -450,6 +562,57 @@ describe.runIf(process.platform === "win32")("PowerShell command spellings again
     expect(writes).toBeGreaterThan(400 * STAGE_WRAPPERS.length);
     expect(failOpen).toEqual([]);
     expect(misread).toEqual([]);
+  }, 600_000);
+
+  it("composes wrappers two deep, splits every tokenizer assignment operator, and produces every statement and expression type", () => {
+    const bare = commandSpellingCorpus(948);
+    const pick = seededPick(948);
+    const sample = (count: number) => Array.from({ length: count }, () => bare[pick(bare.length)]!);
+    const wrappers = [...STAGE_WRAPPERS, ...COMPOSED_WRAPPERS];
+    const grammar = nativeGrammar();
+    const corpus: string[] = [];
+    for (const wrapper of COMPOSED_WRAPPERS) for (const stage of sample(40)) corpus.push(wrapper.replace("%s", () => stage));
+    const pairs = corpus.length;
+    for (const outer of wrappers) for (const inner of wrappers) {
+      const [stage] = sample(1);
+      corpus.push(outer.replace("%s", () => inner.replace("%s", () => stage!)));
+    }
+    const pairCount = corpus.length - pairs;
+    const operators = [...grammar.assignment, ...POWERSHELL_7_ASSIGNMENTS];
+    for (const operator of operators) {
+      for (const stage of sample(6)) {
+        corpus.push(`$x ${operator} ${stage}`, `$x ${operator}${stage}`, `$x${operator} ${stage}`, `$x ${operator}\n${stage}`,
+          `$x = $y ${operator} ${stage}`, `$x ${operator} $y = ${stage}`, `$x = 1 | % { $y ${operator} ${stage} }`);
+      }
+    }
+    for (const operator of grammar.binary) for (const stage of sample(2)) corpus.push(`1 ${operator} ${stage}`, `$x = 1 ${operator} ${stage}`, `1 ${operator} (${stage})`);
+    const native = nativeReadings(corpus);
+    expect(native).toHaveLength(corpus.length);
+    const failOpen: string[] = [];
+    const seen = new Set<string>();
+    let writes = 0;
+    let parsedPairs = 0;
+    for (const [index, command] of corpus.entries()) {
+      const reading = native[index];
+      if (reading === undefined || reading.errors > 0) continue;
+      if (index >= pairs && index < pairs + pairCount) parsedPairs += 1;
+      for (const type of reading.types) seen.add(type);
+      const protectedTarget = (value: string) => value.replaceAll("\\", "/").toLowerCase() === ".git/config";
+      const writesProtected = reading.commands.some((entry) => entry.redirects.some(protectedTarget)
+        || PROTECTED_WRITES.has(entry.resolved?.toLowerCase() ?? "") && entry.values.some(protectedTarget));
+      if (!writesProtected) continue;
+      writes += 1;
+      const outcomes = ([false, "explicit-host"] as const).map((route) => classify(command, "win32", "allow", route));
+      if (outcomes.some((outcome) => !FLOOR.test(outcome))) failOpen.push(`${JSON.stringify(command)} ${outcomes.join(" ")}`);
+    }
+    expect(pairCount).toBe(wrappers.length ** 2);
+    expect(parsedPairs).toBeGreaterThan(pairCount / 2);
+    expect(operators).toEqual(expect.arrayContaining(["=", "+=", "%=", "??="]));
+    expect(writes).toBeGreaterThan(corpus.length / 3);
+    expect(failOpen).toEqual([]);
+    const excluded = Object.keys(SHAPE_EXCLUSIONS);
+    expect(excluded.filter((type) => !grammar.shapes.includes(type))).toEqual([]);
+    expect(grammar.shapes.filter((type) => !seen.has(type) && !excluded.includes(type))).toEqual([]);
   }, 600_000);
 });
 
