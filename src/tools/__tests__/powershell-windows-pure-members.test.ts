@@ -630,6 +630,8 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
       "$p `\n| Get-Content",
       "[math]::Round(1.5)",
       "if (",
+      "Get-Content recovery.txt",
+      "Write-Output @'\r\nfirst line\r\nsecond line\r\n'@",
     ];
     const isolated = commands.map((command) => ({
       command,
