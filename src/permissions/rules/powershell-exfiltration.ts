@@ -1438,6 +1438,16 @@ function permissionCallKey(name: string): string {
 }
 
 // Nested code contributes only path evidence; it never joins the reusable command proof.
+/**
+ * A script block that does not run where it stands: the whole right-hand side of a one-stage assignment (`$x = { … }`).
+ * A statement body or a block argument in an assignment pipeline runs, so it is read as code.
+ */
+function assignedValueBlock(pipeline: PsPipeline, token: PsGroup): boolean {
+  if (token.open !== "{" || pipeline.assign.length === 0 || pipeline.stages.length !== 1) return false;
+  const value = stageCommand(pipeline, 0)?.tokens;
+  return value?.length === 1 && value[0] === token;
+}
+
 function permissionStages(pipelines: readonly PsPipeline[], program: StaticProgram): PermissionStage[] {
   const direct = new Map(program.stages.map((stage) => [stage.command, stage]));
   const stages: PermissionStage[] = [];
@@ -1459,11 +1469,11 @@ function permissionStages(pipelines: readonly PsPipeline[], program: StaticProgr
           if (literalWordValue(target) === undefined) unresolvedCalls.add(key);
         } else unknownCall = true;
       } else if (literal !== undefined) calls.add(permissionCallKey(literal));
-      for (const [index, token] of stage.tokens.entries()) {
+      for (const token of stage.tokens) {
         if (token.kind === "group") {
           if (token.open === "{" && name === "write-output") continue;
           const declaration = token.open === "{" && ["function", "filter"].includes(name ?? "");
-          const assignedCode = token.open === "{" && pipeline.assign.length > 0 && !stage.tokens.slice(0, index).some((token) => token.kind === "word" && ["&", "."].includes(token.text));
+          const assignedCode = assignedValueBlock(pipeline, token);
           if (declaration || assignedCode) {
             if (!definitions.has(token)) definitions.set(token, { keys: declaration
               ? [permissionCallKey(literalWordValue(command.tokens[1]!) ?? "")] : pipeline.assign.map((name) => permissionCallKey("$" + name)), expanded: false });
@@ -1491,12 +1501,12 @@ function permissionStages(pipelines: readonly PsPipeline[], program: StaticProgr
       const argv = command.tokens.map(literalWordValue);
       const name = argv[0] === undefined ? undefined : canonicalName(argv[0]);
       const branch = controlStatement(command, false) !== undefined;
-      for (const [index, token] of source.tokens.entries()) {
+      for (const token of source.tokens) {
         if (token.kind === "group") {
           // Code values and definitions do not execute merely because they are constructed.
           if (token.open === "{" && name === "write-output") continue;
           const declaration = token.open === "{" && ["function", "filter"].includes(name ?? "");
-          const assignedCode = token.open === "{" && pipeline.assign.length > 0 && !source.tokens.slice(0, index).some((token) => token.kind === "word" && ["&", "."].includes(token.text));
+          const assignedCode = assignedValueBlock(pipeline, token);
           if (declaration && !calls.has(permissionCallKey(argv[1] ?? ""))) continue;
           if (assignedCode && !pipeline.assign.some((name) => calls.has(permissionCallKey("$" + name)))) continue;
           visit(token.body, conditional || branch, uncertainLocation || declaration || assignedCode);
