@@ -328,7 +328,7 @@ describe("pwsh host startup (inline command)", () => {
       expect(integration.integrationUnavailableReason).toBeUndefined();
       expect(integration.marksPromptEnd).toBe(true);
       expect(integration.args.slice(0, -1)).toEqual(["-NoProfile", "-NoExit", "-Command"]);
-      expect(integration.args.at(-1)!.startsWith(pwshNoncePrologue(pwshNoncePath(integration)) + "\n")).toBe(true);
+      expect(String(integration.args.at(-1)).startsWith(`${pwshNoncePrologue(pwshNoncePath(integration))}\n`)).toBe(true);
     }
   });
 
@@ -353,10 +353,10 @@ describe("pwsh host startup (inline command)", () => {
 it.runIf(process.platform === "win32")("draws a fresh prompt token on each prompt in Windows PowerShell", () => {
   const script = ["$global:__ave_nonce = 'example-nonce'", generatePwshHostHooks(), "prompt", "prompt"].join("\n");
   const result = spawnSync(win32SystemBinary("WindowsPowerShell/v1.0/powershell.exe"), ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], { encoding: "utf8", timeout: 60_000 });
-  const tokens = [...result.stdout.matchAll(/\u001b\]133;B;([0-9a-f]+)\u0007/gu)].map((match) => match[1]);
+  const tokens = result.stdout.split("\u001b]133;B;").slice(1).map((part) => part.slice(0, part.indexOf("\u0007")));
   expect(result.stdout).toContain("\u001b]133;D;0;example-nonce\u0007");
   expect(tokens).toHaveLength(2);
-  expect(tokens.every((token) => token?.length === 32 && !/^0+$/u.test(token))).toBe(true);
+  expect(tokens.every((token) => /^[0-9a-f]{32}$/u.test(token) && !/^0+$/u.test(token))).toBe(true);
   expect(tokens[0]).not.toBe(tokens[1]);
   expect(result.stderr).not.toContain("Exception");
 }, 60_000);
@@ -370,7 +370,7 @@ it.runIf(process.env.AVE_TEST_PWSH !== undefined && process.env.AVE_TEST_PWSH.le
 async function startPowerShell(command: string, home: string, args: string[], extra: Record<string, string> = {}, profiles = true) {
   const integration = prepare(command, home, args, extra);
   const tracker = new TerminalBlockTracker({ nonce: integration.nonce, marksPromptEnd: integration.marksPromptEnd });
-  const launchArgs = profiles ? integration.args : [...integration.args.slice(0, -1), integration.args.at(-1)!.replace(PWSH_PROFILE_STARTUP, "")];
+  const launchArgs = profiles ? integration.args : [...integration.args.slice(0, -1), String(integration.args.at(-1)).replace(PWSH_PROFILE_STARTUP, "")];
   const pty = nodePty.spawn(integration.command, launchArgs, {
     cwd: home, cols: 120, rows: 30, env: { ...integration.env, TERM: "xterm-256color" },
   });
