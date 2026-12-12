@@ -164,21 +164,23 @@ describe.runIf(process.platform === "win32")("native job directory pins", () => 
       const movedObjects = join(base, "objects-moved");
       const movedMarker = join(base, "marker-moved");
       const moved = new Set<string>();
+      let beatAtRelease: number | undefined;
       await waitForFixture("marker and objects pin release", () => {
         for (const [path, destination] of [[objects, movedObjects], [marker, movedMarker]] as const) {
           if (moved.has(path)) continue;
           try { renameSync(path, destination); } catch { continue; }
-          // Check the original process handles immediately after each first successful move.
-          expect(processes.map(handle => wait(handle, 0))).toEqual([0, 0]);
+          beatAtRelease ??= statSync(beat).size;
           moved.add(path);
           // Keep the objects path available until its own pin can be tested.
           if (path === marker && !moved.has(objects)) renameSync(destination, path);
         }
         return moved.size === 2 ? true : undefined;
       }, until());
-      const lastBeat = statSync(beat).size;
+      // The job count drops as a process enters exit, a moment before its handle signals, so the
+      // descendants must signal promptly and none may beat after the first pin came free.
+      await waitForFixture("descendant exit", () => processes.every(handle => wait(handle, 0) === 0) ? true : undefined, performance.now() + 2000);
       await delay(100);
-      expect(statSync(beat).size).toBe(lastBeat);
+      expect(statSync(beat).size).toBe(beatAtRelease);
       if (mode === "unconfirmed stop") {
         expect(await waitForFixture("unconfirmed verdict", () => verdict, until())).toEqual({ kind: "unconfirmed" });
       }
