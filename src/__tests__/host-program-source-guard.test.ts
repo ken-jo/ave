@@ -65,7 +65,6 @@ const LAUNCH_FILES = [
   "permissions/holder-label-sweep.ts", // macOS holder sweep: the pinned helper's absolute resource path, empty env
   "permissions/judge/external-judge.ts",
   "permissions/mxc-extension-process.ts",
-  "permissions/mxc-git-discovery.ts", // Owner query uses the absolute system executable, a fixed script, and a safe environment.
   "permissions/mxc-linux.ts", // Linux container probe and canary: the hash-pinned launcher under the absolute resource path
   "permissions/mxc-linux-holder-launch.ts", // Linux holder: the hash-pinned launcher's translation, then the system bwrap through the launch gate
   "permissions/mxc-policy-pipe.ts",

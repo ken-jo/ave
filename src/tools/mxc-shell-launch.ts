@@ -1,14 +1,14 @@
 // Prepare invocation-scoped container launch resources. The invocation's lifecycle closes the proxy only after the launcher and its job
 // have exited, so a surviving process can never reach a port reused by another invocation.
 import { sealTargetObservation } from "../permissions/target-seal.js";
-import { gitDiscoveryParentRefused, observeMxcGitOwner } from "../permissions/mxc-git-discovery.js";
+import { gitDiscoveryParentRefused } from "../permissions/mxc-git-discovery.js";
 import { stripExtendedPathPrefix } from "../permissions/sandbox-path-spelling.js";
 import { resolvePathForPolicy } from "../permissions/sensitive-paths.js";
 import { captureShellWorkingDirectoryIdentity } from "../permissions/shell-working-directory-identity.js";
 import { win32 as winPath } from "node:path";
 import { withLocalityDecision } from "../shared/local-path-io.js";
 import { windowsSystemRoot } from "../shared/windows-system-path.js";
-import { admitWindowsReparse, pinWindowsPaths, windowsObjectKey, windowsPathKey, type WindowsPathFacts } from "../shared/windows-path-facts.js";
+import { admitWindowsReparse, pinWindowsPaths, readWindowsDacls, windowsObjectKey, windowsPathKey, type WindowsDaclFacts, type WindowsPathFacts } from "../shared/windows-path-facts.js";
 
 import { appOwnedSandboxPrivateRoots, aveHomeReadBoundaryCovering, getProtectedReadDenyFloor, getUserReadDenies, insideOwnWindowsSandboxHome, protectedReadDenyMatcher } from "../permissions/os-sandbox.js";
 import { assertWriteGrantsOutsideConfinementState, declaredConfinementStatePaths } from "../permissions/confinement-state-paths.js";
@@ -291,17 +291,19 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
       .sort((left, right) => right.path.length - left.path.length)[0];
     let gitTrust: { worktree: string; user: string } | undefined;
     if (parentMarker?.obligation.directory === true) {
-      const marker = byPath.get(windowsPathKey(parentMarker.path));
-      const canonicalWorktree = marker?.ancestors.at(-1)?.canonical;
-      const canonicalMarker = marker?.canonical;
-      if (canonicalWorktree != null && canonicalMarker != null) {
-        const worktree = stripExtendedPathPrefix(canonicalWorktree);
-        const owner = observeMxcGitOwner(worktree, stripExtendedPathPrefix(canonicalMarker));
-        // Bind the owner read to the exact same marker and ancestor identities before recording it in the seal.
-        const [current] = pinWindowsPaths([parentMarker.path], { batch: true });
-        if (!matchesRankedPath(parentMarker, current)) throw gitDiscoveryParentRefused(parentMarker.path);
-        if (owner !== undefined && owner.user === owner.worktree && owner.user === owner.marker) {
-          gitTrust = { worktree, user: owner.user };
+      let owner: WindowsDaclFacts | undefined;
+      try {
+        // Both descriptors come from the same pinned walk, with the parent descriptor bound to its ancestor identity.
+        [owner] = readWindowsDacls([parentMarker.path], { parent: true });
+      } catch {
+        // Ownership is optional. Without proof, retain the ordinary contained Git behavior.
+      }
+      if (owner !== undefined) {
+        if (!matchesRankedPath(parentMarker, owner)) throw gitDiscoveryParentRefused(parentMarker.path);
+        const worktree = owner.ancestors.at(-1)?.canonical;
+        const user = owner.currentUserSid;
+        if (worktree != null && user && owner.dacl?.owner === user && owner.parent?.owner === user) {
+          gitTrust = { worktree: stripExtendedPathPrefix(worktree), user };
         }
       }
     }

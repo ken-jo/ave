@@ -15,7 +15,7 @@ import { __resetActiveSandboxCapabilityForTest, __resetSandboxRequestedAtBootFor
   getHostShellExecutionPlan, setActiveSandboxCapability, setShellSandboxRequestedAtBoot, setWindowsSandboxSubstrate } from "../../permissions/sandbox-capability.js";
 import * as policyHome from "../../shared/policy-home.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
-import * as gitDiscovery from "../../permissions/mxc-git-discovery.js";
+import * as windowsPathFacts from "../../shared/windows-path-facts.js";
 import { WATCHED_ROW_VIOLATION } from "../../permissions/windows-watched-rows.js";
 import { PowerShellTool } from "../shell-tools.js";
 
@@ -165,16 +165,16 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
     const marker = join(parent, ".git");
     const before = snapshotMetadata(parent);
     // Model a foreign directory owner at the host observation boundary without changing fixture ACLs.
-    const observe = gitDiscovery.observeMxcGitOwner;
-    const owner = vi.spyOn(gitDiscovery, "observeMxcGitOwner").mockImplementation((worktree, path) =>
-      worktree === parent && path === marker
-        ? { user: "S-1-5-21-1-2-3-1001", worktree: "S-1-5-21-1-2-3-1002", marker: "S-1-5-21-1-2-3-1001" }
-        : observe(worktree, path));
+    const readDacls = windowsPathFacts.readWindowsDacls;
+    const owner = vi.spyOn(windowsPathFacts, "readWindowsDacls").mockImplementation((paths, options) =>
+      readDacls(paths, options).map((row, index) => paths[index] === marker && row.parent
+        ? { ...row, parent: { ...row.parent, owner: "S-1-5-21-1-2-3-1002" } }
+        : row));
     try {
       const status = await run(project, "git status");
       expect(status.metadata?.returncode, status.output).toBe(1);
       expect(status.output).toContain("detected dubious ownership");
-      expect(owner).toHaveBeenCalledWith(parent, marker);
+      expect(owner).toHaveBeenCalledWith([marker], { parent: true });
       expect(snapshotMetadata(parent)).toEqual(before);
       const config = await run(project, 'Write-Output "trust-entry=$env:GIT_CONFIG_COUNT"');
       expect(config.output).toMatch(/^trust-entry=\s*$/mu);
