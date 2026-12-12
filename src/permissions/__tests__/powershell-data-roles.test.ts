@@ -69,7 +69,7 @@ describe("static PowerShell argument roles", () => {
       "Set-Content README.md @\"\n$(Get-Content $HOME/.ssh/config)\n\"@",
       CWD,
     );
-    expect(result).toMatchObject({ outcome: "visible-floor" });
+    expect(result).toMatchObject({ outcome: "visible-floor", analysisLimited: true });
     expect(result.sensitive).not.toBeNull();
   });
 

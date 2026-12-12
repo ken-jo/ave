@@ -58,6 +58,7 @@ const POWERSHELL_GRAMMARS: Readonly<Record<string, CmdletGrammar>> = Object.free
   "test-path": { flags: ["isvalid"], values: ["path", "literalpath", "pathtype"], maximum: 1, required: [["path", "literalpath", "#0"]] },
   "select-string": { flags: ["simplematch", "casesensitive", "quiet", "list", "notmatch", "allmatches"], values: ["pattern", "path", "literalpath", "encoding"], required: [["pattern", "#0"]] },
   "set-content": { flags: ["force", "nonewline", "passthru"], values: ["path", "literalpath", "value", "encoding"], minimum: 0, maximum: 2, changesState: true, required: [["path", "literalpath", "#0"], ["value", "#1"]] },
+  mkdir: { values: ["path"], maximum: 1, changesState: true, required: [["path", "#0"]] },
   "new-item": { values: ["path", "itemtype"], literals: { itemtype: ["directory"] }, maximum: 1, changesState: true, required: [["path", "#0"], ["itemtype"]] },
   "add-content": { flags: ["force", "nonewline", "passthru"], values: ["path", "literalpath", "value", "encoding"], maximum: 2, changesState: true, required: [["path", "literalpath", "#0"], ["value", "#1"]] },
   "out-file": { flags: ["append", "force", "noclobber", "nonewline"], values: ["filepath", "literalpath", "encoding", "width", "inputobject"], maximum: 1, changesState: true, required: [["filepath", "literalpath", "#0"]] },

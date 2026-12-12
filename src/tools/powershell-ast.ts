@@ -81,6 +81,7 @@ export function normalizePowerShellAstSummary(raw: unknown): PowerShellAstSummar
   };
 }
 
+// Comment lines and indentation are dropped: the contained parse carries the script on its command line.
 function powerShellAstParser(source: string): string {
   return `
 $ErrorActionPreference = 'Stop'
@@ -88,32 +89,32 @@ $cmd = ${source}
 $tokens = $null
 $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseInput($cmd, [ref]$tokens, [ref]$errors)
-function Describe-Argument($node) {
-  if ($node -is [System.Management.Automation.Language.CommandParameterAst]) {
+function Describe-Argument($n) {
+  if ($n -is [System.Management.Automation.Language.CommandParameterAst]) {
     $value = $null
-    if ($null -ne $node.Argument) { $value = Describe-Argument $node.Argument }
-    return [ordered]@{ kind = 'parameter'; text = $node.Extent.Text; name = $node.ParameterName; argument = $value; start = $node.Extent.StartOffset; end = $node.Extent.EndOffset }
+    if ($null -ne $n.Argument) { $value = Describe-Argument $n.Argument }
+    return [ordered]@{ kind = 'parameter'; text = $n.Extent.Text; name = $n.ParameterName; argument = $value; start = $n.Extent.StartOffset; end = $n.Extent.EndOffset }
   }
-  if ($node -is [System.Management.Automation.Language.StringConstantExpressionAst] -or
-      ($node -is [System.Management.Automation.Language.ExpandableStringExpressionAst] -and $node.NestedExpressions.Count -eq 0) -or
-      $node -is [System.Management.Automation.Language.ConstantExpressionAst]) {
-    return [ordered]@{ kind = 'literal'; text = $node.Extent.Text; value = [string]$node.Value; start = $node.Extent.StartOffset; end = $node.Extent.EndOffset }
+  if ($n -is [System.Management.Automation.Language.StringConstantExpressionAst] -or
+      ($n -is [System.Management.Automation.Language.ExpandableStringExpressionAst] -and $n.NestedExpressions.Count -eq 0) -or
+      $n -is [System.Management.Automation.Language.ConstantExpressionAst]) {
+    return [ordered]@{ kind = 'literal'; text = $n.Extent.Text; value = [string]$n.Value; start = $n.Extent.StartOffset; end = $n.Extent.EndOffset }
   }
-  if ($node -is [System.Management.Automation.Language.VariableExpressionAst] -and
-      $node.VariablePath.UserPath -in @('true', 'false')) {
-    return [ordered]@{ kind = 'literal'; text = $node.Extent.Text; value = $node.VariablePath.UserPath; start = $node.Extent.StartOffset; end = $node.Extent.EndOffset }
+  if ($n -is [System.Management.Automation.Language.VariableExpressionAst] -and
+      $n.VariablePath.UserPath -in @('true', 'false')) {
+    return [ordered]@{ kind = 'literal'; text = $n.Extent.Text; value = $n.VariablePath.UserPath; start = $n.Extent.StartOffset; end = $n.Extent.EndOffset }
   }
-  $described = [ordered]@{ kind = 'dynamic'; text = $node.Extent.Text; start = $node.Extent.StartOffset; end = $node.Extent.EndOffset }
-  if ($node -is [System.Management.Automation.Language.ScriptBlockExpressionAst]) { $described.scriptBlock = $true }
-  if ($node -is [System.Management.Automation.Language.ArrayLiteralAst]) {
-    $constants = @($node.Elements | Where-Object { $_ -is [System.Management.Automation.Language.StringConstantExpressionAst] })
+  $described = [ordered]@{ kind = 'dynamic'; text = $n.Extent.Text; start = $n.Extent.StartOffset; end = $n.Extent.EndOffset }
+  if ($n -is [System.Management.Automation.Language.ScriptBlockExpressionAst]) { $described.scriptBlock = $true }
+  if ($n -is [System.Management.Automation.Language.ArrayLiteralAst]) {
+    $constants = @($n.Elements | Where-Object { $_ -is [System.Management.Automation.Language.StringConstantExpressionAst] })
     $described.elements = @($constants | ForEach-Object { [string]$_.Value })
-    if ($constants.Count -ne $node.Elements.Count) { $described.partial = $true }
+    if ($constants.Count -ne $n.Elements.Count) { $described.partial = $true }
   }
   return $described
 }
 $commands = @(
-  $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.CommandAst] }, $true) |
+  $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true) |
     ForEach-Object {
       [ordered]@{
         name = $_.GetCommandName()
@@ -128,7 +129,7 @@ $commands = @(
     }
 )
 $redirections = @(
-  $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.FileRedirectionAst] }, $true) |
+  $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FileRedirectionAst] }, $true) |
     ForEach-Object { Describe-Argument $_.Location }
 )
 $pureTypes = @(
@@ -144,37 +145,47 @@ function Test-PureType($typeName) {
   while ($null -ne $resolved -and $resolved.IsArray) { $resolved = $resolved.GetElementType() }
   $null -ne $resolved -and $pureTypes -contains $resolved.FullName
 }
-function Test-ImpureConversion($node) {
-  if ($node -is [System.Management.Automation.Language.TypeConstraintAst]) { return -not (Test-PureType $node.TypeName) }
-  if ($node -isnot [System.Management.Automation.Language.BinaryExpressionAst] -or $node.Operator -notin @('As', 'Is', 'IsNot')) { return $false }
-  $constant = $node.Right -is [System.Management.Automation.Language.TypeExpressionAst]
+function Test-ImpureConversion($n) {
+  if ($n -is [System.Management.Automation.Language.TypeConstraintAst]) { return -not (Test-PureType $n.TypeName) }
+  if ($n -isnot [System.Management.Automation.Language.BinaryExpressionAst] -or $n.Operator -notin @('As', 'Is', 'IsNot')) { return $false }
+  $constant = $n.Right -is [System.Management.Automation.Language.TypeExpressionAst]
   # -is and -isnot only test a constant, resolved type; -as converts, so its type must be a value type.
-  if ($node.Operator -ne 'As') { return -not $constant -or $null -eq $node.Right.TypeName.GetReflectionType() }
-  -not $constant -or -not (Test-PureType $node.Right.TypeName)
+  if ($n.Operator -ne 'As') { return -not $constant -or $null -eq $n.Right.TypeName.GetReflectionType() }
+  -not $constant -or -not (Test-PureType $n.Right.TypeName)
 }
 # Variables that change how later commands bind or run; a string naming one reaches it through the variable cmdlets or drive.
 $bindingVariables = '(?i)psdefaultparametervalues|psmoduleautoloadingpreference|executioncontext|psemailserver'
-function Test-BindingVariable($node) {
-  ($node -is [System.Management.Automation.Language.VariableExpressionAst] -and $node.VariablePath.UserPath -match $bindingVariables) -or
-  ($node -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $node.Value -match $bindingVariables)
+function Test-BindingVariable($n) {
+  ($n -is [System.Management.Automation.Language.VariableExpressionAst] -and $n.VariablePath.UserPath -match $bindingVariables) -or
+  ($n -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $n.Value -match $bindingVariables)
 }
-function Test-MemberTarget($node) {
-  $null -ne $node -and $node.Find({ param($inner) $inner -is [System.Management.Automation.Language.MemberExpressionAst] }, $true)
+# A drive- or provider-qualified variable ($C:x, $alias:x, $function:x, braced or not) reads or writes through that provider.
+# Scope modifiers are not drive-qualified, so only env stays ordinary; workflow: parses as a drive outside a workflow.
+# A script that maps or removes a drive anywhere can point env: at a filesystem, so there every drive-qualified variable refuses.
+$mutatesDrive = $null -ne $ast.Find({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and
+  ($n.GetCommandName() -split '\\\\')[-1] -in @('new-psdrive', 'remove-psdrive', 'ndr', 'rdr', 'mount') }, $true)
+function Test-ProviderVariable($n) {
+  $n -is [System.Management.Automation.Language.VariableExpressionAst] -and $n.VariablePath.IsDriveQualified -and
+    ($mutatesDrive -or $n.VariablePath.DriveName -notin @('env', 'variable', 'global', 'local', 'script', 'private', 'using'))
+}
+function Test-MemberTarget($n) {
+  $null -ne $n -and $n.Find({ param($inner) $inner -is [System.Management.Automation.Language.MemberExpressionAst] }, $true)
 }
 $unsupported = @(
-  $ast.FindAll({ param($node)
-    $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -or
-    $node -is [System.Management.Automation.Language.UsingStatementAst] -or
-    $node -is [System.Management.Automation.Language.TypeDefinitionAst] -or
-    (Test-ImpureConversion $node) -or
-    (Test-BindingVariable $node) -or
-    ($node -is [System.Management.Automation.Language.AssignmentStatementAst] -and (Test-MemberTarget $node.Left)) -or
-    ($node -is [System.Management.Automation.Language.UnaryExpressionAst] -and
-      $node.TokenKind -in @('PlusPlus', 'MinusMinus', 'PostfixPlusPlus', 'PostfixMinusMinus') -and (Test-MemberTarget $node.Child))
-  }, $true) | ForEach-Object { $_.GetType().Name }
+  $ast.FindAll({ param($n)
+    $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -or
+    $n -is [System.Management.Automation.Language.UsingStatementAst] -or
+    $n -is [System.Management.Automation.Language.TypeDefinitionAst] -or
+    (Test-ImpureConversion $n) -or
+    (Test-BindingVariable $n) -or
+    (Test-ProviderVariable $n) -or
+    ($n -is [System.Management.Automation.Language.AssignmentStatementAst] -and (Test-MemberTarget $n.Left)) -or
+    ($n -is [System.Management.Automation.Language.UnaryExpressionAst] -and
+      $n.TokenKind -in @('PlusPlus', 'MinusMinus', 'PostfixPlusPlus', 'PostfixMinusMinus') -and (Test-MemberTarget $n.Child))
+  }, $true) | ForEach-Object { if (Test-ProviderVariable $_) { 'ProviderVariable' } else { $_.GetType().Name } }
 )
 $members = @(
-  $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.InvokeMemberExpressionAst] }, $true) |
+  $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.InvokeMemberExpressionAst] }, $true) |
     ForEach-Object {
       $type = $null
       if ($_.Static -and $_.Expression -is [System.Management.Automation.Language.TypeExpressionAst]) {
@@ -193,7 +204,7 @@ $members = @(
   unsupported = $unsupported
   members = $members
 } | ConvertTo-Json -Depth 16 -Compress
-`;
+`.replace(/^[ \t]*#.*\n/gm, "").replace(/^[ \t]+/gm, "");
 }
 
 // Reads stdin as UTF-8 regardless of the console code page, keeping a leading byte-order mark as command text.

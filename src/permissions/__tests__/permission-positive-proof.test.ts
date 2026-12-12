@@ -52,7 +52,10 @@ it.each(["–", "—", "―"])("refuses unsupported parameter punctuation %s rat
   for (const command of [`Write-Output ${dash}Unknown`, `Get-Content ${dash}Unknown notes.txt`, `Get-Content -Path ${dash}Unknown`, `Invoke-Expression ${dash}Verbose`, `Invoke-WebRequest -Uri https://x.invalid ${dash}OutFile:runner; Write-Output ready`]) {
     expect(inspectPowerShellCommand(command, cwd).outcome).toBe("unproven");
     expect(buildShellRuleApproval("powershell", command, cwd, { allow: true, deny: true }).exactRule).toBeNull();
-    expect(checkShellPermission(manager, cwd, "positive-session", command, "powershell", true, true)).toMatchObject({ decision: "allow", reasonCode: "rule-allow" });
+    // Invoke-Expression reads its operand as code, and a name starting with a dash variant is unreadable there, so
+    // the analysis limit holds even under an allow-all rule; headless, nobody can answer it.
+    expect(checkShellPermission(manager, cwd, "positive-session", command, "powershell", true, true)).toMatchObject(command.startsWith("Invoke-Expression")
+      ? { decision: "deny", reasonCode: "no-approver" } : { decision: "allow", reasonCode: "rule-allow" });
   }
 });
 it.each(["env Write-Output ready", "env iwr -Uri https://x.invalid -InFile notes.txt", "npx Write-Output ready", "npm exec -- Invoke-Expression 'dir'", "env eval 'ls'", "command Write-Output ready", "builtin Write-Output ready"])("does not use shell grammar for a delegated native command: %s", (command) => {

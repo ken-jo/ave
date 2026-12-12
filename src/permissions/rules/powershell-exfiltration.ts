@@ -34,7 +34,8 @@ import {
   type PowerShellTraversalValue,
 } from "../../shared/powershell-recursive-traversal.js";
 
-import { createPermissionPathEvidence, resolvePathForPolicy, type PermissionPathEvidence } from "../sensitive-paths.js";
+import { createPermissionPathEvidence, PROTECTED_ROOT_ENTRIES, resolvePathForPolicy, SENSITIVE_PATH_ENTRIES, SENSITIVE_PATH_PATTERNS, type PermissionPathEvidence } from "../sensitive-paths.js";
+import { aveHome } from "../../shared/ave-home.js";
 import { isPowerShellFilesystemSyntax, localDriveAlias, modelShellPath, powerShellProviderPathReadings } from "../../shared/shell-native-path.js";
 import { resolveShellFilesystemPath } from "../../shared/shell-filesystem-path.js";
 import { archiveProgram, inspectImplicitGitWriteTargets, inspectPosixShellPermissionPaths, inspectUnknownNativeWriteArguments, inspectUnknownNativeWriteLocation } from "../../tools/shell-path-policy.js";
@@ -99,6 +100,9 @@ function visibleUploadReason(command: string): string | null {
 
 // Lexer
 
+// Every reason the lexer can flag a token with; each one takes the analysis limit.
+export const TOKEN_REASONS = { expansion: "runtime here-string expansion", escape: "unsupported here-string escape" } as const;
+
 interface PsWord {
   kind: "word";
   // Source text of the token.
@@ -110,7 +114,7 @@ interface PsWord {
   adjacent?: true;
   // `$(…)` bodies inside the word or an expandable string.
   nested: PsPipeline[][];
-  reason?: string;
+  reason?: (typeof TOKEN_REASONS)[keyof typeof TOKEN_REASONS];
 }
 
 interface PsGroup {
@@ -146,6 +150,9 @@ class PsUnreadable extends Error {}
 const GROUP_CLOSER: Record<PsGroup["open"], ")" | "}"> = { "(": ")", "$(": ")", "@(": ")", "{": "}", "@{": "}" };
 const WORD_END = /[\s;|&(){},'"]/;
 const MAX_DEPTH = 32;
+
+const UNSUPPORTED_ESCAPE = "unsupported escape";
+const UNSUPPORTED_REDIRECTION = "unsupported redirection";
 
 // The tokenizer's complete IsDash set, including parameter and operator spellings.
 function normalizeDashes(text: string): string {
@@ -308,7 +315,11 @@ class Lexer {
         pushToken(token);
         continue;
       }
-      pushToken(this.parseBareword());
+      // `?.`, `?[` or `??` glued to a group is a PowerShell 7 operator, not a wildcard word.
+      const glued = /[)}\]]/.test(src[this.index - 1] ?? "") && char === "?";
+      const bare = this.parseBareword();
+      if (glued) bare.adjacent = true;
+      pushToken(bare);
     }
     if (closer !== undefined) throw new PsUnreadable("unterminated group");
     endPipeline();
@@ -384,15 +395,16 @@ class Lexer {
     let text = this.source.slice(contentStart, end.index);
     this.index = end.index + end[0].length;
     const nested: PsPipeline[][] = [];
-    let reason: string | undefined;
+    let reason: PsWord["reason"];
     if (quote === "\"") {
-      if (subexpressionBodies(text).length > 0) reason = "runtime here-string expansion";
+      if (subexpressionBodies(text).length > 0) reason = TOKEN_REASONS.expansion;
       text = text.replace(/`(.)/gs, (raw, char: string) => {
 
-        if (/[0abefuv$]/.test(char)) { reason = "unsupported here-string escape"; return raw; }
+        if (/[0abefuv$]/.test(char)) { reason = TOKEN_REASONS.escape; return raw; }
         return CONTROL_ESCAPES[char] ?? char;
       });
     }
+    if (reason !== undefined) this.analysis.facts.set("lexer-flagged", true);
     return { ...word(this.source.slice(start, this.index), text, true, nested), reason };
   }
 
@@ -413,7 +425,7 @@ class Lexer {
 
       const char = src[this.index]!;
       if (char === "`") { text += this.readEscape(); continue; }
-      if (char === "<") throw new PsUnreadable("unsupported redirection");
+      if (char === "<") throw new PsUnreadable(UNSUPPORTED_REDIRECTION);
       if (char === ">") break;
       if (char === "$" && src[this.index + 1] === "(") {
         const group = this.parseGroup("$(");
@@ -442,7 +454,7 @@ class Lexer {
 
   private readEscape(): string {
     const next = this.source[this.index + 1];
-    if (next === undefined || /[0abefuv]/.test(next)) throw new PsUnreadable("unsupported escape");
+    if (next === undefined || /[0abefuv]/.test(next)) throw new PsUnreadable(UNSUPPORTED_ESCAPE);
     this.index += 2;
     if (next === "\r" && this.source[this.index] === "\n") this.index += 1;
     return next === "\r" || next === "\n" ? "" : CONTROL_ESCAPES[next] ?? next;
@@ -459,7 +471,7 @@ function word(raw: string, text: string, quoted: boolean, nested: PsPipeline[][]
 
 function originalRecordCount(token: PsToken, analysis: PowerShellAnalysisContext): number {
   if (token.kind !== "word" || token.quoted) return 1;
-  if (/^[+\-*/]?=$/.test(token.text)) return 0;
+  if (ASSIGNMENT_OPERATOR.test(token.text)) return 0;
   const text = token.text;
   let cursor = 0;
   const visit = (): string | undefined => {
@@ -528,6 +540,10 @@ function subexpressionBodies(text: string): string[] {
 }
 
 const VARIABLE = /^(?:\[[^\]]*\])*\$(?:\{([^}]+)\}|([\w:?]+))$/;
+// Every assignment operator: `=`, the arithmetic compounds and the null-coalescing `??=`.
+const ASSIGNMENT_OPERATOR = /^(?:[+\-*/%]|\?\?)?=$/;
+// A word that starts with an assignment operator, glued (`=Remove-Item`) or not.
+const ASSIGNMENT_PREFIX = /^(?:[+\-*/%]|\?\?)?=/;
 
 // Assignments are structural refusal markers. Their tokens stay untouched;
 // no value is rewritten, evaluated or reparsed.
@@ -539,18 +555,81 @@ function toPipeline(stages: PsCommand[], _budget: PowerShellAnalysisContext): Ps
   const head = first.tokens[0];
   const second = first.tokens[1];
   if (head?.kind === "word" && !head.quoted) {
-    const inline = /^((?:\[[^\]]*\])*\$(?:\{[^}]+\}|[\w:]+))([+\-*/]?=)/.exec(head.text);
+    const inline = /^((?:\[[^\]]*\])*\$(?:\{[^}]+\}|[\w:]+))((?:[+\-*/%]|\?\?)?=)/.exec(head.text);
     const name = inline === null ? VARIABLE.exec(head.text) : VARIABLE.exec(inline[1]!);
     if (inline !== null && name !== null) {
       assign.push((name[1] ?? name[2]!).toLowerCase());
       compound = inline[2] !== "=";
-    } else if (second?.kind === "word" && !second.quoted && /^[+\-*/]?=$/.test(second.text)) {
+    } else if (second?.kind === "word" && !second.quoted && ASSIGNMENT_OPERATOR.test(second.text)) {
       if (name !== null) assign.push((name[1] ?? name[2]!).toLowerCase());
       else key = head.text;
       compound = second.text !== "=";
     } else if (/^[A-Za-z_][\w-]*=/.test(head.text)) key = head.text.slice(0, head.text.indexOf("="));
   }
   return { stages, assign, compound, ...(key === undefined ? {} : { key }) };
+}
+
+const commandAfterAssignment = new WeakMap<PsCommand, PsCommand | null>();
+const assignmentStage = new WeakMap<PsCommand, PsCommand>();
+
+/** A variable, cast or index head followed by an assignment operator, spaced or glued to either side. */
+function assignmentShaped(tokens: readonly PsToken[]): boolean {
+  const head = tokens[0];
+  if (head?.kind !== "word" || head.quoted || !/^[$@[(]/u.test(head.text)) return false;
+  return /^[^=]*=/su.test(head.text) || tokens.slice(1).some((token) => token.kind === "word" && !token.quoted && ASSIGNMENT_PREFIX.test(token.text));
+}
+
+// Targets glued to their operators at the start of a word (`$a=$b=`), and the start of a command name.
+const GLUED_TARGETS = /^(?:(?:\[[^\]]*\])*\$(?:\{[^}]+\}|[\w:]+)(?:[+\-*/%]|\?\?)?=)+/u;
+const COMMAND_START = /^[\p{L}_&.`]/u;
+
+/**
+ * The command a stage runs: the first stage of an assignment pipeline, or of an assignment chain (`$x = $y = …`),
+ * without its targets and operators, or of a `return`/`exit`/`throw` statement without its keyword. null when the
+ * assignment cannot be split here (`$x=Remove-Item`, `$x =Remove-Item`, `$a, $b = …`), so its command stays unread.
+ */
+function stageCommand(pipeline: PsPipeline, stageIndex: number): PsCommand | null {
+  const command = pipeline.stages[stageIndex]!;
+  if (stageIndex !== 0) return command;
+  const cached = commandAfterAssignment.get(command);
+  if (cached !== undefined) return cached;
+  const { tokens } = command;
+  const head = tokens[0];
+  const operator = tokens.findIndex((token) => token.kind === "word" && !token.quoted && ASSIGNMENT_OPERATOR.test(token.text));
+  let result: PsCommand | null = command;
+  if (pipeline.assign.length > 0 || pipeline.key !== undefined) {
+    const inline = head?.kind === "word" && !head.quoted && operator !== 1 ? /^[^=]*=(.*)$/su.exec(head.text) : null;
+    // A command name glued to the operator is not split here; a glued value (`a=1`) is not a command.
+    result = inline !== null && COMMAND_START.test((inline[1] ?? "").replace(GLUED_TARGETS, "")) ? null
+      : { tokens: tokens.slice(operator >= 0 ? operator + 1 : 1) };
+  } else if (assignmentShaped(tokens)) result = null;
+  // `return`, `exit` and `throw` run the pipeline that follows them.
+  else if (head?.kind === "word" && !head.quoted && /^(?:return|exit|throw)$/iu.test(head.text) && tokens.length > 1) result = { tokens: tokens.slice(1) };
+  if (result !== null && result !== command) {
+    let start = tokens.length - result.tokens.length;
+    for (;;) {
+      const target = tokens[start];
+      const next = tokens[start + 1];
+      if (target?.kind !== "word" || target.quoted || !/^[$@[(]/u.test(target.text)) break;
+      const glued = /^[^=]*=(.*)$/su.exec(target.text);
+      let rest: string;
+      if (glued !== null) {
+        rest = glued[1] ?? "";
+        start += 1;
+      } else if (next?.kind === "word" && !next.quoted && ASSIGNMENT_PREFIX.test(next.text)) {
+        rest = next.text.replace(ASSIGNMENT_PREFIX, "");
+        start += 2;
+      } else break;
+      if (COMMAND_START.test(rest.replace(GLUED_TARGETS, ""))) {
+        result = null;
+        break;
+      }
+    }
+    if (result !== null && start !== tokens.length - result.tokens.length) result = { tokens: tokens.slice(start) };
+  }
+  commandAfterAssignment.set(command, result);
+  if (result !== null && result !== command) assignmentStage.set(result, command);
+  return result;
 }
 
 // Static command facts
@@ -569,8 +648,108 @@ function literalWordValue(token: PsToken): string | undefined {
   // leading `@` can introduce splatting or a collection literal.
   if (value === undefined && !token.quoted && token.raw[0] !== "@" && token.raw.includes("@")
     && literalRuleWord(token.raw.replaceAll("@", "a"), "powershell") !== undefined) value = token.text;
+  // A command name reads as the native parser resolves it (`Set-C\`ontent`); an escaped argument stays unread.
+  if (value !== token.text && commandNameTokens.has(token) && readableSpelling(token)) value = token.text;
   literalWordValues.set(token, value ?? null);
   return value;
+}
+
+function readableSpelling(token: PsWord): boolean {
+  return token.nested.length === 0 && token.reason === undefined && !token.adjacent && token.raw.includes("`")
+    && !/\p{Cc}/u.test(token.text) && literalRuleWord(token.text, "powershell") === token.text;
+}
+const SPELLING_VARIANT = /[`\u2013-\u2015]/u;
+
+const commandNameTokens = new WeakSet<PsToken>();
+
+// Outside quotes the native parser splits on these separators, keeps an escaped line break in the token, and keeps a
+// dash variant inside a word (it folds one only where a parameter starts); a control character is unproven too.
+const UNPROVEN_BARE_TEXT = /[\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]|`[\r\n]|(?![\t\n\r])\p{Cc}/u;
+const INNER_DASH_VARIANT = /^.+[\u2013-\u2015]/su;
+// PowerShell 7 operators the 5.1 reading does not model: `??`, `??=`, and `?.`/`?[` after a braced variable or a group
+// (a word glued to a group, checked where the word is read).
+const POWERSHELL_7_OPERATOR = /^\?\?$|\?\?=|[})\]]\?(?:\?|\.|\[)/u;
+
+const BLOCK_STATEMENTS = new Set(["if", "elseif", "else", "switch", "foreach", "for", "while", "do", "until", "try", "catch", "finally", "trap",
+  "function", "filter", "workflow", "data", "class", "enum", "configuration"]);
+const STATEMENT_CONTINUATIONS = new Set(["else", "elseif", "catch", "finally", "while", "until"]);
+
+/**
+ * Whether a block statement is followed by more text in the same stage. The native parser ends the statement at its
+ * block and starts a new one (`if (1) {} Remove-Item x`), which this reading would take as arguments.
+ */
+function statementTail(tokens: readonly PsToken[]): boolean {
+  const head = tokens[0];
+  if (head?.kind !== "word" || head.quoted || !BLOCK_STATEMENTS.has(head.text.toLowerCase())) return false;
+  const block = tokens.findIndex((token) => token.kind === "group" && token.open === "{");
+  if (block < 0) return false;
+  let previous = "";
+  for (const token of tokens.slice(block + 1)) {
+    if (token.kind === "group") { previous = ""; continue; }
+    const text = token.quoted ? "" : token.text.toLowerCase();
+    const catchType = text.startsWith("[") && (previous === "catch" || previous === "," || previous.startsWith("["));
+    if (!STATEMENT_CONTINUATIONS.has(text) && !catchType && text !== ",") return true;
+    previous = text;
+  }
+  return false;
+}
+
+/**
+ * Marks every command-name token, and reports whether the lexer's reading is unproven: a name whose escape does not
+ * read as plain text or that keeps a dash variant, or a bare word the native parser may split or spell differently.
+ */
+function unprovenPowerShellReading(pipelines: readonly PsPipeline[], redirects: readonly PsRedirection[] = []): boolean {
+  let unproven = false;
+  const pending = [...pipelines];
+  const readToken = (token: PsToken) => {
+    if (token.kind === "group") pending.push(...token.body);
+    else {
+      unproven ||= !token.quoted && (UNPROVEN_BARE_TEXT.test(token.raw) || INNER_DASH_VARIANT.test(token.raw) || POWERSHELL_7_OPERATOR.test(token.raw)
+        || token.adjacent === true && /^\?(?:\?|\.|\[)/u.test(token.raw));
+      for (const body of token.nested) pending.push(...body);
+    }
+  };
+  for (const redirect of redirects) readToken(redirect.target);
+  for (let pipeline = pending.pop(); pipeline !== undefined; pipeline = pending.pop()) {
+    for (const [stageIndex, stage] of pipeline.stages.entries()) {
+      const command = stageCommand(pipeline, stageIndex);
+      unproven ||= command === null;
+      const [head, target] = command?.tokens ?? [];
+      const name = head?.kind === "word" && !head.quoted && (head.text === "&" || head.text === ".") ? target : head;
+      if (name?.kind === "word") commandNameTokens.add(name);
+      // The assignment target keeps the spelling proof it had as the stage head.
+      for (const word of [name, command === stage ? undefined : stage.tokens[0]]) {
+        if (word?.kind !== "word" || !SPELLING_VARIANT.test(word.raw)) continue;
+        const value = literalWordValue(word);
+        unproven ||= value === undefined || SPELLING_VARIANT.test(value) || /`[\r\n]/u.test(word.raw);
+      }
+      for (const token of stage.tokens) readToken(token);
+      unproven ||= command !== null && statementTail(command.tokens);
+      // A ternary `?` stands after the stage head; at the head it is the Where-Object alias.
+      unproven ||= stage.tokens.slice(1).some((token) => token.kind === "word" && !token.quoted && token.raw === "?");
+    }
+  }
+  return unproven;
+}
+
+
+/** Every stage's command name, nested ones included, in source order as the decision reads it, for parity with the native parser. */
+export function _powerShellCommandNamesForTest(command: string): { limited: boolean; names: (string | undefined)[] } {
+  const parsed = parsePowerShellCommand(command);
+  const names: (string | undefined)[] = [];
+  const visit = (pipelines: readonly PsPipeline[]) => {
+    for (const [pipeline, stageIndex, stage] of pipelines.flatMap((pipeline) => pipeline.stages.map((stage, index) => [pipeline, index, stage] as const))) {
+      const [head, target] = stageCommand(pipeline, stageIndex)?.tokens ?? [];
+      const name = head?.kind === "word" && !head.quoted && (head.text === "&" || head.text === ".") ? target : head;
+      names.push(name?.kind === "word" ? literalWordValue(name) : undefined);
+      for (const token of stage.tokens) {
+        if (token.kind === "group") visit(token.body);
+        else for (const body of token.nested) visit(body);
+      }
+    }
+  };
+  visit(parsed.syntax.pipelines ?? []);
+  return { limited: parsed.analysisLimited || parsed.syntax.pipelines === null, names };
 }
 
 function commandArgv(command: PsCommand): (string | null)[] | null {
@@ -586,7 +765,10 @@ function literalCommandArgv(command: PsCommand): (string | undefined)[] {
 
 function ruleArgv(command: PsCommand): (string | null)[] | null {
   if (command.tokens[0]?.kind !== "word" || command.tokens[0].quoted) return null;
-  const argv = command.tokens.map((token) => literalWordValue(token) === undefined ? null : token.raw);
+  const argv = command.tokens.map((token, index) => {
+    const value = literalWordValue(token);
+    return value === undefined ? null : index === 0 ? value : token.raw;
+  });
   return argv.length === 0 || argv[0] === null || argv[0] === "." ? null : argv;
 }
 
@@ -1039,7 +1221,7 @@ function lex(command: string, context: PowerShellAnalysisContext): LexedPowerShe
       return { pipelines: null, reason: "unsupported quote delimiter", readable: lexer.readable, permissionPipelines: pipelines };
     }
     if (context.facts.get("unproven-redirection") === true) {
-      return { pipelines: null, reason: "unsupported redirection", readable: lexer.readable, permissionPipelines: pipelines };
+      return { pipelines: null, reason: UNSUPPORTED_REDIRECTION, readable: lexer.readable, permissionPipelines: pipelines };
     }
     return { pipelines };
   }
@@ -1072,6 +1254,13 @@ export function parsePowerShellCommand(command: string, resolver?: VerifiedArgvR
   try {
     context.enter(command);
     syntax = lex(command, context);
+    // The one fallback: a command is read by name only when the lexer proves every name and bare word as the native
+    // parser reads them. A lexer refusal, or an unproven reading, is the analysis limit in every mode and on every
+    // route. Only a redirection the lexer does not model keeps its read pipelines; its target reaches the path floors.
+    const read = syntax.pipelines ?? (syntax.reason === UNSUPPORTED_REDIRECTION ? syntax.permissionPipelines : undefined);
+    if (read === undefined || unprovenPowerShellReading(read, context.facts.get("filesystem-redirections") as PsRedirection[] | undefined)) {
+      analysisLimited = true;
+    }
     if (syntax.pipelines !== null) context.facts.set("static-program", staticProgram(syntax.pipelines, context));
   } catch (error) {
     if (!(error instanceof PowerShellStructuralLimitError)) throw error;
@@ -1218,6 +1407,44 @@ function literalStageBodies(stage: StaticStage) {
   return literalShellBodies(argv, "powershell", stage.raw);
 }
 
+// A protected-path write the stage reading may have missed: a write cmdlet name and a protected-path literal in a
+// command that is not a plain sequence of pipelines.
+const FLOOR_WRITE_WORD = new RegExp(`(?<![\\w-])(?:${Object.entries(POWERSHELL_COMMAND_POLICIES)
+  .filter(([, policy]) => policy.effects.some((effect) => effect === "provider-write" || effect === "file-write"))
+  .flatMap(([name, policy]) => [name, ...policy.aliases]).map((name) => name.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")).join("|")})(?![\\w-])`, "iu");
+// Protected and home-anchored sensitive roots by their first segment, dot-named sensitive files, and the Ave home's own name.
+const PROTECTED_NAMES = [...new Set([
+  ...PROTECTED_ROOT_ENTRIES.map((entry) => entry.split("/")[0] ?? ""),
+  ...SENSITIVE_PATH_ENTRIES.filter((entry) => entry.anchor === "home").map((entry) => entry.segments[0] ?? ""),
+  ...SENSITIVE_PATH_PATTERNS.map((pattern) => pattern.split("/").at(-1) ?? "").filter((name) => /^\.[\w.-]+$/u.test(name)),
+])];
+// Names matched as a whole path segment, except those whose sensitive pattern also covers a dotted suffix (`.env.*`).
+const DOTTED_NAMES = new Set(PROTECTED_NAMES.filter((name) => SENSITIVE_PATH_PATTERNS.includes(`**/${name}.*`)));
+let protectedLiteral: { home: string; pattern: RegExp } | undefined;
+function protectedLiteralPattern(): RegExp {
+  let home = "";
+  try { home = posix.basename(aveHome().replaceAll("\\", "/")); } catch { /* no configured home: the fixed names still apply */ }
+  if (protectedLiteral?.home !== home) {
+    const alternation = (names: readonly string[]) => names.filter((name) => name.length > 0).map((name) => name.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")).join("|");
+    const whole = alternation([...PROTECTED_NAMES, home].filter((name) => !DOTTED_NAMES.has(name)));
+    const dotted = alternation([...DOTTED_NAMES]);
+    // Windows drops a segment's trailing dots and spaces, so `.git./config` is `.git/config`.
+    protectedLiteral = { home, pattern: new RegExp(`(?<![\\w.-])(?:(?:${whole})[. ]*(?![\\w.-])${dotted ? `|(?:${dotted})(?![\\w-])` : ""})`, "iu") };
+  }
+  return protectedLiteral.pattern;
+}
+
+function plainPipelines(pipelines: readonly PsPipeline[]): boolean {
+  return pipelines.every((pipeline) => pipeline.assign.length === 0 && pipeline.key === undefined && pipeline.stages.every((stage, index) =>
+    stageCommand(pipeline, index) === stage && !statementTail(stage.tokens)
+    && stage.tokens.every((token) => token.kind === "word" && token.nested.length === 0 && token.reason === undefined)));
+}
+
+function protectedWriteBackstop(parsed: ParsedPowerShellCommand, pipelines: readonly PsPipeline[]): boolean {
+  const text = parsed.command.replaceAll("`", "");
+  return FLOOR_WRITE_WORD.test(text) && protectedLiteralPattern().test(text) && !plainPipelines(pipelines);
+}
+
 function inspectParsed(parsed: ParsedPowerShellCommand, cwd: string | undefined, budget: LiteralBodyBudget, supplied?: ShellFloorContext): ShellFloorSignals {
   budget.tokens.count += parsed.context.visits.grammarRecords;
   if (budget.depth >= POWERSHELL_ANALYSIS_LIMITS.depth || budget.tokens.count > MAX_SHELL_ANALYSIS_TOKENS) return shellFloorBudgetSignals();
@@ -1245,6 +1472,7 @@ function inspectParsed(parsed: ParsedPowerShellCommand, cwd: string | undefined,
       exfiltration ??= native.exfiltration ?? visiblePowerShellExfiltration(stage, false, new Set());
     }
     if (sensitive !== null || exfiltration !== null) return { outcome: "visible-floor", sensitive, exfiltration };
+    if (parsed.facts.get("lexer-flagged") === true) return shellFloorBudgetSignals();
     return { outcome: "unproven", sensitive: null, exfiltration: null, ordinaryAsk: `PowerShell syntax is not statically provable (${reason ?? "unreadable"})` };
   }
   const program = staticProgramFor(parsed);
@@ -1252,11 +1480,12 @@ function inspectParsed(parsed: ParsedPowerShellCommand, cwd: string | undefined,
   let pipelineId = -1;
   let pipelineReadsPath = false;
   let readsPath = false, network = false;
-  const childFlows = new Map<PsCommand, { readsPath: boolean; network: boolean; limited: boolean }>();
+  const childFlows = new Map<PsCommand, { readsPath: boolean; network: boolean; limited: boolean; backstop: boolean }>();
+  let childBackstop = false;
   const inspectStageBodies = (stage: StaticStage) => {
     const cached = childFlows.get(stage.command);
     if (cached) return cached;
-    const childFlow = { readsPath: false, network: false, limited: false };
+    const childFlow = { readsPath: false, network: false, limited: false, backstop: false };
     for (const body of literalStageBodies(stage)) {
       const childBudget = { tokens: budget.tokens, depth: budget.depth + 1 };
       const childContext = work.createChild(body.dialect === "powershell" ? "powershell" : "bash");
@@ -1267,10 +1496,12 @@ function inspectParsed(parsed: ParsedPowerShellCommand, cwd: string | undefined,
       const flow = literalShellFlow(child);
       childFlow.readsPath ||= flow?.readsPath === true;
       childFlow.network ||= flow?.network === true;
-      childFlow.limited ||= child.analysisLimited === true;
+      childFlow.limited ||= child.analysisLimited === true && child.protectedWriteBackstop !== true;
+      childFlow.backstop ||= child.protectedWriteBackstop === true;
     }
     readsPath ||= childFlow.readsPath;
     network ||= childFlow.network;
+    childBackstop ||= childFlow.backstop;
     childFlows.set(stage.command, childFlow);
     return childFlow;
   };
@@ -1298,6 +1529,13 @@ function inspectParsed(parsed: ParsedPowerShellCommand, cwd: string | undefined,
     if (inspectStageBodies(stage).limited) return { ...shellFloorBudgetSignals(), sensitive, exfiltration };
   }
   exfiltration ??= program.nestedUpload;
+  if (sensitive === null && exfiltration === null && (childBackstop || protectedWriteBackstop(parsed, pipelines))) {
+    return { ...shellFloorBudgetSignals(), protectedWriteBackstop: true };
+  }
+  if (childBackstop) return { ...shellFloorBudgetSignals(), sensitive, exfiltration, outcome: "visible-floor", protectedWriteBackstop: true };
+  // A lexer-flagged token holds code the permission reading did not see: only a visible floor outranks the limit.
+  if (parsed.facts.get("lexer-flagged") === true) return { ...shellFloorBudgetSignals(), sensitive, exfiltration,
+    ...(sensitive !== null || exfiltration !== null ? { outcome: "visible-floor" as const } : {}) };
   return recordLiteralShellFlow(finalizeSignals(sensitive, exfiltration, program.dynamic && !program.permissionPatternData || program.encodedReason !== null || work.unresolvedPath,
     !work.unresolvedPath && program.literalEvaluation !== null && program.encodedReason === null), { readsPath, network });
 }
@@ -1321,6 +1559,16 @@ function permissionCallKey(name: string): string {
 }
 
 // Nested code contributes only path evidence; it never joins the reusable command proof.
+/**
+ * A script block that does not run where it stands: the whole right-hand side of a one-stage assignment (`$x = { … }`).
+ * A statement body or a block argument in an assignment pipeline runs, so it is read as code.
+ */
+function assignedValueBlock(pipeline: PsPipeline, token: PsGroup): boolean {
+  if (token.open !== "{" || pipeline.assign.length === 0 || pipeline.stages.length !== 1) return false;
+  const value = stageCommand(pipeline, 0)?.tokens;
+  return value?.length === 1 && value[0] === token;
+}
+
 function permissionStages(pipelines: readonly PsPipeline[], program: StaticProgram): PermissionStage[] {
   const direct = new Map(program.stages.map((stage) => [stage.command, stage]));
   const stages: PermissionStage[] = [];
@@ -1329,7 +1577,8 @@ function permissionStages(pipelines: readonly PsPipeline[], program: StaticProgr
   let unknownCall = false;
   const definitions = new Map<PsGroup, { keys: readonly string[]; expanded: boolean }>();
   const gatherCalls = (body: readonly PsPipeline[]): void => {
-    for (const pipeline of body) for (const command of pipeline.stages) {
+    for (const pipeline of body) for (const [stageIndex, stage] of pipeline.stages.entries()) {
+      const command = stageCommand(pipeline, stageIndex) ?? stage;
       const head = command.tokens[0];
       const literal = head === undefined ? undefined : literalWordValue(head);
       const name = literal === undefined ? undefined : canonicalName(literal);
@@ -1341,11 +1590,11 @@ function permissionStages(pipelines: readonly PsPipeline[], program: StaticProgr
           if (literalWordValue(target) === undefined) unresolvedCalls.add(key);
         } else unknownCall = true;
       } else if (literal !== undefined) calls.add(permissionCallKey(literal));
-      for (const [index, token] of command.tokens.entries()) {
+      for (const token of stage.tokens) {
         if (token.kind === "group") {
           if (token.open === "{" && name === "write-output") continue;
           const declaration = token.open === "{" && ["function", "filter"].includes(name ?? "");
-          const assignedCode = token.open === "{" && pipeline.assign.length > 0 && !command.tokens.slice(0, index).some((token) => token.kind === "word" && ["&", "."].includes(token.text));
+          const assignedCode = assignedValueBlock(pipeline, token);
           if (declaration || assignedCode) {
             if (!definitions.has(token)) definitions.set(token, { keys: declaration
               ? [permissionCallKey(literalWordValue(command.tokens[1]!) ?? "")] : pipeline.assign.map((name) => permissionCallKey("$" + name)), expanded: false });
@@ -1368,16 +1617,17 @@ function permissionStages(pipelines: readonly PsPipeline[], program: StaticProgr
     }
   } while (expanded);
   const visit = (body: readonly PsPipeline[], conditional: boolean, uncertainLocation = false): void => {
-    for (const pipeline of body) for (const command of pipeline.stages) {
+    for (const pipeline of body) for (const [stageIndex, source] of pipeline.stages.entries()) {
+      const command = stageCommand(pipeline, stageIndex) ?? source;
       const argv = command.tokens.map(literalWordValue);
       const name = argv[0] === undefined ? undefined : canonicalName(argv[0]);
       const branch = controlStatement(command, false) !== undefined;
-      for (const [index, token] of command.tokens.entries()) {
+      for (const token of source.tokens) {
         if (token.kind === "group") {
           // Code values and definitions do not execute merely because they are constructed.
           if (token.open === "{" && name === "write-output") continue;
           const declaration = token.open === "{" && ["function", "filter"].includes(name ?? "");
-          const assignedCode = token.open === "{" && pipeline.assign.length > 0 && !command.tokens.slice(0, index).some((token) => token.kind === "word" && ["&", "."].includes(token.text));
+          const assignedCode = assignedValueBlock(pipeline, token);
           if (declaration && !calls.has(permissionCallKey(argv[1] ?? ""))) continue;
           if (assignedCode && !pipeline.assign.some((name) => calls.has(permissionCallKey("$" + name)))) continue;
           visit(token.body, conditional || branch, uncertainLocation || declaration || assignedCode);
@@ -1535,7 +1785,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
   for (const { stage: parsedStage, conditional, uncertainLocation } of stages) {
     if (uncertainLocation) currentDirectory = null;
     for (const redirect of redirectFacts ?? []) {
-      if (redirect.commandTokens !== parsedStage.command.tokens) continue;
+      if (redirect.commandTokens !== (assignmentStage.get(parsedStage.command) ?? parsedStage.command).tokens) continue;
       const binding = permissionArgumentBinding(redirect.target, stageEnvironment);
       if (binding) add(binding, "write");
       else unknownProtectedWrite ??= "The shell redirection target may resolve to a protected path.";
@@ -1608,7 +1858,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
     const bindings = filesystemArgumentBindings(stage, stageEnvironment);
     unproven ||= bindings.unproven;
     if (writes && bindings.splat) unknownProtectedWrite ??= "Runtime splatting may replace the shell write destination.";
-    const pathParameters = new Set(["path", "literalpath", "filepath", "destination", "destinationpath", "newname", "workingdirectory", ...(stage.name === "new-item" ? ["name"] : []), ...(destination?.parameters ?? [])]);
+    const pathParameters = new Set(["path", "literalpath", "filepath", "destination", "destinationpath", "newname", "workingdirectory", ...(stage.name === "new-item" || stage.name === "mkdir" ? ["name"] : []), ...(destination?.parameters ?? [])]);
     // A link's -Value or -Target is the path it points to; only a literal File or Directory prefix keeps it content.
     if (stage.name === "new-item") {
       const type = bindings.named.get("itemtype")?.[0] ?? bindings.named.get("type")?.[0];
@@ -1625,7 +1875,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
     }
     // New-Item creates -Name under its -Path, or under the working directory without one.
     const namedParents = bindings.named.get("path") ?? bindings.named.get("literalpath");
-    const itemParents = stage.name === "new-item" ? namedParents ?? bindings.positional[0] ?? [] : [];
+    const itemParents = stage.name === "new-item" || stage.name === "mkdir" ? namedParents ?? bindings.positional[0] ?? [] : [];
     // An unknown parameter's value may be the first positional, so the bare -Name stays a candidate too.
     const parentIsGuess = itemParents.length > 0 && namedParents === undefined && bindings.ambiguous;
     for (const name of pathParameters) {
@@ -1745,11 +1995,9 @@ interface TraversalStage { name: string | undefined; args: readonly PowerShellTr
 
 // null: an expression-mode element, which is a value; its nested bodies are walked separately.
 function traversalStage(pipeline: PsPipeline, stageIndex: number): TraversalStage | null {
-  let tokens = pipeline.stages[stageIndex]!.tokens;
-  if (stageIndex === 0 && (pipeline.assign.length > 0 || pipeline.key !== undefined)) {
-    const operator = tokens.findIndex((token) => token.kind === "word" && !token.quoted && /^[+\-*/]?=$/.test(token.text));
-    tokens = tokens.slice(operator >= 0 ? operator + 1 : 1);
-  }
+  const command = stageCommand(pipeline, stageIndex);
+  if (command === null) return { name: undefined, args: [] };
+  const { tokens } = command;
   const head = tokens[0];
   if (head?.kind === "word" && !head.quoted && (head.text === "&" || head.text === ".")) {
     const target = tokens[1] === undefined ? undefined : literalWordValue(tokens[1]);
@@ -1813,4 +2061,86 @@ export function mayTraversePowerShellRecursively(input: PowerShellCommandInput):
   const parsed = asPowerShellCommand(input);
   if (parsed.analysisLimited || parsed.syntax.pipelines === null) return true;
   return someTraversalStage(parsed, stageMayTraverse);
+}
+
+export const POWERSHELL_PROVIDER_VARIABLE_REASON = "PowerShell variable-path notation ($C:x, $alias:…, $function:…) isn't supported; use Set-Content, Get-Content or the matching cmdlet instead.";
+
+// Scope modifiers and env; workflow parses as a drive outside a workflow, so it refuses.
+const ORDINARY_VARIABLE_QUALIFIERS = new Set(["env", "variable", "global", "local", "script", "private", "using"]);
+// Unparsed input names a drive mutation by text alone.
+const POWERSHELL_DRIVE_MUTATION = /(?<![\w-])(?:new-psdrive|remove-psdrive|ndr|rdr|mount)(?![\w-])/iu;
+
+function providerVariableAt(source: string, index: number, mutatesDrive: boolean): string | undefined {
+  let qualifier: string | undefined;
+  if (source[index] === "$" && source[index + 1] === "{") {
+    // A backtick inside braces escapes the next character, so ${C`:x} names drive C.
+    let name = "";
+    for (let at = index + 2; at < source.length && source[at] !== "}"; at += 1) {
+      if (source[at] === "`") at += 1;
+      name += source.charAt(at);
+    }
+    qualifier = /^([^:]*):/su.exec(name)?.[1];
+  } else {
+    qualifier = /^([\p{L}\p{Nd}_?]+):(?!:)/u.exec(source.slice(index + 1))?.[1];
+  }
+  if (qualifier === undefined) return undefined;
+  const lower = qualifier.toLowerCase();
+  if (ORDINARY_VARIABLE_QUALIFIERS.has(lower) && !(mutatesDrive && lower === "env")) return undefined;
+  return source.slice(index, index + 1 + qualifier.length + 1);
+}
+
+/**
+ * The first `${X:…}`, `$X:…` or `@X:…` whose qualifier X names a drive or provider. Quotes and comments are not
+ * tracked: every `$` and every token-leading `@` is checked, and only an escaped `$` is skipped, so the scan finds
+ * every form the parser tags and may also refuse one inside a string or comment.
+ */
+export function powerShellProviderVariable(source: string, parsed?: PowerShellCommandInput): string | undefined {
+  const mutation = powerShellDriveMutation(parsed ?? source);
+  const command = asPowerShellCommand(parsed ?? source);
+  const mutatesDrive = mutation !== undefined
+    || ((command.analysisLimited || command.syntax.pipelines === null) && POWERSHELL_DRIVE_MUTATION.test(normalizeDashes(normalizedEscapes(source))));
+  for (let index = 0; index < source.length; index += 1) {
+    const char = source.charAt(index);
+    // A backtick escapes the next character, so only an odd run of backticks hides a `$`.
+    if (char === "`") { index += 1; continue; }
+    const tokenStart = char === "$" || (char === "@" && (index === 0 || !/[\p{L}\p{Nd}_.\-@]/u.test(source.charAt(index - 1))));
+    if (!tokenStart) continue;
+    const found = providerVariableAt(source, index, mutatesDrive);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
+// PowerShell drops a backtick before an ordinary character; before 0, a, b, e, f, n, r, t or v it is an escape sequence.
+function normalizedEscapes(text: string): string {
+  return text.replace(/`([^0abefnrtv])/gu, "$1");
+}
+
+export const POWERSHELL_DRIVE_MAPPING_REASON = "Dynamic drive mapping isn't supported; use the literal path with the matching cmdlet.";
+export const POWERSHELL_DRIVE_REMOVAL_REASON = "Removing a PowerShell drive can unmap a persisted network drive outside this session.";
+const DRIVE_MAPPING_NAMES = new Set(["new-psdrive", "ndr", "mount"]);
+const DRIVE_REMOVAL_NAMES = new Set(["remove-psdrive", "rdr"]);
+export const POWERSHELL_ALIAS_DEFINITION_REASON = "Defining a PowerShell alias isn't supported; call the command by its own name.";
+// An alias can rename any command, including the drive cmdlets, past every name check.
+const ALIAS_DEFINITION_NAMES = new Set(["set-alias", "new-alias", "import-alias", "sal", "nal", "ipal"]);
+
+/**
+ * A command element that defines an alias, maps a drive or removes one, in any case, module qualification, escaped
+ * spelling or literal `&`/`.` call. Unparsed or analysis-limited input is left to the analysis-limit floor.
+ */
+export function powerShellDriveMutation(input: PowerShellCommandInput): "alias" | "map" | "remove" | undefined {
+  const parsed = asPowerShellCommand(input);
+  if (parsed.analysisLimited || parsed.syntax.pipelines === null) return undefined;
+  const rank = { alias: 3, map: 2, remove: 1 } as const;
+  let found: "alias" | "map" | "remove" | undefined;
+  const note = (kind: "alias" | "map" | "remove") => { if (found === undefined || rank[kind] > rank[found]) found = kind; };
+  someTraversalStage(parsed, (stage) => {
+    const name = stage.name;
+    if (name === undefined) return false;
+    if (ALIAS_DEFINITION_NAMES.has(name)) note("alias");
+    else if (DRIVE_MAPPING_NAMES.has(name)) note("map");
+    else if (DRIVE_REMOVAL_NAMES.has(name)) note("remove");
+    return false;
+  });
+  return found;
 }
