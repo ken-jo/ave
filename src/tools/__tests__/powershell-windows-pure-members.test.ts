@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, realpathSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -14,7 +14,7 @@ import { normalizePowerShellAstSummary, POWER_SHELL_AST_PARSER } from "../powers
 import { POWERSHELL_MODULE_PRELUDE, preparePowerShellLaunch } from "../powershell-launch.js";
 import { buildSafeChildEnv } from "../safe-env.js";
 import { createShellPathCanonicalizer } from "../shell-path-policy.js";
-import { containedPreCardParseWanted, findPowerShellAstPathViolation, findPowerShellAstPathViolationInDecision, validatePowerShellAst, validatePowerShellAstStructure } from "../shell-tools.js";
+import { _findPowerShellAstPathViolationForTest, containedPreCardParseWanted, findPowerShellAstPathViolation, findPowerShellAstPathViolationInDecision, validatePowerShellAst, validatePowerShellAstStructure } from "../shell-tools.js";
 import { _powerShellCommandNamesForTest, POWERSHELL_PROVIDER_VARIABLE_REASON, powerShellProviderVariable } from "../../permissions/rules/powershell-exfiltration.js";
 
 const powerShell = join(process.env.SystemRoot ?? String.raw`C:\Windows`, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
@@ -580,8 +580,31 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
   it.each(commandsForParsing(["Get-ChildItem | Remove-Item", "'a.txt' | Remove-Item", "(Get-ChildItem) | Remove-Item"]))("finds that the target of %s comes from neither a variable nor a subexpression", (command) => {
     expect(findPowerShellAstPathViolationInDecision(parse(command), project, project, [], true, command)?.fromVariable).toBeUndefined();
   });
+  it("observes a retargeted junction in the next AST path decision", async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "ave-ps-junction-")));
+    try {
+      const cwd = join(root, "project");
+      const inside = join(cwd, "ordinary");
+      const protectedDirectory = join(cwd, ".password-store");
+      const link = join(cwd, "link");
+      mkdirSync(inside, { recursive: true });
+      mkdirSync(protectedDirectory);
+      symlinkSync(inside, link, "junction");
+      const command = "Write-Output example";
+      const ast = normalizePowerShellAstSummary(JSON.parse(runParser(POWER_SHELL_AST_PARSER, command)));
+      const check = () => findPowerShellAstPathViolation(ast, link, cwd, [], true, command);
+      expect(check()).toBeNull();
+
+      unlinkSync(link);
+      symlinkSync(protectedDirectory, link, "junction");
+      expect(check()).toMatchObject({ kind: "sensitive-path" });
+    } finally {
+      await cleanupTmpDir(root);
+    }
+  });
+
   const checkPath = ({ command, ast }: ParsedCommand, canonicalize: (path: string) => string) =>
-    findPowerShellAstPathViolationInDecision(ast, project, project, [], true, command, undefined, canonicalize);
+    _findPowerShellAstPathViolationForTest(canonicalize, ast, project, project, [], true, command);
   const checkCorpusPaths = (corpus: readonly ParsedCommand[]) => withLocalityDecision(() => {
     const canonicalize = createShellPathCanonicalizer();
     return corpus.map((entry) => checkPath(entry, canonicalize));

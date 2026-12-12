@@ -4903,8 +4903,13 @@ function nativeArgumentWord(argument: PowerShellArgument): string | undefined {
   return argument.argument.kind === "literal" ? `-${argument.name}:${argument.argument.value}` : undefined;
 }
 
-export function findPowerShellAstPathViolation(...args: Parameters<typeof findPowerShellAstPathViolationInDecision>): ShellPathPolicyViolation | null {
-  return withLocalityDecision(() => findPowerShellAstPathViolationInDecision(...args));
+export function findPowerShellAstPathViolation(
+  ast: PowerShellAstSummary, cwd: string, sandboxRoot: string, extraAllowedDirectories: readonly string[],
+  blockReadsOutsideWorkingDirectories: boolean,
+  source?: string,
+  onReadPath?: (path: string) => void,
+): ShellPathPolicyViolation | null {
+  return withLocalityDecision(() => findPowerShellAstPathViolationInDecision(ast, cwd, sandboxRoot, extraAllowedDirectories, blockReadsOutsideWorkingDirectories, source, onReadPath));
 }
 
 /**
@@ -4937,7 +4942,23 @@ export function findPowerShellAstPathViolationInDecision(
   blockReadsOutsideWorkingDirectories: boolean,
   source?: string,
   onReadPath?: (path: string) => void,
-  canonicalize = createShellPathCanonicalizer(),
+): ShellPathPolicyViolation | null {
+  return checkPowerShellAstPaths(createShellPathCanonicalizer(), ast, cwd, sandboxRoot, extraAllowedDirectories, blockReadsOutsideWorkingDirectories, source, onReadPath);
+}
+
+export function _findPowerShellAstPathViolationForTest(
+  canonicalize: (path: string) => string,
+  ...args: Parameters<typeof findPowerShellAstPathViolationInDecision>
+): ShellPathPolicyViolation | null {
+  return checkPowerShellAstPaths(canonicalize, ...args);
+}
+
+function checkPowerShellAstPaths(
+  canonicalize: (path: string) => string,
+  ast: PowerShellAstSummary, cwd: string, sandboxRoot: string, extraAllowedDirectories: readonly string[],
+  blockReadsOutsideWorkingDirectories: boolean,
+  source?: string,
+  onReadPath?: (path: string) => void,
 ): ShellPathPolicyViolation | null {
   const cwdError = validateShellWorkingDirectory(cwd, sandboxRoot, extraAllowedDirectories, canonicalize);
   if (cwdError) return { kind: cwdError.startsWith("Sensitive") ? "sensitive-path" : "sandbox-boundary", reason: cwdError, path: cwd };
