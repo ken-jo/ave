@@ -8,12 +8,12 @@ import { fileURLToPath } from "node:url";
 import { AGENTS_DOC_NAME, aveHome } from "../shared/ave-home.js";
 import { getAveAppVersion } from "../shared/app-version.js";
 import { publishAgentsMdSnapshot, readAgentsMdSnapshot, writeAgentsMdSnapshot, type AgentsMdSnapshot } from "../shared/agents-md-store.js";
-import type { AgentsMdRefreshStatus } from "../shared/agents-md-contract.js";
+import { isPendingAgentsMdEdit, type AgentsMdRefreshStatus } from "../shared/agents-md-contract.js";
 import { formatManagedAgentsBlock, inspectAgentsMarkers } from "../shared/managed-agents-markers.js";
 import { isMissingPathError } from "../lib/atomic-file.js";
 import { getConfiguredHostResources } from "./host-resources.js";
-import { approveAveHomeTrustItemsWithAgentsRefresh, AveHomeInputSizeLimitError, AveHomeTrustReviewError, batchAveHomeInputWritesSync, isPendingAgentsMdEdit, readAveHomeInputSync, writeAveHomeInputFileSync } from "../shared/ave-home-trust.js";
-import { bindAveHomeFilesSync } from "../shared/ave-home-authority.js";
+import { AveHomeInputSizeLimitError, AveHomeTrustReviewError, batchAveHomeInputWritesSync, readAveHomeInputSync, writeAveHomeInputFileSync } from "../shared/ave-home-trust.js";
+import { bindAveHomeAgentsReview, bindAveHomeFilesSync } from "../shared/ave-home-authority.js";
 import { FileLockReleaseError } from "../lib/with-file-lock.js";
 
 export interface AveHomeDocUpgradeMarker {
@@ -80,7 +80,7 @@ function prepareAgentsMdRefresh(
 
 export async function approveHomeTrustAndRefreshAgents(snapshotId: string, keys?: readonly string[]): Promise<number> {
   try {
-    return await approveAveHomeTrustItemsWithAgentsRefresh(snapshotId, keys, (target, hash) => {
+    return await bindAveHomeAgentsReview(snapshotId, keys)((target, hash) => {
       const prepared = prepareAgentsMdRefresh(target, hash);
       if (prepared === null || typeof prepared === "string") {
         agentsRefreshStatus = prepared;

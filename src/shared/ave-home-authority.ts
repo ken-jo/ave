@@ -1,10 +1,11 @@
 import { chmodSync, constants, fchmodSync, mkdirSync, openSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { chmod, copyFile, mkdir, mkdtemp, open, rename, rm, rmdir, unlink, utimes, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { createUtf8FileAtomicSyncIf, replaceUtf8FileAtomicSyncIf, withBoundAtomicWrite, writeUtf8FileAtomicSync } from "../lib/atomic-file.js";
+import { createUtf8FileAtomicSyncIf, isCommittedAtomicStageCleanupError, replaceUtf8FileAtomicSyncIf, withBoundAtomicWrite, writeUtf8FileAtomicSync } from "../lib/atomic-file.js";
 import { renameDirectory, renameFileOnceSync, retryOnTransientFsLock } from "../lib/transient-fs-lock-retry.js";
 import { withFileLock, type FileLockOptions } from "../lib/with-file-lock.js";
 import { assertAveHomeAuthorityEffect, aveHome } from "./ave-home.js";
+import { approveAveHomeTrustItemsWithAgentsRefresh } from "./ave-home-trust.js";
 
 /** A host-issued effect bound to its logical authority destination. */
 const EFFECT_ROOT = Symbol("Ave home authority root");
@@ -40,9 +41,19 @@ export function replaceAveHomeAuthorityFileIf(...args: Parameters<typeof replace
   return withBoundAtomicWrite(path, bindAveHomeAuthority(path), () => replaceUtf8FileAtomicSyncIf(...args));
 }
 
-export function createAveHomeAuthorityFileIf(...args: Parameters<typeof createUtf8FileAtomicSyncIf>): boolean {
+export function createAveHomeAuthorityFileIf(...args: Parameters<typeof createUtf8FileAtomicSyncIf>): "written" | "skipped" | "cleanup-warning" {
   const [path] = args;
-  return withBoundAtomicWrite(path, bindAveHomeAuthority(path), () => createUtf8FileAtomicSyncIf(...args));
+  try {
+    return withBoundAtomicWrite(path, bindAveHomeAuthority(path), () => createUtf8FileAtomicSyncIf(...args) ? "written" : "skipped");
+  } catch (error) {
+    if (isCommittedAtomicStageCleanupError(error)) return "cleanup-warning";
+    throw error;
+  }
+}
+
+export function bindAveHomeAgentsReview(snapshotId: string, keys?: readonly string[]) {
+  return (refresh: (path: string, hash: string) => boolean): Promise<number> =>
+    approveAveHomeTrustItemsWithAgentsRefresh(snapshotId, keys, refresh);
 }
 
 export function openReadOnlyFileSync(path: string, options?: { noFollow: true }): number {

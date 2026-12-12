@@ -1,3 +1,9 @@
+import type { AveHomeInput } from "./ave-home-trust.js";
+
+export function isPendingAgentsMdEdit(input: AveHomeInput): input is Extract<AveHomeInput, { status: "untrusted" }> {
+  return input.status === "untrusted" && (input.reason === "new" || input.reason === "changed");
+}
+
 export interface AgentsMdEditorDocument {
   text: string;
   baseline: string;

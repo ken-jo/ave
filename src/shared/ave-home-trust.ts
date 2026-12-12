@@ -17,6 +17,7 @@ import { AveHomeConfigurationNotOwnerError, isAveHomeConfigurationOwner, readAve
 import { readWindowsDacls, windowsOwnerRules, type WindowsDaclFacts } from "./windows-path-facts.js";
 import { isWindowsWorkspaceForeignWriter, WINDOWS_WORKSPACE_TRUSTED_WRITERS } from "./windows-home-boundary.js";
 import { bindAveHomeAuthority, withAveHomeAuthorityLock } from "./ave-home-authority.js";
+import { isPendingAgentsMdEdit } from "./agents-md-contract.js";
 
 export type AveHomeTrustState = "fresh" | "bootstrapped:false" | "bootstrapped:true";
 
@@ -375,10 +376,6 @@ function readThroughEntry(home: string, key: string, path: string): AveHomeInput
 /** Async form for async loaders; the read itself is one synchronous no-follow buffer. */
 export async function readAveHomeInput(path: string): Promise<AveHomeInput> {
   return readAveHomeInputSync(path);
-}
-
-export function isPendingAgentsMdEdit(input: AveHomeInput): input is Extract<AveHomeInput, { status: "untrusted" }> {
-  return input.status === "untrusted" && (input.reason === "new" || input.reason === "changed");
 }
 
 function readRefusedInput(path: string): AveHomeInput {

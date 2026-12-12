@@ -1,11 +1,11 @@
 import { lstatSync, type BigIntStats } from "node:fs";
-import type { AgentsMdEditorDocument, AgentsMdRefreshStatus } from "./agents-md-contract.js";
+import { isPendingAgentsMdEdit, type AgentsMdEditorDocument, type AgentsMdRefreshStatus } from "./agents-md-contract.js";
 import { computeLineChanges, MAX_LINE_DIFF_LINES, splitLinesKeepingEnds } from "./line-diff.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
-import { isCommittedAtomicStageCleanupError, isCommittedAtomicWriteError } from "../lib/atomic-file.js";
+import { isCommittedAtomicWriteError } from "../lib/atomic-file.js";
 import { FileLockReleaseError } from "../lib/with-file-lock.js";
 import { createAveHomeAuthorityFileIf, replaceAveHomeAuthorityFileIf, withAveHomeAuthorityLock } from "./ave-home-authority.js";
-import { AVE_HOME_INPUT_MAX_BYTES, AveHomeInputSizeLimitError, isPendingAgentsMdEdit, readAveHomeInputSync } from "./ave-home-trust.js";
+import { AVE_HOME_INPUT_MAX_BYTES, AveHomeInputSizeLimitError, readAveHomeInputSync } from "./ave-home-trust.js";
 
 type AgentsMdWriteResult = "written" | Extract<AgentsMdRefreshStatus, "changed" | "read-only" | "blocked" | "durability-warning" | "cleanup-warning" | "too-large">;
 
@@ -74,10 +74,10 @@ export function publishAgentsMdSnapshot(path: string, snapshot: AgentsMdSnapshot
   };
   try {
     if (!precondition()) return refusal;
-    const publish = snapshot.entry ? replaceAveHomeAuthorityFileIf : createAveHomeAuthorityFileIf;
-    return publish(path, next, precondition) ? "written" : refusal;
+    if (snapshot.entry) return replaceAveHomeAuthorityFileIf(path, next, precondition) ? "written" : refusal;
+    const result = createAveHomeAuthorityFileIf(path, next, precondition);
+    return result === "skipped" ? refusal : result;
   } catch (error) {
-    if (isCommittedAtomicStageCleanupError(error)) return "cleanup-warning";
     if (isCommittedAtomicWriteError(error)) return "durability-warning";
     return "blocked";
   }
