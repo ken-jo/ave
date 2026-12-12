@@ -44,6 +44,8 @@ export interface ShellPathPolicyViolation {
   path?: string;
   /** Only an operand's value is unknown; every other check on the command passed. */
   unresolvedOperand?: true;
+  /** The unknown target or command is a variable's value (a pipeline fed by a variable, or a command element that is one). */
+  variableBound?: true;
   /** The command was never judged: its parser could not run. */
   parserFailed?: true;
 }

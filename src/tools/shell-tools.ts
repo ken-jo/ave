@@ -4573,6 +4573,8 @@ export async function validatePowerShellCommandStructure(
   return validatePowerShellAstStructure(await parser(command));
 }
 
+const DYNAMIC_COMMAND_INVOCATION = "dynamic command invocation is not allowed";
+
 export function validatePowerShellAstStructure(ast: PowerShellAstSummary): string | null {
   if (ast.errors.length > 0) {
     return `parse error: ${ast.errors[0]}`;
@@ -4580,7 +4582,7 @@ export function validatePowerShellAstStructure(ast: PowerShellAstSummary): strin
   for (const command of ast.commands) {
     const names = gatedPowerShellCommandNames(command.name ?? "");
     if (!names[0]) {
-      return "dynamic command invocation is not allowed";
+      return DYNAMIC_COMMAND_INVOCATION;
     }
     for (const name of names) {
       const blocked = BLOCKED_COMMANDS.get(name);
@@ -4934,7 +4936,10 @@ export function findPowerShellAstPathViolationInDecision(
   if (cwdError) return { kind: cwdError.startsWith("Sensitive") ? "sensitive-path" : "sandbox-boundary", reason: cwdError, path: cwd };
   const refusal = powerShellAstRefusal(ast);
   if (refusal && !refusal.unresolvedOperand) {
-    return { kind: "dynamic-path", reason: `PowerShell command blocked: ${refusal.reason}`, ...(ast.parserFailed ? { parserFailed: true as const } : {}) };
+    const variableCommand = refusal.reason === DYNAMIC_COMMAND_INVOCATION && ast.commands.some((command) => command.name === null
+      && command.arguments[0]?.kind === "dynamic" && command.arguments[0].scriptBlock !== true);
+    return { kind: "dynamic-path", reason: `PowerShell command blocked: ${refusal.reason}`, ...(ast.parserFailed ? { parserFailed: true as const } : {}),
+      ...(variableCommand ? { variableBound: true as const } : {}) };
   }
   // Every literal operand is still checked, so a conclusive violation outranks an unresolved one.
   let unresolved: ShellPathPolicyViolation | null = refusal
@@ -5011,7 +5016,7 @@ export function findPowerShellAstPathViolationInDecision(
     // Pipeline input binds New-Item's -Path, -Name and -ItemType by property name wherever the command leaves them unset.
     const piped = name === "new-item" && command.piped === true;
     if (piped && (itemName === undefined || powerShellOperand(command.arguments.filter((_, index) => !itemName?.indices.includes(index)), isPowerShellTargetParameter) === undefined)) {
-      return { kind: "dynamic-path", reason: "PowerShell pipeline path is unresolved", candidate: command.text };
+      return { kind: "dynamic-path", reason: "PowerShell pipeline path is unresolved", candidate: command.text, ...(command.pipedVariable ? { variableBound: true as const } : {}) };
     }
     const linkTarget = name === "new-item" && (newItemMayLink(command.arguments) || (piped && newItemTypeParameter(command.arguments) < 0));
     if (linkTarget && !hasNamedNewItemValue(command.arguments)) {
@@ -5052,7 +5057,7 @@ export function findPowerShellAstPathViolationInDecision(
     }
     // A write cmdlet with no path operand takes its target from the pipeline.
     if (effect === "write" && FILESYSTEM_COMMANDS.has(name) && !hasPowerShellTargetOperand(command.arguments)) {
-      return { kind: "dynamic-path", reason: "PowerShell pipeline path is unresolved", candidate: command.text };
+      return { kind: "dynamic-path", reason: "PowerShell pipeline path is unresolved", candidate: command.text, ...(command.pipedVariable ? { variableBound: true as const } : {}) };
     }
   }
   return unresolved;

@@ -2544,9 +2544,9 @@ async function runToolInvocationAttempt(
             preCardPowerShellParse = parsed;
             const violation = parsed === undefined ? null : withLocalityDecision(() => findPowerShellAstPathViolationInDecision(
               parsed.ast, resolvedCwd, executionCwd, invocationRuntimeAllowedDirectories, blockReadsOutsideWorkingDirectories, parsed.command));
-            // Only an operand the parser leaves unresolved, the set the text gate is proven against; wildcard, home, provider
-            // and location paths keep their card and the refusal after consent.
-            if (violation?.kind === "dynamic-path" && violation.unresolvedOperand === true && violation.parserFailed !== true) {
+            // Only an operand the parser leaves unresolved or a variable's value as a pipeline's target or a command; wildcard,
+            // home, provider and location paths keep their card and the refusal after consent.
+            if (violation?.kind === "dynamic-path" && (violation.unresolvedOperand === true || violation.variableBound === true) && violation.parserFailed !== true) {
               invocationPermissionContext.admissionDenial = { code: "contained-dynamic-path", reason: containedDynamicPathReason(violation) };
             }
           }

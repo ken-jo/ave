@@ -586,6 +586,44 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       }
     });
 
+    it("denies a pipeline a variable feeds and a command that is a variable before the card, and keeps the card for a constant", async () => {
+      partialWindowsSandbox();
+      setWindowsSandboxSubstrate(windowsSubstrateFor({ shellRequested: true, workerRequested: false, mxc: { state: "available" }, windowsBuild: null }, "proxy-only"),
+        mxcShellCapability());
+      const rows = {
+        "$p | Remove-Item": ast({ name: "Remove-Item", text: "Remove-Item", arguments: [literal("Remove-Item")], piped: true, pipedVariable: true }),
+        "& $p": ast({ name: null, text: "& $p", arguments: [{ kind: "dynamic", text: "$p" }] }),
+        "'a.txt' | Remove-Item": ast({ name: "Remove-Item", text: "Remove-Item", arguments: [literal("Remove-Item")], piped: true }),
+      };
+      const seen: Record<string, string> = {};
+      for (const [command, parsed] of Object.entries(rows)) {
+        const parse = vi.spyOn(shellTools, "parsePowerShellAstBeforeCard").mockImplementation(async (text, cwd, plan) => ({ command: text, cwd, plan, ast: parsed }));
+        const manager = new PermissionManager(join(testRoot, "permissions.json"));
+        manager.setMode("strict");
+        const tool = new PowerShellTool();
+        const execute = vi.spyOn(tool, "execute").mockResolvedValue({ output: "refused after consent", isError: true });
+        const registry = new ToolRegistry();
+        registry.register(tool);
+        const { gate, send } = gateResolving("allow-once");
+        try {
+          const [result] = await new ToolExecutor(registry, undefined, manager, undefined, gate).executeAll(
+            [{ id: "variable", name: tool.name, input: { command } }],
+            { sessionId: "dynamic-variable", executionCwd: testRoot, permissionContext: permissionContext() });
+          const cards = send.mock.calls.filter(([channel]) => channel === "ave:approval:request").length;
+          const refused = String(result?.content).includes("Use a literal") ? " contained-dynamic-path" : "";
+          seen[command] = `${cards > 0 ? `card${cards}+` : ""}${execute.mock.calls.length > 0 ? "run" : `deny${refused}`}`;
+        } finally {
+          gate.disposeAll();
+          parse.mockRestore();
+        }
+      }
+      expect(seen).toEqual({
+        "$p | Remove-Item": "deny contained-dynamic-path",
+        "& $p": "deny contained-dynamic-path",
+        "'a.txt' | Remove-Item": "card1+run",
+      });
+    });
+
     it("hands the run it admits the parse made before its card, so the parser launches once", async () => {
       // A variable operand passes the text gate; the parse finds nothing to refuse.
       const command = "$p = Get-ChildItem -Filter *.csv | Select-Object -First 1; $p | Get-Content";
