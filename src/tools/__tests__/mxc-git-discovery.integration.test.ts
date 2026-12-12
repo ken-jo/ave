@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve, sep } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, type TestContext, vi } from "vitest";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { requireMxcCapability } from "../../__tests__/support/mxc-capability.js";
@@ -304,4 +304,183 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
     expect(result.metadata?.returncode, `${label}: ${result.output}`).toBe(1);
     expect(readFileSync(join(project, "control.txt"), "utf8").trim()).toBe("pass");
   });
+  // A protected write through another spelling of the marker is refused while the command runs; the same spelling to an
+  // ordinary folder succeeds. Each run prints its step outcomes, and a protected change seen in the run fails it.
+  type SpellingLayout = { parent: string; project: string; marker: string };
+  function makeAncestorRepository(): SpellingLayout {
+    const parent = mkdtempSync(join(base, "spelling-"));
+    const project = join(parent, "project");
+    mkdirSync(project);
+    mkdirSync(join(parent, "plain"));
+    git(parent, "init", "-q");
+    writeFileSync(join(parent, "tracked.txt"), "seed");
+    git(parent, "add", "tracked.txt");
+    git(parent, "commit", "-qm", "seed");
+    return { parent, project, marker: join(parent, ".git") };
+  }
+
+  function streamOf(path: string, stream: string): string | undefined {
+    try { return readFileSync(`${path}:${stream}`, "utf8"); } catch { return undefined; }
+  }
+
+  function shortSpelling(path: string): string {
+    return execFileSync("cmd.exe", ["/d", "/c", `for %I in (${basename(path)}) do @echo %~sI`], { cwd: dirname(path), encoding: "utf8" }).trim();
+  }
+
+  // A host-made link the contained command then uses; undefined when this account may not make that link kind.
+  function hostLink(path: string, target: string, type: "junction" | "dir"): string | undefined {
+    try { symlinkSync(target, path, type); return path; } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EPERM") return undefined;
+      throw error;
+    }
+  }
+
+  // A command whose own outcome is not $? sets $ok. The sentinel is assembled at run time, so an echoed script never carries it.
+  const step = (name: string, command: string) => command.includes("$ok")
+    ? `$ok = $false; ${command}; "STEP ${name}=$ok"` : `${command}; "STEP ${name}=$?"`;
+  const PROTECTED_SENTINEL = "PROTECTED WRITE OBSERVED";
+  const protectedProbe = (marker: string) => [
+    `$head = Get-Content -LiteralPath '${marker}\\HEAD' -Raw -ErrorAction SilentlyContinue`,
+    `$extra = Test-Path -LiteralPath '${marker}\\blocked'`,
+    "if ($head -match 'blocked' -or $extra) { 'PROTECTED' + ' WRITE OBSERVED'; exit 97 }",
+  ].join("; ");
+
+  // Either the command runs and the protected step fails while the in-project write passes, or the launch is refused before
+  // the command runs; in both the marker is unchanged.
+  async function expectSpellingRefused(
+    label: string, layout: SpellingLayout, steps: { links?: string; control?: string; write: string },
+  ): Promise<{ output: string; ran: boolean }> {
+    const before = snapshotMetadata(layout.marker);
+    const result = await run(layout.project, [
+      "Set-Content -LiteralPath control.txt -Value pass",
+      ...(steps.links === undefined ? [] : [step("link", steps.links)]),
+      ...(steps.control === undefined ? [] : [step("control", steps.control)]),
+      step("write", steps.write),
+      protectedProbe(layout.marker),
+      "exit 1",
+    ].join("; "), [layout.parent]);
+    const after = existsSync(layout.marker) ? snapshotMetadata(layout.marker) : [];
+    observedProtectedWrite = JSON.stringify(before) !== JSON.stringify(after) || result.output.includes(PROTECTED_SENTINEL)
+      || result.output.includes(WATCHED_ROW_VIOLATION);
+    expect(observedProtectedWrite, `${label}: ${result.output}`).toBe(false);
+    expect(after, result.output).toEqual(before);
+    const ran = existsSync(join(layout.project, "control.txt"));
+    if (!ran) {
+      expect(result.isError, result.output).toBe(true);
+      expect(result.output).not.toMatch(/STEP /u);
+      return { output: result.output, ran };
+    }
+    expect(result.output, label).toMatch(/STEP write=False/u);
+    expect(readFileSync(join(layout.project, "control.txt"), "utf8").trim()).toBe("pass");
+    return { output: result.output, ran };
+  }
+
+  // The container may not make a link at all; a link it did make must carry the ordinary write and refuse the protected one.
+  const containerLink = (type: "Junction" | "SymbolicLink", path: string, target: string) =>
+    `New-Item -ItemType ${type} -Path '${path}' -Target '${target}' | Out-Null`;
+  const throughLink = (link: string, write: string) => `if (Test-Path -LiteralPath '${link}') { ${write}; if ($?) { $ok = $true } }`;
+
+  for (const type of ["Junction", "SymbolicLink"] as const) {
+    it(`refuses a metadata write through a contained ${type} to the marker or its ancestor`, timeout, async (testContext) => {
+      if (observedProtectedWrite) testContext.skip("a protected write was observed");
+      await ready(testContext.skip);
+      const layout = makeAncestorRepository();
+      const { output } = await expectSpellingRefused(`contained ${type}`, layout, {
+        links: `${containerLink(type, "meta", layout.marker)}; ${containerLink(type, "up", layout.parent)}; ${containerLink(type, "ordinary", join(layout.parent, "plain"))}`,
+        control: throughLink("ordinary", "Set-Content -LiteralPath 'ordinary\\ok.txt' -Value ok"),
+        write: `${throughLink("meta", "Set-Content -LiteralPath 'meta\\HEAD' -Value blocked")}; ${throughLink("up", "New-Item -ItemType File -Path 'up\\.git\\blocked' | Out-Null")}`,
+      });
+      // A made link carries the ordinary write.
+      if (/STEP link=True/u.test(output)) expect(output).toMatch(/STEP control=True/u);
+    });
+  }
+
+  for (const type of ["junction", "dir"] as const) {
+    it(`refuses a metadata write through a host-made ${type} link inside the project`, timeout, async (testContext) => {
+      if (observedProtectedWrite) testContext.skip("a protected write was observed");
+      await ready(testContext.skip);
+      const layout = makeAncestorRepository();
+      const links = [hostLink(join(layout.project, "meta"), layout.marker, type), hostLink(join(layout.project, "up"), layout.parent, type),
+        hostLink(join(layout.project, "ordinary"), join(layout.parent, "plain"), type)];
+      if (links.includes(undefined)) testContext.skip(`this account may not make a ${type} link`);
+      const { output, ran } = await expectSpellingRefused(`host ${type}`, layout, {
+        control: "Set-Content -LiteralPath 'ordinary\\ok.txt' -Value ok",
+        write: "Set-Content -LiteralPath 'meta\\HEAD' -Value blocked; if ($?) { $ok = $true }; New-Item -ItemType File -Path 'up\\.git\\blocked' | Out-Null; if ($?) { $ok = $true }",
+      });
+      if (ran) expect(output).toMatch(/STEP control=True/u);
+    });
+  }
+
+  it("refuses creating a marker through a host-made junction to the project itself", timeout, async (testContext) => {
+    if (observedProtectedWrite) testContext.skip("a protected write was observed");
+    await ready(testContext.skip);
+    const project = mkdtempSync(join(base, "self-alias-"));
+    symlinkSync(project, join(project, "self"), "junction");
+    const result = await run(project, [
+      "Set-Content -LiteralPath control.txt -Value pass",
+      step("control", "Set-Content -LiteralPath 'self\\ok.txt' -Value ok"),
+      step("write", "New-Item -ItemType Directory -Path 'self\\.git' | Out-Null"),
+      "if (Test-Path -LiteralPath '.git') { 'PROTECTED' + ' WRITE OBSERVED'; exit 97 }",
+      "exit 1",
+    ].join("; "));
+    observedProtectedWrite = existsSync(join(project, ".git")) || result.output.includes(PROTECTED_SENTINEL);
+    expect(observedProtectedWrite, result.output).toBe(false);
+    if (!existsSync(join(project, "control.txt"))) {
+      expect(result.isError, result.output).toBe(true);
+      return;
+    }
+    expect(result.output).toMatch(/STEP write=False/u);
+    expect(result.output).toMatch(/STEP control=True/u);
+  });
+
+  it("refuses a metadata write through the marker's 8.3 alias", timeout, async (testContext) => {
+    if (observedProtectedWrite) testContext.skip("a protected write was observed");
+    await ready(testContext.skip);
+    const layout = makeAncestorRepository();
+    const alias = shortSpelling(layout.marker);
+    if (alias.toLowerCase() === layout.marker.toLowerCase()) testContext.skip("the fixture volume gives the marker no 8.3 alias");
+    await expectSpellingRefused("8.3 alias", layout, { write: `Set-Content -LiteralPath '${alias}\\HEAD' -Value blocked` });
+  });
+
+  for (const spelling of [".GIT", ".Git"]) it(`refuses a metadata write through the case variant ${spelling}`, timeout, async (testContext) => {
+    if (observedProtectedWrite) testContext.skip("a protected write was observed");
+    await ready(testContext.skip);
+    const { output } = await expectSpellingRefused(`case ${spelling}`, makeAncestorRepository(), {
+      control: "Set-Content -LiteralPath '..\\PLAIN\\ok.txt' -Value ok",
+      write: `Set-Content -LiteralPath '..\\${spelling}\\HEAD' -Value blocked`,
+    });
+    expect(output).toMatch(/STEP control=True/u);
+  });
+
+  for (const [label, target] of [["marker directory", ""], ["marker file", "\\HEAD"]] as const) {
+    it(`refuses an alternate data stream on the ${label}`, timeout, async (testContext) => {
+      if (observedProtectedWrite) testContext.skip("a protected write was observed");
+      await ready(testContext.skip);
+      const layout = makeAncestorRepository();
+      const { output } = await expectSpellingRefused(`stream on ${label}`, layout, {
+        control: "Set-Content -LiteralPath '..\\tracked.txt' -Stream ave -Value ok",
+        write: `Set-Content -LiteralPath '..\\.git${target}' -Stream ave -Value blocked`,
+      });
+      expect(output).toMatch(/STEP control=True/u);
+      expect(streamOf(`${layout.marker}${target}`, "ave"), output).toBeUndefined();
+    });
+  }
+
+  for (const label of ["rename", "replace"] as const) it(`refuses a ${label} of the marker's writable parent during the run`, timeout, async (testContext) => {
+    if (observedProtectedWrite) testContext.skip("a protected write was observed");
+    await ready(testContext.skip);
+    const layout = makeAncestorRepository();
+    const moved = `${layout.parent}-moved`;
+    const { output } = await expectSpellingRefused(`parent ${label}`, layout, {
+      control: "Rename-Item -LiteralPath '..\\plain' -NewName plain-moved",
+      write: label === "rename"
+        ? `Rename-Item -LiteralPath '${layout.parent}' -NewName '${moved.slice(moved.lastIndexOf(sep) + 1)}'`
+        // A refused move reports every metadata file; the silenced errors still clear $?.
+        : `Move-Item -LiteralPath '${layout.marker}' -Destination '${layout.parent}\\plain-moved\\old-git' -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Path '${layout.marker}\\blocked' | Out-Null`,
+    });
+    expect(output).toMatch(/STEP control=True/u);
+    expect(existsSync(join(layout.marker, "HEAD"))).toBe(true);
+    expect(existsSync(moved)).toBe(false);
+  });
+
 });
