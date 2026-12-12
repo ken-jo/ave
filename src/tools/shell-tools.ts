@@ -5275,7 +5275,7 @@ export function _setPreCardParseBudgetForTest(ms: number = PRE_CARD_PARSE_BUDGET
  * Every non-literal PowerShell argument (variable, splat, subexpression, script block, array) needs one of
  * these characters. The text is scanned without regard to quoting, so a stray hit only costs a parse.
  */
-export function powerShellTextMayHoldExpression(command: string): boolean {
+function powerShellTextMayHoldExpression(command: string): boolean {
   return /[$@({,]/u.test(command);
 }
 
