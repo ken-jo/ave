@@ -614,7 +614,7 @@ describe("builtin shell — Windows MXC containers", () => {
     expect(parsed).toBeUndefined();
     expect(elapsed).toBeGreaterThanOrEqual(PRE_CARD_PARSE_BUDGET_MS - 50);
     expect(elapsed).toBeLessThan(PRE_CARD_PARSE_BUDGET_MS + 2_000);
-  }, 15_000);
+  }, PRE_CARD_PARSE_BUDGET_MS + 5_000);
 
   it("parses fresh after the parse before the card gives up, runs an ordinary command and refuses a dynamic operand", async () => {
     bootMxcShells();

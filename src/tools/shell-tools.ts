@@ -4425,22 +4425,22 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
     try {
       if (parsesInMxc && mxcCwdIdentity == null) return mxcSpawnFailure("working directory admission is unavailable");
       // The parser's summary depends only on the text, so a pre-card parse of the same text, cwd and plan stands in for a second launch.
-      const parsed = takePreCardPowerShellParse(ctx, input.command, resolvedCwd, hostShellPlan)
-        ?? (mxcCwdIdentity != null
-          ? await parsePowerShellAstInMxc(input.command, resolvedCwd, mxcCwdIdentity, ctx, input.timeoutSeconds, hostShellPlan, markMxcTiming)
-          : await parsePowerShellAst(input.command, startupPinned || hostSpawnAuthorization !== undefined));
-      if ("failure" in parsed) return parsed.failure;
-      commandAst = parsed;
-      const protectedRead = protectedReadPayloads.get(parsed);
-      protectedReadPayloads.delete(parsed);
+      const preCardParse = ctx.preCardPowerShellParse;
+      const preCardAst = takePreCardPowerShellParse(ctx, input.command, resolvedCwd, hostShellPlan);
+      const protectedRead = preCardParse === undefined ? undefined : protectedReadPayloads.get(preCardParse);
       if (protectedRead !== undefined) {
-        if (protectedRead.parse.command !== input.command || protectedRead.parse.cwd !== resolvedCwd
-          || protectedRead.parse.plan !== hostShellPlan || protectedRead.sessionId !== boundarySessionOf(ctx)
+        protectedReadPayloads.delete(protectedRead.parse);
+        if (preCardAst === undefined || protectedRead.sessionId !== boundarySessionOf(ctx)
           || protectedRead.capability !== detectMxcShellCapability()) {
           return mxcSpawnFailure("protected read scope changed");
         }
         protectedReadPayload = protectedRead;
       }
+      const parsed = preCardAst ?? (mxcCwdIdentity != null
+        ? await parsePowerShellAstInMxc(input.command, resolvedCwd, mxcCwdIdentity, ctx, input.timeoutSeconds, hostShellPlan, markMxcTiming)
+        : await parsePowerShellAst(input.command, startupPinned || hostSpawnAuthorization !== undefined));
+      if ("failure" in parsed) return parsed.failure;
+      commandAst = parsed;
     } catch (error) {
       if (error instanceof UnattendedShellIsolationError || error instanceof ConversationShellRouteChangedError) throw error;
       return { output: `PowerShell parser failed: ${(error as Error).message}`, isError: true,
@@ -5264,7 +5264,7 @@ interface PinnedContainerParse {
 }
 
 const pinnedContainerParses = new WeakMap<PreCardPowerShellParse, PinnedContainerParse>();
-const protectedReadPayloads = new WeakMap<PowerShellAstSummary, PreparedPowerShellVariableRead>();
+const protectedReadPayloads = new WeakMap<PreCardPowerShellParse, PreparedPowerShellVariableRead>();
 
 const POWERSHELL_PATH_READS = new Set(["get-content", "get-childitem", "get-item", "get-itemproperty", "test-path"]);
 
@@ -5396,7 +5396,7 @@ export async function prepareContainedPowerShellVariableRead(parse: PreCardPower
       dispose() { home?.cleanup(); home = undefined; },
     };
     pinnedContainerParses.delete(parse);
-    protectedReadPayloads.set(parse.ast, prepared);
+    protectedReadPayloads.set(parse, prepared);
     return prepared;
   } catch (error) {
     home?.cleanup();
@@ -5454,10 +5454,10 @@ export async function parsePowerShellAstBeforeCard(
 }
 
 /** A container-route parse before its card gives up after this long, and the command takes the path it takes with no parse. */
-export const PRE_CARD_PARSE_BUDGET_MS = 3_000;
+export const PRE_CARD_PARSE_BUDGET_MS = TOOL_TIMEOUT_POLICY.windowsPowerShellPreCardParseMs;
 /** The host route's parse before its card raises an unknown operand to ask-human, so it keeps the longer budget. */
 const HOST_PRE_CARD_PARSE_BUDGET_MS = 30_000;
-let preCardParseBudgetMs = PRE_CARD_PARSE_BUDGET_MS;
+let preCardParseBudgetMs: number = PRE_CARD_PARSE_BUDGET_MS;
 
 /** Launch-count tests measure a parse that runs to completion, whatever the machine load. */
 export function _setPreCardParseBudgetForTest(ms: number = PRE_CARD_PARSE_BUDGET_MS): void {

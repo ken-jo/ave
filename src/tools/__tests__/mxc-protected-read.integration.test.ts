@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
 import { prepareOwnedMxcShellLaunch } from "../../__tests__/support/contained-shell-launch.js";
 import { cardGate } from "../../__tests__/support/forced-shell-card.js";
@@ -12,6 +13,7 @@ import { quotePowerShell } from "../../__tests__/support/powershell-literal.js";
 import { mxcShellCapability, planWindowsSandbox, windowsProxyOnlyCapability } from "../../boot/steps/windows-sandbox-plan.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { openEgressInvocation } from "../../permissions/egress-invocations.js";
+import * as shellPermit from "../../permissions/host-shell-execution-permit.js";
 import { establishMxcRuntimeRoot, establishMxcSandboxHomesParent } from "../../permissions/mxc-runtime-root.js";
 import * as mxc from "../../permissions/mxc-windows.js";
 import { initializeOsSandbox, resetOsSandbox } from "../../permissions/os-sandbox.js";
@@ -24,7 +26,7 @@ import { windowsSystemRoot } from "../../shared/windows-system-path.js";
 import { createDynamicTool } from "../base.js";
 import { ToolExecutor } from "../executor.js";
 import { ToolRegistry } from "../registry.js";
-import { _setPreCardParseBudgetForTest, PowerShellTool } from "../shell-tools.js";
+import { PowerShellTool } from "../shell-tools.js";
 import { userPermissionContext } from "./tool-context-fixture.js";
 
 type ReadFixture = {
@@ -68,14 +70,14 @@ const PROTECTED_NAMES: readonly ReadFixture[] = [
 describe.runIf(process.platform === "win32")("native scoped read protection", () => {
   registerMxcShellLaunchAdmissionFixture();
 
-  it("reads an ordinary file through a contained literal variable", { timeout: 4 * TOOL_TIMEOUT_POLICY.shellDefaultMs }, async ({ skip }) => {
+  it("applies the contained read decision through the conversation batch", { timeout: 4 * TOOL_TIMEOUT_POLICY.shellDefaultMs }, async ({ skip }) => {
     configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
     const capability = await requireMxcCapability(skip);
     const directory = realpathSync(mkdtempSync(join(tmpdir(), "ave-ordinary-variable-")));
     const project = join(directory, "project");
     const policy = vi.spyOn(policyHome, "policyHomeAnchors").mockReturnValue([join(directory, "policy-home")]);
     const marker = randomUUID();
-    const { gate, cards } = cardGate("deny-once");
+    const { gate, cards } = cardGate("allow-once");
     try {
       mkdirSync(project);
       writeFileSync(join(project, "notes.txt"), marker);
@@ -88,23 +90,54 @@ describe.runIf(process.platform === "win32")("native scoped read protection", ()
       setWindowsSandboxSubstrate(substrate, mxcShellCapability());
       setActiveSandboxCapability(windowsProxyOnlyCapability(substrate));
       setShellSandboxRequestedAtBoot(true);
-      _setPreCardParseBudgetForTest(TOOL_TIMEOUT_POLICY.shellDefaultMs);
       const permissions = new PermissionManager(join(directory, "permissions.json"));
       permissions.setMode("strict");
       const registry = new ToolRegistry();
       const tool = new PowerShellTool();
       const execute = vi.spyOn(tool, "execute");
       registry.register(tool);
-      const [result] = await new ToolExecutor(registry, undefined, permissions, undefined, gate).executeAll(
-        [{ id: "ordinary-variable", name: tool.name, input: { command: "$p='notes.txt'; Get-Content $p" } }],
-        { sessionId: randomUUID(), executionCwd: project, permissionContext: userPermissionContext() },
-      );
-      expect(result?.content).toContain(marker);
-      expect(cards()).toHaveLength(0);
-      expect((await execute.mock.results[0]?.value)?.metadata?.sandboxed).toBe(true);
+      const executor = new ToolExecutor(registry, undefined, permissions, undefined, gate);
+      const run = async (command: string) => {
+        const previousCards = cards().length;
+        execute.mockClear();
+        const batch = await executor.executeConversationBatch(
+          [{ id: randomUUID(), name: tool.name, input: { command } }],
+          { sessionId: randomUUID(), executionCwd: project, interceptedMetaToolHandler: async () => null,
+            permissionContext: { trustOrigin: "llm-tool-arg", approvalSurface: "interactive" } },
+        );
+        if (batch.outcome !== "completed") throw new Error(`Unexpected batch outcome: ${batch.outcome}`);
+        return { result: batch.results[0], cards: cards().length - previousCards,
+          executed: execute.mock.calls.length, sandboxed: (await execute.mock.results[0]?.value)?.metadata?.sandboxed };
+      };
+
+      const holdDirectory = shellPermit.holdHostShellSpawnDirectory;
+      const hold = vi.spyOn(shellPermit, "holdHostShellSpawnDirectory").mockImplementationOnce(async (...args) => {
+        // Cold native startup can exceed the original three-second parser budget.
+        await delay(3_500);
+        return holdDirectory(...args);
+      });
+      const variable = await run("$p = 'notes.txt'; Get-Content $p").finally(() => hold.mockRestore());
+      const literal = await run("Get-Content notes.txt");
+      const protectedLiteral = await run("$p = '.env'; Get-Content $p");
+      const runtimePath = await run("$p = $env:AVE_TEST_PATH; Get-Content $p");
+
+      expect.soft(literal.result?.content).toContain(marker);
+      expect.soft(literal.cards).toBe(0);
+      expect.soft(literal.sandboxed).toBe(true);
+      expect.soft(variable.result?.content).toContain(marker);
+      expect.soft(variable.sandboxed).toBe(true);
+      expect.soft(variable.cards).toBe(literal.cards);
+      expect.soft(protectedLiteral).toMatchObject({ cards: 0, executed: 0, result: { is_error: true, content: expect.stringMatching(/sensitive path/i) } });
+      expect.soft(runtimePath).toMatchObject({ cards: 0, executed: 0, result: { is_error: true, content: expect.stringContaining("Use a literal") } });
+
+      permissions.setRules([{ pattern: "powershell", action: "ask" }]);
+      const literalWithRule = await run("Get-Content notes.txt");
+      const variableWithRule = await run("$p = 'notes.txt'; Get-Content $p");
+      for (const read of [literalWithRule, variableWithRule]) {
+        expect.soft(read).toMatchObject({ cards: 1, executed: 1, sandboxed: true, result: { content: expect.stringContaining(marker) } });
+      }
     } finally {
       gate.disposeAll();
-      _setPreCardParseBudgetForTest();
       __resetActiveSandboxCapabilityForTest();
       __resetSandboxRequestedAtBootForTest();
       __resetWindowsSandboxSubstrateForTest();
