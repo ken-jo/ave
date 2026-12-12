@@ -1,11 +1,15 @@
 import { mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, win32 } from "node:path";
+import { join, resolve, win32 } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { removeLinksUnder } from "../../../__tests__/support/tmp-dir-teardown.js";
-import { isLaunchableFile, resolveManualShell } from "../manual-shell.js";
+import { configureHostResources } from "../../host-resources.js";
+import { isLaunchableFile, resolveManualShell, windowsSystemDirectory } from "../manual-shell.js";
 
 const directories: string[] = [];
+const noWindowsDirectory = (): undefined => undefined;
+const fixtureSystem = (): string => "C:\\fixtures\\Windows\\System32";
+const fixturePowerShell = "C:\\fixtures\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
 function fixture(...files: string[]): (path: string) => boolean {
   const directory = mkdtempSync(join(tmpdir(), "manual-shell-"));
   directories.push(directory);
@@ -91,9 +95,9 @@ describe("native manual interpreter", () => {
     expect(() => resolveManualShell("win32", {}, isFile, "C:\\Tools\\nu.cmd")).toThrow("an absolute path to an .exe");
   });
   it("uses native Windows argv and a pinned system interpreter when none was selected", () => {
-    expect(resolveManualShell("win32", { COMSPEC: "C:\\Windows\\System32\\cmd.exe" })).toEqual({ command: "C:\\Windows\\System32\\cmd.exe", args: [] });
-    expect(resolveManualShell("win32", { SystemRoot: "D:\\Windows" })).toEqual({ command: "D:\\Windows\\System32\\cmd.exe", args: [] });
-    for (const COMSPEC of ["cmd.exe", "C:\\shell.cmd", ""]) expect(() => resolveManualShell("win32", { COMSPEC })).toThrow();
+    expect(resolveManualShell("win32", { COMSPEC: "C:\\Windows\\System32\\cmd.exe" }, undefined, "", noWindowsDirectory)).toEqual({ command: "C:\\Windows\\System32\\cmd.exe", args: [] });
+    expect(resolveManualShell("win32", { SystemRoot: "D:\\Windows" }, undefined, "", noWindowsDirectory)).toEqual({ command: "D:\\Windows\\System32\\cmd.exe", args: [] });
+    for (const COMSPEC of ["cmd.exe", "C:\\shell.cmd", ""]) expect(() => resolveManualShell("win32", { COMSPEC }, undefined, "", noWindowsDirectory)).toThrow();
   });
 
   it("prefers the first PATH file over later entries and the standard installation", () => {
@@ -168,8 +172,43 @@ describe("native manual interpreter", () => {
       expect(resolveManualShell("win32", { ProgramFiles, COMSPEC: "C:\\Windows\\System32\\cmd.exe" }, (path) => {
         checked.push(path);
         return false;
-      }).command).toBe("C:\\Windows\\System32\\cmd.exe");
+      }, "", noWindowsDirectory).command).toBe("C:\\Windows\\System32\\cmd.exe");
       expect(checked).toEqual([]);
+    }
+  });
+
+  it("starts Windows PowerShell from the OS system directory before COMSPEC when no pwsh is usable", () => {
+    const isFile = fixture("Windows/System32/WindowsPowerShell/v1.0/powershell.exe", "real/pwsh.exe");
+    const env = { PATH: "C:\\fixtures\\missing", COMSPEC: "C:\\Windows\\System32\\cmd.exe" };
+    expect(resolveManualShell("win32", env, isFile, "", fixtureSystem)).toEqual({ command: fixturePowerShell, args: [] });
+    expect(resolveManualShell("win32", { ...env, PATH: "C:\\fixtures\\real" }, isFile, "", fixtureSystem).command).toBe("C:\\fixtures\\real\\pwsh.exe");
+    expect(resolveManualShell("win32", env, fixture(), "", fixtureSystem).command).toBe(env.COMSPEC);
+    const checked: string[] = [];
+    expect(resolveManualShell("win32", env, (path) => { checked.push(path); return isFile(path); }, "", noWindowsDirectory).command).toBe(env.COMSPEC);
+    expect(checked).toEqual(["C:\\fixtures\\missing\\pwsh.exe"]);
+  });
+
+  it("never takes Windows PowerShell from a SystemRoot or windir in the environment", () => {
+    const isFile = fixture("poison/System32/WindowsPowerShell/v1.0/powershell.exe", "Windows/System32/WindowsPowerShell/v1.0/powershell.exe");
+    const poisoned = { SystemRoot: "C:\\fixtures\\poison", SYSTEMROOT: "C:\\fixtures\\poison", windir: "C:\\fixtures\\poison", WINDIR: "C:\\fixtures\\poison", COMSPEC: "C:\\Windows\\System32\\cmd.exe" };
+    const checked: string[] = [];
+    expect(resolveManualShell("win32", poisoned, (path) => { checked.push(path); return isFile(path); }, "", fixtureSystem).command).toBe(fixturePowerShell);
+    expect(resolveManualShell("win32", poisoned, (path) => { checked.push(path); return isFile(path); }, "", () => "C:\\fixtures\\empty\\System32").command).toBe(poisoned.COMSPEC);
+    expect(checked.filter((path) => path.includes("poison"))).toEqual([]);
+  });
+
+  it.runIf(process.platform === "win32")("asks Windows for its system directory whatever the environment says", () => {
+    configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
+    const real = windowsSystemDirectory();
+    expect(real).toMatch(/^[A-Za-z]:\\.*\\System32$/iu);
+    const saved = { SystemRoot: process.env.SystemRoot, windir: process.env.windir };
+    try {
+      process.env.SystemRoot = "C:\\fixtures\\poison";
+      process.env.windir = "C:\\fixtures\\poison";
+      expect(windowsSystemDirectory()).toBe(real);
+    } finally {
+      process.env.SystemRoot = saved.SystemRoot;
+      process.env.windir = saved.windir;
     }
   });
 });
