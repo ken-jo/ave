@@ -640,13 +640,29 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
     expect(parseBatch(commands)).toEqual(isolated);
   });
 
-  it("gets the same path violations with a shared locality decision as with fresh decisions", () => {
-    const corpus = [...parsedByCommand.values()];
-    expect(corpus).toHaveLength(506);
-    const shared = checkCorpusPaths(corpus);
-    for (const [index, entry] of corpus.entries()) {
-      expect(shared[index], entry.command).toEqual(withLocalityDecision(() => checkPath(entry, canonicalizePathForMatch)));
-    }
+  describe("gets the same path violations with a shared locality decision as with fresh decisions", () => {
+    const chunks = [0, 1, 2, 3, 4, 5];
+    const comparedCommands: string[] = [];
+    let corpus: ParsedCommand[];
+    let shared: ReturnType<typeof checkCorpusPaths>;
+    beforeAll(() => {
+      corpus = [...parsedByCommand.values()];
+      expect(corpus).toHaveLength(506);
+      shared = checkCorpusPaths(corpus);
+    });
+
+    it.each(chunks)("compares chunk %i", (chunk) => {
+      for (let index = chunk; index < corpus.length; index += chunks.length) {
+        const entry = corpus[index];
+        expect(shared[index], entry.command).toEqual(withLocalityDecision(() => checkPath(entry, canonicalizePathForMatch)));
+        comparedCommands.push(entry.command);
+      }
+    });
+
+    it("covers every distinct path input exactly once", () => {
+      expect(comparedCommands).toHaveLength(corpus.length);
+      expect(new Set(comparedCommands)).toEqual(new Set(corpus.map(({ command }) => command)));
+    });
   });
 
   it("sends every command with an operand the parser finds dynamic through the gate before the card", () => {
