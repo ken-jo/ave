@@ -592,7 +592,19 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
       symlinkSync(inside, link, "junction");
       const command = "Write-Output example";
       const ast = normalizePowerShellAstSummary(JSON.parse(runParser(POWER_SHELL_AST_PARSER, command)));
-      const check = () => findPowerShellAstPathViolation(ast, link, cwd, [], true, command);
+      const check = () => {
+        const fresh = findPowerShellAstPathViolation(ast, link, cwd, [], true, command);
+        const uncached = withLocalityDecision(() =>
+          _findPowerShellAstPathViolationForTest(canonicalizePathForMatch, ast, link, cwd, [], true, command));
+        expect(fresh).toEqual(uncached);
+        const shared = withLocalityDecision(() => {
+          const canonicalize = createShellPathCanonicalizer();
+          const checkAlias = () => _findPowerShellAstPathViolationForTest(canonicalize, ast, link, cwd, [], true, command);
+          return [checkAlias(), checkAlias()];
+        });
+        expect(shared).toEqual([uncached, uncached]);
+        return fresh;
+      };
       expect(check()).toBeNull();
 
       unlinkSync(link);
@@ -627,10 +639,10 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
   });
 
   it("gets the same path violations with a shared locality decision as with fresh decisions", () => {
-    const sample = [...parsedByCommand.values()].filter((_, index) => index % 2 === 0);
-    expect(sample.length).toBeGreaterThanOrEqual(200);
-    const shared = checkCorpusPaths(sample);
-    for (const [index, entry] of sample.entries()) {
+    const corpus = [...parsedByCommand.values()];
+    expect(corpus).toHaveLength(506);
+    const shared = checkCorpusPaths(corpus);
+    for (const [index, entry] of corpus.entries()) {
       expect(shared[index], entry.command).toEqual(withLocalityDecision(() => checkPath(entry, canonicalizePathForMatch)));
     }
   });
