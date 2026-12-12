@@ -399,6 +399,7 @@ class Lexer {
         return CONTROL_ESCAPES[char] ?? char;
       });
     }
+    if (reason !== undefined) this.analysis.facts.set("lexer-flagged", true);
     return { ...word(this.source.slice(start, this.index), text, true, nested), reason };
   }
 
@@ -631,9 +632,7 @@ function unprovenPowerShellReading(pipelines: readonly PsPipeline[], redirects: 
   const readToken = (token: PsToken) => {
     if (token.kind === "group") pending.push(...token.body);
     else {
-      // A lexer-flagged runtime construct (a here-string subexpression) holds code the lexer did not read.
-      unproven ||= token.reason !== undefined
-        || !token.quoted && (UNPROVEN_BARE_TEXT.test(token.raw) || INNER_DASH_VARIANT.test(token.raw));
+      unproven ||= !token.quoted && (UNPROVEN_BARE_TEXT.test(token.raw) || INNER_DASH_VARIANT.test(token.raw));
       for (const body of token.nested) pending.push(...body);
     }
   };
@@ -644,12 +643,12 @@ function unprovenPowerShellReading(pipelines: readonly PsPipeline[], redirects: 
       unproven ||= command === null;
       const [head, target] = command?.tokens ?? [];
       const name = head?.kind === "word" && !head.quoted && (head.text === "&" || head.text === ".") ? target : head;
-      if (name?.kind === "word") {
-        commandNameTokens.add(name);
-        if (SPELLING_VARIANT.test(name.raw)) {
-          const value = literalWordValue(name);
-          unproven ||= value === undefined || SPELLING_VARIANT.test(value) || /`[\r\n]/u.test(name.raw);
-        }
+      if (name?.kind === "word") commandNameTokens.add(name);
+      // The assignment target keeps the spelling proof it had as the stage head.
+      for (const word of [name, command === stage ? undefined : stage.tokens[0]]) {
+        if (word?.kind !== "word" || !SPELLING_VARIANT.test(word.raw)) continue;
+        const value = literalWordValue(word);
+        unproven ||= value === undefined || SPELLING_VARIANT.test(value) || /`[\r\n]/u.test(word.raw);
       }
       for (const token of stage.tokens) readToken(token);
     }
@@ -1359,6 +1358,7 @@ function inspectParsed(parsed: ParsedPowerShellCommand, cwd: string | undefined,
       exfiltration ??= native.exfiltration ?? visiblePowerShellExfiltration(stage, false, new Set());
     }
     if (sensitive !== null || exfiltration !== null) return { outcome: "visible-floor", sensitive, exfiltration };
+    if (parsed.facts.get("lexer-flagged") === true) return shellFloorBudgetSignals();
     return { outcome: "unproven", sensitive: null, exfiltration: null, ordinaryAsk: `PowerShell syntax is not statically provable (${reason ?? "unreadable"})` };
   }
   const program = staticProgramFor(parsed);
@@ -1412,6 +1412,9 @@ function inspectParsed(parsed: ParsedPowerShellCommand, cwd: string | undefined,
     if (inspectStageBodies(stage).limited) return { ...shellFloorBudgetSignals(), sensitive, exfiltration };
   }
   exfiltration ??= program.nestedUpload;
+  // A lexer-flagged token holds code the permission reading did not see: only a visible floor outranks the limit.
+  if (parsed.facts.get("lexer-flagged") === true) return { ...shellFloorBudgetSignals(), sensitive, exfiltration,
+    ...(sensitive !== null || exfiltration !== null ? { outcome: "visible-floor" as const } : {}) };
   return recordLiteralShellFlow(finalizeSignals(sensitive, exfiltration, program.dynamic && !program.permissionPatternData || program.encodedReason !== null || work.unresolvedPath,
     !work.unresolvedPath && program.literalEvaluation !== null && program.encodedReason === null), { readsPath, network });
 }
