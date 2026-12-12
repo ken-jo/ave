@@ -28,6 +28,8 @@ export interface ShellFloorSignals {
   ordinaryAsk?: string;
   analysisLimited?: true;
   exactLiteralEvaluation?: true;
+  /** Limited only by the protected-write backstop: the path reading still runs, so a protected write it resolves keeps its own floor. */
+  protectedWriteBackstop?: true;
 }
 
 export function shellFloorInputExceeded(input: string | { readonly command: string }): boolean {

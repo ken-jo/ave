@@ -1459,11 +1459,12 @@ function inspectParsed(parsed: ParsedPowerShellCommand, cwd: string | undefined,
   let pipelineId = -1;
   let pipelineReadsPath = false;
   let readsPath = false, network = false;
-  const childFlows = new Map<PsCommand, { readsPath: boolean; network: boolean; limited: boolean }>();
+  const childFlows = new Map<PsCommand, { readsPath: boolean; network: boolean; limited: boolean; backstop: boolean }>();
+  let childBackstop = false;
   const inspectStageBodies = (stage: StaticStage) => {
     const cached = childFlows.get(stage.command);
     if (cached) return cached;
-    const childFlow = { readsPath: false, network: false, limited: false };
+    const childFlow = { readsPath: false, network: false, limited: false, backstop: false };
     for (const body of literalStageBodies(stage)) {
       const childBudget = { tokens: budget.tokens, depth: budget.depth + 1 };
       const childContext = work.createChild(body.dialect === "powershell" ? "powershell" : "bash");
@@ -1474,10 +1475,12 @@ function inspectParsed(parsed: ParsedPowerShellCommand, cwd: string | undefined,
       const flow = literalShellFlow(child);
       childFlow.readsPath ||= flow?.readsPath === true;
       childFlow.network ||= flow?.network === true;
-      childFlow.limited ||= child.analysisLimited === true;
+      childFlow.limited ||= child.analysisLimited === true && child.protectedWriteBackstop !== true;
+      childFlow.backstop ||= child.protectedWriteBackstop === true;
     }
     readsPath ||= childFlow.readsPath;
     network ||= childFlow.network;
+    childBackstop ||= childFlow.backstop;
     childFlows.set(stage.command, childFlow);
     return childFlow;
   };
@@ -1505,7 +1508,9 @@ function inspectParsed(parsed: ParsedPowerShellCommand, cwd: string | undefined,
     if (inspectStageBodies(stage).limited) return { ...shellFloorBudgetSignals(), sensitive, exfiltration };
   }
   exfiltration ??= program.nestedUpload;
-  if (sensitive === null && exfiltration === null && protectedWriteBackstop(parsed, pipelines)) return shellFloorBudgetSignals();
+  if (sensitive === null && exfiltration === null && (childBackstop || protectedWriteBackstop(parsed, pipelines))) {
+    return { ...shellFloorBudgetSignals(), protectedWriteBackstop: true };
+  }
   // A lexer-flagged token holds code the permission reading did not see: only a visible floor outranks the limit.
   if (parsed.facts.get("lexer-flagged") === true) return { ...shellFloorBudgetSignals(), sensitive, exfiltration,
     ...(sensitive !== null || exfiltration !== null ? { outcome: "visible-floor" as const } : {}) };

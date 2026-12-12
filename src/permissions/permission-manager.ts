@@ -2239,6 +2239,8 @@ export class PermissionManager {
       : !analysisLimited && parsedPowerShell ? inspectPowerShellCommand(parsedPowerShell, analysisCwd, undefined, context.hostShellExecutionPlan,
         brokerGuestRoute ? new ShellFloorContext("powershell", { inspectHostFiles: false }) : undefined) : undefined;
     const shellInspectionExhausted = analysisLimited || shellSignals?.analysisLimited === true;
+    // The protected-write backstop limits a command whose path reading still holds: a protected write it resolves keeps its floor.
+    const pathsReadable = !analysisLimited && shellSignals?.protectedWriteBackstop === true;
     analysisLimited ||= shellInspectionExhausted;
     if (shellSignals?.exfiltration) exfiltration ??= { reason: shellSignals.exfiltration };
     const shellShape = parsed && !analysisLimited && !ruleProofLimited ? analyzeShellForRules(parsed, ruleSubject?.cwd) : undefined;
@@ -2246,7 +2248,7 @@ export class PermissionManager {
     const shellPaths = !shellInspectionExhausted && command !== undefined && analysisCwd !== undefined && ruleSubject?.dialect === "bash"
       ? inspectShellPermissionPaths(command, analysisCwd, { dialect: ruleSubject.dialect, environment: shellExecution.environmentSnapshot ?? {},
           ...(brokerGuestRoute ? { guestPosixPaths: true as const, guestCwd: analysisCwd } : {}) }, parsed, cwdBatch?.observeDirectory) : undefined;
-    const powerShellPaths = !shellInspectionExhausted && command !== undefined && ruleSubject?.dialect === "powershell" && analysisCwd !== undefined
+    const powerShellPaths = (!shellInspectionExhausted || pathsReadable) && command !== undefined && ruleSubject?.dialect === "powershell" && analysisCwd !== undefined
       ? inspectPowerShellPermissionPaths(parsedPowerShell ?? command, analysisCwd, shellExecution.environmentSnapshot ?? {}, undefined,
         { inspectHostFiles: !brokerGuestRoute }) : undefined;
     const shellAnalysisLimited = context.shellAnalysisLimited === true || floor?.code === "shell-analysis-limit" || shellInspectionExhausted ||

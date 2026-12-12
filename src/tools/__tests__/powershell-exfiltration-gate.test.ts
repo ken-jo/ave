@@ -375,6 +375,9 @@ describe("shell signals follow modes while mutation floors remain forced", () =>
     "&[scriptblock]::Create('Set-Content .git/config x')",
     ". [scriptblock]::Create('Set-Content .git/config x')",
     "Invoke-Command -ScriptBlock { Set-Content .git/config x }",
+    "& { Set-Content .git/config x }",
+    "if (1) { Set-Content .git/config x }",
+    "$x = 1; Set-Content .git/config x",
   ])("uses the same executed literal bodies for protected writes: %s", async command => {
     for (const mode of ["strict", "auto", "allow"] as const) {
       const result = await run("powershell", command, undefined, false, undefined, mode);
