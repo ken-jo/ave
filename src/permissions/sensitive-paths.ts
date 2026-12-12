@@ -317,7 +317,7 @@ export const SENSITIVE_PATH_ENTRIES: readonly SensitiveEntry[] = Object.freeze([
   { anchor: "ave-home", segments: ["agents"], kind: "dir", why: "user agent profiles (home content trust input)" },
   { anchor: "ave-home", segments: ["commands"], kind: "dir", why: "user commands (home content trust input)" },
   { anchor: "ave-home", segments: ["AGENTS.md"], kind: "file", why: "global agent instructions (home content trust input)" },
-  { anchor: "ave-home", segments: ["agents.custom.md"], kind: "file", why: "custom agent instructions (home content trust input)" },
+  { anchor: "ave-home", segments: ["agents.custom.md"], kind: "file", why: "protected instruction filename" },
   { anchor: "ave-home", segments: ["user-preferences.md"], kind: "file", why: "user preferences document (home content trust input)" },
   { anchor: "ave-home", segments: ["memories", "MEMORY.md"], kind: "file", why: "memory index (home content trust input)" },
   // Not `plugins/.cache` itself: each extension's payload generations live there and its own confined processes read them. A

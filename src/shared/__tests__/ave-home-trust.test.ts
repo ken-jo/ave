@@ -122,6 +122,16 @@ function manifest(dir: string): { state: string; entries: Record<string, { curre
 }
 
 describe("home content trust manifest", () => {
+  it("keeps boot confinement tied to covered home documents", () => {
+    const dir = home();
+    put(dir, "agents.custom.md", "# instructions");
+    expect(boot(dir)).toEqual({ pending: false, state: "fresh" });
+    expect(getAveHomeTrustReview()?.rows ?? []).toEqual([]);
+
+    put(dir, "AGENTS.md", "# instructions");
+    expect(boot(dir).pending).toBe(true);
+    expect(getAveHomeTrustReview()?.rows.map(({ key }) => key)).toEqual(["AGENTS.md"]);
+  });
   it("starts a new home fresh and trusts what Ave writes", () => {
     const dir = home();
     expect(boot(dir)).toEqual({ pending: false, state: "fresh" });
@@ -714,7 +724,7 @@ describe("Windows owner and ACL overlay", () => {
 
   it("offers a permission repair, never removal or approval, for a read-only foreign entry, and keeps it withdrawn after", async () => {
     const dir = home();
-    put(dir, "agents.custom.md", "# custom");
+    put(dir, "AGENTS.md", "# instructions");
     boot(dir);
     const memory = put(dir, "memories/MEMORY.md", "user notes");
     dacls.override = (paths) => paths.map((path) => path === memory
@@ -731,7 +741,7 @@ describe("Windows owner and ACL overlay", () => {
       expect(review.rows.find((entry) => entry.key === "memories/MEMORY.md")).toMatchObject({ reason: "foreign-read", approvable: false });
       expect(() => approveAveHomeTrustItems(review.snapshotId, ["memories/MEMORY.md"]))
         .toThrowError(expect.objectContaining({ code: "not-approvable", message: expect.stringContaining("repair its permissions") }));
-      await expect(repairAveHomeTrustItemAccess(review.snapshotId, "agents.custom.md")).rejects.toThrowError(expect.objectContaining({ code: "not-repairable" }));
+      await expect(repairAveHomeTrustItemAccess(review.snapshotId, "AGENTS.md")).rejects.toThrowError(expect.objectContaining({ code: "not-repairable" }));
       await repairAveHomeTrustItemAccess(review.snapshotId, "memories/MEMORY.md");
       expect(repair).toHaveBeenCalledWith(dir, ["memories", "MEMORY.md"]);
       expect(readFileSync(memory, "utf8")).toBe("user notes");
@@ -747,7 +757,7 @@ describe("Windows owner and ACL overlay", () => {
 
   it("reports a repair that left another account's access in place", async () => {
     const dir = home();
-    put(dir, "agents.custom.md", "# custom");
+    put(dir, "AGENTS.md", "# instructions");
     boot(dir);
     const memory = put(dir, "memories/MEMORY.md", "user notes");
     dacls.override = (paths) => paths.map((path) => path === memory
@@ -785,7 +795,7 @@ describe("Windows owner and ACL overlay", () => {
 
   it("reads the evidence again at review time, so an item planted after boot is judged on its own", () => {
     const dir = home();
-    put(dir, "agents.custom.md", "# custom");
+    put(dir, "AGENTS.md", "# instructions");
     boot(dir);
     put(dir, "user-preferences.md", "planted after boot");
     const platform = process.platform;
@@ -805,7 +815,7 @@ describe("Windows owner and ACL overlay", () => {
 
   it("withholds approve all when the evidence read at review time fails, even with no item withdrawn", () => {
     const dir = home();
-    put(dir, "agents.custom.md", "# custom");
+    put(dir, "AGENTS.md", "# instructions");
     boot(dir);
     expect(getAveHomeTrustReview()!.approveAllOffered).toBe(true);
     const platform = process.platform;

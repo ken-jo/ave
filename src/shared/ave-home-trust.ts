@@ -109,7 +109,6 @@ const COVERED_FILES: readonly string[] = Object.freeze([
   "work-board/workflow-runs.json",
   "marketplaces/sources.json",
   "AGENTS.md",
-  "agents.custom.md",
   "user-preferences.md",
   "memories/MEMORY.md",
   // Marketplace install records: their digests vouch for installed packages, like a plugin install receipt.
