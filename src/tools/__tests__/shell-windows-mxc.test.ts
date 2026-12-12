@@ -674,7 +674,7 @@ describe("builtin shell — Windows MXC containers", () => {
     abort.abort(new Error("test done"));
     await parsing.catch(() => undefined).finally(() => rmSync(cwd, { recursive: true, force: true }));
     expect(outcome).toBe("waiting");
-  }, 15_000);
+  }, PRE_CARD_PARSE_BUDGET_MS + 10_000);
 
   it("runs a PowerShell command through wxc-exec with this invocation's token and closes its listener after", async () => {
     bootMxcShells();
