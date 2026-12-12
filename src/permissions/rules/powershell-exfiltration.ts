@@ -1425,9 +1425,9 @@ function protectedLiteralPattern(): RegExp {
   let home = "";
   try { home = posix.basename(aveHome().replaceAll("\\", "/")); } catch { /* no configured home: the fixed names still apply */ }
   if (protectedLiteral?.home !== home) {
-    const escape = (names: readonly string[]) => names.filter((name) => name.length > 0).map((name) => name.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")).join("|");
-    const whole = escape([...PROTECTED_NAMES, home].filter((name) => !DOTTED_NAMES.has(name)));
-    const dotted = escape([...DOTTED_NAMES]);
+    const alternation = (names: readonly string[]) => names.filter((name) => name.length > 0).map((name) => name.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")).join("|");
+    const whole = alternation([...PROTECTED_NAMES, home].filter((name) => !DOTTED_NAMES.has(name)));
+    const dotted = alternation([...DOTTED_NAMES]);
     protectedLiteral = { home, pattern: new RegExp(`(?<![\\w.-])(?:(?:${whole})(?![\\w.-])${dotted ? `|(?:${dotted})(?![\\w-])` : ""})`, "iu") };
   }
   return protectedLiteral.pattern;
