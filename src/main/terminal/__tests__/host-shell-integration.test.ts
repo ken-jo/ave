@@ -11,7 +11,7 @@ import { configureHostResources } from "../../host-resources.js";
 import { isOwnerOnlyDacl } from "../../../shared/windows-path-facts.js";
 import { win32SystemBinary } from "../../../shared/windows-system-path.js";
 import { TerminalBlockTracker } from "../terminal-blocks.js";
-import { generatePwshHostHooks, powerShellQuote, pwshNoncePrologue, TERMINAL_EDIT_LINE_QUERY } from "../shell-integration.js";
+import { generatePwshHostHooks, powerShellQuote, PWSH_PROFILE_STARTUP, pwshNoncePrologue, TERMINAL_EDIT_LINE_QUERY } from "../shell-integration.js";
 import { TERMINAL_TEST_MODERN_BASH, TERMINAL_TEST_PWSH, TERMINAL_TEST_UTF8_LOCALE, TERMINAL_TEST_ZSH, waitForTerminal } from "../../../__tests__/support/terminal-markers.js";
 
 const { argsToCommandLine } = createRequire(import.meta.url)("node-pty/lib/windowsPtyAgent.js") as {
@@ -93,7 +93,7 @@ afterEach(async () => {
   for (const path of directories.splice(0)) rmSync(path, { recursive: true, force: true });
 });
 
-// zsh and bash startup, run against the real interpreters: POSIX only (Windows host terminals start COMSPEC or pwsh).
+// zsh and bash startup, run against the real interpreters: POSIX only (Windows host terminals start COMSPEC or PowerShell).
 describe.runIf(process.platform !== "win32")("host shell startup", () => {
   it("sources real login files in order with the original startup directory and leaves HOME untouched", () => {
     expect(TERMINAL_TEST_ZSH).toBeDefined();
@@ -171,7 +171,7 @@ describe.runIf(process.platform !== "win32")("host shell startup", () => {
 
 describe("host shell integration choice", () => {
   it("preserves unsupported native interpreters and reports why integration is unavailable", () => {
-    for (const command of ["/bin/fish", "/bin/nu", "/bin/cmd.exe", "/bin/powershell.exe"]) {
+    for (const command of ["/bin/fish", "/bin/nu", "/bin/cmd.exe"]) {
       const integration = prepare(command, directory(), ["-i"]);
       expect(integration.command).toBe(command);
       expect(integration.args).toEqual(["-i"]);
@@ -322,6 +322,16 @@ describe("pwsh host startup (inline command)", () => {
     expect(pwshNoncePath({ args: parseWindowsArguments(commandLine).slice(1) })).toBe(noncePath);
   });
 
+  it("starts Windows PowerShell and any letter case of either name the same way", () => {
+    for (const command of ["/bin/powershell.exe", "/bin/PowerShell.EXE", "/bin/PWSH.EXE"]) {
+      const integration = prepare(command, directory(), []);
+      expect(integration.integrationUnavailableReason).toBeUndefined();
+      expect(integration.marksPromptEnd).toBe(true);
+      expect(integration.args.slice(0, -1)).toEqual(["-NoProfile", "-NoExit", "-Command"]);
+      expect(integration.args.at(-1)!.startsWith(pwshNoncePrologue(pwshNoncePath(integration)) + "\n")).toBe(true);
+    }
+  });
+
   it("keeps a pwsh launch with other arguments native", () => {
     const integration = prepare("/usr/local/bin/pwsh", directory(), ["-NoLogo", "-i"]);
     expect(integration.args).toEqual(["-NoLogo", "-i"]);
@@ -357,27 +367,43 @@ it.runIf(process.env.AVE_TEST_PWSH !== undefined && process.env.AVE_TEST_PWSH.le
   expect(TERMINAL_TEST_PWSH, `AVE_TEST_PWSH=${process.env.AVE_TEST_PWSH} is not a readable file`).toBe(process.env.AVE_TEST_PWSH);
 });
 
+async function startPowerShell(command: string, home: string, args: string[], extra: Record<string, string> = {}, profiles = true) {
+  const integration = prepare(command, home, args, extra);
+  const tracker = new TerminalBlockTracker({ nonce: integration.nonce, marksPromptEnd: integration.marksPromptEnd });
+  const launchArgs = profiles ? integration.args : [...integration.args.slice(0, -1), integration.args.at(-1)!.replace(PWSH_PROFILE_STARTUP, "")];
+  const pty = nodePty.spawn(integration.command, launchArgs, {
+    cwd: home, cols: 120, rows: 30, env: { ...integration.env, TERM: "xterm-256color" },
+  });
+  let raw = "";
+  pty.onData((data) => {
+    raw += data;
+    tracker.recordOutput(data);
+    // Answer as a terminal emulator does (xterm.js in the app). .NET asks for the cursor position as PSReadLine starts and reads its
+    // input until the reply comes, so with nobody answering, the keys typed at the first prompt are consumed by that wait.
+    for (const _query of data.matchAll(/\u001b\[6n/gu)) pty.write("\u001b[1;1R");
+  });
+  const exited = new Promise<void>((resolve) => pty.onExit(() => resolve()));
+  editors.push({ pty, exited });
+  await waitForTerminal(() => tracker.promptEndCount() > 0, 30_000);
+  return { integration, tracker, pty, raw: () => raw };
+}
+
+describe.runIf(process.platform === "win32")("Windows PowerShell host startup (native)", () => {
+  it("attests prompts with the terminal's nonce, deletes the nonce file, and refuses agent typing", async () => {
+    // The host's own profiles stay out of the run; their order is covered by the inline startup rows.
+    const { integration, tracker } = await startPowerShell(win32SystemBinary("WindowsPowerShell/v1.0/powershell.exe"), directory(), [], {}, false);
+    expect(integration.args.at(-1)).toContain(PWSH_PROFILE_STARTUP);
+    expect(integration.args.slice(0, -1)).toEqual(["-NoProfile", "-NoExit", "-Command"]);
+    expect(tracker.isIntegrated()).toBe(true);
+    expect(tracker.currentCwd()).not.toBeNull();
+    expect(tracker.promptState()).toBe("no-bracketed-paste");
+    expect(existsSync(pwshNoncePath(integration))).toBe(false);
+  }, 60_000);
+});
+
 /** Native pwsh (PowerShell 7). Runs wherever pwsh is installed (the Linux CI image has /usr/bin/pwsh) or `AVE_TEST_PWSH` names it. */
 describe.runIf(TERMINAL_TEST_PWSH !== undefined)("pwsh host startup (native)", () => {
-  async function start(home: string, args: string[], extra: Record<string, string> = {}) {
-    const integration = prepare(TERMINAL_TEST_PWSH!, home, args, extra);
-    const tracker = new TerminalBlockTracker({ nonce: integration.nonce, marksPromptEnd: integration.marksPromptEnd });
-    const pty = nodePty.spawn(integration.command, integration.args, {
-      cwd: home, cols: 120, rows: 30, env: { ...integration.env, TERM: "xterm-256color" },
-    });
-    let raw = "";
-    pty.onData((data) => {
-      raw += data;
-      tracker.recordOutput(data);
-      // Answer as a terminal emulator does (xterm.js in the app). .NET asks for the cursor position as PSReadLine starts and reads its
-      // input until the reply comes, so with nobody answering, the keys typed at the first prompt are consumed by that wait.
-      for (const _query of data.matchAll(/\u001b\[6n/gu)) pty.write("\u001b[1;1R");
-    });
-    const exited = new Promise<void>((resolve) => pty.onExit(() => resolve()));
-    editors.push({ pty, exited });
-    await waitForTerminal(() => tracker.promptEndCount() > 0, 30_000);
-    return { integration, tracker, pty, raw: () => raw };
-  }
+  const start = (home: string, args: string[], extra: Record<string, string> = {}) => startPowerShell(TERMINAL_TEST_PWSH!, home, args, extra);
 
   it("attests prompts and directories with the terminal's nonce, deletes the nonce file, and refuses agent typing", async () => {
     const home = directory();
