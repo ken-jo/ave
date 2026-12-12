@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { collectPermissionEvents } from "../../__tests__/support/permission-events.js";
 import { bindRemoteControllerToSession } from "../../shared/chat-origin.js";
 import "../../__tests__/support/trusted-powershell.js";
@@ -153,6 +154,22 @@ describe("ApprovalGate", () => {
     const card = sentApprovalCards<ApprovalRequest>(wc).at(-1);
     expect(card?.reasonCode).toBe("other-principal");
   });
+
+  // Every code the decision pipeline can put on an ordinary card reaches the renderer, which words it; a user-owned surface's codes go to that card.
+  const pipelineSource = readFileSync("src/permissions/decision-pipeline.ts", "utf8");
+  const pipelineCardCodes = [...new Set([
+    ...[...(/PERMISSION_FLOOR_CODES = \[([^\]]*)\]/u.exec(pipelineSource)?.[1] ?? "").matchAll(/"([a-z-]+)"/gu)].map((match) => match[1] ?? ""),
+    ...[...pipelineSource.matchAll(/(?:askHuman|applyMode)\(request, "([a-z-]+)"/gu)].map((match) => match[1] ?? ""),
+    ...[...pipelineSource.matchAll(/outcome: "ask", reasonCode: "([a-z-]+)"/gu)].map((match) => match[1] ?? ""),
+  ])].filter((code) => !code.startsWith("user-owned-surface-"));
+  it.each(pipelineCardCodes.filter((code) => !["protected-path", "project-escape", "secret-read", "file-write"].includes(code)))(
+    "sends the %s reason code to the renderer on a shell card", (reasonCode) => {
+      expect(approvalReasonFields({ reasonCode }, { fileTarget: false })).toEqual({ reasonCode });
+      const wc = makeMockWebContents();
+      const gate = new ApprovalGate(wc as never, undefined, 1_000);
+      void gate.requestAndWait(makeRequest({ id: `coded-${reasonCode}`, toolName: "bash", reasonCode, reason: "Host reason sentence in English." })).catch(() => undefined);
+      expect(sentApprovalCards<ApprovalRequest>(wc).at(-1)?.reasonCode).toBe(reasonCode);
+    });
 
   it.each(["ko", "en"] as const)("notifies an outside write with write wording in %s", async (locale) => {
     await loadLocaleMessages(locale);
