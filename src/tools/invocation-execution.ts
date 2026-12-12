@@ -1167,7 +1167,8 @@ export async function executeAuthorizedToolInvocation(
       ...(approvalRequestTarget(targetFilePath, linkedTargets, permissionResult.reasonCode) ? { target: approvalRequestTarget(targetFilePath, linkedTargets, permissionResult.reasonCode) } : {}),
           ...approvalTargetAbsence(toolUse.name, source, approvalRequestTarget(targetFilePath, linkedTargets, permissionResult.reasonCode), executionCwd),
       ...approvalReasonFields(permissionResult, { fileTarget: targetFilePath !== undefined && invocationCategory !== "shell",
-        externalContentNote: hostTerminalFacts.hostTerminal?.afterExternalContent === true }),
+        externalContentNote: hostTerminalFacts.hostTerminal?.afterExternalContent === true,
+            surfaceReviewFallback: userOwnedSurfaceCardFacts(permissionResult).userOwnedSurfaceReviewFallback === true }),
       sensitivePathPattern, evaluationContext,
       ...(commandRoute === undefined ? {} : { commandRoute }),
       ...(approvalCacheKey ? { approvalCacheKey } : {}),
@@ -1209,13 +1210,15 @@ export async function executeAuthorizedToolInvocation(
     }
     // The host-terminal facts are read now, as the card is asked: external content may have reached the turn since it was prepared.
     const lateHostTerminalFacts = hostTerminalApprovalFacts(tool, approvalMemory, finalInput.command);
+    const lateSurfaceFacts = userOwnedSurfaceCardFacts(permissionResult);
     // The surface facts, the code of the decision that asked included, are the recheck's own: a card that is no longer a surface card carries none.
     const liveRequest: ApprovalRequestInput = { ...request, invocationToolUseId: toolUse.id,
       ...(hostShellExecutionPlan === undefined ? {} : { hostShellExecutionPlan }),
       userOwnedSurface: undefined, userOwnedSurfaceReviewFallback: undefined, reasonCode: undefined,
       ...browserApprovalCardFacts(tool, approvalMemory),
       reason: approvalReasonPrefix ? `${approvalReasonPrefix} ${permissionResult.reason}` : permissionResult.reason,
-      ...approvalReasonFields(permissionResult, { fileTarget: false, externalContentNote: lateHostTerminalFacts.hostTerminal?.afterExternalContent === true }),
+      ...approvalReasonFields(permissionResult, { fileTarget: false, externalContentNote: lateHostTerminalFacts.hostTerminal?.afterExternalContent === true,
+        surfaceReviewFallback: lateSurfaceFacts.userOwnedSurfaceReviewFallback === true }),
       ...(permissionResult.forceModal ? {
         forceExplicit: true as const, allowedChoices: ["allow-once", "deny-once"] as const, durableApprovalRecordAllowed: false,
         ...(lateApprovalPolicyEpoch !== undefined && offersFloorSessionAllow(permissionResult)
@@ -1227,7 +1230,7 @@ export async function executeAuthorizedToolInvocation(
           : {}),
       } : {}),
       ...lateHostTerminalFacts,
-      ...userOwnedSurfaceCardFacts(permissionResult),
+      ...lateSurfaceFacts,
     };
     const policyChanged = "Permission policy changed before execution.";
     const manager = services.permissionManager;

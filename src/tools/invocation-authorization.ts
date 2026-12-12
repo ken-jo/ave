@@ -1123,7 +1123,8 @@ export async function authorizeToolInvocation(
           ...(approvalRequestTarget(targetFilePath, linkedTargets, permissionResult.reasonCode) ? { target: approvalRequestTarget(targetFilePath, linkedTargets, permissionResult.reasonCode) } : {}),
           ...approvalTargetAbsence(toolUse.name, source, approvalRequestTarget(targetFilePath, linkedTargets, permissionResult.reasonCode), executionCwd),
           ...approvalReasonFields(permissionResult, { fileTarget: targetFilePath !== undefined && invocationCategory !== "shell",
-            externalContentNote: hostTerminalFacts.hostTerminal?.afterExternalContent === true }),
+            externalContentNote: hostTerminalFacts.hostTerminal?.afterExternalContent === true,
+            surfaceReviewFallback: userOwnedSurfaceCardFacts(permissionResult).userOwnedSurfaceReviewFallback === true }),
           sensitivePathPattern,
           trustOrigin: invocationPermissionContext.trustOrigin,
           // Propagate approvalCacheKey so renderer record key

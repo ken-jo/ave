@@ -147,13 +147,15 @@ export function approvalReasonFields(
     readonly fileTarget: boolean; readonly folderCard?: true;
     /** The card states its own external-content provenance (a host-terminal card after external content), so the other-principal code would repeat it. */
     readonly externalContentNote?: boolean;
+    /** A user-owned surface review fallback: the ordinary card draws it with the host's reason, as the gate forwards no code for it. */
+    readonly surfaceReviewFallback?: boolean;
   },
 ): Pick<ApprovalRequest, "reasonCode" | "reasonDetail" | "shellAnalysisLimited"> {
   const analysis = result.pipelineRequest?.shellAnalysisLimited ? { shellAnalysisLimited: true as const } : {};
   if (result.reasonCode === "shell-analysis-limit") return { ...analysis, reasonCode: result.reasonCode };
   // The other-principal floor's host reason is an English audit literal; the code lets the card word it on any card kind.
   const otherPrincipal = result.reasonCode === "other-principal" && card.externalContentNote !== true ? "other-principal" as const : undefined;
-  const worded = card.folderCard === undefined ? WORDED_ASK_REASON_CODES.find((code) => code === result.reasonCode) : undefined;
+  const worded = card.folderCard === undefined && card.surfaceReviewFallback !== true ? WORDED_ASK_REASON_CODES.find((code) => code === result.reasonCode) : undefined;
   if (!card.fileTarget) {
     const code = worded ?? otherPrincipal;
     return code === undefined ? analysis : { ...analysis, reasonCode: code };
