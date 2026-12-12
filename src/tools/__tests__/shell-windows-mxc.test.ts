@@ -13,7 +13,7 @@ import { PermissionManager } from "../../permissions/permission-manager.js";
 import { ToolExecutor } from "../executor.js";
 import { ToolRegistry } from "../registry.js";
 import * as powerShellAst from "../powershell-ast.js";
-import { EventEmitter } from "node:events";
+import { EventEmitter, getEventListeners } from "node:events";
 import * as backendEvidence from "../../permissions/windows-confinement-evidence.js";
 import { PassThrough } from "node:stream";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -32,6 +32,7 @@ import { createMxcHolderRequest } from "../../__tests__/support/mxc-supervisor.j
 const childProcessMock = vi.hoisted(() => ({
   spawn: vi.fn(),
   execFileSync: vi.fn(),
+  holdDirectory: vi.fn<(path: string) => ReturnType<typeof directoryHoldHelper>["child"]>(),
 }));
 const installationMock = vi.hoisted(() => ({ resolve: vi.fn() }));
 const sandboxHomeMock = vi.hoisted(() => ({ onCreate: vi.fn<() => void>(), onCleanup: vi.fn<(home: string) => void>() }));
@@ -52,8 +53,14 @@ const mxcLaunchMock = vi.hoisted(() => ({
 
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
-  return { ...actual, spawn: (...args: Parameters<typeof actual.spawn>) => String(args[0]).endsWith("ave-path-kind.exe")
-    ? Reflect.apply(actual.spawn, undefined, args) : Reflect.apply(childProcessMock.spawn, undefined, args),
+  return { ...actual, spawn: (...args: Parameters<typeof actual.spawn>) => {
+    if (!String(args[0]).endsWith("ave-path-kind.exe")) return Reflect.apply(childProcessMock.spawn, undefined, args);
+    const [mode, path] = args[1] ?? [];
+    if (mode === "--hold" && path !== undefined && childProcessMock.holdDirectory.getMockImplementation() !== undefined) {
+      return childProcessMock.holdDirectory(path);
+    }
+    return Reflect.apply(actual.spawn, undefined, args);
+  },
     execFileSync: (...args: Parameters<typeof actual.execFileSync>) => String(args[0]).endsWith("ave-path-kind.exe")
       ? Reflect.apply(actual.execFileSync, undefined, args) : Reflect.apply(childProcessMock.execFileSync, undefined, args),
   };
@@ -107,9 +114,9 @@ import { egressInvocationOwner, onEgressInvocationReleased, releaseEgressInvocat
 import * as mxcWindows from "../../permissions/mxc-windows.js";
 import * as policyHome from "../../shared/policy-home.js";
 import * as mxcPolicyPipe from "../../permissions/mxc-policy-pipe.js";
-import { buildHostShellExecutionPermitBinding, holdHostShellSpawnDirectory, mintHostShellExecutionPermit, recordHostShellPolicyAuthorization } from "../../permissions/host-shell-execution-permit.js";
+import { buildHostShellExecutionPermitBinding, holdHostShellSpawnDirectory, HostShellDirectoryHoldError, mintHostShellExecutionPermit, recordHostShellPolicyAuthorization } from "../../permissions/host-shell-execution-permit.js";
 import { captureShellWorkingDirectoryIdentity } from "../../permissions/shell-working-directory-identity.js";
-import type { WindowsHoldVerdict } from "../../shared/windows-path-facts.js";
+import { pinWindowsPaths, type WindowsHoldVerdict } from "../../shared/windows-path-facts.js";
 import { isWatchedWorkspaceConsumable, listWatchedQuarantine, pruneWatchedRows, WATCHED_ROW_VIOLATION } from "../../permissions/windows-watched-rows.js";
 import * as osSandbox from "../../permissions/os-sandbox.js";
 import * as sandboxWritePolicy from "../../permissions/sandbox-write-policy.js";
@@ -184,6 +191,29 @@ function hangingChild(): EventEmitter & Record<string, unknown> {
   });
   Object.assign(child, { stdout, stderr, stdin: new PassThrough(), exitCode: null, signalCode: null, pid: 4243, killed: false, kill });
   return child;
+}
+
+function directoryHoldHelper() {
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  const channel = new PassThrough();
+  const child = Object.assign(new EventEmitter(), {
+    pid: 4244, stdin, stdout, stdio: [stdin, stdout, null, channel], kill: vi.fn(() => true),
+  });
+  let closed = false;
+  return {
+    child,
+    channel,
+    close() {
+      if (closed) return;
+      closed = true;
+      stdin.destroy();
+      stdout.destroy();
+      channel.destroy();
+      child.emit("exit", 1, null);
+      child.emit("close", 1, null);
+    },
+  };
 }
 
 function childWithSpawnError(error: Error): EventEmitter {
@@ -454,6 +484,7 @@ describe("builtin shell — Windows MXC containers", () => {
     setProcessPlatform(ORIGINAL_PLATFORM);
     childProcessMock.spawn.mockReset();
     childProcessMock.execFileSync.mockReset();
+    childProcessMock.holdDirectory.mockReset();
     mxcLaunchMock.prepare.mockReset();
     mxcLaunchMock.release.mockClear();
     sandboxHomeMock.onCreate.mockReset();
@@ -699,49 +730,145 @@ describe("builtin shell — Windows MXC containers", () => {
     }
   });
 
-  it("cancels stalled non-candidate preparation and cleans up on every discard", async () => {
+  it.runIf(ORIGINAL_PLATFORM === "win32")("cancels real parser directory acquisition at the ceiling and drains every discard", async () => {
     bootMxcShells();
-    const cwd = realpathSync(mkdtempSync(join(tmpdir(), "ave-mxc-workspace-")));
     const plan = context("stalled-preparation").hostShellExecutionPlan;
     if (plan === undefined) throw new Error("Expected the container plan");
+    const cwd = realpathSync.native(mkdtempSync(join(tmpdir(), "ave-mxc-workspace-")));
+    const hold = vi.mocked(holdHostShellSpawnDirectory).mockReset();
+    const pending = new Set<ReturnType<typeof holdHostShellSpawnDirectory>>();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const hold = vi.mocked(holdHostShellSpawnDirectory);
     try {
       for (let run = 0; run < 20; run++) {
-        const entered = deferred<string>();
-        const release = deferred<void>();
-        const pending = new Set<Promise<never>>();
-        hold.mockImplementationOnce((_authorization, identity, signal) => {
-          if (identity === undefined) throw new Error("Expected the parser directory");
-          const cancel = () => release.resolve();
-          signal?.addEventListener("abort", cancel, { once: true });
-          const preparation = release.promise.then(() => {
-            throw signal?.reason ?? new Error("Test cleanup");
-          }).finally(() => {
-            pending.delete(preparation);
-            signal?.removeEventListener("abort", cancel);
-          });
-          pending.add(preparation);
-          entered.resolve(identity.realpath);
-          return preparation;
-        });
-        const parsing = parsePowerShellAstBeforeCard("Get-Content $n", cwd, plan, "stalled-preparation");
+        const helper = directoryHoldHelper();
+        childProcessMock.holdDirectory.mockReturnValue(helper.child).mockClear();
+        hold.mockClear();
+        const outcome = vi.fn();
+        const parsing = parsePowerShellAstBeforeCard("Get-Content $n", cwd, plan, "stalled-preparation").then(outcome);
         try {
-          const parseDirectory = await entered.promise;
+          await vi.advanceTimersByTimeAsync(2_999);
+          expect(childProcessMock.holdDirectory).toHaveBeenCalledOnce();
+          const parseDirectory = childProcessMock.holdDirectory.mock.lastCall?.[0];
+          const signal = hold.mock.lastCall?.[2];
+          const acquisition = hold.mock.results[0]?.value;
+          if (parseDirectory === undefined || signal === undefined || acquisition === undefined) {
+            throw new Error("Expected an in-flight directory acquisition");
+          }
           expect(existsSync(parseDirectory)).toBe(true);
+          const listeners = getEventListeners(signal, "abort");
+          const removeListener = vi.spyOn(signal, "removeEventListener");
+          pending.add(acquisition);
+          void acquisition.then(() => pending.delete(acquisition), () => pending.delete(acquisition));
+          const admitted = vi.fn();
+          const refused = vi.fn();
+          void acquisition.then(admitted, refused);
           expect(pending.size).toBe(1);
-          await vi.advanceTimersByTimeAsync(3_000);
-          await expect(parsing).resolves.toBeUndefined();
+          expect(vi.getTimerCount()).toBe(2);
+          expect(helper.child.kill).not.toHaveBeenCalled();
+          expect(outcome).not.toHaveBeenCalled();
+
+          await vi.advanceTimersByTimeAsync(1);
+          expect(outcome).toHaveBeenCalledExactlyOnceWith(undefined);
+          expect(signal.aborted).toBe(true);
+          expect(helper.child.kill).toHaveBeenCalledOnce();
+          expect(helper.child.stdin.destroyed).toBe(true);
+          expect(helper.child.stdout.destroyed).toBe(true);
+          expect(helper.channel.destroyed).toBe(true);
+          expect(listeners).toHaveLength(1);
+          expect(removeListener).toHaveBeenCalledExactlyOnceWith("abort", listeners[0]);
+          expect(getEventListeners(signal, "abort")).toHaveLength(0);
+          expect(vi.getTimerCount()).toBe(0);
+          expect(pending.size).toBe(1);
+          expect(existsSync(parseDirectory)).toBe(true);
+          expect(sandboxHomeMock.onCleanup).toHaveBeenCalledTimes(run);
+
+          // The parser ceiling settles while the acquisition is still waiting for the helper's close.
+          await vi.advanceTimersByTimeAsync(400);
+          helper.close();
+          await vi.advanceTimersByTimeAsync(0);
           expect(pending.size).toBe(0);
+          expect(admitted).not.toHaveBeenCalled();
+          expect(refused).toHaveBeenCalledExactlyOnceWith(expect.any(HostShellDirectoryHoldError));
+          expect(outcome).toHaveBeenCalledOnce();
+          expect(helper.child.kill).toHaveBeenCalledOnce();
           expect(existsSync(parseDirectory)).toBe(false);
           expect(sandboxHomeMock.onCleanup).toHaveBeenCalledTimes(run + 1);
+          const home = sandboxHomeMock.onCleanup.mock.calls[run]?.[0];
+          if (home === undefined) throw new Error("Expected the sandbox home cleanup");
+          expect(existsSync(home)).toBe(false);
+          expect(mxcLaunchMock.prepare).not.toHaveBeenCalled();
           expect(childProcessMock.spawn).not.toHaveBeenCalled();
           expect(vi.getTimerCount()).toBe(0);
         } finally {
-          release.resolve();
-          await vi.advanceTimersByTimeAsync(0);
+          helper.close();
+          await vi.advanceTimersByTimeAsync(3_000);
           await parsing;
         }
+      }
+    } finally {
+      vi.useRealTimers();
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it.runIf(ORIGINAL_PLATFORM === "win32")("skips directory acquisition helper spawn for a pre-aborted signal", async () => {
+    bootMxcShells();
+    const hold = vi.mocked(holdHostShellSpawnDirectory).mockReset();
+    const helper = directoryHoldHelper();
+    childProcessMock.holdDirectory.mockReturnValue(helper.child);
+    const cwd = realpathSync.native(mkdtempSync(join(tmpdir(), "ave-mxc-workspace-")));
+    try {
+      const identity = captureShellWorkingDirectoryIdentity(cwd);
+      if (identity === undefined) throw new Error("Expected an admitted directory identity");
+      const acquisition = hold(undefined, identity, AbortSignal.abort()).catch((error: unknown) => error);
+      try {
+        expect(childProcessMock.holdDirectory).not.toHaveBeenCalled();
+        expect(await acquisition).toBeInstanceOf(HostShellDirectoryHoldError);
+      } finally {
+        helper.close();
+        await acquisition;
+      }
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it.runIf(ORIGINAL_PLATFORM === "win32").each([false, true])("keeps a successful directory acquisition held until disposal (signal=%s)", async (useSignal) => {
+    bootMxcShells();
+    const hold = vi.mocked(holdHostShellSpawnDirectory).mockReset();
+    const helper = directoryHoldHelper();
+    childProcessMock.holdDirectory.mockReturnValue(helper.child);
+    const cwd = realpathSync.native(mkdtempSync(join(tmpdir(), "ave-mxc-workspace-")));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const identity = captureShellWorkingDirectoryIdentity(cwd);
+      if (identity === undefined) throw new Error("Expected an admitted directory identity");
+      const facts = pinWindowsPaths([identity.realpath]);
+      const controller = new AbortController();
+      const acquisition = useSignal ? hold(undefined, identity, controller.signal) : hold(undefined, identity);
+      const settlement = acquisition.catch(() => undefined);
+      try {
+        expect(childProcessMock.holdDirectory).toHaveBeenCalledExactlyOnceWith(identity.realpath);
+        expect(getEventListeners(controller.signal, "abort")).toHaveLength(useSignal ? 1 : 0);
+        await vi.advanceTimersByTimeAsync(3_001);
+        expect(vi.getTimerCount()).toBe(1);
+        expect(helper.child.kill).not.toHaveBeenCalled();
+        helper.child.stdout.write(`${JSON.stringify(facts)}\n`);
+        const admitted = await acquisition;
+        expect(vi.getTimerCount()).toBe(0);
+        expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
+        controller.abort();
+        admitted.assertHeld();
+        expect(helper.child.kill).not.toHaveBeenCalled();
+        const disposal = admitted.dispose();
+        expect(helper.child.kill).toHaveBeenCalledOnce();
+        helper.close();
+        await disposal;
+        await admitted.dispose();
+        expect(helper.child.kill).toHaveBeenCalledOnce();
+      } finally {
+        helper.close();
+        await settlement;
       }
     } finally {
       vi.useRealTimers();
