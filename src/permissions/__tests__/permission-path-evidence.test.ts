@@ -342,6 +342,13 @@ describe("permission path facts", () => {
     expect(written.some((path) => path.projectEscape)).toBe(true);
   });
 
+  it("reads an in-project comma-list mkdir as plain writes with no protected-path floor", () => {
+    const created = inspectPowerShellPermissionPaths("New-Item -ItemType Directory -Force -Path '이미지','문서','기타' | Select-Object Name", project);
+    expect(created.unknownProtectedWrite).toBeUndefined();
+    expect(created.paths.filter((path) => path.effect === "write")).toHaveLength(3);
+    expect(created.paths.some((path) => path.projectEscape || path.protectedControl !== undefined || path.deleteIntent === true)).toBe(false);
+  });
+
   it("reports secret reads and protected endpoints from parsed shell bindings", () => {
     const copied = inspectShellPermissionPaths("cp .env ordinary", project);
     expect(copied.paths.find((path) => path.secret !== null)?.effect).toBe("read");
