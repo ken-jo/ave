@@ -759,8 +759,8 @@ export type AvePreloadApi = {
   memoryUpdateIndexSections: (sections: { urgentMemory?: string; references?: string }) => Promise<unknown>;
   memoryListSessions: (opts?: ProjectQueryOptions) => Promise<Array<{ sessionId: string; title?: string; matchedMessage: string; timestamp: string }>>;
   memorySearchSessions: (q: string, opts?: ProjectQueryOptions) => Promise<Array<{ sessionId: string; title?: string; matchedMessage: string; timestamp: string }>>;
-  memoryGetAgentsMd: () => Promise<string>;
-  memoryUpdateAgentsMd: (content: string) => Promise<unknown>;
+  memoryGetAgentsMd: () => Promise<import("../../shared/agents-md-contract.js").AgentsMdGetResult>;
+  memoryUpdateAgentsMd: (baseline: string, content: string) => Promise<import("../../shared/agents-md-contract.js").AgentsMdSaveResult>;
   memoryGetUserPrefs: () => Promise<string>;
   memoryUpdateUserPrefs: (content: string) => Promise<unknown>;
   memoryRefreshUserPrefs: () => Promise<
@@ -772,31 +772,8 @@ export type AvePreloadApi = {
       }
     | { ok: false; error: string }
   >;
-  /** `~/.ave` reference docs: pending packaged updates + the merge artifact. */
+  /** `~/.ave` reference docs: pending packaged offers. */
   homeDocsStatus: () => Promise<HomeDocsStatus>;
-  homeDocsReadMarker: (markerPath: string) => Promise<
-    | { ok: true; content: string; live: string }
-    | { ok: false; error: string }
-  >;
-  homeDocsApplyPackaged: (markerPath: string) => Promise<
-    | { ok: true; movedToCustom: boolean }
-    | { ok: false; error: string }
-  >;
-  homeDocsKeepMine: (markerPath: string) => Promise<
-    { ok: true } | { ok: false; error: string }
-  >;
-  homeDocsGetCustom: () => Promise<string>;
-  homeDocsUpdateCustom: (content: string) => Promise<
-    { ok: true } | { ok: false; error: string }
-  >;
-  homeDocsMerge: (markerPath?: string) => Promise<
-    | { ok: true; content: string; mergedAt: string; sources: string[] }
-    | { ok: false; error: string }
-  >;
-  homeDocsApplyMerged: (expectedContent: string) => Promise<
-    { ok: true } | { ok: false; error: string }
-  >;
-  homeDocsDiscardMerged: () => Promise<{ ok: true }>;
   memoryRefreshLongTerm: () => Promise<LongTermMemoryConsolidationResult>;
   listAgentProfiles: () => Promise<{ agents: AssistantAgentSummary[] }>;
   listSkills: () => Promise<{ skills: AssistantSkillSummary[] }>;

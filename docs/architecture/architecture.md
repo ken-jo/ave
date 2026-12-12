@@ -4953,7 +4953,7 @@ On Windows, home privacy checks still recognize legacy sandbox deny entries.
   `work-board/workflow-runs.json`, the marketplace sources, states and snapshots,
   `packages/ledger.json`, `packages/recovery-identities.json` on Windows,
   and `packages/mcp-installs.json`, `AGENTS.md`,
-  `agents.custom.md`, `user-preferences.md`, `memories/MEMORY.md`, and each
+  `user-preferences.md`, `memories/MEMORY.md`, and each
   first-level entry of `skills/`, `agents/` and `commands/` (a file hashed as
   `sha256("ave-file-v1\n" + sha256(bytes))`, or a tree hashed as
   `sha256("ave-tree-v1\n" + sorted "<path>\0<sha256>\n")`, so the two kinds never

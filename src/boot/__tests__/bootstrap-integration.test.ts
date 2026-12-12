@@ -433,8 +433,8 @@ vi.mock("../../main/storage/feature-namespace.js", async (importOriginal) => ({
   })),
 }));
 vi.mock("../../main/seed-ave-home-docs.js", () => ({
-  configureHomeDocResources: vi.fn(),
-  seedAveHomeDocs: vi.fn(() => ({ seeded: [], upgraded: [] })),
+  seedAveHomeDocs: vi.fn(async () => ({ seeded: [], upgraded: [], agentsRefreshStatus: null })),
+  getAgentsRefreshStatus: vi.fn(() => null),
   listAveHomeDocUpgradeMarkers: vi.fn(() => []),
 }));
 
@@ -835,7 +835,6 @@ describe("bootstrap() integration lock", () => {
       [
         "a2aRemoteRuntime",
         "agentProfileStore",
-        "agentsDocMergeService",
         "alertsService",
         "approvalGate",
         "askUserQuestionGate",

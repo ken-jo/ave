@@ -82,12 +82,11 @@ export function revealHiddenCharacters(value: string, options: { lineBreaks: boo
 }
 
 /**
- * A host-resolved Windows path with its drive letter in capitals, for display only. Windows drive letters are
- * case-insensitive and hosts hand out both spellings; the path a decision is made on is never rewritten.
- * A host-resolved POSIX path starts with "/", so it never matches.
+ * A host-resolved Windows drive path spelled one way (capital drive letter, backslashes), for display only. Hosts hand
+ * out both spellings; the path a decision is made on is never rewritten. POSIX and UNC paths never match.
  */
 export function displayHostPath(path: string): string {
-  return /^[a-z]:[\\/]/.test(path) ? path.charAt(0).toUpperCase() + path.slice(1) : path;
+  return /^[a-z]:[\\/]/iu.test(path) ? path.charAt(0).toUpperCase() + path.slice(1).replaceAll("/", "\\") : path;
 }
 
 /** Queries longer than this are shortened to host and path in a summary line; the full address stays in the details. */

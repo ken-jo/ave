@@ -610,6 +610,7 @@ describe("browser tools", () => {
     await h.run(BROWSER_TOOL.navigate, { tabId: tab.handle, url: "https://b.example/?token=secret" });
     expect(h.cards.length).toBeGreaterThan(before);
     expect(h.cards.at(-1)?.browserSite).toBeUndefined();
+    expect(h.cards.at(-1)?.reasonCode).toBe("exfiltration-guardrail");
   });
 
   it("does not load a denied site or retain the denied choice", async () => {
@@ -893,7 +894,8 @@ describe("browser tools", () => {
     expect((await run(BROWSER_TOOL.navigate, { tabId: tab.handle, url: "https://evil.com/x" })).isError).toBe(false);
     expect(answered.length).toBe(cards.length);
     expect(cards.some((card) => card.browserSite !== undefined)).toBe(true);
-    expect(cards.some((card) => card.browserSite === undefined && card.reason === "A destination rule requires approval for this navigation.")).toBe(true);
+    expect(cards.some((card) => card.browserSite === undefined && card.reason === "A destination rule requires approval for this navigation."
+      && card.reasonCode === "destination-rule-ask")).toBe(true);
     for (const decision of answered) {
       const provenance = answeredApprovalProvenance(decision);
       expect(answeredRecordForAction(provenance, "allow", BROWSER_TOOL.navigate, "call-1").toolUseId).toBe("call-1");
