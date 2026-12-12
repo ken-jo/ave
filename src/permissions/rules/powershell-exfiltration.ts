@@ -34,7 +34,8 @@ import {
   type PowerShellTraversalValue,
 } from "../../shared/powershell-recursive-traversal.js";
 
-import { createPermissionPathEvidence, resolvePathForPolicy, type PermissionPathEvidence } from "../sensitive-paths.js";
+import { createPermissionPathEvidence, PROTECTED_ROOT_ENTRIES, resolvePathForPolicy, SENSITIVE_PATH_ENTRIES, SENSITIVE_PATH_PATTERNS, type PermissionPathEvidence } from "../sensitive-paths.js";
+import { aveHome } from "../../shared/ave-home.js";
 import { isPowerShellFilesystemSyntax, localDriveAlias, modelShellPath, powerShellProviderPathReadings } from "../../shared/shell-native-path.js";
 import { resolveShellFilesystemPath } from "../../shared/shell-filesystem-path.js";
 import { archiveProgram, inspectImplicitGitWriteTargets, inspectPosixShellPermissionPaths, inspectUnknownNativeWriteArguments, inspectUnknownNativeWriteLocation } from "../../tools/shell-path-policy.js";
@@ -1411,7 +1412,22 @@ function literalStageBodies(stage: StaticStage) {
 const FLOOR_WRITE_WORD = new RegExp(`(?<![\\w-])(?:${Object.entries(POWERSHELL_COMMAND_POLICIES)
   .filter(([, policy]) => policy.effects.some((effect) => effect === "provider-write" || effect === "file-write"))
   .flatMap(([name, policy]) => [name, ...policy.aliases]).map((name) => name.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")).join("|")})(?![\\w-])`, "iu");
-const PROTECTED_LITERAL = /(?<![\w.-])(?:\.git|\.ssh|\.ave|\.env|\.gnupg|\.aws)(?![\w-])/iu;
+// Protected and home-anchored sensitive roots by their first segment, dot-named sensitive files, and the Ave home's own name.
+const PROTECTED_NAMES = [...new Set([
+  ...PROTECTED_ROOT_ENTRIES.map((entry) => entry.split("/")[0] ?? ""),
+  ...SENSITIVE_PATH_ENTRIES.filter((entry) => entry.anchor === "home").map((entry) => entry.segments[0] ?? ""),
+  ...SENSITIVE_PATH_PATTERNS.map((pattern) => pattern.split("/").at(-1) ?? "").filter((name) => /^\.[\w.-]+$/u.test(name)),
+])];
+let protectedLiteral: { home: string; pattern: RegExp } | undefined;
+function protectedLiteralPattern(): RegExp {
+  let home = "";
+  try { home = posix.basename(aveHome().replaceAll("\\", "/")); } catch { /* no configured home: the fixed names still apply */ }
+  if (protectedLiteral?.home !== home) {
+    const names = [...PROTECTED_NAMES, home].filter((name) => name.length > 0).map((name) => name.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"));
+    protectedLiteral = { home, pattern: new RegExp(`(?<![\\w.-])(?:${names.join("|")})(?![\\w-])`, "iu") };
+  }
+  return protectedLiteral.pattern;
+}
 
 function plainPipelines(pipelines: readonly PsPipeline[]): boolean {
   return pipelines.every((pipeline) => pipeline.assign.length === 0 && pipeline.key === undefined && pipeline.stages.every((stage, index) =>
@@ -1421,7 +1437,7 @@ function plainPipelines(pipelines: readonly PsPipeline[]): boolean {
 
 function protectedWriteBackstop(parsed: ParsedPowerShellCommand, pipelines: readonly PsPipeline[]): boolean {
   const text = parsed.command.replaceAll("`", "");
-  return FLOOR_WRITE_WORD.test(text) && PROTECTED_LITERAL.test(text) && !plainPipelines(pipelines);
+  return FLOOR_WRITE_WORD.test(text) && protectedLiteralPattern().test(text) && !plainPipelines(pipelines);
 }
 
 function inspectParsed(parsed: ParsedPowerShellCommand, cwd: string | undefined, budget: LiteralBodyBudget, supplied?: ShellFloorContext): ShellFloorSignals {
