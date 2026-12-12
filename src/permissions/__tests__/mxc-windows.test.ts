@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { setLocale } from "../../i18n/index.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { WIN32_POWERSHELL_UTF8_CONSOLE } from "../../shared/powershell-startup-policy.js";
@@ -361,6 +361,47 @@ describe("rankMxcFilesystem", () => {
         deadline: Number.POSITIVE_INFINITY, requiredPaths: [home],
       })).toThrow(MxcProtectedReadCoverageError);
     } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it.runIf(process.platform === "win32")("refuses when a protected read deny covers an ancestor of the required cwd", () => {
+    configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
+    const directory = realpathSync(mkdtempSync(join(tmpdir(), "ave-required-cwd-")));
+    try {
+      const project = join(directory, "project");
+      const cwd = join(project, ".ssh", "sub");
+      mkdirSync(cwd, { recursive: true });
+      const model = shellPolicyModel({
+        allowWrite: [], allowRead: [project], denyRead: [], denyWrite: [], protectedFloor: [],
+      });
+      expect(rankMxcFilesystem(model).readonly).toEqual([project]);
+      const scan = { deadline: Number.POSITIVE_INFINITY };
+      expect(rankMxcFilesystem(model, undefined, scan).denied).toContain(join(project, ".ssh"));
+      expect(() => rankMxcFilesystem(model, undefined, {
+        ...scan, requiredPaths: [cwd],
+      })).toThrow(MxcProtectedReadCoverageError);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it.runIf(process.platform === "win32")("keeps a required cwd grant in the managed workspace", () => {
+    configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
+    const directory = realpathSync(mkdtempSync(join(tmpdir(), "ave-required-workspace-")));
+    try {
+      const home = join(directory, ".ave");
+      const cwd = join(home, "workspace", "project");
+      mkdirSync(cwd, { recursive: true });
+      vi.stubEnv("AVE_HOME", home);
+      const model = shellPolicyModel({
+        allowWrite: [], allowRead: [cwd], denyRead: [], denyWrite: [], protectedFloor: [],
+      });
+      expect(rankMxcFilesystem(model, undefined, {
+        deadline: Number.POSITIVE_INFINITY, requiredPaths: [cwd],
+      }).readonly).toEqual([cwd]);
+    } finally {
+      vi.unstubAllEnvs();
       rmSync(directory, { recursive: true, force: true });
     }
   });
