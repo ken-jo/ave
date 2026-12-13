@@ -3,8 +3,8 @@
 import { win32 as winPath } from "node:path";
 import { t } from "../i18n/index.js";
 import type { ChildProcess } from "node:child_process";
-import { randomBytes } from "node:crypto";
-import { lstatSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { lstatSync, readFileSync } from "node:fs";
 import { BlockList, isIPv4, isIPv6 } from "node:net";
 import { gzipSync } from "node:zlib";
 import type { ProbeOutput } from "@microsoft/mxc-sdk/v1";
@@ -2050,6 +2050,16 @@ function getHostWxcExecFile(): { path: string; identity: string } {
 
 export function getHostWxcExecIdentity(): string {
   return getHostWxcExecFile().identity;
+}
+
+/** The launch commit reads the installed bytes even when the async verifier already cached this identity. */
+export function assertHostWxcExecPin(expectedIdentity: string): void {
+  const { path, identity } = getHostWxcExecFile();
+  if (identity !== expectedIdentity) throw new MxcLauncherIntegrityError("Contained launcher identity changed");
+  const digest = createHash("sha256").update(readFileSync(path)).digest("hex");
+  if (digest !== pinnedWxcExecSha256(process.arch) || getHostWxcExecIdentity() !== identity) {
+    throw new MxcLauncherIntegrityError("Contained launcher no longer matches the pinned build");
+  }
 }
 
 // The protected installation permits reusing the digest for the same file identity.

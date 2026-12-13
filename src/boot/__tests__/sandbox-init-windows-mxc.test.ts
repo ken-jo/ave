@@ -86,6 +86,7 @@ vi.mock("../../permissions/mxc-windows.js", async (importOriginal) => ({
   detectHostMxcPrerequisites: h.detectMxc,
   probeHostMxcPowerShellStart: h.startProbe,
   getHostWxcExecIdentity: h.requireLauncher,
+  assertHostWxcExecPin: () => {},
   resolveHostWxcExecPath: h.verifyLauncher,
 }));
 
@@ -633,7 +634,7 @@ describe("initSandboxGate — Windows sandbox HOME parent", () => {
   it("reports the unproved root to Settings with the sandbox setting off", async () => {
     h.establishHomesError = new Error("root not private");
     await initSandboxGate(harness.context(false, false));
-    expect(getWindowsSandboxSubstrate()).toMatchObject({ mxc: { state: "unavailable", reason: "runtime-root-unproved" }, extensionPlan: { readiness: "off" } });
+    expect(getWindowsSandboxSubstrate()).toMatchObject({ mxc: { state: "unavailable", reason: "runtime-root-unproved" }, extensionPlan: { requestedBackend: "none", readiness: "rejected", reason: "request-rejected" } });
     expect(getSandboxHomesUnavailable()).toBe(true);
     expect(h.logger.warn).toHaveBeenCalledWith(
       { mxcRuntimeRootState: "unavailable", mxcRuntimeRootReason: "runtime-root-unproved" },

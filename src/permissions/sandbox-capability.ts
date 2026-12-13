@@ -373,9 +373,9 @@ export function suspendWindowsHolderAdmission(isOnMeasuredRoute: () => boolean):
 }
 
 /** A confirmed shared loss withdraws both container routes until the host is proved again. */
-export function withdrawWindowsContainerRoutes(reason: "probe-failed" | "runtime-root-unproved" = "probe-failed"): void {
+export function withdrawWindowsContainerRoutes(reason: "probe-failed" | "runtime-root-unproved" | "launcher-mismatch" = "probe-failed"): void {
   const current = _windowsSubstrate;
-  const integrityRefusal = reason === "runtime-root-unproved";
+  const integrityRefusal = reason !== "probe-failed";
   if (!current || (_windowsHolderPlan === undefined && current.shells !== "mxc"
       && (!integrityRefusal || (current.mxc.state === "unavailable" && current.mxc.reason === reason)))) return;
   const { extensionPlan, ...substrate } = current;

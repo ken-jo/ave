@@ -851,10 +851,11 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
           }),
           beforeSpawn: () => {
             const assertBeforeSpawn = () => {
-              assertPreparation("create");
-              assertNesting();
-              assertHomeOutsideState();
-              const create = () => consumeMxcExtensionAdmission(admission, currentIdentity());
+              const create = () => consumeMxcExtensionAdmission(admission, currentIdentity(), () => {
+                assertPreparation("create");
+                assertNesting();
+                assertHomeOutsideState();
+              });
               const attempt = spec.windowsAttempt;
               if (attempt) {
                 attempt.commitCreate({
@@ -966,7 +967,7 @@ export async function spawnConfinedChild(spec: ConfinedChildSpec): Promise<Confi
   const env = { ...spec.baseEnv, ...spec.extraEnv };
   const program = resolveHostProgram(spec.command, env);
   const create = () => {
-    assertExtensionStartAllowed(spec.extensionStart ? { start: { ...spec.extensionStart, spend: true } } : {});
+    assertExtensionStartAllowed(spec.extensionStart ? { start: { ...spec.extensionStart, spend: true } } : { commit: true });
     return spawn(program, [...spec.args], {
       stdio: spec.stdio ?? ["ignore", "pipe", "pipe"],
       shell: false,

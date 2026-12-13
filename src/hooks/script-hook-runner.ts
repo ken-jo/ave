@@ -539,7 +539,7 @@ export async function runOneHookScript(
     const create = () => {
       if (!userHook && isPosixExtensionConfinementForcedAtBoot()) assertExtensionStartAllowed();
       if (attempt) {
-        assertExtensionStartAllowed(ordinaryExtensionStart ? { start: { ...ordinaryExtensionStart, spend: true } } : undefined);
+        assertExtensionStartAllowed(ordinaryExtensionStart ? { start: { ...ordinaryExtensionStart, spend: true } } : { commit: true });
       }
       return spawnManaged(
         executable, spawnArgs,

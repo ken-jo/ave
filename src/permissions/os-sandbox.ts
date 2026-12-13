@@ -1,3 +1,4 @@
+import { commitWindowsExtensionStart } from "./windows-extension-start-integrity.js";
 
 import { provenLinuxHolderRoute } from "./linux-holder-route.js";
 import { MxcExtensionReadinessRefusedError, MxcNativeEntryRequiredError, MxcProcessContractError, WorkerTransportUnsupportedError } from "./mxc-extension-errors.js";
@@ -672,6 +673,7 @@ export function assertForcedPosixExtensionStartAllowed(): void {
 export function assertExtensionStartAllowed(options?: { readonly backend: "mxc"; readonly userHook?: true; readonly hostOwned?: true } | {
   readonly holder?: "worker";
   readonly start?: ExtensionStartPresentation;
+  readonly commit?: true;
   readonly hostOwned?: true;
 }): void {
   // The platforms whose extensions run in containers: Windows, and macOS and Linux once their holder route is on.
@@ -729,7 +731,10 @@ export function assertExtensionStartAllowed(options?: { readonly backend: "mxc";
   if (process.platform === "win32" && failure !== undefined && !isAveHomePrivacyApprovable(failure.category)) {
     assertAveHomePrivacyForConfinement();
   }
-  if (!containerPlatform || (!nativeEntry && !isPluginWorkerConfinementRequestedAtBoot())) return;
+  if (!containerPlatform || (!nativeEntry && !isPluginWorkerConfinementRequestedAtBoot())) {
+    if (legacy?.commit || legacy?.start?.spend) commitWindowsExtensionStart(() => {});
+    return;
+  }
   // An unpublished home, a helper that gave no answer, and every start with no consent route are refused here.
   if (failure === undefined || !isAveHomePrivacyApprovable(failure.category) || !waivable) assertAveHomePrivacyForConfinement();
   if (!waivable) return;

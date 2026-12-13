@@ -376,7 +376,8 @@ export function assertSandboxWindowsExtensionPlan(value: unknown): asserts value
   if (plan.readiness === "off") {
     if (plan.requestedBackend !== "none" || plan.selectedBackend !== "none" || plan.reason !== "not-requested") fail();
   } else {
-    if (plan.requestedBackend !== "mxc") fail();
+    if (plan.requestedBackend !== "mxc"
+      && !(plan.requestedBackend === "none" && plan.readiness === "rejected" && plan.reason === "request-rejected")) fail();
     switch (plan.readiness) {
       case "checking": if (plan.selectedBackend !== "none" || plan.reason !== "checking") fail(); break;
       case "ready": if (plan.selectedBackend !== "mxc" || plan.reason !== "ready") fail(); break;

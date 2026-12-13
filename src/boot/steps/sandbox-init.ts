@@ -846,7 +846,9 @@ async function detectWindowsBootInputs(
   shellRequested: boolean,
   workerRequested: boolean,
 ): Promise<WindowsSandboxPlanInputs & { launcherIdentity: string | undefined; isLauncherCurrent: () => boolean }> {
-  const { detectHostMxcPrerequisites, getHostWxcExecIdentity, MxcLauncherIntegrityError } = await import("../../permissions/mxc-windows.js");
+  const { assertHostWxcExecPin, detectHostMxcPrerequisites, getHostWxcExecIdentity, MxcLauncherIntegrityError } = await import("../../permissions/mxc-windows.js");
+  const { publishWindowsExtensionBootLauncher } = await import("../../permissions/windows-extension-start-integrity.js");
+  publishWindowsExtensionBootLauncher(undefined);
   let launcherIdentity: string | undefined;
   try { launcherIdentity = getHostWxcExecIdentity(); } catch { /* Prerequisites determine the refusal. */ }
   const isLauncherCurrent = () => {
@@ -863,14 +865,21 @@ async function detectWindowsBootInputs(
   } else {
     log.info({ mxcHostState: mxc.state }, "boot: MXC host prerequisites satisfied");
   }
-  const launcherRejected = mxc.state === "available" ? !isLauncherCurrent() : mxc.reason === "launcher-mismatch";
+  let launcherRejected = mxc.state === "available" ? !isLauncherCurrent() : mxc.reason === "launcher-mismatch";
+  if (!launcherRejected && launcherIdentity !== undefined) {
+    try {
+      assertHostWxcExecPin(launcherIdentity);
+      publishWindowsExtensionBootLauncher(launcherIdentity);
+    } catch { launcherRejected = true; }
+  }
   const hostMxc: WindowsSandboxPlanInputs["mxc"] = launcherRejected ? { state: "unavailable", reason: "launcher-mismatch" }
     : runtimeRootFailure !== undefined ? { state: "unavailable", reason: "runtime-root-unproved" }
     : mxc.state === "available" ? { state: "checking" } : { state: "unavailable", reason: mxc.reason,
       ...(mxc.containerBackendAbsent === true && mxc.baseContainerApiPresent === false
         ? { containerBackendAbsent: true } : {}) };
   let extensionMxc: WindowsSandboxPlanInputs["extensionMxc"] = hostMxc.state === "unavailable"
-    ? { state: "unavailable", reason: hostMxc.reason === "launcher-mismatch" || hostMxc.reason === "runtime-root-unproved"
+    ? { state: "unavailable", reason: launcherIdentity === undefined || hostMxc.reason === "binary-missing"
+      || hostMxc.reason === "launcher-mismatch" || hostMxc.reason === "runtime-root-unproved"
       ? "request-rejected" : hostMxc.reason }
     : { state: "unavailable", reason: "runtime-unavailable" };
   if ((shellRequested || workerRequested) && hostMxc.state === "checking") {

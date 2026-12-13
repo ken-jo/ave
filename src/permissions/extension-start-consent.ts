@@ -1,3 +1,4 @@
+import { commitWindowsExtensionStart } from "./windows-extension-start-integrity.js";
 /** Per-start human consent for an extension start that nothing confines, and the starts waiting for it. */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
@@ -81,12 +82,17 @@ function isConsentObject(authority: ExtensionStartAuthority | undefined): author
  */
 export function presentExtensionStartConsent(start: ExtensionStartPresentation | undefined): boolean {
   if (start === undefined || !isConsentObject(start.authority)) return false;
-  const bound = liveConsents.get(start.authority.consent);
+  const { consent } = start.authority;
+  const bound = liveConsents.get(consent);
   const live = typeof start.identity === "string" && start.identity.length > 0 && bound !== undefined
     && !bound.signal?.aborted && (bound.expiresAt === undefined || Date.now() < bound.expiresAt)
     && bound.key === start.key && bound.identity === start.identity
     && start.authority.key === start.key && start.authority.identity === start.identity;
-  if (start.spend === true) liveConsents.delete(start.authority.consent);
+  if (start.spend === true) {
+    try {
+      if (live) return commitWindowsExtensionStart(() => liveConsents.delete(consent));
+    } finally { liveConsents.delete(consent); }
+  }
   return live;
 }
 

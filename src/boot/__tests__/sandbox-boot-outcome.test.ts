@@ -48,6 +48,7 @@ vi.mock("../../lib/logger.js", () => ({
 vi.mock("../../permissions/mxc-windows.js", async original => ({
   ...await original<typeof import("../../permissions/mxc-windows.js")>(),
   getHostWxcExecIdentity: () => "verified-launcher",
+  assertHostWxcExecPin: () => {},
   detectHostMxcPrerequisites: async () => ({ state: "unavailable", reason: "container-unavailable", windowsBuild: null, detail: "test host" }),
   probeHostMxcPowerShellStart: h.startProbe,
 }));

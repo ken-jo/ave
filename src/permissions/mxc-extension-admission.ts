@@ -5,6 +5,7 @@ import { MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcInstallA
 import { mxcRequestDigest, type MxcExtensionStartRecord } from "./mxc-extension-protocol.js";
 import { getWindowsContainerBackendLossEpoch } from "./windows-confinement-evidence.js";
 import { isWindowsHolderAdmissionSuspended } from "./sandbox-capability.js";
+import { commitWindowsExtensionStart } from "./windows-extension-start-integrity.js";
 import { requireMxcHolderRequest } from "./mxc-extension-request.js";
 import { classifyMxcExtensionReadiness, settleWindowsExtensionReadiness, type WindowsExtensionMxcState } from "./mxc-extension-readiness.js";
 
@@ -60,11 +61,18 @@ export function assertMxcExtensionAdmission(admission: MxcExtensionAdmission, id
   requireMxcHolderRequest(identity.request);
 }
 
-export function consumeMxcExtensionAdmission(admission: MxcExtensionAdmission, identity: AdmissionIdentity): void {
-  try { assertMxcExtensionAdmission(admission, identity); }
-  catch (error) { admissions.delete(admission); throw error; }
-  const record = admissions.get(admission);
-  if (record) record.spent = true;
+export function consumeMxcExtensionAdmission(admission: MxcExtensionAdmission, identity: AdmissionIdentity, assertPrepared?: () => void): void {
+  try {
+    assertMxcExtensionAdmission(admission, identity);
+    commitWindowsExtensionStart(() => {
+      assertPrepared?.();
+      const record = admissions.get(admission);
+      if (record) record.spent = true;
+    });
+  } catch (error) {
+    admissions.delete(admission);
+    throw error;
+  }
 }
 
 /** Per-start admission (contract fields 1-5). `start` is this holder's own start and resolves with what its ready frame
