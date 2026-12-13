@@ -11,7 +11,7 @@ export function projectHostParts(rows: readonly GenericMessage[]): GenericMessag
   const toolParts: string[] = [];
   for (const [index, row] of rows.entries()) {
     const parts = row.meta?.hostParts ?? [];
-    const { hostParts: _parts, hostContextState: _state, ...meta } = row.meta ?? {};
+    const { hostParts: _parts, hostContextState: _state, browserHandbackNoticeIds: _noticeIds, ...meta } = row.meta ?? {};
     if (row.role === "tool_result") {
       out.push(parts.length > 0 ? { ...row, meta } : row);
       toolParts.push(...parts);

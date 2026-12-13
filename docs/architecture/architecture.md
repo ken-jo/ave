@@ -1482,6 +1482,10 @@ message as it does any two adjacent user rows, so roles keep alternating. The
 projection is one pure function of the stored rows, applied where history
 becomes a request and where a request is measured.
 
+Browser hand-back notices use the same host parts. Request assembly adds a
+pending notice to a copy of its carrier, then commits that part to history
+after a successful provider response. See [Browser control and tab lifetime](#browser-control-and-tab-lifetime).
+
 The turn context (date, session title, staged-origin warning, ranked memory
 notes, the host-shell note) goes with new input: the turn's first request
 (whether it opens on the user's row, initial guidance, hook context or an agent
@@ -2032,11 +2036,14 @@ approval does not survive pause followed by Resume. Renderers subscribe before
 their initial state fetch and ignore older revisions.
 
 Resume records a host notice for the controlling conversation and registry tab,
-including a tab with an opaque origin. Repeated Resumes before delivery share
-one pending notice for that conversation and tab. The conversation attaches
-pending notices to its first committed browser tool result, including refusals.
-If the next model round comes first, it stores them as host context on a row
-that survives guidance rollback.
+including a tab with an opaque origin. Each Resume replaces the pending notice
+for that conversation and tab with one for the new control generation. Request
+assembly projects each pending notice once, reusing any retained copy of that
+generation. A new notice goes with the first browser tool result of the round,
+including refusals, or in the round's user-role host context. After a successful
+provider response, the conversation stores the projected parts in history and
+acknowledges the generations carried by that request. Until that response, Stop,
+request failure and history rewrites leave the notices pending.
 
 Page input and navigation on a handed-back HTTP(S) page require a successful
 snapshot by the acting conversation after Resume, at the current document and

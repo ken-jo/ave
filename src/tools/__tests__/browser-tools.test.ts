@@ -337,8 +337,13 @@ describe("browser tools", () => {
   const endTurn: StreamEvent[] = [{ type: "text_delta", text: "Done." }, { type: "message_complete", stopReason: "end_turn" }];
 
   function bindConversationRegistry(tabs: BrowserTabRegistry<FakeGuest>) {
-    const commitNotices = vi.spyOn(browserTabRegistry, "commitHandbackNotices").mockImplementation(tabs.commitHandbackNotices.bind(tabs));
-    onTestFinished(() => { commitNotices.mockRestore(); });
+    const pending = vi.spyOn(browserTabRegistry, "pendingHandbackNotices").mockImplementation(tabs.pendingHandbackNotices.bind(tabs));
+    const acknowledge = vi.spyOn(browserTabRegistry, "acknowledgeHandbackNotices").mockImplementation(tabs.acknowledgeHandbackNotices.bind(tabs));
+    onTestFinished(() => {
+      pending.mockRestore();
+      acknowledge.mockRestore();
+    });
+    return acknowledge;
   }
 
   it.each([
@@ -364,6 +369,10 @@ describe("browser tools", () => {
         expect(h.tabs.resume(1, `renderer-${guest.id}`)).toBe(true);
       }
       if (round > 2) return endTurn;
+      if (round === 2) {
+        expect(h.tabs.pendingHandbackNotices(HOST_SESSION)).toHaveLength(1);
+        expect(JSON.stringify(loop.history.getMessages())).not.toContain(handbackNote);
+      }
       const calls: StreamEvent[] = [
         { type: "tool_call", id: `browser-${round}`, name: tool, input: tool === BROWSER_TOOL.tabs ? {} : { tabId: handle, ...input } },
       ];
@@ -380,7 +389,8 @@ describe("browser tools", () => {
     const results = loop.history.getMessages().filter(row => row.role === "tool_result");
     expect(results).toHaveLength(tool === BROWSER_TOOL.tabs ? 3 : 2);
     expect(Boolean(results[0]?.isError)).toBe(error);
-    const committedParts = commits.mock.calls.map(([row]) => (row.meta?.hostParts ?? []).filter(text => text.includes(handbackNote)));
+    const committedParts = commits.mock.results.map(({ value }) =>
+      results.find(row => row.meta?.messageId === value.meta.messageId)?.meta?.hostParts?.filter(text => text.includes(handbackNote)) ?? []);
     expect(committedParts[0]).toEqual([expect.stringContaining(`[Host browser control for ${handle}]`)]);
     expect(committedParts.slice(1).flat()).toEqual([]);
     if (tool === BROWSER_TOOL.tabs) {
@@ -416,7 +426,7 @@ describe("browser tools", () => {
       role: "user", content: expect.stringContaining(`[Host browser control for ${handle}]`),
     });
     expect(JSON.stringify(requests[1]?.messages).split(handbackNote)).toHaveLength(2);
-    expect(h.tabs.commitHandbackNotices(HOST_SESSION, () => {})).toBe(false);
+    expect(h.tabs.pendingHandbackNotices(HOST_SESSION)).toEqual([]);
   });
 
   it("delivers the notice after unsent guidance rolls back", async () => {
@@ -457,7 +467,7 @@ describe("browser tools", () => {
     await loop.runTurn("Continue from the inspection.", undefined, undefined, { ...userKeyboardTurn(), sessionIdOverride: HOST_SESSION });
     expect(requests).toHaveLength(2);
     expect(JSON.stringify(requests[1]?.messages.filter(row => row.role === "user")).split(handbackNote)).toHaveLength(2);
-    expect(h.tabs.commitHandbackNotices(HOST_SESSION, () => {})).toBe(false);
+    expect(h.tabs.pendingHandbackNotices(HOST_SESSION)).toEqual([]);
   });
 
   it("coalesces two idle Resumes into one notice on the first request of the new turn", async () => {
@@ -465,10 +475,16 @@ describe("browser tools", () => {
     bindConversationRegistry(h.tabs);
     const { handle, guest } = await h.agentTab("about:blank");
     const { loop, requests } = scriptedLoop(h, () => endTurn);
-    for (let attempt = 0; attempt < 2; attempt++) {
-      h.tabs.userInput(guest.id);
-      expect(h.tabs.resume(1, `renderer-${guest.id}`)).toBe(true);
-    }
+    h.tabs.userInput(guest.id);
+    expect(h.tabs.resume(1, `renderer-${guest.id}`)).toBe(true);
+    const older = h.tabs.pendingHandbackNotices(HOST_SESSION);
+    h.tabs.userInput(guest.id);
+    expect(h.tabs.resume(1, `renderer-${guest.id}`)).toBe(true);
+    const latest = h.tabs.pendingHandbackNotices(HOST_SESSION);
+    expect(latest).toHaveLength(1);
+    expect(latest).not.toEqual(older);
+    h.tabs.acknowledgeHandbackNotices(HOST_SESSION, older);
+    expect(h.tabs.pendingHandbackNotices(HOST_SESSION)).toEqual(latest);
     expect(requests).toHaveLength(0);
     const tab = h.tabs.liveTab(handle);
     if (!tab) throw new Error("Expected a live browser tab");
@@ -477,7 +493,144 @@ describe("browser tools", () => {
     const first = requests[0]?.messages.at(-1);
     expect(first?.role).toBe("user");
     expect(JSON.stringify(first).split(handbackNote)).toHaveLength(2);
-    expect(h.tabs.commitHandbackNotices(HOST_SESSION, () => {})).toBe(false);
+    expect(h.tabs.pendingHandbackNotices(HOST_SESSION)).toEqual([]);
+  });
+
+  it.each(["before dispatch", "after the browser result commits"])("carries the notice into edit and resend after Stop %s", async (stopAt) => {
+    const h = harness();
+    bindConversationRegistry(h.tabs);
+    const { guest } = await h.agentTab("https://a.example/form");
+    const stopBeforeDispatch = stopAt === "before dispatch";
+    const input = "Read the current page.";
+    const turn = () => ({ ...userKeyboardTurn(), sessionIdOverride: HOST_SESSION });
+    const { loop, requests } = scriptedLoop(h, (round) => {
+      if (stopBeforeDispatch || round > 1) return endTurn;
+      h.tabs.userInput(guest.id);
+      expect(h.tabs.resume(1, `renderer-${guest.id}`)).toBe(true);
+      return [
+        { type: "tool_call", id: "browser-result", name: BROWSER_TOOL.tabs, input: {} },
+        { type: "message_complete", stopReason: "tool_use" },
+      ];
+    });
+    if (stopBeforeDispatch) {
+      h.tabs.userInput(guest.id);
+      expect(h.tabs.resume(1, `renderer-${guest.id}`)).toBe(true);
+    } else {
+      const appendToolResult = loop.history.appendToolResult.bind(loop.history);
+      vi.spyOn(loop.history, "appendToolResult").mockImplementationOnce((message) => {
+        const committed = appendToolResult(message);
+        loop.abortCurrentTurn();
+        return committed;
+      });
+    }
+    const claimRound = () => {
+      if (stopBeforeDispatch) loop.abortCurrentTurn();
+      return true;
+    };
+    await expect(loop.runTurn(input, undefined, undefined, { ...turn(), claimRound }))
+      .resolves.toMatchObject({ stopReason: "interrupted" });
+    expect(requests).toHaveLength(stopBeforeDispatch ? 0 : 1);
+    expect(loop.history.getMessages().some(row => row.role === "tool_result" && row.toolUseId === "browser-result")).toBe(!stopBeforeDispatch);
+    expect(JSON.stringify(loop.history.getMessages())).not.toContain(handbackNote);
+    expect(h.tabs.pendingHandbackNotices(HOST_SESSION)).toHaveLength(1);
+
+    // Edit and resend removes the edited user row and all of its successors.
+    const editIndex = loop.history.getMessages().findIndex(row => row.role === "user" && row.content === input);
+    expect(editIndex).toBeGreaterThanOrEqual(0);
+    loop.history.truncate(editIndex);
+    await loop.runTurn("List the current tabs.", undefined, undefined, turn());
+    const replacement = requests.at(-1)?.messages;
+    expect(JSON.stringify(replacement)).not.toContain(input);
+    expect(JSON.stringify(replacement?.filter(row => row.role === "user")).split(handbackNote)).toHaveLength(2);
+    expect(h.tabs.pendingHandbackNotices(HOST_SESSION)).toEqual([]);
+  });
+
+  it("projects the notice again after compaction evicts its browser result carrier", async () => {
+    const h = harness();
+    bindConversationRegistry(h.tabs);
+    const { guest } = await h.agentTab("https://a.example/form");
+    const llm = fakeLlmSettings({ model: "fixture-model" });
+    llm.vendors.openai.contextWindow = 16_384;
+    const { loop, requests } = scriptedLoop(h, (round) => {
+      if (round === 2) return [{ type: "error", error: "Provider temporarily unavailable" }];
+      if (round > 2) return endTurn;
+      h.tabs.userInput(guest.id);
+      expect(h.tabs.resume(1, `renderer-${guest.id}`)).toBe(true);
+      return [
+        { type: "tool_call", id: "evicted-browser-result", name: BROWSER_TOOL.tabs, input: {} },
+        { type: "message_complete", stopReason: "tool_use" },
+      ];
+    }, {
+      settingsService: { get: () => llm, getSecret: () => "test-key" } as unknown as ConversationLoopDeps["settingsService"],
+      memoryManager: makeConversationLoopMemoryManager(),
+      memoryReviewer: new MemoryReviewerService({ resolveActiveChatOneShot: () => null }),
+    });
+    const summarize = vi.spyOn(loop, "generateCompactionText")
+      .mockResolvedValue(SUMMARY_TEMPLATE_HEADERS_V1.map(header => `## ${header}\nSummary`).join("\n\n"));
+    const turn = () => ({ ...userKeyboardTurn(), sessionIdOverride: HOST_SESSION });
+    await expect(loop.runTurn("List the open tabs.", undefined, undefined, turn()))
+      .resolves.toMatchObject({ stopReason: "stream-error" });
+    const carrier = () => loop.history.getMessages().find(row => row.role === "tool_result" && row.toolUseId === "evicted-browser-result");
+    expect(carrier()).toBeDefined();
+    expect(JSON.stringify(requests[1]?.messages).split(handbackNote)).toHaveLength(2);
+    expect(requests[1]?.messages.at(-1)).toMatchObject({ role: "user", content: expect.stringContaining(handbackNote) });
+
+    loop.history.restore([...loop.history.getMessages(), ...makeConversationLoopLongHistory(120)]);
+    await expect(loop.manualCompact()).resolves.toMatchObject({ compacted: true });
+    expect(summarize).toHaveBeenCalledOnce();
+    expect(carrier()).toBeUndefined();
+    expect(h.tabs.pendingHandbackNotices(HOST_SESSION)).toHaveLength(1);
+    await loop.runTurn("Continue with the current tabs.", undefined, undefined, turn());
+    expect(JSON.stringify(requests[2]?.messages.filter(row => row.role === "user")).split(handbackNote)).toHaveLength(2);
+    expect(h.tabs.pendingHandbackNotices(HOST_SESSION)).toEqual([]);
+  });
+
+  it.each(["provider failure", "Stop during streaming"])("retries the notice once after %s and replays it from history after success", async (failure) => {
+    const h = harness();
+    bindConversationRegistry(h.tabs);
+    const { guest } = await h.agentTab("https://a.example/form");
+    h.tabs.userInput(guest.id);
+    expect(h.tabs.resume(1, `renderer-${guest.id}`)).toBe(true);
+    const { loop, requests } = scriptedLoop(h, (round) => {
+      if (round > 1) return endTurn;
+      if (failure === "provider failure") return [{ type: "error", error: "Provider temporarily unavailable" }];
+      loop.abortCurrentTurn();
+      return endTurn;
+    });
+    const turn = () => ({ ...userKeyboardTurn(), sessionIdOverride: HOST_SESSION });
+    await expect(loop.runTurn("Read the page.", undefined, undefined, turn()))
+      .resolves.toMatchObject({ stopReason: failure === "provider failure" ? "stream-error" : "interrupted" });
+    expect(JSON.stringify(requests[0]?.messages).split(handbackNote)).toHaveLength(2);
+    expect(JSON.stringify(loop.history.getMessages())).not.toContain(handbackNote);
+    expect(h.tabs.pendingHandbackNotices(HOST_SESSION)).toHaveLength(1);
+
+    loop.history.truncate(0);
+    await loop.runTurn("Read the page.", undefined, undefined, turn());
+    expect(JSON.stringify(requests[1]?.messages).split(handbackNote)).toHaveLength(2);
+    expect(JSON.stringify(loop.history.getMessages()).split(handbackNote)).toHaveLength(2);
+    expect(h.tabs.pendingHandbackNotices(HOST_SESSION)).toEqual([]);
+
+    await loop.runTurn("Continue from the previous answer.", undefined, undefined, turn());
+    expect(JSON.stringify(requests[2]?.messages).split(handbackNote)).toHaveLength(2);
+    expect(requests[2]?.messages[0]).toEqual(requests[1]?.messages[0]);
+  });
+
+  it("uses a retained copy of the pending notice at the same control generation", async () => {
+    const h = harness();
+    const acknowledge = bindConversationRegistry(h.tabs);
+    acknowledge.mockImplementationOnce(() => {});
+    const { guest } = await h.agentTab("https://a.example/form");
+    h.tabs.userInput(guest.id);
+    expect(h.tabs.resume(1, `renderer-${guest.id}`)).toBe(true);
+    const { loop, requests } = scriptedLoop(h, () => endTurn);
+    const turn = () => ({ ...userKeyboardTurn(), sessionIdOverride: HOST_SESSION });
+    await loop.runTurn("Read the page.", undefined, undefined, turn());
+    expect(h.tabs.pendingHandbackNotices(HOST_SESSION)).toHaveLength(1);
+    expect(JSON.stringify(loop.history.getMessages()).split(handbackNote)).toHaveLength(2);
+
+    await loop.runTurn("Continue reading.", undefined, undefined, turn());
+    expect(JSON.stringify(requests[1]?.messages).split(handbackNote)).toHaveLength(2);
+    expect(h.tabs.pendingHandbackNotices(HOST_SESSION)).toEqual([]);
   });
 
   it("attaches the notice to a successful close after the agent-owned guest disappears", async () => {

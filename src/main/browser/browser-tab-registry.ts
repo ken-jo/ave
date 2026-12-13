@@ -2,6 +2,7 @@
 // Human input pauses mutation; active-surface hints are not authority and missing bound tabs must fail.
 // Layout restores creator and pane-conversation identity, never control leases or origin approvals.
 import type { WebContents } from "electron";
+import { randomUUID } from "node:crypto";
 import type {
   ActiveWorkspaceSurface,
   BrowserTabBindRequest,
@@ -175,6 +176,12 @@ export interface BrowserTabView extends BrowserTabControlView {
   readonly active: boolean;
 }
 
+export interface BrowserHandbackNotice {
+  /** Identifies one conversation, registry tab and control generation across process lifetimes. */
+  readonly id: string;
+  readonly tabId: string;
+}
+
 // How the registry reaches a window's renderer. Installed by the browser IPC domain.
 export interface BrowserTabRendererLink {
   sendTabOp(windowId: number, request: BrowserTabOpRequest): boolean;
@@ -267,7 +274,7 @@ export class BrowserTabRegistry<G extends BrowserGuest> {
   // Pane tabs an agent asked to close while a conversation was bound to them.
   private readonly closingByAgent = new Set<string>();
   private readonly pending = new Map<string, PendingTabOp>();
-  private readonly handbackNotices = new Map<string, Set<string>>();
+  private readonly handbackNotices = new Map<string, Map<string, BrowserHandbackNotice>>();
   private nextAttachment = 0;
   private readonly injectedTouches = new Map<number, { pressed: boolean; down: boolean; shown: boolean }>();
   private readonly touchWatches = new Set<TouchWatchState>();
@@ -745,14 +752,18 @@ export class BrowserTabRegistry<G extends BrowserGuest> {
     for (const finish of this.resumeWaiters.get(tab) ?? []) finish(resumed);
   }
 
-  /** Clear the pending notices after the conversation synchronously commits their history carrier. */
-  commitHandbackNotices(sessionId: string, commit: (notes: readonly string[]) => void): boolean {
+  pendingHandbackNotices(sessionId: string): BrowserHandbackNotice[] {
+    return [...(this.handbackNotices.get(sessionId)?.values() ?? [])];
+  }
+
+  acknowledgeHandbackNotices(sessionId: string, notices: readonly BrowserHandbackNotice[]): void {
     const pending = this.handbackNotices.get(sessionId);
-    if (!pending) return false;
-    commit([...pending].map((tabId) =>
-      `[Host browser control for ${tabId}]\nThe user returned control of this tab. The page may have changed. Use a fresh browser_snapshot taken after Resume before interacting. Keep the current values unless the user asks you to change them.`));
-    this.handbackNotices.delete(sessionId);
-    return true;
+    if (!pending) return;
+    for (const { id, tabId } of notices) {
+      // A Resume while the request was in flight is still pending.
+      if (pending.get(tabId)?.id === id) pending.delete(tabId);
+    }
+    if (pending.size === 0) this.handbackNotices.delete(sessionId);
   }
 
   private resumeRecord(tab: BrowserTabRecord<G>): boolean {
@@ -764,8 +775,8 @@ export class BrowserTabRegistry<G extends BrowserGuest> {
     tab.actions.abort(new Error("browser control was resumed with new authority"));
     tab.actions = new AbortController();
     tab.controlGeneration++;
-    const pending = this.handbackNotices.get(controller.sessionId) ?? new Set<string>();
-    pending.add(tab.handle);
+    const pending = this.handbackNotices.get(controller.sessionId) ?? new Map<string, BrowserHandbackNotice>();
+    pending.set(tab.handle, { id: randomUUID(), tabId: tab.handle });
     this.handbackNotices.set(controller.sessionId, pending);
     tab.handback = { generation: tab.controlGeneration, snapshotsBySession: new Map() };
     tab.lease = null;
