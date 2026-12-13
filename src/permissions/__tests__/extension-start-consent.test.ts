@@ -762,6 +762,26 @@ describe("extension start after the backend readiness deadline expired", () => {
   });
 });
 
+it.each([ATTENDED, HEADLESS])("refuses starts with the privacy helper unavailable and confinement off (attended: $attended)", async (session) => {
+  __resetWindowsSandboxSubstrateForTest();
+  setPluginWorkerConfinementRequestedAtBoot(false);
+  setWindowsSandboxSubstrate(windowsSubstrateFor({
+    shellRequested: false, workerRequested: false, mxc: { state: "unavailable", reason: "probe-failed" }, windowsBuild: null,
+  }, "none"));
+  setAveHomePrivacyAtBoot({ enforcement: "none", home: HOME, category: "helper-unavailable", reason: "fixture" });
+  const asker = fakeAsker(["yes"]);
+  setExtensionStartAsker(asker);
+  const launch = vi.fn();
+  const pending = { key: "plugin-child:a", identity: ID, kind: "plugin-child" as const, label: "a" };
+  await expect(runExtensionStart(pending, session, async authority => {
+    assertExtensionStartAllowed({ start: { key: pending.key, identity: ID, authority, spend: true } });
+    launch();
+  })).rejects.toThrow(/helper-unavailable/u);
+  expect(launch).not.toHaveBeenCalled();
+  expect(asker.ask).not.toHaveBeenCalled();
+  expect(listPendingExtensionStarts()).toEqual([]);
+});
+
 describe("a start after boot found the container substrate lost", () => {
   // The plan boot publishes on a proxy-only start once its start probe reports a shared container loss and no fallback.
   const publishLost = (shellRequested: boolean, admittedAncestorBackend?: "mxc" | "none") => {

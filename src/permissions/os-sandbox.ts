@@ -720,8 +720,11 @@ export function assertExtensionStartAllowed(options?: { readonly backend: "mxc";
     throw new MxcProcessContractError("Native extension backend is not ready for this start");
   }
   const waivable = !nativeEntry && legacy?.hostOwned !== true;
-  if (!containerPlatform || (!nativeEntry && !isPluginWorkerConfinementRequestedAtBoot())) return;
   const failure = getAveHomePrivacyFailure();
+  if (process.platform === "win32" && failure !== undefined && !isAveHomePrivacyApprovable(failure.category)) {
+    assertAveHomePrivacyForConfinement();
+  }
+  if (!containerPlatform || (!nativeEntry && !isPluginWorkerConfinementRequestedAtBoot())) return;
   // An unpublished home, a helper that gave no answer, and every start with no consent route are refused here.
   if (failure === undefined || !isAveHomePrivacyApprovable(failure.category) || !waivable) assertAveHomePrivacyForConfinement();
   if (!waivable) return;
