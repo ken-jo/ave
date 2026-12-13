@@ -485,7 +485,8 @@ vi.mock("../../work-board/sample-data.js", () => ({
 vi.mock("../../work-board/due-soon.js", () => ({
   scanAndRaiseDueSoon: vi.fn(async () => {}),
 }));
-vi.mock("../../work-board/storage.js", () => ({
+vi.mock("../../work-board/storage.js", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../work-board/storage.js")>(),
   createDirStorage: vi.fn(() => ({})),
 }));
 vi.mock("../../work-board/work-report.js", () => ({

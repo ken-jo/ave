@@ -559,12 +559,15 @@ describe("SurfacePane chat and Getting Started's first reply", () => {
     await act(async () => { fireEvent.click(within(panel).getByTestId("composer-send-button")); });
     await waitFor(() => expect(sideChat.send).toHaveBeenCalledOnce());
     const request = sideChat.send.mock.calls[0]?.[3] as string;
-    await emit({ type: "user_message", streamId: 1, sessionId: "00000000-0000-4000-8000-000000000001", sendRequestId: request } as ChatStreamEvent);
-    await emit({ type: "assistant_round", streamId: 1, text: "Pane answer", stopReason: "end_turn", hasToolCalls: false } as ChatStreamEvent);
+    const conversationId = "00000000-0000-4000-8000-000000000001";
+    const messageId = "pane-answer";
+    await emit({ type: "user_message", streamId: 1, sessionId: conversationId, sendRequestId: request });
+    await emit({ type: "assistant_round", streamId: 1, messageId, text: "Pane answer", stopReason: "end_turn", hasToolCalls: false });
     await waitFor(() => expect(panel.textContent).toContain("Pane answer"));
+    expect(credited).not.toHaveBeenCalled();
 
     view.rerender(ui(false));
-    await emit({ type: "done", streamId: 1 } as ChatStreamEvent);
+    await emit({ type: "done", streamId: 1, answerSucceeded: { conversationId, turnId: "local-stream/1", messageId } });
     expect(credited).not.toHaveBeenCalled();
 
     view.rerender(ui(true));
