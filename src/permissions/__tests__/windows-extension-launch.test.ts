@@ -54,7 +54,8 @@ import type { ApprovalRequestInput } from "../approval-gate.js";
 import { createExtensionStartAsker } from "../extension-start-asker.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("../windows-extension-start-integrity.js", () => ({
+vi.mock("../windows-extension-start-integrity.js", async original => ({
+  ...await original<typeof import("../windows-extension-start-integrity.js")>(),
   assertWindowsExtensionStartIntegrity: () => {},
   commitWindowsExtensionStart: (spend: () => unknown) => spend(),
 }));

@@ -6,7 +6,8 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("../windows-extension-start-integrity.js", () => ({
+vi.mock("../windows-extension-start-integrity.js", async original => ({
+  ...await original<typeof import("../windows-extension-start-integrity.js")>(),
   commitWindowsExtensionStart: (spend: () => unknown) => spend(),
 }));
 
