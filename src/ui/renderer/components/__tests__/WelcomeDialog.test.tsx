@@ -330,7 +330,8 @@ describe("WelcomeDialog", () => {
     expect(typed().every(Boolean)).toBe(true);
 
     update({ request: auto(1) });
-    await waitFor(() => expect(dialog()).not.toBeNull());
+    // The keys were typing, so the automatic Welcome waits out the quiet period first.
+    await waitFor(() => expect(dialog()).not.toBeNull(), { timeout: WELCOME_TYPING_QUIET_MS + 1000 });
     fireEvent.click(screen.getByTestId("welcome-dialog:skip"));
     await waitFor(() => expect(dialog()).toBeNull());
     expect(typed().every(Boolean)).toBe(true);

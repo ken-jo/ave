@@ -81,8 +81,9 @@ function attentionTaken(composing: boolean): boolean {
  * and to Getting Started. Its outcome is saved by the host; a failed save offers to close for now without one.
  *
  * An automatic Welcome is the app's idea, so before it first appears it also waits for the restored workspace and for the
- * user to stop typing: it never takes the caret out of an editor in use or out of an IME composition, and it rechecks when
- * focus moves and once the editor has been quiet for a moment (a composition's commit counts as typing). A replay is the
+ * user to stop typing: it never takes the caret out of an editor in use or out of an IME composition. Typing is read from the
+ * edits themselves, and it rechecks once they have been quiet for a moment (a composition's commit counts as typing) or the
+ * editor loses focus. A replay is the
  * user's own request and only waits for other modals and compositions. Focus goes back to where Welcome took it from.
  */
 export function WelcomeDialog({
@@ -130,7 +131,8 @@ export function WelcomeDialog({
     if (!wait && current?.kind === "automatic" && presentedSeqRef.current !== current.seq) {
       if (!workspaceReadyRef.current) {
         wait = true;
-      } else if (isEditable(document.activeElement)) {
+      } else {
+        // Typing is read from the edits themselves (see `onEdit`), not from where focus happens to be.
         const quietFor = Date.now() - lastEditAtRef.current;
         if (quietFor < WELCOME_TYPING_QUIET_MS) {
           wait = true;
@@ -162,19 +164,23 @@ export function WelcomeDialog({
       lastEditAtRef.current = Date.now();
       recheckIfAsked();
     };
+    // Leaving the editor ends the typing there, so Welcome need not wait out the quiet period.
+    const onLeaveEditor = (event: FocusEvent) => {
+      if (!isEditable(event.target as Element | null)) return;
+      lastEditAtRef.current = Number.NEGATIVE_INFINITY;
+      recheckIfAsked();
+    };
     document.addEventListener("compositionstart", onCompositionStart, true);
     document.addEventListener("compositionend", onCompositionEnd, true);
     document.addEventListener("input", onEdit, true);
     document.addEventListener("keydown", onEdit, true);
-    document.addEventListener("focusin", recheckIfAsked, true);
-    document.addEventListener("focusout", recheckIfAsked, true);
+    document.addEventListener("focusout", onLeaveEditor, true);
     return () => {
       document.removeEventListener("compositionstart", onCompositionStart, true);
       document.removeEventListener("compositionend", onCompositionEnd, true);
       document.removeEventListener("input", onEdit, true);
       document.removeEventListener("keydown", onEdit, true);
-      document.removeEventListener("focusin", recheckIfAsked, true);
-      document.removeEventListener("focusout", recheckIfAsked, true);
+      document.removeEventListener("focusout", onLeaveEditor, true);
     };
   }, [evaluate]);
 

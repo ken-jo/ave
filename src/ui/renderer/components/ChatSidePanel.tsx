@@ -57,6 +57,7 @@ import { useApprovalSurface } from "../hooks/use-approval.js";
 import type { ChatEntry } from "../../../lib/chat-stream-state.js";
 import { TranscriptRenderer } from "./TranscriptRenderer.js";
 import { historyToEntries } from "../utils/history.js";
+import { GuideReplyShownContext } from "../onboarding/GuideShownMark.js";
 import {
   BrowserWorkspace,
   VisitedSites,
@@ -296,6 +297,8 @@ export function SubAgentTranscriptDetail({
         </div>
       ) : null}
       {entries.length > 0 ? (
+        // A sub-agent's answers are not replies to the user, so they never count as Getting Started's first reply.
+        <GuideReplyShownContext.Provider value={false}>
         <TranscriptRenderer
           observeTerminal={visible && Boolean(spawn.childSessionId)}
           entries={entries}
@@ -306,6 +309,7 @@ export function SubAgentTranscriptDetail({
             chatContext?.processingDisplayLevel ?? DEFAULT_PROCESSING_DISPLAY_LEVEL
           }
         />
+        </GuideReplyShownContext.Provider>
       ) : !isHydrating && !isHydrationFailed ? (
         <div className="py-1 text-micro text-muted-foreground">
           {spawn.status === "running"

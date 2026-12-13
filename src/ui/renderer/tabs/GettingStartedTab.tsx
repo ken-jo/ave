@@ -14,7 +14,7 @@ export function GettingStartedTab() {
   const guide = useGettingStarted();
   const [visibilityFailed, setVisibilityFailed] = useState(false);
   // Focus handed on to the guide (Welcome finishing into it) lands on the guide itself once it is drawn.
-  const rootRef = useRef<HTMLDivElement>(null);
+  const rootRef = useRef<HTMLElement>(null);
   const { focusRequestSeq, takeFocusRequest } = guide;
   // biome-ignore lint/correctness/useExhaustiveDependencies: each new request is taken once, here or on the guide's next mount.
   useEffect(() => {
@@ -35,7 +35,7 @@ export function GettingStartedTab() {
   });
 
   return (
-    <div ref={rootRef} tabIndex={-1} className="outline-none" data-testid="getting-started-tab">
+    <section ref={rootRef} tabIndex={-1} aria-label={t("gettingStarted.title")} className="outline-none" data-testid="getting-started-tab">
       <SettingsPageHeader title={t("gettingStarted.title")} description={t("gettingStarted.description")} />
 
       <SettingsSection
@@ -130,6 +130,6 @@ export function GettingStartedTab() {
           {t("gettingStarted.openDocumentEngine")}
         </Button>
       </SettingsSection>
-    </div>
+    </section>
   );
 }
