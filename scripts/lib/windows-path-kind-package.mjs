@@ -3,6 +3,7 @@ import { readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { extractFile, listPackage, statFile } from "@electron/asar";
 import { windowsPeImageDigest } from "./windows-path-kind-image-digest.mjs";
+import { recordWindowsJobPackageBuild, windowsJobBundlePinDeclaration } from "./windows-job-package.mjs";
 
 // The before-pack build of each package, held in the packager's memory for its later hooks.
 const builds = new Map();
@@ -32,7 +33,7 @@ function isWithin(parent, file) {
 }
 
 /** before-pack: the fresh build must be the image pinned by the producer. */
-export function recordWindowsPathKindPackageBuild({ appOutDir, arch, receiptPath, build, bundleDir }) {
+export function recordWindowsPathKindPackageBuild({ appOutDir, arch, receiptPath, build, bundleDir, jobResources }) {
   if (!receiptPath || !isAbsolute(receiptPath)) throw new Error("Missing absolute Windows main bundle build receipt path");
   const staging = resolve(bundleDir, "../..");
   const receipt = realpathSync(receiptPath);
@@ -46,6 +47,10 @@ export function recordWindowsPathKindPackageBuild({ appOutDir, arch, receiptPath
   const bundle = Object.entries(pin.bundleSha256 ?? {});
   if (!bundle.some(([file]) => file === "main.js")) throw new Error("Missing Windows main bundle build digests");
   const declaration = `${windowsPathKindBundlePinDeclaration(build.imageSha256)}\n`;
+  if (jobResources && (typeof pin.jobSha256 !== "string" || !SHA256.test(pin.jobSha256))) {
+    throw new Error("Missing Windows job helper main bundle pin");
+  }
+  const banner = jobResources ? declaration + `${windowsJobBundlePinDeclaration(pin.jobSha256)}\n` : declaration;
   for (const [file, digest] of bundle) {
     if (!BUNDLE_FILE.test(file) || typeof digest !== "string" || !SHA256.test(digest)) {
       throw new Error("Invalid Windows main bundle build digest");
@@ -53,10 +58,11 @@ export function recordWindowsPathKindPackageBuild({ appOutDir, arch, receiptPath
     const bytes = readFileSync(join(bundleDir, file));
     if (sha256(bytes) !== digest) throw new Error("The main bundle bytes do not match the producing build");
     const headerStart = bytes.subarray(0, 2).equals(Buffer.from("#!")) ? bytes.indexOf(10) + 1 : 0;
-    if (bytes.toString("utf8", headerStart, headerStart + declaration.length) !== declaration) {
+    if (bytes.toString("utf8", headerStart, headerStart + banner.length) !== banner) {
       throw new Error("The main bundle pin does not match the before-pack build");
     }
   }
+  if (jobResources) recordWindowsJobPackageBuild({ appOutDir, arch, resources: jobResources, sha256: pin.jobSha256 });
   builds.set(appOutDir, { arch, binarySha256: build.binarySha256, imageSha256: build.imageSha256, bundle });
 }
 

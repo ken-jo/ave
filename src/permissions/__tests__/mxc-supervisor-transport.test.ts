@@ -24,7 +24,7 @@ import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, win32 } from "node:path";
-import { createMxcReleaseGate } from "../mxc-release-gate.js";
+import { createMxcStartAuthorization } from "../mxc-start-authorization.js";
 import { holdWindowsDirectory, type HeldWindowsDirectory } from "../../shared/windows-path-facts.js";
 import { adoptMxcSupervisorDirectoryHold } from "../mxc-supervisor-cwd-hold.js";
 import { deferred } from "../../__tests__/support/deferred.js";
@@ -32,7 +32,7 @@ import { getHostResources } from "../../main/host-resources.js";
 import { spawnManaged } from "../../main/managed-child-processes.js";
 import * as obligations from "../admitted-obligation.js";
 import * as runtimeRoot from "../mxc-runtime-root.js";
-import * as releaseGate from "../mxc-release-gate.js";
+import * as releaseGate from "../mxc-start-authorization.js";
 
 vi.mock("../../main/host-resources.js", () => ({ getHostResources: vi.fn(() => ({ resourcePath: join(process.cwd(), "resources"), isPackaged: false })) }));
 vi.mock("../../main/managed-child-processes.js", () => ({ spawnManaged: vi.fn() }));
@@ -355,7 +355,7 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
       let adopted: OwnedMxcExtensionProcess | undefined;
       try {
         if (hold?.source === undefined) throw new Error("Fixture cwd hold is unavailable");
-        const release = createMxcReleaseGate(root, [cwd], hold.source);
+        const release = createMxcStartAuthorization(root, [cwd], hold.source);
         if (scenario === "pre-start loss") await hold.release();
         launch = f.launch(controller.signal, undefined, undefined, (owned) => { adopted = owned; }, {
           release,
@@ -551,7 +551,7 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
     try {
       const granted = join(root, "grant");
       writeFileSync(granted, "granted");
-      const release = createMxcReleaseGate(root, [granted]);
+      const release = createMxcStartAuthorization(root, [granted]);
       const f = transportFixture();
       const child = await f.launch(undefined, event => {
         if (event.type !== "creating") return;
@@ -575,7 +575,7 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
     const root = mkdtempSync(join(tmpdir(), "mxc-release-"));
     const source = { pid: 52, creationTime: "53", handles: ["54"] };
     const close = vi.fn();
-    const release = createMxcReleaseGate(root, [root], undefined, source);
+    const release = createMxcStartAuthorization(root, [root], undefined, source);
     const f = transportFixture();
     f.runtime.holdDirectory = vi.fn(() => {
       if (!available) throw new MxcProcessContractError("Data hold was lost");
@@ -697,7 +697,7 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
     const staging = vi.spyOn(runtimeRoot, "mxcStagingParent").mockReturnValue(parent);
     const lookup = vi.spyOn(obligations, "admitWindowsLookupPaths").mockImplementation((paths) =>
       new Map(paths.map(path => [path, { kind: "dir", target: path } as obligations.AdmittedObligation])));
-    const proof = vi.spyOn(releaseGate, "createMxcReleaseGate").mockReturnValue({
+    const proof = vi.spyOn(releaseGate, "createMxcStartAuthorization").mockReturnValue({
       path: join(parent, "release.json"),
       digest: "0".repeat(64),
       revoke: vi.fn(),

@@ -18,7 +18,7 @@ import { assertMxcStartFrameEncodable, MXC_STREAM_CHUNK_BYTES, type MxcExtension
 import { MxcIntegrityError, verifyMxcSdk, verifyMxcSupervisorRuntime } from "../../scripts/lib/mxc-sdk-integrity.mjs";
 import PINS from "./mxc-launcher-pins.json" with { type: "json" };
 import { MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcInstallAclWeakError, MxcLaunchRejectedError, MxcProcessCleanupError, MxcProcessContractError, WindowsExtensionDefinitionChangedError, MxcSupervisorLostError } from "./mxc-extension-errors.js";
-import { assertMxcReleasePathsMeasurable, createMxcReleaseGate, type MxcReleaseProof } from "./mxc-release-gate.js";
+import { assertMxcStartPathsMeasurable, createMxcStartAuthorization, type MxcStartAuthorization } from "./mxc-start-authorization.js";
 import { commitUnderAdmission } from "../shared/admission-commit.js";
 import type { HeldWindowsDirectory } from "../shared/windows-path-facts.js";
 import { stripExtendedPathPrefix } from "./sandbox-path-spelling.js";
@@ -281,7 +281,7 @@ class SupervisedMxcProcess implements OwnedMxcExtensionProcess {
 interface SupervisorPreparation {
   beforeSupervisor?: () => void;
   beforeReady?: () => void;
-  release?: MxcReleaseProof & { revoke(): void };
+  release?: MxcStartAuthorization & { revoke(): void };
   watchRelease?: (revoke: () => void) => () => void;
 }
 
@@ -418,7 +418,7 @@ export function assertMxcExtensionSupervisorPreflight(request: ContainerRequest,
   if (state !== undefined && !state.isDirectory()) {
     throw Object.assign(new Error(`EEXIST: file already exists, mkdir '${stateDirectory}'`), { code: "EEXIST" });
   }
-  assertMxcReleasePathsMeasurable(root, supervisorReleasePaths(request, holderPaths));
+  assertMxcStartPathsMeasurable(root, supervisorReleasePaths(request, holderPaths));
 }
 
 function supervisorReleasePaths(request: ContainerRequest, holderPaths: readonly string[]): string[] {
@@ -464,7 +464,7 @@ async function spawnPackaged(request: ContainerRequest, options: MxcNativeSpawnO
     holder?.beforeSupervisor();
   };
   const paths = supervisorReleasePaths(request, holder?.paths ?? []);
-  const release = commitUnderAdmission(beforeSupervisor, () => createMxcReleaseGate(root, paths, cwdSource, dataSource));
+  const release = commitUnderAdmission(beforeSupervisor, () => createMxcStartAuthorization(root, paths, cwdSource, dataSource));
   try {
     const env = commitUnderAdmission(beforeSupervisor, () => mxcSupervisorEnvironment());
     return await spawnWith(request, nodeModules, entry, (file, modules, generation) => spawnManaged(process.execPath, [file, modules, generation], {

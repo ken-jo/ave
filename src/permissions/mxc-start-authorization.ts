@@ -5,7 +5,7 @@ import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { MxcProcessContractError } from "./mxc-extension-errors.js";
 import type { WindowsDirectoryHandleSource } from "../shared/windows-path-facts.js";
 
-export interface MxcReleaseProof { readonly path: string; readonly digest: string }
+export interface MxcStartAuthorization { readonly path: string; readonly digest: string }
 const digest = (contents: string): string => createHash("sha256").update(contents).digest("hex");
 
 function filesystemIdentity(paths: readonly string[]): string {
@@ -23,13 +23,13 @@ function filesystemIdentity(paths: readonly string[]): string {
   return hash.digest("hex");
 }
 
-export function assertMxcReleasePathsMeasurable(root: string, paths: readonly string[]): void {
+export function assertMxcStartPathsMeasurable(root: string, paths: readonly string[]): void {
   filesystemIdentity([root, ...paths]);
 }
 
 /** A one-use marker in the already-proved host-only runtime root. */
-export function createMxcReleaseGate(root: string, paths?: readonly string[], cwdHold?: WindowsDirectoryHandleSource,
-  dataHold?: WindowsDirectoryHandleSource): MxcReleaseProof & { revoke(): void } {
+export function createMxcStartAuthorization(root: string, paths?: readonly string[], cwdHold?: WindowsDirectoryHandleSource,
+  dataHold?: WindowsDirectoryHandleSource): MxcStartAuthorization & { revoke(): void } {
   const path = join(root, `release-${randomUUID()}`);
   const pinnedPaths = paths && [...new Set([root, ...paths])];
   const contents = pinnedPaths === undefined ? "" : JSON.stringify({ paths: pinnedPaths, identity: filesystemIdentity(pinnedPaths),
@@ -42,7 +42,7 @@ export function createMxcReleaseGate(root: string, paths?: readonly string[], cw
 }
 
 /** Read again after measuring the filesystem so a concurrent authority withdrawal wins. */
-export function assertMxcReleaseGate(proof: MxcReleaseProof): { cwdHold?: WindowsDirectoryHandleSource; dataHold?: WindowsDirectoryHandleSource } {
+export function assertMxcStartAuthorization(proof: MxcStartAuthorization): { cwdHold?: WindowsDirectoryHandleSource; dataHold?: WindowsDirectoryHandleSource } {
   const refuse = (): never => { throw new MxcProcessContractError("Extension authorization expired before native creation"); };
   try {
     const contents = readFileSync(proof.path, "utf8");

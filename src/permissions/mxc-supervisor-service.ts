@@ -8,7 +8,7 @@ import { MxcBaseContainmentUnavailableError, MxcCapabilityUnavailableError, MxcI
 import type { MxcSupervisorRuntime } from "./mxc-supervisor-bootstrap.js";
 import { assertMxcExtensionRequest, requireMxcHolderRequest } from "./mxc-extension-request.js";
 import { mxcImageToken } from "./mxc-holder-command.js";
-import { assertMxcReleaseGate, type MxcReleaseProof } from "./mxc-release-gate.js";
+import { assertMxcStartAuthorization, type MxcStartAuthorization } from "./mxc-start-authorization.js";
 import { commitUnderAdmission } from "../shared/admission-commit.js";
 
 function classifyBackendFailure(error: unknown): unknown {
@@ -63,7 +63,7 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
   let releaseImage: (() => void) | undefined;
   let releaseDirectory: (() => void) | undefined;
   let releaseDataDirectory: (() => void) | undefined;
-  let admissionAuthorization: { resolve(authorized: boolean | MxcReleaseProof): void } | undefined;
+  let admissionAuthorization: { resolve(authorized: boolean | MxcStartAuthorization): void } | undefined;
   let nativeObservation: { id: number; resolve(): void } | undefined;
   let ownerLost = false;
   let starting: Promise<{ exitCode: number; timedOut: boolean } | null> | undefined;
@@ -159,7 +159,7 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
             }
             runtime.auditModules();
             if (stopping) return null;
-            const authorized = new Promise<boolean | MxcReleaseProof>((resolve) => { admissionAuthorization = { resolve }; });
+            const authorized = new Promise<boolean | MxcStartAuthorization>((resolve) => { admissionAuthorization = { resolve }; });
             await channel.send({ type: "creating", imageChain: image.chain,
               ...(original === undefined ? {} : { originalImageChain: original.chain }) });
             // No native creation until the owner revalidates admitted roots after
@@ -176,7 +176,7 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
                   if (requireRelease) throw new MxcProcessContractError("Missing extension authorization at native creation");
                   return;
                 }
-                const { cwdHold, dataHold } = assertMxcReleaseGate(release);
+                const { cwdHold, dataHold } = assertMxcStartAuthorization(release);
                 if (cwdHold !== undefined) {
                   releaseDirectory = runtime.holdDirectory?.(cwdHold);
                   if (releaseDirectory === undefined) throw new MxcProcessContractError("Missing supervisor working directory hold");
@@ -185,7 +185,7 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
                   releaseDataDirectory = runtime.holdDirectory?.(dataHold);
                   if (releaseDataDirectory === undefined) throw new MxcProcessContractError("Missing supervisor marketplace data hold");
                 }
-                assertMxcReleaseGate(release);
+                assertMxcStartAuthorization(release);
               }, () => {
                 creationStarted = true;
                 spawnPending = true;
