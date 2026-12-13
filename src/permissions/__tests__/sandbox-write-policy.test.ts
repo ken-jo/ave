@@ -70,6 +70,14 @@ async function reportMissingChildrenUnder(file: string): Promise<void> {
   }) as typeof filesystem.lstatSync);
 }
 
+async function hideCheckoutMarker(root: string): Promise<void> {
+  const actual = await vi.importActual<typeof import("node:fs")>("node:fs");
+  const marker = resolve(".git");
+  const absent = join(root, "absent-checkout-marker");
+  vi.spyOn(filesystem, "lstatSync").mockImplementation(((path, options) =>
+    actual.lstatSync(String(path) === marker ? absent : path, options)) as typeof filesystem.lstatSync);
+}
+
 describe("mandatory sandbox control-file writes", () => {
   let root: string;
   beforeEach(async () => {
@@ -952,7 +960,8 @@ describe("mandatory sandbox control-file writes", () => {
     expect(policy.allowWrite).toEqual([child, sibling]);
   });
 
-  it("classifies worktree descendants separately from bare and non-repository roots", () => {
+  it("classifies worktree descendants separately from bare and non-repository roots", async () => {
+    await hideCheckoutMarker(root);
     const project = join(root, "project");
     const child = join(project, "src", "nested");
     const bare = join(root, "bare");
@@ -966,7 +975,8 @@ describe("mandatory sandbox control-file writes", () => {
     expect(findNonRepositoryWriteRoots([root, project, child, bare, linked, invalid])).toEqual([root, bare, invalid]);
   });
 
-  it("denies absent bare-layout entries on macOS without creating Linux mount targets", () => {
+  it("denies absent bare-layout entries on macOS without creating Linux mount targets", async () => {
+    await hideCheckoutMarker(root);
     const mac = withPlatform("darwin", () => buildMandatorySandboxWritePolicy([root]));
     const linux = withPlatform("linux", () => buildMandatorySandboxWritePolicy([root]));
     for (const entry of ["HEAD", "objects", "refs", "config"]) {
