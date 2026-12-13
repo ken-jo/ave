@@ -39,7 +39,7 @@ const EN: Record<string, EnBlock[]> = {
         {
           title: "Windows installers build from the release tag",
           points: [
-            "When extension confinement is requested, Windows uses the host?s verified MXC route."
+            "When extension confinement is requested, Windows uses the host’s verified MXC route."
           ]
         },
         {
