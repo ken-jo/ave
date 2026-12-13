@@ -7,7 +7,7 @@ import { createContext, useContext, useLayoutEffect, useSyncExternalStore } from
  */
 let openModals = 0;
 const listeners = new Set<() => void>();
-let inlineOnboardingBlockers = 0;
+const inlineOnboardingBlockers = { surface: 0, decision: 0 };
 const onboardingListeners = new Set<() => void>();
 let unblockNotificationPending = false;
 
@@ -15,7 +15,7 @@ let unblockNotificationPending = false;
 export const OnboardingSurfaceVisibilityContext = createContext(true);
 
 export function getOnboardingBlockerCount(): number {
-  return openModals + inlineOnboardingBlockers;
+  return openModals + inlineOnboardingBlockers.surface + inlineOnboardingBlockers.decision;
 }
 
 const blockerChangeListeners = new Set<() => void>();
@@ -50,14 +50,14 @@ function notifyOnboardingUnblocked(): void {
   });
 }
 
-function registerOnboardingBlocker(): () => void {
-  inlineOnboardingBlockers += 1;
+function registerOnboardingBlocker(kind: keyof typeof inlineOnboardingBlockers = "surface"): () => void {
+  inlineOnboardingBlockers[kind] += 1;
   notifyBlockersChanged();
   let released = false;
   return () => {
     if (released) return;
     released = true;
-    inlineOnboardingBlockers -= 1;
+    inlineOnboardingBlockers[kind] -= 1;
     notifyBlockersChanged();
     notifyOnboardingUnblocked();
   };
@@ -66,11 +66,11 @@ function registerOnboardingBlocker(): () => void {
 /** Take a hold when queuing a surface, and release it after the surface registers or the start is dropped. */
 export const registerPendingSurface = registerOnboardingBlocker;
 
-export function useOnboardingBlocker(active: boolean): void {
+export function useOnboardingBlocker(active: boolean, kind: keyof typeof inlineOnboardingBlockers = "surface"): void {
   const visible = useContext(OnboardingSurfaceVisibilityContext);
   useLayoutEffect(() => {
-    if (active && visible) return registerOnboardingBlocker();
-  }, [active, visible]);
+    if (active && visible) return registerOnboardingBlocker(kind);
+  }, [active, kind, visible]);
 }
 
 function emit(): void {
