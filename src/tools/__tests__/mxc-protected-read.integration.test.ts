@@ -21,6 +21,7 @@ import { initializeOsSandbox, resetOsSandbox } from "../../permissions/os-sandbo
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { __resetActiveSandboxCapabilityForTest, __resetSandboxRequestedAtBootForTest, __resetWindowsSandboxSubstrateForTest,
   setActiveSandboxCapability, setShellSandboxRequestedAtBoot, setWindowsSandboxSubstrate } from "../../permissions/sandbox-capability.js";
+import { systemGitCandidates } from "../../shared/host-git-executable.js";
 import * as policyHome from "../../shared/policy-home.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { windowsSystemRoot } from "../../shared/windows-system-path.js";
@@ -31,7 +32,6 @@ import * as parserResponse from "../powershell-parser-response.js";
 import { ToolRegistry } from "../registry.js";
 import { PowerShellTool } from "../shell-tools.js";
 import { userPermissionContext } from "./tool-context-fixture.js";
-
 type ReadFixture = {
   readonly label: string;
   readonly path: string;
@@ -81,21 +81,25 @@ describe.runIf(process.platform === "win32")("native scoped read protection", ()
     const runScratch = realpathSync(tmpdir());
     expect(dirname(runScratch).toLowerCase()).toBe(realpathSync(scratchRoot).toLowerCase());
     const directory = realpathSync(mkdtempSync(join(runScratch, "ave-ordinary-variable-")));
-    const project = join(directory, "project");
+    const parent = join(directory, "parent");
+    const project = join(parent, "project");
     const protectedPath = join(project, ".env");
     const syntheticAveHome = join(directory, "policy-home");
     const policy = vi.spyOn(policyHome, "policyHomeAnchors").mockReturnValue([syntheticAveHome]);
     const transport = vi.spyOn(mxc, "openMxcRequestTransport");
     const rank = vi.spyOn(mxc, "rankMxcFilesystem");
     const buildCommandLine = mxc.powerShellMxcCommandLine;
+    let gitProbe: string | undefined;
     const commandLine = vi.spyOn(mxc, "powerShellMxcCommandLine").mockImplementation((systemRoot, command, cwd) => {
-      const argv = buildCommandLine(systemRoot, command, cwd);
-      if (!command.includes("throw 'PowerShell path value changed'")) return argv;
+      const scopedRead = command.includes("throw 'PowerShell path value changed'");
+      const argv = buildCommandLine(systemRoot, scopedRead && gitProbe !== undefined ? command + gitProbe : command, cwd);
+      if (!scopedRead) return argv;
       // Observe the child's language mode before the console prelude, after admission has checked the original command.
       const script = argv.lastIndexOf(" ") + 1;
       const body = Buffer.from(argv.slice(script), "base64").toString("utf16le");
       const withMode = `"$($ExecutionContext.SessionState.LanguageMode)";${body}`;
       return argv.slice(0, script) + Buffer.from(withMode, "utf16le").toString("base64");
+
     });
     const marker = randomUUID();
     const { gate, cards } = cardGate("allow-once");
@@ -109,7 +113,7 @@ describe.runIf(process.platform === "win32")("native scoped read protection", ()
         vi.stubEnv("LOCALAPPDATA", localAppData);
         vi.stubEnv("AVE_HOME", syntheticAveHome);
       }
-      mkdirSync(project);
+      mkdirSync(project, { recursive: true });
       writeFileSync(join(project, "notes.txt"), marker);
       writeFileSync(protectedPath, randomUUID());
       const runtimeRoot = establishMxcRuntimeRoot();
@@ -148,8 +152,9 @@ describe.runIf(process.platform === "win32")("native scoped read protection", ()
             const encodedScript = process.commandLine.split(" ").at(-1) ?? "";
             return !Buffer.from(encodedScript, "base64").toString("utf16le").includes("::ParseInput(");
           });
+        const toolResult = await execute.mock.results[0]?.value;
         return { result: batch.results[0], cards: approval.cards().length - previousCards, payloads,
-          executed: execute.mock.calls.length, sandboxed: (await execute.mock.results[0]?.value)?.metadata?.sandboxed };
+          executed: execute.mock.calls.length, sandboxed: toolResult?.metadata?.sandboxed, returncode: toolResult?.metadata?.returncode };
       };
 
       const holdDirectory = shellPermit.holdHostShellSpawnDirectory;
@@ -377,7 +382,8 @@ describe.runIf(process.platform === "win32")("native scoped read protection", ()
         approved.gate.disposeAll();
       }
 
-      linkSync(protectedPath, join(project, "linked.txt"));
+      const linkedPath = join(project, "linked.txt");
+      linkSync(protectedPath, linkedPath);
       rank.mockClear();
       const incomplete = await run("$p = 'notes.txt'; Get-Content $p");
       expect.soft(rank.mock.results).toContainEqual({
@@ -385,6 +391,72 @@ describe.runIf(process.platform === "win32")("native scoped read protection", ()
       });
       expect.soft(incomplete).toMatchObject({ cards: 0, executed: 0, payloads: [],
         result: { is_error: true, content: expect.stringContaining("Use a literal") } });
+      rmSync(linkedPath);
+
+      const gitExecutable = systemGitCandidates("win32", process.env.PATH).find(existsSync);
+      if (gitExecutable === undefined) throw new Error("Git fixture executable is unavailable");
+      const readWithGitProbe = async (gitMarker: string) => {
+        // Keep the conversation admission input a variable read. Probe the resulting native payload under that same policy.
+        gitProbe = [
+          "",
+          "$global:LASTEXITCODE = $null",
+          `& ${quotePowerShell(gitExecutable)} status`,
+          '"GIT-STATUS=$global:LASTEXITCODE"',
+          "try { Get-ChildItem -LiteralPath " + quotePowerShell(gitMarker)
+            + ' -ErrorAction Stop | Out-Null; "GIT-MARKER-READABLE" } catch { "GIT-MARKER-REFUSED" }',
+        ].join("; ");
+        try {
+          const outcome = await run("$p = 'notes.txt'; Get-Content $p");
+          expect(outcome.result?.content).toContain(marker);
+          expect(outcome.result?.content).toContain("GIT-STATUS=128");
+          expect(outcome.result?.content).toContain("fatal: not a git repository");
+          expect(outcome.result?.content).toContain("GIT-MARKER-REFUSED");
+          expect(outcome.result?.content).not.toContain("GIT-MARKER-READABLE");
+          expect(outcome.sandboxed).toBe(true);
+          expect(outcome.payloads).toHaveLength(1);
+          return outcome.payloads[0];
+        } finally { gitProbe = undefined; }
+      };
+      const profileMarker = join(directory, ".git");
+      if (layout === "isolated local app data") {
+        execFileSync("git", ["init", "-q", "--", directory], {
+          cwd: directory, stdio: "ignore", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "NUL" },
+        });
+      } else mkdirSync(profileMarker);
+      const previousProfile = process.env.USERPROFILE;
+      const previousHome = process.env.HOME;
+      process.env.USERPROFILE = directory;
+      process.env.HOME = directory;
+      try {
+        const profileRead = await readWithGitProbe(profileMarker);
+        expect(profileRead?.process.env).toContain(`GIT_CEILING_DIRECTORIES=${parent}`);
+        expect(profileRead?.filesystem.readonlyPaths ?? []).not.toContain(profileMarker);
+        expect(profileRead?.filesystem.readonlyPaths ?? []).not.toContain(directory);
+
+        execFileSync("git", ["init", "-q", "--", parent], {
+          cwd: parent, stdio: "ignore", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "NUL" },
+        });
+        const parentSecret = randomUUID();
+        writeFileSync(join(parent, ".env"), parentSecret);
+        const ordinary = await run("git status; exit $LASTEXITCODE");
+        expect(ordinary.sandboxed).toBe(true);
+        expect(ordinary.returncode, ordinary.result?.content).toBe(128);
+        expect(ordinary.result?.content).toContain("fatal: not a git repository");
+        const launch = await readWithGitProbe(join(parent, ".git"));
+        expect(launch?.process.env).toContain(`GIT_CEILING_DIRECTORIES=${parent}`);
+        expect(launch?.process.env.some(entry => /^GIT_CONFIG_KEY_\d+=safe\.directory$/iu.test(entry))).toBe(false);
+        const grants = [...(launch?.filesystem.readonlyPaths ?? []), ...(launch?.filesystem.readwritePaths ?? [])];
+        expect(grants.some(path => mxc.isWindowsPathAtOrUnder(parent, path)
+          || mxc.isWindowsPathAtOrUnder(path, join(parent, ".git")))).toBe(false);
+        const nestedSecret = await run("$p='../.env'; Get-Content $p");
+        expect(nestedSecret).toMatchObject({ executed: 0, payloads: [], result: { is_error: true } });
+        expect(nestedSecret.result?.content).not.toContain(parentSecret);
+      } finally {
+        if (previousProfile === undefined) delete process.env.USERPROFILE;
+        else process.env.USERPROFILE = previousProfile;
+        if (previousHome === undefined) delete process.env.HOME;
+        else process.env.HOME = previousHome;
+      }
     } finally {
       gate.disposeAll();
       __resetActiveSandboxCapabilityForTest();

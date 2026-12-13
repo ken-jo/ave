@@ -29,6 +29,7 @@ import {
 import { rankAdmittedMxcLists, rankMxcLists } from "../../__tests__/support/mxc-policy-rows.js";
 import { shellPolicyModel } from "../../tools/mxc-shell-launch.js";
 import { HOST_CONTAINER_ABSENCE_PROBE } from "../../__tests__/support/mxc-probe-report.js";
+import * as gitDiscovery from "../mxc-git-discovery.js";
 
 const PROBE_BASE_CONTAINER = JSON.stringify({
   tier: "base-container",
@@ -347,6 +348,69 @@ describe("isWindowsPathAtOrUnder", () => {
 
 describe("rankMxcFilesystem", () => {
   beforeEach(() => setLocale("en"));
+  it.runIf(process.platform === "win32")("ranks the local marker and denies the ancestor with or without read scanning", () => {
+    configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
+    const parent = realpathSync(mkdtempSync(join(tmpdir(), "ave-scan-discovery-")));
+    const supported = vi.spyOn(gitDiscovery, "hostSupportsVacantGitRows").mockReturnValue(true);
+    try {
+      const project = join(parent, "project");
+      const marker = join(project, ".git");
+      const ancestor = join(parent, ".git");
+      const protectedFile = join(project, ".env");
+      mkdirSync(project);
+      writeFileSync(protectedFile, "fixture");
+      const model = shellPolicyModel({
+        allowWrite: [project, parent], allowRead: [], denyRead: [], denyWrite: [marker], protectedFloor: [],
+      });
+      const scope = { project, cwd: project, vacantWriteDenies: [marker], independentWriteDenies: [] };
+      const scan = { deadline: Number.POSITIVE_INFINITY, requiredPaths: [project] };
+      const ordinary = rankMxcFilesystem(model, undefined, scope);
+      const scanned = rankMxcFilesystem(model, undefined, scope, scan);
+      expect(scanned.readwrite).toContain(project);
+      expect(scanned.readonly).toContain(marker);
+      expect(scanned.readonly).not.toContain(ancestor);
+      expect(scanned.denied).toContain(ancestor);
+      expect(scanned.watched).toHaveLength(2);
+      expect(scanned.watched).toEqual(ordinary.watched);
+      expect(scanned.denied).toContain(protectedFile);
+
+      mkdirSync(ancestor);
+      const existing = rankMxcFilesystem(model, undefined, scope, scan);
+      expect(existing.denied).toContain(ancestor);
+      expect(existing.watched?.some(row => row.path === ancestor)).toBe(false);
+    } finally {
+      supported.mockRestore();
+      rmSync(parent, { recursive: true, force: true });
+    }
+  });
+
+  it.runIf(process.platform === "win32")("watches a vacant enclosing marker beneath a protected ancestor", () => {
+    configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
+    const directory = realpathSync(mkdtempSync(join(tmpdir(), "ave-scan-denied-discovery-")));
+    const supported = vi.spyOn(gitDiscovery, "hostSupportsVacantGitRows").mockReturnValue(true);
+    try {
+      const parent = join(directory, ".vscode");
+      const project = join(parent, "project");
+      const ancestor = join(parent, ".git");
+      mkdirSync(project, { recursive: true });
+      const model = shellPolicyModel({ allowWrite: [directory, project], allowRead: [], denyRead: [], denyWrite: [], protectedFloor: [] });
+      const scope = { project, cwd: project, vacantWriteDenies: [], independentWriteDenies: [] };
+      const scan = { deadline: Number.POSITIVE_INFINITY };
+      const ordinary = rankMxcFilesystem(model, undefined, scope);
+      const scanned = rankMxcFilesystem(model, undefined, scope, scan);
+      expect(scanned.readwrite).toEqual([directory]);
+      expect(scanned.denied).toContain(parent);
+      expect(scanned.readonly).not.toContain(ancestor);
+      expect(scanned.watched).toContainEqual(expect.objectContaining({ path: ancestor, anchor: parent }));
+      expect(scanned.watched).toEqual(ordinary.watched);
+      expect(() => rankMxcFilesystem(model, undefined, scope, { ...scan, requiredPaths: [project] }))
+        .toThrow("Protected read deny covers a required launch path");
+    } finally {
+      supported.mockRestore();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it.runIf(process.platform === "win32")("refuses when a protected read deny covers a required home grant", () => {
     configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
     const directory = realpathSync(mkdtempSync(join(tmpdir(), "ave-required-home-")));

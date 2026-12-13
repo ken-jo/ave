@@ -11,7 +11,7 @@ import { configureHostResources } from "../../main/host-resources.js";
 import * as osSandbox from "../../permissions/os-sandbox.js";
 import { windowsPathKindHelperUnavailable } from "../../main/windows-path-kind-launcher.js";
 import * as helperPath from "../../main/windows-path-kind-launcher.js";
-import { t } from "../../i18n/index.js";
+import { getLocale, setLocale, t } from "../../i18n/index.js";
 import { closed, echoParentProxy, openTunnel, probePort, within } from "../../__tests__/support/proxy-tunnel-probe.js";
 import { deferWatchedReceipt, isWatchedWorkspaceConsumable, listWatchedQuarantine, pruneWatchedRows, WATCHED_ROW_VIOLATION, watchedProtectedRows } from "../../permissions/windows-watched-rows.js";
 
@@ -32,6 +32,8 @@ const h = vi.hoisted(() => ({
   listed: [] as string[],
   replaced: new Set<string>(),
   afterRanking: vi.fn(),
+  gitServicingSupported: vi.fn(() => true),
+  readGitServicingValue: undefined as undefined | ((name: string) => string),
   // Keep native scratch paths on the same volume outside the synthetic fixture tree.
   synthetic: /^(?:\\\\\?\\)?c:\\(?:(?:work|users\\(?:alice|bob))(?:\\|$)|users\\?$|$)/iu,
   // The runtime root start-up proved, or the refusal of one that was not.
@@ -43,6 +45,16 @@ const h = vi.hoisted(() => ({
   observe: undefined as undefined | ((check: string) => void),
   afterTransport: undefined as undefined | (() => void),
 }));
+
+vi.mock("node:child_process", async importOriginal => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  return { ...actual, execFileSync: ((file: string, args?: readonly string[], options?: unknown) => {
+    if (h.readGitServicingValue !== undefined && /\\reg\.exe$/iu.test(file)) {
+      return h.readGitServicingValue(args?.[3] ?? "");
+    }
+    return Reflect.apply(actual.execFileSync, actual, [file, args, options]);
+  }) as typeof actual.execFileSync };
+});
 vi.mock("../../permissions/mxc-runtime-root.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../permissions/mxc-runtime-root.js")>(),
   requireMxcContainerStartRoot: () => h.startRoot(),
@@ -172,6 +184,7 @@ vi.mock("../../permissions/egress-host-listener.js", () => ({
 
 vi.mock("../../permissions/os-sandbox.js", () => ({
   aveHomeReadBoundaryCovering: h.boundary,
+  aveHomeReadBoundaryRoots: () => [],
   appOwnedSandboxPrivateRoots: h.privateRoots,
   // Stand-ins with the real functions' meaning: a path at or under a root, and a path at or inside a HOME the host still holds.
   protectedReadDenyMatcher: (roots: readonly string[]) => (path: string) =>
@@ -181,6 +194,10 @@ vi.mock("../../permissions/os-sandbox.js", () => ({
   getProtectedReadDenyFloor: h.floor,
   getUserReadDenies: h.userDenies,
   getWindowsProxyPortRange: () => [60080, 60089],
+}));
+vi.mock("../../permissions/mxc-git-discovery.js", async importOriginal => ({
+  ...await importOriginal<typeof import("../../permissions/mxc-git-discovery.js")>(),
+  hostSupportsVacantGitRows: h.gitServicingSupported,
 }));
 vi.mock("../../permissions/mxc-windows.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../permissions/mxc-windows.js")>();
@@ -192,11 +209,11 @@ vi.mock("../../permissions/mxc-windows.js", async (importOriginal) => {
     },
     getHostWxcExecIdentity: () => "verified-launcher",
     resolveHostWxcExecPath: h.wxcExec,
-    openMxcRequestTransport: async (...args: Parameters<typeof actual.openMxcRequestTransport>) => {
+    openMxcRequestTransport: vi.fn(async (...args: Parameters<typeof actual.openMxcRequestTransport>) => {
       const transport = await actual.openMxcRequestTransport(...args);
       h.afterTransport?.();
       return transport;
-    },
+    }),
   };
 });
 vi.mock("../../permissions/windows-confinement-evidence.js", () => {
@@ -207,7 +224,8 @@ vi.mock("../../permissions/windows-confinement-evidence.js", () => {
 import { prepareMxcShellLaunch, rowsWithinLaunchScope, type PrepareMxcShellLaunchInput } from "../mxc-shell-launch.js";
 import { observeWindowsBackend, reportWindowsBackendLoss } from "../../permissions/windows-confinement-evidence.js";
 import { createContainedShellLifecycle } from "../contained-shell-lifecycle.js";
-import { MXC_REQUEST_CHARACTER_LIMIT, probeMxcPowerShellStart } from "../../permissions/mxc-windows.js";
+import { buildMxcShellRequest, MXC_REQUEST_CHARACTER_LIMIT, openMxcRequestTransport, probeMxcPowerShellStart } from "../../permissions/mxc-windows.js";
+import { admitMxcGitDiscoveryProject, measureMxcGitMarkers } from "../../permissions/mxc-git-discovery.js";
 import { ObligationRefusedError } from "../../permissions/admitted-obligation.js";
 import { mxcConfinementStatePaths } from "../../permissions/mxc-runtime-root.js";
 import { egressInvocationOwner, onEgressInvocationReleased, openEgressInvocation } from "../../permissions/egress-invocations.js";
@@ -231,12 +249,15 @@ function endRoute(): () => void {
 
 const WS = String.raw`C:\work\repo`;
 beforeEach(() => {
+  const locale = getLocale();
+  setLocale("en");
   vi.stubEnv("SystemRoot", "C:\\Windows");
   h.drive.clear();
   h.replaced.clear();
   h.afterRanking.mockReset();
   h.listed.length = 0;
   onDrive(WS);
+  return () => { setLocale(locale); };
 });
 registerMxcShellLaunchAdmissionFixture("tok");
 const INPUT = {
@@ -274,6 +295,140 @@ afterEach(() => {
 });
 
 describe("prepareMxcShellLaunch", () => {
+  it.runIf(process.platform === "win32").each(["ordinary", "protected scan"] as const)(
+    "keeps the enclosing repository outside %s discovery",
+    async (mode) => {
+      relay();
+      configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
+      const root = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-git-policy-")));
+      const parent = join(root, "repo");
+      const cwd = join(parent, "project");
+      const profile = join(root, "profile");
+      const marker = join(parent, ".git");
+      const localMarker = join(cwd, ".git");
+      mkdirSync(cwd, { recursive: true });
+      mkdirSync(marker);
+      mkdirSync(profile);
+      vi.stubEnv("USERPROFILE", profile);
+      vi.stubEnv("HOME", profile);
+      const lifecycle = createContainedShellLifecycle();
+      try {
+        const launch = await prepareMxcShellLaunch({
+          ...INPUT, cwd,
+          env: {
+            ...INPUT.env, Git_Dir: marker, git_Work_Tree: parent, gIt_CoMmOn_DiR: marker,
+            Git_Discovery_Across_FileSystem: "1", git_ceiling_directories: root, GIT_Ceiling_Directories: cwd,
+          },
+          filesystem: { ...INPUT.filesystem, allowWrite: [cwd], denyWrite: [localMarker] },
+          gitDiscovery: { project: cwd, vacantWriteDenies: [localMarker] },
+          ...(mode === "protected scan" ? { protectedReadScan: { deadline: Number.POSITIVE_INFINITY } } : {}),
+        }, lifecycle);
+        const request = decodeRequest(launch.argv);
+        const env = request.process.env as string[];
+        expect(env.filter(entry => /^GIT_(?:DIR|WORK_TREE|COMMON_DIR|DISCOVERY_ACROSS_FILESYSTEM|CEILING_DIRECTORIES)=/iu.test(entry)))
+          .toEqual([`GIT_CEILING_DIRECTORIES=${parent}`]);
+        expect(env.some(entry => /^GIT_CONFIG_KEY_[0-9]+=safe[.]directory$/iu.test(entry))).toBe(false);
+        expect(request.filesystem.readwritePaths).toEqual([cwd]);
+        expect(request.filesystem.readonlyPaths).toContain(localMarker);
+        expect(request.filesystem.readonlyPaths).not.toContain(parent);
+        expect(request.filesystem.readonlyPaths).not.toContain(marker);
+        renameSync(marker, join(parent, "moved"));
+        expect(() => launch.activate()).not.toThrow();
+      } finally {
+        try { await lifecycle.dispose(); }
+        finally { vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }); }
+      }
+    },
+  );
+
+  it.runIf(process.platform === "win32")("launches a drive-root project without a Git ceiling", async () => {
+    relay();
+    vi.spyOn(windowsDriveLocality, "queryDriveIdentity").mockReturnValue({ local: true });
+    const lifecycle = createContainedShellLifecycle();
+    try {
+      const launch = await prepareMxcShellLaunch({
+        ...INPUT,
+        gitDiscovery: { project: winPath.parse(WS).root, vacantWriteDenies: [] },
+      }, lifecycle);
+      const env = decodeRequest(launch.argv).process.env as string[];
+      expect(env.some(entry => /^GIT_CEILING_DIRECTORIES=/iu.test(entry))).toBe(false);
+    } finally {
+      await lifecycle.dispose();
+    }
+  });
+
+  it.each([undefined, "", "relative", "C:\\work\\bad\0name", "C:\\work\\bad\ud800name"])("refuses required ceiling %j at serialization", ceiling => {
+    expect(() => buildMxcShellRequest({
+      ...INPUT,
+      grants: { readwrite: [WS], readonly: [], denied: [] },
+      proxyUrl: "http://127.0.0.1:60080",
+      gitDiscovery: { ceiling },
+    })).toThrow(t("sandboxPolicy.windowsGitDiscoveryCeilingRefused", { path: ceiling ?? "" }));
+  });
+
+  it.runIf(process.platform === "win32")("refuses a project whose parent would split the Git ceiling", async () => {
+    relay();
+    vi.spyOn(windowsDriveLocality, "queryDriveIdentity").mockReturnValue({ local: true });
+    const cwd = String.raw`C:\work\ancestor;other\project`;
+    onDrive(cwd);
+    const lifecycle = createContainedShellLifecycle();
+    try {
+      await expect(prepareMxcShellLaunch({
+        ...INPUT, cwd,
+        filesystem: { ...INPUT.filesystem, allowWrite: [cwd] },
+        gitDiscovery: { project: cwd, vacantWriteDenies: [] },
+      }, lifecycle)).rejects.toThrow(t("sandboxPolicy.windowsGitDiscoveryCeilingRefused", { path: winPath.dirname(cwd) }));
+      expect(openMxcRequestTransport).not.toHaveBeenCalled();
+    } finally {
+      await lifecycle.dispose();
+    }
+  });
+
+  it.runIf(process.platform === "win32")("measures discovery from the physical project behind an alias", () => {
+    vi.spyOn(windowsDriveLocality, "queryDriveIdentity").mockReturnValue({ local: true });
+    const alias = String.raw`C:\work\aliases\project`;
+    const parent = String.raw`C:\work\parent`;
+    const project = winPath.join(parent, "project");
+    const interior = winPath.join(project, "sub");
+    const cwd = winPath.join(interior, "cwd");
+    onDrive(cwd);
+    onDrive(alias, "link", project);
+    const cwdAlias = winPath.join(parent, "cwd-alias");
+    onDrive(cwdAlias, "link", cwd);
+    const physicalProject = admitMxcGitDiscoveryProject(alias, cwdAlias);
+    expect(physicalProject).toBe(project);
+    if (physicalProject === undefined) throw new Error("Fixture project was outside discovery");
+    const onCeiling = vi.fn();
+    const measured = measureMxcGitMarkers({
+      project: physicalProject, cwd, onCeiling, vacantWriteDenies: [], independentWriteDenies: [],
+    });
+    expect(onCeiling).toHaveBeenCalledExactlyOnceWith(parent);
+    expect(measured.protectedMarkers).toEqual([parent, winPath.dirname(parent), winPath.parse(parent).root]
+      .map(directory => winPath.join(directory, ".git")));
+    expect(measured.markers.map(marker => marker.path)).toEqual([cwd, project, interior].map(directory => winPath.join(directory, ".git")));
+  });
+
+  it.runIf(process.platform === "win32")("localizes refusals for an unresolved project or working directory", () => {
+    vi.spyOn(windowsDriveLocality, "queryDriveIdentity").mockReturnValue({ local: true });
+    const missing = winPath.join(WS, "missing");
+    expect(() => admitMxcGitDiscoveryProject(missing, WS))
+      .toThrow(t("sandboxPolicy.windowsGitDiscoveryParentRefused", { path: missing }));
+    expect(() => admitMxcGitDiscoveryProject(WS, missing))
+      .toThrow(t("sandboxPolicy.windowsGitDiscoveryParentRefused", { path: missing }));
+  });
+
+  it.runIf(process.platform === "win32")("omits discovery for a resolved working directory outside the project", () => {
+    vi.spyOn(windowsDriveLocality, "queryDriveIdentity").mockReturnValue({ local: true });
+    const cwd = winPath.join(winPath.dirname(WS), "elsewhere");
+    onDrive(cwd);
+    expect(admitMxcGitDiscoveryProject(WS, cwd)).toBeUndefined();
+    const onCeiling = vi.fn();
+    expect(measureMxcGitMarkers({
+      project: WS, cwd, onCeiling, vacantWriteDenies: [], independentWriteDenies: [],
+    })).toEqual({ markers: [], protectedMarkers: [] });
+    expect(onCeiling).not.toHaveBeenCalled();
+  });
+
   it.runIf(process.platform === "win32")("refuses the replacement already present at the first policy snapshot", async () => {
     relay();
     const admitted = captureShellWorkingDirectoryIdentity(WS);
@@ -622,6 +777,113 @@ describe("prepareMxcShellLaunch", () => {
       expect(launch.watchedNotice).toBeUndefined();
       expect(existsSync(children[1])).toBe(true);
       expect(listWatchedQuarantine()).toEqual([]);
+    } finally {
+      await lifecycle.dispose();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it.runIf(process.platform === "win32").each([
+    { evidence: "unsupported", ubr: "UBR REG_DWORD 0x275a" },
+    { evidence: "malformed", ubr: "UBR REG_SZ 0x280b" },
+    { evidence: "inconclusive", ubr: undefined },
+  ])("refuses launch before transport or spawn with $evidence Git servicing evidence", async ({ ubr }) => {
+    // Each scenario represents a fresh host, before its first servicing query.
+    vi.resetModules();
+    const { hostSupportsVacantGitRows } = await vi.importActual<typeof import("../../permissions/mxc-git-discovery.js")>(
+      "../../permissions/mxc-git-discovery.js",
+    );
+    const queried: string[] = [];
+    h.readGitServicingValue = name => {
+      queried.push(name);
+      if (name === "DisplayVersion") return "DisplayVersion REG_SZ 26H2";
+      if (name === "CurrentBuildNumber") return "CurrentBuildNumber REG_SZ 26300";
+      if (ubr === undefined) throw new Error("Servicing value unavailable");
+      return ubr;
+    };
+    const spawn = vi.spyOn(childProcess, "spawn").mockImplementation(() => { throw new Error("Unexpected process start"); });
+    relay();
+    configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-git-servicing-")));
+    const cwd = join(root, "project");
+    mkdirSync(cwd);
+    const marker = join(cwd, ".git");
+    const lifecycle = createContainedShellLifecycle();
+    try {
+      await h.gitServicingSupported.withImplementation(hostSupportsVacantGitRows, async () => {
+        const result = prepareMxcShellLaunch({
+          ...INPUT, cwd, filesystem: { ...INPUT.filesystem, allowWrite: [cwd], denyWrite: [marker] },
+          gitDiscovery: { project: cwd, vacantWriteDenies: [marker] },
+        }, lifecycle);
+        await expect(result).rejects.toThrow(t("sandboxPolicy.windowsGitDiscoveryUnsupported"));
+      });
+      expect(queried).toEqual(["DisplayVersion", "CurrentBuildNumber", "UBR"]);
+      expect(h.openRelay).not.toHaveBeenCalled();
+      expect(openMxcRequestTransport).not.toHaveBeenCalled();
+      expect(spawn).not.toHaveBeenCalled();
+    } finally {
+      h.readGitServicingValue = undefined;
+      await lifecycle.dispose();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  for (const change of ["missing", "replaced"] as const) {
+    it.runIf(process.platform === "win32")(`refuses activation with a ${change} Git marker parent`, async () => {
+      relay();
+      configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
+      const root = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-git-parent-")));
+      const cwd = join(root, "project");
+      mkdirSync(cwd);
+      const marker = join(cwd, ".git");
+      const lifecycle = createContainedShellLifecycle();
+      try {
+        const launch = await prepareMxcShellLaunch({ ...INPUT, cwd,
+          filesystem: { ...INPUT.filesystem, allowWrite: [cwd], denyWrite: [marker] },
+          gitDiscovery: { project: cwd, vacantWriteDenies: [marker] },
+        }, lifecycle);
+        if (change === "missing") rmdirSync(cwd);
+        else {
+          renameSync(cwd, join(root, "old-project"));
+          mkdirSync(cwd);
+        }
+        expect(() => launch.activate()).toThrow(t("sandboxPolicy.windowsGitDiscoveryParentRefused", { path: marker }));
+        expect(watchedProtectedRows()).not.toContain(marker);
+        expect(await lifecycle.dispose()).toEqual([]);
+        expect(launch.watchedNotice).toBeUndefined();
+      } finally {
+        await lifecycle.dispose();
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+  }
+
+  it.runIf(process.platform === "win32")("blocks host consumers when a watched Git marker appears", async () => {
+    relay();
+    configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-git-watch-")));
+    const cwd = join(root, "project");
+    const home = join(root, "home");
+    mkdirSync(cwd);
+    mkdirSync(home);
+    vi.stubEnv("AVE_HOME", home);
+    const marker = join(cwd, ".git");
+    const lifecycle = createContainedShellLifecycle();
+    try {
+      const launch = await prepareMxcShellLaunch({ ...INPUT, cwd,
+        filesystem: { ...INPUT.filesystem, allowWrite: [cwd], denyWrite: [marker] },
+        gitDiscovery: { project: cwd, vacantWriteDenies: [marker] },
+      }, lifecycle);
+      expect(watchedProtectedRows()).not.toContain(marker);
+      launch.activate();
+      expect(watchedProtectedRows()).toContain(marker);
+      lifecycle.jobStarted(Promise.resolve());
+      // Model a host-side change after activation without granting this name to a child process.
+      mkdirSync(marker);
+      expect(isWatchedWorkspaceConsumable(cwd)).toBe(false);
+      expect(await lifecycle.dispose()).toEqual([]);
+      expect(launch.watchedNotice).toContain(WATCHED_ROW_VIOLATION);
+      expect(existsSync(marker)).toBe(false);
     } finally {
       await lifecycle.dispose();
       rmSync(root, { recursive: true, force: true });

@@ -3582,6 +3582,14 @@ paths. Host Git, project commands, project hooks and stage-folder seeding
 share `isHostWorkspaceConsumable`. An unverifiable location or failed move
 makes the gate refuse the affected operations.
 
+The [permission decision tree](permission-decision-tree.md) defines the Windows contained Git discovery boundary and vacant marker protection.
+
+Before delivery, the launch rechecks the ranked marker and parent identities.
+The vacant row requires a supported servicing build. When the parent or
+capability cannot be verified, the contained launch is refused. A vacant
+marker reachable by a write grant also carries an identity-pinned watched
+claim from launch activation.
+
 **Trusted Windows host launch** (owner decision 2026-12-03). An otherwise
 admitted independent Windows plugin entry child, local stdio MCP server or
 plugin command hook may ask the present local desktop owner to approve the
@@ -4285,6 +4293,10 @@ in its directory.
   exactly; a running launch keeps its claim until it ends, since its grants
   are fixed.
   Literal denies apply throughout the command.
+  Pattern deny canonicalization checks the reach of each admitted literal
+  prefix against the base allows (`baseAllows`) and the Git discovery
+  read-only rows (`markerReads`) in the same synchronous locality decision
+  as expansion. Only existing marker rows enter the read-only expansion rules.
   Pattern denies are enumerated at launch; a file another process creates during a command's lifetime that first matches the pattern is not covered until the next command.
   In the six installed x64 runs observed on 2026-11-11, node opens of the Ave
   home, config, browser-profile and user key-store boundaries were denied;

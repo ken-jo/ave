@@ -1,11 +1,12 @@
 import { StudioCaptureError } from "../shared/plugin-studio.js";
-import { execFile, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { accessSync, readFileSync } from "node:fs";
 import { access } from "node:fs/promises";
 import { dirname, join, win32 } from "node:path";
 import { lockWindowsExecutable, lockWindowsExecutableAsync, WindowsExecutableError } from "../../scripts/lib/windows-locked-executable.mjs";
 import { windowsPeImageDigest } from "../../scripts/lib/windows-path-kind-image-digest.mjs";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
+import { win32SystemBinary } from "../shared/windows-system-path.js";
 import { decodeWindowsNativeReply, runWindowsNative } from "../shared/windows-native-host.js";
 import { getHostResources } from "./host-resources.js";
 
@@ -19,6 +20,14 @@ const EXIT_NO_MAPPING = 1;
 const REPAIR = "Reinstall Ave; in a development checkout, build it with bun run build:windows-path-kind.";
 // What to do when the helper gave no answer (helper-unavailable): the same restart wording as the home privacy notice.
 const RESTART = "Restart Ave; if it persists, reinstall Ave.";
+
+const WINDOWS_SERVICING_KEY = String.raw`HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion`;
+
+export function queryWindowsServicingValue(name: "DisplayVersion" | "CurrentBuildNumber" | "UBR"): string {
+  return execFileSync(win32SystemBinary("reg.exe"), ["query", WINDOWS_SERVICING_KEY, "/v", name, "/reg:64"], {
+    encoding: "utf8", windowsHide: true, timeout: TOOL_TIMEOUT_POLICY.windowsPathKindQueryMs,
+  });
+}
 
 /** Where the helper ships inside the host resources folder `resourcePath`; it may be missing from an incomplete install. */
 export function windowsPathKindHelperIn(resourcePath: string): string {
