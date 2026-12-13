@@ -35,15 +35,24 @@ function notifyOnboardingUnblocked(): void {
   });
 }
 
+function registerOnboardingBlocker(): () => void {
+  inlineOnboardingBlockers += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    inlineOnboardingBlockers -= 1;
+    notifyOnboardingUnblocked();
+  };
+}
+
+/** Take a hold when queuing a surface, and release it after the surface registers or the start is dropped. */
+export const registerPendingSurface = registerOnboardingBlocker;
+
 export function useOnboardingBlocker(active: boolean): void {
   const visible = useContext(OnboardingSurfaceVisibilityContext);
   useLayoutEffect(() => {
-    if (!active || !visible) return;
-    inlineOnboardingBlockers += 1;
-    return () => {
-      inlineOnboardingBlockers -= 1;
-      notifyOnboardingUnblocked();
-    };
+    if (active && visible) return registerOnboardingBlocker();
   }, [active, visible]);
 }
 

@@ -10,7 +10,8 @@ import { WorkflowTemplateLibrary } from "./work-board/WorkflowTemplateLibrary.js
 import { workBoardStage } from "../../../shared/work-board-lifecycle.js";
 import { EmptyState } from "../../../components/ui/empty-state.js";
 import { Loader } from "../../../components/ui/loader.js";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { OnboardingSurfaceVisibilityContext } from "../../../components/ui/modal-presence.js";
 import { AlertTriangle, GripVertical, CheckCircle2, CircleStop, ListTree, PanelRight, Play, Plus, RefreshCw, ShieldAlert, XCircle } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import { t } from "../../../i18n/runtime.js";
@@ -1819,6 +1820,7 @@ export function WorkBoardPanel({
   const narrowTab = narrowTabChoice ?? (approvalCount !== null && approvalCount > 0 ? "approvals" : "overview");
   const setNarrowTab = setNarrowTabChoice;
   const stackHidden = narrow && narrowTab !== "approvals";
+  const paneVisible = useContext(OnboardingSurfaceVisibilityContext);
   // A badge-popover navigation names an item in the stack; on a narrow panel that means showing the stack's tab. A wide panel shows the
   // stack anyway, so nothing is stored there: a choice stored while wide would open an empty 확인 필요 tab after a later shrink.
   useEffect(() => {
@@ -2417,18 +2419,20 @@ export function WorkBoardPanel({
             it before its first response would leave the count empty and the tab stuck on overview. It takes a focus request only while
             shown; the request itself switches the narrow layout to this tab first. */}
         <div hidden={stackHidden} data-testid="work-board-approvals-region">
-          <WorkApprovalStack
-            api={api}
-            project={project}
-            actions={approvalActions}
-            onOpenApproval={onOpenApproval}
-            focusKey={stackHidden ? undefined : approvalFocusKey}
-            onFocusConsumed={onApprovalFocusConsumed}
-            showAllRequest={stackHidden ? undefined : approvalShowAll}
-            onShowAllConsumed={onApprovalShowAllConsumed}
-            onCountChange={setApprovalCount}
-            parkedToolApprovals={parkedTools}
-          />
+          <OnboardingSurfaceVisibilityContext.Provider value={paneVisible && !stackHidden}>
+            <WorkApprovalStack
+              api={api}
+              project={project}
+              actions={approvalActions}
+              onOpenApproval={onOpenApproval}
+              focusKey={stackHidden ? undefined : approvalFocusKey}
+              onFocusConsumed={onApprovalFocusConsumed}
+              showAllRequest={stackHidden ? undefined : approvalShowAll}
+              onShowAllConsumed={onApprovalShowAllConsumed}
+              onCountChange={setApprovalCount}
+              parkedToolApprovals={parkedTools}
+            />
+          </OnboardingSurfaceVisibilityContext.Provider>
         </div>
         {(!narrow || narrowTab === "overview") && (
           <>

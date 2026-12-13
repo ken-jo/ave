@@ -1120,7 +1120,7 @@ export function BrowserWorkspace({
         visible={visible}
         fallbackUrl={manualUrl ?? (latestTarget?.kind === "url" ? latestTarget.url : null)}
         onNavigate={(url) => onManualUrlChange(tabId, url)} />
-      <BrowserSurfaceTools api={api} tabId={tabId} composerGroupId={composerGroupId}
+      <BrowserSurfaceTools api={api} tabId={tabId} composerGroupId={composerGroupId} visible={visible}
         onOpenUrl={(url) => { void navigateBrowserTabAsUser(api, tabId, () => onManualUrlChange(tabId, url)); }} />
       <div className="min-h-0 w-full min-w-0 flex-1 overflow-hidden">
         {displayedTarget?.kind === "html" ? (

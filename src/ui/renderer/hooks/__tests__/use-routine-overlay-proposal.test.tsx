@@ -6,6 +6,8 @@ import { useOnboardingTourController } from "../use-onboarding-tour-controller.j
 import { ApprovalLaneCard } from "../../components/permissions/ApprovalDock.js";
 import { BrowserPagePrompts } from "../../components/BrowserPagePrompts.js";
 import { QuestionOverlay } from "../../components/QuestionOverlay.js";
+import { SpotlightTour, type SpotlightTourApi } from "../../components/SpotlightTour.js";
+import { getOnboardingBlockerCount } from "../../../../components/ui/modal-presence.js";
 import { __setBrowserPageStatusForTest } from "../../preview/browser-page-status.js";
 import type { BrowserWorkspaceState } from "../../../../shared/browser-workspace.js";
 import type { OverlayItem } from "../../context/OverlayContext.js";
@@ -13,6 +15,7 @@ import { pendingOnboardingProposals } from "../../../../main/onboarding-proposal
 import type { PluginManifestFields, PluginOnboardingAction } from "../../../../plugins/public-contract.js";
 import { DEFAULT_TOUR_STATE } from "../../../../shared/tour-contract.js";
 import { TEST_IDS } from "../../../../shared/test-ids.js";
+import { FIRST_BOOT_SCENARIO_ID } from "../../../../shared/first-boot-tour.js";
 import { deferred } from "../../../../__tests__/support/deferred.js";
 
 /**
@@ -194,6 +197,49 @@ describe("useRoutineOverlay — onboarding proposal answers", () => {
     question.unmount();
     await waitFor(() => expect(s.queueAdd).toHaveBeenCalledExactlyOnceWith(item));
     expect(listPending).toHaveBeenCalledOnce();
+  });
+
+  it.each(["dismissed", "dropped"])("keeps both proposal hooks on hold until the Welcome start is %s", async (outcome) => {
+    const s = setup();
+    const { pending, item } = manifestProposal();
+    const listPending = vi.fn(async () => ({ ok: true, pending }));
+    const question = render(<QuestionOverlay api={{} as never} requests={[{
+      id: "question", sessionId: "conversation", createdAt: Date.now(),
+      questions: [{ question: "Which option?", choices: ["First", "Second"] }],
+    }]} onResolved={vi.fn()} />);
+    expect(question.getByTestId(TEST_IDS.questionOverlay)).toBeTruthy();
+    let start: Parameters<SpotlightTourApi["tour"]["onStart"]>[0] | undefined;
+    const api: SpotlightTourApi = {
+      tour: {
+        onStart: (listener) => { start = listener; return () => { start = undefined; }; },
+        markComplete: async () => ({ ok: true, state: DEFAULT_TOUR_STATE }),
+        dismiss: async () => ({ ok: true, state: DEFAULT_TOUR_STATE }),
+      },
+    };
+    const welcome = render(<SpotlightTour api={api} />);
+    await act(async () => { bootProposalController(listPending); });
+    s.show(item);
+
+    act(() => start?.({ scenarioId: FIRST_BOOT_SCENARIO_ID }));
+    expect(welcome.queryByTestId(TEST_IDS.spotlightTourCard)).toBeNull();
+    expect(getOnboardingBlockerCount()).toBe(2);
+    expect(listPending).not.toHaveBeenCalled();
+    expect(s.queueAdd).not.toHaveBeenCalled();
+
+    if (outcome === "dropped") welcome.unmount();
+    question.unmount();
+    if (outcome === "dismissed") {
+      await welcome.findByTestId(TEST_IDS.spotlightTourCard);
+      expect(getOnboardingBlockerCount()).toBe(1);
+      expect(listPending).not.toHaveBeenCalled();
+      expect(s.queueAdd).not.toHaveBeenCalled();
+      fireEvent.click(welcome.getByTestId("spotlight-tour:skip"));
+    }
+    await waitFor(() => {
+      expect(listPending).toHaveBeenCalledOnce();
+      expect(s.queueAdd).toHaveBeenCalledExactlyOnceWith(item);
+    });
+    expect(getOnboardingBlockerCount()).toBe(0);
   });
 
   it.each(["initial request", "host push"])("holds the %s during a browser permission prompt", async (path) => {

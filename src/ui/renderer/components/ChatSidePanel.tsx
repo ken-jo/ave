@@ -545,7 +545,7 @@ function ContentTabView({
       <div className="flex h-full min-h-0 flex-col" data-testid="chat-side-panel-content-browser" data-tab-id={tab.id}>
       <BrowserAddressRow api={api} tabId={tab.id} chrome="background" testIds={SIDE_PANEL_ADDRESS_ROW_TEST_IDS}
         fallbackUrl={browserTarget.url} visible={visible} onNavigate={(url) => onBrowserUrlChange(tab.id, url)} />
-      <BrowserSurfaceTools api={api} tabId={tab.id} composerGroupId={composerGroupId} onOpenUrl={(url) => {
+      <BrowserSurfaceTools api={api} tabId={tab.id} composerGroupId={composerGroupId} visible={visible} onOpenUrl={(url) => {
         void navigateBrowserTabAsUser(api, tab.id, () => onBrowserUrlChange(tab.id, url));
       }} />
       <UrlDocumentViewer

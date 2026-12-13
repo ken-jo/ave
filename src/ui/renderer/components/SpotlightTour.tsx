@@ -17,7 +17,7 @@ import {
 } from "../../../components/ui/popover.js";
 import { matchesShortcut, shortcutHint } from "../hooks/use-shortcuts.js";
 import { Kbd } from "../../../components/ui/kbd.js";
-import { useModalOpen, useOnboardingBlocker } from "../../../components/ui/modal-presence.js";
+import { registerPendingSurface, useModalOpen, useOnboardingBlocker } from "../../../components/ui/modal-presence.js";
 
 export interface SpotlightTourApi {
   tour: Pick<TourApi, "onStart" | "markComplete" | "dismiss">;
@@ -71,11 +71,8 @@ function firstVisibleMatch(selector: string): HTMLElement | null {
  */
 function anyBlockingSurfaceOpen(): boolean {
   if (typeof document === "undefined") return false;
-  return Boolean(
-    document.querySelector(
-      BLOCKING_SURFACE_SELECTOR,
-    ),
-  );
+  return Array.from(document.querySelectorAll(BLOCKING_SURFACE_SELECTOR))
+    .some((surface) => !surface.closest('[hidden], [aria-hidden="true"], .hidden'));
 }
 
 export function SpotlightTour({
@@ -99,12 +96,6 @@ export function SpotlightTour({
     button?.focus();
   }, []);
   const [failedSaveScenarioId, setFailedSaveScenarioId] = useState<string | null>(null);
-
-  // Reset step index whenever a new scenario activates.
-  useEffect(() => {
-    setStepIndex(0);
-    setFailedSaveScenarioId(null);
-  }, [activeScenarioId]);
 
   const scenario: TourScenario | null = useMemo(() => {
     if (!activeScenarioId) return null;
@@ -138,31 +129,49 @@ export function SpotlightTour({
   }, [scenario, modalOpen]);
 
   const modalOpenRef = useRef(modalOpen);
-  useEffect(() => {
+  useLayoutEffect(() => {
     modalOpenRef.current = modalOpen;
   }, [modalOpen]);
 
-  // Queue tours behind open modals and retain progress on duplicate starts.
-  const activeScenarioIdRef = useRef<string | null>(null);
-  useEffect(() => {
+  const activeScenarioIdRef = useRef(activeScenarioId);
+  useLayoutEffect(() => {
     activeScenarioIdRef.current = activeScenarioId;
   }, [activeScenarioId]);
-  const pendingScenarioRef = useRef<string | null>(null);
+  const pendingStartRef = useRef<{ scenarioId: string; queued: boolean; release: () => void } | null>(null);
+  const dropPendingStart = useCallback(() => {
+    pendingStartRef.current?.release();
+    pendingStartRef.current = null;
+  }, []);
+  useLayoutEffect(() => dropPendingStart, [dropPendingStart]);
+  useLayoutEffect(() => {
+    const pending = pendingStartRef.current;
+    if (!pending || pending.queued || pending.scenarioId !== activeScenarioId) return;
+    // The visible step registers in the layout effect above before the pending hold is released.
+    if (!scenario?.steps.length || (currentStep && !modalOpen)) dropPendingStart();
+  }, [activeScenarioId, currentStep, dropPendingStart, modalOpen, scenario]);
+
+  const activatePendingStart = useCallback(() => {
+    const pending = pendingStartRef.current;
+    if (!pending?.queued || modalOpenRef.current || anyBlockingSurfaceOpen()) return;
+    if (activeScenarioIdRef.current === pending.scenarioId) {
+      dropPendingStart();
+      return;
+    }
+    pending.queued = false;
+    setStepIndex(0);
+    setFailedSaveScenarioId(null);
+    setActiveScenarioId(pending.scenarioId);
+  }, [dropPendingStart]);
+
   useEffect(() => {
     return api.tour.onStart(({ scenarioId }) => {
       if (!Object.hasOwn(scenarios, scenarioId) && !Object.hasOwn(DEFAULT_TOUR_SCENARIOS, scenarioId)) return;
-      if (activeScenarioIdRef.current === scenarioId) {
-        // Same scenario already running; keep its current step.
-        return;
-      }
-      if (modalOpenRef.current || anyBlockingSurfaceOpen()) {
-        // Queue the scenario; the modal effect or the MutationObserver below picks it up when the offending surface closes.
-        pendingScenarioRef.current = scenarioId;
-        return;
-      }
-      setActiveScenarioId(scenarioId);
+      if (activeScenarioIdRef.current === scenarioId || pendingStartRef.current?.scenarioId === scenarioId) return;
+      const release = pendingStartRef.current?.release ?? registerPendingSurface();
+      pendingStartRef.current = { scenarioId, queued: true, release };
+      activatePendingStart();
     });
-  }, [api, scenarios]);
+  }, [activatePendingStart, api, scenarios]);
 
   // Watch modal closure and anchor liveness; re-resolve detached anchors so portaled rings cannot remain over empty space.
   const anchorElRef = useRef<HTMLElement | null>(null);
@@ -177,31 +186,21 @@ export function SpotlightTour({
         anchorElRef.current = null;
         setAnchorEpoch((n) => n + 1);
       }
-      if (pendingScenarioRef.current && !modalOpenRef.current && !anyBlockingSurfaceOpen()) {
-        const next = pendingScenarioRef.current;
-        pendingScenarioRef.current = null;
-        // Same-scenario guard — see the onStart subscriber comment above.
-        if (activeScenarioIdRef.current === next) return;
-        setActiveScenarioId(next);
-      }
+      activatePendingStart();
     });
     observer.observe(document.body, {
       attributes: true,
       childList: true,
       subtree: true,
-      attributeFilter: ["data-state"],
+      attributeFilter: ["data-state", "hidden", "aria-hidden", "class"],
     });
     return () => observer.disconnect();
-  }, []);
+  }, [activatePendingStart]);
 
   // Release a queued start when the last modal closes; the observer above covers the other blocking surfaces.
   useEffect(() => {
-    if (modalOpen || !pendingScenarioRef.current || anyBlockingSurfaceOpen()) return;
-    const next = pendingScenarioRef.current;
-    pendingScenarioRef.current = null;
-    if (activeScenarioIdRef.current === next) return;
-    setActiveScenarioId(next);
-  }, [modalOpen]);
+    if (!modalOpen) activatePendingStart();
+  }, [activatePendingStart, modalOpen]);
 
   // Anchor the ring and card to the live node so layout shifts track automatically; cleanup must unmark the original node,
   // not a newly resolved target.
@@ -484,7 +483,7 @@ export function SpotlightTour({
             className="mt-2 underline"
             onClick={() => {
               if (savingRef.current) return;
-              pendingScenarioRef.current = null;
+              dropPendingStart();
               setActiveScenarioId(null);
               onCloseForNow?.(scenario.id);
             }}

@@ -3201,6 +3201,7 @@ export function App() {
                                       <>
                                       {renderPaneRoute(paneView, group.id, settle)}
                                       <div className={paneView === "home" ? "contents" : "hidden"}>
+                                      <OnboardingSurfaceVisibilityContext.Provider value={!group.hidden && paneView === "home"}>
                                       <PaneFrame
                                         title={
                                           sessionDisplayTitle(
@@ -3256,6 +3257,7 @@ export function App() {
                                       >
                                         {content}
                                       </PaneFrame>
+                                      </OnboardingSurfaceVisibilityContext.Provider>
                                       </div>
                                       </>
                                     )}

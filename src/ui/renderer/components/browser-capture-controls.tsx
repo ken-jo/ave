@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useRef, useState, type PointerEvent, type RefObject } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { Camera } from "lucide-react";
 import { Button } from "../../../components/ui/button.js";
-import { useOnboardingBlocker } from "../../../components/ui/modal-presence.js";
+import { OnboardingSurfaceVisibilityContext, useOnboardingBlocker } from "../../../components/ui/modal-presence.js";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../../../components/ui/dropdown-menu.js";
 import { useTranslation } from "../../../i18n/react.js";
 import type { BrowserCaptureRequest, BrowserWorkspaceApi, BrowserWorkspaceTab } from "../../../shared/browser-workspace.js";
@@ -101,19 +101,27 @@ function CaptureAreaOverlay({ selection, overlayRef, onCancel, onSelect }: {
 }
 
 /** Captures are explicit user gestures and attach through the conversation's ordinary image slots. */
-export function BrowserCaptureControls({ api, tabId, composerGroupId, paneChatGroupId }: {
+export function BrowserCaptureControls({ api, tabId, composerGroupId, paneChatGroupId, visible = true }: {
   api: BrowserWorkspaceApi;
   tabId: string;
   composerGroupId?: string | undefined;
   paneChatGroupId?: string | undefined;
+  visible?: boolean;
 }) {
   const { t } = useTranslation();
+  const paneVisible = useContext(OnboardingSurfaceVisibilityContext);
+  const shown = paneVisible && visible;
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<"browserCapture.failed" | "browserCapture.attachmentFailed" | null>(null);
   const [selection, setSelection] = useState<AreaSelection | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
   const cancelSelection = useCallback(() => setSelection(null), []);
+  const visibilityEpoch = useRef(0);
+  useLayoutEffect(() => {
+    if (!shown) cancelSelection();
+    return () => { visibilityEpoch.current += 1; };
+  }, [cancelSelection, shown]);
 
   const capture = async (tab: BrowserWorkspaceTab, options: Pick<BrowserCaptureRequest, "fullPage" | "clip">, imageTarget: PaneChatImageTarget) => {
     setSelection(null); setBusy(true); setFailure(null);
@@ -139,6 +147,7 @@ export function BrowserCaptureControls({ api, tabId, composerGroupId, paneChatGr
     finally { setBusy(false); }
   };
   const startCapture = async (mode: "viewport" | "full-page" | "area") => {
+    const epoch = visibilityEpoch.current;
     const focusOwner = document.activeElement;
     const trigger = triggerRef.current;
     const imageTarget = paneChatGroupId === undefined ? null : pinPaneChatImageTarget(paneChatGroupId,
@@ -146,6 +155,7 @@ export function BrowserCaptureControls({ api, tabId, composerGroupId, paneChatGr
     setFailure(null); setBusy(true);
     try {
       const state = await api.getState();
+      if (mode === "area" && (!shown || epoch !== visibilityEpoch.current)) return;
       const tab = state.ok ? state.value.tabs.find((entry) => entry.tabId === tabId) : undefined;
       if (!tab) { setFailure("browserCapture.failed"); return; }
       if (mode !== "area") { await capture(tab, mode === "full-page" ? { fullPage: true } : {}, imageTarget); return; }
@@ -179,6 +189,6 @@ export function BrowserCaptureControls({ api, tabId, composerGroupId, paneChatGr
       </DropdownMenuContent>
     </DropdownMenu>
     {failureMessage ? <span role="alert" className="min-w-0 truncate text-dense text-destructive" title={failureMessage}>{failureMessage}</span> : null}
-    {selection ? <CaptureAreaOverlay selection={selection} overlayRef={overlayRef} onCancel={cancelSelection} onSelect={(clip) => void capture(selection.tab, { clip }, selection.imageTarget)} /> : null}
+    {shown && selection ? <CaptureAreaOverlay selection={selection} overlayRef={overlayRef} onCancel={cancelSelection} onSelect={(clip) => void capture(selection.tab, { clip }, selection.imageTarget)} /> : null}
   </>;
 }
