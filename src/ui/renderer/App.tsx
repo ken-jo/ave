@@ -3366,6 +3366,7 @@ export function App() {
               workspaceReady={workspaceHydrated}
               providerReady={effectiveLlmReady}
               settingsShown={activeView === "settings"}
+              settingsViewsDrawn={chatGroups.groups.filter((group) => !group.hidden && chatGroups.contentById[group.id]?.view === "settings").length}
               onShown={onboarding.markWelcomeSeen}
               onOpenProviderSettings={openProviderSettings}
               onReturnFromProviderSettings={handleInlineSettingsSaved}

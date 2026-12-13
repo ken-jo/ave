@@ -16,6 +16,7 @@ function setup(overrides: Partial<WelcomeDialogProps> = {}) {
     workspaceReady: true,
     providerReady: false,
     settingsShown: false,
+    settingsViewsDrawn: 0,
     onShown: vi.fn(),
     onOpenProviderSettings: vi.fn(),
     onReturnFromProviderSettings: vi.fn(),
@@ -251,8 +252,8 @@ describe("WelcomeDialog", () => {
     update({ request: auto(1) });
     await waitFor(() => expect(dialog()).not.toBeNull());
     expect(release).toHaveBeenCalled();
-    // Only Welcome's own dialog is left.
-    expect(getOnboardingBlockerCount()).toBe(1);
+    // Only Welcome's own entries are left: the one it holds while wanted, and its dialog.
+    expect(getOnboardingBlockerCount()).toBe(2);
   });
 
   it("never opens during an IME composition and opens once it ends", async () => {

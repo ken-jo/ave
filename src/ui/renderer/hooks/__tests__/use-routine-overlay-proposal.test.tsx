@@ -7,6 +7,7 @@ import { ApprovalDock, ApprovalLaneCard } from "../../components/permissions/App
 import { BrowserPagePrompts } from "../../components/BrowserPagePrompts.js";
 import { QuestionOverlay } from "../../components/QuestionOverlay.js";
 import { WelcomeDialog } from "../../components/WelcomeDialog.js";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "../../../../components/ui/dialog.js";
 import { getOnboardingBlockerCount, OnboardingSurfaceVisibilityContext } from "../../../../components/ui/modal-presence.js";
 import { __setBrowserPageStatusForTest } from "../../preview/browser-page-status.js";
 import type { BrowserWorkspaceState } from "../../../../shared/browser-workspace.js";
@@ -112,6 +113,7 @@ function WelcomeHarness({ api }: { api: never }) {
       workspaceReady
       providerReady
       settingsShown={false}
+      settingsViewsDrawn={0}
       onShown={onboarding.markWelcomeSeen}
       onOpenProviderSettings={() => undefined}
       onReturnFromProviderSettings={() => undefined}
@@ -267,8 +269,8 @@ describe("useRoutineOverlay — onboarding proposal answers", () => {
 
     act(() => emitStart());
     expect(welcome.queryByTestId(TEST_IDS.welcomeDialog)).toBeNull();
-    // The question and the accepted start's queue token.
-    expect(getOnboardingBlockerCount()).toBe(2);
+    // The question, the accepted start's queue token and waiting Welcome's own entry.
+    expect(getOnboardingBlockerCount()).toBe(3);
     expect(listPending).not.toHaveBeenCalled();
     expect(s.queueAdd).not.toHaveBeenCalled();
 
@@ -276,12 +278,43 @@ describe("useRoutineOverlay — onboarding proposal answers", () => {
     question.unmount();
     if (outcome === "dismissed") {
       await welcome.findByTestId(TEST_IDS.welcomeDialog);
-      // Welcome's own dialog took over from its token.
-      expect(getOnboardingBlockerCount()).toBe(1);
+      // Welcome's own entry and its dialog; the token went once the dialog was registered.
+      expect(getOnboardingBlockerCount()).toBe(2);
       expect(listPending).not.toHaveBeenCalled();
       expect(s.queueAdd).not.toHaveBeenCalled();
       fireEvent.click(welcome.getByTestId("welcome-dialog:skip"));
     }
+    await waitFor(() => {
+      expect(listPending).toHaveBeenCalledOnce();
+      expect(s.queueAdd).toHaveBeenCalledExactlyOnceWith(item);
+    });
+    expect(getOnboardingBlockerCount()).toBe(0);
+  });
+
+  it("keeps proposals behind a shown Welcome that steps aside for another dialog and comes back", async () => {
+    const s = setup();
+    const { pending, item } = manifestProposal();
+    const listPending = vi.fn(async () => ({ ok: true, pending }));
+    const { api, emitStart } = welcomeApi();
+    const welcome = render(<WelcomeHarness api={api} />);
+    await act(async () => { await Promise.resolve(); });
+    act(() => emitStart());
+    await welcome.findByTestId(TEST_IDS.welcomeDialog);
+
+    const other = render(<Dialog open><DialogContent>
+      <DialogTitle>Other</DialogTitle><DialogDescription>Another decision.</DialogDescription>
+    </DialogContent></Dialog>);
+    await waitFor(() => expect(welcome.queryByTestId(TEST_IDS.welcomeDialog)).toBeNull());
+    await act(async () => { bootProposalController(listPending); });
+    s.show(item);
+
+    await act(async () => { other.unmount(); });
+    await welcome.findByTestId(TEST_IDS.welcomeDialog);
+    await act(async () => { await Promise.resolve(); });
+    expect(listPending).not.toHaveBeenCalled();
+    expect(s.queueAdd).not.toHaveBeenCalled();
+
+    fireEvent.click(welcome.getByTestId("welcome-dialog:skip"));
     await waitFor(() => {
       expect(listPending).toHaveBeenCalledOnce();
       expect(s.queueAdd).toHaveBeenCalledExactlyOnceWith(item);

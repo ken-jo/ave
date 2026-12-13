@@ -114,6 +114,18 @@ describe("Welcome and Getting Started in the App", () => {
     expect((api.tour as unknown as { start: Mock }).start).toHaveBeenCalledWith(FIRST_BOOT_SCENARIO_ID);
   });
 
+  it("starts Welcome while Settings stays open in another pane", async () => {
+    const { container, api, emitTourStart, emitViewActivate } = await renderApp();
+    await waitFor(() => expect(tourOf(api).getState).toHaveBeenCalled());
+    const [first, second] = await splitIntoTwoTiles(container);
+    await focusTile(required(first ?? null, "first tile"));
+    await act(async () => { emitViewActivate("settings"); });
+    await waitFor(() => expect(required(first ?? null, "first tile").element.querySelector("[data-settings-section]")).not.toBeNull());
+    await focusTile(required(second ?? null, "second tile"));
+    await act(async () => { emitTourStart(FIRST_BOOT_SCENARIO_ID); });
+    expect(await screen.findByTestId(TEST_IDS.welcomeDialog)).toBeTruthy();
+  });
+
   it("opens Getting Started from the command palette", async () => {
     const { container } = await renderApp();
     await runComposerSlashAction(container, "시작하기", "시작하기 안내 열기");

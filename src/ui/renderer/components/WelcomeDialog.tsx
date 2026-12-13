@@ -14,7 +14,7 @@ import { Kbd } from "../../../components/ui/kbd.js";
 import { TEST_IDS } from "../../../shared/test-ids.js";
 import { matchesShortcut, shortcutHint, useShortcutSettings } from "../hooks/use-shortcuts.js";
 import type { WelcomeOutcome, WelcomeQueueHold, WelcomeRequest } from "../hooks/use-onboarding-tour-controller.js";
-import { getOnboardingBlockerCount, subscribeOnboardingBlockers } from "../../../components/ui/modal-presence.js";
+import { getOnboardingBlockerCount, registerPendingSurface, subscribeOnboardingBlockers } from "../../../components/ui/modal-presence.js";
 
 export interface WelcomeDialogProps {
   /** The latest Welcome start; a new one opens Welcome, a new one while it is showing keeps its step. */
@@ -27,6 +27,8 @@ export interface WelcomeDialogProps {
   providerReady: boolean | null;
   /** The provider settings page is the view on screen. */
   settingsShown: boolean;
+  /** How many drawn panes show Settings. Each one is an onboarding blocker Welcome may be replayed from or sit in front of. */
+  settingsViewsDrawn: number;
   /** Welcome painted for this request. */
   onShown: () => void;
   onOpenProviderSettings: () => void;
@@ -61,8 +63,8 @@ function isEditable(element: Element | null): boolean {
 /**
  * Something else has the user's attention: an IME composition, a window the user cannot see, or another onboarding blocker
  * (a modal, an approval card, a question, a browser prompt) that is actually on screen. Blockers come from the registry, which
- * only counts a surface whose pane is drawn, minus Welcome's own entries: its queue token, its own open dialog and the
- * Settings view it may be replayed from or sit in front of. Welcome waits rather than covering a blocker or pulling focus out
+ * only counts a surface whose pane is drawn, minus Welcome's own entries (its queue token, its entry while wanted, its open
+ * dialog) and the drawn Settings views it may be replayed from or sit in front of. Welcome waits rather than covering a blocker or pulling focus out
  * of it.
  */
 function attentionTaken(composing: boolean, ownBlockers: number): boolean {
@@ -84,6 +86,7 @@ export function WelcomeDialog({
   workspaceReady,
   providerReady,
   settingsShown,
+  settingsViewsDrawn,
   onShown,
   onOpenProviderSettings,
   onReturnFromProviderSettings,
@@ -108,10 +111,12 @@ export function WelcomeDialog({
   requestRef.current = request;
   const queueHoldRef = useRef(queueHold);
   queueHoldRef.current = queueHold;
-  const settingsShownRef = useRef(settingsShown);
-  settingsShownRef.current = settingsShown;
+  const settingsViewsDrawnRef = useRef(settingsViewsDrawn);
+  settingsViewsDrawnRef.current = settingsViewsDrawn;
   // Welcome's dialog node: while it is attached, its DialogContent is one of the registry's open modals.
   const contentRef = useRef<HTMLDivElement>(null);
+  // Welcome's own registry entry for as long as it wants the screen (see below).
+  const wantedEntryRef = useRef(false);
   const workspaceReadyRef = useRef(workspaceReady);
   workspaceReadyRef.current = workspaceReady;
   // The request Welcome has been on screen for; until then an automatic one still waits for a quiet editor.
@@ -128,8 +133,9 @@ export function WelcomeDialog({
     }
     const current = requestRef.current;
     const ownBlockers = (queueHoldRef.current.held() ? 1 : 0)
+      + (wantedEntryRef.current ? 1 : 0)
       + (contentRef.current?.isConnected ? 1 : 0)
-      + (settingsShownRef.current ? 1 : 0);
+      + settingsViewsDrawnRef.current;
     let wait = attentionTaken(composingRef.current, ownBlockers);
     if (!wait && current?.kind === "automatic" && presentedSeqRef.current !== current.seq) {
       if (!workspaceReadyRef.current) {
@@ -209,7 +215,7 @@ export function WelcomeDialog({
   // biome-ignore lint/correctness/useExhaustiveDependencies: evaluate reads both through refs; a new request or a restored workspace changes its answer.
   useEffect(() => {
     if (phaseRef.current === "active") evaluate();
-  }, [evaluate, request, workspaceReady]);
+  }, [evaluate, request, workspaceReady, settingsViewsDrawn]);
 
   const handledSeqRef = useRef<number | null>(null);
   useEffect(() => {
@@ -222,6 +228,19 @@ export function WelcomeDialog({
   }, [request]);
 
   const open = phase === "active" && !held;
+
+  // While Welcome is wanted (waiting, showing, stepped aside for another dialog or away in provider settings) it is an
+  // onboarding blocker in its own right, so proposals never slip in while it is momentarily off screen. Its dialog is a
+  // second entry while it shows; the start's queue token covers the moment before this effect runs.
+  useLayoutEffect(() => {
+    if (phase === "idle") return;
+    const release = registerPendingSurface();
+    wantedEntryRef.current = true;
+    return () => {
+      wantedEntryRef.current = false;
+      release();
+    };
+  }, [phase]);
 
   // Welcome's step is registered (its dialog is an open modal) by the time this layout effect runs, so the queue token can go
   // without the count touching zero in between.
