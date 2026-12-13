@@ -637,6 +637,8 @@ describe("live native approval ownership", () => {
     const replacesCwd = replacesOnlyCwd || scenario === "is replaced with a fresh working directory below it" || scenario === "is replaced as the working directory";
     const cwd = sameRootWithoutMarker || scenario === "is replaced as the working directory" ? inner : join(inner, "work");
     mkdirSync(cwd, { recursive: true });
+    // Keep discovery inside the fixture when the test temp lives below a repository.
+    if (sameRootWithoutMarker) mkdirSync(join(outer, ".git"));
     for (const root of sameRootWithoutMarker ? [inner] : [outer, inner]) {
       const marker = join(root, ".git");
       mkdirSync(join(marker, "objects"), { recursive: true });
