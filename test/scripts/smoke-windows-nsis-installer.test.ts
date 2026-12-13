@@ -2147,7 +2147,7 @@ describe("Windows NSIS installer smoke contracts", () => {
     const workflow = readRepoFile(".github/workflows/build-installers.yml");
     // The gate opens only for the disposable Windows matrix entry.
     expect(workflow).toContain(
-      "AVE_ALLOW_DISPOSABLE_WINDOWS_INSTALLER_SMOKE: ${{ matrix.target == 'win' && '1' || '' }}",
+      "AVE_ALLOW_DISPOSABLE_WINDOWS_INSTALLER_SMOKE: ${{ matrix.target == 'win' && github.event_name == 'workflow_dispatch' && '1' || '' }}",
     );
     expect(workflow).not.toContain("AVE_ALLOW_DESTRUCTIVE_UNINSTALL_SMOKE");
     expect(workflow).not.toContain("--skip-windows-installer-smoke");
