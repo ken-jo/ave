@@ -25,7 +25,7 @@ import { openMxcEgressLease } from "../egress-host-listener.js";
 import { admitMxcExtensionFilesystem } from "../os-sandbox.js";
 import { startEgressRelayService, stopEgressRelayService } from "../egress-relay/relay.js";
 import { buildMxcConfinedChildRequest, buildMxcDiagnosticChildRequest } from "../mxc-confined-child-request.js";
-import { mxcSupervisorEnvironment, spawnMxcExtensionProcess, type OwnedMxcExtensionProcess } from "../mxc-extension-process.js";
+import { assertMxcHolderRuntime, mxcSupervisorEnvironment, spawnMxcExtensionProcess, type OwnedMxcExtensionProcess } from "../mxc-extension-process.js";
 import { mxcRequestDigest } from "../mxc-extension-protocol.js";
 import { planWindowsExtensionHolder } from "../mxc-extension-readiness.js";
 import { establishMxcRuntimeRoot } from "../mxc-runtime-root.js";
@@ -556,7 +556,11 @@ for (const leaf of [".vscode", ".git", ".agents", ".ave", ".ave/commands", ".ave
       publishVerifiedLauncher();
       fixtureBootstrap.verifiedInstall = true;
       vi.stubGlobal("__AVE_WINDOWS_JOB_SHA256__", helperSha256);
-      const { substrate } = planWindowsSandbox({ shellRequested: false, workerRequested: true, mxc, windowsBuild: null });
+      assertMxcHolderRuntime();
+      const { substrate } = planWindowsSandbox({
+        shellRequested: false, workerRequested: true, mxc, extensionMxc: { state: "available" }, windowsBuild: null,
+      });
+      expect(substrate.extensionPlan).toMatchObject({ selectedBackend: "mxc", readiness: "ready" });
       sandboxCapability.setWindowsSandboxSubstrate(substrate);
       startEgressRelayService({ ask: async () => false });
       relayStarted = true;
