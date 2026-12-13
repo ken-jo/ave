@@ -79,8 +79,8 @@ export async function simulatedWindowsPathFacts(actual: typeof PathFacts, native
     return { ...facts(path), ancestors };
   };
   return { ...actual,
-    holdWindowsDirectory: async path => process.platform !== "win32"
-      ? actual.holdWindowsDirectory(path) : { facts: facts(path), launcherArgs: [], command: (executable, args) => ({ executable, args: [...args] }), stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"],
+    holdWindowsDirectory: async (path, forSupervisor, signal) => process.platform !== "win32"
+      ? actual.holdWindowsDirectory(path, forSupervisor, signal) : { facts: facts(path), launcherArgs: [], command: (executable, args) => ({ executable, args: [...args] }), stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"],
           // No launcher runs here: the stand-in's verdict is the child's own end.
           bind: child => {
             const verdict = new Promise<{ kind: "ok"; stopped: boolean } | { kind: "unconfirmed" }>(resolve => {
@@ -88,7 +88,7 @@ export async function simulatedWindowsPathFacts(actual: typeof PathFacts, native
               child.once("error", () => resolve({ kind: "unconfirmed" }));
             });
             return { verdict, stop: () => { child.kill(); return verdict; } };
-          }, isHeld: () => true, async release() {} },
+          }, isHeld: () => true, onLoss: () => () => {}, async release() {} },
     pinWindowsPaths: paths => process.platform !== "win32"
       ? actual.pinWindowsPaths(paths) : paths.map(walked),
     readWindowsDacls: (paths, options) => process.platform !== "win32"

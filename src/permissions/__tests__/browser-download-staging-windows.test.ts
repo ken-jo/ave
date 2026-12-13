@@ -276,6 +276,7 @@ vi.mock("../../shared/windows-path-facts.js", async (original) => {
       command: unexpectedLauncher,
       bind: unexpectedLauncher,
       isHeld: () => held,
+      onLoss: () => () => {},
       release: async () => { held = false; },
     };
   };

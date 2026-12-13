@@ -46,7 +46,7 @@ export function shellPathPolicyViolation(
   sandboxRoot: string,
   allowedDirectories: readonly string[],
   blockReadsOutsideWorkingDirectories: boolean,
-  facts?: ShellExecutionFacts,
+  facts?: ShellExecutionFacts & { readonly enclosingReadRoot?: string },
 ): ShellPathPolicyViolation | null {
   const commands = extractShellCommands(finalInput);
   if (commands.length === 0) {

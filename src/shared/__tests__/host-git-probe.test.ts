@@ -2,6 +2,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { beforeEach, expect, it, vi } from "vitest";
 import { gitProbeChild } from "../../__tests__/support/git-probe-child.js";
 import { systemProcessProbe } from "../../__tests__/support/test-run-dirs.js";
@@ -56,6 +57,18 @@ it("discards stderr while asynchronously reading stdout and preserving the exit 
     stdio: ["ignore", "pipe", "ignore"],
   }));
   await expect(runGitProbeAsync("git", ["--version"], {})).resolves.toEqual({ stdout: "", exitCode: 129 });
+});
+
+it("captures the ownership diagnostic when stderr is requested", async () => {
+  const stderr = new PassThrough();
+  vi.mocked(spawn).mockReturnValue(Object.assign(gitProbeChild(complete => {
+    stderr.end("fatal: detected dubious ownership in repository at fixture");
+    complete("", 128);
+  }), { stderr }));
+  await expect(runGitProbeAsync("git", ["rev-parse"], { captureStderr: true })).resolves.toEqual({
+    stdout: "", stderr: "fatal: detected dubious ownership in repository at fixture", exitCode: 128,
+  });
+  expect(spawn).toHaveBeenCalledWith("git", ["rev-parse"], expect.objectContaining({ stdio: ["ignore", "pipe", "pipe"] }));
 });
 
 it("rejects an asynchronous probe with oversized stdout", async () => {

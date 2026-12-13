@@ -41,6 +41,7 @@ import { isPowerShellStartupPinned } from "../shared/powershell-startup-policy.j
 import { withHostCdFaults } from "../shared/shell-execution.js";
 import { hostShellAnalysisFacts, prepareShellInvocation, preparedShellFacts, bindPreparedShellExecutableReadPaths, disposePreparedShellInvocation, type PreparedShellInvocation } from "./prepared-shell-invocation.js";
 import { resolveHostShellWorkingDirectory } from "../permissions/host-shell-execution-permit.js";
+import { discoverEnclosingRepository } from "../permissions/enclosing-repository-discovery.js";
 import { randomUUID } from "node:crypto";
 import { isStagedTurnSource } from "../shared/staged-origins.js";
 import { admitLocalRoute, localFs, rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
@@ -2516,9 +2517,13 @@ async function runToolInvocationAttempt(
           // Unpinned startup cannot run a native host preflight. The tool repeats
           // this gate after host consent or parses inside the selected container.
           if (!isWindows) {
-            for (const command of isPowerShellStartupPinned() && !isWindowsContainerShell(hostShellExecutionPlan) ? extractShellCommands(finalInput) : []) {
-              shellPathViolation = await findPowerShellCommandPathViolation(command, resolvedCwd, executionCwd, invocationRuntimeAllowedDirectories, blockReadsOutsideWorkingDirectories);
-              if (shellPathViolation) break;
+            const commands = isPowerShellStartupPinned() && !isWindowsContainerShell(hostShellExecutionPlan) ? extractShellCommands(finalInput) : [];
+            if (commands.length > 0) {
+              const enclosing = hostShellExecutionPlan?.substrate === "mxc" && hostShellExecutionPlan.platform === "darwin"
+                && blockReadsOutsideWorkingDirectories
+                ? await discoverEnclosingRepository(executionCwd, resolvedCwd, abortSignal) : undefined;
+              shellPathViolation = await findPowerShellCommandPathViolation(commands, resolvedCwd, executionCwd,
+                invocationRuntimeAllowedDirectories, blockReadsOutsideWorkingDirectories, enclosing?.root);
             }
           } else if (isPowerShellStartupPinned() && !isWindowsContainerShell(hostShellExecutionPlan)) {
             const commands = extractShellCommands(finalInput);
@@ -2572,10 +2577,17 @@ async function runToolInvocationAttempt(
           const pathPolicyInput = isCanonicalTerminalRunTool(tool)
             ? { ...finalInput, cwd: terminalCommandScopeOf(approvalMemory).cwd }
             : finalInput;
+          const facts = hostTerminalCommand !== undefined ? withHostCdFaults(undefined, "host-unasked")
+            : hostShellAnalysisFacts(preparedShellInvocation, hostShellExecutionPlan);
+          const enclosing = hostShellToolName === "bash" && hostShellExecutionPlan?.substrate === "mxc"
+            && hostShellExecutionPlan.platform === "darwin" && blockReadsOutsideWorkingDirectories
+            ? await discoverEnclosingRepository(executionCwd,
+              resolveHostShellWorkingDirectory(executionCwd, typeof pathPolicyInput.cwd === "string" ? pathPolicyInput.cwd : undefined),
+              abortSignal) : undefined;
           // The user's own host terminal is an unsandboxed host shell with no ask of its own before the command runs.
           shellPathViolation = shellPathPolicyViolation(
             pathPolicyInput, executionCwd, invocationRuntimeAllowedDirectories, blockReadsOutsideWorkingDirectories,
-            hostTerminalCommand !== undefined ? withHostCdFaults(undefined, "host-unasked") : hostShellAnalysisFacts(preparedShellInvocation, hostShellExecutionPlan),
+            enclosing === undefined || facts === undefined ? facts : { ...facts, enclosingReadRoot: enclosing.root },
           );
         }
         if (!shellPathViolation) break;

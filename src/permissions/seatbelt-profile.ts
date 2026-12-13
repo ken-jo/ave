@@ -1,3 +1,4 @@
+import type { EnclosingRepositoryGrant } from "./enclosing-repository-discovery.js";
 import { posix } from "node:path";
 import { escapeSeatbeltRegex, GIT_METADATA_RULES, inspectMacWriteRootNamedLinks, MAX_SEATBELT_STRING_BYTES, macWriteRootLinkedNameRules, macWriteRootNameRules, seatbeltQuotedString, seatbeltRegexArgument } from "./macos-sandbox-wrap.js";
 import { atOrUnder, canonicalPath, pathCoverage, rankPosixContainerRows, type PosixFilesystemGrants, type PosixPolicyLookups } from "./mxc-posix.js";
@@ -209,10 +210,10 @@ function patternBase(path: string, lookups: SuffixLookups): string | undefined {
   return lookups.canonical(prefix.startsWith("~/") ? lookups.home + prefix.slice(1) : prefix);
 }
 
-function caseVariantFilter(path: string, root: string): string {
+function caseVariantFilter(path: string, root: string, subtree = true): string {
   const tail = path.slice(root.length).replace(/[a-z]|[^a-z]+/giu, part => /^[a-z]$/iu.test(part)
     ? `[${part.toLowerCase()}${part.toUpperCase()}]` : escapeSeatbeltRegex(part));
-  return regexFilter(`^${escapeSeatbeltRegex(root)}${tail}(/.*)?$`);
+  return regexFilter(`^${escapeSeatbeltRegex(root)}${tail}${subtree ? "(/.*)?" : ""}$`);
 }
 
 /** The profile's one IP egress rule matches the proxy port on this host's local addresses. */
@@ -311,6 +312,7 @@ interface SeatbeltProfileInput {
   readonly lookups: PosixPolicyLookups;
   readonly unixSocketRoots: readonly string[];
   readonly routingPins?: readonly string[];
+  readonly enclosingRepository?: EnclosingRepositoryGrant;
 }
 
 export function buildSeatbeltShellProfile(input: SeatbeltProfileInput & {
@@ -415,7 +417,7 @@ function buildSeatbeltProfile(input: SeatbeltProfileInput, proxyPort: number | n
 
   forms.push(macWriteRootNameRules(effectiveWriteRoots, true), macWriteRootLinkedNameRules(effectiveWriteRoots, true), GIT_METADATA_RULES);
   // These names identify the directory entries traversed during discovery. Resolving them would pin their targets instead.
-  const routingPins = input.routingPins ?? [];
+  const routingPins = [...(input.routingPins ?? []), ...(input.enclosingRepository?.movementPins ?? [])];
   for (const path of routingPins) {
     if (!posix.isAbsolute(path)) throw new SeatbeltDenyError("relative-row", "Container routing pin must be absolute");
   }
@@ -444,6 +446,27 @@ function buildSeatbeltProfile(input: SeatbeltProfileInput, proxyPort: number | n
   for (const operations of [FILE_WRITE_DENY, READ_DENY]) {
     addDeny(forms, operations, [...patterns.values()].filter(group => group.operations === operations)
       .flatMap(({ prefix, bodies, suffix }) => groupedRegexFilters(prefix, bodies, suffix)));
+  }
+  const enclosing = input.enclosingRepository;
+  if (enclosing !== undefined) {
+    const spellings = (path: string) => [...new Set([path, canonicalPath(path, true, lookups)])];
+    const variants = (path: string, subtree: boolean): string[] => spellings(path).flatMap(spelling => {
+      const direct = subtree ? subpath(spelling) : literal(spelling);
+      const root = effectiveWriteRoots.find(root => spelling !== root && atOrBelow(spelling, root));
+      if (root === undefined) return [direct];
+      const tail = spelling.slice(root.length);
+      if (/\P{ASCII}/u.test(tail)) undecidable(spelling);
+      return [direct, caseVariantFilter(spelling, root, subtree)];
+    });
+    const filters = enclosing.rows.controls.flatMap(({ path, extent }) => variants(path, extent === "subtree"));
+    if (enclosing.markerFile) filters.push(...variants(enclosing.marker, false));
+    const carrier = enclosing.rows.readonlyCarrier;
+    if (carrier !== undefined) {
+      const active = spellings(enclosing.gitdir).map(path => `(require-not ${subpath(path)})`).join(" ");
+      filters.push(...variants(carrier, true).map(filter => `(require-all ${filter} ${active})`));
+    }
+    addDeny(forms, FILE_WRITE_DENY, filters);
+    for (const path of enclosing.movementPins.flatMap(spellings)) pins.add(path);
   }
   addDeny(forms, MOVE_DENY, [...pins].map(literal));
   const profile = `${forms.filter(Boolean).join("\n")}\n`;

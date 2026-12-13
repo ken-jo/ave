@@ -26,6 +26,7 @@ import { resolveTrustedPowerShellExecutable } from "../../shared/powershell-exec
 import { liveEgressInvocationCount, openEgressInvocation } from "../egress-invocations.js";
 import { InvocationProxySocketLimitError, MAX_RETAINABLE_PROXY_SOCKETS, openInvocationProxyListener, type InvocationProxyListener } from "../egress-invocation-listener.js";
 import { startEgressRelayService, stopEgressRelayService, type EgressRelayServiceOptions } from "../egress-relay/relay.js";
+import { configureEnclosingRepository } from "../enclosing-repository-discovery.js";
 import { currentMxcRuntimeHost, establishMxcRuntimeRoot, _forgetMxcRuntimeRootForTest } from "../mxc-runtime-root.js";
 import { __resetActiveSandboxCapabilityForTest, __resetSandboxRequestedAtBootForTest, getHostShellExecutionPlan, setActiveSandboxCapability,
   setContainerShellSubstrate, setShellSandboxRequestedAtBoot } from "../sandbox-capability.js";
@@ -493,6 +494,7 @@ describe.runIf(NATIVE)("native product shell launch", () => {
     denyRead?: string[];
     env?: Record<string, string>;
     cwd?: string;
+    project?: string;
     signal?: AbortSignal;
     timeoutMs?: number;
   } = {}) {
@@ -505,7 +507,7 @@ describe.runIf(NATIVE)("native product shell launch", () => {
     lease.onRevoke(egress.release);
     const prepared = await prepareMxcPosixShellLaunch({
       egressToken: egress.token, commandLine, timeoutMs: options.timeoutMs ?? 10_000,
-      cwd: options.cwd ?? project, allowRead: options.allowRead ?? [], allowWrite: options.allowWrite ?? [project],
+      cwd: options.cwd ?? project, project: options.project, allowRead: options.allowRead ?? [], allowWrite: options.allowWrite ?? [project],
       denyRead: options.denyRead ?? [], floorPierces: [],
       env: { HOME: home, PATH: process.env.PATH ?? "/usr/bin:/bin", ...options.env },
     }, lease);
@@ -515,6 +517,85 @@ describe.runIf(NATIVE)("native product shell launch", () => {
   function run(launch: Awaited<ReturnType<typeof prepare>>) {
     return collectShell(launch.start("test:native-posix-shell", authorizeNativeFixtureGrant, authorizeNativeFixtureRelease));
   }
+
+  it.each(["present controls", "vacant controls", "external linked metadata"] as const)(
+    "prepares enclosing discovery with %s", async mode => {
+      startEgressRelayService({ ask: async () => false });
+      const repo = join(root, "enclosing");
+      const linked = mode === "external linked metadata";
+      const main = linked ? join(root, "main") : repo;
+      mkdirSync(main);
+      const git = (cwd: string, ...args: string[]) => execFileSync("/usr/bin/git", [
+        "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgSign=false", ...args,
+      ], { cwd, env: { HOME: home, PATH: "/usr/bin:/bin", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" }, stdio: "pipe" });
+      git(main, "init", "-q");
+      git(main, "commit", "-q", "--allow-empty", "-m", "seed");
+      if (linked) git(main, "worktree", "add", "-qb", "linked", repo);
+      project = join(repo, "project");
+      mkdirSync(project);
+      const marker = join(repo, ".git");
+      const common = join(main, ".git");
+      const gitdir = linked ? join(common, "worktrees", "enclosing") : common;
+      const hooks = join(project, ".githooks");
+      const sibling = join(repo, "sibling");
+      writeFileSync(sibling, "original");
+      git(main, "config", "core.hooksPath", hooks);
+      const fileNames = ["config", "config.lock", "config.worktree", "config.worktree.lock", "commondir", "gitdir",
+        "description", "shallow", "shallow.lock", "MERGE_RR", "SQUASH_MSG", "BISECT_LOG", "gc.pid", "objects/maintenance.lock",
+        "info/exclude", "info/attributes", "objects/info/alternates", "objects/info/http-alternates",
+        "hooks/pre-commit", "modules/control", "worktrees/other/gitdir", "sequencer/control"];
+      const paths = linked ? [marker, join(gitdir, "gitdir"), join(gitdir, "commondir"), join(common, "config")] :
+        [...fileNames.map(name => join(common, name)), join(hooks, "pre-commit"), sibling];
+      if (mode === "present controls") {
+        for (const path of paths) {
+          // These routing files must be absent in an eligible ordinary repository.
+          if (existsSync(path) || ["commondir", "gitdir", "alternates", "http-alternates"].includes(path.split("/").at(-1) ?? "")) continue;
+          mkdirSync(dirname(path), { recursive: true });
+          writeFileSync(path, "# fixture\n");
+        }
+      }
+      const before = paths.map(path => existsSync(path) ? readFileSync(path) : undefined);
+      const markerIdentity = statSync(marker, { bigint: true }).ino;
+      const commands = [
+        ...(linked ? [] : [
+          `test "$(/bin/cat ${quote(sibling)})" = original || exit 11`,
+          `printf staged > ${quote(join(gitdir, "index.lock"))} || exit 12`,
+          `/bin/mv -f ${quote(join(gitdir, "index.lock"))} ${quote(join(gitdir, "index"))} || exit 13`,
+        ]),
+        "printf source > stage || exit 14",
+        "reject() { if \"$@\" 2>/dev/null; then exit 15; fi; }",
+        ...paths.flatMap(path => [
+          ...(!existsSync(dirname(path)) ? [`reject /bin/mkdir -p ${quote(dirname(path))}`] : []),
+          `reject /bin/sh -c 'printf changed > "$1"' probe ${quote(path)}`,
+          `reject /bin/mv -f stage ${quote(path)}`,
+          ...(existsSync(path) ? [`reject /bin/mv ${quote(path)} removed`, `reject /bin/rm ${quote(path)}`] : []),
+        ]),
+        `reject /bin/mv ${quote(marker)} moved-marker`,
+        ...(linked ? [] : [`reject /bin/rmdir ${quote(marker)}`]),
+      ];
+      configureEnclosingRepository(() => true);
+      try {
+        const prepared = await prepare(commands.join("\n"), { project });
+        expect(prepared.holdsHostGit).toBe(!linked);
+        const result = await run(prepared);
+        expect(result.code, result.stderr).toBe(0);
+        expect(statSync(marker, { bigint: true }).ino).toBe(markerIdentity);
+        expect(paths.map(path => existsSync(path) ? readFileSync(path) : undefined)).toEqual(before);
+        if (!linked) expect(readFileSync(join(gitdir, "index"), "utf8")).toBe("staged");
+        if (linked) {
+          const writeRef = "exec /usr/bin/git update-ref refs/heads/contained HEAD";
+          const enabled = await run(await prepare(writeRef, { project }));
+          configureEnclosingRepository(() => false);
+          const disabled = await run(await prepare(writeRef, { project }));
+          expect(enabled.code, enabled.stderr).toBe(128);
+          expect(disabled.code, disabled.stderr).toBe(128);
+          expect(existsSync(join(common, "refs", "heads", "contained"))).toBe(false);
+        }
+      } finally {
+        configureEnclosingRepository(() => false);
+      }
+    },
+  );
 
   function bindPort(port: number, host: string): Promise<void> {
     const server = createServer();

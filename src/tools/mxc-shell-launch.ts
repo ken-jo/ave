@@ -1,15 +1,17 @@
 // Prepare invocation-scoped container launch resources. The invocation's lifecycle closes the proxy only after the launcher and its job
 // have exited, so a surviving process can never reach a port reused by another invocation.
 import { sealTargetObservation } from "../permissions/target-seal.js";
-import { gitDiscoveryParentRefused } from "../permissions/mxc-git-discovery.js";
+import { discoverEnclosingRepository, enclosingRepositoryEnvironment, enclosingRepositoryFitsWrites, type EnclosingRepositoryGrant } from "../permissions/enclosing-repository-discovery.js";
+import { gitDiscoveryParentRefused, hostSupportsVacantGitRows } from "../permissions/mxc-git-discovery.js";
 import { resolvePathForPolicy } from "../permissions/sensitive-paths.js";
 import { captureShellWorkingDirectoryIdentity } from "../permissions/shell-working-directory-identity.js";
 import { win32 as winPath } from "node:path";
 import { withLocalityDecision } from "../shared/local-path-io.js";
+import { holdSandboxGitWrites } from "../shared/host-git.js";
 import { windowsSystemRoot } from "../shared/windows-system-path.js";
-import { admitWindowsReparse, pinWindowsPaths, windowsObjectKey, windowsPathKey, type WindowsPathFacts } from "../shared/windows-path-facts.js";
+import { admitWindowsReparse, holdWindowsDirectory, pinWindowsPaths, windowsObjectKey, windowsPathKey, type WindowsPathFacts } from "../shared/windows-path-facts.js";
 
-import { appOwnedSandboxPrivateRoots, aveHomeReadBoundaryCovering, getProtectedReadDenyFloor, getUserReadDenies, insideOwnWindowsSandboxHome, protectedReadDenyMatcher } from "../permissions/os-sandbox.js";
+import { appOwnedSandboxPrivateRoots, aveHomeReadBoundaryCovering, getProtectedReadDenyFloor, getUserReadDenies, getUserWriteDenies, insideOwnWindowsSandboxHome, protectedReadDenyMatcher } from "../permissions/os-sandbox.js";
 import { assertWriteGrantsOutsideConfinementState, declaredConfinementStatePaths } from "../permissions/confinement-state-paths.js";
 import { detectMxcShellCapability } from "../permissions/sandbox-capability.js";
 import { observeWindowsBackend, reportWindowsBackendLoss, type WindowsBackendObservation } from "../permissions/windows-confinement-evidence.js";
@@ -25,8 +27,9 @@ import {
   type MxcRequestTransport,
   rankMxcFilesystem,
   resolveHostWxcExecPath,
+  selectMxcEnclosingRequest,
 } from "../permissions/mxc-windows.js";
-import { buildPolicyModel, policyFloorRow, policyGrantRow, requiredWriteDenyRow, type PolicyFloorRow, type PolicyModel } from "../permissions/policy-model.js";
+import { buildPolicyModel, isPolicyFloorRow, isPolicyGrantRow, policyFloorRow, policyGrantRow, requiredWriteDenyRow, type PolicyFloorRow, type PolicyModel } from "../permissions/policy-model.js";
 import { requireMxcContainerStartRoot } from "../permissions/mxc-runtime-root.js";
 import { assertIssuedContainerHomeInPlace, heldIssuedContainerHome, isIssuedContainerHome, issuedContainerHome } from "../permissions/sandbox-home-registry.js";
 import { claimMxcWatchedRows, hasWatchedWork, sweepWatchedRows, WatchedQuarantineError } from "../permissions/windows-watched-rows.js";
@@ -114,6 +117,8 @@ export interface PrepareMxcShellLaunchInput {
   readonly env: Readonly<Record<string, string>>;
   readonly timeoutMs: number;
   readonly directoryHeld?: boolean;
+  readonly onEnclosingHoldLoss?: () => void;
+  readonly enclosingRepository?: EnclosingRepositoryGrant;
   readonly exists: (path: string) => boolean;
   readonly assertWorkingDirectory?: () => void;
   readonly assertCommand?: () => void;
@@ -159,7 +164,7 @@ function matchesRankedPath({ path, obligation }: MxcRankedPath, facts: WindowsPa
 }
 
 type MxcShellFilesystemInput = Pick<PrepareMxcShellLaunchInput,
-  "cwd" | "filesystem" | "sandboxHome" | "rowScope" | "gitDiscovery" | "protectedReadScan" | "assertWorkingDirectory">;
+  "cwd" | "filesystem" | "sandboxHome" | "rowScope" | "gitDiscovery" | "protectedReadScan" | "assertWorkingDirectory"> & { readonly enclosingRepository?: EnclosingRepositoryGrant };
 
 function bindMxcShellRuntimeRoot() {
   const runtimeRoot = requireMxcContainerStartRoot();
@@ -228,16 +233,54 @@ export function observeMxcShellFilesystem(input: MxcShellFilesystemInput, assert
     let rankedPaths: readonly MxcRankedPath[] = [];
     let gitCeiling: string | undefined;
     const scan = input.protectedReadScan;
-    const grants = rankMxcFilesystem(shellPolicyModel({ ...scopedFilesystem, allowWrite, allowRead, denyRead, protectedFloor, userDenyRead }),
+    const enclosing = input.enclosingRepository;
+    enclosing?.verify();
+    const extraRead = enclosing === undefined ? [] : [enclosing.root,
+      ...(enclosing.markerFile ? [enclosing.marker] : []),
+      ...(enclosing.rows.readonlyCarrier === undefined ? [] : [enclosing.rows.readonlyCarrier])];
+    const extraWrite = enclosing?.rows.writableRoots ?? [];
+    if ([...extraRead, ...extraWrite].some(path => insideBoundary(path) || insideClosedRoot(path))) {
+      throw new Error("Enclosing repository overlaps protected state");
+    }
+    const writeDenies = enclosing === undefined ? [] : getUserWriteDenies();
+    if (writeDenies.some(entry => typeof entry === "string" && (!winPath.isAbsolute(entry) || /[*?[\]{}]/u.test(entry)))) {
+      throw new Error("Enclosing repository cannot represent the configured write deny");
+    }
+    const enclosingControls = enclosing === undefined ? [] : [
+      ...enclosing.rows.controls.map(({ path }) => policyFloorRow(path, "ro", "protected-name", true)),
+      ...writeDenies.map(entry => policyFloorRow(typeof entry === "string" ? entry : entry.path, "ro", "protected-name", true)),
+    ];
+    const model = shellPolicyModel({ ...scopedFilesystem, allowWrite, allowRead, denyRead, protectedFloor, userDenyRead }, enclosingControls);
+    const overlayModel = enclosing === undefined ? model : buildPolicyModel({
+      floors: model.rows.filter(isPolicyFloorRow), userGrants: [], extensionManifests: [],
+      launchGrants: [...model.rows.filter(isPolicyGrantRow), ...extraRead.map(path => policyGrantRow(path, "ro", "launch-grant", true)),
+        ...extraWrite.map(path => policyGrantRow(path, "rw", "launch-grant", true))],
+    });
+    const grants = rankMxcFilesystem(overlayModel,
       paths => { rankedPaths = paths; },
       gitDiscovery === undefined ? undefined : {
         ...gitDiscovery, cwd: input.cwd, independentWriteDenies: independentWriteDenies ?? [],
+        ...(enclosing === undefined ? {} : { enclosingRepository: enclosing }),
         onCeiling: directory => { gitCeiling = directory; },
       },
       scan === undefined ? undefined : {
         ...scan,
+        ...(enclosing === undefined ? {} : { ordinaryReadRoot: enclosing.root, gitLayouts: [...(scan.gitLayouts ?? []), enclosing] }),
         requiredPaths: [...(scan.requiredPaths ?? []), resolvePathForPolicy(input.cwd), ...(issuedHome === undefined ? [] : [issuedHome.home])],
       });
+    if (enclosing !== undefined) {
+      const has = (rows: readonly string[], path: string) => rows.some(row => windowsPathKey(row) === windowsPathKey(path));
+      const protects = (path: string) => {
+        const writable = grants.readwrite.filter(row => isWindowsPathAtOrUnder(path, row));
+        return writable.length === 0 || [...grants.readonly, ...grants.denied].some(row => isWindowsPathAtOrUnder(path, row)
+          && writable.every(root => windowsPathKey(row) !== windowsPathKey(root) && isWindowsPathAtOrUnder(row, root)));
+      };
+      const baselineWrites = grants.readwrite.filter(path => !has(extraWrite, path));
+      if (gitDiscovery === undefined || !enclosingRepositoryFitsWrites(enclosing, gitDiscovery.project, baselineWrites)
+        || extraRead.some(path => !has(grants.readonly, path))
+        || extraWrite.some(path => !has(grants.readwrite, path) || grants.denied.some(row => isWindowsPathAtOrUnder(path, row)))
+        || enclosing.rows.controls.some(({ path }) => !protects(path))) throw new Error("Enclosing repository rows were not preserved");
+    }
     const gitPaths = rankedPaths.filter(proof => proof.obligation.origin.source === "git-discovery");
     initialGitPaths ??= gitPaths;
     const allowed = [...grants.readwrite, ...grants.readonly];
@@ -322,35 +365,76 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
     }
     preparedReadPolicy.seal.verify();
   }
-  const { observation: { grants, gitDiscovery, gitCeiling }, seal, assertGitPathsCurrent } =
-    preparedReadPolicy ?? observeMxcShellFilesystem(input, assertRuntimeRoot, issuedHome);
-  const env = containerShellEnvironment(input.env);
-  // The seal is observed again only where the policy reaches the container: at activation and at each pipe write.
-  // Steps before those release nothing, so they keep the cheap checks.
-  const assertDispatch = (sealed: boolean): void => withLocalityDecision(() => {
-    assertAdmission();
-    if (sealed) seal.verify();
-    input.assertCommand?.();
-    if (getHostWxcExecIdentity() !== launcherIdentity) throw new Error("Contained shell launcher changed before spawn");
-  });
+  const baseline = preparedReadPolicy ?? observeMxcShellFilesystem(input, assertRuntimeRoot, issuedHome);
+  const accepted = input.gitDiscovery === undefined || input.rowScope !== undefined
+    || unattendedShellProfileOf(currentAveHomeBoundarySnapshot()?.sessionId) ? undefined
+    : input.enclosingRepository ?? await discoverEnclosingRepository(input.gitDiscovery.project, input.cwd, lifecycle.signal);
   assertAdmission();
   markTiming?.("sandbox-prep");
   const listener = await egress.openProxy();
   markTiming?.("egress-prep");
+  const systemRoot = windowsSystemRoot();
+  const requestFor = (policy: typeof baseline, enclosing?: EnclosingRepositoryGrant) => {
+    const { grants, gitDiscovery, gitCeiling } = policy.observation;
+    const baseEnv = containerShellEnvironment(input.env);
+    const env = enclosing === undefined ? baseEnv : enclosingRepositoryEnvironment(baseEnv, enclosing);
+    if (!Object.keys(env).some((key) => key.toUpperCase() === "SYSTEMROOT")) env["SYSTEMROOT"] = systemRoot;
+    return buildMxcShellRequest({
+      commandLine: input.commandLine,
+      cwd: winPath.normalize(input.cwd),
+      grants, env,
+      ...(gitDiscovery === undefined || winPath.dirname(gitDiscovery.project) === gitDiscovery.project
+        ? {} : { gitDiscovery: { ceiling: gitCeiling } }),
+      proxyUrl: listener.url,
+      timeoutMs: input.timeoutMs + MXC_TIMEOUT_MARGIN_MS,
+    });
+  };
+  let selected = baseline;
+  let request = requestFor(baseline);
+  const holds: NonNullable<Awaited<ReturnType<typeof holdWindowsDirectory>>>[] = [];
+  if (accepted !== undefined && input.gitDiscovery !== undefined && hostSupportsVacantGitRows()
+    && enclosingRepositoryFitsWrites(accepted, input.gitDiscovery.project, input.filesystem.allowWrite)) {
+    try {
+      const candidate = observeMxcShellFilesystem({ ...input, enclosingRepository: accepted }, assertRuntimeRoot, issuedHome);
+      const candidateRequest = requestFor(candidate, accepted);
+      if (selectMxcEnclosingRequest(request, candidateRequest) === candidateRequest) {
+        // Each hold pins every named ancestor, including the linked carrier and common directory.
+        const directories = new Set([accepted.gitdir, accepted.common]);
+        for (const directory of directories) {
+          const hold = await holdWindowsDirectory(directory, false, lifecycle.signal);
+          if (hold === undefined) throw new Error("Enclosing repository directory hold failed");
+          holds.push(hold);
+        }
+        accepted.verify();
+        candidate.seal.verify();
+        if (holds.some(hold => !hold.isHeld())) throw new Error("Enclosing repository directory hold was lost");
+        selected = candidate;
+        request = candidateRequest;
+      }
+    } catch {
+      await Promise.all(holds.splice(0).map(hold => hold.release()));
+    }
+  }
+  if (selected !== baseline && accepted !== undefined) {
+    lifecycle.defer(holdSandboxGitWrites([accepted.root, ...accepted.rows.writableRoots]));
+    for (const hold of holds) {
+      const stop = hold.onLoss(() => {
+        input.onEnclosingHoldLoss?.();
+        lifecycle.revoke();
+      });
+      lifecycle.defer(async () => { stop(); await hold.release(); });
+    }
+  }
+  const { observation: { grants }, seal, assertGitPathsCurrent } = selected;
+  const assertDispatch = (sealed: boolean): void => withLocalityDecision(() => {
+    assertAdmission();
+    if (sealed) seal.verify();
+    if (holds.some(hold => !hold.isHeld())) throw new Error("Enclosing repository directory hold was lost");
+    input.assertCommand?.();
+    if (getHostWxcExecIdentity() !== launcherIdentity) throw new Error("Contained shell launcher changed before spawn");
+  });
   assertDispatch(false);
   input.markParserTiming?.("dispatch-verified");
-  const systemRoot = windowsSystemRoot();
-  if (!Object.keys(env).some((key) => key.toUpperCase() === "SYSTEMROOT")) env["SYSTEMROOT"] = systemRoot;
-  const request = buildMxcShellRequest({
-    commandLine: input.commandLine,
-    cwd: winPath.normalize(input.cwd),
-    grants,
-    env,
-    ...(gitDiscovery === undefined || winPath.dirname(gitDiscovery.project) === gitDiscovery.project
-      ? {} : { gitDiscovery: { ceiling: gitCeiling } }),
-    proxyUrl: listener.url,
-    timeoutMs: input.timeoutMs + MXC_TIMEOUT_MARGIN_MS,
-  });
   const transport = await openMxcRequestTransport(request, wxcExec, {
     root: runtimeRoot, signal: lifecycle.signal,
     held: input.directoryHeld === true,

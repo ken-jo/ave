@@ -1,3 +1,4 @@
+import type { EnclosingRepositoryGrant } from "./enclosing-repository-discovery.js";
 import { randomBytes } from "node:crypto";
 import { existsSync, lstatSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
@@ -47,6 +48,7 @@ export function buildSeatbeltShellRequest(input: {
   readonly proxyUrl: string;
   readonly allowLocalPorts?: boolean;
   readonly routingPins?: readonly string[];
+  readonly enclosingRepository?: EnclosingRepositoryGrant;
 }) {
   const { lookups, model } = input;
   const proxyPort = Number(/^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})$/u.exec(input.proxyUrl)?.[1]);
@@ -54,6 +56,10 @@ export function buildSeatbeltShellRequest(input: {
     throw new SeatbeltShellRequestError("proxy-invalid", "Container proxy must be an IPv4 loopback listener");
   }
   const grants = rankSeatbeltPolicy(model, lookups);
+  if (input.enclosingRepository?.rows.writableRoots.some(root =>
+    !grants.readwrite.includes(canonicalPath(root, true, lookups)))) {
+    throw new SeatbeltShellRequestError("cwd-ungranted", "Enclosing repository write grants were narrowed");
+  }
   const cwd = canonicalPath(input.cwd, true, lookups);
   const coversCwd = (root: string) => atOrUnder(cwd, root, lookups.foldsCase);
   const inChain = grants.chainFolders.some(root => coversCwd(root) && atOrUnder(root, cwd, lookups.foldsCase));
@@ -62,7 +68,7 @@ export function buildSeatbeltShellRequest(input: {
     throw new SeatbeltShellRequestError("cwd-ungranted", `Container shell working directory is outside its filesystem grants: ${cwd}`);
   }
   const profileOverride = buildSeatbeltShellProfile({ model, grants, lookups, unixSocketRoots: [], proxyPort,
-    allowLocalPorts: input.allowLocalPorts, routingPins: input.routingPins });
+    allowLocalPorts: input.allowLocalPorts, routingPins: input.routingPins, enclosingRepository: input.enclosingRepository });
   const env = Object.entries(input.env).flatMap(([key, value]) => {
     if (!SEATBELT_ENV_NAME.test(key)) throw new SeatbeltShellRequestError("env-invalid", "Container environment name is not a plain identifier");
     return PROXY_ENV_KEYS.has(key.toLowerCase()) ? [] : [`${key}=${value}`];

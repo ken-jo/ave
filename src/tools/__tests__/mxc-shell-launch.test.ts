@@ -33,6 +33,8 @@ const h = vi.hoisted(() => ({
   replaced: new Set<string>(),
   afterRanking: vi.fn(),
   gitServicingSupported: vi.fn(() => true),
+  gitProbe: vi.fn(),
+  profileRoots: undefined as string[] | undefined,
   readGitServicingValue: undefined as undefined | ((name: string) => string),
   // Keep native scratch paths on the same volume outside the synthetic fixture tree.
   synthetic: /^(?:\\\\\?\\)?c:\\(?:(?:work|users\\(?:alice|bob))(?:\\|$)|users\\?$|$)/iu,
@@ -111,10 +113,12 @@ vi.mock("node:fs", async (importOriginal) => {
   return { ...actual,
     existsSync: (path: unknown) => synthetic(path) ? resolve(path) !== undefined : actual.existsSync(path as string),
     accessSync: ((path: unknown, mode?: number) => synthetic(path) ? void real(path) : actual.accessSync(path as string, mode)) as typeof actual.accessSync,
-    lstatSync: ((path: unknown, options?: { throwIfNoEntry?: boolean }) => {
+    lstatSync: ((path: unknown, options?: { throwIfNoEntry?: boolean; bigint?: boolean }) => {
       if (!synthetic(path)) return actual.lstatSync(path as string, options as never);
       const found = lookup(path);
-      if (found !== undefined) return stats(found.kind);
+      if (found !== undefined) return options?.bigint
+        ? { ...stats(found.kind), nlink: 1n, dev: 1n, ino: BigInt(found.path.length), ctimeNs: 1n, size: 1n }
+        : stats(found.kind);
       if (options?.throwIfNoEntry === false) return undefined;
       throw missing(path);
     }) as typeof actual.lstatSync,
@@ -168,10 +172,30 @@ vi.mock("../../shared/windows-path-facts.js", async (importOriginal) => {
     }
     return { ...facts(path), ancestors };
   };
-  return { ...actual, pinWindowsPaths: (paths: readonly string[], options?: { batch?: boolean }) => paths.every(path => !h.synthetic.test(path))
+  return { ...actual,
+    readWindowsDacls: (paths: readonly string[]) => paths.every(path => h.synthetic.test(path))
+      ? paths.map(path => ({
+        ...pin(path), canonical: win32.toNamespacedPath(path),
+        currentUserSid: "S-1-5-21-1000", dacl: { owner: "S-1-5-21-1000" },
+      })) : actual.readWindowsDacls(paths),
+    holdWindowsDirectory: async (path: string) => h.synthetic.test(path)
+      ? { isHeld: () => true, onLoss: () => () => {}, release: async () => {} } : actual.holdWindowsDirectory(path),
+    pinWindowsPaths: (paths: readonly string[], options?: { batch?: boolean }) => paths.every(path => !h.synthetic.test(path))
     ? actual.pinWindowsPaths(paths, options)
     : paths.flatMap(path => h.synthetic.test(path) ? [pin(path)] : actual.pinWindowsPaths([path])) };
 });
+vi.mock("../../shared/policy-home.js", async importOriginal => {
+  const actual = await importOriginal<typeof import("../../shared/policy-home.js")>();
+  return { ...actual, policyHomeAnchors: () => h.profileRoots ?? actual.policyHomeAnchors() };
+});
+vi.mock("../../shared/verified-executable.js", async importOriginal => ({
+  ...await importOriginal<typeof import("../../shared/verified-executable.js")>(),
+  resolveVerifiedExecutable: () => ({ executable: String.raw`C:\Program Files\Git\ucrt64\bin\git.exe` }),
+}));
+vi.mock("../../shared/host-git-probe.js", async importOriginal => ({
+  ...await importOriginal<typeof import("../../shared/host-git-probe.js")>(),
+  runGitProbeAsync: h.gitProbe,
+}));
 function onDrive(path: string, kind: DriveKind = "dir", target?: string): void {
   for (let parent = winPath.dirname(path); parent !== winPath.dirname(parent); parent = winPath.dirname(parent)) {
     if (!h.drive.has(parent.toLowerCase())) h.drive.set(parent.toLowerCase(), { path: parent, kind: "dir" });
@@ -193,6 +217,7 @@ vi.mock("../../permissions/os-sandbox.js", () => ({
     home !== undefined && h.liveHomes.has(home) && (path === home || path.startsWith(`${home}\\`)),
   getProtectedReadDenyFloor: h.floor,
   getUserReadDenies: h.userDenies,
+  getUserWriteDenies: () => [],
   getWindowsProxyPortRange: () => [60080, 60089],
 }));
 vi.mock("../../permissions/mxc-git-discovery.js", async importOriginal => ({
@@ -226,6 +251,7 @@ import { observeWindowsBackend, reportWindowsBackendLoss } from "../../permissio
 import { createContainedShellLifecycle } from "../contained-shell-lifecycle.js";
 import { buildMxcShellRequest, MXC_REQUEST_CHARACTER_LIMIT, openMxcRequestTransport, probeMxcPowerShellStart } from "../../permissions/mxc-windows.js";
 import { admitMxcGitDiscoveryProject, measureMxcGitMarkers } from "../../permissions/mxc-git-discovery.js";
+import { configureEnclosingRepository, discoverEnclosingRepository } from "../../permissions/enclosing-repository-discovery.js";
 import { ObligationRefusedError } from "../../permissions/admitted-obligation.js";
 import { mxcConfinementStatePaths } from "../../permissions/mxc-runtime-root.js";
 import { egressInvocationOwner, onEgressInvocationReleased, openEgressInvocation } from "../../permissions/egress-invocations.js";
@@ -295,6 +321,75 @@ afterEach(() => {
 });
 
 describe("prepareMxcShellLaunch", () => {
+  it.runIf(process.platform === "win32")("selects the owned repository below a profile with a stray marker", async () => {
+    relay();
+    vi.spyOn(invocationProxy, "openInvocationProxyListener").mockImplementation(async ({ admission }) => {
+      const close = async () => {};
+      admission?.adopt(close);
+      return { port: 12001, url: "http://127.0.0.1:12001", close };
+    });
+    configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
+    const profile = String.raw`C:\Users\alice`;
+    const area = winPath.join(profile, ".ave-test-tmp", "fixture", "layout");
+    const root = winPath.join(area, "userrepo");
+    const project = winPath.join(root, "proj");
+    const sibling = winPath.join(root, "root.txt");
+    const marker = winPath.join(root, ".git");
+    const stray = winPath.join(profile, ".git");
+    const state = winPath.join(area, "home");
+    const hooks = winPath.join(project, ".githooks");
+    const withoutRepository = winPath.join(area, "other-project");
+    for (const directory of [project, stray, state, withoutRepository, winPath.join(marker, "objects", "info"), hooks]) onDrive(directory);
+    for (const file of [winPath.join(marker, "config"), sibling, winPath.join(hooks, "pre-commit")]) onDrive(file, "file");
+    h.profileRoots = [profile];
+    vi.stubEnv("AVE_HOME", state);
+    let enabled = true;
+    configureEnclosingRepository(() => enabled);
+    const gitPaths = [root, marker, marker, winPath.join(marker, "HEAD"), winPath.join(marker, "objects"),
+      winPath.join(marker, "config"), winPath.join(marker, "config.worktree")];
+    h.gitProbe.mockImplementation(async (_git: string, args: string[]) => args[0] === "config"
+      ? { exitCode: 0, stdout: "core.hookspath\nproj/.githooks\0" }
+      : { exitCode: 0, stdout: `${gitPaths.join("\r\n")}\r\n` });
+    try {
+      const discovered = await discoverEnclosingRepository(project, project);
+      expect(discovered?.root).toBe(root);
+      expect(discovered?.rows.controls).toContainEqual({ path: hooks, extent: "subtree" });
+      h.gitProbe.mockClear();
+      expect(await discoverEnclosingRepository(withoutRepository, withoutRepository)).toBeUndefined();
+      expect(h.gitProbe).not.toHaveBeenCalled();
+      const input = { ...INPUT, cwd: project,
+        filesystem: { ...INPUT.filesystem, allowWrite: [project], denyWrite: [winPath.join(project, ".git")] },
+        gitDiscovery: { project, vacantWriteDenies: [winPath.join(project, ".git")] },
+      };
+      const launch = async () => {
+        const lifecycle = createContainedShellLifecycle();
+        try {
+          await prepareMxcShellLaunch(input, lifecycle);
+          const call = vi.mocked(openMxcRequestTransport).mock.lastCall;
+          if (call === undefined) throw new Error("Launch did not open a request transport");
+          return call[0];
+        } finally { await lifecycle.dispose(); }
+      };
+      const on = await launch();
+      expect(on.filesystem.readonlyPaths).toEqual(expect.arrayContaining([root, hooks]));
+      expect(on.filesystem.readwritePaths).toContain(marker);
+      expect([...on.filesystem.readwritePaths, ...on.filesystem.readonlyPaths]).not.toContain(stray);
+      expect(on.process.env).toContain(`GIT_CEILING_DIRECTORIES=${area}`);
+      enabled = false;
+      h.gitProbe.mockClear();
+      const off = await launch();
+      expect(h.gitProbe).not.toHaveBeenCalled();
+      expect(off.process.env).toContain(`GIT_CEILING_DIRECTORIES=${root}`);
+      expect([...off.filesystem.readwritePaths, ...off.filesystem.readonlyPaths]).not.toContain(marker);
+      const baseline = new URL("../../permissions/__tests__/fixtures/mxc-shell-baseline.json", import.meta.url);
+      expect(JSON.stringify(off)).toBe(readFileSync(baseline, "utf8"));
+    } finally {
+      configureEnclosingRepository(() => false);
+      h.profileRoots = undefined;
+      h.gitProbe.mockReset();
+      vi.unstubAllEnvs();
+    }
+  });
   it.runIf(process.platform === "win32").each(["ordinary", "protected scan"] as const)(
     "keeps the enclosing repository outside %s discovery",
     async (mode) => {

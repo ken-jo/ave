@@ -12,6 +12,9 @@ import { afterEach, describe, it, expect, vi, onTestFinished } from "vitest";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { hostFilesystemPath } from "../../__tests__/support/host-filesystem-path.js";
+import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
+import * as enclosingRepository from "../../permissions/enclosing-repository-discovery.js";
+import { enclosingGitMetadataRows } from "../../permissions/enclosing-repository-policy.js";
 import childProcess, { ChildProcess } from "node:child_process";
 import { PassThrough } from "node:stream";
 import { syncBuiltinESMExports } from "node:module";
@@ -65,10 +68,13 @@ import {
 } from "../../permissions/sensitive-paths.js";
 import {
   __resetActiveSandboxCapabilityForTest,
+  __resetContainerShellSubstrateForTest,
   __resetWrappedPluginWorkersForTest,
   getHostShellExecutionPlan,
   markPluginWorkerWrapped,
+  posixContainerOnlyCapability,
   setActiveSandboxCapability,
+  setContainerShellSubstrate,
   setShellSandboxRequestedAtBoot,
 } from "../../permissions/sandbox-capability.js";
 import { getHostShellExecutionPlanAuditProjection } from "../../permissions/host-shell-execution-plan.js";
@@ -610,6 +616,10 @@ describe("ToolExecutor — sensitive-path and provenance authorization", () => {
     if (command === "Get-Content package.json > ~/.ssh/leak") return { errors: [], unsupported: [], members: [], redirections: [literal("~/.ssh/leak")], commands: [getContent(literal("package.json"))] };
     if (command === 'Set-Content (Join-Path $HOME "Desktop/out.txt") hi') return { errors: [], unsupported: [], members: [], redirections: [], commands: [{ name: "Set-Content", text: command,
       arguments: [literal("Set-Content"), { kind: "dynamic", text: '(Join-Path $HOME "Desktop/out.txt")' }, literal("hi")] }] };
+    if (command === "Get-Content ../sibling.txt") return { errors: [], unsupported: [], members: [], redirections: [], commands: [getContent(literal("../sibling.txt"))] };
+    if (command === "Set-Content ../sibling.txt changed") return { errors: [], unsupported: [], members: [], redirections: [], commands: [{
+      name: "Set-Content", text: command, arguments: [literal("Set-Content"), literal("../sibling.txt"), literal("changed")],
+    }] };
     throw new Error("Missing native AST fixture");
   };
 
@@ -661,6 +671,70 @@ describe("ToolExecutor — sensitive-path and provenance authorization", () => {
       spawn.mockRestore();
       syncBuiltinESMExports();
       await cleanupTmpDir(directory);
+    }
+  });
+
+  it.each(["read", "write"] as const)("uses the enclosing read scope for a sibling %s in macOS PowerShell preflight", async effect => {
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), "ave-powershell-enclosing-")));
+    const project = join(root, "project");
+    const gitdir = join(root, ".git");
+    mkdirSync(project);
+    writeFileSync(join(root, "sibling.txt"), "original");
+    const hostPlatform = process.platform;
+    const startup = vi.spyOn(powerShellStartupPolicy, "isPowerShellStartupPinned").mockReturnValue(true);
+    const installation = vi.spyOn(powerShellExecutable, "resolveTrustedPowerShellExecutable").mockReturnValue({ executable: "/protected-fixture/pwsh", kind: "pwsh" });
+    const preflight = vi.spyOn(shellTools, "findPowerShellCommandPathViolation");
+    const discover = vi.spyOn(enclosingRepository, "discoverEnclosingRepository").mockResolvedValue({
+      root, marker: gitdir, gitdir, common: gitdir, markerFile: false, movementPins: [gitdir],
+      rows: enclosingGitMetadataRows(gitdir, gitdir, []), verify() {},
+    });
+    const parserInputs: string[] = [];
+    const spawn = installPathPolicyParser(parserInputs);
+    syncBuiltinESMExports();
+    try {
+      setProcessPlatform("darwin");
+      setShellSandboxRequestedAtBoot(true);
+      setActiveSandboxCapability(posixContainerOnlyCapability("darwin"));
+      setContainerShellSubstrate("darwin", { state: "available" });
+      const registry = new ToolRegistry();
+      const tool = new PowerShellTool();
+      const execute = vi.spyOn(tool, "execute").mockResolvedValue({ output: "entered the tool", isError: false });
+      registry.register(tool);
+      const permissions = new PermissionManager(join(root, "permissions.json"));
+      permissions.setMode("allow");
+      vi.spyOn(permissions, "getBlockReadsOutsideWorkingDirectories").mockReturnValue(true);
+      const approval = { requestAndWait: answeringRequestAndWait<{ id: string }>(() =>
+        ({ choice: effect === "read" ? "allow-once" as const : "deny-once" as const })) };
+      const executor = new ToolExecutor(registry, undefined, permissions, undefined, approval as never);
+      const command = effect === "read" ? "Get-Content ../sibling.txt" : "Set-Content ../sibling.txt changed";
+      const [result] = await executor.executeAll([{ id: "enclosing-powershell", name: "powershell", input: { command } }],
+        { executionCwd: project, sessionId: "enclosing-powershell", permissionContext: userPermissionContext() });
+      expect(discover).toHaveBeenCalledWith(project, project, expect.anything());
+      expect(parserInputs).toContain(command);
+      const firstDecision = await preflight.mock.results[0]?.value;
+      if (effect === "read") {
+        expect(firstDecision).toBeNull();
+        expect(result?.content).toBe("entered the tool");
+        expect(result?.is_error).not.toBe(true);
+        expect(execute).toHaveBeenCalledOnce();
+      } else {
+        expect(firstDecision).toMatchObject({ kind: "sandbox-boundary", path: join(root, "sibling.txt") });
+        expect(result?.is_error).toBe(true);
+        expect(approval.requestAndWait).toHaveBeenCalled();
+        expect(execute).not.toHaveBeenCalled();
+      }
+    } finally {
+      setProcessPlatform(hostPlatform);
+      __resetActiveSandboxCapabilityForTest();
+      __resetContainerShellSubstrateForTest();
+      setShellSandboxRequestedAtBoot(false);
+      startup.mockRestore();
+      installation.mockRestore();
+      preflight.mockRestore();
+      discover.mockRestore();
+      spawn.mockRestore();
+      syncBuiltinESMExports();
+      await cleanupTmpDir(root);
     }
   });
 
