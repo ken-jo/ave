@@ -973,7 +973,6 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     const project = join(testRoot, "project");
     const bin = join(testRoot, "bin");
     mkdirSync(project);
-    mkdirSync(join(testRoot, ".git"));
     mkdirSync(bin);
     const interpreter = join(bin, "bash.exe");
     const executable = join(bin, "sort.exe");

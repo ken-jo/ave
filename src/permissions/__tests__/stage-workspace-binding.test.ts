@@ -249,7 +249,7 @@ describe("stage workspace binding", () => {
     expect(isOwnStageWorkspacePath(STAGE, `${own}/sub/../notes.txt`)).toBe(false);
     expect(isOwnStageWorkspacePath(STAGE, "notes.txt")).toBe(false);
     const facts = manager.checkDetailed("write_file", "builtin", "write", null, {
-      sessionId: STAGE, projectRulesCwd: own, paths: [{ lexical: leaving, canonical: join(sibling, "notes.txt"), effect: "write" }],
+      sessionId: STAGE, paths: [{ lexical: leaving, canonical: join(sibling, "notes.txt"), effect: "write" }],
       fileWritePolicy: { insideProject: true, checkpointAvailable: true, directoryApproved: false },
     });
     // The escape is named first; either way the write is floored.
