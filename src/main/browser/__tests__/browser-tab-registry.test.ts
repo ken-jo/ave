@@ -1,3 +1,4 @@
+import { TOOL_TIMEOUT_POLICY } from "../../../shared/tool-timeout-policy.js";
 import { deferred } from "../../../__tests__/support/deferred.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BrowserDocumentChangedError, BrowserTabRegistry, isUserActionInputType, type BrowserGuest } from "../browser-tab-registry.js";
@@ -1078,6 +1079,30 @@ describe("scoped browser control", () => {
     expect(registry.resume(1, "page")).toBe(true);
     expect(tab.actions.signal.aborted).toBe(false);
     expect(registry.acquireControl(tab, ACTOR).lifetime).toBe("owned");
+  });
+
+  it("settles browser Resume waits on timeout, cancellation, or guest closure", async () => {
+    const { registry, tab } = await owned();
+    expect(registry.pause(1, "page")).toBe(true);
+    vi.useFakeTimers();
+    try {
+      const expired = registry.waitForResume(tab, ACTOR);
+      await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.browserResumeWaitMs);
+      await expect(expired).resolves.toBe(false);
+      expect(tab.controlMode).toBe("human-paused");
+
+      const abort = new AbortController();
+      const cancelled = registry.waitForResume(tab, ACTOR, abort.signal);
+      abort.abort();
+      await expect(cancelled).resolves.toBe(false);
+
+      const closed = registry.waitForResume(tab, ACTOR);
+      registry.guestDestroyed(71);
+      await expect(closed).resolves.toBe(false);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("does not let stale cleanup release a later lease after pause and resume", async () => {

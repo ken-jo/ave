@@ -21,6 +21,7 @@ export const TOOL_TIMEOUT_POLICY = {
   containedHeadlessBackgroundMaxMs: 2 * 60 * 60 * 1_000,
   containedBackgroundStopWaitMs: 30_000,
   globalCeilingMs: 120_000,
+  browserResumeWaitMs: 90_000,
   browserLayoutWakeMs: 3_000,
   browserChallengeProbeMs: 750,
   browserLayoutIdleGraceMs: 1_500,

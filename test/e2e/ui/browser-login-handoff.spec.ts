@@ -142,33 +142,35 @@ test("hands login to the human and keeps the session when the agent resumes", as
     expect(await browserTargetId(app, humanUrl)).toBe(targetId);
 
     const protectedUrl = `${site.base}/protected`;
-    const navigate: ScriptedStep = { tool: "browser_navigate", args: { tabId, url: protectedUrl } };
-    steps.splice(1, 1, navigate, { text: "Paused navigation checked." });
-    await send("Try opening the protected fixture in the paused tab.");
-    const approveNavigation = page.getByTestId("user-owned-surface-confirm");
-    await approveNavigation.click();
-    await waitForCompletedTurns(2);
-    expect(model.toolResults()).toHaveLength(2);
-    expect(model.toolResults()[1]).toContain("browser control is paused");
-    expect(requests.some(request => request.path === "/protected")).toBe(false);
     const paused = await control(humanUrl);
     expect(paused).toMatchObject({ tabId, owner, mode: "human-paused", lease: null });
     if (!paused) throw new Error("Paused tab is unavailable");
     await expect(page.getByTestId("chat-side-panel-browser-address")).toHaveValue(humanUrl);
-    expect(await browserTargetId(app, humanUrl)).toBe(targetId);
 
+    const requestsBeforeResume = model.requests().length;
     await page.getByTestId("agent-browser-control-resume").click();
-    await expect.poll(() => control(humanUrl)).toMatchObject({
-      tabId, owner, mode: "agent-active", generation: expect.any(Number),
-    });
+    await expect.poll(() => control(humanUrl)).toMatchObject({ tabId, owner, mode: "agent-active" });
     expect((await control(humanUrl))?.generation).toBeGreaterThan(paused.generation);
-    steps.splice(2, 1, navigate, { text: "Resumed navigation checked." });
-    await send("Open the protected fixture after resume.");
-    await expect(approveNavigation).toBeVisible();
+    expect(model.requests()).toHaveLength(requestsBeforeResume);
+
+    steps.splice(1, 1,
+      { tool: "browser_snapshot", args: { tabId } },
+      { tool: "browser_navigate", args: { tabId, url: protectedUrl } },
+      { text: "Resumed navigation checked." },
+    );
+    await send("Read the current page and open the protected fixture.");
+    await expect.poll(() => model.requests().length).toBeGreaterThan(requestsBeforeResume);
+    const firstResumedRequest = model.requests()[requestsBeforeResume];
+    expect(JSON.stringify(firstResumedRequest?.filter(message => message.role === "user"))
+      .split("The user returned control of this tab.")).toHaveLength(2);
+    const approveAction = page.getByTestId("user-owned-surface-confirm");
+    await approveAction.click();
+    await expect.poll(() => model.toolResults()).toHaveLength(2);
+    await expect(approveAction).toBeVisible();
     expect(requests.filter(request => request.path === "/protected")).toEqual([]);
     const beforeNavigation = requests.length;
-    await approveNavigation.click();
-    await waitForCompletedTurns(3);
+    await approveAction.click();
+    await waitForCompletedTurns(2);
     expect(model.toolResults()).toHaveLength(3);
     expect(requests.slice(beforeNavigation).filter(request => request.path === "/protected"))
       .toContainEqual({ path: "/protected", authenticated: true });
