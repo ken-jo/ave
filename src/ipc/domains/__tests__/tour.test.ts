@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, promises as fs, readFileSync, rmdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { HOST_FRAME_URL } from "../../../__tests__/test-helpers.js";
 import { CHANNELS } from "../../../contract/app-contract.js";
@@ -10,6 +10,17 @@ import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 const channels = CHANNELS.tour;
 const handlers = new Map<string, (...args: unknown[]) => unknown>();
 const defaultSession = {};
+const warn = vi.hoisted(() => vi.fn());
+
+vi.mock("../../../lib/logger.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../../lib/logger.js")>();
+  return {
+    ...actual,
+    createLogger: (component: string) => component === "tour-ipc"
+      ? { ...actual.createLogger(component), warn }
+      : actual.createLogger(component),
+  };
+});
 
 vi.mock("electron", () => ({
   session: { defaultSession },
@@ -51,6 +62,7 @@ let readFeatures: ReturnType<typeof vi.fn<() => { onboardingCompleted: boolean }
 
 beforeEach(async () => {
   handlers.clear();
+  warn.mockClear();
   vi.resetModules();
   prevAveHome = process.env.AVE_HOME;
   tempDir = mkdtempSync(join(tmpdir(), "ave-tour-ipc-"));
@@ -82,9 +94,18 @@ function invoke(channel: string, payload?: unknown) {
   return invokeFrom(win, channel, payload);
 }
 
+// The older reader at 4cc40f27a normalizes only the three v1 fields before applying its boot gate.
+function legacyReaderHasSeenWelcome(): boolean {
+  if (!existsSync(statePath)) return false;
+  const { completedScenarios, lastSeenScenario, dismissedAt } = JSON.parse(readFileSync(statePath, "utf8"));
+  return (Array.isArray(completedScenarios) && completedScenarios.every((entry) => typeof entry === "string") &&
+    completedScenarios.includes("first-boot-essentials")) ||
+    (lastSeenScenario === "first-boot-essentials" && typeof dismissedAt === "string");
+}
+
 describe("tour IPC handlers", () => {
   it("returns the default for a missing file", async () => {
-    expect(await invoke(channels.getState)).toEqual({ ok: true, state: DEFAULT_TOUR_STATE, stateExists: false });
+    expect(await invoke(channels.getState)).toEqual({ ok: true, state: DEFAULT_TOUR_STATE, stateExists: false, settled: false });
     expect(existsSync(statePath)).toBe(false);
   });
 
@@ -104,7 +125,7 @@ describe("tour IPC handlers", () => {
     expect(state.scenarios["welcome-v1"]?.seenAt).toBe(
       (seen as { state: typeof DEFAULT_TOUR_STATE }).state.scenarios["welcome-v1"]?.seenAt,
     );
-    expect(await invoke(channels.getState)).toEqual({ ...complete as object, stateExists: true });
+    expect(await invoke(channels.getState)).toEqual({ ...complete as object, stateExists: true, settled: true });
   });
 
   it("serializes concurrent guide and scenario changes from two windows", async () => {
@@ -119,6 +140,7 @@ describe("tour IPC handlers", () => {
     expect(result).toEqual({
       ok: true,
       stateExists: true,
+      settled: false,
       state: {
         ...DEFAULT_TOUR_STATE,
         scenarios: {
@@ -192,22 +214,23 @@ describe("tour IPC handlers", () => {
   });
 
   it("reports a read failure and retries legacy settings import once", async () => {
-    readFeatures.mockReturnValue({ onboardingCompleted: true });
     mkdirSync(statePath, { recursive: true });
     expect(await invoke(channels.getState)).toMatchObject({ ok: false, error: "read-failed" });
-    expect(readFeatures).not.toHaveBeenCalled();
+    expect(readFeatures).toHaveBeenCalledExactlyOnceWith("features");
+    readFeatures.mockReturnValue({ onboardingCompleted: true });
     rmdirSync(statePath);
     const imported = await invoke(channels.getState);
     expect(imported).toEqual({
       ok: true,
       stateExists: true,
+      settled: true,
       state: {
         ...DEFAULT_TOUR_STATE,
         scenarios: { "welcome-v1": { seenAt: expect.any(String), completedAt: expect.any(String) } },
       },
     });
     expect(await invoke(channels.getState)).toEqual(imported);
-    expect(readFeatures).toHaveBeenCalledExactlyOnceWith("features");
+    expect(readFeatures.mock.calls).toEqual([["features"], ["features"], ["features"]]);
   });
 
   it("reports a failed legacy import while keeping the original file", async () => {
@@ -221,23 +244,105 @@ describe("tour IPC handlers", () => {
       }
       return open(path, ...args);
     });
-    expect(await invoke(channels.getState)).toMatchObject({ ok: false, error: "read-failed", welcomeSettled: true });
+    expect(await invoke(channels.getState)).toMatchObject({ ok: false, error: "read-failed", settled: true });
     expect(readFileSync(statePath, "utf8")).toBe(legacy);
     expect(existsSync(v2Path)).toBe(false);
   });
 
-  it("repairs a failed legacy mirror from the durable v2 outcome on the next read", async () => {
+  it("fails the mutation when the first mirror write fails and allows retry", async () => {
     const open = fs.open;
     const failMirror = vi.spyOn(fs, "open").mockImplementation((path, ...args) => {
       if (String(path).startsWith(`${statePath}.`)) return Promise.reject(new Error("Legacy staging failed"));
       return open(path, ...args);
     });
-    expect(await invoke(channels.markComplete, { scenarioId: "welcome-v1" })).toMatchObject({ ok: true });
+    expect(await invoke(channels.markComplete, { scenarioId: "welcome-v1" })).toMatchObject({ ok: false, error: "write-failed" });
     expect(existsSync(statePath)).toBe(false);
+    expect(existsSync(v2Path)).toBe(false);
     failMirror.mockRestore();
 
-    expect(await invoke(channels.getState)).toMatchObject({ ok: true, stateExists: true });
-    expect(JSON.parse(readFileSync(statePath, "utf8")).completedScenarios).toEqual(["first-boot-essentials"]);
+    expect(await invoke(channels.markComplete, { scenarioId: "welcome-v1" })).toMatchObject({ ok: true });
+    expect(legacyReaderHasSeenWelcome()).toBe(true);
+  });
+
+  it.each([channels.markComplete, channels.dismiss])(
+    "publishes the outcome to the old reader before an interruption at v2 commit (%s)", async (channel) => {
+      const rename = fs.rename;
+      const stopAtV2 = vi.spyOn(fs, "rename").mockImplementation((from, to) =>
+        to === v2Path ? Promise.reject(new Error("Interrupted before v2 commit")) : rename(from, to));
+      expect(await invoke(channel, { scenarioId: "welcome-v1" })).toMatchObject({ ok: false, error: "write-failed" });
+      expect(existsSync(v2Path)).toBe(false);
+      expect(legacyReaderHasSeenWelcome()).toBe(true);
+      stopAtV2.mockRestore();
+      expect(await invoke(channels.getState)).toMatchObject({ ok: true, settled: true });
+      expect(existsSync(v2Path)).toBe(true);
+    },
+  );
+
+  it("repairs a historical v2-first interruption after demonstrating the immediate downgrade gap", async () => {
+    mkdirSync(dirname(v2Path), { recursive: true });
+    writeFileSync(v2Path, JSON.stringify({
+      ...DEFAULT_TOUR_STATE,
+      scenarios: { "welcome-v1": { completedAt: "2026-01-01T00:00:00.000Z" } },
+    }));
+    expect(legacyReaderHasSeenWelcome()).toBe(false);
+    expect(await invoke(channels.getState)).toMatchObject({ ok: true, settled: true });
+    expect(legacyReaderHasSeenWelcome()).toBe(true);
+  });
+
+  const sessionFile = "11111111-1111-4111-8111-111111111111.jsonl";
+  it.each([
+    ["main", `sessions/${sessionFile}`],
+    ["routine", `sessions/${sessionFile}`],
+    ["side-chat", `side-chat/sessions/${sessionFile}`],
+    ["subagent and work-board conversations", `subagent/sessions/${sessionFile}`],
+    ["work-board run transcript", `work-board/sessions/1/${sessionFile}`],
+  ])("settles and persists %s history without loading the transcript", async (_family, relativePath) => {
+    const transcript = join(tempDir, relativePath);
+    mkdirSync(dirname(transcript), { recursive: true });
+    writeFileSync(transcript, "Unreadable as a transcript", { mode: 0o000 });
+    const expected = {
+      ok: true, settled: true,
+      state: { scenarios: { "welcome-v1": { completedAt: expect.any(String), source: "inferred" } } },
+    };
+    expect(await invoke(channels.getState)).toMatchObject(expected);
+    expect(JSON.parse(readFileSync(v2Path, "utf8"))).toMatchObject(expected.state);
+    expect(legacyReaderHasSeenWelcome()).toBe(true);
+    const probe = vi.spyOn(fs, "opendir");
+    expect(await invoke(channels.getState)).toMatchObject(expected);
+    expect(probe).not.toHaveBeenCalled();
+  });
+
+  it("reports unknown history when a session directory cannot be opened", async () => {
+    writeFileSync(join(tempDir, "sessions"), "Not a directory");
+    expect(await invoke(channels.getState)).toMatchObject({ ok: false, error: "read-failed", settled: false });
+    expect(await invokeFrom(secondWin, channels.getState)).toMatchObject({ ok: false, settled: false });
+    expect(warn).toHaveBeenCalledExactlyOnceWith("Unable to check prior conversation usage; automatic Welcome skipped");
+    expect(existsSync(v2Path)).toBe(false);
+  });
+
+  it("uses directory entries for a large archive and recovers inferred settlement after a v2 commit failure", async () => {
+    const sessions = join(tempDir, "sessions");
+    mkdirSync(sessions);
+    for (let index = 0; index < 512; index += 1) {
+      writeFileSync(join(sessions, `11111111-1111-4111-8111-${String(index).padStart(12, "0")}.jsonl`), "{");
+    }
+    const directoryProbe = vi.spyOn(fs, "opendir");
+    const readFile = vi.spyOn(fs, "readFile");
+    const rename = fs.rename;
+    const stopAtV2 = vi.spyOn(fs, "rename").mockImplementation((from, to) =>
+      to === v2Path ? Promise.reject(new Error("Interrupted before v2 commit")) : rename(from, to));
+    expect(await invoke(channels.getState)).toMatchObject({ ok: false, error: "read-failed", settled: true });
+    expect(directoryProbe).toHaveBeenCalledExactlyOnceWith(sessions);
+    expect(readFile.mock.calls.some(([path]) => String(path).endsWith(".jsonl"))).toBe(false);
+    expect(legacyReaderHasSeenWelcome()).toBe(true);
+    expect(existsSync(v2Path)).toBe(false);
+    stopAtV2.mockRestore();
+    directoryProbe.mockClear();
+    expect(await invoke(channels.getState)).toMatchObject({
+      ok: true, settled: true,
+      state: { scenarios: { "welcome-v1": { completedAt: expect.any(String), source: "inferred" } } },
+    });
+    expect(directoryProbe).not.toHaveBeenCalled();
   });
 
   it("reports an atomic write failure, preserves the saved state and allows retry", async () => {

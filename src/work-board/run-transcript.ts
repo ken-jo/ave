@@ -7,8 +7,10 @@ export type { RunTranscriptEvent };
 
 export type TranscriptStorage = Pick<WorkBoardStorage, "readText" | "write" | "exists" | "mkdir">;
 
+export const RUN_TRANSCRIPTS_DIRECTORY = "sessions";
+
 export function runTranscriptPath(itemId: number, runId: string): string {
-  return `sessions/${itemId}/${runId}.jsonl`;
+  return `${RUN_TRANSCRIPTS_DIRECTORY}/${itemId}/${runId}.jsonl`;
 }
 
 /** The caller must serialize and await appends for each run; storage adds no separate lock. */

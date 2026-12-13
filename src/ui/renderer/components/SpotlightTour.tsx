@@ -53,6 +53,7 @@ const TOUR_HIGHLIGHT_ATTR = "data-tour-highlight";
 /** How far outside the anchor's own box the ring is drawn. The ring is its own layer, so without this gap it would trace
  * the anchor's edge exactly and read as a border on the control rather than a highlight around it. */
 const RING_INSET_PX = 3;
+const COMPOSER_SELECTOR = '[data-tour-anchor="composer-input"]';
 
 /** Resolve visible tour anchors by nonzero rect and visibility; offsetParent is null for fixed-position controls too. */
 function firstVisibleMatch(selector: string): HTMLElement | null {
@@ -97,6 +98,11 @@ export function SpotlightTour({
   const [stepIndex, setStepIndex] = useState(0);
   const savingRef = useRef(false);
   const closeForNowButtonRef = useRef<HTMLButtonElement>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const captureRecoveryButton = useCallback((button: HTMLButtonElement | null) => {
+    closeForNowButtonRef.current = button;
+    button?.focus();
+  }, []);
   const [failedSaveScenarioId, setFailedSaveScenarioId] = useState<string | null>(null);
 
   // Reset step index whenever a new scenario activates.
@@ -117,6 +123,24 @@ export function SpotlightTour({
   // and comes back at the same step once it closes. Held is not dismissed: nothing is persisted and Escape belongs to the
   // dialog. DESIGN.md holds notices behind a modal the same way.
   const modalOpen = useModalOpen();
+  useLayoutEffect(() => {
+    if (scenario) {
+      if (!modalOpen && previousFocusRef.current === null) {
+        const focused = document.activeElement;
+        previousFocusRef.current = focused instanceof HTMLElement ? focused : document.body;
+      }
+      return;
+    }
+    const previousFocus = previousFocusRef.current;
+    if (!previousFocus) return;
+    previousFocusRef.current = null;
+    if (previousFocus.isConnected && previousFocus !== document.body) {
+      previousFocus.focus();
+      if (document.activeElement === previousFocus) return;
+    }
+    document.querySelector<HTMLElement>(COMPOSER_SELECTOR)?.focus();
+  }, [scenario, modalOpen]);
+
   const modalOpenRef = useRef(modalOpen);
   useEffect(() => {
     modalOpenRef.current = modalOpen;
@@ -241,6 +265,7 @@ export function SpotlightTour({
         savingRef.current = false;
       }
       if (!saved) {
+        if (activeScenarioIdRef.current === id) closeForNowButtonRef.current?.focus();
         setFailedSaveScenarioId(id);
         return;
       }
@@ -458,7 +483,7 @@ export function SpotlightTour({
           <p role="alert">{t("spotlightTour.saveFailed")}</p>
           <button
             type="button"
-            ref={closeForNowButtonRef}
+            ref={captureRecoveryButton}
             data-testid="spotlight-tour:close-for-now"
             className="mt-2 underline"
             onClick={() => {

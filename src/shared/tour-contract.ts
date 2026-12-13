@@ -31,6 +31,7 @@ export interface TourScenarioState {
   seenAt?: string;
   completedAt?: string;
   dismissedAt?: string;
+  source?: "inferred";
 }
 
 export interface TourState {
@@ -54,8 +55,8 @@ type TourFailure = { ok: false; error: string; message: string };
 export type TourStateResult = { ok: true; state: TourState } | TourFailure;
 
 export type TourStateReadResult =
-  | { ok: true; state: TourState; stateExists: boolean }
-  | (TourFailure & { welcomeSettled?: true });
+  | { ok: true; state: TourState; stateExists: boolean; settled: boolean }
+  | (TourFailure & { settled: boolean });
 
 export type TourStartResult = { ok: true; scenarioId: string } | TourFailure;
 

@@ -7,9 +7,8 @@ import { useOnboardingTourController } from "../use-onboarding-tour-controller.j
 function createApi(options: {
   completedScenario?: boolean;
   stateReadFailed?: boolean;
-  welcomeSettled?: boolean;
+  settled?: boolean;
   hasApiKey?: boolean;
-  hasConversations?: boolean;
   stateExists?: boolean;
   legacyCompleted?: boolean;
   activeProvider?: boolean;
@@ -22,7 +21,7 @@ function createApi(options: {
     llm: { activeChatRuntime: { kind: "api" } },
     activeChatModel: { kind: options.activeProvider ? "api" : "none" },
   }));
-  const chatSessions = vi.fn(async () => ({ sessions: options.hasConversations ? [{ id: "prior-session" }] : [] }));
+  const chatSessions = vi.fn();
   const listPending = vi.fn(async () => ({ ok: true as const, pending: [] }));
   const api = {
     hasApiKey,
@@ -33,9 +32,10 @@ function createApi(options: {
     tour: {
       getState: vi.fn(async () => options.stateReadFailed ? {
         ok: false, error: "read-failed", message: "Unable to read tour state",
-        ...(options.welcomeSettled && { welcomeSettled: true }),
+        settled: options.settled ?? false,
       } : ({
         ok: true,
+        settled: options.settled ?? options.completedScenario ?? false,
         stateExists: options.stateExists ?? options.completedScenario ?? false,
         state: {
           ...DEFAULT_TOUR_STATE,
@@ -121,9 +121,10 @@ describe("useOnboardingTourController", () => {
   });
 
   it("does not start for a returning keyless workspace with no tour file", async () => {
-    const returning = createApi({ hasConversations: true });
+    const returning = createApi({ settled: true });
     renderHook(() => useOnboardingTourController(returning.api));
-    await waitFor(() => expect(returning.chatSessions).toHaveBeenCalledWith(expect.objectContaining({ limit: 1 })));
+    await waitFor(() => expect(returning.listPending).toHaveBeenCalledOnce());
+    expect(returning.chatSessions).not.toHaveBeenCalled();
     expect(returning.start).not.toHaveBeenCalled();
   });
 
@@ -142,7 +143,7 @@ describe("useOnboardingTourController", () => {
   });
 
   it("requests proposals when the host read a legacy outcome but could not write its import", async () => {
-    const returning = createApi({ stateReadFailed: true, welcomeSettled: true });
+    const returning = createApi({ stateReadFailed: true, settled: true });
     renderHook(() => useOnboardingTourController(returning.api));
     await waitFor(() => expect(returning.listPending).toHaveBeenCalledOnce());
     expect(returning.getSettings).not.toHaveBeenCalled();

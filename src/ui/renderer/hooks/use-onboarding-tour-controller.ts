@@ -61,11 +61,8 @@ export function useOnboardingTourController(
         const settings = await api.getSettings();
         if (settings.features?.onboardingCompleted || settings.llm.activeChatRuntime?.kind === "subscription" ||
           settings.activeChatModel.kind !== "none") return;
-        const [configuredKeys, history] = await Promise.all([
-          Promise.all(LLM_VENDORS.map((vendor) => api.hasApiKey(vendor))),
-          api.chatSessions({ kind: "all", limit: 1 }),
-        ]);
-        if (cancelled || configuredKeys.some(Boolean) || history.sessions.length > 0) return;
+        const configuredKeys = await Promise.all(LLM_VENDORS.map((vendor) => api.hasApiKey(vendor)));
+        if (cancelled || configuredKeys.some(Boolean)) return;
 
         // The sender receives the start event before its invoke response resolves. Mark this first so a fast dismiss/complete callback
         // cannot race past the one-time completion notification below.

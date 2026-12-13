@@ -16,6 +16,7 @@ import {
 } from "../../shared/tour-contract.js";
 import { isRecord } from "../../shared/is-record.js";
 import { createLogger } from "../../lib/logger.js";
+import { hasPriorUsage } from "../../main/onboarding-prior-usage.js";
 import {
   readTourState,
   TourStateImportError,
@@ -63,6 +64,19 @@ function readLocale(value: unknown): string {
 export function registerTourHandlers(deps: IpcDeps): void {
 
   const readLegacyCompletion = () => deps.settingsService.get("features")?.onboardingCompleted === true;
+  const priorUsageError = new Error("Unable to check prior conversation usage");
+  let priorUsageUnavailable = false;
+  const readPriorUsage = async (): Promise<boolean> => {
+    if (!priorUsageUnavailable) {
+      try {
+        return await hasPriorUsage();
+      } catch {
+        priorUsageUnavailable = true;
+        log.warn("Unable to check prior conversation usage; automatic Welcome skipped");
+      }
+    }
+    throw priorUsageError;
+  };
   const admitTourSender = (event: IpcMainInvokeEvent, channel: string): boolean => {
     if (validateAppWindowMainFrameSender(event, deps)) return true;
     auditUnauthorized(channel);
@@ -207,20 +221,18 @@ export function registerTourHandlers(deps: IpcDeps): void {
           ok: false,
           error: UNAUTHORIZED_FRAME.error,
           message: "sender frame is not authorized",
+          settled: false,
         };
       }
       try {
-        return { ok: true, ...await readTourState(readLegacyCompletion) };
+        return { ok: true, ...await readTourState(readLegacyCompletion, readPriorUsage) };
       } catch (err) {
-        log.warn(
-          { err: errorMessage(err instanceof TourStateImportError ? err.cause : err) },
-          "read or legacy import failed",
-        );
+        if (err !== priorUsageError) log.warn("Unable to read or import tour state");
         return {
           ok: false,
           error: "read-failed",
           message: "Unable to read tour state",
-          ...(err instanceof TourStateImportError && err.welcomeSettled && { welcomeSettled: true }),
+          settled: err instanceof TourStateImportError && err.settled,
         };
       }
     },

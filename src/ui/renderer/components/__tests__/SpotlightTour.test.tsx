@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { act, fireEvent, render, waitFor } from "@testing-library/react";
+import { userEvent } from "@testing-library/user-event";
 import {
   SpotlightTour,
   type SpotlightTourApi,
@@ -253,6 +254,40 @@ describe("SpotlightTour", () => {
     expect(workspaceAction).toHaveBeenCalledOnce();
     expect(mutation).toHaveBeenCalledOnce();
     expect(onSaved).not.toHaveBeenCalled();
+  });
+
+  it.each(["workspace control", "composer"] as const)("focuses recovery on Escape and restores the %s on close", async (target) => {
+    const user = userEvent.setup();
+    const { api, fireStart, dismiss } = spotlightTourHarness();
+    dismiss.mockResolvedValue({ ok: false, error: "write-failed", message: "Unable to save tour state" });
+    const view = (showControl: boolean) => (
+      <>
+        {showControl && <button type="button">Workspace control</button>}
+        <textarea aria-label="Composer" data-tour-anchor="composer-input" />
+        <div data-testid="welcome-anchor" data-tour-anchor="a" />
+        <SpotlightTour api={api} scenarios={FIXTURE_REGISTRY} />
+      </>
+    );
+    const { getByRole, getByTestId, findByTestId, queryByTestId, rerender } = render(view(true));
+    vi.spyOn(getByTestId("welcome-anchor"), "getBoundingClientRect").mockReturnValue(new DOMRect(20, 20, 200, 40));
+    const workspace = getByRole("button", { name: "Workspace control" });
+    workspace.focus();
+    fireStart(FIXTURE_SCENARIO.id);
+    await findByTestId("spotlight-tour:card");
+    await user.keyboard("{Escape}");
+    const recovery = await findByTestId("spotlight-tour:close-for-now");
+    expect.soft(document.activeElement).toBe(recovery);
+    recovery.focus();
+    await user.tab();
+    expect(document.activeElement).not.toBe(workspace);
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(recovery);
+
+    if (target === "composer") rerender(view(false));
+    await user.keyboard("{Enter}");
+    expect(queryByTestId("spotlight-tour:card")).toBeNull();
+    expect(dismiss).toHaveBeenCalledOnce();
+    expect(document.activeElement).toBe(target === "composer" ? getByRole("textbox", { name: "Composer" }) : workspace);
   });
 
   it("opens immediately when initialScenarioId is provided", async () => {
