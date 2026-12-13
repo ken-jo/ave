@@ -48,7 +48,7 @@ three native connection denials, and zero unexpected unrelated-server accepts.
 process owner or imply closed inbound traffic. This diagnostic upstream does
 not certify the production destination allowlist, DLP masking or audit sink.
 Those remain covered by the production egress integration suites and native
-packaged release gate.
+packaged holder boundary diagnostic.
 
 Portable checks:
 

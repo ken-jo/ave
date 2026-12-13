@@ -142,11 +142,6 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-it.each(["linux", "darwin"] as const)("never reads or registers a Windows release-gate record on %s", async platform => {
-  setProcessPlatform(platform);
-  await initSandboxGate(harness.context(true, true));
-});
-
 describe("initSandboxGate — shell sandbox and plugin-worker confinement scopes", () => {
   it("activates the sandbox runtime for worker confinement alone and keeps host shells unsandboxed", async () => {
     await initSandboxGate(harness.context(false, true));

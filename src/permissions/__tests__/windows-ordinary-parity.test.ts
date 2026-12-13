@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { dirname, join, win32 } from "node:path";
 import { PassThrough } from "node:stream";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { mxcPolicyModel } from "../../__tests__/support/mxc-policy-rows.js";
 import { nativePluginLaunch } from "../../__tests__/support/mxc-plugin-launch.js";
@@ -28,6 +28,7 @@ import { userServerFingerprint } from "../../mcp/user-server-trust.js";
 import { acceptHostOverLoopback, relayStdioOverLoopback } from "../../plugins/isolation/child-loopback-link.js";
 import { createOutOfProcessPluginFactory } from "../../plugins/isolation/out-of-process-plugin.js";
 import { createNoopHostApiForTests } from "../../plugins/runtime.js";
+import { _resetAveHomePrivacyForTest, setAveHomePrivacyAtBoot } from "../../shared/ave-home.js";
 import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 import { windowsCommandLine } from "../../shared/windows-command-line.js";
 import { ToolRegistry } from "../../tools/registry.js";
@@ -338,6 +339,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e6240
   withSourceHostResources();
 
   beforeEach(() => {
+    setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: tmpdir(), sid: "S-1-5-21-1" });
     observed.events.length = 0;
     observed.next = 0;
     observed.fail = false;
@@ -354,6 +356,8 @@ describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e6240
     observed.hookDidCreate = undefined;
     observed.onClose = undefined;
   });
+
+  afterEach(_resetAveHomePrivacyForTest);
 
   it.each(["direct child", "nested product deny", "configured overlap", "second deeper deny"] as const)(
     "ordinary MXC deny ranking and provenance for %s",
@@ -409,7 +413,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e6240
       const resources = getConfiguredHostResources();
       configureHostResources({ resourcePath: resources?.resourcePath ?? join(process.cwd(), "resources"), isPackaged: true });
       const { substrate } = planWindowsSandbox({ shellRequested: true, workerRequested: true,
-        windowsBuild: null, mxc: { state: "available" } });
+        windowsBuild: null, mxc: { state: "available" }, extensionMxc: { state: "available" } });
       let refusal: unknown;
       const registry = new ToolRegistry();
       const client = new McpClient({ id: label, transport: "stdio", command: process.execPath, cwd, args: ["parity-mcp"] },
@@ -617,7 +621,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e6240
     observed.positiveMxc = true;
     observed.mxcMcp = caller === "MCP";
     const { substrate } = planWindowsSandbox({ shellRequested: true, workerRequested: true,
-      windowsBuild: null, mxc: { state: "available" } });
+      windowsBuild: null, mxc: { state: "available" }, extensionMxc: { state: "available" } });
     try {
       stageFixtureBootstrap();
       for (const path of [cwd, launch.home, launch.temp]) mkdirSync(path, { recursive: true });

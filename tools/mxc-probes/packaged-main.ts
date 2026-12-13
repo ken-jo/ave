@@ -26,7 +26,7 @@ import { openPackagedObserver } from "./packaged-observer.mjs";
 import { finishPackagedLifetime, finishPackagedMain, packagedMainArguments, releasePackagedPins } from "./packaged-processes.mjs";
 // @ts-expect-error standalone probe helpers intentionally have no declaration output
 import { observeManagedProcess } from "./process-lifecycle.mjs";
-import { runExecutableSubstitution, runReleaseGateHolders } from "./packaged-release-gate-main.js";
+import { runExecutableSubstitution, runHolderBoundaryHolders } from "./packaged-holder-boundary-main.js";
 import { establishProbeRuntimeRoot } from "./packaged-runtime-root.js";
 
 const emit = (frame: object): void => { process.stdout.write(JSON.stringify(frame) + "\n"); };
@@ -81,10 +81,10 @@ async function run(): Promise<void> {
   });
   controls.on("error", failControl);
   controls.once("close", () => { controlsClosed = true; for (const waiter of waiting.values()) waiter.reject(new Error("Probe controller disconnected")); waiting.clear(); });
-  if (mode === "release-gate" || mode === "substitution") {
+  if (mode === "holder-boundary" || mode === "substitution") {
     const retained: unknown[] = [];
     try {
-      await (mode === "release-gate" ? runReleaseGateHolders : runExecutableSubstitution)({ runDirectory, token, emit, command, inspector, retained });
+      await (mode === "holder-boundary" ? runHolderBoundaryHolders : runExecutableSubstitution)({ runDirectory, token, emit, command, inspector, retained });
     } catch (error) {
       emit({ event: "failure", name: error instanceof Error ? error.name : "Error", message: String(error instanceof Error ? error.message : error) }); process.exitCode = 2;
     } finally {

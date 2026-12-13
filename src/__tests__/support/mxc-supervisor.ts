@@ -20,7 +20,6 @@ export function mxcFixtureBootstrapPath(resources: string): string {
   return win32.join(resources, "windows-job", "x64", "ave-job.exe");
 }
 
-/** Contract fields 8-13 all observed: the install record a test registers in place of the release gate. */
 const MXC_START_EVIDENCE: MxcExtensionStartEvidence = {
   installedPayloadVerified: true, baseContainerReady: true, exactRequestAccepted: true,
   uiEnabledRuntimeStarted: true, ancestorQueriesSupported: true,

@@ -4,7 +4,7 @@ import { afterAll, beforeAll, afterEach, beforeEach, describe, expect, it, vi } 
 import { configureHostResources } from "../../../main/host-resources.js";
 import { t } from "../../../i18n/runtime.js";
 import { mkdir, rm, writeFile } from "node:fs/promises";
-import { existsSync, mkdtempSync, readdirSync } from "node:fs";
+import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, win32 as winPath } from "node:path";
 import { PassThrough } from "node:stream";
@@ -223,25 +223,6 @@ describe("native plugin child quarantine through the runtime", () => {
       backendPlan.current = planWindowsExtensionHolder({ requested: true, mxc: { state: "available" } });
       accountRoute.mockClear();
     };
-
-    it("refuses the start while no release-gate evidence is registered, and runs it on no other route", async () => {
-      selectContainerPlan();
-      await installPlugin(PONG);
-      spawnNativeChild.mockReset();
-      const runtime = makeTestPluginRuntime({ rootDir: testDir, registryPath, pluginsRoot: installedDir });
-      await runtime.startAll();
-      expect(runtime.listPluginCards().find((entry) => entry.id === PLUGIN_ID)?.loadStatus).toBe("failed");
-      expect(readdirSync(stagingParent())).toEqual([]);
-      expect(spawnNativeChild).not.toHaveBeenCalled();
-      expect(accountRoute).not.toHaveBeenCalled();
-      // The missing record was the only refusal: the same wiring starts the child once one is registered.
-      spawnNativeChild.mockResolvedValue(ownedChild(0).owned);
-      await runtime.addPlugin(PLUGIN_ID);
-      await expect(runtime.call("native_quarantine_ping")).resolves.toBe("pong");
-      expect(spawnNativeChild).toHaveBeenCalledOnce();
-      expect(accountRoute).not.toHaveBeenCalled();
-      await runtime.stopAll();
-    });
 
     it("starts the child through row 2 with a staging HOME/temp, the captured ownership and its own request check", async () => {
       selectContainerPlan();

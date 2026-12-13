@@ -31,7 +31,7 @@ export function hasUntrustedInstallWriters(dacl: Pick<WindowsDacl, "owner" | "nu
 
 const MACHINE_PROGRAM_FILES_ID = Buffer.from("b6635e90bfc14e49b29c65b732d3d21a", "hex");
 
-export function machineInstallRoot(ffi: typeof Ffi, executable: string, system?: string): string {
+export function findMachineInstallRoot(ffi: typeof Ffi, executable: string, system?: string): string | undefined {
   if (system === undefined) {
     const kernel = ffi.load("kernel32.dll");
     const directory = Buffer.alloc(32768 * 2);
@@ -47,10 +47,9 @@ export function machineInstallRoot(ffi: typeof Ffi, executable: string, system?:
       throw new MxcImagePathUnverifiedError();
     }
     const programFiles = ffi.decode.string16(output[0]);
+    if (!/^[a-z]:\\/iu.test(programFiles)) throw new MxcImagePathUnverifiedError();
     const relative = winPath.relative(programFiles, winPath.dirname(executable));
-    if (!/^[a-z]:\\/iu.test(programFiles) || !relative || relative === ".." || relative.startsWith("..\\") || winPath.isAbsolute(relative)) {
-      throw new MxcImagePathUnverifiedError();
-    }
+    if (!relative || relative === ".." || relative.startsWith("..\\") || winPath.isAbsolute(relative)) return undefined;
     return winPath.join(programFiles, relative);
   } finally {
     if (output[0]) free(output[0]);

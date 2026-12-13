@@ -13,7 +13,6 @@ const EVIDENCE: MxcExtensionStartEvidence = {
   installedPayloadVerified: true, baseContainerReady: true, exactRequestAccepted: true,
   uiEnabledRuntimeStarted: true, ancestorQueriesSupported: true,
 };
-// Contract fields 8-13: the release gate, once per release.
 const provisionedAccount = { fallback: { version: "0.0.80", ready: true } };
 
 afterEach(() => vi.useRealTimers());

@@ -1413,7 +1413,7 @@ describe("PermissionsTab — Windows confinement and privacy", () => {
     expect(extensions).toHaveAttribute("data-readiness", "unavailable");
     expect(extensions).toHaveAttribute("data-selected-backend", "none");
     expect(extensions).toHaveAttribute("data-reason", "runtime-unavailable");
-    expect(extensions.textContent).toBe("익스텐션은 격리되지 않습니다(시작 시 사용할 수 있는 이 빌드의 인증된 익스텐션 컨테이너 기록이 없습니다): 이번 세션에는 익스텐션에 Windows 컨테이너가 쓰이지 않습니다.");
+    expect(extensions.textContent).toBe("익스텐션은 격리되지 않습니다(이번 세션에 Windows 샌드박스 런타임이 시작되지 않았습니다): 이번 세션에는 익스텐션에 Windows 컨테이너가 쓰이지 않습니다.");
     expect(screen.queryByTestId("os-sandbox-windows-extension-disclosure")).toBeNull();
     expect(screen.queryByTestId("os-sandbox-windows-shared-identity")).toBeNull();
 

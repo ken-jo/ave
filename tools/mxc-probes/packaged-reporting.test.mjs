@@ -9,8 +9,8 @@ import { Worker } from "node:worker_threads";
 import { isSupervisorPinnedFrame } from "../../src/__tests__/support/mxc-packaged-frames.mts";
 import { observePackagedChild } from "./packaged-child.mjs";
 import { cancellationObservation, failedPackagedObservation, packagedObservation, pendingFrame, plantedDllObservation, stdioObservation } from "./packaged-protocol.mjs";
-import { ancestorRenameContained, releaseGateRows, row13Topology, substitutionOutcome } from "./packaged-release-gate.mjs";
-import { ancestorRenameAttempts, rawSocketAttempt } from "./packaged-release-gate-holder.mjs";
+import { ancestorRenameContained, holderBoundaryRows, row13Topology, substitutionOutcome } from "./packaged-holder-boundary.mjs";
+import { ancestorRenameAttempts, rawSocketAttempt } from "./packaged-holder-boundary-holder.mjs";
 import { observeManagedProcess, observeProcessDeath, unaccountedHolderRoles } from "./process-lifecycle.mjs";
 import { assertPackagedLifetimePinsLive, confirmPackagedLifetimeDisposal, finishPackagedLifetime, LIFETIME_FIXTURE_FAILURE_EXIT_CODE, observePackagedLifetimeAction, packagedLifetimeHeldRoles } from "./packaged-processes.mjs";
 
@@ -240,7 +240,7 @@ test("row 13 counts the observed access denial only for the held original image 
         executable: { ...attempt, boundaryEvents: [creating, held, spawning, created, result] } },
       substitutions: { grant: swap, cwd: swap, deny: swap, executable: boundary },
       attempts: { deny: { replacement: denied }, executable: attempt } } };
-  const measured = () => releaseGateRows(receipts).at(-1).measured;
+  const measured = () => holderBoundaryRows(receipts).at(-1).measured;
   assert.equal(measured(), true);
   const control = receipts.reparse.controls.executable;
   receipts.reparse.controls.executable = { ...control, mappedImage: undefined };

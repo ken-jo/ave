@@ -1,6 +1,6 @@
 import { createRequire } from "node:module";
 import type * as Ffi from "koffi";
-import { hasUntrustedInstallWriters, machineInstallRoot } from "./mxc-install-acl.js";
+import { hasUntrustedInstallWriters, findMachineInstallRoot } from "./mxc-install-acl.js";
 import { resolveMxcHolderBootstrap, resolveMxcNativeResources } from "./mxc-holder-bootstrap.js";
 import { randomBytes } from "node:crypto";
 import { PassThrough, Writable, type Duplex } from "node:stream";
@@ -415,10 +415,11 @@ function assertMxcSupervisorPayloadStatic(deps: StaticPayloadVerifiers = STATIC_
 
 /** Verify the fixed native layout before boot publishes the holder route. */
 export function assertMxcHolderRuntime(): void {
+  const ffi = createRequire(import.meta.url)("koffi") as typeof Ffi;
+  const installRoot = findMachineInstallRoot(ffi, process.execPath);
+  if (installRoot === undefined) throw new MxcCapabilityUnavailableError("Protected extension host is unavailable");
   assertMxcExtensionSupervisorArtifacts();
   const { resourcePath } = resolveMxcExtensionSupervisor();
-  const ffi = createRequire(import.meta.url)("koffi") as typeof Ffi;
-  const installRoot = machineInstallRoot(ffi, process.execPath);
   if (winPath.relative(winPath.join(installRoot, "resources"), resourcePath) !== "") throw new MxcImagePathUnverifiedError();
   const executable = readWindowsDacls([process.execPath], { access: true })[0];
   const resources = readWindowsDacls([resourcePath], { parent: true, access: true })[0];

@@ -262,7 +262,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
         // Only a failure of the container substrate itself is the holders' too; a PowerShell-only failure stays with
         // shells, and launcher or identity failures are refused again at each holder's admission.
         extensionPending = false;
-        if (!windowsInputs.isLauncherCurrent()) windowsExtensionMxc = { state: "unavailable", reason: "launcher-mismatch" };
+        if (!windowsInputs.isLauncherCurrent()) windowsExtensionMxc = { state: "unavailable", reason: "request-rejected" };
         else if (mxc.state === "unavailable" && sharedLoss && windowsExtensionMxc?.state === "available") {
           windowsExtensionMxc = { state: "unavailable", reason: mxc.reason };
         }
@@ -842,13 +842,16 @@ async function detectWindowsBootInputs(
       ...(mxc.containerBackendAbsent === true && mxc.baseContainerApiPresent === false
         ? { containerBackendAbsent: true } : {}) };
   let extensionMxc: WindowsSandboxPlanInputs["extensionMxc"] = hostMxc.state === "unavailable"
-    ? { state: "unavailable", reason: hostMxc.reason } : { state: "unavailable", reason: "runtime-unavailable" };
+    ? { state: "unavailable", reason: hostMxc.reason === "launcher-mismatch" ? "request-rejected" : hostMxc.reason }
+    : { state: "unavailable", reason: "runtime-unavailable" };
   if ((shellRequested || workerRequested) && hostMxc.state === "checking") {
+    const { MxcCapabilityUnavailableError } = await import("../../permissions/mxc-extension-errors.js");
     try {
       const { assertMxcHolderRuntime } = await import("../../permissions/mxc-extension-process.js");
       assertMxcHolderRuntime();
       extensionMxc = { state: "available" };
     } catch (error) {
+      if (!(error instanceof MxcCapabilityUnavailableError)) extensionMxc = { state: "unavailable", reason: "request-rejected" };
       log.info({ detail: errorMessage(error) }, "boot: MXC holder runtime unavailable");
     }
   }

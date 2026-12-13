@@ -13,6 +13,7 @@ import type BetterSqlite3 from "better-sqlite3";
 import { afterQueuedCallbacks, deferred } from "../../__tests__/support/deferred.js";
 import { readMxcRawIpProbeScript } from "../../__tests__/support/mxc-raw-ip-probe.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
+import { MxcCapabilityUnavailableError, MxcImagePathUnverifiedError } from "../../permissions/mxc-extension-errors.js";
 import { createBootHostFixture } from "../../__tests__/support/host-runtime.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
@@ -212,7 +213,7 @@ beforeEach(() => {
   h.proofState.mockReset().mockReturnValue(undefined);
   h.adoptProof.mockReset().mockReturnValue(true);
   h.startProbe.mockResolvedValue({ state: "available", windowsBuild: "10.0.26300.9711" });
-  h.assertHolderRuntime.mockReset().mockImplementation(() => { throw new Error("holder assets unavailable"); });
+  h.assertHolderRuntime.mockReset().mockImplementation(() => { throw new MxcCapabilityUnavailableError("Holder assets unavailable"); });
   h.homesCalls.length = 0;
   h.establishHomesError = undefined;
   h.homesParentError = undefined;
@@ -941,6 +942,15 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     }));
     expect(getSandboxBootOutcome()).toMatchObject({ action: "activate", reason: "activate-windows-mxc-proxy-only" });
     expect(isMxcExtensionBackendSelected()).toBe(true);
+  });
+
+  it("refuses extension starts when the packaged holder assets fail proof", async () => {
+    h.assertHolderRuntime.mockImplementation(() => { throw new MxcImagePathUnverifiedError(); });
+    h.detectMxc.mockResolvedValue(MXC_OK);
+    await initSandboxGate({ ...harness.context(false, true), host: createBootHostFixture({ isPackaged: true }) });
+    expect(getWindowsSandboxSubstrate()).toMatchObject({
+      extensionPlan: { selectedBackend: "none", readiness: "rejected", reason: "request-rejected" },
+    });
   });
 
   it.each(["shell and worker", "worker only"] as const)("starts the relay for %s confinement", async (scope) => {

@@ -148,7 +148,6 @@ function refusal(run: () => unknown): string {
   return "none";
 }
 
-// Per-start evidence (the holder's own start) and the install's release-gate record: two classifications, never one.
 const READY: MxcExtensionStartEvidence = {
   installedPayloadVerified: true, baseContainerReady: true, exactRequestAccepted: true, uiEnabledRuntimeStarted: true,
   ancestorQueriesSupported: true,
@@ -333,6 +332,7 @@ const ROWS: readonly Row[] = [
     today: { outcome: "deny", reason: "native-entry-required+worker-transport-unsupported" },
     observe: () => {
       setProcessPlatform("win32");
+      setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: FIXTURE_HOME, sid: "S-1-5-21-1" });
       expect(publishExtensionPlan({ state: "available" })).toBe("ready:ready");
       expect(extensionStart({ backend: "mxc" }).outcome).toBe("unasked");
       return { outcome: extensionStart().outcome, reason: `${extensionStart().reason}+${extensionStart({ holder: "worker" }).reason}` };

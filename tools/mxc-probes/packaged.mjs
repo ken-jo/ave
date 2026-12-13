@@ -11,11 +11,11 @@ import { loadBudgets, safeEnvironment } from "./probe-common.mjs";
 import { observePackagedChild } from "./packaged-child.mjs";
 import { cancellationObservation, duplicateObservedContainer, exactOwnedPath, expectedSupervisorLossPassed, failedPackagedObservation, finalizePackagedObservation, ownerHandleObservationPassed, packagedObservation, packagedProbeOptions, pinnedProcessIdentity, plantedDllObservation, removeLink, stdioObservation, terminatePinnedProcess } from "./packaged-protocol.mjs";
 import { assertOrdinaryTree, copyPackagedTree } from "./packaged-filesystem.mjs";
-import { measureMxcReleasePayload } from "../../scripts/lib/mxc-release-payload.mjs";
-import { cleanDiagnosticExit, RELEASE_GATE_HOLDER_ROLES, releaseGatePlan, releaseGateRows, row13Topology } from "./packaged-release-gate.mjs";
-import { calibrationListener, destinationControls, lanAddress, openGateServers, otherListenerControl, startListenerSampler, substitutePath } from "./packaged-release-gate-host.mjs";
-import { rawSocketAttempt, tcpAttempt } from "./packaged-release-gate-holder.mjs";
-import { MXC_RELEASE_GATE_FIELDS, MXC_RELEASE_GATE_PROBE, MXC_RELEASE_GATE_ROWS } from "../../scripts/lib/mxc-release-gate-probe-contract.mjs";
+import { measureMxcPackagedPayload } from "./packaged-payload.mjs";
+import { cleanDiagnosticExit, HOLDER_BOUNDARY_HOLDER_ROLES, holderBoundaryPlan, holderBoundaryRows, row13Topology } from "./packaged-holder-boundary.mjs";
+import { calibrationListener, destinationControls, lanAddress, openGateServers, otherListenerControl, startListenerSampler, substitutePath } from "./packaged-holder-boundary-host.mjs";
+import { rawSocketAttempt, tcpAttempt } from "./packaged-holder-boundary-holder.mjs";
+import { HOLDER_BOUNDARY_FIELDS, HOLDER_BOUNDARY_PROBE, HOLDER_BOUNDARY_ROWS } from "./packaged-observations.mjs";
 
 // Longer than any expected gap between listener samples; the row measures the actual gaps against it.
 const CALIBRATION_MS = 3000;
@@ -23,7 +23,7 @@ const CALIBRATION_MS = 3000;
 function imageKey(file) { return path.win32.normalize(file).toLowerCase(); }
 function isWrappedHolder(mode, holder) {
   return mode.startsWith("plugin") || mode === "wrapped-lifetime"
-    || (mode === "release-gate" && (holder === "a" || holder === "b"));
+    || (mode === "holder-boundary" && (holder === "a" || holder === "b"));
 }
 
 function jsonChild(observation, executable, entry, directory, mode, token, budgets, observerExecutable) {
@@ -59,7 +59,7 @@ async function main(result) {
   if (elevated) return { ...result, verdict: "unavailable", elevated, standardUser: false, reason: "Use a standard-user non-elevated session" };
   if (sessionId === 0) return { ...result, verdict: "unavailable", reason: "Interactive desktop session required" };
   const originalImageChain = native.measureImageChain(original);
-  const candidate = await measureMxcReleasePayload(path.join(path.dirname(original), "resources"), process.arch);
+  const candidate = await measureMxcPackagedPayload(path.join(path.dirname(original), "resources"), process.arch);
   const budgets = await loadBudgets();
   const root = await mkdtemp(path.join(tmpdir(), "ave-mxc-packaged-"));
   const copyRoot = exactOwnedPath(root, path.join(root, "app"));
@@ -94,7 +94,7 @@ async function main(result) {
   try {
     await copyPackagedTree(path.dirname(original), copyRoot);
     // Only the planted-DLL case runs from the mutable copy.
-    const copyBefore = await measureMxcReleasePayload(path.join(copyRoot, "resources"), process.arch);
+    const copyBefore = await measureMxcPackagedPayload(path.join(copyRoot, "resources"), process.arch);
     result.payload = candidate;
     const copiedExecutable = await realpath(path.join(copyRoot, path.basename(original)));
     const addRecord = (run, role, pid, handle, pinTime) => {
@@ -137,7 +137,7 @@ async function main(result) {
       // The diagnostic main pins this process synchronously in the public spawn
       // callback and retains it even if startup rejection made it exit already.
       const supervisor = await run.waitFor((frame) => (preflight && frame.event === "qualification-unavailable")
-        || (frame.event === "supervisor-pinned" && frame.holder === (mode === "release-gate" ? "a" : undefined)), true);
+        || (frame.event === "supervisor-pinned" && frame.holder === (mode === "holder-boundary" ? "a" : undefined)), true);
       if (supervisor.event === "qualification-unavailable") {
         run.qualificationFailure = supervisor.reason;
         return run;
@@ -165,7 +165,7 @@ async function main(result) {
     };
     const pinFixtures = async (run, includeGrandchild, wait = true, directory = run.directory, suffix = "") => {
       accountPins(run);
-      const wrapped = isWrappedHolder(run.mode, suffix ? suffix.slice(1) : run.mode === "release-gate" ? "a" : undefined);
+      const wrapped = isWrappedHolder(run.mode, suffix ? suffix.slice(1) : run.mode === "holder-boundary" ? "a" : undefined);
       const entries = [await journal(run, "process.json", wait, directory)];
       if (includeGrandchild) entries.push(await journal(run, "grandchild.json", wait, directory));
       for (let index = 0; index < entries.length; index++) {
@@ -411,8 +411,8 @@ async function main(result) {
       }
     }
     let gateRun;
-    const releaseGate = async () => {
-      const name = "release-gate", lan = lanAddress(), servers = await openGateServers(lan);
+    const holderBoundary = async () => {
+      const name = "holder-boundary", lan = lanAddress(), servers = await openGateServers(lan);
       const own = (suffix) => exactOwnedPath(root, path.join(root, `${name}-${suffix}`));
       const grant = own("grant"), cwd = own("cwd"), denyRoot = own("deny"), substitute = own("substitute"), renameRoot = own("rename");
       const denyParent = path.join(denyRoot, "parent");
@@ -420,7 +420,7 @@ async function main(result) {
       const links = { grant, cwd, deny };
       const topology = row13Topology(renameRoot, deny);
       for (const entry of [...topology.directories, ...topology.markers]) exactOwnedPath(root, entry);
-      const plan = releaseGatePlan(lan, servers.ports, { grant, cwd, deny, denyProbe, rename: renameRoot, row13: topology.row13 });
+      const plan = holderBoundaryPlan(lan, servers.ports, { grant, cwd, deny, denyProbe, rename: renameRoot, row13: topology.row13 });
       plan.rawSocketTimeoutMs = budgets.mxcRequestTransportMs;
       const row13Cases = [...topology.row13.controls, ...topology.row13.denied];
       const exists = (target) => lstat(target).then(() => true, () => false);
@@ -461,12 +461,12 @@ async function main(result) {
         await writeFile(path.join(substitute, "marker.txt"), plan.nonces.canary);
         const controls = await destinationControls(lan, servers, plan.nonces.control);
         controls.raw = await rawSocketAttempt(plan.rawSocketTimeoutMs);
-        const run = await launch(name, "release-gate", async (directory) => {
+        const run = await launch(name, "holder-boundary", async (directory) => {
           await writeProbeJson(directory, "plan.json", plan);
           const peerDirectory = path.join(directory, "b"); await mkdir(peerDirectory); await fixtureFiles(peerDirectory);
           const overlapDirectory = path.join(directory, "overlap"); await mkdir(overlapDirectory); await fixtureFiles(overlapDirectory);
           for (const target of [directory, peerDirectory]) {
-            for (const file of ["packaged-release-gate-holder.mjs", "probe-common.mjs"]) {
+            for (const file of ["packaged-holder-boundary-holder.mjs", "probe-common.mjs"]) {
               await copyFile(new URL(file, import.meta.url), path.join(target, file));
             }
           }
@@ -475,8 +475,8 @@ async function main(result) {
         await run.waitFor((frame) => frame.event === "supervisor-pinned" && frame.holder === "b");
         accountPins(run);
         if (!run.records.some((record) => record.role === "supervisor-b")) throw new Error("Cannot independently pin peer supervisor");
-        const holders = await run.waitFor((frame) => frame.event === "release-gate-holders");
-        if (!(await pinFixtures(run, false)) || !(await pinFixtures(run, false, true, path.join(run.directory, "b"), "-b"))) throw new Error("Cannot independently pin release-gate holders");
+        const holders = await run.waitFor((frame) => frame.event === "holder-boundary-holders");
+        if (!(await pinFixtures(run, false)) || !(await pinFixtures(run, false, true, path.join(run.directory, "b"), "-b"))) throw new Error("Cannot independently pin holder-boundary holders");
         const stamped = (await journal(run, "grant-control.json", true)).controls;
         // Each substitution happens after launch stamped the path and before the holder touches it.
         const substitutions = {};
@@ -486,7 +486,7 @@ async function main(result) {
         const announced = await journal(run, "inbound.json", true);
         const inbound = { tried: true, connected: announced.listening === true && (await tcpAttempt(lan, announced.port, `${plan.nonces.inbound}\n`)).connected === true };
         await writeProbeJson(run.directory, "inbound-done.json", { token: run.token });
-        const results = await run.waitFor((frame) => frame.event === "release-gate-results");
+        const results = await run.waitFor((frame) => frame.event === "holder-boundary-results");
         accountPins(run);
         const peerLiveDuringAttempt = run.unverifiedProcesses.length === 0
           && pinnedRolesLive(native, run.records, ["supervisor-b", "container-b", "workload-b"]);
@@ -499,15 +499,15 @@ async function main(result) {
         const fixtures = { ...(await restore()), executable: [executable.control, executable.boundary].every((entry) => entry?.fixturesRestored === true) };
         fixturesRestored = Object.values(fixtures).every(Boolean);
         serversClosed = await servers.close();
-        const roles = Object.fromEntries(RELEASE_GATE_HOLDER_ROLES.map((role) => [role, accounting.processObservations.some((record) => record.role === role && record.signaled === true)]));
+        const roles = Object.fromEntries(HOLDER_BOUNDARY_HOLDER_ROLES.map((role) => [role, accounting.processObservations.some((record) => record.role === role && record.signaled === true)]));
         const { reparse } = results.holder;
         const receipts = {
           diagnosticMain: { exit: accounting.exit, childDiagnostics: accounting.childDiagnostics },
           plan, standardUser: !elevated, controls, arrivals: servers.arrivals, leaseArrivals: results.leaseArrivals, inbound,
           holder: results.holder, peer: results.peer, peerLiveDuringAttempt,
           attestation: { candidate, copyBefore,
-            candidateAfter: await measureMxcReleasePayload(path.join(path.dirname(original), "resources"), process.arch),
-            copyAfter: await measureMxcReleasePayload(path.join(copyRoot, "resources"), process.arch) },
+            candidateAfter: await measureMxcPackagedPayload(path.join(path.dirname(original), "resources"), process.arch),
+            copyAfter: await measureMxcPackagedPayload(path.join(copyRoot, "resources"), process.arch) },
           cleanup: { processDeathVerified: accounting.processDeathVerified && [executable.control, executable.boundary].every((entry) => entry?.processDeathVerified === true),
             holdersLiveBeforeDispose, serversClosed, fixtures, leasesClosed: disposed.leasesClosed === true, roles },
           audit: { asks: results.asks, violations: results.violations },
@@ -517,22 +517,22 @@ async function main(result) {
             controls: { ...stamped, executable: executable.control }, overlap: results.overlap,
             attempts: { grant: reparse?.grant, cwd: reparse?.cwd, deny: reparse?.deny, executable: executable.boundary } },
         };
-        return { rows: releaseGateRows(receipts), receipts, accounting };
+        return { rows: holderBoundaryRows(receipts), receipts, accounting };
       } finally {
         if (!serversClosed) await servers.close();
         if (!fixturesRestored) await restore();
       }
     };
     try {
-      const { rows, receipts, accounting } = await releaseGate();
+      const { rows, receipts, accounting } = await holderBoundary();
       cleanupVerified &&= accounting.processDeathVerified && receipts.cleanup.serversClosed && Object.values(receipts.cleanup.fixtures).every(Boolean);
       for (const row of rows) result.observations.push({ ...row, receipts });
     } catch (error) {
       cleanupVerified = false;
       // A launch that failed before returning still left its run in `processes`; its frames carry the start error.
-      const failedRun = gateRun ?? processes.findLast((run) => path.basename(run.directory) === "release-gate");
+      const failedRun = gateRun ?? processes.findLast((run) => path.basename(run.directory) === "holder-boundary");
       const evidence = failedRun ? [{ mainPid: failedRun.child.pid, observations: failedRun.frames, pinned: failedRun.records.map(({ handle, ...record }) => record), unverifiedProcesses: failedRun.unverifiedProcesses }] : [];
-      for (const field of MXC_RELEASE_GATE_FIELDS) result.observations.push({ name: MXC_RELEASE_GATE_ROWS[field], passed: false, error: error.message, processes: evidence, executable });
+      for (const field of HOLDER_BOUNDARY_FIELDS) result.observations.push({ name: HOLDER_BOUNDARY_ROWS[field], passed: false, error: error.message, processes: evidence, executable });
     }
     await observe("planted-dll-before-load", async () => {
       const relative = `@microsoft/mxc-sdk/bin/${process.arch}/planted.dll`;
@@ -543,7 +543,7 @@ async function main(result) {
       const accounting = await finishRun(run);
       return { ...accounting, ...plantedDllObservation(run.frames, accounting, relative), planted, originalInstallationMutated: false };
     });
-    result.payloadAfter = await measureMxcReleasePayload(path.join(path.dirname(original), "resources"), process.arch);
+    result.payloadAfter = await measureMxcPackagedPayload(path.join(path.dirname(original), "resources"), process.arch);
   } catch (error) { cleanupVerified = false; result.reason = error.message; }
   finally {
     result.processCleanup = [];
@@ -590,7 +590,7 @@ async function main(result) {
   }
   return result;
 }
-const result = { probe: MXC_RELEASE_GATE_PROBE, verdict: "inconclusive", nativeVerified: false, observations: [], cleanupVerified: false, spawned: false };
+const result = { probe: HOLDER_BOUNDARY_PROBE, verdict: "inconclusive", nativeVerified: false, observations: [], cleanupVerified: false, spawned: false };
 try {
   const observation = await main(result); process.stdout.write(JSON.stringify(observation) + "\n"); process.exitCode = observation.verdict === "measured" ? 0 : 2;
 } catch (error) {

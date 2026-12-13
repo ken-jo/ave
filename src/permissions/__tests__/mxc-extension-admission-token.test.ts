@@ -16,7 +16,6 @@ const START: MxcExtensionStartEvidence = {
   installedPayloadVerified: true, baseContainerReady: true, exactRequestAccepted: true,
   uiEnabledRuntimeStarted: true, ancestorQueriesSupported: true,
 };
-// Fields 8-13: the install-wide release-gate record.
 function identity(proxyPort = 43210) {
   return {
     holder: Object.freeze({}), executableIdentity: "a".repeat(64),

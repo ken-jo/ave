@@ -244,7 +244,7 @@ describe("installer smoke and packaging discipline", () => {
     const profile = jobs.get("release-profile");
     if (installers === undefined || profile === undefined) throw new Error("missing installers or release-profile job");
     expect(installers).not.toContain("needs.release-profile.outputs");
-    expect(profile).not.toMatch(/^ {4}outputs:$/mu);
+    expect(profile).toContain(`tag_object_id: ${githubExpression("steps.release-tag.outputs.tag_object_id")}`);
     expect(workflow).not.toContain("vars.AVE_");
   });
 
@@ -262,9 +262,8 @@ describe("installer smoke and packaging discipline", () => {
     for (const id of ["publish-release", "publish-r2"]) {
       expect(jobs.get(id)).toMatch(/^ {4}if: github\.event_name == 'push'$/mu);
     }
-    // Every installer job runs on a disposable hosted image, so the Windows
-    // smoke is authorized by target alone; no runner.environment branch.
-    expect(installers).toContain("AVE_ALLOW_DISPOSABLE_WINDOWS_INSTALLER_SMOKE: ${{ matrix.target == 'win' && '1' || '' }}");
+    // Machine-wide smoke requires the Windows dispatch job.
+    expect(installers).toContain("AVE_ALLOW_DISPOSABLE_WINDOWS_INSTALLER_SMOKE: ${{ matrix.target == 'win' && github.event_name == 'workflow_dispatch' && '1' || '' }}");
   });
 
   it("smoke-launches the packaged app before uploading installer artifacts", () => {
@@ -430,8 +429,7 @@ describe("installer smoke and packaging discipline", () => {
     expectPinnedAction(r2, "actions/download-artifact");
     expect(r2).toContain("name: ave-mac-installers\n          path: release-staging");
     expect(r2).toContain("name: ave-linux-installers\n          path: release-staging");
-    expect(r2).toContain(`artifact-ids: ${githubExpression("needs.installers.outputs.windows_artifact_id")}\n`
-      + `          run-id: ${githubExpression("needs.installers.outputs.windows_run_id")}`);
+    expect(r2).toContain("name: ave-win-installers\n          path: release-staging");
 
     // The plan is printed with no secret in scope, then the upload runs with
     // all four; the script refuses a missing one rather than skipping.
@@ -1194,7 +1192,6 @@ describe("installer smoke and packaging discipline", () => {
     // bun, and its last step proves the job-local pinned bun is on PATH.
     expect(installers).toContain(
       "      - uses: ./.github/actions/setup-bun\n"
-        + "        if: matrix.target != 'win' || github.event_name != 'push'\n"
         + "        env:\n"
         + `          GITHUB_TOKEN: ${githubExpression("github.token")}\n`
         + "        with:\n"
@@ -1377,7 +1374,7 @@ describe("installer smoke and packaging discipline", () => {
         if (!/AVE_ALLOW_[A-Z_]*(DISPOSABLE|DESTRUCTIVE)[A-Z_]*:/u.test(line)) continue;
         authorizations += 1;
         expect(name).toBe("build-installers.yml");
-        expect(line, `${name}: ${line.trim()}`).toMatch(/: \$\{\{ matrix\.target == 'win' && '1' \|\| '' \}\}$/u);
+        expect(line, `${name}: ${line.trim()}`).toMatch(/: \$\{\{ matrix\.target == 'win' && github\.event_name == 'workflow_dispatch' && '1' \|\| '' \}\}$/u);
       }
     }
     // Data preservation needs no separate data-deletion authorization.
@@ -1386,7 +1383,7 @@ describe("installer smoke and packaging discipline", () => {
     const installers = workflowJobs(readRepoFile(".github/workflows/build-installers.yml")).get("installers");
     if (installers === undefined) throw new Error("build-installers.yml has no installers job");
     expect(installers).toMatch(/^ {12}os: windows-2025\n {12}target: win$/mu);
-    expect(installers).not.toContain("--skip-windows-installer-smoke");
+    expect(readRepoFile("scripts/smoke-packaged-app.mjs")).toContain('target === "win" && installerSmokeEnabled');
   });
 
   it("provides the AWS CLI from a signature-checked official build before any aws call", () => {

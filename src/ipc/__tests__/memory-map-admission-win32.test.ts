@@ -42,6 +42,10 @@ vi.mock('electron', () => ({ dialog: {}, ipcMain: { handle: (channel: string, ha
   if (channel === CHANNELS.memoryMap.facets) state.facets = handler;
   if (channel === CHANNELS.memoryMap.cancel) state.cancel = handler;
 } } }));
+vi.mock('../../permissions/os-sandbox.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../../permissions/os-sandbox.js')>(),
+  isWindowsBackgroundConfinementRuntimeActive: () => state.substrate?.shells === 'mxc',
+}));
 vi.mock('../../permissions/mxc-windows.js', async importOriginal => ({
   ...await importOriginal<typeof import('../../permissions/mxc-windows.js')>(),
   detectHostMxcPrerequisites: async () => ({
@@ -51,7 +55,7 @@ vi.mock('../../permissions/mxc-windows.js', async importOriginal => ({
 vi.mock('../../permissions/sandbox-capability.js', async importOriginal => ({
   ...await importOriginal<typeof import('../../permissions/sandbox-capability.js')>(),
   getExtensionBackendPlan: () => state.plan,
-  getWindowsHolderBackendPlan: () => state.plan?.selectedBackend === "mxc" ? state.plan : undefined,
+  getWindowsHolderBackendPlan: () => state.substrate !== null && state.plan?.selectedBackend === "mxc" ? state.plan : undefined,
   getWindowsSandboxSubstrate: () => state.substrate,
   isSandboxGateUndecidedAtBoot: () => false,
 }));

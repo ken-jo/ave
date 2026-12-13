@@ -1,4 +1,4 @@
-// Host side of the release-gate rows: controlled destinations that count every arriving connection or datagram by the
+// Host side of the holder-boundary rows: controlled destinations that count every arriving connection or datagram by the
 // nonce it carries, direct host controls proving each destination works, continuous listener enumeration by owning
 // process, and path substitution.
 import { spawn } from "node:child_process";
@@ -10,7 +10,7 @@ import { networkInterfaces } from "node:os";
 import path from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { completeRun, DiagnosticCompletionTimeoutError, observeDirectChild } from "./process-lifecycle.mjs";
-import { listenerSample } from "./packaged-release-gate.mjs";
+import { listenerSample } from "./packaged-holder-boundary.mjs";
 
 const CONTROL_MS = 5000;
 

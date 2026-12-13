@@ -37,6 +37,12 @@ const EN: Record<string, EnBlock[]> = {
           ]
         },
         {
+          title: "Windows installers build from the release tag",
+          points: [
+            "When extension confinement is requested, Windows uses the host?s verified MXC route."
+          ]
+        },
+        {
           title: "Two permission settings have been removed",
           points: [
             "The old Windows shell local-network setting (`features.windowsShellLocalNetworkAccess`) is ignored and dropped on the next settings save. Proxied connections from Windows MXC shells go through Ave, and DNS uses the Windows host resolver. Startup measurements can leave direct IP blocking unknown. Inbound blocking is also unverified.",

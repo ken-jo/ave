@@ -157,8 +157,13 @@ vi.mock("../../shared/windows-path-facts.js", async (original) => {
 vi.mock("../../main/windows-job-launcher.js", () => ({ resolveWindowsJobLauncher: () => process.execPath }));
 vi.mock("../../main/host-resources.js", async original => {
   const actual = await original<typeof import("../../main/host-resources.js")>();
-  return { ...actual, getHostResources: () => runtime.resourcePath === undefined ? actual.getHostResources()
-    : { resourcePath: runtime.resourcePath, isPackaged: true } };
+  return {
+    ...actual,
+    getHostResources: () => runtime.resourcePath === undefined ? actual.getHostResources()
+      : { resourcePath: runtime.resourcePath, isPackaged: true },
+    getConfiguredHostResources: () => runtime.resourcePath === undefined ? actual.getConfiguredHostResources()
+      : { resourcePath: runtime.resourcePath, isPackaged: true },
+  };
 });
 vi.mock("../sandbox-capability.js", async (original) => ({
   ...await original<typeof import("../sandbox-capability.js")>(),
@@ -340,6 +345,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
       surface: () => owner, policyEpoch: () => policyEpoch });
     signal = new AbortController();
     runtime.ready = false;
+    runtime.typedPlatformAbsence = true;
     runtime.manualBeforeCreate = false;
     runtime.accountSelected = false;
     runtime.accountSpawn.mockReset();
@@ -370,6 +376,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
   afterEach(async () => {
     runtime.realDacls = false;
     runtime.launchAccount = undefined;
+    setPluginWorkerConfinementRequestedAtBoot(false);
     setExtensionStartAsker(undefined);
     vi.unstubAllEnvs();
     await rm(cwd, { recursive: true, force: true, maxRetries: 3 });
@@ -2038,7 +2045,10 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     const env = kind === "headless" || kind === "remote" ? { PATH: "C:\\approved-tools" } : undefined;
     runtime.spawnHolder.mockImplementationOnce(async (input: { holderEnv: Record<string, string> }) => {
       if (env) expect(input.holderEnv).toMatchObject(env);
-      if (kind === "backend ineligible") runtime.readiness = "rejected";
+      if (kind === "backend ineligible") {
+        runtime.ready = false;
+        runtime.readiness = "rejected";
+      }
       throw limitation;
     });
     if (kind === "no desktop surface") {
@@ -2197,6 +2207,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
 
   it("routes stdio MCP through ordinary consent when typed incompatibility is unavailable", async () => {
     runtime.typedPlatformAbsence = false;
+    setPluginWorkerConfinementRequestedAtBoot(true);
     setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: cwd, sid: "S-1-5-21-1000" });
     runtime.legacyTarget = command;
     runtime.legacySpawn.mockReset().mockImplementation(() => { throw new Error("Fixture reached plain spawn"); });

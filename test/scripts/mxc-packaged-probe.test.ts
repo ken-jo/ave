@@ -6,7 +6,7 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { isSupervisorPinnedFrame } from "../../src/__tests__/support/mxc-packaged-frames.mjs";
 // @ts-expect-error standalone probe helpers intentionally have no declaration output
-import { PACKAGED_OBSERVATIONS } from "../../tools/mxc-probes/packaged-release-gate.mjs";
+import { PACKAGED_OBSERVATIONS } from "../../tools/mxc-probes/packaged-holder-boundary.mjs";
 import { establishProbeRuntimeRoot, ProbeRuntimeRootError } from "../../tools/mxc-probes/packaged-runtime-root.js";
 // @ts-expect-error standalone probe utilities do not emit declarations
 import { cancellationObservation, exactOwnedPath, expectedSupervisorLossPassed, finalizePackagedObservation, handleSnapshot, inspectOwnerHandleCandidates, ownerHandleObservationPassed, packagedProbeOptions, pendingFrame, plantedDllRejected, removeRetainedTree, retainedTreeSize, stdioObservation, terminatePinnedProcess } from "../../tools/mxc-probes/packaged-protocol.mjs";
@@ -157,12 +157,12 @@ describe("owned cleanup path containment", () => {
 });
 
 describe("packaged probe entry", () => {
-  it("exits cleanly when the diagnostic bundle imports the release-gate rows", async () => {
+  it("exits cleanly when the diagnostic bundle imports the holder-boundary rows", async () => {
     const root = mkdtempSync(path.join(tmpdir(), "ave-probe-entry-"));
     try {
       const outfile = path.join(root, "diagnostic.mjs");
       await build({ stdin: { resolveDir: process.cwd(), contents: `
-        import { PACKAGED_OBSERVATIONS } from "./tools/mxc-probes/packaged-release-gate.mjs";
+        import { PACKAGED_OBSERVATIONS } from "./tools/mxc-probes/packaged-holder-boundary.mjs";
         import { finishPackagedMain } from "./tools/mxc-probes/packaged-processes.mjs";
         await finishPackagedMain(async () => {
           process.stdout.write(JSON.stringify({ event: "cleanup-complete" }) + "\\n");
@@ -197,7 +197,7 @@ describe("packaged observation finalization", () => {
   const observed = () => ({ temp: root, observations: PACKAGED_OBSERVATIONS.map((name: string) => ({ name, passed: true })) });
 
   it.each([
-    ["the rows before the release gate", () => PACKAGED_OBSERVATIONS.slice(0, 8)],
+    ["the base probe observations", () => PACKAGED_OBSERVATIONS.slice(0, 8)],
     ["a repeated row in place of another", () => [...PACKAGED_OBSERVATIONS.slice(1), PACKAGED_OBSERVATIONS[2]]],
     ["an extra row", () => [...PACKAGED_OBSERVATIONS, "extra"]],
   ])("is not measured with %s", async (_name, names) => {
@@ -331,7 +331,7 @@ describe("probe runtime root", () => {
     const source = readFileSync("tools/mxc-probes/packaged-main.ts", "utf8");
     const established = source.indexOf("establishProbeRuntimeRoot();");
     expect(established).toBeGreaterThan(source.indexOf("configureHostResources("));
-    expect(established).toBeLessThan(source.indexOf("runReleaseGateHolders : runExecutableSubstitution"));
+    expect(established).toBeLessThan(source.indexOf("runHolderBoundaryHolders : runExecutableSubstitution"));
     expect(established).toBeLessThan(source.indexOf("await spawnMxcExtensionProcessForDiagnostics("));
     expect(source).toContain('import { establishProbeRuntimeRoot } from "./packaged-runtime-root.js"');
   });

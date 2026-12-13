@@ -50,7 +50,7 @@ export function recordWindowsPathKindPackageBuild({ appOutDir, arch, receiptPath
   if (jobResources && (typeof pin.jobSha256 !== "string" || !SHA256.test(pin.jobSha256))) {
     throw new Error("Missing Windows job helper main bundle pin");
   }
-  const banner = jobResources ? declaration + `${windowsJobBundlePinDeclaration(pin.jobSha256)}\n` : declaration;
+  const banner = jobResources ? `${declaration}${windowsJobBundlePinDeclaration(pin.jobSha256)}\n` : declaration;
   for (const [file, digest] of bundle) {
     if (!BUNDLE_FILE.test(file) || typeof digest !== "string" || !SHA256.test(digest)) {
       throw new Error("Invalid Windows main bundle build digest");

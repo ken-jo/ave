@@ -44,6 +44,9 @@ export function planWindowsExtensionHolder(input: WindowsExtensionHolderInputs):
       : { ...base, readiness: "rejected", reason: "ancestor-already-admitted" };
   }
   if (ancestor !== undefined) return { ...base, readiness: "rejected", reason: "ancestor-already-admitted" };
+  if (input.mxc.state === "unavailable" && input.mxc.reason === "request-rejected") {
+    return { ...base, readiness: "rejected", reason: "request-rejected" };
+  }
   // An expired readiness deadline is a start with no backend (per-start ask), not a refusal; the reason says which it was.
   return { ...base, readiness: "unavailable", reason: input.mxc.reason };
 }

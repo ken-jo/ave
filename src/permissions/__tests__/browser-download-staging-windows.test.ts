@@ -318,6 +318,11 @@ vi.mock("../mxc-runtime-root.js", async (original) => {
   const { simulatedRuntimeRoot } = await import("../../__tests__/support/simulated-win32-drive.js");
   return { ...simulatedRuntimeRoot(await original()), mxcStagingParent: mxcStagingParentFor() };
 });
+vi.mock("../workspace-authorized-roots.js", async (original) => ({
+  ...await original<typeof import("../workspace-authorized-roots.js")>(),
+  // This suite owns only its synthetic fixture, even when the temp root is inside the checkout.
+  listAuthorizedWorkspaceRoots: () => [],
+}));
 vi.mock("../mxc-holder-bootstrap.js", async () =>
   (await import("../../__tests__/support/mxc-supervisor.js")).mxcHolderBootstrapFixture(() => bootstrapPath));
 vi.mock("../mxc-extension-process.js", () => ({ spawnMxcExtensionProcess: (...args: unknown[]) => runtime.nativeSpawn(...args) }));
@@ -417,7 +422,7 @@ const { setProcessPlatform } = await import("../../__tests__/support/process-pla
 const {
   getBuiltinShellReadPolicy, getDefaultSensitiveWriteDenyPaths, isOsSandboxActive, resetOsSandbox,
 } = await import("../os-sandbox.js");
-const { _resetAveHomePrivacyForTest, aveHome } = await import("../../shared/ave-home.js");
+const { _resetAveHomePrivacyForTest, aveHome, setAveHomePrivacyAtBoot } = await import("../../shared/ave-home.js");
 const { buildMandatorySandboxWritePolicy } = await import("../sandbox-write-policy.js");
 const { pinWindowsPaths, windowsPathKey } = await import("../../shared/windows-path-facts.js");
 const { prepareOwnedMxcShellLaunch } = await import("../../__tests__/support/contained-shell-launch.js");
@@ -775,6 +780,7 @@ describe("the browser download staging folder in a container holder's native req
    * admission; the request handed to the native process entry is returned. */
   async function containedServer(request: { allowRead?: string[]; allowWrite?: string[]; ownedReadRoots?: string[] } = {}): Promise<ContainerFilesystem> {
     const { spawnMxcBundledHolder } = await import("../../sandbox/wrap-bundled-command.js");
+    setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: aveHome(), sid: "S-1-5-21-1" });
     const sandboxRoot = `${aveHome()}\\mcp\\fs\\sandbox`;
     mkdirSync(sandboxRoot, { recursive: true });
     const holder = await spawnMxcBundledHolder({

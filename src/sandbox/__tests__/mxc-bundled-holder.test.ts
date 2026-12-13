@@ -218,7 +218,7 @@ const { forgetIssuedContainerHome, recordIssuedContainerHome } = await import(".
 const { prepareMxcPluginChildLaunch } = await import("../../plugins/isolation/mxc-plugin-child-launch.js");
 const { resolvePluginHostStorageDir } = await import("../../plugins/plugin-storage-layout.js");
 const { planWindowsExtensionHolder } = await import("../../permissions/mxc-extension-readiness.js");
-const { MxcCapabilityUnavailableError, MxcProcessCleanupError, MxcProcessContractError, MxcProtectedNameLimitationError }
+const { MxcProcessCleanupError, MxcProcessContractError, MxcProtectedNameLimitationError }
   = await import("../../permissions/mxc-extension-errors.js");
 const { setProcessPlatform } = await import("../../__tests__/support/process-platform.js");
 const { WorkerTransportUnsupportedError, MxcNativeEntryRequiredError, MxcExtensionReadinessRefusedError, MxcWritableDenyAncestorError } = await import("../../permissions/mxc-extension-errors.js");
@@ -960,11 +960,6 @@ describe("plugin child start resources", () => {
     await launch.release();
     expect(state.dirs.has(launch.home) || state.dirs.has(staging)).toBe(false);
     expect(state.dirs.has(second.home)).toBe(true);
-  });
-
-  it("refuses with capability-unavailable while no release-gate evidence is registered, before any staging exists", async () => {
-    await expect(prepareMxcPluginChildLaunch(intent())).rejects.toBeInstanceOf(MxcCapabilityUnavailableError);
-    expect(stagingExists()).toBe(false);
   });
 
   it("refuses when the container backend is not selected, and revokes a prepared launch once it is withdrawn", async () => {

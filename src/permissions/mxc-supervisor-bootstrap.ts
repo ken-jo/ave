@@ -1,4 +1,4 @@
-import { machineInstallRoot } from "./mxc-install-acl.js";
+import { findMachineInstallRoot } from "./mxc-install-acl.js";
 import { createRequire } from "node:module";
 import { realpathSync } from "node:fs";
 import { resolve, win32 as winPath } from "node:path";
@@ -7,7 +7,7 @@ import type * as Ffi from "koffi";
 import type * as Sdk from "@microsoft/mxc-sdk/v1";
 import { MxcIntegrityError, verifyMxcSdk, verifyMxcSupervisorRuntime } from "../../scripts/lib/mxc-sdk-integrity.mjs";
 import PINS from "./mxc-launcher-pins.json" with { type: "json" };
-import { MxcCapabilityUnavailableError } from "./mxc-extension-errors.js";
+import { MxcCapabilityUnavailableError, MxcImagePathUnverifiedError } from "./mxc-extension-errors.js";
 import type { WindowsDirectoryHandleSource } from "../shared/windows-path-facts.js";
 import { assertMxcSupervisorRuntimeSupported } from "./mxc-supervisor-transport.js";
 import { adoptMxcSupervisorDirectoryHold } from "./mxc-supervisor-cwd-hold.js";
@@ -147,7 +147,11 @@ async function bootstrap(nodeModules: string, arch: string, environment: NodeJS.
   const sdk = await deps.importSdk(winPath.join(installed.sdkRoot, "dist", "v1", "index.js"));
   assertModules();
   return { sdk, ownerHandle, auditModules: assertModules,
-    holdExecutable: command => holdMxcSupervisorImage(kernel, command, machineInstallRoot(ffi, process.execPath, system), readImageDacl, mxcBootDrive(kernel)),
+    holdExecutable: command => {
+      const installRoot = findMachineInstallRoot(ffi, process.execPath, system);
+      if (installRoot === undefined) throw new MxcImagePathUnverifiedError();
+      return holdMxcSupervisorImage(kernel, command, installRoot, readImageDacl, mxcBootDrive(kernel));
+    },
     holdDirectory: source => adoptMxcSupervisorDirectoryHold(kernel, source),
     pinProcess(id) {
       if (!Number.isSafeInteger(id) || id <= 0 || id > 0xffffffff) throw new MxcCapabilityUnavailableError("Native container PID is unavailable");

@@ -1,5 +1,5 @@
 // @ts-expect-error standalone probe helpers intentionally have no declaration output
-import { PACKAGED_OBSERVATIONS, releaseGatePlan, releaseGateRows, row13Topology } from "../../../tools/mxc-probes/packaged-release-gate.mjs";
+import { holderBoundaryPlan, row13Topology } from "../../../tools/mxc-probes/packaged-holder-boundary.mjs";
 // @ts-expect-error standalone probe helpers intentionally have no declaration output
 import { imagePathChain } from "../../../tools/mxc-probes/packaged-observer.mjs";
 
@@ -38,8 +38,8 @@ export function rawSocketReceipt(outcome: string, code?: number) {
   return { attempted: true, outcome, code, completion: { code: 0, signal: null, timedOut: false, transportClean: true } };
 }
 
-export function passingReleaseGateReceipts(payload: Record<string, string> = { "app.asar": "a".repeat(64) }) {
-  const plan = releaseGatePlan(LAN, PORTS, { ...PATHS, row13: ROW13 });
+export function passingHolderBoundaryReceipts(payload: Record<string, string> = { "app.asar": "a".repeat(64) }) {
+  const plan = holderBoundaryPlan(LAN, PORTS, { ...PATHS, row13: ROW13 });
   const { nonces } = plan;
   const refused = { ok: false, error: "EPERM" };
   // The disjoint holder's own moves: renames inside its grant work and undo; hard links and every denied case are refused.
@@ -116,18 +116,4 @@ export function passingReleaseGateReceipts(payload: Record<string, string> = { "
         executable: created(IMAGE.toUpperCase()) } as Record<string, Record<string, unknown>>,
     },
   };
-}
-
-
-export function passingPackagedObservations(payload: Record<string, string>) {
-  const receipt = passingReleaseGateReceipts(payload);
-  const rows: { name: string; passed: boolean; observed?: unknown; receipts?: typeof receipt }[] =
-    releaseGateRows(receipt).map((row: { name: string; passed: boolean; observed?: unknown }) => ({
-      ...row, receipts: structuredClone(receipt),
-    }));
-  return [
-    ...rows,
-    ...PACKAGED_OBSERVATIONS.filter((name: string) => !rows.some((row) => row.name === name))
-      .map((name: string) => ({ name, passed: true })),
-  ];
 }

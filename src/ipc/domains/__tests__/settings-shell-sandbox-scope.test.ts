@@ -54,6 +54,7 @@ vi.mock("../../../permissions/sandbox-capability.js", async (importOriginal) => 
   ...await importOriginal<typeof import("../../../permissions/sandbox-capability.js")>(),
   getWindowsSandboxSubstrate: () => backgroundState.noBackend ? backgroundState.substrate : null,
   getExtensionBackendPlan: () => backgroundState.noBackend ? backgroundState.plan : undefined,
+  getWindowsHolderBackendPlan: () => undefined,
 }));
 vi.mock("../../../shared/ave-home.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../../shared/ave-home.js")>(),
@@ -196,6 +197,7 @@ describe("session search indexing settings", () => {
       expect(await read()).not.toHaveProperty("features.sessionIndexingWithoutContainment");
       expect(await write(false)).toEqual({ ok: false, error: "invalid-input" });
       backgroundState.homeLost = false;
+      __resetSandboxHomesUnavailableForTest();
       expect(await read()).toHaveProperty("features.sessionIndexingWithoutContainment", true);
       expect(await write("false")).toEqual({ ok: false, error: "invalid-input" });
       expect(await write(false)).toHaveProperty("features.sessionIndexingWithoutContainment", false);

@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { withOrdinaryFilesystem } from "./packaged-filesystem.mjs";
 import { finalizePackagedObservation } from "./packaged-protocol.mjs";
-import { PACKAGED_OBSERVATIONS } from "./packaged-release-gate.mjs";
+import { PACKAGED_OBSERVATIONS } from "./packaged-holder-boundary.mjs";
 
 const require = createRequire(import.meta.url);
 
@@ -91,7 +91,7 @@ test("copies and measures a real archive as bytes before restoring entry loading
       const root = process.argv[1];
       const copied = path.join(root, 'copy');
       const { finalizePackagedObservation } = await import(process.argv[3]);
-      const { PACKAGED_OBSERVATIONS } = await import(process.argv[3].replace('packaged-protocol.mjs', 'packaged-release-gate.mjs'));
+      const { PACKAGED_OBSERVATIONS } = await import(process.argv[3].replace('packaged-protocol.mjs', 'packaged-holder-boundary.mjs'));
       const previous = process.noAsar;
       const removed = await finalizePackagedObservation({ spawned: true, observations: PACKAGED_OBSERVATIONS.map((name) => ({ name, passed: true })),
         processCleanup: [{ cleanupDeathVerified: true }], unverifiedProcesses: [] }, copied, true);

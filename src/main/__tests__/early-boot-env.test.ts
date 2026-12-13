@@ -17,6 +17,8 @@ const mockedElectron = vi.hoisted(() => ({
       appendSwitch: vi.fn(),
       appendArgument: vi.fn(),
     },
+    on: vi.fn(),
+    setActivationPolicy: vi.fn(),
     disableHardwareAcceleration: vi.fn(),
     setName: vi.fn(),
     getVersion: () => "0.14.1",
@@ -48,12 +50,20 @@ vi.mock("../windows-notification-cleanup-lock.js", () => ({
 vi.mock("../app-icon.js", () => ({ resolveAppIconPath: () => "/tmp/app-icon.png" }));
 
 import { applyRuntimeAppIcon, runEarlyBootEnv } from "../early-boot-env.js";
+import { __resetLaunchIdentityForTest, getLaunchIdentity } from "../launch-identity.js";
 import { buildPersistentBrowserUserAgent } from "../browser-user-agent.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { writeSettingsFile as writeSettings } from "./support/settings-file.js";
 
 
 describe("runEarlyBootEnv", () => {
+  it("captures the original launch markers before sanitizing the environment", () => {
+    vi.stubEnv("AVE_E2E", "1");
+    vi.stubEnv("AVE_RESOURCES_DIR", join(userDataPath, "resources"));
+    runEarlyBootEnv();
+    expect(getLaunchIdentity()).toEqual({ harness: true, resourcesOverride: true });
+  });
+
   it("keeps background tests out of the Dock while preserving ordinary icons", () => {
     setIsPackaged(false);
     setProcessPlatform("darwin");
@@ -69,6 +79,7 @@ describe("runEarlyBootEnv", () => {
   const realPlatform = process.platform;
 
   beforeEach(() => {
+    __resetLaunchIdentityForTest();
     appended.length = 0;
     vi.clearAllMocks();
     mockedElectron.app.commandLine.appendSwitch.mockImplementation(
