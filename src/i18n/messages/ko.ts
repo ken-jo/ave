@@ -6166,6 +6166,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "approvalHelp.scopeShellProject": "이 프로젝트에서 일치하는 명령에 대한 허용 규칙을 저장합니다.",
   "approvalHelp.scopeShellEverywhere": "모든 프로젝트에서 일치하는 명령에 대한 허용 규칙을 저장합니다.",
   "approvalHelp.scopeFolder": "이 폴더를 프로젝트에 추가해 계속 둡니다. 이후 조건을 충족하는 파일 작업은 다시 묻지 않지만, 보호 경로는 계속 묻습니다.",
+  "approvalHelp.scopeFolderRefused": "이번 쓰기만 허용합니다. Ave가 홈 폴더 설정을 확인하지 못해 이 폴더를 기억하지 않습니다.",
   "approvalHelp.scopeGitBashExact": "이 명령과 정확히 같은 명령에 대한 프로젝트 규칙을 저장합니다.",
   "approvalHelp.scopeGitBashPrefix": "이 접두사로 시작하는 명령에 대한 프로젝트 규칙을 저장합니다.",
   "approvalHelp.sampleLabel": "예시 승인 카드",

@@ -6164,6 +6164,7 @@ export const en = {
   "approvalHelp.scopeShellProject": "Saves an allow rule for matching commands in this project.",
   "approvalHelp.scopeShellEverywhere": "Saves an allow rule for matching commands in every project.",
   "approvalHelp.scopeFolder": "Adds this folder to the project and keeps it. Later eligible file work there runs without asking; protected paths still ask.",
+  "approvalHelp.scopeFolderRefused": "Allows this one write. Ave couldn't verify your home folder configuration, so it won't remember this folder.",
   "approvalHelp.scopeGitBashExact": "Saves a project rule for exactly this command.",
   "approvalHelp.scopeGitBashPrefix": "Saves a project rule for commands that start with this prefix.",
   "approvalHelp.sampleLabel": "Sample approval card",

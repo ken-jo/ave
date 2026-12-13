@@ -751,6 +751,7 @@ export function ToolApprovalContent({
   const [denyDecisionDisabled, alwaysAllowDecisionDisabled, allowOnceDecisionDisabled] = slotsDisabled;
   const allowRefusal = allowRefusalKey(decisionModel);
   const persistentUnavailableReason = allowRefusal === null ? null : tHook(allowRefusal);
+  const homeFolderRefused = request?.homeFolderRefused === true;
 
   // Exactly one enabled decision must remain in the tab order. Default to the fail-closed Reject
   // action so a pending Enter/Space from the covered composer can never become an accidental approval.
@@ -954,7 +955,7 @@ export function ToolApprovalContent({
           const parent = outOfDirScopes?.always?.path;
           if (choice === "allow-everywhere" && parent !== undefined) {
             // A refused home folder cannot keep a folder grant: answer once, for the exact target, and say why.
-            if (request?.homeFolderRefused === true) {
+            if (homeFolderRefused) {
               approvalNotice?.(tHook("toolApprovalDialog.homeFolderRefusedOnce"));
               void recordThenRespond(null, () => onDecide("allow-once", undefined));
             } else void recordThenRespond(null, () => onDecide("allow-always", parent));
@@ -977,7 +978,7 @@ export function ToolApprovalContent({
       case "network":
         return;
     }
-  }, [onDecide, recordThenRespond, approvalExtras, decisionModel, outOfDirScopes, request, approvalNotice, tHook, readjudicateSelected]);
+  }, [onDecide, recordThenRespond, approvalExtras, decisionModel, outOfDirScopes, request, homeFolderRefused, approvalNotice, tHook, readjudicateSelected]);
 
   const approveDisabledDescriptionId = isUnsupportedElicitationForm || elicitationInvalid
     ? "mcp-elicitation-input-unavailable"
@@ -1171,8 +1172,9 @@ export function ToolApprovalContent({
       "allow-project": exactScopeText("allow-project", exactScopeCwd) ?? undefined,
       "allow-everywhere": exactScopeText("allow-everywhere", exactScopeCwd) ?? undefined,
     }),
-    // The folder card's own note on what keeping the folder does.
-    ...(outOfDirScopes?.always ? { "allow-everywhere": tHook("toolApprovalDialog.folderAddsProject") } : {}),
+    ...(outOfDirScopes?.always ? {
+      "allow-everywhere": tHook(homeFolderRefused ? "approvalHelp.scopeFolderRefused" : "toolApprovalDialog.folderAddsProject"),
+    } : {}),
   };
   const impactSummary = revealHiddenCharacters((showsHighRiskReason
     ? highRiskReason

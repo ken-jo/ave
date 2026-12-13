@@ -4,7 +4,7 @@ import "../../../../__tests__/vitest-approval-presentation.js";
 import { captureShellWorkingDirectoryIdentity } from "../../../../permissions/shell-working-directory-identity.js";
 import { createShellApprovalDirectory } from "../../../../permissions/host-shell-execution-permit.js";
 import { buildHostShellExecutionPlan } from "../../../../permissions/host-shell-execution-plan.js";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PermissionManager } from "../../../../permissions/permission-manager.js";
@@ -27,6 +27,11 @@ import { ApprovalGate, approvalReasonFields, bindDestinationRuleAskDisplay } fro
 import { bindPendingAnswerRequest, openPendingAnswerCard } from "../../../../permissions/pending-answer-policy.js";
 import { decidePermission, SANDBOX_UNAVAILABLE_REASON, type PermissionFloorCode } from "../../../../permissions/decision-pipeline.js";
 import { makeMockWebContents, sentApprovalCards } from "../../../../__tests__/test-helpers.js";
+import { _resetAveHomePrivacyForTest, setAveHomeConfigurationRefusedAtBoot } from "../../../../shared/ave-home.js";
+import { createDynamicTool } from "../../../../tools/base.js";
+import { ToolExecutor } from "../../../../tools/executor.js";
+import { ToolRegistry } from "../../../../tools/registry.js";
+import { userPermissionContext } from "../../../../tools/__tests__/tool-context-fixture.js";
 
 import { buildAppCommandCardApprover } from "../../../../main/local-api-server.js";
 import { buildSingleFlightAgentActionApprover } from "../../../../permissions/agent-action-approver.js";
@@ -446,6 +451,65 @@ describe("ToolApprovalContent approval help", () => {
     expect(scopeText("allow-everywhere")).toContain(t("toolApprovalDialog.decisionAllowFolder"));
     expect(scopeText("allow-everywhere")).toContain(t("toolApprovalDialog.folderAddsProject"));
     expect(scopeText("allow-session")).toContain(t("approvalHelp.scopeSessionFolder"));
+  });
+
+  it("explains the exact one-time write sent to the executor when the home folder is refused", async () => {
+    const root = mkdtempSync(join(tmpdir(), "ave-approval-help-folder-"));
+    const home = join(root, "home");
+    const outside = join(root, "outside");
+    const path = join(outside, "notes.md");
+    mkdirSync(home);
+    mkdirSync(outside);
+    vi.stubEnv("AVE_HOME", home);
+    setAveHomeConfigurationRefusedAtBoot(home);
+    const registry = new ToolRegistry();
+    const write = vi.fn(async (input: unknown) => {
+      writeFileSync((input as { path: string }).path, "Approved write");
+      return { output: "ok", isError: false };
+    });
+    registry.register(createDynamicTool({
+      name: "write_file", description: "Writes a file.", source: "builtin", category: "write",
+      pathFields: ["path"], isReadOnly: () => false,
+      jsonSchema: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+      execute: write,
+    }));
+    const wc = makeMockWebContents();
+    const gate = new ApprovalGate(wc as never);
+    const allowDirectory = vi.fn(async (folder: string) => [folder]);
+    const manager = new PermissionManager(join(root, "permissions.json"));
+    manager.setMode("strict");
+    const executor = new ToolExecutor(registry, undefined, manager, undefined, gate, undefined, undefined,
+      () => ({ allowDirectory, denyDirectory: vi.fn(async () => []) }));
+    const pending = executor.executeAll([{ id: "outside-write", name: "write_file", input: { path } }], {
+      sessionId: "outside-write-session", permissionContext: userPermissionContext(),
+    });
+    try {
+      const card = await waitFor(() => {
+        const sent = sentApprovalCards<ApprovalRequest>(wc).at(-1);
+        if (!sent) throw new Error("Expected a folder approval card");
+        return sent;
+      });
+      expect(card).toMatchObject({ homeFolderRefused: true, outOfAllowedDir: { suggestedParent: expect.any(String) } });
+      const onDecide = vi.fn<Decide>((choice, rememberPattern) => gate.resolve(card.id, {
+        requestId: card.id, choice, rememberPattern, nonce: card.nonce, hmac: card.hmac,
+      }));
+      render(<ToolApprovalContent conversationLabel="conversation" open request={card} onDecide={onDecide} />);
+      openHelp();
+      expect.soft(scopeText("allow-everywhere")).toContain("이번 쓰기만 허용합니다.");
+      selectDecision("allow-everywhere");
+      fireEvent.click(screen.getByTestId(TEST_IDS.allowSessionButton));
+      expect(onDecide).toHaveBeenCalledExactlyOnceWith("allow-once", undefined);
+      expect((await pending)[0]?.is_error).toBeUndefined();
+      expect(write).toHaveBeenCalledOnce();
+      expect(readFileSync(path, "utf8")).toBe("Approved write");
+      expect(allowDirectory).not.toHaveBeenCalled();
+    } finally {
+      gate.disposeAll();
+      await pending;
+      _resetAveHomePrivacyForTest();
+      vi.unstubAllEnvs();
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("explains the Git Bash card's exact and prefix rules as project rules", () => {
