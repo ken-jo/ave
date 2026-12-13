@@ -203,6 +203,8 @@ export function systemSubagentLlmSettings(settingsService: SettingsService, mode
       [model.vendor]: {
         ...block,
         model: model.model,
+        // The configured mapping describes only the block's own model.
+        catalogModel: model.model === block.model.trim() ? block.catalogModel : undefined,
         baseUrl: route?.baseUrl,
         ...(route?.wire ? { wire: route.wire } : {}),
         ...(route?.vertexProject ? { vertexProject: route.vertexProject } : {}),

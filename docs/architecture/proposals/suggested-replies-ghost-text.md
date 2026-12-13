@@ -6,7 +6,7 @@ After a main-chat answer completes, the composer can show the highest-ranked lik
 
 ## 2. Model selection
 
-**Chat → Suggested replies** controls extra model requests and defaults on. The host uses an explicitly selected compaction model through its saved route. With no selection, it uses the provider instance and model that served the answer, including a configured fallback that answered. An unavailable explicit selection or a route without verified native JSON Schema support yields no suggestion.
+**Chat → Suggested replies** controls extra model requests and defaults on. The host uses an explicitly selected compaction model through its saved route, including any catalog identity verified for that deployment. With no selection, it uses the provider instance and model that served the answer, including a configured fallback that answered. An unavailable explicit selection or a route without verified native JSON Schema support yields no suggestion.
 
 ## 3. Display states
 
@@ -28,7 +28,7 @@ The owning chat stream receives the existing `suggested_replies` frame with the 
 
 ### 6.1 Store and overlay
 
-`use-suggested-replies.ts` subscribes to the chat stream and owns the current suggestion and dismiss state. New user messages and transcript replacement clear the store. Composer remounts retain the active suggestion. The ghost overlay is hidden from accessibility APIs and ignores pointer input.
+`use-suggested-replies.ts` subscribes to the chat stream and owns the current suggestion and dismiss state. Each chat tile reads its own group’s suggestion. The group stream accepts a suggestion only for its current completed turn. A send or transcript replacement clears that tile’s suggestion and invalidates delayed frames from the previous turn. Composer remounts retain the active suggestion. The ghost overlay is hidden from accessibility APIs and ignores pointer input.
 
 ### 6.2 Composer integration
 
@@ -36,7 +36,7 @@ Tab fills an active, visible suggestion in an enabled composer, puts the caret a
 
 ## 7. Lifecycle
 
-A pending request belongs to the completed turn. A new turn, Stop, or a session transition aborts it. A result that arrives after cancellation is ignored. Incomplete, interrupted, and failed answers produce no follow-up request.
+A pending request belongs to the completed turn. A new turn, Stop, or a session transition aborts it. Saving the setting as disabled aborts the pending request. The generator checks live enablement before the initial attempt and before a retry. A result that arrives after cancellation is ignored. Incomplete, interrupted, and failed answers produce no follow-up request.
 
 ## 8. Empty and invalid output
 

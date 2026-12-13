@@ -82,6 +82,7 @@ export async function generateSuggestedReplies(
   userMessage: string,
   answer: string,
   signal: AbortSignal,
+  isEnabled: () => boolean,
 ): Promise<string[]> {
   if (!route.provider.generateStructured || route.provider.subscriptionRuntime || signal.aborted) return [];
   const abortSignal = AbortSignal.any([signal, AbortSignal.timeout(TOOL_TIMEOUT_POLICY.suggestedRepliesMs)]);
@@ -99,7 +100,7 @@ export async function generateSuggestedReplies(
     onUsage: (usage) => recordUsage(route, pricingOverrides, usage),
   };
 
-  for (let attempt = 0; attempt < 2 && !abortSignal.aborted; attempt += 1) {
+  for (let attempt = 0; attempt < 2 && !abortSignal.aborted && isEnabled(); attempt += 1) {
     try {
       const output = await route.provider.generateStructured(request);
       const parsed = SuggestionOutput.safeParse(output);

@@ -49,12 +49,7 @@ import type { PluginEntry } from "../types.js";
 import type { UserKeyboardIntentSnapshot } from "../../../shared/chat-origin.js";
 import type { SubscriptionImageAttachmentLimits } from "../../../shared/subscription-runtime.js";
 import { subscriptionImageAttachmentLimitViolation } from "../utils/subscription-runtime-ui-policy.js";
-import {
-  acceptSuggestedReply,
-  clearDismissedReplies,
-  dismissSuggestedReplies,
-  type SuggestedRepliesSnapshot,
-} from "../hooks/use-suggested-replies.js";
+import type { SuggestedReplies } from "../hooks/use-suggested-replies.js";
 import { TEST_IDS } from "../../../shared/test-ids.js";
 import { FILE_MENTION_DRAG_MIME, FILE_MENTION_REFERENCE_POLICY, formatFileMentionReference, type FileMentionReference } from "../../../shared/file-mention-reference.js";
 import { matchesShortcut } from "../hooks/use-shortcuts.js";
@@ -176,7 +171,7 @@ export interface ComposerProps {
    *
    * Spec: `docs/architecture/proposals/suggested-replies-ghost-text.md` §6.2.
    */
-  suggestedReplies?: SuggestedRepliesSnapshot;
+  suggestedReplies?: SuggestedReplies;
 
   commandActions?: QuickAction[];
   /** Installed plugins surfaced under the inline menu's `plugin` category. */
@@ -833,7 +828,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         e.preventDefault();
         if (disabled) return;
         onTextChange(suggestion);
-        acceptSuggestedReply();
+        suggestedReplies?.onAccept();
         requestAnimationFrame(() => {
           if (taRef.current) {
             const pos = suggestion.length;
@@ -847,7 +842,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
       if (e.key === "Escape" && hasSuggestion) {
         // Don't preventDefault — let the document-level ESC handler (ChatView) still run when streaming. Dismissing the snapshot
         // is additive.
-        dismissSuggestedReplies();
+        suggestedReplies?.onDismiss();
         // Fall through so other ESC consumers still see the event.
       }
 
@@ -888,9 +883,6 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
 
         e.preventDefault();
         if (disabled || sendDisabled) return;
-        // Dismiss memory: a new user message means we are transitioning to the next turn — release the dismiss latch so the next
-        // suggestion push renders fresh regardless of any prior Escape during this turn.
-        clearDismissedReplies();
         if (onSendOtherMode && matchesShortcut("composer.sendOtherMode", e)) onSendOtherMode();
         else onSend(captureUserKeyboardIntent());
       }

@@ -7,10 +7,7 @@ import { renderApp } from "../../../../test/renderer/render-app.js";
 import { deferred, focusTile, splitIntoNTiles, submitChatMessage, toggleTileMaximized } from "../../../../test/renderer/helpers.js";
 import { MOCK_DEFAULT_SESSION_ID, MOCK_DEFAULT_SETTINGS } from "../../../../test/renderer/mock-ave-api.js";
 import { fakeLlmSettings } from "../../../shared/__tests__/fake-llm-settings.js";
-import {
-  __resetSuggestedRepliesStoreForTests,
-  __teardownSuggestedRepliesIpcForTests,
-} from "../hooks/use-suggested-replies.js";
+import { createLegacyChatStreamEventSink } from "../../../api/platform-conversation-legacy-adapter.js";
 import { TEST_IDS, testIdSelector } from "../../../shared/test-ids.js";
 import { SUGGESTIONS_SESSION_ID } from "../../../shared/suggestions-session.js";
 import { t } from "../../../i18n/runtime.js";
@@ -195,6 +192,54 @@ describe("ChatView", () => {
     }
   });
 
+  it("delivers and consumes suggestions only in the owning tile", async () => {
+    const { container, api, emitChatStream } = await renderApp();
+    const [primary, secondary] = await splitIntoNTiles(container, 2);
+    if (!primary || !secondary) throw new Error("Expected two chat tiles");
+    const compose = (tile: typeof primary) =>
+      within(tile.element).getByTestId<HTMLTextAreaElement>(TEST_IDS.composerTextarea);
+    const ghost = (tile: typeof primary) =>
+      within(tile.element).queryByTestId("suggested-replies-ghost");
+    const sink = (tile: typeof primary, streamId: number) =>
+      createLegacyChatStreamEventSink((_channel, frame) => emitChatStream(frame, tile.chatGroupId), { streamId });
+    const first = sink(primary, 1);
+    const second = sink(secondary, 2);
+    await waitFor(() => expect(compose(primary)).toBeEnabled());
+
+    act(() => {
+      first({ kind: "turn.completed" });
+      second({ kind: "turn.completed" });
+      first({ kind: "suggestions.updated", reply: "Primary follow-up" });
+    });
+    expect(ghost(primary)).toHaveTextContent("Primary follow-up");
+    expect(ghost(secondary)).toBeNull();
+    fireEvent.keyDown(compose(secondary), { key: "Tab" });
+    expect(compose(secondary)).toHaveValue("");
+    fireEvent.keyDown(compose(primary), { key: "Tab" });
+    expect(compose(primary)).toHaveValue("Primary follow-up");
+
+    act(() => second({ kind: "suggestions.updated", reply: "Secondary follow-up" }));
+    expect(ghost(secondary)).toHaveTextContent("Secondary follow-up");
+    await act(async () => {
+      fireEvent.change(compose(primary), { target: { value: "" } });
+    });
+    const next = sink(primary, 3);
+    act(() => {
+      next({ kind: "turn.completed" });
+      next({ kind: "suggestions.updated", reply: "Another primary follow-up" });
+    });
+    expect(ghost(primary)).toHaveTextContent("Another primary follow-up");
+    await focusTile(primary);
+    await submitChatMessage(primary.element, "Next primary question");
+    expect(api.chatSend).toHaveBeenCalledOnce();
+    expect(compose(primary)).toHaveValue("");
+    expect(ghost(secondary)).toHaveTextContent("Secondary follow-up");
+    act(() => next({ kind: "suggestions.updated", reply: "Delayed primary follow-up" }));
+    expect(ghost(primary)).toBeNull();
+    fireEvent.keyDown(compose(secondary), { key: "Tab" });
+    expect(compose(secondary)).toHaveValue("Secondary follow-up");
+  });
+
   it("hides the empty-state hint while suggested replies are visible", async () => {
     const { container, emitChatStream } = await renderApp({ hasApiKey: true });
     await waitFor(() => {
@@ -202,8 +247,10 @@ describe("ChatView", () => {
     });
 
     await act(async () => {
+      emitChatStream({ type: "done", streamId: 1 });
       emitChatStream({
         type: "suggested_replies",
+        streamId: 1,
         reply: "다음 작업 진행",
       });
     });
@@ -332,7 +379,8 @@ describe("ChatView", () => {
     // Turn end. A suggestion ghost takes over the empty conversation: the new-chat affordances step aside while it is on
     // screen.
     await act(async () => {
-      emitChatStream({ type: "suggested_replies", reply: "다음 작업 진행" });
+      emitChatStream({ type: "done", streamId: 1 });
+      emitChatStream({ type: "suggested_replies", streamId: 1, reply: "다음 작업 진행" });
     });
     await waitFor(() => {
       expect(container.querySelector('[data-testid="composer-project-selector-slot"]')).toBeNull();
@@ -340,10 +388,7 @@ describe("ChatView", () => {
     });
     expect(dock()).toHaveAttribute("data-composer-placement", "bottom");
 
-    // The user starts a brand-new conversation. The suggestion store is a
-    // renderer singleton that outlives the view, so unless the new-chat path
-    // resets it the empty conversation still reads as "suggestions on screen"
-    // and the project selector and suggested tasks never come back.
+    // A new conversation restores the empty composer affordances.
     const newChat = container.querySelector('[data-testid="sidebar-new-chat"]') as HTMLElement | null;
     expect(newChat).not.toBeNull();
     api.chatGetHistory.mockResolvedValue({ sessionId: "fresh-after-suggested-replies", messages: [] });
@@ -357,6 +402,8 @@ describe("ChatView", () => {
       expect(container.querySelector('[data-testid="suggested-tasks"]')).not.toBeNull();
       expect(container.querySelector('[data-testid="suggested-replies-ghost"]')).toBeNull();
     });
+    act(() => emitChatStream({ type: "suggested_replies", streamId: 1, reply: "Previous conversation" }));
+    expect(container.querySelector('[data-testid="suggested-replies-ghost"]')).toBeNull();
   });
 
   it("does not render the no-key chip once a key (or keyless readiness) resolves", async () => {
@@ -3741,8 +3788,6 @@ describe("ChatView composer — an image on a model that cannot read one", () =>
 });
 
 afterEach(() => {
-  __resetSuggestedRepliesStoreForTests();
-  __teardownSuggestedRepliesIpcForTests();
   vi.restoreAllMocks();
   // Unmount while the window bridge is still there: the composer gives its attachments back to main as it goes.
   cleanup();

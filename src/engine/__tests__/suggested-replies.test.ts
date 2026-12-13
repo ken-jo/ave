@@ -20,7 +20,7 @@ describe("suggested reply output", () => {
     const generateStructured = vi.fn(async () => output);
     const provider = { vendor: "openai" as const, streamTurn: noStream, generateStructured };
     const signal = new AbortController().signal;
-    await expect(generateSuggestedReplies({ provider, model: "model" }, [], "question", "answer", signal))
+    await expect(generateSuggestedReplies({ provider, model: "model" }, [], "question", "answer", signal, () => true))
       .resolves.toEqual([]);
     expect(generateStructured).toHaveBeenCalledOnce();
   });
@@ -33,9 +33,9 @@ describe("suggested reply output", () => {
     const provider = { vendor: "openai" as const, streamTurn: noStream, generateStructured };
     const signal = new AbortController().signal;
     const route = { provider, model: "model" };
-    await expect(generateSuggestedReplies(route, [], "🔹".repeat(2_001), "a".repeat(4_001), signal))
+    await expect(generateSuggestedReplies(route, [], "🔹".repeat(2_001), "a".repeat(4_001), signal, () => true))
       .resolves.toEqual(output.suggestions);
-    await expect(generateSuggestedReplies(route, [], "another", "different answer", signal))
+    await expect(generateSuggestedReplies(route, [], "another", "different answer", signal, () => true))
       .resolves.toEqual(output.suggestions);
     const [first, retry, next] = generateStructured.mock.calls.map(([request]) => request);
     expect(first?.prompt).toBe(JSON.stringify({ userMessage: "🔹".repeat(2_000), answer: "a".repeat(4_000) }));
@@ -48,16 +48,29 @@ describe("suggested reply output", () => {
     const streamTurn = vi.fn(noStream);
     const provider = { vendor: "openai" as const, streamTurn };
     await expect(generateSuggestedReplies(
-      { provider, model: "model" }, [], "question", "answer", new AbortController().signal,
+      { provider, model: "model" }, [], "question", "answer", new AbortController().signal, () => true,
     )).resolves.toEqual([]);
     expect(streamTurn).not.toHaveBeenCalled();
+  });
+
+  it("rechecks enablement before retrying a failed attempt", async () => {
+    let enabled = true;
+    const generateStructured = vi.fn(async () => {
+      enabled = false;
+      throw new Error("connection lost");
+    });
+    const provider = { vendor: "openai" as const, streamTurn: noStream, generateStructured };
+    await expect(generateSuggestedReplies(
+      { provider, model: "model" }, [], "question", "answer", new AbortController().signal, () => enabled,
+    )).resolves.toEqual([]);
+    expect(generateStructured).toHaveBeenCalledOnce();
   });
 
   it("stops after one retry on transport failure", async () => {
     const generateStructured = vi.fn(async () => { throw new Error("connection lost"); });
     const provider = { vendor: "openai" as const, streamTurn: noStream, generateStructured };
     await expect(generateSuggestedReplies(
-      { provider, model: "model" }, [], "question", "answer", new AbortController().signal,
+      { provider, model: "model" }, [], "question", "answer", new AbortController().signal, () => true,
     )).resolves.toEqual([]);
     expect(generateStructured).toHaveBeenCalledTimes(2);
   });

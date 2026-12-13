@@ -13,6 +13,7 @@ import { turnInflightPath } from "../../memory/session-turn-journal.js";
 import * as journalStorage from "../../memory/session-turn-journal.js";
 import * as atomicFile from "../../lib/atomic-file.js";
 import { fakeLlmSettings } from "../../shared/__tests__/fake-llm-settings.js";
+import { getLlmVendorSettings } from "../../shared/llm-vendor-defaults.js";
 import { serializeHistoryMessage } from "../../shared/chat-history.js";
 import { historyToEntries, interruptedTurnOffer } from "../../ui/renderer/utils/history.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
@@ -26,8 +27,9 @@ import { deferTurnCompletion, runStreamedTurn } from "../../ipc/handlers/chat-st
 import { createLegacyChatStreamEventSink } from "../../api/platform-conversation-legacy-adapter.js";
 import type { ChatStreamEvent } from "../../lib/chat-stream-state.js";
 import type { PlatformConversationEvent } from "../conversation-platform-protocol.js";
-import * as systemSubagentRoutes from "../system-subagent-route.js";
-import type { LLMSettings } from "../../data/settings-store.js";
+import { systemSubagentRouteIdentity } from "../../shared/system-subagent-model.js";
+import { unavailableSecretEncryption } from "../../__tests__/support/host-runtime.js";
+import { SettingsService, type LLMSettings } from "../../data/settings-store.js";
 import { DEFAULT_SETTINGS } from "../../data/settings-defaults.js";
 
 const SESSION_ID = "5d1e2f3a-46a9-493a-8a3e-f277ba673230";
@@ -108,13 +110,20 @@ function buildLoop(
   provider: LLMProvider,
   settings: ReturnType<typeof fakeLlmSettings> & Pick<LLMSettings, "compactionModelSelection"> = fakeLlmSettings(),
   suggestedRepliesEnabled = true,
+  overrides: Partial<ConstructorParameters<typeof ConversationLoop>[0]> = {},
 ): ConversationLoop {
   const loop = new ConversationLoop({
-    settingsService: { get: (key: string) => key === "features" ? { suggestedRepliesEnabled } : settings, getSecret: () => "test-key" },
+    settingsService: {
+      get: (key: string) => key === "features" ? { suggestedRepliesEnabled } : settings,
+      getSaved: () => ({ suggestedRepliesEnabled }),
+      onChanged: () => () => {},
+      getSecret: () => "test-key",
+    },
     systemPromptBuilder: { build: () => "system" },
     toolRegistry,
     memoryManager,
     ...makeConversationPermissionDeps(),
+    ...overrides,
   } as unknown as ConstructorParameters<typeof ConversationLoop>[0]);
   (loop as { provider: LLMProvider | null }).provider = provider;
   loop.replaceSessionIdentity(SESSION_ID);
@@ -460,32 +469,80 @@ describe("mid-stream durability", () => {
     expect(generateStructured).not.toHaveBeenCalled();
   });
 
-  it("starts the configured auxiliary model after the deferred completion frame", async () => {
+  it("aborts a held request when opt-out is saved and makes no further attempt", async () => {
+    const settingsService = new SettingsService({ userDataPath: dir, encryption: unavailableSecretEncryption });
+    const started = signal();
+    const fail = signal();
     const provider = new ScriptedProvider([[
       { type: "text_delta", text: "An answer" },
       { type: "message_complete", stopReason: "end_turn" },
     ]]);
-    const generateStructured = vi.fn(async () => ({ suggestions: ["Keep looking"] }));
-    const resolveRoute = vi.spyOn(systemSubagentRoutes, "resolveSystemSubagentRoute").mockResolvedValue({
-      provider: Object.assign(new ScriptedProvider([]), { generateStructured }),
-      llmSettings: DEFAULT_SETTINGS.llm,
-      model: "small-model",
+    const generateStructured = vi.fn(async (_request: StructuredOutputRequest) => {
+      started.fire();
+      await fail.fired;
+      throw new Error("connection lost");
     });
-    const selected = { vendor: "openai" as const, model: "small-model" };
-    const loop = buildLoop(new MemoryManager({ aveDir: dir }), new ToolRegistry(), provider, {
-      ...fakeLlmSettings(), compactionModelSelection: selected,
+    const loop = buildLoop(new MemoryManager({ aveDir: dir }), new ToolRegistry(),
+      Object.assign(provider, { generateStructured }), undefined, true, { settingsService });
+    const events: PlatformConversationEvent[] = [];
+    await runStreamedTurn(loop, "Question", event => { events.push(event); }, {
+      ...userKeyboardTurn(), suggestionInput: "Question",
     });
+    await started.fired;
+    try {
+      await settingsService.patch({ features: { suggestedRepliesEnabled: false } });
+      const reloaded = new SettingsService({ userDataPath: dir, encryption: unavailableSecretEncryption });
+      expect(reloaded.getSaved("features")?.suggestedRepliesEnabled).toBe(false);
+      expect(generateStructured.mock.calls[0]?.[0].abortSignal.aborted).toBe(true);
+    } finally {
+      fail.fire();
+      await Promise.allSettled(generateStructured.mock.results.map(result => result.value));
+    }
+    expect(generateStructured).toHaveBeenCalledOnce();
+    expect(events.some(event => event.kind === "suggestions.updated")).toBe(false);
+  });
+
+  it("sends the configured deployment with native schema output after deferred completion", async () => {
+    const vendor = "azure-foundry";
+    const model = "deployment-alias";
+    const baseUrl = "https://fixture.openai.azure.com/openai/v1";
+    const settingsService = new SettingsService({ userDataPath: dir, encryption: unavailableSecretEncryption });
+    vi.spyOn(settingsService, "getSecret").mockImplementation(async key =>
+      key === "llm.apiKey.azure-foundry" ? "fixture-key" : null);
+    const llm = structuredClone(DEFAULT_SETTINGS.llm);
+    llm.vendors[vendor] = { ...getLlmVendorSettings(llm.vendors, vendor), model, baseUrl, catalogModel: "azure/gpt-5.4-mini" };
+    const route = systemSubagentRouteIdentity(llm, vendor);
+    if (!route) throw new Error("Missing fixture deployment route");
+    llm.compactionModelSelection = { vendor, model, route };
+    await settingsService.set("llm", llm);
+    const llmFetch = vi.fn<typeof fetch>(async () => Response.json({
+      id: "response-fixture", created_at: 1, model,
+      output: [{ type: "message", role: "assistant", id: "message-fixture", content: [
+        { type: "output_text", text: '{"suggestions":["Keep looking"]}', annotations: [] },
+      ] }],
+      usage: { input_tokens: 20, output_tokens: 10, total_tokens: 30 },
+    }));
+    const provider = new ScriptedProvider([[
+      { type: "text_delta", text: "An answer" },
+      { type: "message_complete", stopReason: "end_turn" },
+    ]]);
+    const loop = buildLoop(new MemoryManager({ aveDir: dir }), new ToolRegistry(), provider,
+      undefined, true, { settingsService, llmFetch });
     const events: PlatformConversationEvent[] = [];
     const completion = deferTurnCompletion(event => { events.push(event); });
     await runStreamedTurn(loop, "Question", completion.sink, {
       ...userKeyboardTurn(), suggestionInput: "Question", afterCompletion: completion.afterPublish,
     });
-    expect(resolveRoute).not.toHaveBeenCalled();
+    expect(llmFetch).not.toHaveBeenCalled();
     completion.publish();
     expect(events.at(-1)).toMatchObject({ kind: "turn.completed" });
     await vi.waitFor(() => expect(events.at(-1)).toEqual({ kind: "suggestions.updated", reply: "Keep looking" }));
-    expect(resolveRoute).toHaveBeenCalledWith(expect.anything(), selected);
-    expect(generateStructured).toHaveBeenCalledWith(expect.objectContaining({ model: "small-model" }));
+    expect(llmFetch).toHaveBeenCalledOnce();
+    const [[url, init] = []] = llmFetch.mock.calls;
+    expect(new URL(String(url)).pathname).toBe("/openai/v1/responses");
+    expect(JSON.parse(String(init?.body))).toMatchObject({
+      model, store: false, text: { format: { type: "json_schema", name: "suggested_replies", strict: true } },
+    });
     expect(provider.seen).toHaveLength(1);
   });
 

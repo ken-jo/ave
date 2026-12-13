@@ -43,6 +43,7 @@ import { isToolResultStubContent } from "../shared/tool-result-stub.js";
 import { createDlpSafeUuid } from "../shared/dlp-safe-id.js";
 import { createStepTracer, type ConversationTracer } from "./telemetry/tracing.js";
 import { t } from "../i18n/index.js";
+import { resolveContextWindowForRoute } from "../shared/context-budget.js";
 import { compactionModelSelection } from "../shared/compaction-model.js";
 import { generateSuggestedReplies, type SuggestionModelRoute } from "./suggested-replies.js";
 import { redactForLLM } from "../audit/dlp-filter.js";
@@ -316,13 +317,25 @@ export class ConversationLoop {
   ): void {
     const settings = this.deps.settingsService;
     const { turnSignal, afterCompletion } = options;
+    const isEnabled = () => settings.get("features")?.suggestedRepliesEnabled !== false
+      && settings.getSaved("features")?.suggestedRepliesEnabled !== false;
     if (this.sessionKind !== "main" || this.activeSessionTransition || turnSignal?.aborted
-      || settings.get("features")?.suggestedRepliesEnabled === false) return;
+      || !isEnabled()) return;
     this.cancelSuggestedReplies();
     const controller = new AbortController();
     this.suggestedRepliesController = controller;
     const signal = turnSignal ? AbortSignal.any([controller.signal, turnSignal]) : controller.signal;
-    const request = () => { void this.publishSuggestedReply(servingRoute, userMessage, answer, publish, controller, signal); };
+    const unsubscribe = settings.onChanged("features", () => {
+      if (settings.getSaved("features")?.suggestedRepliesEnabled === false) controller.abort();
+    });
+    signal.addEventListener("abort", unsubscribe, { once: true });
+    const request = () => {
+      void this.publishSuggestedReply(servingRoute, userMessage, answer, publish, controller, signal, isEnabled)
+        .finally(() => {
+          signal.removeEventListener("abort", unsubscribe);
+          unsubscribe();
+        });
+    };
     if (afterCompletion) afterCompletion(request);
     else request();
   }
@@ -334,28 +347,31 @@ export class ConversationLoop {
     publish: (reply: string) => void,
     controller: AbortController,
     signal: AbortSignal,
+    isEnabled: () => boolean,
   ): Promise<void> {
     const settings = this.deps.settingsService;
     try {
-      if (signal.aborted || settings.get("features")?.suggestedRepliesEnabled === false) return;
+      if (signal.aborted || !isEnabled()) return;
       let route = servingRoute;
       const llm = settings.get("llm");
-      const selection = compactionModelSelection(llm, settings.get("marketplace")?.installedProviderPresets);
+      const presets = settings.get("marketplace")?.installedProviderPresets;
+      const selection = compactionModelSelection(llm, presets);
       if (selection.unavailableLabel) return;
       if (selection.model) {
         const resolved = await resolveSystemSubagentRoute(this.deps, selection.model);
-        route = { provider: resolved.provider, model: resolved.model };
+        const { catalogModel } = resolveContextWindowForRoute(resolved.llmSettings, presets, resolved.model);
+        route = { provider: resolved.provider, model: resolved.model, catalogModel };
       }
-      if (signal.aborted || settings.get("features")?.suggestedRepliesEnabled === false) return;
+      if (signal.aborted || !isEnabled()) return;
       const redact = settings.get("privacy")?.piiRedactEnabled === true;
       const suggestions = await generateSuggestedReplies(
         route, llm.pricingOverrides,
         redact ? redactForLLM(userMessage).redacted : userMessage,
         redact ? redactForLLM(answer).redacted : answer,
-        signal,
+        signal, isEnabled,
       );
       const reply = suggestions[0];
-      if (reply !== undefined && !signal.aborted && settings.get("features")?.suggestedRepliesEnabled !== false) publish(reply);
+      if (reply !== undefined && !signal.aborted && isEnabled()) publish(reply);
     } catch {
       // Route resolution or publication cannot affect the settled answer.
     } finally {

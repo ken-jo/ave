@@ -1,179 +1,67 @@
-// @vitest-environment jsdom
 import "../../../../../test/renderer/setup.js";
-import { describe, it, expect, beforeEach } from "vitest";
-import { renderHook, act } from "@testing-library/react";
-import {
-  useSuggestedReplies,
-  pushSuggestedReply,
-  dismissSuggestedReplies,
-  acceptSuggestedReply,
-  clearDismissedReplies,
-  resetSuggestedReplies,
-  __resetSuggestedRepliesStoreForTests,
-  __teardownSuggestedRepliesIpcForTests,
-} from "../use-suggested-replies.js";
+import { act, renderHook } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import { makeMockAveApi } from "../../../../../test/renderer/mock-ave-api.js";
+import type { AveApi } from "../../types.js";
+import { suggestedRepliesStore, useSuggestedReplies } from "../use-suggested-replies.js";
+
+function setup() {
+  const api = makeMockAveApi().api as unknown as AveApi;
+  const store = suggestedRepliesStore(api);
+  const { result } = renderHook(() => useSuggestedReplies(api));
+  return { store, result };
+}
 
 describe("useSuggestedReplies", () => {
-  beforeEach(() => {
-    __resetSuggestedRepliesStoreForTests();
-    __teardownSuggestedRepliesIpcForTests();
-
-  });
-
-  it("starts with empty snapshot", () => {
-    const { result } = renderHook(() => useSuggestedReplies());
-    expect(result.current).toEqual({ text: null, isDismissed: false });
-  });
-
-  it("push a reply → snapshot carries it", () => {
-    const { result } = renderHook(() => useSuggestedReplies());
-    act(() => { pushSuggestedReply("네"); });
-    expect(result.current.text).toBe("네");
-    expect(result.current.isDismissed).toBe(false);
-  });
-
-  it("push null → resets to empty snapshot", () => {
-    const { result } = renderHook(() => useSuggestedReplies());
-    act(() => { pushSuggestedReply("a"); });
-    expect(result.current.text).toBe("a");
-    act(() => { pushSuggestedReply(null); });
+  it("only displays a reply from the current completed stream", () => {
+    const { store, result } = setup();
+    act(() => store.publish(1, "Too early"));
+    expect(result.current.text).toBeNull();
+    act(() => {
+      store.complete(2);
+      store.publish(1, "Old answer");
+    });
+    expect(result.current.text).toBeNull();
+    act(() => store.publish(2, "Follow-up"));
+    expect(result.current.text).toBe("Follow-up");
+    act(() => result.current.onAccept());
+    act(() => store.publish(2, "Duplicate after acceptance"));
     expect(result.current.text).toBeNull();
   });
 
-  it("dismiss marks isDismissed without clearing", () => {
-    const { result } = renderHook(() => useSuggestedReplies());
-    act(() => { pushSuggestedReply("네"); });
-    act(() => { dismissSuggestedReplies(); });
-    expect(result.current.isDismissed).toBe(true);
-    expect(result.current.text).toBe("네");
+  it("keeps a dismissal for the completed turn and clears it for the next", () => {
+    const { store, result } = setup();
+    act(() => {
+      store.complete(1);
+      store.publish(1, "First");
+    });
+    act(() => result.current.onDismiss());
+    act(() => store.publish(1, "Duplicate"));
+    expect(result.current).toMatchObject({ text: "First", isDismissed: true });
+    act(() => {
+      store.complete(2);
+      store.publish(2, "Second");
+    });
+    expect(result.current).toMatchObject({ text: "Second", isDismissed: false });
   });
 
-  it("dismiss is no-op when nothing is active", () => {
-    const { result } = renderHook(() => useSuggestedReplies());
-    act(() => { dismissSuggestedReplies(); });
-    expect(result.current.isDismissed).toBe(false);
-  });
-
-  it("accept clears snapshot", () => {
-    const { result } = renderHook(() => useSuggestedReplies());
-    act(() => { pushSuggestedReply("네"); });
-    act(() => { acceptSuggestedReply(); });
-    expect(result.current.text).toBeNull();
-    expect(result.current.isDismissed).toBe(false);
-  });
-
-  it("new push after dismiss preserves dismissed flag (turn-scoped memory)", () => {
-    // Intra-turn re-push must honor the user's prior Escape. Only `clearDismissedReplies()` (called by Composer on send) or
-    // `acceptSuggestedReply()` releases the latch.
-    const { result } = renderHook(() => useSuggestedReplies());
-    act(() => { pushSuggestedReply("네"); });
-    act(() => { dismissSuggestedReplies(); });
-    expect(result.current.isDismissed).toBe(true);
-    act(() => { pushSuggestedReply("다음 단계"); });
-    expect(result.current.isDismissed).toBe(true);
-    expect(result.current.text).toBe("다음 단계");
-  });
-
-  it("clearDismissedReplies releases the latch — next push renders fresh", () => {
-    const { result } = renderHook(() => useSuggestedReplies());
-    act(() => { pushSuggestedReply("네"); });
-    act(() => { dismissSuggestedReplies(); });
-    expect(result.current.isDismissed).toBe(true);
-    act(() => { clearDismissedReplies(); });
-    act(() => { pushSuggestedReply("다음 단계"); });
-    expect(result.current.isDismissed).toBe(false);
-    expect(result.current.text).toBe("다음 단계");
-  });
-
-  it("accept also releases the dismiss latch", () => {
-    const { result } = renderHook(() => useSuggestedReplies());
-    act(() => { pushSuggestedReply("네"); });
-    act(() => { dismissSuggestedReplies(); });
-    act(() => { acceptSuggestedReply(); });
-    act(() => { pushSuggestedReply("다음 단계"); });
-    expect(result.current.isDismissed).toBe(false);
-  });
-
-  it("multiple subscribers see the same snapshot", () => {
-    const { result: r1 } = renderHook(() => useSuggestedReplies());
-    const { result: r2 } = renderHook(() => useSuggestedReplies());
-    act(() => { pushSuggestedReply("네"); });
-    expect(r1.current.text).toBe("네");
-    expect(r2.current.text).toBe("네");
-    expect(r1.current).toBe(r2.current); // identical reference
-  });
-
-  it("slash-command with arguments is filtered out (executable payload)", () => {
-    const { result } = renderHook(() => useSuggestedReplies());
-    act(() => { pushSuggestedReply("/admin run prod"); });
+  it.each([" /clear", " /help example", " !ls", " $FOO=bar", " ", null, 42])("clears the reply on %j", reply => {
+    const { store, result } = setup();
+    act(() => {
+      store.complete(1);
+      store.publish(1, "Follow-up");
+    });
+    expect(result.current.text).toBe("Follow-up");
+    act(() => store.publish(1, reply));
     expect(result.current.text).toBeNull();
   });
 
-  it("single-token slash command is filtered out (#980)", () => {
-    const { result } = renderHook(() => useSuggestedReplies());
-    act(() => { pushSuggestedReply("/clear"); });
-    expect(result.current.text).toBeNull();
-    act(() => { pushSuggestedReply("/help"); });
-    expect(result.current.text).toBeNull();
-    act(() => { pushSuggestedReply("상태를 다시 확인해줘"); });
-    expect(result.current.text).toBe("상태를 다시 확인해줘");
+  it.each(["Show more", "$24", "Use $NAME later"])("preserves %j", reply => {
+    const { store, result } = setup();
+    act(() => {
+      store.complete(1);
+      store.publish(1, reply);
+    });
+    expect(result.current.text).toBe(reply);
   });
-
-  it("bang commands and dollar env assignments are filtered out", () => {
-    const { result } = renderHook(() => useSuggestedReplies());
-    for (const payload of ["!ls", "$ENV=value", "!shell -c rm", "$env=foo bar"]) {
-      act(() => { pushSuggestedReply(payload); });
-      expect(result.current.text).toBeNull();
-    }
-    act(() => { pushSuggestedReply("다음"); });
-    expect(result.current.text).toBe("다음");
-  });
-
-  it("natural dollar-prefixed prose is not treated as an env assignment", () => {
-    const { result } = renderHook(() => useSuggestedReplies());
-    act(() => { pushSuggestedReply("$100 예산으로 다시 계산해줘"); });
-    expect(result.current.text).toBe("$100 예산으로 다시 계산해줘");
-  });
-
-  it("a command-prefixed push clears a prior active suggestion", () => {
-    const { result } = renderHook(() => useSuggestedReplies());
-    act(() => { pushSuggestedReply("확인"); });
-    act(() => { pushSuggestedReply("!ls -la /"); });
-    expect(result.current).toEqual({ text: null, isDismissed: false });
-  });
-
-  it("command-with-args + leading whitespace still filtered (trim before match)", () => {
-    const { result } = renderHook(() => useSuggestedReplies());
-    act(() => { pushSuggestedReply("  /admin run prod"); });
-    expect(result.current.text).toBeNull();
-  });
-
-  it("whitespace-only reply collapses to empty", () => {
-    const { result } = renderHook(() => useSuggestedReplies());
-    act(() => { pushSuggestedReply("   "); });
-    expect(result.current.text).toBeNull();
-  });
-
-  it("resetSuggestedReplies clears an active snapshot and notifies subscribers", () => {
-    const { result } = renderHook(() => useSuggestedReplies());
-    act(() => { pushSuggestedReply("첫"); });
-    expect(result.current.text).toBe("첫");
-
-    act(() => { resetSuggestedReplies(); });
-
-    expect(result.current).toEqual({ text: null, isDismissed: false });
-  });
-
-  it("resetSuggestedReplies releases the dismiss latch so the next conversation renders fresh", () => {
-    const { result } = renderHook(() => useSuggestedReplies());
-    act(() => { pushSuggestedReply("첫"); });
-    act(() => { dismissSuggestedReplies(); });
-
-    act(() => { resetSuggestedReplies(); });
-    act(() => { pushSuggestedReply("새 대화의 제안"); });
-
-    expect(result.current.text).toBe("새 대화의 제안");
-    expect(result.current.isDismissed).toBe(false);
-  });
-
 });
