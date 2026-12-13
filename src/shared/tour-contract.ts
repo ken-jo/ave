@@ -8,11 +8,26 @@ const TOUR_SCENARIO_IDS = [
   "marketplace-v1",
   "work-board-v1",
   "memory-v1",
+  // What's new, one ID per app release that has a card: the seen state of one release never carries over to the next.
+  "release-0.16.0",
 ] as const;
 export type TourScenarioId = (typeof TOUR_SCENARIO_IDS)[number];
 
+/** A release card's scenario: `release-<app version>`. */
+export type ReleaseScenarioId = Extract<TourScenarioId, `release-${string}`>;
+
+export function isReleaseScenarioId(value: unknown): value is ReleaseScenarioId {
+  return isTourScenarioId(value) && value.startsWith("release-");
+}
+
+/** The release card's scenario for an app version, or null when that version has no card. */
+export function releaseScenarioId(version: string): ReleaseScenarioId | null {
+  const id = `release-${version}`;
+  return isReleaseScenarioId(id) ? id : null;
+}
+
 /**
- * Scenarios that may open on their own: the surface lessons. Welcome is decided by the host at boot
+ * Scenarios that may open on their own: the surface lessons and the release cards. Welcome is decided by the host at boot
  * and never spends the per-launch budget.
  */
 export function isAutomaticScenarioId(value: unknown): value is TourScenarioId {

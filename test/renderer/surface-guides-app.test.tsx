@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import type { Mock } from "vitest";
 import { renderApp } from "./render-app.js";
-import { MOCK_DEFAULT_SETTINGS } from "./mock-ave-api.js";
+import { DEFAULT_APP_INFO, MOCK_DEFAULT_SETTINGS } from "./mock-ave-api.js";
 import { openSurfaceGuide, tourOf } from "./helpers.js";
 import { DEFAULT_TOUR_STATE, type TourState } from "../../src/shared/tour-contract.js";
 
@@ -107,5 +107,55 @@ describe("surface guides in the App", () => {
     fireEvent.click(await screen.findByTestId("getting-started:guide-marketplace-v1"));
     expect(tourOf(api).start).toHaveBeenCalledWith("marketplace-v1");
     await waitFor(() => expect(guide()?.getAttribute("data-guide-target")).toBe("marketplace-search"));
+  });
+
+  it("shows a returning user what's new before any guide, and the guide waits for a later launch", async () => {
+    const store = returning();
+    const { api } = await renderApp({
+      hasApiKey: true, terminal: true, tourStore: store, appInfo: { ...DEFAULT_APP_INFO, version: "0.16.0" },
+      settings: { ...MOCK_DEFAULT_SETTINGS, system: { closeBehavior: "hide-to-tray", mainLayout: splitLayout("group-2") } },
+    });
+    const card = await screen.findByTestId("release-card");
+    expect(card.textContent).toContain("Ave 0.16.0의 새 기능");
+    expect(tourOf(api).claimAutoTip.mock.calls[0]).toEqual(["release-0.16.0"]);
+    await waitFor(() => expect(store.state.scenarios["release-0.16.0"]?.seenAt).toBeDefined());
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    // The terminal guide asked after the card and was refused: one automatic tip per launch.
+    expect(guide()).toBeNull();
+    expect(store.state.scenarios["terminal-tab-v1"]).toBeUndefined();
+  });
+
+  it("keeps guides waiting until the release card has had its turn", async () => {
+    let answerVersion: (info: unknown) => void = () => undefined;
+    const version = new Promise((resolve) => { answerVersion = resolve; });
+    const { api } = await renderApp({
+      hasApiKey: true, terminal: true, tourStore: returning(), appInfo: version,
+      settings: { ...MOCK_DEFAULT_SETTINGS, system: { closeBehavior: "hide-to-tray", mainLayout: splitLayout("group-2") } },
+    });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    expect(tourOf(api).claimAutoTip).not.toHaveBeenCalled();
+    await act(async () => { answerVersion({ ...DEFAULT_APP_INFO, version: "0.16.0" }); });
+    expect(await screen.findByTestId("release-card")).toBeTruthy();
+    expect(tourOf(api).claimAutoTip.mock.calls[0]).toEqual(["release-0.16.0"]);
+  });
+
+  it("takes this release as seen on a first run and shows nothing", async () => {
+    const store = { state: DEFAULT_TOUR_STATE, firstRun: true };
+    await renderApp({ hasApiKey: false, tourStore: store, appInfo: { ...DEFAULT_APP_INFO, version: "0.16.0" } });
+    await waitFor(() => expect(store.state.scenarios["release-0.16.0"]?.seenAt).toBeDefined());
+    expect(screen.queryByTestId("release-card")).toBeNull();
+  });
+
+  it("opens what's new again from Getting Started", async () => {
+    const store = returning();
+    store.state = { ...store.state, scenarios: { ...store.state.scenarios, "release-0.16.0": { dismissedAt: "2026-12-13T00:00:00.000Z" } } };
+    const { api } = await renderApp({ hasApiKey: true, tourStore: store, appInfo: { ...DEFAULT_APP_INFO, version: "0.16.0" } });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    expect(screen.queryByTestId("release-card")).toBeNull();
+    await act(async () => { fireEvent.keyDown(window, { key: "/", code: "Slash", shiftKey: true, ...(/Mac/i.test(navigator.platform) ? { metaKey: true } : { ctrlKey: true }) }); });
+    fireEvent.click(await screen.findByTestId("getting-started:whats-new"));
+    expect(tourOf(api).start).toHaveBeenCalledWith("release-0.16.0");
+    expect(await screen.findByTestId("release-card")).toBeTruthy();
+    expect(tourOf(api).claimAutoTip).not.toHaveBeenCalledWith("release-0.16.0");
   });
 });

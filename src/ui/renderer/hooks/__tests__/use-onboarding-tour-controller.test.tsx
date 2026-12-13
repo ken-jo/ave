@@ -307,4 +307,59 @@ describe("useOnboardingTourController", () => {
     expect(returning.setTipsEnabled).toHaveBeenCalledWith(false);
     expect(result.current.tourState?.tipsEnabled).toBe(false);
   });
+
+  it("tells the release card how this launch relates to it, once the host decision is read", async () => {
+    const cases: Array<[OnboardingDecision, string]> = [
+      [returningDecision, "returning"],
+      [freshDecision, "first-run"],
+      [{ welcomeOutcome: "dismissed", returning: false, autoWelcome: false, releaseProposals: true }, "other"],
+    ];
+    for (const [decision, launch] of cases) {
+      const api = createApi(decision);
+      const { result } = renderHook(() => useOnboardingTourController(api.api));
+      expect(result.current.releaseLaunch).toBeNull();
+      await waitFor(() => expect(result.current.releaseLaunch).toBe(launch));
+      cleanup();
+    }
+  });
+
+  it("turns this window's release card replay into a request, and claims and records release cards like guides", async () => {
+    const returning = createApi(returningDecision);
+    const { result } = renderHook(() => useOnboardingTourController(returning.api));
+    await waitFor(() => expect(result.current.tourState).not.toBeNull());
+    const button = document.createElement("button");
+    document.body.append(button);
+    button.focus();
+    try {
+      act(() => result.current.replayRelease("release-0.16.0"));
+      expect(returning.start).toHaveBeenCalledWith("release-0.16.0");
+      act(() => returning.emitStart("release-0.16.0"));
+      expect(result.current.releaseRequest).toEqual({ seq: 1, scenarioId: "release-0.16.0", invoker: button });
+      // Neither a guide nor Welcome.
+      expect(result.current.guideRequest).toBeNull();
+      expect(result.current.welcomeRequest).toBeNull();
+    } finally {
+      button.remove();
+    }
+    expect(await result.current.claimAutoTip("release-0.16.0")).toBe("granted");
+    expect(returning.claimAutoTip).toHaveBeenCalledWith("release-0.16.0");
+    act(() => result.current.recordGuide("release-0.16.0", "seen"));
+    expect(returning.markSeen).toHaveBeenCalledWith("release-0.16.0");
+  });
+
+  it("names this version's release card once the app version is read, and none when it cannot be", async () => {
+    const withVersion = createApi(returningDecision);
+    const api = Object.assign(withVersion.api as object, { getAppInfo: vi.fn(async () => ({ version: "0.16.0" })) }) as never;
+    const first = renderHook(() => useOnboardingTourController(api));
+    expect(first.result.current.appVersion).toBeUndefined();
+    await waitFor(() => expect(first.result.current.appVersion).toBe("0.16.0"));
+    expect(first.result.current.whatsNew).toBe("release-0.16.0");
+    cleanup();
+
+    const failing = createApi(returningDecision);
+    const broken = Object.assign(failing.api as object, { getAppInfo: vi.fn(async () => { throw new Error("gone"); }) }) as never;
+    const second = renderHook(() => useOnboardingTourController(broken));
+    await waitFor(() => expect(second.result.current.appVersion).toBeNull());
+    expect(second.result.current.whatsNew).toBeNull();
+  });
 });

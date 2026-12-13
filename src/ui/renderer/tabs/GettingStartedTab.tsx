@@ -6,6 +6,7 @@ import { Switch } from "../../../components/ui/switch.js";
 import { SettingsPageHeader, SettingsSection } from "../components/PageShell.js";
 import { GUIDE_MILESTONES, guideProgress, isMilestoneComplete } from "../onboarding/getting-started.js";
 import { SURFACE_GUIDES, SURFACE_GUIDE_IDS } from "../onboarding/surface-guides.js";
+import { RELEASE_NOTES } from "../onboarding/release-notes.js";
 import { useGettingStarted } from "../onboarding/getting-started-context.js";
 import { useSettingsControl } from "../context/SettingsEditorContext.js";
 
@@ -124,6 +125,19 @@ export function GettingStartedTab() {
             );
           })}
         </ul>
+        {guide.whatsNew ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => { if (guide.whatsNew) guide.replayRelease(guide.whatsNew); }}
+              data-testid="getting-started:whats-new"
+            >
+              {t("gettingStarted.whatsNew", { version: RELEASE_NOTES[guide.whatsNew].version })}
+            </Button>
+          </div>
+        ) : null}
         <div className="flex items-start justify-between gap-4 text-body-sm" {...tipsControl}>
           <div className="min-w-0 space-y-1">
             <span id="getting-started-tips-enabled" className="block">{t("gettingStarted.tipsEnabled")}</span>

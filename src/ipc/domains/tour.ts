@@ -8,6 +8,7 @@ import { validateAppWindowMainFrameSender } from "../app-window-sender.js";
 import { CHANNELS } from "../../contract/app-contract.js";
 import {
   isAutomaticScenarioId,
+  isReleaseScenarioId,
   isGuideMilestoneId,
   isTourScenarioId,
   type AutoTipClaimResult,
@@ -325,7 +326,8 @@ export function registerTourHandlers(deps: IpcDeps): void {
   );
 
   // The one per-launch opportunity for automatic education, shared by every window: the first automatic lesson or release
-  // card that claims it keeps it, so a surface that moves can claim again and nothing else opens on its own this launch.
+  // card that claims it keeps it, so a lesson whose surface moves can claim again and nothing else opens on its own this
+  // launch. A release card has no surface to move; it is granted once, to one window.
   let autoTipHolder: TourScenarioId | null = null;
   ipcMain.handle(
     CHANNELS.tour.claimAutoTip,
@@ -354,7 +356,7 @@ export function registerTourHandlers(deps: IpcDeps): void {
       if (scenario?.seenAt || scenario?.completedAt || scenario?.dismissedAt) {
         return { ok: true, granted: false, reason: "already-seen" };
       }
-      if (autoTipHolder !== null && autoTipHolder !== scenarioId) {
+      if (autoTipHolder !== null && (autoTipHolder !== scenarioId || isReleaseScenarioId(scenarioId))) {
         return { ok: true, granted: false, reason: "budget-spent" };
       }
       autoTipHolder = scenarioId;

@@ -12,6 +12,7 @@ import {
   type SurfaceGuideHostProps,
 } from "../SurfaceGuide.js";
 import { WEB_SURFACE_LAYER_Z } from "../WebSurfaceLayer.js";
+import { flushOnboardingWork as flush } from "../../../../../test/renderer/helpers.js";
 
 /** jsdom draws nothing; an element is on screen unless it or an ancestor says `data-box="none"`. */
 function stubLayout() {
@@ -85,11 +86,6 @@ function setup(overrides: Partial<SurfaceGuideHostProps> = {}, children: ReactNo
 
 const guide = () => screen.queryByTestId("surface-guide");
 
-async function flush() {
-  await act(async () => {
-    for (let i = 0; i < 4; i += 1) await Promise.resolve();
-  });
-}
 
 let visibility: DocumentVisibilityState;
 

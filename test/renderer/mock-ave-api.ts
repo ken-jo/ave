@@ -134,7 +134,8 @@ type ApiOverrides = {
    * A host onboarding store that outlives one render, so a test can reload the window over it. Every tour write lands in it,
    * every read answers from it, and `start` sends the start event to this window as the host does for its caller.
    */
-  tourStore?: { state: TourState };
+  /** `firstRun` makes the host decide this is a first launch: Welcome starts on its own and proposals wait for it. */
+  tourStore?: { state: TourState; firstRun?: boolean };
   turnReview?: TurnReviewResult | ((sessionId: string) => TurnReviewResult);
   subscriptionRuntimeStatus?: unknown;
 
@@ -183,7 +184,7 @@ export const MOCK_DEFAULT_SETTINGS = {
   webView: DEFAULT_SETTINGS.webView,
 };
 
-function storedTour(store: { state: TourState }, startHandlers: Set<(payload: { scenarioId: string }) => void>) {
+function storedTour(store: { state: TourState; firstRun?: boolean }, startHandlers: Set<(payload: { scenarioId: string }) => void>) {
   const write = (change: (state: TourState) => TourState) => async () => {
     store.state = change(store.state);
     return { ok: true, state: store.state };
@@ -196,6 +197,7 @@ function storedTour(store: { state: TourState }, startHandlers: Set<(payload: { 
   // The host's decision as the store implies it. A stored outcome makes the profile returning; the suites that use a store
   // start Welcome themselves, so the store never asks for an automatic one.
   const decisionOf = (state: TourState) => {
+    if (store.firstRun) return { welcomeOutcome: null, returning: false, autoWelcome: true, releaseProposals: false };
     const welcome = state.scenarios["welcome-v1"];
     const welcomeOutcome = welcome?.completedAt ? "completed" : welcome?.dismissedAt ? "dismissed" : null;
     return { welcomeOutcome, returning: welcomeOutcome !== null, autoWelcome: false, releaseProposals: welcomeOutcome !== null };

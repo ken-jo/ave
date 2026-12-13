@@ -26,6 +26,8 @@ const FIXED_POSITIONING_ALLOWED: Record<string, string> = {
     "developer overlay behind AVE_DEV that measures the window; it never participates in layout",
   "components/WebSurfaceLayer.tsx":
     "the window-level web-surface layer: each browser tab's <webview> is mounted once for the window (re-parenting it would reload the page), so its frame is placed in viewport coordinates over the slot in whichever pane or side panel shows it, clipped to that slot",
+  "components/ReleaseCornerCard.tsx":
+    "the what's new card belongs to the window, not to any pane: it sits in the window's corner over whatever layout is open",
   "components/browser-capture-controls.tsx":
     "the host-owned area selector is portaled to the window and clipped to the selected guest's measured viewport bounds",
 };

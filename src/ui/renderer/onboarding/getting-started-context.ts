@@ -1,5 +1,5 @@
 import { createContext, useContext } from "react";
-import type { TourState } from "../../../shared/tour-contract.js";
+import type { ReleaseScenarioId, TourState } from "../../../shared/tour-contract.js";
 import type { GuideDestination } from "./getting-started.js";
 import type { SurfaceGuideId } from "./surface-guides.js";
 
@@ -13,6 +13,10 @@ export interface GettingStartedModel {
   /** Opens one surface guide in this window, on its surface. */
   replayGuide: (lesson: SurfaceGuideId) => void;
   setTipsEnabled: (enabled: boolean) => Promise<boolean>;
+  /** This version's release card, null when it has none. */
+  whatsNew: ReleaseScenarioId | null;
+  /** Opens a release card in this window. */
+  replayRelease: (scenarioId: ReleaseScenarioId) => void;
 }
 
 export const GettingStartedContext = createContext<GettingStartedModel | null>(null);

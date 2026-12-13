@@ -2,7 +2,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { getApi } from "../api-client.js";
 import { useTranslation } from "../../../i18n/react.js";
 import { FIRST_BOOT_SCENARIO_ID } from "../../../shared/first-boot-tour.js";
-import type { GuideMilestoneId, TourState, TourStateResult } from "../../../shared/tour-contract.js";
+import {
+  isReleaseScenarioId,
+  releaseScenarioId,
+  type GuideMilestoneId,
+  type ReleaseScenarioId,
+  type TourState,
+  type TourStateResult,
+} from "../../../shared/tour-contract.js";
+import type { ReleaseLaunch, ReleaseReplayRequest } from "../onboarding/release-notes.js";
 import { getOnboardingBlockerCount, registerPendingSurface, subscribeOnboardingUnblocked } from "../../../components/ui/modal-presence.js";
 import {
   isSurfaceGuideId,
@@ -61,10 +69,19 @@ export interface UseOnboardingTourControllerResult {
   /** The latest guide this window asked for, null before the first. */
   guideRequest: GuideReplayRequest | null;
   replayGuide: (lesson: SurfaceGuideId) => void;
-  /** Asks the host for this launch's one automatic opportunity. */
-  claimAutoTip: (lesson: SurfaceGuideId) => Promise<AutoTipClaimOutcome>;
-  recordGuide: (lesson: SurfaceGuideId, outcome: GuideRecord) => void;
+  /** Asks the host for this launch's one automatic opportunity, for a surface guide or the release card. */
+  claimAutoTip: (scenarioId: SurfaceGuideId | ReleaseScenarioId) => Promise<AutoTipClaimOutcome>;
+  recordGuide: (scenarioId: SurfaceGuideId | ReleaseScenarioId, outcome: GuideRecord) => void;
   setTipsEnabled: (enabled: boolean) => Promise<boolean>;
+  /** How this launch relates to the release card, null until the host decision has been read. */
+  releaseLaunch: ReleaseLaunch | null;
+  /** The latest release card this window asked for, null before the first. */
+  releaseRequest: ReleaseReplayRequest | null;
+  replayRelease: (scenarioId: ReleaseScenarioId) => void;
+  /** The running app's version; undefined while it is read, null when it could not be. */
+  appVersion: string | null | undefined;
+  /** This version's release card, null when it has none or the version is unknown. */
+  whatsNew: ReleaseScenarioId | null;
 }
 
 /**
@@ -82,6 +99,10 @@ export function useOnboardingTourController(
   const [tourState, setTourState] = useState<TourState | null>(null);
   const [welcomeRequest, setWelcomeRequest] = useState<WelcomeRequest | null>(null);
   const [guideRequest, setGuideRequest] = useState<GuideReplayRequest | null>(null);
+  const [releaseLaunch, setReleaseLaunch] = useState<ReleaseLaunch | null>(null);
+  const [releaseRequest, setReleaseRequest] = useState<ReleaseReplayRequest | null>(null);
+  const [appVersion, setAppVersion] = useState<string | null | undefined>(undefined);
+  // The control that asked for the guide or release card now on its way to the host.
   const pendingGuideInvokerRef = useRef<HTMLElement | null>(null);
   // Set while this window's own replay is on its way to the host; undefined means the next start is the automatic one.
   const pendingReplayRef = useRef<HTMLElement | null | undefined>(undefined);
@@ -125,6 +146,7 @@ export function useOnboardingTourController(
         }
         bootKnownRef.current = true;
         flushHeldMilestonesRef.current();
+        setReleaseLaunch(result.decision.returning ? "returning" : result.decision.autoWelcome ? "first-run" : "other");
         if (result.decision.releaseProposals) setCanRequestProposals(true);
         if (result.decision.autoWelcome) await api.tour.start(FIRST_BOOT_SCENARIO_ID);
       } catch {
@@ -133,6 +155,22 @@ export function useOnboardingTourController(
     })();
     return () => {
       cancelled = true;
+    };
+  }, [api]);
+
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      try {
+        const info = await api.getAppInfo();
+        if (alive) setAppVersion(info.version);
+      } catch {
+        // Without a version there is no release card to show; nothing else waits on it.
+        if (alive) setAppVersion(null);
+      }
+    })();
+    return () => {
+      alive = false;
     };
   }, [api]);
 
@@ -152,6 +190,12 @@ export function useOnboardingTourController(
       const invoker = pendingGuideInvokerRef.current;
       pendingGuideInvokerRef.current = null;
       setGuideRequest((previous) => ({ seq: (previous?.seq ?? 0) + 1, lesson: scenarioId, invoker }));
+      return;
+    }
+    if (isReleaseScenarioId(scenarioId)) {
+      const invoker = pendingGuideInvokerRef.current;
+      pendingGuideInvokerRef.current = null;
+      setReleaseRequest((previous) => ({ seq: (previous?.seq ?? 0) + 1, scenarioId, invoker }));
       return;
     }
     if (scenarioId !== FIRST_BOOT_SCENARIO_ID) return;
@@ -228,17 +272,19 @@ export function useOnboardingTourController(
     }
   }, [api, applyResult]);
 
-  const replayGuide = useCallback((lesson: SurfaceGuideId) => {
+  const replayScenario = useCallback((scenarioId: SurfaceGuideId | ReleaseScenarioId) => {
     const active = document.activeElement;
     pendingGuideInvokerRef.current = active instanceof HTMLElement && active !== document.body ? active : null;
-    void api.tour.start(lesson).then((started) => {
-      if (!started.ok) console.warn(`[ave] could not open the ${lesson} guide`);
-    }, (error: unknown) => console.warn(`[ave] could not open the ${lesson} guide:`, error));
+    void api.tour.start(scenarioId).then((started) => {
+      if (!started.ok) console.warn(`[ave] could not open ${scenarioId}`);
+    }, (error: unknown) => console.warn(`[ave] could not open ${scenarioId}:`, error));
   }, [api]);
+  const replayGuide = useCallback((lesson: SurfaceGuideId) => replayScenario(lesson), [replayScenario]);
+  const replayRelease = useCallback((scenarioId: ReleaseScenarioId) => replayScenario(scenarioId), [replayScenario]);
 
-  const claimAutoTip = useCallback(async (lesson: SurfaceGuideId): Promise<AutoTipClaimOutcome> => {
+  const claimAutoTip = useCallback(async (scenarioId: SurfaceGuideId | ReleaseScenarioId): Promise<AutoTipClaimOutcome> => {
     try {
-      const result = await api.tour.claimAutoTip(lesson);
+      const result = await api.tour.claimAutoTip(scenarioId);
       if (!result.ok) return "failed";
       return result.granted ? "granted" : result.reason;
     } catch {
@@ -246,11 +292,11 @@ export function useOnboardingTourController(
     }
   }, [api]);
 
-  const recordGuide = useCallback((lesson: SurfaceGuideId, outcome: GuideRecord) => {
+  const recordGuide = useCallback((scenarioId: SurfaceGuideId | ReleaseScenarioId, outcome: GuideRecord) => {
     const write = outcome === "seen" ? api.tour.markSeen : outcome === "complete" ? api.tour.markComplete : api.tour.dismiss;
-    void write(lesson).then(applyResult, () => false).then((saved) => {
-      // An unsaved "seen" can show the guide once more on a later launch; nothing else depends on it.
-      if (!saved) console.warn(`[ave] could not record the ${lesson} guide as ${outcome}`);
+    void write(scenarioId).then(applyResult, () => false).then((saved) => {
+      // An unsaved "seen" can show it once more on a later launch; nothing else depends on it.
+      if (!saved) console.warn(`[ave] could not record ${scenarioId} as ${outcome}`);
     });
   }, [api, applyResult]);
 
@@ -296,5 +342,10 @@ export function useOnboardingTourController(
     claimAutoTip,
     recordGuide,
     setTipsEnabled,
+    releaseLaunch,
+    releaseRequest,
+    replayRelease,
+    appVersion,
+    whatsNew: appVersion ? releaseScenarioId(appVersion) : null,
   };
 }

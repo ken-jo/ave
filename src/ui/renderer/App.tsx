@@ -79,6 +79,7 @@ import { RecentlyDeniedDialog } from "./dialogs/RecentlyDeniedDialog.js";
 import { PluginBackgroundEffectsPrompt } from "./dialogs/PluginBackgroundEffectsPrompt.js";
 import { WelcomeDialog } from "./components/WelcomeDialog.js";
 import { SurfaceGuideHost } from "./components/SurfaceGuide.js";
+import { ReleaseCornerCard } from "./components/ReleaseCornerCard.js";
 import { GettingStartedRailButton } from "./components/sidebar/GettingStartedRailButton.js";
 import { DevConsoleToggle } from "./components/DevConsoleToggle.js";
 import { ApprovalLaneCard, ApprovalRequestStatus, unattributedRequestLabel } from "./components/permissions/ApprovalDock.js";
@@ -238,6 +239,9 @@ export function App() {
   });
 
   const onboarding = useOnboardingTourController(api);
+  // The release card goes first: surface guides open on their own only once its turn this launch is over.
+  const [releaseTurnOver, setReleaseTurnOver] = useState(false);
+  const endReleaseTurn = useCallback(() => setReleaseTurnOver(true), []);
   const { checkApiKey, effectiveHasApiKey } = onboarding;
   const [recentlyDeniedOpen, setRecentlyDeniedOpen] = useState(false);
   // Persist the current settings tab and return view so restart resumes the same page.
@@ -1878,8 +1882,10 @@ export function App() {
     replayWelcome: onboarding.replayWelcome,
     replayGuide: onboarding.replayGuide,
     setTipsEnabled: onboarding.setTipsEnabled,
+    whatsNew: onboarding.whatsNew,
+    replayRelease: onboarding.replayRelease,
   }), [onboarding.tourState, onboarding.setGuideHidden, onboarding.replayWelcome, onboarding.replayGuide, onboarding.setTipsEnabled,
-    openGuideDestination]);
+    onboarding.whatsNew, onboarding.replayRelease, openGuideDestination]);
 
   // The search belongs to that one opening: the panel opened later from the sidebar starts empty.
   useEffect(() => {
@@ -3387,9 +3393,19 @@ export function App() {
               onFocusComposer={focusComposer}
               onOpenGettingStarted={openGettingStarted}
             />
-            <SurfaceGuideHost
+            <ReleaseCornerCard
+              version={onboarding.appVersion}
+              launch={onboarding.releaseLaunch}
               tourState={onboarding.tourState}
               autoReady={onboarding.educationReady}
+              replay={onboarding.releaseRequest}
+              claim={onboarding.claimAutoTip}
+              record={onboarding.recordGuide}
+              onAutoResolved={endReleaseTurn}
+            />
+            <SurfaceGuideHost
+              tourState={onboarding.tourState}
+              autoReady={onboarding.educationReady && releaseTurnOver}
               replay={onboarding.guideRequest}
               claim={onboarding.claimAutoTip}
               record={onboarding.recordGuide}

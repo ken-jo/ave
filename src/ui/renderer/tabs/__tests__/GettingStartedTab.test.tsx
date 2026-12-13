@@ -21,6 +21,8 @@ function model(state: TourState | null, overrides: Partial<GettingStartedModel> 
     replayWelcome: vi.fn(),
     replayGuide: vi.fn(),
     setTipsEnabled: vi.fn(async () => true),
+    whatsNew: null,
+    replayRelease: vi.fn(),
     ...overrides,
   };
 }
@@ -147,6 +149,18 @@ describe("host onboarding stays host-only", () => {
       expect(guide.replayGuide).toHaveBeenLastCalledWith(lesson);
       expect(button.getAttribute("aria-label")).toBeTruthy();
     }
+  });
+
+  it("opens this version's release card again, and offers none for a version without one", () => {
+    const guide = model(DEFAULT_TOUR_STATE, { whatsNew: "release-0.16.0" });
+    renderTab(guide);
+    const button = screen.getByTestId("getting-started:whats-new");
+    expect(button.textContent).toBe("0.16.0 새 기능 보기");
+    fireEvent.click(button);
+    expect(guide.replayRelease).toHaveBeenCalledExactlyOnceWith("release-0.16.0");
+    cleanup();
+    renderTab(model(DEFAULT_TOUR_STATE));
+    expect(screen.queryByTestId("getting-started:whats-new")).toBeNull();
   });
 
   it("turns automatic guides and tips off and on through the host state, and reports a failed save", async () => {

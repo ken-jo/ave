@@ -403,6 +403,29 @@ describe("tour IPC handlers", () => {
     expect(await invoke(channels.claimAutoTip, { scenarioId: "browser-tab-v1" })).toEqual({ ok: true, granted: true });
   });
 
+  it("shares the budget with this release's card and keeps each release's seen state to itself", async () => {
+    expect(await invoke(channels.claimAutoTip, { scenarioId: "release-0.16.0" })).toEqual({ ok: true, granted: true });
+    expect(await invoke(channels.claimAutoTip, { scenarioId: "terminal-tab-v1" })).toEqual({ ok: true, granted: false, reason: "budget-spent" });
+    expect(await invoke(channels.markSeen, { scenarioId: "release-0.16.0" })).toMatchObject({
+      ok: true, state: { scenarios: { "release-0.16.0": { seenAt: expect.any(String) } } },
+    });
+    expect(await invoke(channels.claimAutoTip, { scenarioId: "release-0.16.0" })).toEqual({ ok: true, granted: false, reason: "already-seen" });
+    // A release without a card is no scenario at all.
+    for (const scenarioId of ["release-0.15.0", "release-0.17.0", "release-"]) {
+      expect(await invoke(channels.claimAutoTip, { scenarioId })).toMatchObject({ ok: false, error: "invalid-scenario-id" });
+      expect(await invoke(channels.markSeen, { scenarioId })).toMatchObject({ ok: false, error: "invalid-scenario-id" });
+    }
+  });
+
+  it("grants the release card to one window only, even when every window asks before any has drawn it", async () => {
+    const results = await Promise.all([
+      invokeFrom(win, channels.claimAutoTip, { scenarioId: "release-0.16.0" }),
+      invokeFrom(secondWin, channels.claimAutoTip, { scenarioId: "release-0.16.0" }),
+    ]);
+    expect(results).toContainEqual({ ok: true, granted: true });
+    expect(results).toContainEqual({ ok: true, granted: false, reason: "budget-spent" });
+  });
+
   it("never lets Welcome or a plugin proposal key spend the automatic budget", async () => {
     for (const scenarioId of ["welcome-v1", "proposal:acme.plugin:setup", "acme.plugin:setup"]) {
       expect(await invoke(channels.claimAutoTip, { scenarioId })).toMatchObject({ ok: false, error: "invalid-scenario-id" });
