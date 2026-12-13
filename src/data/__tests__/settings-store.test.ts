@@ -1870,6 +1870,14 @@ describe("SettingsService role presets", () => {
     const reloaded = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath });
     expect(reloaded.get("features")?.osToolSandbox).toBe(enabled);
   });
+
+  it("defaults to including the enclosing repository and preserves an explicit opt-out", async () => {
+    const service = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath });
+    expect(service.get("features")?.includeEnclosingRepository).toBe(true);
+    await service.patch({ features: { includeEnclosingRepository: false } });
+    const reloaded = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath });
+    expect(reloaded.get("features")?.includeEnclosingRepository).toBe(false);
+  });
 });
 
 describe("SettingsService LLM per-vendor patching", () => {

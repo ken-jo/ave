@@ -1263,6 +1263,9 @@ export function normalizeFeatureFlags(input: unknown): FeatureFlags {
   if (typeof obj.osToolSandbox === "boolean") {
     result.osToolSandbox = obj.osToolSandbox;
   }
+  if (typeof obj.includeEnclosingRepository === "boolean") {
+    result.includeEnclosingRepository = obj.includeEnclosingRepository;
+  }
   if (typeof obj.pluginWorkerConfinement === "boolean") {
     result.pluginWorkerConfinement = obj.pluginWorkerConfinement;
   }

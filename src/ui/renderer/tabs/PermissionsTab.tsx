@@ -509,6 +509,8 @@ export function PermissionsTab({
   const [sandboxBusy, setSandboxBusy] = useState(false);
   const [localPortsEnabled, setLocalPortsEnabled] = useState(false);
   const [localPortsBusy, setLocalPortsBusy] = useState(false);
+  const [includeRepository, setIncludeRepository] = useState(true);
+  const [enclosingRepositoryBusy, setEnclosingRepositoryBusy] = useState(false);
   const [extensionTrustStatus, setExtensionTrustStatus] = useState<"idle" | "saving" | "revoked" | "error">("idle");
   // Plugin-worker confinement: its own setting, so the shell toggle above never confines workers
   // and this one never confines shells. `AVE_PLUGIN_WORKER_CONFINEMENT=1` is OR-ed with it at boot.
@@ -590,6 +592,7 @@ export function PermissionsTab({
       settle("settings", () => getApi().getSettings(), (settingsRes) => {
         setOwnerAwayAutoSkipMinutes(settingsRes.permissions?.ownerAwayAutoSkipMinutes ?? 0);
         setSandboxEnabled(settingsRes.features?.osToolSandbox ?? false);
+        setIncludeRepository(settingsRes.features?.includeEnclosingRepository !== false);
         setLocalPortsEnabled(settingsRes.features?.isolatedCommandLocalPorts === true);
         setWorkerConfinementEnabled(settingsRes.features?.pluginWorkerConfinement ?? false);
         // Normalized on load in main, so an out-of-enum value is a contract break: that section says so, without defaulting the
@@ -931,6 +934,22 @@ export function PermissionsTab({
       setLocalPortsBusy(false);
     }
   };
+  const handleEnclosingRepositoryToggle = async (enabled: boolean) => {
+    if (enclosingRepositoryBusy) return;
+    setEnclosingRepositoryBusy(true);
+    try {
+      const result = await window.ave.permission.updateSecuritySettings({ features: { includeEnclosingRepository: enabled } });
+      if (isIpcErrorResult(result)) {
+        showBanner("error", t("permissionsTab.enclosingRepositoryToggleFailed"));
+      } else {
+        setIncludeRepository(result.features?.includeEnclosingRepository !== false);
+      }
+    } catch {
+      showBanner("error", t("permissionsTab.enclosingRepositoryToggleFailed"));
+    } finally {
+      setEnclosingRepositoryBusy(false);
+    }
+  };
   const handleSandboxToggle = () => toggleConfinementScope("shell");
   const handleWorkerConfinementToggle = () => toggleConfinementScope("pluginWorkers");
 
@@ -1154,6 +1173,24 @@ export function PermissionsTab({
             testId="os-sandbox-forced"
             className="mt-2"
           />
+          {(terminalPlatform() === "win32" || terminalPlatform() === "darwin") && (
+            <div className="mt-3 flex items-start gap-3" data-setting-row="features.includeEnclosingRepository">
+              <input
+                type="checkbox"
+                id="include-enclosing-repository"
+                checked={includeRepository}
+                disabled={enclosingRepositoryBusy}
+                data-setting-id="features.includeEnclosingRepository"
+                aria-describedby="include-enclosing-repository-hint"
+                className="mt-0.5 size-5"
+                onChange={(event) => void handleEnclosingRepositoryToggle(event.currentTarget.checked)}
+              />
+              <div className="min-w-0 space-y-0.5">
+                <label htmlFor="include-enclosing-repository" className="text-body-sm">{t("permissionsTab.enclosingRepositoryLabel")}</label>
+                <p id="include-enclosing-repository-hint" className="text-dense text-muted-foreground">{t("permissionsTab.enclosingRepositoryHint")}</p>
+              </div>
+            </div>
+          )}
           {sandboxCapability?.platform === "darwin" && (
             <div className="mt-3 flex items-start gap-3" data-setting-row="features.isolatedCommandLocalPorts">
               <Switch

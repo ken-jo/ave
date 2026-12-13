@@ -514,6 +514,7 @@ export interface FeatureFlags {
   /** Controls host shells and workspace terminals only; worker confinement and approval policy remain independent.
    * Defaults on for macOS/Linux and off for Windows; unavailable settings activation warns, explicit macOS/Linux activation aborts, and Windows reports filesystem/network confinement only. */
   osToolSandbox?: boolean;
+  includeEnclosingRepository?: boolean;
   sessionIndexingWithoutContainment?: boolean;
   /**
    * Plugin-worker confinement — when `true`, the processes extensions run
