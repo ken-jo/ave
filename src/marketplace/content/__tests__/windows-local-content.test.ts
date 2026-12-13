@@ -17,13 +17,12 @@ import { policySource } from "../../__tests__/fixtures/policy.js";
 import { captureLocalCandidate, openLocalFolder } from "../local-content-capture.js";
 import { LocalContent } from "../local-content.js";
 
-const DRIVE = "Z:\\";
+const { DRIVE, SUBST_DRIVE } = vi.hoisted(() => ({ DRIVE: "Z:\\", SUBST_DRIVE: "Y:\\" }));
 const WORKSPACE = `${DRIVE}workspace`;
 const FOLDER = `${WORKSPACE}\\review`;
 const ALIAS = `${WORKSPACE}\\alias`;
 const DISCOVERY = `${WORKSPACE}\\.agents`;
 const PROFILE_DISCOVERY = `${DRIVE}profile-home\\.agents`;
-const SUBST_DRIVE = "Y:\\";
 const ENTRY = `${FOLDER}\\SKILL.md`;
 const originalPlatform = process.platform;
 let fixture: string;
