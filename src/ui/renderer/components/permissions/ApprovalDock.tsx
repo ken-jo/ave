@@ -607,6 +607,7 @@ export function ApprovalDock({
         proposedChoice={proposedChoice}
         interactionLocked={interactionLocked}
         reviewerSuggestion={reviewerSuggestion}
+        firstHelpEligible={visible && !covered}
       />
 
       <ApprovalRequestStatus queue={queue} />
@@ -697,6 +698,7 @@ export function ApprovalLaneCard({
         proposedChoice={proposedChoice}
         interactionLocked={interactionLocked}
         reviewerSuggestion={reviewerSuggestion}
+        firstHelpEligible={visible}
       />
     </section>
   );

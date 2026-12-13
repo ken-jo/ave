@@ -595,6 +595,9 @@ export const CHANNELS = {
   tour: {
     getState: "ave:tour:get-state",
     markComplete: "ave:tour:mark-complete",
+    claimApprovalHelp: "ave:tour:claim-approval-help",
+    ackApprovalHelp: "ave:tour:ack-approval-help",
+    releaseApprovalHelp: "ave:tour:release-approval-help",
     markSeen: "ave:tour:mark-seen",
     setGuideHidden: "ave:tour:set-guide-hidden",
     setTipsEnabled: "ave:tour:set-tips-enabled",

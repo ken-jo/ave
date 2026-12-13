@@ -191,6 +191,7 @@ describe("tour-state-store", () => {
   it("can read the authoritative completion when the legacy mirror is corrupt", async () => {
     const completed = await markScenarioComplete("welcome-v1", noLegacyCompletion);
     writeFileSync(statePath(), "{ corrupt mirror");
+    expect(await readStoredTourState(noLegacyCompletion)).toMatchObject({ state: completed, canonicalReadable: true });
     expect(await readTourState(noLegacyCompletion)).toEqual(completed);
   });
 

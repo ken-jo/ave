@@ -258,6 +258,9 @@ const HOST_ONLY_CHANNELS: ReadonlyArray<readonly [string, string, unknown[]]> = 
   ["prompts", CHANNELS.prompts.save, [{}]],
   // Onboarding state.
   ["tour", CHANNELS.tour.getState, []],
+  ["tour", CHANNELS.tour.claimApprovalHelp, ["00000000-0000-4000-8000-000000000001"]],
+  ["tour", CHANNELS.tour.ackApprovalHelp, ["00000000-0000-4000-8000-000000000001"]],
+  ["tour", CHANNELS.tour.releaseApprovalHelp, ["00000000-0000-4000-8000-000000000001"]],
   ["tour", CHANNELS.tour.markSeen, [{ scenarioId: "welcome-v1" }]],
   ["tour", CHANNELS.tour.markComplete, [{ scenarioId: "welcome-v1" }]],
   ["tour", CHANNELS.tour.dismiss, [{ scenarioId: "welcome-v1" }]],

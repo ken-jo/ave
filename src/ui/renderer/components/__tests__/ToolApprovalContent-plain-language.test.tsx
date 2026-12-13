@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import { ToolApprovalContent } from "../ToolApprovalContent.js";
+import { selectDecision } from "./support/decision-bar.js";
 import type { ApprovalRequest } from "../../types.js";
 import { TEST_IDS } from "../../../../shared/test-ids.js";
 import { setLocale } from "../../../../i18n/runtime.js";
@@ -100,6 +101,7 @@ describe("approval card default view in plain words", () => {
       ruleVerdict: { level: "low", reason: "network public host (screened)" },
       approvalMemory: { kind: "key", key: "origin:https://api.example.com:443", scope: { kind: "origin", origin: "https://api.example.com:443" } },
     } as ApprovalRequest);
+    selectDecision("allow-project");
     const shown = defaultViewText();
     expect(shown).not.toContain("/private/tmp/w1/cx5/ptmeasure");
     expect(shown).toContain("scratch-project");

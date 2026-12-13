@@ -175,11 +175,12 @@ describe("ApprovalGate", () => {
   ])].filter((code) => !code.startsWith("user-owned-surface-")).concat("destination-rule-ask");
   it.each(pipelineCardCodes.filter((code) => !["protected-path", "project-escape", "secret-read", "file-write"].includes(code)))(
     "sends the %s reason code to the renderer on a shell card", (reasonCode) => {
-      expect(approvalReasonFields({ reasonCode }, { fileTarget: false })).toEqual({ reasonCode });
+      const fields = approvalReasonFields({ reasonCode }, { fileTarget: false });
+      expect(fields).toEqual({ reasonCode });
       const wc = makeMockWebContents();
       const gate = new ApprovalGate(wc as never, undefined, 1_000);
-      void gate.requestAndWait(makeRequest({ id: `coded-${reasonCode}`, toolName: "bash", reasonCode, reason: "Host reason sentence in English." })).catch(() => undefined);
-      expect(sentApprovalCards<ApprovalRequest>(wc).at(-1)?.reasonCode).toBe(reasonCode);
+      void gate.requestAndWait(makeRequest({ id: `coded-${reasonCode}`, toolName: "bash", ...fields, reason: "Host reason sentence in English." })).catch(() => undefined);
+      expect(sentApprovalCards<ApprovalRequest>(wc).at(-1)).toMatchObject(fields);
     });
 
   it.each(["ko", "en"] as const)("notifies an outside write with write wording in %s", async (locale) => {

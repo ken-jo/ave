@@ -11,6 +11,8 @@ import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 import { AVE_HOME_INPUT_MAX_BYTES } from "../../../shared/ave-home-trust.js";
 
 const channels = CHANNELS.tour;
+const FIRST_CLAIM_TOKEN = "00000000-0000-4000-8000-000000000001";
+const NEXT_CLAIM_TOKEN = "00000000-0000-4000-8000-000000000002";
 const freshDecision = { welcomeOutcome: null, returning: false, autoWelcome: true, releaseProposals: false };
 const handlers = new Map<string, (...args: unknown[]) => unknown>();
 const defaultSession = {};
@@ -334,6 +336,104 @@ describe("tour IPC handlers", () => {
     expect(existsSync(statePath)).toBe(false);
   });
 
+  it("leaves an abandoned reservation unseen and lets the next visible card acknowledge it", async () => {
+    expect(await invoke(channels.claimApprovalHelp, FIRST_CLAIM_TOKEN)).toMatchObject({ ok: true, claimed: true, state: DEFAULT_TOUR_STATE });
+    expect(existsSync(v2Path)).toBe(false);
+    await invoke(channels.releaseApprovalHelp, FIRST_CLAIM_TOKEN);
+    expect(await invokeFrom(secondWin, channels.claimApprovalHelp, NEXT_CLAIM_TOKEN)).toMatchObject({ ok: true, claimed: true });
+    expect(existsSync(v2Path)).toBe(false);
+    expect(await invokeFrom(secondWin, channels.ackApprovalHelp, NEXT_CLAIM_TOKEN)).toMatchObject({
+      ok: true, state: { scenarios: { "approval-card-v1": { seenAt: expect.any(String) } } },
+    });
+    expect(JSON.parse(readFileSync(v2Path, "utf8")).scenarios["approval-card-v1"].seenAt).toEqual(expect.any(String));
+  });
+
+  it("serializes reservations across windows and binds acknowledgement and release to the owner and token", async () => {
+    const [first, second] = await Promise.all([
+      invoke(channels.claimApprovalHelp, FIRST_CLAIM_TOKEN),
+      invokeFrom(secondWin, channels.claimApprovalHelp, NEXT_CLAIM_TOKEN),
+    ]);
+    expect(first).toEqual({ ok: true, claimed: true, state: DEFAULT_TOUR_STATE });
+    expect(second).toEqual({ ok: true, claimed: false, state: DEFAULT_TOUR_STATE });
+
+    await invokeFrom(secondWin, channels.releaseApprovalHelp, FIRST_CLAIM_TOKEN);
+    expect(await invoke(channels.ackApprovalHelp, NEXT_CLAIM_TOKEN)).toMatchObject({ ok: true, acknowledged: false });
+    expect(await invokeFrom(secondWin, channels.ackApprovalHelp, FIRST_CLAIM_TOKEN)).toMatchObject({ ok: true, acknowledged: false });
+    expect(await invokeFrom(secondWin, channels.claimApprovalHelp, NEXT_CLAIM_TOKEN)).toMatchObject({ ok: true, claimed: false });
+    expect(existsSync(v2Path)).toBe(false);
+    expect(await invoke(channels.ackApprovalHelp, FIRST_CLAIM_TOKEN)).toMatchObject({ ok: true, acknowledged: true });
+    expect(await invokeFrom(secondWin, channels.claimApprovalHelp, NEXT_CLAIM_TOKEN)).toMatchObject({ ok: true, claimed: false });
+  });
+
+  it("makes a departed window's reservation available to the next window", async () => {
+    expect(await invoke(channels.claimApprovalHelp, FIRST_CLAIM_TOKEN)).toMatchObject({ ok: true, claimed: true });
+    win.webContents.mainFrame.detached = true;
+    expect(await invokeFrom(secondWin, channels.claimApprovalHelp, NEXT_CLAIM_TOKEN)).toMatchObject({ ok: true, claimed: true });
+  });
+
+  it.each([channels.claimApprovalHelp, channels.ackApprovalHelp, channels.releaseApprovalHelp])(
+    "rejects malformed tokens and extra arguments on %s", async (channel) => {
+      const handler = handlers.get(channel);
+      if (!handler) throw new Error(`Missing handler for ${channel}`);
+      const event = { sender: win.webContents, senderFrame: win.webContents.mainFrame };
+      for (const args of [[], [null], [42], [""], ["x".repeat(4096)], [{ token: FIRST_CLAIM_TOKEN }], [FIRST_CLAIM_TOKEN, undefined]]) {
+        await expect(handler(event, ...args)).resolves.toMatchObject({ ok: false, error: "invalid-token" });
+      }
+      expect(existsSync(v2Path)).toBe(false);
+    },
+  );
+
+  it.each([
+    { scenarios: { "approval-card-v1": null } },
+    { scenarios: { "approval-card-v1": { seenAt: "invalid" } } },
+    { scenarios: { "approval-card-v1": { dismissedAt: false } } },
+    { tipsEnabled: "false" },
+  ])("refuses a claim with damaged eligibility fields %j", async (fields) => {
+    mkdirSync(dirname(v2Path), { recursive: true });
+    const bytes = Buffer.from(JSON.stringify({ ...DEFAULT_TOUR_STATE, ...fields }));
+    writeFileSync(v2Path, bytes);
+    expect(await invoke(channels.claimApprovalHelp, FIRST_CLAIM_TOKEN)).toMatchObject({ ok: true, claimed: false });
+    expect(readFileSync(v2Path)).toEqual(bytes);
+    expectCorruptBackup(v2Path, bytes);
+  });
+
+  it.each(["{", '{"schemaVersion":99}'])("refuses a damaged legacy-only eligibility file %s", async (contents) => {
+    mkdirSync(dirname(statePath), { recursive: true });
+    const bytes = Buffer.from(contents);
+    writeFileSync(statePath, bytes);
+    expect(await invoke(channels.claimApprovalHelp, FIRST_CLAIM_TOKEN)).toMatchObject({ ok: true, claimed: false });
+    expect(existsSync(v2Path)).toBe(false);
+    expect(readFileSync(statePath)).toEqual(bytes);
+    expectCorruptBackup(statePath, bytes);
+  });
+
+  it("rechecks tips before acknowledging a visible lesson", async () => {
+    expect(await invoke(channels.claimApprovalHelp, FIRST_CLAIM_TOKEN)).toMatchObject({ ok: true, claimed: true });
+    mkdirSync(dirname(v2Path), { recursive: true });
+    const disabled = { ...DEFAULT_TOUR_STATE, tipsEnabled: false };
+    writeFileSync(v2Path, JSON.stringify(disabled));
+    expect(await invoke(channels.ackApprovalHelp, FIRST_CLAIM_TOKEN)).toMatchObject({ ok: true, acknowledged: false });
+    expect(JSON.parse(readFileSync(v2Path, "utf8"))).toEqual(disabled);
+  });
+
+  it("reports an acknowledgement write failure without persisting seen state", async () => {
+    expect(await invoke(channels.claimApprovalHelp, FIRST_CLAIM_TOKEN)).toMatchObject({ ok: true, claimed: true });
+    vi.spyOn(fs, "rename").mockRejectedValueOnce(new Error("Storage is unavailable"));
+    expect(await invoke(channels.ackApprovalHelp, FIRST_CLAIM_TOKEN)).toMatchObject({ ok: false, error: "write-failed" });
+    expect(existsSync(v2Path)).toBe(false);
+  });
+
+  it("checks current tips and seen state before making a claim", async () => {
+    await invoke(channels.getState);
+    mkdirSync(dirname(v2Path), { recursive: true });
+    const disabled = { ...DEFAULT_TOUR_STATE, tipsEnabled: false };
+    writeFileSync(v2Path, JSON.stringify(disabled));
+    expect(await invoke(channels.claimApprovalHelp, FIRST_CLAIM_TOKEN)).toEqual({ ok: true, claimed: false, state: disabled });
+    const seen = { ...DEFAULT_TOUR_STATE, scenarios: { "approval-card-v1": { seenAt: "2026-01-01T00:00:00.000Z" } } };
+    writeFileSync(v2Path, JSON.stringify(seen));
+    expect(await invokeFrom(secondWin, channels.claimApprovalHelp, NEXT_CLAIM_TOKEN)).toEqual({ ok: true, claimed: false, state: seen });
+  });
+
   it("records a bounded seen timestamp only once and retains it on completion", async () => {
     const payload = { scenarioId: "welcome-v1" };
     const seen = await invoke(channels.markSeen, payload);
@@ -587,6 +687,9 @@ describe("tour IPC handlers", () => {
 
   it.each([
     [channels.getState, undefined],
+    [channels.claimApprovalHelp, FIRST_CLAIM_TOKEN],
+    [channels.ackApprovalHelp, FIRST_CLAIM_TOKEN],
+    [channels.releaseApprovalHelp, FIRST_CLAIM_TOKEN],
     [channels.start, { scenarioId: "welcome-v1" }],
     [channels.markSeen, { scenarioId: "welcome-v1" }],
     [channels.markComplete, { scenarioId: "welcome-v1" }],

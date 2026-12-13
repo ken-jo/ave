@@ -9,6 +9,7 @@ import { SURFACE_GUIDES, SURFACE_GUIDE_IDS } from "../onboarding/surface-guides.
 import { RELEASE_NOTES } from "../onboarding/release-notes.js";
 import { useGettingStarted } from "../onboarding/getting-started-context.js";
 import { useSettingsControl } from "../context/SettingsEditorContext.js";
+import { ApprovalHelpSample } from "../components/permissions/ApprovalHelpSample.js";
 
 /**
  * Getting Started: the first-step milestones with live completion, the surface guides on demand, the switch for automatic
@@ -26,6 +27,7 @@ export function GettingStartedTab() {
     if (takeFocusRequest()) rootRef.current?.focus();
   }, [focusRequestSeq, takeFocusRequest]);
   const [tipsFailed, setTipsFailed] = useState(false);
+  const [approvalSampleShown, setApprovalSampleShown] = useState(false);
   const state = guide.state;
   const progress = state === null ? null : guideProgress(state);
   // The guide's visibility lives in the host onboarding state, not the settings document, so it registers its own control.
@@ -154,6 +156,21 @@ export function GettingStartedTab() {
             {t("gettingStarted.saveFailed")}
           </p>
         ) : null}
+      </SettingsSection>
+
+      <SettingsSection data-settings-section="getting-started-approvals" title={t("gettingStarted.approvalsTitle")}>
+        <p className="text-body-sm text-muted-foreground">{t("gettingStarted.approvalsBody")}</p>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          aria-expanded={approvalSampleShown}
+          onClick={() => setApprovalSampleShown((shown) => !shown)}
+          data-testid="getting-started:approval-sample"
+        >
+          {t(approvalSampleShown ? "gettingStarted.hideApprovalSample" : "gettingStarted.showApprovalSample")}
+        </Button>
+        {approvalSampleShown ? <ApprovalHelpSample /> : null}
       </SettingsSection>
 
       <SettingsSection data-settings-section="getting-started-visibility" title={t("gettingStarted.visibilityTitle")}>

@@ -1,7 +1,9 @@
 import { requestsScheduleChatLink } from "../../../shared/routines-types.js";
 import {
   useCallback,
+  useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -66,7 +68,10 @@ import { TEST_IDS } from "../../../shared/test-ids.js";
 import type { RiskLevel, ToolCategory } from "../../../shared/permission-review-status.js";
 import { commandRouteBackendDetail, commandRouteLabel, shellExecutionEnvironmentFacts, shellExecutionEnvironmentNotices } from "../../../shared/shell-execution-environment.js";
 import { terminalCommandLookalikes } from "../../../shared/terminal-command-lookalikes.js";
-import { ApprovalDecisionBar, decisionSlotsDisabled, useApprovalDecisionState } from "./permissions/ApprovalDecisionBar.js";
+import { ApprovalDecisionBar, committedAllowChoice, decisionSlotsDisabled, useApprovalDecisionState } from "./permissions/ApprovalDecisionBar.js";
+import { ApprovalHelp } from "./permissions/ApprovalHelp.js";
+import { ApprovalHelpContext } from "../onboarding/approval-help-context.js";
+import { OnboardingSurfaceVisibilityContext, useModalOpen } from "../../../components/ui/modal-presence.js";
 import {
   allowRefusalKey,
   exactDecisionModel,
@@ -78,6 +83,7 @@ import {
   ruleSaveFor,
   shellDecisionModel,
   type ApprovalCardChoice,
+  type RememberingChoice,
 } from "./permissions/approval-decision.js";
 
 type ElicitationFieldKind = ElicitationSchemaFieldKind;
@@ -109,6 +115,16 @@ const INTEGER_INPUT_RE = /^[+-]?\d+$/;
 const EMPTY_ENUM_OPTION_LABEL = '""';
 
 const UNSUPPORTED_ELICITATION_SCHEMA: ElicitationSchemaParseResult = { supported: false, fields: [] };
+
+/** The dedicated card that draws `request` instead of this one, or null when this card draws it. The render routes on this, and
+ * only this card carries the approval help, so the help's first automatic opening is never spent on a card without it. */
+function dedicatedCardOf(request: ApprovalRequest): "browser-site" | "user-owned-surface" | "extension-start" | "egress-host" | null {
+  if (request.browserSite !== undefined) return "browser-site";
+  if (request.userOwnedSurface !== undefined && request.userOwnedSurfaceReviewFallback !== true) return "user-owned-surface";
+  if (request.kind === "extension-start") return "extension-start";
+  if (request.kind === "egress-host") return "egress-host";
+  return null;
+}
 
 // A worded code whose host reason names a source, signal or analysis keeps that reason as a details row.
 const HOST_REASON_DETAIL_CODES: ReadonlySet<string> = new Set(["other-principal", "exfiltration-guardrail", "rule-analysis-ask"]);
@@ -380,6 +396,15 @@ function rememberScopeTools(request: Pick<ApprovalRequest, "toolName" | "source"
   return request.toolName;
 }
 
+/** The host and port displayed for an origin in a conversation site grant. */
+function siteHost(origin: string): string {
+  try {
+    return new URL(origin).host;
+  } catch {
+    return origin;
+  }
+}
+
 /** What "remember" on this card will actually cover. Read only from the host-derived `approvalMemory` on the
  * request; never inferred from args; so the copy cannot promise a narrower scope than the store will apply. */
 function rememberScopeText(
@@ -533,6 +558,7 @@ export function ToolApprovalContent({
   interactionLocked = false,
   proposedChoice = null,
   reviewerSuggestion = null,
+  firstHelpEligible = false,
 }: {
   open: boolean;
   request: ApprovalRequest | null;
@@ -563,6 +589,9 @@ export function ToolApprovalContent({
   proposedChoice?: ApprovalChoice | null;
   /** The window's held reviewer suggestion; `null` draws no band. */
   reviewerSuggestion?: ReviewerSuggestion | null;
+  /** The surface drawing this card shows it to the person now (a dock that is not covered, a visible lane card), so the card may
+   * ask onboarding to open its help by itself the first time. The help stays available on demand either way. */
+  firstHelpEligible?: boolean;
 }) {
   const { t: tHook } = useTranslation();
   const approvalNotice = useApprovalSurfaceNotice();
@@ -574,6 +603,16 @@ export function ToolApprovalContent({
   const recordingRequestIdRef = useRef<string | null>(null);
   const decisionButtonRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [decisionIndex, setDecisionIndex] = useState(0);
+  // The request whose help is open; a new request starts closed.
+  const [helpOpenFor, setHelpOpenFor] = useState<string | null>(null);
+  // The request whose help onboarding opened by itself; it is not opened again, so a person who closes it keeps it closed.
+  const autoHelpRequestRef = useRef<string | null>(null);
+  const scrollSectionRef = useRef<HTMLElement>(null);
+  const helpOpeningRef = useRef<HTMLParagraphElement>(null);
+  const autoHelpReservationRef = useRef<{ requestId: string; token: string; release: () => void } | null>(null);
+  const helpGuide = useContext(ApprovalHelpContext);
+  const surfaceShown = useContext(OnboardingSurfaceVisibilityContext);
+  const modalOpen = useModalOpen();
   activeRequestIdRef.current = request?.id ?? null;
   const userProvidedPurpose =
     request?.approvalPurpose?.source === "conversation" &&
@@ -743,6 +782,97 @@ export function ToolApprovalContent({
   // A `/allow` sentence FILLS THE FORM: it moves focus onto the decision it named (an "always" allow also selects the lasting choice in the
   // allow dropdown); the target line above rewrites with it; and nothing is decided until that button is pressed. A proposal naming a decision
   // this request does not offer is ignored rather than approximated.
+  // The first visible, actionable card opens its help by itself once (onboarding decides which card): only while nothing modal
+  // has the screen and the card can be answered. Opening it moves no focus and decides nothing.
+  const helpRequestId = open && request && dedicatedCardOf(request) === null ? request.id : null;
+  const helpAutoEligible = helpRequestId !== null && firstHelpEligible && surfaceShown && !modalOpen && !interactionLocked;
+  useLayoutEffect(() => {
+    if (!helpAutoEligible || helpRequestId === null || helpGuide === null) return;
+    const syncVisibility = () => {
+      if (document.visibilityState !== "visible") {
+        autoHelpReservationRef.current?.release();
+        return;
+      }
+      if (autoHelpReservationRef.current || autoHelpRequestRef.current === helpRequestId) return;
+      const token = crypto.randomUUID();
+      const reservation = {
+        requestId: helpRequestId,
+        token,
+        release: () => {
+          if (autoHelpReservationRef.current !== reservation) return;
+          autoHelpReservationRef.current = null;
+          setHelpOpenFor((openFor) => openFor === helpRequestId ? null : openFor);
+          void helpGuide.release(token);
+        },
+      };
+      autoHelpReservationRef.current = reservation;
+      void helpGuide.claim(token).then((claimed) => {
+        if (autoHelpReservationRef.current !== reservation) return;
+        if (!claimed) {
+          autoHelpReservationRef.current = null;
+          void helpGuide.release(token);
+          return;
+        }
+        if (document.visibilityState !== "visible") {
+          reservation.release();
+          return;
+        }
+        setHelpOpenFor(helpRequestId);
+      });
+    };
+    const abandon = () => autoHelpReservationRef.current?.release();
+    syncVisibility();
+    document.addEventListener("visibilitychange", syncVisibility);
+    window.addEventListener("pagehide", abandon);
+    return () => {
+      abandon();
+      document.removeEventListener("visibilitychange", syncVisibility);
+      window.removeEventListener("pagehide", abandon);
+    };
+  }, [helpAutoEligible, helpGuide, helpRequestId]);
+
+  useLayoutEffect(() => {
+    const reservation = autoHelpReservationRef.current;
+    if (!helpAutoEligible || !helpGuide || !reservation || helpOpenFor !== reservation.requestId) return;
+    const scrollSection = scrollSectionRef.current;
+    const opening = helpOpeningRef.current;
+    if (!scrollSection || !opening) return;
+
+    // Observe the opening lines so longer scope explanations do not raise the visibility requirement.
+    // An explicit root can itself be clipped. The viewport observer also checks outer clipping and the window.
+    const threshold = 0.5;
+    let visibleInScrollSection = false;
+    let visibleInWindow = false;
+    const acknowledgeIfVisible = () => {
+      if (!visibleInScrollSection || !visibleInWindow || autoHelpReservationRef.current !== reservation ||
+        document.visibilityState !== "visible" || !opening.isConnected ||
+        opening.checkVisibility?.({ visibilityProperty: true, opacityProperty: true }) === false) return;
+      scrollObserver.disconnect();
+      windowObserver.disconnect();
+      autoHelpReservationRef.current = null;
+      autoHelpRequestRef.current = reservation.requestId;
+      void helpGuide.ack(reservation.token);
+    };
+    const coversOpening = (entries: IntersectionObserverEntry[]) => {
+      const entry = entries.at(-1);
+      return entry?.isIntersecting === true && entry.intersectionRatio >= threshold;
+    };
+    const scrollObserver = new IntersectionObserver((entries) => {
+      visibleInScrollSection = coversOpening(entries);
+      acknowledgeIfVisible();
+    }, { root: scrollSection, threshold });
+    const windowObserver = new IntersectionObserver((entries) => {
+      visibleInWindow = coversOpening(entries);
+      acknowledgeIfVisible();
+    }, { threshold });
+    scrollObserver.observe(opening);
+    windowObserver.observe(opening);
+    return () => {
+      scrollObserver.disconnect();
+      windowObserver.disconnect();
+    };
+  }, [helpAutoEligible, helpGuide, helpOpenFor]);
+
   const proposedDecisionIndex = proposedChoice === "deny-once"
     ? 0
     : proposedChoice === "allow-always" || proposedChoice === "allow-session"
@@ -1026,17 +1156,18 @@ export function ToolApprovalContent({
     ? `${stageLabel} · ${tHook("toolApprovalDialog.requestingAgent", { title: request.requestingAgentTitle })}`
     : undefined;
   const surfaceLabel = stageAgentLabel ?? conversationLabel;
-  if (request.browserSite !== undefined) return <BrowserSiteApprovalCard key={request.id} request={request} conversationLabel={stageLabel ?? conversationLabel} interactionLocked={interactionLocked} onDecide={onDecide} />;
-  if (request.userOwnedSurface !== undefined && request.userOwnedSurfaceReviewFallback !== true) {
+  const dedicatedCard = dedicatedCardOf(request);
+  if (dedicatedCard === "browser-site") return <BrowserSiteApprovalCard key={request.id} request={request} conversationLabel={stageLabel ?? conversationLabel} interactionLocked={interactionLocked} onDecide={onDecide} />;
+  if (dedicatedCard === "user-owned-surface" && request.userOwnedSurface !== undefined) {
     return <UserOwnedSurfaceApprovalCard key={request.id} request={request} conversationLabel={surfaceLabel} interactionLocked={interactionLocked} onDecide={onDecide} pendingCount={pendingCount}
       targetDescription={request.userOwnedSurface === "browser" ? browserTargetText(tHook, request) : terminalTargetText(tHook, request)}
       notes={request.userOwnedSurface === "host-terminal" ? terminalCommandNotes(tHook, request) : []}
       command={request.userOwnedSurface === "host-terminal" ? hostTerminalCommandFacts(tHook, request) : null} />;
   }
-  if (request.kind === "extension-start") {
+  if (dedicatedCard === "extension-start") {
     return <ExtensionStartApprovalCard key={request.id} request={request} conversationLabel={surfaceLabel} interactionLocked={interactionLocked} onDecide={onDecide} />;
   }
-  if (request.kind === "egress-host") {
+  if (dedicatedCard === "egress-host") {
     return (
       <EgressHostApprovalCard
         request={request}
@@ -1112,6 +1243,38 @@ export function ToolApprovalContent({
         : categoryImpact;
   // Reviewer and model text can quote a path; an invisible character in it must not reorder the sentence.
   const highRiskReason = revealHiddenCharacters((userProvidedPurpose || reviewedImpact || categoryImpact).slice(0, 220), { lineBreaks: false });
+  // What a remembered exact approval covers, per choice, from the host-derived memory scope: the line under the decision row shows the
+  // selected choice's, and the help states each offered choice's in the same words.
+  const exactScopeCwd = decisionModel.variant === "exact" && allowRefusal === null && request.persistentApprovalCwd ? request.persistentApprovalCwd : null;
+  const siteScopeText = coversSite && decisionModel.variant === "exact"
+    && request.approvalMemory?.kind === "key" && request.approvalMemory.scope.kind === "origin"
+    ? tHook("toolApprovalDialog.siteAllowScope", { site: siteHost(request.approvalMemory.scope.origin) }) : undefined;
+  const exactScopeText = (choice: RememberingChoice | null, cwd: string | null): string | null => choice === "allow-session" && siteScopeText !== undefined
+    ? siteScopeText
+    : cwd === null
+    ? null
+    : choice === "allow-run"
+    ? tHook("toolApprovalDialog.exactScopeRun")
+    : choice === "allow-everywhere"
+    ? !readjudicateSelected && request.approvalMemory?.kind === "key" && request.approvalMemory.scope.kind === "mcp-tool"
+      ? tHook("toolApprovalDialog.rememberScopeMcpToolGlobal", { serverId: request.approvalMemory.scope.serverId })
+      : !readjudicateSelected && request.approvalMemory?.kind === "key" && request.approvalMemory.scope.kind === "origin"
+        ? tHook("toolApprovalDialog.rememberScopeOriginGlobal", { origin: request.approvalMemory.scope.origin })
+        : tHook("toolApprovalDialog.exactScopeEverywhere")
+    : readjudicateSelected
+      ? tHook("toolApprovalDialog.exactPersistentScope", { path: folderName(displayHostPath(cwd)) })
+      : rememberScopeText(tHook, request, cwd);
+  const liveScopeText = exactScopeText(committedAllowChoice(decisionModel, decision.selected), exactScopeCwd);
+  const scopeHints: Partial<Record<RememberingChoice, string>> = {
+    ...(siteScopeText === undefined ? {} : { "allow-session": siteScopeText }),
+    ...(exactScopeCwd === null ? {} : {
+      "allow-run": exactScopeText("allow-run", exactScopeCwd) ?? undefined,
+      "allow-project": exactScopeText("allow-project", exactScopeCwd) ?? undefined,
+      "allow-everywhere": exactScopeText("allow-everywhere", exactScopeCwd) ?? undefined,
+    }),
+    // The folder card's own note on what keeping the folder does.
+    ...(outOfDirScopes?.always ? { "allow-everywhere": tHook("toolApprovalDialog.folderAddsProject") } : {}),
+  };
   const impactSummary = revealHiddenCharacters((showsHighRiskReason
     ? highRiskReason
     : (request.approvalPurpose?.text.trim() || reviewedImpact || categoryImpact)
@@ -1131,7 +1294,7 @@ export function ToolApprovalContent({
       onKeyDown={handlePanelKeyDown}
     >
       <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="tool-approval-card">
-        <section className={`${keepEvidenceViewport ? "min-h-20 overscroll-auto" : "min-h-0 overscroll-contain"} min-w-0 flex-1 overflow-y-auto overflow-x-hidden px-3 py-2 sm:px-4 sm:py-3 ${narrowLaneScroll ? "@max-[14rem]:overscroll-auto" : ""}`}>
+        <section ref={scrollSectionRef} className={`${keepEvidenceViewport ? "min-h-20 overscroll-auto" : "min-h-0 overscroll-contain"} min-w-0 flex-1 overflow-y-auto overflow-x-hidden px-3 py-2 sm:px-4 sm:py-3 ${narrowLaneScroll ? "@max-[14rem]:overscroll-auto" : ""}`}>
           <div className="space-y-2">
             {actionTitleVisible ? <h3 className="break-words text-body-sm font-semibold" data-testid="approval-action-title">{action.title}</h3> : null}
             {action.primary ? <pre className="whitespace-pre-wrap break-all text-micro" data-testid="approval-action-primary">{action.primary}</pre> : null}
@@ -1273,6 +1436,23 @@ export function ToolApprovalContent({
                     </div>
                   ) : null}
                 </div>
+
+            {/* What the card asks and what each choice it offers does; never a decision. */}
+            <ApprovalHelp
+              model={decisionModel}
+              session={shellRule?.floorSessionOnly === true ? "floor" : "conversation"}
+              personOnly={request.humanOnlyFloor === true}
+              manualRerun={request.manualRerunApproval === true}
+              scopeHints={scopeHints}
+              askRule={explicitAskRule}
+              open={helpOpenFor === request.id}
+              openingRef={helpOpeningRef}
+              onOpenChange={(next) => {
+                autoHelpRequestRef.current = request.id;
+                autoHelpReservationRef.current?.release();
+                setHelpOpenFor(next ? request.id : null);
+              }}
+            />
 
             {/* An edit is approved by reading it, so the change sits on the card, not inside the collapsed input. */}
             <ApprovalEditDiff request={request} />
@@ -1659,17 +1839,9 @@ export function ToolApprovalContent({
                 {note}
               </p>
             ))}
-            {decisionModel.variant === "exact" && allowRefusal === null && request.persistentApprovalCwd ? (
+            {liveScopeText !== null ? (
               <p className="text-tiny text-muted-foreground" data-testid="allow-always-exact-scope">
-                {decision.selected === "allow-run"
-                  ? tHook("toolApprovalDialog.exactScopeRun")
-                  : decision.selected === "allow-everywhere"
-                  ? !readjudicateSelected && request.approvalMemory?.kind === "key" && request.approvalMemory.scope.kind === "mcp-tool"
-                    ? tHook("toolApprovalDialog.rememberScopeMcpToolGlobal", { serverId: request.approvalMemory.scope.serverId })
-                    : tHook("toolApprovalDialog.exactScopeEverywhere")
-                  : readjudicateSelected
-                    ? tHook("toolApprovalDialog.exactPersistentScope", { path: folderName(displayHostPath(request.persistentApprovalCwd)) })
-                    : rememberScopeText(tHook, request, request.persistentApprovalCwd)}
+                {liveScopeText}
               </p>
             ) : null}
             {interactionLocked ? (
