@@ -878,6 +878,7 @@ async function detectWindowsBootInputs(
       ...(mxc.containerBackendAbsent === true && mxc.baseContainerApiPresent === false
         ? { containerBackendAbsent: true } : {}) };
   let extensionMxc: WindowsSandboxPlanInputs["extensionMxc"] = hostMxc.state === "unavailable"
+    && (workerRequested || hostMxc.reason === "launcher-mismatch")
     ? { state: "unavailable", reason: launcherIdentity === undefined || hostMxc.reason === "binary-missing"
       || hostMxc.reason === "launcher-mismatch" || hostMxc.reason === "runtime-root-unproved"
       ? "request-rejected" : hostMxc.reason }

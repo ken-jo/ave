@@ -631,16 +631,26 @@ describe("initSandboxGate — Windows sandbox HOME parent", () => {
       expect(h.startProbe).not.toHaveBeenCalled();
     });
 
-  it("reports the unproved root to Settings with the sandbox setting off", async () => {
+  it("reports the unproved root to Settings without rejecting the disabled extension plan", async () => {
     h.establishHomesError = new Error("root not private");
     await initSandboxGate(harness.context(false, false));
-    expect(getWindowsSandboxSubstrate()).toMatchObject({ mxc: { state: "unavailable", reason: "runtime-root-unproved" }, extensionPlan: { requestedBackend: "none", readiness: "rejected", reason: "request-rejected" } });
+    expect(getWindowsSandboxSubstrate()).toMatchObject({ mxc: { state: "unavailable", reason: "runtime-root-unproved" }, extensionPlan: { requestedBackend: "none", readiness: "off", reason: "not-requested" } });
     expect(getSandboxHomesUnavailable()).toBe(true);
     expect(h.logger.warn).toHaveBeenCalledWith(
       { mxcRuntimeRootState: "unavailable", mxcRuntimeRootReason: "runtime-root-unproved" },
       "boot: Windows sandbox HOME root unavailable: %s", "root not private",
     );
     expect(h.detectMxc).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the extension plan off when the launcher was never installed", async () => {
+    h.requireLauncher.mockImplementation(() => { throw new Error("launcher missing"); });
+    h.detectMxc.mockResolvedValue({ ...MXC_OLD, reason: "binary-missing" });
+    await initSandboxGate(harness.context(false, false));
+    expect(getWindowsSandboxSubstrate()).toMatchObject({
+      mxc: { state: "unavailable", reason: "binary-missing" },
+      extensionPlan: { requestedBackend: "none", readiness: "off", reason: "not-requested" },
+    });
   });
 
   it("reports the proved root with the sandbox setting off", async () => {

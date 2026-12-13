@@ -18,15 +18,15 @@ function refuseIntegrity(reason: "runtime-root-unproved" | "launcher-mismatch"):
 }
 
 /** The synchronous commit point shared by holder and host starts. No cached probe substitutes for either proof. */
-export function commitWindowsExtensionStart<T>(spend: () => T): T {
+export function commitWindowsExtensionStart<T>(spend: () => T, mode: "require-proof" | "ordinary-host" = "require-proof"): T {
   if (process.platform === "win32") {
     if (getExtensionBackendPlan()?.readiness === "rejected") throw new MxcExtensionReadinessRefusedError();
-    try { proveWindowsMxcRuntimeRoot(); }
+    try { proveWindowsMxcRuntimeRoot(mode === "require-proof"); }
     catch { refuseIntegrity("runtime-root-unproved"); }
-    try {
-      if (bootLauncherIdentity === undefined) throw new Error("Contained launcher was not verified at boot");
-      assertHostWxcExecPin(bootLauncherIdentity);
-    } catch { refuseIntegrity("launcher-mismatch"); }
+    if (bootLauncherIdentity !== undefined) {
+      try { assertHostWxcExecPin(bootLauncherIdentity); }
+      catch { refuseIntegrity("launcher-mismatch"); }
+    } else if (mode === "require-proof") refuseIntegrity("launcher-mismatch");
   }
   return spend();
 }

@@ -737,7 +737,9 @@ export function requireMxcContainerStartRoot(host: MxcRuntimeHost = currentMxcRu
 }
 
 /** Re-prove the same root and the boot ACL policy on a fresh descriptor at launch commit. */
-export function proveWindowsMxcRuntimeRoot(host: MxcRuntimeHost = currentMxcRuntimeHost()): void {
+export function proveWindowsMxcRuntimeRoot(required: boolean, host: MxcRuntimeHost = currentMxcRuntimeHost()): void {
+  // A proved root stays recorded even after the directory disappears or is replaced.
+  if (!required && !established.get(host.cacheHome)) return;
   const windows = windowsRuntimeHost(host);
   const root = requireWindowsRuntimeRoot(host);
   const facts = windows.readFacts(root);

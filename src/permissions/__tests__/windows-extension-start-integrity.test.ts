@@ -65,8 +65,6 @@ describe.runIf(process.platform === "win32" && wxcExecPathFor("C:\\example", pro
   "Windows extension pre-create proof", () => {
     let scratch: string;
     let cache: string;
-    let rootPath: string;
-    let launcherPath: string;
     const ask = vi.fn<ExtensionStartAsker["ask"]>(async items => new Map(items.map(item => [item.key, "yes"] as const)));
 
     beforeEach(() => {
@@ -74,22 +72,23 @@ describe.runIf(process.platform === "win32" && wxcExecPathFor("C:\\example", pro
       cache = join(scratch, "mxc-cache");
       vi.stubEnv("AVE_TEST_SANDBOX_BASE", scratch);
       fixture.resources = join(scratch, "resources");
-      const bytes = "pinned launcher fixture";
-      fixture.digest = createHash("sha256").update(bytes).digest("hex");
-      const launcher = wxcExecPathFor(fixture.resources, process.arch);
-      if (launcher === undefined) throw new Error("Missing launcher path for the test architecture");
-      launcherPath = launcher;
-      mkdirSync(dirname(launcherPath), { recursive: true });
-      writeFileSync(launcherPath, bytes);
-      const identity = getHostWxcExecIdentity();
-      assertHostWxcExecPin(identity);
-      publishWindowsExtensionBootLauncher(identity);
-      rootPath = establishMxcRuntimeRoot();
-      setPluginWorkerConfinementRequestedAtBoot(true);
       setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: join(scratch, "home"), sid: "S-1-5-21-1" });
       ask.mockClear();
       setExtensionStartAsker({ ask, notify: () => {} });
     });
+
+    function proveBootLauncher(): string {
+      const bytes = "pinned launcher fixture";
+      fixture.digest = createHash("sha256").update(bytes).digest("hex");
+      const launcher = wxcExecPathFor(fixture.resources, process.arch);
+      if (launcher === undefined) throw new Error("Missing launcher path for the test architecture");
+      mkdirSync(dirname(launcher), { recursive: true });
+      writeFileSync(launcher, bytes);
+      const identity = getHostWxcExecIdentity();
+      assertHostWxcExecPin(identity);
+      publishWindowsExtensionBootLauncher(identity);
+      return launcher;
+    }
 
     afterEach(() => {
       publishWindowsExtensionBootLauncher(undefined);
@@ -102,7 +101,42 @@ describe.runIf(process.platform === "win32" && wxcExecPathFor("C:\\example", pro
       rmSync(scratch, { recursive: true, force: true });
     });
 
+    it.each([
+      { evidence: "no boot proofs", refuse: false },
+      { evidence: "only launcher proved", refuse: false },
+      { evidence: "only root proved", refuse: false },
+      { evidence: "proved root removed", refuse: true },
+      { evidence: "proved launcher removed", refuse: true },
+    ])("ordinary host start with confinement off and $evidence", ({ evidence, refuse }) => {
+      if (evidence === "only launcher proved" || evidence === "proved launcher removed") {
+        const launcher = proveBootLauncher();
+        if (refuse) rmSync(launcher);
+      }
+      if (evidence === "only root proved" || evidence === "proved root removed") {
+        const root = establishMxcRuntimeRoot();
+        if (refuse) rmSync(root, { recursive: true });
+      }
+      setPluginWorkerConfinementRequestedAtBoot(false);
+      setWindowsSandboxSubstrate(windowsSubstrateFor({
+        workerRequested: false, shellRequested: false, windowsBuild: null,
+        mxc: { state: "unavailable", reason: "container-unavailable" },
+      }, "none"));
+
+      const commit = () => assertExtensionStartAllowed({ commit: true });
+      if (refuse) {
+        expect(commit).toThrow(expect.objectContaining({ code: "extension-readiness-refused" }));
+        expect(getExtensionBackendPlan()).toMatchObject({ readiness: "rejected", reason: "request-rejected" });
+      } else {
+        expect(commit).not.toThrow();
+        expect(getExtensionBackendPlan()).toMatchObject({ readiness: "off" });
+      }
+      expect(ask).not.toHaveBeenCalled();
+    });
+
     it.each(cases)("$route / root $root / launcher $launcher / $caller", async ({ route, root, launcher, caller }) => {
+      const launcherPath = proveBootLauncher();
+      const rootPath = establishMxcRuntimeRoot();
+      setPluginWorkerConfinementRequestedAtBoot(true);
       const available = route !== "host-consent";
       setWindowsSandboxSubstrate(windowsSubstrateFor({
         workerRequested: true, shellRequested: false, windowsBuild: null,

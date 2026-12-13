@@ -727,7 +727,7 @@ export function assertExtensionStartAllowed(options?: { readonly backend: "mxc";
     assertAveHomePrivacyForConfinement();
   }
   if (!containerPlatform || (!nativeEntry && !isPluginWorkerConfinementRequestedAtBoot())) {
-    if (legacy?.commit || legacy?.start?.spend) commitWindowsExtensionStart(() => {});
+    if (legacy?.commit || legacy?.start?.spend) commitWindowsExtensionStart(() => {}, "ordinary-host");
     return;
   }
   // An unpublished home, a helper that gave no answer, and every start with no consent route are refused here.
