@@ -154,6 +154,12 @@ export interface BrowserTabRecord<G extends BrowserGuest> {
   agentOrigin: string | null;
   controlMode: BrowserControlMode;
   controlGeneration: number;
+  handback?: {
+    readonly generation: number;
+    readonly pendingNotices: Set<string>;
+    // A first page input needs a snapshot of the current approval generation.
+    readonly pageInputBySession: Map<string, number | "completed">;
+  };
   readonly targetKind: "embedded" | "popup";
   readonly openerTabId: string | null;
   owner: BrowserSessionActor | null;
@@ -711,13 +717,19 @@ export class BrowserTabRegistry<G extends BrowserGuest> {
   }
 
   private resumeRecord(tab: BrowserTabRecord<G>): boolean {
-    if (!tab || tab.controlMode !== "human-paused" || (!tab.owner && !this.pausedControllers.has(tab.handle))) return false;
+    const controller = this.pausedControllers.get(tab.handle) ?? tab.owner;
+    if (tab.controlMode !== "human-paused" || !controller) return false;
     const url = tab.guest!.getURL();
     if (url !== "about:blank" && browserOrigin(url) === null) return false;
     if (tab.guest) retireBrowserPopupNavigation(tab.guest, tab.lease?.id);
     tab.actions.abort(new Error("browser control was resumed with new authority"));
     tab.actions = new AbortController();
     tab.controlGeneration++;
+    tab.handback = {
+      generation: tab.controlGeneration,
+      pendingNotices: new Set([...(tab.handback?.pendingNotices ?? []), controller.sessionId]),
+      pageInputBySession: new Map(),
+    };
     tab.lease = null;
     tab.controlMode = "agent-active";
     if (tab.rendererTabId !== null) this.userOwnedTabs.delete(windowTabKey(tab.windowId, tab.rendererTabId));

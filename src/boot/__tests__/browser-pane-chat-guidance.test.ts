@@ -6,7 +6,7 @@ import { getLocale, setLocale } from "../../i18n/index.js";
 import { browserTabRegistry } from "../../main/browser/browser-tab-registry.js";
 import { BROWSER_TOOL } from "../../shared/browser-tools.js";
 import { createBrowserTools } from "../../tools/browser-tools.js";
-import { createSideChatConversationLoop } from "../conversation.js";
+import { createConversationLoop, createSideChatConversationLoop, createSystemPromptBuilder } from "../conversation.js";
 
 const WINDOW_ID = 1;
 const PANE = { kind: "browser", tabId: "browser:pane" } as const;
@@ -26,8 +26,9 @@ afterEach(() => {
 });
 
 function createLoop(windowId?: number, onNavigate?: (tool: ReturnType<typeof createBrowserTools>[number]) => void) {
+  const pluginRuntime = { listPluginCards: () => [] } as unknown as Parameters<typeof createSystemPromptBuilder>[0]["pluginRuntime"];
   const deps = makeBasicConversationLoopDeps({
-    pluginRuntime: { listPluginCards: () => [] },
+    pluginRuntime,
     memoryManager: makeConversationLoopMemoryManager(),
   });
   for (const tool of createBrowserTools({
@@ -40,6 +41,10 @@ function createLoop(windowId?: number, onNavigate?: (tool: ReturnType<typeof cre
   })) {
     deps.toolRegistry.register(tool);
     if (tool.name === BROWSER_TOOL.navigate) onNavigate?.(tool);
+  }
+  if (windowId === undefined) {
+    const systemPromptBuilder = createSystemPromptBuilder({ memoryManager: deps.memoryManager, toolRegistry: deps.toolRegistry, pluginRuntime });
+    return createConversationLoop({ ...deps, systemPromptBuilder } as unknown as Parameters<typeof createConversationLoop>[0]);
   }
   return createSideChatConversationLoop({
     ...deps,
@@ -57,6 +62,13 @@ function bindPage(id: number, tabId: string, url: string, title = "Page") {
 }
 
 describe("browser pane turn guidance", () => {
+  it.each([["main", undefined], ["pane", WINDOW_ID]] as const)("includes human verification guidance in the %s browser tool section", (_scope, windowId) => {
+    const loop = createLoop(windowId);
+    const rule = "If you see a CAPTCHA or other human-verification challenge, stop interacting with that page immediately. Do not click Submit, press Enter, or interact with the challenge. Show the tab, ask the user to complete verification in the browser panel, and wait for their next instruction before acting on the page.";
+    expect(loop.buildSystemPromptForScope(SCOPE).match(/<available-tools>[\s\S]*?<\/available-tools>/)?.[0]).toContain(rule);
+    expect(loop.buildSystemPromptForScope({ ...SCOPE, includeEgress: false })).not.toContain(rule);
+  });
+
   it("withholds the bound tab while another conversation holds its lease", () => {
     const loop = createLoop(WINDOW_ID);
     const tab = bindPage(1, PANE.tabId, BOUND_URL);

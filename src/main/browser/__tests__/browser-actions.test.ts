@@ -204,6 +204,25 @@ function snapshotFixture() {
 }
 
 describe("browser snapshot refs", () => {
+  it("reads the human-edited value and replaces pre-hand-back refs on the same document", async () => {
+    const { refs, cdp } = snapshotFixture();
+    const field = (value: string) => page([ax("field", "textbox", "Name", { backendDOMNodeId: 17, value: { value } })]);
+    cdp.nodes = field("Original");
+    const before = await snapshot({ ...target(cdp), handbackGeneration: 1 }, {}, refs);
+    const oldRef = /\[ref=(e\d+)\]/.exec(before.text)?.[1];
+    if (!oldRef) throw new Error("Expected a ref before hand-back");
+    cdp.nodes = field("User edit");
+    const resumed = { ...target(cdp), handbackGeneration: 3 };
+    await expect(resolveRef(resumed, oldRef, refs)).rejects.toThrow(/browser_snapshot/);
+    const fresh = await snapshot(resumed, { delta: true }, refs);
+    expect(fresh).toMatchObject({ delta: false, text: expect.stringContaining("User edit") });
+    const newRef = /\[ref=(e\d+)\]/.exec(fresh.text)?.[1];
+    if (!newRef) throw new Error("Expected a ref after hand-back");
+    expect(newRef).not.toBe(oldRef);
+    await expect(resolveRef(resumed, oldRef, refs)).rejects.toThrow(/browser_snapshot/);
+    await expect(resolveRef(resumed, newRef, refs)).resolves.toBe(17);
+  });
+
   it("refuses a zero layout viewport before the location hit test", async () => {
     const { refs, cdp } = snapshotFixture();
     cdp.nodes = page([ax("b", "button", "Save", { backendDOMNodeId: 3 })]);

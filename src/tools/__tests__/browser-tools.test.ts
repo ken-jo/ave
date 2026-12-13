@@ -22,6 +22,7 @@ import {
 } from "../../permissions/user-approval-store.js";
 import { BrowserTabRegistry, type BrowserGuest } from "../../main/browser/browser-tab-registry.js";
 import { BROWSER_TOOL } from "../../shared/browser-tools.js";
+import { BROWSER_HUMAN_VERIFICATION_GUIDANCE } from "../../shared/browser-challenge.js";
 import { isSessionOnlyApprovalMemoryScope, type ApprovalMemoryScope } from "../../shared/permissions-events.js";
 import { ToolExecutor } from "../executor.js";
 import { ToolRegistry } from "../registry.js";
@@ -1653,7 +1654,75 @@ describe("browser tools", () => {
     expect(blocked.isError).toBe(true);
     expect(blocked.output).toContain("paused");
     tabs.resume(1, "renderer-" + agent.guest.id);
+    expect((await run(BROWSER_TOOL.snapshot, { tabId: agent.handle })).isError).toBe(false);
     expect((await run(BROWSER_TOOL.click, { tabId: agent.handle, ref: "e1" })).isError).toBe(false);
+  });
+
+  it("reports hand-back once and requires a fresh snapshot before page input", async () => {
+    const { run, page, agentTab, tabs } = harness();
+    const { handle: tabId, guest } = await agentTab("https://a.example/form");
+    const note = "The user returned control of this tab. The page may have changed. Take a fresh browser_snapshot before interacting. Keep the current values unless the user asks you to change them.";
+    tabs.userInput(guest.id);
+    expect((await run(BROWSER_TOOL.snapshot, { tabId })).isError).toBe(false);
+    expect(tabs.resume(1, `renderer-${guest.id}`)).toBe(true);
+
+    const attempts = [
+      [BROWSER_TOOL.click, { ref: "e1" }],
+      [BROWSER_TOOL.type, { ref: "e1", text: "Replacement" }],
+      [BROWSER_TOOL.pressKey, { ref: "e1", key: "Enter" }],
+      [BROWSER_TOOL.pressKey, { key: "Enter" }],
+    ] as const;
+    for (const [index, [tool, input]] of attempts.entries()) {
+      const result = await run(tool, { tabId, ...input });
+      expect.soft(result).toMatchObject({ isError: true, output: expect.stringContaining("browser_snapshot") });
+      expect.soft(result.output.split(note)).toHaveLength(index === 0 ? 2 : 1);
+      if (index === 0) expect(result.output).toContain(`</browser-content>\n\n[Host browser control for ${tabId}]\n${note}`);
+    }
+    expect.soft(page.calls.map(({ action }) => action)).toEqual(["snapshot"]);
+    expect((await run(BROWSER_TOOL.snapshot, { tabId })).output).not.toContain(note);
+    expect((await run(BROWSER_TOOL.pressKey, { tabId, key: "Escape" })).isError).toBe(false);
+  });
+
+  it("delivers hand-back on the resumed conversation's next read of that tab", async () => {
+    const { run, page, userTab, tabs } = harness();
+    const { handle: tabId, guest } = userTab("https://a.example/form");
+    const other = userTab("https://b.example/");
+    const tab = tabs.liveTab(tabId);
+    if (!tab) throw new Error("Expected a live browser tab");
+    tabs.acquireControl(tab, { sessionId: HOST_SESSION });
+    expect(tabs.pause(1, `renderer-${guest.id}`)).toBe(true);
+    expect(tabs.resume(1, `renderer-${guest.id}`)).toBe(true);
+
+    const notice = "The user returned control of this tab.";
+    expect((await run(BROWSER_TOOL.readText, { tabId: other.handle })).output).not.toContain(notice);
+    expect((await run(BROWSER_TOOL.snapshot, { tabId }, CHILD_SESSION)).output).not.toContain(notice);
+    expect((await run(BROWSER_TOOL.readText, { tabId })).output).toContain(notice);
+    expect((await run(BROWSER_TOOL.readText, { tabId })).output).not.toContain(notice);
+    expect((await run(BROWSER_TOOL.pressKey, { tabId, key: "Escape" })).isError).toBe(true);
+    expect(page.calls.some(({ action }) => action === "pressKey")).toBe(false);
+
+    expect((await run(BROWSER_TOOL.snapshot, { tabId })).isError).toBe(false);
+    tabs.documentChanged(guest.id);
+    expect(await run(BROWSER_TOOL.pressKey, { tabId, key: "Escape" })).toMatchObject({
+      isError: true, output: expect.stringContaining("fresh browser_snapshot"),
+    });
+    expect((await run(BROWSER_TOOL.snapshot, { tabId })).isError).toBe(false);
+    expect((await run(BROWSER_TOOL.pressKey, { tabId, key: "Escape" })).isError).toBe(false);
+    tabs.documentChanged(guest.id);
+    expect((await run(BROWSER_TOOL.pressKey, { tabId, key: "Escape" })).isError).toBe(false);
+  });
+
+  it("carries the complete human verification hint in a snapshot result", async () => {
+    const { run, page, agentTab } = harness();
+    const { handle: tabId } = await agentTab("https://a.example/form");
+    const snapshot = page.actions.snapshot;
+    page.actions.snapshot = async (...args) => ({
+      ...await snapshot(...args),
+      challenge: { vendor: "cloudflare", hint: BROWSER_HUMAN_VERIFICATION_GUIDANCE },
+    });
+    const result = await run(BROWSER_TOOL.snapshot, { tabId });
+    expect(browserHeader(result.output).challenge).toEqual({ vendor: "cloudflare", hint: BROWSER_HUMAN_VERIFICATION_GUIDANCE });
+    expect((await run(BROWSER_TOOL.pressKey, { tabId, key: "Escape" })).isError).toBe(false);
   });
 
   it("keeps approval generation stable during lease acquisition and releases the exact lease", async () => {

@@ -1,4 +1,4 @@
-// Refs persist for the same DOM node and bind to a tab, fragment-free URL, role, and accessible name. The fingerprint allows re-render recovery while
+// Refs persist for the same DOM node within a control interval. The fingerprint allows re-render recovery while
 // detecting stale or repurposed nodes.
 
 import { BROWSER_OUTPUT_MAX_CHARS, BROWSER_PAGE_STRING_MAX_CHARS } from "../../shared/browser-tools.js";
@@ -80,6 +80,7 @@ export interface RefTarget {
   readonly pageUrl: string;
   readonly loaderId?: string;
   readonly documentId?: number;
+  readonly handbackGeneration?: number;
   backendNodeId: number;
   readonly role: string;
   readonly name: string;
@@ -91,6 +92,7 @@ interface TabRefState {
   pageUrl: string;
   loaderId?: string;
   documentId?: number;
+  handbackGeneration?: number;
   readonly byNode: Map<number, string>;
   // The last snapshot's lines per mode, for `delta`.
   readonly lastLines: Map<"full" | "interactive", readonly string[]>;
@@ -118,11 +120,11 @@ export class BrowserRefTable {
   private readonly refs = new Map<string, RefTarget>();
   private readonly tabs = new Map<string, TabRefState>();
 
-  private tabState(tabId: string, pageUrl: string, loaderId?: string, documentId?: number): TabRefState {
+  private tabState(tabId: string, pageUrl: string, loaderId?: string, documentId?: number, handbackGeneration?: number): TabRefState {
     let state = this.tabs.get(tabId);
-    if (!state || state.pageUrl !== pageUrl || state.loaderId !== loaderId || state.documentId !== documentId) {
-      // A new page: its elements are new elements. Old refs stay resolvable only to be reported stale (their pageUrl no longer matches).
-      state = { pageUrl, loaderId, documentId, byNode: new Map(), lastLines: new Map() };
+    if (!state || state.pageUrl !== pageUrl || state.loaderId !== loaderId || state.documentId !== documentId || state.handbackGeneration !== handbackGeneration) {
+      // Retain old ref entries so lookup can report them as stale.
+      state = { pageUrl, loaderId, documentId, handbackGeneration, byNode: new Map(), lastLines: new Map() };
       this.tabs.set(tabId, state);
     }
     return state;
@@ -138,7 +140,8 @@ export class BrowserRefTable {
     }
     const ref = `e${this.nextRef++}`;
     state.byNode.set(backendNodeId, ref);
-    this.refs.set(ref, { ref, tabId, pageUrl: state.pageUrl, loaderId: state.loaderId, documentId: state.documentId, backendNodeId, role, name });
+    this.refs.set(ref, { ref, tabId, pageUrl: state.pageUrl, loaderId: state.loaderId, documentId: state.documentId,
+      handbackGeneration: state.handbackGeneration, backendNodeId, role, name });
     return ref;
   }
 
@@ -148,9 +151,9 @@ export class BrowserRefTable {
     tabId: string,
     pageUrl: string,
     nodes: readonly AXNode[],
-    options: { interactive?: boolean; delta?: boolean; maxChars?: number; iframeOrigins?: readonly string[]; loaderId?: string; documentId?: number; nativeSelectOptions?: ReadonlyMap<number, readonly BrowserSelectOption[]> } = {},
+    options: { interactive?: boolean; delta?: boolean; maxChars?: number; iframeOrigins?: readonly string[]; loaderId?: string; documentId?: number; handbackGeneration?: number; nativeSelectOptions?: ReadonlyMap<number, readonly BrowserSelectOption[]> } = {},
   ): { text: string; truncated: boolean; refCount: number; delta: boolean } {
-    const state = this.tabState(tabId, pageKey(pageUrl), options.loaderId, options.documentId);
+    const state = this.tabState(tabId, pageKey(pageUrl), options.loaderId, options.documentId, options.handbackGeneration);
     const byId = new Map(nodes.map((node) => [node.nodeId, node]));
     const root = nodes.find((node) => node.parentId === undefined || !byId.has(node.parentId));
     const lines: string[] = [];
@@ -211,7 +214,7 @@ export class BrowserRefTable {
     const target = this.refs.get(ref);
     if (!target) return;
     const state = this.tabs.get(target.tabId);
-    if (state && state.pageUrl === target.pageUrl) {
+    if (state && state.pageUrl === target.pageUrl && state.handbackGeneration === target.handbackGeneration) {
       state.byNode.delete(target.backendNodeId);
       state.byNode.set(backendNodeId, ref);
     }

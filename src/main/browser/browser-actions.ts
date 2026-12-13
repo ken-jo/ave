@@ -201,7 +201,8 @@ export async function snapshot(
   visitFrames(frames);
   const url = target.url();
   return { url, title: target.title(), ...refs.render(target.tabId, url, nodes, {
-    ...options, nativeSelectOptions, iframeOrigins: target.iframeOrigins?.() ?? iframeOrigins, loaderId: frames.frame.loaderId, documentId: target.documentId?.(),
+    ...options, nativeSelectOptions, iframeOrigins: target.iframeOrigins?.() ?? iframeOrigins, loaderId: frames.frame.loaderId,
+    documentId: target.documentId?.(), handbackGeneration: target.handbackGeneration,
   }) };
 }
 
@@ -314,6 +315,9 @@ export async function resolveRef(target: ActionTarget, ref: string, refs: Browse
   const entry = refs.get(ref);
   if (!entry || entry.tabId !== target.tabId) {
     throw new BrowserActionError("unknown-ref", `ref ${ref} is not from this tab; take a browser_snapshot of it first`);
+  }
+  if (entry.handbackGeneration !== target.handbackGeneration) {
+    throw new BrowserActionError("stale-ref", `ref ${ref} is from before the user returned control; take a fresh browser_snapshot and use its refs`);
   }
   if (entry.pageUrl !== pageKey(target.url())) {
     throw new BrowserActionError("stale-ref", `ref ${ref} is stale: the tab has navigated since the snapshot; take a new browser_snapshot`);
@@ -1635,6 +1639,7 @@ async function targetFor(live: LiveTab, attribution: InputAttribution, hostConte
     onDestroyed: (listener) => subscribeBrowserGuestDestroyed(guest, listener),
     signal: live.signal,
     documentId: () => live.tab.documentId,
+    handbackGeneration: live.tab.handback?.generation,
     navigationOutcome: () => !live.callerSignal?.aborted && live.tab.controlMode !== "human-paused" && live.tab.guest === guest && !guest.isDestroyed() && live.tab.lease?.id === live.leaseId,
     iframeOrigins: () => guest.mainFrame.framesInSubtree
       .filter((frame) => frame !== guest.mainFrame)

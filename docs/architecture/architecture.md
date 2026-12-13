@@ -2031,6 +2031,12 @@ it. Document and control generations bind actions and approvals, so a stale
 approval does not survive pause followed by Resume. Renderers subscribe before
 their initial state fetch and ignore older revisions.
 
+Resume records the hand-back in host memory for the controlling conversation
+and tab. The next tool result for that tab carries a one-time host notice.
+Page input requires a snapshot from the resumed control interval in the acting
+conversation, and element refs from before Resume expire. Resume starts no
+conversation turn.
+
 Native mouse receipts do not expose an injected-versus-human source bit. Ordinary
 pointer/range drag uses host-armed one-shot correlation of the exact live guest,
 button, coordinates, click count, down/up phase, and order. Each expectation
@@ -2270,6 +2276,8 @@ Every browser tool result, including host validation and action errors, remains
 inside the untrusted browser-content envelope. Diagnostics can interpolate page
 titles, accessible names and navigation URLs; a host error is not a trusted-text
 exception. String bounds and fence neutralization apply inside that same boundary.
+The fixed hand-back notice is appended outside the envelope and contains only
+host text and the registry-issued tab handle.
 Navigation returns after exposed accessibility content appears or a short bounded
 settle, without a loading flag. Snapshot and `browser_read_text` results reserve
 20% of the host's inline token budget for transport overhead; their truncation
