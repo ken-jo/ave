@@ -6,7 +6,7 @@ import { MOCK_DEFAULT_SESSION_ID, MOCK_DEFAULT_SETTINGS, type MockAveApi } from 
 import { TEST_IDS, testIdSelector } from "../../src/shared/test-ids.js";
 import type { ToolActivityState } from "../../src/ui/renderer/components/ToolActivity.js";
 import { ApprovalSurfaceClaims, ApprovalSurfaceProvider, type ApprovalSurfaceContextValue } from "../../src/ui/renderer/hooks/use-approval.js";
-import { expect, vi } from "vitest";
+import { expect, vi, type Mock } from "vitest";
 import { DEFAULT_TOUR_STATE } from "../../src/shared/tour-contract.js";
 import { GettingStartedContext } from "../../src/ui/renderer/onboarding/getting-started-context.js";
 export { relativeLuminance } from "../contrast-helpers.js";
@@ -84,10 +84,24 @@ export function withApprovalSurface(node: ReactElement, surface: ApprovalSurface
   return createElement(ApprovalSurfaceProvider, { value: surface }, node);
 }
 
+type TourMocks = Record<
+  "getState" | "markSeen" | "markComplete" | "dismiss" | "completeMilestone" | "setGuideHidden" | "setTipsEnabled" | "claimAutoTip" | "start",
+  Mock
+>;
+/** The mock API types each namespace as one `Mock`; this names the tour calls the app suites read. */
+export const tourOf = (api: MockAveApi) => api.tour as unknown as TourMocks;
+
 /** Render settings outside the App inside the Getting Started context the App provides, so every tab can mount. */
 export function withGettingStarted(node: ReactElement): ReactElement {
   return createElement(GettingStartedContext.Provider, {
-    value: { state: DEFAULT_TOUR_STATE, open: vi.fn(), setHidden: vi.fn(async () => true), replayWelcome: vi.fn() },
+    value: {
+      state: DEFAULT_TOUR_STATE,
+      open: vi.fn(),
+      setHidden: vi.fn(async () => true),
+      replayWelcome: vi.fn(),
+      replayGuide: vi.fn(),
+      setTipsEnabled: vi.fn(async () => true),
+    },
   }, node);
 }
 

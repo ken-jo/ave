@@ -11,6 +11,14 @@ const TOUR_SCENARIO_IDS = [
 ] as const;
 export type TourScenarioId = (typeof TOUR_SCENARIO_IDS)[number];
 
+/**
+ * Scenarios that may open on their own: the surface lessons. Welcome is decided by the host at boot
+ * and never spends the per-launch budget.
+ */
+export function isAutomaticScenarioId(value: unknown): value is TourScenarioId {
+  return isTourScenarioId(value) && value !== FIRST_BOOT_SCENARIO_ID;
+}
+
 const GUIDE_MILESTONE_IDS = [
   "provider-ready",
   "first-reply",
@@ -67,12 +75,26 @@ export type TourStateReadResult =
 
 export type TourStartResult = { ok: true; scenarioId: string } | TourFailure;
 
+/** Why an automatic lesson or release card may not open now. */
+export type AutoTipRefusal = "tips-disabled" | "already-seen" | "budget-spent";
+
+/**
+ * The host's answer to "may this scenario open on its own?". At most one automatic lesson or release card opens per launch,
+ * across every window; the scenario that won the claim may claim again (a moved surface), no other may.
+ */
+export type AutoTipClaimResult =
+  | { ok: true; granted: true }
+  | { ok: true; granted: false; reason: AutoTipRefusal }
+  | TourFailure;
+
 export interface TourApi {
   getState: () => Promise<TourStateReadResult>;
   markSeen: (scenarioId: string) => Promise<TourStateResult>;
   markComplete: (scenarioId: string) => Promise<TourStateResult>;
   dismiss: (scenarioId: string) => Promise<TourStateResult>;
   setGuideHidden: (hidden: boolean) => Promise<TourStateResult>;
+  setTipsEnabled: (enabled: boolean) => Promise<TourStateResult>;
+  claimAutoTip: (scenarioId: string) => Promise<AutoTipClaimResult>;
   completeMilestone: (milestoneId: GuideMilestoneId) => Promise<TourStateResult>;
   start: (scenarioId: string) => Promise<TourStartResult>;
   onStart: (handler: (payload: { scenarioId: string }) => void) => () => void;

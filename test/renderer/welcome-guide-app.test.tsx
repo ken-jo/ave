@@ -3,18 +3,15 @@ import { afterEach, describe, it, expect, vi } from "vitest";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import type { Mock } from "vitest";
 import { renderApp } from "./render-app.js";
-import { clickSidebarNavRow, collectTiles, focusTile, required, runComposerSlashAction, splitIntoTwoTiles } from "./helpers.js";
+import { clickSidebarNavRow, collectTiles, focusTile, required, runComposerSlashAction, splitIntoTwoTiles, tourOf } from "./helpers.js";
 import * as mainSurfaceStore from "../../src/ui/renderer/preview/main-surfaces.js";
-import { MOCK_DEFAULT_SETTINGS, type MockAveApi } from "./mock-ave-api.js";
+import { MOCK_DEFAULT_SETTINGS } from "./mock-ave-api.js";
 import { TEST_IDS, testIdSelector } from "../../src/shared/test-ids.js";
 import { FIRST_BOOT_SCENARIO_ID } from "../../src/shared/first-boot-tour.js";
 import { DEFAULT_TOUR_STATE, type TourState } from "../../src/shared/tour-contract.js";
 import { NO_SHORTCUT_OVERRIDES } from "../../src/shared/shortcuts.js";
 import { setShortcutSettings } from "../../src/ui/renderer/hooks/use-shortcuts.js";
 
-type TourMocks = Record<"getState" | "markSeen" | "markComplete" | "dismiss" | "completeMilestone" | "setGuideHidden", Mock>;
-/** The mock API types each namespace as one `Mock`; this names the tour calls the suite reads. */
-const tourOf = (api: MockAveApi) => api.tour as unknown as TourMocks;
 const guideShown = () => document.querySelector('[data-settings-section="getting-started-milestones"]') !== null;
 const rail = () => document.querySelector('[data-testid="sidebar-getting-started"]');
 const primary = /Mac/i.test(navigator.platform) ? { metaKey: true } : { ctrlKey: true };

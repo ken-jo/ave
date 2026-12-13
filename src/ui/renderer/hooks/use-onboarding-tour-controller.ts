@@ -4,6 +4,13 @@ import { useTranslation } from "../../../i18n/react.js";
 import { FIRST_BOOT_SCENARIO_ID } from "../../../shared/first-boot-tour.js";
 import type { GuideMilestoneId, TourState, TourStateResult } from "../../../shared/tour-contract.js";
 import { getOnboardingBlockerCount, registerPendingSurface, subscribeOnboardingUnblocked } from "../../../components/ui/modal-presence.js";
+import {
+  isSurfaceGuideId,
+  type AutoTipClaimOutcome,
+  type GuideRecord,
+  type GuideReplayRequest,
+  type SurfaceGuideId,
+} from "../onboarding/surface-guides.js";
 
 type Api = ReturnType<typeof getApi>;
 
@@ -49,6 +56,15 @@ export interface UseOnboardingTourControllerResult {
   replayWelcome: () => void;
   completeMilestone: (id: GuideMilestoneId) => void;
   setGuideHidden: (hidden: boolean) => Promise<boolean>;
+  /** Welcome has settled this launch or was never due: automatic guides may open. */
+  educationReady: boolean;
+  /** The latest guide this window asked for, null before the first. */
+  guideRequest: GuideReplayRequest | null;
+  replayGuide: (lesson: SurfaceGuideId) => void;
+  /** Asks the host for this launch's one automatic opportunity. */
+  claimAutoTip: (lesson: SurfaceGuideId) => Promise<AutoTipClaimOutcome>;
+  recordGuide: (lesson: SurfaceGuideId, outcome: GuideRecord) => void;
+  setTipsEnabled: (enabled: boolean) => Promise<boolean>;
 }
 
 /**
@@ -65,6 +81,8 @@ export function useOnboardingTourController(
   const [canRequestProposals, setCanRequestProposals] = useState(false);
   const [tourState, setTourState] = useState<TourState | null>(null);
   const [welcomeRequest, setWelcomeRequest] = useState<WelcomeRequest | null>(null);
+  const [guideRequest, setGuideRequest] = useState<GuideReplayRequest | null>(null);
+  const pendingGuideInvokerRef = useRef<HTMLElement | null>(null);
   // Set while this window's own replay is on its way to the host; undefined means the next start is the automatic one.
   const pendingReplayRef = useRef<HTMLElement | null | undefined>(undefined);
   const proposalsRequestedRef = useRef(false);
@@ -130,6 +148,12 @@ export function useOnboardingTourController(
   useEffect(() => () => welcomeQueueHold.release(), [welcomeQueueHold]);
 
   useEffect(() => api.tour.onStart(({ scenarioId }) => {
+    if (isSurfaceGuideId(scenarioId)) {
+      const invoker = pendingGuideInvokerRef.current;
+      pendingGuideInvokerRef.current = null;
+      setGuideRequest((previous) => ({ seq: (previous?.seq ?? 0) + 1, lesson: scenarioId, invoker }));
+      return;
+    }
     if (scenarioId !== FIRST_BOOT_SCENARIO_ID) return;
     // Taken in the same task the start is accepted in: a proposal check that runs before Welcome renders already sees it.
     queueTokenRef.current ??= registerPendingSurface();
@@ -204,6 +228,40 @@ export function useOnboardingTourController(
     }
   }, [api, applyResult]);
 
+  const replayGuide = useCallback((lesson: SurfaceGuideId) => {
+    const active = document.activeElement;
+    pendingGuideInvokerRef.current = active instanceof HTMLElement && active !== document.body ? active : null;
+    void api.tour.start(lesson).then((started) => {
+      if (!started.ok) console.warn(`[ave] could not open the ${lesson} guide`);
+    }, (error: unknown) => console.warn(`[ave] could not open the ${lesson} guide:`, error));
+  }, [api]);
+
+  const claimAutoTip = useCallback(async (lesson: SurfaceGuideId): Promise<AutoTipClaimOutcome> => {
+    try {
+      const result = await api.tour.claimAutoTip(lesson);
+      if (!result.ok) return "failed";
+      return result.granted ? "granted" : result.reason;
+    } catch {
+      return "failed";
+    }
+  }, [api]);
+
+  const recordGuide = useCallback((lesson: SurfaceGuideId, outcome: GuideRecord) => {
+    const write = outcome === "seen" ? api.tour.markSeen : outcome === "complete" ? api.tour.markComplete : api.tour.dismiss;
+    void write(lesson).then(applyResult, () => false).then((saved) => {
+      // An unsaved "seen" can show the guide once more on a later launch; nothing else depends on it.
+      if (!saved) console.warn(`[ave] could not record the ${lesson} guide as ${outcome}`);
+    });
+  }, [api, applyResult]);
+
+  const setTipsEnabled = useCallback(async (enabled: boolean) => {
+    try {
+      return applyResult(await api.tour.setTipsEnabled(enabled));
+    } catch {
+      return false;
+    }
+  }, [api, applyResult]);
+
   useEffect(() => {
     if (!canRequestProposals || proposalsRequestedRef.current) return;
     // One clearance check (the onboarding blocker registry) decides both this request and each proposal's delivery.
@@ -231,5 +289,12 @@ export function useOnboardingTourController(
     replayWelcome,
     completeMilestone,
     setGuideHidden,
+    // Welcome settled (or was never due) is the same moment proposals are released.
+    educationReady: canRequestProposals,
+    guideRequest,
+    replayGuide,
+    claimAutoTip,
+    recordGuide,
+    setTipsEnabled,
   };
 }

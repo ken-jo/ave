@@ -98,11 +98,15 @@ describe("preload — plugin webview asset URLs", () => {
     await tour.markSeen("terminal-tab-v1");
     await tour.setGuideHidden(true);
     await tour.completeMilestone("first-tool-tab");
+    await tour.setTipsEnabled(false);
+    await tour.claimAutoTip("browser-tab-v1");
     expect(mockInvoke.mock.calls).toEqual([
       [CHANNELS.tour.getState],
       [CHANNELS.tour.markSeen, { scenarioId: "terminal-tab-v1" }],
       [CHANNELS.tour.setGuideHidden, { hidden: true }],
       [CHANNELS.tour.completeMilestone, { milestoneId: "first-tool-tab" }],
+      [CHANNELS.tour.setTipsEnabled, { enabled: false }],
+      [CHANNELS.tour.claimAutoTip, { scenarioId: "browser-tab-v1" }],
     ]);
 
     const handleStart = vi.fn();

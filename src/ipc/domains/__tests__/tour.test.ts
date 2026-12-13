@@ -380,6 +380,36 @@ describe("tour IPC handlers", () => {
     });
   });
 
+  it("grants one automatic lesson per launch across windows and lets the winner claim again", async () => {
+    const [first, second] = await Promise.all([
+      invokeFrom(win, channels.claimAutoTip, { scenarioId: "terminal-tab-v1" }),
+      invokeFrom(secondWin, channels.claimAutoTip, { scenarioId: "browser-tab-v1" }),
+    ]);
+    expect(first).toEqual({ ok: true, granted: true });
+    expect(second).toEqual({ ok: true, granted: false, reason: "budget-spent" });
+    // A surface that moved to another pane or window asks again for the same lesson.
+    expect(await invokeFrom(secondWin, channels.claimAutoTip, { scenarioId: "terminal-tab-v1" })).toEqual({ ok: true, granted: true });
+    expect(await invoke(channels.claimAutoTip, { scenarioId: "memory-v1" })).toEqual({ ok: true, granted: false, reason: "budget-spent" });
+    // A claim records nothing; the lesson's own paint does.
+    expect(existsSync(v2Path)).toBe(false);
+  });
+
+  it("refuses a claim for a lesson already shown or while tips are off, without spending the budget", async () => {
+    await invoke(channels.markSeen, { scenarioId: "terminal-tab-v1" });
+    expect(await invoke(channels.claimAutoTip, { scenarioId: "terminal-tab-v1" })).toEqual({ ok: true, granted: false, reason: "already-seen" });
+    expect(await invoke(channels.setTipsEnabled, { enabled: false })).toMatchObject({ ok: true, state: { tipsEnabled: false } });
+    expect(await invoke(channels.claimAutoTip, { scenarioId: "browser-tab-v1" })).toEqual({ ok: true, granted: false, reason: "tips-disabled" });
+    expect(await invoke(channels.setTipsEnabled, { enabled: true })).toMatchObject({ ok: true, state: { tipsEnabled: true } });
+    expect(await invoke(channels.claimAutoTip, { scenarioId: "browser-tab-v1" })).toEqual({ ok: true, granted: true });
+  });
+
+  it("never lets Welcome or a plugin proposal key spend the automatic budget", async () => {
+    for (const scenarioId of ["welcome-v1", "proposal:acme.plugin:setup", "acme.plugin:setup"]) {
+      expect(await invoke(channels.claimAutoTip, { scenarioId })).toMatchObject({ ok: false, error: "invalid-scenario-id" });
+    }
+    expect(await invoke(channels.claimAutoTip, { scenarioId: "work-board-v1" })).toEqual({ ok: true, granted: true });
+  });
+
   it("starts only in the initiating window and leaves the history untouched", async () => {
     const payload = { scenarioId: "welcome-v1" };
     expect(await invokeFrom(secondWin, channels.start, payload)).toEqual({ ok: true, ...payload });
@@ -404,6 +434,8 @@ describe("tour IPC handlers", () => {
     [channels.dismiss, { scenarioId: "welcome-v1" }],
     [channels.completeMilestone, { milestoneId: "first-reply" }],
     [channels.setGuideHidden, { hidden: true }],
+    [channels.setTipsEnabled, { enabled: false }],
+    [channels.claimAutoTip, { scenarioId: "terminal-tab-v1" }],
   ])("refuses foreign, nested, and unregistered senders on %s", async (channel, payload) => {
     const foreign = { ...win.webContents.mainFrame, url: "https://example.invalid" };
     const subframe = { ...win.webContents.mainFrame };
@@ -429,6 +461,8 @@ describe("tour IPC handlers", () => {
     [channels.markSeen, { scenarioId: "x".repeat(1024) }, "invalid-scenario-id"],
     [channels.completeMilestone, { milestoneId: "unknown-milestone" }, "invalid-milestone-id"],
     [channels.setGuideHidden, { hidden: "true" }, "invalid-guide-hidden"],
+    [channels.setTipsEnabled, { enabled: "false" }, "invalid-tips-enabled"],
+    [channels.claimAutoTip, { scenarioId: "unknown-tour" }, "invalid-scenario-id"],
   ])("rejects an invalid payload on %s before writing", async (channel, payload, error) => {
     expect(await invoke(channel, payload)).toMatchObject({ ok: false, error, message: expect.any(String) });
     expect(readFeatures).not.toHaveBeenCalled();

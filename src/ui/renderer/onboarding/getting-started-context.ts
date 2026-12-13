@@ -1,6 +1,7 @@
 import { createContext, useContext } from "react";
 import type { TourState } from "../../../shared/tour-contract.js";
 import type { GuideDestination } from "./getting-started.js";
+import type { SurfaceGuideId } from "./surface-guides.js";
 
 /** What the Getting Started panel needs from the app: the host state and the ways to act on it. */
 export interface GettingStartedModel {
@@ -9,6 +10,9 @@ export interface GettingStartedModel {
   open: (destination: GuideDestination) => void;
   setHidden: (hidden: boolean) => Promise<boolean>;
   replayWelcome: () => void;
+  /** Opens one surface guide in this window, on its surface. */
+  replayGuide: (lesson: SurfaceGuideId) => void;
+  setTipsEnabled: (enabled: boolean) => Promise<boolean>;
 }
 
 export const GettingStartedContext = createContext<GettingStartedModel | null>(null);

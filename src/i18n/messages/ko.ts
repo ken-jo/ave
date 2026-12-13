@@ -6087,6 +6087,28 @@ export const ko: Record<MessageCatalogKey, string> = {
   "gettingStarted.openDocumentEngine": "문서 엔진 설정하기",
   "gettingStarted.railLabel": "시작하기 · {total}개 중 {completed}개 완료",
   "gettingStarted.commandOpen": "시작하기 안내 열기",
+  "gettingStarted.guidesTitle": "화면 안내",
+  "gettingStarted.guidesDescription": "화면에서 할 수 있는 일을 짚어 주는 짧은 안내입니다. 그 화면을 처음 열 때 한 번 저절로 나오고, 여기서 언제든 다시 볼 수 있습니다.",
+  "gettingStarted.showGuide": "보기",
+  "gettingStarted.showGuideLabel": "{guide} 안내 보기",
+  "gettingStarted.tipsEnabled": "안내와 팁 자동으로 보여 주기",
+  "gettingStarted.tipsEnabledHelp": "Ave를 시작할 때마다 많아야 하나만 나옵니다. 여기서 직접 연 안내는 항상 보입니다.",
+
+  // surfaceGuides
+  "surfaceGuides.close": "안내 닫기",
+  "surfaceGuides.next": "다음",
+  "surfaceGuides.done": "확인",
+  "surfaceGuides.progress": "{total}개 중 {current}번째",
+  "surfaceGuides.terminalTitle": "터미널",
+  "surfaceGuides.terminalAccessTitle": "이 터미널이 실행되는 곳",
+  "surfaceGuides.terminalAccessBody": "터미널이 쓰는 셸과 Ave가 여기서 할 수 있는 일을 보여 줍니다. 마우스를 올리면 시작한 폴더도 볼 수 있습니다.",
+  "surfaceGuides.terminalBlocksTitle": "명령 블록",
+  "surfaceGuides.terminalBlocksBody": "실행한 명령은 하나씩 블록으로 남습니다. 목록을 열어 명령이나 출력을 복사하거나 채팅 메시지에 첨부하세요.",
+  "surfaceGuides.browserTitle": "브라우저",
+  "surfaceGuides.browserAddressTitle": "주소와 사이트 정보",
+  "surfaceGuides.browserAddressBody": "여기에 주소나 검색어를 입력하세요. 지구본 버튼을 누르면 연결이 암호화됐는지, 에이전트가 이 사이트에서 무엇을 할 수 있는지 볼 수 있습니다.",
+  "surfaceGuides.browserToolsTitle": "브라우저 도구와 캡처",
+  "surfaceGuides.browserToolsBody": "브라우저 도구에는 열린 탭, 북마크, 방문 기록, 찾기가 있습니다. 캡처는 페이지를 이미지로 찍어 채팅 메시지에 붙입니다.",
 
   // starredView
   "starredView.title": "인사이트",

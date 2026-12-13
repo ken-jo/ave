@@ -189,6 +189,7 @@ function storedTour(store: { state: TourState }, startHandlers: Set<(payload: { 
     return { ok: true, state: store.state };
   };
   const now = () => new Date().toISOString();
+  let autoTipHolder: string | null = null;
   const scenario = (id: keyof TourState["scenarios"], patch: Record<string, string>) => (state: TourState): TourState => ({
     ...state, scenarios: { ...state.scenarios, [id]: { ...state.scenarios[id], ...patch } },
   });
@@ -205,6 +206,16 @@ function storedTour(store: { state: TourState }, startHandlers: Set<(payload: { 
     markComplete: vi.fn((id: keyof TourState["scenarios"]) => write(scenario(id, { completedAt: now() }))()),
     dismiss: vi.fn((id: keyof TourState["scenarios"]) => write(scenario(id, { dismissedAt: now() }))()),
     setGuideHidden: vi.fn((hidden: boolean) => write((state) => ({ ...state, guideHidden: hidden }))()),
+    setTipsEnabled: vi.fn((enabled: boolean) => write((state) => ({ ...state, tipsEnabled: enabled }))()),
+    // The host's per-launch budget for this store's window: the first lesson to claim keeps it.
+    claimAutoTip: vi.fn(async (id: keyof TourState["scenarios"]) => {
+      const scenario = store.state.scenarios[id];
+      if (!store.state.tipsEnabled) return { ok: true, granted: false, reason: "tips-disabled" };
+      if (scenario?.seenAt || scenario?.completedAt || scenario?.dismissedAt) return { ok: true, granted: false, reason: "already-seen" };
+      if (autoTipHolder !== null && autoTipHolder !== id) return { ok: true, granted: false, reason: "budget-spent" };
+      autoTipHolder = id;
+      return { ok: true, granted: true };
+    }),
     completeMilestone: vi.fn((id: string) => write((state) => ({
       ...state, guideMilestones: { ...state.guideMilestones, [id]: { completedAt: now() } },
     }))()),
@@ -570,6 +581,9 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
       markComplete: vi.fn(async () => ({ ok: true, state: DEFAULT_TOUR_STATE })),
       dismiss: vi.fn(async () => ({ ok: true, state: DEFAULT_TOUR_STATE })),
       setGuideHidden: vi.fn(async () => ({ ok: true, state: DEFAULT_TOUR_STATE })),
+      setTipsEnabled: vi.fn(async () => ({ ok: true, state: DEFAULT_TOUR_STATE })),
+      // This launch's automatic lesson is already spent, so suites that are not about lessons never see one open on its own.
+      claimAutoTip: vi.fn(async () => ({ ok: true, granted: false, reason: "budget-spent" })),
       completeMilestone: vi.fn(async () => ({ ok: true, state: DEFAULT_TOUR_STATE })),
       start: vi.fn(async (scenarioId: string) => ({ ok: true, scenarioId })),
       onStart: vi.fn((handler: (payload: { scenarioId: string }) => void) => {

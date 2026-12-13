@@ -7,9 +7,12 @@ import { UNAUTHORIZED_FRAME, admitHostRendererSender, auditUnauthorized } from "
 import { validateAppWindowMainFrameSender } from "../app-window-sender.js";
 import { CHANNELS } from "../../contract/app-contract.js";
 import {
+  isAutomaticScenarioId,
   isGuideMilestoneId,
   isTourScenarioId,
+  type AutoTipClaimResult,
   type OnboardingDecision,
+  type TourScenarioId,
   type TourStartResult,
   type TourState,
   type TourStateReadResult,
@@ -27,6 +30,7 @@ import {
   markScenarioSeen,
   completeGuideMilestone,
   setGuideHidden,
+  setTipsEnabled,
   dismissScenario,
 } from "../../main/tour-state-store.js";
 import {
@@ -309,6 +313,53 @@ export function registerTourHandlers(deps: IpcDeps): void {
     "invalid-milestone-id",
     "Unknown guide milestone",
     completeGuideMilestone,
+  );
+
+  handleMutation(
+    CHANNELS.tour.setTipsEnabled,
+    "enabled",
+    (value): value is boolean => typeof value === "boolean",
+    "invalid-tips-enabled",
+    "Tips require a boolean",
+    setTipsEnabled,
+  );
+
+  // The one per-launch opportunity for automatic education, shared by every window: the first automatic lesson or release
+  // card that claims it keeps it, so a surface that moves can claim again and nothing else opens on its own this launch.
+  let autoTipHolder: TourScenarioId | null = null;
+  ipcMain.handle(
+    CHANNELS.tour.claimAutoTip,
+    async (e, payload: unknown): Promise<AutoTipClaimResult> => {
+      if (!admitTourSender(e, CHANNELS.tour.claimAutoTip)) {
+        return {
+          ok: false,
+          error: UNAUTHORIZED_FRAME.error,
+          message: "sender frame is not authorized",
+        };
+      }
+      const scenarioId = isRecord(payload) ? payload.scenarioId : undefined;
+      if (!isAutomaticScenarioId(scenarioId)) {
+        return { ok: false, error: "invalid-scenario-id", message: "Unknown automatic scenario" };
+      }
+      let state: TourState;
+      try {
+        ({ state } = await readTourState(readLegacyCompletion));
+      } catch {
+        log.warn("Unable to read tour state");
+        return { ok: false, error: "read-failed", message: "Unable to read tour state" };
+      }
+      // Checked and taken in one synchronous step after the read, so two windows claiming together cannot both win.
+      if (!state.tipsEnabled) return { ok: true, granted: false, reason: "tips-disabled" };
+      const scenario = state.scenarios[scenarioId];
+      if (scenario?.seenAt || scenario?.completedAt || scenario?.dismissedAt) {
+        return { ok: true, granted: false, reason: "already-seen" };
+      }
+      if (autoTipHolder !== null && autoTipHolder !== scenarioId) {
+        return { ok: true, granted: false, reason: "budget-spent" };
+      }
+      autoTipHolder = scenarioId;
+      return { ok: true, granted: true };
+    },
   );
 
   ipcMain.handle(

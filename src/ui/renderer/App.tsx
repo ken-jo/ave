@@ -78,6 +78,7 @@ import { COLLAPSED_RAIL_RESERVE, CONTENT_TITLE_INSET, NARROW_DEAD_BAND_PX, RAIL_
 import { RecentlyDeniedDialog } from "./dialogs/RecentlyDeniedDialog.js";
 import { PluginBackgroundEffectsPrompt } from "./dialogs/PluginBackgroundEffectsPrompt.js";
 import { WelcomeDialog } from "./components/WelcomeDialog.js";
+import { SurfaceGuideHost } from "./components/SurfaceGuide.js";
 import { GettingStartedRailButton } from "./components/sidebar/GettingStartedRailButton.js";
 import { DevConsoleToggle } from "./components/DevConsoleToggle.js";
 import { ApprovalLaneCard, ApprovalRequestStatus, unattributedRequestLabel } from "./components/permissions/ApprovalDock.js";
@@ -111,6 +112,7 @@ import { usePluginViewRouting } from "./hooks/use-plugin-view-routing.js";
 import { useOnboardingTourController } from "./hooks/use-onboarding-tour-controller.js";
 import { useGuideMilestoneEvents } from "./hooks/use-guide-milestone-events.js";
 import { GuideShownMark } from "./onboarding/GuideShownMark.js";
+import { GuideCue } from "./onboarding/GuideCue.js";
 import { GettingStartedContext, type GettingStartedModel } from "./onboarding/getting-started-context.js";
 import type { GuideDestination } from "./onboarding/getting-started.js";
 import { useGettingStartedShortcut } from "./hooks/use-getting-started-shortcut.js";
@@ -1873,7 +1875,10 @@ export function App() {
     open: openGuideDestination,
     setHidden: onboarding.setGuideHidden,
     replayWelcome: onboarding.replayWelcome,
-  }), [onboarding.tourState, onboarding.setGuideHidden, onboarding.replayWelcome, openGuideDestination]);
+    replayGuide: onboarding.replayGuide,
+    setTipsEnabled: onboarding.setTipsEnabled,
+  }), [onboarding.tourState, onboarding.setGuideHidden, onboarding.replayWelcome, onboarding.replayGuide, onboarding.setTipsEnabled,
+    openGuideDestination]);
 
   // The search belongs to that one opening: the panel opened later from the sidebar starts empty.
   useEffect(() => {
@@ -2756,6 +2761,9 @@ export function App() {
       return paneShell(view, (
         <>
         <GuideShownMark milestone="tool-tab" shown={paneShown} />
+        {/* The pane the user is working in, not every pane that shows a terminal or page. */}
+        <GuideCue lesson={view === "terminal" ? "terminal-tab-v1" : "browser-tab-v1"}
+          shown={paneShown && chatGroups.focusedId === paneId} surfaceKey={surface.tabId} />
         <SurfacePane
           api={api}
           surface={surface}
@@ -3375,6 +3383,14 @@ export function App() {
               onGoToChat={goToChat}
               onFocusComposer={focusComposer}
               onOpenGettingStarted={openGettingStarted}
+            />
+            <SurfaceGuideHost
+              tourState={onboarding.tourState}
+              autoReady={onboarding.educationReady}
+              replay={onboarding.guideRequest}
+              claim={onboarding.claimAutoTip}
+              record={onboarding.recordGuide}
+              onOpenDestination={openGuideDestination}
             />
             <DevConsoleToggle />
             {/* Every browser tab's page, laid over wherever the tab is shown

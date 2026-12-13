@@ -597,6 +597,8 @@ export const CHANNELS = {
     markComplete: "ave:tour:mark-complete",
     markSeen: "ave:tour:mark-seen",
     setGuideHidden: "ave:tour:set-guide-hidden",
+    setTipsEnabled: "ave:tour:set-tips-enabled",
+    claimAutoTip: "ave:tour:claim-auto-tip",
     completeMilestone: "ave:tour:complete-milestone",
     dismiss: "ave:tour:dismiss",
     start: "ave:tour:start",

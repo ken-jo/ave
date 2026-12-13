@@ -28,6 +28,8 @@ function createApi(decision: OnboardingDecision = freshDecision) {
       dismiss: saved(),
       completeMilestone: saved(),
       setGuideHidden: saved(),
+      setTipsEnabled: saved({ ...DEFAULT_TOUR_STATE, tipsEnabled: false }),
+      claimAutoTip: vi.fn(async (..._args: unknown[]) => ({ ok: true, granted: true }) as unknown),
       onStart: (handler: (payload: { scenarioId: string }) => void) => {
         startHandlers.add(handler);
         return () => startHandlers.delete(handler);
@@ -242,5 +244,67 @@ describe("useOnboardingTourController", () => {
     window.dispatchEvent(event);
     expect(event.defaultPrevented).toBe(false);
     expect(returning.start).not.toHaveBeenCalled();
+  });
+
+  it("holds automatic guides until Welcome settles on a fresh profile, and releases them at once on a returning one", async () => {
+    const fresh = createApi();
+    const { result } = renderHook(() => useOnboardingTourController(fresh.api));
+    await waitFor(() => expect(fresh.start).toHaveBeenCalledOnce());
+    expect(result.current.educationReady).toBe(false);
+    await act(async () => {
+      await result.current.settleWelcome("dismiss");
+    });
+    expect(result.current.educationReady).toBe(true);
+    cleanup();
+
+    const returning = createApi(returningDecision);
+    const second = renderHook(() => useOnboardingTourController(returning.api));
+    await waitFor(() => expect(second.result.current.educationReady).toBe(true));
+  });
+
+  it("asks the host for the launch's automatic opportunity and records each guide outcome", async () => {
+    const returning = createApi(returningDecision);
+    const { result } = renderHook(() => useOnboardingTourController(returning.api));
+    await waitFor(() => expect(result.current.tourState).not.toBeNull());
+    expect(await result.current.claimAutoTip("terminal-tab-v1")).toBe("granted");
+    returning.claimAutoTip.mockResolvedValueOnce({ ok: true, granted: false, reason: "budget-spent" });
+    expect(await result.current.claimAutoTip("browser-tab-v1")).toBe("budget-spent");
+    returning.claimAutoTip.mockResolvedValueOnce({ ok: false, error: "read-failed", message: "x" });
+    expect(await result.current.claimAutoTip("browser-tab-v1")).toBe("failed");
+    returning.claimAutoTip.mockRejectedValueOnce(new Error("gone"));
+    expect(await result.current.claimAutoTip("browser-tab-v1")).toBe("failed");
+    act(() => {
+      result.current.recordGuide("terminal-tab-v1", "seen");
+      result.current.recordGuide("terminal-tab-v1", "complete");
+      result.current.recordGuide("browser-tab-v1", "dismiss");
+    });
+    expect(returning.markSeen).toHaveBeenCalledWith("terminal-tab-v1");
+    expect(returning.markComplete).toHaveBeenCalledWith("terminal-tab-v1");
+    expect(returning.dismiss).toHaveBeenCalledWith("browser-tab-v1");
+  });
+
+  it("turns this window's guide replay into a request with the control that asked, and saves the tips switch", async () => {
+    const returning = createApi(returningDecision);
+    const { result } = renderHook(() => useOnboardingTourController(returning.api));
+    await waitFor(() => expect(result.current.tourState).not.toBeNull());
+    const button = document.createElement("button");
+    document.body.append(button);
+    button.focus();
+    try {
+      act(() => result.current.replayGuide("browser-tab-v1"));
+      expect(returning.start).toHaveBeenCalledWith("browser-tab-v1");
+      act(() => returning.emitStart("browser-tab-v1"));
+      expect(result.current.guideRequest).toEqual({ seq: 1, lesson: "browser-tab-v1", invoker: button });
+      // Welcome's own start is not a guide request.
+      act(() => returning.emitStart(FIRST_BOOT_SCENARIO_ID));
+      expect(result.current.guideRequest?.seq).toBe(1);
+    } finally {
+      button.remove();
+    }
+    await act(async () => {
+      expect(await result.current.setTipsEnabled(false)).toBe(true);
+    });
+    expect(returning.setTipsEnabled).toHaveBeenCalledWith(false);
+    expect(result.current.tourState?.tipsEnabled).toBe(false);
   });
 });

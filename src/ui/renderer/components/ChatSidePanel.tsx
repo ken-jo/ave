@@ -46,6 +46,7 @@ import { TerminalAttentionDot } from "./TerminalAttentionDot.js";
 import { useTerminalAttention } from "../preview/terminal-attention.js";
 import { showActiveSurface } from "../preview/active-surface.js";
 import { announceToolTabShown } from "../onboarding/guide-signals.js";
+import { GuideCue } from "../onboarding/GuideCue.js";
 import { BrowserSurfaceTools } from "./BrowserSurfaceTools.js";
 import { navigateBrowserTabAsUser, useAgentControlledTabIds } from "../preview/agent-browser-bridge.js";
 import { VerticalSplitLayout } from "./VerticalSplitLayout.js";
@@ -1290,6 +1291,10 @@ export function ChatSidePanel({
         data-testid="chat-preview-rail"
         className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden"
       >
+        {frontSurface ? (
+          <GuideCue lesson={frontSurface.kind === "terminal" ? "terminal-tab-v1" : "browser-tab-v1"} shown={visible}
+            surfaceKey={frontSurface.tabId} />
+        ) : null}
         {tabStripContent}
 
         <div className="relative min-h-0 flex-1 overflow-hidden" data-active-tab-kind={activeTab?.kind} data-active-tab-mode={activeTab?.mode}>

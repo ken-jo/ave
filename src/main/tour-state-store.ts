@@ -297,6 +297,11 @@ export function setGuideHidden(hidden: boolean, readLegacyCompletion: ReadLegacy
     current.guideHidden === hidden ? current : { ...current, guideHidden: hidden }).then(({ state }) => state);
 }
 
+export function setTipsEnabled(enabled: boolean, readLegacyCompletion: ReadLegacyCompletion): Promise<TourState> {
+  return transactTourState(readLegacyCompletion, (current) =>
+    current.tipsEnabled === enabled ? current : { ...current, tipsEnabled: enabled }).then(({ state }) => state);
+}
+
 export function completeGuideMilestone(
   milestoneId: GuideMilestoneId,
   readLegacyCompletion: ReadLegacyCompletion,

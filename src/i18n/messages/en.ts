@@ -6085,6 +6085,28 @@ export const en = {
   "gettingStarted.openDocumentEngine": "Set up the document engine",
   "gettingStarted.railLabel": "Getting Started · {completed} of {total} done",
   "gettingStarted.commandOpen": "Open Getting Started",
+  "gettingStarted.guidesTitle": "Guides",
+  "gettingStarted.guidesDescription": "Short notes that point out what a screen can do. Each one shows up by itself the first time you open that screen, and you can open it again here.",
+  "gettingStarted.showGuide": "Show",
+  "gettingStarted.showGuideLabel": "Show the {guide} guide",
+  "gettingStarted.tipsEnabled": "Show guides and tips automatically",
+  "gettingStarted.tipsEnabledHelp": "At most one appears each time Ave starts. Guides you open here always show.",
+
+  // surfaceGuides
+  "surfaceGuides.close": "Close guide",
+  "surfaceGuides.next": "Next",
+  "surfaceGuides.done": "Got it",
+  "surfaceGuides.progress": "{current} of {total}",
+  "surfaceGuides.terminalTitle": "Terminal",
+  "surfaceGuides.terminalAccessTitle": "Where this terminal runs",
+  "surfaceGuides.terminalAccessBody": "This label shows which shell the terminal uses and what Ave may do in it. Point at it to see the folder it started in.",
+  "surfaceGuides.terminalBlocksTitle": "Command blocks",
+  "surfaceGuides.terminalBlocksBody": "Each command you run is kept as a block. Open the list to copy a command or its output, or attach it to a chat message.",
+  "surfaceGuides.browserTitle": "Browser",
+  "surfaceGuides.browserAddressTitle": "Address and site information",
+  "surfaceGuides.browserAddressBody": "Type an address or a search here. The globe button shows whether the connection is encrypted and what the agent may do on this site.",
+  "surfaceGuides.browserToolsTitle": "Browser tools and capture",
+  "surfaceGuides.browserToolsBody": "Browser tools hold open tabs, bookmarks, history and find. Capture takes a picture of the page and adds it to a chat message.",
 
   // starredView
   "starredView.title": "Insights",

@@ -840,6 +840,7 @@ describe("preload contextBridge world shape lock", () => {
             "spawn",
           ],
           "tour": [
+            "claimAutoTip",
             "completeMilestone",
             "dismiss",
             "getState",
@@ -847,6 +848,7 @@ describe("preload contextBridge world shape lock", () => {
             "markSeen",
             "onStart",
             "setGuideHidden",
+            "setTipsEnabled",
             "start",
           ],
           "transitionWorkBoardItem": "function",
