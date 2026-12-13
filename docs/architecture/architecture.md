@@ -2031,25 +2031,25 @@ it. Document and control generations bind actions and approvals, so a stale
 approval does not survive pause followed by Resume. Renderers subscribe before
 their initial state fetch and ignore older revisions.
 
-Resume records the hand-back in host memory for the controlling conversation
-and tab. The next committed tool result for that tab, including a denial,
-carries a host notice for each pending Resume. The notice is acknowledged at
-the conversation append.
+Resume records a host notice for the controlling conversation and registry tab,
+including a tab with an opaque origin. The conversation attaches pending notices
+to its first committed browser tool result, including refusals. If the next
+model round comes first, it carries them as host context.
 
-Before first page input or navigation of an existing HTTP(S) page, the acting
-conversation needs a full snapshot of the resumed page in its history. The
-first qualifying snapshot uses a full outline for the requested view, with
-chunk recovery when the inline budget is too small. Oversized hook feedback
-may be omitted to deliver the outline inline. Only delivery of the complete
-outline credits the same live document and control generation. Delta
-baselines belong to the conversation and tab. Element refs from before Resume
-expire. New and blank tabs can load their initial page, and navigation retains
-its destination approval.
+Page input and navigation on a handed-back HTTP(S) page require a successful
+snapshot by the acting conversation after Resume, at the current document and
+control generations. The first such snapshot uses a fresh outline for the
+requested view. Partial results count, including oversized results with a
+preview and a handle for reading chunks. Snapshot execution establishes
+freshness independently of history compaction. Oversized hook feedback is
+omitted when it would displace the snapshot. Element refs from before Resume
+expire. New tabs and existing blank tabs can load their first HTTP(S) page
+with destination approval.
 
 An admitted mutation blocked on Human control waits up to 90 seconds for
-Resume on that conversation's tab. Resume completes the waiting call with
-the notice and a request for a fresh snapshot. The original action remains
-stopped. Resume never enqueues a turn.
+Resume on that conversation's tab. Resume completes the waiting call with a
+request for a fresh snapshot, and normal notice delivery applies. The original
+action remains stopped. Resume never enqueues a turn.
 
 Native mouse receipts do not expose an injected-versus-human source bit. Ordinary
 pointer/range drag uses host-armed one-shot correlation of the exact live guest,

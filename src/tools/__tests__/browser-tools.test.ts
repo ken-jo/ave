@@ -1,5 +1,9 @@
 import { ConversationHistory } from "../../engine/conversation-history.js";
-import { prepareMarkedToolResultsForWire, toolResultContentReachesWire } from "../../engine/wire-serialize.js";
+import { prepareMarkedToolResultsForWire } from "../../engine/wire-serialize.js";
+import { ConversationLoop } from "../../engine/conversation-loop.js";
+import { makeBasicConversationLoopDeps } from "../../engine/__tests__/support/conversation-loop-fixtures.js";
+import type { LLMProvider, StreamEvent, StreamTurnParams } from "../../engine/llm/types.js";
+import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
 import { trackInvocationCorrelations, collectPermissionEvents } from "../../__tests__/support/permission-events.js";
 import type { UserOwnedSurfaceChoice } from "../../shared/permissions-events.js";
 import { setReviewerForTest } from "../../__tests__/support/reviewer-judge.js";
@@ -22,13 +26,13 @@ import {
   canonicalStringify,
   recordApproval,
 } from "../../permissions/user-approval-store.js";
-import { BrowserTabRegistry, type BrowserGuest } from "../../main/browser/browser-tab-registry.js";
+import { BrowserTabRegistry, browserTabRegistry, type BrowserGuest } from "../../main/browser/browser-tab-registry.js";
 import { BROWSER_TOOL } from "../../shared/browser-tools.js";
 import { BROWSER_HUMAN_VERIFICATION_GUIDANCE } from "../../shared/browser-challenge.js";
 import { isSessionOnlyApprovalMemoryScope, type ApprovalMemoryScope } from "../../shared/permissions-events.js";
 import { ToolExecutor } from "../executor.js";
-import { commitToolResult } from "../tool-result-commit.js";
 import { ToolRegistry } from "../registry.js";
+import { createDynamicTool } from "../base.js";
 import { browserOrigin, createBrowserTools, type BrowserActionTab, type BrowserPageActions } from "../browser-tools.js";
 import { gateBrowserSiteNavigation } from "../../main/browser/browser-site-navigation.js";
 import type { CdpSession } from "../../main/browser/browser-action-guard.js";
@@ -259,25 +263,20 @@ describe("browser tools", () => {
     const executor = new ToolExecutor(registry, undefined, manager, undefined, gate, undefined);
     const history = new ConversationHistory();
     let seq = 0;
-    const run = async (name: string, input: Record<string, unknown>, sessionId: string | undefined = HOST_SESSION, delivery: "commit" | "discard" | "interrupt" = "commit") => {
+    const run = async (name: string, input: Record<string, unknown>, sessionId: string | undefined = HOST_SESSION) => {
       seq += 1;
       const toolUseId = `call-${seq}`;
       let browserPreview: unknown;
-      let committed: string | undefined;
       const [result] = await executor.executeAll(
         [{ id: toolUseId, name, input }],
         {
           toolResultChunkReader: (id) => history.getMessages().find((row): row is Extract<typeof row, { role: "tool_result" }> =>
             row.role === "tool_result" && row.toolUseId === id) ?? null,
           onToolResult: (result) => {
-            if (delivery === "commit") commitToolResult(result, (content) => {
-              committed = content;
-              const row = history.appendToolResult({ role: "tool_result", toolUseId, toolName: name, content });
-              return { row, fullContent: toolResultContentReachesWire(row.meta) };
-            });
+            history.append({ role: "assistant", content: "", toolCalls: [{ id: toolUseId, name, input }] });
+            history.appendToolResult({ role: "tool_result", toolUseId, toolName: name, content: result.content });
           },
           callbacks: { onToolEnd: (_name, _result, _isError, meta) => {
-            if (delivery === "interrupt") throw new Error("Result finalization interrupted");
             browserPreview = meta.browserPreview;
           } },
           ...(sessionId !== undefined ? { sessionId } : {}),
@@ -288,7 +287,7 @@ describe("browser tools", () => {
       await Promise.all(recordings);
       const row = history.getMessages().at(-1);
       const wire = row?.role === "tool_result" && row.toolUseId === toolUseId ? prepareMarkedToolResultsForWire([row])[0]?.content : undefined;
-      return { output: committed ?? result!.content, isError: result!.is_error === true, browserPreview, toolUseId, wire };
+      return { output: result!.content, isError: result!.is_error === true, browserPreview, toolUseId, wire };
     };
 
     let nextGuest = 100;
@@ -311,8 +310,106 @@ describe("browser tools", () => {
       guest.url = url;
       return { handle: outcome.tabId, guest };
     };
-    return { run, hooks: executor.getHookRunner(), cards, settled, gate, page, tabs, userTab, agentTab, ops, browserTools, manager };
+    return { run, history, registry, hooks: executor.getHookRunner(), cards, settled, gate, page, tabs, userTab, agentTab, ops, browserTools, manager };
   }
+
+  function scriptedLoop(h: ReturnType<typeof harness>, script: (round: number) => StreamEvent[]) {
+    const requests: StreamTurnParams[] = [];
+    const provider: LLMProvider = {
+      vendor: "openai",
+      async *streamTurn(request) {
+        requests.push(request);
+        yield* script(requests.length);
+      },
+    };
+    const loop = new ConversationLoop(makeBasicConversationLoopDeps({
+      toolRegistry: h.registry, permissionManager: h.manager, approvalGate: h.gate, disableSessionPersistence: true,
+    }));
+    loop.provider = provider;
+    return { loop, requests };
+  }
+
+  const handbackNote = "The user returned control of this tab.";
+  const endTurn: StreamEvent[] = [{ type: "text_delta", text: "Done." }, { type: "message_complete", stopReason: "end_turn" }];
+
+  it.each([
+    { tool: BROWSER_TOOL.snapshot, blank: false, error: false },
+    { tool: BROWSER_TOOL.click, blank: false, error: true, input: { ref: "e1" } },
+    { tool: BROWSER_TOOL.tabClose, blank: true, error: true },
+    { tool: BROWSER_TOOL.navigate, blank: false, error: true, input: { url: "https://a.example/results" } },
+    { tool: BROWSER_TOOL.snapshot, blank: true, error: true },
+    { tool: BROWSER_TOOL.tabs, blank: false, error: false },
+    { tool: BROWSER_TOOL.snapshot, blank: false, error: true, denySurface: true },
+  ])("attaches the notice to the first $tool result (blank: $blank, error: $error)", async ({ tool, blank, error, input, denySurface }) => {
+    const h = harness({ denySurface });
+    const { handle, guest } = h.userTab(blank ? "about:blank" : "https://a.example/form");
+    const tab = h.tabs.liveTab(handle);
+    if (!tab) throw new Error("Expected a live browser tab");
+    h.tabs.setActiveSurface(1, { kind: "browser", tabId: `renderer-${guest.id}` });
+    if (!denySurface) h.manager.setUserOwnedSurfaceChoice(HOST_SESSION, "browser", "allow");
+    const takeNotices = vi.spyOn(browserTabRegistry, "takeHandbackNotices").mockImplementation(h.tabs.takeHandbackNotices.bind(h.tabs));
+    onTestFinished(() => { takeNotices.mockRestore(); });
+    const { loop, requests } = scriptedLoop(h, (round) => {
+      if (round === 1) {
+        h.tabs.acquireControl(tab, { sessionId: HOST_SESSION });
+        expect(h.tabs.pause(1, `renderer-${guest.id}`)).toBe(true);
+        expect(h.tabs.resume(1, `renderer-${guest.id}`)).toBe(true);
+      }
+      if (round > 2) return endTurn;
+      const calls: StreamEvent[] = [
+        { type: "tool_call", id: `browser-${round}`, name: tool, input: tool === BROWSER_TOOL.tabs ? {} : { tabId: handle, ...input } },
+      ];
+      if (round === 1 && tool === BROWSER_TOOL.tabs) {
+        calls.push({ type: "tool_call", id: "browser-sibling", name: tool, input: {} });
+      }
+      return [
+        ...calls,
+        { type: "message_complete", stopReason: "tool_use" },
+      ];
+    });
+    await loop.runTurn("Read the current browser tab.", undefined, undefined, { ...userKeyboardTurn(), sessionIdOverride: HOST_SESSION });
+    const results = loop.history.getMessages().filter(row => row.role === "tool_result");
+    expect(results).toHaveLength(tool === BROWSER_TOOL.tabs ? 3 : 2);
+    expect(Boolean(results[0]?.isError)).toBe(error);
+    const attached = results.slice(0, -1).flatMap(row => row.meta?.hostParts ?? []);
+    expect(attached).toEqual([expect.stringContaining(`[Host browser control for ${handle}]`)]);
+    expect(results.at(-1)?.meta?.hostParts ?? []).not.toEqual(expect.arrayContaining([expect.stringContaining(handbackNote)]));
+    if (tool === BROWSER_TOOL.tabs) {
+      expect(requests[1]?.messages.slice(-3).map(row => row.role)).toEqual(["tool_result", "tool_result", "user"]);
+    }
+    expect(JSON.stringify(requests[1]?.messages).split(handbackNote)).toHaveLength(2);
+    expect(JSON.stringify(requests[2]?.messages).split(handbackNote)).toHaveLength(2);
+  });
+
+  it("delivers a pending hand-back as host context at the owning conversation's next round", async () => {
+    const h = harness();
+    const { handle, guest } = await h.agentTab("https://a.example/");
+    const takeNotices = vi.spyOn(browserTabRegistry, "takeHandbackNotices").mockImplementation(h.tabs.takeHandbackNotices.bind(h.tabs));
+    onTestFinished(() => { takeNotices.mockRestore(); });
+    h.registry.register(createDynamicTool({
+      name: "resume_probe", description: "Inspect the workspace", category: "read", source: "builtin",
+      jsonSchema: { type: "object", properties: {} },
+      execute: async () => {
+        h.tabs.userInput(guest.id);
+        expect(h.tabs.resume(1, `renderer-${guest.id}`)).toBe(true);
+        const other = scriptedLoop(h, () => endTurn);
+        await other.loop.runTurn("Continue.", undefined, undefined, { ...userKeyboardTurn(), sessionIdOverride: CHILD_SESSION });
+        expect(JSON.stringify(other.requests[0]?.messages)).not.toContain(handbackNote);
+        return { output: "Workspace inspected.", isError: false };
+      },
+    }));
+    const { loop, requests } = scriptedLoop(h, (round) => round === 1 ? [
+      { type: "tool_call", id: "inspect", name: "resume_probe", input: {} },
+      { type: "message_complete", stopReason: "tool_use" },
+    ] : endTurn);
+    await loop.runTurn("Inspect the workspace.", undefined, undefined, { ...userKeyboardTurn(), sessionIdOverride: HOST_SESSION });
+    expect(JSON.stringify(requests[0]?.messages)).not.toContain(handbackNote);
+    expect(requests[1]?.messages.at(-1)).toMatchObject({
+      role: "user", content: expect.stringContaining(`[Host browser control for ${handle}]`),
+    });
+    expect(JSON.stringify(requests[1]?.messages).split(handbackNote)).toHaveLength(2);
+    expect(h.tabs.takeHandbackNotices(HOST_SESSION)).toEqual([]);
+  });
 
   it.each(["site consent", "destination action"] as const)(
     "honors %s after the destination check reloads project rules", async (approval) => {
@@ -1682,10 +1779,9 @@ describe("browser tools", () => {
     expect((await run(BROWSER_TOOL.click, { tabId: agent.handle, ref: "e1" })).isError).toBe(false);
   });
 
-  it("reports hand-back once and requires a fresh snapshot before page input", async () => {
+  it("requires a fresh snapshot before each kind of page input", async () => {
     const { run, page, agentTab, tabs } = harness();
     const { handle: tabId, guest } = await agentTab("https://a.example/form");
-    const note = "The user returned control of this tab. The page may have changed. Take a fresh browser_snapshot before interacting. Keep the current values unless the user asks you to change them.";
     tabs.userInput(guest.id);
     expect((await run(BROWSER_TOOL.snapshot, { tabId })).isError).toBe(false);
     expect(tabs.resume(1, `renderer-${guest.id}`)).toBe(true);
@@ -1702,45 +1798,38 @@ describe("browser tools", () => {
       [BROWSER_TOOL.upload, { ref: "e1" }],
       [BROWSER_TOOL.navigate, { url: "https://a.example/results" }],
     ] as const;
-    for (const [index, [tool, input]] of attempts.entries()) {
+    for (const [tool, input] of attempts) {
       const result = await run(tool, { tabId, ...input });
       expect.soft(result).toMatchObject({ isError: true, output: expect.stringContaining("browser_snapshot") });
-      expect.soft(result.output.split(note)).toHaveLength(index === 0 ? 2 : 1);
-      if (index === 0) expect(result.output).toContain(`</browser-content>\n\n[Host browser control for ${tabId}]\n${note}`);
     }
     expect.soft(page.calls.map(({ action }) => action)).toEqual(["snapshot"]);
-    expect((await run(BROWSER_TOOL.snapshot, { tabId })).output).not.toContain(note);
+    expect((await run(BROWSER_TOOL.snapshot, { tabId })).isError).toBe(false);
     expect((await run(BROWSER_TOOL.pressKey, { tabId, key: "Escape" })).isError).toBe(false);
   });
 
-  it("delivers hand-back on the resumed conversation's next read of that tab", async () => {
+  it("requires a snapshot from the acting conversation at the current document and control generations", async () => {
     const { run, page, userTab, tabs } = harness();
     const { handle: tabId, guest } = userTab("https://a.example/form");
-    const other = userTab("https://b.example/");
     const tab = tabs.liveTab(tabId);
     if (!tab) throw new Error("Expected a live browser tab");
     tabs.acquireControl(tab, { sessionId: HOST_SESSION });
     expect(tabs.pause(1, `renderer-${guest.id}`)).toBe(true);
     expect(tabs.resume(1, `renderer-${guest.id}`)).toBe(true);
 
-    const notice = "The user returned control of this tab.";
-    expect((await run(BROWSER_TOOL.readText, { tabId: other.handle })).output).not.toContain(notice);
-    const child = await run(BROWSER_TOOL.snapshot, { tabId }, CHILD_SESSION);
-    expect(child.isError).toBe(false);
-    expect(child.output).not.toContain(notice);
-    expect((await run(BROWSER_TOOL.readText, { tabId })).output).toContain(notice);
-    expect((await run(BROWSER_TOOL.readText, { tabId })).output).not.toContain(notice);
+    expect((await run(BROWSER_TOOL.snapshot, { tabId }, CHILD_SESSION)).isError).toBe(false);
     expect((await run(BROWSER_TOOL.pressKey, { tabId, key: "Escape" })).isError).toBe(true);
     expect(page.calls.some(({ action }) => action === "pressKey")).toBe(false);
 
     expect((await run(BROWSER_TOOL.snapshot, { tabId })).isError).toBe(false);
     tabs.documentChanged(guest.id);
     expect(await run(BROWSER_TOOL.pressKey, { tabId, key: "Escape" })).toMatchObject({
-      isError: true, output: expect.stringContaining("fresh browser_snapshot"),
+      isError: true, output: expect.stringContaining("take a snapshot first"),
     });
     expect((await run(BROWSER_TOOL.snapshot, { tabId })).isError).toBe(false);
     expect((await run(BROWSER_TOOL.pressKey, { tabId, key: "Escape" })).isError).toBe(false);
-    tabs.documentChanged(guest.id);
+    tab.controlGeneration++;
+    expect((await run(BROWSER_TOOL.pressKey, { tabId, key: "Escape" })).isError).toBe(true);
+    expect((await run(BROWSER_TOOL.snapshot, { tabId })).isError).toBe(false);
     expect((await run(BROWSER_TOOL.pressKey, { tabId, key: "Escape" })).isError).toBe(false);
   });
 
@@ -1754,7 +1843,7 @@ describe("browser tools", () => {
     }
     const url = "https://b.example/results";
     const navigate = (tabId: string) => run(BROWSER_TOOL.navigate, { tabId, url });
-    expect.soft(await navigate(existing.handle)).toMatchObject({ isError: true, output: expect.stringContaining("fresh browser_snapshot") });
+    expect.soft(await navigate(existing.handle)).toMatchObject({ isError: true, output: expect.stringContaining("take a snapshot first") });
     expect.soft(existing.guest.url).toBe("https://a.example/form");
     expect((await run(BROWSER_TOOL.snapshot, { tabId: existing.handle })).isError).toBe(false);
     expect((await navigate(existing.handle)).isError).toBe(false);
@@ -1763,7 +1852,7 @@ describe("browser tools", () => {
     expect(blank.guest.url).toBe(url);
   });
 
-  it("delivers the resumed blank pane notice without reading the page or altering destination consent", async () => {
+  it("refuses reads in a resumed blank pane and keeps initial destination consent", async () => {
     const { run, cards, page, tabs, userTab } = harness({ noTabOpener: true });
     const { handle, guest } = userTab("about:blank");
     const rendererTabId = `renderer-${guest.id}`;
@@ -1773,9 +1862,7 @@ describe("browser tools", () => {
     tabs.acquireControl(tab, { sessionId: HOST_SESSION });
     expect(tabs.pause(1, rendererTabId)).toBe(true);
     expect(tabs.resume(1, rendererTabId)).toBe(true);
-    const notice = "The user returned control of this tab.";
-    expect(await run(BROWSER_TOOL.snapshot, {})).toMatchObject({ isError: true, wire: expect.stringContaining(notice) });
-    expect((await run(BROWSER_TOOL.snapshot, {})).output).not.toContain(notice);
+    expect((await run(BROWSER_TOOL.snapshot, {})).isError).toBe(true);
     expect(page.calls).toEqual([]);
     expect(await run(BROWSER_TOOL.navigate, { url: "https://b.example/results" })).toMatchObject({ isError: false });
     expect(cards.some((card) => card.userOwnedSurface === "browser")).toBe(true);
@@ -1795,10 +1882,8 @@ describe("browser tools", () => {
     expect((await run(BROWSER_TOOL.pressKey, { tabId, key: "Escape" })).isError).toBe(false);
   });
 
-  it("requires delivery of the full oversized observation through chunks on the same live page", async () => {
-    const { run, hooks, page, tabs, agentTab } = harness();
-    hooks.registerPostHook("diagnostic", ({ toolName }) => toolName === "read_tool_result_chunk"
-      ? { feedback: "diagnostic detail ".repeat(2_000) } : undefined);
+  it.each([false, true])("allows input after an oversized snapshot, including a history rewrite (%s)", async (rewrite) => {
+    const { run, history, page, tabs, agentTab } = harness();
     const { handle: tabId, guest } = await agentTab("https://a.example/form");
     const original = page.actions.snapshot;
     page.actions.snapshot = async (...args) => ({
@@ -1807,46 +1892,35 @@ describe("browser tools", () => {
     });
     tabs.userInput(guest.id);
     expect(tabs.resume(1, `renderer-${guest.id}`)).toBe(true);
-    const snapshot = () => run(BROWSER_TOOL.snapshot, { tabId, maxChars: 50_000 });
-    const press = () => run(BROWSER_TOOL.pressKey, { tabId, key: "Escape" });
-    const readChunks = async (toolUseId: string, afterFirst?: () => Promise<void>) => {
-      let offset: number | null = 0;
-      let delivered = "";
-      while (offset !== null) {
-        const chunk = await run("read_tool_result_chunk", { toolUseId, offset });
-        expect(chunk.isError).toBe(false);
-        const response = JSON.parse(String(chunk.wire)) as { chunk: string; nextOffset: number | null };
-        delivered += response.chunk;
-        if (offset === 0) await afterFirst?.();
-        offset = response.nextOffset;
-      }
-      expect(delivered).toContain('textbox "Edited value"');
-    };
-
-    const stale = await snapshot();
-    expect(stale.wire).toContain("truncated by host");
-    expect(stale.wire).toContain("The user returned control of this tab.");
-    expect((await press()).isError).toBe(true);
-    await readChunks(stale.toolUseId, async () => {
-      expect((await press()).isError).toBe(true);
-      tabs.documentChanged(guest.id);
-    });
-    expect((await press()).isError).toBe(true);
-    await readChunks((await snapshot()).toolUseId);
-    expect((await press()).isError).toBe(false);
+    const snapshot = await run(BROWSER_TOOL.snapshot, { tabId, maxChars: 50_000 });
+    expect(snapshot.isError).toBe(false);
+    expect(snapshot.wire).toContain("truncated by host");
+    expect(snapshot.wire).toContain("[ref=e1]");
+    expect(snapshot.wire).toContain(`toolUseId="${snapshot.toolUseId}"`);
+    if (rewrite) {
+      const retained = history.getMessages();
+      const oldRow = retained.at(-1);
+      if (oldRow?.role !== "tool_result") throw new Error("Expected an oversized snapshot row");
+      history.clear();
+      history.restore(retained);
+      expect(history.getMessages().at(-1)).not.toBe(oldRow);
+      expect(history.getMessages().at(-1)?.meta?.messageId).toBe(oldRow.meta?.messageId);
+    }
+    expect((await run(BROWSER_TOOL.pressKey, { tabId, key: "Escape" })).isError).toBe(false);
+    const chunk = await run("read_tool_result_chunk", { toolUseId: snapshot.toolUseId, query: "Edited value" });
+    expect(chunk).toMatchObject({ isError: false, output: expect.stringContaining("Edited value") });
   });
 
-  it("refuses to credit a clipped snapshot and accepts the next complete observation", async () => {
+  it("allows input after a partial snapshot", async () => {
     const { run, page, tabs, agentTab } = harness();
     const { handle: tabId, guest } = await agentTab("https://a.example/form");
     const original = page.actions.snapshot;
-    page.actions.snapshot = async (...args) => ({ ...await original(...args), truncated: true });
+    const capture = vi.spyOn(page.actions, "snapshot").mockImplementation(async (...args) => ({ ...await original(...args), truncated: true }));
     tabs.userInput(guest.id);
     expect(tabs.resume(1, `renderer-${guest.id}`)).toBe(true);
-    await run(BROWSER_TOOL.snapshot, { tabId });
-    expect.soft((await run(BROWSER_TOOL.pressKey, { tabId, key: "Escape" })).isError).toBe(true);
-    page.actions.snapshot = original;
-    await run(BROWSER_TOOL.snapshot, { tabId });
+    const snapshot = await run(BROWSER_TOOL.snapshot, { tabId, maxChars: 500 });
+    expect(browserHeader(snapshot.output).truncated).toBe(true);
+    expect(capture).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ maxChars: 500, delta: false }));
     expect((await run(BROWSER_TOOL.pressKey, { tabId, key: "Escape" })).isError).toBe(false);
   });
 
@@ -1864,62 +1938,10 @@ describe("browser tools", () => {
     await run(BROWSER_TOOL.snapshot, { tabId: other.handle });
     expect.soft(finished).not.toHaveBeenCalled();
     expect(tabs.resume(1, `renderer-${guest.id}`)).toBe(true);
-    expect(await waiting).toMatchObject({ output: expect.stringContaining("The user returned control of this tab.") });
+    expect(await waiting).toMatchObject({ isError: true, output: expect.stringContaining("The previous browser action was stopped.") });
     expect(page.calls.some(({ action }) => action === "click")).toBe(false);
-    expect((await run(BROWSER_TOOL.snapshot, { tabId })).output).not.toContain("The user returned control of this tab.");
+    expect((await run(BROWSER_TOOL.snapshot, { tabId })).isError).toBe(false);
     expect((await run(BROWSER_TOOL.click, { tabId, ref: "e1" })).isError).toBe(false);
-  });
-
-  it("commits the hand-back notice on a denied shared-surface call", async () => {
-    const { run, tabs, userTab } = harness({ denySurface: true });
-    const { handle: tabId, guest } = userTab("https://a.example/form");
-    const tab = tabs.liveTab(tabId);
-    if (!tab) throw new Error("Expected a live browser tab");
-    tabs.acquireControl(tab, { sessionId: HOST_SESSION });
-    expect(tabs.pause(1, `renderer-${guest.id}`)).toBe(true);
-    expect(tabs.resume(1, `renderer-${guest.id}`)).toBe(true);
-    const notice = "The user returned control of this tab.";
-    const denied = await run(BROWSER_TOOL.snapshot, { tabId });
-    expect(denied).toMatchObject({ isError: true, output: expect.stringContaining(notice) });
-    expect((await run(BROWSER_TOOL.snapshot, { tabId })).output).not.toContain(notice);
-  });
-
-  it.each(["discard", "interrupt"] as const)("keeps notice and freshness pending if tabless pane delivery fails (%s)", async (delivery) => {
-    const { run, tabs, userTab } = harness({ noTabOpener: true });
-    const { handle: tabId, guest } = userTab("https://a.example/form");
-    const rendererTabId = `renderer-${guest.id}`;
-    tabs.bindConversationSurface(HOST_SESSION, { windowId: 1, surface: { kind: "browser", tabId: rendererTabId } });
-    const tab = tabs.liveTab(tabId);
-    if (!tab) throw new Error("Expected a live browser tab");
-    tabs.acquireControl(tab, { sessionId: HOST_SESSION });
-    expect(tabs.pause(1, rendererTabId)).toBe(true);
-    expect(tabs.resume(1, rendererTabId)).toBe(true);
-    const notice = "The user returned control of this tab.";
-    const snapshot = run(BROWSER_TOOL.snapshot, { delta: true }, HOST_SESSION, delivery);
-    if (delivery === "interrupt") await expect(snapshot).rejects.toThrow("Result finalization interrupted");
-    else expect((await snapshot).isError).toBe(false);
-    const key = await run(BROWSER_TOOL.pressKey, { key: "Escape" });
-    expect.soft(key).toMatchObject({ isError: true, output: expect.stringContaining("fresh browser_snapshot") });
-    expect.soft(key.output).toContain(notice);
-    expect((await run(BROWSER_TOOL.snapshot, { delta: true })).output).not.toContain(notice);
-    expect((await run(BROWSER_TOOL.pressKey, { key: "Escape" })).isError).toBe(false);
-  });
-
-  it("commits each queued Resume notice once across parallel reads", async () => {
-    const { run, tabs, agentTab } = harness();
-    const { handle: tabId, guest } = await agentTab("https://a.example/form");
-    const resume = () => {
-      tabs.userInput(guest.id);
-      expect(tabs.resume(1, `renderer-${guest.id}`)).toBe(true);
-    };
-    resume();
-    expect((await run(BROWSER_TOOL.readText, { tabId }, HOST_SESSION, "discard")).isError).toBe(false);
-    resume();
-    const reads = await Promise.all([run(BROWSER_TOOL.readText, { tabId }), run(BROWSER_TOOL.readText, { tabId })]);
-    expect(reads.every(({ isError }) => !isError)).toBe(true);
-    const counts = reads.map(({ output }) => output.split("The user returned control of this tab.").length - 1);
-    expect(counts.sort()).toEqual([0, 2]);
-    expect((await run(BROWSER_TOOL.readText, { tabId })).output).not.toContain("The user returned control of this tab.");
   });
 
   it("carries the complete human verification hint in a snapshot result", async () => {

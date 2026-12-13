@@ -807,7 +807,13 @@ export class ConversationLoop {
         meta: { ...restMeta, truncated: artifact.truncated },
       };
     }
-    return match;
+    return {
+      toolUseId: match.toolUseId,
+      toolName: match.toolName,
+      content: match.content,
+      isError: match.isError,
+      meta: match.meta,
+    };
   }
 
   getSessionId(): string {

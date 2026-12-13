@@ -1,5 +1,4 @@
-import { stageToolResultChunkDelivery } from "./tool-result-commit.js";
-import { createDynamicTool, toolSessionId, type Tool } from "./base.js";
+import { createDynamicTool, type Tool } from "./base.js";
 import type { GenericMessage } from "../engine/llm/types.js";
 import { errorMessage } from "../shared/error-message.js";
 import {
@@ -246,9 +245,7 @@ export function createReadToolResultChunkTool(): Tool {
           Math.max(1, Math.floor(window.text.length * 0.8)),
         );
       }
-      const response = boundedResponse(buildPayload());
-      if (!response.isError) stageToolResultChunkDelivery(response, result, toolSessionId(ctx), window.startOffset, window.endOffset);
-      return response;
+      return boundedResponse(buildPayload());
     },
   });
 }

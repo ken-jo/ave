@@ -1,4 +1,5 @@
-import { commitToolResult } from "../../tools/tool-result-commit.js";
+import { browserTabRegistry } from "../../main/browser/browser-tab-registry.js";
+import { isBrowserToolName } from "../../shared/browser-tools.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
 import { observeRoutineTurnUsage } from "../routine-run-metrics.js";
 import {
@@ -397,6 +398,21 @@ export async function queryLoop(
     let stagedOrigin = overlayTriggerOrigin;
     // Activation writes, reads, and clears must use the same overridden session ID as sessionContext.
     const effectiveSessionId = bounds.sessionIdOverride ?? self.sessionId;
+    const appendConversationToolResult = (message: Extract<GenericMessage, { role: "tool_result" }>) => {
+      const notes = message.toolName && isBrowserToolName(message.toolName)
+        ? browserTabRegistry.takeHandbackNotices(effectiveSessionId)
+        : [];
+      const patch = hostPartsPatch(message, notes, {});
+      self.history.appendToolResult(patch ? { ...message, meta: { ...message.meta, ...patch } } : message);
+    };
+    const writeRoundHandbackNotes = (): boolean => {
+      const lastRow = self.history.getMessages().at(-1);
+      if (!lastRow) return false;
+      const patch = hostPartsPatch(lastRow, browserTabRegistry.takeHandbackNotices(effectiveSessionId), {});
+      if (!patch) return false;
+      self.history.updateRowMeta(lastRow, patch);
+      return true;
+    };
     if ((bounds.spawnDepth ?? 0) === 0) self.deps.permissionManager?.beginPermissionTurn(effectiveSessionId);
     let activeA2ACausalContext =
       isA2AAgentCausalContext(bounds.a2aCausalContext)
@@ -554,6 +570,7 @@ export async function queryLoop(
         );
         // Round-cap is resumable budget exhaustion, not natural completion.
         await self.activeTurnJournal?.settled();
+        writeRoundHandbackNotes();
         const finalized = await finalizeAfterRoundCap({
           provider: turnProvider, model, systemPrompt,
           messages: assembleProviderMessages(),
@@ -855,6 +872,10 @@ export async function queryLoop(
       if (requestImages >= REQUEST_IMAGE_COMPACT_THRESHOLD) {
         const withheld = applyRequestImageBound(self.history, requestImages - REQUEST_IMAGE_PLACEHOLDER_TARGET);
         decide({ kind: "image.placeholder", branch: "request-bound", data: { images: requestImages, withheld } });
+        messagesForRound = assembleRoundMessages();
+        self.lastRoundInputProjection = projectRound(messagesForRound);
+      }
+      if (writeRoundHandbackNotes()) {
         messagesForRound = assembleRoundMessages();
         self.lastRoundInputProjection = projectRound(messagesForRound);
       }
@@ -1394,7 +1415,7 @@ export async function queryLoop(
         const content = t("be_conversationLoop.toolCallInvalidArguments", {
           excerpt: tc.invalidInput.raw,
         });
-        self.history.append({
+        appendConversationToolResult({
           role: "tool_result",
           toolUseId: tc.id,
           toolName: tc.name,
@@ -1692,17 +1713,14 @@ export async function queryLoop(
         const meta = directoryInstructions
           ? { ...resultMeta, directoryInstructions: directoryInstructions.attached }
           : resultMeta;
-        commitToolResult(tr, (content) => {
-          const committed = self.history.appendToolResult({
-            role: "tool_result",
-            toolUseId: tr.tool_use_id,
-            toolName: toolUse?.name,
-            content: directoryInstructions ? `${content}\n\n${directoryInstructions.text}` : content,
-            ...(tr.is_error && { isError: true }),
-            ...("image" in tr && tr.image ? { image: tr.image } : {}),
-            ...(meta ? { meta } : {}),
-          });
-          return { row: committed, fullContent: toolResultContentReachesWire(committed.meta) };
+        appendConversationToolResult({
+          role: "tool_result",
+          toolUseId: tr.tool_use_id,
+          toolName: toolUse?.name,
+          content: directoryInstructions ? `${tr.content}\n\n${directoryInstructions.text}` : tr.content,
+          ...(tr.is_error && { isError: true }),
+          ...("image" in tr && tr.image ? { image: tr.image } : {}),
+          ...(meta ? { meta } : {}),
         });
         appendedToolResultIds.add(tr.tool_use_id);
       };

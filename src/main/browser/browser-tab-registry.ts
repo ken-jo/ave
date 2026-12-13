@@ -157,9 +157,7 @@ export interface BrowserTabRecord<G extends BrowserGuest> {
   controlGeneration: number;
   handback?: {
     readonly generation: number;
-    readonly pendingNotices: Map<string, readonly number[]>;
-    // A first page input needs a snapshot of the current approval generation.
-    readonly pageInputBySession: Map<string, number | "completed">;
+    readonly snapshotsBySession: Map<string, { documentId: number; controlGeneration: number }>;
   };
   readonly targetKind: "embedded" | "popup";
   readonly openerTabId: string | null;
@@ -269,6 +267,7 @@ export class BrowserTabRegistry<G extends BrowserGuest> {
   // Pane tabs an agent asked to close while a conversation was bound to them.
   private readonly closingByAgent = new Set<string>();
   private readonly pending = new Map<string, PendingTabOp>();
+  private readonly handbackNotices = new Map<string, Map<string, number>>();
   private nextAttachment = 0;
   private readonly injectedTouches = new Map<number, { pressed: boolean; down: boolean; shown: boolean }>();
   private readonly touchWatches = new Set<TouchWatchState>();
@@ -746,6 +745,14 @@ export class BrowserTabRegistry<G extends BrowserGuest> {
     for (const finish of this.resumeWaiters.get(tab) ?? []) finish(resumed);
   }
 
+  takeHandbackNotices(sessionId: string): string[] {
+    const pending = this.handbackNotices.get(sessionId);
+    if (!pending) return [];
+    this.handbackNotices.delete(sessionId);
+    return [...pending].flatMap(([tabId, count]) => Array.from({ length: count }, () =>
+      `[Host browser control for ${tabId}]\nThe user returned control of this tab. The page may have changed. Use a fresh browser_snapshot taken after Resume before interacting. Keep the current values unless the user asks you to change them.`));
+  }
+
   private resumeRecord(tab: BrowserTabRecord<G>): boolean {
     const controller = this.pausedControllers.get(tab.handle) ?? tab.owner;
     if (tab.controlMode !== "human-paused" || !controller) return false;
@@ -755,13 +762,10 @@ export class BrowserTabRegistry<G extends BrowserGuest> {
     tab.actions.abort(new Error("browser control was resumed with new authority"));
     tab.actions = new AbortController();
     tab.controlGeneration++;
-    const pendingNotices = tab.handback?.pendingNotices ?? new Map<string, readonly number[]>();
-    pendingNotices.set(controller.sessionId, [...(pendingNotices.get(controller.sessionId) ?? []), tab.controlGeneration]);
-    tab.handback = {
-      generation: tab.controlGeneration,
-      pendingNotices,
-      pageInputBySession: new Map(),
-    };
+    const pending = this.handbackNotices.get(controller.sessionId) ?? new Map<string, number>();
+    pending.set(tab.handle, (pending.get(tab.handle) ?? 0) + 1);
+    this.handbackNotices.set(controller.sessionId, pending);
+    tab.handback = { generation: tab.controlGeneration, snapshotsBySession: new Map() };
     tab.lease = null;
     tab.controlMode = "agent-active";
     if (tab.rendererTabId !== null) this.userOwnedTabs.delete(windowTabKey(tab.windowId, tab.rendererTabId));
@@ -1697,6 +1701,7 @@ export class BrowserTabRegistry<G extends BrowserGuest> {
     this.handleByWindowTab.clear();
     this.userOwnedTabs.clear();
     this.pausedControllers.clear();
+    this.handbackNotices.clear();
     this.nativeTabs.clear();
     this.activePopup.clear();
     this.revisions.clear();

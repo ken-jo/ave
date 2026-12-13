@@ -1,4 +1,3 @@
-import { carryToolResultCommits } from "./tool-result-commit.js";
 import type { CommandRoute } from "../shared/agent-observation.js";
 import { observeRefusedShellCommand } from "./agent-terminal-observation.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
@@ -8,7 +7,7 @@ import { approvalCardRuleVerdict, classifyApprovalRuleVerdict } from "./pipeline
 import { resolveOwnerPluginSandboxRoot } from "../plugins/plugin-storage-layout.js";
 import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
 import { bindPendingAnswerRequest, openPendingAnswerCard, personAnswerStands, saveStandingAnswerRule, spendStandingAnswer, toolUseAction, type StandingAnswer, type StandingAnswerUse } from "../permissions/pending-answer-policy.js";
-import { agentBrowserScopeOf, browserApprovalCardFacts, browserHandbackNoticeFor, userOwnedBrowserScopeOf } from "./browser-tools.js";
+import { agentBrowserScopeOf, browserApprovalCardFacts, userOwnedBrowserScopeOf } from "./browser-tools.js";
 import { userOwnedSurfaceCardFacts, resolveUserOwnedSurfaceApproval as resolveSurfaceApproval } from "./pipeline/user-owned-surface.js";
 import { issueReplayRootBinding } from "../permissions/reviewer/replay-root-binding.js";
 import { makeRecentlyDeniedInvocationRef } from "../permissions/reviewer/recently-denied-replay.js";
@@ -429,7 +428,7 @@ export async function runToolInvocation(
           { ...opts, callbacks }, rationaleBatchContext, rationaleResumeContext, hostTerminalReapproval,
           hostTerminalReapproval === undefined && rationaleResumeContext === undefined
             ? onHostTerminalReapproval : undefined);
-        if ("content" in result) return carryToolResultCommits(result, { ...result, content: appendContext(result.content) });
+        if ("content" in result) return { ...result, content: appendContext(result.content) };
         attachHookControlContext(result.control.control, context);
         for (const text of context) {
           if (parentInfluence && !parentInfluence.context.includes(text)) {
@@ -3148,7 +3147,6 @@ async function runToolInvocationAttempt(
     });
 
     assertIssuedConversationShellRoute(hostShellExecutionPlan);
-    const stageBrowserNotice = browserHandbackNoticeFor(tool, approvalMemory.kind === "key" ? approvalMemory.scope : undefined, sessionId, finalInput);
     const authorization = await authorizeToolInvocation({
       hostTerminalReapproval: hostTerminalReapproval !== undefined,
       ...(taintedProjectRead ? { taintedProjectRead: true as const } : {}),
@@ -3213,8 +3211,9 @@ async function runToolInvocationAttempt(
       resolvedPluginOperation,
       pluginOperationPrincipal,
     });
-    if ("tool_use_id" in authorization) return stageBrowserNotice?.(authorization) ?? authorization;
-    if (authorization.outcome === "rationale-required") return authorization;
+    if ("tool_use_id" in authorization || authorization.outcome === "rationale-required") {
+      return authorization;
+    }
     if (fileTargetSeal !== undefined) {
       try { withLocalityDecision(() => assertFileTargetsUnchanged()); }
       catch (error) { return await denyFileTargets(t(fileTargetSealFailureKey(error))); }
@@ -3429,7 +3428,7 @@ async function runToolInvocationAttempt(
       }, rationaleBatchContext === undefined ? randomUUID() : groupId, displayOrder, { ...opts, executionCwd, permissionContext: { ...invocationPermissionContext } }, rationaleBatchContext);
       return "tool_use_id" in retryResult ? { ...retryResult, tool_use_id: toolUse.id } : retryResult;
     }
-    return stageBrowserNotice?.(executedResult) ?? executedResult;
+    return executedResult;
     };
     try {
       return generationAccess && generationLease

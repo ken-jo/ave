@@ -1,4 +1,3 @@
-import { carryToolResultCommits } from "./tool-result-commit.js";
 import type { CommandRoute } from "../shared/agent-observation.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { isHostRefusal, markHostRefusal } from "./host-refusal.js";
@@ -36,7 +35,8 @@ import { runWithAgentObservationInvocation } from "./agent-observation-context.j
 import { preparedShellCommand } from "./prepared-shell-invocation.js";
 import { screenEgressRequest } from "../permissions/reviewer/risk-classifier.js";
 import { browserApprovalCardFacts, isCanonicalBrowserTool } from "./browser-tools.js";
-import { browserOrigin } from "../shared/browser-tools.js";
+import { BROWSER_TOOL, browserOrigin } from "../shared/browser-tools.js";
+import { trimOversizedToolResult } from "../shared/tool-result-trim.js";
 import { validateExternalUrl } from "../shared/external-url.js";
 import { isCanonicalWebFetchTool } from "./web-fetch.js";
 import { runWithEffectGateContext, type EffectApprovalRefusal } from "../permissions/effect-enforcement.js";
@@ -67,7 +67,6 @@ import type { ExecutionGrant } from "../permissions/execution-router.js";
 import type {
   ToolCategory,
   ToolExecutionContext,
-  ToolExecutionResult,
   ToolResultImage,
   ToolSource,
   TrustLevel,
@@ -487,7 +486,6 @@ export async function executeAuthorizedToolInvocation(
   }
   let content: string;
   let isError = false;
-  let handlerResult: ToolExecutionResult | undefined;
   let handlerRefused = false;
   let uiPayload: import("../mcp/types.js").McpUiPayload | undefined;
   let rawResult: unknown;
@@ -1523,7 +1521,6 @@ export async function executeAuthorizedToolInvocation(
     terminationReason = "error";
   } else if (outcome.ok) {
     const result = outcome.value;
-    handlerResult = result;
     if (result.isError && terminalReapproval) {
       context.onHostTerminalWriteRefused?.(terminalReapproval.generation, terminalReapproval.policyEpoch);
     }
@@ -1874,11 +1871,17 @@ export async function executeAuthorizedToolInvocation(
     }
   }
 
+  const contentBeforeFeedback = content;
   if (postFeedback) content = `${content}\n\n[Hook Feedback]\n${postFeedback}`;
   if (scriptPost.results.length > 0 && scriptPost.decision === "deny") {
     content = `${content}\n\n[Script Hook Feedback]\n${scriptPost.reason}`;
   }
   if (preResult.feedback) content = `${content}\n\n[Pre-Hook Note]\n${preResult.feedback}`;
+  // Keep the snapshot and its existing output budget when hook diagnostics would displace it.
+  if (!isError && toolUse.name === BROWSER_TOOL.snapshot && isCanonicalBrowserTool(tool)
+    && content !== contentBeforeFeedback && trimOversizedToolResult(content).truncated) {
+    content = contentBeforeFeedback;
+  }
 
   // ── Step 7b: DLP 민감 데이터 마스킹 ────────────
   //
@@ -1970,9 +1973,7 @@ export async function executeAuthorizedToolInvocation(
   });
   if (sandboxBlock !== undefined) attachSandboxBlock(completedResult, sandboxBlock);
   if (shellExecutableRefused) markShellExecutableRefusal(completedResult);
-  return handlerResult !== undefined && content.startsWith(handlerResult.output)
-    ? carryToolResultCommits(handlerResult, completedResult)
-    : completedResult;
+  return completedResult;
   } catch (error) {
     completePluginAuthFailure(error);
     if (operationExecutionDomain && resolvedPluginOperation) {

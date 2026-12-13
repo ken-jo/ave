@@ -43,8 +43,6 @@ import { PermissionManager } from "../../../permissions/permission-manager.js";
 import { ToolExecutor } from "../../../tools/executor.js";
 import { ToolRegistry } from "../../../tools/registry.js";
 import { userPermissionContext } from "../../../tools/__tests__/tool-context-fixture.js";
-import { commitToolResult } from "../../../tools/tool-result-commit.js";
-import { ConversationHistory } from "../../../engine/conversation-history.js";
 import { fenceBrowserContent } from "../../../tools/browser-tools-execute.js";
 import { BrowserTabRegistry } from "../browser-tab-registry.js";
 import { BROWSER_ACTION_WORLD, SELECT_NATIVE_OPTION } from "../browser-select-script.js";
@@ -1656,28 +1654,20 @@ it("requires each conversation to observe the resumed page before dispatching fr
   });
   const first = "c1000000-0000-4000-8000-000000000001";
   const second = "c1000000-0000-4000-8000-000000000002";
-  const histories = new Map([[first, new ConversationHistory()], [second, new ConversationHistory()]]);
   const toolRegistry = new ToolRegistry();
   for (const tool of tools) toolRegistry.register(tool);
   const permissions = new PermissionManager(join(dir, "permissions.json"));
-  for (const sessionId of histories.keys()) permissions.setUserOwnedSurfaceChoice(sessionId, "browser", "allow");
+  for (const sessionId of [first, second]) permissions.setUserOwnedSurfaceChoice(sessionId, "browser", "allow");
   const gate = new ApprovalGate({ isDestroyed: () => false, send: vi.fn() } as never);
   const executor = new ToolExecutor(toolRegistry, undefined, permissions, undefined, gate);
   let sequence = 0;
   const run = async (sessionId: string, name: string, input: Record<string, unknown>) => {
-    let content = "";
     const [result] = await executor.executeAll([{ id: `call-${++sequence}`, name, input: { tabId: tab.handle, ...input } }], {
       sessionId, executionCwd: dir,
       permissionContext: userPermissionContext({ additionalDirectories: [dir] }),
-      onToolResult: (result) => commitToolResult(result, (body) => {
-        const history = histories.get(sessionId);
-        if (!history) throw new Error("Expected a history for the acting conversation");
-        const row = history.appendToolResult({ role: "tool_result", toolUseId: result.tool_use_id, content: body });
-        content = body;
-        return { row, fullContent: row.meta.truncated === undefined };
-      }),
     });
-    return { content, isError: result?.is_error === true };
+    if (!result) throw new Error("Expected a browser tool result");
+    return { content: result.content, isError: result.is_error === true };
   };
   const readRef = (content: string) => {
     const ref = /\[ref=(e\d+)\]/.exec(content)?.[1];
@@ -1700,7 +1690,7 @@ it("requires each conversation to observe the resumed page before dispatching fr
   expect(other).toMatchObject({ isError: false, content: expect.stringContaining("January 5") });
   expect.soft(readRef(other.content)).not.toBe(oldRef);
   expect(await run(first, BROWSER_TOOL.hover, { ref: readRef(other.content) })).toMatchObject({
-    isError: true, content: expect.stringContaining("fresh browser_snapshot"),
+    isError: true, content: expect.stringContaining("take a snapshot first"),
   });
   const fresh = await run(first, BROWSER_TOOL.snapshot, { delta: true });
   expect.soft(fresh).toMatchObject({ isError: false, content: expect.stringContaining("January 5") });
