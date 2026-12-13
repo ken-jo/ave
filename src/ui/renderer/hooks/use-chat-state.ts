@@ -13,6 +13,7 @@ import {
   finalizeStreamingReasoning,
   isNewerChatStream,
   isTranscriptFrame,
+  markAnswerSucceeded,
   markTurnAssistantInterrupted,
   setAssistantError,
   TranscriptBoundaries,
@@ -442,6 +443,8 @@ export function useChatState(
             });
           }
         }
+        const answer = ev.answerSucceeded;
+        if (answer) setEntries((entries) => markAnswerSucceeded(entries, answer.messageId));
         if (streamId === hostSubmittedStreamIdRef.current) setStreaming(false);
         releaseActiveStream();
         finalAssistantRoundClosedRef.current = false;

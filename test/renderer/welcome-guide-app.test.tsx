@@ -168,8 +168,8 @@ describe("Welcome and Getting Started in the App", () => {
     await act(async () => { emitGroupChatStream(second.chatGroupId, { type: "done", streamId: 40 }); });
     expect(tourOf(api).completeMilestone).not.toHaveBeenCalledWith("first-reply");
     await act(async () => {
-      emitGroupChatStream(second.chatGroupId, { type: "text_delta", streamId: 41, text: "Hello from the second pane" });
-      emitGroupChatStream(second.chatGroupId, { type: "done", streamId: 41 });
+      emitGroupChatStream(second.chatGroupId, { type: "assistant_round", streamId: 41, text: "Hello from the second pane", messageId: "split-reply", stopReason: "end_turn", hasToolCalls: false });
+      emitGroupChatStream(second.chatGroupId, { type: "done", streamId: 41, answerSucceeded: { conversationId: MOCK_DEFAULT_SESSION_ID, turnId: "local-stream/41", messageId: "split-reply" } });
     });
     await waitFor(() => expect(second.element.textContent).toContain("Hello from the second pane"));
     await waitFor(() => expect(tourOf(api).completeMilestone).toHaveBeenCalledWith("first-reply"));
@@ -179,20 +179,23 @@ describe("Welcome and Getting Started in the App", () => {
     const { container, api, emitChatStream } = await renderApp();
     await waitFor(() => expect(tourOf(api).getState).toHaveBeenCalled());
     await act(async () => {
-      emitChatStream({ type: "assistant_round", streamId: 45, text: "The whole answer at once", stopReason: "end_turn", hasToolCalls: false });
-      emitChatStream({ type: "done", streamId: 45 });
+      emitChatStream({ type: "assistant_round", streamId: 45, text: "The whole answer at once", messageId: "canonical-reply", stopReason: "end_turn", hasToolCalls: false });
     });
     await waitFor(() => expect(container.textContent).toContain("The whole answer at once"));
+    expect(tourOf(api).completeMilestone).not.toHaveBeenCalledWith("first-reply");
+    await act(async () => {
+      emitChatStream({ type: "done", streamId: 45, answerSucceeded: { conversationId: MOCK_DEFAULT_SESSION_ID, turnId: "local-stream/45", messageId: "canonical-reply" } });
+    });
     await waitFor(() => expect(tourOf(api).completeMilestone).toHaveBeenCalledWith("first-reply"));
   });
 
   it("holds first-reply while Settings covers the conversation, and credits it when the user returns to it", async () => {
     const { container, api, emitChatStream, emitViewActivate } = await renderApp();
     await waitFor(() => expect(tourOf(api).getState).toHaveBeenCalled());
-    await act(async () => { emitChatStream({ type: "text_delta", streamId: 46, text: "Answered behind Settings" }); });
+    await act(async () => { emitChatStream({ type: "assistant_round", streamId: 46, text: "Answered behind Settings", messageId: "hidden-reply", stopReason: "end_turn", hasToolCalls: false }); });
     await act(async () => { emitViewActivate("settings"); });
     await waitFor(() => expect(document.querySelector("[data-settings-section]")).not.toBeNull());
-    await act(async () => { emitChatStream({ type: "done", streamId: 46 }); });
+    await act(async () => { emitChatStream({ type: "done", streamId: 46, answerSucceeded: { conversationId: MOCK_DEFAULT_SESSION_ID, turnId: "local-stream/46", messageId: "hidden-reply" } }); });
     await act(async () => { await Promise.resolve(); });
     expect(tourOf(api).completeMilestone).not.toHaveBeenCalledWith("first-reply");
 
@@ -207,8 +210,8 @@ describe("Welcome and Getting Started in the App", () => {
     await act(async () => { emitViewActivate("settings"); });
     await waitFor(() => expect(document.querySelector("[data-settings-section]")).not.toBeNull());
     await act(async () => {
-      emitChatStream({ type: "text_delta", streamId: 60, text: "The first answer" });
-      emitChatStream({ type: "done", streamId: 60 });
+      emitChatStream({ type: "assistant_round", streamId: 60, text: "The first answer", messageId: "earlier-reply", stopReason: "end_turn", hasToolCalls: false });
+      emitChatStream({ type: "done", streamId: 60, answerSucceeded: { conversationId: MOCK_DEFAULT_SESSION_ID, turnId: "local-stream/60", messageId: "earlier-reply" } });
     });
     await act(async () => {
       emitChatStream({ type: "user_message", streamId: 61, text: "A queued follow-up", hostSubmitted: true, sessionId: MOCK_DEFAULT_SESSION_ID });
@@ -252,6 +255,17 @@ describe("Welcome and Getting Started in the App", () => {
       emitChatStream({ type: "done", streamId: 52 });
     });
     await act(async () => { await Promise.resolve(); });
+    expect(tourOf(api).completeMilestone).not.toHaveBeenCalledWith("first-reply");
+  });
+
+  it("draws restored answers without giving them first-reply credit", async () => {
+    const { api, container } = await renderApp({
+      history: {
+        sessionId: MOCK_DEFAULT_SESSION_ID,
+        messages: [{ role: "user", content: "Past question" }, { role: "assistant", content: "Past answer" }],
+      },
+    });
+    await waitFor(() => expect(container.textContent).toContain("Past answer"));
     expect(tourOf(api).completeMilestone).not.toHaveBeenCalledWith("first-reply");
   });
 });
@@ -368,4 +382,45 @@ describe("Getting Started visibility across a reload", () => {
     await pressGuideChord();
     expect(guideShown()).toBe(false);
   });
+});
+
+it("guided turn never earns reply credit before it actually succeeds", async () => {
+  const { api, emitChatStream, container } = await renderApp();
+  await waitFor(() => expect(tourOf(api).getState).toHaveBeenCalled());
+  await act(async () => {
+    emitChatStream({ type: "user_message", streamId: 100, text: "First turn", hostSubmitted: true, sessionId: MOCK_DEFAULT_SESSION_ID });
+    emitChatStream({ type: "assistant_round", streamId: 100, text: "Pre-guidance answer", stopReason: "end_turn", hasToolCalls: false, continuesForGuidance: true });
+  });
+  expect(tourOf(api).completeMilestone).not.toHaveBeenCalledWith("first-reply");
+  await act(async () => {
+    emitChatStream({ type: "guidance_injected", streamId: 100, text: "Update the result", roundBoundary: true, steering: true, messageId: "guidance-row" });
+    emitChatStream({ type: "error", streamId: 100, error: "Follow-up provider failed" });
+  });
+  await waitFor(() => expect(container.textContent).toContain("Follow-up provider failed"));
+  expect(tourOf(api).completeMilestone).not.toHaveBeenCalledWith("first-reply");
+});
+
+it("terminal interruption after a canonical answer never earns reply credit", async () => {
+  const { api, emitChatStream, container } = await renderApp();
+  await waitFor(() => expect(tourOf(api).getState).toHaveBeenCalled());
+  await act(async () => {
+    emitChatStream({ type: "user_message", streamId: 101, text: "First turn", hostSubmitted: true, sessionId: MOCK_DEFAULT_SESSION_ID });
+    emitChatStream({ type: "assistant_round", streamId: 101, text: "Committed before interruption", stopReason: "end_turn", hasToolCalls: false });
+  });
+  expect(tourOf(api).completeMilestone).not.toHaveBeenCalledWith("first-reply");
+  await act(async () => { emitChatStream({ type: "done", streamId: 101, interrupted: true }); });
+  await waitFor(() => expect(container.textContent).toContain("Committed before interruption"));
+  expect(tourOf(api).completeMilestone).not.toHaveBeenCalledWith("first-reply");
+});
+
+it("a prompt-hook refusal sent as deltas followed by done is not an answer", async () => {
+  const { api, emitChatStream, container } = await renderApp();
+  await waitFor(() => expect(tourOf(api).getState).toHaveBeenCalled());
+  await act(async () => {
+    emitChatStream({ type: "user_message", streamId: 102, text: "First turn", hostSubmitted: true, sessionId: MOCK_DEFAULT_SESSION_ID });
+    emitChatStream({ type: "text_delta", streamId: 102, text: "Prompt blocked by policy" });
+    emitChatStream({ type: "done", streamId: 102 });
+  });
+  await waitFor(() => expect(container.textContent).toContain("Prompt blocked by policy"));
+  expect(tourOf(api).completeMilestone).not.toHaveBeenCalledWith("first-reply");
 });

@@ -1,6 +1,7 @@
 // Adapt the canonical semantic timeline to legacy IPC and SSE frames.
 import { CHANNELS } from "../contract/app-contract.js";
 import { createStreamBroadcaster } from "./stream-broadcaster.js";
+import { createPlatformTurnId } from "../engine/conversation-platform-protocol.js";
 import type {
   LegacyChatStreamSink,
   PlatformConversationEvent,
@@ -21,6 +22,8 @@ export interface LegacyChatStreamProjectionOptions {
   readonly sendRequestId?: string;
   readonly streamChannel?: string;
   readonly fallbackChannel?: string;
+  /** Live renderer delivery may carry the owner-only answer identity. */
+  readonly answerConversationId?: string;
 }
 
 interface LegacyChatStreamFrame {
@@ -167,13 +170,22 @@ function projectPlatformConversationEventToLegacyChatFrame(
       return undefined;
     case "suggestions.updated":
       return streamFrame(streamChannel, withStreamId({ type: "suggested_replies", reply: event.reply }));
-    case "turn.completed":
+    case "turn.completed": {
+      const answerSucceeded = event.ownerDetail && options.answerConversationId && options.streamId !== undefined
+        ? {
+          conversationId: options.answerConversationId,
+          turnId: createPlatformTurnId(options.streamId),
+          messageId: event.ownerDetail.answerMessageId,
+        }
+        : undefined;
       return streamFrame(streamChannel, withStreamId({
         type: "done",
+        ...(answerSucceeded === undefined ? {} : { answerSucceeded }),
         ...(event.interrupted ? { interrupted: true as const } : {}),
         ...(event.projectWorkRevoked ? { projectWorkRevoked: true } : {}),
         ...(event.route === "command" ? { route: "command" } : {}),
       }));
+    }
     case "privacy.redacted":
       return streamFrame(streamChannel, {
         type: "redact_notice",
@@ -200,6 +212,7 @@ export function createLegacyChatStreamEventSink(
 // Display adapters may subscribe to the semantic timeline but cannot publish to it.
 export function createPlatformConversationLegacyStreamAdapter(
   timeline: PlatformConversationTimeline,
+  { includeAnswerSucceeded = false } = {},
 ): LegacyChatStreamEventSource {
   const broadcaster = createStreamBroadcaster();
   let unsubscribeTimeline: (() => void) | undefined;
@@ -216,6 +229,7 @@ export function createPlatformConversationLegacyStreamAdapter(
   const deliver = (envelope: PlatformConversationEventEnvelope) => {
     const frame = projectPlatformConversationEventToLegacyChatFrame(envelope.event, {
       streamId: readStreamIdFromTurnId(envelope.turnId),
+      ...(includeAnswerSucceeded ? { answerConversationId: envelope.conversationId } : {}),
     });
     if (!frame) return;
     broadcaster.sink(frame.channel, frame.payload);

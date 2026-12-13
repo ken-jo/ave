@@ -1,4 +1,4 @@
-import { createContext, useEffect } from "react";
+import { createContext, useContext, useEffect } from "react";
 import { announceKnowledgeViewShown, announceReplyShown, announceToolTabShown } from "./guide-signals.js";
 
 export type GuideShownMilestone = "tool-tab" | "knowledge-view" | "reply";
@@ -15,11 +15,20 @@ export const GuideReplyShownContext = createContext(false);
  * is false while the tile holding it is hidden.
  */
 export function GuideShownMark({ milestone, shown }: { milestone: GuideShownMilestone; shown: boolean }): null {
+  const replyShown = useContext(GuideReplyShownContext);
+  const visible = shown && (milestone !== "reply" || replyShown);
   useEffect(() => {
-    if (!shown) return;
-    if (milestone === "tool-tab") announceToolTabShown();
-    else if (milestone === "knowledge-view") announceKnowledgeViewShown();
-    else announceReplyShown();
-  }, [milestone, shown]);
+    if (!visible) return;
+    if (milestone === "tool-tab") return announceToolTabShown();
+    if (milestone === "knowledge-view") return announceKnowledgeViewShown();
+    if (document.visibilityState === "visible") return announceReplyShown();
+    const handleVisibility = () => {
+      if (document.visibilityState !== "visible") return;
+      document.removeEventListener("visibilitychange", handleVisibility);
+      announceReplyShown();
+    };
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => document.removeEventListener("visibilitychange", handleVisibility);
+  }, [milestone, visible]);
   return null;
 }

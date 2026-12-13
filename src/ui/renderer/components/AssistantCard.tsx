@@ -15,6 +15,7 @@ import { MarkdownCodeBlock } from "./MarkdownCodeBlock.js";
 import { replaceToolNamesInText } from "../utils/tool-display.js";
 import { detectFromStream } from "../../../lib/stream-markers.js";
 import { usePaneChatNavigation } from "../context/PaneChatNavigationContext.js";
+import { GuideShownMark } from "../onboarding/GuideShownMark.js";
 
 /**
  * Trailing "[중단됨]"-style markers that older engine versions appended to the
@@ -182,6 +183,7 @@ function AssistantCardImpl({
         className={`prose prose-sm ave-prose max-h-none max-w-none overflow-y-visible break-words [overflow-wrap:anywhere] ${entry.route === "command" ? "whitespace-pre-wrap" : ""}`}
         data-testid="assistant-message-body"
       >
+        {entry.answerSucceeded && hasRenderableText ? <GuideShownMark key={entry.messageId} milestone="reply" shown /> : null}
         <ReactMarkdown
           remarkPlugins={MARKDOWN_REMARK_PLUGINS}
           urlTransform={markdownUrlTransform}

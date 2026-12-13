@@ -40,6 +40,8 @@ export type ChatStreamEvent = {
   origin?: string;
   /** Bind durable history ids so row actions do not depend on mutable transcript positions. */
   messageId?: string;
+  /** Live owner receipt on done, keyed to the canonical answer row. */
+  answerSucceeded?: { conversationId: string; turnId: string; messageId: string };
   thought?: string;
   name?: string;
   error?: string;
@@ -224,6 +226,8 @@ export type ChatEntry =
       route?: "command";
       phase?: "status" | "work" | "final";
       messageId?: string;
+      /** Live host receipt. History loads do not carry it. */
+      answerSucceeded?: true;
       createdAt?: number;
       systemNotice?: "context-error" | "stream-error" | "operation-error";
       /** Renderer-local target for a refused operation; never persisted as model output. */
@@ -624,6 +628,15 @@ export function finalizeStreamingReasoning(
     streaming: false,
   };
   insertReasoning(next, reasoning);
+  return next;
+}
+
+export function markAnswerSucceeded(entries: ChatEntry[], messageId: string): ChatEntry[] {
+  const index = entries.findIndex((entry) => entry.kind === "assistant" && entry.messageId === messageId);
+  const entry = entries[index];
+  if (entry?.kind !== "assistant" || entry.answerSucceeded) return entries;
+  const next = entries.slice();
+  next[index] = { ...entry, answerSucceeded: true };
   return next;
 }
 

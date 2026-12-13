@@ -176,6 +176,7 @@ export type PlatformConversationEvent =
   | { readonly kind: "suggestions.updated"; readonly reply: string | null }
   | {
     readonly kind: "turn.completed";
+    readonly ownerDetail?: { readonly answerMessageId: string };
     readonly route?: "command";
     readonly interrupted?: true;
     /** Owner queues discard work from the revoked session scope. */

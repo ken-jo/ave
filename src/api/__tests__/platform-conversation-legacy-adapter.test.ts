@@ -9,6 +9,28 @@ import {
 } from "../platform-conversation-legacy-adapter.js";
 
 describe("platform conversation legacy adapter", () => {
+  it("sends answer identity on desktop completion frames and omits it from the public stream", () => {
+    const timeline = createPlatformConversationTimeline();
+    const chat = vi.fn();
+    const publicStream = vi.fn();
+    const sideChat = vi.fn();
+    createPlatformConversationLegacyStreamAdapter(timeline, { includeAnswerSucceeded: true }).subscribe(chat);
+    createPlatformConversationLegacyStreamAdapter(timeline).subscribe(publicStream);
+    const event = { kind: "turn.completed", ownerDetail: { answerMessageId: "answer-row" } } as const;
+    timeline.publish({ conversationId: "chat-session", turnId: createPlatformTurnId(8), event });
+    createLegacyChatStreamEventSink(sideChat, { streamId: 9, answerConversationId: "side-session", streamChannel: CHANNELS.sidechat.stream })(event);
+
+    expect(chat).toHaveBeenCalledWith(CHANNELS.chat.stream, {
+      type: "done", streamId: 8,
+      answerSucceeded: { conversationId: "chat-session", turnId: "local-stream/8", messageId: "answer-row" },
+    });
+    expect(publicStream).toHaveBeenCalledWith(CHANNELS.chat.stream, { type: "done", streamId: 8 });
+    expect(sideChat).toHaveBeenCalledWith(CHANNELS.sidechat.stream, {
+      type: "done", streamId: 9,
+      answerSucceeded: { conversationId: "side-session", turnId: "local-stream/9", messageId: "answer-row" },
+    });
+  });
+
   it("preserves project work revocation in the terminal owner frame", () => {
     const sink = vi.fn();
     const send = createLegacyChatStreamEventSink(sink, { streamId: 7 });

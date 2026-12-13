@@ -884,6 +884,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
       : createConversationCommandPort(groupDeps, surfaceRuntime);
     const legacyStreamAdapter = createPlatformConversationLegacyStreamAdapter(
       surfaceRuntime.timeline,
+      { includeAnswerSucceeded: true },
     );
     // The semantic timeline is canonical; stamp the group before adapting frames for the renderer.
     const unsubscribeStream = legacyStreamAdapter.subscribe((channel, payload) => {

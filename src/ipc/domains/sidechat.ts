@@ -458,6 +458,7 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
       {
         streamId,
         sessionId: turnSideChatSessionId,
+        answerConversationId: turnSideChatSessionId,
         ...(typeof p.sendRequestId === "string" ? { sendRequestId: p.sendRequestId } : {}),
         streamChannel: CHANNELS.sidechat.stream,
         fallbackChannel: CHANNELS.sidechat.fallback,

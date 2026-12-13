@@ -24,8 +24,7 @@ import { entryRenderRevision } from "../utils/chat-entry-revision.js";
 import { TerminalObservationCommands, useTerminalObservation } from "./TerminalObservationContent.js";
 import { BrowserToolPageLines, browserPageTrail } from "./BrowserToolPageLine.js";
 import { AssistantCard } from "./AssistantCard.js";
-import { GuideReplyShownContext, GuideShownMark } from "../onboarding/GuideShownMark.js";
-import { isSucceededAnswer } from "../onboarding/guide-signals.js";
+import { GuideReplyShownContext } from "../onboarding/GuideShownMark.js";
 import { UserMessageEditor } from "./UserMessageEditor.js";
 import { ToolGroupCard, toolSandboxModes } from "./ToolGroupCard.js";
 import type { ViewModeState } from "./ViewModeBanner.js";
@@ -174,7 +173,6 @@ export function TranscriptRenderer({
   const { t, locale } = useTranslation();
   const terminalObservation = useTerminalObservation(currentSessionId, observeTerminal, entries.length);
   const openNativeContextMenu = useNativeContextMenu();
-  const replyShown = useContext(GuideReplyShownContext);
 
   // Cluster fields with explicit inert defaults. These defaults ARE the no-regression contract: forgetting one produces
   // wrong runtime output (footers / actions silently vanish) with no type error.
@@ -829,15 +827,8 @@ export function TranscriptRenderer({
               ...(onToggleStar ? { onToggleStar: () => void onToggleStar(idx) } : {}),
             }
           : {};
-      const turnEnd = nextTurnStartAfter[i] ?? -1;
-      const succeeded = replyShown && !viewMode && isSucceededAnswer(
-        entry,
-        activeEntries.slice(turnStartIdx + 1, turnEnd === -1 ? activeEntries.length : turnEnd),
-        streaming && turnStartIdx === lastTurnStartIdx,
-      );
       rendered.push(
           <div key={idx} data-chat-entry-index={idx} className={`${ringCls} min-w-0 w-full max-w-full overflow-x-hidden rounded-lg`}>
-          {succeeded ? <GuideShownMark milestone="reply" shown /> : null}
           <AssistantCard
             entry={entry}
             isStarred={!!isEntryStarred(idx)}
@@ -879,7 +870,6 @@ export function TranscriptRenderer({
   }, [
     activeVendor,
     currentSessionId,
-    replyShown,
     locale,
     debugStreamEnabled,
     editBusy,
@@ -917,12 +907,15 @@ export function TranscriptRenderer({
   ]);
 
   const enterIds = useMemo(() => transcriptEnterIds(entries), [entries]);
+  const replyShown = useContext(GuideReplyShownContext);
 
   // A session, and a checkpoint view of it, is its own population: what it shows on arrival is restored, not new. The
   // scope gets every enter id the entries hold, so an item inside a collapsed group is known before it ever mounts.
   return (
     <EnterScope scopeKey={`${currentSessionId ?? ""}:${viewMode ? "view" : "live"}`} ids={enterIds}>
-      {rendered}
+      <GuideReplyShownContext.Provider value={replyShown && !viewMode}>
+        {rendered}
+      </GuideReplyShownContext.Provider>
     </EnterScope>
   );
 }

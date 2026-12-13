@@ -1,6 +1,8 @@
 // Every streamed turn announces its input once so non-submitting surfaces can render the same row.
 import { describe, expect, it, vi } from "vitest";
 import type { PlatformConversationEvent } from "../../../engine/conversation-platform-protocol.js";
+import { projectSharedConversationEvent } from "../../../engine/conversation-platform-protocol.js";
+import type { TurnCallbacks, TurnResult } from "../../../engine/turn/types.js";
 import { runStreamedTurn } from "../chat-stream.js";
 import { userKeyboardTurn } from "../../../__tests__/support/user-keyboard-turn.js";
 import { makeLoop } from "./chat-stream-test-helpers.js";
@@ -8,6 +10,62 @@ import { makeLoop } from "./chat-stream-test-helpers.js";
 function eventsOf(sink: ReturnType<typeof vi.fn>): PlatformConversationEvent[] {
   return sink.mock.calls.map((call) => call[0] as PlatformConversationEvent);
 }
+
+describe("runStreamedTurn answer receipts", () => {
+  const round = { roundIndex: 0, text: "Answer", thought: "", stopReason: "end_turn", hasToolCalls: false, messageId: "answer-row" } as const;
+  const success: TurnResult = { text: round.text, toolCalls: [], route: "default", stopReason: "end_turn" };
+
+  it.each([
+    ["keyboard", userKeyboardTurn()],
+    ["admitted queue input", { inputOrigin: "queue-auto", queueDelivery: "queue" }],
+  ] as const)("announces the canonical answer for %s only after the turn settles", async (_source, options) => {
+    const { loop, runTurn } = makeLoop();
+    const sink = vi.fn();
+    runTurn.mockImplementation(async (_input, callbacks) => {
+      (callbacks as TurnCallbacks).onAssistantRound?.({ ...round, messageId: "earlier-row", continuesForGuidance: true });
+      (callbacks as TurnCallbacks).onAssistantRound?.({ ...round, roundIndex: 1 });
+      expect(eventsOf(sink).find(event => event.kind === "turn.completed")).toBeUndefined();
+      return success;
+    });
+    await runStreamedTurn(loop, "Question", sink, options);
+    const receipt = { kind: "turn.completed", ownerDetail: { answerMessageId: round.messageId } } as const;
+    expect(eventsOf(sink).at(-1)).toEqual(receipt);
+    expect(projectSharedConversationEvent(receipt)).toEqual({ kind: "turn.completed" });
+  });
+
+  it.each([
+    ["after a stream failure", { stopReason: "stream-error" }],
+    ["after interruption", { stopReason: "interrupted" }],
+    ["after a prompt hook block", { stopReason: "blocked" }],
+    ["for a command", { route: "command" }],
+  ] as const)("omits the receipt %s even when text arrived", async (_reason, outcome) => {
+    const { loop, runTurn } = makeLoop();
+    const sink = vi.fn();
+    runTurn.mockImplementation(async (_input, callbacks) => {
+      (callbacks as TurnCallbacks).onAssistantRound?.(round);
+      return { ...success, ...outcome };
+    });
+    await runStreamedTurn(loop, "Question", sink, userKeyboardTurn());
+    expect(eventsOf(sink).at(-1)).toMatchObject({ kind: "turn.completed" });
+    expect(eventsOf(sink).at(-1)).not.toHaveProperty("ownerDetail");
+  });
+
+  it.each(["aborted", "no answer text", "sub-agent delivery"] as const)("omits the receipt for %s", async reason => {
+    const { loop, runTurn } = makeLoop();
+    const sink = vi.fn();
+    const abort = new AbortController();
+    runTurn.mockImplementation(async (_input, callbacks) => {
+      (callbacks as TurnCallbacks).onAssistantRound?.({ ...round, text: reason === "no answer text" ? " \n " : round.text });
+      if (reason === "aborted") abort.abort();
+      return success;
+    });
+    const origin = reason === "sub-agent delivery"
+      ? { inputOrigin: "agent-message", subAgentReport: {} } as const
+      : userKeyboardTurn();
+    await runStreamedTurn(loop, "Question", sink, { ...origin, abortSignal: abort.signal });
+    expect(eventsOf(sink).at(-1)).toEqual({ kind: "turn.completed" });
+  });
+});
 
 describe("runStreamedTurn on a deleted conversation", () => {
   it("refuses a host-started turn (goal revival) before announcing anything", async () => {

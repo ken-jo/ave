@@ -48,6 +48,7 @@ function makeApi() {
   const fallbackHandlers = new Set<(event: { from: string; to: string; streamId?: number }) => void>();
   const spies = {
     send: vi.fn<SideChatApi["send"]>(async () => ({ ok: true, result: {} })),
+    load: vi.fn<SideChatApi["load"]>(),
     new: vi.fn(async () => ({ ok: true as const, sessionId: "side-2" })),
     abort: vi.fn(async () => {
       publishRunning(false);
@@ -70,7 +71,6 @@ function makeApi() {
         queueListeners.add(listener);
         return () => { queueListeners.delete(listener); };
       },
-      load: vi.fn(),
       list: vi.fn(),
       onStream: (h: (e: ChatStreamEvent) => void) => {
         handlers.add(h);
@@ -1370,8 +1370,8 @@ describe("SideChatView — Getting Started's first reply", () => {
       await startTurn();
       await acceptTurn(1);
       present(false);
-      emit({ type: "assistant_round", text: "Side answer", stopReason: "end_turn", hasToolCalls: false, streamId: 1 } as ChatStreamEvent);
-      emit({ type: "done", streamId: 1 });
+      emit({ type: "assistant_round", text: "Side answer", stopReason: "end_turn", hasToolCalls: false, streamId: 1, messageId: "side-answer" });
+      emit({ type: "done", streamId: 1, answerSucceeded: { conversationId: "side-1", turnId: "local-stream/1", messageId: "side-answer" } });
       expect(credited).not.toHaveBeenCalled();
 
       present(true);
@@ -1391,9 +1391,8 @@ describe("SideChatView — Getting Started's first reply", () => {
       await startTurn();
       await acceptTurn(1);
       present(false);
-      // Delivered as deltas and closed by done, with no final round stamp.
-      emit({ type: "text_delta", streamId: 1, text: "Side answer" });
-      emit({ type: "done", streamId: 1 });
+      emit({ type: "assistant_round", text: "Side answer", stopReason: "end_turn", hasToolCalls: false, streamId: 1, messageId: "side-answer" });
+      emit({ type: "done", streamId: 1, answerSucceeded: { conversationId: "side-1", turnId: "local-stream/1", messageId: "side-answer" } });
       // A follow-up goes out while the side chat is out of view, and its turn fails there.
       await startTurn("A follow-up");
       await acceptTurn(2);
@@ -1421,6 +1420,70 @@ describe("SideChatView — Getting Started's first reply", () => {
       await acceptTurn(1);
       emit({ type: "text_delta", streamId: 1, text: "partial" });
       emit({ type: "error", streamId: 1, error: "boom" });
+      expect(credited).not.toHaveBeenCalled();
+    } finally {
+      stop();
+    }
+  });
+
+  it.each([
+    { label: "slash output", input: "/help", text: "Available commands", completion: { route: "command" } },
+    { label: "a prompt-hook refusal", input: "Question", text: "Prompt blocked by policy", completion: {} },
+    { label: "an interrupted reply", input: "Question", text: "Stopped answer", completion: { interrupted: true } },
+    { label: "a reply with no text", input: "Question", text: "", completion: {} },
+  ] as const)("gives no credit for $label in visible side chat", async ({ input, text, completion }) => {
+    const { api, emit, acceptTurn } = makeApi();
+    const credited = vi.fn();
+    const stop = onReplyShown(credited);
+    try {
+      renderPresented(api);
+      await startTurn(input);
+      await acceptTurn(1);
+      if ("interrupted" in completion) {
+        emit({ type: "assistant_round", text, stopReason: "end_turn", hasToolCalls: false, streamId: 1 });
+      } else {
+        emit({ type: "text_delta", streamId: 1, text });
+      }
+      emit({ type: "done", streamId: 1, ...completion });
+      if (text) expect(screen.getByTestId("side-chat-view").textContent).toContain(text);
+      expect(credited).not.toHaveBeenCalled();
+    } finally {
+      stop();
+    }
+  });
+
+  it("gives no credit when a side-chat answer is followed by a failed guidance continuation", async () => {
+    const { api, emit, acceptTurn } = makeApi();
+    const credited = vi.fn();
+    const stop = onReplyShown(credited);
+    try {
+      renderPresented(api);
+      await startTurn();
+      await acceptTurn(1);
+      emit({ type: "assistant_round", text: "Before guidance", stopReason: "end_turn", hasToolCalls: false, streamId: 1, continuesForGuidance: true });
+      emit({ type: "guidance_injected", streamId: 1, text: "Revise this", roundBoundary: true, messageId: "guidance-row" });
+      emit({ type: "error", streamId: 1, error: "Follow-up failed" });
+      expect(screen.getByTestId("side-chat-view").textContent).toContain("Follow-up failed");
+      expect(credited).not.toHaveBeenCalled();
+    } finally {
+      stop();
+    }
+  });
+
+  it("draws recalled side-chat answers without awarding credit", async () => {
+    const { api, spies } = makeApi();
+    spies.load.mockResolvedValue({
+      ok: true, sessionId: "past-side-chat",
+      messages: [
+        { index: 0, messageId: "past-question", role: "user", content: "Past question" },
+        { index: 1, messageId: "past-answer", role: "assistant", content: "Past side-chat answer" },
+      ],
+    });
+    const credited = vi.fn();
+    const stop = onReplyShown(credited);
+    try {
+      renderView(api, undefined, { shown: true, chatGroupId: "main", openRequest: { chatGroupId: "main", sessionId: "past-side-chat", nonce: 1 } });
+      expect(await screen.findByText("Past side-chat answer")).toBeVisible();
       expect(credited).not.toHaveBeenCalled();
     } finally {
       stop();

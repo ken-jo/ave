@@ -4,8 +4,7 @@ import { GuideShownMark } from "../../onboarding/GuideShownMark.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearActiveSurface, showActiveSurface } from "../../preview/active-surface.js";
 import { useGuideMilestoneEvents } from "../use-guide-milestone-events.js";
-import type { ChatEntry } from "../../../../lib/chat-stream-state.js";
-import { announceReplyShown, announceToolTabShown, isSucceededAnswer } from "../../onboarding/guide-signals.js";
+import { announceReplyShown, announceToolTabShown } from "../../onboarding/guide-signals.js";
 
 function setup(initial: { providerReady?: boolean | null } = {}) {
   const completeMilestone = vi.fn();
@@ -13,9 +12,6 @@ function setup(initial: { providerReady?: boolean | null } = {}) {
   const hook = renderHook((current: typeof props) => useGuideMilestoneEvents({ completeMilestone, ...current }), { initialProps: props });
   return { completeMilestone, rerender: hook.rerender, unmount: hook.unmount };
 }
-
-/** A settled answer, "Hello" unless the case gives its own text; `extra` marks what kind of entry it is. */
-const answer = (extra: Partial<Extract<ChatEntry, { kind: "assistant" }>> = {}): ChatEntry => ({ kind: "assistant", text: "Hello", ...extra });
 
 afterEach(() => {
   clearActiveSurface();
@@ -28,25 +24,6 @@ describe("useGuideMilestoneEvents", () => {
     expect(completeMilestone).not.toHaveBeenCalledWith("provider-ready");
     rerender({ providerReady: true });
     expect(completeMilestone).toHaveBeenCalledWith("provider-ready");
-  });
-
-  it("counts a settled answer of a finished turn as succeeded, and nothing that failed, stopped or is still streaming", () => {
-    const ok = (entry: ChatEntry, turn: ChatEntry[] = [entry], streaming = false) => isSucceededAnswer(entry, turn, streaming);
-    expect(ok(answer())).toBe(true);
-    expect(ok(answer({ phase: "final" }))).toBe(true);
-    expect(ok(answer(), [answer()], true)).toBe(false);
-    expect(ok(answer({ text: "   " }))).toBe(false);
-    expect(ok(answer({ text: "Hel", streaming: true }))).toBe(false);
-    expect(ok(answer({ interrupted: true }))).toBe(false);
-    expect(ok(answer({ text: "boom", systemNotice: "stream-error" }))).toBe(false);
-    expect(ok(answer({ text: "boom", terminalError: true }))).toBe(false);
-    expect(ok(answer({ text: "Commands", route: "command" }))).toBe(false);
-    expect(ok(answer({ text: "Thinking", phase: "status" }))).toBe(false);
-    expect(ok(answer({ restored: true }))).toBe(false);
-    // An answer whose turn then failed or was stopped is not a succeeded answer.
-    const shown = answer({ phase: "final" });
-    expect(ok(shown, [shown, answer({ text: "boom", terminalError: true })])).toBe(false);
-    expect(ok(shown, [shown, answer({ interrupted: true })])).toBe(false);
   });
 
   it("completes first-reply when any conversation in the window announces a shown reply", () => {

@@ -9,6 +9,7 @@ import { ToolRegistry } from "../../tools/registry.js";
 import { MAX_STOP_HOOK_CONTINUATIONS } from "../turn/query-loop.js";
 import { makeBasicConversationLoopDeps, ScriptedTurnProvider as FakeProvider } from "./support/conversation-loop-fixtures.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
+import { runStreamedTurn } from "../../ipc/handlers/chat-stream.js";
 
 function completeTurn(): StreamEvent[] {
   return [
@@ -299,11 +300,13 @@ describe("ConversationLoop — #811 m2 UserPromptSubmit (BLOCKING, fail-closed)"
     const loop = buildLoop(provider, mgr);
     (loop as { provider: LLMProvider | null }).provider = provider;
 
-    const result = await loop.runTurn("blocked term", undefined, undefined, { ...userKeyboardTurn(),
-    });
+    const sink = vi.fn();
+    const result = await runStreamedTurn(loop, "blocked term", sink, userKeyboardTurn());
     expect(result.stopReason).toBe("blocked");
     expect(result.toolCalls).toEqual([]);
     expect(result.text).toContain("policy: blocked term");
+    expect(sink).toHaveBeenCalledWith({ kind: "assistant.text.delta", text: result.text });
+    expect(sink).toHaveBeenLastCalledWith({ kind: "turn.completed" });
     expect(turns).not.toHaveBeenCalled();
     // Stop must not fire when the query loop never started.
     expect(mgr.runLifecycleEvent.mock.calls.some((c) => c[0] === "Stop")).toBe(false,

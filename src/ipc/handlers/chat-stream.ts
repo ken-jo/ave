@@ -140,6 +140,8 @@ export async function runStreamedTurn(
   // Withhold possible trailing suggestion tags until parsing completes; see docs/architecture/proposals/suggested-replies-ghost-text.md.
   let suggestedRepliesFilter = createStreamingFilter();
   let roundSuggestion: string | null = null;
+  let answerMessageId: string | undefined;
+  let turnFailed = false;
   send({ kind: "turn.started" });
   // Announce input once after turn.started with host-resolved origin for every surface.
   send({
@@ -167,8 +169,10 @@ export async function runStreamedTurn(
       onAssistantRound: ({ roundIndex, text, thought, stopReason, hasToolCalls, messageId, continuesForGuidance }) => {
         const visible = stripSuggestedReplies(text);
         const { suggestedReply } = suggestedRepliesFilter.finish();
-        roundSuggestion = stopReason === "end_turn" && !hasToolCalls
-          && detectFromStream(visible).cleanedText.trim() ? suggestedReply : null;
+        const hasAnswer = stopReason === "end_turn" && !hasToolCalls
+          && detectFromStream(visible).cleanedText.trim() !== "";
+        answerMessageId = hasAnswer && !continuesForGuidance ? messageId : undefined;
+        roundSuggestion = hasAnswer ? suggestedReply : null;
         // The canonical body includes any literal suffix held back by the filter.
         suggestedRepliesFilter = createStreamingFilter();
         send({
@@ -267,6 +271,7 @@ export async function runStreamedTurn(
           send({ kind: "compaction.failed" });
           return;
         }
+        turnFailed = true;
         roundSuggestion = null;
         send({
           kind: "turn.error",
@@ -387,8 +392,15 @@ export async function runStreamedTurn(
   const authorizationRequired = authorizationRequiredStateForOutput(
     result.authorizationRequired,
   );
+  const userInitiated = (inputOrigin === "user-keyboard" && options.userKeyboardIntent !== undefined)
+    || (inputOrigin === "queue-auto" && options.queueDelivery !== undefined);
+  const answerSucceeded = userInitiated && result.stopReason === "end_turn" && result.route !== "command"
+    && !turnFailed && !options.abortSignal?.aborted && !result.projectWorkRevoked && !authorizationRequired
+    ? answerMessageId
+    : undefined;
   send({
     kind: "turn.completed",
+    ...(answerSucceeded === undefined ? {} : { ownerDetail: { answerMessageId: answerSucceeded } }),
     ...(result.stopReason === "interrupted" ? { interrupted: true as const } : {}),
     ...(result.projectWorkRevoked ? { projectWorkRevoked: true as const } : {}),
     ...(result.route === "command" ? { route: "command" } : {}),

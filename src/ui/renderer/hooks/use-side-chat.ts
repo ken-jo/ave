@@ -12,6 +12,7 @@ import {
   finalizeStreamingAssistant,
   finalizeStreamingReasoning,
   isTranscriptFrame,
+  markAnswerSucceeded,
   markTurnAssistantInterrupted,
   setAssistantError,
   upsertStreamingAssistant,
@@ -499,6 +500,10 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
           });
         } else {
           setEntries(dropPendingLlmStatusAssistant);
+        }
+        const answer = ev.answerSucceeded;
+        if (answer?.conversationId === sessionIdRef.current) {
+          setEntries((entries) => markAnswerSucceeded(entries, answer.messageId));
         }
         setStreaming(false);
         resetStreamAccumulators();
