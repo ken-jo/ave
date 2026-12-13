@@ -1493,13 +1493,13 @@ describe("Windows holder runtime at boot", () => {
     { phase: "shared probe", attended: false },
   ])("rejects extension starts on root proof loss during $phase (attended: $attended)", async ({ phase, attended }) => {
     const { assertExtensionStartAllowed } = await vi.importActual<typeof import("../../permissions/os-sandbox.js")>("../../permissions/os-sandbox.js");
-    const { FIXTURE_START_IDENTITY } = await import("../../__tests__/support/approved-extension-start.js");
+    const { answerEachStart, FIXTURE_START_IDENTITY } = await import("../../__tests__/support/approved-extension-start.js");
     const { __resetExtensionStartsForTest, runExtensionStart, setExtensionStartAsker } = await import("../../permissions/extension-start-consent.js");
     h.assertHolderRuntime.mockImplementation(() => {});
     h.detectMxc.mockResolvedValue(MXC_OK);
     if (phase === "root setup") h.establishHomesError = new Error("root not private");
     else h.startProbe.mockResolvedValue({ state: "unavailable", reason: "runtime-root-unproved", detail: "root changed", windowsBuild: null });
-    const asker = { ask: vi.fn(async () => "no-approver" as const), notify: vi.fn() };
+    const asker = { ask: vi.fn(answerEachStart(() => "no")), notify: vi.fn() };
     const launch = vi.fn();
     setExtensionStartAsker(asker);
     try {
