@@ -27,7 +27,6 @@ export function SandboxStatusBadge({
 }) {
   const { t } = useTranslation();
   const plan = capability?.shellExecutionPlan;
-  const developerUnconfined = capability?.platform === "win32" && capability.windowsDeveloperUnconfined === true;
   const extensionPlan = capability?.windowsSubstrate?.extensionPlan;
   const holderReadiness = capability?.extensionHolderReadiness;
   const workerRuntime = capability?.workerRuntime;
@@ -42,10 +41,9 @@ export function SandboxStatusBadge({
   const shellOff = plan !== undefined && !plan.sandboxed;
   const shellBlocked = plan?.mode === "blocked" && plan.fallbackReason !== "sandbox-start-pending";
   const shellChecking = shellOff && plan.requestedSandbox && capability?.windowsSubstrate?.mxc.state === "checking";
-  if (!showAllStates && !statusQueryFailed && !containerUnavailable && !shellOff && !extensionWarning && !developerUnconfined) return null;
+  if (!showAllStates && !statusQueryFailed && !containerUnavailable && !shellOff && !extensionWarning) return null;
 
-  const labelKey = developerUnconfined ? "sandboxStatus.windowsDeveloperUnconfinedLabel"
-    : statusQueryFailed ? "sandboxStatus.unknownLabel"
+  const labelKey = statusQueryFailed ? "sandboxStatus.unknownLabel"
     : shellBlocked ? "sandboxStatus.blocked"
     : shellChecking ? "sandboxStatus.checking"
     : shellOff ? "sandboxStatus.off"
@@ -68,14 +66,13 @@ export function SandboxStatusBadge({
       ? t(plan?.sandboxed ? "sandboxStatus.containerUnavailable" : "sandboxStatus.containerUnavailableUnknown")
     : plan?.sandboxed ? t("sandboxStatus.shellOn")
     : t("sandboxStatus.shellUnknown");
-  const extensionStatusDetail = t(developerUnconfined ? "sandboxStatus.windowsDeveloperUnconfined" : extension.detail);
+  const extensionStatusDetail = t(extension.detail);
   const extensionDetail = !statusQueryFailed && capability?.workerRestartPending
     ? `${extensionStatusDetail} ${t("sandboxStatus.extensionsRestart")}`
     : extensionStatusDetail;
   const details = `${shellDetail}\n${extensionDetail}`;
-  const warning = developerUnconfined || statusQueryFailed || containerUnavailable || shellOff || extension.label !== null;
-  const testId = developerUnconfined ? "sandbox-extension-status"
-    : statusQueryFailed ? "sandbox-status-query-failed"
+  const warning = statusQueryFailed || containerUnavailable || shellOff || extension.label !== null;
+  const testId = statusQueryFailed ? "sandbox-status-query-failed"
     : labelKey === "sandboxStatus.checking" && shellChecking ? "sandbox-checking-status"
     : labelKey === "sandboxStatus.off" ? "sandbox-off-status"
     : "sandbox-status";

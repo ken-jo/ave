@@ -27,7 +27,7 @@ import {
 } from "../host-shell-execution-plan.js";
 import { assertLocalEmbeddingRuntime, refreshLocalInferenceAdmission } from "../../main/memory-map/local-runtime-win32.js";
 import type { MxcExtensionStartEvidence } from "../mxc-extension-protocol.js";
-import { classifyMxcExtensionReadiness, classifyMxcReleaseGate, planWindowsExtensionHolder, type MxcExtensionReleaseGateEvidence } from "../mxc-extension-readiness.js";
+import { classifyMxcExtensionReadiness, planWindowsExtensionHolder } from "../mxc-extension-readiness.js";
 import { assertMxcFilesystemPolicy } from "../mxc-filesystem-policy.js";
 import { inspectShellPermissionPaths } from "../rules/literal-shell-inspection.js";
 import {
@@ -152,10 +152,6 @@ function refusal(run: () => unknown): string {
 const READY: MxcExtensionStartEvidence = {
   installedPayloadVerified: true, baseContainerReady: true, exactRequestAccepted: true, uiEnabledRuntimeStarted: true,
   ancestorQueriesSupported: true,
-};
-const RELEASE_GATE: MxcExtensionReleaseGateEvidence = {
-  ownProxySucceeded: true, otherListenerRefused: true, directEgressRefused: true, forgedLabelsAttributed: true,
-  noWorkerPort: true, reparseSubstitutionRefused: true,
 };
 const FLOOR_CODES: readonly PermissionFloorCode[] = ["protected-path", "critical-delete", "project-escape", "other-principal"];
 const FIXTURE_HOME = "C:\\Users\\alice\\.ave";
@@ -414,8 +410,6 @@ const ROWS: readonly Row[] = [
       expect(planWindowsExtensionHolder({ requested: true, mxc: classifyMxcExtensionReadiness(READY) }))
         .toMatchObject({ ancestorAccess: "none", ancestorNameExposure: false });
       expect(classifyMxcExtensionReadiness({ ...READY, ancestorQueriesSupported: false })).toEqual({ state: "unavailable", reason: "ancestor-policy-unsupported" });
-      expect(classifyMxcReleaseGate(RELEASE_GATE)).toEqual({ state: "available" });
-      expect(classifyMxcReleaseGate({ ...RELEASE_GATE, otherListenerRefused: false })).toEqual({ state: "unavailable", reason: "endpoint-isolation-unverified" });
       expect(planWindowsExtensionHolder({ requested: true, mxc: { state: "checking" } }).readiness).toBe("checking");
       const settled = planWindowsExtensionHolder({ requested: true, mxc: { state: "unavailable", reason: "readiness-deadline" } });
       return { outcome: "state", reason: `${settled.readiness}:${settled.reason}` };
@@ -430,7 +424,7 @@ const ROWS: readonly Row[] = [
       setPluginWorkerConfinementRequestedAtBoot(true);
       setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: FIXTURE_HOME, sid: "S-1-5-21-1" });
       // The plan production boot publishes for extensions today.
-      expect(publishExtensionPlan({ state: "unavailable", reason: "native-validation-required" })).toBe("unavailable:native-validation-required");
+      expect(publishExtensionPlan({ state: "unavailable", reason: "runtime-unavailable" })).toBe("unavailable:runtime-unavailable");
       expect(extensionStart().outcome).toBe("ask-human");
       expect(extensionStart({ hostOwned: true })).toEqual({ outcome: "unasked", reason: "none" });
       const admission = await refreshLocalInferenceAdmission("switches");

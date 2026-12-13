@@ -29,7 +29,7 @@ import { captureTerminalCommands } from "../../__tests__/support/terminal-observ
 import { getHostShellExecutionPlanAuditProjection } from "../../permissions/host-shell-execution-plan.js";
 import { logger } from "../../lib/logger.js";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
-import { consumeMxcExtensionAdmission, createMxcExtensionAdmission, registerMxcReleaseGateEvidence } from "../../permissions/mxc-extension-admission.js";
+import { consumeMxcExtensionAdmission, createMxcExtensionAdmission } from "../../permissions/mxc-extension-admission.js";
 import { planWindowsExtensionHolder } from "../../permissions/mxc-extension-readiness.js";
 import { createMxcHolderRequest } from "../../__tests__/support/mxc-supervisor.js";
 
@@ -1488,10 +1488,6 @@ describe("builtin shell — Windows MXC containers", () => {
   }
   it.each([false, true])("preserves the extension receipt when a shell failure is confirmed=%s", async (confirmed) => {
     const { checkStart, owner, receipt, lossEpoch } = await issuedContainerEvidence();
-    const unregister = registerMxcReleaseGateEvidence({
-      ownProxySucceeded: true, otherListenerRefused: true, directEgressRefused: true,
-      forgedLabelsAttributed: true, noWorkerPort: true, reparseSubstitutionRefused: true,
-    });
     try {
       const issued = {
         request: createMxcHolderRequest(), holder: {}, executableIdentity: "a".repeat(64),
@@ -1510,7 +1506,7 @@ describe("builtin shell — Windows MXC containers", () => {
       expect.soft(backendEvidence.getWindowsContainerBackendLossEpoch()).toBe(lossEpoch);
       expect.soft(owner.isCurrent(receipt)).toBe(!confirmed);
       expect(() => consumeMxcExtensionAdmission(holder, issued)).not.toThrow();
-    } finally { unregister(); }
+    } finally { /* The start owns its token. */ }
   });
 
   const ambiguousCompletion = (): void => {

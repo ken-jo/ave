@@ -54,7 +54,7 @@ import { dirname, resolve } from "node:path";
 import { realpathSync, statSync } from "node:fs";
 import { canonicalizePathForMatch, caseFoldForMatch } from "../permissions/sensitive-paths.js";
 import { isPathWithin } from "../plugins/plugin-storage-containment.js";
-import { getHostShellExecutionPlan, isIssuedHostShellExecutionPlan, isPosixExtensionConfinementForcedAtBoot } from "../permissions/sandbox-capability.js";
+import { getHostShellExecutionPlan, getWindowsHolderBackendPlan, isIssuedHostShellExecutionPlan, isPosixExtensionConfinementForcedAtBoot } from "../permissions/sandbox-capability.js";
 import { getHostShellExecutionPlanAuditProjection, getHostShellExecutionPlanCacheIdentity, type HostShellExecutionPlan } from "../permissions/host-shell-execution-plan.js";
 import { assertExtensionStartAllowed } from "../permissions/os-sandbox.js";
 import { extensionStartIdentity, isExtensionStartConsentRequired, pluginHookStartKey, requestExtensionStartConsent, turnExtensionStartSession, type ExtensionStartPresentation } from "../permissions/extension-start-consent.js";
@@ -344,14 +344,14 @@ export async function runOneHookScript(
   } catch (error) {
     return deny(`sandbox unavailable${errorCode(error)}: ${(error as Error).message}`);
   }
-  // On macOS and Linux a user hook admitted under a container shell plan is a holder of its own, whatever the extension setting:
+  // A user hook admitted under a container shell plan is a holder of its own, whatever the extension setting:
   // a user hook follows the shell setting. It never takes the wrap: if the holder route is not proven the holder start
   // refuses and the hook is denied. A plan that confines nothing was already put to the shell card's floor.
   const containerShellPlan = admittedPlan?.mode === "os-sandbox" && admittedPlan.substrate === "mxc";
   const containedRoute = confinement
     ? isMxcExtensionBackendSelected()
     : userHook && containerShellPlan
-      && (process.platform === "win32" ? isMxcExtensionBackendSelected() : process.platform === "darwin" || process.platform === "linux");
+      && (process.platform === "win32" ? getWindowsHolderBackendPlan() !== undefined : process.platform === "darwin" || process.platform === "linux");
   if (process.platform === "win32" && userHook && admittedPlan?.mode === "os-sandbox" && !containedRoute) {
     return deny("sandbox unavailable: Windows container route is unavailable for the admitted hook");
   }

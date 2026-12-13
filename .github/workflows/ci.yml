@@ -1657,7 +1657,7 @@ jobs:
           src/permissions/__tests__/egress-deny-native.test.ts
           src/permissions/__tests__/egress-token-isolation-native.test.ts
           src/__tests__/windows-memory-import-graph.test.ts
-          src/main/memory-map/__tests__/local-runtime-release-gate.test.ts
+          src/main/memory-map/__tests__/local-runtime-win32.test.ts
           src/main/memory-map/__tests__/inference-child-native.test.ts
           src/permissions/__tests__/allowed-directories.test.ts
           src/permissions/__tests__/permission-manager-meta-override.test.ts

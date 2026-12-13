@@ -72,8 +72,7 @@ vi.mock("../mxc-extension-process.js", () => ({
 const { planWindowsExtensionHolder } = await import("../mxc-extension-readiness.js");
 const { MxcWritableDenyAncestorError } = await import("../mxc-extension-errors.js");
 const { drainMxcHolderLifetimes, liveMxcPluginChildHolder } = await import("../mxc-holder-lifetime.js");
-const { registerMxcReleaseGateEvidence } = await import("../mxc-extension-admission.js");
-const { MXC_RELEASE_GATE_EVIDENCE, mxcFixtureBootstrapPath } = await import("../../__tests__/support/mxc-supervisor.js");
+const { mxcFixtureBootstrapPath } = await import("../../__tests__/support/mxc-supervisor.js");
 const { prepareMxcPluginChildLaunch } = await import("../../plugins/isolation/mxc-plugin-child-launch.js");
 const { spawnMxcPluginChild } = await import("../../plugins/isolation/mxc-plugin-child.js");
 const { resolvePluginPaths } = await import("../../plugins/plugin-paths.js");
@@ -91,7 +90,6 @@ const fixtureBootstrap = (): string => mxcFixtureBootstrapPath(bootstrapRoot());
 beforeAll(() => configureHostResources({ resourcePath: resolve("resources"), isPackaged: false }));
 
 describe.skipIf(process.platform !== "win32")("contained worker under a real plugin child parent", () => {
-  let unregisterReleaseGate: () => void = () => {};
   const pluginRoot = (): string => join(resolvePluginPaths().pluginsRoot, PLUGIN);
   const dataDir = (): string => join(pluginRoot(), "data");
   const work = (): string => join(aveHome(), "..", "native-parent-work");
@@ -107,7 +105,6 @@ describe.skipIf(process.platform !== "win32")("contained worker under a real plu
     state.realAdmission = false;
     state.openLease.mockClear();
     __resetActiveWrappedWorkersForTest();
-    unregisterReleaseGate = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE);
     mkdirSync(dirname(fixtureBootstrap()), { recursive: true });
     writeFileSync(fixtureBootstrap(), "holder bootstrap fixture");
     for (const dir of [join(pluginRoot(), "gen"), join(dataDir(), "cache"), join(dataDir(), "models"), join(pluginRoot(), "socket"), work()]) {
@@ -116,7 +113,6 @@ describe.skipIf(process.platform !== "win32")("contained worker under a real plu
   });
   afterEach(async () => {
     await drainMxcHolderLifetimes();
-    unregisterReleaseGate();
     rmSync(work(), { recursive: true, force: true });
     rmSync(bootstrapRoot(), { recursive: true, force: true });
     vi.unstubAllEnvs();

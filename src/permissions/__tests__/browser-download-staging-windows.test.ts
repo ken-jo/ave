@@ -741,14 +741,11 @@ describe("the browser download staging folder in a container shell's launch requ
 // and listing it; otherwise the path's own DACL decides, and the Ave home's is private to its owner (boot verifies it, and the grant
 // ceiling below refuses every grant that would add the sandbox account to it).
 describe("the browser download staging folder in a container holder's native request", () => {
-  let unregister: (() => void) | undefined;
   beforeEach(async () => {
     runtime.containerBackend = true;
     writeDriveFile(nodePath);
     writeDriveFile(bootstrapPath);
-    const { registerMxcReleaseGateEvidence } = await import("../mxc-extension-admission.js");
-    const { MXC_RELEASE_GATE_EVIDENCE, mxcStartRecord } = await import("../../__tests__/support/mxc-supervisor.js");
-    unregister = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE);
+    const { mxcStartRecord } = await import("../../__tests__/support/mxc-supervisor.js");
     runtime.nativeSpawn.mockImplementation(async (request: { filesystem: ContainerFilesystem }, options: { onOwned: (child: unknown) => void; beforeSpawn: () => void }) => {
       const paths = [...request.filesystem.readonlyPaths, ...request.filesystem.readwritePaths];
       for (const [index, row] of pinWindowsPaths(paths).entries()) {
@@ -765,7 +762,6 @@ describe("the browser download staging folder in a container holder's native req
     });
   });
   afterEach(async () => {
-    unregister?.();
     runtime.containerBackend = false;
     const { drainMxcHolderLifetimes } = await import("../mxc-holder-lifetime.js");
     await drainMxcHolderLifetimes();

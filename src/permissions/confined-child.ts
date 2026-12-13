@@ -19,6 +19,7 @@ import { openEgressInvocation, type WorkerEgressOwner } from "./egress-invocatio
 import {
   getExtensionBackendPlan,
   getMacHolderCapability,
+  getWindowsHolderBackendPlan,
   onSandboxStatusChanged,
 } from "./sandbox-capability.js";
 import { isMacExtensionPlan } from "../shared/sandbox-capability-info.js";
@@ -46,7 +47,7 @@ import {
   MxcWritableDenyAncestorError,
   WorkerTransportUnsupportedError,
 } from "./mxc-extension-errors.js";
-import { admitMxcExtensionStart, assertMxcExtensionAdmission, assertMxcReleaseGateEvidence, createMxcExtensionAdmission, consumeMxcExtensionAdmission, onMxcReleaseGateChanged } from "./mxc-extension-admission.js";
+import { admitMxcExtensionStart, assertMxcExtensionAdmission, createMxcExtensionAdmission, consumeMxcExtensionAdmission } from "./mxc-extension-admission.js";
 import { getWindowsContainerBackendLossEpoch, onWindowsContainerEvidenceChanged } from "./windows-confinement-evidence.js";
 import { measurePosixExecutableIdentity, posixHolderPaths, seatbeltHolderEnvironment, seatbeltHolderProcess, type MxcHolderProcess } from "./holder-admission-darwin.js";
 import { captureSeatbeltHolderFloors, composeSeatbeltHolderLaunch, startSeatbeltHolder, type SeatbeltHolderFloors, type SeatbeltHolderLaunchInput } from "./seatbelt-holder-launch.js";
@@ -307,11 +308,16 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
   if (spec.replacementScope !== undefined) assertMxcHolderReplacementScopeAvailable(spec.replacementScope);
   const userHookOwner = spec.egressOwner.role === "hook" && spec.egressOwner.pluginId === undefined;
   const linux = process.platform === "linux";
+  const windows = process.platform === "win32";
+  const hostOffline = windows && spec.egressOwner.pluginId === undefined && spec.egressOwner.network === "offline";
+  const windowsHostOwned = windows && (userHookOwner || hostOffline);
   if (!linux) {
-    assertExtensionStartAllowed(process.platform === "darwin" && userHookOwner ? { backend: "mxc", userHook: true } : { backend: "mxc" });
+    assertExtensionStartAllowed(hostOffline ? { backend: "mxc", hostOwned: true }
+      : userHookOwner ? { backend: "mxc", userHook: true } : { backend: "mxc" });
   }
   assertMxcWorkerTransport(spec.egressOwner, spec.workerTransport);
-  const plan = getExtensionBackendPlan();
+  const currentPlan = windowsHostOwned ? getWindowsHolderBackendPlan : getExtensionBackendPlan;
+  const plan = currentPlan();
   // One orchestration on every container platform; the platform supplies its filesystem admission and native start.
   const darwin = process.platform === "darwin";
   const posixHolder = darwin || linux;
@@ -319,7 +325,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
   // start is admitted against that proof as Windows and macOS starts are against their plan.
   const linuxReadiness = linux ? requireLinuxOnlineHolderLaunchReadiness() : undefined;
   const linuxRoute = linuxReadiness?.route;
-  const currentBackend = (): unknown => linux ? provenLinuxHolderRoute() : getExtensionBackendPlan();
+  const currentBackend = (): unknown => linux ? provenLinuxHolderRoute() : currentPlan();
   // Load the Linux holder admission code only on its own route.
   const linuxAdmission = linux ? await import("./holder-admission-linux.js") : undefined;
   const backend = linux ? linuxRoute : plan;
@@ -336,9 +342,6 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
     throw new MxcProcessContractError(`A ${darwin ? "macOS" : "Linux"} container holder takes its own staging root and no Windows request check`);
   }
   const paths = holderPaths();
-  // Checked before filesystem admission, the egress invocation and the lease. macOS has no build-time record; its
-  // readiness is the boot check's proof (lead decision L2).
-  if (!posixHolder) assertMxcReleaseGateEvidence();
   const bootstrap = posixHolder ? undefined : resolveMxcHolderBootstrap();
   const measureWindowsImages = () => {
     if (bootstrap === undefined) throw new MxcProcessContractError("Missing extension holder bootstrap");
@@ -878,7 +881,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
                 });
               } catch { revoke(); }
             };
-            const unsubscribe = [onMxcReleaseGateChanged(check), onWindowsContainerEvidenceChanged(check), onSandboxStatusChanged(check),
+            const unsubscribe = [onWindowsContainerEvidenceChanged(check), onSandboxStatusChanged(check),
               onMxcHolderLifetimeAdmissionSealed(revoke)];
             parentAdmission?.addEventListener("abort", revoke, { once: true });
             if (parentAdmission?.aborted) revoke();

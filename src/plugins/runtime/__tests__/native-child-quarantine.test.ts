@@ -23,8 +23,7 @@ import { containerHolderStartMs, containerHolderStopMs, nativePluginChildFactory
 import type { PluginRuntime } from "../../runtime.js";
 import type { MxcConfinedChildSpec } from "../../../permissions/confined-child.js";
 import { planWindowsExtensionHolder } from "../../../permissions/mxc-extension-readiness.js";
-import { registerMxcReleaseGateEvidence } from "../../../permissions/mxc-extension-admission.js";
-import { MXC_FIXTURE_BOOTSTRAP, MXC_RELEASE_GATE_EVIDENCE } from "../../../__tests__/support/mxc-supervisor.js";
+import { MXC_FIXTURE_BOOTSTRAP } from "../../../__tests__/support/mxc-supervisor.js";
 import { mxcHolderCommand } from "../../../permissions/mxc-holder-command.js";
 import { windowsCommandLine } from "../../../shared/windows-command-line.js";
 
@@ -110,7 +109,6 @@ describe("native plugin child quarantine through the runtime", () => {
   let testDir: string;
   let installedDir: string;
   let registryPath: string;
-  let unregisterReleaseGate: (() => void) | undefined;
 
   beforeEach(async () => {
     testDir = mkdtempSync(join(tmpdir(), "ave-native-quarantine-"));
@@ -120,8 +118,6 @@ describe("native plugin child quarantine through the runtime", () => {
 
   afterEach(async () => {
     backendPlan.current = undefined;
-    unregisterReleaseGate?.();
-    unregisterReleaseGate = undefined;
     vi.restoreAllMocks();
     await rm(testDir, { recursive: true, force: true });
   });
@@ -239,7 +235,6 @@ describe("native plugin child quarantine through the runtime", () => {
       expect(spawnNativeChild).not.toHaveBeenCalled();
       expect(accountRoute).not.toHaveBeenCalled();
       // The missing record was the only refusal: the same wiring starts the child once one is registered.
-      unregisterReleaseGate = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE);
       spawnNativeChild.mockResolvedValue(ownedChild(0).owned);
       await runtime.addPlugin(PLUGIN_ID);
       await expect(runtime.call("native_quarantine_ping")).resolves.toBe("pong");
@@ -251,7 +246,6 @@ describe("native plugin child quarantine through the runtime", () => {
     it("starts the child through row 2 with a staging HOME/temp, the captured ownership and its own request check", async () => {
       selectContainerPlan();
       await installPlugin(PONG);
-      unregisterReleaseGate = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE);
       const child = ownedChild(0);
       spawnNativeChild.mockReset().mockResolvedValue(child.owned);
       const runtime = makeTestPluginRuntime({ rootDir: testDir, registryPath, pluginsRoot: installedDir });

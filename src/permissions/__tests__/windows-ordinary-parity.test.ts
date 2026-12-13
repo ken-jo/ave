@@ -50,7 +50,6 @@ import {
   setShellSandboxRequestedAtBoot,
   setWindowsSandboxSubstrate,
 } from "../sandbox-capability.js";
-import { registerMxcReleaseGateEvidence } from "../windows-extension-release-gate.js";
 import { type MxcRankedPath, rankMxcFilesystem } from "../mxc-windows.js";
 
 const fixtureExecutable = () => realpathSync.native(process.env.AVE_TEST_NODE_EXEC_PATH ?? process.execPath);
@@ -409,10 +408,6 @@ describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e6240
       const tag = (message: string) => message.replaceAll(root, "<root>");
       const resources = getConfiguredHostResources();
       configureHostResources({ resourcePath: resources?.resourcePath ?? join(process.cwd(), "resources"), isPackaged: true });
-      const unregister = registerMxcReleaseGateEvidence({
-        ownProxySucceeded: true, otherListenerRefused: true, directEgressRefused: true,
-        forgedLabelsAttributed: true, noWorkerPort: true, reparseSubstitutionRefused: true,
-      });
       const { substrate } = planWindowsSandbox({ shellRequested: true, workerRequested: true,
         windowsBuild: null, mxc: { state: "available" } });
       let refusal: unknown;
@@ -462,7 +457,6 @@ describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e6240
       } finally {
         await client.disconnect();
         vi.unstubAllEnvs();
-        unregister();
         __resetActiveSandboxCapabilityForTest();
         __resetWindowsSandboxSubstrateForTest();
         configureHostResources(resources ?? { resourcePath: join(process.cwd(), "resources"), isPackaged: false });
@@ -622,10 +616,6 @@ describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e6240
     observed.rankRoot = root;
     observed.positiveMxc = true;
     observed.mxcMcp = caller === "MCP";
-    const unregister = registerMxcReleaseGateEvidence({
-      ownProxySucceeded: true, otherListenerRefused: true, directEgressRefused: true,
-      forgedLabelsAttributed: true, noWorkerPort: true, reparseSubstitutionRefused: true,
-    });
     const { substrate } = planWindowsSandbox({ shellRequested: true, workerRequested: true,
       windowsBuild: null, mxc: { state: "available" } });
     try {
@@ -662,7 +652,6 @@ describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e6240
       await holder.release();
       expect({ confinement: holder.confinement, events: observed.events }).toMatchSnapshot();
     } finally {
-      unregister();
       __resetActiveSandboxCapabilityForTest();
       __resetWindowsSandboxSubstrateForTest();
       await cleanupTmpDir(root);
@@ -966,12 +955,8 @@ describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e6240
     }
   });
 
-  it.each(["missing", "refused"] as const)("refuses a container-admitted user hook with a %s certification record", async record => {
+  it("refuses a container-admitted user hook when the holder route is unavailable", async () => {
     const root = mkdtempSync(join(tmpdir(), "ave-ordinary-parity-"));
-    const unregister = record === "refused" ? registerMxcReleaseGateEvidence({
-      ownProxySucceeded: true, otherListenerRefused: true, directEgressRefused: true,
-      forgedLabelsAttributed: true, noWorkerPort: true, reparseSubstitutionRefused: false,
-    }) : undefined;
     try {
       const { substrate } = planWindowsSandbox({
         shellRequested: true, workerRequested: true,
@@ -993,7 +978,6 @@ describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e6240
       expect(observed.next).toBe(0);
       expect(observed.events).toEqual([]);
     } finally {
-      unregister?.();
       __resetActiveSandboxCapabilityForTest();
       __resetSandboxRequestedAtBootForTest();
       __resetWindowsSandboxSubstrateForTest();

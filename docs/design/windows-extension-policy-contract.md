@@ -11,8 +11,7 @@ MXC readiness. The shell `mxc` probe and extension request readiness are
 independent. `getExtensionBackendPlan()` returns the sealed boot selection. This
 snapshot is a boot admission policy, not an active-holder registry. The pure
 holder selector and readiness resolver describe a candidate exact request;
-they do not publish or mutate the boot snapshot. The holder adapters and native
-release gate must bind that candidate to their captured runtime, request and
+they do not publish or mutate the boot snapshot. The holder adapters must bind that candidate to their captured runtime, request and
 incarnation before admitting it. No caller may use a successful candidate to
 change the backend of an admitted holder or ancestor.
 
@@ -80,8 +79,8 @@ Readiness evidence has thirteen fields, in three groups with different owners
 | 1 verified installed payload, 2 BaseContainer support, 3 exact-request acceptance, 4 UI-enabled runtime startup, 5 enumeration capability | Per-start admission | By the holder's own start, on every start, and reported on its ready frame | `admitMxcExtensionStart()` through `classifyMxcExtensionReadiness()` |
 | 6 standard-stream round trip | MCP only | When a JSON-RPC response crosses the native pipes | The MCP `windows-mxc` marker rule (see Lifetime) |
 | 7 clean termination | Teardown evidence | When the holder stops | `dispose()`: termination that cannot be established keeps the holder, its endpoint and its HOME owned |
-| 8 own proxy succeeds, 9 other listener refused, 10 direct egress refused, 11 forged labels attributed, 12 no worker port, 13 reparse substitution of grant paths refused, and a denied path beneath a writable grant refused before native creation (`reparseSubstitutionRefused`) | Release-gate evidence | Once per release, on the packaged build, by the native release gate; shipped in the package and registered at boot | `assertMxcReleaseGateEvidence()` through `classifyMxcReleaseGate()` |
-| [Row 13 known limit](#row-13-filesystem-evidence) | A same-user process outside the sandbox can replace the sealed dev-reload stage in the owner-only host cache between capture and launch, even though the create gate rechecks the sealed definition before creation. | Documented limit | Outside the release gate |
+| 8 own proxy succeeds, 9 other listener refused, 10 direct egress refused, 11 forged labels attributed, 12 no worker port, 13 reparse substitution of grant paths refused, and a denied path beneath a writable grant refused before native creation (`reparseSubstitutionRefused`) | Local diagnostic observations | Measured on a protected packaged diagnostic install | The local packaged holder boundary probe |
+| [Row 13 known limit](#row-13-filesystem-evidence) | A same-user process outside the sandbox can replace the sealed dev-reload stage in the owner-only host cache between capture and launch, even though the create gate rechecks the sealed definition before creation. | Documented limit | Documented diagnostic scope |
 
 Per-start admission is the holder's own start, with no separate probe start.
 The supervisor's ready frame carries the digest of the request it started and
@@ -105,32 +104,15 @@ the supervisor verified the installed payload before loading it, and the SDK
 created a process for the digested request. Field 4 is the request's UI policy
 plus an attached process that is not cleanup-failed; runtime initialisation
 inside the container is not observed. So what admission adds
-today is the request-digest binding, the frame shape and the deadline. Stronger
-observations for fields 1, 3 and 4 belong to the native release gate.
-
-Release-gate evidence is an install property. A start checks the registered
-record and never gathers it; nothing runs fields 8-13 per start. With no record,
-or a record with a field not observed, every holder start is refused with
-`MxcCapabilityUnavailableError` before any staging or listener exists.
+today is the request-digest binding, the frame shape and the deadline.
 
 No reuse means no other holder's start evidence: start evidence is bound to the
 start that produced it and is never borrowed, cached or carried to a later start.
-The install-wide record is not start evidence, and every start reads the same one.
 A launcher-only shell result supplies none of this extension evidence.
 
-An expired deadline or settled substrate failure with no admitted ancestor uses the applicable per-start admission policy. An MXC-admitted tree continues to require a certified holder at every process start. Failure of an admitted holder ends the attempt. Internal contract errors propagate and cancellation rejects.
+An expired deadline or settled substrate failure with no admitted ancestor uses the applicable per-start admission policy. An MXC-admitted tree continues to require an admitted holder at every process start. Failure of an admitted holder ends the attempt. Internal contract errors propagate and cancellation rejects.
 
-Current delivery status: the release-gate record reaches an install inside the
-package, bound to the containment payload it was measured on. The payload
-(`scripts/lib/mxc-release-payload.mjs`) is every per-architecture Windows
-resource the package configuration ships except the record (launcher, job and
-path-kind helpers), the supervisor runtime pins, `app.asar` (relay and
-supervisor code) and the unpacked SDK and addon trees, each hashed with sha256.
-The packaged probe (`tools/mxc-probes/packaged.mjs`) runs from the protected
-per-machine verification install. It measures the installed payload and a
-temporary copy before and after the release-gate runs and requires all four
-measurements to match. The copy runs only the planted-DLL negative control.
-The six release-gate rows (`tools/mxc-probes/packaged-release-gate.mjs`) run two
+The local packaged probe measures payload identity and the six holder boundary observations on a protected Windows installation. The six diagnostic rows run two
 simultaneous UI-enabled holders, each behind its own production egress lease and
 relay, against host destinations that count every arrival by nonce, each with a
 direct host control. A row passes only on the holder's own attempt, its control,
@@ -339,98 +321,22 @@ user's reach and supplies no sandbox evidence. Same-user mutation after the
 last check remains possible for operands the OS cannot bind through use,
 including interpreted scripts.
 
-### Packaged release evidence
+### Live Windows holder capability
 
-`scripts/write-mxc-release-gate-record.mjs --arch <arch>
---probe-output <file> --package <resources>` measures that package itself and
-writes `resources/mxc-release-gate/<arch>.json` (schema 4 with platform, arch, app
-version, pinned launcher sha256, payload manifest, payload boot identity,
-digest of the probe's observations and of the complete native receipt, fields
-8-13, inbound observation and Row 13 observations). The boot identity is each
-payload file's size and the sha256 of the `app.asar` header JSON. The writer requires
-a cleanup-verified native receipt for the same architecture, one pass for every
-required observation, and matching pre- and post-probe payload measurements.
-It recomputes the six certified rows and their observations from the raw
-receipt. Candidate staging checks the retained receipt against the record's
-digest. The package ships `<resources>/mxc-release-gate/<arch>.json`.
-`scripts/check-mxc-release-gate-package.mjs` verifies the record with the boot
-loader's own parser and remeasures the package. See the
-[Windows release process](../development/release-process.md#windows-release-gates)
-for the producer, architecture status and installed acceptance required to
-promote an unchanged candidate.
+When either confinement scope is requested, boot establishes the private runtime
+root, verifies the protected supervisor layout and pinned holder bootstrap, and
+waits for the shared container probe. Launcher and shared substrate loss affect
+both scopes. A PowerShell-only failure leaves a proved holder route available.
+A readiness deadline leaves the requested extension plan unavailable with
+`readiness-deadline`. Shell-only boot can prove a holder route while the worker
+projection is off. Packaged runs resolve the supervisor entry from the archive.
+Source runs resolve the built entry and require a protected native runtime staged
+beside the actual executable. Both use the same SDK, runtime inventory, path
+and ACL checks.
 
-At the start of `initSandboxGate`, a packaged Windows process registers it
-through `registerMxcReleaseGateEvidence`. The process must pass
-`isPackagedElectronProcess()`, must not be a test, end-to-end or
-resources-override runtime, and its host resources must be its own
-`process.resourcesPath`. The record path must be a drive-letter path on a local
-volume; UNC, device-namespace and mapped or network drive paths are refused
-before any read. Every component of the record path, the resources folder and
-its ancestors included, is opened relative to its parent without following a
-link and must be free of reparse points, and the record's bytes are read on
-that same held handle, never reopened by name. The record, its folder, the
-resources folder and the install root above it must be owned and writable
-(write data or add file, append or add subdirectory, write attributes or
-extended attributes, delete, delete-child, `WRITE_DAC`, `WRITE_OWNER`, or a
-generic form of these, explicit or inherited) only by SYSTEM, Administrators
-and TrustedInstaller, the principals that can write the installed payload.
-The installing user, Users, Authenticated Users, Everyone, INTERACTIVE or any
-other writer, an unrestricted DACL or an unreadable entry type refuses the
-record. Deny entries grant nothing, and an inherit-only entry, CREATOR
-OWNER's included, is judged on the checked objects it reaches. A drive-root
-install's install root is the drive root, whose default ACL lets users add
-folders, so it is refused.
-Boot then measures the installed payload's boot identity (each file's size and
-the `app.asar` header digest) and requires the record's to match it exactly;
-it hashes no other payload bytes. The full manifest is compared when the record is
-written and after packaging, in the installer workflow (`scripts/check-mxc-release-gate-package.mjs`). The
-header lists every archived file with its offset, size and integrity hash, so
-any rebuilt archive changes it; size and modification time alone would not,
-and modification time does not survive copying or installation. A same-size
-change to an unpacked file passes the boot identity; under the trust model
-below the install directory is the boundary, and the full comparisons catch it.
+Ordinary backend unavailability leaves requested extension starts held for
+one-start consent. The home privacy and ancestor checks remain in force.
 
-Record trust model (LEAD decision 2026-11-28, pending owner correction): the
-record is trusted exactly as far as the install directory. The Windows
-installer is per-machine (`nsis.perMachine`, under Program Files): the installed
-folders are owned by Administrators, and only SYSTEM, Administrators and
-TrustedInstaller can write them, while users read and execute. The rule is that
-the record's ACL is no weaker than the app payload's: any principal that can
-write the record can then also replace `app.asar` or the launcher beside it, so
-authenticating the record alone would move no boundary. The payload manifest
-binds the record to the build it was measured on; it does not authenticate the
-record against those writers, who are out of scope as for every installed file.
-The ACL refusal above keeps every other principal, the installing user included,
-out of that boundary. A per-user install mode, if one is added, would apply the
-same rule with the user and SYSTEM as its writers; it is not implemented, and a
-per-user install's record is refused. The record is not signed; signing
-it to authenticate the release evidence is an owner option for later.
-
-A missing, unreadable, linked, foreign-writable, oversized, malformed,
-other-schema, other-arch, other-build or other-payload record registers
-nothing; boot logs the cause and keeps `native-validation-required`. With a
-registered record, boot holds the extension plan `checking` and waits, at most
-`mxcExtensionReadinessMs`, for the container start probe, whichever the shell
-setting. A failure of the container substrate itself (unverified session or base
-container start) becomes the extension reason, so each eligible start asks. A PowerShell-only failure keeps the route ready, and launcher or
-identity failures are refused again at admission. Past the deadline the reason
-is `readiness-deadline`, a per-start ask. No record exists until the
-packaged probe's six release-gate rows pass natively on the candidate. A host whose container
-prerequisites are unavailable keeps that host reason when its release record
-is valid. Dev, unpackaged and test processes never read a record. Per-start
-evidence exists only after a start, so it cannot let boot publish an MXC plan.
-The capability snapshot never turns proxy-only startup into process-wide
-confinement. Per-process markers still require a completed native spawn and
-transport setup, and are removed when authority is revoked.
-
-Without a release record, Windows extension starts require per-start consent.
-A start with no approver waits, and local inference is unavailable. Source
-runs can explicitly set `AVE_DEV_WINDOWS_UNCONFINED=1` before startup. That
-allows extension starts and local inference without OS isolation, subject to
-the existing home privacy checks and the local inference preference. Chat
-and Settings > Permissions show the warning while the switch is active.
-Packaged releases ignore the switch. An invalid registered record refuses
-starts.
 `assertExtensionStartAllowed()` rejects checking/rejected starts before legacy
 adapters can create an unauthorized host process. A selected MXC
 plan rejects a legacy adapter by its declared holder role, never a plugin ID:
@@ -487,7 +393,7 @@ A contained plugin worker's parent is the incarnation of its plugin's native
 child that is live when the worker's start begins.
 
 Native admission additionally requires a single-use receipt from
-`createMxcExtensionAdmission()`, minted only while the release-gate record is
+`createMxcExtensionAdmission()`, minted only while the live holder route is
 registered and complete. An adapter's own request check (`assertRequest`)
 observes a separate request snapshot. `admitMxcExtensionStart()` then runs the
 holder's own start and admits it on that start's ready-frame evidence. Mutation
@@ -526,8 +432,8 @@ place them in the dedicated staging tree, `<staging parent>\<opaque-id>`. On
 Windows the parent is `<runtime root>\staging` under the account's local
 application data (see [Runtime root](#runtime-root)). Each holder gets an exact
 grant for its own staging tree. On 2026-12-05, the owner approved one exact
-read-only file grant for the certified-digest `ave-job.exe` bootstrap through
-ranked admission, subject to hard denies. The release-gate record pins the
+read-only file grant for the byte-pinned `ave-job.exe` bootstrap through
+ranked admission, subject to hard denies. The main bundle pins the
 SHA-256 for `windows-job/<arch>/ave-job.exe`. Requests carry zero ancestor enumeration grants,
 including for the staging parent and the ancestors of plugin data and payload
 roots. Requested grants cannot declare their own ownership. Admission
@@ -925,7 +831,7 @@ nesting and the lifetime registry stay row 2's.
   plan is `mxc`/`ready` on Windows (`isMxcExtensionBackendSelected`). Plugin
   hooks and MCP servers follow that plan. A user hook follows its admitted
   host-shell plan (D4): it uses the container route only when that plan's shell
-  substrate is a container and the extension plan is selected. A Windows user hook admitted under a container shell plan requires the certified MXC holder route. A user hook admitted on the approved host route runs under that shell approval.
+  substrate is a container and the extension plan is selected. A Windows user hook admitted under a container shell plan requires the live MXC holder route. A user hook admitted on the approved host route runs under that shell approval.
   A Windows user hook that requires confinement and has neither admitted
   route is refused before launch. A user hook admitted through the
   no-confinement floor runs on the host under that admission.
@@ -1012,11 +918,8 @@ nesting and the lifetime registry stay row 2's.
     (`holder-environment-refused`). The refusal names the keys only, never
     their values. The request validator remains the last line of defense.
 - **Readiness.** A holder start is admitted on its own ready-frame evidence
-  (fields 1-5). The install's release-gate record (fields 8-13) ships in the
-  package as `mxc-release-gate/<arch>.json` and is registered at boot through
-  `registerMxcReleaseGateEvidence` (see "Current delivery status"). Without a
-  registered, complete record every holder start fails closed with
-  `MxcCapabilityUnavailableError`.
+  (fields 1-5), bound to the current holder and exact request. The local
+  diagnostics record the cross-holder observations separately.
 - **Lifetime.**
   - MCP reports `windows-mxc` (the wrapped marker) only after a JSON-RPC 2.0
     response (string or number `id`, with `result` or `error`) crosses the
@@ -1038,21 +941,19 @@ native-unverified. The request forwards `PATH` (`FORWARD_ENV_KEYS`), and a Node
 holder's entry script and its modules sit outside the executable rule above. A
 DLL planted in the cwd, a `PATH` directory or a holder-writable root may be
 loaded by the confined child. That stays within the child's own confinement but
-is not prevented by the host; the native release gate must observe it.
+is not prevented by the host; the local packaged diagnostic measures it.
 
 This narrows the raw-path interval but does not remove it: it is not a
 handle-relative launch, and it does not protect against the signed-in user
 replacing installation or admitted paths. Refusal of reparse substitution of
-grant paths is a required readiness observation and native release-gate test.
+grant paths is enforced per start and measured by the local diagnostic.
 A denied path beneath a writable grant is refused at admission unless it is
 a direct child of a standalone write root (see ancestor-rename admission).
-Row 13 gates that refusal natively.
+Row 13 measures that refusal natively.
 Native traversal, root replacement, host/supervisor crash and descendant-death
 acceptance remain required too; no source-only test establishes them.
 
 ## Slice 3 Stage 2 — production holder activation and relay-only cutover
-
-The cutover requires a packaged holder gate that certifies a build-bound record before integration.
 
 Owner ruling OQ-2, “relay always,” starts the network relay whenever Windows
 shell or worker confinement is requested, including on hosts without
@@ -1066,13 +967,13 @@ surface.
 > containment. Eligible shell commands, user hooks and commands in an existing bound host terminal follow the shell approval floor. Windows isolated agent terminals remain unavailable. When
 > containers are unavailable for extensions, each eligible extension start
 > requires approval to run without OS isolation. If nobody can approve, it
-> stays unstarted. Eligible packaged installs can run local inference and
+> stays unstarted. Windows can run local inference and
 > session indexing without containment when container absence is established.
 > Each feature has its own switch, enabled by default.
 
 The container readiness check or a rejected plan can refuse an extension
 start before consent is offered. Shell and extension readiness are reported
-separately because the extension release record can be missing even when
+separately. The background switches depend on definitive current backend absence.
 shells can use containers. The packaged background switches depend on
 release eligibility and definitive container absence.
 

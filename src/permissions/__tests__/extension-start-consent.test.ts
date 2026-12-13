@@ -7,7 +7,6 @@ import { planWindowsSandbox, windowsSubstrateFor } from "../../boot/steps/window
 import { PERMISSIONS } from "../../shared/ipc-channels.js";
 import * as aveHome from "../../shared/ave-home.js";
 import { _resetAveHomePrivacyForTest, setAveHomePrivacyAtBoot } from "../../shared/ave-home.js";
-import { MXC_RELEASE_GATE_EVIDENCE } from "../../__tests__/support/mxc-supervisor.js";
 import { assertExtensionStartAllowed, probeExtensionStart } from "../os-sandbox.js";
 import { ApprovalGate, type ApprovalRequest } from "../approval-gate.js";
 import { createExtensionStartAsker } from "../extension-start-asker.js";
@@ -64,58 +63,6 @@ afterEach(() => {
   _resetAveHomePrivacyForTest();
 });
 
-describe("Windows starts without an install record", () => {
-  async function createBootFixture() {
-    vi.resetModules();
-    const [admission, sandbox, consent, capability, home] = await Promise.all([
-      import("../mxc-extension-admission.js"),
-      import("../os-sandbox.js"),
-      import("../extension-start-consent.js"),
-      import("../sandbox-capability.js"),
-      import("../../shared/ave-home.js"),
-    ]);
-    home.setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: HOME, sid: "S-1-5-21-1" });
-    return { admission, sandbox, consent, capability };
-  }
-
-  it.each([
-    { packaged: false, value: undefined },
-    { packaged: false, value: "true" },
-    { packaged: true, value: "1" },
-  ])("requires consent with packaged=$packaged and switch=$value", async ({ packaged, value }) => {
-    const { admission, sandbox, consent } = await createBootFixture();
-    admission.configureWindowsNoRecordPolicy(packaged, { AVE_DEV_WINDOWS_UNCONFINED: value });
-    const asker = fakeAsker(["yes"]);
-    consent.setExtensionStartAsker(asker);
-    const key = "plugin-child:a";
-    const spawn = vi.fn(async () => "unconfined");
-    const run = async (authority: ExtensionStartAuthority | undefined) => {
-      sandbox.assertExtensionStartAllowed({ start: { key, identity: ID, authority, spend: true } });
-      return spawn();
-    };
-    await expect(consent.runExtensionStart(start(key), HEADLESS, run)).rejects.toMatchObject({ code: EXTENSION_START_CONSENT_REQUIRED_CODE });
-    expect(spawn).not.toHaveBeenCalled();
-    expect(asker.ask).not.toHaveBeenCalled();
-    await expect(consent.runExtensionStart(start(key), ATTENDED, run)).resolves.toBe("unconfined");
-    expect(spawn).toHaveBeenCalledOnce();
-    expect(asker.ask).toHaveBeenCalledOnce();
-  });
-
-  it("honors the exact source switch only while no record is registered", async () => {
-    const { admission, sandbox, capability } = await createBootFixture();
-    capability.setPluginWorkerConfinementRequestedAtBoot(true);
-    admission.configureWindowsNoRecordPolicy(false, { AVE_DEV_WINDOWS_UNCONFINED: "1" });
-    vi.stubEnv("AVE_DEV_WINDOWS_UNCONFINED", "0");
-    expect(() => sandbox.assertExtensionStartAllowed()).not.toThrow();
-    const unregister = admission.registerMxcReleaseGateEvidence({ ...MXC_RELEASE_GATE_EVIDENCE, noWorkerPort: false });
-    try {
-      expect(() => sandbox.assertExtensionStartAllowed()).toThrow();
-    } finally {
-      unregister();
-      vi.unstubAllEnvs();
-    }
-  });
-});
 
 describe("extension start with no backend", () => {
   it("never starts without a consent", () => {

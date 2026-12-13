@@ -1,10 +1,10 @@
+import { invalidateWindowsBackendEvidence } from "../windows-confinement-evidence.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";
 import { PassThrough } from "node:stream";
-import { MXC_RELEASE_GATE_EVIDENCE } from "../../__tests__/support/mxc-supervisor.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { declaredHostDirectoryFloorPierces } from "../../plugins/sandbox-authority.js";
 import { nativePluginLaunch } from "../../__tests__/support/mxc-plugin-launch.js";
@@ -17,7 +17,6 @@ import * as aveHome from "../../shared/ave-home.js";
 import { liveEgressInvocationCount } from "../egress-invocations.js";
 import { MxcIntegrityError } from "../../../scripts/lib/mxc-sdk-integrity.mjs";
 import { MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcNativeEntryRequiredError, MxcProcessCleanupError, MxcProtectedNameLimitationError, MxcWritableDenyAncestorError, WorkerTransportUnsupportedError } from "../mxc-extension-errors.js";
-import { registerMxcReleaseGateEvidence } from "../mxc-extension-admission.js";
 import { mxcRequestDigest, type MxcExtensionStartEvidence } from "../mxc-extension-protocol.js";
 import { assertMxcNoWritableDenyAncestorExposure } from "../mxc-ranked-holder-filesystem.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
@@ -125,7 +124,8 @@ vi.mock("../sandbox-capability.js", async (original) => {
   };
 });
 vi.mock("../egress-host-listener.js", () => ({ openMxcEgressLease: (...args: unknown[]) => state.lease(...args) }));
-vi.mock("../mxc-holder-bootstrap.js", () => ({
+vi.mock("../mxc-holder-bootstrap.js", async (original) => ({
+  ...await original<typeof import("../mxc-holder-bootstrap.js")>(),
   resolveMxcHolderBootstrap: () => {
     state.verifyBootstrap();
     return { path: BOOTSTRAP, sha256: "a".repeat(64) };
@@ -140,8 +140,7 @@ it.each([
   const { getConfiguredHostResources } = await import("../../main/host-resources.js");
   const previous = getConfiguredHostResources();
   const bootstrap = await vi.importActual<typeof import("../mxc-holder-bootstrap.js")>("../mxc-holder-bootstrap.js");
-  unregisterReleaseGate?.();
-  unregisterReleaseGate = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE, digest);
+  vi.stubGlobal("__AVE_WINDOWS_JOB_SHA256__", digest);
   configureHostResources({ resourcePath: FIXTURE_RESOURCES, isPackaged: true });
   try {
     state.bootstrapReadPath = win32.join(FIXTURE_RESOURCES, "windows-job", process.arch, "ave-job.exe");
@@ -299,7 +298,6 @@ function startWith(startEvidence: (request: unknown) => unknown) {
   });
   return dispose;
 }
-let unregisterReleaseGate: (() => void) | undefined;
 
 // A descendant laid out as a sibling of its parent's writable root, as rows 3-5 must do.
 function siblingChild(parent: MxcConfinedChildSpawn, root = "D:\\child"): MxcConfinedChildSpec {
@@ -365,9 +363,6 @@ beforeEach(() => {
   state.supervisorArtifactMissing = false;
   state.useRealConsent = false;
   state.plan = planWindowsExtensionHolder({ requested: true, mxc: { state: "available" } });
-  // Contract fields 8-13: the install's release-gate record, which no start gathers.
-  unregisterReleaseGate = registerMxcReleaseGateEvidence({ ownProxySucceeded: true, otherListenerRefused: true,
-    directEgressRefused: true, forgedLabelsAttributed: true, noWorkerPort: true, reparseSubstitutionRefused: true });
   state.close.mockResolvedValue(undefined);
   state.lease.mockResolvedValue({ url: "http://127.0.0.1:43210", port: 43210, close: state.close });
   // An early native refusal can bypass the mocked boundary. Discard any queued behavior before the next case.
@@ -385,7 +380,7 @@ beforeEach(() => {
 afterEach(async () => {
   // Release every holder a test left owned so its writable roots do not constrain the next test.
   await drainMxcHolderLifetimes();
-  unregisterReleaseGate?.(); unregisterReleaseGate = undefined;
+  vi.unstubAllGlobals();
   vi.useRealTimers();
   __resetWindowsSandboxSubstrateForTest();
   setProcessPlatform(ORIGINAL_PLATFORM);
@@ -616,8 +611,6 @@ describe("native confined holder admission", () => {
 
   const protectedNamePreflightCases = [
     { row: "1", scenario: "configured loader environment", message: "holder-environment-refused" },
-    { row: "2", scenario: "missing release record", message: "No release-gate evidence is registered" },
-    { row: "2", scenario: "refused release record", message: "Release-gate evidence is incomplete" },
     { row: "3", scenario: "configured overlap with the protected deny", message: "writable-deny-ancestor" },
     { row: "3", scenario: "working directory missing", message: "Container working directory admission changed or could not be held" },
     { row: "4", scenario: "invalid holder identity", message: "Extension holder incarnation is invalid or already admitted" },
@@ -677,11 +670,6 @@ describe("native confined holder admission", () => {
           return [];
         },
       });
-    });
-    if (scenario === "missing release record" || scenario === "refused release record") unregisterReleaseGate?.();
-    if (scenario === "refused release record") unregisterReleaseGate = registerMxcReleaseGateEvidence({
-      ownProxySucceeded: true, otherListenerRefused: true, directEgressRefused: true,
-      forgedLabelsAttributed: true, noWorkerPort: true, reparseSubstitutionRefused: false,
     });
     state.supervisorArtifactMissing = scenario === "missing supervisor";
     state.supervisorStateObstructed = scenario === "obstructed supervisor state";
@@ -1134,13 +1122,13 @@ describe("native confined holder admission", () => {
     }
   });
 
-  it("withdraws the pending receiver gate when the install evidence changes", async () => {
+  it("withdraws the pending receiver gate when the shared backend evidence changes", async () => {
     const revoke = vi.fn();
     state.spawn.mockImplementationOnce(async (request, options) => {
       const unwatch = options.watchRelease?.(revoke);
       try {
         options.beforeSpawn();
-        unregisterReleaseGate?.();
+        invalidateWindowsBackendEvidence("container");
         return { startEvidence: started(request), dispose: vi.fn().mockResolvedValue(undefined) };
       } finally { unwatch?.(); }
     });
@@ -1278,9 +1266,9 @@ describe("native confined holder admission", () => {
     });
 
     it.each([
-      ["installedPayloadVerified", "native-validation-required"],
-      ["baseContainerReady", "native-validation-required"],
-      ["exactRequestAccepted", "native-validation-required"],
+      ["installedPayloadVerified", "runtime-unavailable"],
+      ["baseContainerReady", "runtime-unavailable"],
+      ["exactRequestAccepted", "request-rejected"],
       ["uiEnabledRuntimeStarted", "runtime-start-failed"],
       ["ancestorQueriesSupported", "ancestor-policy-unsupported"],
     ] as const)("refuses and stops a holder whose start did not observe %s", async (field, reason) => {
@@ -1321,15 +1309,6 @@ describe("native confined holder admission", () => {
       expect(liveEgressInvocationCount()).toBe(before);
     });
 
-    it("refuses before any listener or native start while no release-gate record is registered", async () => {
-      const before = liveEgressInvocationCount();
-      unregisterReleaseGate?.();
-      await expect(spawnMxcConfinedChild(spec())).rejects.toThrow(/No release-gate evidence is registered/);
-      expect(state.spawn).not.toHaveBeenCalled();
-      expect(state.lease).not.toHaveBeenCalled();
-      expect(state.admit).not.toHaveBeenCalled();
-      expect(liveEgressInvocationCount()).toBe(before);
-    });
 
     it("disposes the native process when the caller's signal aborts after admission", async () => {
       const before = liveEgressInvocationCount();

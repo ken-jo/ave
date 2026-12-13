@@ -3,7 +3,6 @@ import { win32 } from "node:path";
 import { PassThrough } from "node:stream";
 import { vi } from "vitest";
 import { mxcRequestDigest, type MxcExtensionStartEvidence, type MxcExtensionStartRecord } from "../../permissions/mxc-extension-protocol.js";
-import type { MxcExtensionReleaseGateEvidence } from "../../permissions/mxc-extension-readiness.js";
 import { mxcHolderCommand } from "../../permissions/mxc-holder-command.js";
 import { windowsCommandLine } from "../../shared/windows-command-line.js";
 
@@ -22,10 +21,6 @@ export function mxcFixtureBootstrapPath(resources: string): string {
 }
 
 /** Contract fields 8-13 all observed: the install record a test registers in place of the release gate. */
-export const MXC_RELEASE_GATE_EVIDENCE: MxcExtensionReleaseGateEvidence = {
-  ownProxySucceeded: true, otherListenerRefused: true, directEgressRefused: true,
-  forgedLabelsAttributed: true, noWorkerPort: true, reparseSubstitutionRefused: true,
-};
 const MXC_START_EVIDENCE: MxcExtensionStartEvidence = {
   installedPayloadVerified: true, baseContainerReady: true, exactRequestAccepted: true,
   uiEnabledRuntimeStarted: true, ancestorQueriesSupported: true,

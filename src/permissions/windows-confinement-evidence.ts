@@ -2,7 +2,7 @@ import { windowsExtensionPlan, type SandboxWindowsSubstrateInfo } from "../share
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { getWindowsConfinementRoute } from "./os-sandbox.js";
 import { detectHostMxcPrerequisites, getHostWxcExecIdentity, isSharedMxcStartLoss, probeHostMxcPowerShellStart, resolveHostWxcExecPath, type WindowsPlatformIncompatibilityCode } from "./mxc-windows.js";
-import { detectMxcShellCapability, getSandboxGeneration, getExtensionBackendPlan, getWindowsSandboxSubstrate } from "./sandbox-capability.js";
+import { detectMxcShellCapability, getSandboxGeneration, getExtensionBackendPlan, getWindowsHolderBackendPlan, getWindowsSandboxSubstrate, withdrawWindowsContainerRoutes } from "./sandbox-capability.js";
 
 export type WindowsBackendState = "operational" | "absent" | "unavailable";
 
@@ -191,7 +191,10 @@ const observations = new WeakMap<WindowsBackendObservation, {
   extensionEpoch: number;
   extensionRoute: readonly unknown[];
 }>();
-const extensionRoute = () => [getSandboxGeneration(), ...getWindowsConfinementRoute(), windowsExtensionPlan(getExtensionBackendPlan())];
+const extensionRoute = () => [
+  getSandboxGeneration(), ...getWindowsConfinementRoute(),
+  windowsExtensionPlan(getExtensionBackendPlan()), getWindowsHolderBackendPlan(),
+];
 
 /** Taken before a failure observer starts measuring, so its later report can only reach the evidence it measured. */
 export function observeWindowsBackend(backend: WindowsBackend, scope: ContainerObservationScope = "common"): WindowsBackendObservation {
@@ -211,6 +214,7 @@ export function reportWindowsBackendLoss(observation: WindowsBackendObservation)
   if (shellLost) containerBackend.invalidate();
   if (extensionLost) {
     containerBackendLossEpoch += 1;
+    if (observed.scope === "common") withdrawWindowsContainerRoutes();
     containerEvidenceChanged();
   }
   return shellLost || extensionLost;

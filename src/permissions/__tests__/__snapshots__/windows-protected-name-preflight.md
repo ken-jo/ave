@@ -1,8 +1,6 @@
 | F row | Fault paired with the protected-name conflict | Refusal message |
 | --- | --- | --- |
 | 1 | configured loader environment | holder-environment-refused |
-| 2 | missing release record | No release-gate evidence is registered |
-| 2 | refused release record | Release-gate evidence is incomplete |
 | 3 | configured overlap with the protected deny | writable-deny-ancestor |
 | 3 | working directory missing | Container working directory admission changed or could not be held |
 | 4 | invalid holder identity | Extension holder incarnation is invalid or already admitted |

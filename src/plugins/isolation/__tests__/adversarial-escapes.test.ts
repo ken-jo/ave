@@ -37,7 +37,6 @@ import { promisify } from "node:util";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createBootHostFixture, stationaryLeaseState } from "../../../__tests__/support/host-runtime.js";
 import { requireMxcCapability } from "../../../__tests__/support/mxc-capability.js";
-import { MXC_RELEASE_GATE_EVIDENCE } from "../../../__tests__/support/mxc-supervisor.js";
 import { mxcFixtureBootstrapSha256, stageMxcSupervisor } from "../../../__tests__/support/mxc-supervisor-install.js";
 import { installIncompatibleSecurityModule } from "../../../__tests__/support/windows-powershell-fixtures.js";
 import { createHostApiFactory } from "../../../boot/steps/plugin-runtime/host-api-factory.js";
@@ -48,7 +47,6 @@ import { MAC_HOLDER_ROUTE, provenMacHolderRoute } from "../../../__tests__/suppo
 import { LINUX_HOLDER_ROUTE, provenLinuxHolderRouteFixture } from "../../../__tests__/support/linux-holder-route.js";
 import { MxcNativeEntryRequiredError } from "../../../permissions/mxc-extension-errors.js";
 import { establishMxcRuntimeRoot } from "../../../permissions/mxc-runtime-root.js";
-import { registerMxcReleaseGateEvidence } from "../../../permissions/windows-extension-release-gate.js";
 import type { SpawnConfinement } from "../../../permissions/confined-child.js";
 import { prepareMxcPluginChildLaunch } from "../mxc-plugin-child-launch.js";
 import { windowsPowerShellEnv } from "../../../shared/windows-powershell-env.js";
@@ -408,12 +406,11 @@ async function initializeWindowsHolderRoute(skip: TestContext["skip"]): Promise<
     windowsRuntime = { executable: join(windowsInstall, "node.exe"), resourcePath, childEntryPath };
   }
   const executable = process.execPath;
-  const unregister = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE, mxcFixtureBootstrapSha256(windowsRuntime.resourcePath));
+  vi.stubGlobal("__AVE_WINDOWS_JOB_SHA256__", mxcFixtureBootstrapSha256(windowsRuntime.resourcePath));
   releaseWindowsHolderRoute = () => {
     process.execPath = executable;
     configureHostResources(HOST_RESOURCES);
     __resetWindowsSandboxSubstrateForTest();
-    unregister();
   };
   process.execPath = windowsRuntime.executable;
   configureHostResources({ resourcePath: windowsRuntime.resourcePath, isPackaged: true });

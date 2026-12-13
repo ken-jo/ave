@@ -13,7 +13,7 @@ import { WindowsSessionRepository } from "../memory/session-repository-win32.js"
 import { MemoryManager, type MemoryManagerOptions } from "../memory/memory-manager.js";
 import { configureEnclosingRepository } from "../permissions/enclosing-repository-discovery.js";
 import { configureSeatbeltLocalPorts } from "../permissions/seatbelt-local-ports.js";
-import { isWindowsBackgroundFeatureReleaseEnabled, sessionSearchIndexPolicySource } from "../permissions/windows-background-features.js";
+import { sessionSearchIndexPolicySource } from "../permissions/windows-background-features.js";
 import { registerShutdownHook } from "../main/app-shutdown.js";
 import { MemoryCaptureService } from "../memory/memory-capture-service.js";
 import { execTurnRequested } from "../main/exec-mode.js";
@@ -154,7 +154,7 @@ export async function bootstrapCoreServices(mainWindow: MainWindow | null, host:
   });
   log.info("boot: memory loaded from %s", memoryManager.getDir());
   if (process.platform === "win32") {
-    if (!isWindowsBackgroundFeatureReleaseEnabled()) await verifySessionSearchIndex(memoryManager);
+    if (process.platform !== "win32") await verifySessionSearchIndex(memoryManager);
   } else {
     // Recover corrupt or missing search indexes from JSONL; never scan linearly as a fallback.
     await memoryManager.sessions.verifyOrRebuildSearchIndex().catch((err: unknown) => {

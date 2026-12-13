@@ -33,7 +33,7 @@ vi.mock("electron", () => ({
 
 const NO_CONTAINER = { state: "unavailable", reason: "container-unavailable", windowsBuild: null, detail: "", baseContainerApiPresent: false, containerBackendAbsent: true };
 const backgroundState = vi.hoisted(() => ({
-  release: false, noBackend: false, homeLost: false,
+  noBackend: false, homeLost: false,
   containerInventory: vi.fn(async (): Promise<object> => ({})),
   substrate: { shells: "none",
     mxc: { state: "unavailable", reason: "container-unavailable", containerBackendAbsent: true } },
@@ -49,10 +49,6 @@ vi.mock("../../../permissions/mxc-runtime-root.js", async (importOriginal) => ({
     if (backgroundState.homeLost) throw new Error("HOME parent changed identity");
     return "C:/example/ave-runtime/homes";
   },
-}));
-vi.mock("../../../permissions/mxc-extension-admission.js", async (importOriginal) => ({
-  ...await importOriginal<typeof import("../../../permissions/mxc-extension-admission.js")>(),
-  hasMxcReleaseGateEvidence: () => backgroundState.release,
 }));
 vi.mock("../../../permissions/sandbox-capability.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../../permissions/sandbox-capability.js")>(),
@@ -137,7 +133,7 @@ describe("session search indexing settings", () => {
     const original = Object.getOwnPropertyDescriptor(process, "platform");
     const f = await setup();
     Object.defineProperty(process, "platform", { configurable: true, value: "win32" });
-    backgroundState.noBackend = backgroundState.release = true;
+    backgroundState.noBackend = true;
     try {
       await expect(f.invoke(CHANNELS.settings.get, undefined)).resolves.toHaveProperty("features.sessionIndexingWithoutContainment", true);
       await f.settingsService.patch({ features: { sessionIndexingWithoutContainment: true } });
@@ -152,7 +148,7 @@ describe("session search indexing settings", () => {
       }
     } finally {
       if (original) Object.defineProperty(process, "platform", original);
-      backgroundState.release = backgroundState.noBackend = backgroundState.homeLost = false;
+      backgroundState.noBackend = backgroundState.homeLost = false;
     }
   });
 
@@ -167,7 +163,7 @@ describe("session search indexing settings", () => {
     const original = Object.getOwnPropertyDescriptor(process, "platform");
     const f = await setup();
     Object.defineProperty(process, "platform", { configurable: true, value: "win32" });
-    backgroundState.noBackend = backgroundState.release = true;
+    backgroundState.noBackend = true;
     try {
       await expect(f.invoke(CHANNELS.settings.get, undefined)).resolves.toHaveProperty("features.sessionIndexingWithoutContainment", true);
       await f.settingsService.patch({ features: { sessionIndexingWithoutContainment: true } });
@@ -182,11 +178,11 @@ describe("session search indexing settings", () => {
       expect(getSandboxHomesUnavailable()).toBe(false);
     } finally {
       if (original) Object.defineProperty(process, "platform", original);
-      backgroundState.release = backgroundState.noBackend = false;
+      backgroundState.noBackend = false;
     }
   });
 
-  it("publishes and accepts the independent switch only on a released PC without containment", async () => {
+  it("publishes and accepts the independent switch only with definitive backend absence", async () => {
     const original = Object.getOwnPropertyDescriptor(process, "platform");
     const f = await setup();
     Object.defineProperty(process, "platform", { configurable: true, value: "win32" });
@@ -195,10 +191,11 @@ describe("session search indexing settings", () => {
       features: { sessionIndexingWithoutContainment: value },
     });
     try {
+      backgroundState.homeLost = true;
       backgroundState.noBackend = true;
       expect(await read()).not.toHaveProperty("features.sessionIndexingWithoutContainment");
       expect(await write(false)).toEqual({ ok: false, error: "invalid-input" });
-      backgroundState.release = true;
+      backgroundState.homeLost = false;
       expect(await read()).toHaveProperty("features.sessionIndexingWithoutContainment", true);
       expect(await write("false")).toEqual({ ok: false, error: "invalid-input" });
       expect(await write(false)).toHaveProperty("features.sessionIndexingWithoutContainment", false);
@@ -209,7 +206,7 @@ describe("session search indexing settings", () => {
       expect(await write(true)).toEqual({ ok: false, error: "invalid-input" });
     } finally {
       if (original) Object.defineProperty(process, "platform", original);
-      backgroundState.release = backgroundState.noBackend = false;
+      backgroundState.noBackend = false;
     }
   });
 });

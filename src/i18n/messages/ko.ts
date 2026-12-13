@@ -4775,13 +4775,11 @@ export const ko: Record<MessageCatalogKey, string> = {
   "permissionsTab.osSandboxWindowsExtensionsRejected": "이번 세션에 허용된 익스텐션 백엔드가 없습니다({reason}). 익스텐션 프로세스·익스텐션 훅·MCP stdio 서버는 거부되며, 격리 없이 실행되는 것은 없습니다.",
   "permissionsTab.osSandboxWindowsExtensionsUnavailable": "익스텐션은 격리되지 않습니다({reason}): 이번 세션에는 익스텐션에 Windows 컨테이너가 쓰이지 않습니다.",
   "permissionsTab.osSandboxWindowsExtensionReasonNotRequested": "익스텐션 격리를 요청하지 않았습니다",
-  "permissionsTab.osSandboxWindowsExtensionReasonNativeValidationRequired": "시작 시 사용할 수 있는 이 빌드의 인증된 익스텐션 컨테이너 기록이 없습니다",
   "permissionsTab.osSandboxWindowsExtensionReasonChecking": "컨테이너 확인이 진행 중입니다",
   "permissionsTab.osSandboxWindowsExtensionReasonReady": "준비됨",
   "permissionsTab.osSandboxWindowsExtensionReasonReadinessDeadline": "컨테이너 확인이 제한 시간 안에 끝나지 않았습니다",
   "permissionsTab.osSandboxWindowsExtensionReasonAncestorPolicyUnsupported": "이 Windows 빌드는 컨테이너 시작에 필요한 폴더 목록 조회 권한을 줄 수 없습니다",
   "permissionsTab.osSandboxWindowsExtensionReasonRuntimeStartFailed": "익스텐션 런타임이 컨테이너 안에서 시작되지 않았습니다",
-  "permissionsTab.osSandboxWindowsExtensionReasonEndpointIsolationUnverified": "컨테이너의 네트워크 격리를 확인하지 못했습니다",
   "permissionsTab.osSandboxWindowsExtensionReasonBashIncompatible": "Git Bash 는 컨테이너 안에서 시작할 수 없습니다",
   "permissionsTab.osSandboxWindowsExtensionReasonAncestorAlreadyAdmitted": "상위 프로세스가 이미 다른 백엔드에서 실행 중입니다",
   "permissionsTab.osSandboxWindowsExtensionReasonRuntimeUnavailable": "이번 세션에 Windows 샌드박스 런타임이 시작되지 않았습니다",
@@ -5518,8 +5516,6 @@ export const ko: Record<MessageCatalogKey, string> = {
   "sandboxStatus.extensionsRejected": "허용된 익스텐션 격리 백엔드가 없습니다. 권한 설정에서 익스텐션 격리 구성을 확인하세요.",
   "sandboxStatus.extensionsUnavailable": "익스텐션 격리를 사용할 수 없습니다. 권한 설정에서 익스텐션 격리 구성을 확인하세요.",
   "sandboxStatus.extensionsRestart": "저장한 익스텐션 격리 설정을 적용하려면 다시 시작하세요.",
-  "sandboxStatus.windowsDeveloperUnconfined": "개발자 옵션 활성화 · 익스텐션과 로컬 추론을 OS 격리 없이 실행할 수 있음",
-  "sandboxStatus.windowsDeveloperUnconfinedLabel": "개발자 옵션 활성화",
 
   // savedToast
   "savedToast.saved": "저장되었습니다",

@@ -5,11 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SessionSearchIndex } from '../../../memory/session-search-index.js';
 import { WindowsSessionRepository as SessionRepository } from '../../../memory/session-repository-win32.js';
 import { deferred } from '../../../__tests__/support/deferred.js';
-import { MXC_RELEASE_GATE_EVIDENCE } from '../../../__tests__/support/mxc-supervisor.js';
 import { setProcessPlatform } from '../../../__tests__/support/process-platform.js';
 import { withSourceHostResources } from '../../../__tests__/support/source-host-resources.js';
 import { createTmpDirTracker } from '../../../__tests__/support/tmp-dir-teardown.js';
-import { registerMxcReleaseGateEvidence } from '../../../permissions/mxc-extension-admission.js';
 import { refreshWindowsBackgroundAdmission, sessionSearchIndexPolicySource } from '../../../permissions/windows-background-features.js';
 import { invalidateWindowsBackendEvidence, observeWindowsBackend, onWindowsContainerEvidenceChanged, reportWindowsBackendLoss } from '../../../permissions/windows-confinement-evidence.js';
 import { runInferenceChild } from '../inference-child-win32.js';
@@ -48,7 +46,9 @@ vi.mock('../../../permissions/sandbox-capability.js', () => ({
   getSandboxGeneration: () => "0",
   getSandboxHomesUnavailable: () => false,
   getExtensionBackendPlan: () => state.plan,
-  getWindowsSandboxSubstrate: () => state.substrate,
+  getWindowsHolderBackendPlan: () => state.plan?.selectedBackend === "mxc" && state.plan.readiness === "ready" ? state.plan : undefined,
+  getWindowsSandboxSubstrate: () => state.substrate ?? null,
+  withdrawWindowsContainerRoutes: vi.fn(),
   isSandboxGateUndecidedAtBoot: () => false,
 }));
 vi.mock('../../../shared/ave-home.js', async importOriginal => ({
@@ -58,11 +58,9 @@ vi.mock('../../../shared/ave-home.js', async importOriginal => ({
 
 const HOST_PLATFORM = process.platform;
 const indexDirs = createTmpDirTracker();
-let unregister: (() => void) | undefined;
 const policy = async (preference: boolean | undefined) => (await refreshWindowsBackgroundAdmission()).searchIndexPolicy(preference);
 const switches = async () => (await refreshWindowsBackgroundAdmission()).areSwitchesAvailable();
 const runtime = async (preference?: boolean) => assertLocalEmbeddingRuntime(preference, await refreshLocalInferenceAdmission());
-const ACCOUNT_ROUTE = { mxc: { state: 'unavailable', reason: 'container-unavailable' }, shells: 'approved-host' } as const;
 const CONTAINER_ROUTE = { mxc: { state: 'available' }, shells: 'mxc' } as const;
 
 withSourceHostResources();
@@ -84,66 +82,12 @@ beforeEach(() => {
 });
 afterEach(async () => {
   vi.unstubAllEnvs();
-  unregister?.();
-  unregister = undefined;
   setProcessPlatform(HOST_PLATFORM);
   await indexDirs.cleanup();
 });
 
-describe('Windows local inference release gate', () => {
-  async function createBootFixture(packaged: boolean, value: string | undefined) {
-    vi.resetModules();
-    const [admission, inference, background] = await Promise.all([
-      import('../../../permissions/mxc-extension-admission.js'),
-      import('../local-runtime-win32.js'),
-      import('../../../permissions/windows-background-features.js'),
-    ]);
-    admission.configureWindowsNoRecordPolicy(packaged, { AVE_DEV_WINDOWS_UNCONFINED: value });
-    return {
-      runtime: async (preference: boolean) => inference.assertLocalEmbeddingRuntime(preference, await inference.refreshLocalInferenceAdmission()),
-      refreshWindowsBackgroundAdmission: background.refreshWindowsBackgroundAdmission,
-    };
-  }
-
-  it.each([
-    { packaged: false, value: undefined }, { packaged: true, value: '1' },
-  ])('refuses inference on a provisioned PC without a record with packaged=$packaged and switch=$value',
-    async ({ packaged, value }) => {
-      state.confined = true;
-      state.substrate = ACCOUNT_ROUTE;
-      const fixture = await createBootFixture(packaged, value);
-      await expect(fixture.runtime(true)).rejects.toMatchObject({ code: 'local-runtime-unavailable' });
-    });
-
-  it('runs opt-in source inference unconfined while retaining the local preference and home privacy', async () => {
-    state.confined = true;
-    state.substrate = ACCOUNT_ROUTE;
-    const fixture = await createBootFixture(false, '1');
-    await expect(fixture.runtime(true)).resolves.toBe('unconfined');
-    await expect(fixture.runtime(false)).rejects.toMatchObject({ code: 'local-inference-disabled' });
-    expect((await fixture.refreshWindowsBackgroundAdmission('switches')).areSwitchesAvailable()).toBe(false);
-    state.homeVerified = false;
-    await expect(fixture.runtime(true)).rejects.toMatchObject({ code: 'local-runtime-unavailable' });
-  });
-
-  it('keeps the local inference switch unavailable until release evidence is registered', async () => {
-    expect((await refreshLocalInferenceAdmission('switches')).areSwitchesAvailable()).toBe(false);
-    await expect(runtime(true)).rejects.toMatchObject({ code: 'local-runtime-unavailable' });
-
-    unregister = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE);
-    expect((await refreshLocalInferenceAdmission('switches')).areSwitchesAvailable()).toBe(true);
-    await expect(runtime(true)).resolves.toBe('unconfined');
-    await expect(runtime(false)).rejects.toMatchObject({ code: 'local-inference-disabled' });
-  });
-
-  it('preserves refusal without complete packaged evidence', async () => {
-    await expect(runtime()).rejects.toEqual(expect.objectContaining({ code: 'local-runtime-unavailable' }));
-    unregister = registerMxcReleaseGateEvidence({ ...MXC_RELEASE_GATE_EVIDENCE, noWorkerPort: false });
-    await expect(runtime()).rejects.toEqual(expect.objectContaining({ code: 'local-runtime-unavailable' }));
-  });
-
+describe('Windows local inference runtime', () => {
   it('selects the available container regardless of the no-backend preference', async () => {
-    unregister = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE);
     state.plan = { selectedBackend: 'mxc', readiness: 'ready', reason: 'ready' };
     state.substrate = CONTAINER_ROUTE;
     expect(await runtime(false)).toBe('mxc');
@@ -151,7 +95,6 @@ describe('Windows local inference release gate', () => {
   });
 
   it.each(['shell', 'common'] as const)('keeps the pending inference gate in step with %s evidence loss', async scope => {
-    unregister = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE);
     state.plan = { selectedBackend: 'mxc', readiness: 'ready', reason: 'ready' };
     state.substrate = CONTAINER_ROUTE;
     const shellAdmission = await refreshWindowsBackgroundAdmission('container');
@@ -185,7 +128,6 @@ describe('Windows local inference release gate', () => {
   });
 
   it('defaults to the host child with confirmed backend absence and honours explicit false', async () => {
-    unregister = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE);
     expect(await runtime()).toBe('unconfined');
     expect(await runtime(true)).toBe('unconfined');
     await expect(runtime(false)).rejects.toEqual(expect.objectContaining({ code: 'local-inference-disabled' }));
@@ -193,16 +135,8 @@ describe('Windows local inference release gate', () => {
     expect(await runtime()).toBe('unconfined');
   });
 
-  it('defaults to indexing and honors an explicit pause without complete packaged evidence', async () => {
-    expect(await policy(undefined)).toBe('enabled');
-    expect(await policy(false)).toBe('paused');
-    unregister = registerMxcReleaseGateEvidence({ ...MXC_RELEASE_GATE_EVIDENCE, noWorkerPort: false });
-    expect(await policy(true)).toBe('enabled');
-    expect(await policy(false)).toBe('paused');
-  });
 
-  it('defaults session indexing on and stops it independently of inference on a released PC without a backend', async () => {
-    unregister = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE);
+  it('defaults session indexing on and stops it independently of inference on Windows without a backend', async () => {
     expect(await policy(undefined)).toBe('enabled-with-recovery');
     expect(await policy(true)).toBe('enabled-with-recovery');
     expect(await policy(false)).toBe('paused');
@@ -215,15 +149,13 @@ describe('Windows local inference release gate', () => {
     expect(await policy(false)).toBe('enabled');
   });
 
-  it('accepts definitive boot absence even while the extension release pin is in place', async () => {
-    unregister = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE);
-    state.plan = { selectedBackend: 'none', readiness: 'unavailable', reason: 'native-validation-required' };
+  it('accepts definitive boot absence with the holder unavailable', async () => {
+    state.plan = { selectedBackend: 'none', readiness: 'unavailable', reason: 'runtime-unavailable' };
     expect(await switches()).toBe(true);
     expect(await runtime()).toBe('unconfined');
   });
 
   it('keeps both background switches with typed absence and residual account artifacts', async () => {
-    unregister = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE);
     state.confined = true;
     const { substrate } = state;
     if (!substrate) throw new Error('Expected a Windows sandbox substrate');
@@ -246,7 +178,6 @@ describe('Windows local inference release gate', () => {
     ['unproved runtime root', () => { state.substrate = { mxc: { state: 'unavailable', reason: 'runtime-root-unproved' }, shells: 'none' }; }],
     ['inconclusive container probe', () => { state.substrate = { mxc: { state: 'unavailable', reason: 'probe-failed' }, shells: 'none' }; }],
   ] as const)('refuses the host route with %s', async (_name, configure) => {
-    unregister = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE);
     configure();
     expect(await switches()).toBe(false);
     await expect(runtime()).rejects.toEqual(expect.objectContaining({ code: 'local-runtime-unavailable' }));
@@ -255,8 +186,7 @@ describe('Windows local inference release gate', () => {
   it.each([
     ['native container startup', CONTAINER_ROUTE, () => {}, () => state.containerStart.mockResolvedValue({ state: 'unavailable', reason: 'powershell-start-failed' })],
     ['a container start that cannot be attempted', CONTAINER_ROUTE, () => {}, () => state.containerStart.mockRejectedValue(new Error('launcher failed'))],
-  ] as const)('stops indexing when a published route loses %s with every boot record intact', async (_name, substrate, start, lose) => {
-    unregister = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE);
+  ] as const)('stops indexing when a published route loses %s while the boot proof is still published', async (_name, substrate, start, lose) => {
     state.substrate = substrate;
     start();
     expect(await policy(false)).toBe('enabled-with-recovery');
@@ -271,7 +201,6 @@ describe('Windows local inference release gate', () => {
     ['a container backend that is now degraded', () => state.containerInventory.mockResolvedValue({ ...NO_CONTAINER, baseContainerApiPresent: true })],
     ['a container backend that cannot be queried', () => state.containerInventory.mockRejectedValue(new Error('probe failed'))],
   ] as const)('withdraws the switches, the host route and unconfined indexing after published absence meets %s', async (_name, change) => {
-    unregister = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE);
     const { plan, substrate } = state;
     expect(await switches()).toBe(true);
     expect(await policy(false)).toBe('paused');
@@ -285,7 +214,6 @@ describe('Windows local inference release gate', () => {
   });
 
   it('refuses an admission whose evidence was replaced or invalidated before the decision', async () => {
-    unregister = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE);
     const earlier = await refreshWindowsBackgroundAdmission();
     expect(earlier.areSwitchesAvailable()).toBe(true);
     await refreshWindowsBackgroundAdmission();
@@ -299,25 +227,8 @@ describe('Windows local inference release gate', () => {
     expect(() => assertLocalEmbeddingRuntime(true, current)).toThrow(expect.objectContaining({ code: 'local-runtime-unavailable' }));
   });
 
-  it('never upgrades a pre-release admission or revives one after release evidence replacement', async () => {
-    const early = await refreshWindowsBackgroundAdmission();
-    expect(early.searchIndexPolicy(true)).toBe('enabled');
-    const remove = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE);
-    const released = await refreshWindowsBackgroundAdmission();
-    expect(released.areSwitchesAvailable()).toBe(true);
-    expect.soft(early.areSwitchesAvailable()).toBe(false);
-    expect.soft(early.searchIndexPolicy(true)).toBe('inactive');
-
-    remove();
-    expect.soft(released.searchIndexPolicy(true)).toBe('inactive');
-    unregister = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE);
-    expect.soft(released.areSwitchesAvailable()).toBe(false);
-    expect.soft(released.searchIndexPolicy(true)).toBe('inactive');
-    expect((await refreshWindowsBackgroundAdmission()).areSwitchesAvailable()).toBe(true);
-  });
 
   it('revokes a settled admission as soon as its replacement begins', async () => {
-    unregister = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE);
     const earlier = await refreshWindowsBackgroundAdmission();
     expect(earlier.areSwitchesAvailable()).toBe(true);
     const slow = deferred<object>();
@@ -335,7 +246,6 @@ describe('Windows local inference release gate', () => {
   });
 
   it('shares one probe between concurrent operations and admits nothing while it is pending or after a loss signal voids it', async () => {
-    unregister = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE);
     state.substrate = CONTAINER_ROUTE;
     const start = deferred<object>();
     state.containerStart.mockReturnValue(start.promise);
@@ -351,8 +261,7 @@ describe('Windows local inference release gate', () => {
   });
 });
 
-it('keeps a stored pause across release evidence withdrawal without opening SQLite', async () => {
-  unregister = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE);
+it('keeps a stored pause across runtime evidence withdrawal without opening SQLite', async () => {
   const aveDir = indexDirs.track(mkdtempSync(join(tmpdir(), 'ave-index-release-')));
   const sessionId = 'aaaaaaaa-1111-2222-3333-444444444444';
   let preference = true;
@@ -374,7 +283,8 @@ it('keeps a stored pause across release evidence withdrawal without opening SQLi
     preference = false;
     expect(await policy(preference)).toBe('paused');
     repository.closeSearchIndex();
-    unregister();
+    invalidateWindowsBackendEvidence();
+    state.substrate = undefined;
 
     const openIndex = vi.spyOn(SessionSearchIndex.prototype, 'open');
     try {

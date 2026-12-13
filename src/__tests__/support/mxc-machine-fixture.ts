@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
-import { mxcReleaseGateWritableByOthers } from "../../permissions/mxc-install-acl.js";
+import { hasUntrustedInstallWriters } from "../../permissions/mxc-install-acl.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { admitWindowsReparse, readWindowsDacls } from "../../shared/windows-path-facts.js";
 import { windowsPowerShellEnv } from "../../shared/windows-powershell-env.js";
@@ -46,7 +46,7 @@ function verifyProvisionedFixture(programFiles: string, install: string): string
     if (inFixture && (!row.dacl || !FIXTURE_OWNERS.has(row.dacl.owner))) {
       throw new Error(`Expected Administrators or SYSTEM ownership at ${path}`);
     }
-    if (row.elevated || mxcReleaseGateWritableByOthers(row.dacl, directory)) {
+    if (row.elevated || hasUntrustedInstallWriters(row.dacl, directory)) {
       throw new Error(`Cannot prove the install is read-only for the current user at ${path}`);
     }
   };

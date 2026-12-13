@@ -5,19 +5,7 @@ import { MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcInstallA
 import { mxcRequestDigest, type MxcExtensionStartRecord } from "./mxc-extension-protocol.js";
 import { getWindowsContainerBackendLossEpoch } from "./windows-confinement-evidence.js";
 import { requireMxcHolderRequest } from "./mxc-extension-request.js";
-import { classifyMxcExtensionReadiness, settleWindowsExtensionReadiness,
-  type MxcExtensionReleaseGateEvidence, type WindowsExtensionMxcState } from "./mxc-extension-readiness.js";
-import { assertMxcReleaseGateEvidence, getMxcReleaseGateEvidence } from "./windows-extension-release-gate.js";
-
-export {
-  assertMxcReleaseGateEvidence,
-  configureWindowsNoRecordPolicy,
-  getMxcReleaseGateGeneration,
-  getWindowsNoRecordPolicy,
-  hasMxcReleaseGateEvidence,
-  onMxcReleaseGateChanged,
-  registerMxcReleaseGateEvidence,
-} from "./windows-extension-release-gate.js";
+import { classifyMxcExtensionReadiness, settleWindowsExtensionReadiness, type WindowsExtensionMxcState } from "./mxc-extension-readiness.js";
 
 declare const MXC_EXTENSION_ADMISSION: unique symbol;
 /** An opaque, single-use receipt for one exact native request and holder incarnation. */
@@ -33,7 +21,6 @@ interface AdmissionIdentity {
 interface AdmissionRecord extends Omit<AdmissionIdentity, "request"> {
   readonly requestDigest: string;
   readonly bootPlanDigest: string;
-  readonly releaseEvidence: MxcExtensionReleaseGateEvidence | undefined;
   readonly backendLossEpoch: number;
   spent: boolean;
 }
@@ -48,16 +35,15 @@ export function createMxcExtensionAdmission(input: AdmissionIdentity): MxcExtens
       || !/^[a-f0-9]{64}$/u.test(input.executableIdentity) || !input.holder || typeof input.holder !== "object") {
     throw new MxcProcessContractError("Native admission requires a captured holder and measured executable");
   }
-  assertMxcReleaseGateEvidence();
   const admission = Object.freeze({}) as MxcExtensionAdmission;
   admissions.set(admission, { holder: input.holder, executableIdentity: input.executableIdentity, bootPlan: input.bootPlan,
     bootPlanDigest: canonicalStringify(input.bootPlan), requestDigest: mxcRequestDigest(input.request),
-    releaseEvidence: getMxcReleaseGateEvidence(), backendLossEpoch: getWindowsContainerBackendLossEpoch(), spent: false });
+    backendLossEpoch: getWindowsContainerBackendLossEpoch(), spent: false });
   return admission;
 }
 
 function hasCurrentBackendEvidence(record: AdmissionRecord): boolean {
-  return record.releaseEvidence === getMxcReleaseGateEvidence() && record.backendLossEpoch === getWindowsContainerBackendLossEpoch();
+  return record.backendLossEpoch === getWindowsContainerBackendLossEpoch();
 }
 
 /** Spend immediately at the native spawn boundary; a mismatch or a second use burns the receipt rather than enabling retries. */

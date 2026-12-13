@@ -1,3 +1,7 @@
+import { createRequire } from "node:module";
+import type * as Ffi from "koffi";
+import { hasUntrustedInstallWriters, machineInstallRoot } from "./mxc-install-acl.js";
+import { resolveMxcHolderBootstrap, resolveMxcNativeResources } from "./mxc-holder-bootstrap.js";
 import { randomBytes } from "node:crypto";
 import { PassThrough, Writable, type Duplex } from "node:stream";
 import type { ChildProcess } from "node:child_process";
@@ -20,7 +24,7 @@ import PINS from "./mxc-launcher-pins.json" with { type: "json" };
 import { MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcInstallAclWeakError, MxcLaunchRejectedError, MxcProcessCleanupError, MxcProcessContractError, WindowsExtensionDefinitionChangedError, MxcSupervisorLostError } from "./mxc-extension-errors.js";
 import { assertMxcStartPathsMeasurable, createMxcStartAuthorization, type MxcStartAuthorization } from "./mxc-start-authorization.js";
 import { commitUnderAdmission } from "../shared/admission-commit.js";
-import type { HeldWindowsDirectory } from "../shared/windows-path-facts.js";
+import { admitWindowsReparse, readWindowsDacls, type HeldWindowsDirectory } from "../shared/windows-path-facts.js";
 import { stripExtendedPathPrefix } from "./sandbox-path-spelling.js";
 import type { MxcHeldImageEntry } from "./mxc-supervisor-image-hold.js";
 
@@ -377,10 +381,12 @@ export function mxcSupervisorEnvironment(base: Readonly<Record<string, string>> 
 
 function resolveMxcExtensionSupervisor() {
   if (process.platform !== "win32") throw new MxcCapabilityUnavailableError("Native extension processes require Windows");
-  const { isPackaged, resourcePath } = getHostResources();
-  if (!isPackaged) throw new MxcCapabilityUnavailableError("Native extension processes require a verified packaged installation");
+  const { isPackaged, resourcePath: hostResources } = getHostResources();
+  const resourcePath = resolveMxcNativeResources();
   const nodeModules = join(resourcePath, "app.asar.unpacked", "node_modules");
-  const entry = join(resourcePath, "app.asar", "dist", "src", "main", "mxc-extension-supervisor.js");
+  const entry = isPackaged
+    ? join(resourcePath, "app.asar", "dist", "src", "main", "mxc-extension-supervisor.js")
+    : join(hostResources, "..", "dist", "src", "main", "mxc-extension-supervisor.js");
   return { resourcePath, nodeModules, entry };
 }
 
@@ -405,6 +411,23 @@ function assertMxcSupervisorPayloadStatic(deps: StaticPayloadVerifiers = STATIC_
   const arch = process.arch as keyof typeof PINS.sdk.architectures;
   deps.verifyMxcSdk(nodeModules, arch, PINS, env, true);
   deps.verifyMxcSupervisorRuntime(process.execPath, resourcePath, arch);
+}
+
+/** Verify the fixed native layout before boot publishes the holder route. */
+export function assertMxcHolderRuntime(): void {
+  assertMxcExtensionSupervisorArtifacts();
+  const { resourcePath } = resolveMxcExtensionSupervisor();
+  const ffi = createRequire(import.meta.url)("koffi") as typeof Ffi;
+  const installRoot = machineInstallRoot(ffi, process.execPath);
+  if (winPath.relative(winPath.join(installRoot, "resources"), resourcePath) !== "") throw new MxcImagePathUnverifiedError();
+  const executable = readWindowsDacls([process.execPath], { access: true })[0];
+  const resources = readWindowsDacls([resourcePath], { parent: true, access: true })[0];
+  if (!executable || executable.directory || admitWindowsReparse(executable, "evidence") !== true
+    || !resources?.directory || admitWindowsReparse(resources, "evidence") !== true
+    || hasUntrustedInstallWriters(executable.dacl, false) || hasUntrustedInstallWriters(resources.dacl, true)
+    || hasUntrustedInstallWriters(resources.parent, true)) throw new MxcInstallAclWeakError();
+  resolveMxcHolderBootstrap();
+  assertMxcSupervisorPayloadStatic();
 }
 
 /** Check inputs that the native launch can measure without a lease, a directory hold or a release marker. */

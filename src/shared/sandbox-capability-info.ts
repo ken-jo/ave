@@ -354,9 +354,9 @@ export interface SandboxWindowsExtensionPlan {
 
 const WINDOWS_EXTENSION_REASONS = {
   ...MXC_UNAVAILABLE_REASONS,
-  "not-requested": true, "native-validation-required": true, checking: true, ready: true,
+  "not-requested": true, checking: true, ready: true,
   "readiness-deadline": true, "ancestor-policy-unsupported": true, "runtime-start-failed": true,
-  "endpoint-isolation-unverified": true, "bash-incompatible": true, "ancestor-already-admitted": true,
+  "bash-incompatible": true, "ancestor-already-admitted": true,
   "runtime-unavailable": true,
 } as const;
 export type SandboxWindowsExtensionReason = keyof typeof WINDOWS_EXTENSION_REASONS;
@@ -509,8 +509,6 @@ export interface SandboxCapabilityInfo {
   boot?: SandboxBootOutcomeView | null;
   /** Windows: which substrate carries shells and extensions this boot, and how strongly their egress is attributed. `null` off Windows, and on Windows when boot never ran the gate. */
   windowsSubstrate?: SandboxWindowsSubstrateInfo | null;
-  /** Boot accepted the explicit Windows developer switch for a run without a release record. */
-  windowsDeveloperUnconfined?: true;
   /** Boot verification for the macOS shell container. */
   containerShell?: SandboxContainerShellInfo;
   /** Linux, once the holder route is on: the holder canary's result for extensions and hooks. */

@@ -1,3 +1,4 @@
+import { planWindowsExtensionHolder } from "./mxc-extension-readiness.js";
 // Reviewer relaxation requires live OS isolation; none forbids intent-only downgrades from MEDIUM/HIGH to LOW. Inactive gates publish verified none; audit stores the resulting verdict rather than the full capability (docs/architecture/permission-policy-design.md).
 
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
@@ -101,6 +102,7 @@ let _pluginWorkerConfinementRequestedAtBoot = false;
 let _pluginWorkerConfinementForcedAtBoot = false;
 let _bootOutcome: SandboxBootOutcome | null = null;
 let _sandboxGatePendingAtBoot = false;
+let _windowsHolderPlan: SandboxWindowsExtensionPlan | undefined;
 let _windowsSubstrate: SandboxWindowsSubstrateInfo | null = null;
 let _mxcShellCapability: SandboxCapability | undefined;
 export interface WindowsMxcShellEgressMeasurement {
@@ -255,6 +257,7 @@ export function setWindowsSandboxSubstrate(
   measurement?: WindowsMxcShellEgressMeasurement,
   /** Boot's bounded extension check is pending and settles the plan before boot completes. */
   extensionCheckPending?: true,
+  holderReady = info.extensionPlan?.selectedBackend === "mxc",
 ): void {
   if (info.shells === "mxc" && mxcShellCapability === undefined) {
     throw new Error("setWindowsSandboxSubstrate: shells run in MXC but no MXC shell capability was given");
@@ -295,6 +298,9 @@ export function setWindowsSandboxSubstrate(
   const extensionPlan = plan === undefined ? undefined
     : previousPlan !== undefined && sameExtensionPlan(previousPlan, plan) ? previousPlan
       : Object.freeze(plan);
+  _windowsHolderPlan = holderReady
+    ? _windowsHolderPlan ?? Object.freeze(planWindowsExtensionHolder({ requested: true, mxc: { state: "available" } }))
+    : undefined;
   const previous = _windowsSubstrate;
   const { shellEgressProtocolCoverage, ...substrate } = info;
   const coverage = measured ?? (process.platform === "win32" && info.shells === "mxc" && info.mxc.state === "available"
@@ -336,11 +342,34 @@ export function getWindowsSandboxSubstrate(): SandboxWindowsSubstrateInfo | null
   return _windowsSubstrate;
 }
 
+export function getWindowsHolderBackendPlan(): SandboxWindowsExtensionPlan | undefined {
+  return _windowsHolderPlan;
+}
+
+/** A confirmed shared loss withdraws both container routes until the host is proved again. */
+export function withdrawWindowsContainerRoutes(): void {
+  const current = _windowsSubstrate;
+  if (!current || (_windowsHolderPlan === undefined && current.shells !== "mxc")) return;
+  const { extensionPlan, ...substrate } = current;
+  const unavailable = { state: "unavailable", reason: "runtime-unavailable" } as const;
+  setWindowsSandboxSubstrate({
+    ...substrate,
+    mxc: { state: "unavailable", reason: "probe-failed" },
+    shells: current.shells === "none" ? "none" : "approved-host",
+    extensions: "none",
+    shellEgressIdentity: "shared",
+    extensionEgressIdentity: "shared",
+    ...(extensionPlan === undefined ? {} : {
+      extensionPlan: planWindowsExtensionHolder({ requested: extensionPlan.requestedBackend === "mxc", mxc: unavailable }),
+    }),
+  }, undefined, undefined, undefined, false);
+}
+
 export function getWindowsMxcShellEgressMeasurement(): WindowsMxcShellEgressMeasurement | undefined {
   return _windowsMxcShellEgressMeasurement;
 }
 
-/** Selected extension plan of this platform; absent records confer no container authority. Per-process markers remain
+/** Selected extension plan of this platform, derived from current boot proof. Per-process markers remain
  * mandatory. Windows boot publishes its plan with the substrate; macOS boot publishes its own. Each boot publishes one. */
 export function getExtensionBackendPlan(): SandboxExtensionPlan | undefined {
   return _windowsSubstrate?.extensionPlan ?? _macExtensionPlan;
@@ -528,6 +557,7 @@ export function __resetSandboxHomesUnavailableForTest(): void {
 export function __resetWindowsSandboxSubstrateForTest(): void {
   if (_windowsSubstrate !== null || _mxcShellCapability !== undefined) _sandboxGeneration += 1;
   _windowsSubstrate = null;
+  _windowsHolderPlan = undefined;
   _mxcShellCapability = undefined;
   _windowsMxcShellEgressMeasurement = undefined;
 }

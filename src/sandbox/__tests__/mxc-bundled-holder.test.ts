@@ -214,9 +214,7 @@ const {
   MxcHolderWorkspaceBusyError,
   spawnMxcBundledHolder,
 } = holderModule;
-const { registerMxcReleaseGateEvidence } = await import("../../permissions/mxc-extension-admission.js");
 const { forgetIssuedContainerHome, recordIssuedContainerHome } = await import("../../permissions/sandbox-home-registry.js");
-const { MXC_RELEASE_GATE_EVIDENCE } = await import("../../__tests__/support/mxc-supervisor.js");
 const { prepareMxcPluginChildLaunch } = await import("../../plugins/isolation/mxc-plugin-child-launch.js");
 const { resolvePluginHostStorageDir } = await import("../../plugins/plugin-storage-layout.js");
 const { planWindowsExtensionHolder } = await import("../../permissions/mxc-extension-readiness.js");
@@ -229,10 +227,9 @@ const { ConfinementStateWriteGrantError } = await import("../../permissions/conf
 const { getLocale, setLocale, t } = await import("../../i18n/runtime.js");
 
 const READY = planWindowsExtensionHolder({ requested: true, mxc: { state: "available" } });
-const UNAVAILABLE = planWindowsExtensionHolder({ requested: true, mxc: { state: "unavailable", reason: "native-validation-required" } });
+const UNAVAILABLE = planWindowsExtensionHolder({ requested: true, mxc: { state: "unavailable", reason: "runtime-unavailable" } });
 const NODE = "C:\\Program Files\\nodejs\\node.exe";
 const REAL_PLATFORM = process.platform;
-let unregister: (() => void) | undefined;
 
 type Spec = Record<string, unknown> & { allowRead: string[]; allowWrite: string[]; home: string; temp: string; cwd: string;
   filesystemOwnership: { readRoots: string[]; writeRoots: string[]; hostStorageRoots: string[] } };
@@ -285,11 +282,9 @@ beforeEach(() => {
   state.spawn.mockResolvedValue(spawned);
   spawned.release.mockReset();
   spawned.release.mockResolvedValue(undefined);
-  unregister = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE);
 });
 
 afterEach(() => {
-  unregister?.();
   setProcessPlatform(REAL_PLATFORM);
 });
 
@@ -305,7 +300,7 @@ describe("container holder selection", () => {
     expect(isMxcExtensionBackendSelected()).toBe(false);
   });
 
-  it("does not select a container holder when the plan requires native validation", () => {
+  it("does not select a container holder when the runtime is unavailable", () => {
     state.plan = UNAVAILABLE;
     expect(isMxcExtensionBackendSelected()).toBe(false);
   });
@@ -316,25 +311,9 @@ describe("container holder selection", () => {
     expect(state.spawn).not.toHaveBeenCalled();
   });
 
-  it("fails closed with capability-unavailable when no release-gate evidence is registered", async () => {
-    unregister?.();
-    unregister = undefined;
-    await expect(spawnMxcBundledHolder(input())).rejects.toBeInstanceOf(MxcCapabilityUnavailableError);
-    expect(state.spawn).not.toHaveBeenCalled();
-    expect([...state.dirs].some((dir) => dir.includes("\\staging"))).toBe(false);
-  });
 
-  it.each(Object.keys(MXC_RELEASE_GATE_EVIDENCE) as (keyof typeof MXC_RELEASE_GATE_EVIDENCE)[])(
-    "fails closed when the release-gate record did not observe %s", async (field) => {
-      unregister?.();
-      unregister = registerMxcReleaseGateEvidence({ ...MXC_RELEASE_GATE_EVIDENCE, [field]: false });
-      await expect(spawnMxcBundledHolder(input())).rejects.toBeInstanceOf(MxcCapabilityUnavailableError);
-      expect(state.spawn).not.toHaveBeenCalled();
-      expect([...state.dirs].some((dir) => dir.includes("mxc-staging"))).toBe(false);
-    });
 
-  it("allows one release-gate record per installation and hands the native entry no per-start probe", async () => {
-    expect(() => registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE)).toThrow(MxcProcessContractError);
+  it("hands the native entry the selected request", async () => {
     await spawnMxcBundledHolder(input());
     expect(lastSpec()).not.toHaveProperty("probe");
   });
@@ -984,8 +963,6 @@ describe("plugin child start resources", () => {
   });
 
   it("refuses with capability-unavailable while no release-gate evidence is registered, before any staging exists", async () => {
-    unregister?.();
-    unregister = undefined;
     await expect(prepareMxcPluginChildLaunch(intent())).rejects.toBeInstanceOf(MxcCapabilityUnavailableError);
     expect(stagingExists()).toBe(false);
   });

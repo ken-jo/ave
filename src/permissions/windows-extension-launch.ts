@@ -19,7 +19,6 @@ import { canonicalizePathForMatch } from "./sensitive-paths.js";
 import type { WindowsPlatformIncompatibilityCode } from "./mxc-windows.js";
 import { getExtensionBackendPlan, getWindowsSandboxSubstrate } from "./sandbox-capability.js";
 import { WINDOWS_BACKEND_EVIDENCE } from "./windows-confinement-evidence.js";
-import { getMxcExtensionReleaseGateState } from "./windows-extension-release-gate.js";
 import { INTERPRETERS, PACKAGE_RUNNERS, programName, SHELLS, WRAPPERS } from "./rules/shell-prefix-values.js";
 import type { WindowsExtensionAttempt } from "./windows-extension-lifecycle.js";
 import { startWindowsExtensionJob, type WindowsExtensionJob } from "./windows-extension-job.js";
@@ -57,24 +56,21 @@ export function windowsExtensionPlatformCandidate(): boolean {
   const support = process.platform === "win32" ? getWindowsSandboxSubstrate()?.mxc : undefined;
   // Boot publishes this marker only after the probe confirms both backend and base API absence.
   if (support?.state !== "unavailable" || support.containerBackendAbsent !== true) return false;
-  // Explicitly disabled isolation goes through the ordinary start guard, including its release policy.
+  // Explicitly disabled isolation goes through the ordinary start guard, for an unconfined start.
   return getExtensionBackendPlan()?.readiness !== "off" && windowsExtensionBackendAllowsHost(false);
 }
 
 function windowsExtensionBackendAllowsHost(hasLimitation: boolean): boolean {
   const plan = getExtensionBackendPlan();
-  const releaseState = getMxcExtensionReleaseGateState()?.state;
-  if (!plan || releaseState === "unavailable"
-    || plan.readiness === "checking" || plan.readiness === "rejected" || plan.reason === "ancestor-already-admitted") return false;
+  if (!plan || plan.readiness === "checking" || plan.readiness === "rejected" || plan.reason === "ancestor-already-admitted") return false;
   return hasLimitation
     ? plan.selectedBackend === "mxc" && plan.readiness === "ready"
-    : releaseState === "available" && plan.selectedBackend === "none" && (plan.readiness === "unavailable" || plan.readiness === "off");
+    : plan.selectedBackend === "none" && (plan.readiness === "unavailable" || plan.readiness === "off");
 }
 
 function windowsExtensionContainerReady(): boolean {
   const plan = getExtensionBackendPlan();
-  return plan?.selectedBackend === "mxc" && plan.readiness === "ready"
-    && getMxcExtensionReleaseGateState()?.state !== "unavailable";
+  return plan?.selectedBackend === "mxc" && plan.readiness === "ready";
 }
 
 function refusal(): MxcProcessContractError {

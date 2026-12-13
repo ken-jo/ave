@@ -17,7 +17,6 @@ import { provenLinuxHolderRoute } from "../permissions/linux-holder-route.js";
 import { requireLinuxOfflineHolderLaunchReadiness, requireLinuxOnlineHolderLaunchReadiness } from "../permissions/mxc-linux-launch-readiness.js";
 import { createLogger } from "../lib/logger.js";
 import { liveMxcHolderWritableRoots, spawnMxcConfinedChild, type MxcConfinedChildSpawn, type MxcHolderIncarnation, type MxcHolderProcess, type MxcConfinedChildSpec } from "../permissions/confined-child.js";
-import { assertMxcReleaseGateEvidence } from "../permissions/mxc-extension-admission.js";
 import { admitWindowsLookupPaths } from "../permissions/admitted-obligation.js";
 import { MxcProcessCleanupError, MxcProcessContractError } from "../permissions/mxc-extension-errors.js";
 import { atOrUnder } from "../permissions/mxc-posix.js";
@@ -30,7 +29,7 @@ import { newHolderLabels } from "../permissions/holder-label-sweep.js";
 import { provenSeatbeltHolderRoute } from "../permissions/seatbelt-holder-boot.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
 import { isFullyQualifiedWindowsPath } from "../shared/windows-path-spelling.js";
-import { getExtensionBackendPlan, getMacHolderCapability, isPluginWorkerConfinementRequestedAtBoot, onSandboxStatusChanged } from "../permissions/sandbox-capability.js";
+import { getExtensionBackendPlan, getMacHolderCapability, getWindowsHolderBackendPlan, isPluginWorkerConfinementRequestedAtBoot, onSandboxStatusChanged } from "../permissions/sandbox-capability.js";
 import { listAuthorizedWorkspaceRoots } from "../permissions/workspace-authorized-roots.js";
 import type { SandboxWindowsExtensionPlan } from "../shared/sandbox-capability-info.js";
 import { createSandboxProcessHome, resolvedHostProcessOwner } from "../permissions/sandbox-process-home.js";
@@ -144,6 +143,9 @@ function isUserHookHolderRouteReady(): boolean {
 function isHolderStartRouted(owner: WorkerEgressOwner): boolean {
   const userHook = owner.role === "hook" && owner.pluginId === undefined;
   if (process.platform === "linux") return userHook || isPluginWorkerConfinementRequestedAtBoot();
+  if (windowsHost() && (userHook || (owner.pluginId === undefined && owner.network === "offline"))) {
+    return getWindowsHolderBackendPlan() !== undefined;
+  }
   return isMxcExtensionBackendSelected() || (userHook && isUserHookHolderRouteReady());
 }
 
@@ -693,8 +695,6 @@ export function prepareMxcHolderStart(input: {
   const selected = process.platform === "linux" ? isPluginWorkerConfinementRequestedAtBoot() : isMxcExtensionBackendSelected();
   if (!selected) throw new MxcProcessContractError(`${input.label}: the extension container backend is not selected`);
   assertHolderEnvironmentAdmissible(input.baseEnv);
-  // macOS has no build-time release record; its readiness is the boot check's proof (lead decision L2).
-  if (windowsHost()) assertMxcReleaseGateEvidence();
   const executable = resolveHolderExecutable(input.executable, {});
   if (windowsHost()) assertMxcHolderNotBashForm(executable);
   assertExecutableAdmissible(executable, input.allowWrite, []);
@@ -712,8 +712,6 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
   // Git Bash cannot start in a Windows container; a POSIX shell is an ordinary macOS holder command.
   if (windowsHost()) assertMxcHolderNotBashForm(input.command);
   assertHolderEnvironmentAdmissible(input.baseEnv, input.holderEnv);
-  // Before any staging: row 2 checks it again when it mints the receipt. macOS has no build-time record (L2).
-  if (windowsHost()) assertMxcReleaseGateEvidence();
   const posixLaunch = windowsHost() ? undefined : resolvePosixHolderLaunch(input.command, input.baseEnv);
   const executable = posixLaunch?.command ?? resolveHolderExecutable(input.command, input.baseEnv);
   if (windowsHost()) assertMxcHolderNotBashForm(executable);

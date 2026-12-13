@@ -208,13 +208,11 @@ function macRawIpSentence(rawIp: ContainerRawIpProbeVerdict | undefined): string
 const WINDOWS_EXTENSION_REASON_KEY = {
   ...MXC_UNAVAILABLE_REASON_KEY,
   "not-requested": "permissionsTab.osSandboxWindowsExtensionReasonNotRequested",
-  "native-validation-required": "permissionsTab.osSandboxWindowsExtensionReasonNativeValidationRequired",
   checking: "permissionsTab.osSandboxWindowsExtensionReasonChecking",
   ready: "permissionsTab.osSandboxWindowsExtensionReasonReady",
   "readiness-deadline": "permissionsTab.osSandboxWindowsExtensionReasonReadinessDeadline",
   "ancestor-policy-unsupported": "permissionsTab.osSandboxWindowsExtensionReasonAncestorPolicyUnsupported",
   "runtime-start-failed": "permissionsTab.osSandboxWindowsExtensionReasonRuntimeStartFailed",
-  "endpoint-isolation-unverified": "permissionsTab.osSandboxWindowsExtensionReasonEndpointIsolationUnverified",
   "bash-incompatible": "permissionsTab.osSandboxWindowsExtensionReasonBashIncompatible",
   "ancestor-already-admitted": "permissionsTab.osSandboxWindowsExtensionReasonAncestorAlreadyAdmitted",
   "runtime-unavailable": "permissionsTab.osSandboxWindowsExtensionReasonRuntimeUnavailable",

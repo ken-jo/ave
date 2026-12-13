@@ -9,9 +9,7 @@ import { passingPackagedObservations } from "../../src/__tests__/support/mxc-rel
 import { asarFixture } from "../../src/__tests__/support/asar-fixture.js";
 import { cleanupTmpDir } from "../../src/__tests__/support/tmp-dir-teardown.js";
 import { pinnedLauncherSha256 } from "../../src/permissions/mxc-launcher.js";
-import type { MxcExtensionReleaseGateEvidence } from "../../src/permissions/mxc-extension-readiness.js";
-import { readMxcReleaseGateObserved, readMxcReleaseGateRecordShape } from "../../scripts/lib/mxc-release-gate-record-format.mjs";
-import { parseMxcReleaseGateRecord, readMxcReleaseGateRecord } from "../../src/permissions/mxc-release-gate-record.js";
+import { parseMxcReleaseGateRecord, readMxcReleaseGateObserved, readMxcReleaseGateRecordShape } from "../../scripts/lib/mxc-release-gate-record-format.mjs";
 import { measureMxcReleasePayload, measureMxcReleasePayloadIdentity, mxcReleasePayloadRoots, mxcReleasePayloadSha256 } from "../../scripts/lib/mxc-release-payload.mjs";
 import {
   buildMxcReleaseGateRecord,
@@ -58,17 +56,14 @@ describe("release-gate record producer", () => {
     await Promise.all(dirs.splice(0).map(cleanupTmpDir));
   });
 
-  it("keeps the probe fields, readiness type and runtime record schema in parity", () => {
-    const parity: Record<keyof MxcExtensionReleaseGateEvidence, true> = Object.fromEntries(
-      MXC_RELEASE_GATE_FIELDS.map((field) => [field, true]),
-    ) as Record<(typeof MXC_RELEASE_GATE_FIELDS)[number], true>;
-    const probeFields: Record<(typeof MXC_RELEASE_GATE_FIELDS)[number], true> = parity;
+  it("keeps the probe fields and producer schema in parity", () => {
+    const probeFields = Object.fromEntries(MXC_RELEASE_GATE_FIELDS.map(field => [field, true]));
     const record = buildMxcReleaseGateRecord({ appVersion: "1.2.3", arch: "x64", probeOutput: probeOutput(PAYLOAD_A), payload: PAYLOAD_A, identity: IDENTITY_A });
     expect(readMxcReleaseGateRecordShape(JSON.stringify({ ...record, evidence: probeFields })).ok).toBe(true);
     expect(new Set(Object.values(MXC_RELEASE_GATE_ROWS)).size).toBe(MXC_RELEASE_GATE_FIELDS.length);
   });
 
-  it.each(["x64", "arm64"] as const)("writes a %s record the boot loader accepts for the measured package only", arch => {
+  it.each(["x64", "arm64"] as const)("writes a %s record the schema accepts for the measured package only", arch => {
     const record = buildMxcReleaseGateRecord({ appVersion: "1.2.3", arch, probeOutput: probeOutput(PAYLOAD_A, arch), payload: PAYLOAD_A, identity: IDENTITY_A });
     expect(record.observationsSha256).toMatch(/^[a-f0-9]{64}$/u);
     expect(record.observed).toEqual({ inbound: { listening: true, hostConnected: false, accepted: 0 }, row13: ROW_13_OBSERVATION });
@@ -164,14 +159,14 @@ describe("release-gate record producer", () => {
       createHash("sha256").update(readFileSync(probeOutputFile)).digest("hex"),
     );
     expect(file).toBe(join(root, "resources", "mxc-release-gate", "x64.json"));
-    expect(readMxcReleaseGateRecord(file, build("x64", measured, "2.0.0", identity))).toEqual({ ok: true, evidence: OBSERVED,
+    expect(parseMxcReleaseGateRecord(readFileSync(file, "utf8"), build("x64", measured, "2.0.0", identity))).toEqual({ ok: true, evidence: OBSERVED,
       bootstrapSha256: createHash("sha256").update("bytes of windows-job/x64/ave-job.exe").digest("hex") });
-    expect(readMxcReleaseGateRecord(file, build("x64", measured, "2.0.1", identity))).toEqual({ ok: false, reason: "build-mismatch" });
+    expect(parseMxcReleaseGateRecord(readFileSync(file, "utf8"), build("x64", measured, "2.0.1", identity))).toEqual({ ok: false, reason: "build-mismatch" });
 
     plainFs.writeFileSync(join(resources, "app.asar"), asarFixture("rebuilt.js"));
-    expect(readMxcReleaseGateRecord(file, build("x64", await measureMxcReleasePayload(resources, "x64"), "2.0.0", identity)))
+    expect(parseMxcReleaseGateRecord(readFileSync(file, "utf8"), build("x64", await measureMxcReleasePayload(resources, "x64"), "2.0.0", identity)))
       .toEqual({ ok: false, reason: "build-mismatch" });
-    expect(readMxcReleaseGateRecord(file, { ...build("x64", measured, "2.0.0", await measureMxcReleasePayloadIdentity(resources, "x64")), payload: undefined }))
+    expect(parseMxcReleaseGateRecord(readFileSync(file, "utf8"), { ...build("x64", measured, "2.0.0", await measureMxcReleasePayloadIdentity(resources, "x64")), payload: undefined }))
       .toEqual({ ok: false, reason: "build-mismatch" });
     await expect(writeMxcReleaseGateRecord({ root, arch: "x64", probeOutputFile, packageResources: resources })).rejects.toThrow("another payload");
   });

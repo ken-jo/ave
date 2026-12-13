@@ -2,11 +2,11 @@ import { isWindowsBackgroundConfinementRuntimeActive } from "./os-sandbox.js";
 import type { SessionSearchIndexPolicy, SessionSearchIndexPolicySource } from "../memory/session-search-index.js";
 import { isAveHomePrivacyVerifiedAtBoot } from "../shared/ave-home.js";
 import { windowsExtensionPlan } from "../shared/sandbox-capability-info.js";
-import { getMxcReleaseGateGeneration, getWindowsNoRecordPolicy, hasMxcReleaseGateEvidence } from "./mxc-extension-admission.js";
 import { mxcSandboxHomesParent } from "./mxc-runtime-root.js";
 import {
   getSandboxHomesUnavailable,
   getExtensionBackendPlan,
+  getWindowsHolderBackendPlan,
   getWindowsSandboxSubstrate,
   isSandboxGateUndecidedAtBoot,
   markSandboxHomesUnavailable,
@@ -19,10 +19,6 @@ import {
   type WindowsBackendEvidenceOwner,
   type WindowsBackendState,
 } from "./windows-confinement-evidence.js";
-
-export function isWindowsBackgroundFeatureReleaseEnabled(): boolean {
-  return process.platform === "win32" && hasMxcReleaseGateEvidence();
-}
 
 /** A synchronous, fail-closed decision over one set of backend evidence and the current HOME proof. */
 export interface WindowsBackgroundAdmission {
@@ -54,13 +50,12 @@ function admissionOver(stateOf: (owner: WindowsBackendEvidenceOwner) => WindowsB
   const hasDefinitiveBackendAbsence = (): boolean => {
     const substrate = getWindowsSandboxSubstrate();
     const plan = windowsExtensionPlan(getExtensionBackendPlan());
-    if (plan?.selectedBackend !== "none" || substrate === null || substrate.shells === "mxc"
-      || !BACKEND_OWNERS.every((owner) => owner.provider.isAbsentAtBoot(substrate) && stateOf(owner) === "absent")) return false;
-    return plan.readiness === "off" || (plan.readiness === "unavailable"
-      && (plan.reason === (substrate.mxc.state === "unavailable" ? substrate.mxc.reason : undefined) || plan.reason === "native-validation-required"));
+    return substrate !== null && plan?.selectedBackend === "none" && getWindowsHolderBackendPlan() === undefined && substrate.shells !== "mxc"
+      && (plan.readiness === "off" || (plan.readiness === "unavailable" && plan.reason !== "readiness-deadline"))
+      && BACKEND_OWNERS.every((owner) => owner.provider.isAbsentAtBoot(substrate) && stateOf(owner) === "absent");
   };
   return {
-    areSwitchesAvailable: () => isWindowsBackgroundFeatureReleaseEnabled() && !isSandboxGateUndecidedAtBoot()
+    areSwitchesAvailable: () => !isSandboxGateUndecidedAtBoot()
       && hasDefinitiveBackendAbsence() && hasWindowsBackgroundHealth(),
     searchIndexPolicy: (preference) => {
       if (isSandboxGateUndecidedAtBoot()) return "inactive";
@@ -79,49 +74,30 @@ function admissionOver(stateOf: (owner: WindowsBackendEvidenceOwner) => WindowsB
  * owner still carries the evidence this refresh produced, so the caller decides synchronously, with no await before the
  * action. A caller that asks about the switches alone gets its refusal without a probe once any backend is on record.
  */
-export async function refreshWindowsBackgroundAdmission(scope: "all" | "switches" | "extension" | "developer-inference" | WindowsBackend = "all"): Promise<WindowsBackgroundAdmission> {
-  const releaseGeneration = getMxcReleaseGateGeneration();
-  const releaseIsCurrent = () => releaseGeneration === getMxcReleaseGateGeneration();
-  if (scope === "developer-inference") {
-    return {
-      ...INACTIVE_ADMISSION,
-      areSwitchesAvailable: () => releaseIsCurrent() && getWindowsNoRecordPolicy() === "developer-unconfined"
-        && !isSandboxGateUndecidedAtBoot() && hasWindowsBackgroundHealth(),
-    };
-  }
-  if (scope === "extension") {
-    if (!isWindowsBackgroundFeatureReleaseEnabled() || isSandboxGateUndecidedAtBoot()) return INACTIVE_ADMISSION;
-    const plan = windowsExtensionPlan(getExtensionBackendPlan());
+export async function refreshWindowsBackgroundAdmission(scope: "all" | "switches" | "holder" | WindowsBackend = "all"): Promise<WindowsBackgroundAdmission> {
+  if (process.platform !== "win32") return { ...INACTIVE_ADMISSION, searchIndexPolicy: () => "enabled" };
+  if (isSandboxGateUndecidedAtBoot()) return INACTIVE_ADMISSION;
+  if (scope === "holder") {
+    const plan = getWindowsHolderBackendPlan();
     const epoch = getWindowsContainerBackendLossEpoch();
     return {
       ...INACTIVE_ADMISSION,
       // The holder separately verifies its own native start. Shell startup evidence cannot admit or withdraw it.
       isBackendOperational: (backend) => backend === "container" && plan?.selectedBackend === "mxc" && plan.readiness === "ready"
-        && releaseIsCurrent() && windowsExtensionPlan(getExtensionBackendPlan()) === plan && epoch === getWindowsContainerBackendLossEpoch()
+        && getWindowsHolderBackendPlan() === plan && epoch === getWindowsContainerBackendLossEpoch()
+        && isWindowsBackgroundConfinementRuntimeActive()
         && hasWindowsBackgroundHealth(),
     };
   }
   if (scope !== "all" && scope !== "switches") {
-    if (process.platform !== "win32" || isSandboxGateUndecidedAtBoot()) return INACTIVE_ADMISSION;
     const owner = WINDOWS_BACKEND_EVIDENCE[scope];
     const receipt = await owner.refresh();
     return {
       ...INACTIVE_ADMISSION,
-      isBackendOperational: (backend) => backend === scope && releaseIsCurrent() && receipt?.state === "operational" && owner.isCurrent(receipt)
+      isBackendOperational: (backend) => backend === scope && receipt?.state === "operational" && owner.isCurrent(receipt)
         && hasWindowsBackgroundHealth(),
     };
   }
-  if (!isWindowsBackgroundFeatureReleaseEnabled()) {
-    const isWindows = process.platform === "win32";
-    return {
-      ...INACTIVE_ADMISSION,
-      searchIndexPolicy: (preference) => {
-        if (!releaseIsCurrent()) return "inactive";
-        return isWindows && preference === false ? "paused" : "enabled";
-      },
-    };
-  }
-  if (isSandboxGateUndecidedAtBoot()) return INACTIVE_ADMISSION;
   const substrate = getWindowsSandboxSubstrate();
   if (scope === "switches" && !(substrate !== null && BACKEND_OWNERS.every((owner) => owner.provider.isAbsentAtBoot(substrate)))) {
     return INACTIVE_ADMISSION;
@@ -131,12 +107,12 @@ export async function refreshWindowsBackgroundAdmission(scope: "all" | "switches
     const receipt = refreshed.get(owner);
     return receipt !== undefined && owner.isCurrent(receipt) ? receipt.state : undefined;
   };
-  const receiptsAreCurrent = () => releaseIsCurrent() && BACKEND_OWNERS.every(owner => currentState(owner) !== undefined);
+  const receiptsAreCurrent = () => BACKEND_OWNERS.every(owner => currentState(owner) !== undefined);
   const admission = admissionOver((owner) => refreshed.get(owner)?.state);
   return {
     areSwitchesAvailable: () => receiptsAreCurrent() && admission.areSwitchesAvailable(),
     searchIndexPolicy: (preference) => receiptsAreCurrent() ? admission.searchIndexPolicy(preference) : "inactive",
-    isBackendOperational: backend => releaseIsCurrent() && currentState(WINDOWS_BACKEND_EVIDENCE[backend]) === "operational" && hasWindowsBackgroundHealth(),
+    isBackendOperational: backend => currentState(WINDOWS_BACKEND_EVIDENCE[backend]) === "operational" && hasWindowsBackgroundHealth(),
   };
 }
 

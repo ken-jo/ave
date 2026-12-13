@@ -8,7 +8,7 @@ import { passingPackagedObservations } from "../../src/__tests__/support/mxc-rel
 import { asarFixture } from "../../src/__tests__/support/asar-fixture.js";
 import { cleanupTmpDir } from "../../src/__tests__/support/tmp-dir-teardown.js";
 import { pinnedLauncherSha256 } from "../../src/permissions/mxc-launcher.js";
-import { readMxcReleaseGateRecord } from "../../src/permissions/mxc-release-gate-record.js";
+import { parseMxcReleaseGateRecord } from "../../scripts/lib/mxc-release-gate-record-format.mjs";
 import { measureMxcReleasePayload, measureMxcReleasePayloadIdentity, mxcReleasePayloadRoots, mxcReleasePayloadSha256 } from "../../scripts/lib/mxc-release-payload.mjs";
 // @ts-expect-error standalone release archive utilities have no declaration output
 import { assertOrdinaryMxcReleaseArchive } from "../../scripts/lib/mxc-release-archive.mjs";
@@ -81,14 +81,14 @@ describe("post-package release-gate check", () => {
     await expect(check(packageResources(), true)).rejects.toThrow("ships no release-gate record");
   });
 
-  it("passes the record the boot loader accepts for the same package", async () => {
+  it("passes the record the schema accepts for the same package", async () => {
     const resources = packageResources();
     const file = await shipRecord(resources);
     keyed = await digest(resources);
     await expect(check(resources, true)).resolves.toEqual({ status: "verified", file, payloadSha256: keyed });
     const build = { appVersion: VERSION, arch: "x64", launcherSha256: pinnedLauncherSha256("win32-x64"), payload: await measureMxcReleasePayload(resources, "x64"),
       payloadIdentity: await measureMxcReleasePayloadIdentity(resources, "x64") };
-    expect(readMxcReleaseGateRecord(file, build)).toMatchObject({ ok: true });
+    expect(parseMxcReleaseGateRecord(readFileSync(file, "utf8"), build)).toMatchObject({ ok: true });
   });
 
   it("fails a verified record keyed to another payload digest, and a verified check that names none", async () => {
