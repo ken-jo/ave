@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../windows-extension-start-integrity.js", () => ({
+  assertWindowsExtensionStartIntegrity: () => {},
   commitWindowsExtensionStart: (spend: () => unknown) => spend(),
 }));
 import { deferred } from "../../__tests__/support/deferred.js";

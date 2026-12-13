@@ -1,4 +1,5 @@
-import { commitWindowsExtensionStart } from "./windows-extension-start-integrity.js";
+import { assertWindowsExtensionStartIntegrity, commitWindowsExtensionStart } from "./windows-extension-start-integrity.js";
+import { MxcExtensionReadinessRefusedError } from "./mxc-extension-errors.js";
 /** Per-start human consent for an extension start that nothing confines, and the starts waiting for it. */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
@@ -90,7 +91,7 @@ export function presentExtensionStartConsent(start: ExtensionStartPresentation |
     && start.authority.key === start.key && start.authority.identity === start.identity;
   if (start.spend === true) {
     try {
-      if (live) return commitWindowsExtensionStart(() => liveConsents.delete(consent));
+      if (live) return commitWindowsExtensionStart(() => liveConsents.delete(consent), "ordinary-host");
     } finally { liveConsents.delete(consent); }
   }
   return live;
@@ -230,15 +231,15 @@ export async function authorizeTrustedWindowsStart(input: {
   };
   let authority: ExtensionStartAuthority | undefined;
   try {
-    let revision = currentRevision();
+    const revision = currentRevision();
+    let rememberDefinition = false;
     if (revision === undefined) {
+      assertWindowsExtensionStartIntegrity("ordinary-host");
       const answers = await asker?.ask([attempt], session);
       if (answers === undefined || typeof answers === "string" || !active()) return undefined;
       const answer = answers.get(attempt.key);
       if (answer !== "yes" && (runOnce || answer !== "trust-definition")) return undefined;
-      if (answer === "trust-definition") {
-        revision = trust.remember(start.identity, active);
-      }
+      rememberDefinition = answer === "trust-definition";
     }
     const permit = mintAuthority(attempt, session.abortSignal, deadline);
     authority = permit;
@@ -251,7 +252,9 @@ export async function authorizeTrustedWindowsStart(input: {
       spend: () => {
         try {
           if (!active() || currentRevision() !== revision) return false;
-          return presentExtensionStartConsent({ ...attempt, authority: permit, spend: true });
+          if (!presentExtensionStartConsent({ ...attempt, authority: permit, spend: true })) return false;
+          if (rememberDefinition) trust.remember(start.identity, active);
+          return true;
         } finally {
           discard();
         }
@@ -367,7 +370,7 @@ function notifyOnce(start: PendingExtensionStart, why: ExtensionStartNotice, app
   }
 }
 
-type AskOutcome = { readonly authority: ExtensionStartAuthority } | "confined" | ApprovalFailureKind | undefined;
+type AskOutcome = { readonly authority: ExtensionStartAuthority } | "confined" | "integrity-refused" | ApprovalFailureKind | undefined;
 
 /** One start waiting for its session's card. */
 interface Asked {
@@ -394,15 +397,15 @@ function cardAbortSignal(batch: readonly Asked[]): AbortSignal | undefined {
 }
 
 /** Applies one start's answer in the tick the card was answered, so a removal or an edit after it still finds the consent to burn. */
-function settleAsked(asked: Asked, outcome: "yes" | "no" | "confined" | ApprovalFailureKind): void {
+function settleAsked(asked: Asked, outcome: "yes" | "no" | "confined" | "integrity-refused" | ApprovalFailureKind): void {
   const { entry } = asked;
   asking.delete(entry.key);
   entry.state = "pending";
   // Removed or replaced while it waited: the answer is for something that is no longer there.
   if (removals.get(entry.key) !== asked.removal) {
     asked.resolve(undefined);
-  } else if (outcome === "confined") {
-    asked.resolve("confined");
+  } else if (outcome === "confined" || outcome === "integrity-refused") {
+    asked.resolve(outcome);
   } else if (outcome === "yes") {
     const authority = mintAuthority(entry, asked.session.abortSignal);
     if (asked.waiting) {
@@ -442,6 +445,8 @@ async function showCards(sessionId: string, waitingForCard: Asked[]): Promise<vo
         }
       }
       if (batch.length === 0 || asker === undefined) continue;
+      try { assertWindowsExtensionStartIntegrity("ordinary-host"); }
+      catch { for (const asked of batch) settleAsked(asked, "integrity-refused"); continue; }
       const signal = cardAbortSignal(batch);
       let answers: Awaited<ReturnType<ExtensionStartAsker["ask"]>>;
       try {
@@ -585,6 +590,7 @@ export async function requestExtensionStartConsent(
   session: ExtensionStartSession,
 ): Promise<ExtensionStartAuthority | ApprovalFailureKind | undefined> {
   const outcome = await answer({ ...start, state: "pending" }, session);
+  if (outcome === "integrity-refused") throw new MxcExtensionReadinessRefusedError();
   return typeof outcome === "object" ? outcome.authority : outcome === "confined" ? undefined : outcome;
 }
 

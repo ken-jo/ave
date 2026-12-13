@@ -55,6 +55,7 @@ import { createExtensionStartAsker } from "../extension-start-asker.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../windows-extension-start-integrity.js", () => ({
+  assertWindowsExtensionStartIntegrity: () => {},
   commitWindowsExtensionStart: (spend: () => unknown) => spend(),
 }));
 import { __resetExtensionStartsForTest, listPendingExtensionStarts, setExtensionStartAsker, settlePendingExtensionStarts } from "../extension-start-consent.js";

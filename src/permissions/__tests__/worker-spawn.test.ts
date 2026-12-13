@@ -5,6 +5,7 @@ vi.mock("../../shared/windows-configuration-handles.js", async original => (awai
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from "vitest";
 
 vi.mock("../windows-extension-start-integrity.js", () => ({
+  assertWindowsExtensionStartIntegrity: () => {},
   commitWindowsExtensionStart: (spend: () => unknown) => spend(),
 }));
 import { EventEmitter } from "node:events";

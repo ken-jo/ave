@@ -2,6 +2,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../windows-extension-start-integrity.js", () => ({
+  assertWindowsExtensionStartIntegrity: () => {},
   commitWindowsExtensionStart: (spend: () => unknown) => spend(),
 }));
 import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";

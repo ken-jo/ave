@@ -17,16 +17,22 @@ function refuseIntegrity(reason: "runtime-root-unproved" | "launcher-mismatch"):
   throw new MxcExtensionReadinessRefusedError();
 }
 
-/** The synchronous commit point shared by holder and host starts. No cached probe substitutes for either proof. */
-export function commitWindowsExtensionStart<T>(spend: () => T, mode: "require-proof" | "ordinary-host" = "require-proof"): T {
-  if (process.platform === "win32") {
-    if (getExtensionBackendPlan()?.readiness === "rejected") throw new MxcExtensionReadinessRefusedError();
-    try { proveWindowsMxcRuntimeRoot(mode === "require-proof"); }
-    catch { refuseIntegrity("runtime-root-unproved"); }
-    if (bootLauncherIdentity !== undefined) {
-      try { assertHostWxcExecPin(bootLauncherIdentity); }
-      catch { refuseIntegrity("launcher-mismatch"); }
-    } else if (mode === "require-proof") refuseIntegrity("launcher-mismatch");
-  }
+type WindowsExtensionStartMode = "require-proof" | "ordinary-host";
+
+/** Recheck boot proofs before offering consent and again at the synchronous creation boundary. */
+export function assertWindowsExtensionStartIntegrity(mode: WindowsExtensionStartMode): void {
+  if (process.platform !== "win32") return;
+  if (getExtensionBackendPlan()?.readiness === "rejected") throw new MxcExtensionReadinessRefusedError();
+  try { proveWindowsMxcRuntimeRoot(mode === "require-proof"); }
+  catch { refuseIntegrity("runtime-root-unproved"); }
+  if (bootLauncherIdentity !== undefined) {
+    try { assertHostWxcExecPin(bootLauncherIdentity); }
+    catch { refuseIntegrity("launcher-mismatch"); }
+  } else if (mode === "require-proof") refuseIntegrity("launcher-mismatch");
+}
+
+/** The synchronous commit point shared by holder and host starts. */
+export function commitWindowsExtensionStart<T>(spend: () => T, mode: WindowsExtensionStartMode = "require-proof"): T {
+  assertWindowsExtensionStartIntegrity(mode);
   return spend();
 }

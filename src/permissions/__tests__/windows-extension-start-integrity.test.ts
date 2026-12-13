@@ -133,6 +133,64 @@ describe.runIf(process.platform === "win32" && wxcExecPathFor("C:\\example", pro
       expect(ask).not.toHaveBeenCalled();
     });
 
+    it.each([
+      ["no-backend", "intact"], ["no-backend", "root removed"], ["no-backend", "launcher changed"],
+      ["typed limitation", "intact"], ["typed limitation", "root removed"], ["typed limitation", "launcher changed"],
+    ] as const)("checks %s before showing the card with %s evidence", async (route, evidence) => {
+      const launcher = proveBootLauncher();
+      const root = establishMxcRuntimeRoot();
+      const mxc = route === "typed limitation" ? { state: "available" } as const
+        : { state: "unavailable", reason: "container-unavailable" } as const;
+      setWindowsSandboxSubstrate(windowsSubstrateFor({
+        workerRequested: true, shellRequested: false, windowsBuild: null, mxc, extensionMxc: mxc,
+      }, route === "typed limitation" ? "proxy-only" : "none"));
+      if (evidence === "root removed") rmSync(root, { recursive: true });
+      if (evidence === "launcher changed") writeFileSync(launcher, "changed launcher bytes");
+      const start = { key: `plugin-child:pre-card:${evidence}`, identity: "a".repeat(64), kind: "plugin-child",
+        label: "fixture", cause: "no-backend" } as const satisfies PendingExtensionStart;
+      const session = { sessionId: "fixture", attended: true };
+      const write = vi.fn();
+      const trust = new WindowsExtensionTrust({ read: () => undefined, write });
+      const decision = route === "no-backend" ? requestExtensionStartConsent(start, session)
+        : authorizeTrustedWindowsStart({
+          start: { ...start, trustedWindows: {
+            source: "fixture", cwd: "C:\\example", command: "worker.exe", argv: [], reason: "writable-deny-ancestor",
+          } }, session, trust,
+        });
+      if (evidence === "intact") {
+        const authority = await decision;
+        expect(authority).toBeDefined();
+        if (authority && typeof authority === "object" && "discard" in authority) authority.discard();
+        expect(ask).toHaveBeenCalledOnce();
+      } else {
+        await expect(decision).rejects.toMatchObject({ code: "extension-readiness-refused" });
+        expect(ask).not.toHaveBeenCalled();
+        expect(getExtensionBackendPlan()).toMatchObject({ readiness: "rejected" });
+      }
+      expect(write).not.toHaveBeenCalled();
+    });
+
+    it("does not save a trusted definition until a successful creation commit", async () => {
+      const launcher = proveBootLauncher();
+      establishMxcRuntimeRoot();
+      setWindowsSandboxSubstrate(windowsSubstrateFor({
+        workerRequested: true, shellRequested: false, windowsBuild: null,
+        mxc: { state: "available" }, extensionMxc: { state: "available" },
+      }, "proxy-only"));
+      const write = vi.fn();
+      const trust = new WindowsExtensionTrust({ read: () => undefined, write });
+      ask.mockImplementationOnce(async items => new Map(items.map(item => [item.key, "trust-definition"] as const)));
+      const permit = await authorizeTrustedWindowsStart({
+        start: { key: "plugin-child:trust-commit", identity: "a".repeat(64), kind: "plugin-child", label: "fixture", cause: "no-backend",
+          trustedWindows: { source: "fixture", cwd: "C:\\example", command: "worker.exe", argv: [], reason: "writable-deny-ancestor" } },
+        session: { sessionId: "fixture", attended: true }, trust,
+      });
+      if (!permit) throw new Error("Fixture consent was refused");
+      writeFileSync(launcher, "changed after the answer");
+      expect(() => permit.spend()).toThrow(expect.objectContaining({ code: "extension-readiness-refused" }));
+      expect(write).not.toHaveBeenCalled();
+    });
+
     it.each(cases)("$route / root $root / launcher $launcher / $caller", async ({ route, root, launcher, caller }) => {
       const launcherPath = proveBootLauncher();
       const rootPath = establishMxcRuntimeRoot();
