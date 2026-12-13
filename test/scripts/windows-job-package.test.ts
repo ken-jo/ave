@@ -1,9 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { contentHash } from "../../src/__tests__/support/content-hash.js";
 import { assertPackagedWindowsJob, pinWindowsJob, recordWindowsJobPackageBuild, windowsJobBundlePinDeclaration } from "../../scripts/lib/windows-job-package.mjs";
 
 vi.mock("node:child_process", async importOriginal => ({
@@ -14,11 +14,10 @@ vi.mock("node:child_process", async importOriginal => ({
 describe("Windows job helper package pin", () => {
   let root: string;
   const bytes = "job helper bytes";
-  const hash = (value: string) => createHash("sha256").update(value).digest("hex");
-  const sha256 = hash(bytes);
+  const sha256 = contentHash(bytes);
   const sources = { "native/windows-job/launcher.cpp": "launcher source", "scripts/build-windows-job.ps1": "compiler recipe" };
-  const sourceHashes = Object.fromEntries(Object.entries(sources).map(([file, text]) => [file, hash(text)]));
-  const sourceSha256 = hash(JSON.stringify(Object.entries(sourceHashes)));
+  const sourceHashes = Object.fromEntries(Object.entries(sources).map(([file, text]) => [file, contentHash(text)]));
+  const sourceSha256 = contentHash(JSON.stringify(Object.entries(sourceHashes)));
 
   beforeEach(() => { root = mkdtempSync(join(tmpdir(), "ave-job-pin-")); });
   afterEach(() => {
@@ -29,7 +28,7 @@ describe("Windows job helper package pin", () => {
   function writeHelper(path: string, contents: string): void {
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, contents);
-    writeFileSync(`${path}.build.json`, JSON.stringify({ arch: "x64", sha256: hash(contents), sources: sourceHashes }));
+    writeFileSync(`${path}.build.json`, JSON.stringify({ arch: "x64", sha256: contentHash(contents), sources: sourceHashes }));
   }
 
   function launcherPath(): string {
@@ -101,7 +100,7 @@ describe("Windows job helper package pin", () => {
     const launcher = launcherPath();
     writeHelper(launcher, bytes);
     expect(() => recordWindowsJobPackageBuild({
-      root, appOutDir: join(root, "install"), arch: "x64", sha256, sourceSha256: hash("older sources"),
+      root, appOutDir: join(root, "install"), arch: "x64", sha256, sourceSha256: contentHash("older sources"),
     })).toThrow(/native-source fingerprint/u);
     expect(execFileSync).not.toHaveBeenCalled();
   });
