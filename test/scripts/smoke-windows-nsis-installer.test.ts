@@ -2147,12 +2147,16 @@ describe("Windows NSIS installer smoke contracts", () => {
     const workflow = readRepoFile(".github/workflows/build-installers.yml");
     // The gate opens only for the disposable Windows matrix entry.
     expect(workflow).toContain(
-      "AVE_ALLOW_DISPOSABLE_WINDOWS_INSTALLER_SMOKE: ${{ matrix.target == 'win' && github.event_name == 'workflow_dispatch' && '1' || '' }}",
+      "AVE_ALLOW_DISPOSABLE_WINDOWS_INSTALLER_SMOKE: ${{ matrix.target == 'win' && github.event_name == 'workflow_dispatch' && inputs.installer_scope == 'windows-disposable' && '1' || '' }}",
     );
     expect(workflow).not.toContain("AVE_ALLOW_DESTRUCTIVE_UNINSTALL_SMOKE");
     expect(workflow).not.toContain("--skip-windows-installer-smoke");
     expect(workflow.match(/^ {6}AVE_ALLOW_(DISPOSABLE_WINDOWS_INSTALLER|DESTRUCTIVE_UNINSTALL)_SMOKE: .*$/gmu)).toHaveLength(1);
-    expect(workflow).toMatch(/name: Verify native owner token flow\n\s+if: matrix\.target == 'win' && github\.event_name == 'workflow_dispatch'\n\s+run: node test\/scripts\/probes\/windows-owner-flow\.mjs/);
+    const guard = "matrix.target == 'win' && github.event_name == 'workflow_dispatch' && inputs.installer_scope == 'windows-disposable'";
+    expect(workflow).toContain("name: Verify native owner token flow\n        if: " + guard
+      + "\n        run: node test/scripts/probes/windows-owner-flow.mjs");
+    expect(workflow).toContain("name: Verify native uninstall dialog automation\n        if: " + guard
+      + "\n        run: node test/scripts/probes/windows-uninstall-dialogs.mjs");
 
     const smoke = readRepoFile("scripts/smoke-windows-nsis-installer.mjs");
     expect(smoke).toContain('"AVE_ALLOW_DISPOSABLE_WINDOWS_INSTALLER_SMOKE"');

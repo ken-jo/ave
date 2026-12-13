@@ -179,7 +179,7 @@ jobs:
       AVE_UV_DOWNLOAD_CACHE_DIR: ${{ github.workspace }}/.cache/uv-archives
       # Both native owner preflight and installer teardown mutate only the
       # disposable hosted Windows job. Other matrix entries receive no grant.
-      AVE_ALLOW_DISPOSABLE_WINDOWS_INSTALLER_SMOKE: ${{ matrix.target == 'win' && github.event_name == 'workflow_dispatch' && '1' || '' }}
+      AVE_ALLOW_DISPOSABLE_WINDOWS_INSTALLER_SMOKE: ${{ matrix.target == 'win' && github.event_name == 'workflow_dispatch' && inputs.installer_scope == 'windows-disposable' && '1' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -277,10 +277,10 @@ jobs:
         if: matrix.target == 'mac'
         run: rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" --profile minimal --no-self-update --target aarch64-apple-darwin
       - name: Verify native owner token flow
-        if: matrix.target == 'win' && github.event_name == 'workflow_dispatch'
+        if: matrix.target == 'win' && github.event_name == 'workflow_dispatch' && inputs.installer_scope == 'windows-disposable'
         run: node test/scripts/probes/windows-owner-flow.mjs
       - name: Verify native uninstall dialog automation
-        if: matrix.target == 'win' && github.event_name == 'workflow_dispatch'
+        if: matrix.target == 'win' && github.event_name == 'workflow_dispatch' && inputs.installer_scope == 'windows-disposable'
         run: node test/scripts/probes/windows-uninstall-dialogs.mjs
       - name: Install dependencies
         env:

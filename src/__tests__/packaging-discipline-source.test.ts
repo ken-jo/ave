@@ -262,8 +262,12 @@ describe("installer smoke and packaging discipline", () => {
     for (const id of ["publish-release", "publish-r2"]) {
       expect(jobs.get(id)).toMatch(/^ {4}if: github\.event_name == 'push'$/mu);
     }
-    // Machine-wide smoke requires the Windows dispatch job.
-    expect(installers).toContain("AVE_ALLOW_DISPOSABLE_WINDOWS_INSTALLER_SMOKE: ${{ matrix.target == 'win' && github.event_name == 'workflow_dispatch' && '1' || '' }}");
+    const disposableWindows = "matrix.target == 'win' && github.event_name == 'workflow_dispatch' && inputs.installer_scope == 'windows-disposable'";
+    expect(installers).toContain("AVE_ALLOW_DISPOSABLE_WINDOWS_INSTALLER_SMOKE: "
+      + githubExpression(disposableWindows + " && '1' || ''"));
+    for (const probe of ["Verify native owner token flow", "Verify native uninstall dialog automation"]) {
+      expect(installers).toContain(`name: ${probe}\n        if: ${disposableWindows}\n`);
+    }
   });
 
   it("smoke-launches the packaged app before uploading installer artifacts", () => {
@@ -1364,9 +1368,8 @@ describe("installer smoke and packaging discipline", () => {
 
   it("authorizes machine installation only on the hosted Windows installer job", () => {
     // These steps claim HKCU ave://, install machine-wide and uninstall, so
-    // they need a disposable machine. Every job runs on a hosted label (the
-    // runner policy above), so the Windows matrix entry is that machine; each
-    // authorization is still scoped to it alone.
+    // they need a disposable machine. Only the dedicated Windows dispatch
+    // authorizes these operations.
     const workflows = readdirSync(resolve(root, ".github/workflows")).filter((name) => /\.ya?ml$/u.test(name));
     let authorizations = 0;
     for (const name of workflows) {
@@ -1374,7 +1377,7 @@ describe("installer smoke and packaging discipline", () => {
         if (!/AVE_ALLOW_[A-Z_]*(DISPOSABLE|DESTRUCTIVE)[A-Z_]*:/u.test(line)) continue;
         authorizations += 1;
         expect(name).toBe("build-installers.yml");
-        expect(line, `${name}: ${line.trim()}`).toMatch(/: \$\{\{ matrix\.target == 'win' && github\.event_name == 'workflow_dispatch' && '1' \|\| '' \}\}$/u);
+        expect(line, `${name}: ${line.trim()}`).toMatch(/: \$\{\{ matrix\.target == 'win' && github\.event_name == 'workflow_dispatch' && inputs\.installer_scope == 'windows-disposable' && '1' \|\| '' \}\}$/u);
       }
     }
     // Data preservation needs no separate data-deletion authorization.
