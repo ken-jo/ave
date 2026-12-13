@@ -363,8 +363,10 @@ export function getWindowsHolderBackendPlan(): SandboxWindowsExtensionPlan | und
 export function withdrawWindowsContainerRoutes(reason: "probe-failed" | "runtime-root-unproved" | "launcher-mismatch" = "probe-failed"): void {
   const current = _windowsSubstrate;
   const integrityRefusal = reason !== "probe-failed";
+  const alreadyRejected = current?.mxc.state === "unavailable" && current.mxc.reason === reason
+    && (current.extensionPlan === undefined || current.extensionPlan.readiness === "rejected");
   if (!current || (_windowsHolderPlan === undefined && current.shells !== "mxc"
-      && (!integrityRefusal || (current.mxc.state === "unavailable" && current.mxc.reason === reason)))) return;
+      && (!integrityRefusal || alreadyRejected))) return;
   const { extensionPlan, ...substrate } = current;
   const unavailable = { state: "unavailable", reason: integrityRefusal ? "request-rejected" : "runtime-unavailable" } as const;
   setWindowsSandboxSubstrate({

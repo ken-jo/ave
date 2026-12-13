@@ -151,6 +151,23 @@ describe.runIf(process.platform === "win32" && wxcExecPathFor("C:\\example", pro
       expect(ask).not.toHaveBeenCalled();
     });
 
+    it("publishes later root loss when boot HOME failure already made the substrate unavailable", () => {
+      const root = establishMxcRuntimeRoot();
+      setWindowsSandboxSubstrate(windowsSubstrateFor({
+        workerRequested: false, shellRequested: false, windowsBuild: null,
+        mxc: { state: "unavailable", reason: "runtime-root-unproved" },
+      }, "none"));
+      const commit = () => assertExtensionStartAllowed({ commit: true });
+      expect(() => createSandboxProcessHome()).toThrow(expect.objectContaining({ code: "sandbox-home-unavailable" }));
+      expect(getExtensionBackendPlan()?.readiness).toBe("off");
+      expect(commit).not.toThrow();
+
+      rmSync(root, { recursive: true });
+      expect(commit).toThrow(expect.objectContaining({ code: "extension-readiness-refused" }));
+      expect(getExtensionBackendPlan()).toMatchObject({ readiness: "rejected", reason: "request-rejected" });
+      expect(ask).not.toHaveBeenCalled();
+    });
+
     it.each([
       ["no-backend", "intact"], ["no-backend", "root removed"], ["no-backend", "launcher changed"],
       ["typed limitation", "intact"], ["typed limitation", "root removed"], ["typed limitation", "launcher changed"],
