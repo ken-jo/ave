@@ -170,6 +170,24 @@ describe.runIf(process.platform === "win32" && wxcExecPathFor("C:\\example", pro
       expect(write).not.toHaveBeenCalled();
     });
 
+    it("spends an attended host consent when boot established neither Windows proof", async () => {
+      setPluginWorkerConfinementRequestedAtBoot(true);
+      setWindowsSandboxSubstrate(windowsSubstrateFor({
+        workerRequested: true, shellRequested: false, windowsBuild: null,
+        mxc: { state: "unavailable", reason: "binary-missing" },
+        extensionMxc: { state: "unavailable", reason: "binary-missing" },
+      }, "none"));
+      const start = { key: "plugin-child:plain-host", identity: "fixture definition", kind: "plugin-child",
+        label: "fixture", cause: "no-backend" } as const satisfies PendingExtensionStart;
+      const authority = await requestExtensionStartConsent(start, { sessionId: "fixture", attended: true });
+      expect(authority).toBeDefined();
+      expect(ask).toHaveBeenCalledOnce();
+      const commit = () => assertExtensionStartAllowed({ start: { ...start, authority, spend: true } });
+      expect(commit).not.toThrow();
+      expect(commit).toThrow(expect.objectContaining({ code: "extension-start-consent-required" }));
+      expect(getExtensionBackendPlan()).toMatchObject({ readiness: "unavailable", reason: "binary-missing" });
+    });
+
     it("does not save a trusted definition until a successful creation commit", async () => {
       const launcher = proveBootLauncher();
       establishMxcRuntimeRoot();
