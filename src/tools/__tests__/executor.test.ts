@@ -3049,6 +3049,8 @@ describe("ToolExecutor — Layer 1 allowed-directories", () => {
   it("captures the full outside-write context once and executes without a second card", async () => {
     const outside = mkdtempSync(join(tmpdir(), "ave-executor-context-scope-"));
     try {
+      const workspace = join(outside, "workspace");
+      mkdirSync(workspace);
       const target = join(outside, "notes.md");
       const executeSpy = vi.fn(async () => "ok");
       const registry = new ToolRegistry();
@@ -3079,7 +3081,7 @@ describe("ToolExecutor — Layer 1 allowed-directories", () => {
 
       const callPromise = executor.executeAll(
         [{ id: "tu-l1-context-scope", name: "write_file_probe", input: { path: target } }],
-        { sessionId: "sess-l1-context-scope", permissionContext: userPermissionContext() },
+        { sessionId: "sess-l1-context-scope", executionCwd: workspace, permissionContext: userPermissionContext() },
       );
 
       const directoryRequest = await waitForApprovalPayload<{
@@ -3145,6 +3147,8 @@ describe("ToolExecutor — Layer 1 allowed-directories", () => {
   it("denies an uncovered native read at admission when reads are fenced, even in allow mode", async () => {
     const outside = mkdtempSync(join(tmpdir(), "ave-executor-native-read-fenced-"));
     try {
+      const workspace = join(outside, "workspace");
+      mkdirSync(workspace);
       const target = join(outside, "notes.md");
       writeFileSync(target, "outside readable\n", "utf8");
       const registry = new ToolRegistry();
@@ -3163,7 +3167,7 @@ describe("ToolExecutor — Layer 1 allowed-directories", () => {
 
       const callPromise = executor.executeAll(
         [{ id: "tu-l1-native-read-fenced", name: "read_file", input: { path: target } }],
-        { sessionId: "sess-l1-native-read-fenced", permissionContext: userPermissionContext() },
+        { sessionId: "sess-l1-native-read-fenced", executionCwd: workspace, permissionContext: userPermissionContext() },
       );
 
       const results = await callPromise;
@@ -3203,6 +3207,8 @@ describe("ToolExecutor — Layer 1 allowed-directories", () => {
   it("native write_file outside the workspace is refused until the user grants the directory", async () => {
     const outside = mkdtempSync(join(tmpdir(), "ave-executor-native-write-"));
     try {
+      const workspace = join(outside, "workspace");
+      mkdirSync(workspace);
       const target = join(outside, "written.md");
       const registry = new ToolRegistry();
       registry.register(new WriteFileTool());
@@ -3213,7 +3219,7 @@ describe("ToolExecutor — Layer 1 allowed-directories", () => {
 
       const denied = executor.executeAll(
         [{ id: "tu-l1-native-write-deny", name: "write_file", input: { path: target, content: "nope" } }],
-        { sessionId: "sess-l1-native-write", permissionContext: userPermissionContext() },
+        { sessionId: "sess-l1-native-write", executionCwd: workspace, permissionContext: userPermissionContext() },
       );
       const askDeny = await waitForApprovalPayload<{
         id: string; nonce: string; hmac: string; kind?: string;
@@ -3236,6 +3242,8 @@ describe("ToolExecutor — Layer 1 allowed-directories", () => {
   it("shell operand outside cwd dispatches out-of-allowed-dir approval and denial prevents execution", async () => {
     const outside = mkdtempSync(join(tmpdir(), "ave-executor-shell-deny-"));
     try {
+      const workspace = join(outside, "workspace");
+      mkdirSync(workspace);
       const target = join(outside, "hello.txt");
       writeFileSync(target, "outside shell denied\n", "utf8");
       const canonicalTarget = realpathSync(target);
@@ -3249,7 +3257,7 @@ describe("ToolExecutor — Layer 1 allowed-directories", () => {
       const callPromise = executor.executeAll(
         // Use chmod so write confinement applies; cat would bypass directory approval.
         [{ id: "tu-l1-shell-deny", name: "bash", input: { command: `chmod u+w ${shellQuote(process.platform === "win32" ? target.replaceAll("\\", "/") : target)}`, timeoutSeconds: 1 } }],
-        { sessionId: "sess-l1-shell-deny", permissionContext: userPermissionContext() },
+        { sessionId: "sess-l1-shell-deny", executionCwd: workspace, permissionContext: userPermissionContext() },
       );
 
       const sent = await waitForApprovalPayload<{
@@ -3283,6 +3291,8 @@ describe("ToolExecutor — Layer 1 allowed-directories", () => {
   it.skipIf(process.platform === "win32")("shell operand outside cwd executes after out-of-allowed-dir approval", async () => {
     const outside = mkdtempSync(join(tmpdir(), "ave-executor-shell-allow-"));
     try {
+      const workspace = join(outside, "workspace");
+      mkdirSync(workspace);
       const target = join(outside, "hello.txt");
       writeFileSync(target, "outside shell approved\n", "utf8");
       const canonicalTarget = realpathSync(target);
@@ -3295,7 +3305,7 @@ describe("ToolExecutor — Layer 1 allowed-directories", () => {
 
       const callPromise = executor.executeAll(
         [{ id: "tu-l1-shell-allow", name: "bash", input: { command: `chmod u+w ${target} && cat ${target}`, timeoutSeconds: 5 } }],
-        { sessionId: "sess-l1-shell-allow", permissionContext: userPermissionContext() },
+        { sessionId: "sess-l1-shell-allow", executionCwd: workspace, permissionContext: userPermissionContext() },
       );
 
       const sent = await waitForApprovalPayload<{
@@ -3328,6 +3338,8 @@ describe("ToolExecutor — Layer 1 allowed-directories", () => {
   it.skipIf(process.platform === "win32")("shell one-time approval covers the requested operand without prompting for /dev/null", async () => {
     const outside = mkdtempSync(join(tmpdir(), "ave-executor-shell-null-device-"));
     try {
+      const workspace = join(outside, "workspace");
+      mkdirSync(workspace);
       const target = join(outside, "hello.txt");
       writeFileSync(target, "outside shell approved with null device\n", "utf8");
       const canonicalTarget = realpathSync(target);
@@ -3340,7 +3352,7 @@ describe("ToolExecutor — Layer 1 allowed-directories", () => {
 
       const callPromise = executor.executeAll(
         [{ id: "tu-l1-shell-null-device", name: "bash", input: { command: `test -e ${target} >/dev/null && chmod u+w ${target} && cat ${target}`, timeoutSeconds: 1 } }],
-        { sessionId: "sess-l1-shell-null-device", permissionContext: userPermissionContext() },
+        { sessionId: "sess-l1-shell-null-device", executionCwd: workspace, permissionContext: userPermissionContext() },
       );
 
       const sent = await waitForApprovalPayload<{
@@ -3376,6 +3388,8 @@ describe("ToolExecutor — Layer 1 allowed-directories", () => {
     const firstDirectory = mkdtempSync(join(tmpdir(), "ave-shell-first-target-"));
     const secondDirectory = mkdtempSync(join(tmpdir(), "ave-shell-second-target-"));
     try {
+      const workspace = join(firstDirectory, "workspace");
+      mkdirSync(workspace);
       const first = join(firstDirectory, "first.txt");
       const second = join(secondDirectory, "second.txt");
       const shellPath = (path: string) => shellQuote(process.platform === "win32" ? path.replaceAll("\\", "/") : path);
@@ -3387,7 +3401,7 @@ describe("ToolExecutor — Layer 1 allowed-directories", () => {
       const executor = new ToolExecutor(registry, undefined, fixtureManager(), undefined, gate);
       const pending = executor.executeAll(
         [{ id: "shell-two-outside-targets", name: "bash", input: { command, timeoutSeconds: 5 } }],
-        { sessionId: "shell-two-outside-targets", permissionContext: userPermissionContext() },
+        { sessionId: "shell-two-outside-targets", executionCwd: workspace, permissionContext: userPermissionContext() },
       );
       const request = await waitForApprovalPayload<import("../../permissions/approval-gate.js").ApprovalRequest>(wc);
       expect(request.kind).toBe("out-of-allowed-dir");

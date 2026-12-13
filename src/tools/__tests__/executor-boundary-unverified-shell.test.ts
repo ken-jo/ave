@@ -49,6 +49,7 @@ const ORIGINAL_PLATFORM = process.platform;
 const HOME = "C:\\Users\\alice\\.ave";
 let caseRoot: string;
 let testRoot: string;
+let approvalWorkspace: string;
 
 const DIALECTS = [
   { toolName: "bash", create: () => new BashTool(), command: "echo boundary", prefixRule: "Bash(echo *)", writeCommand: "echo x > out.txt",
@@ -83,6 +84,8 @@ describe("host shells under an unverifiable Ave home boundary", () => {
     caseRoot = realpathSync(mkdtempSync(join(tmpdir(), "boundary-shell-")));
     testRoot = join(caseRoot, "workspace");
     mkdirSync(testRoot);
+    approvalWorkspace = join(caseRoot, "approval-workspace");
+    mkdirSync(approvalWorkspace);
     __resetShellResolverCache();
     vi.spyOn(powerShellStartup, "isPowerShellStartupPinned").mockReturnValue(true);
     // Pin the empty workspace with the native helper once per case. Policy files live outside it.
@@ -164,7 +167,7 @@ describe("host shells under an unverifiable Ave home boundary", () => {
     const pm = manager("allow", [dialect.prefixRule, dialect.toolName]);
     const run = (gate: ApprovalGate, id: string) => new ToolExecutor(registry, undefined, pm, undefined, gate).executeAll(
       [{ id, name: dialect.toolName, input: { command: dialect.command, cwd: testRoot } }],
-      { sessionId: "boundary-directory", permissionContext: permissionContext() },
+      { sessionId: "boundary-directory", executionCwd: approvalWorkspace, permissionContext: permissionContext() },
     );
     const denied = cardGate("deny-once");
     await run(denied.gate, "directory-deny");
@@ -771,7 +774,7 @@ describe("host shells under an unverifiable Ave home boundary", () => {
     const outside = cardGate("deny-once");
     await new ToolExecutor(registry, undefined, pm, undefined, outside.gate).executeAll(
       [{ id: "boundary-ordinary-outside", name: dialect.toolName, input: { command: dialect.command, cwd: testRoot } }],
-      { sessionId: "boundary-ordinary", permissionContext: permissionContext() },
+      { sessionId: "boundary-ordinary", executionCwd: approvalWorkspace, permissionContext: permissionContext() },
     );
     expect(outside.cards()[0]).toMatchObject({ kind: "out-of-allowed-dir", allowedChoices: ["allow-once", "deny-once"] });
     expect(pm.dispatchReviewer).not.toHaveBeenCalled();
@@ -799,7 +802,7 @@ describe("host shells under an unverifiable Ave home boundary", () => {
     const approvals = cardGate("deny-once");
     await new ToolExecutor(registry, undefined, manager("allow", []), undefined, approvals.gate).executeAll(
       [{ id: "directory-session", name: dialect.toolName, input: { command: dialect.command, cwd: testRoot } }],
-      { sessionId: "boundary-directory-session", permissionContext: permissionContext() },
+      { sessionId: "boundary-directory-session", executionCwd: approvalWorkspace, permissionContext: permissionContext() },
     );
     expect(approvals.cards()[0]).toMatchObject({ kind: "out-of-allowed-dir", allowedChoices: ["allow-once", "deny-once"] });
     expect(approvals.cards()[0]?.shellRule?.sessionAllowed ?? false).toBe(false);
