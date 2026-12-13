@@ -16,6 +16,7 @@ import { planWindowsExtensionHolder } from "../../permissions/mxc-extension-read
 import { __issueHostShellExecutionPlanForTest } from "../../permissions/sandbox-capability.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+import { publishWindowsExtensionBootLauncher } from "../../permissions/windows-extension-start-integrity.js";
 
 const state = vi.hoisted(() => ({
   selected: true as boolean | undefined,
@@ -26,6 +27,17 @@ const state = vi.hoisted(() => ({
   shellPlan: undefined as unknown,
   shell: { cmd: "C:\\Program Files\\Git\\bin\\bash.exe", shellArgs: (script: string) => ["-c", script], windowsFlavor: "msys" },
   startAllowed: vi.fn(),
+  proveRoot: vi.fn(),
+  proveLauncher: vi.fn(),
+}));
+
+vi.mock("../../permissions/mxc-runtime-root.js", async original => ({
+  ...await original<typeof import("../../permissions/mxc-runtime-root.js")>(),
+  proveWindowsMxcRuntimeRoot: state.proveRoot,
+}));
+vi.mock("../../permissions/mxc-windows.js", async original => ({
+  ...await original<typeof import("../../permissions/mxc-windows.js")>(),
+  assertHostWxcExecPin: state.proveLauncher,
 }));
 
 vi.mock("../../permissions/windows-extension-launch.js", async (original) => {
@@ -176,10 +188,15 @@ beforeEach(() => {
   state.plainSpawn.mockImplementation(() => { throw new Error("unexpected plain launch"); });
   state.treeKill.mockReset();
   state.startAllowed.mockReset();
+  state.proveRoot.mockReset();
+  state.proveLauncher.mockReset();
   state.shellPlan = shellPlan("os-sandbox");
 });
 
-afterEach(() => setProcessPlatform(REAL_PLATFORM));
+afterEach(() => {
+  publishWindowsExtensionBootLauncher(undefined);
+  setProcessPlatform(REAL_PLATFORM);
+});
 
 it("uses the ordinary consent path for a plugin hook with typed container absence and missing release evidence", async () => {
   const { ExtensionStartConsentRequiredError } = await import("../../permissions/extension-start-consent.js");
@@ -455,7 +472,7 @@ describe("user hook follows its admitted host-shell plan", () => {
     expect(state.plainSpawn).not.toHaveBeenCalled();
   });
 
-  it("launches directly only after approval of the Windows host plan", async () => {
+  it.each(["intact", "root lost", "launcher lost"])("checks %s MXC evidence after approval of the Windows host plan", async (evidence) => {
     const inputs: WindowsSandboxPlanInputs = {
       shellRequested: true, workerRequested: true, windowsBuild: null,
       mxc: { state: "unavailable", reason: "probe-failed" },
@@ -468,6 +485,10 @@ describe("user hook follows its admitted host-shell plan", () => {
     expect(substrate.shells).toBe("approved-host");
     expect(plan).toMatchObject({ mode: "plain", requiresExplicitUserApproval: true });
     const options = admitUnder(plan);
+    capabilityState.setWindowsSandboxSubstrate(substrate);
+    publishWindowsExtensionBootLauncher("boot fixture");
+    if (evidence === "root lost") state.proveRoot.mockImplementation(() => { throw new Error("root replaced"); });
+    if (evidence === "launcher lost") state.proveLauncher.mockImplementation(() => { throw new Error("launcher changed"); });
     const order: string[] = [];
     const command = join(configDir, "check.exe");
     state.plainSpawn.mockImplementation(() => {
@@ -482,18 +503,29 @@ describe("user hook follows its admitted host-shell plan", () => {
       });
       return child;
     });
-    const result = await runOneHookScript(userHook([command]), PAYLOAD, {
+    try {
+      const result = await runOneHookScript(userHook([command]), PAYLOAD, {
       ...options,
       authorizeCommand: async () => {
         order.push("approved");
         return options.authorizeCommand();
       },
-    });
-    expect(result).toMatchObject({ decision: "allow", reason: "host hook ran" });
-    expect(order).toEqual(["approved", "spawn"]);
-    expect(state.plainSpawn).toHaveBeenCalledOnce();
-    expect(state.plainSpawn.mock.calls[0]?.[0]).toBe(command);
-    expect(state.holderSpawn).not.toHaveBeenCalled();
+      });
+      if (evidence === "intact") {
+        expect(result).toMatchObject({ decision: "allow", reason: "host hook ran" });
+        expect(order).toEqual(["approved", "spawn"]);
+        expect(state.plainSpawn.mock.calls[0]?.[0]).toBe(command);
+        expect(state.proveLauncher).toHaveBeenCalledWith("boot fixture");
+      } else {
+        expect(result).toMatchObject({ decision: "deny", reason: expect.stringContaining("extension-readiness-refused") });
+        expect(capabilityState.getExtensionBackendPlan()).toMatchObject({ readiness: "rejected" });
+        expect(order).toEqual(["approved"]);
+        expect(state.plainSpawn).not.toHaveBeenCalled();
+      }
+      expect(state.holderSpawn).not.toHaveBeenCalled();
+    } finally {
+      capabilityState.__resetWindowsSandboxSubstrateForTest();
+    }
   });
 
   it("runs contained from its config directory with the original workspace write grant", async () => {

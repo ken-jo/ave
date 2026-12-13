@@ -58,6 +58,7 @@ import { getHostShellExecutionPlan, getWindowsHolderBackendPlan, isIssuedHostShe
 import { getHostShellExecutionPlanAuditProjection, getHostShellExecutionPlanCacheIdentity, type HostShellExecutionPlan } from "../permissions/host-shell-execution-plan.js";
 import { assertExtensionStartAllowed } from "../permissions/os-sandbox.js";
 import { extensionStartIdentity, isExtensionStartConsentRequired, pluginHookStartKey, requestExtensionStartConsent, turnExtensionStartSession, type ExtensionStartPresentation } from "../permissions/extension-start-consent.js";
+import { commitWindowsExtensionStart } from "../permissions/windows-extension-start-integrity.js";
 import type { WorkerEgressOwner } from "../permissions/egress-invocations.js";
 import {
   assertMxcHolderNotBashForm,
@@ -536,16 +537,18 @@ export async function runOneHookScript(
   const startHook = (onSpawn?: (child: ChildProcess) => void): ChildProcess => {
     const executable = /[\\/]/u.test(spawnCmd) ? spawnCmd : resolveHostProgram(spawnCmd, spawnEnv);
     admitHook?.();
+    const launch = () => spawnManaged(
+      executable, spawnArgs,
+      { cwd, env: spawnEnv, stdio: ["pipe", "pipe", "pipe"], detached: hostPlatform.spawn.detached },
+      { label: "hook:script" }, onSpawn,
+    );
     const create = () => {
       if (!userHook && isPosixExtensionConfinementForcedAtBoot()) assertExtensionStartAllowed();
       if (attempt) {
         assertExtensionStartAllowed(ordinaryExtensionStart ? { start: { ...ordinaryExtensionStart, spend: true } } : { commit: true });
+        return launch();
       }
-      return spawnManaged(
-        executable, spawnArgs,
-        { cwd, env: spawnEnv, stdio: ["pipe", "pipe", "pipe"], detached: hostPlatform.spawn.detached },
-        { label: "hook:script" }, onSpawn,
-      );
+      return commitWindowsExtensionStart(launch, "ordinary-host");
     };
     const child = attempt ? attempt.createChild("legacy", create) : create();
     auditLocalStart("stdio");
