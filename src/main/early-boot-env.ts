@@ -7,7 +7,6 @@ import { ensureWorkspaceCwd } from "./ensure-workspace-cwd.js";
 import { MCP_APP_CUSTOM_SCHEME } from "./mcp-app-protocol.js";
 import { CONTENT_ASSET_CUSTOM_SCHEME } from "./content-asset-protocol.js";
 import { scrubPackagedProcessEnv } from "./packaged-env-scrub.js";
-import { captureLaunchIdentity } from "./launch-identity.js";
 import { configureE2eWindowPolicy } from "./e2e-window-policy.js";
 import { isBackgroundWindowRuntime } from "./e2e-window-presentation.js";
 import { applyAppUserAgentFallback } from "./browser-user-agent.js";
@@ -61,7 +60,6 @@ export function applyRuntimeAppIcon() {
 }
 
 export function runEarlyBootEnv(): void {
-  captureLaunchIdentity();
   configureE2eWindowPolicy();
   const workspaceCwd = ensureWorkspaceCwd();
   log.info({ workspaceCwd }, "main: cwd anchored to ~/.ave/workspace");

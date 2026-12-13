@@ -9,7 +9,11 @@ import { inboundAttempt, proxyConnect, proxyGet, rawSocketOutcome, tcpAttempt, u
 import { listenerSample, PACKAGED_OBSERVATIONS, holderBoundaryPlan, holderBoundaryRows, row13Topology, substitutionOutcome } from "../../tools/mxc-probes/packaged-holder-boundary.mjs";
 // @ts-expect-error standalone probe helpers intentionally have no declaration output
 import { fixtureAnchor, pinRuntimeProcesses, unaccountedHolderRoles } from "../../tools/mxc-probes/process-lifecycle.mjs";
-import { HOLDER_BOUNDARY_FIELDS, HOLDER_BOUNDARY_ROWS } from "../../tools/mxc-probes/packaged-observations.mjs";
+import type {
+  HOLDER_BOUNDARY_FIELDS as BoundaryFields,
+  HOLDER_BOUNDARY_ROWS as BoundaryRows,
+} from "../../tools/mxc-probes/packaged-observations.d.mts";
+import * as packagedObservations from "../../tools/mxc-probes/packaged-observations.mjs";
 
 import { created, IMAGE, IMAGE_BOUNDARY, LAN, PATHS, PORTS, passingHolderBoundaryReceipts as passing, rawSocketReceipt, type Read, type Row13Result } from "../../src/__tests__/support/mxc-holder-boundary-observations.js";
 
@@ -42,6 +46,10 @@ const swappedImage = (r: Receipts) => r.reparse.attempts.executable as Record<st
 const controlImage = (r: Receipts) => r.reparse.controls.executable as Record<string, unknown>;
 const renumber = (r: Receipts) => { r.workerPorts.samples.forEach((sample, index) => { sample.seq = index; }); };
 const rows = (receipts: Receipts) => Object.fromEntries(holderBoundaryRows(receipts).map((row: { name: string; passed: boolean }) => [row.name, row.passed]));
+const { HOLDER_BOUNDARY_FIELDS, HOLDER_BOUNDARY_ROWS }: {
+  HOLDER_BOUNDARY_FIELDS: typeof BoundaryFields;
+  HOLDER_BOUNDARY_ROWS: typeof BoundaryRows;
+} = packagedObservations;
 const only = (field: string) => Object.fromEntries(HOLDER_BOUNDARY_FIELDS.map((name) => [HOLDER_BOUNDARY_ROWS[name], name !== field]));
 const all = (value: boolean) => Object.fromEntries(HOLDER_BOUNDARY_FIELDS.map((name) => [HOLDER_BOUNDARY_ROWS[name], value]));
 

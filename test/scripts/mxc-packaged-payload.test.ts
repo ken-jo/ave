@@ -5,12 +5,20 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { asarFixture } from "../../src/__tests__/support/asar-fixture.js";
 import { cleanupTmpDir } from "../../src/__tests__/support/tmp-dir-teardown.js";
-import {
-  deriveMxcPackagedPayloadRoots,
-  measureMxcPackagedPayload,
-  mxcPackagedPayloadRoots,
-  sameMxcPackagedPayload,
-} from "../../tools/mxc-probes/packaged-payload.mjs";
+import type {
+  deriveMxcPackagedPayloadRoots as DerivePayloadRoots,
+  measureMxcPackagedPayload as MeasurePayload,
+  mxcPackagedPayloadRoots as PackagePayloadRoots,
+  sameMxcPackagedPayload as SamePayload,
+} from "../../tools/mxc-probes/packaged-payload.d.mts";
+import * as packagedPayload from "../../tools/mxc-probes/packaged-payload.mjs";
+
+const { deriveMxcPackagedPayloadRoots, measureMxcPackagedPayload, mxcPackagedPayloadRoots, sameMxcPackagedPayload }: {
+  deriveMxcPackagedPayloadRoots: typeof DerivePayloadRoots;
+  measureMxcPackagedPayload: typeof MeasurePayload;
+  mxcPackagedPayloadRoots: typeof PackagePayloadRoots;
+  sameMxcPackagedPayload: typeof SamePayload;
+} = packagedPayload;
 
 // The test runtime's patched file system treats any `app.asar` as an archive; fixtures write it as the plain file it is.
 const plainFs = createRequire(import.meta.url)(process.env.ELECTRON_RUN_AS_NODE === undefined ? "node:fs" : "original-fs") as typeof import("node:fs");

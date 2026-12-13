@@ -7,5 +7,3 @@ export declare const HOLDER_BOUNDARY_ROWS: Readonly<{
   reparseSubstitutionRefused: "holder-boundary-reparse-substitution-refused";
 }>;
 export declare const HOLDER_BOUNDARY_FIELDS: readonly (keyof typeof HOLDER_BOUNDARY_ROWS)[];
-export declare const HOLDER_BOUNDARY_PROBE: "packaged-extension-process";
-export declare const PACKAGED_OBSERVATIONS: readonly string[];

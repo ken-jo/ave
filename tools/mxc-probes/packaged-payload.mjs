@@ -74,7 +74,8 @@ async function listPayload(resources, arch, fs) {
 }
 
 /** `{ "<relative path>": sha256 }` in path order. */
-export async function measureMxcPackagedPayload(resources, arch, fs = hostFs()) {
+export async function measureMxcPackagedPayload(resources, arch) {
+  const fs = hostFs();
   const manifest = {};
   for (const [relative] of await listPayload(resources, arch, fs)) manifest[relative] = await sha256Of(fs, path.join(resources, ...relative.split("/")));
   return manifest;
