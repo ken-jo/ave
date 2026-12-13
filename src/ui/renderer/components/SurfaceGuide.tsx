@@ -217,6 +217,10 @@ export function SurfaceGuideHost(props: SurfaceGuideHostProps) {
         return;
       }
       missingSinceRef.current = null;
+      if (automatic && waitingForPaint && blockedFor(cue)) {
+        close();
+        return;
+      }
       if (anchor !== active.anchor || cue.surfaceKey !== active.surfaceKey) {
         show({ ...active, anchor, surfaceKey: cue.surfaceKey });
       }
@@ -245,8 +249,8 @@ export function SurfaceGuideHost(props: SurfaceGuideHostProps) {
     const reserved = autoTip.reservation();
     if (reserved) {
       const found = locate(reserved);
-      if (!found || scenarioSettled(tourState, reserved)) autoTip.abandon();
-      else if (!editing && !blockedFor(found.cue)) activate(found, null);
+      if (!found || scenarioSettled(tourState, reserved) || blockedFor(found.cue)) autoTip.abandon();
+      else if (!editing) activate(found, null);
       return;
     }
     if (editing) return;

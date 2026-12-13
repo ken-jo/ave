@@ -13,7 +13,7 @@ import { userOwnedSurfaceCardFacts, resolveUserOwnedSurfaceApproval } from "./pi
 import { EXACT_HOST_RULE_REASON_CODE, GIT_BASH_HOST_RULE_REASON_CODE, IN_PROJECT_READ_ONLY_REASON_CODE, NO_APPROVER_MESSAGE, offersFloorSessionAllow, SHELL_CONVERSATION_REASON_CODE, VERIFIED_HOST_READ_REASON_CODE } from "../permissions/decision-pipeline.js";
 import { checkReplayRootBinding, type ReplayRootBinding } from "../permissions/reviewer/replay-root-binding.js";
 import { attachSandboxBlock, sandboxBlockForResult, type SandboxBlock } from "../shared/sandbox-block.js";
-import { admitApprovalAnswer, ApprovalReceiptError, answeredApprovalProvenance, answeredRecordForAction, approvalReasonFields, approvalRequestTarget, approvalTargetAbsence, HOST_PROVENANCE, isHostApprovalCancelledDecision, isHostApprovalRejectedDecision, provenanceTrustOrigin, RULE_PROVENANCE, type ApprovalDecision } from "../permissions/approval-gate.js";
+import { admitApprovalAnswer, ApprovalReceiptError, answeredApprovalProvenance, answeredRecordForAction, approvalReasonFields, approvalRequestTarget, approvalTargetAbsence, bindDestinationRuleAskDisplay, HOST_PROVENANCE, isHostApprovalCancelledDecision, isHostApprovalRejectedDecision, provenanceTrustOrigin, RULE_PROVENANCE, type ApprovalDecision } from "../permissions/approval-gate.js";
 import type { PermissionEvaluationContext } from "../permissions/evaluation-context.js";
 import type { ApprovalPurposeSuggestion } from "../shared/permission-review-status.js";
 import { approvalCardRuleVerdict, classifyApprovalRuleVerdict } from "./pipeline/approval-memory-skip.js";
@@ -832,6 +832,7 @@ export async function executeAuthorizedToolInvocation(
             remoteControllerAuthority: invocationPermissionContext.remoteControllerAuthority, forceExplicit: true,
             durableApprovalRecordAllowed: false, allowedChoices: ["allow-once", "deny-once"], invocationToolUseId: toolUse.id,
           } satisfies ApprovalRequestInput;
+          if (rules.decision === "ask") bindDestinationRuleAskDisplay(actionRequest, gate);
           const actionDecision = await gate.requestAndWait(actionRequest);
           admitBrowserApproval(actionDecision, actionRequest);
           siteSignal.throwIfAborted();

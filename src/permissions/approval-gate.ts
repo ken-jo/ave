@@ -479,6 +479,13 @@ export interface ApprovalDecision {
   hmac?: string;
 }
 
+const destinationRuleDisplays = new WeakMap<ApprovalRequestInput, { gate: ApprovalGate; requestId: string }>();
+
+/** The browser route binds its destination-rule explanation to the gate and exact live request. */
+export function bindDestinationRuleAskDisplay(request: ApprovalRequestInput, gate: ApprovalGate): void {
+  destinationRuleDisplays.set(request, { gate, requestId: request.id });
+}
+
 export { APPROVAL_REQUEST_CHANNEL as IPC_APPROVAL_REQUEST } from "../contract/app-contract.js";
 // main→renderer: one parked request is no longer answerable. A renderer takes its card down when the turn that asked ends, and that covers the case where the surface holding the turn is still on screen. It is not the only way a request ends: the host retires a parked ask when the tile that asked closes, when a navigation lets go of the tile, on timeout, on abort, on shutdown. In those the surface that would have dropped the card has already unmounted, and without this announcement the card outlives its request — answerable on screen, answering nothing.
 export const IPC_APPROVAL_SETTLED = APPROVAL_SETTLED_CHANNEL;
@@ -2096,6 +2103,8 @@ export class ApprovalGate {
       extensionStartApprovalRows(req.args)?.some((row) => row.trustedWindows === undefined) ? "sandbox-unavailable" : undefined;
     const boundReason = pendingApprovalReasonCode(req, this);
     const humanOnlyFloor = permissionFloorCode(boundReason ?? extensionFloor) !== undefined || appControlCard;
+    const destinationRuleDisplay = destinationRuleDisplays.get(req);
+    const destinationRuleAsk = destinationRuleDisplay?.gate === this && destinationRuleDisplay.requestId === req.id;
     const fullReq: ApprovalRequest = {
       ...request,
       ...(humanOnlyFloor ? { humanOnlyFloor: true as const } : {}),
@@ -2111,7 +2120,8 @@ export class ApprovalGate {
       // Only the card a code belongs to is sent it. A surface card shows its own sentence for the decision that asked; a card that stopped being one here
       // (forced, a child's, not a tool card), or a review fallback the ordinary card draws, shows the host's reason and gets no surface code. Any other
       // card gets only a code the ordinary card words itself (a file reason, the analysis limit, the other-principal floor or a worded ask).
-      ...(requestedReasonCode !== undefined && (userOwnedSurface !== undefined
+      ...(destinationRuleAsk ? { reasonCode: "destination-rule-ask" } :
+        requestedReasonCode !== undefined && requestedReasonCode !== "destination-rule-ask" && (userOwnedSurface !== undefined
         ? requestedSurfaceReviewFallback !== true
         : [...APPROVAL_REASON_CODES, ...WORDED_ASK_REASON_CODES].some((code) => code === requestedReasonCode))
         ? { reasonCode: requestedReasonCode } : {}),

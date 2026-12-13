@@ -2885,7 +2885,8 @@ export function App() {
         <TooltipProvider>
           <NotificationHistoryContext.Provider value={notificationHistory}>
           <GettingStartedContext.Provider value={gettingStarted}>
-          <ApprovalHelpContext.Provider value={onboarding.approvalHelp}>
+          <ApprovalHelpContext.Provider value={onboarding.educationReady && onboarding.tourState?.tipsEnabled && !onboarding.guideRequest
+            ? onboarding.autoTip : null}>
           {/* IMPORTANT (render-order coupling): OverlayContextProvider MUST stay
               INSIDE this stack. It populates `addFireRef.current` DURING ITS
               RENDER (a synchronous assignment, before any effects fire), so the

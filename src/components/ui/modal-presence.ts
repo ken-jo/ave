@@ -23,6 +23,7 @@ interface OnboardingEntry {
   kind: OnboardingBlockerKind;
   /** Names one particular registration, for a reader that follows that surface (see `useOnboardingEntryPresent`). */
   key?: string | undefined;
+  owner?: symbol | undefined;
 }
 const onboardingEntries = new Set<OnboardingEntry>();
 
@@ -42,6 +43,11 @@ export function countOnboardingBlockers(ignoring: readonly OnboardingBlockerKind
   let count = 0;
   for (const entry of onboardingEntries) if (!ignoring.includes(entry.kind)) count += 1;
   return count;
+}
+
+/** A reader may look past its own visible decision while every other entry still blocks it. */
+export function ownsOnlyOnboardingBlocker(owner: symbol): boolean {
+  return onboardingEntries.size === 1 && [...onboardingEntries][0]?.owner === owner;
 }
 
 function isOnboardingEntryPresent(key: string): boolean {
@@ -82,8 +88,8 @@ function notifyOnboardingUnblocked(): void {
 }
 
 /** Register one entry; the returned release is idempotent so a double cleanup cannot drive the count negative. */
-function registerOnboardingEntry(kind: OnboardingBlockerKind, key?: string): () => void {
-  const entry: OnboardingEntry = { kind, key };
+function registerOnboardingEntry(kind: OnboardingBlockerKind, key?: string, owner?: symbol): () => void {
+  const entry: OnboardingEntry = { kind, key, owner };
   onboardingEntries.add(entry);
   notifyBlockersChanged();
   let released = false;
@@ -105,11 +111,11 @@ export function registerPendingSurface(kind: OnboardingBlockerKind = "welcome-pe
  * Registers while `active` and drawn: a surface inside a hidden pane (`OnboardingSurfaceVisibilityContext`) registers
  * nothing. `key` names this registration for a reader that follows it.
  */
-export function useOnboardingBlocker(active: boolean, kind: OnboardingBlockerKind = "decision", key?: string): void {
+export function useOnboardingBlocker(active: boolean, kind: OnboardingBlockerKind = "decision", key?: string, owner?: symbol): void {
   const visible = useContext(OnboardingSurfaceVisibilityContext);
   useLayoutEffect(() => {
-    if (active && visible) return registerOnboardingEntry(kind, key);
-  }, [active, visible, kind, key]);
+    if (active && visible) return registerOnboardingEntry(kind, key, owner);
+  }, [active, visible, kind, key, owner]);
 }
 
 /** Whether the registration named `key` is present, that is, its surface is mounted, active and drawn. */

@@ -3,7 +3,6 @@ import type { getApi } from "../api-client.js";
 import { useTranslation } from "../../../i18n/react.js";
 import { FIRST_BOOT_SCENARIO_ID } from "../../../shared/first-boot-tour.js";
 import {
-  APPROVAL_HELP_SCENARIO_ID,
   releaseScenarioId,
   type AutomaticScenarioId,
   type GuideMilestoneId,
@@ -20,7 +19,6 @@ import {
   type GuideReplayRequest,
   type SurfaceGuideId,
 } from "../onboarding/surface-guides.js";
-import type { ApprovalHelpGuide } from "../onboarding/approval-help-context.js";
 
 type Api = ReturnType<typeof getApi>;
 
@@ -80,8 +78,6 @@ export interface UseOnboardingTourControllerResult {
   whatsNew: ReleaseScenarioId | null;
   releaseBadge: ReleaseScenarioId | null;
   markReleaseSeen: (scenarioId: ReleaseScenarioId) => void;
-  /** Asks the host to grant the first approval card its automatic help opening. */
-  approvalHelp: ApprovalHelpGuide;
 }
 
 /**
@@ -97,7 +93,6 @@ export function useOnboardingTourController(
   const [hasApiKey, setHasApiKey] = useState<boolean | null>(null);
   const [canRequestProposals, setCanRequestProposals] = useState(false);
   const [tourState, setTourState] = useState<TourState | null>(null);
-  const [tourReady, setTourReady] = useState(false);
   const [welcomeRequest, setWelcomeRequest] = useState<WelcomeRequest | null>(null);
   const [welcomeStartupSettled, setWelcomeStartupSettled] = useState(false);
   const [welcomeGateEvaluatedSeq, recordWelcomeGateEvaluation] = useState<number | null>(null);
@@ -184,7 +179,6 @@ export function useOnboardingTourController(
           tourStateRef.current = state;
         }
         bootKnownRef.current = true;
-        setTourReady(true);
         flushHeldMilestonesRef.current();
         setReleaseLaunch(result.decision.returning ? "returning" : result.decision.autoWelcome ? "first-run" : "other");
         if (result.decision.releaseProposals) setCanRequestProposals(true);
@@ -371,34 +365,6 @@ export function useOnboardingTourController(
     }
   }, [api, applyResult]);
 
-  const approvalHelp = useMemo<ApprovalHelpGuide>(() => ({
-    async claim(token) {
-      const state = tourStateRef.current;
-      if (!tourReady || !bootKnownRef.current || !state?.tipsEnabled || state.scenarios[APPROVAL_HELP_SCENARIO_ID]?.seenAt) return false;
-      try {
-        const result = await api.tour.claimApprovalHelp(token);
-        if (!result.ok) return false;
-        if (!result.claimed) applyResult(result);
-        return result.claimed;
-      } catch {
-        return false;
-      }
-    },
-    async ack(token) {
-      try {
-        applyResult(await api.tour.ackApprovalHelp(token));
-      } catch {
-        // The lesson is optional and can never block an approval.
-      } finally {
-        // An acknowledgement that failed before reaching the transaction can still leave a reservation.
-        await api.tour.releaseApprovalHelp(token).catch(() => undefined);
-      }
-    },
-    async release(token) {
-      await api.tour.releaseApprovalHelp(token).catch(() => undefined);
-    },
-  }), [api, applyResult, tourReady]);
-
   useEffect(() => {
     if (!canRequestProposals || proposalsRequestedRef.current) return;
     // One clearance check (the onboarding blocker registry) decides both this request and each proposal's delivery.
@@ -440,6 +406,5 @@ export function useOnboardingTourController(
     whatsNew,
     releaseBadge: releaseLaunch === "returning" && tourState?.tipsEnabled && releaseUnseen ? whatsNew : null,
     markReleaseSeen,
-    approvalHelp,
   };
 }

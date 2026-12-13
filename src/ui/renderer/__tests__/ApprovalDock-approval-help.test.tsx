@@ -1,10 +1,12 @@
 import { triggerIntersection } from "../../../../test/renderer/setup.js";
-import { afterEach, assert, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { ApprovalDock, ApprovalLaneCard } from "../components/permissions/ApprovalDock.js";
 import { ApprovalHelpContext } from "../onboarding/approval-help-context.js";
 import { OnboardingSurfaceVisibilityContext, registerOpenModal } from "../../../components/ui/modal-presence.js";
 import type { ApprovalRequest } from "../types.js";
+import { deferred } from "../../../__tests__/support/deferred.js";
+import type { AutoTipClaimOutcome } from "../onboarding/auto-tip.js";
 import { TEST_IDS } from "../../../shared/test-ids.js";
 
 function request(id: string): ApprovalRequest {
@@ -18,13 +20,14 @@ function request(id: string): ApprovalRequest {
 
 const helpExpanded = (scope: HTMLElement) => within(scope).getByTestId("approval-help-toggle").getAttribute("aria-expanded");
 
-afterEach(cleanup);
+beforeEach(() => { vi.spyOn(document, "hasFocus").mockReturnValue(true); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe("approval help on docked and lane cards", () => {
   it("opens by itself on a visible side-chat dock, and not on a hidden one", async () => {
-    const claim = vi.fn(async (_token: string) => true);
+    const claim = vi.fn(async () => ({ token: "approval-help-token" }));
     const { unmount } = render(
-      <ApprovalHelpContext.Provider value={{ claim, ack: async () => {}, release: async () => {} }}>
+      <ApprovalHelpContext.Provider value={{ claim, ackShown: () => {}, release: () => {}, revision: 0 }}>
         <ApprovalDock visible={false} conversationLabel="Side chat" queue={[request("side-hidden")]} onDecide={vi.fn()} />
       </ApprovalHelpContext.Provider>,
     );
@@ -33,25 +36,25 @@ describe("approval help on docked and lane cards", () => {
     unmount();
 
     render(
-      <ApprovalHelpContext.Provider value={{ claim, ack: async () => {}, release: async () => {} }}>
+      <ApprovalHelpContext.Provider value={{ claim, ackShown: () => {}, release: () => {}, revision: 0 }}>
         <ApprovalDock conversationLabel="Side chat" queue={[request("side-visible")]} onDecide={vi.fn()} />
       </ApprovalHelpContext.Provider>,
     );
-    expect(claim).toHaveBeenCalledExactlyOnceWith(expect.any(String));
+    expect(claim).toHaveBeenCalledExactlyOnceWith("approval-card-v1");
     await waitFor(() => expect(helpExpanded(screen.getByTestId(TEST_IDS.approvalDock))).toBe("true"));
   });
 
   it("opens by itself on a visible lane card only, and never inside a hidden retained pane", async () => {
-    const claim = vi.fn(async (_token: string) => true);
+    const claim = vi.fn(async () => ({ token: "approval-help-token" }));
     const hidden = render(
-      <ApprovalHelpContext.Provider value={{ claim, ack: async () => {}, release: async () => {} }}>
+      <ApprovalHelpContext.Provider value={{ claim, ackShown: () => {}, release: () => {}, revision: 0 }}>
         <ApprovalLaneCard visible={false} conversationLabel="Host request" queue={[request("lane-hidden")]} onDecide={vi.fn()} />
       </ApprovalHelpContext.Provider>,
     );
     hidden.unmount();
     const retained = render(
       <OnboardingSurfaceVisibilityContext.Provider value={false}>
-        <ApprovalHelpContext.Provider value={{ claim, ack: async () => {}, release: async () => {} }}>
+        <ApprovalHelpContext.Provider value={{ claim, ackShown: () => {}, release: () => {}, revision: 0 }}>
           <ApprovalLaneCard conversationLabel="Host request" queue={[request("lane-retained")]} onDecide={vi.fn()} />
         </ApprovalHelpContext.Provider>
       </OnboardingSurfaceVisibilityContext.Provider>,
@@ -60,34 +63,34 @@ describe("approval help on docked and lane cards", () => {
     expect(claim).not.toHaveBeenCalled();
 
     render(
-      <ApprovalHelpContext.Provider value={{ claim, ack: async () => {}, release: async () => {} }}>
+      <ApprovalHelpContext.Provider value={{ claim, ackShown: () => {}, release: () => {}, revision: 0 }}>
         <ApprovalLaneCard conversationLabel="Host request" queue={[request("lane-visible")]} onDecide={vi.fn()} />
       </ApprovalHelpContext.Provider>,
     );
-    expect(claim).toHaveBeenCalledExactlyOnceWith(expect.any(String));
+    expect(claim).toHaveBeenCalledExactlyOnceWith("approval-card-v1");
     await waitFor(() => expect(helpExpanded(screen.getByTestId(TEST_IDS.approvalLaneCard))).toBe("true"));
   });
 
   it("waits behind an open modal and opens once it closes", async () => {
-    const claim = vi.fn(async (_token: string) => true);
+    const claim = vi.fn(async () => ({ token: "approval-help-token" }));
     const release = registerOpenModal();
     render(
-      <ApprovalHelpContext.Provider value={{ claim, ack: async () => {}, release: async () => {} }}>
+      <ApprovalHelpContext.Provider value={{ claim, ackShown: () => {}, release: () => {}, revision: 0 }}>
         <ApprovalLaneCard conversationLabel="Host request" queue={[request("lane-behind-modal")]} onDecide={vi.fn()} />
       </ApprovalHelpContext.Provider>,
     );
     expect(claim).not.toHaveBeenCalled();
     act(() => release());
-    expect(claim).toHaveBeenCalledExactlyOnceWith(expect.any(String));
+    expect(claim).toHaveBeenCalledExactlyOnceWith("approval-card-v1");
     await waitFor(() => expect(helpExpanded(screen.getByTestId(TEST_IDS.approvalLaneCard))).toBe("true"));
   });
 
   it("claims the lesson once when a hidden document becomes visible", async () => {
     const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
     try {
-      const claim = vi.fn(async (_token: string) => true);
+      const claim = vi.fn(async () => ({ token: "approval-help-token" }));
       render(
-        <ApprovalHelpContext.Provider value={{ claim, ack: async () => {}, release: async () => {} }}>
+        <ApprovalHelpContext.Provider value={{ claim, ackShown: () => {}, release: () => {}, revision: 0 }}>
           <ApprovalLaneCard conversationLabel="Host request" queue={[request("hidden-window")]} onDecide={vi.fn()} />
         </ApprovalHelpContext.Provider>,
       );
@@ -98,18 +101,18 @@ describe("approval help on docked and lane cards", () => {
       fireEvent(document, new Event("visibilitychange"));
       await waitFor(() => expect(helpExpanded(lane)).toBe("true"));
       fireEvent(document, new Event("visibilitychange"));
-      expect(claim).toHaveBeenCalledExactlyOnceWith(expect.any(String));
+      expect(claim).toHaveBeenCalledExactlyOnceWith("approval-card-v1");
     } finally {
       visibility.mockRestore();
     }
   });
 
   it("releases a pending claim when the pane hides before the help can paint", async () => {
-    let finishClaim!: (claimed: boolean) => void;
-    const claim = vi.fn((_token: string) => new Promise<boolean>((resolve) => { finishClaim = resolve; }));
+    const pending = deferred<AutoTipClaimOutcome>();
+    const claim = vi.fn(() => pending.promise);
     const release = vi.fn(async (_token: string) => {});
     const ack = vi.fn(async (_token: string) => {});
-    const guide = { claim, release, ack };
+    const guide = { claim, release, ackShown: ack, revision: 0 };
     const pane = (visible: boolean) => (
       <OnboardingSurfaceVisibilityContext.Provider value={visible}>
         <ApprovalHelpContext.Provider value={guide}>
@@ -120,8 +123,8 @@ describe("approval help on docked and lane cards", () => {
     const { rerender } = render(pane(true));
     expect(claim).toHaveBeenCalledOnce();
     rerender(pane(false));
-    await act(async () => finishClaim(true));
-    expect(release).toHaveBeenCalledWith(claim.mock.calls[0]?.[0]);
+    await act(async () => pending.resolve({ token: "approval-help-token" }));
+    expect(release).toHaveBeenCalledWith("approval-help-token");
     expect(ack).not.toHaveBeenCalled();
     expect(helpExpanded(screen.getByTestId(TEST_IDS.approvalLaneCard))).toBe("false");
   });
@@ -129,13 +132,13 @@ describe("approval help on docked and lane cards", () => {
   it.each(["document hidden", "card closed", "pane switched"] as const)(
     "releases an expansion outside the viewport when the %s", async (abandonment) => {
       const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
-      const claim = vi.fn(async (_token: string) => true);
+      const claim = vi.fn(async () => ({ token: "approval-help-token" }));
       const release = vi.fn(async (_token: string) => {});
       const ack = vi.fn(async (_token: string) => {});
       const queue = [request("abandoned")];
       const pane = (visible = true, cards = queue) => (
         <OnboardingSurfaceVisibilityContext.Provider value={visible}>
-          <ApprovalHelpContext.Provider value={{ claim, release, ack }}>
+          <ApprovalHelpContext.Provider value={{ claim, release, ackShown: ack, revision: 0 }}>
             <ApprovalLaneCard conversationLabel="Host request" queue={cards} onDecide={vi.fn()} />
           </ApprovalHelpContext.Provider>
         </OnboardingSurfaceVisibilityContext.Provider>
@@ -151,10 +154,10 @@ describe("approval help on docked and lane cards", () => {
         } else {
           rerender(abandonment === "pane switched" ? pane(false) : pane(true, []));
         }
-        const opening = help.querySelector("p");
+        const opening = within(help).getByTestId("approval-help-why");
         assert(opening);
         act(() => { expect(triggerIntersection(opening)).toBe(0); });
-        expect(release).toHaveBeenCalledExactlyOnceWith(claim.mock.calls[0]?.[0]);
+        expect(release).toHaveBeenCalledExactlyOnceWith("approval-help-token");
         expect(ack).not.toHaveBeenCalled();
         unmount();
 
@@ -162,10 +165,10 @@ describe("approval help on docked and lane cards", () => {
         render(pane(true, [request("next-visible")]));
         const nextHelp = await screen.findByTestId("approval-help");
         expect(ack).not.toHaveBeenCalled();
-        const nextOpening = nextHelp.querySelector("p");
+        const nextOpening = within(nextHelp).getByTestId("approval-help-why");
         assert(nextOpening);
         act(() => { triggerIntersection(nextOpening); });
-        expect(ack).toHaveBeenCalledExactlyOnceWith(claim.mock.calls[1]?.[0]);
+        await waitFor(() => expect(ack).toHaveBeenCalledExactlyOnceWith("approval-help-token"));
       } finally {
         visibility.mockRestore();
       }
@@ -173,11 +176,11 @@ describe("approval help on docked and lane cards", () => {
   );
 
   it("holds the claim below long evidence and acknowledges once after scrolling into view", async () => {
-    const claim = vi.fn(async (_token: string) => true);
+    const claim = vi.fn(async () => ({ token: "approval-help-token" }));
     const ack = vi.fn(async (_token: string) => {});
     const release = vi.fn(async (_token: string) => {});
     render(
-      <ApprovalHelpContext.Provider value={{ claim, ack, release }}>
+      <ApprovalHelpContext.Provider value={{ claim, release, ackShown: ack, revision: 0 }}>
         <ApprovalDock conversationLabel="Long command" queue={[{
           ...request("long-evidence"), toolName: "bash", toolCategory: "shell",
           args: { command: "echo line\n".repeat(150) },
@@ -186,11 +189,14 @@ describe("approval help on docked and lane cards", () => {
     );
     const help = await screen.findByTestId("approval-help");
     const scrollSection = help.closest("section.overflow-y-auto");
-    const opening = help.querySelector("p");
+    const opening = within(help).getByTestId("approval-help-why");
     assert(scrollSection instanceof HTMLElement);
     assert(opening);
     expect(screen.getByTestId("approval-action-primary").textContent?.length).toBeGreaterThan(1000);
     const focus = document.activeElement;
+    const intro = help.querySelector("p");
+    assert(intro);
+    act(() => { expect(triggerIntersection(intro)).toBe(0); });
     act(() => { triggerIntersection(opening, false); });
     await act(async () => {
       await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
@@ -205,10 +211,55 @@ describe("approval help on docked and lane cards", () => {
     act(() => { expect(triggerIntersection(opening, true, scrollSection)).toBe(1); });
     expect(ack).not.toHaveBeenCalled();
     act(() => { expect(triggerIntersection(opening, true, null)).toBe(1); });
-    await waitFor(() => expect(ack).toHaveBeenCalledExactlyOnceWith(claim.mock.calls[0]?.[0]));
+    await waitFor(() => expect(ack).toHaveBeenCalledExactlyOnceWith("approval-help-token"));
     act(() => { triggerIntersection(opening); });
     expect(ack).toHaveBeenCalledOnce();
     expect(document.activeElement).toBe(focus);
+  });
+
+  it.each(["before", "after"])("retries a mounted card when another reservation releases %s the refusal", async (order) => {
+    const refusal = deferred<AutoTipClaimOutcome>();
+    const claim = vi.fn<() => Promise<AutoTipClaimOutcome>>()
+      .mockImplementationOnce(() => refusal.promise)
+      .mockResolvedValue({ token: "available-token" });
+    const view = (revision: number) => (
+      <ApprovalHelpContext.Provider value={{ claim, ackShown: vi.fn(), release: vi.fn(), revision }}>
+        <ApprovalLaneCard conversationLabel="Host request" queue={[request("waiting-card")]} onDecide={vi.fn()} />
+      </ApprovalHelpContext.Provider>
+    );
+    const { rerender } = render(view(0));
+    const card = screen.getByTestId(TEST_IDS.approvalLaneCard);
+    expect(claim).toHaveBeenCalledOnce();
+    if (order === "before") rerender(view(1));
+    await act(async () => refusal.resolve("budget-reserved"));
+    if (order === "after") {
+      expect(claim).toHaveBeenCalledOnce();
+      rerender(view(1));
+    }
+    expect(await screen.findByTestId("approval-help")).toBeInTheDocument();
+    expect(screen.getByTestId(TEST_IDS.approvalLaneCard)).toBe(card);
+    expect(claim.mock.calls).toEqual([["approval-card-v1"], ["approval-card-v1"]]);
+  });
+
+  it("leaves another visible card in the blocker registry and uses no token for manual expansion", () => {
+    const claim = vi.fn(async () => ({ token: "approval-help-token" }));
+    const release = vi.fn();
+    const ackShown = vi.fn();
+    render(
+      <ApprovalHelpContext.Provider value={{ claim, release, ackShown, revision: 0 }}>
+        <ApprovalLaneCard conversationLabel="First" queue={[request("first")]} onDecide={vi.fn()} />
+        <ApprovalLaneCard conversationLabel="Second" queue={[request("second")]} onDecide={vi.fn()} />
+      </ApprovalHelpContext.Provider>,
+    );
+    for (const card of screen.getAllByTestId(TEST_IDS.approvalLaneCard)) {
+      expect(helpExpanded(card)).toBe("false");
+    }
+    fireEvent.click(screen.getAllByTestId("approval-help-toggle")[0]!);
+    const reason = screen.getByTestId("approval-help-why");
+    act(() => { expect(triggerIntersection(reason)).toBe(0); });
+    expect(claim).not.toHaveBeenCalled();
+    expect(release).not.toHaveBeenCalled();
+    expect(ackShown).not.toHaveBeenCalled();
   });
 
   it("answers the lane card's decision keys the same with the help open or closed", async () => {

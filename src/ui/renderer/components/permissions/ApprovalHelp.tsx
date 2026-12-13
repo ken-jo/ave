@@ -54,7 +54,7 @@ export function ApprovalHelp({
   scopeHints = {},
   open,
   onOpenChange,
-  openingRef,
+  reasonRef,
 }: {
   model: ApprovalDecisionModel;
   session: ApprovalHelpSessionKind;
@@ -67,7 +67,7 @@ export function ApprovalHelp({
   scopeHints?: Partial<Record<RememberingChoice, string>>;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  openingRef?: Ref<HTMLParagraphElement>;
+  reasonRef?: Ref<HTMLParagraphElement>;
 }): ReactElement {
   const { t } = useTranslation();
   const bodyId = useId();
@@ -98,11 +98,11 @@ export function ApprovalHelp({
       </Button>
       {open ? (
         <section id={bodyId} aria-label={t("approvalHelp.toggle")} className="min-w-0 space-y-1.5 border-t px-3 py-2 text-micro leading-relaxed text-muted-foreground" data-testid="approval-help">
-          <p ref={openingRef}>{t("approvalHelp.request", { details: t("toolApprovalDialog.reviewDetails") })}</p>
-          {personOnly ? <p data-testid="approval-help-person-only">{t("approvalHelp.personOnly")}</p>
-            : manualRerun ? <p data-testid="approval-help-manual-rerun">{t("approvalHelp.manualRerun")}</p>
-            : askRule ? <p data-testid="approval-help-ask-rule">{t("approvalHelp.askRule")}</p>
-            : <p data-testid="approval-help-why">{t("approvalHelp.why")}</p>}
+          <p>{t("approvalHelp.request", { details: t("toolApprovalDialog.reviewDetails") })}</p>
+          {personOnly ? <p ref={reasonRef} data-testid="approval-help-person-only">{t("approvalHelp.personOnly")}</p>
+            : manualRerun ? <p ref={reasonRef} data-testid="approval-help-manual-rerun">{t("approvalHelp.manualRerun")}</p>
+            : askRule ? <p ref={reasonRef} data-testid="approval-help-ask-rule">{t("approvalHelp.askRule")}</p>
+            : <p ref={reasonRef} data-testid="approval-help-why">{t("approvalHelp.why")}</p>}
           <ul className="space-y-1">
             <li>{term(DECISION_LABEL_KEYS["allow-once"], t("approvalHelp.allowOnce"))}</li>
             <li>{term(DECISION_LABEL_KEYS["deny-once"], t("approvalHelp.deny"))}</li>

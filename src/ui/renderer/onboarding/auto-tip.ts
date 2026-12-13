@@ -21,7 +21,7 @@ export function useAutoTip<Scenario extends AutomaticScenarioId>(controls: AutoT
     spent: false,
     waitForRevision: -1,
     settled: new Set<Scenario>(),
-    reservation: null as { scenarioId: Scenario; token: string } | null,
+    reservation: null as { scenarioId: Scenario; token: string; release: AutoTipControls["release"] } | null,
   }).current;
 
   const tip = useMemo(() => ({
@@ -44,7 +44,7 @@ export function useAutoTip<Scenario extends AutomaticScenarioId>(controls: AutoT
           schedule();
           return;
         }
-        if (typeof result === "object") state.reservation = { scenarioId, token: result.token };
+        if (typeof result === "object") state.reservation = { scenarioId, token: result.token, release };
         else if (result === "already-seen") state.settled.add(scenarioId);
         else if (result === "budget-reserved" || result === "tips-disabled") state.waitForRevision = revision;
         else state.spent = true;
@@ -57,7 +57,7 @@ export function useAutoTip<Scenario extends AutomaticScenarioId>(controls: AutoT
       const reservation = state.reservation;
       if (!reservation) return;
       state.reservation = null;
-      controlsRef.current.release(reservation.token);
+      reservation.release(reservation.token);
     },
     markSeen(scenarioId: Scenario) {
       state.settled.add(scenarioId);

@@ -95,29 +95,20 @@ describe("preload — plugin webview asset URLs", () => {
     };
     mockInvoke.mockResolvedValueOnce(read);
     expect(await tour.getState()).toEqual(read);
-    const claim = { ok: true, claimed: false, state: DEFAULT_TOUR_STATE };
-    mockInvoke.mockResolvedValueOnce(claim);
-    const token = "00000000-0000-4000-8000-000000000001";
-    expect(await tour.claimApprovalHelp(token)).toEqual(claim);
-    await tour.ackApprovalHelp(token);
-    await tour.releaseApprovalHelp(token);
     await tour.markSeen("terminal-tab-v1");
     await tour.setGuideHidden(true);
     await tour.completeMilestone("first-tool-tab");
     await tour.setTipsEnabled(false);
-    await tour.claimAutoTip("browser-tab-v1");
+    await tour.claimAutoTip("approval-card-v1");
     await tour.ackShown("example-token");
     await tour.release("example-token");
     expect(mockInvoke.mock.calls).toEqual([
       [CHANNELS.tour.getState],
-      [CHANNELS.tour.claimApprovalHelp, token],
-      [CHANNELS.tour.ackApprovalHelp, token],
-      [CHANNELS.tour.releaseApprovalHelp, token],
       [CHANNELS.tour.markSeen, { scenarioId: "terminal-tab-v1" }],
       [CHANNELS.tour.setGuideHidden, { hidden: true }],
       [CHANNELS.tour.completeMilestone, { milestoneId: "first-tool-tab" }],
       [CHANNELS.tour.setTipsEnabled, { enabled: false }],
-      [CHANNELS.tour.claimAutoTip, { scenarioId: "browser-tab-v1" }],
+      [CHANNELS.tour.claimAutoTip, { scenarioId: "approval-card-v1" }],
       [CHANNELS.tour.ackShown, { token: "example-token" }],
       [CHANNELS.tour.release, { token: "example-token" }],
     ]);

@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 
 
 
-import { ipcMain, type IpcMainInvokeEvent, type WebContents, type WebFrameMain } from "electron";
+import { ipcMain, type IpcMainInvokeEvent, type WebContents } from "electron";
 import { UNAUTHORIZED_FRAME, admitHostRendererSender, auditUnauthorized } from "../gated.js";
 import { validateAppWindowMainFrameSender } from "../app-window-sender.js";
 import { CHANNELS } from "../../contract/app-contract.js";
@@ -16,9 +16,6 @@ import {
   type AutoTipClaimResult,
   type AutoTipReleaseResult,
   type AutomaticScenarioId,
-  type ApprovalHelpAckResult,
-  type ApprovalHelpClaimResult,
-  type ApprovalHelpReleaseResult,
   type OnboardingDecision,
   type TourScenarioId,
   type TourStartResult,
@@ -34,9 +31,6 @@ import { createLogger } from "../../lib/logger.js";
 import { hasPriorUsage } from "../../main/onboarding-prior-usage.js";
 import {
   readTourState,
-  ackApprovalHelp,
-  claimApprovalHelp,
-  releaseApprovalHelp,
   markScenarioComplete,
   markScenarioSeen,
   completeGuideMilestone,
@@ -72,7 +66,6 @@ const PROPOSAL_KEY_PATTERN = /^[a-zA-Z0-9._-]+:[a-zA-Z0-9._-]+$/;
 const PROPOSAL_KEY_MAX_LENGTH = 200;
 
 const LOCALE_TAG_MAX_LENGTH = 35;
-const APPROVAL_HELP_TOKEN_PATTERN = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 
 function readLocale(value: unknown): string {
   return typeof value === "string" && value.length > 0 && value.length <= LOCALE_TAG_MAX_LENGTH
@@ -274,43 +267,6 @@ export function registerTourHandlers(deps: IpcDeps): void {
       }
     },
   );
-
-  const handleApprovalHelp = <T extends ApprovalHelpClaimResult | ApprovalHelpAckResult | ApprovalHelpReleaseResult>(
-    channel: typeof CHANNELS.tour.claimApprovalHelp | typeof CHANNELS.tour.ackApprovalHelp | typeof CHANNELS.tour.releaseApprovalHelp,
-    handle: (token: string, owner: WebFrameMain, event: IpcMainInvokeEvent) => Promise<T>,
-  ): void => {
-    ipcMain.handle(channel, async (e, ...args: unknown[]): Promise<T | { ok: false; error: string; message: string }> => {
-      if (!admitTourSender(e, channel) || !e.senderFrame) {
-        return { ok: false, error: UNAUTHORIZED_FRAME.error, message: "sender frame is not authorized" };
-      }
-      const owner = e.senderFrame;
-      const [token] = args;
-      if (args.length !== 1 || typeof token !== "string" || token.length !== 36 || !APPROVAL_HELP_TOKEN_PATTERN.test(token)) {
-        return { ok: false, error: "invalid-token", message: "Invalid approval help token" };
-      }
-      try {
-        return await handle(token, owner, e);
-      } catch {
-        log.warn("Unable to update approval help state");
-        return { ok: false, error: "write-failed", message: "Unable to update approval help state" };
-      }
-    });
-  };
-
-  handleApprovalHelp<ApprovalHelpClaimResult>(CHANNELS.tour.claimApprovalHelp, async (token, owner, event) => ({
-    ok: true,
-    ...await claimApprovalHelp({
-      token, owner,
-      isCurrent: () => validateAppWindowMainFrameSender(event, deps),
-    }, readLegacyCompletion),
-  }));
-  handleApprovalHelp<ApprovalHelpAckResult>(CHANNELS.tour.ackApprovalHelp, async (token, owner) => ({
-    ok: true, ...await ackApprovalHelp(token, owner, readLegacyCompletion),
-  }));
-  handleApprovalHelp<ApprovalHelpReleaseResult>(CHANNELS.tour.releaseApprovalHelp, async (token, owner) => {
-    await releaseApprovalHelp(token, owner);
-    return { ok: true };
-  });
 
   const handleMutation = <T>(
     channel: (typeof CHANNELS.tour)[keyof typeof CHANNELS.tour],

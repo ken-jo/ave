@@ -184,14 +184,6 @@ export const MOCK_DEFAULT_SETTINGS = {
   webView: DEFAULT_SETTINGS.webView,
 };
 
-function inactiveApprovalHelp(readState: () => TourState) {
-  return {
-    claimApprovalHelp: vi.fn(async () => ({ ok: true, claimed: false, state: readState() })),
-    ackApprovalHelp: vi.fn(async () => ({ ok: true, acknowledged: false, state: readState() })),
-    releaseApprovalHelp: vi.fn(async () => ({ ok: true })),
-  };
-}
-
 type ReleaseSeenListener = (id: ReleaseScenarioId) => void;
 const releaseSeenListeners = new WeakMap<object, Set<ReleaseSeenListener>>();
 
@@ -220,7 +212,6 @@ function storedTour(store: { state: TourState; firstRun?: boolean }, startHandle
     return { welcomeOutcome, returning: welcomeOutcome !== null, autoWelcome: false, releaseProposals: welcomeOutcome !== null };
   };
   return {
-    ...inactiveApprovalHelp(() => store.state),
     getState: vi.fn(async () => ({ ok: true, state: store.state, decision: decisionOf(store.state) })),
     markSeen: vi.fn(async (id: keyof TourState["scenarios"]) => {
       const saved = await write(scenario(id, { seenAt: now() }))();
@@ -625,7 +616,6 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
       uninstall: vi.fn(async () => ({ ok: true })),
     } as unknown as Mock,
     tour: overrides.tourStore ? storedTour(overrides.tourStore, tourStartHandlers) : {
-      ...inactiveApprovalHelp(() => DEFAULT_TOUR_STATE),
       getState: vi.fn(async () => ({
         ok: true,
         state: DEFAULT_TOUR_STATE,

@@ -10,17 +10,20 @@ import { join } from "node:path";
 import { PermissionManager } from "../../../../permissions/permission-manager.js";
 import { enforceMutatingEffects, runWithEffectGateContext } from "../../../../permissions/effect-enforcement.js";
 import { HOST_PROVENANCE } from "../../../../permissions/decision-provenance.js";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useRef } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { ToolApprovalContent } from "../ToolApprovalContent.js";
 import { selectDecision } from "./support/decision-bar.js";
-import { ApprovalHelpContext, type ApprovalHelpGuide } from "../../onboarding/approval-help-context.js";
+import { ApprovalHelpContext } from "../../onboarding/approval-help-context.js";
+import type { AutoTipControls } from "../../onboarding/auto-tip.js";
+import { useOnboardingBlocker } from "../../../../components/ui/modal-presence.js";
 import type { ApprovalRequest } from "../../types.js";
 import type { ShellRuleApproval } from "../../../../shared/permissions-events.js";
 import { TEST_IDS } from "../../../../shared/test-ids.js";
 import { t } from "../../../../i18n/runtime.js";
 import { en } from "../../../../i18n/messages/en.js";
-import { ApprovalGate, approvalReasonFields } from "../../../../permissions/approval-gate.js";
+import { ApprovalGate, approvalReasonFields, bindDestinationRuleAskDisplay } from "../../../../permissions/approval-gate.js";
 import { bindPendingAnswerRequest, openPendingAnswerCard } from "../../../../permissions/pending-answer-policy.js";
 import { decidePermission, SANDBOX_UNAVAILABLE_REASON, type PermissionFloorCode } from "../../../../permissions/decision-pipeline.js";
 import { makeMockWebContents, sentApprovalCards } from "../../../../__tests__/test-helpers.js";
@@ -70,11 +73,17 @@ function folderRequest(): ApprovalRequest {
 
 type Decide = Parameters<typeof ToolApprovalContent>[0]["onDecide"];
 
-function renderCard(request: ApprovalRequest, props: { guide?: ApprovalHelpGuide; firstHelpEligible?: boolean; interactionLocked?: boolean } = {}) {
+function CardWithBlocker({ enabled, ...props }: Parameters<typeof ToolApprovalContent>[0] & { enabled?: boolean }) {
+  const owner = useRef(Symbol());
+  useOnboardingBlocker(enabled === true, "decision", undefined, owner.current);
+  return <ToolApprovalContent {...props} helpBlockerOwner={enabled ? owner.current : undefined} />;
+}
+
+function renderCard(request: ApprovalRequest, props: { guide?: AutoTipControls; firstHelpEligible?: boolean; interactionLocked?: boolean } = {}) {
   const onDecide = vi.fn<Decide>();
   const card = (
-    <ToolApprovalContent conversationLabel="conversation" open request={request} onDecide={onDecide}
-      {...(props.firstHelpEligible === undefined ? {} : { firstHelpEligible: props.firstHelpEligible })}
+    <CardWithBlocker conversationLabel="conversation" open request={request} onDecide={onDecide}
+      {...(props.firstHelpEligible === undefined ? {} : { enabled: props.firstHelpEligible })}
       {...(props.interactionLocked === undefined ? {} : { interactionLocked: props.interactionLocked })} />
   );
   const view = render(props.guide ? <ApprovalHelpContext.Provider value={props.guide}>{card}</ApprovalHelpContext.Provider> : card);
@@ -86,12 +95,40 @@ const openHelp = () => fireEvent.click(helpToggle());
 const helpScopes = () => screen.queryAllByTestId("approval-help-scope").map((item) => item.getAttribute("data-choice"));
 const scopeText = (choice: string) => screen.getAllByTestId("approval-help-scope").find((item) => item.getAttribute("data-choice") === choice)?.textContent ?? "";
 
+beforeEach(() => { vi.spyOn(document, "hasFocus").mockReturnValue(true); });
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe("ToolApprovalContent approval help", () => {
+  it.each([true, false])("words a once-only destination ask only with the host binding (%s)", async (bound) => {
+    const wc = makeMockWebContents();
+    const gate = new ApprovalGate(wc as never);
+    const request = {
+      id: "destination", category: "tool", toolName: "browser_navigate", toolCategory: "network", source: "builtin",
+      args: { url: "https://example.com" }, reason: "Review access", reasonCode: "destination-rule-ask", createdAt: 1,
+      forceExplicit: true, durableApprovalRecordAllowed: false, allowedChoices: ["allow-once", "deny-once"],
+    } satisfies Parameters<ApprovalGate["requestAndWait"]>[0];
+    if (bound) bindDestinationRuleAskDisplay(request, gate);
+    const pending = gate.requestAndWait(request);
+    try {
+      const card = sentApprovalCards<ApprovalRequest>(wc).at(-1);
+      expect(card?.reasonCode).toBe(bound ? "destination-rule-ask" : undefined);
+      expect(card?.explicitAskRule).toBeUndefined();
+      expect(card?.allowedChoices).toEqual(["allow-once", "deny-once"]);
+      if (!card) throw new Error("Expected destination approval card");
+      renderCard(card);
+      openHelp();
+      expect(screen.getByTestId(bound ? "approval-help-ask-rule" : "approval-help-why")).toBeInTheDocument();
+      expect(screen.getByTestId("approval-help-no-memory")).toBeInTheDocument();
+    } finally {
+      gate.disposeAll();
+      await pending;
+    }
+  });
+
   it("is on every card, collapsed until asked, and explains the request, allow once and deny", () => {
     renderCard(exactRequest());
     expect(helpToggle()).toHaveAttribute("aria-expanded", "false");
@@ -532,40 +569,40 @@ describe("ToolApprovalContent approval help", () => {
     const outside = document.createElement("button");
     document.body.append(outside);
     outside.focus();
-    const claim = vi.fn(async (_token: string) => true);
-    renderCard(exactRequest(), { guide: { claim, ack: async () => {}, release: async () => {} }, firstHelpEligible: true });
-    expect(claim).toHaveBeenCalledWith(expect.any(String));
+    const claim = vi.fn(async () => ({ token: "help-token" }));
+    renderCard(exactRequest(), { guide: { claim, ackShown: () => {}, release: () => {}, revision: 0 }, firstHelpEligible: true });
+    expect(claim).toHaveBeenCalledWith("approval-card-v1");
     await waitFor(() => expect(helpToggle()).toHaveAttribute("aria-expanded", "true"));
     expect(document.activeElement).toBe(outside);
     outside.remove();
   });
 
   it("stays closed, and claims nothing, on a card that is not eligible, locked, or whose claim is refused", () => {
-    const claim = vi.fn(async (_token: string) => true);
-    const { unmount } = renderCard(exactRequest(), { guide: { claim, ack: async () => {}, release: async () => {} } });
+    const claim = vi.fn(async () => ({ token: "help-token" }));
+    const { unmount } = renderCard(exactRequest(), { guide: { claim, ackShown: () => {}, release: () => {}, revision: 0 } });
     expect(helpToggle()).toHaveAttribute("aria-expanded", "false");
     unmount();
-    const locked = renderCard(exactRequest(), { guide: { claim, ack: async () => {}, release: async () => {} }, firstHelpEligible: true, interactionLocked: true });
+    const locked = renderCard(exactRequest(), { guide: { claim, ackShown: () => {}, release: () => {}, revision: 0 }, firstHelpEligible: true, interactionLocked: true });
     expect(helpToggle()).toHaveAttribute("aria-expanded", "false");
     locked.unmount();
     expect(claim).not.toHaveBeenCalled();
-    renderCard(exactRequest(), { guide: { claim: async () => false, ack: async () => {}, release: async () => {} }, firstHelpEligible: true });
+    renderCard(exactRequest(), { guide: { claim: async () => "budget-reserved", ackShown: () => {}, release: () => {}, revision: 0 }, firstHelpEligible: true });
     expect(helpToggle()).toHaveAttribute("aria-expanded", "false");
   });
 
   it("stays closed once the person closes the help it opened, even when the guide state changes", async () => {
     const request = exactRequest();
     const onDecide = vi.fn();
-    const card = (guide: ApprovalHelpGuide) => (
+    const card = (guide: AutoTipControls) => (
       <ApprovalHelpContext.Provider value={guide}>
-        <ToolApprovalContent conversationLabel="conversation" open request={request} onDecide={onDecide} firstHelpEligible />
+        <CardWithBlocker conversationLabel="conversation" open request={request} onDecide={onDecide} enabled />
       </ApprovalHelpContext.Provider>
     );
-    const { rerender } = render(card({ claim: async () => true, ack: async () => {}, release: async () => {} }));
+    const { rerender } = render(card({ claim: async () => ({ token: "help-token" }), ackShown: () => {}, release: () => {}, revision: 0 }));
     await waitFor(() => expect(helpToggle()).toHaveAttribute("aria-expanded", "true"));
     openHelp();
     expect(helpToggle()).toHaveAttribute("aria-expanded", "false");
-    rerender(card({ claim: async () => true, ack: async () => {}, release: async () => {} }));
+    rerender(card({ claim: async () => ({ token: "help-token" }), ackShown: () => {}, release: () => {}, revision: 0 }));
     expect(helpToggle()).toHaveAttribute("aria-expanded", "false");
   });
 });

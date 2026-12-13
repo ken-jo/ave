@@ -1,5 +1,5 @@
 import { chatSurface } from "../chat-surface.js";
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { canonicalStringify } from "../../../../shared/canonical-json.js";
 import { useTranslation } from "../../../../i18n/react.js";
 import type { ApprovalDecisionExtras } from "../../hooks/use-approval.js";
@@ -360,7 +360,8 @@ export function ApprovalDock({
   const { layout, stackedRef } = useDockLayout(rootRef, requestId !== null);
   const { clearance, insets: laneInsets, laneRoom, covered } = layout;
   // A dock overlapping this one owns a decision in the same scope. Pane and panel visibility govern registration.
-  useOnboardingBlocker(visible && request !== null);
+  const blockerOwner = useMemo(() => Symbol(requestId ?? undefined), [requestId]);
+  useOnboardingBlocker(visible && request !== null, "decision", undefined, blockerOwner);
   const stacked = clearance !== null;
   // The scope outlives the section: once the queue empties the section is gone, and the focus handoff
   // below still has to find this surface's question card. Captured at commit while the section is mounted.
@@ -607,7 +608,7 @@ export function ApprovalDock({
         proposedChoice={proposedChoice}
         interactionLocked={interactionLocked}
         reviewerSuggestion={reviewerSuggestion}
-        firstHelpEligible={visible && !covered}
+        helpBlockerOwner={visible && !covered ? blockerOwner : undefined}
       />
 
       <ApprovalRequestStatus queue={queue} />
@@ -649,7 +650,9 @@ export function ApprovalLaneCard({
   const titleId = useId();
   const request = queue[0];
   const approvalKeyboard = useApprovalKeyboard(request?.id ?? null);
-  useOnboardingBlocker(visible && request !== undefined);
+  const requestId = request?.id;
+  const blockerOwner = useMemo(() => Symbol(requestId), [requestId]);
+  useOnboardingBlocker(visible && request !== undefined, "decision", undefined, blockerOwner);
   if (!request) return null;
   const title = approvalAction(request, t).title;
   const remaining = Math.max(0, queue.length - 1);
@@ -698,7 +701,7 @@ export function ApprovalLaneCard({
         proposedChoice={proposedChoice}
         interactionLocked={interactionLocked}
         reviewerSuggestion={reviewerSuggestion}
-        firstHelpEligible={visible}
+        helpBlockerOwner={visible ? blockerOwner : undefined}
       />
     </section>
   );
