@@ -97,6 +97,7 @@ export function isDisposableSubstrateCapability(
 // Active capability cache. Set by setActiveSandboxCapability when the OS sandbox path is initialized at boot. Defaults to `undefined` (the SOT then reports `kind: "none"`).
 let _activeCapability: SandboxCapability | undefined;
 let _sandboxGeneration = 0;
+let windowsConfinementIntentEpoch = 0;
 let _shellSandboxRequestedAtBoot = false;
 let _pluginWorkerConfinementRequestedAtBoot = false;
 let _pluginWorkerConfinementForcedAtBoot = false;
@@ -190,7 +191,10 @@ export function setActiveSandboxCapability(cap: SandboxCapability): void {
 // Publish the boot-time SHELL sandbox intent (`features.osToolSandbox` / `AVE_SANDBOX_ENABLED=1`). This is deliberately independent from the live active capability: requested-on-but-degraded and explicit-off both have kind="none", yet the host-shell plan must distinguish them without re-reading mutable renderer settings. It is also what scopes the published sandbox capability to shells: with it off, the sandbox runtime may still be active for plugin workers, and detectShellSandboxCapability reports `none`. @internal — only the boot-time sandbox init path and tests should call this.
 export function setShellSandboxRequestedAtBoot(requested: boolean): void {
   const changed = _shellSandboxRequestedAtBoot !== requested;
-  if (changed) _sandboxGeneration += 1;
+  if (changed) {
+    _sandboxGeneration += 1;
+    windowsConfinementIntentEpoch += 1;
+  }
   _shellSandboxRequestedAtBoot = requested;
   if (changed) notifySandboxStatusChanged();
 }
@@ -200,10 +204,18 @@ export function isShellSandboxRequestedAtBoot(): boolean {
   return _shellSandboxRequestedAtBoot;
 }
 
+/** A request can withdraw and restore a route without replacing its boot record. */
+export function getWindowsConfinementIntentEpoch(): number {
+  return windowsConfinementIntentEpoch;
+}
+
 // Publish the boot-time PLUGIN-WORKER confinement intent (`features.pluginWorkerConfinement` / `AVE_PLUGIN_WORKER_CONFINEMENT=1`). Sealed once per process like the shell intent, so a worker spawn never re-reads the mutable setting; `assertExtensionStartAllowed` in os-sandbox.ts reads it. @internal — only the boot-time sandbox init path and tests should call this.
 export function setPluginWorkerConfinementRequestedAtBoot(requested: boolean, forced = false): void {
   const changed = _pluginWorkerConfinementRequestedAtBoot !== requested;
-  if (changed) _sandboxGeneration += 1;
+  if (changed) {
+    _sandboxGeneration += 1;
+    windowsConfinementIntentEpoch += 1;
+  }
   _pluginWorkerConfinementRequestedAtBoot = requested;
   _pluginWorkerConfinementForcedAtBoot = forced;
   if (changed) notifySandboxStatusChanged();
@@ -580,7 +592,10 @@ export function __resetWindowsSandboxSubstrateForTest(): void {
 
 // @internal — test teardown only.
 export function __resetSandboxRequestedAtBootForTest(): void {
-  if (_shellSandboxRequestedAtBoot || _pluginWorkerConfinementRequestedAtBoot) _sandboxGeneration += 1;
+  if (_shellSandboxRequestedAtBoot || _pluginWorkerConfinementRequestedAtBoot) {
+    _sandboxGeneration += 1;
+    windowsConfinementIntentEpoch += 1;
+  }
   _shellSandboxRequestedAtBoot = false;
   _pluginWorkerConfinementRequestedAtBoot = false;
   _pluginWorkerConfinementForcedAtBoot = false;

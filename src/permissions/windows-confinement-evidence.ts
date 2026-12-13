@@ -2,7 +2,7 @@ import { windowsExtensionPlan, type SandboxWindowsSubstrateInfo } from "../share
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { getWindowsConfinementRoute } from "./os-sandbox.js";
 import { detectHostMxcPrerequisites, getHostWxcExecIdentity, isSharedMxcStartLoss, probeHostMxcPowerShellStart, resolveHostWxcExecPath, type WindowsPlatformIncompatibilityCode } from "./mxc-windows.js";
-import { detectMxcShellCapability, getExtensionBackendPlan, getWindowsSandboxSubstrate, suspendWindowsHolderAdmission, withdrawWindowsContainerRoutes } from "./sandbox-capability.js";
+import { detectMxcShellCapability, getExtensionBackendPlan, getWindowsConfinementIntentEpoch, getWindowsSandboxSubstrate, suspendWindowsHolderAdmission, withdrawWindowsContainerRoutes } from "./sandbox-capability.js";
 
 export type WindowsBackendState = "operational" | "absent" | "unavailable";
 
@@ -177,7 +177,7 @@ const containerBackend = new WindowsBackendEvidenceOwner({
     const capability = detectMxcShellCapability();
     const plan = windowsExtensionPlan(getExtensionBackendPlan());
     const substrate = getWindowsSandboxSubstrate();
-    return [...getWindowsConfinementRoute(), substrate, capability, plan,
+    return [getWindowsConfinementIntentEpoch(), ...getWindowsConfinementRoute(), substrate, capability, plan,
       capability?.confidence === "verified" || plan?.selectedBackend === "mxc"
         ? getHostWxcExecIdentity() : undefined];
   },
@@ -226,7 +226,7 @@ interface ObservedWindowsBackend {
 
 const observations = new WeakMap<WindowsBackendObservation, ObservedWindowsBackend>();
 const extensionRoute = () => [
-  ...getWindowsConfinementRoute(), getWindowsSandboxSubstrate(),
+  getWindowsConfinementIntentEpoch(), ...getWindowsConfinementRoute(), getWindowsSandboxSubstrate(),
   windowsExtensionPlan(getExtensionBackendPlan()),
 ];
 
