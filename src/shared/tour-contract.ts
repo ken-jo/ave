@@ -20,7 +20,7 @@ const TOUR_SCENARIO_IDS = [
   "release-0.16.0",
 ] as const;
 export type TourScenarioId = (typeof TOUR_SCENARIO_IDS)[number];
-export type AutomaticScenarioId = Exclude<TourScenarioId, typeof FIRST_BOOT_SCENARIO_ID | ReleaseScenarioId>;
+export type AutomaticScenarioId = Exclude<TourScenarioId, ReleaseScenarioId>;
 
 /** A release's seen-history scenario: `release-<app version>`. */
 export type ReleaseScenarioId = Extract<TourScenarioId, `release-${string}`>;
@@ -35,12 +35,9 @@ export function releaseScenarioId(version: string): ReleaseScenarioId | null {
   return isReleaseScenarioId(id) ? id : null;
 }
 
-/**
- * Scenarios that may open on their own: surface lessons and approval help. Welcome is decided by the host at boot
- * and never spends the per-launch budget.
- */
+/** Welcome, surface lessons and approval help share the automatic slot for each launch. */
 export function isAutomaticScenarioId(value: unknown): value is AutomaticScenarioId {
-  return isTourScenarioId(value) && value !== FIRST_BOOT_SCENARIO_ID && !isReleaseScenarioId(value);
+  return isTourScenarioId(value) && !isReleaseScenarioId(value);
 }
 
 const GUIDE_MILESTONE_IDS = [

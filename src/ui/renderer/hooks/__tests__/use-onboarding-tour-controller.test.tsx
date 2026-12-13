@@ -120,6 +120,34 @@ describe("useOnboardingTourController", () => {
     expect(listPending).not.toHaveBeenCalled();
   });
 
+  it("starts Welcome only in the window that reserved it and acknowledges when shown", async () => {
+    const winner = createApi();
+    const other = createApi();
+    other.claimAutoTip.mockResolvedValueOnce({ ok: true, granted: false, reason: "budget-reserved" });
+    const first = renderHook(() => useOnboardingTourController(winner.api));
+    const second = renderHook(() => useOnboardingTourController(other.api));
+    await waitFor(() => expect(second.result.current.welcomeStartupSettled).toBe(true));
+    await waitFor(() => expect(winner.start).toHaveBeenCalledOnce());
+    expect(other.start).not.toHaveBeenCalled();
+    act(() => winner.emitStart(FIRST_BOOT_SCENARIO_ID));
+    expect(first.result.current.welcomeRequest?.kind).toBe("automatic");
+    expect(second.result.current.welcomeRequest).toBeNull();
+    expect(winner.ackShown).not.toHaveBeenCalled();
+    act(() => first.result.current.markWelcomeSeen());
+    expect(winner.ackShown).toHaveBeenCalledExactlyOnceWith("test-token");
+    expect(other.ackShown).not.toHaveBeenCalled();
+  });
+
+  it("returns an unseen Welcome reservation when its window unmounts", async () => {
+    const fresh = createApi();
+    const { unmount } = renderHook(() => useOnboardingTourController(fresh.api));
+    await waitFor(() => expect(fresh.start).toHaveBeenCalledOnce());
+    act(() => fresh.emitStart(FIRST_BOOT_SCENARIO_ID));
+    unmount();
+    expect(fresh.release).toHaveBeenCalledExactlyOnceWith("test-token");
+    expect(fresh.ackShown).not.toHaveBeenCalled();
+  });
+
   it("settles Welcome startup after the automatic start finishes or the host declines to start", async () => {
     const fresh = createApi();
     const startResult = deferred<{ ok: boolean; scenarioId: string }>();

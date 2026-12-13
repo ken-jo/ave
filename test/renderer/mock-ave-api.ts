@@ -203,12 +203,13 @@ function storedTour(store: { state: TourState; firstRun?: boolean }, startHandle
   const scenario = (id: keyof TourState["scenarios"], patch: Record<string, string>) => (state: TourState): TourState => ({
     ...state, scenarios: { ...state.scenarios, [id]: { ...state.scenarios[id], ...patch } },
   });
-  // The host's decision as the store implies it. A stored outcome makes the profile returning; the suites that use a store
-  // start Welcome themselves, so the store never asks for an automatic one.
+  // A first-run fixture requests Welcome until the first recorded presentation or outcome.
   const decisionOf = (state: TourState) => {
-    if (store.firstRun) return { welcomeOutcome: null, returning: false, autoWelcome: true, releaseProposals: false };
     const welcome = state.scenarios["welcome-v1"];
     const welcomeOutcome = welcome?.completedAt ? "completed" : welcome?.dismissedAt ? "dismissed" : null;
+    if (store.firstRun && !welcome?.seenAt && welcomeOutcome === null) {
+      return { welcomeOutcome, returning: false, autoWelcome: true, releaseProposals: false };
+    }
     return { welcomeOutcome, returning: welcomeOutcome !== null, autoWelcome: false, releaseProposals: welcomeOutcome !== null };
   };
   return {
@@ -228,7 +229,7 @@ function storedTour(store: { state: TourState; firstRun?: boolean }, startHandle
     }),
     claimAutoTip: vi.fn(async (id: keyof TourState["scenarios"]) => {
       const scenario = store.state.scenarios[id];
-      if (!store.state.tipsEnabled) return { ok: true, granted: false, reason: "tips-disabled" };
+      if (id !== "welcome-v1" && !store.state.tipsEnabled) return { ok: true, granted: false, reason: "tips-disabled" };
       if (scenario?.seenAt || scenario?.completedAt || scenario?.dismissedAt) return { ok: true, granted: false, reason: "already-seen" };
       if (autoTipSpent) return { ok: true, granted: false, reason: "budget-spent" };
       if (reservation) return { ok: true, granted: false, reason: "budget-reserved" };

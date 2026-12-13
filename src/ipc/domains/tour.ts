@@ -245,16 +245,21 @@ export function registerTourHandlers(deps: IpcDeps): void {
         };
       }
       try {
-        const { state, canonicalReadable, legacyCompleted } = await readTourState(readLegacyCompletion);
-        const welcome = state.scenarios[FIRST_BOOT_SCENARIO_ID];
-        const welcomeOutcome = welcome?.completedAt ? "completed" : welcome?.dismissedAt ? "dismissed" : null;
-        const priorUsage = legacyCompleted || await readPriorUsage();
+        const initial = await readTourState(readLegacyCompletion);
+        const priorUsage = initial.legacyCompleted || await readPriorUsage();
         const provider = priorUsage === true ? false : await hasConfiguredProvider().catch(() => undefined);
         if (provider === undefined) {
           log.warn("Unable to check provider setup; automatic Welcome skipped");
         }
-        const returning = priorUsage === true || provider === true;
-        const autoWelcome = !welcomeOutcome && canonicalReadable && priorUsage === false && provider === false;
+        const freshProfile = priorUsage === false && provider === false;
+        // A window can acknowledge Welcome while the provider probe is in flight.
+        const { state, canonicalReadable, legacyCompleted } = freshProfile && initial.canonicalReadable
+          ? await readTourState(readLegacyCompletion)
+          : initial;
+        const welcome = state.scenarios[FIRST_BOOT_SCENARIO_ID];
+        const welcomeOutcome = welcome?.completedAt ? "completed" : welcome?.dismissedAt ? "dismissed" : null;
+        const returning = priorUsage === true || provider === true || legacyCompleted;
+        const autoWelcome = freshProfile && !returning && canonicalReadable && !welcome?.seenAt && !welcomeOutcome;
         const decision: OnboardingDecision = { welcomeOutcome, returning, autoWelcome, releaseProposals: !autoWelcome };
         return { ok: true, state, decision };
       } catch {
@@ -403,7 +408,9 @@ export function registerTourHandlers(deps: IpcDeps): void {
           return { ok: false, error: "read-failed", message: "Unable to read tour state" };
         }
         const state = snapshot.state;
-        if (!state.tipsEnabled) return { ok: true, granted: false, reason: "tips-disabled" };
+        if (scenarioId !== FIRST_BOOT_SCENARIO_ID && !state.tipsEnabled) {
+          return { ok: true, granted: false, reason: "tips-disabled" };
+        }
         const scenario = state.scenarios[scenarioId];
         if (explicitlySeen.has(scenarioId) || scenario?.seenAt || scenario?.completedAt || scenario?.dismissedAt) {
           return { ok: true, granted: false, reason: "already-seen" };

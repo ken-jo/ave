@@ -8,6 +8,7 @@ import { CHANNELS } from "../../../contract/app-contract.js";
 import { DEFAULT_TOUR_STATE, type TourStateResult } from "../../../shared/tour-contract.js";
 import { llmVendorSecretKey } from "../../../shared/llm-vendor-defaults.js";
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
+import { deferred } from "../../../__tests__/support/deferred.js";
 import { AVE_HOME_INPUT_MAX_BYTES } from "../../../shared/ave-home-trust.js";
 
 const channels = CHANNELS.tour;
@@ -131,13 +132,32 @@ function legacyReaderHasSeenWelcome(): boolean {
 
 describe("tour IPC handlers", () => {
   it.each([channels.markSeen, channels.completeMilestone])(
-    "offers Welcome after a partial write via %s", async (channel) => {
-      expect(await invoke(channel, { scenarioId: "welcome-v1", milestoneId: "first-tool-tab" })).toMatchObject({ ok: true });
+    "offers Welcome after an unrelated write via %s", async (channel) => {
+      expect(await invoke(channel, { scenarioId: "terminal-tab-v1", milestoneId: "first-tool-tab" })).toMatchObject({ ok: true });
       expect(await invoke(channels.getState)).toMatchObject({
         ok: true, decision: { welcomeOutcome: null, returning: false, autoWelcome: true, releaseProposals: false },
       });
     },
   );
+
+  it("rechecks Welcome in the tour queue if another window records seen during the boot probe", async () => {
+    const providerProbe = deferred<boolean>();
+    hasStoredSecret.mockReturnValueOnce(providerProbe.promise);
+    const boot = invokeFrom(secondWin, channels.getState);
+    await vi.waitFor(() => expect(hasStoredSecret).toHaveBeenCalled());
+    expect(await invoke(channels.markSeen, { scenarioId: "welcome-v1" })).toMatchObject({ ok: true });
+    providerProbe.resolve(false);
+    const expected = { ok: true, decision: { ...freshDecision, autoWelcome: false, releaseProposals: true },
+      state: { scenarios: { "welcome-v1": { seenAt: expect.any(String) } } } };
+    expect(await boot).toMatchObject(expected);
+  });
+
+  it("does not start Welcome in a new window after it was seen without an outcome", async () => {
+    expect(await invoke(channels.markSeen, { scenarioId: "welcome-v1" })).toMatchObject({ ok: true });
+    expect(await invokeFrom(secondWin, channels.getState)).toMatchObject({
+      ok: true, decision: { ...freshDecision, autoWelcome: false, releaseProposals: true },
+    });
+  });
 
   it("saves a v2 outcome and rebuilds a damaged mirror with one byte-exact backup", async () => {
     mkdirSync(dirname(v2Path), { recursive: true });
@@ -580,8 +600,27 @@ describe("tour IPC handlers", () => {
     expect(secondWin.webContents.send).not.toHaveBeenCalled();
   });
 
-  it("never lets Welcome or a plugin proposal key spend the automatic budget", async () => {
-    for (const scenarioId of ["welcome-v1", "proposal:acme.plugin:setup", "acme.plugin:setup"]) {
+  it("allows only one window to reserve Welcome and spends the launch slot on its first visible frame", async () => {
+    const windows = [win, secondWin];
+    const results = await Promise.all(windows.map((window) =>
+      invokeFrom(window, channels.claimAutoTip, { scenarioId: "welcome-v1" })));
+    expect(results).toEqual(expect.arrayContaining([
+      { ok: true, granted: true, token: expect.any(String) },
+      { ok: true, granted: false, reason: "budget-reserved" },
+    ]));
+    const winner = results.findIndex((result) => (result as { granted?: boolean }).granted === true);
+    const owner = windows[winner];
+    if (!owner) throw new Error("No window reserved Welcome");
+    const { token } = results[winner] as { token: string };
+    expect(await invokeFrom(owner, channels.ackShown, { token })).toMatchObject({
+      ok: true, state: { scenarios: { "welcome-v1": { seenAt: expect.any(String) } } },
+    });
+    expect(await invoke(channels.claimAutoTip, { scenarioId: "terminal-tab-v1" }))
+      .toMatchObject({ ok: true, granted: false, reason: "budget-spent" });
+  });
+
+  it("never lets a plugin proposal key spend the automatic budget", async () => {
+    for (const scenarioId of ["proposal:acme.plugin:setup", "acme.plugin:setup"]) {
       expect(await invoke(channels.claimAutoTip, { scenarioId })).toMatchObject({ ok: false, error: "invalid-scenario-id" });
     }
     expect(await invoke(channels.claimAutoTip, { scenarioId: "work-board-v1" })).toMatchObject({ ok: true, granted: true, token: expect.any(String) });

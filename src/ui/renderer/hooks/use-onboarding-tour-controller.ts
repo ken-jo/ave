@@ -107,8 +107,10 @@ export function useOnboardingTourController(
   const [appVersion, setAppVersion] = useState<string | null>(null);
   // The control that asked for the guide now on its way to the host.
   const pendingGuideInvokerRef = useRef<HTMLElement | null>(null);
-  // Set while this window's own replay is on its way to the host; undefined means the next start is the automatic one.
+  // Set while this window's own replay is on its way to the host.
   const pendingReplayRef = useRef<HTMLElement | null | undefined>(undefined);
+  const pendingWelcomeClaimRef = useRef<string | null>(null);
+  const presentingWelcomeClaimRef = useRef<string | null>(null);
   const proposalsRequestedRef = useRef(false);
   // A mutation answers with the newest state; a boot read that lands after it must not roll it back.
   const mutatedRef = useRef(false);
@@ -167,8 +169,21 @@ export function useOnboardingTourController(
     return api.tour.start(FIRST_BOOT_SCENARIO_ID);
   }, [api]);
 
+  const release = useCallback((token: string) => {
+    void api.tour.release(token).catch(() => undefined);
+  }, [api]);
+
+  const ackShown = useCallback((token: string) => {
+    void api.tour.ackShown(token).then(applyResult, () => false).then((saved) => {
+      if (!saved) console.warn("[ave] could not record the automatic tip as seen");
+    });
+  }, [api, applyResult]);
+
+  const latestRequestRef = useRef<WelcomeRequest | null>(null);
   useEffect(() => {
     let cancelled = false;
+    let autoWelcome = false;
+    let openedWelcome = false;
     void (async () => {
       try {
         const result = await api.tour.getState();
@@ -182,17 +197,36 @@ export function useOnboardingTourController(
         flushHeldMilestonesRef.current();
         setReleaseLaunch(result.decision.returning ? "returning" : result.decision.autoWelcome ? "first-run" : "other");
         if (result.decision.releaseProposals) setCanRequestProposals(true);
-        if (result.decision.autoWelcome) await startWelcome();
+        autoWelcome = result.decision.autoWelcome;
+        if (!autoWelcome) return;
+        const claim = await api.tour.claimAutoTip(FIRST_BOOT_SCENARIO_ID);
+        if (!claim.ok || !claim.granted) return;
+        if (cancelled || pendingReplayRef.current !== undefined || latestRequestRef.current) {
+          release(claim.token);
+          return;
+        }
+        pendingWelcomeClaimRef.current = claim.token;
+        try {
+          openedWelcome = (await startWelcome()).ok;
+        } finally {
+          if (!openedWelcome && pendingWelcomeClaimRef.current === claim.token) {
+            pendingWelcomeClaimRef.current = null;
+            release(claim.token);
+          }
+        }
       } catch {
         // Welcome can always be opened later from Getting Started.
       } finally {
-        if (!cancelled) setWelcomeStartupSettled(true);
+        if (!cancelled) {
+          if (autoWelcome && !openedWelcome) setCanRequestProposals(true);
+          setWelcomeStartupSettled(true);
+        }
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [api, startWelcome, withCurrentTips]);
+  }, [api, release, startWelcome, withCurrentTips]);
 
   useEffect(() => {
     let alive = true;
@@ -211,8 +245,14 @@ export function useOnboardingTourController(
   }, [api]);
 
   // The latest start, whose token is the only one that can still be outstanding: each start releases the one before it.
-  const latestRequestRef = useRef<WelcomeRequest | null>(null);
-  useEffect(() => () => latestRequestRef.current?.releaseHold(), []);
+  useEffect(() => () => {
+    latestRequestRef.current?.releaseHold();
+    for (const token of [pendingWelcomeClaimRef.current, presentingWelcomeClaimRef.current]) {
+      if (token) release(token);
+    }
+    pendingWelcomeClaimRef.current = null;
+    presentingWelcomeClaimRef.current = null;
+  }, [release]);
 
   useEffect(() => api.tour.onStart(({ scenarioId }) => {
     if (isSurfaceGuideId(scenarioId)) {
@@ -225,8 +265,12 @@ export function useOnboardingTourController(
     if (scenarioId !== FIRST_BOOT_SCENARIO_ID) return;
     // Taken in the same task the start is accepted in: a proposal check that runs before Welcome renders already sees it.
     const releaseHold = registerPendingSurface("welcome-pending");
-    const replayInvoker = pendingReplayRef.current;
-    pendingReplayRef.current = undefined;
+    const claim = pendingWelcomeClaimRef.current;
+    pendingWelcomeClaimRef.current = null;
+    const replayInvoker = claim ? undefined : pendingReplayRef.current;
+    if (!claim) pendingReplayRef.current = undefined;
+    if (presentingWelcomeClaimRef.current) release(presentingWelcomeClaimRef.current);
+    presentingWelcomeClaimRef.current = claim;
     const previous = latestRequestRef.current;
     const request: WelcomeRequest = {
       seq: (previous?.seq ?? 0) + 1,
@@ -238,13 +282,19 @@ export function useOnboardingTourController(
     // A start Welcome has not taken yet is superseded by this one, token and all.
     previous?.releaseHold();
     setWelcomeRequest(request);
-  }), [api]);
+  }), [api, release]);
 
   const markWelcomeSeen = useCallback(() => {
+    const claim = presentingWelcomeClaimRef.current;
+    if (claim) {
+      presentingWelcomeClaimRef.current = null;
+      ackShown(claim);
+      return;
+    }
     void api.tour.markSeen(FIRST_BOOT_SCENARIO_ID).then(applyResult).then((saved) => {
       if (!saved) console.warn("[ave] could not record that Welcome was shown");
     }, (error: unknown) => console.warn("[ave] could not record that Welcome was shown:", error));
-  }, [api, applyResult]);
+  }, [ackShown, api, applyResult]);
 
   const settleWelcome = useCallback(async (outcome: WelcomeOutcome) => {
     let saved = false;
@@ -322,16 +372,6 @@ export function useOnboardingTourController(
     } catch {
       return "failed";
     }
-  }, [api]);
-
-  const ackShown = useCallback((token: string) => {
-    void api.tour.ackShown(token).then(applyResult, () => false).then((saved) => {
-      if (!saved) console.warn("[ave] could not record the automatic tip as seen");
-    });
-  }, [api, applyResult]);
-
-  const release = useCallback((token: string) => {
-    void api.tour.release(token).catch(() => undefined);
   }, [api]);
 
   const recordGuide = useCallback((scenarioId: SurfaceGuideId, outcome: GuideRecord) => {

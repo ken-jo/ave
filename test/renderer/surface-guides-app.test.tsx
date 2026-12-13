@@ -5,7 +5,7 @@ import type { Mock } from "vitest";
 import { userEvent } from "@testing-library/user-event";
 import { renderApp } from "./render-app.js";
 import { makeMockAveApi, DEFAULT_APP_INFO, MOCK_DEFAULT_SETTINGS } from "./mock-ave-api.js";
-import { openSurfaceGuide, tourOf } from "./helpers.js";
+import { clickSidebarNavRow, openSurfaceGuide, tourOf } from "./helpers.js";
 import { deferred } from "../../src/__tests__/support/deferred.js";
 import { DEFAULT_TOUR_STATE, type TourState } from "../../src/shared/tour-contract.js";
 
@@ -53,6 +53,26 @@ afterEach(() => {
 });
 
 describe("surface guides in the App", () => {
+  it("spends this launch's tip on Welcome, then offers the Terminal guide next launch", async () => {
+    const store = { state: DEFAULT_TOUR_STATE, firstRun: true };
+    const first = await renderApp({ hasApiKey: false, terminal: true, tourStore: store });
+    const skip = await screen.findByTestId("welcome-dialog:skip");
+    expect.soft(tourOf(first.api).claimAutoTip).toHaveBeenCalledExactlyOnceWith("welcome-v1");
+    expect.soft(tourOf(first.api).ackShown).toHaveBeenCalledOnce();
+    fireEvent.click(skip);
+    await waitFor(() => expect(store.state.scenarios["welcome-v1"]?.dismissedAt).toBeDefined());
+    await clickSidebarNavRow("features", "sidebar-terminal");
+    await waitFor(() => expect(tourOf(first.api).claimAutoTip).toHaveBeenCalledWith("terminal-tab-v1"));
+    expect(guide()).toBeNull();
+    expect(store.state.scenarios["terminal-tab-v1"]).toBeUndefined();
+    first.unmount();
+
+    const next = await renderApp({ terminal: true, tourStore: { state: store.state } });
+    await clickSidebarNavRow("features", "sidebar-terminal");
+    await waitFor(() => expect(guide()?.getAttribute("data-guide-lesson")).toBe("terminal-tab-v1"));
+    expect(tourOf(next.api).claimAutoTip).toHaveBeenCalledExactlyOnceWith("terminal-tab-v1");
+  });
+
   it("opens the terminal guide on the focused pane's terminal header and records it seen", async () => {
     const store = returning();
     const { container, api } = await renderApp({
