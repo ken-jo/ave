@@ -5,7 +5,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdir
 import { tmpdir } from "node:os";
 import { dirname, join, win32 as winPath } from "node:path";
 import { PassThrough } from "node:stream";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { requireMxcCapability } from "../../__tests__/support/mxc-capability.js";
 import { openMxcMachineFixture } from "../../__tests__/support/mxc-machine-fixture.js";
 import { traceMxcNativeSupervisor } from "../../__tests__/support/mxc-native-supervisor-trace.js";
@@ -29,9 +29,18 @@ import { mxcSupervisorEnvironment, spawnMxcExtensionProcess, type OwnedMxcExtens
 import { mxcRequestDigest } from "../mxc-extension-protocol.js";
 import { planWindowsExtensionHolder } from "../mxc-extension-readiness.js";
 import { establishMxcRuntimeRoot } from "../mxc-runtime-root.js";
-import { rankMxcRowsBySpelling } from "../mxc-windows.js";
+import { assertHostWxcExecPin, getHostWxcExecIdentity, rankMxcRowsBySpelling } from "../mxc-windows.js";
 import { parseMxcHolderCommand } from "../mxc-holder-command.js";
 import * as sandboxCapability from "../sandbox-capability.js";
+import { publishWindowsExtensionBootLauncher } from "../windows-extension-start-integrity.js";
+
+function publishVerifiedLauncher(): void {
+  const identity = getHostWxcExecIdentity();
+  assertHostWxcExecPin(identity);
+  publishWindowsExtensionBootLauncher(identity);
+}
+
+afterEach(() => { publishWindowsExtensionBootLauncher(undefined); });
 
 vi.mock("../egress-host-listener.js", async (original) => ({
   ...await original<typeof import("../egress-host-listener.js")>(),
@@ -331,6 +340,7 @@ describe.runIf(process.platform === "win32")("native extension container filesys
       configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
       await requireMxcCapability(context.skip);
       establishMxcRuntimeRoot();
+      publishVerifiedLauncher();
       const root = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-holder-native-")));
       const cwd = join(root, "generation");
       mkdirSync(cwd);
@@ -543,6 +553,7 @@ for (const leaf of [".vscode", ".git", ".agents", ".ave", ".ave/commands", ".ave
       const command = fixture.executable;
       process.execPath = command;
       configureHostResources({ resourcePath: fixture.resources, isPackaged: true });
+      publishVerifiedLauncher();
       fixtureBootstrap.verifiedInstall = true;
       vi.stubGlobal("__AVE_WINDOWS_JOB_SHA256__", helperSha256);
       const { substrate } = planWindowsSandbox({ shellRequested: false, workerRequested: true, mxc, windowsBuild: null });
@@ -626,6 +637,7 @@ for (const leaf of [".vscode", ".git", ".agents", ".ave", ".ave/commands", ".ave
       configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
       await requireMxcCapability(context.skip);
       establishMxcRuntimeRoot();
+      publishVerifiedLauncher();
       const root = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-data-boundary-")));
       const parent = join(root, "mcp-data");
       const own = join(parent, "own");
