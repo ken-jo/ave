@@ -399,9 +399,10 @@ export async function queryLoop(
     // Activation writes, reads, and clears must use the same overridden session ID as sessionContext.
     const effectiveSessionId = bounds.sessionIdOverride ?? self.sessionId;
     let firstBrowserResultId: string | undefined;
-    const appendConversationToolResult = (message: Extract<GenericMessage, { role: "tool_result" }>) => {
-      const result = self.history.appendToolResult(message);
-      if (message.toolName && isBrowserToolName(message.toolName)) firstBrowserResultId ??= result.meta.messageId;
+    // Tool result rows stay built inside history.appendToolResult (the host-terminal chokepoint);
+    // this only records which committed row was the round's first browser result.
+    const noteFirstBrowserResult = (toolName: string | undefined, result: { meta: { messageId: string } }) => {
+      if (toolName && isBrowserToolName(toolName)) firstBrowserResultId ??= result.meta.messageId;
     };
     if ((bounds.spawnDepth ?? 0) === 0) self.deps.permissionManager?.beginPermissionTurn(effectiveSessionId);
     let activeA2ACausalContext =
@@ -1423,13 +1424,13 @@ export async function queryLoop(
         const content = t("be_conversationLoop.toolCallInvalidArguments", {
           excerpt: tc.invalidInput.raw,
         });
-        appendConversationToolResult({
+        noteFirstBrowserResult(tc.name, self.history.appendToolResult({
           role: "tool_result",
           toolUseId: tc.id,
           toolName: tc.name,
           content,
           isError: true,
-        });
+        }));
         allToolCalls.push({ name: tc.name, input: {}, result: content });
         refusedToolCalls += 1;
         decide({
@@ -1721,7 +1722,7 @@ export async function queryLoop(
         const meta = directoryInstructions
           ? { ...resultMeta, directoryInstructions: directoryInstructions.attached }
           : resultMeta;
-        appendConversationToolResult({
+        noteFirstBrowserResult(toolUse?.name, self.history.appendToolResult({
           role: "tool_result",
           toolUseId: tr.tool_use_id,
           toolName: toolUse?.name,
@@ -1729,7 +1730,7 @@ export async function queryLoop(
           ...(tr.is_error && { isError: true }),
           ...("image" in tr && tr.image ? { image: tr.image } : {}),
           ...(meta ? { meta } : {}),
-        });
+        }));
         appendedToolResultIds.add(tr.tool_use_id);
       };
       let pendingToolResult = Promise.resolve();
