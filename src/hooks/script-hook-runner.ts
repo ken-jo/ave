@@ -268,6 +268,7 @@ export async function runOneHookScript(
   let admittedPlan: HostShellExecutionPlan | undefined;
   let refreshCommandAllowed: (() => Promise<void>) | undefined;
   let assertCommandAllowed: (() => void) | undefined;
+  let spendHostPermit: (() => void) | undefined;
   let disposeCommandWorkingDirectory: (() => void) | undefined;
   let attempt: WindowsExtensionAttempt | undefined;
   try {
@@ -288,6 +289,7 @@ export async function runOneHookScript(
       admittedPlan = admission.plan;
       assertCommandAllowed = admission.assertAllowed;
       refreshCommandAllowed = admission.refreshAllowed;
+      spendHostPermit = admission.spendHostPermit;
       if (admittedPlan && !isHookShellPlanCurrent(admittedPlan)) {
         return deny("hook shell execution policy changed during approval");
       }
@@ -537,11 +539,14 @@ export async function runOneHookScript(
   const startHook = (onSpawn?: (child: ChildProcess) => void): ChildProcess => {
     const executable = /[\\/]/u.test(spawnCmd) ? spawnCmd : resolveHostProgram(spawnCmd, spawnEnv);
     admitHook?.();
-    const launch = () => spawnManaged(
-      executable, spawnArgs,
-      { cwd, env: spawnEnv, stdio: ["pipe", "pipe", "pipe"], detached: hostPlatform.spawn.detached },
-      { label: "hook:script" }, onSpawn,
-    );
+    const launch = () => {
+      spendHostPermit?.();
+      return spawnManaged(
+        executable, spawnArgs,
+        { cwd, env: spawnEnv, stdio: ["pipe", "pipe", "pipe"], detached: hostPlatform.spawn.detached },
+        { label: "hook:script" }, onSpawn,
+      );
+    };
     const create = () => {
       if (!userHook && isPosixExtensionConfinementForcedAtBoot()) assertExtensionStartAllowed();
       if (attempt) {

@@ -7,6 +7,7 @@ import { getHostShellExecutionPlan, waitForShellRouteSettled } from "../permissi
 import { getHostShellExecutionPlanAuditProjection, isOrdinaryHostShellPlan, type HostShellExecutionPlan } from "../permissions/host-shell-execution-plan.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
 import { buildHostShellExecutionPermitBinding, createShellApprovalDirectory, mintHostShellExecutionPermit, consumeHostShellExecutionPermit } from "../permissions/host-shell-execution-permit.js";
+import { assertWindowsExtensionStartIntegrity } from "../permissions/windows-extension-start-integrity.js";
 import { captureShellWorkingDirectoryIdentity, matchesShellWorkingDirectoryIdentity } from "../permissions/shell-working-directory-identity.js";
 import { buildPermissionEvaluationContext } from "../permissions/evaluation-context.js";
 import { HEADLESS_HOST_RULE_REASON_CODE, offersFloorSessionAllow } from "../permissions/decision-pipeline.js";
@@ -26,7 +27,8 @@ export type HookCommandAuthorizer = (
   cwd: string,
   projectDir?: string,
   attachWorkingDirectory?: (cwd: string, dispose: () => void) => void,
-) => Promise<{ decision: "allow" | "deny"; reason: string; plan?: HostShellExecutionPlan; assertAllowed?: () => void; refreshAllowed?: () => Promise<void> } &
+) => Promise<{ decision: "allow" | "deny"; reason: string; plan?: HostShellExecutionPlan; assertAllowed?: () => void;
+  refreshAllowed?: () => Promise<void>; spendHostPermit?: () => void } &
   Pick<ScriptHookInvocationResult, "commandAdmissionFailure">>;
 
 // Enrollment supplies executable identity; the shared pipeline supplies authority.
@@ -115,6 +117,7 @@ export function createHookCommandAuthorizer(deps: {
     try {
     let approval: ApprovalDecision | undefined;
     const asksPerson = result.decision === "ask";
+    if (asksPerson) assertWindowsExtensionStartIntegrity("ordinary-host");
     const card = asksPerson ? openPendingAnswerCard(deps.permissionManager, result, check, "stale-refused",
       { gate: deps.approvalGate, requestId: id, action: toolUseAction(id), uses: ["rule-save", "shell-permit", "shell-policy"] }) : undefined;
     const opened = card?.epochs;
@@ -173,12 +176,13 @@ export function createHookCommandAuthorizer(deps: {
     }
     const policyEpoch = deps.permissionManager.getPolicyEpoch();
     const requireSavedHeadlessRule = current.reasonCode === HEADLESS_HOST_RULE_REASON_CODE;
+    let spendHostPermit: (() => void) | undefined;
     if (plan.requiresExplicitUserApproval || requireSavedHeadlessRule) {
       // `current` carries the proof of a non-human pass of the sandbox-unavailable ask: the session grant or an exact saved rule.
       const permit = mintHostShellExecutionPermit({ plan, answer, requireSavedHeadlessRule, allowRuleDecision: current, floorSessionDecision: current, permissionManager: deps.permissionManager, binding });
-      if (!consumeHostShellExecutionPermit({ ...binding, permit })) {
-        return { decision: "deny", reason: "Hook host execution approval receipt is invalid" };
-      }
+      spendHostPermit = () => {
+        if (!consumeHostShellExecutionPermit({ ...binding, permit })) throw new Error("Hook host execution approval receipt is invalid");
+      };
     }
     const checkCurrent = (): void => {
       const current = check();
@@ -199,7 +203,8 @@ export function createHookCommandAuthorizer(deps: {
       attachWorkingDirectory(cwdIdentity.realpath, () => directory.dispose());
       transferred = true;
     }
-    return { decision: "allow", reason: asksPerson ? "user approved hook command" : result.reason, plan, assertAllowed, refreshAllowed };
+    return { decision: "allow", reason: asksPerson ? "user approved hook command" : result.reason, plan, assertAllowed, refreshAllowed,
+      ...(spendHostPermit ? { spendHostPermit } : {}) };
     } finally {
       if (!transferred) directory.dispose();
     }

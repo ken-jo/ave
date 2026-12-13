@@ -38,6 +38,7 @@ import { shellRuleCoversCommand } from "../../permissions/rules/shell-rule-appro
 import { saveApprovalCardRule } from "../../permissions/approval-rule-save.js";
 import { cardGate, defined } from "../../__tests__/support/forced-shell-card.js";
 import * as workingDirectory from "../../permissions/shell-working-directory-identity.js";
+import { publishWindowsExtensionBootLauncher } from "../../permissions/windows-extension-start-integrity.js";
 
 withSourceHostResources();
 
@@ -69,6 +70,13 @@ vi.mock("../../permissions/sandbox-capability.js", async (original) => {
   };
 });
 const permits = vi.hoisted(() => ({ minted: 0, consumed: [] as boolean[] }));
+const launcherProof = vi.hoisted(() => ({ current: true }));
+vi.mock("../../permissions/mxc-windows.js", async (original) => ({
+  ...await original<typeof import("../../permissions/mxc-windows.js")>(),
+  assertHostWxcExecPin: (identity: string) => {
+    if (identity !== "boot launcher" || !launcherProof.current) throw new Error("Boot launcher changed");
+  },
+}));
 vi.mock("../../permissions/host-shell-execution-permit.js", async (original) => {
   const actual = await original<typeof import("../../permissions/host-shell-execution-permit.js")>();
   return {
@@ -97,6 +105,8 @@ afterEach(async () => {
   __resetActiveSandboxCapabilityForTest();
   permits.minted = 0;
   permits.consumed.length = 0;
+  launcherProof.current = true;
+  publishWindowsExtensionBootLauncher(undefined);
   vi.restoreAllMocks();
   __resetSandboxRequestedAtBootForTest();
   __resetWindowsSandboxSubstrateForTest();
@@ -548,6 +558,9 @@ describe("hook command permission admission", () => {
       const p = allowAll();
       const first = await admitOnGate(p, "allow-session");
       expect(first.result.decision, first.result.reason).toBe("allow");
+      expect(permits).toMatchObject({ minted: 1, consumed: [] });
+      expect(first.result.spendHostPermit).toBeTypeOf("function");
+      first.result.spendHostPermit?.();
       expect(permits).toMatchObject({ minted: 1, consumed: [true] });
 
       // The interpreter fixture itself: no ordinary rule can name it, and the floor grant still covers it.
@@ -656,7 +669,9 @@ describe("hook command permission admission", () => {
         expect(p.requestAndWait).toHaveBeenCalledOnce();
         expect(p.requestAndWait).toHaveBeenCalledWith(expect.objectContaining({ forceExplicit: true }));
         // The mock answer never passed the gate, so it carries no host receipt.
-        expect(baseline).toMatchObject({ decision: "deny", reason: expect.stringContaining("approval receipt is invalid") });
+        expect(baseline.decision).toBe("allow");
+        expect(baseline.spendHostPermit).toBeTypeOf("function");
+        expect(() => baseline.spendHostPermit?.()).toThrow("approval receipt is invalid");
         p.requestAndWait.mockClear();
       } else {
         expect(baseline.decision).toBe("allow");
@@ -702,6 +717,31 @@ describe("hook command permission admission", () => {
     // The gate-signed approval is minted into one permit and consumed before spawn.
     expect(permits).toMatchObject({ minted: 1, consumed: [true] });
   });
+
+  it.runIf(process.platform === "win32").each(["before the card", "after the answer", "intact"] as const)(
+    "guards the Windows hook card and permit when boot launcher evidence is %s", async (stage) => {
+      windowsPartialPlan();
+      publishWindowsExtensionBootLauncher("boot launcher");
+      launcherProof.current = stage !== "before the card";
+      const p = policy();
+      p.permissionManager.setRules([{ pattern: "Bash(node *)", action: "allow", shellRuleVersion: SHELL_RULE_CANONICAL_VERSION }]);
+      const send = vi.fn((_channel: string, request: ApprovalRequest) => {
+        if (request.nonce) queueMicrotask(() => gate.resolve(request.id, { requestId: request.id, choice: "allow-once", nonce: request.nonce, hmac: request.hmac }));
+      });
+      const gate = new ApprovalGate({ isDestroyed: () => false, send } as never);
+      const authorize = createHookCommandAuthorizer({ permissionManager: p.permissionManager, approvalGate: gate });
+      const authorizeCommand: HookCommandAuthorizer = async (...args) => {
+        const admission = await authorize(...args);
+        expect.soft(permits.consumed).toEqual([]);
+        if (stage === "after the answer") launcherProof.current = false;
+        return admission;
+      };
+      const result = await runOneHookScript(hook, payload, { authorizeCommand });
+      expect(send.mock.calls.filter(([, request]) => request.nonce)).toHaveLength(stage === "before the card" ? 0 : 1);
+      expect(result.decision, result.reason).toBe(stage === "intact" ? "allow" : "deny");
+      expect(permits.consumed).toEqual(stage === "intact" ? [true] : []);
+    },
+  );
 
   it("refuses a host execution receipt the approval gate did not sign", async () => {
     windowsPartialPlan();
