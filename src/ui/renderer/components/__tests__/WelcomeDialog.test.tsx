@@ -326,10 +326,11 @@ describe("WelcomeDialog", () => {
     const composer = document.createElement("textarea");
     document.body.append(composer);
     composer.focus();
-    const { update } = setup();
+    const onGateEvaluated = vi.fn();
+    const { update } = setup({ onGateEvaluated });
     fireEvent.compositionStart(composer);
     update({ request: auto(1) });
-    await act(async () => { await Promise.resolve(); });
+    await waitFor(() => expect(onGateEvaluated).toHaveBeenCalledWith(1));
     expect(dialog()).toBeNull();
     expect(document.activeElement).toBe(composer);
 

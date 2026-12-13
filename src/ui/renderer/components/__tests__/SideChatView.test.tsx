@@ -1392,10 +1392,24 @@ describe("SideChatView — Getting Started's first reply", () => {
     }
   });
 
-  it("keeps the completed answer visible when Escape cancels a pending Stop hook", async () => {
+  it.each([
+    ["rail", "pending Stop hook"],
+    ["rail", "streaming revision"],
+    ["pane", "streaming revision"],
+  ] as const)("%s settles the transcript when Escape cancels a %s", async (surface, stage) => {
     const { api, emit, spies, publishRunning } = makeApi();
-    renderPresented(api);
-    const hook = deferStopHookRevision();
+    const boundSurface = surface === "pane"
+      ? { kind: "terminal" as const, tabId: "terminal:fixture", name: "Shell", detail: null, detailTitle: null }
+      : undefined;
+    if (boundSurface) {
+      const sideChat = api.sideChat;
+      if (!sideChat) throw new Error("Missing side chat API");
+      sideChat.paneHistory = vi.fn(async () => ({ ok: true as const, sessionId: null, messages: [] }));
+    }
+    renderView(api, undefined, { boundSurface });
+    await act(async () => {});
+    const revising = stage === "streaming revision";
+    const hook = deferStopHookRevision(revising ? "interrupted" : undefined);
     const abort = new AbortController();
     spies.abort.mockImplementationOnce(async () => {
       abort.abort();
@@ -1411,14 +1425,24 @@ describe("SideChatView — Getting Started's first reply", () => {
       await startTurn("Question");
       await act(async () => { await hook.entered; });
       expect(screen.getByText("Draft answer")).toBeVisible();
+      if (revising) await act(async () => { hook.release(); await hook.revisionStarted; });
       fireEvent.keyDown(sideComposer().textarea, { key: "Escape" });
       await waitFor(() => expect(spies.abort).toHaveBeenCalledOnce());
-      expect.soft(screen.queryByText("Draft answer")).toBeVisible();
+      if (!revising) expect(screen.getByText("Draft answer")).toBeVisible();
     } finally {
-      await act(async () => { hook.release(); await spies.send.mock.results[0]?.value; });
+      await act(async () => { hook.release(); hook.finishRevision(); await spies.send.mock.results[0]?.value; });
+    }
+    if (revising) {
+      for (const group of screen.getAllByTestId("work-group")) {
+        const toggle = within(group).queryByRole("button", { expanded: false });
+        if (toggle) fireEvent.click(toggle);
+      }
+      expect(screen.getByText("Revised answer")).toBeVisible();
+      expect(screen.getByTestId("assistant-interrupted-badge")).toBeVisible();
+    } else {
+      expect(screen.queryByTestId("assistant-interrupted-badge")).not.toBeInTheDocument();
     }
     expect(screen.getByText("Draft answer")).toBeVisible();
-    expect(screen.queryByTestId("assistant-interrupted-badge")).not.toBeInTheDocument();
   });
 
   it("holds the credit while the side chat is not shown and gives it when the reply comes into view", async () => {

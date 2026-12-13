@@ -57,12 +57,13 @@ test.describe("fresh workspace", () => {
     await composer.evaluate((element) => {
       element.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true, data: "" }));
     });
-    // A start the host sends that this window did not ask for is the automatic kind, as a delayed boot request would be. The
-    // host sends the start to the window before it answers, so once this resolves the window has accepted it.
+    const shell = mainWindow.getByTestId("app-shell");
+    const previousSeq = Number(await shell.getAttribute("data-welcome-gate-evaluated-seq"));
+    expect(previousSeq).toBeGreaterThan(0);
+    // A host start the window did not request is automatic, like a delayed boot request.
     const accepted = await mainWindow.evaluate(() => window.aveApi.tour.start("welcome-v1"));
     expect(accepted).toMatchObject({ ok: true });
-    // Let the accepted start commit and paint.
-    await mainWindow.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    await expect(shell).toHaveAttribute("data-welcome-gate-evaluated-seq", String(previousSeq + 1));
     await expect(mainWindow.getByTestId("welcome-dialog")).toHaveCount(0);
     await expect(composer).toBeFocused();
     await expect(composer).toHaveValue("hello");

@@ -4,9 +4,9 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { t } from "../../../i18n/runtime.js";
 import {
+  acceptAssistantRoundFrame,
   applyReasoningDelta,
   applyTranscriptFrame,
-  isLaterAssistantRound,
   isNewerChatStream,
   TranscriptBoundaries,
   dropPendingLlmStatusAssistant,
@@ -14,11 +14,10 @@ import {
   finalizeStreamingReasoning,
   isTranscriptFrame,
   markAnswerSucceeded,
-  markAssistantRoundAsWork,
   markTurnAssistantInterrupted,
   setAssistantError,
   upsertStreamingAssistant,
-  type AssistantRoundIdentity,
+  type AssistantRoundState,
   type ChatEntry,
   type ChatStreamEvent,
 } from "../../../lib/chat-stream-state.js";
@@ -146,7 +145,7 @@ function createSideChatRuntime(retained: boolean) {
     onSessionBoundRef: runtimeRef<UseSideChatOptions["onSessionBound"]>(undefined),
     streamRef: runtimeRef(""),
     thoughtRef: runtimeRef(""),
-    closedAssistantRoundRef: runtimeRef<AssistantRoundIdentity | null>(null),
+    assistantRoundRef: runtimeRef<AssistantRoundState | null>(null),
     terminalStreamClosedRef: runtimeRef<"error" | "done" | null>(null),
     boundaries: new TranscriptBoundaries(),
     activeStreamIdRef: runtimeRef<number | null>(null),
@@ -291,7 +290,7 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
   const streamRef = runtime.streamRef;
   const thoughtRef = runtime.thoughtRef;
   // A canonical round keeps its answer visible while Stop runs. A later committed round can supersede it.
-  const closedAssistantRoundRef = runtime.closedAssistantRoundRef;
+  const assistantRoundRef = runtime.assistantRoundRef;
   const terminalStreamClosedRef = runtime.terminalStreamClosedRef;
 
   // Adopt monotonic streamId only from a matching prelude; deliberate send/abort/session transitions re-arm the guard, while
@@ -320,7 +319,7 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
   const resetStreamAccumulators = useCallback(() => {
     streamRef.current = "";
     thoughtRef.current = "";
-    closedAssistantRoundRef.current = null;
+    assistantRoundRef.current = null;
   }, [runtime]);
 
   // …and abandon the turn on top of that: the guard is re-armed so the NEXT
@@ -420,7 +419,7 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
       if (terminal && !(terminal === "error" && event.type === "guidance_dropped")) return;
 
       const ev = event;
-      if (!runtime.boundaries.accept(ev)) return;
+      if (!runtime.boundaries.accept(ev) || !acceptAssistantRoundFrame(ev, assistantRoundRef, setEntries)) return;
       if (ev.type === "user_message") {
         if (isStreamingRef.current
           && activeSendRequestIdRef.current !== null
@@ -442,44 +441,38 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
       } else if (ev.type === "llm_status") {
         // A terminal frame has closed this stream. Do not let delayed provider status resurrect a dismissed placeholder after
         // done, error, or abort.
-        if (!isStreamingRef.current || closedAssistantRoundRef.current) return;
+        if (!isStreamingRef.current || assistantRoundRef.current?.phase === "closed") return;
         const message = formatLlmStatusMessage(ev);
         if (!message) return;
         setEntries((p) => upsertStreamingAssistant(p, message, "status"));
       } else if (ev.type === "text_delta" && ev.text) {
-        if (closedAssistantRoundRef.current) return;
         const delta = ev.text;
         streamRef.current += delta;
         const text = streamRef.current;
         setEntries((p) => upsertStreamingAssistant(p, text));
       } else if (ev.type === "reasoning_delta" && ev.text) {
-        if (closedAssistantRoundRef.current) return;
         thoughtRef.current += ev.text;
         const thought = thoughtRef.current;
         setEntries((p) => applyReasoningDelta(p, thought));
       } else if (ev.type === "assistant_round") {
         const endsRound = ev.stopReason === "end_turn" && !ev.hasToolCalls;
-        const closed = closedAssistantRoundRef.current;
-        if (closed && !isLaterAssistantRound(ev, closed)) return;
         const thought = ev.thought ?? thoughtRef.current;
         const rawText = ev.text ?? "";
         const finalText = visibleText(detectFromStream(rawText).cleanedText);
         setEntries((p) => {
-          const base = closed ? markAssistantRoundAsWork(p, closed.messageId) : p;
-          let next = finalizeStreamingReasoning(base, thought);
-          next = finalizeStreamingAssistant(next, finalText, {
+          const next = finalizeStreamingReasoning(p, thought);
+          return finalizeStreamingAssistant(next, finalText, {
             phase: finalText && endsRound ? "final" : "work",
             overrideText: finalText,
             interrupted: false,
             ...(ev.messageId !== undefined ? { messageId: ev.messageId } : {}),
           });
-          return next;
         });
         // Reasoning-only rounds can be nudged into another provider request.
-        closedAssistantRoundRef.current = endsRound && !ev.continuesForGuidance
-          && (finalText.length > 0 || thought.trim().length === 0)
-          ? { streamId: ev.streamId, roundIndex: ev.roundIndex, messageId: ev.messageId }
-          : null;
+        const closed = endsRound && !ev.continuesForGuidance && (finalText.length > 0 || thought.trim().length === 0);
+        assistantRoundRef.current = {
+          streamId: ev.streamId, roundIndex: ev.roundIndex, messageId: ev.messageId, phase: closed ? "closed" : "committed",
+        };
         streamRef.current = "";
         thoughtRef.current = "";
       } else if (isTranscriptFrame(ev)) {
@@ -491,12 +484,15 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
         // Read the accumulated thought HERE, not inside the updater: React runs the updater at flush time, by which point the
         // synchronous `resetStreamAccumulators()` below has already emptied the ref.
         const thought = thoughtRef.current;
-        setEntries((p) => setAssistantError(p, ev.error || t("useChatState.unknownError"), thought, ev.systemNotice));
+        const partial = assistantRoundRef.current?.phase === "revision"
+          ? visibleText(detectFromStream(streamRef.current).cleanedText)
+          : "";
+        setEntries((p) => setAssistantError(p, ev.error || t("useChatState.unknownError"), thought, ev.systemNotice, undefined, partial));
         setStreaming(false);
         resetStreamAccumulators();
       } else if (ev.type === "done") {
         terminalStreamClosedRef.current = "done";
-        if (!closedAssistantRoundRef.current && (streamRef.current || thoughtRef.current)) {
+        if (assistantRoundRef.current?.phase !== "closed" && (streamRef.current || thoughtRef.current)) {
           const detected = detectFromStream(streamRef.current);
           const finalText = visibleText(detected.cleanedText);
           const thought = thoughtRef.current;
@@ -673,7 +669,7 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
         terminalStreamClosed: terminalStreamClosedRef.current,
         stream: streamRef.current,
         thought: thoughtRef.current,
-        closedAssistantRound: closedAssistantRoundRef.current,
+        assistantRound: assistantRoundRef.current,
       };
       // Re-arm the stale-frame guard + clear accumulators: the next turn's matching prelude adopts its streamId (see
       // activeStreamIdRef doc).
@@ -747,7 +743,7 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
           terminalStreamClosedRef.current = streamStateBeforeSend.terminalStreamClosed;
           streamRef.current = streamStateBeforeSend.stream;
           thoughtRef.current = streamStateBeforeSend.thought;
-          closedAssistantRoundRef.current = streamStateBeforeSend.closedAssistantRound;
+          assistantRoundRef.current = streamStateBeforeSend.assistantRound;
           if (streamStateBeforeSend.sessionChangeIntent !== null) {
             const sessionIntent = restoreSessionIntent(streamStateBeforeSend.sessionChangeIntent);
             (sessionIntent.refusedSends ??= []).push({ userEntry, message: refusalMessage, noticePaneTabId, systemNotice });

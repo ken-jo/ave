@@ -64,6 +64,7 @@ export type ChatStreamEvent = {
   executionPlan?: HostShellExecutionPlanAuditProjection;
   verdictLevel?: RiskLevel;
   approvalPurpose?: ApprovalPurposeSuggestion;
+  /** Canonical round index, also carried by live frames following the first round boundary. */
   roundIndex?: number;
   stopReason?: "end_turn" | "tool_use" | "max_tokens";
   endedByEndTurn?: true;
@@ -737,9 +738,13 @@ export function setAssistantError(
   fallbackThought: string = "",
   systemNotice?: AssistantEntry["systemNotice"],
   noticePaneTabId?: string,
+  partialText = "",
 ): ChatEntry[] {
   // Stamp live host-error notices immediately so styling matches replay.
-  const next = finalizeStreamingReasoning(entries, fallbackThought);
+  const settled = finalizeStreamingReasoning(entries, fallbackThought);
+  const next = partialText
+    ? finalizeStreamingAssistant(settled, partialText, { overrideText: partialText, phase: "work" })
+    : settled;
   const assistantIdx = streamingEntryIdx(next, "assistant");
 
   const current = assistantIdx >= 0 ? (next[assistantIdx] as AssistantEntry) : undefined;
@@ -1192,20 +1197,36 @@ export function isNewerChatStream(event: ChatStreamEvent, lastStreamId: number):
   return typeof event.streamId === "number" && event.streamId > lastStreamId;
 }
 
-export type AssistantRoundIdentity = Pick<ChatStreamEvent, "streamId" | "roundIndex" | "messageId">;
+export type AssistantRoundState = Pick<ChatStreamEvent, "streamId" | "roundIndex" | "messageId"> & {
+  phase: "closed" | "revision" | "committed";
+};
 
-/** After end_turn, only a newer canonical round in the same turn can extend the answer. */
-export function isLaterAssistantRound(event: AssistantRoundIdentity, closed: AssistantRoundIdentity): boolean {
-  return typeof closed.streamId === "number" && event.streamId === closed.streamId
-    && typeof closed.roundIndex === "number" && typeof event.roundIndex === "number"
-    && event.roundIndex > closed.roundIndex;
-}
+const ASSISTANT_ROUND_FRAME_TYPES = new Set([
+  "text_delta", "reasoning_delta", "assistant_round", "tool_start", "tool_output", "tool_end", "permission_review",
+]);
 
-export function markAssistantRoundAsWork(entries: ChatEntry[], messageId: string | undefined): ChatEntry[] {
-  if (messageId === undefined) return entries;
-  return entries.map((entry) => entry.kind === "assistant" && entry.messageId === messageId
-    ? { ...entry, phase: "work" }
-    : entry);
+/** Reopen only on a later round of the same turn, and move the committed draft into the work group. */
+export function acceptAssistantRoundFrame(
+  event: ChatStreamEvent,
+  state: { current: AssistantRoundState | null },
+  updateEntries: (update: (entries: ChatEntry[]) => ChatEntry[]) => void,
+): boolean {
+  const round = state.current;
+  if (!round || !ASSISTANT_ROUND_FRAME_TYPES.has(event.type)) return true;
+  const { streamId, roundIndex } = event;
+  const { roundIndex: previousRoundIndex } = round;
+  const indexed = typeof round.streamId === "number" && streamId === round.streamId
+    && typeof previousRoundIndex === "number" && typeof roundIndex === "number";
+  if (round.phase === "revision") return indexed && roundIndex === previousRoundIndex;
+  if (round.phase === "committed") return !indexed || roundIndex >= previousRoundIndex;
+  if (!indexed || roundIndex <= previousRoundIndex) return false;
+  state.current = { phase: "revision", streamId, roundIndex };
+  if (round.messageId !== undefined) {
+    updateEntries((entries) => entries.map((entry) => entry.kind === "assistant" && entry.messageId === round.messageId
+      ? { ...entry, phase: "work" }
+      : entry));
+  }
+  return true;
 }
 
 /** Record identities before scheduling renderer updates, including rounds that produce no visible row. */

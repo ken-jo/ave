@@ -37,6 +37,9 @@ export interface UseOnboardingTourControllerResult {
   welcomeRequest: WelcomeRequest | null;
   /** The boot read and any automatic start it requested have settled. */
   welcomeStartupSettled: boolean;
+  /** Sequence of the most recent Welcome request evaluated by the presentation gate. */
+  welcomeGateEvaluatedSeq: number | null;
+  recordWelcomeGateEvaluation: (seq: number) => void;
   /** Counts calls made by this renderer, including a start that the host refuses. */
   welcomeStartCount: number;
   markWelcomeSeen: () => void;
@@ -64,6 +67,7 @@ export function useOnboardingTourController(
   const [tourState, setTourState] = useState<TourState | null>(null);
   const [welcomeRequest, setWelcomeRequest] = useState<WelcomeRequest | null>(null);
   const [welcomeStartupSettled, setWelcomeStartupSettled] = useState(false);
+  const [welcomeGateEvaluatedSeq, recordWelcomeGateEvaluation] = useState<number | null>(null);
   const [welcomeStartCount, setWelcomeStartCount] = useState(0);
   // Set while this window's own replay is on its way to the host; undefined means the next start is the automatic one.
   const pendingReplayRef = useRef<HTMLElement | null | undefined>(undefined);
@@ -231,6 +235,8 @@ export function useOnboardingTourController(
     tourState,
     welcomeRequest,
     welcomeStartupSettled,
+    welcomeGateEvaluatedSeq,
+    recordWelcomeGateEvaluation,
     welcomeStartCount,
     markWelcomeSeen,
     settleWelcome,

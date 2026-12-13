@@ -40,6 +40,7 @@ describe("Welcome and Getting Started in the App", () => {
 
     await act(async () => { emitTourStart(FIRST_BOOT_SCENARIO_ID); });
     const dialog = await screen.findByTestId(TEST_IDS.welcomeDialog);
+    expect(screen.getByTestId("app-shell")).toHaveAttribute("data-welcome-gate-evaluated-seq", "1");
     expect(tourOf(api).markSeen).toHaveBeenCalledWith(FIRST_BOOT_SCENARIO_ID);
 
     await act(async () => { fireEvent.click(screen.getByTestId("welcome-dialog:skip")); });

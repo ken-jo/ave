@@ -46,6 +46,7 @@ export interface WelcomeDialogProps {
   /** Put the caret in the focused pane's composer, for when the control focus came from is gone. */
   onFocusComposer: () => void;
   onOpenGettingStarted: () => void;
+  onGateEvaluated?: (seq: number) => void;
 }
 
 /** Idle: nothing asked. Active: Welcome wants the screen. Away: the user is in provider settings and Welcome waits. */
@@ -84,6 +85,7 @@ export function WelcomeDialog({
   onGoToChat,
   onFocusComposer,
   onOpenGettingStarted,
+  onGateEvaluated,
 }: WelcomeDialogProps) {
   const { t } = useTranslation();
   useShortcutSettings();
@@ -95,8 +97,9 @@ export function WelcomeDialog({
   const [saveFailed, setSaveFailed] = useState(false);
   const [openSeq, setOpenSeq] = useState<number | null>(null);
   const takenSeqRef = useRef<number | null>(null);
+  const evaluatedSeqRef = useRef<number | null>(null);
   const presentedSeqRef = useRef<number | null>(null);
-  const currentRef = useRef({ request, phase, workspaceReady, onShown });
+  const currentRef = useRef({ request, phase, workspaceReady, onShown, onGateEvaluated });
   const returnFocusRef = useRef<HTMLElement | null>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const compositionUntilRef = useRef(Number.NEGATIVE_INFINITY);
@@ -118,6 +121,10 @@ export function WelcomeDialog({
     const quiet = kind === "replay" || now >= quietAt;
     const allowed = canShowWelcome(current.workspaceReady, blockers, visible, quiet);
     setOpenSeq(allowed ? seq : null);
+    if (evaluatedSeqRef.current !== seq) {
+      evaluatedSeqRef.current = seq;
+      current.onGateEvaluated?.(seq);
+    }
     if (!quiet && current.workspaceReady && visible && blockers === 0) {
       retryTimerRef.current = setTimeout(evaluate, quietAt - now);
     }
@@ -190,7 +197,7 @@ export function WelcomeDialog({
   // Keep proposals queued while Welcome waits, shows, or is away in provider settings.
   useOnboardingBlocker(phase !== "idle", "welcome-pending");
   useLayoutEffect(() => {
-    currentRef.current = { request, phase, workspaceReady, onShown };
+    currentRef.current = { request, phase, workspaceReady, onShown, onGateEvaluated };
     if (request && request.seq !== takenSeqRef.current) {
       takenSeqRef.current = request.seq;
       if (phase === "idle" || (phase === "away" && request.kind === "replay")) {
@@ -203,7 +210,7 @@ export function WelcomeDialog({
     // The registry already holds Welcome's entry before the incoming request releases its hold.
     if (phase !== "idle") request?.releaseHold();
     evaluate(openSeq === request?.seq ? contentRef.current : null);
-  }, [evaluate, onShown, openSeq, phase, request, workspaceReady]);
+  }, [evaluate, onGateEvaluated, onShown, openSeq, phase, request, workspaceReady]);
 
   const open = phase === "active" && request !== null && openSeq === request.seq;
 

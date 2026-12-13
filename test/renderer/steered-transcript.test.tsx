@@ -3,6 +3,7 @@ import { act, fireEvent, render, renderHook, within } from "@testing-library/rea
 import { useRef } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { createLegacyChatStreamEventSink } from "../../src/api/platform-conversation-legacy-adapter.js";
+import { deferStopHookRevision } from "../../src/__tests__/support/stop-hook-revision.js";
 import { userKeyboardTurn } from "../../src/__tests__/support/user-keyboard-turn.js";
 import { makeBasicConversationLoopDeps } from "../../src/engine/__tests__/support/conversation-loop-fixtures.js";
 import { TooltipProvider } from "../../src/components/ui/tooltip.js";
@@ -191,6 +192,7 @@ function mountSurface(surface: typeof SURFACES[number]) {
   );
   return {
     wire, emit, sink, abort,
+    sendRequestId: () => send.mock.calls.at(-1)?.[3],
     armInterrupt: () => { if (isMain) main.current.markLastAssistantInterrupted(); },
     entries: () => isMain ? main.current.entries : side.current.entries,
     streaming: () => isMain ? main.current.streaming : side.current.isStreaming,
@@ -345,6 +347,71 @@ const cases = Object.values(TerminalPath).flatMap(path =>
   (SCENARIOS[path] as readonly Scenario[]).map(scenario => ({ path, scenario, name: scenario.name })));
 
 describe.each(SURFACES)("committed answers on %s in all processing displays", (surface) => {
+  it.each(["success", "interrupted", "error"] as const)("keeps a streaming Stop-hook revision on %s", async (outcome) => {
+    const view = mountSurface(surface);
+    const hook = deferStopHookRevision(outcome);
+    const abort = new AbortController();
+    view.abort.mockImplementationOnce(async () => {
+      abort.abort();
+      return { ok: true };
+    });
+    let running: ReturnType<typeof view.send> | undefined;
+    try {
+      await act(async () => {
+        running = view.send("Question", async () => ({
+          ok: true,
+          result: await hook.run(view.emit, {
+            streamId: 10, sessionId: SESSION_ID, answerConversationId: SESSION_ID, sendRequestId: view.sendRequestId(),
+          }, abort.signal),
+        }));
+        await hook.entered;
+      });
+      await act(async () => { hook.release(); await hook.revisionStarted; });
+      if (outcome === "success") {
+        expect(view.entries()).toContainEqual(expect.objectContaining({
+          kind: "reasoning", text: "Revision reasoning", streaming: true,
+        }));
+        const beforeStaleFrames = view.entries();
+        await act(async () => {
+          view.emit({ type: "text_delta", streamId: 10, roundIndex: 0, text: "Late draft text" });
+          view.emit({ type: "reasoning_delta", streamId: 11, roundIndex: 2, text: "Foreign reasoning" });
+        });
+        expect(view.entries()).toEqual(beforeStaleFrames);
+        const rendered = render(transcript(view.entries(), true, surface === "main"));
+        expect(within(rendered.container).getAllByText("Revised answer").length).toBeGreaterThan(0);
+        expect(view.wire.some((frame) => frame.type === "done")).toBe(false);
+      }
+      if (outcome === "interrupted") {
+        await act(async () => { view.armInterrupt(); await view.stop(); });
+        expect(abort.signal.aborted).toBe(true);
+      }
+    } finally {
+      await act(async () => { hook.release(); hook.finishRevision(); await running; });
+    }
+    const answers = (entries: ChatEntry[]) => entries.flatMap((entry) =>
+      entry.kind === "assistant" && entry.text ? [{ text: entry.text, interrupted: entry.interrupted === true }] : []);
+    const receipts = view.wire.flatMap((frame) => frame.answerSucceeded ? [frame.answerSucceeded] : []);
+    if (outcome === "interrupted") {
+      const saved = historyToEntries(hook.loop.history.getMessages().map(serializeHistoryMessage));
+      expect(answers(saved)).toEqual([
+        { text: "Draft answer", interrupted: false },
+        { text: "Revised answer", interrupted: true },
+      ]);
+      expect(answers(view.entries())).toEqual(answers(saved));
+    } else if (outcome === "error") {
+      const error = view.wire.find((frame) => frame.type === "error")?.error;
+      expect(error).toBeTruthy();
+      expect(answers(view.entries()).map(({ text }) => text)).toEqual(["Draft answer", "Revised answer", error]);
+    } else {
+      expect(receipts).toHaveLength(1);
+      expect(view.entries()).toContainEqual(expect.objectContaining({
+        text: "Revised answer finished", phase: "final", messageId: receipts[0]?.messageId,
+      }));
+      return;
+    }
+    expect(receipts).toEqual([]);
+  });
+
   it("keeps the steer above the answer it shaped when Stop adds context", async () => {
     const view = mountSurface(surface);
     const entered = deferred<void>();
