@@ -43,7 +43,7 @@ module.exports = async function beforePack(context) {
   recordWindowsPathKindPackageBuild({
     appOutDir: context.appOutDir, arch, build: pathKind, bundleDir,
     receiptPath: process.env.AVE_WINDOWS_PATH_KIND_BUNDLE_RECEIPT,
-    jobResources: join(projectRoot, "resources"),
+    jobRoot: projectRoot,
   });
   const { stageMxcSdkAddon, stageMxcLauncher } = await import(pathToFileURL(join(context.packager.projectDir, "scripts", "fetch-mxc.mjs")).href);
   await stageMxcSdkAddon({ arch, projectRoot: context.packager.projectDir });

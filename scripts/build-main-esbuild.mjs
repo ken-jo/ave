@@ -43,11 +43,9 @@ const chunksDir = resolve(outdir, "chunks");
 const manifestPath = resolve(outdir, "bundle-manifest.json");
 const watchMode = process.argv.includes("--watch");
 let pathKindSha256 = null;
-let jobSha256 = null;
-if (process.platform === "win32") {
-  pathKindSha256 = buildWindowsPathKind({ root: repoRoot }).imageSha256;
-  jobSha256 = pinWindowsJob(repoRoot);
-}
+if (process.platform === "win32") pathKindSha256 = buildWindowsPathKind({ root: repoRoot }).imageSha256;
+const windowsJob = process.platform === "win32" ? pinWindowsJob(repoRoot) : null;
+const jobSha256 = windowsJob?.sha256 ?? null;
 // The macOS holder label sweep helper: its signing-stable image digest is compiled in, as the Windows path helper's is.
 const holderSweepSha256 = process.platform === "darwin" ? buildMacosHolderSweep({ root: repoRoot, ifStale: true }).imageSha256 : null;
 // Every platform pin the main bundle can carry: the one list both the banner each output starts with and the
@@ -196,7 +194,9 @@ if (watchMode) {
   writeFileSync(manifestPath, `${JSON.stringify(bundleManifest, null, 2)}\n`, "utf8");
   const receipt = process.env.AVE_WINDOWS_PATH_KIND_BUNDLE_RECEIPT;
   if (receipt && pathKindSha256 !== null) {
-    writeFileSync(receipt, JSON.stringify({ arch: process.arch, imageSha256: pathKindSha256, jobSha256, bundleSha256 }), { flag: "wx", mode: 0o600 });
+    writeFileSync(receipt, JSON.stringify({
+      arch: process.arch, imageSha256: pathKindSha256, jobSha256, jobSourceSha256: windowsJob.sourceSha256, bundleSha256,
+    }), { flag: "wx", mode: 0o600 });
   }
   process.stdout.write(`${formatMainBundleBudget(bundleMeasurement)}\n`);
 

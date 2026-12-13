@@ -993,6 +993,7 @@ jobs:
           name: windows-native-helpers
           path: |
             ave/resources/windows-job/x64/ave-job.exe
+            ave/resources/windows-job/x64/ave-job.exe.build.json
             ave/resources/windows-job/x64/ave-job-query-failure.exe
             ave/resources/windows-job/x64/ave-job-policy-reader-test.exe
             ave/resources/windows-path-kind/x64/ave-path-kind.exe

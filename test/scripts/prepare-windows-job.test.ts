@@ -377,24 +377,38 @@ describe("Windows path helper packaging", () => {
     "const { windowsPeImageDigest } = await import(digest);",
     "const bytes = readFileSync(join(root, 'build.exe'));",
     "const build = { binarySha256: createHash('sha256').update(bytes).digest('hex'), imageSha256: windowsPeImageDigest(bytes) };",
+    "const sha256 = text => createHash('sha256').update(text).digest('hex');",
+    "const jobBytes = 'job helper fixture'; const jobSha256 = sha256(jobBytes);",
+    "const jobSources = { 'native/windows-job/launcher.cpp': 'fixture source', 'scripts/build-windows-job.ps1': 'fixture compiler' };",
+    "for (const [file, contents] of Object.entries(jobSources)) {",
+    "  mkdirSync(join(root, file, '..'), { recursive: true }); writeFileSync(join(root, file), contents);",
+    "}",
+    "const sourceHashes = Object.fromEntries(Object.entries(jobSources).map(([file, contents]) => [file, sha256(contents)]));",
+    "const jobSourceSha256 = sha256(JSON.stringify(Object.entries(sourceHashes)));",
+    "const stageJob = base => {",
+    "  mkdirSync(join(base, 'resources/windows-job/x64'), { recursive: true });",
+    "  writeFileSync(join(base, 'resources/windows-job/x64/ave-job.exe'), jobBytes);",
+    "};",
+    "stageJob(root); stageJob(appOutDir);",
+    "writeFileSync(join(root, 'resources/windows-job/x64/ave-job.exe.build.json'), JSON.stringify({ arch: 'x64', sha256: jobSha256, sources: sourceHashes }));",
     "const compile = pin => transformSync('export const runtimePin = __AVE_WINDOWS_PATH_KIND_SHA256__;', { " +
       "format: 'esm', minify: true, define: { __AVE_WINDOWS_PATH_KIND_SHA256__: '__aveWindowsPathKindPin' }, " +
-      "banner: 'const __aveWindowsPathKindPin = ' + JSON.stringify(pin) + ';' }).code;",
+      "banner: 'const __aveWindowsPathKindPin = ' + JSON.stringify(pin) + ';\\nconst __aveWindowsJobPin = ' + JSON.stringify(jobSha256) + ';' }).code;",
     "const bundleDir = join(root, 'dist/src/main');",
     "const bundled = compile(bundlePin); const chunk = compile(bundlePin);",
-    "const sha256 = text => createHash('sha256').update(text).digest('hex');",
     "const changeBytes = text => change === 'alter-staging' ? text + '\\nexport const fixture = true;\\n' : text;",
     "const inventory = main => ({ 'main.js': sha256(main), " +
       "...(change === 'omit-chunk' ? {} : { 'chunks/chunk-ABC.js': sha256(chunk) }) });",
     "const pin = { arch: 'x64', imageSha256: windowsPeImageDigest(readFileSync(join(root, 'pin.exe'))) };",
     "const receiptPath = join(root, 'receipt.json');",
-    "writeFileSync(receiptPath, JSON.stringify({ ...pin, bundleSha256: inventory(bundled) }));",
+    "writeFileSync(receiptPath, JSON.stringify({ ...pin, jobSha256, jobSourceSha256, bundleSha256: inventory(bundled) }));",
     "mkdirSync(join(bundleDir, 'chunks'), { recursive: true });",
     "writeFileSync(join(bundleDir, 'main.js'), changeBytes(bundled));",
     "writeFileSync(join(bundleDir, 'chunks/chunk-ABC.js'), chunk);",
     "const manifest = { windowsPathKind: { ...pin, bundleSha256: inventory(changeBytes(bundled)) } };",
     "writeFileSync(join(bundleDir, 'bundle-manifest.json'), JSON.stringify(manifest));",
-    "packaging.recordWindowsPathKindPackageBuild({ appOutDir, arch: 'x64', manifest, receiptPath, build, bundleDir });",
+    "if (change === 'stale-job-source') writeFileSync(join(root, 'native/windows-job/launcher.cpp'), 'updated source');",
+    "packaging.recordWindowsPathKindPackageBuild({ appOutDir, arch: 'x64', manifest, receiptPath, build, bundleDir, jobRoot: root });",
     "const archiveInput = join(root, 'asar-input');",
     "const archiveBundle = join(archiveInput, 'dist/src/main');",
     "mkdirSync(join(archiveBundle, 'chunks'), { recursive: true });",
@@ -492,6 +506,12 @@ describe("Windows path helper packaging", () => {
     expect(result.stderr).toContain("The main bundle bytes do not match the producing build");
   });
 
+  it("rejects a previously built bundle after the job helper sources change", () => {
+    const result = packaging("pack", { packaged: pathKindPe(), change: "stale-job-source" });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("The Windows job helper native-source fingerprint does not match this checkout");
+  });
+
   it("refuses an archived executable chunk outside the producing build inventory", () => {
     const result = packaging("pack", { packaged: pathKindPe(), change: "omit-chunk" });
     expect(result.status).not.toBe(0);
@@ -502,8 +522,9 @@ describe("Windows path helper packaging", () => {
     const beforePack = readFileSync(resolve("scripts/electron-before-pack.cjs"), "utf8");
     expect(beforePack).toContain("const pathKind = buildWindowsPathKind({ root: context.packager.projectDir, arch });");
     expect(beforePack).toContain("receiptPath: process.env.AVE_WINDOWS_PATH_KIND_BUNDLE_RECEIPT");
-    expect(readFileSync(resolve("scripts/build-main-esbuild.mjs"), "utf8"))
-      .toContain('writeFileSync(receipt, JSON.stringify({ arch: process.arch, imageSha256: pathKindSha256, bundleSha256 }), { flag: "wx", mode: 0o600 });');
+    const mainBuild = readFileSync(resolve("scripts/build-main-esbuild.mjs"), "utf8");
+    expect(mainBuild).toContain("imageSha256: pathKindSha256, jobSha256, jobSourceSha256: windowsJob.sourceSha256, bundleSha256");
+    expect(mainBuild).toContain('{ flag: "wx", mode: 0o600 }');
   });
 });
 
@@ -511,6 +532,7 @@ describe("Windows CI path helper restore", () => {
   const digestNames = ["AVE_WINDOWS_PATH_KIND_SHA256", "AVE_WINDOWS_PATH_KIND_RECEIPT_SHA256",
     "AVE_WINDOWS_PATH_KIND_HOLD_FIXTURE_SHA256"] as const;
   const queryFailure = join(dirname(LAUNCHER), "ave-job-query-failure.exe");
+  const launcherReceipt = `${LAUNCHER}.build.json`;
 
   function restoreFixture() {
     const root = fixtureRoot();
@@ -518,7 +540,7 @@ describe("Windows CI path helper restore", () => {
     const helper = readFileSync(join(root, PATH_KIND));
     const receipt = readFileSync(join(root, RECEIPT));
     const holdFixture = readFileSync(join(root, HOLD_FIXTURE));
-    for (const file of [LAUNCHER, queryFailure, POLICY_READER_FIXTURE, PATH_KIND, RECEIPT, HOLD_FIXTURE]) {
+    for (const file of [LAUNCHER, launcherReceipt, queryFailure, POLICY_READER_FIXTURE, PATH_KIND, RECEIPT, HOLD_FIXTURE]) {
       const target = join(inputs, file);
       mkdirSync(dirname(target), { recursive: true });
       writeFileSync(target, file === PATH_KIND ? helper : file === RECEIPT ? receipt : file === HOLD_FIXTURE ? holdFixture : "fixture");
@@ -577,11 +599,13 @@ describe("Windows CI path helper restore", () => {
     expect(sha256(readFileSync(join(root, PATH_KIND)))).toBe(produced.AVE_WINDOWS_PATH_KIND_SHA256);
     expect(sha256(readFileSync(join(root, HOLD_FIXTURE)))).toBe(produced.AVE_WINDOWS_PATH_KIND_HOLD_FIXTURE_SHA256);
     expect(existsSync(join(root, queryFailure))).toBe(true);
+    expect(readFileSync(join(root, launcherReceipt), "utf8")).toBe("fixture");
     verifyWindowsPathKindReceipt(root, "x64");
   });
 
   it("passes the designated build's digests from the preparation job to both restore steps", () => {
     const workflow = readFileSync(resolve(".github/workflows/ci.yml"), "utf8");
+    expect(workflow).toContain("ave/resources/windows-job/x64/ave-job.exe.build.json");
     expect(workflow).toContain(`      path_kind_sha256: \${{ steps.windows-path-kind-build.outputs.binary_sha256 }}`);
     expect(workflow).toContain(`      path_kind_receipt_sha256: \${{ steps.windows-path-kind-build.outputs.receipt_sha256 }}`);
     expect(workflow).toContain(`      path_kind_hold_fixture_sha256: \${{ steps.windows-path-kind-build.outputs.hold_fixture_sha256 }}`);

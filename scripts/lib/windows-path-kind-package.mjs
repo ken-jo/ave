@@ -33,7 +33,7 @@ function isWithin(parent, file) {
 }
 
 /** before-pack: the fresh build must be the image pinned by the producer. */
-export function recordWindowsPathKindPackageBuild({ appOutDir, arch, receiptPath, build, bundleDir, jobResources }) {
+export function recordWindowsPathKindPackageBuild({ appOutDir, arch, receiptPath, build, bundleDir, jobRoot }) {
   if (!receiptPath || !isAbsolute(receiptPath)) throw new Error("Missing absolute Windows main bundle build receipt path");
   const staging = resolve(bundleDir, "../..");
   const receipt = realpathSync(receiptPath);
@@ -47,10 +47,10 @@ export function recordWindowsPathKindPackageBuild({ appOutDir, arch, receiptPath
   const bundle = Object.entries(pin.bundleSha256 ?? {});
   if (!bundle.some(([file]) => file === "main.js")) throw new Error("Missing Windows main bundle build digests");
   const declaration = `${windowsPathKindBundlePinDeclaration(build.imageSha256)}\n`;
-  if (jobResources && (typeof pin.jobSha256 !== "string" || !SHA256.test(pin.jobSha256))) {
+  if (jobRoot && (typeof pin.jobSha256 !== "string" || !SHA256.test(pin.jobSha256))) {
     throw new Error("Missing Windows job helper main bundle pin");
   }
-  const banner = jobResources ? `${declaration}${windowsJobBundlePinDeclaration(pin.jobSha256)}\n` : declaration;
+  const banner = jobRoot ? `${declaration}${windowsJobBundlePinDeclaration(pin.jobSha256)}\n` : declaration;
   for (const [file, digest] of bundle) {
     if (!BUNDLE_FILE.test(file) || typeof digest !== "string" || !SHA256.test(digest)) {
       throw new Error("Invalid Windows main bundle build digest");
@@ -62,7 +62,9 @@ export function recordWindowsPathKindPackageBuild({ appOutDir, arch, receiptPath
       throw new Error("The main bundle pin does not match the before-pack build");
     }
   }
-  if (jobResources) recordWindowsJobPackageBuild({ appOutDir, arch, resources: jobResources, sha256: pin.jobSha256 });
+  if (jobRoot) {
+    recordWindowsJobPackageBuild({ appOutDir, arch, root: jobRoot, sha256: pin.jobSha256, sourceSha256: pin.jobSourceSha256 });
+  }
   builds.set(appOutDir, { arch, binarySha256: build.binarySha256, imageSha256: build.imageSha256, bundle });
 }
 
