@@ -1,5 +1,5 @@
 /**
- * What an automatic surface guide or release card waits for before it may appear, apart from the onboarding blocker registry
+ * What an automatic surface guide waits for before it may appear, apart from the onboarding blocker registry
  * (modals, Welcome, approvals and questions) and the host's per-launch budget: a visible, focused window, a user who is not in
  * the middle of typing or composing text, and an anchor that is actually on screen.
  */

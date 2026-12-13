@@ -125,19 +125,6 @@ export function GettingStartedTab() {
             );
           })}
         </ul>
-        {guide.whatsNew ? (
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={(event) => { if (guide.whatsNew) guide.replayRelease(guide.whatsNew, event.currentTarget); }}
-              data-testid="getting-started:whats-new"
-            >
-              {t("gettingStarted.whatsNew", { version: RELEASE_NOTES[guide.whatsNew].version })}
-            </Button>
-          </div>
-        ) : null}
         <div className="flex items-start justify-between gap-4 text-body-sm" {...tipsControl}>
           <div className="min-w-0 space-y-1">
             <span id="getting-started-tips-enabled" className="block">{t("gettingStarted.tipsEnabled")}</span>
@@ -186,6 +173,19 @@ export function GettingStartedTab() {
           </Button>
         </div>
       </SettingsSection>
+
+      {guide.whatsNew ? (
+        <SettingsSection data-settings-section="getting-started-release-notes" title={t("releaseNotes.title", { version: RELEASE_NOTES[guide.whatsNew].version })}>
+          <ul className="divide-y divide-divider">
+            {RELEASE_NOTES[guide.whatsNew].items.map(({ titleKey, bodyKey }) => (
+              <li key={titleKey} className="space-y-1 py-2 text-body-sm">
+                <h4 className="font-medium">{t(titleKey)}</h4>
+                <p className="text-muted-foreground">{t(bodyKey)}</p>
+              </li>
+            ))}
+          </ul>
+        </SettingsSection>
+      ) : null}
 
       <SettingsSection data-settings-section="getting-started-extras" title={t("gettingStarted.extrasTitle")}>
         <p className="text-body-sm text-muted-foreground">{t("gettingStarted.documentEngineBody")}</p>

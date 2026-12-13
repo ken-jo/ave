@@ -6124,9 +6124,8 @@ export const en = {
   "surfaceGuides.memoryViewsBody": "The map shows how memories connect, cards show them one at a time, and Search and manage is where you find and edit them.",
   "surfaceGuides.memorySearchTitle": "Search, scope and source",
   "surfaceGuides.memorySearchBody": "Search what Ave remembers, switch between this project and global memory, and see which conversation each memory came from.",
-  "releaseNotes.title": "What's new in Ave {version}",
-  "releaseNotes.close": "Close what's new",
-  "releaseNotes.done": "Got it",
+  "releaseNotes.title": "What's new in {version}",
+  "releaseNotes.dismissBadge": "Dismiss what's new badge",
   "releaseNotes.workBoardTemplatesTitle": "Work Board templates",
   "releaseNotes.workBoardTemplatesBody": "Turn repeating work into a template. The board shows each step, its reviews and the approvals it needs.",
   "releaseNotes.projectHomeTitle": "Project home",
@@ -6137,7 +6136,6 @@ export const en = {
   "releaseNotes.usageBody": "See the usage and limit resets that supported providers report, and whether each model is connected.",
   "releaseNotes.permissionsTitle": "Three permission modes",
   "releaseNotes.permissionsBody": "Permissions are now Default, Auto and Allow. Allowing writes is part of Default.",
-  "gettingStarted.whatsNew": "What's new in {version}",
 
   // starredView
   "starredView.title": "Insights",

@@ -123,6 +123,16 @@ describe("preload — plugin webview asset URLs", () => {
     unsubscribe();
     expect(mockRemoveListener).toHaveBeenCalledWith(CHANNELS.tour.start, listener);
 
+    const handleReleaseSeen = vi.fn();
+    const unwatchRelease = tour.onReleaseSeen(handleReleaseSeen);
+    const releaseListener = mockOn.mock.calls.find(([channel]) => channel === CHANNELS.tour.releaseSeen)?.[1];
+    releaseListener({}, { scenarioId: "terminal-tab-v1" });
+    releaseListener({}, { scenarioId: "release-0.16.1" });
+    releaseListener({}, { scenarioId: "release-0.16.0" });
+    expect(handleReleaseSeen).toHaveBeenCalledExactlyOnceWith("release-0.16.0");
+    unwatchRelease();
+    expect(mockRemoveListener).toHaveBeenCalledWith(CHANNELS.tour.releaseSeen, releaseListener);
+
     const handleTips = vi.fn();
     const handleAvailable = vi.fn();
     const unwatchTips = tour.onTipsEnabledChanged(handleTips);

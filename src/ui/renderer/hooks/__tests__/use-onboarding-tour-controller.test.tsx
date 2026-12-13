@@ -2,7 +2,7 @@ import "../../../../../test/renderer/setup.js";
 import { act, cleanup, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FIRST_BOOT_SCENARIO_ID } from "../../../../shared/first-boot-tour.js";
-import { DEFAULT_TOUR_STATE, type OnboardingDecision, type TourState } from "../../../../shared/tour-contract.js";
+import { DEFAULT_TOUR_STATE, type OnboardingDecision, type ReleaseScenarioId, type TourState } from "../../../../shared/tour-contract.js";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "../../../../components/ui/dialog.js";
 import { ApprovalDock } from "../../components/permissions/ApprovalDock.js";
 import { useOnboardingTourController } from "../use-onboarding-tour-controller.js";
@@ -21,6 +21,7 @@ const returningDecision: OnboardingDecision = {
 function createApi(decision: OnboardingDecision = freshDecision) {
   const startHandlers = new Set<(payload: { scenarioId: string }) => void>();
   const tipsHandlers = new Set<(enabled: boolean) => void>();
+  const releaseHandlers = new Set<(id: ReleaseScenarioId) => void>();
   const availabilityHandlers = new Set<() => void>();
   const saved = (state: TourState = DEFAULT_TOUR_STATE) => vi.fn(async (..._args: unknown[]) => ({ ok: true, state }) as { ok: boolean; state: TourState });
   const api = {
@@ -43,6 +44,10 @@ function createApi(decision: OnboardingDecision = freshDecision) {
         availabilityHandlers.add(handler);
         return () => availabilityHandlers.delete(handler);
       },
+      onReleaseSeen: (handler: (id: ReleaseScenarioId) => void) => {
+        releaseHandlers.add(handler);
+        return () => releaseHandlers.delete(handler);
+      },
       onTipsEnabledChanged: (handler: (enabled: boolean) => void) => {
         tipsHandlers.add(handler);
         return () => tipsHandlers.delete(handler);
@@ -58,7 +63,7 @@ function createApi(decision: OnboardingDecision = freshDecision) {
   };
   const emitTips = (enabled: boolean) => { for (const handler of tipsHandlers) handler(enabled); };
   const emitAvailability = () => { for (const handler of availabilityHandlers) handler(); };
-  return { api: api as never, ...api.tour, emitAvailability, emitTips, listPending: api.onboarding.listPending, hasApiKey: api.hasApiKey, emitStart };
+  return { api: api as never, ...api.tour, emitReleaseSeen: (id: ReleaseScenarioId) => { for (const handler of releaseHandlers) handler(id); }, emitAvailability, emitTips, listPending: api.onboarding.listPending, hasApiKey: api.hasApiKey, emitStart };
 }
 
 function CompetingEducation({ api }: { api: Parameters<typeof useOnboardingTourController>[0] }) {
@@ -77,33 +82,27 @@ function CompetingEducation({ api }: { api: Parameters<typeof useOnboardingTourC
 describe("useOnboardingTourController", () => {
   afterEach(cleanup);
 
-  it.each(["before", "after"])("retries the competing hosts when availability arrives %s their refusal", async (order) => {
+  it.each(["before", "after"])("retries a guide when availability arrives %s their refusal", async (order) => {
     const host = createApi(returningDecision);
     const refusal = deferred<unknown>();
     const bounds = vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 160, 24));
     const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
     host.claimAutoTip
       .mockImplementationOnce(() => refusal.promise)
-      .mockImplementationOnce(() => refusal.promise)
-      .mockImplementation(async (id) => id === "release-0.16.0"
-        ? { ok: true, granted: true, token: "release-token" }
-        : { ok: true, granted: false, reason: "budget-reserved" });
+      .mockResolvedValue({ ok: true, granted: true, token: "terminal-token" });
     try {
       render(<CompetingEducation api={host.api} />);
-      await waitFor(() => expect(host.claimAutoTip).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(host.claimAutoTip).toHaveBeenCalledOnce());
       if (order === "before") await act(async () => host.emitAvailability());
-      expect(host.claimAutoTip).toHaveBeenCalledTimes(2);
+      expect(host.claimAutoTip).toHaveBeenCalledOnce();
       await act(async () => refusal.resolve({ ok: true, granted: false, reason: "budget-reserved" }));
       if (order === "after") {
-        expect(host.claimAutoTip).toHaveBeenCalledTimes(2);
+        expect(host.claimAutoTip).toHaveBeenCalledOnce();
         await act(async () => host.emitAvailability());
       }
-      expect(await screen.findByTestId("release-card")).toBeTruthy();
-      await waitFor(() => expect(host.ackShown).toHaveBeenCalledExactlyOnceWith("release-token"));
-      expect(screen.queryByTestId("surface-guide")).toBeNull();
-      for (const scenario of ["terminal-tab-v1", "release-0.16.0"]) {
-        expect(host.claimAutoTip.mock.calls.filter(([id]) => id === scenario)).toHaveLength(2);
-      }
+      expect(await screen.findByTestId("surface-guide")).toBeTruthy();
+      await waitFor(() => expect(host.ackShown).toHaveBeenCalledExactlyOnceWith("terminal-token"));
+      expect(host.claimAutoTip.mock.calls).toEqual([["terminal-tab-v1"], ["terminal-tab-v1"]]);
     } finally {
       cleanup();
       focus.mockRestore();
@@ -386,71 +385,27 @@ describe("useOnboardingTourController", () => {
     expect(result.current.tourState?.tipsEnabled).toBe(true);
   });
 
-  it("tells the release card how this launch relates to it, once the host decision is read", async () => {
-    const cases: Array<[OnboardingDecision, string]> = [
-      [returningDecision, "returning"],
-      [freshDecision, "first-run"],
-      [{ welcomeOutcome: "dismissed", returning: false, autoWelcome: false, releaseProposals: true }, "other"],
-    ];
-    for (const [decision, launch] of cases) {
-      const api = createApi(decision);
-      const { result } = renderHook(() => useOnboardingTourController(api.api));
-      expect(result.current.releaseLaunch).toBeNull();
-      await waitFor(() => expect(result.current.releaseLaunch).toBe(launch));
-      cleanup();
-    }
-  });
-
-  it("turns this window's release card replay into a request, and claims and records release cards like guides", async () => {
+  it.each(["0.16.1", "0.16.0-beta.1", "0.17.0"])("does not offer 0.16 notes in %s", async (version) => {
     const returning = createApi(returningDecision);
-    const { result } = renderHook(() => useOnboardingTourController(returning.api));
-    await waitFor(() => expect(result.current.tourState).not.toBeNull());
-    const button = document.createElement("button");
-    document.body.append(button);
-    button.focus();
-    try {
-      act(() => result.current.replayRelease("release-0.16.0"));
-      expect(returning.start).toHaveBeenCalledWith("release-0.16.0");
-      act(() => returning.emitStart("release-0.16.0"));
-      expect(result.current.releaseRequest).toEqual({ seq: 1, scenarioId: "release-0.16.0", invoker: button });
-      // Neither a guide nor Welcome.
-      expect(result.current.guideRequest).toBeNull();
-      expect(result.current.welcomeRequest).toBeNull();
-    } finally {
-      button.remove();
-    }
-    expect(await result.current.autoTip.claim("release-0.16.0")).toEqual({ token: "test-token" });
-    expect(returning.claimAutoTip).toHaveBeenCalledWith("release-0.16.0");
-    act(() => result.current.recordGuide("release-0.16.0", "seen"));
-    expect(returning.markSeen).toHaveBeenCalledWith("release-0.16.0");
+    const getAppInfo = vi.fn(async () => ({ version }));
+    const api = Object.assign(returning.api as object, { getAppInfo }) as never;
+    const { result } = renderHook(() => useOnboardingTourController(api));
+    await act(async () => { await getAppInfo.mock.results[0]?.value; });
+    expect(result.current.whatsNew).toBeNull();
+    expect(result.current.releaseBadge).toBeNull();
   });
 
-  it("replaces the previous education replay when another kind is requested", async () => {
+  it("keeps a cross-window release acknowledgement after an older state reply", async () => {
     const returning = createApi(returningDecision);
+    const stale = deferred<{ ok: boolean; state: TourState }>();
+    returning.setGuideHidden.mockReturnValueOnce(stale.promise);
     const { result } = renderHook(() => useOnboardingTourController(returning.api));
-    await waitFor(() => expect(result.current.tourState).not.toBeNull());
-    act(() => returning.emitStart("release-0.16.0"));
-    expect(result.current.releaseRequest).not.toBeNull();
-    act(() => returning.emitStart("terminal-tab-v1"));
-    expect(result.current.releaseRequest).toBeNull();
-    expect(result.current.guideRequest).not.toBeNull();
-    act(() => returning.emitStart("release-0.16.0"));
-    expect(result.current.guideRequest).toBeNull();
-  });
-
-  it("names this version's release card once the app version is read, and none when it cannot be", async () => {
-    const withVersion = createApi(returningDecision);
-    const api = Object.assign(withVersion.api as object, { getAppInfo: vi.fn(async () => ({ version: "0.16.0" })) }) as never;
-    const first = renderHook(() => useOnboardingTourController(api));
-    expect(first.result.current.appVersion).toBeUndefined();
-    await waitFor(() => expect(first.result.current.appVersion).toBe("0.16.0"));
-    expect(first.result.current.whatsNew).toBe("release-0.16.0");
-    cleanup();
-
-    const failing = createApi(returningDecision);
-    const broken = Object.assign(failing.api as object, { getAppInfo: vi.fn(async () => { throw new Error("gone"); }) }) as never;
-    const second = renderHook(() => useOnboardingTourController(broken));
-    await waitFor(() => expect(second.result.current.appVersion).toBeNull());
-    expect(second.result.current.whatsNew).toBeNull();
+    await waitFor(() => expect(result.current.releaseBadge).toBe("release-0.16.0"));
+    act(() => { void result.current.setGuideHidden(true); });
+    act(() => returning.emitReleaseSeen("release-0.16.0"));
+    expect(result.current.releaseBadge).toBeNull();
+    await act(async () => stale.resolve({ ok: true, state: { ...DEFAULT_TOUR_STATE, guideHidden: true } }));
+    expect(result.current.releaseBadge).toBeNull();
+    expect(result.current.whatsNew).toBe("release-0.16.0");
   });
 });

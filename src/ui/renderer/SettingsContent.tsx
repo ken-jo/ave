@@ -280,7 +280,7 @@ export function SettingsContent({
   // Measure panel width rather than viewport width; split panes can be narrow on wide displays. The dead band prevents
   // resize oscillation.
   const [rootElement, setRootElement] = useState<HTMLDivElement | null>(null);
-  useGuideHostingBlocker(rootElement);
+  useGuideHostingBlocker();
   const { isNarrow } = useContainerNarrow(rootElement, { enter: SETTINGS_NARROW_ENTER_WIDTH, exit: SETTINGS_NARROW_EXIT_WIDTH });
 
   // Retain narrow navigation depth across resize; a category selected while wide should remain the detail page when

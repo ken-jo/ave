@@ -13,10 +13,8 @@ export interface GettingStartedModel {
   /** Opens one surface guide in this window, on its surface. */
   replayGuide: (lesson: SurfaceGuideId, invoker?: HTMLElement) => void;
   setTipsEnabled: (enabled: boolean) => Promise<boolean>;
-  /** This version's release card, null when it has none. */
+  /** This version's release notes, null when it has none. */
   whatsNew: ReleaseScenarioId | null;
-  /** Opens a release card in this window. */
-  replayRelease: (scenarioId: ReleaseScenarioId, invoker?: HTMLElement) => void;
 }
 
 export const GettingStartedContext = createContext<GettingStartedModel | null>(null);

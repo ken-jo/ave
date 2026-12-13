@@ -42,7 +42,6 @@ export interface SurfaceGuideHostProps {
   autoReady: boolean;
   replay: GuideReplayRequest | null;
   autoTip: AutoTipControls;
-  otherReplay?: boolean;
   onReplayClosed?: (seq: number) => void;
   record: (lesson: SurfaceGuideId, outcome: GuideRecord) => void;
   onOpenDestination: (destination: GuideDestination) => void;
@@ -189,20 +188,13 @@ export function SurfaceGuideHost(props: SurfaceGuideHostProps) {
   }, [hold, show]);
 
   const evaluate = useCallback(() => {
-    const { tourState, autoReady, otherReplay } = propsRef.current;
+    const { tourState, autoReady } = propsRef.current;
     const now = Date.now();
     const editing = trackerRef.current?.editing(now);
     const blockedFor = (cue: GuideCueEntry) =>
       getOnboardingBlockerCount() - (cue.insideBlocker ? guideHostingBlockerCount() : 0) > 0;
     const hidden = document.visibilityState !== "visible";
     const active = activeRef.current;
-    if (otherReplay) {
-      pendingReplayRef.current = null;
-      autoTip.abandon();
-      close(false);
-      return;
-    }
-
     if (active) {
       const automatic = active.replaySeq === null;
       if (!automatic) autoTip.abandon();
@@ -304,7 +296,7 @@ export function SurfaceGuideHost(props: SurfaceGuideHostProps) {
   }, [schedule]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: evaluate reads both through a ref; a change to either can change its answer.
-  useEffect(schedule, [props.tourState, props.autoReady, props.otherReplay, props.autoTip.revision, schedule]);
+  useEffect(schedule, [props.tourState, props.autoReady, props.autoTip.revision, schedule]);
 
   // An explicit replay replaces the active guide and navigates to its destination if needed.
   const replaySeq = props.replay?.seq;
@@ -320,7 +312,7 @@ export function SurfaceGuideHost(props: SurfaceGuideHostProps) {
     scheduleLater(GUIDE_REPLAY_WAIT_MS + 1);
   }, [autoTip, close, replaySeq, schedule, scheduleLater]);
 
-  const shownNow = view !== null && !held && !props.otherReplay && view.anchor !== null
+  const shownNow = view !== null && !held && view.anchor !== null
     && (!props.replay || props.replay.seq === view.replaySeq)
     && (view.replaySeq !== null || props.tourState?.tipsEnabled === true);
   useFirstVisibleFrame(shownNow && placed && presentedSeq.current !== view.seq ? view.seq : null, contentRef, () => {

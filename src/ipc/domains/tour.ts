@@ -10,6 +10,7 @@ import { CHANNELS } from "../../contract/app-contract.js";
 import {
   isAutomaticScenarioId,
   isGuideMilestoneId,
+  isReleaseScenarioId,
   isTourScenarioId,
   type AutoTipClaimResult,
   type AutoTipReleaseResult,
@@ -293,6 +294,12 @@ export function registerTourHandlers(deps: IpcDeps): void {
     });
   };
 
+  const broadcastTourEvent = (channel: string, payload?: unknown) => {
+    for (const window of deps.getAppWindows?.() ?? [deps.getMainWindow()]) {
+      sendToWindow(window, channel, payload, log);
+    }
+  };
+
   const explicitlySeen = new Set<AutomaticScenarioId>();
   const scenarioMutations = [
     [CHANNELS.tour.markSeen, markScenarioSeen],
@@ -300,9 +307,13 @@ export function registerTourHandlers(deps: IpcDeps): void {
     [CHANNELS.tour.dismiss, dismissScenario],
   ] as const;
   for (const [channel, mutate] of scenarioMutations) {
-    handleMutation(channel, "scenarioId", isTourScenarioId, "invalid-scenario-id", "Unknown tour scenario", (scenarioId, readLegacy) => {
+    handleMutation(channel, "scenarioId", isTourScenarioId, "invalid-scenario-id", "Unknown tour scenario", async (scenarioId, readLegacy) => {
       if (channel === CHANNELS.tour.markSeen && isAutomaticScenarioId(scenarioId)) explicitlySeen.add(scenarioId);
-      return mutate(scenarioId, readLegacy);
+      const state = await mutate(scenarioId, readLegacy);
+      if (channel === CHANNELS.tour.markSeen && isReleaseScenarioId(scenarioId)) {
+        broadcastTourEvent(CHANNELS.tour.releaseSeen, { scenarioId });
+      }
+      return state;
     });
   }
   handleMutation(
@@ -321,12 +332,6 @@ export function registerTourHandlers(deps: IpcDeps): void {
     "Unknown guide milestone",
     completeGuideMilestone,
   );
-
-  const broadcastTourEvent = (channel: string, payload?: unknown) => {
-    for (const window of deps.getAppWindows?.() ?? [deps.getMainWindow()]) {
-      sendToWindow(window, channel, payload, log);
-    }
-  };
 
   handleMutation(
     CHANNELS.tour.setTipsEnabled,

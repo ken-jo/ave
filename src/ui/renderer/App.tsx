@@ -14,6 +14,7 @@ import { TooltipProvider } from "../../components/ui/tooltip.js";
 import { ThemeProvider } from "./theme/index.js";
 import { OverlayContextProvider, type OverlayItem } from "./context/OverlayContext.js";
 import { OnboardingSurfaceVisibilityContext } from "../../components/ui/modal-presence.js";
+import { ReleaseBadge } from "./components/ReleaseBadge.js";
 import { CustomTitleBar } from "./components/CustomTitleBar.js";
 import { MainToolbar } from "./MainToolbar.js";
 import { SubAgentConversationDialog } from "./dialogs/SubAgentConversationDialog.js";
@@ -1879,9 +1880,8 @@ export function App() {
     replayGuide: onboarding.replayGuide,
     setTipsEnabled: onboarding.setTipsEnabled,
     whatsNew: onboarding.whatsNew,
-    replayRelease: onboarding.replayRelease,
   }), [onboarding.tourState, onboarding.setGuideHidden, onboarding.replayWelcome, onboarding.replayGuide, onboarding.setTipsEnabled,
-    onboarding.whatsNew, onboarding.replayRelease, openGuideDestination]);
+    onboarding.whatsNew, openGuideDestination]);
 
   // The search belongs to that one opening: the panel opened later from the sidebar starts empty.
   useEffect(() => {
@@ -2945,6 +2945,16 @@ export function App() {
                     onOpenAll: () => openWorkApprovals("all"),
                   }}
                 />
+                {onboarding.releaseBadge ? (
+                  <ReleaseBadge
+                    scenarioId={onboarding.releaseBadge}
+                    onOpen={(id) => {
+                      navigateToSettingsPath({ tab: "getting-started", section: "getting-started-release-notes" });
+                      onboarding.markReleaseSeen(id);
+                    }}
+                    onDismiss={onboarding.markReleaseSeen}
+                  />
+                ) : null}
               </CustomTitleBar>
               {/* The floating-card Sidebar is anchored against the full-height shell
                   column above (NOT this content row) so its `top-0` spans up into the

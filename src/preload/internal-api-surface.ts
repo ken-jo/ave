@@ -1,4 +1,4 @@
-import { isTourScenarioId, type AutoTipClaimResult, type AutoTipReleaseResult, type GuideMilestoneId, type TourApi, type TourStartResult, type TourStateResult } from "../shared/tour-contract.js";
+import { isReleaseScenarioId, isTourScenarioId, type AutoTipClaimResult, type AutoTipReleaseResult, type GuideMilestoneId, type TourApi, type TourStartResult, type TourStateResult } from "../shared/tour-contract.js";
 import type { SkillMemoryApi } from "../shared/skill-memory-types.js";
 import { consumeSkillMemoryOwnerInput } from "./skill-memory-input.js";
 import { memoryMapApiSurface } from './memory-map-api-surface.js';
@@ -363,6 +363,13 @@ export function buildInternalApiSurface() {
       const listener = () => handler();
       ipcRenderer.on(CHANNELS.tour.autoTipAvailable, listener);
       return () => ipcRenderer.removeListener(CHANNELS.tour.autoTipAvailable, listener);
+    },
+    onReleaseSeen: (handler) => {
+      const listener = (_event: unknown, payload: { scenarioId?: unknown }) => {
+        if (isReleaseScenarioId(payload?.scenarioId)) handler(payload.scenarioId);
+      };
+      ipcRenderer.on(CHANNELS.tour.releaseSeen, listener);
+      return () => ipcRenderer.removeListener(CHANNELS.tour.releaseSeen, listener);
     },
     onTipsEnabledChanged: (handler) => {
       const listener = (_event: unknown, payload: { enabled?: unknown }) => {

@@ -384,7 +384,7 @@ describe("tour IPC handlers", () => {
     });
   });
 
-  it.each(["terminal-tab-v1", "approval-card-v1", "release-0.16.0"])(
+  it.each(["terminal-tab-v1", "approval-card-v1"])(
     "reserves a single launch slot across two windows for Terminal and %s", async (otherScenario) => {
       const results = await Promise.all([
         invokeFrom(win, channels.claimAutoTip, { scenarioId: "terminal-tab-v1" }),
@@ -529,28 +529,30 @@ describe("tour IPC handlers", () => {
       .toMatchObject({ granted: true });
   });
 
-  it("persists release history on acknowledgement and rejects unknown release IDs", async () => {
-    const claim = await invoke(channels.claimAutoTip, { scenarioId: "release-0.16.0" });
-    expect(claim).toMatchObject({ ok: true, granted: true, token: expect.any(String) });
-    expect(await invoke(channels.claimAutoTip, { scenarioId: "terminal-tab-v1" })).toEqual({ ok: true, granted: false, reason: "budget-reserved" });
-    expect(await invoke(channels.ackShown, { token: (claim as { token: string }).token })).toMatchObject({
-      ok: true, state: { scenarios: { "release-0.16.0": { seenAt: expect.any(String) } } },
+  it("writes release history explicitly and broadcasts it to both windows without spending the slot", async () => {
+    const scenarioId = "release-0.16.0";
+    expect(await invoke(channels.claimAutoTip, { scenarioId })).toMatchObject({ ok: false, error: "invalid-scenario-id" });
+    expect(await invoke(channels.markSeen, { scenarioId })).toMatchObject({
+      ok: true, state: { scenarios: { [scenarioId]: { seenAt: expect.any(String) } } },
     });
-    expect(await invoke(channels.claimAutoTip, { scenarioId: "release-0.16.0" })).toEqual({ ok: true, granted: false, reason: "already-seen" });
-    // A release without a card is no scenario at all.
-    for (const scenarioId of ["release-0.15.0", "release-0.17.0", "release-"]) {
-      expect(await invoke(channels.claimAutoTip, { scenarioId })).toMatchObject({ ok: false, error: "invalid-scenario-id" });
-      expect(await invoke(channels.markSeen, { scenarioId })).toMatchObject({ ok: false, error: "invalid-scenario-id" });
+    for (const window of [win, secondWin]) {
+      expect(window.webContents.send).toHaveBeenCalledExactlyOnceWith(channels.releaseSeen, { scenarioId });
     }
+    expect(await invoke(channels.getState)).toMatchObject({
+      ok: true, state: { scenarios: { [scenarioId]: { seenAt: expect.any(String) } } },
+    });
+    expect(await invokeFrom(secondWin, channels.claimAutoTip, { scenarioId: "terminal-tab-v1" }))
+      .toMatchObject({ ok: true, granted: true });
   });
 
-  it("reserves the release card for one of two claimants before acknowledgement", async () => {
-    const results = await Promise.all([
-      invokeFrom(win, channels.claimAutoTip, { scenarioId: "release-0.16.0" }),
-      invokeFrom(secondWin, channels.claimAutoTip, { scenarioId: "release-0.16.0" }),
-    ]);
-    expect(results).toContainEqual({ ok: true, granted: true, token: expect.any(String) });
-    expect(results).toContainEqual({ ok: true, granted: false, reason: "budget-reserved" });
+  it("rejects unknown release IDs and broadcasts only saved release history", async () => {
+    for (const scenarioId of ["release-0.15.0", "release-0.17.0", "release-"]) {
+      expect(await invoke(channels.markSeen, { scenarioId })).toMatchObject({ ok: false, error: "invalid-scenario-id" });
+    }
+    mkdirSync(v2Path, { recursive: true });
+    expect(await invoke(channels.markSeen, { scenarioId: "release-0.16.0" })).toMatchObject({ ok: false, error: "write-failed" });
+    expect(win.webContents.send).not.toHaveBeenCalled();
+    expect(secondWin.webContents.send).not.toHaveBeenCalled();
   });
 
   it("never lets Welcome or a plugin proposal key spend the automatic budget", async () => {

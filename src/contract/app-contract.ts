@@ -603,6 +603,7 @@ export const CHANNELS = {
     release: "ave:tour:release-auto-tip",
     autoTipAvailable: "ave:tour:auto-tip-available",
     tipsEnabledChanged: "ave:tour:tips-enabled-changed",
+    releaseSeen: "ave:tour:release-seen",
     completeMilestone: "ave:tour:complete-milestone",
     dismiss: "ave:tour:dismiss",
     start: "ave:tour:start",

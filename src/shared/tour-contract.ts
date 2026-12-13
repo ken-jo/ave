@@ -8,31 +8,31 @@ const TOUR_SCENARIO_IDS = [
   "marketplace-v1",
   "work-board-v1",
   "memory-v1",
-  // What's new, one ID per app release that has a card: the seen state of one release never carries over to the next.
+  // What's new, one ID per app release that has notes: the seen state of one release never carries over to the next.
   "release-0.16.0",
 ] as const;
 export type TourScenarioId = (typeof TOUR_SCENARIO_IDS)[number];
-export type AutomaticScenarioId = Exclude<TourScenarioId, typeof FIRST_BOOT_SCENARIO_ID>;
+export type AutomaticScenarioId = Exclude<TourScenarioId, typeof FIRST_BOOT_SCENARIO_ID | ReleaseScenarioId>;
 
-/** A release card's scenario: `release-<app version>`. */
+/** A release's seen-history scenario: `release-<app version>`. */
 export type ReleaseScenarioId = Extract<TourScenarioId, `release-${string}`>;
 
 export function isReleaseScenarioId(value: unknown): value is ReleaseScenarioId {
   return isTourScenarioId(value) && value.startsWith("release-");
 }
 
-/** The release card's scenario for an app version, or null when that version has no card. */
+/** The release notes' scenario for an app version, or null when that version has no notes. */
 export function releaseScenarioId(version: string): ReleaseScenarioId | null {
   const id = `release-${version}`;
   return isReleaseScenarioId(id) ? id : null;
 }
 
 /**
- * Scenarios that may open on their own: surface lessons, approval help and release cards. Welcome is decided by the host at boot
+ * Scenarios that may open on their own: surface lessons and approval help. Welcome is decided by the host at boot
  * and never spends the per-launch budget.
  */
 export function isAutomaticScenarioId(value: unknown): value is AutomaticScenarioId {
-  return isTourScenarioId(value) && value !== FIRST_BOOT_SCENARIO_ID;
+  return isTourScenarioId(value) && value !== FIRST_BOOT_SCENARIO_ID && !isReleaseScenarioId(value);
 }
 
 const GUIDE_MILESTONE_IDS = [
@@ -91,7 +91,7 @@ export type TourStateReadResult =
 
 export type TourStartResult = { ok: true; scenarioId: string } | TourFailure;
 
-/** Why an automatic lesson or release card may not open now. */
+/** Why an automatic tip may not open now. */
 export type AutoTipRefusal = "tips-disabled" | "already-seen" | "budget-reserved" | "budget-spent";
 
 /** A granted token reserves the launch slot for its owner's document until acknowledgement, release, or teardown. */
@@ -115,6 +115,7 @@ export interface TourApi {
   /** Return an unused reservation, including a grant that arrives after its candidate was withdrawn. */
   release: (token: string) => Promise<AutoTipReleaseResult>;
   onAutoTipAvailable: (handler: () => void) => () => void;
+  onReleaseSeen: (handler: (scenarioId: ReleaseScenarioId) => void) => () => void;
   onTipsEnabledChanged: (handler: (enabled: boolean) => void) => () => void;
   completeMilestone: (milestoneId: GuideMilestoneId) => Promise<TourStateResult>;
   start: (scenarioId: string) => Promise<TourStartResult>;

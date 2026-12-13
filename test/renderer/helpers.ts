@@ -92,7 +92,7 @@ type TourMocks = Record<
 /** The mock API types each namespace as one `Mock`; this names the tour calls the app suites read. */
 export const tourOf = (api: MockAveApi) => api.tour as unknown as TourMocks;
 
-/** Lets the onboarding hosts (surface guides, the release card) run their queued evaluation and any claim it started. */
+/** Lets the surface guide host run their queued evaluation and any claim it started. */
 export async function flushOnboardingWork() {
   await act(async () => {
     for (let i = 0; i < 4; i += 1) await Promise.resolve();
@@ -122,7 +122,6 @@ export function withGettingStarted(node: ReactElement): ReactElement {
       replayGuide: vi.fn(),
       setTipsEnabled: vi.fn(async () => true),
       whatsNew: null,
-      replayRelease: vi.fn(),
     },
   }, node);
 }

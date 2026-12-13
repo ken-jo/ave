@@ -40,44 +40,31 @@ function registerGuideCue(entry: Omit<GuideCueEntry, "order">): () => void {
   };
 }
 
-const hostingBlockers = new Set<{ scope: Element | null }>();
+const hostingBlockers = new Set<symbol>();
 
 /**
  * The onboarding blocker registration of a surface that hosts guides of its own (Settings, for Marketplace): it holds back
  * proposals and other surfaces' guides like any blocker, and is counted here so the guides inside such a surface can tell
  * these registrations from something opened over it. Registered only while the pane is visible, as the blocker is.
  */
-export function useGuideHostingBlocker(scope: Element | null = null): void {
+export function useGuideHostingBlocker(): void {
   const visible = useContext(OnboardingSurfaceVisibilityContext);
   useOnboardingBlocker(true);
   useLayoutEffect(() => {
     if (!visible) return;
-    const blocker = { scope };
+    const blocker = Symbol();
     hostingBlockers.add(blocker);
     emit();
     return () => {
       hostingBlockers.delete(blocker);
       emit();
     };
-  }, [scope, visible]);
+  }, [visible]);
 }
 
 /** Blocker registrations held by surfaces that host guides of their own. */
 export function guideHostingBlockerCount(): number {
   return hostingBlockers.size;
-}
-
-/** The visible Settings pane that contains the replay invoker, if any. */
-export function guideHostingScopeFor(invoker: HTMLElement | null): Element | null {
-  if (!invoker) return null;
-  for (const { scope } of hostingBlockers) {
-    if (scope?.contains(invoker)) return scope;
-  }
-  return null;
-}
-
-export function isGuideHostingScopeActive(element: Element | null): boolean {
-  return element !== null && [...hostingBlockers].some(({ scope }) => scope === element);
 }
 
 export function listGuideCues(): GuideCueEntry[] {

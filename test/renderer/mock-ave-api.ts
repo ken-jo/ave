@@ -1,4 +1,4 @@
-import { DEFAULT_TOUR_STATE, type TourState } from "../../src/shared/tour-contract.js";
+import { DEFAULT_TOUR_STATE, isReleaseScenarioId, type ReleaseScenarioId, type TourState } from "../../src/shared/tour-contract.js";
 import type { AgentsMdGetResult, AgentsMdSaveResult } from "../../src/shared/agents-md-contract.js";
 import { createMemoryMapApi } from "../../src/__tests__/support/memory-map-api.js";
 import { DEFAULT_SETTINGS } from "../../src/data/settings-defaults.js";
@@ -184,7 +184,12 @@ export const MOCK_DEFAULT_SETTINGS = {
   webView: DEFAULT_SETTINGS.webView,
 };
 
+type ReleaseSeenListener = (id: ReleaseScenarioId) => void;
+const releaseSeenListeners = new WeakMap<object, Set<ReleaseSeenListener>>();
+
 function storedTour(store: { state: TourState; firstRun?: boolean }, startHandlers: Set<(payload: { scenarioId: string }) => void>) {
+  const releases = releaseSeenListeners.get(store) ?? new Set<ReleaseSeenListener>();
+  releaseSeenListeners.set(store, releases);
   const write = (change: (state: TourState) => TourState) => async () => {
     store.state = change(store.state);
     return { ok: true, state: store.state };
@@ -208,7 +213,11 @@ function storedTour(store: { state: TourState; firstRun?: boolean }, startHandle
   };
   return {
     getState: vi.fn(async () => ({ ok: true, state: store.state, decision: decisionOf(store.state) })),
-    markSeen: vi.fn((id: keyof TourState["scenarios"]) => write(scenario(id, { seenAt: now() }))()),
+    markSeen: vi.fn(async (id: keyof TourState["scenarios"]) => {
+      const saved = await write(scenario(id, { seenAt: now() }))();
+      if (isReleaseScenarioId(id)) for (const listener of releases) listener(id);
+      return saved;
+    }),
     markComplete: vi.fn((id: keyof TourState["scenarios"]) => write(scenario(id, { completedAt: now() }))()),
     dismiss: vi.fn((id: keyof TourState["scenarios"]) => write(scenario(id, { dismissedAt: now() }))()),
     setGuideHidden: vi.fn((hidden: boolean) => write((state) => ({ ...state, guideHidden: hidden }))()),
@@ -242,6 +251,10 @@ function storedTour(store: { state: TourState; firstRun?: boolean }, startHandle
     onAutoTipAvailable: (listener: () => void) => {
       availabilityListeners.add(listener);
       return () => availabilityListeners.delete(listener);
+    },
+    onReleaseSeen: (listener: ReleaseSeenListener) => {
+      releases.add(listener);
+      return () => releases.delete(listener);
     },
     onTipsEnabledChanged: (listener: (enabled: boolean) => void) => {
       preferenceListeners.add(listener);
@@ -618,6 +631,7 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
       ackShown: vi.fn(async () => ({ ok: true, state: DEFAULT_TOUR_STATE })),
       release: vi.fn(async () => ({ ok: true })),
       onAutoTipAvailable: () => () => undefined,
+      onReleaseSeen: () => () => undefined,
       onTipsEnabledChanged: () => () => undefined,
       completeMilestone: vi.fn(async () => ({ ok: true, state: DEFAULT_TOUR_STATE })),
       start: vi.fn(async (scenarioId: string) => ({ ok: true, scenarioId })),

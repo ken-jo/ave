@@ -6126,9 +6126,8 @@ export const ko: Record<MessageCatalogKey, string> = {
   "surfaceGuides.memoryViewsBody": "지도에서는 메모리 사이의 연결을, 메모리 카드에서는 하나씩 볼 수 있고, 검색 및 관리에서 찾고 고칠 수 있습니다.",
   "surfaceGuides.memorySearchTitle": "검색, 범위, 출처",
   "surfaceGuides.memorySearchBody": "Ave가 기억하는 내용을 검색하고, 이 프로젝트와 전역 메모리를 오가며, 각 메모리가 어느 대화에서 나왔는지 확인하세요.",
-  "releaseNotes.title": "Ave {version}의 새 기능",
-  "releaseNotes.close": "새 기능 안내 닫기",
-  "releaseNotes.done": "확인",
+  "releaseNotes.title": "{version} 새 기능",
+  "releaseNotes.dismissBadge": "새 기능 배지 닫기",
   "releaseNotes.workBoardTemplatesTitle": "업무 보드 템플릿",
   "releaseNotes.workBoardTemplatesBody": "반복하는 일을 템플릿으로 만들어 보세요. 보드에서 단계마다 검토와 필요한 승인을 확인할 수 있습니다.",
   "releaseNotes.projectHomeTitle": "프로젝트 홈",
@@ -6139,7 +6138,6 @@ export const ko: Record<MessageCatalogKey, string> = {
   "releaseNotes.usageBody": "지원하는 제공자가 알려 주는 사용량과 한도 초기화 시각, 모델마다 연결되어 있는지 확인할 수 있습니다.",
   "releaseNotes.permissionsTitle": "권한 모드 세 가지",
   "releaseNotes.permissionsBody": "권한 모드는 이제 기본, 자동, 허용 세 가지입니다. 쓰기 허용은 기본에 합쳐졌습니다.",
-  "gettingStarted.whatsNew": "{version} 새 기능 보기",
 
   // starredView
   "starredView.title": "인사이트",

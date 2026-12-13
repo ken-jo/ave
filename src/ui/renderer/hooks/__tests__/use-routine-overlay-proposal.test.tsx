@@ -63,6 +63,7 @@ function bootProposalController(listPending: () => Promise<unknown>) {
     hasApiKey: async () => true,
     tour: {
       onAutoTipAvailable: () => () => undefined,
+      onReleaseSeen: () => () => undefined,
       onTipsEnabledChanged: () => () => undefined,
       getState: async () => ({
         ok: true,
@@ -84,6 +85,7 @@ function welcomeApi() {
     hasApiKey: async () => true,
     tour: {
       onAutoTipAvailable: () => () => undefined,
+      onReleaseSeen: () => () => undefined,
       onTipsEnabledChanged: () => () => undefined,
       getState: async () => ({
         ok: true,

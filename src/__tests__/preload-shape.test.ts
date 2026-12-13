@@ -848,6 +848,7 @@ describe("preload contextBridge world shape lock", () => {
             "markComplete",
             "markSeen",
             "onAutoTipAvailable",
+            "onReleaseSeen",
             "onStart",
             "onTipsEnabledChanged",
             "release",

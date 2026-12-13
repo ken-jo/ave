@@ -1,13 +1,23 @@
 import "./setup.js";
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { Mock } from "vitest";
 import { renderApp } from "./render-app.js";
-import { DEFAULT_APP_INFO, MOCK_DEFAULT_SESSION_ID, MOCK_DEFAULT_SETTINGS } from "./mock-ave-api.js";
-import { approvalRequest, flushOnboardingWork, openSurfaceGuide, tourOf } from "./helpers.js";
+import { makeMockAveApi, DEFAULT_APP_INFO, MOCK_DEFAULT_SETTINGS } from "./mock-ave-api.js";
+import { openSurfaceGuide, tourOf } from "./helpers.js";
 import { deferred } from "../../src/__tests__/support/deferred.js";
 import { DEFAULT_TOUR_STATE, type TourState } from "../../src/shared/tour-contract.js";
 
+
+import { ReleaseBadge } from "../../src/ui/renderer/components/ReleaseBadge.js";
+import { useOnboardingTourController } from "../../src/ui/renderer/hooks/use-onboarding-tour-controller.js";
+
+function SecondWindowBadge({ api }: { api: Parameters<typeof useOnboardingTourController>[0] }) {
+  const tour = useOnboardingTourController(api);
+  return tour.releaseBadge ? (
+    <ReleaseBadge scenarioId={tour.releaseBadge} onOpen={tour.markReleaseSeen} onDismiss={tour.markReleaseSeen} />
+  ) : null;
+}
 
 const terminal = { kind: "terminal", tabId: "terminal:abcd1234-1", ordinal: 1, cwd: null, url: null, projectRoot: "/ws" } as const;
 const splitLayout = (focusedId: string) => ({
@@ -119,130 +129,72 @@ describe("surface guides in the App", () => {
     await waitFor(() => expect(guide()?.getAttribute("data-guide-target")).toBe("marketplace-search"));
   });
 
-  it("puts the release card in the route canvas and spends the automatic slot once", async () => {
-    const store = returning();
-    const { api, container } = await renderApp({
-      hasApiKey: true, tourStore: store, appInfo: { ...DEFAULT_APP_INFO, version: "0.16.0" },
-    });
-    const card = await screen.findByTestId("release-card");
-    expect(card.textContent).toContain("Ave 0.16.0의 새 기능");
-    const routedContent = container.querySelector('[data-testid="chat-surface"]');
-    expect(card.parentElement?.contains(routedContent)).toBe(true);
-    if (!routedContent) throw new Error("Missing routed content");
-    expect(card.compareDocumentPosition(routedContent) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(tourOf(api).claimAutoTip.mock.calls[0]).toEqual(["release-0.16.0"]);
-    await waitFor(() => expect(store.state.scenarios["release-0.16.0"]?.seenAt).toBeDefined());
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
-    expect(guide()).toBeNull();
-    expect(store.state.scenarios["terminal-tab-v1"]).toBeUndefined();
-  });
-
-  it("floats release notes without resizing split panes or the PTY and clears both bottom controls", async () => {
+  it("shows the upgrade badge in both title bars and opening it records seen across windows", async () => {
+    const tourStore = returning();
     const version = deferred<unknown>();
-    const dimensions = { shellWidth: 1600, canvasWidth: 1200 };
-    // The DOM harness has no layout engine. Model the flex row's available height and the
-    // card's rendered rectangle from its positioning and measured maximum height.
-    vi.mocked(Element.prototype.getBoundingClientRect).mockImplementation(function (this: Element) {
-      const card = document.querySelector<HTMLElement>('[data-testid="release-card"]');
-      const takesSpace = card && !card.classList.contains("absolute");
-      const paneHeight = takesSpace ? 240 : 400;
-      if (this.getAttribute("data-testid") === "route-canvas") return new DOMRect(0, 0, 1200, 400);
-      if (this === card) return new DOMRect(872, takesSpace ? 8 : 44, 320, Math.min(160, card.style.maxHeight ? Number.parseFloat(card.style.maxHeight) : 160));
-      if (this.hasAttribute("data-composer-placement")) return new DOMRect(645, paneHeight - 72, 510, 72);
-      if (this.hasAttribute("data-approval-dock-placement")) return new DOMRect(645, 140, 510, 235);
-      const id = this.getAttribute("data-testid");
-      if (id?.startsWith("pane-cell:")) return new DOMRect(id.endsWith("main") ? 600 : 0, 0, 600, paneHeight);
-      if (id === "terminal-xterm-host") return new DOMRect(0, 44, 600, paneHeight - 44);
-      return new DOMRect(0, 0, 160, 24);
-    });
-    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
-      return this.getBoundingClientRect().width;
-    });
-    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
-      return this.getBoundingClientRect().height;
-    });
-    const store = returning();
-    store.state.scenarios["terminal-tab-v1"] = { seenAt: "2026-12-01T00:00:00.000Z" };
-    const layout = splitLayout("group-2");
-    layout.tree.children.reverse();
-    const app = await renderApp({
-      ...dimensions, hasApiKey: true, terminal: true, tourStore: store, appInfo: version.promise,
-      history: { sessionId: MOCK_DEFAULT_SESSION_ID, messages: [{ index: 0, role: "user", content: "Review the notes" }] },
-      settings: { ...MOCK_DEFAULT_SETTINGS, system: { closeBehavior: "hide-to-tray", mainLayout: layout } },
-    });
-    const paneRects = () => screen.getAllByTestId(/^pane-cell:/)
-      .filter((pane) => pane.dataset.hidden !== "true").map((pane) => pane.getBoundingClientRect().toJSON());
-    const resize = (app.api as unknown as { terminal?: { resize: Mock } }).terminal?.resize;
-    if (!resize) throw new Error("Missing terminal resize bridge");
-    await waitFor(() => expect(resize).toHaveBeenLastCalledWith(expect.anything(), 80, 22));
-    expect(paneRects()).toHaveLength(2);
-    const before = paneRects();
-    const resizes = resize.mock.calls.length;
-    await act(async () => version.resolve({ ...DEFAULT_APP_INFO, version: "0.16.0" }));
-    const card = await screen.findByTestId("release-card");
-    await waitFor(() => expect(store.state.scenarios["release-0.16.0"]?.seenAt).toBeDefined());
-    expect(paneRects()).toEqual(before);
-    const composer = app.container.querySelector("[data-composer-placement]");
-    if (!composer) throw new Error("Missing composer");
-    expect(card.getBoundingClientRect().bottom).toBeLessThanOrEqual(composer.getBoundingClientRect().top);
-    act(() => app.emitApproval(approvalRequest({ id: "release-layout", sessionId: MOCK_DEFAULT_SESSION_ID })));
-    await waitFor(() => {
-      const dock = app.container.querySelector("[data-approval-dock-placement]");
-      if (!dock) throw new Error("Missing approval dock");
-      expect(card.getBoundingClientRect().bottom).toBeLessThanOrEqual(dock.getBoundingClientRect().top);
-    });
-    await app.resizeContainers(dimensions);
-    await flushOnboardingWork();
-    expect(screen.getByTestId("release-card")).toBe(card);
-    expect(paneRects()).toEqual(before);
-    expect(resize).toHaveBeenCalledTimes(resizes);
+    const first = await renderApp({ hasApiKey: true, tourStore, appInfo: version.promise });
+    expect(within(first.container).queryByTestId("release-badge:open")).toBeNull();
+    const appInfo = { ...DEFAULT_APP_INFO, version: "0.16.0" };
+    await act(async () => version.resolve(appInfo));
+    const button = await within(first.container).findByTestId("release-badge:open");
+    const { api: secondApi } = makeMockAveApi({ hasApiKey: true, tourStore, appInfo });
+    const second = render(<SecondWindowBadge api={secondApi as never} />);
+    expect(await within(second.container).findByTestId("release-badge:open")).toBeTruthy();
+    expect(button.closest('[data-testid^="custom-titlebar"]')).toBeTruthy();
+    expect(tourStore.state.scenarios["release-0.16.0"]).toBeUndefined();
+    button.focus();
+    expect(document.activeElement).toBe(button);
+    const scroll = vi.spyOn(Element.prototype, "scrollIntoView");
+    fireEvent.click(button);
+    expect(await within(first.container).findByRole("heading", { name: "0.16 새 기능" })).toBeTruthy();
+    const section = first.container.querySelector('[data-settings-section="getting-started-release-notes"]');
+    await waitFor(() => expect(document.activeElement).toBe(section));
+    expect(scroll.mock.contexts).toContain(section);
+    expect(tourOf(first.api).markSeen).toHaveBeenCalledExactlyOnceWith("release-0.16.0");
+    await waitFor(() => expect(tourStore.state.scenarios["release-0.16.0"]?.seenAt).toBeDefined());
+    expect(screen.queryByTestId("release-badge:open")).toBeNull();
+    expect(tourOf(first.api).claimAutoTip).not.toHaveBeenCalled();
+    expect(tourOf(secondApi).claimAutoTip).not.toHaveBeenCalled();
   });
 
-  it("lets an eligible guide use the budget while release eligibility is still loading", async () => {
-    let answerVersion: (info: unknown) => void = () => undefined;
-    const version = new Promise((resolve) => { answerVersion = resolve; });
+  it("dismisses the badge explicitly without opening Settings", async () => {
+    const tourStore = returning();
+    const { api } = await renderApp({ hasApiKey: true, tourStore, appInfo: { ...DEFAULT_APP_INFO, version: "0.16.0" } });
+    fireEvent.click(await screen.findByTestId("release-badge:dismiss"));
+    await waitFor(() => expect(tourStore.state.scenarios["release-0.16.0"]?.seenAt).toBeDefined());
+    expect(tourOf(api).markSeen).toHaveBeenCalledExactlyOnceWith("release-0.16.0");
+    expect(screen.queryByTestId("release-badge:open")).toBeNull();
+    expect(screen.queryByRole("heading", { name: "0.16 새 기능" })).toBeNull();
+  });
+
+  it("hides the badge when tips turn off and keeps the notes in Getting Started", async () => {
+    const tourStore = returning();
+    const { api } = await renderApp({ hasApiKey: true, tourStore, appInfo: { ...DEFAULT_APP_INFO, version: "0.16.0" } });
+    await screen.findByTestId("release-badge:open");
+    await act(async () => { await tourOf(api).setTipsEnabled(false); });
+    expect(screen.queryByTestId("release-badge:open")).toBeNull();
+    expect(tourStore.state.scenarios["release-0.16.0"]).toBeUndefined();
+    await act(async () => { fireEvent.keyDown(window, { key: "/", code: "Slash", shiftKey: true, ...(/Mac/i.test(navigator.platform) ? { metaKey: true } : { ctrlKey: true }) }); });
+    expect(await screen.findByRole("heading", { name: "0.16 새 기능" })).toBeTruthy();
+  });
+
+  it("shows the badge even after Terminal takes the automatic slot", async () => {
+    const version = deferred<unknown>();
     const { api } = await renderApp({
-      hasApiKey: true, terminal: true, tourStore: returning(), appInfo: version,
+      hasApiKey: true, terminal: true, tourStore: returning(), appInfo: version.promise,
       settings: { ...MOCK_DEFAULT_SETTINGS, system: { closeBehavior: "hide-to-tray", mainLayout: splitLayout("group-2") } },
     });
-    await waitFor(() => expect(guide()).not.toBeNull());
-    expect(tourOf(api).claimAutoTip.mock.calls[0]).toEqual(["terminal-tab-v1"]);
-    await act(async () => { answerVersion({ ...DEFAULT_APP_INFO, version: "0.16.0" }); });
-    expect(screen.queryByTestId("release-card")).toBeNull();
+    await waitFor(() => expect(tourOf(api).ackShown).toHaveBeenCalledOnce());
+    await act(async () => version.resolve({ ...DEFAULT_APP_INFO, version: "0.16.0" }));
+    expect(await screen.findByTestId("release-badge:open")).toBeTruthy();
+    expect(tourOf(api).claimAutoTip).toHaveBeenCalledExactlyOnceWith("terminal-tab-v1");
+    expect(guide()).not.toBeNull();
   });
 
-  it("replaces the automatic release card with a guide replay, then replaces that with a release replay", async () => {
-    const store = returning();
-    const { api } = await renderApp({ hasApiKey: true, terminal: true, tourStore: store, appInfo: { ...DEFAULT_APP_INFO, version: "0.16.0" } });
-    await screen.findByTestId("release-card");
-    await waitFor(() => expect(store.state.scenarios["release-0.16.0"]?.seenAt).toBeDefined());
-    await act(async () => { await tourOf(api).start("terminal-tab-v1"); });
-    await waitFor(() => expect(guide()?.getAttribute("data-guide-lesson")).toBe("terminal-tab-v1"));
-    expect(screen.queryByTestId("release-card")).toBeNull();
-    await act(async () => { await tourOf(api).start("release-0.16.0"); });
-    expect(await screen.findByTestId("release-card")).toBeTruthy();
-    expect(guide()).toBeNull();
-    expect(tourOf(api).ackShown).toHaveBeenCalledOnce();
-    expect(store.state.scenarios["terminal-tab-v1"]).toBeUndefined();
-  });
-
-  it("takes this release as seen on a first run and shows nothing", async () => {
+  it("takes this release as seen on a first run and skips the badge", async () => {
     const store = { state: DEFAULT_TOUR_STATE, firstRun: true };
     await renderApp({ hasApiKey: false, tourStore: store, appInfo: { ...DEFAULT_APP_INFO, version: "0.16.0" } });
     await waitFor(() => expect(store.state.scenarios["release-0.16.0"]?.seenAt).toBeDefined());
-    expect(screen.queryByTestId("release-card")).toBeNull();
-  });
-
-  it("opens what's new again from Getting Started", async () => {
-    const store = returning();
-    store.state = { ...store.state, scenarios: { ...store.state.scenarios, "release-0.16.0": { dismissedAt: "2026-12-13T00:00:00.000Z" } } };
-    const { api } = await renderApp({ hasApiKey: true, tourStore: store, appInfo: { ...DEFAULT_APP_INFO, version: "0.16.0" } });
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
-    expect(screen.queryByTestId("release-card")).toBeNull();
-    await act(async () => { fireEvent.keyDown(window, { key: "/", code: "Slash", shiftKey: true, ...(/Mac/i.test(navigator.platform) ? { metaKey: true } : { ctrlKey: true }) }); });
-    fireEvent.click(await screen.findByTestId("getting-started:whats-new"));
-    expect(tourOf(api).start).toHaveBeenCalledWith("release-0.16.0");
-    expect(await screen.findByTestId("release-card")).toBeTruthy();
-    expect(tourOf(api).claimAutoTip).not.toHaveBeenCalledWith("release-0.16.0");
+    expect(screen.queryByTestId("release-badge:open")).toBeNull();
   });
 });

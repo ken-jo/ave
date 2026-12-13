@@ -22,7 +22,6 @@ function model(state: TourState | null, overrides: Partial<GettingStartedModel> 
     replayGuide: vi.fn(),
     setTipsEnabled: vi.fn(async () => true),
     whatsNew: null,
-    replayRelease: vi.fn(),
     ...overrides,
   };
 }
@@ -151,16 +150,13 @@ describe("host onboarding stays host-only", () => {
     }
   });
 
-  it("opens this version's release card again, and offers none for a version without one", () => {
-    const guide = model(DEFAULT_TOUR_STATE, { whatsNew: "release-0.16.0" });
-    renderTab(guide);
-    const button = screen.getByTestId("getting-started:whats-new");
-    expect(button.textContent).toBe("0.16.0 새 기능 보기");
-    fireEvent.click(button);
-    expect(guide.replayRelease).toHaveBeenCalledExactlyOnceWith("release-0.16.0", button);
+  it("lists this version's release notes with tips off", () => {
+    renderTab(model({ ...DEFAULT_TOUR_STATE, tipsEnabled: false }, { whatsNew: "release-0.16.0" }));
+    expect(screen.getByRole("heading", { name: "0.16 새 기능" })).toBeTruthy();
+    expect(screen.getByText("업무 보드 템플릿")).toBeTruthy();
     cleanup();
     renderTab(model(DEFAULT_TOUR_STATE));
-    expect(screen.queryByTestId("getting-started:whats-new")).toBeNull();
+    expect(screen.queryByRole("heading", { name: "0.16 새 기능" })).toBeNull();
   });
 
   it("turns automatic guides and tips off and on through the host state, and reports a failed save", async () => {
