@@ -231,6 +231,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
       let shellStartProbe: Promise<void> | undefined;
       let windowsRoute: { readonly started: "proxy-only" | "none"; readonly failed: boolean } | undefined;
       let lastPublished: ReturnType<typeof getWindowsSandboxSubstrate> = null;
+      let isWindowsRelayCurrent: (() => boolean) | undefined;
       // Extension holders also depend on the shared substrate: a verified holder route stays
       // checking until that probe settles it, before boot completes and so before any extension start.
       let windowsExtensionMxc = windowsInputs?.extensionMxc;
@@ -254,13 +255,21 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
         return substrate.shells === "mxc" && windowsShellEgress !== undefined
           ? { ...substrate, shellEgressProtocolCoverage: windowsShellEgress.coverage } : substrate;
       };
-      const superseded = (): boolean => getWindowsSandboxSubstrate() !== lastPublished;
+      const canSettleWindowsRoute = (): boolean => {
+        if (getWindowsSandboxSubstrate() !== lastPublished) return false;
+        if (isWindowsRelayCurrent?.() === true) return true;
+        const unavailable = { state: "unavailable", reason: "runtime-unavailable" } as const;
+        windowsMxc = { state: "unavailable", reason: "probe-failed" };
+        windowsExtensionMxc = unavailable;
+        extensionPending = false;
+        recordWindows("none", true);
+        return false;
+      };
       const settleWindowsStart = ({ mxc, egress, sharedLoss }: Awaited<ReturnType<typeof settleWindowsMxcStartProbe>>): void => {
         if (windowsInputs === undefined || windowsRoute === undefined) return;
         // A route another boot (or a reset) replaced owns its own check; this boot's ends without publishing.
-        if (superseded()) { extensionPending = false; return; }
-        // Only a failure of the container substrate itself is the holders' too; a PowerShell-only failure stays with
-        // shells, and launcher or identity failures are refused again at each holder's admission.
+        if (!canSettleWindowsRoute()) { extensionPending = false; return; }
+        // PowerShell-only failures leave holder proof intact. Shared losses withdraw it before the next start.
         extensionPending = false;
         if (!windowsInputs.isLauncherCurrent()) windowsExtensionMxc = { state: "unavailable", reason: "request-rejected" };
         else if (mxc.state === "unavailable" && sharedLoss && windowsExtensionMxc?.state === "available") {
@@ -310,7 +319,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
         await Promise.race([extensionCheck, expired]).finally(() => clearTimeout(timer));
         if (!extensionPending) return;
         extensionPending = false;
-        if (superseded()) return;
+        if (!canSettleWindowsRoute()) return;
         windowsExtensionMxc = { state: "unavailable", reason: "readiness-deadline" };
         recordWindows(started, false);
       };
@@ -499,6 +508,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
             });
           }
           if (windowsInputs !== undefined && windowsStart !== undefined) {
+            isWindowsRelayCurrent = initialized.isCurrent;
             recordWindows(windowsStart, false);
             if (windowsStart !== "none") await settleWindowsExtensionCheck(windowsStart);
             const substrate = getWindowsSandboxSubstrate() ?? windowsSubstrateFor(windowsInputs, windowsStart);
@@ -838,8 +848,10 @@ async function detectWindowsBootInputs(
   } else {
     log.info({ mxcHostState: mxc.state }, "boot: MXC host prerequisites satisfied");
   }
-  const hostMxc: WindowsSandboxPlanInputs["mxc"] = runtimeRootFailure !== undefined ? { state: "unavailable", reason: "runtime-root-unproved" }
-    : mxc.state === "available" ? (isLauncherCurrent() ? { state: "checking" } : { state: "unavailable", reason: "launcher-mismatch" }) : { state: "unavailable", reason: mxc.reason,
+  const launcherRejected = mxc.state === "available" ? !isLauncherCurrent() : mxc.reason === "launcher-mismatch";
+  const hostMxc: WindowsSandboxPlanInputs["mxc"] = launcherRejected ? { state: "unavailable", reason: "launcher-mismatch" }
+    : runtimeRootFailure !== undefined ? { state: "unavailable", reason: "runtime-root-unproved" }
+    : mxc.state === "available" ? { state: "checking" } : { state: "unavailable", reason: mxc.reason,
       ...(mxc.containerBackendAbsent === true && mxc.baseContainerApiPresent === false
         ? { containerBackendAbsent: true } : {}) };
   let extensionMxc: WindowsSandboxPlanInputs["extensionMxc"] = hostMxc.state === "unavailable"

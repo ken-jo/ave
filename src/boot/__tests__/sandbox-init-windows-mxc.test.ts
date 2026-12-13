@@ -201,7 +201,10 @@ beforeEach(() => {
   __resetWindowsSandboxSubstrateForTest();
   __resetSandboxHomesUnavailableForTest();
   h.initialize.mockReset();
-  h.initialize.mockImplementation(async () => { h.runtimeActive.mockReturnValue(true); });
+  h.initialize.mockImplementation(async () => {
+    h.runtimeActive.mockReturnValue(true);
+    return { isCurrent: h.runtimeActive };
+  });
   h.offlineConfinement.mockReset().mockReturnValue(false);
   h.requireLauncher.mockReset().mockReturnValue("C:/example/resources/wxc-exec.exe");
   h.verifyLauncher.mockReset().mockImplementation(async () => h.requireLauncher());
@@ -574,6 +577,7 @@ it.each([undefined, false])("retains indexes and recovers skipped writes across 
     h.initialize.mockImplementationOnce(async () => {
       h.runtimeActive.mockReturnValue(true);
       h.offlineConfinement.mockReturnValue(true);
+      return { isCurrent: h.runtimeActive };
     });
     h.detectMxc.mockResolvedValue(MXC_OK);
     await initSandboxGate(harness.context(true, false));
@@ -1441,7 +1445,12 @@ describe("Windows holder runtime at boot", () => {
     const { probeExtensionStart } = await vi.importActual<typeof import("../../permissions/os-sandbox.js")>("../../permissions/os-sandbox.js");
     h.detectMxc.mockImplementation(async () => {
       h.requireLauncher.mockReturnValue("replacement");
-      throw new MxcLauncherIntegrityError("Contained shell launcher changed during verification");
+      return detectMxcPrerequisites({
+        platform: "win32", arch: "x64", resourcePath: "C:/example/resources",
+        windowsBuild: "10.0.26300.9711", exists: () => true, sha256: async () => pinnedWxcExecSha256("x64"),
+        probeDirectory: "C:/example/probe", systemRoot: "C:/Windows",
+        run: async () => { throw new MxcLauncherIntegrityError("Contained shell launcher changed before spawn"); },
+      });
     });
     await initSandboxGate(harness.context(false, true));
     expect(getWindowsSandboxSubstrate()).toMatchObject({
@@ -1480,6 +1489,7 @@ describe("Windows holder runtime at boot", () => {
   const SHARED_LOSS = [
     { reason: "unverified-session", detail: "STATUS_DLL_INIT_FAILED" },
     { reason: "powershell-start-failed", detail: "base-container-start-failed" },
+    { reason: "runtime-root-unproved", detail: "runtime-root-unproved" },
   ] as const;
   const POWERSHELL_ONLY = [
     { reason: "powershell-start-failed", detail: "nonzero-exit" },
@@ -1541,6 +1551,23 @@ describe("Windows holder runtime at boot", () => {
     probe.resolve(MXC_OK);
     await boot;
     expect(getWindowsSandboxSubstrate()).toMatchObject({ extensions: "mxc", extensionPlan: { readiness: "ready" } });
+  });
+
+  it("discards a successful probe when its relay session has stopped", async () => {
+    h.assertHolderRuntime.mockImplementation(() => {});
+    h.detectMxc.mockResolvedValue(MXC_OK);
+    const relay = vi.fn().mockReturnValue(true);
+    h.initialize.mockResolvedValue({ isCurrent: relay });
+    const probe = deferred<unknown>();
+    h.startProbe.mockReturnValue(probe.promise);
+    const boot = initSandboxGate(harness.context(true, true));
+    await vi.waitFor(() => expect(h.startProbe).toHaveBeenCalledOnce());
+    relay.mockReturnValue(false);
+    probe.resolve(MXC_OK);
+    await boot;
+    expect(getWindowsSandboxSubstrate()).toMatchObject({
+      shells: "none", extensions: "none", extensionPlan: { selectedBackend: "none", readiness: "unavailable", reason: "runtime-unavailable" },
+    });
   });
 
   it("settles an unanswered container probe", async () => {

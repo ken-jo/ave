@@ -540,7 +540,7 @@ export function classifyMxcStartProbe(
 /** A normalized start-probe failure of the container substrate itself, which shells and extension holders share, rather
  * than of PowerShell. Boot settlement and the post-shell-failure recheck both judge loss by it. */
 export function isSharedMxcStartLoss(result: { readonly state: string; readonly reason?: string; readonly detail?: string }): boolean {
-  return result.state === "unavailable" && (result.reason === "unverified-session"
+  return result.state === "unavailable" && (result.reason === "unverified-session" || result.reason === "runtime-root-unproved"
     || (result.reason === "powershell-start-failed" && result.detail === "base-container-start-failed"));
 }
 
@@ -583,6 +583,7 @@ export async function detectMxcPrerequisites(deps: DetectMxcSupportDeps): Promis
   try {
     probe = await deps.run(wxcExec, ["--probe", ...mxcRequestArgs(request, wxcExec, ["--probe"])], MXC_PROBE_TIMEOUT_MS);
   } catch (error) {
+    if (error instanceof MxcLauncherIntegrityError) throw error;
     return unavailable("probe-failed", errorMessage(error));
   }
   const report = parseMxcProbeOutput(probe.stdout);
@@ -617,6 +618,7 @@ export async function detectMxcPrerequisites(deps: DetectMxcSupportDeps): Promis
   try {
     dryRun = await deps.run(wxcExec, ["--dry-run", ...mxcRequestArgs(request, wxcExec, ["--dry-run"])], MXC_PROBE_TIMEOUT_MS);
   } catch (error) {
+    if (error instanceof MxcLauncherIntegrityError) throw error;
     return unavailable("probe-failed", errorMessage(error));
   }
   const verdict = parseMxcDryRunOutput(dryRun.code, dryRun.stdout, dryRun.stderr, report.tier);
@@ -2089,7 +2091,7 @@ async function withHostMxcDeps<T extends MxcSupport>(
   const assertLaunch = () => {
     assertRoot?.();
     if (expectedLauncherIdentity === undefined || getHostWxcExecIdentity() !== expectedLauncherIdentity) {
-      throw new Error("Contained shell launcher changed before spawn");
+      throw new MxcLauncherIntegrityError("Contained shell launcher changed before spawn");
     }
   };
   let result: T;
