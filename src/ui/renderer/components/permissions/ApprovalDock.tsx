@@ -359,7 +359,8 @@ export function ApprovalDock({
   const rootRef = useRef<HTMLElement>(null);
   const { layout, stackedRef } = useDockLayout(rootRef, requestId !== null);
   const { clearance, insets: laneInsets, laneRoom, covered } = layout;
-  useOnboardingBlocker(visible && request !== null && !covered);
+  // A dock overlapping this one owns a decision in the same scope. Pane and panel visibility govern registration.
+  useOnboardingBlocker(visible && request !== null);
   const stacked = clearance !== null;
   // The scope outlives the section: once the queue empties the section is gone, and the focus handoff
   // below still has to find this surface's question card. Captured at commit while the section is mounted.

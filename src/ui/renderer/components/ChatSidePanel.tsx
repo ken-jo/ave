@@ -45,7 +45,6 @@ import { AgentStatusGlyph, type AgentStatusBadge } from "./AgentStatusGlyph.js";
 import { TerminalAttentionDot } from "./TerminalAttentionDot.js";
 import { useTerminalAttention } from "../preview/terminal-attention.js";
 import { showActiveSurface } from "../preview/active-surface.js";
-import { announceToolTabShown } from "../onboarding/guide-signals.js";
 import { BrowserSurfaceTools } from "./BrowserSurfaceTools.js";
 import { navigateBrowserTabAsUser, useAgentControlledTabIds } from "../preview/agent-browser-bridge.js";
 import { VerticalSplitLayout } from "./VerticalSplitLayout.js";
@@ -57,7 +56,7 @@ import { useApprovalSurface } from "../hooks/use-approval.js";
 import type { ChatEntry } from "../../../lib/chat-stream-state.js";
 import { TranscriptRenderer } from "./TranscriptRenderer.js";
 import { historyToEntries } from "../utils/history.js";
-import { GuideReplyShownContext } from "../onboarding/GuideShownMark.js";
+import { GuideReplyShownContext, GuideShownMark } from "../onboarding/GuideShownMark.js";
 import {
   BrowserWorkspace,
   VisitedSites,
@@ -548,6 +547,7 @@ function ContentTabView({
   if (browserTarget) {
     return (
       <div className="flex h-full min-h-0 flex-col" data-testid="chat-side-panel-content-browser" data-tab-id={tab.id}>
+      <GuideShownMark milestone="tool-tab" shown={visible} />
       <BrowserAddressRow api={api} tabId={tab.id} chrome="background" testIds={SIDE_PANEL_ADDRESS_ROW_TEST_IDS}
         fallbackUrl={browserTarget.url} visible={visible} onNavigate={(url) => onBrowserUrlChange(tab.id, url)} />
       <BrowserSurfaceTools api={api} tabId={tab.id} composerGroupId={composerGroupId} visible={visible} onOpenUrl={(url) => {
@@ -1052,11 +1052,6 @@ export function ChatSidePanel({
   useEffect(() => {
     if (frontSurfaceRef.current) showActiveSurface(frontSurfaceRef.current);
   }, [frontSurface?.tabId]);
-  // Getting Started counts a tool tab once the user sees it: a drawn column with it at the front.
-  const frontToolTabId = frontSurface?.tabId ?? null;
-  useEffect(() => {
-    if (visible && frontToolTabId !== null) announceToolTabShown();
-  }, [visible, frontToolTabId]);
   const sideChatActive = activeTab?.kind === "side-chat" && !activeTab.content;
   const sideChatMounted = tabs.some((tab) => tab.kind === "side-chat" && !tab.content);
   // Every chat's pages, so switching chats never unloads one.
@@ -1340,15 +1335,18 @@ export function ChatSidePanel({
               onSelect={onSelect}
             />
           ) : activeTab.kind === "browser" ? (
-            <BrowserWorkspace
-              api={api}
-              visible={visible}
-              composerGroupId={chatGroupId}
-              tabId={activeTab.id}
-              targets={browserTargets}
-              manualUrl={browserUrlByTab[activeTab.id] ?? null}
-              onManualUrlChange={setBrowserTabUrl}
-            />
+            <>
+              <GuideShownMark milestone="tool-tab" shown={visible} />
+              <BrowserWorkspace
+                api={api}
+                visible={visible}
+                composerGroupId={chatGroupId}
+                tabId={activeTab.id}
+                targets={browserTargets}
+                manualUrl={browserUrlByTab[activeTab.id] ?? null}
+                onManualUrlChange={setBrowserTabUrl}
+              />
+            </>
           ) : activeTab.kind === "terminal" ? (
             <SidePanelTerminal
               api={api}
