@@ -23,6 +23,7 @@ import { t } from "../../../../i18n/runtime.js";
 import type { ApprovalRequest, AskUserQuestionRequest } from "../../types.js";
 import { clearComposerDrafts } from "../../state/composer-draft-store.js";
 import { onReplyShown } from "../../onboarding/guide-signals.js";
+import { collectStopHookRevisionFrames } from "../../../../__tests__/support/stop-hook-revision.js";
 
 beforeEach(() => { vi.stubGlobal("ave", makeMockAveNamespace().ns); });
 afterEach(() => { cleanup(); clearComposerDrafts(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
@@ -1360,6 +1361,22 @@ describe("SideChatView — Getting Started's first reply", () => {
     const result = render(tree(true));
     return { present: (shown: boolean) => act(() => { result.rerender(tree(shown)); }) };
   }
+
+  it("renders a Stop-hook revision in side chat and credits its first reply", async () => {
+    const credited = vi.fn();
+    const stop = onReplyShown(credited);
+    try {
+      const { api, emit, acceptTurn } = makeApi();
+      renderPresented(api);
+      await startTurn("Question");
+      await acceptTurn(1);
+      for (const frame of await collectStopHookRevisionFrames("side-1")) emit(frame);
+      expect.soft(screen.getByTestId("side-chat-view").textContent).toContain("Revised answer");
+      expect.soft(credited).toHaveBeenCalledOnce();
+    } finally {
+      stop();
+    }
+  });
 
   it("holds the credit while the side chat is not shown and gives it when the reply comes into view", async () => {
     const credited = vi.fn();

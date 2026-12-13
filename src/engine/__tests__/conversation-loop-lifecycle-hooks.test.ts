@@ -10,6 +10,8 @@ import { MAX_STOP_HOOK_CONTINUATIONS } from "../turn/query-loop.js";
 import { makeBasicConversationLoopDeps, ScriptedTurnProvider as FakeProvider } from "./support/conversation-loop-fixtures.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
 import { runStreamedTurn } from "../../ipc/handlers/chat-stream.js";
+import { createStopHookRevisionLoop } from "../../__tests__/support/stop-hook-revision.js";
+import type { PlatformConversationEvent } from "../conversation-platform-protocol.js";
 
 function completeTurn(): StreamEvent[] {
   return [
@@ -167,6 +169,23 @@ describe("ConversationLoop — #811 m2 lifecycle events", () => {
 });
 
 describe("ConversationLoop — Stop hook continuation", () => {
+  it("publishes the revision as the terminal answer row named by the receipt", async () => {
+    const loop = createStopHookRevisionLoop();
+    const events: PlatformConversationEvent[] = [];
+    const result = await runStreamedTurn(loop, "Question", (event) => { events.push(event); }, userKeyboardTurn());
+    const rounds = events.flatMap((event) => event.kind === "assistant.round.completed" ? [event.round] : []);
+    expect(result).toMatchObject({ text: "Revised answer", stopReason: "end_turn" });
+    expect(rounds.map((round) => round.text)).toEqual(["Draft answer", "Revised answer"]);
+    const terminalRound = rounds.find((round) => round.stopReason === "end_turn" && !round.hasToolCalls && !round.continuesForGuidance);
+    expect(terminalRound).toBeDefined();
+    expect(events.at(-1)).toEqual({
+      kind: "turn.completed",
+      ownerDetail: { answerMessageId: terminalRound?.ownerDetail.messageId },
+    });
+    expect(terminalRound?.text).toBe("Revised answer");
+    expect(rounds[0]?.continuesForGuidance).toBe(true);
+  });
+
   type StopDispatch = { decision: "allow" | "deny"; reason: string; results: Array<{ blockFeedback?: string }> };
   const BLOCK: StopDispatch = { decision: "deny", reason: "hook blocked", results: [{ blockFeedback: "Run the focused tests first." }] };
   const ALLOW: StopDispatch = { decision: "allow", reason: "noop", results: [] };

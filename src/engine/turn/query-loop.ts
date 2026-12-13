@@ -1265,12 +1265,28 @@ export async function queryLoop(
       if (thoughtContent.length > 0) {
         self.tracer.step("REASONING_ACCUMULATE", { round: roundIndex, thoughtLen: thoughtContent.length });
       }
-      const continuesForGuidance = (pendingToolCalls.length === 0 || stopReason === "end_turn")
-        && self.guidanceQueue.length > 0 && assistantRoundsRun + 1 < effectiveMaxRounds;
+      const endsToolLoop = pendingToolCalls.length === 0 || stopReason === "end_turn";
+      const hasNextRound = assistantRoundsRun + 1 < effectiveMaxRounds;
+      const continuesForQueuedGuidance = endsToolLoop && hasNextRound && self.guidanceQueue.length > 0;
+      // Queued guidance and a reasoning re-prompt take precedence over Stop.
+      const reasoningOnlyEnd = stopReason === "end_turn" && pendingToolCalls.length === 0
+        && mergedText.trim().length === 0 && mergedThought.trim().length > 0;
+      const willNudge = reasoningOnlyEnd && hasNextRound && reasoningNudgesRun < MAX_REASONING_ONLY_NUDGES;
+      // The renderer needs to know whether this end_turn closes the stream before it commits the round.
+      const stopFeedback = !continuesForQueuedGuidance && !willNudge
+        && stopReason === "end_turn" && bounds.onStopHook && !abortSignal?.aborted
+        ? await bounds.onStopHook({
+          toolCount: allToolCalls.length,
+          stopHookActive: stopHookContinuationsRun > 0,
+        })
+        : undefined;
+      const stopFeedbackAccepted = stopFeedback !== undefined && !abortSignal?.aborted;
+      const stopHookAtCap = stopHookContinuationsRun >= MAX_STOP_HOOK_CONTINUATIONS;
+      const continuesForStopHook = stopFeedbackAccepted && !stopHookAtCap && hasNextRound;
       const deliveredGuidance = publishCommittedGuidance();
       try {
         callbacks?.onAssistantRound?.({
-          ...(continuesForGuidance ? { continuesForGuidance: true as const } : {}),
+          ...(continuesForQueuedGuidance || continuesForStopHook ? { continuesForGuidance: true as const } : {}),
           roundIndex,
           text: mergedText,
           thought: mergedThought,
@@ -1297,9 +1313,9 @@ export async function queryLoop(
       assistantRoundsRun += 1;
 
       attemptedToolCalls += pendingToolCalls.length;
-      if (pendingToolCalls.length === 0 || stopReason === "end_turn") {
+      if (endsToolLoop) {
         // Queued guidance takes effect before ending the turn; the cap still reports undelivered entries.
-        if (continuesForGuidance) {
+        if (continuesForQueuedGuidance) {
           self.tracer.step("GUIDANCE_INJECTED", {
             round: roundIndex,
             note: "extending turn — guide queued at end-turn boundary",
@@ -1307,15 +1323,7 @@ export async function queryLoop(
           continue;
         }
         // Re-prompt bounded reasoning-only completion; truly empty rounds still terminate normally.
-        const reasoningOnlyEnd =
-          stopReason === "end_turn" &&
-          pendingToolCalls.length === 0 &&
-          mergedText.trim().length === 0 &&
-          mergedThought.trim().length > 0;
         if (reasoningOnlyEnd) {
-          const willNudge =
-            reasoningNudgesRun < MAX_REASONING_ONLY_NUDGES &&
-            assistantRoundsRun < effectiveMaxRounds;
           decide({
             kind: "reasoning_only.continuation",
             branch: willNudge ? "continue" : "stop",
@@ -1350,25 +1358,18 @@ export async function queryLoop(
           }
         }
         // Deliberate stop-hook feedback continues as host-owned guidance, retaining its framing in later rounds.
-        if (stopReason === "end_turn" && bounds.onStopHook && !abortSignal?.aborted) {
-          const feedback = await bounds.onStopHook({
-            toolCount: allToolCalls.length,
-            stopHookActive: stopHookContinuationsRun > 0,
+        if (continuesForStopHook) {
+          stopHookContinuationsRun += 1;
+          self.history.append({
+            role: "user",
+            content: t("be_conversationLoop.stopHookFeedback", { reason: stopFeedback }),
+            meta: { hostInjectionId: randomUUID(), withinTurn: true, displayText: stopFeedback, hostInputKind: "stop-hook-feedback" },
           });
-          if (feedback !== undefined && !abortSignal?.aborted) {
-            if (stopHookContinuationsRun >= MAX_STOP_HOOK_CONTINUATIONS) {
-              log.warn(`queryLoop: stop hook continuation cap (${MAX_STOP_HOOK_CONTINUATIONS}) reached; ending the turn`);
-              callbacks?.onError?.(t("be_conversationLoop.stopHookContinuationCap", { max: MAX_STOP_HOOK_CONTINUATIONS }));
-            } else if (assistantRoundsRun < effectiveMaxRounds) {
-              stopHookContinuationsRun += 1;
-              self.history.append({
-                role: "user",
-                content: t("be_conversationLoop.stopHookFeedback", { reason: feedback }),
-                meta: { hostInjectionId: randomUUID(), withinTurn: true, displayText: feedback, hostInputKind: "stop-hook-feedback" },
-              });
-              continue;
-            }
-          }
+          continue;
+        }
+        if (stopFeedbackAccepted && stopHookAtCap) {
+          log.warn(`queryLoop: stop hook continuation cap (${MAX_STOP_HOOK_CONTINUATIONS}) reached; ending the turn`);
+          callbacks?.onError?.(t("be_conversationLoop.stopHookContinuationCap", { max: MAX_STOP_HOOK_CONTINUATIONS }));
         }
         // Warn on no-tool termination without end_turn so silent truncation remains diagnosable.
         if (stopReason !== "end_turn" && pendingToolCalls.length === 0) {

@@ -12,6 +12,7 @@ import { DEFAULT_TOUR_STATE, type TourState } from "../../src/shared/tour-contra
 import { NO_SHORTCUT_OVERRIDES } from "../../src/shared/shortcuts.js";
 import { setShortcutSettings } from "../../src/ui/renderer/hooks/use-shortcuts.js";
 import { onToolTabShown } from "../../src/ui/renderer/onboarding/guide-signals.js";
+import { collectStopHookRevisionFrames } from "../../src/__tests__/support/stop-hook-revision.js";
 
 type TourMocks = Record<"getState" | "markSeen" | "markComplete" | "dismiss" | "completeMilestone" | "setGuideHidden", Mock>;
 /** The mock API types each namespace as one `Mock`; this names the tour calls the suite reads. */
@@ -173,6 +174,17 @@ describe("Welcome and Getting Started in the App", () => {
     });
     await waitFor(() => expect(second.element.textContent).toContain("Hello from the second pane"));
     await waitFor(() => expect(tourOf(api).completeMilestone).toHaveBeenCalledWith("first-reply"));
+  });
+
+  it("renders a Stop-hook revision in the pane and credits its first reply", async () => {
+    const { container, api, emitChatStream } = await renderApp();
+    await waitFor(() => expect(tourOf(api).getState).toHaveBeenCalled());
+    const frames = await collectStopHookRevisionFrames(MOCK_DEFAULT_SESSION_ID);
+    await act(async () => {
+      for (const frame of frames) emitChatStream(frame);
+    });
+    expect.soft(container.textContent).toContain("Revised answer");
+    expect.soft(tourOf(api).completeMilestone.mock.calls.filter(([id]) => id === "first-reply")).toHaveLength(1);
   });
 
   it("completes first-reply from a final answer that arrives whole, with no text before it", async () => {
