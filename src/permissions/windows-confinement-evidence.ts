@@ -2,7 +2,7 @@ import { windowsExtensionPlan, type SandboxWindowsSubstrateInfo } from "../share
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { getWindowsConfinementRoute } from "./os-sandbox.js";
 import { detectHostMxcPrerequisites, getHostWxcExecIdentity, isSharedMxcStartLoss, probeHostMxcPowerShellStart, resolveHostWxcExecPath, type WindowsPlatformIncompatibilityCode } from "./mxc-windows.js";
-import { detectMxcShellCapability, getSandboxGeneration, getExtensionBackendPlan, getWindowsSandboxSubstrate, suspendWindowsHolderAdmission, withdrawWindowsContainerRoutes } from "./sandbox-capability.js";
+import { detectMxcShellCapability, getExtensionBackendPlan, getWindowsSandboxSubstrate, suspendWindowsHolderAdmission, withdrawWindowsContainerRoutes } from "./sandbox-capability.js";
 
 export type WindowsBackendState = "operational" | "absent" | "unavailable";
 
@@ -109,7 +109,11 @@ export class WindowsBackendEvidenceOwner {
 
   /** Whether nothing has replaced the evidence since `observe` returned this generation. */
   isObserved(observed: WindowsBackendMeasurement): boolean {
-    return observed.epoch === this.epoch && this.isSameRoute(observed.route);
+    return observed.epoch === this.epoch && this.isOnMeasuredRoute(observed);
+  }
+
+  isOnMeasuredRoute(observed: WindowsBackendMeasurement): boolean {
+    return this.isSameRoute(observed.route);
   }
 
   /** Wait for newer evidence on the measured route. Only a successful proof can supersede a confirmed loss. */
@@ -173,7 +177,7 @@ const containerBackend = new WindowsBackendEvidenceOwner({
     const capability = detectMxcShellCapability();
     const plan = windowsExtensionPlan(getExtensionBackendPlan());
     const substrate = getWindowsSandboxSubstrate();
-    return [getSandboxGeneration(), ...getWindowsConfinementRoute(), substrate, capability, plan,
+    return [...getWindowsConfinementRoute(), substrate, capability, plan,
       capability?.confidence === "verified" || plan?.selectedBackend === "mxc"
         ? getHostWxcExecIdentity() : undefined];
   },
@@ -222,7 +226,7 @@ interface ObservedWindowsBackend {
 
 const observations = new WeakMap<WindowsBackendObservation, ObservedWindowsBackend>();
 const extensionRoute = () => [
-  getSandboxGeneration(), ...getWindowsConfinementRoute(),
+  ...getWindowsConfinementRoute(), getWindowsSandboxSubstrate(),
   windowsExtensionPlan(getExtensionBackendPlan()),
 ];
 
@@ -286,7 +290,7 @@ export function recheckWindowsContainerBackendAfterShellFailure(dispatch?: Windo
           applyWindowsBackendLoss({ ...observed, measured, extensionEpoch: containerBackendLossEpoch }, lossReason);
         }, () => {
           if (resumeAdmission !== undefined) return;
-          resumeAdmission = suspendWindowsHolderAdmission();
+          resumeAdmission = suspendWindowsHolderAdmission(() => containerBackend.isOnMeasuredRoute(observed.measured));
           containerEvidenceChanged();
         });
       } finally {

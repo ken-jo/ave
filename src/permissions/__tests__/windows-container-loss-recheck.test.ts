@@ -41,7 +41,7 @@ describe("container loss recheck after a shell failure", () => {
     const { buildMxcConfinedChildRequest } = await import("../mxc-confined-child-request.js");
     const { MXC_FIXTURE_BOOTSTRAP } = await import("../../__tests__/support/mxc-supervisor.js");
     const { createMxcExtensionAdmission, consumeMxcExtensionAdmission } = await import("../mxc-extension-admission.js");
-    const { getExtensionBackendPlan, getWindowsHolderBackendPlan, setWindowsSandboxSubstrate } = await import("../sandbox-capability.js");
+    const { getExtensionBackendPlan, getWindowsHolderBackendPlan, markMcpServerWrapped, setWindowsSandboxSubstrate, unmarkMcpServerWrapped } = await import("../sandbox-capability.js");
     const evidence = await import("../windows-confinement-evidence.js");
     const available = { state: "available" } as const;
     setWindowsSandboxSubstrate(windowsSubstrateFor({
@@ -60,6 +60,7 @@ describe("container loss recheck after a shell failure", () => {
     };
     const receipt = createMxcExtensionAdmission(captured);
     const pendingReceipt = createMxcExtensionAdmission(captured);
+    const mcpOwner = markMcpServerWrapped("example");
     let lossSettled = false;
     const checkLoss = evidence.recheckWindowsContainerBackendAfterShellFailure(evidence.observeWindowsBackend("container", "shell"))
       .then(() => { lossSettled = true; });
@@ -76,6 +77,8 @@ describe("container loss recheck after a shell failure", () => {
       confirmation.resolve(loss);
       await new Promise<void>(resolve => setImmediate(resolve));
       expect.soft(lossSettled).toBe(false);
+      expect.soft(getWindowsHolderBackendPlan()).toBeUndefined();
+      unmarkMcpServerWrapped("example", mcpOwner);
       expect.soft(getWindowsHolderBackendPlan()).toBeUndefined();
       expect.soft(() => createMxcExtensionAdmission(captured)).toThrow(/evidence/u);
       expect.soft(() => consumeMxcExtensionAdmission(pendingReceipt, captured)).toThrow(/does not match/u);

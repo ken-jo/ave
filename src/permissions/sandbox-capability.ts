@@ -103,7 +103,7 @@ let _pluginWorkerConfinementForcedAtBoot = false;
 let _bootOutcome: SandboxBootOutcome | null = null;
 let _sandboxGatePendingAtBoot = false;
 let _windowsHolderPlan: SandboxWindowsExtensionPlan | undefined;
-let windowsHolderSuspensionGeneration: number | undefined;
+let windowsHolderSuspendedOnRoute: (() => boolean) | undefined;
 let _windowsSubstrate: SandboxWindowsSubstrateInfo | null = null;
 let _mxcShellCapability: SandboxCapability | undefined;
 export interface WindowsMxcShellEgressMeasurement {
@@ -349,15 +349,14 @@ export function getWindowsHolderBackendPlan(): SandboxWindowsExtensionPlan | und
 }
 
 export function isWindowsHolderAdmissionSuspended(): boolean {
-  return windowsHolderSuspensionGeneration === _sandboxGeneration;
+  return windowsHolderSuspendedOnRoute?.() ?? false;
 }
 
 /** Keep the published proof identity while a newer probe settles. */
-export function suspendWindowsHolderAdmission(): () => void {
-  const generation = _sandboxGeneration;
-  windowsHolderSuspensionGeneration = generation;
+export function suspendWindowsHolderAdmission(isOnMeasuredRoute: () => boolean): () => void {
+  windowsHolderSuspendedOnRoute = isOnMeasuredRoute;
   return () => {
-    if (windowsHolderSuspensionGeneration === generation) windowsHolderSuspensionGeneration = undefined;
+    if (windowsHolderSuspendedOnRoute === isOnMeasuredRoute) windowsHolderSuspendedOnRoute = undefined;
   };
 }
 
