@@ -66,6 +66,7 @@ function bootProposalController(listPending: () => Promise<unknown>) {
         state: DEFAULT_TOUR_STATE,
         decision: { welcomeOutcome: null, returning: true, autoWelcome: false, releaseProposals: true },
       }),
+      onStart: () => () => undefined,
     },
     onboarding: { listPending },
   };

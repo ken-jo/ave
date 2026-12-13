@@ -1,7 +1,6 @@
 import { useEffect } from "react";
 import type { GuideMilestoneId } from "../../../shared/tour-contract.js";
-import { onReplyShown } from "../onboarding/reply-signal.js";
-import { useActiveSurface } from "../preview/active-surface.js";
+import { onReplyShown, onSideToolTabShown } from "../onboarding/guide-signals.js";
 
 interface GuideMilestoneEventsInput {
   completeMilestone: (id: GuideMilestoneId) => void;
@@ -20,11 +19,12 @@ export function useGuideMilestoneEvents({ completeMilestone, providerReady, acti
     if (providerReady === true) completeMilestone("provider-ready");
   }, [providerReady, completeMilestone]);
 
-  // A terminal or browser tab brought into view, in a pane or in a side panel, becomes the window's active surface.
-  const toolTabShown = useActiveSurface() !== null;
+  // A terminal or browser tab the user can see: the focused pane showing one, or a drawn side panel with one at its front.
+  // The agent's target alone (the active surface) is not enough: a parked panel's tab can be the target without being shown.
   useEffect(() => {
-    if (toolTabShown) completeMilestone("first-tool-tab");
-  }, [toolTabShown, completeMilestone]);
+    if (activeView === "terminal" || activeView === "web") completeMilestone("first-tool-tab");
+  }, [activeView, completeMilestone]);
+  useEffect(() => onSideToolTabShown(() => completeMilestone("first-tool-tab")), [completeMilestone]);
 
   useEffect(() => {
     if (activeView === "work-board" || activeView === "memory") completeMilestone("first-knowledge-view");

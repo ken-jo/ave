@@ -67,7 +67,7 @@ import type { ProcessingDisplayLevel } from "../../../shared/processing-display-
 import type { MemoryFixTarget } from "./MemoryFixCard.js";
 import { ScheduleChatChip } from "./schedule/ScheduleChatChip.js";
 import { getAccessibilitySignalEngine, TurnSignalTracker } from "../accessibility-signal-engine.js";
-import { announceReplyShown, ReplyShownTracker } from "../onboarding/reply-signal.js";
+import { announceReplyShown, ReplyShownTracker } from "../onboarding/guide-signals.js";
 import { notifyWorkspaceFilesChanged, notifyWorkspaceFilesChangedByStream } from "../utils/workspace-files-signal.js";
 
 /**

@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatStreamEvent } from "../../../../lib/chat-stream-state.js";
 import { clearActiveSurface, showActiveSurface } from "../../preview/active-surface.js";
 import { useGuideMilestoneEvents } from "../use-guide-milestone-events.js";
-import { announceReplyShown, ReplyShownTracker } from "../../onboarding/reply-signal.js";
+import { announceReplyShown, announceSideToolTabShown, ReplyShownTracker } from "../../onboarding/guide-signals.js";
 
 function setup(initial: { providerReady?: boolean | null; activeView?: string } = {}) {
   const completeMilestone = vi.fn();
@@ -63,10 +63,22 @@ describe("useGuideMilestoneEvents", () => {
     expect(completeMilestone).toHaveBeenCalledWith("first-reply");
   });
 
-  it("completes first-tool-tab when a terminal or browser tab is brought into view", () => {
+  it("does not complete first-tool-tab from the agent's target alone", () => {
     const { completeMilestone } = setup();
-    expect(completeMilestone).not.toHaveBeenCalledWith("first-tool-tab");
     act(() => showActiveSurface({ kind: "browser", tabId: "tab-1", label: "Browser 1" }));
+    expect(completeMilestone).not.toHaveBeenCalledWith("first-tool-tab");
+  });
+
+  it.each(["terminal", "web"])("completes first-tool-tab when the focused pane shows a %s tab", (view) => {
+    const { completeMilestone, rerender } = setup();
+    expect(completeMilestone).not.toHaveBeenCalledWith("first-tool-tab");
+    rerender({ providerReady: null, activeView: view });
+    expect(completeMilestone).toHaveBeenCalledWith("first-tool-tab");
+  });
+
+  it("completes first-tool-tab when a drawn side panel shows a tool tab", () => {
+    const { completeMilestone } = setup();
+    act(() => announceSideToolTabShown());
     expect(completeMilestone).toHaveBeenCalledWith("first-tool-tab");
   });
 

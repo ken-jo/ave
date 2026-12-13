@@ -45,6 +45,7 @@ import { AgentStatusGlyph, type AgentStatusBadge } from "./AgentStatusGlyph.js";
 import { TerminalAttentionDot } from "./TerminalAttentionDot.js";
 import { useTerminalAttention } from "../preview/terminal-attention.js";
 import { showActiveSurface } from "../preview/active-surface.js";
+import { announceSideToolTabShown } from "../onboarding/guide-signals.js";
 import { BrowserSurfaceTools } from "./BrowserSurfaceTools.js";
 import { navigateBrowserTabAsUser, useAgentControlledTabIds } from "../preview/agent-browser-bridge.js";
 import { VerticalSplitLayout } from "./VerticalSplitLayout.js";
@@ -1047,6 +1048,11 @@ export function ChatSidePanel({
   useEffect(() => {
     if (frontSurfaceRef.current) showActiveSurface(frontSurfaceRef.current);
   }, [frontSurface?.tabId]);
+  // Getting Started counts a tool tab once the user sees it: a drawn column with it at the front.
+  const frontToolTabId = frontSurface?.tabId ?? null;
+  useEffect(() => {
+    if (visible && frontToolTabId !== null) announceSideToolTabShown();
+  }, [visible, frontToolTabId]);
   const sideChatActive = activeTab?.kind === "side-chat" && !activeTab.content;
   const sideChatMounted = tabs.some((tab) => tab.kind === "side-chat" && !tab.content);
   // Every chat's pages, so switching chats never unloads one.

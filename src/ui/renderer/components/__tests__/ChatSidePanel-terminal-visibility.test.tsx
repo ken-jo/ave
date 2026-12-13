@@ -10,6 +10,9 @@ import { SIDE_PANEL_MIN_WIDTH } from "../../../../shared/side-panel.js";
 import { TEST_IDS } from "../../../../shared/test-ids.js";
 import { ApprovalSurfaceProvider } from "../../hooks/use-approval.js";
 import { useWorkspaceTabs, type WorkspaceTabsStore } from "../../preview/workspace-tabs.js";
+import { clearActiveSurface, getActiveSurface } from "../../preview/active-surface.js";
+import { useGuideMilestoneEvents } from "../../hooks/use-guide-milestone-events.js";
+import type { GuideMilestoneId } from "../../../../shared/tour-contract.js";
 import type { AveApi } from "../../types.js";
 import { ChatSidePanel } from "../ChatSidePanel.js";
 
@@ -82,5 +85,27 @@ describe("ChatSidePanel host terminal privacy", () => {
     view.rerender(<Harness visible />);
     expect(actions("subscribe-terminal")).toHaveLength(0);
     expect(screen.queryByTestId("terminal-observation-content")).toBeNull();
+  });
+});
+
+function GuidedHarness({ visible, completeMilestone }: { visible: boolean; completeMilestone: (id: GuideMilestoneId) => void }) {
+  useGuideMilestoneEvents({ completeMilestone, providerReady: null, activeView: "home" });
+  return <Harness visible={visible} />;
+}
+
+describe("ChatSidePanel front tab and Getting Started", () => {
+  afterEach(() => clearActiveSurface());
+
+  it("a tool tab in a parked panel can be the agent's target but is not credited until the panel is drawn", () => {
+    clearActiveSurface();
+    const completeMilestone = vi.fn();
+    const view = render(<GuidedHarness visible={false} completeMilestone={completeMilestone} />);
+    act(() => { store?.openInEphemeral({ source: "browser", url: "https://a.example/" }); });
+    // The target is kept for the agent, as before; the user has not seen the tab.
+    expect(getActiveSurface()).toMatchObject({ kind: "browser" });
+    expect(completeMilestone).not.toHaveBeenCalledWith("first-tool-tab");
+
+    view.rerender(<GuidedHarness visible completeMilestone={completeMilestone} />);
+    expect(completeMilestone).toHaveBeenCalledWith("first-tool-tab");
   });
 });

@@ -1,7 +1,7 @@
 /** Side chat uses shared transcript reducers but subscribes only to its dedicated stream channel; adopt stream ids from
  * matching preludes and drop stale frames before reduction. User sends interrupt, queue drains do not; approval requests
  * remain in the global gate. */
-import { announceReplyShown, ReplyShownTracker } from "../onboarding/reply-signal.js";
+import { announceReplyShown, ReplyShownTracker } from "../onboarding/guide-signals.js";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { t } from "../../../i18n/runtime.js";
 import {
