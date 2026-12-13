@@ -11,7 +11,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 
 import { getLocale, setLocale } from "../../i18n/runtime.js";
 import { configureHostResources } from "../../main/host-resources.js";
-import { windowsGrantingRules, windowsOwnerRules, type WindowsDaclFacts } from "../../shared/windows-path-facts.js";
+import { windowsGrantingRules, windowsObjectKey, windowsOwnerRules, type WindowsDaclFacts } from "../../shared/windows-path-facts.js";
 import { win32SystemBinary } from "../../shared/ave-home.js";
 import { WINDOWS_HOME_BOUNDARY_SOURCE } from "../../shared/windows-home-boundary.js";
 import { windowsPowerShellEnv } from "../../shared/windows-powershell-env.js";
@@ -256,6 +256,29 @@ describe.runIf(windows)("Windows runtime root", () => {
       mkdirSync(parent);
       expect(() => WINDOWS_RUNTIME_HOST.createPrivateDirectory(root, identity)).toThrow(/Directory parent identity changed/u);
       expect(existsSync(root)).toBe(false);
+    });
+
+    it("creates and proves a missing child under the verified parent", () => {
+      const root = rootPath();
+      mkdirSync(join(base, AVE_APP_ID));
+      const initial = WINDOWS_RUNTIME_HOST.readPathFacts(root);
+      expect(initial.exists).toBe(false);
+      const parent = initial.ancestors.at(-1);
+      if (parent?.exists !== true) throw new Error("Fixture parent was not observed");
+      const createPrivateDirectory = vi.fn(WINDOWS_RUNTIME_HOST.createPrivateDirectory);
+      const host = nativeHost({ windows: { ...WINDOWS_RUNTIME_HOST, createPrivateDirectory } });
+
+      // OpenHome returns null only on relative STATUS_OBJECT_NAME_NOT_FOUND (0xC0000034). FILE_OPEN_IF creates a missing child.
+      expect(establishMxcRuntimeRoot(host)).toBe(root);
+      expect(createPrivateDirectory).toHaveBeenCalledExactlyOnceWith(root, windowsObjectKey(parent));
+      expect(createPrivateDirectory).toHaveReturnedWith("verified");
+      expect(lstatSync(root).isDirectory()).toBe(true);
+      const row = WINDOWS_RUNTIME_HOST.readFacts(root);
+      const descriptor = daclOf(row);
+      expect(descriptor).toMatchObject({ protected: true, nullDacl: false });
+      expect(windowsGrantingRules(windowsOwnerRules(descriptor)).map(({ sid }) => sid)).toEqual([row.currentUserSid, SYSTEM]);
+      expect(windowsRuntimeRootFailure(row, root)).toBeUndefined();
+      expect(requireMxcRuntimeRoot(host)).toBe(root);
     });
 
     it("names the floor's path as spelled when the directory cannot be resolved", () => {
