@@ -221,7 +221,7 @@ const ko: Pages = {
       title: "대화하면서 모델과 추론 수준을 바꿉니다",
       body: "입력창 아래의 모델 이름을 누르면 같은 선택 창이 열립니다. 추론하는 모델은 여기서 추론 수준을 정합니다.",
       points: [
-        ["대체 체인.", "한 모델이 실패하면 체인의 다음 모델이 그 턴을 이어받습니다."],
+        ["대체 체인.", "첫 모델 응답이나 압축 요약이 기록되기 전에는 폴백 체인의 모든 항목을 사용할 수 있습니다. 그 뒤에는 ‘대화 중에도 사용’을 켠 항목으로만 전환하며, 전환 알림을 표시할 수 있는 경우에만 적용됩니다."],
         ["경로 사이의 조용한 대체는 없습니다.", "구독 경로에서 API 키 경로로 몰래 넘어가지 않습니다."],
       ],
       pic: { k: "model-chooser", alt: "입력창의 모델 선택 팝오버. local-model 선택과 추론 수준 None, Low, Medium, High 슬라이더" },
@@ -242,13 +242,6 @@ const ko: Pages = {
           body: "타일마다 대화가 따로 진행됩니다.",
           pic: { k: "app-subagents", alt: "세 칸에 각각 다른 대화가 열려 있는 화면" },
           w: 3,
-        },
-        {
-          title: "턴마다 남는 기록",
-          body: "어느 제공자와 모델로 턴이 돌았는지 감사 로그에 남습니다.",
-          pic: { k: "audit-log", alt: "감사 로그 표에 openai-compatible/local-model로 기록된 turn 항목이 보이는 화면" },
-          w: 6,
-          inset: true,
         },
       ],
     },
@@ -373,7 +366,7 @@ const ko: Pages = {
     ],
     next: {
       doc: "플러그인 매니페스트, 실행 방식, 격리와 네트워크를 설명합니다.",
-      feature: "권한 모드, 승인, 샌드박스, 감사 로그.",
+      feature: "권한 모드, 승인, 샌드박스, 진단 로그.",
       download: "macOS, Windows, Linux에서 내려받기와 첫 실행 단계.",
     },
   },
@@ -393,9 +386,8 @@ const ko: Pages = {
       title: "얼마나 자주 물을지는 내가 정합니다",
       body: "모든 모드에서 거부 규칙과 보호된 작업에 대한 검사가 적용됩니다.",
       points: [
-        ["기본.", "새 설치의 기본값입니다. 일반 읽기와 입증된 읽기 전용 샌드박스 명령은 허용하고, 파일 변경과 나머지 작업은 확인합니다."],
-        ["쓰기 허용.", "복구 가능한 프로젝트 파일 변경과 안전한 샌드박스 명령을 허용합니다. 프로젝트 밖 쓰기, 호스트 셸, 네트워크, 비밀 파일 읽기와 그 외 MCP 작업은 확인합니다."],
-        ["auto.", "쓰기 허용과 같은 자동 허용 뒤 나머지는 리뷰어가 검증합니다. 저·중위험은 허용하고, 고위험이나 오류는 사용자가 확인합니다."],
+        ["기본.", "사용자가 보낸 대화 턴에서는 체크포인트로 복구할 수 있는 프로젝트 내부 편집과 격리 셸 명령을 승인 카드 없이 실행할 수 있습니다. 명시적 확인·거부 규칙과 보호 작업 검사는 계속 적용됩니다."],
+        ["auto.", "자동 검증 대상은 리뷰어가 판단합니다. 저·중위험은 허용하고, 고위험이나 오류는 사용자가 확인합니다."],
         ["허용.", "일반 작업은 진행할 수 있습니다. 일부 보호 작업에는 일회성 승인이 필요할 수 있습니다."],
       ],
       pic: { k: "settings-permissions", alt: "auto와 허용 모드가 보이는 권한 설정. 부재 중 자동 스킵 0분(무제한)과 민감값이 가려진 최근 거부 내역" },
@@ -403,7 +395,7 @@ const ko: Pages = {
     grid: {
       eyebrow: "실제 화면",
       title: "승인, 격리, 기록",
-      body: "MCP 승인을 저장하면 해당 서버의 도구에 인수와 관계없이 적용됩니다.",
+      body: "MCP 승인을 저장하면 해당 서버의 도구에 인수와 관계없이 적용됩니다. 권한 결정의 최근 기록은 설정 → 진단에서 볼 수 있습니다.",
       cards: [
         {
           title: "파일 쓰기 승인",
@@ -421,16 +413,9 @@ const ko: Pages = {
         },
         {
           title: "OS 샌드박스",
-          body: "Ave는 에이전트 셸 명령을 격리할 수 있습니다. 익스텐션 격리는 별도 설정입니다.",
+          body: "Windows에서 셸 격리가 켜져 있으면 시작 검사에서 MXC가 준비된 것으로 확인된 뒤 격리 셸이 실행됩니다. 검사 상태는 설정 → 권한에서 확인할 수 있습니다. 익스텐션 격리는 별도 설정입니다.",
           pic: { k: "settings-sandbox", alt: "OS 도구 샌드박스가 켜져 있고 macOS에서 파일 쓰기, 프로세스, 네트워크를 가둔다는 설명이 보이는 설정 화면" },
-          w: 4,
-        },
-        {
-          title: "감사 로그",
-          body: "감사 로그는 승인 내역을 기록합니다.",
-          pic: { k: "audit-log", alt: "감사 탭 결과 표에 turn, tool_call, allow, approval, ask 항목이 나열된 화면" },
-          w: 2,
-          inset: true,
+          w: 6,
         },
       ],
     },
@@ -455,11 +440,11 @@ const ko: Pages = {
       { q: "‘항상 허용’은 무엇을 기억하나요?", a: "카드에 표시된 도구·대상·범위와 선택한 적용 기간을 기억합니다. MCP 도구의 경우 같은 서버의 해당 도구를 모든 인자에 대해 허용할 수 있습니다. 거부·확인 규칙과 필수 승인은 계속 적용됩니다." },
       { q: "루틴이 실행되거나 제가 자리를 비우면 누가 승인하나요?", a: "무인 실행에서 사람의 승인이 필요한 요청은 거부됩니다. 앱이 열린 상태에서 자리를 비우면 승인 카드가 설정에 따라 기다립니다. 최근 거부된 요청에서 다시 시도할 수 있는 항목을 골라 새 승인을 요청할 수 있습니다." },
       { q: "어떤 경로는 항상 막히나요?", a: "앱이 관리하는 자격 증명 저장소는 항상 차단합니다. 일반 비밀 파일 읽기는 모드와 규칙에 따라 확인하고, 쓰기는 프로젝트 범위와 체크포인트 등 일반 파일 규칙을 따릅니다. 보호 설정 경로는 모든 모드에서 이번 한 번 승인이 필요합니다." },
-      { q: "Windows 설치 프로그램은 샌드박스 계정을 만드나요?", a: "0.15.0을 포함한 일부 이전 버전의 설치 프로그램은 샌드박스 계정 생성을 시도했습니다. 0.15.0 이후 버전의 설치 프로그램은 샌드박스 계정을 만들지 않습니다." },
-      { q: "OS 샌드박스는 기본으로 켜져 있나요?", a: "macOS, Linux의 셸 샌드박스는 기본으로 켜집니다. 플러그인 작업자 격리는 별도로 켜는 옵션입니다. 지원 여부와 적용 상태는 권한 설정에서 확인합니다." },
+      { q: "Windows 설치 프로그램은 샌드박스 계정을 만드나요?", a: "Ave 0.16.0의 Windows 설치 프로그램은 샌드박스 계정을 만들지 않습니다. 0.15.0 등 이전 설치가 남긴 계정이나 기타 샌드박스 상태는 업데이트하거나 새 버전을 제거한 뒤에도 남을 수 있습니다." },
+      { q: "OS 샌드박스는 기본으로 켜져 있나요?", a: "셸 격리 설정은 macOS, Linux, Windows에서 기본으로 켜집니다. 사용자가 직접 선택한 값은 유지됩니다. Windows는 MXC 준비 상태를 별도로 검사합니다. 지원 여부와 적용 상태는 설정 → 권한에서 확인할 수 있습니다. 익스텐션 격리는 별도로 켤 수 있습니다." },
     ],
     next: {
-      doc: "권한 모드, 결정 순서, 허용 폴더, 샌드박스, 감사 로그를 설명합니다.",
+      doc: "권한 모드, 결정 순서, 허용 폴더, 샌드박스와 진단 로그를 설명합니다.",
       feature: "",
       download: "macOS, Windows, Linux에서 내려받기와 첫 실행 단계.",
     },
@@ -642,7 +627,7 @@ const en: Pages = {
       title: "Change the model and reasoning level mid-conversation",
       body: "Click the model name under the composer to open the same chooser. For models that reason, set the reasoning level here.",
       points: [
-        ["Fallback chain.", "When a model fails, the next one in the chain takes over that turn."],
+        ["Fallback chain.", "Before the first model response or compaction summary is recorded, all configured fallback entries are eligible. After that, a switch requires an entry with Use mid-conversation enabled and a place to show the notice."],
         ["No silent switching between routes.", "A subscription route never quietly falls back to an API-key route."],
       ],
       pic: { k: "model-chooser", alt: "The composer’s model chooser with local-model selected and a reasoning slider from None to High" },
@@ -663,13 +648,6 @@ const en: Pages = {
           body: "Each tile runs its own conversation.",
           pic: { k: "app-subagents", alt: "Three tiles, each holding a different conversation" },
           w: 3,
-        },
-        {
-          title: "Every turn on record",
-          body: "The audit log records which provider and model each turn ran on.",
-          pic: { k: "audit-log", alt: "The audit log table with a turn entry recorded as openai-compatible/local-model" },
-          w: 6,
-          inset: true,
         },
       ],
     },
@@ -794,7 +772,7 @@ const en: Pages = {
     ],
     next: {
       doc: "The plugin manifest, how plugins run, isolation and network.",
-      feature: "Permission modes, approvals, the sandbox and the audit log.",
+      feature: "Permission modes, approvals, isolation and diagnostic logs.",
       download: "Getting Ave on macOS, Windows and Linux, and the first-launch steps.",
     },
   },
@@ -814,9 +792,8 @@ const en: Pages = {
       title: "You decide how often it asks",
       body: "Deny rules and checks for protected actions apply in every mode.",
       points: [
-        ["Default.", "The default for new installs. Ordinary reads and proven read-only sandboxed commands are allowed; file changes and other actions ask."],
-        ["Allow writes.", "Recoverable project file edits and safe sandboxed commands are allowed. Outside-project writes, host shells, network calls, secret-file reads and other MCP actions ask."],
-        ["auto.", "Allows the same actions as Allow writes, then reviews other eligible requests. Low and medium risk allow; high risk and errors ask a person."],
+        ["Default.", "In user-sent chat turns, checkpoint-backed in-project edits and isolated shell commands can run without a card. Explicit ask and deny rules and protected-operation checks still apply."],
+        ["auto.", "Automatically reviews eligible requests. Low and medium risk allow; high risk and errors ask a person."],
         ["Allow.", "Ordinary actions can proceed. Some protected actions may still need one-time approval."],
       ],
       pic: { k: "settings-permissions", alt: "Permissions settings showing auto and Allow, owner-away auto-skip at 0 (unlimited), and a redacted Recently denied entry" },
@@ -824,7 +801,7 @@ const en: Pages = {
     grid: {
       eyebrow: "In the app",
       title: "Approvals, isolation and a record",
-      body: "A remembered MCP approval covers that tool on that server with any arguments.",
+      body: "A remembered MCP approval covers that tool on that server with any arguments. Recent permission decisions are available under Settings → Diagnostics.",
       cards: [
         {
           title: "Approving a file write",
@@ -842,16 +819,9 @@ const en: Pages = {
         },
         {
           title: "The OS sandbox",
-          body: "Ave can isolate agent shell commands. Extension isolation is a separate setting.",
+          body: "On Windows, with shell isolation enabled, isolated shells use MXC once the startup check confirms it is ready. Check the status in Settings → Permissions. Extension isolation is a separate setting.",
           pic: { k: "settings-sandbox", alt: "The OS Tool Sandbox setting turned on, describing how it confines file writes, processes and network on macOS" },
-          w: 4,
-        },
-        {
-          title: "The audit log",
-          body: "The audit log records approvals.",
-          pic: { k: "audit-log", alt: "The Audit tab’s results table listing turn, tool_call, allow, approval and ask entries" },
-          w: 2,
-          inset: true,
+          w: 6,
         },
       ],
     },
@@ -876,11 +846,11 @@ const en: Pages = {
       { q: "What does Always allow remember?", a: "It remembers the displayed tool, target and scope for the duration you choose. MCP tool approval can cover every argument of that tool on the same server. Deny/ask rules and mandatory approvals still apply." },
       { q: "Who approves when I’m away or a routine runs?", a: "Unattended runs deny requests that need a person’s approval. If the app stays open while you’re away, cards wait according to your settings. Use Recently denied to retry eligible requests with a fresh approval." },
       { q: "Which paths are always blocked?", a: "App-owned credential stores are always blocked. Ordinary secret-file reads follow the mode and rules; writes follow ordinary project and checkpoint rules. Protected configuration paths need one-time approval in every mode." },
-      { q: "Does the Windows installer create a sandbox account?", a: "Some older installers, including 0.15.0, attempted to create a sandbox account. Installers after 0.15.0 create none." },
-      { q: "Is the OS sandbox on by default?", a: "Shell isolation is on by default on macOS and Linux. Plugin worker confinement is a separate opt-in. Permissions settings show support and the current state." },
+      { q: "Does the Windows installer create a sandbox account?", a: "The Ave 0.16.0 Windows installer creates no sandbox accounts. Accounts and other sandbox state created by earlier installers, including 0.15.0, may remain after upgrading or uninstalling the new version." },
+      { q: "Is the OS sandbox on by default?", a: "The shell isolation setting is on by default on macOS, Linux, and Windows. Ave keeps your explicit choice. Windows checks MXC readiness separately. Check support and the active isolation status in Settings → Permissions. Extension isolation is a separate opt-in setting." },
     ],
     next: {
-      doc: "Permission modes, how a request is decided, allowed folders, the sandbox and the audit log.",
+      doc: "Permission modes, how a request is decided, allowed folders, isolation and diagnostic logs.",
       feature: "",
       download: "Getting Ave on macOS, Windows and Linux, and the first-launch steps.",
     },

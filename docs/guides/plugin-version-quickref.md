@@ -22,21 +22,22 @@ this app does not serve.
 
 ## What To Declare
 
-Ave 0.15.0 serves protocol `"5"`; extensions targeting it declare:
+Ave 0.16.0 serves protocol `"5"`. An extension using the device-code
+methods added in this release declares:
 
 ```jsonc
 "extensions": {
   "ai.agent-connector.ave": {
-    "requires": { "hostProtocol": "5", "minAppVersion": "0.15.0" }
+    "requires": { "hostProtocol": "5", "minAppVersion": "0.16.0" }
   }
 }
 ```
 
 **Ave 0.15.0 is the first protocol-5 release.** It requires host-issued loopback
 OAuth state and a declared worker control mode. Protocol 4 was never released;
-hosts move from 3 straight to 5. Publish updated protocol-5 replacements for
-protocol-3 extensions with the coordinated 0.15.0 release. Older protocol-3 hosts
-refuse protocol-5 packages, independently of `minAppVersion`.
+hosts moved from 3 straight to 5. Older protocol-3 hosts refuse protocol-5
+packages independently of `minAppVersion`. Extensions whose features are all
+available in 0.15.0 can keep `minAppVersion: "0.15.0"`.
 The current schema lives at `schemas/plugin-host-protocol/5/protocol.schema.json`
 in the repository. The released protocol-3 schema stays frozen at
 `web/public/schemas/plugin-host-protocol/3/v0.14.0/protocol.schema.json`.
@@ -72,10 +73,10 @@ An extension repository copies the public types from an Ave git ref into
 - `schemas/plugin-manifest.schema.json`
 - `schemas/plugin-host-protocol/5/protocol.schema.json`
 
-The public-type copy requires no signature or sha256 pin. For protocol 5,
-marketplace vendoring must switch from the release bundle to the `v0.15.0` git
-ref once the tag exists.
-The v0.14.0 bundle remains available for existing consumers.
+The public-type copy requires no signature or sha256 pin. Use the `v0.16.0` git
+tag for the contract that includes the new device-code methods. The `v0.15.0`
+tag records the first protocol-5 contract. The v0.14.0 bundle remains available
+for existing consumers.
 
 ## Releasing In The Official Marketplace
 

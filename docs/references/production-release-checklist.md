@@ -141,10 +141,15 @@ Windows tag is published:
 - HKCU registration and `%LOCALAPPDATA%\\Programs\\ave` install residue
   are absent;
 - GUI and silent genuine uninstall, with and without the compatibility flag
-  `/KEEP_APP_DATA`, prove uninstall removed all machine state while preserving
-  every user-data sentinel;
+  `/KEEP_APP_DATA`, prove uninstall removed the current installation’s machine
+  state while preserving every user-data sentinel;
 - the legacy `--delete-app-data` flag also preserves user data in every GUI,
   silent and compatibility-flag combination, without a data-deletion question.
+
+Starting with Ave 0.16.0, the installer creates no sandbox accounts. Existing
+legacy sandbox machine state can remain after an update or uninstall. Windows
+x64 candidate promotion also requires the exact-SHA MXC evidence and owner
+acceptance in the [release process](../development/release-process.md#windows-release-gates).
 
 Do not treat a missing/non-readable precondition as a successful skip.
 Move that candidate to a documented manual release gate instead. Hosted CI

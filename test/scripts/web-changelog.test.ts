@@ -54,7 +54,7 @@ describe("English release notes", () => {
   it("translates every published release and preserves the grouped section order", () => {
     const all = parseChangelog(readFileSync("CHANGELOG.md", "utf8"));
     const published = all.slice(0, all.findIndex((r) => r.name === "v0.14.0") + 1);
-    expect(published.map((r) => r.name)).toEqual(["v0.15.0", "v0.14.0"]);
+    expect(published.map((r) => r.name)).toEqual(["v0.16.0", "v0.15.0", "v0.14.0"]);
     expect(staleEnglishNotes(published.map((r) => r.name))).toEqual([]);
     for (const r of published) {
       expect(englishRelease(r).blocks.map((b) => b.kind)).toEqual(r.blocks.map((b) => b.kind));
@@ -69,7 +69,7 @@ describe("English release notes", () => {
     ]);
     const upgrades = blocks[1];
     if (upgrades?.kind !== "list") throw new Error("Missing upgrade list");
-    expect(upgrades.items[0]?.title).toEqual([{ t: "text", v: "0.15.0 is the first host protocol 5 release" }]);
+    expect(upgrades.items[0]?.title).toEqual([{ t: "text", v: "Windows shell isolation moves to MXC containers" }]);
   });
 
   it("keeps the ungrouped release as one list", () => {

@@ -18,19 +18,19 @@ host APIs or tool execution.
 Every extension package needs a `plugin.json` manifest. The Host owns the canonical
 shape in `schemas/plugin-manifest.schema.json` and the complete TypeScript/JSDoc
 authoring contract in `src/plugins/public-contract.ts`. Copy the public types
-from an Ave git ref into `contract/`. The current protocol-5 schema is in the repository at
-`schemas/plugin-host-protocol/5/protocol.schema.json`. Extensions targeting Ave
-0.15.0 declare
-`extensions["ai.agent-connector.ave"].requires.hostProtocol: "5"` and
-`requires.minAppVersion: "0.15.0"`. The retired `@ave/plugin-sdk` package is not a
-contract source.
+from an Ave release tag into `contract/`. The current protocol-5 schema is at
+`schemas/plugin-host-protocol/5/protocol.schema.json`. Declare
+`extensions["ai.agent-connector.ave"].requires.hostProtocol: "5"` and set
+`requires.minAppVersion` to the earliest app release that has all the features
+your extension uses.
 
-**Ave 0.15.0 is the first protocol-5 release.** It requires host-validated loopback
-OAuth state and a declared worker control mode (stdio control v1 or output-only).
-Protocol 4 was never released; hosts move from 3 straight to 5. Publish updated
-protocol-5 replacements for protocol-3 extensions with the coordinated 0.15.0
-release. Protocol negotiation determines whether a host can run the contract,
-independently of `minAppVersion`.
+Ave 0.15.0 introduced protocol 5, host-validated loopback OAuth state and declared
+worker control modes. Ave 0.16.0 continues to serve protocol 5 and adds device-code
+authorization. Extensions using `authDeviceCode.authorize`, `authDeviceCode.fetch`
+or `authDeviceCode.clear` should vendor the contract from `v0.16.0` and declare
+`minAppVersion: "0.16.0"` in the manifest and marketplace package descriptor.
+The [device authorization design](../design/oauth-device-code-dpop-30.md)
+describes the configuration and credential handling.
 
 Official extensions live in the official marketplace monorepo
 `ken-jo/agent-marketplace` under `plugins/<name>/source/` (hello-world,
@@ -117,9 +117,9 @@ whose `entryPath` is the resolved absolute path of `command`. Its rules:
   `NODE_`, `PYTHON`, `UV_`, `PIP_`, `HTTPS_PROXY` and `SSL_CERT_`. Set such a
   variable from your own launcher inside the process instead. The program
   starts from the host's minimal environment, not the user's.
-- For Ave 0.15.0, use `requires.hostProtocol: "5"` and
-  `requires.minAppVersion: "0.15.0"`. The separate process-entry floor remains
-  `0.13.0`; protocol negotiation is independent of that numeric app floor.
+- For Ave 0.15.0 and later, declare `requires.hostProtocol: "5"` and the
+  earliest app version providing the features you use. Process entry was
+  introduced in 0.13.0, and protocol 5 first shipped with Ave 0.15.0.
 
 Three refusals apply to a `process` extension, each with what to do:
 
@@ -137,8 +137,8 @@ Three refusals apply to a `process` extension, each with what to do:
   `process` floor of `0.13.0`). The message names the field; the
   marketplace's owner fixes it.
 - `process-entry-unconfined`: the program runs only inside the OS Tool Sandbox
-  on macOS or Linux. With the sandbox off it is refused, and it cannot run on
-  Windows, whose sandbox does not confine the processes a program starts.
+  on macOS or Linux. With extension confinement off, the host refuses to
+  start the program. Windows currently refuses `process` entries.
 
 ## HostApi Boundaries
 
@@ -224,9 +224,10 @@ settling the waiter. The first valid callback consumes the state; replays fail.
 rejects on timeout or close. An error response must be handled before any code
 exchange. A later `wait()` reads the same validated result, never a new callback.
 
-When the `v0.15.0` tag exists, re-vendor the public types, manifest schema,
-protocol schema and worker control schema from it. Set the manifest and package
-descriptor to `hostProtocol: "5"` and `minAppVersion: "0.15.0"`, and update each
+For the loopback OAuth contract introduced in `v0.15.0`, re-vendor the public
+types, manifest schema, protocol schema and worker control schema from an
+appropriate app tag. Declare `hostProtocol: "5"` and the feature’s minimum app
+version in the manifest and package descriptor, and update each
 OAuth library adapter to use the host's state. If a library owns state, use its
 supported state option, or exchange the host-validated code directly with the
 same attempt's PKCE verifier; never disable host validation.
