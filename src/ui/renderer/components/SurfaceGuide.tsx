@@ -16,9 +16,10 @@ import { Popover, PopoverAnchor, PopoverContent } from "../../../components/ui/p
 import { getOnboardingBlockerCount, subscribeOnboardingBlockers } from "../../../components/ui/modal-presence.js";
 import type { TourState } from "../../../shared/tour-contract.js";
 import type { GuideDestination } from "../onboarding/getting-started.js";
-import { listGuideCues, subscribeGuideCues, type GuideCueEntry } from "../onboarding/GuideCue.js";
+import { guideHostingBlockerCount, listGuideCues, subscribeGuideCues, type GuideCueEntry } from "../onboarding/GuideCue.js";
 import { createEditingTracker, findGuideAnchor, windowAttended, type EditingTracker } from "../onboarding/guide-attention.js";
 import {
+  GUIDE_ANCHOR_ATTRIBUTE,
   SURFACE_GUIDES,
   scenarioSettled,
   type AutoTipClaimOutcome,
@@ -174,7 +175,9 @@ export function SurfaceGuideHost(props: SurfaceGuideHostProps) {
   const evaluate = useCallback(() => {
     const { tourState, autoReady } = propsRef.current;
     const now = Date.now();
-    const blocked = getOnboardingBlockerCount() > 0;
+    // Something other than the cue's own surface is open in the onboarding blocker registry.
+    const blockedFor = (cue: GuideCueEntry) =>
+      getOnboardingBlockerCount() - (cue.insideBlocker ? guideHostingBlockerCount() : 0) > 0;
     const hidden = document.visibilityState !== "visible";
     const active = activeRef.current;
 
@@ -199,7 +202,7 @@ export function SurfaceGuideHost(props: SurfaceGuideHostProps) {
         show({ ...active, anchor, surfaceKey: cue.surfaceKey });
       }
       // A detached anchor, a modal, an approval or a hidden window holds the guide where it is; it comes back after.
-      setHeld(blocked || hidden || anchor === null);
+      setHeld(blockedFor(cue) || hidden || anchor === null);
       return;
     }
 
@@ -208,9 +211,9 @@ export function SurfaceGuideHost(props: SurfaceGuideHostProps) {
       if (now > replay.until) {
         pendingReplayRef.current = null;
       } else {
-        if (blocked || hidden) return;
+        if (hidden) return;
         const found = locate(replay.lesson);
-        if (!found) return;
+        if (!found || blockedFor(found.cue)) return;
         pendingReplayRef.current = null;
         activate(found, true, replay.invoker);
         return;
@@ -218,17 +221,17 @@ export function SurfaceGuideHost(props: SurfaceGuideHostProps) {
     }
 
     if (!autoReady || tourState === null || !tourState.tipsEnabled || autoDoneRef.current || claimingRef.current) return;
-    if (blocked || !windowAttended() || trackerRef.current?.editing(now)) return;
+    if (!windowAttended() || trackerRef.current?.editing(now)) return;
 
     const granted = grantedRef.current;
     if (granted !== null) {
       const found = locate(granted);
-      if (found) activate(found, false, null);
+      if (found && !blockedFor(found.cue)) activate(found, false, null);
       return;
     }
     for (const cue of listGuideCues()) {
       if (skippedRef.current.has(cue.lesson) || scenarioSettled(tourState, cue.lesson)) continue;
-      if (!locateStep(cue, 0)) continue;
+      if (blockedFor(cue) || !locateStep(cue, 0)) continue;
       claimingRef.current = true;
       void propsRef.current.claim(cue.lesson).then((outcome) => outcome, () => "failed" as const).then((outcome) => {
         claimingRef.current = false;
@@ -363,6 +366,7 @@ export function SurfaceGuideHost(props: SurfaceGuideHostProps) {
             data-testid="surface-guide"
             data-guide-lesson={view.lesson}
             data-guide-step={view.stepIndex}
+            data-guide-target={view.anchor?.getAttribute(GUIDE_ANCHOR_ATTRIBUTE) ?? undefined}
             // Passive: it never takes focus, a click elsewhere leaves it open, and Escape waits for an IME to finish.
             onOpenAutoFocus={(event) => event.preventDefault()}
             onCloseAutoFocus={(event) => event.preventDefault()}

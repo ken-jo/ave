@@ -1867,6 +1867,7 @@ export function App() {
       case "browser": showInstanceView(chatGroupsRef.current.focusedId, "web"); return;
       case "work-board": handleViewSelectWithDoctor("work-board"); return;
       case "memory": handleViewSelectWithDoctor("memory"); return;
+      case "marketplace": navigateToSettingsPath({ tab: "marketplace", section: "marketplace-inventory" }); return;
       case "document-engine": navigateToSettingsPath({ tab: "about", section: "chat-documents" }); return;
     }
   }, [goToChat, handleViewSelectWithDoctor, navigateToSettingsPath, openProviderSettings, showInstanceView]);
@@ -2536,6 +2537,7 @@ export function App() {
       return viewPane("memory", (
         <>
         <GuideShownMark milestone="knowledge-view" shown={paneShown} />
+        <GuideCue lesson="memory-v1" shown={paneShown && chatGroups.focusedId === paneId} surfaceKey={`memory:${paneId}`} />
         <MemoryMapView
           onOpenEmbeddingSettings={() => navigateToSettingsPath({ tab: "chat", section: "memory-embeddings" })}
           api={api}
@@ -2662,6 +2664,7 @@ export function App() {
       return viewPane("work-board", (
         <>
         <GuideShownMark milestone="knowledge-view" shown={paneShown} />
+        <GuideCue lesson="work-board-v1" shown={paneShown && chatGroups.focusedId === paneId} surfaceKey={`work-board:${paneId}`} />
         <WorkBoardPanel
           api={api}
           project={activeProject ?? defaultWorkspaceProject}

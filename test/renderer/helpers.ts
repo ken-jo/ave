@@ -91,6 +91,9 @@ type TourMocks = Record<
 /** The mock API types each namespace as one `Mock`; this names the tour calls the app suites read. */
 export const tourOf = (api: MockAveApi) => api.tour as unknown as TourMocks;
 
+/** The surface guide callout open in this window, if any. */
+export const openSurfaceGuide = () => document.querySelector<HTMLElement>('[data-testid="surface-guide"]');
+
 /** Render settings outside the App inside the Getting Started context the App provides, so every tab can mount. */
 export function withGettingStarted(node: ReactElement): ReactElement {
   return createElement(GettingStartedContext.Provider, {

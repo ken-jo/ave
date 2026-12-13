@@ -11,6 +11,13 @@ const GUIDE_ANCHORS = [
   "terminal-blocks",
   "browser-address",
   "browser-tools",
+  "marketplace-search",
+  "marketplace-installed",
+  "work-board-statuses",
+  "work-board-review",
+  "memory-views",
+  "memory-search",
+  "memory-manage",
 ] as const;
 export type GuideAnchorName = (typeof GUIDE_ANCHORS)[number];
 
@@ -69,6 +76,62 @@ const GUIDES = {
         anchors: ["browser-tools"],
         titleKey: "surfaceGuides.browserToolsTitle",
         bodyKey: "surfaceGuides.browserToolsBody",
+        side: "bottom",
+      },
+    ],
+  },
+  "marketplace-v1": {
+    titleKey: "surfaceGuides.marketplaceTitle",
+    destination: "marketplace",
+    steps: [
+      {
+        anchors: ["marketplace-search"],
+        titleKey: "surfaceGuides.marketplaceFindTitle",
+        bodyKey: "surfaceGuides.marketplaceFindBody",
+        side: "bottom",
+      },
+      {
+        anchors: ["marketplace-installed"],
+        titleKey: "surfaceGuides.marketplaceInstalledTitle",
+        bodyKey: "surfaceGuides.marketplaceInstalledBody",
+        side: "bottom",
+      },
+    ],
+  },
+  "work-board-v1": {
+    titleKey: "surfaceGuides.workBoardTitle",
+    destination: "work-board",
+    // A wide board labels its lanes; a narrow one shows them as tabs and keeps approvals behind a tab of their own.
+    steps: [
+      {
+        anchors: ["work-board-statuses"],
+        titleKey: "surfaceGuides.workBoardStatusesTitle",
+        bodyKey: "surfaceGuides.workBoardStatusesBody",
+        side: "bottom",
+      },
+      {
+        anchors: ["work-board-review"],
+        titleKey: "surfaceGuides.workBoardReviewTitle",
+        bodyKey: "surfaceGuides.workBoardReviewBody",
+        side: "bottom",
+      },
+    ],
+  },
+  "memory-v1": {
+    titleKey: "surfaceGuides.memoryTitle",
+    destination: "memory",
+    // Search lives under Search and manage; on another view the guide points at that view's tab instead of switching to it.
+    steps: [
+      {
+        anchors: ["memory-views"],
+        titleKey: "surfaceGuides.memoryViewsTitle",
+        bodyKey: "surfaceGuides.memoryViewsBody",
+        side: "bottom",
+      },
+      {
+        anchors: ["memory-search", "memory-manage"],
+        titleKey: "surfaceGuides.memorySearchTitle",
+        bodyKey: "surfaceGuides.memorySearchBody",
         side: "bottom",
       },
     ],

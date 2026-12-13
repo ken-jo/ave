@@ -1,9 +1,10 @@
 import "./setup.js";
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import type { Mock } from "vitest";
 import { renderApp } from "./render-app.js";
 import { MOCK_DEFAULT_SETTINGS } from "./mock-ave-api.js";
-import { tourOf } from "./helpers.js";
+import { openSurfaceGuide, tourOf } from "./helpers.js";
 import { DEFAULT_TOUR_STATE, type TourState } from "../../src/shared/tour-contract.js";
 
 
@@ -16,7 +17,7 @@ const splitLayout = (focusedId: string) => ({
 const returning = (): { state: TourState } => ({
   state: { ...DEFAULT_TOUR_STATE, scenarios: { "welcome-v1": { completedAt: "2026-12-01T00:00:00.000Z" } } },
 });
-const guide = () => document.querySelector<HTMLElement>('[data-testid="surface-guide"]');
+const guide = openSurfaceGuide;
 
 beforeEach(() => {
   // jsdom lays nothing out; give every element a box so the chrome a guide points at counts as on screen.
@@ -70,5 +71,41 @@ describe("surface guides in the App", () => {
     await waitFor(() => expect(guide()?.getAttribute("data-guide-lesson")).toBe("terminal-tab-v1"));
     expect(tourOf(api).claimAutoTip).not.toHaveBeenCalled();
     expect(store.state.scenarios["terminal-tab-v1"]).toBeUndefined();
+  });
+
+  it("keeps extension onboarding proposals on their own path: a guide neither takes nor delays them", async () => {
+    const { api, emitOverlayShow } = await renderApp({
+      hasApiKey: true, terminal: true, tourStore: returning(),
+      settings: { ...MOCK_DEFAULT_SETTINGS, system: { closeBehavior: "hide-to-tray", mainLayout: splitLayout("group-2") } },
+    });
+    const onboarding = api.onboarding as unknown as { listPending: Mock; answer: Mock };
+    await waitFor(() => expect(guide()).not.toBeNull());
+    // Proposals were released at boot, before the guide, and the open guide holds nothing back.
+    expect(onboarding.listPending).toHaveBeenCalledOnce();
+    // A proposal that arrives while a guide is open is shown at once, not queued behind the guide.
+    act(() => emitOverlayShow({
+      id: "proposal:example:next",
+      source: { kind: "proposal", pluginId: "example", proposalId: "next", action: { kind: "none" } },
+      title: "Try the next extension feature",
+      summary: "Review the next feature.",
+      running: false,
+      primaryActionLabel: "Continue",
+      createdAt: new Date().toISOString(),
+    }));
+    expect(await screen.findByText("Try the next extension feature")).toBeTruthy();
+    await act(async () => { fireEvent.keyDown(document.body, { key: "Escape" }); });
+    await waitFor(() => expect(guide()).toBeNull());
+    expect(onboarding.listPending).toHaveBeenCalledOnce();
+    expect(onboarding.answer).not.toHaveBeenCalled();
+    // Only the host's own scenario IDs reach the budget.
+    for (const [scenarioId] of tourOf(api).claimAutoTip.mock.calls) expect(String(scenarioId)).toMatch(/^[a-z-]+-v\d+$/);
+  });
+
+  it("opens the Marketplace guide inside Settings from Getting Started", async () => {
+    const { api } = await renderApp({ hasApiKey: true, tourStore: returning() });
+    await act(async () => { fireEvent.keyDown(window, { key: "/", code: "Slash", shiftKey: true, ...(/Mac/i.test(navigator.platform) ? { metaKey: true } : { ctrlKey: true }) }); });
+    fireEvent.click(await screen.findByTestId("getting-started:guide-marketplace-v1"));
+    expect(tourOf(api).start).toHaveBeenCalledWith("marketplace-v1");
+    await waitFor(() => expect(guide()?.getAttribute("data-guide-target")).toBe("marketplace-search"));
   });
 });

@@ -1,5 +1,5 @@
 import { useContext, useLayoutEffect, useRef } from "react";
-import { OnboardingSurfaceVisibilityContext } from "../../../components/ui/modal-presence.js";
+import { OnboardingSurfaceVisibilityContext, useOnboardingBlocker } from "../../../components/ui/modal-presence.js";
 import type { SurfaceGuideId } from "./surface-guides.js";
 
 /**
@@ -15,6 +15,11 @@ export interface GuideCueEntry {
   surfaceKey: string;
   /** Where the guide looks for its anchors: the element that holds the cue, which holds the surface's chrome too. */
   scope: () => Element | null;
+  /**
+   * The cue sits in a surface that holds the onboarding blocker registry while it is shown (Settings), so its guide does not
+   * wait for that surface, or another like it, to close. Anything else open on top still holds the guide.
+   */
+  insideBlocker: boolean;
 }
 
 let nextOrder = 0;
@@ -35,6 +40,32 @@ function registerGuideCue(entry: Omit<GuideCueEntry, "order">): () => void {
   };
 }
 
+let hostingBlockers = 0;
+
+/**
+ * The onboarding blocker registration of a surface that hosts guides of its own (Settings, for Marketplace): it holds back
+ * proposals and other surfaces' guides like any blocker, and is counted here so the guides inside such a surface can tell
+ * these registrations from something opened over it. Registered only while the pane is visible, as the blocker is.
+ */
+export function useGuideHostingBlocker(): void {
+  const visible = useContext(OnboardingSurfaceVisibilityContext);
+  useOnboardingBlocker(true);
+  useLayoutEffect(() => {
+    if (!visible) return;
+    hostingBlockers += 1;
+    emit();
+    return () => {
+      hostingBlockers -= 1;
+      emit();
+    };
+  }, [visible]);
+}
+
+/** Blocker registrations held by surfaces that host guides of their own. */
+export function guideHostingBlockerCount(): number {
+  return hostingBlockers;
+}
+
 export function listGuideCues(): GuideCueEntry[] {
   return [...cues].sort((a, b) => a.order - b.order);
 }
@@ -48,13 +79,24 @@ export function subscribeGuideCues(listener: () => void): () => void {
  * Placed as a direct child of the element that holds a surface and its chrome. It renders an empty hidden marker; `shown` is
  * whether the user has the surface in front of them (the tile is visible and focused, the tab is at the front).
  */
-export function GuideCue({ lesson, shown, surfaceKey }: { lesson: SurfaceGuideId; shown: boolean; surfaceKey: string }) {
+export function GuideCue({ lesson, shown, surfaceKey, insideBlocker = false }: {
+  lesson: SurfaceGuideId;
+  shown: boolean;
+  surfaceKey: string;
+  /** The surface holds the onboarding blocker registry through `useGuideHostingBlocker` (Settings). */
+  insideBlocker?: boolean;
+}) {
   const paneVisible = useContext(OnboardingSurfaceVisibilityContext);
   const markerRef = useRef<HTMLSpanElement>(null);
   const active = shown && paneVisible;
   useLayoutEffect(() => {
     if (!active) return;
-    return registerGuideCue({ lesson, surfaceKey, scope: () => markerRef.current?.parentElement ?? null });
-  }, [active, lesson, surfaceKey]);
+    return registerGuideCue({
+      lesson,
+      surfaceKey,
+      scope: () => markerRef.current?.parentElement ?? null,
+      insideBlocker,
+    });
+  }, [active, lesson, surfaceKey, insideBlocker]);
   return <span ref={markerRef} hidden data-guide-cue={lesson} />;
 }

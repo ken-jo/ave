@@ -59,6 +59,7 @@ import { clearSettingsFilter, filterRenderedSettings, highlightSettingsMatches }
 import { SettingsEditorFieldset, SettingsEditorProvider } from "./context/SettingsEditorContext.js";
 import { TEST_IDS } from "../../shared/test-ids.js";
 import { MODEL_CHOOSER_SECTION } from "./utils/app-shell-requests.js";
+import { GuideCue } from "./onboarding/GuideCue.js";
 
 type SettingsNavItem = { value: SettingsTab; icon: LucideIcon; labelKey: string };
 
@@ -693,6 +694,7 @@ export function SettingsContent({
           <TabsContent data-settings-panel="mcp" forceMount={filterActive ? true : undefined} value="mcp" className={tabContentCls}><McpTab active={tab === "mcp"} onNavigate={handleTabValueChange} /></TabsContent>
           <TabsContent data-settings-panel="plugin-config" forceMount={filterActive ? true : undefined} value="plugin-config" className={tabContentCls}><PluginConfigTab api={api} initialPluginId={pluginSettingsTarget} onNavigate={handleTabValueChange} /></TabsContent>
           <TabsContent data-settings-panel="marketplace" forceMount={filterActive ? true : undefined} value="marketplace" className={tabContentCls}>
+            <GuideCue lesson="marketplace-v1" shown={tab === "marketplace" && !filterActive} surfaceKey="marketplace" insideBlocker />
             <GitMarketplaceTab
               api={api}
               initialKind={marketplaceKind}

@@ -2,8 +2,8 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import { DEFAULT_TOUR_STATE, type TourState } from "../../../../shared/tour-contract.js";
-import { registerOpenModal } from "../../../../components/ui/modal-presence.js";
-import { GuideCue } from "../../onboarding/GuideCue.js";
+import { getOnboardingBlockerCount, registerOpenModal } from "../../../../components/ui/modal-presence.js";
+import { GuideCue, useGuideHostingBlocker } from "../../onboarding/GuideCue.js";
 import { guideAnchor, type AutoTipClaimOutcome, type GuideReplayRequest, type SurfaceGuideId } from "../../onboarding/surface-guides.js";
 import { EDITING_QUIET_MS } from "../../onboarding/guide-attention.js";
 import {
@@ -30,6 +30,23 @@ function TerminalPane({ surfaceKey = "term-1", shown = true, anchors = true, blo
       {anchors ? <span {...guideAnchor("terminal-access")} data-testid={`access-${surfaceKey}`}>Host</span> : null}
       {blocks ? <span {...guideAnchor("terminal-blocks")}>Blocks</span> : null}
       <textarea aria-label="terminal input" />
+    </div>
+  );
+}
+
+/** A pane that holds the onboarding blocker registry the way Settings does while it is shown. */
+function SettingsSurface() {
+  useGuideHostingBlocker();
+  return <section aria-label="settings" />;
+}
+
+function MemoryPane({ search }: { search: boolean }) {
+  return (
+    <div>
+      <GuideCue lesson="memory-v1" shown surfaceKey="memory:main" />
+      <span {...guideAnchor("memory-views")}>Views</span>
+      <span {...guideAnchor("memory-manage")}>Search and manage</span>
+      {search ? <input {...guideAnchor("memory-search")} aria-label="search memories" /> : null}
     </div>
   );
 }
@@ -341,5 +358,48 @@ describe("SurfaceGuideHost", () => {
     await flush();
     expect(props.onOpenDestination).not.toHaveBeenCalled();
     expect(guide()).not.toBeNull();
+  });
+
+  it("points a step at its best anchor on screen and falls back to the next one", async () => {
+    const { setContent } = setup({}, <MemoryPane search={false} />);
+    await flush();
+    fireEvent.click(screen.getByTestId("surface-guide:next"));
+    await flush();
+    expect(guide()?.getAttribute("data-guide-step")).toBe("1");
+    expect(guide()?.textContent).toContain("검색, 범위, 출처");
+    // The anchor the guide points at is the Manage tab while search is not on screen, and search once it is.
+    expect(guide()?.getAttribute("data-guide-target")).toBe("memory-manage");
+    setContent(<MemoryPane search />);
+    await flush();
+    expect(guide()?.getAttribute("data-guide-step")).toBe("1");
+    expect(guide()?.getAttribute("data-guide-target")).toBe("memory-search");
+  });
+
+  it("does not wait for the Settings surfaces it lives in, however many are shown, but holds for anything opened over them", async () => {
+    setup({}, (
+      <div>
+        <SettingsSurface />
+        <SettingsSurface />
+        <div>
+          <GuideCue lesson="marketplace-v1" shown surfaceKey="marketplace" insideBlocker />
+          <input {...guideAnchor("marketplace-search")} />
+        </div>
+      </div>
+    ));
+    await flush();
+    expect(getOnboardingBlockerCount()).toBe(2);
+    expect(guide()?.getAttribute("data-guide-lesson")).toBe("marketplace-v1");
+    const modal = registerOpenModal();
+    await flush();
+    expect(guide()).toBeNull();
+    act(() => modal());
+    await flush();
+    expect(guide()).not.toBeNull();
+  });
+
+  it("holds a terminal guide while Settings is open in another pane", async () => {
+    const { props } = setup({}, <><SettingsSurface /><TerminalPane /></>);
+    await flush();
+    expect(props.claim).not.toHaveBeenCalled();
   });
 });

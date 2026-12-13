@@ -4,6 +4,7 @@ import { Segmented, type SegmentedOption } from "../../../../components/ui/segme
 import { t } from "../../../../i18n/runtime.js";
 import type { WorkBoardStage } from "../../../../shared/work-board-lifecycle.js";
 import { BOARD_STAGE_LABELS } from "./BoardMoveDialog.js";
+import { guideAnchor, type GuideAnchorName } from "../../onboarding/surface-guides.js";
 
 /** The key a narrow board uses for its open stage, and the test id each tab carries. */
 export type BoardStageKey = "planned" | "in-progress" | "review" | "completed";
@@ -38,10 +39,12 @@ function useStageTab(key: BoardStageKey, count: number): SegmentedOption<BoardSt
  * plate, the others flat. Each tab is also a drop target. A stage that refuses a held card stays selectable: refusing the
  * drop is not disabling the tab.
  */
-export function BoardStageTabs({ value, onValueChange, counts }: {
+export function BoardStageTabs({ value, onValueChange, counts, guide }: {
   value: BoardStageKey;
   onValueChange: (key: BoardStageKey) => void;
   counts: Readonly<Record<BoardStageKey, number>>;
+  /** The surface guide anchor these tabs stand for. */
+  guide?: GuideAnchorName;
 }) {
   const planned = useStageTab("planned", counts.planned);
   const inProgress = useStageTab("in-progress", counts["in-progress"]);
@@ -57,6 +60,7 @@ export function BoardStageTabs({ value, onValueChange, counts }: {
       options={[planned, inProgress, review, completed]}
       className="shrink-0"
       data-testid="work-board-status-tabs"
+      {...(guide ? guideAnchor(guide) : {})}
     />
   );
 }
