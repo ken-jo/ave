@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { contentHash } from "../../src/__tests__/support/content-hash.js";
-import { assertPackagedWindowsJob, pinWindowsJob, recordWindowsJobPackageBuild, windowsJobBundlePinDeclaration } from "../../scripts/lib/windows-job-package.mjs";
+import { assertPackagedWindowsJob, pinWindowsJob, recordWindowsJobPackageBuild, WINDOWS_CONTAINED_JOB_LAUNCHER, windowsJobBundlePinDeclaration } from "../../scripts/lib/windows-job-package.mjs";
 
 vi.mock("node:child_process", async importOriginal => ({
   ...await importOriginal<typeof import("node:child_process")>(),
@@ -21,6 +21,7 @@ describe("Windows job helper package pin", () => {
 
   beforeEach(() => { root = mkdtempSync(join(tmpdir(), "ave-job-pin-")); });
   afterEach(() => {
+    vi.unstubAllEnvs();
     vi.resetAllMocks();
     rmSync(root, { recursive: true, force: true });
   });
@@ -49,6 +50,7 @@ describe("Windows job helper package pin", () => {
   });
 
   it("rebuilds a present launcher for normal installer bundling", () => {
+    vi.stubEnv(WINDOWS_CONTAINED_JOB_LAUNCHER, undefined);
     const launcher = launcherPath();
     writeHelper(launcher, "old helper");
     vi.mocked(execFileSync).mockImplementation((_file, args) => {
