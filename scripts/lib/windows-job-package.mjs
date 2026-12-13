@@ -17,11 +17,18 @@ function windowsJobDigest(resources, arch) {
   return createHash("sha256").update(readFileSync(file)).digest("hex");
 }
 
-export function buildWindowsJob(root, arch = process.arch) {
+export function pinWindowsJob(root, arch = process.arch) {
+  const resources = join(root, "resources");
+  // A contained build can be running under this staged launcher.
+  try {
+    return windowsJobDigest(resources, arch);
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
   execFileSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
     join(root, "scripts", "build-windows-job.ps1"), "-Arch", arch],
   { cwd: root, stdio: "inherit", env: windowsPowerShellEnv() });
-  return windowsJobDigest(join(root, "resources"), arch);
+  return windowsJobDigest(resources, arch);
 }
 
 export function recordWindowsJobPackageBuild({ appOutDir, arch, resources, sha256 }) {

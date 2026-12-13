@@ -30,7 +30,7 @@ import { mxcVerificationBuild, mxcVerificationEntries } from "./lib/mxc-verifica
 import { buildSkillScripts } from "./build-skill-scripts.mjs";
 import { buildWindowsPathKind } from "./build-windows-path-kind.mjs";
 import { WINDOWS_PATH_KIND_BUNDLE_PIN, windowsPathKindBundlePinDeclaration } from "./lib/windows-path-kind-package.mjs";
-import { buildWindowsJob, WINDOWS_JOB_BUNDLE_PIN, windowsJobBundlePinDeclaration } from "./lib/windows-job-package.mjs";
+import { pinWindowsJob, WINDOWS_JOB_BUNDLE_PIN, windowsJobBundlePinDeclaration } from "./lib/windows-job-package.mjs";
 import { buildMacosHolderSweep } from "./build-macos-holder-sweep.mjs";
 import { MACOS_HOLDER_SWEEP_BUNDLE_PIN, macosHolderSweepBundlePinDeclaration } from "./lib/macos-holder-sweep-package.mjs";
 import { assertBundledDocumentInputs, assertPackagedDocumentInputs } from "./lib/document-consumer-guard.mjs";
@@ -46,7 +46,7 @@ let pathKindSha256 = null;
 let jobSha256 = null;
 if (process.platform === "win32") {
   pathKindSha256 = buildWindowsPathKind({ root: repoRoot }).imageSha256;
-  jobSha256 = buildWindowsJob(repoRoot);
+  jobSha256 = pinWindowsJob(repoRoot);
 }
 // The macOS holder label sweep helper: its signing-stable image digest is compiled in, as the Windows path helper's is.
 const holderSweepSha256 = process.platform === "darwin" ? buildMacosHolderSweep({ root: repoRoot, ifStale: true }).imageSha256 : null;
