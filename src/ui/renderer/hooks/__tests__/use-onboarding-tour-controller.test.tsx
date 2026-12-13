@@ -1,4 +1,5 @@
-import { act, cleanup, render, renderHook, waitFor } from "@testing-library/react";
+import "../../../../../test/renderer/setup.js";
+import { act, cleanup, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FIRST_BOOT_SCENARIO_ID } from "../../../../shared/first-boot-tour.js";
 import { DEFAULT_TOUR_STATE, type OnboardingDecision, type TourState } from "../../../../shared/tour-contract.js";
@@ -6,6 +7,9 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "../../../
 import { ApprovalDock } from "../../components/permissions/ApprovalDock.js";
 import { useOnboardingTourController } from "../use-onboarding-tour-controller.js";
 import { getOnboardingBlockerCount } from "../../../../components/ui/modal-presence.js";
+import { deferred } from "../../../../__tests__/support/deferred.js";
+import { OnboardingEducation } from "../../components/OnboardingEducation.js";
+import { GuideCue } from "../../onboarding/GuideCue.js";
 
 const freshDecision: OnboardingDecision = {
   welcomeOutcome: null, returning: false, autoWelcome: true, releaseProposals: false,
@@ -17,9 +21,11 @@ const returningDecision: OnboardingDecision = {
 function createApi(decision: OnboardingDecision = freshDecision) {
   const startHandlers = new Set<(payload: { scenarioId: string }) => void>();
   const tipsHandlers = new Set<(enabled: boolean) => void>();
+  const availabilityHandlers = new Set<() => void>();
   const saved = (state: TourState = DEFAULT_TOUR_STATE) => vi.fn(async (..._args: unknown[]) => ({ ok: true, state }) as { ok: boolean; state: TourState });
   const api = {
     hasApiKey: vi.fn(async () => true),
+    getAppInfo: vi.fn(async () => ({ version: "0.16.0" })),
     onboarding: { listPending: vi.fn(async () => ({ ok: true, pending: [] })) },
     tour: {
       getState: vi.fn(async () => ({ ok: true, state: DEFAULT_TOUR_STATE, decision }) as unknown),
@@ -33,7 +39,10 @@ function createApi(decision: OnboardingDecision = freshDecision) {
       claimAutoTip: vi.fn(async (..._args: unknown[]) => ({ ok: true, granted: true, token: "test-token" }) as unknown),
       ackShown: saved(),
       release: vi.fn(async (_token: string) => ({ ok: true })),
-      onAutoTipAvailable: () => () => undefined,
+      onAutoTipAvailable: (handler: () => void) => {
+        availabilityHandlers.add(handler);
+        return () => availabilityHandlers.delete(handler);
+      },
       onTipsEnabledChanged: (handler: (enabled: boolean) => void) => {
         tipsHandlers.add(handler);
         return () => tipsHandlers.delete(handler);
@@ -48,11 +57,59 @@ function createApi(decision: OnboardingDecision = freshDecision) {
     for (const handler of startHandlers) handler({ scenarioId });
   };
   const emitTips = (enabled: boolean) => { for (const handler of tipsHandlers) handler(enabled); };
-  return { api: api as never, ...api.tour, emitTips, listPending: api.onboarding.listPending, hasApiKey: api.hasApiKey, emitStart };
+  const emitAvailability = () => { for (const handler of availabilityHandlers) handler(); };
+  return { api: api as never, ...api.tour, emitAvailability, emitTips, listPending: api.onboarding.listPending, hasApiKey: api.hasApiKey, emitStart };
+}
+
+function CompetingEducation({ api }: { api: Parameters<typeof useOnboardingTourController>[0] }) {
+  const onboarding = useOnboardingTourController(api);
+  return (
+    <main>
+      <div>
+        <GuideCue lesson="terminal-tab-v1" surfaceKey="terminal" shown />
+        <button type="button" data-guide-anchor="terminal-access">Terminal</button>
+      </div>
+      <OnboardingEducation onboarding={onboarding} onOpenDestination={() => undefined} />
+    </main>
+  );
 }
 
 describe("useOnboardingTourController", () => {
   afterEach(cleanup);
+
+  it.each(["before", "after"])("retries the competing hosts when availability arrives %s their refusal", async (order) => {
+    const host = createApi(returningDecision);
+    const refusal = deferred<unknown>();
+    const bounds = vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 160, 24));
+    const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    host.claimAutoTip
+      .mockImplementationOnce(() => refusal.promise)
+      .mockImplementationOnce(() => refusal.promise)
+      .mockImplementation(async (id) => id === "release-0.16.0"
+        ? { ok: true, granted: true, token: "release-token" }
+        : { ok: true, granted: false, reason: "budget-reserved" });
+    try {
+      render(<CompetingEducation api={host.api} />);
+      await waitFor(() => expect(host.claimAutoTip).toHaveBeenCalledTimes(2));
+      if (order === "before") await act(async () => host.emitAvailability());
+      expect(host.claimAutoTip).toHaveBeenCalledTimes(2);
+      await act(async () => refusal.resolve({ ok: true, granted: false, reason: "budget-reserved" }));
+      if (order === "after") {
+        expect(host.claimAutoTip).toHaveBeenCalledTimes(2);
+        await act(async () => host.emitAvailability());
+      }
+      expect(await screen.findByTestId("release-card")).toBeTruthy();
+      await waitFor(() => expect(host.ackShown).toHaveBeenCalledExactlyOnceWith("release-token"));
+      expect(screen.queryByTestId("surface-guide")).toBeNull();
+      for (const scenario of ["terminal-tab-v1", "release-0.16.0"]) {
+        expect(host.claimAutoTip.mock.calls.filter(([id]) => id === scenario)).toHaveLength(2);
+      }
+    } finally {
+      cleanup();
+      focus.mockRestore();
+      bounds.mockRestore();
+    }
+  });
 
   it("starts Welcome from the host decision even if the independent composer key probe disagrees", async () => {
     const { api, start, listPending } = createApi();

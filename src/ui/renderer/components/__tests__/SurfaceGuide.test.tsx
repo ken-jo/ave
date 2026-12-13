@@ -356,11 +356,10 @@ describe("SurfaceGuideHost", () => {
     expect(guide()).not.toBeNull();
   });
 
-  it("opens a requested guide on its surface, records nothing and hands focus back", async () => {
-    const tipsOff: TourState = { ...DEFAULT_TOUR_STATE, tipsEnabled: false, scenarios: { "terminal-tab-v1": { completedAt: "2026-12-01T00:00:00.000Z" } } };
+  it.each(["close", "next"])("records explicit replay seen on %s without claiming the automatic slot", async (action) => {
     const invoker = document.createElement("button");
     document.body.append(invoker);
-    const { props, update, setContent } = setup({ tourState: tipsOff }, null);
+    const { props, update, setContent } = setup({}, null);
     const request: GuideReplayRequest = { seq: 1, lesson: "terminal-tab-v1", invoker };
     update({ replay: request });
     await flush();
@@ -369,9 +368,13 @@ describe("SurfaceGuideHost", () => {
     await flush();
     expect(guide()).not.toBeNull();
     expect(props.autoTip.claim).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByTestId("surface-guide:close"));
+    fireEvent.click(screen.getByTestId(`surface-guide:${action}`));
+    if (guide() && action === "next") fireEvent.click(screen.getByTestId("surface-guide:next"));
+    update({ replay: null });
+    await flush();
     expect(guide()).toBeNull();
-    expect(props.record).not.toHaveBeenCalled();
+    expect(props.record).toHaveBeenCalledExactlyOnceWith("terminal-tab-v1", "seen");
+    expect(props.autoTip.claim).not.toHaveBeenCalled();
     expect(document.activeElement).toBe(invoker);
   });
 

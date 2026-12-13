@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, type RefObject } from "react";
+import { useLayoutEffect, useMemo, useRef, type RefObject } from "react";
 import type { AutomaticScenarioId, AutoTipRefusal } from "../../../shared/tour-contract.js";
 
 export type AutoTipClaimOutcome = { token: string } | AutoTipRefusal | "failed";
@@ -59,6 +59,9 @@ export function useAutoTip<Scenario extends AutomaticScenarioId>(controls: AutoT
       state.reservation = null;
       controlsRef.current.release(reservation.token);
     },
+    markSeen(scenarioId: Scenario) {
+      state.settled.add(scenarioId);
+    },
     acknowledge() {
       const reservation = state.reservation;
       if (!reservation) return;
@@ -82,7 +85,7 @@ export function useAutoTip<Scenario extends AutomaticScenarioId>(controls: AutoT
   return tip;
 }
 
-/** Wait for a frame with visible content, then acknowledge after the browser has had a chance to paint it. */
+/** Acknowledge at the first rendering opportunity with visible content. */
 export function useFirstVisibleFrame(
   opening: number | null,
   content: RefObject<HTMLElement | null>,
@@ -90,21 +93,18 @@ export function useFirstVisibleFrame(
 ): void {
   const onPresentedRef = useRef(onPresented);
   onPresentedRef.current = onPresented;
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (opening === null) return;
     let frame: number;
     const waitForVisibleFrame = () => {
       const node = content.current;
       if (!node?.isConnected) return;
-      if (node.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) === false) {
+      if (document.visibilityState !== "visible"
+        || node.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) === false) {
         frame = requestAnimationFrame(waitForVisibleFrame);
         return;
       }
-      frame = requestAnimationFrame(() => {
-        if (node === content.current && node.isConnected && document.visibilityState === "visible") {
-          onPresentedRef.current();
-        }
-      });
+      onPresentedRef.current();
     };
     frame = requestAnimationFrame(waitForVisibleFrame);
     return () => cancelAnimationFrame(frame);

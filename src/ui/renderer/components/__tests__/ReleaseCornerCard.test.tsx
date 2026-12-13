@@ -1,8 +1,10 @@
+import "../../../../../test/renderer/setup.js";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { userEvent } from "@testing-library/user-event";
 import { DEFAULT_TOUR_STATE, type TourState } from "../../../../shared/tour-contract.js";
 import { deferred } from "../../../../__tests__/support/deferred.js";
-import { registerOpenModal } from "../../../../components/ui/modal-presence.js";
+import { registerOpenModal, registerPendingSurface } from "../../../../components/ui/modal-presence.js";
 import { EDITING_QUIET_MS } from "../../onboarding/guide-attention.js";
 import { useState } from "react";
 import { useGuideHostingBlocker } from "../../onboarding/GuideCue.js";
@@ -29,8 +31,8 @@ function setup(overrides: Partial<ReleaseCornerCardProps> = {}) {
   };
   const tree = () => (
     <>
-      <main><textarea aria-label="composer" /><button type="button">What's new</button></main>
       <ReleaseCornerCard {...props} />
+      <main><textarea aria-label="composer" /><button type="button">What's new</button></main>
     </>
   );
   const view = render(tree());
@@ -129,20 +131,28 @@ describe("ReleaseCornerCard", () => {
     expect(props.record).not.toHaveBeenCalled();
   });
 
-  it("waits behind anything in the onboarding blocker registry and steps aside for one opened over it", async () => {
+  it("waits for existing blockers and keeps the same card when a decision opens", async () => {
     const hold = registerOpenModal();
     const { props } = setup();
     await flush();
     expect(props.autoTip.claim).not.toHaveBeenCalled();
     act(() => hold());
     await flush();
-    expect(card()).not.toBeNull();
-    const second = registerOpenModal();
+    const open = card();
+    expect(open).not.toBeNull();
+    const decision = document.createElement("button");
+    document.body.append(decision);
+    const second = registerPendingSurface("decision");
+    try {
+      decision.focus();
+      await flush();
+      expect(card()).toBe(open);
+      expect(document.activeElement).toBe(decision);
+    } finally {
+      act(second);
+    }
     await flush();
-    expect(card()).toBeNull();
-    act(() => second());
-    await flush();
-    expect(card()).not.toBeNull();
+    expect(card()).toBe(open);
     expect(props.autoTip.ackShown).toHaveBeenCalledTimes(1);
   });
 
@@ -205,7 +215,8 @@ describe("ReleaseCornerCard", () => {
     expect(props.autoTip.ackShown).toHaveBeenCalledTimes(1);
   });
 
-  it("opens on request whatever was seen or switched off, records nothing and gives focus back", async () => {
+  it("moves focus into a replay and records it seen on completion before giving focus back", async () => {
+    const user = userEvent.setup();
     const invoker = () => screen.getByRole("button", { name: "What's new" });
     const { props, update } = setup({ tourState: settled({ tipsEnabled: false }) });
     await flush();
@@ -214,12 +225,13 @@ describe("ReleaseCornerCard", () => {
     update({ replay: { seq: 1, scenarioId: "release-0.16.0", invoker: invoker() } });
     await flush();
     expect(card()).not.toBeNull();
-    expect(document.activeElement).toBe(invoker());
-    screen.getByTestId("release-card:done").focus();
-    fireEvent.click(screen.getByTestId("release-card:done"));
+    expect(document.activeElement).toBe(screen.getByTestId("release-card:close"));
+    await user.tab();
+    expect(document.activeElement).toBe(screen.getByTestId("release-card:done"));
+    await user.keyboard("{Enter}");
     expect(card()).toBeNull();
     expect(props.autoTip.claim).not.toHaveBeenCalled();
-    expect(props.record).not.toHaveBeenCalled();
+    expect(props.record).toHaveBeenCalledExactlyOnceWith("release-0.16.0", "seen");
     expect(document.activeElement).toBe(invoker());
   });
 
@@ -268,6 +280,18 @@ describe("ReleaseCornerCard", () => {
     expect(props.autoTip.ackShown).not.toHaveBeenCalled();
   });
 
+  it("spends at the first visible rendering opportunity before displacement can release the grant", async () => {
+    const frame = vi.spyOn(window, "requestAnimationFrame").mockReturnValue(1);
+    const { props, update } = setup();
+    await act(async () => {});
+    expect(props.autoTip.ackShown).not.toHaveBeenCalled();
+    act(() => frame.mock.calls.at(-1)?.[0](0));
+    expect(props.autoTip.ackShown).toHaveBeenCalledExactlyOnceWith("test-token");
+    update({ otherReplay: true });
+    await act(async () => {});
+    expect(props.autoTip.release).not.toHaveBeenCalled();
+  });
+
   it("exempts only the invoking Settings pane while replaying", async () => {
     const mount = (replay: ReleaseCornerCardProps["replay"], other: boolean) => (
       <>
@@ -289,7 +313,7 @@ describe("ReleaseCornerCard", () => {
     const decision = registerOpenModal();
     try {
       await flush();
-      expect(card()).toBeNull();
+      expect(card()).not.toBeNull();
     } finally {
       act(decision);
     }

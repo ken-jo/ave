@@ -3,8 +3,9 @@ import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import type { Mock } from "vitest";
 import { renderApp } from "./render-app.js";
-import { DEFAULT_APP_INFO, MOCK_DEFAULT_SETTINGS } from "./mock-ave-api.js";
-import { openSurfaceGuide, tourOf } from "./helpers.js";
+import { DEFAULT_APP_INFO, MOCK_DEFAULT_SESSION_ID, MOCK_DEFAULT_SETTINGS } from "./mock-ave-api.js";
+import { approvalRequest, flushOnboardingWork, openSurfaceGuide, tourOf } from "./helpers.js";
+import { deferred } from "../../src/__tests__/support/deferred.js";
 import { DEFAULT_TOUR_STATE, type TourState } from "../../src/shared/tour-contract.js";
 
 
@@ -18,6 +19,15 @@ const returning = (): { state: TourState } => ({
   state: { ...DEFAULT_TOUR_STATE, scenarios: { "welcome-v1": { completedAt: "2026-12-01T00:00:00.000Z" } } },
 });
 const guide = openSurfaceGuide;
+
+vi.mock("@xterm/xterm", async () => ({ Terminal: (await import("./fake-xterm.js")).FakeXterm }));
+vi.mock("@xterm/addon-fit", () => ({ FitAddon: class {
+  proposeDimensions() {
+    const host = document.querySelector('[data-testid="terminal-xterm-host"]');
+    return { cols: 80, rows: Math.floor((host?.getBoundingClientRect().height ?? 24) / 16) };
+  }
+} }));
+vi.mock("../../src/ui/renderer/components/terminal-fit.js", () => ({ terminalColumnsFor: () => 80 }));
 
 beforeEach(() => {
   // jsdom lays nothing out; give every element a box so the chrome a guide points at counts as on screen.
@@ -125,6 +135,67 @@ describe("surface guides in the App", () => {
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
     expect(guide()).toBeNull();
     expect(store.state.scenarios["terminal-tab-v1"]).toBeUndefined();
+  });
+
+  it("floats release notes without resizing split panes or the PTY and clears both bottom controls", async () => {
+    const version = deferred<unknown>();
+    const dimensions = { shellWidth: 1600, canvasWidth: 1200 };
+    // The DOM harness has no layout engine. Model the flex row's available height and the
+    // card's rendered rectangle from its positioning and measured maximum height.
+    vi.mocked(Element.prototype.getBoundingClientRect).mockImplementation(function (this: Element) {
+      const card = document.querySelector<HTMLElement>('[data-testid="release-card"]');
+      const takesSpace = card && !card.classList.contains("absolute");
+      const paneHeight = takesSpace ? 240 : 400;
+      if (this.getAttribute("data-testid") === "route-canvas") return new DOMRect(0, 0, 1200, 400);
+      if (this === card) return new DOMRect(872, takesSpace ? 8 : 44, 320, Math.min(160, card.style.maxHeight ? Number.parseFloat(card.style.maxHeight) : 160));
+      if (this.hasAttribute("data-composer-placement")) return new DOMRect(645, paneHeight - 72, 510, 72);
+      if (this.hasAttribute("data-approval-dock-placement")) return new DOMRect(645, 140, 510, 235);
+      const id = this.getAttribute("data-testid");
+      if (id?.startsWith("pane-cell:")) return new DOMRect(id.endsWith("main") ? 600 : 0, 0, 600, paneHeight);
+      if (id === "terminal-xterm-host") return new DOMRect(0, 44, 600, paneHeight - 44);
+      return new DOMRect(0, 0, 160, 24);
+    });
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
+      return this.getBoundingClientRect().width;
+    });
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+      return this.getBoundingClientRect().height;
+    });
+    const store = returning();
+    store.state.scenarios["terminal-tab-v1"] = { seenAt: "2026-12-01T00:00:00.000Z" };
+    const layout = splitLayout("group-2");
+    layout.tree.children.reverse();
+    const app = await renderApp({
+      ...dimensions, hasApiKey: true, terminal: true, tourStore: store, appInfo: version.promise,
+      history: { sessionId: MOCK_DEFAULT_SESSION_ID, messages: [{ index: 0, role: "user", content: "Review the notes" }] },
+      settings: { ...MOCK_DEFAULT_SETTINGS, system: { closeBehavior: "hide-to-tray", mainLayout: layout } },
+    });
+    const paneRects = () => screen.getAllByTestId(/^pane-cell:/)
+      .filter((pane) => pane.dataset.hidden !== "true").map((pane) => pane.getBoundingClientRect().toJSON());
+    const resize = (app.api as unknown as { terminal?: { resize: Mock } }).terminal?.resize;
+    if (!resize) throw new Error("Missing terminal resize bridge");
+    await waitFor(() => expect(resize).toHaveBeenLastCalledWith(expect.anything(), 80, 22));
+    expect(paneRects()).toHaveLength(2);
+    const before = paneRects();
+    const resizes = resize.mock.calls.length;
+    await act(async () => version.resolve({ ...DEFAULT_APP_INFO, version: "0.16.0" }));
+    const card = await screen.findByTestId("release-card");
+    await waitFor(() => expect(store.state.scenarios["release-0.16.0"]?.seenAt).toBeDefined());
+    expect(paneRects()).toEqual(before);
+    const composer = app.container.querySelector("[data-composer-placement]");
+    if (!composer) throw new Error("Missing composer");
+    expect(card.getBoundingClientRect().bottom).toBeLessThanOrEqual(composer.getBoundingClientRect().top);
+    act(() => app.emitApproval(approvalRequest({ id: "release-layout", sessionId: MOCK_DEFAULT_SESSION_ID })));
+    await waitFor(() => {
+      const dock = app.container.querySelector("[data-approval-dock-placement]");
+      if (!dock) throw new Error("Missing approval dock");
+      expect(card.getBoundingClientRect().bottom).toBeLessThanOrEqual(dock.getBoundingClientRect().top);
+    });
+    await app.resizeContainers(dimensions);
+    await flushOnboardingWork();
+    expect(screen.getByTestId("release-card")).toBe(card);
+    expect(paneRects()).toEqual(before);
+    expect(resize).toHaveBeenCalledTimes(resizes);
   });
 
   it("lets an eligible guide use the budget while release eligibility is still loading", async () => {

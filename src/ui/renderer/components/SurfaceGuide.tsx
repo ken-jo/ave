@@ -6,7 +6,7 @@
  * seen, when the window is shown and focused, nothing in the onboarding blocker registry is open, the user is not typing or
  * composing, its anchor is on screen and the host grants this launch's one automatic opportunity. It never takes focus. A
  * guide the user asks for (Getting Started) skips the budget and the seen state, takes the user to its surface when it is not
- * already on screen, and records nothing, so asking for a guide leaves its automatic history as it was.
+ * already on screen, and records the lesson as seen when the user closes or completes it.
  */
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { X } from "lucide-react";
@@ -327,17 +327,15 @@ export function SurfaceGuideHost(props: SurfaceGuideHostProps) {
   const anchorRef = useMemo(() => ({ current: null as HTMLElement | null }), []);
   anchorRef.current = view?.anchor ?? null;
 
-  const finish = useCallback(() => {
+  const finish = useCallback((outcome: "complete" | "dismiss") => {
     const active = activeRef.current;
     if (!active) return;
-    if (active.replaySeq === null && autoTip.spent()) propsRef.current.record(active.lesson, "complete");
-    close();
-  }, [autoTip, close]);
-
-  const dismiss = useCallback(() => {
-    const active = activeRef.current;
-    if (!active) return;
-    if (active.replaySeq === null && autoTip.spent()) propsRef.current.record(active.lesson, "dismiss");
+    if (active.replaySeq !== null) {
+      autoTip.markSeen(active.lesson);
+      propsRef.current.record(active.lesson, "seen");
+    } else if (autoTip.spent()) {
+      propsRef.current.record(active.lesson, outcome);
+    }
     close();
   }, [autoTip, close]);
 
@@ -352,7 +350,7 @@ export function SurfaceGuideHost(props: SurfaceGuideHostProps) {
     const cue = findCue(active.lesson, active.surfaceKey);
     const found = cue ? locateStep(cue, active.stepIndex + 1) : null;
     if (!found) {
-      finish();
+      finish("complete");
       return;
     }
     show({ ...active, stepIndex: found.stepIndex, anchor: found.anchor, surfaceKey: found.cue.surfaceKey });
@@ -387,13 +385,13 @@ export function SurfaceGuideHost(props: SurfaceGuideHostProps) {
             onKeyDown={(event) => {
               if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
               event.stopPropagation();
-              dismiss();
+              finish("dismiss");
             }}
           >
             <div className="flex items-start gap-2">
               <p id={titleId} className="min-w-0 flex-1 text-body-sm font-medium">{t(step.titleKey)}</p>
               <Button type="button" variant="ghost" size="icon" className="-mr-1 -mt-1 h-6 w-6 shrink-0"
-                aria-label={t("surfaceGuides.close")} onClick={dismiss} data-testid="surface-guide:close">
+                aria-label={t("surfaceGuides.close")} onClick={() => finish("dismiss")} data-testid="surface-guide:close">
                 <X className="h-3.5 w-3.5" aria-hidden />
               </Button>
             </div>
@@ -404,7 +402,7 @@ export function SurfaceGuideHost(props: SurfaceGuideHostProps) {
                   {t("surfaceGuides.progress", { current: String(view.stepIndex + 1), total: String(guide.steps.length) })}
                 </span>
               ) : <span className="mr-auto" />}
-              <Button type="button" size="sm" onClick={nextStep ? advance : finish} data-testid="surface-guide:next">
+              <Button type="button" size="sm" onClick={nextStep ? advance : () => finish("complete")} data-testid="surface-guide:next">
                 {t(nextStep ? "surfaceGuides.next" : "surfaceGuides.done")}
               </Button>
             </div>
