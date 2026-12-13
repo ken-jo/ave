@@ -3,7 +3,11 @@
 import "../../../../../test/renderer/setup.js";
 import { act, fireEvent, render as renderUnwrapped, renderHook, screen, waitFor, within } from "@testing-library/react";
 import type { ReactElement } from "react";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi, type Mock } from "vitest";
+import type { ChatStreamEvent } from "../../../../lib/chat-stream-state.js";
+import { onReplyShown } from "../../onboarding/guide-signals.js";
+import { ApprovalSurfaceProvider } from "../../hooks/use-approval.js";
+import { approvalSurfaceStub } from "../../../../../test/renderer/helpers.js";
 import { TooltipProvider } from "../../../../components/ui/tooltip.js";
 import { t } from "../../../../i18n/index.js";
 import { SurfacePane, surfacePaneChatGroup, webPanelTitle } from "../MainSurfacePanels.js";
@@ -111,7 +115,7 @@ describe("useMainSurfaces", () => {
     act(() => { page = result.current.create("browser", { url: "https://example.com/", projectRoot: "/ws" }); });
     render(
       <TooltipProvider>
-        <SurfacePane chatOpen={false} onChatOpenChange={() => {}} chatRuntime={CHAT_RUNTIME} api={makeMockAveApi().api as never} surface={page} paneId="main" frame={{}} onNavigate={() => {}} />
+        <SurfacePane tileShown chatOpen={false} onChatOpenChange={() => {}} chatRuntime={CHAT_RUNTIME} api={makeMockAveApi().api as never} surface={page} paneId="main" frame={{}} onNavigate={() => {}} />
         <WebSurfaceLayer api={makeMockAveApi().api as never} />
       </TooltipProvider>,
     );
@@ -139,7 +143,7 @@ describe("SurfacePane", () => {
     };
     render(<TooltipProvider>
       <button type="button">Other composer</button>
-      <SurfacePane chatOpen={false} onChatOpenChange={() => {}} chatRuntime={CHAT_RUNTIME}
+      <SurfacePane tileShown chatOpen={false} onChatOpenChange={() => {}} chatRuntime={CHAT_RUNTIME}
         api={{ ...api, browserWorkspace } as never} surface={page} paneId={paneId} frame={{}} onNavigate={() => {}} />
     </TooltipProvider>);
     const other = screen.getByRole("button", { name: "Other composer" });
@@ -208,7 +212,7 @@ describe("SurfacePane", () => {
     setWebSurfaceElement(tabId, element);
     const unregister = registerBrowserTabHost(api as never, { sessionId: () => null, hasTab: () => false, selectTab: () => {}, closeTab: () => {} });
     try {
-      render(<TooltipProvider><SurfacePane chatOpen={false} onChatOpenChange={() => {}} chatRuntime={CHAT_RUNTIME} api={api as never} surface={{ kind: "browser", tabId, ordinal: 1, url: guest.url, projectRoot: "/ws" }} paneId="main" frame={{}} onNavigate={navigate} /></TooltipProvider>);
+      render(<TooltipProvider><SurfacePane tileShown chatOpen={false} onChatOpenChange={() => {}} chatRuntime={CHAT_RUNTIME} api={api as never} surface={{ kind: "browser", tabId, ordinal: 1, url: guest.url, projectRoot: "/ws" }} paneId="main" frame={{}} onNavigate={navigate} /></TooltipProvider>);
       expect(screen.queryByTestId("agent-browser-control-badge")).toBeNull();
       await act(async () => {
         if (action === "address") {
@@ -235,7 +239,7 @@ describe("SurfacePane", () => {
     const terminal = terminalApi();
     render(
       <TooltipProvider>
-        <SurfacePane chatOpen={false} onChatOpenChange={() => {}} chatRuntime={CHAT_RUNTIME} api={{ ...api, terminal } as never} surface={surface("terminal")} paneId="group-2" frame={{}} onNavigate={() => {}} />
+        <SurfacePane tileShown chatOpen={false} onChatOpenChange={() => {}} chatRuntime={CHAT_RUNTIME} api={{ ...api, terminal } as never} surface={surface("terminal")} paneId="group-2" frame={{}} onNavigate={() => {}} />
       </TooltipProvider>,
     );
     expect(screen.getByTestId("pane-header").querySelector("h2")?.textContent).toMatch(/ 2$/);
@@ -267,7 +271,7 @@ describe("SurfacePane", () => {
       const { api } = makeMockAveApi();
       const view = render(
         <TooltipProvider>
-          <SurfacePane chatOpen onChatOpenChange={() => {}} chatRuntime={CHAT_RUNTIME} api={{ ...api, terminal: terminalApi() } as never} surface={surface("terminal")} paneId="group-2" frame={{}} onNavigate={() => {}} />
+          <SurfacePane tileShown chatOpen onChatOpenChange={() => {}} chatRuntime={CHAT_RUNTIME} api={{ ...api, terminal: terminalApi() } as never} surface={surface("terminal")} paneId="group-2" frame={{}} onNavigate={() => {}} />
         </TooltipProvider>,
       );
       const mode = (await screen.findByTestId("pane-work-panel-motion")).getAttribute("data-panel-mode");
@@ -314,7 +318,7 @@ describe("SurfacePane", () => {
       const { api } = makeMockAveApi();
       const pane = (open: boolean) => (
         <TooltipProvider>
-          <SurfacePane chatOpen={open} onChatOpenChange={() => {}} chatRuntime={CHAT_RUNTIME} api={{ ...api, terminal: terminalApi() } as never} surface={surface("terminal")} paneId="group-2" frame={{}} onNavigate={() => {}} />
+          <SurfacePane tileShown chatOpen={open} onChatOpenChange={() => {}} chatRuntime={CHAT_RUNTIME} api={{ ...api, terminal: terminalApi() } as never} surface={surface("terminal")} paneId="group-2" frame={{}} onNavigate={() => {}} />
         </TooltipProvider>
       );
       // Opened first, so the panel is mounted; then in the state asked for.
@@ -359,7 +363,7 @@ describe("SurfacePane", () => {
       })) as never);
       const view = render(
         <TooltipProvider>
-          <SurfacePane chatOpen onChatOpenChange={() => {}} chatRuntime={CHAT_RUNTIME} api={{ ...api, terminal } as never} surface={surface("terminal")} paneId="group-2" frame={{}} onNavigate={() => {}} />
+          <SurfacePane tileShown chatOpen onChatOpenChange={() => {}} chatRuntime={CHAT_RUNTIME} api={{ ...api, terminal } as never} surface={surface("terminal")} paneId="group-2" frame={{}} onNavigate={() => {}} />
         </TooltipProvider>,
       );
       // The terminal's own strip is always there; what differs is whether the panel that may cover it repeats it.
@@ -401,7 +405,7 @@ describe("SurfacePane", () => {
       const onChatOpenChange = vi.fn();
       const ui = (open: boolean) => (
         <TooltipProvider>
-          <SurfacePane chatOpen={open} onChatOpenChange={onChatOpenChange} chatRuntime={CHAT_RUNTIME} api={{ ...api, terminal } as never} surface={surface("terminal")} paneId="group-2" frame={{}} onNavigate={() => {}} />
+          <SurfacePane tileShown chatOpen={open} onChatOpenChange={onChatOpenChange} chatRuntime={CHAT_RUNTIME} api={{ ...api, terminal } as never} surface={surface("terminal")} paneId="group-2" frame={{}} onNavigate={() => {}} />
         </TooltipProvider>
       );
       const view = render(ui(false));
@@ -436,7 +440,7 @@ describe("SurfacePane", () => {
     const onNavigate = vi.fn();
     render(
       <TooltipProvider>
-        <SurfacePane chatOpen={false} onChatOpenChange={() => {}} chatRuntime={CHAT_RUNTIME} api={makeMockAveApi({ browserTabs: true }).api as never} surface={surface("browser")} paneId="main" frame={{}} onNavigate={onNavigate} />
+        <SurfacePane tileShown chatOpen={false} onChatOpenChange={() => {}} chatRuntime={CHAT_RUNTIME} api={makeMockAveApi({ browserTabs: true }).api as never} surface={surface("browser")} paneId="main" frame={{}} onNavigate={onNavigate} />
       </TooltipProvider>,
     );
     expect(screen.getByTestId("web-panel-empty")).toBeTruthy();
@@ -477,7 +481,7 @@ describe("SurfacePane", () => {
       const page = { ...surface("browser"), url: "https://a.example/" };
       render(
         <TooltipProvider>
-          <SurfacePane chatOpen={false} onChatOpenChange={() => {}} chatRuntime={CHAT_RUNTIME} api={api as never} surface={page} paneId="main" frame={{}} onNavigate={onNavigate} />
+          <SurfacePane tileShown chatOpen={false} onChatOpenChange={() => {}} chatRuntime={CHAT_RUNTIME} api={api as never} surface={page} paneId="main" frame={{}} onNavigate={onNavigate} />
         </TooltipProvider>,
       );
       const address = screen.getByTestId("web-panel-address");
@@ -520,5 +524,50 @@ describe("SurfacePane", () => {
     expect(webPanelTitle({ ...none, url: "https://a.example.org/x" }, null, "Browser 1")).toBe("a.example.org");
     expect(webPanelTitle(none, "https://example.com/", "Browser 1")).toBe("example.com");
     expect(webPanelTitle(none, null, "Browser 1")).toBe("Browser 1");
+  });
+});
+
+describe("SurfacePane chat and Getting Started's first reply", () => {
+  it("holds a pane chat reply's credit while the split tree hides its tile, and gives it once the tile is drawn", async () => {
+    const credited = vi.fn();
+    onTestFinished(onReplyShown(credited));
+    // The pane chat observes its terminal through the preview namespace.
+    const previousAve = window.ave;
+    (window as unknown as { ave: unknown }).ave = makeMockAveNamespace().ns;
+    onTestFinished(() => { (window as unknown as { ave: unknown }).ave = previousAve; });
+    const { api } = makeMockAveApi({ sideChat: true });
+    const sideChat = api.sideChat as unknown as { send: Mock; onStream: Mock };
+    const handlers = new Set<(event: ChatStreamEvent) => void>();
+    sideChat.onStream.mockImplementation((handler: (event: ChatStreamEvent) => void) => {
+      handlers.add(handler);
+      return () => handlers.delete(handler);
+    });
+    const emit = (event: ChatStreamEvent) => act(() => { for (const handler of [...handlers]) handler(event); });
+    const approvals = approvalSurfaceStub();
+    const paneSurface: MainSurface = { tabId: "terminal:90credit", kind: "terminal", ordinal: 2, url: null, projectRoot: "/ws" };
+    const ui = (tileShown: boolean) => (
+      <TooltipProvider>
+        <ApprovalSurfaceProvider value={approvals}>
+        <SurfacePane tileShown={tileShown} chatOpen onChatOpenChange={() => {}} chatRuntime={CHAT_RUNTIME} api={{ ...api, terminal: terminalApi() } as never} surface={paneSurface} paneId="group-2" frame={{}} onNavigate={() => {}} />
+        </ApprovalSurfaceProvider>
+      </TooltipProvider>
+    );
+    const view = render(ui(true));
+    const panel = await screen.findByTestId("pane-work-panel");
+    const composer = await within(panel).findByTestId("composer-textarea");
+    fireEvent.change(composer, { target: { value: "hello" } });
+    await act(async () => { fireEvent.click(within(panel).getByTestId("composer-send-button")); });
+    await waitFor(() => expect(sideChat.send).toHaveBeenCalledOnce());
+    const request = sideChat.send.mock.calls[0]?.[3] as string;
+    await emit({ type: "user_message", streamId: 1, sessionId: "00000000-0000-4000-8000-000000000001", sendRequestId: request } as ChatStreamEvent);
+    await emit({ type: "assistant_round", streamId: 1, text: "Pane answer", stopReason: "end_turn", hasToolCalls: false } as ChatStreamEvent);
+    await waitFor(() => expect(panel.textContent).toContain("Pane answer"));
+
+    view.rerender(ui(false));
+    await emit({ type: "done", streamId: 1 } as ChatStreamEvent);
+    expect(credited).not.toHaveBeenCalled();
+
+    view.rerender(ui(true));
+    await waitFor(() => expect(credited).toHaveBeenCalledOnce());
   });
 });

@@ -8,13 +8,14 @@ import { TurnSignalTracker, type TurnStreamFrame } from "../accessibility-signal
 /** The frames a reply tracker reads: the turn frames plus the interruption mark a stopped turn closes with. */
 export type ReplyStreamFrame = TurnStreamFrame & { interrupted?: true };
 
-/** How a turn of one conversation stream ended, for Getting Started's first reply. */
-export type ReplyTurnOutcome = "succeeded" | "failed";
+/** How a turn of one conversation stream began or ended, for Getting Started's first reply. */
+export type ReplyTurnOutcome = "started" | "succeeded" | "failed";
 
 /**
  * Follows one conversation stream (a pane's chat group or the side chat) and says how each turn ended: `succeeded` when it
  * finished without an error, a stop, an interruption or a command route, `failed` when it ended any other way the turn
- * tracker reports. It does not decide whether a reply was shown; the transcript does (see `hasDisplayedReply`). Each stream
+ * tracker reports. A new user message reports `started`, so credit an earlier turn left pending (one the user stopped, for
+ * instance, reports no end) never lands on a later transcript. It does not decide whether a reply was shown; the transcript does (see `hasDisplayedReply`). Each stream
  * needs its own tracker.
  */
 export class ReplyTurnTracker {
@@ -26,6 +27,7 @@ export class ReplyTurnTracker {
 
   observe(frame: ReplyStreamFrame): ReplyTurnOutcome | null {
     const cue = this.turns.observe(frame);
+    if (frame.type === "user_message") return "started";
     if (cue === null) {
       // A command route settles its turn without a cue; it is not a reply.
       return frame.type === "done" && frame.route === "command" ? "failed" : null;

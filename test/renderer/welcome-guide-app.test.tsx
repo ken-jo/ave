@@ -1,9 +1,10 @@
 import "./setup.js";
-import { afterEach, describe, it, expect } from "vitest";
+import { afterEach, describe, it, expect, vi } from "vitest";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import type { Mock } from "vitest";
 import { renderApp } from "./render-app.js";
-import { clickSidebarNavRow, focusTile, required, runComposerSlashAction, splitIntoTwoTiles } from "./helpers.js";
+import { clickSidebarNavRow, collectTiles, focusTile, required, runComposerSlashAction, splitIntoTwoTiles } from "./helpers.js";
+import * as mainSurfaceStore from "../../src/ui/renderer/preview/main-surfaces.js";
 import { MOCK_DEFAULT_SETTINGS, type MockAveApi } from "./mock-ave-api.js";
 import { TEST_IDS, testIdSelector } from "../../src/shared/test-ids.js";
 import { FIRST_BOOT_SCENARIO_ID } from "../../src/shared/first-boot-tour.js";
@@ -199,6 +200,29 @@ describe("Getting Started tool and knowledge milestones from what the panes draw
     });
     await waitFor(() => expect(container.querySelector('[data-testid="pane-cell:group-2"] [data-surface-kind="terminal"]')).not.toBeNull());
     await waitFor(() => expect(tourOf(api).completeMilestone).toHaveBeenCalledWith("first-tool-tab"));
+  });
+
+  it("does not credit a tool view whose surface is gone and draws only a placeholder, even once that pane has focus", async () => {
+    const useMainSurfaces = mainSurfaceStore.useMainSurfaces;
+    let surfaceStore!: ReturnType<typeof useMainSurfaces>;
+    vi.spyOn(mainSurfaceStore, "useMainSurfaces").mockImplementation(() => {
+      surfaceStore = useMainSurfaces();
+      return surfaceStore;
+    });
+    const { container, api } = await renderApp({
+      hasApiKey: true, terminal: true,
+      settings: { ...MOCK_DEFAULT_SETTINGS, system: { closeBehavior: "hide-to-tray", mainLayout: splitLayout("main", { "group-2": terminal }, [terminal]) } },
+    });
+    const cell = () => required(container.querySelector<HTMLElement>('[data-testid="pane-cell:group-2"]'), "second pane cell");
+    await waitFor(() => expect(cell().querySelector('[data-surface-kind="terminal"]')).not.toBeNull());
+    // The surface ends behind the pane's back: the pane still names a terminal view and draws the placeholder for it.
+    await act(async () => { surfaceStore.close(terminal.tabId); });
+    await waitFor(() => expect(cell().querySelector('[data-testid="surface-pane-gone"]')).not.toBeNull());
+    tourOf(api).completeMilestone.mockClear();
+    await focusTile(required(collectTiles(container).find((tile) => tile.chatGroupId === "group-2") ?? null, "second tile"));
+    await act(async () => { await Promise.resolve(); });
+    expect(cell().querySelector('[data-testid="surface-pane-gone"]')).not.toBeNull();
+    expect(tourOf(api).completeMilestone).not.toHaveBeenCalledWith("first-tool-tab");
   });
 
   it("credits the work board from the pane that draws it", async () => {

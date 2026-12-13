@@ -2760,6 +2760,7 @@ export function App() {
           api={api}
           surface={surface}
           paneId={paneId}
+          tileShown={paneShown}
           frame={{
             ...asTile,
             onClose: closeSurface,

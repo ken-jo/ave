@@ -41,7 +41,7 @@ describe("useGuideMilestoneEvents", () => {
     expect(completeMilestone).toHaveBeenCalledWith("provider-ready");
   });
 
-  it("reports a clean finish as a success and an error, an interruption or a command route as a failure", () => {
+  it("reports a clean finish as a success, an error, an interruption or a command route as a failure, and a user message as a start", () => {
     expect(outcomes([
       { type: "text_delta", streamId: 1, text: "Hi" },
       { type: "error", streamId: 1, error: "boom" },
@@ -52,7 +52,9 @@ describe("useGuideMilestoneEvents", () => {
       { type: "done", streamId: 4 },
       // A straggler of a settled turn reports nothing.
       { type: "done", streamId: 4 },
-    ])).toEqual([[1, "failed"], [3, "failed"], [5, "failed"], [6, "succeeded"]]);
+      // A new user message starts a turn, which drops credit a turn the user stopped left behind.
+      { type: "user_message", streamId: 5, sessionId: "s" } as ChatStreamEvent,
+    ])).toEqual([[1, "failed"], [3, "failed"], [5, "failed"], [6, "succeeded"], [8, "started"]]);
   });
 
   it("finds a shown reply only in a settled answer to the latest user message", () => {
