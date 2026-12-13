@@ -840,6 +840,7 @@ describe("preload contextBridge world shape lock", () => {
             "spawn",
           ],
           "tour": [
+            "claimApprovalHelp",
             "completeMilestone",
             "dismiss",
             "getState",

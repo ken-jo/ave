@@ -1,8 +1,10 @@
 import { FIRST_BOOT_SCENARIO_ID } from "./first-boot-tour.js";
 
+export const APPROVAL_HELP_SCENARIO_ID = "approval-card-v1";
+
 const TOUR_SCENARIO_IDS = [
   FIRST_BOOT_SCENARIO_ID,
-  "approval-card-v1",
+  APPROVAL_HELP_SCENARIO_ID,
   "terminal-tab-v1",
   "browser-tab-v1",
   "marketplace-v1",
@@ -54,6 +56,8 @@ type TourFailure = { ok: false; error: string; message: string };
 
 export type TourStateResult = { ok: true; state: TourState } | TourFailure;
 
+export type ApprovalHelpClaimResult = { ok: true; claimed: boolean; state: TourState } | TourFailure;
+
 export interface OnboardingDecision {
   welcomeOutcome: "completed" | "dismissed" | null;
   returning: boolean;
@@ -69,6 +73,7 @@ export type TourStartResult = { ok: true; scenarioId: string } | TourFailure;
 
 export interface TourApi {
   getState: () => Promise<TourStateReadResult>;
+  claimApprovalHelp: () => Promise<ApprovalHelpClaimResult>;
   markSeen: (scenarioId: string) => Promise<TourStateResult>;
   markComplete: (scenarioId: string) => Promise<TourStateResult>;
   dismiss: (scenarioId: string) => Promise<TourStateResult>;

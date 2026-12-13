@@ -95,11 +95,15 @@ describe("preload — plugin webview asset URLs", () => {
     };
     mockInvoke.mockResolvedValueOnce(read);
     expect(await tour.getState()).toEqual(read);
+    const claim = { ok: true, claimed: false, state: DEFAULT_TOUR_STATE };
+    mockInvoke.mockResolvedValueOnce(claim);
+    expect(await tour.claimApprovalHelp()).toEqual(claim);
     await tour.markSeen("terminal-tab-v1");
     await tour.setGuideHidden(true);
     await tour.completeMilestone("first-tool-tab");
     expect(mockInvoke.mock.calls).toEqual([
       [CHANNELS.tour.getState],
+      [CHANNELS.tour.claimApprovalHelp],
       [CHANNELS.tour.markSeen, { scenarioId: "terminal-tab-v1" }],
       [CHANNELS.tour.setGuideHidden, { hidden: true }],
       [CHANNELS.tour.completeMilestone, { milestoneId: "first-tool-tab" }],

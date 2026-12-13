@@ -163,6 +163,7 @@ describe("actual shell network pipeline authority", () => {
     const review = vi.spyOn(f.manager, "dispatchReviewer");
     const pending = f.connection();
     const request = await f.card(1);
+    expect(request).toMatchObject({ kind: "egress-host", humanOnlyFloor: true });
     expect(request.egressHost?.scopes).toEqual(["once"]);
     f.answer(request, false);
     await expect(pending).resolves.toMatchObject({ allow: false });

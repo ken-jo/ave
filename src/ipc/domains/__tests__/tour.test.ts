@@ -330,6 +330,30 @@ describe("tour IPC handlers", () => {
     expect(existsSync(statePath)).toBe(false);
   });
 
+  it("serializes approval help claims from two windows and returns the saved state to both", async () => {
+    const [first, second] = await Promise.all([
+      invoke(channels.claimApprovalHelp),
+      invokeFrom(secondWin, channels.claimApprovalHelp),
+    ]);
+    expect(first).toMatchObject({
+      ok: true, claimed: true, state: { scenarios: { "approval-card-v1": { seenAt: expect.any(String) } } },
+    });
+    const state = (first as { state: typeof DEFAULT_TOUR_STATE }).state;
+    expect(second).toEqual({ ok: true, claimed: false, state });
+    expect(JSON.parse(readFileSync(v2Path, "utf8"))).toEqual(state);
+  });
+
+  it("checks current tips and seen state before making a claim", async () => {
+    await invoke(channels.getState);
+    mkdirSync(dirname(v2Path), { recursive: true });
+    const disabled = { ...DEFAULT_TOUR_STATE, tipsEnabled: false };
+    writeFileSync(v2Path, JSON.stringify(disabled));
+    expect(await invoke(channels.claimApprovalHelp)).toEqual({ ok: true, claimed: false, state: disabled });
+    const seen = { ...DEFAULT_TOUR_STATE, scenarios: { "approval-card-v1": { seenAt: "2026-01-01T00:00:00.000Z" } } };
+    writeFileSync(v2Path, JSON.stringify(seen));
+    expect(await invokeFrom(secondWin, channels.claimApprovalHelp)).toEqual({ ok: true, claimed: false, state: seen });
+  });
+
   it("records a bounded seen timestamp only once and retains it on completion", async () => {
     const payload = { scenarioId: "welcome-v1" };
     const seen = await invoke(channels.markSeen, payload);
@@ -398,6 +422,7 @@ describe("tour IPC handlers", () => {
 
   it.each([
     [channels.getState, undefined],
+    [channels.claimApprovalHelp, undefined],
     [channels.start, { scenarioId: "welcome-v1" }],
     [channels.markSeen, { scenarioId: "welcome-v1" }],
     [channels.markComplete, { scenarioId: "welcome-v1" }],

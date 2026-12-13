@@ -343,6 +343,7 @@ export function buildInternalApiSurface() {
   },
   tour: {
     getState: () => ipcRenderer.invoke(CHANNELS.tour.getState) as ReturnType<TourApi["getState"]>,
+    claimApprovalHelp: () => ipcRenderer.invoke(CHANNELS.tour.claimApprovalHelp) as ReturnType<TourApi["claimApprovalHelp"]>,
     markSeen: async (scenarioId: string) =>
       ipcRenderer.invoke(CHANNELS.tour.markSeen, { scenarioId }) as Promise<TourStateResult>,
     markComplete: async (scenarioId: string) =>

@@ -183,20 +183,21 @@ interface BoundCard extends Omit<PendingAnswerBinding, "uses"> {
   readonly check: () => PermissionCheckResult;
   readonly onStale: StaleAnswerOutcome;
   readonly directAsk: boolean;
+  readonly reasonCode?: string;
   readonly askSubject?: string;
   readonly sessionId?: string;
   judged: boolean;
 }
 
 const boundCards = new WeakMap<PendingAnswerCard, BoundCard>();
-const boundRequests = new WeakMap<ApprovalRequestInput, Pick<BoundCard, "gate" | "requestId" | "uses" | "directAsk" | "askSubject" | "sessionId">>();
+const boundRequests = new WeakMap<ApprovalRequestInput, Pick<BoundCard, "gate" | "requestId" | "uses" | "directAsk" | "reasonCode" | "askSubject" | "sessionId">>();
 
 /** Open a card on `opened`, the decision it shows. `check` is the call's current permission check; the owner alone runs it. */
 export function openPendingAnswerCard(manager: EpochSource, opened: Questioned, check: () => PermissionCheckResult, onStale: StaleAnswerOutcome,
   binding: PendingAnswerBinding): PendingAnswerCard {
   const card: PendingAnswerCard = { epochs: binding.epochs ?? answerEpochsOf(manager), question: permissionQuestionOf(opened), forced: opened.forceModal === true };
   boundCards.set(card, { manager, check, onStale, gate: binding.gate, requestId: binding.requestId, action: binding.action,
-    uses: new Set([...binding.uses, "ask-rule-conversation"]), directAsk: isDirectRuleAsk(opened.reasonCode),
+    uses: new Set([...binding.uses, "ask-rule-conversation"]), directAsk: isDirectRuleAsk(opened.reasonCode), reasonCode: opened.reasonCode,
     askSubject: opened.pipelineRequest?.askRuleSubject, sessionId: opened.pipelineRequest?.sessionId, judged: false });
   return card;
 }
@@ -222,6 +223,11 @@ export function forwardPendingAnswerRequest(
   }
   boundRequests.set(forwarded, { ...bound, gate: receivingGate });
   return forwarded;
+}
+
+export function pendingApprovalReasonCode(request: ApprovalRequestInput, gate: PendingAnswerBinding["gate"]): string | undefined {
+  const bound = boundRequests.get(request);
+  return bound?.gate === gate && bound.requestId === request.id ? bound.reasonCode : undefined;
 }
 
 export function pendingRuleAsk(request: ApprovalRequestInput, gate: PendingAnswerBinding["gate"]): { conversation: boolean } | undefined {

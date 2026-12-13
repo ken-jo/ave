@@ -67,7 +67,7 @@ import { TEST_IDS } from "../../../shared/test-ids.js";
 import type { RiskLevel, ToolCategory } from "../../../shared/permission-review-status.js";
 import { commandRouteBackendDetail, commandRouteLabel, shellExecutionEnvironmentFacts, shellExecutionEnvironmentNotices } from "../../../shared/shell-execution-environment.js";
 import { terminalCommandLookalikes } from "../../../shared/terminal-command-lookalikes.js";
-import { ApprovalDecisionBar, decisionSlotsDisabled, useApprovalDecisionState } from "./permissions/ApprovalDecisionBar.js";
+import { ApprovalDecisionBar, committedAllowChoice, decisionSlotsDisabled, useApprovalDecisionState } from "./permissions/ApprovalDecisionBar.js";
 import { ApprovalHelp } from "./permissions/ApprovalHelp.js";
 import { ApprovalHelpContext } from "../onboarding/approval-help-context.js";
 import { OnboardingSurfaceVisibilityContext, useModalOpen } from "../../../components/ui/modal-presence.js";
@@ -784,15 +784,24 @@ export function ToolApprovalContent({
   const helpAutoEligible = helpRequestId !== null && firstHelpEligible && surfaceShown && !modalOpen && !interactionLocked;
   useEffect(() => {
     if (!helpAutoEligible || helpRequestId === null || helpGuide === null) return;
+    let active = true;
+    let requested = false;
     const expandIfVisible = () => {
-      if (document.visibilityState !== "visible" || autoHelpRequestRef.current === helpRequestId) return;
-      if (!helpGuide.claimFirstExpansion(helpRequestId)) return;
-      autoHelpRequestRef.current = helpRequestId;
-      setHelpOpenFor(helpRequestId);
+      if (document.visibilityState !== "visible" || requested || autoHelpRequestRef.current === helpRequestId) return;
+      requested = true;
+      void helpGuide.claimFirstExpansion(helpRequestId).then((claimed) => {
+        requested = false;
+        if (!claimed || !active || document.visibilityState !== "visible" || autoHelpRequestRef.current === helpRequestId) return;
+        autoHelpRequestRef.current = helpRequestId;
+        setHelpOpenFor(helpRequestId);
+      });
     };
     expandIfVisible();
     document.addEventListener("visibilitychange", expandIfVisible);
-    return () => document.removeEventListener("visibilitychange", expandIfVisible);
+    return () => {
+      active = false;
+      document.removeEventListener("visibilitychange", expandIfVisible);
+    };
   }, [helpAutoEligible, helpGuide, helpRequestId]);
 
   const proposedDecisionIndex = proposedChoice === "deny-once"
@@ -1168,7 +1177,14 @@ export function ToolApprovalContent({
   // What a remembered exact approval covers, per choice, from the host-derived memory scope: the line under the decision row shows the
   // selected choice's, and the help states each offered choice's in the same words.
   const exactScopeCwd = decisionModel.variant === "exact" && allowRefusal === null && request.persistentApprovalCwd ? request.persistentApprovalCwd : null;
-  const exactScopeText = (choice: RememberingChoice | null, cwd: string): string => choice === "allow-run"
+  const siteScopeText = coversSite && decisionModel.variant === "exact"
+    && request.approvalMemory?.kind === "key" && request.approvalMemory.scope.kind === "origin"
+    ? tHook("toolApprovalDialog.siteAllowScope", { site: siteHost(request.approvalMemory.scope.origin) }) : undefined;
+  const exactScopeText = (choice: RememberingChoice | null, cwd: string | null): string | null => choice === "allow-session" && siteScopeText !== undefined
+    ? siteScopeText
+    : cwd === null
+    ? null
+    : choice === "allow-run"
     ? tHook("toolApprovalDialog.exactScopeRun")
     : choice === "allow-everywhere"
     ? !readjudicateSelected && request.approvalMemory?.kind === "key" && request.approvalMemory.scope.kind === "mcp-tool"
@@ -1179,13 +1195,13 @@ export function ToolApprovalContent({
     : readjudicateSelected
       ? tHook("toolApprovalDialog.exactPersistentScope", { path: folderName(displayHostPath(cwd)) })
       : rememberScopeText(tHook, request, cwd);
+  const liveScopeText = exactScopeText(committedAllowChoice(decisionModel, decision.selected), exactScopeCwd);
   const scopeHints: Partial<Record<RememberingChoice, string>> = {
-    ...(decisionModel.variant === "exact" && coversSite && request.approvalMemory?.kind === "key" && request.approvalMemory.scope.kind === "origin"
-      ? { "allow-session": tHook("toolApprovalDialog.siteAllowScope", { site: siteHost(request.approvalMemory.scope.origin) }) } : {}),
+    ...(siteScopeText === undefined ? {} : { "allow-session": siteScopeText }),
     ...(exactScopeCwd === null ? {} : {
-      "allow-run": exactScopeText("allow-run", exactScopeCwd),
-      "allow-project": exactScopeText("allow-project", exactScopeCwd),
-      "allow-everywhere": exactScopeText("allow-everywhere", exactScopeCwd),
+      "allow-run": exactScopeText("allow-run", exactScopeCwd) ?? undefined,
+      "allow-project": exactScopeText("allow-project", exactScopeCwd) ?? undefined,
+      "allow-everywhere": exactScopeText("allow-everywhere", exactScopeCwd) ?? undefined,
     }),
     // The folder card's own note on what keeping the folder does.
     ...(outOfDirScopes?.always ? { "allow-everywhere": tHook("toolApprovalDialog.folderAddsProject") } : {}),
@@ -1360,7 +1376,10 @@ export function ToolApprovalContent({
               scopeHints={scopeHints}
               askRule={explicitAskRule}
               open={helpOpenFor === request.id}
-              onOpenChange={(next) => setHelpOpenFor(next ? request.id : null)}
+              onOpenChange={(next) => {
+                autoHelpRequestRef.current = request.id;
+                setHelpOpenFor(next ? request.id : null);
+              }}
             />
 
             {/* An edit is approved by reading it, so the change sits on the card, not inside the collapsed input. */}
@@ -1748,9 +1767,9 @@ export function ToolApprovalContent({
                 {note}
               </p>
             ))}
-            {exactScopeCwd !== null ? (
+            {liveScopeText !== null ? (
               <p className="text-tiny text-muted-foreground" data-testid="allow-always-exact-scope">
-                {exactScopeText(decision.selected, exactScopeCwd)}
+                {liveScopeText}
               </p>
             ) : null}
             {interactionLocked ? (

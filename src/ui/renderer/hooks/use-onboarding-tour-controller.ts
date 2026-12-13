@@ -2,9 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { getApi } from "../api-client.js";
 import { useTranslation } from "../../../i18n/react.js";
 import { FIRST_BOOT_SCENARIO_ID } from "../../../shared/first-boot-tour.js";
-import type { GuideMilestoneId, TourState, TourStateResult } from "../../../shared/tour-contract.js";
+import { APPROVAL_HELP_SCENARIO_ID, type GuideMilestoneId, type TourState, type TourStateResult } from "../../../shared/tour-contract.js";
 import { getOnboardingBlockerCount, registerPendingSurface, subscribeOnboardingUnblocked } from "../../../components/ui/modal-presence.js";
-import { APPROVAL_HELP_SCENARIO_ID, type ApprovalHelpGuide } from "../onboarding/approval-help-context.js";
+import type { ApprovalHelpGuide } from "../onboarding/approval-help-context.js";
 
 type Api = ReturnType<typeof getApi>;
 
@@ -50,7 +50,7 @@ export interface UseOnboardingTourControllerResult {
   replayWelcome: () => void;
   completeMilestone: (id: GuideMilestoneId) => void;
   setGuideHidden: (hidden: boolean) => Promise<boolean>;
-  /** Grants the first approval card its one automatic help opening; a new object whenever the host state changes. */
+  /** Asks the host to grant the first approval card its automatic help opening. */
   approvalHelp: ApprovalHelpGuide;
 }
 
@@ -67,6 +67,7 @@ export function useOnboardingTourController(
   const [hasApiKey, setHasApiKey] = useState<boolean | null>(null);
   const [canRequestProposals, setCanRequestProposals] = useState(false);
   const [tourState, setTourState] = useState<TourState | null>(null);
+  const [tourReady, setTourReady] = useState(false);
   const [welcomeRequest, setWelcomeRequest] = useState<WelcomeRequest | null>(null);
   // Set while this window's own replay is on its way to the host; undefined means the next start is the automatic one.
   const pendingReplayRef = useRef<HTMLElement | null | undefined>(undefined);
@@ -79,8 +80,7 @@ export function useOnboardingTourController(
   const bootKnownRef = useRef(false);
   const heldMilestonesRef = useRef(new Set<GuideMilestoneId>());
   const flushHeldMilestonesRef = useRef<() => void>(() => undefined);
-  // The request whose card was granted the approval help's automatic opening this launch; it is granted to one card only.
-  const approvalHelpClaimRef = useRef<string | null>(null);
+  const approvalHelpPendingRef = useRef(false);
 
   const applyResult = useCallback((result: TourStateResult): boolean => {
     if (!result.ok) return false;
@@ -111,6 +111,7 @@ export function useOnboardingTourController(
           tourStateRef.current = result.state;
         }
         bootKnownRef.current = true;
+        setTourReady(true);
         flushHeldMilestonesRef.current();
         if (result.decision.releaseProposals) setCanRequestProposals(true);
         if (result.decision.autoWelcome) await api.tour.start(FIRST_BOOT_SCENARIO_ID);
@@ -209,23 +210,24 @@ export function useOnboardingTourController(
     }
   }, [api, applyResult]);
 
-  const claimApprovalHelp = useCallback((requestId: string) => {
+  const claimApprovalHelp = useCallback(async (): Promise<boolean> => {
     const state = tourStateRef.current;
-    // An unread state grants nothing; the card asks again when the state arrives.
-    if (!bootKnownRef.current || state === null || !state.tipsEnabled) return false;
-    if (state.scenarios[APPROVAL_HELP_SCENARIO_ID]?.seenAt !== undefined) return false;
-    if (approvalHelpClaimRef.current !== null) return false;
-    approvalHelpClaimRef.current = requestId;
-    // Recorded once: a failed save is not retried this launch, so the help opens by itself at most once per launch.
-    void api.tour.markSeen(APPROVAL_HELP_SCENARIO_ID).then(applyResult, () => false).then((saved) => {
-      if (!saved) console.warn("[ave] could not record that the approval help was shown");
-    });
-    return true;
+    if (!bootKnownRef.current || !state?.tipsEnabled || state.scenarios[APPROVAL_HELP_SCENARIO_ID]?.seenAt
+      || approvalHelpPendingRef.current) return false;
+    approvalHelpPendingRef.current = true;
+    try {
+      const result = await api.tour.claimApprovalHelp();
+      return result.ok && applyResult(result) && result.claimed;
+    } catch {
+      return false;
+    } finally {
+      approvalHelpPendingRef.current = false;
+    }
   }, [api, applyResult]);
-  // A new object per host state, so a card that asked before the state was read asks again once it is.
+  // Wake cards when boot state first becomes available. A claim response must not replace an in-flight guide.
   const approvalHelp = useMemo<ApprovalHelpGuide>(() => ({
-    claimFirstExpansion: (requestId) => tourState !== null && claimApprovalHelp(requestId),
-  }), [claimApprovalHelp, tourState]);
+    claimFirstExpansion: async () => tourReady && claimApprovalHelp(),
+  }), [claimApprovalHelp, tourReady]);
 
   useEffect(() => {
     if (!canRequestProposals || proposalsRequestedRef.current) return;

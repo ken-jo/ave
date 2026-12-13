@@ -4,8 +4,14 @@ import "../../../../__tests__/vitest-approval-presentation.js";
 import { captureShellWorkingDirectoryIdentity } from "../../../../permissions/shell-working-directory-identity.js";
 import { createShellApprovalDirectory } from "../../../../permissions/host-shell-execution-permit.js";
 import { buildHostShellExecutionPlan } from "../../../../permissions/host-shell-execution-plan.js";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PermissionManager } from "../../../../permissions/permission-manager.js";
+import { enforceMutatingEffects, runWithEffectGateContext } from "../../../../permissions/effect-enforcement.js";
+import { HOST_PROVENANCE } from "../../../../permissions/decision-provenance.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { ToolApprovalContent } from "../ToolApprovalContent.js";
 import { selectDecision } from "./support/decision-bar.js";
 import { ApprovalHelpContext, type ApprovalHelpGuide } from "../../onboarding/approval-help-context.js";
@@ -14,6 +20,7 @@ import type { ShellRuleApproval } from "../../../../shared/permissions-events.js
 import { TEST_IDS } from "../../../../shared/test-ids.js";
 import { t } from "../../../../i18n/runtime.js";
 import { ApprovalGate, approvalReasonFields } from "../../../../permissions/approval-gate.js";
+import { bindPendingAnswerRequest, openPendingAnswerCard } from "../../../../permissions/pending-answer-policy.js";
 import { decidePermission, SANDBOX_UNAVAILABLE_REASON, type PermissionFloorCode } from "../../../../permissions/decision-pipeline.js";
 import { makeMockWebContents, sentApprovalCards } from "../../../../__tests__/test-helpers.js";
 
@@ -114,15 +121,25 @@ describe("ToolApprovalContent approval help", () => {
     renderCard(exactRequest({
       toolName: "web_fetch", toolCategory: "network", args: { url: "https://example.com/docs?a=1" },
       approvalMemory: { kind: "key", key: "site", scope: { kind: "origin", origin: "https://example.com" } },
+      runStage: { stageId: "stage", stageName: "Stage", runAllowOffered: true },
     }));
     openHelp();
     expect(scopeText("allow-session")).toContain("example.com 열기·가져오기를 다시 묻지 않습니다.");
     expect(scopeText("allow-everywhere")).toContain("https://example.com에 대한 이 요청을 모든 프로젝트에서 기억합니다.");
     expect(scopeText("allow-everywhere")).toContain("새 경로나 쿼리는 먼저 위험도를 확인하고");
-    selectDecision("allow-everywhere");
-    expect(screen.getByTestId("allow-always-exact-scope")).toHaveTextContent(
-      t("toolApprovalDialog.rememberScopeOriginGlobal", { origin: "https://example.com" }),
-    );
+    const hint = screen.getByTestId("allow-always-exact-scope");
+    const site = t("toolApprovalDialog.siteAllowScope", { site: "example.com" });
+    expect(hint).toHaveTextContent(site);
+    for (const [choice, expected] of [
+      ["deny-always", site],
+      ["allow-session", site],
+      ["allow-run", t("toolApprovalDialog.exactScopeRun")],
+      ["allow-project", t("toolApprovalDialog.rememberScopeOrigin", { origin: "https://example.com", path: "project" })],
+      ["allow-everywhere", t("toolApprovalDialog.rememberScopeOriginGlobal", { origin: "https://example.com" })],
+    ] as const) {
+      selectDecision(choice);
+      expect(hint.textContent).toBe(expected);
+    }
   });
 
   it("drops project and everywhere when the host keeps the answer to this conversation", () => {
@@ -130,6 +147,15 @@ describe("ToolApprovalContent approval help", () => {
     openHelp();
     expect(helpScopes()).toEqual(["deny-always", "allow-session"]);
     expect(scopeText("allow-session")).toContain(t("approvalHelp.scopeSession"));
+  });
+
+  it("shows the conversation site hint when the card has no project scope", () => {
+    renderCard(exactRequest({
+      toolName: "web_fetch", toolCategory: "network", source: "builtin",
+      args: { url: "https://example.com/docs" }, persistentApprovalCwd: undefined,
+      approvalMemory: { kind: "key", key: "site", scope: { kind: "origin", origin: "https://example.com" } },
+    }));
+    expect(screen.getByTestId("allow-always-exact-scope")).toHaveTextContent(t("toolApprovalDialog.siteAllowScope", { site: "example.com" }));
   });
 
   it("names a deny-always only when the card offers one", () => {
@@ -194,7 +220,12 @@ describe("ToolApprovalContent approval help", () => {
         cwdIdentity: captureShellWorkingDirectoryIdentity(cwd), timeoutSeconds: 30,
         executionMode: "default", justification: undefined, runInBackground: false, allowedDirectories: [],
       }) : undefined;
-      const pending = gate.requestAndWait({
+      const opened = { decision: "ask" as const, forceModal: true, reason: result.reason, reasonCode: result.reasonCode, pipelineRequest, provenance: HOST_PROVENANCE };
+      const cardBinding = openPendingAnswerCard(
+        { getPolicyEpoch: () => "epoch", getPolicyContextEpoch: () => "context" },
+        opened, () => opened, "stale-refused", { gate, requestId: "floor-card", action: "test", uses: [] },
+      );
+      const pending = gate.requestAndWait(bindPendingAnswerRequest({
         id: "floor-card", category: "tool", kind: "tool", toolName: tool.name, toolCategory: tool.kind, source: "builtin",
         args: fileTarget ? { path: "/workspace/project/notes.txt" } : { command, timeoutSeconds: 30 },
         ...(directory === undefined ? {} : { processCwd: { directory } }),
@@ -204,7 +235,7 @@ describe("ToolApprovalContent approval help", () => {
         } } : {}),
         createdAt: 1, reason: result.reason, forceExplicit: true, abortSignal: controller.signal,
         ...approvalReasonFields({ ...result, pipelineRequest }, { fileTarget, ...(externalContentNote ? { externalContentNote } : {}) }),
-      });
+      }, cardBinding));
       try {
         const card = sentApprovalCards<ApprovalRequest>(wc).at(-1);
         if (!card) throw new Error("The approval gate did not send a card");
@@ -221,6 +252,43 @@ describe("ToolApprovalContent approval help", () => {
       }
     },
   );
+
+  it("explains the floor on an actual plugin effect card in Allow mode", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "approval-help-effect-"));
+    const permissionManager = new PermissionManager(join(dir, "policy.json"));
+    permissionManager.setMode("allow");
+    const wc = makeMockWebContents();
+    const gate = new ApprovalGate(wc as never);
+    const write = vi.fn(async (_path: string) => undefined);
+    const api = enforceMutatingEffects({ storage: { write } }, {
+      pluginId: "fixture", approvalGate: gate, permissionManager, resolveStoragePath: (path) => join(dir, path), assertActive: () => {},
+    });
+    const action = runWithEffectGateContext({
+      headless: false, toolName: "plugin_tool",
+      permissionContext: { floor: { code: "other-principal", reason: "A different principal owns this surface." } },
+    }, () => api.storage.write("entry.txt"));
+    const settled = action.catch((error: unknown) => error);
+    try {
+      let card: ApprovalRequest | undefined;
+      await waitFor(() => {
+        card = sentApprovalCards<ApprovalRequest>(wc).at(-1);
+        expect(card).toMatchObject({ kind: "agent-action", humanOnlyFloor: true });
+      });
+      if (!card) throw new Error("The approval gate did not send the effect card");
+      renderCard(card);
+      openHelp();
+      expect(screen.getByTestId("approval-help-person-only")).toHaveTextContent(t("approvalHelp.personOnly"));
+      expect(screen.queryByTestId("approval-help-why")).toBeNull();
+      expect(write).not.toHaveBeenCalled();
+      gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac }, wc as never);
+      await action;
+      expect(write).toHaveBeenCalledOnce();
+    } finally {
+      gate.disposeAll();
+      await settled;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 
   it("does not infer a floor from a display reason or a waiver flag", () => {
     renderCard(shellRequest({ floorSessionOnly: true }, { reasonCode: "sandbox-unavailable" }));
@@ -366,20 +434,20 @@ describe("ToolApprovalContent approval help", () => {
     }
   });
 
-  it("opens itself on the first eligible card without moving focus, and claims the once for that request", () => {
+  it("opens itself on the first eligible card without moving focus, and claims the once for that request", async () => {
     const outside = document.createElement("button");
     document.body.append(outside);
     outside.focus();
-    const claimFirstExpansion = vi.fn(() => true);
+    const claimFirstExpansion = vi.fn(async () => true);
     renderCard(exactRequest(), { guide: { claimFirstExpansion }, firstHelpEligible: true });
     expect(claimFirstExpansion).toHaveBeenCalledWith("help-exact");
-    expect(helpToggle()).toHaveAttribute("aria-expanded", "true");
+    await waitFor(() => expect(helpToggle()).toHaveAttribute("aria-expanded", "true"));
     expect(document.activeElement).toBe(outside);
     outside.remove();
   });
 
   it("stays closed, and claims nothing, on a card that is not eligible, locked, or whose claim is refused", () => {
-    const claimFirstExpansion = vi.fn(() => true);
+    const claimFirstExpansion = vi.fn(async () => true);
     const { unmount } = renderCard(exactRequest(), { guide: { claimFirstExpansion } });
     expect(helpToggle()).toHaveAttribute("aria-expanded", "false");
     unmount();
@@ -387,11 +455,11 @@ describe("ToolApprovalContent approval help", () => {
     expect(helpToggle()).toHaveAttribute("aria-expanded", "false");
     locked.unmount();
     expect(claimFirstExpansion).not.toHaveBeenCalled();
-    renderCard(exactRequest(), { guide: { claimFirstExpansion: () => false }, firstHelpEligible: true });
+    renderCard(exactRequest(), { guide: { claimFirstExpansion: async () => false }, firstHelpEligible: true });
     expect(helpToggle()).toHaveAttribute("aria-expanded", "false");
   });
 
-  it("stays closed once the person closes the help it opened, even when the guide state changes", () => {
+  it("stays closed once the person closes the help it opened, even when the guide state changes", async () => {
     const request = exactRequest();
     const onDecide = vi.fn();
     const card = (guide: ApprovalHelpGuide) => (
@@ -399,11 +467,11 @@ describe("ToolApprovalContent approval help", () => {
         <ToolApprovalContent conversationLabel="conversation" open request={request} onDecide={onDecide} firstHelpEligible />
       </ApprovalHelpContext.Provider>
     );
-    const { rerender } = render(card({ claimFirstExpansion: () => true }));
-    expect(helpToggle()).toHaveAttribute("aria-expanded", "true");
+    const { rerender } = render(card({ claimFirstExpansion: async () => true }));
+    await waitFor(() => expect(helpToggle()).toHaveAttribute("aria-expanded", "true"));
     openHelp();
     expect(helpToggle()).toHaveAttribute("aria-expanded", "false");
-    rerender(card({ claimFirstExpansion: () => true }));
+    rerender(card({ claimFirstExpansion: async () => true }));
     expect(helpToggle()).toHaveAttribute("aria-expanded", "false");
   });
 });

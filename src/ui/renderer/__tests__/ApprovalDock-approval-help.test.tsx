@@ -1,6 +1,6 @@
 import "../../../../test/renderer/setup.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, createEvent, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { ApprovalDock, ApprovalLaneCard } from "../components/permissions/ApprovalDock.js";
 import { ApprovalHelpContext } from "../onboarding/approval-help-context.js";
 import { OnboardingSurfaceVisibilityContext, registerOpenModal } from "../../../components/ui/modal-presence.js";
@@ -21,8 +21,8 @@ const helpExpanded = (scope: HTMLElement) => within(scope).getByTestId("approval
 afterEach(cleanup);
 
 describe("approval help on docked and lane cards", () => {
-  it("opens by itself on a visible side-chat dock, and not on a hidden one", () => {
-    const claimFirstExpansion = vi.fn(() => true);
+  it("opens by itself on a visible side-chat dock, and not on a hidden one", async () => {
+    const claimFirstExpansion = vi.fn(async () => true);
     const { unmount } = render(
       <ApprovalHelpContext.Provider value={{ claimFirstExpansion }}>
         <ApprovalDock visible={false} conversationLabel="Side chat" queue={[request("side-hidden")]} onDecide={vi.fn()} />
@@ -38,11 +38,11 @@ describe("approval help on docked and lane cards", () => {
       </ApprovalHelpContext.Provider>,
     );
     expect(claimFirstExpansion).toHaveBeenCalledExactlyOnceWith("side-visible");
-    expect(helpExpanded(screen.getByTestId(TEST_IDS.approvalDock))).toBe("true");
+    await waitFor(() => expect(helpExpanded(screen.getByTestId(TEST_IDS.approvalDock))).toBe("true"));
   });
 
-  it("opens by itself on a visible lane card only, and never inside a hidden retained pane", () => {
-    const claimFirstExpansion = vi.fn(() => true);
+  it("opens by itself on a visible lane card only, and never inside a hidden retained pane", async () => {
+    const claimFirstExpansion = vi.fn(async () => true);
     const hidden = render(
       <ApprovalHelpContext.Provider value={{ claimFirstExpansion }}>
         <ApprovalLaneCard visible={false} conversationLabel="Host request" queue={[request("lane-hidden")]} onDecide={vi.fn()} />
@@ -65,11 +65,11 @@ describe("approval help on docked and lane cards", () => {
       </ApprovalHelpContext.Provider>,
     );
     expect(claimFirstExpansion).toHaveBeenCalledExactlyOnceWith("lane-visible");
-    expect(helpExpanded(screen.getByTestId(TEST_IDS.approvalLaneCard))).toBe("true");
+    await waitFor(() => expect(helpExpanded(screen.getByTestId(TEST_IDS.approvalLaneCard))).toBe("true"));
   });
 
-  it("waits behind an open modal and opens once it closes", () => {
-    const claimFirstExpansion = vi.fn(() => true);
+  it("waits behind an open modal and opens once it closes", async () => {
+    const claimFirstExpansion = vi.fn(async () => true);
     const release = registerOpenModal();
     render(
       <ApprovalHelpContext.Provider value={{ claimFirstExpansion }}>
@@ -79,13 +79,13 @@ describe("approval help on docked and lane cards", () => {
     expect(claimFirstExpansion).not.toHaveBeenCalled();
     act(() => release());
     expect(claimFirstExpansion).toHaveBeenCalledExactlyOnceWith("lane-behind-modal");
-    expect(helpExpanded(screen.getByTestId(TEST_IDS.approvalLaneCard))).toBe("true");
+    await waitFor(() => expect(helpExpanded(screen.getByTestId(TEST_IDS.approvalLaneCard))).toBe("true"));
   });
 
-  it("claims the lesson once when a hidden document becomes visible", () => {
+  it("claims the lesson once when a hidden document becomes visible", async () => {
     const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
     try {
-      const claimFirstExpansion = vi.fn(() => true);
+      const claimFirstExpansion = vi.fn(async () => true);
       render(
         <ApprovalHelpContext.Provider value={{ claimFirstExpansion }}>
           <ApprovalLaneCard conversationLabel="Host request" queue={[request("hidden-window")]} onDecide={vi.fn()} />
@@ -96,7 +96,7 @@ describe("approval help on docked and lane cards", () => {
       expect(helpExpanded(lane)).toBe("false");
       visibility.mockReturnValue("visible");
       fireEvent(document, new Event("visibilitychange"));
-      expect(helpExpanded(lane)).toBe("true");
+      await waitFor(() => expect(helpExpanded(lane)).toBe("true"));
       fireEvent(document, new Event("visibilitychange"));
       expect(claimFirstExpansion).toHaveBeenCalledExactlyOnceWith("hidden-window");
     } finally {

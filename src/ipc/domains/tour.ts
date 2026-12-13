@@ -9,6 +9,7 @@ import { CHANNELS } from "../../contract/app-contract.js";
 import {
   isGuideMilestoneId,
   isTourScenarioId,
+  type ApprovalHelpClaimResult,
   type OnboardingDecision,
   type TourStartResult,
   type TourState,
@@ -23,6 +24,7 @@ import { createLogger } from "../../lib/logger.js";
 import { hasPriorUsage } from "../../main/onboarding-prior-usage.js";
 import {
   readTourState,
+  claimApprovalHelp,
   markScenarioComplete,
   markScenarioSeen,
   completeGuideMilestone,
@@ -258,6 +260,18 @@ export function registerTourHandlers(deps: IpcDeps): void {
       }
     },
   );
+
+  ipcMain.handle(CHANNELS.tour.claimApprovalHelp, async (e): Promise<ApprovalHelpClaimResult> => {
+    if (!admitTourSender(e, CHANNELS.tour.claimApprovalHelp)) {
+      return { ok: false, error: UNAUTHORIZED_FRAME.error, message: "sender frame is not authorized" };
+    }
+    try {
+      return { ok: true, ...await claimApprovalHelp(readLegacyCompletion) };
+    } catch {
+      log.warn("Unable to record the approval help claim");
+      return { ok: false, error: "write-failed", message: "Unable to save tour state" };
+    }
+  });
 
   const handleMutation = <T>(
     channel: (typeof CHANNELS.tour)[keyof typeof CHANNELS.tour],

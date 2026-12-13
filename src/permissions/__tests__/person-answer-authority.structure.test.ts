@@ -423,6 +423,20 @@ describe("authority from a person's answer", () => {
       .toEqual(["permissions/permission-manager.ts#rememberAskRuleAnswer"]);
   });
 
+  it("routes approval card delivery through the gate that projects the host floor", () => {
+    const gate = "permissions/approval-gate.ts";
+    const channels = ["APPROVAL_REQUEST_CHANNEL", "IPC_APPROVAL_REQUEST", "ave:approval:request", "CHANNELS.approval.request"];
+    const sends = calls("send").filter(({ node }) => channels.includes(node.arguments[0]?.getText().replace(/["']/g, "") ?? ""));
+    expect(sends.map(({ where }) => where)).toEqual(["main/desktop-approval-presentation.ts#presentApprovalCard"]);
+    const presenters = calls("presentApprovalCard");
+    expect(presenters).toHaveLength(4);
+    expect(presenters.every(({ where }) => where.startsWith(`${gate}#`))).toBe(true);
+
+    const projection = nodesMentioning("humanOnlyFloor").filter(({ node }) =>
+      ts.isPropertyAssignment(node) && node.name.getText() === "humanOnlyFloor");
+    expect(projection.map(({ where }) => where)).toEqual([`${gate}#requestAndWait`]);
+  });
+
   it("passes transformed requests to the receiving gate only through the named adapter", () => {
     const forwards = nodesMentioning("forwardPendingAnswerRequest")
       .flatMap(({ node, where }) => ts.isCallExpression(node) && node.expression.getText() === "forwardPendingAnswerRequest"

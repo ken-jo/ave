@@ -45,7 +45,7 @@ import {
 import { sentApprovalCards } from "../../__tests__/test-helpers.js";
 import { setLocale, t } from "../../i18n/runtime.js";
 import { loadLocaleMessages } from "../../i18n/messages/index.js";
-import { permissionFloorCode, SANDBOX_UNAVAILABLE_REASON } from "../decision-pipeline.js";
+import { SANDBOX_UNAVAILABLE_REASON } from "../decision-pipeline.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 
 withSourceHostResources();
@@ -131,8 +131,8 @@ describe("ApprovalGate", () => {
 
   // A host-terminal card that ran after external content words that itself; it does not repeat it as an other-principal reason.
   it("leaves the other-principal code off a card that carries its own external-content note", () => {
-    expect(approvalReasonFields({ reasonCode: "other-principal" }, { fileTarget: false, externalContentNote: true })).toEqual({ humanOnlyFloor: true });
-    expect(approvalReasonFields({ reasonCode: "other-principal" }, { fileTarget: false })).toEqual({ humanOnlyFloor: true, reasonCode: "other-principal" });
+    expect(approvalReasonFields({ reasonCode: "other-principal" }, { fileTarget: false, externalContentNote: true })).toEqual({});
+    expect(approvalReasonFields({ reasonCode: "other-principal" }, { fileTarget: false })).toEqual({ reasonCode: "other-principal" });
   });
 
   // A secret-read fact on a file card stays when the other-principal floor is the stage that asked.
@@ -140,8 +140,8 @@ describe("ApprovalGate", () => {
     expect(approvalReasonFields(
       { reasonCode: "other-principal", pipelineRequest: { pathFacts: { secretPattern: "**/.env" } } },
       { fileTarget: true },
-    )).toEqual({ humanOnlyFloor: true, reasonCode: "other-principal", reasonDetail: { secretPattern: "**/.env" } });
-    expect(approvalReasonFields({ reasonCode: "other-principal" }, { fileTarget: false })).toEqual({ humanOnlyFloor: true, reasonCode: "other-principal" });
+    )).toEqual({ reasonCode: "other-principal", reasonDetail: { secretPattern: "**/.env" } });
+    expect(approvalReasonFields({ reasonCode: "other-principal" }, { fileTarget: false })).toEqual({ reasonCode: "other-principal" });
   });
 
   // The other-principal floor's host reason is an English audit literal; the card is sent its code so it can word it, on any card kind.
@@ -163,7 +163,7 @@ describe("ApprovalGate", () => {
     const reason = key === undefined ? SANDBOX_UNAVAILABLE_REASON : t(key);
     expect(reason).not.toBe(key);
     const fields = approvalReasonFields({ reasonCode: "sandbox-unavailable", pipelineRequest: { floor: { code: "sandbox-unavailable", reason } } }, { fileTarget: false });
-    expect(fields).toEqual(worded ? { humanOnlyFloor: true, reasonCode: "sandbox-unavailable" } : { humanOnlyFloor: true });
+    expect(fields).toEqual(worded ? { reasonCode: "sandbox-unavailable" } : {});
   });
 
   // Every code the decision pipeline can put on an ordinary card reaches the renderer, which words it; a user-owned surface's codes go to that card.
@@ -176,7 +176,7 @@ describe("ApprovalGate", () => {
   it.each(pipelineCardCodes.filter((code) => !["protected-path", "project-escape", "secret-read", "file-write"].includes(code)))(
     "sends the %s reason code to the renderer on a shell card", (reasonCode) => {
       const fields = approvalReasonFields({ reasonCode }, { fileTarget: false });
-      expect(fields).toEqual(permissionFloorCode(reasonCode) === undefined ? { reasonCode } : { reasonCode, humanOnlyFloor: true });
+      expect(fields).toEqual({ reasonCode });
       const wc = makeMockWebContents();
       const gate = new ApprovalGate(wc as never, undefined, 1_000);
       void gate.requestAndWait(makeRequest({ id: `coded-${reasonCode}`, toolName: "bash", ...fields, reason: "Host reason sentence in English." })).catch(() => undefined);

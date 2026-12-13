@@ -675,6 +675,7 @@ describe("IPC channel inventory (#1409 wire lock)", () => {
         "ave:terminal:preview",
         "ave:terminal:resize",
         "ave:terminal:spawn",
+        "ave:tour:claim-approval-help",
         "ave:tour:complete-milestone",
         "ave:tour:dismiss",
         "ave:tour:get-state",

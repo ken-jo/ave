@@ -1,8 +1,4 @@
 import { createContext } from "react";
-import type { TourScenarioId } from "../../../shared/tour-contract.js";
-
-/** The onboarding scenario the approval card's "Why am I seeing this?" help records when it first opens by itself. */
-export const APPROVAL_HELP_SCENARIO_ID: TourScenarioId = "approval-card-v1";
 
 /**
  * What an approval card asks of onboarding. The help is on every card on demand; only the first time it opens by itself is
@@ -14,7 +10,7 @@ export interface ApprovalHelpGuide {
    * (tips on, scenario not yet seen) is granted and the scenario is recorded as seen. Later calls are refused, including for the same
    * request after a remount. It never moves focus or decides anything.
    */
-  claimFirstExpansion: (requestId: string) => boolean;
+  claimFirstExpansion: (requestId: string) => Promise<boolean>;
 }
 
 /**

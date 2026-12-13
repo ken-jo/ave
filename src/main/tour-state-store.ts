@@ -5,6 +5,7 @@ import { readAveHomeInputSync } from "../shared/ave-home-trust.js";
 import { isRecord } from "../shared/is-record.js";
 import { FIRST_BOOT_SCENARIO_ID } from "../shared/first-boot-tour.js";
 import {
+  APPROVAL_HELP_SCENARIO_ID,
   DEFAULT_TOUR_STATE,
   isGuideMilestoneId,
   isTourScenarioId,
@@ -23,7 +24,7 @@ const LEGACY_SCENARIO_ID = "first-boot-essentials";
 const SCENARIO_TIMESTAMP_KEYS = ["seenAt", "completedAt", "dismissedAt"] as const;
 
 type ReadLegacyCompletion = () => boolean;
-type UpdateTourState = (current: TourState) => TourState;
+type UpdateTourState = (current: TourState, canonicalReadable: boolean) => TourState;
 type ParsedTourFile<T> = { value?: T; damaged?: boolean };
 
 const reportedBackupFailures = new Set<string>();
@@ -224,10 +225,10 @@ function transactTourState(readLegacyCompletion: ReadLegacyCompletion, update?: 
   const result = pendingWrite.then(async () => {
     const { state: saved, primary, legacy, legacyCompleted, needsMigration, inlineMigration } =
       await readPersistedState(readLegacyCompletion);
-    const state = update ? update(saved) : saved;
     const canonicalReadable = !primary.damaged && !primary.error;
     const readError = primary.error ?? legacy.error;
     if (update && readError) throw readError;
+    const state = update ? update(saved, canonicalReadable) : saved;
     const writeState = update
       ? state !== saved || needsMigration || primary.damaged || legacy.damaged
       : canonicalReadable && needsMigration;
@@ -278,6 +279,26 @@ function recordScenarioTimestamp(
       },
     };
   }).then(({ state }) => state);
+}
+
+let approvalHelpClaimed = false;
+
+export async function claimApprovalHelp(readLegacyCompletion: ReadLegacyCompletion): Promise<{ claimed: boolean; state: TourState }> {
+  let claimed = false;
+  const { state } = await transactTourState(readLegacyCompletion, (current, canonicalReadable) => {
+    const previous = current.scenarios[APPROVAL_HELP_SCENARIO_ID];
+    if (!canonicalReadable || approvalHelpClaimed || !current.tipsEnabled || previous?.seenAt) return current;
+    // The transaction checks and records one claim across all windows. Keep the launch claim if the write fails.
+    claimed = approvalHelpClaimed = true;
+    return {
+      ...current,
+      scenarios: {
+        ...current.scenarios,
+        [APPROVAL_HELP_SCENARIO_ID]: { ...previous, seenAt: new Date().toISOString() },
+      },
+    };
+  });
+  return { claimed, state };
 }
 
 export function markScenarioSeen(scenarioId: TourScenarioId, readLegacyCompletion: ReadLegacyCompletion): Promise<TourState> {
