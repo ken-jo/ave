@@ -2,15 +2,25 @@
 
 
 
-import { ipcMain, type WebContents } from "electron";
-import { broadcastToAppWindows } from "../window-fanout.js";
-import { UNAUTHORIZED_FRAME, admitHostRendererSender } from "../gated.js";
+import { ipcMain, type IpcMainInvokeEvent, type WebContents } from "electron";
+import { UNAUTHORIZED_FRAME, admitHostRendererSender, auditUnauthorized } from "../gated.js";
+import { validateAppWindowMainFrameSender } from "../app-window-sender.js";
 import { CHANNELS } from "../../contract/app-contract.js";
-import type { TourState, TourStateResult } from "../../shared/tour-contract.js";
+import {
+  isGuideMilestoneId,
+  isTourScenarioId,
+  type TourStartResult,
+  type TourState,
+  type TourStateResult,
+} from "../../shared/tour-contract.js";
+import { isRecord } from "../../shared/is-record.js";
 import { createLogger } from "../../lib/logger.js";
 import {
   readTourState,
   markScenarioComplete,
+  markScenarioSeen,
+  completeGuideMilestone,
+  setGuideHidden,
   dismissScenario,
 } from "../../main/tour-state-store.js";
 import {
@@ -49,6 +59,13 @@ function readLocale(value: unknown): string {
 }
 
 export function registerTourHandlers(deps: IpcDeps): void {
+
+  const readLegacyCompletion = () => deps.settingsService.get("features")?.onboardingCompleted === true;
+  const admitTourSender = (event: IpcMainInvokeEvent, channel: string): boolean => {
+    if (validateAppWindowMainFrameSender(event, deps)) return true;
+    auditUnauthorized(channel);
+    return false;
+  };
 
   // Persist later answers for the next launch; a registration-local set prevents reasking during this launch.
   const answeredThisLaunch = new Set<string>();
@@ -183,7 +200,7 @@ export function registerTourHandlers(deps: IpcDeps): void {
     async (
       e,
     ): Promise<TourStateResult> => {
-      if (!admitHostRendererSender(e, CHANNELS.tour.getState)) {
+      if (!admitTourSender(e, CHANNELS.tour.getState)) {
         return {
           ok: false,
           error: UNAUTHORIZED_FRAME.error,
@@ -191,7 +208,7 @@ export function registerTourHandlers(deps: IpcDeps): void {
         };
       }
       try {
-        const state = await readTourState(deps.settingsService.get("features")?.onboardingCompleted === true);
+        const state = await readTourState(readLegacyCompletion);
         return { ok: true, state };
       } catch (err) {
         log.warn(
@@ -203,77 +220,76 @@ export function registerTourHandlers(deps: IpcDeps): void {
     },
   );
 
-  const handleScenarioMutation = (
-    channel: typeof CHANNELS.tour.markComplete | typeof CHANNELS.tour.dismiss,
-    mutate: (scenarioId: string) => Promise<TourState>,
-    failureLog: string,
+  const handleMutation = <T>(
+    channel: (typeof CHANNELS.tour)[keyof typeof CHANNELS.tour],
+    key: string,
+    validate: (value: unknown) => value is T,
+    invalidError: string,
+    invalidMessage: string,
+    mutate: (value: T, readLegacy: typeof readLegacyCompletion) => Promise<TourState>,
   ): void => {
-    ipcMain.handle(
-      channel,
-      async (
-        e,
-        payload: { scenarioId?: unknown },
-      ): Promise<TourStateResult> => {
-        if (!admitHostRendererSender(e, channel)) {
-          return {
-            ok: false,
-            error: UNAUTHORIZED_FRAME.error,
-            message: "sender frame is not authorized",
-          };
-        }
-        const scenarioId = payload?.scenarioId;
-        if (!isNonEmptyString(scenarioId)) {
-          return {
-            ok: false,
-            error: "invalid-scenario-id",
-            message: "scenarioId must be a non-empty string",
-          };
-        }
-        try {
-          const state = await mutate(scenarioId);
-          return { ok: true, state };
-        } catch (err) {
-          log.error({ err: errorMessage(err) }, failureLog);
-          return {
-            ok: false,
-            error: "write-failed",
-            message: err instanceof Error ? err.message : "unknown write failure",
-          };
-        }
-      },
-    );
-  };
-  handleScenarioMutation(CHANNELS.tour.markComplete, markScenarioComplete, "mark-complete failed");
-  handleScenarioMutation(CHANNELS.tour.dismiss, dismissScenario, "dismiss failed");
-
-  ipcMain.handle(
-    CHANNELS.tour.start,
-    async (
-      e,
-      payload: { scenarioId?: unknown },
-    ): Promise<
-      | { ok: true; scenarioId: string }
-      | { ok: false; error: string; message: string }
-    > => {
-      if (!admitHostRendererSender(e, CHANNELS.tour.start)) {
+    ipcMain.handle(channel, async (e, payload: unknown): Promise<TourStateResult> => {
+      if (!admitTourSender(e, channel)) {
         return {
           ok: false,
           error: UNAUTHORIZED_FRAME.error,
           message: "sender frame is not authorized",
         };
       }
-      const scenarioId = payload?.scenarioId;
-      if (!isNonEmptyString(scenarioId)) {
+      const value = isRecord(payload) ? payload[key] : undefined;
+      if (!validate(value)) return { ok: false, error: invalidError, message: invalidMessage };
+      try {
+        return { ok: true, state: await mutate(value, readLegacyCompletion) };
+      } catch (err) {
+        log.error({ channel, err: errorMessage(err) }, "Tour state mutation failed");
+        return { ok: false, error: "write-failed", message: "Unable to save tour state" };
+      }
+    });
+  };
+
+  const scenarioMutations = [
+    [CHANNELS.tour.markSeen, markScenarioSeen],
+    [CHANNELS.tour.markComplete, markScenarioComplete],
+    [CHANNELS.tour.dismiss, dismissScenario],
+  ] as const;
+  for (const [channel, mutate] of scenarioMutations) {
+    handleMutation(channel, "scenarioId", isTourScenarioId, "invalid-scenario-id", "Unknown tour scenario", mutate);
+  }
+  handleMutation(
+    CHANNELS.tour.setGuideHidden,
+    "hidden",
+    (value): value is boolean => typeof value === "boolean",
+    "invalid-guide-hidden",
+    "Guide visibility requires a boolean",
+    setGuideHidden,
+  );
+  handleMutation(
+    CHANNELS.tour.completeMilestone,
+    "milestoneId",
+    isGuideMilestoneId,
+    "invalid-milestone-id",
+    "Unknown guide milestone",
+    completeGuideMilestone,
+  );
+
+  ipcMain.handle(
+    CHANNELS.tour.start,
+    async (e, payload: unknown): Promise<TourStartResult> => {
+      if (!admitTourSender(e, CHANNELS.tour.start)) {
         return {
           ok: false,
-          error: "invalid-scenario-id",
-          message: "scenarioId must be a non-empty string",
+          error: UNAUTHORIZED_FRAME.error,
+          message: "sender frame is not authorized",
         };
       }
-      // Use shared renderer fan-out so destroyed windows and send races cannot block peers.
-      broadcastToAppWindows(deps, TOUR_START_CHANNEL, { scenarioId }, { logger: log });
+      const scenarioId = isRecord(payload) ? payload.scenarioId : undefined;
+      if (!isTourScenarioId(scenarioId)) {
+        return { ok: false, error: "invalid-scenario-id", message: "Unknown tour scenario" };
+      }
+      if (!sendToWebContents(e.sender, TOUR_START_CHANNEL, { scenarioId }, log)) {
+        return { ok: false, error: "start-failed", message: "Unable to open tour in this window" };
+      }
       return { ok: true, scenarioId };
     },
   );
-
 }

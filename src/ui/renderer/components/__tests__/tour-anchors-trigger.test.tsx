@@ -99,7 +99,7 @@ describe("Tutorial-C PR #983 follow-up: tour anchors", () => {
     ).toBe("command-palette-toggle");
   });
 
-  it("first-boot-essentials scenario selectors match live anchors", () => {
+  it("welcome-v1 scenario selectors match live anchors", () => {
     // Mounts every host component the first-boot tour (2026-05-19)
     // expanded tour references in one tree so the SpotlightTour
     // selectors can be evaluated against the same DOM production ships.
@@ -167,7 +167,7 @@ describe("Tutorial-C PR #983 follow-up: tour anchors", () => {
         />
       </TooltipProvider>,
     );
-    const scenario = getTourScenario("first-boot-essentials");
+    const scenario = getTourScenario("welcome-v1");
     expect(scenario).toBeTruthy();
     // 6 host-UI steps. The input-area relayout (#1311) folded plugin views
     // into the command palette (SlashPicker), so the old dedicated "plugin
@@ -233,7 +233,7 @@ function TourTriggerHarness({
         return;
       }
       e.preventDefault();
-      void start("first-boot-essentials");
+      void start("welcome-v1");
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
@@ -245,21 +245,21 @@ describe("Tutorial-C PR #983 follow-up: ⌘+Shift+/ trigger", () => {
   let startSpy: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
-    startSpy = vi.fn(async () => ({ ok: true, scenarioId: "first-boot-essentials" }));
+    startSpy = vi.fn(async () => ({ ok: true, scenarioId: "welcome-v1" }));
   });
 
   afterEach(() => {
     document.body.innerHTML = "";
   });
 
-  it("Cmd+Shift+/ invokes tour.start with first-boot-essentials", () => {
+  it("Cmd+Shift+/ invokes tour.start with welcome-v1", () => {
     render(<TourTriggerHarness start={startSpy} />);
     fireEvent.keyDown(window, {
       key: "?",
       metaKey: true,
       shiftKey: true,
     });
-    expect(startSpy).toHaveBeenCalledWith("first-boot-essentials");
+    expect(startSpy).toHaveBeenCalledWith("welcome-v1");
   });
 
   it("Ctrl+Shift+/ also fires (cross-platform path)", () => {
@@ -269,7 +269,7 @@ describe("Tutorial-C PR #983 follow-up: ⌘+Shift+/ trigger", () => {
       ctrlKey: true,
       shiftKey: true,
     });
-    expect(startSpy).toHaveBeenCalledWith("first-boot-essentials");
+    expect(startSpy).toHaveBeenCalledWith("welcome-v1");
   });
 
   it("plain Cmd+/ (no Shift) does NOT fire", () => {
@@ -296,10 +296,10 @@ describe("Tutorial-C PR #983 follow-up: ⌘+Shift+/ trigger", () => {
     expect(startSpy).not.toHaveBeenCalled();
   });
 
-  it("scenario registry exposes first-boot-essentials (defensive)", () => {
+  it("scenario registry exposes welcome-v1 (defensive)", () => {
     // The trigger references a hard-coded id. If a refactor renames or removes that scenario, the keyboard shortcut would
     // silently invoke a non-existent scenario. Treat the id as a contract.
-    expect(DEFAULT_TOUR_SCENARIOS["first-boot-essentials"]).toBeTruthy();
+    expect(DEFAULT_TOUR_SCENARIOS["welcome-v1"]).toBeTruthy();
   });
 });
 

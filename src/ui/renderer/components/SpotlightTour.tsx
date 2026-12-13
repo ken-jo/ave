@@ -19,12 +19,8 @@ import { matchesShortcut, shortcutHint } from "../hooks/use-shortcuts.js";
 import { Kbd } from "../../../components/ui/kbd.js";
 import { useModalOpen } from "../../../components/ui/modal-presence.js";
 
-/** markComplete/dismiss results stay opaque: test fixtures supply none. */
 export interface SpotlightTourApi {
-  tour: Pick<TourApi, "getState" | "onStart"> & {
-    markComplete: (...args: Parameters<TourApi["markComplete"]>) => Promise<unknown>;
-    dismiss: (...args: Parameters<TourApi["dismiss"]>) => Promise<unknown>;
-  };
+  tour: Pick<TourApi, "onStart" | "markComplete" | "dismiss">;
 }
 
 export interface SpotlightTourProps {
@@ -43,6 +39,7 @@ export interface SpotlightTourProps {
   onComplete?: (scenarioId: string) => void;
 
   onDismiss?: (scenarioId: string) => void;
+  onSaveError?: () => void;
 }
 
 /**
@@ -93,18 +90,18 @@ export function SpotlightTour({
   initialScenarioId,
   onComplete,
   onDismiss,
+  onSaveError,
 }: SpotlightTourProps) {
   const { t } = useTranslation();
   const [activeScenarioId, setActiveScenarioId] = useState<string | null>(
     initialScenarioId ?? null,
   );
   const [stepIndex, setStepIndex] = useState(0);
-  const dismissedRef = useRef(false);
+  const savingRef = useRef(false);
 
   // Reset step index whenever a new scenario activates.
   useEffect(() => {
     setStepIndex(0);
-    dismissedRef.current = false;
   }, [activeScenarioId]);
 
   const scenario: TourScenario | null = useMemo(() => {
@@ -124,20 +121,17 @@ export function SpotlightTour({
     modalOpenRef.current = modalOpen;
   }, [modalOpen]);
 
-  // Queue tours behind open modals and ignore duplicate active scenarios so progress is not reset; partial harness APIs may
-  // omit tour subscriptions.
+  // Queue tours behind open modals and retain progress on duplicate starts.
   const activeScenarioIdRef = useRef<string | null>(null);
   useEffect(() => {
     activeScenarioIdRef.current = activeScenarioId;
   }, [activeScenarioId]);
   const pendingScenarioRef = useRef<string | null>(null);
   useEffect(() => {
-    const subscribe = api?.tour?.onStart;
-    if (typeof subscribe !== "function") return;
-    const off = subscribe(({ scenarioId }) => {
-      if (typeof scenarioId !== "string" || scenarioId.length === 0) return;
+    return api.tour.onStart(({ scenarioId }) => {
+      if (!Object.hasOwn(scenarios, scenarioId) && !Object.hasOwn(DEFAULT_TOUR_SCENARIOS, scenarioId)) return;
       if (activeScenarioIdRef.current === scenarioId) {
-        // Same scenario already running — ignore the re-broadcast.
+        // Same scenario already running; keep its current step.
         return;
       }
       if (modalOpenRef.current || anyBlockingSurfaceOpen()) {
@@ -147,8 +141,7 @@ export function SpotlightTour({
       }
       setActiveScenarioId(scenarioId);
     });
-    return off;
-  }, [api]);
+  }, [api, scenarios]);
 
   // Watch modal closure and anchor liveness; re-resolve detached anchors so portaled rings cannot remain over empty space.
   const anchorElRef = useRef<HTMLElement | null>(null);
@@ -233,60 +226,49 @@ export function SpotlightTour({
     return () => observer.disconnect();
   }, [anchorEl]);
 
-  const closeAfterCompletion = useCallback(
-    (id: string) => {
-      const markComplete = api?.tour?.markComplete;
-      if (typeof markComplete === "function") {
-        void markComplete(id).catch(() => {
-          /* persist failure is non-fatal — the tour still closes */
-        });
-      }
-      setActiveScenarioId(null);
-      // Notify the host the scenario completed so the onboarding proposal gate can open. Wrapped in try/catch because consumer
-      // code lives outside this component's reliability envelope; a thrown callback must not block tour close-out.
+  const saveOutcome = useCallback(
+    async (id: string, outcome: "complete" | "dismiss") => {
+      if (savingRef.current) return;
+      savingRef.current = true;
+      let saved = false;
       try {
-        onComplete?.(id);
+        const result = await (outcome === "complete" ? api.tour.markComplete(id) : api.tour.dismiss(id));
+        saved = result.ok;
       } catch {
-        /* host callback failure stays local */
+        // A rejected invoke uses the same notice and retry path as a write failure.
+      } finally {
+        savingRef.current = false;
+      }
+      if (!saved) {
+        onSaveError?.();
+        return;
+      }
+      setActiveScenarioId((current) => current === id ? null : current);
+      const notify = outcome === "complete" ? onComplete : onDismiss;
+      try {
+        notify?.(id);
+      } catch {
+        // Completion is durable even if a consumer callback fails.
       }
     },
-    [api, onComplete],
+    [api, onComplete, onDismiss, onSaveError],
   );
-
-  const closeAfterDismissal = useCallback(
-    (id: string) => {
-      if (dismissedRef.current) return;
-      dismissedRef.current = true;
-      const dismiss = api?.tour?.dismiss;
-      if (typeof dismiss === "function") {
-        void dismiss(id).catch(() => {
-          /* persist failure is non-fatal — the tour still closes */
-        });
-      }
-      setActiveScenarioId(null);
-      // Z onboarding chain — notify the host so dismissing the tour can still complete the first-run flow.
-
-      try {
-        onDismiss?.(id);
-      } catch {
-        /* host callback failure stays local */
-      }
-    },
-    [api, onDismiss],
-  );
+  const closeAfterDismissal = useCallback((id: string) => {
+    void saveOutcome(id, "dismiss");
+  }, [saveOutcome]);
 
   const handleNext = useCallback(() => {
-    if (!scenario) return;
+    if (!scenario || savingRef.current) return;
     const lastIndex = scenario.steps.length - 1;
     if (stepIndex >= lastIndex) {
-      closeAfterCompletion(scenario.id);
+      void saveOutcome(scenario.id, "complete");
     } else {
       setStepIndex((n) => n + 1);
     }
-  }, [scenario, stepIndex, closeAfterCompletion]);
+  }, [scenario, stepIndex, saveOutcome]);
 
   const handlePrev = useCallback(() => {
-    setStepIndex((n) => Math.max(0, n - 1));
+    if (!savingRef.current) setStepIndex((n) => Math.max(0, n - 1));
   }, []);
 
   // Keyboard wiring — only active while a scenario is shown, not while a modal holds it.
@@ -312,7 +294,7 @@ export function SpotlightTour({
       // ignored rather than clamped so the tour can't desync from the visible dots.
       if (/^[1-9]$/.test(e.key)) {
         const target = Number.parseInt(e.key, 10) - 1;
-        if (target >= 0 && target < scenario.steps.length) {
+        if (!savingRef.current && target >= 0 && target < scenario.steps.length) {
           e.preventDefault();
           setStepIndex(target);
         }

@@ -3,7 +3,10 @@ import path from "node:path";
 import { test, expect } from "./fixtures.js";
 import { buildIsolatedElectronEnv, launchElectron, MAIN_ENTRY, setWindowSize } from "./seeded-electron.js";
 
-function readTourState(aveHome: string): { completedScenarios?: string[]; dismissedAt?: string | null } | null {
+import type { TourState } from "../../../src/shared/tour-contract.js";
+import { FIRST_BOOT_SCENARIO_ID } from "../../../src/shared/first-boot-tour.js";
+
+function readTourState(aveHome: string): TourState | null {
   const tourStatePath = path.join(aveHome, "onboarding", "tour-state.json");
   if (!fs.existsSync(tourStatePath)) return null;
   return JSON.parse(fs.readFileSync(tourStatePath, "utf-8"));
@@ -20,7 +23,7 @@ test.describe("fresh workspace", () => {
     await mainWindow.getByTestId("spotlight-tour:skip").click();
     await expect(mainWindow.getByTestId("spotlight-tour:card")).toHaveCount(0);
 
-    await expect.poll(() => typeof readTourState(aveHome)?.dismissedAt === "string").toBe(true);
+    await expect.poll(() => typeof readTourState(aveHome)?.scenarios[FIRST_BOOT_SCENARIO_ID]?.dismissedAt === "string").toBe(true);
   });
 });
 
@@ -30,7 +33,7 @@ test.describe("upgraded workspace", () => {
   test("a legacy settings completion is imported once and never replays the tour", async ({ app, mainWindow, aveHome, tempHome, userDataDir }) => {
     await setWindowSize(app, 1280, 800);
     await expect(mainWindow.getByTestId("main-toolbar")).toBeVisible();
-    await expect.poll(() => readTourState(aveHome)?.completedScenarios).toEqual(["first-boot-essentials"]);
+    await expect.poll(() => readTourState(aveHome)?.scenarios[FIRST_BOOT_SCENARIO_ID]?.completedAt).toEqual(expect.any(String));
     await expect(mainWindow.getByTestId("spotlight-tour:card")).toHaveCount(0);
     const tourStatePath = path.join(aveHome, "onboarding", "tour-state.json");
     const imported = fs.readFileSync(tourStatePath, "utf-8");

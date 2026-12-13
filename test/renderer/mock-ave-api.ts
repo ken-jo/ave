@@ -1,3 +1,4 @@
+import { DEFAULT_TOUR_STATE } from "../../src/shared/tour-contract.js";
 import type { AgentsMdGetResult, AgentsMdSaveResult } from "../../src/shared/agents-md-contract.js";
 import { createMemoryMapApi } from "../../src/__tests__/support/memory-map-api.js";
 import { DEFAULT_SETTINGS } from "../../src/data/settings-defaults.js";
@@ -517,16 +518,12 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
       uninstall: vi.fn(async () => ({ ok: true })),
     } as unknown as Mock,
     tour: {
-      getState: vi.fn(async () => ({
-        ok: true,
-        state: {
-          lastSeenScenario: null,
-          completedScenarios: [],
-          dismissedAt: null,
-        },
-      })),
-      markComplete: vi.fn(async () => ({ ok: true })),
-      dismiss: vi.fn(async () => ({ ok: true })),
+      getState: vi.fn(async () => ({ ok: true, state: DEFAULT_TOUR_STATE })),
+      markSeen: vi.fn(async () => ({ ok: true, state: DEFAULT_TOUR_STATE })),
+      markComplete: vi.fn(async () => ({ ok: true, state: DEFAULT_TOUR_STATE })),
+      dismiss: vi.fn(async () => ({ ok: true, state: DEFAULT_TOUR_STATE })),
+      setGuideHidden: vi.fn(async () => ({ ok: true, state: DEFAULT_TOUR_STATE })),
+      completeMilestone: vi.fn(async () => ({ ok: true, state: DEFAULT_TOUR_STATE })),
       start: vi.fn(async (scenarioId: string) => ({ ok: true, scenarioId })),
       onStart: vi.fn((handler: (payload: { scenarioId: string }) => void) => {
         tourStartHandlers.add(handler);

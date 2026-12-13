@@ -6051,6 +6051,7 @@ export const en = {
   "spotlightTour.stepUnit": "step",
   "spotlightTour.skip": "Skip",
   "spotlightTour.complete": "Done",
+  "spotlightTour.saveFailed": "Could not save your tour progress. Try again.",
   "spotlightTour.next": "Next →",
   "spotlightTour.shortcutAriaLabel": "shortcut: {label}",
 

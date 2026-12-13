@@ -150,7 +150,7 @@ export function InputActionBar({
   return (
     <div
       data-testid="input-action-bar"
-      // SpotlightTour anchor. Step 2 of `first-boot-essentials` pins to this action-bar root, see `default-tour-scenarios.ts`.
+      // SpotlightTour anchor. Step 2 of `welcome-v1` pins to this action-bar root, see `default-tour-scenarios.ts`.
       data-tour-anchor="input-action-bar"
       className="flex min-w-0 flex-nowrap items-center gap-1.5 px-3 py-2"
     >
@@ -933,7 +933,7 @@ function ModelQuickPicker({
         <button
           type="button"
           data-testid="iab-status-model"
-          // SpotlightTour anchor. Step 6 of `first-boot-essentials` points at the model in use, and this button is the control that changes it.
+          // SpotlightTour anchor. Step 6 of `welcome-v1` points at the model in use, and this button is the control that changes it.
           data-tour-anchor="model-picker"
           // The visible text is the model alone, so the vendor would be lost to anyone who cannot hover for the tooltip. The accessible name
           // carries the whole route; it still contains the visible text, so name-in-label holds and voice control can still say the model.

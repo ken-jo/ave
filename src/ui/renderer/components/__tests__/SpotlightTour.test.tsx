@@ -67,7 +67,7 @@ describe("SpotlightTour", () => {
     expect(queryByTestId("spotlight-tour")).toBeNull();
   });
 
-  it("renders the active scenario when onStart fires", async () => {
+  it("renders a registered scenario and ignores starts without a lesson in this build", async () => {
     const { api, fireStart } = spotlightTourHarness();
     const { findByTestId } = render(
       <SpotlightTour api={api} scenarios={FIXTURE_REGISTRY} />,
@@ -75,6 +75,8 @@ describe("SpotlightTour", () => {
     fireStart("test-scenario");
     const card = await findByTestId("spotlight-tour:card");
     expect(card.getAttribute("data-step-index")).toBe("0");
+    fireStart("terminal-tab-v1");
+    expect(card.isConnected).toBe(true);
   });
 
   it("advances on '다음' click", async () => {
@@ -191,6 +193,31 @@ describe("SpotlightTour", () => {
       expect(queryByTestId("spotlight-tour:card")).toBeNull();
     });
     expect(dismiss).toHaveBeenCalledWith("test-scenario");
+  });
+
+  it.each(["dismiss", "complete"] as const)("keeps the current step after a failed %s and closes after retry", async (action) => {
+    const { api, fireStart, dismiss, markComplete } = spotlightTourHarness();
+    const mutation = action === "dismiss" ? dismiss : markComplete;
+    const onSaved = vi.fn();
+    const onSaveError = vi.fn();
+    mutation.mockResolvedValueOnce({ ok: false, error: "write-failed", message: "Unable to save tour state" });
+    mutation.mockRejectedValueOnce(new Error("IPC failure"));
+    const { findByTestId, queryByTestId } = render(
+      <SpotlightTour api={api} scenarios={FIXTURE_REGISTRY} onDismiss={onSaved} onComplete={onSaved} onSaveError={onSaveError} />,
+    );
+    fireStart("test-scenario");
+    await findByTestId("spotlight-tour:card");
+    fireEvent.keyDown(window, { key: "3" });
+    const key = action === "dismiss" ? "Escape" : "Enter";
+    for (const failures of [1, 2]) {
+      fireEvent.keyDown(window, { key });
+      await waitFor(() => expect(onSaveError).toHaveBeenCalledTimes(failures));
+      expect(queryByTestId("spotlight-tour:card")?.getAttribute("data-step-index")).toBe("2");
+      expect(onSaved).not.toHaveBeenCalled();
+    }
+    fireEvent.keyDown(window, { key });
+    await waitFor(() => expect(queryByTestId("spotlight-tour:card")).toBeNull());
+    expect(onSaved).toHaveBeenCalledExactlyOnceWith("test-scenario");
   });
 
   it("opens immediately when initialScenarioId is provided", async () => {

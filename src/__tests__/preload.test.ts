@@ -86,6 +86,28 @@ describe("preload — plugin webview asset URLs", () => {
     delete process.env.AVE_DEV_CONSOLE;
   });
 
+  it("routes tour state mutations and validates replay events", async () => {
+    const { tour } = await loadAveApi() as unknown as AveApi;
+    await tour.markSeen("terminal-tab-v1");
+    await tour.setGuideHidden(true);
+    await tour.completeMilestone("first-tool-tab");
+    expect(mockInvoke.mock.calls).toEqual([
+      [CHANNELS.tour.markSeen, { scenarioId: "terminal-tab-v1" }],
+      [CHANNELS.tour.setGuideHidden, { hidden: true }],
+      [CHANNELS.tour.completeMilestone, { milestoneId: "first-tool-tab" }],
+    ]);
+
+    const handleStart = vi.fn();
+    const unsubscribe = tour.onStart(handleStart);
+    const listener = mockOn.mock.calls.find(([channel]) => channel === CHANNELS.tour.start)?.[1];
+    expect(listener).toBeTypeOf("function");
+    listener({}, { scenarioId: "unknown-tour" });
+    listener({}, { scenarioId: "welcome-v1" });
+    expect(handleStart).toHaveBeenCalledExactlyOnceWith({ scenarioId: "welcome-v1" });
+    unsubscribe();
+    expect(mockRemoveListener).toHaveBeenCalledWith(CHANNELS.tour.start, listener);
+  });
+
   it("forwards the Settings source token on config and secret writes", async () => {
     const ave = await loadAveNamespace();
     const pluginConfig = ave.pluginConfig as Window["ave"]["pluginConfig"];

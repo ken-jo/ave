@@ -1,13 +1,18 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, promises as fs, readFileSync, rmdirSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { invokeFileIpcHandler } from "./test-helpers.js";
+import { HOST_FRAME_URL } from "../../../__tests__/test-helpers.js";
+import { CHANNELS } from "../../../contract/app-contract.js";
+import { DEFAULT_TOUR_STATE } from "../../../shared/tour-contract.js";
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 
+const channels = CHANNELS.tour;
 const handlers = new Map<string, (...args: unknown[]) => unknown>();
+const defaultSession = {};
 
 vi.mock("electron", () => ({
+  session: { defaultSession },
   ipcMain: {
     handle: vi.fn((channel: string, fn: (...args: unknown[]) => unknown) => {
       handlers.set(channel, fn);
@@ -15,34 +20,54 @@ vi.mock("electron", () => ({
   },
 }));
 
-function invoke(channel: string, ...args: unknown[]): Promise<unknown> {
-  return invokeFileIpcHandler(handlers, channel, ...args);
-}
-
-interface FakeWindow {
-  isDestroyed: () => boolean;
-  webContents: { send: (channel: string, payload: unknown) => void };
-}
-
-function makeFakeWindow(): FakeWindow {
+function makeFakeWindow() {
   return {
-    isDestroyed: vi.fn(() => false),
-    webContents: { send: vi.fn() },
+    isDestroyed: () => false,
+    webContents: {
+      send: vi.fn(),
+      getType: () => "window",
+      isDestroyed: () => false,
+      session: defaultSession,
+      mainFrame: { url: HOST_FRAME_URL, isDestroyed: () => false, detached: false },
+    },
   };
 }
 
-let tempDir: string;
-let prevAveHome: string | undefined;
+type FakeWindow = ReturnType<typeof makeFakeWindow>;
 
-beforeEach(() => {
+function invokeFrom(window: FakeWindow, channel: string, payload?: unknown, senderFrame = window.webContents.mainFrame) {
+  const handler = handlers.get(channel);
+  if (!handler) throw new Error(`Missing handler for ${channel}`);
+  return Promise.resolve(handler({ sender: window.webContents, senderFrame }, payload));
+}
+
+let tempDir: string;
+let statePath: string;
+let prevAveHome: string | undefined;
+let win: FakeWindow;
+let secondWin: FakeWindow;
+let readFeatures: ReturnType<typeof vi.fn<() => { onboardingCompleted: boolean }>>;
+
+beforeEach(async () => {
   handlers.clear();
   vi.resetModules();
   prevAveHome = process.env.AVE_HOME;
   tempDir = mkdtempSync(join(tmpdir(), "ave-tour-ipc-"));
+  statePath = join(tempDir, "onboarding", "tour-state.json");
   process.env.AVE_HOME = tempDir;
+  win = makeFakeWindow();
+  secondWin = makeFakeWindow();
+  readFeatures = vi.fn(() => ({ onboardingCompleted: false }));
+  const { registerTourHandlers } = await import("../tour.js");
+  registerTourHandlers({
+    settingsService: { get: readFeatures },
+    getMainWindow: () => win,
+    getAppWindows: () => [win, secondWin],
+  } as never);
 });
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   if (prevAveHome === undefined) {
     delete process.env.AVE_HOME;
   } else {
@@ -51,166 +76,156 @@ afterEach(async () => {
   await cleanupTmpDir(tempDir);
 });
 
-async function loadModule() {
-  return import("../tour.js");
+function invoke(channel: string, payload?: unknown) {
+  return invokeFrom(win, channel, payload);
 }
 
-function makeDeps(windows: FakeWindow[], onboardingCompleted = false) {
-  return {
-    settingsService: { get: vi.fn(() => ({ onboardingCompleted })) },
-    getMainWindow: () => windows[0] ?? null,
-    getAppWindows: () => windows,
-  };
-}
+describe("tour IPC handlers", () => {
+  it("returns the default for a missing file", async () => {
+    expect(await invoke(channels.getState)).toEqual({ ok: true, state: DEFAULT_TOUR_STATE });
+    expect(existsSync(statePath)).toBe(false);
+  });
 
-describe("tour IPC handlers (Tutorial-C)", () => {
-  it("get-state returns the default when no file exists", async () => {
-    const { registerTourHandlers } = await loadModule();
-    registerTourHandlers(makeDeps([makeFakeWindow()]) as never);
+  it("records a bounded seen timestamp only once and retains it on completion", async () => {
+    const payload = { scenarioId: "welcome-v1" };
+    const seen = await invoke(channels.markSeen, payload);
+    expect(seen).toMatchObject({
+      ok: true, state: { scenarios: { "welcome-v1": { seenAt: expect.any(String) } } },
+    });
+    expect(await invoke(channels.markSeen, payload)).toEqual(seen);
 
-    const result = await invoke("ave:tour:get-state");
+    const complete = await invoke(channels.markComplete, payload);
+    expect(complete).toMatchObject({
+      ok: true, state: { scenarios: { "welcome-v1": { completedAt: expect.any(String) } } },
+    });
+    const { state } = complete as { state: typeof DEFAULT_TOUR_STATE };
+    expect(state.scenarios["welcome-v1"]?.seenAt).toBe(
+      (seen as { state: typeof DEFAULT_TOUR_STATE }).state.scenarios["welcome-v1"]?.seenAt,
+    );
+    expect(await invoke(channels.getState)).toEqual(complete);
+  });
+
+  it("serializes concurrent guide and scenario changes from two windows", async () => {
+    const results = await Promise.all([
+      invokeFrom(win, channels.dismiss, { scenarioId: "terminal-tab-v1" }),
+      invokeFrom(secondWin, channels.dismiss, { scenarioId: "browser-tab-v1" }),
+      invokeFrom(win, channels.completeMilestone, { milestoneId: "first-tool-tab" }),
+      invokeFrom(secondWin, channels.setGuideHidden, { hidden: true }),
+    ]);
+    expect(results.every((result) => (result as { ok: boolean }).ok)).toBe(true);
+    const result = await invoke(channels.getState);
     expect(result).toEqual({
       ok: true,
       state: {
-        lastSeenScenario: null,
-        completedScenarios: [],
-        dismissedAt: null,
+        ...DEFAULT_TOUR_STATE,
+        scenarios: {
+          "terminal-tab-v1": { seenAt: expect.any(String), dismissedAt: expect.any(String) },
+          "browser-tab-v1": { seenAt: expect.any(String), dismissedAt: expect.any(String) },
+        },
+        guideHidden: true,
+        guideMilestones: { "first-tool-tab": { completedAt: expect.any(String) } },
+      },
+    });
+    expect(await invoke(channels.completeMilestone, { milestoneId: "first-tool-tab" })).toEqual(result);
+    expect(await invoke(channels.setGuideHidden, { hidden: false })).toMatchObject({
+      ok: true, state: { guideHidden: false },
+    });
+  });
+
+  it("starts only in the initiating window and leaves the history untouched", async () => {
+    const payload = { scenarioId: "welcome-v1" };
+    expect(await invokeFrom(secondWin, channels.start, payload)).toEqual({ ok: true, ...payload });
+    expect(win.webContents.send).not.toHaveBeenCalled();
+    expect(secondWin.webContents.send).toHaveBeenCalledExactlyOnceWith(channels.start, payload);
+    expect(existsSync(statePath)).toBe(false);
+  });
+
+  it("reports when the initiating window cannot receive replay", async () => {
+    secondWin.webContents.send.mockImplementationOnce(() => { throw new Error("Window closed"); });
+    expect(await invokeFrom(secondWin, channels.start, { scenarioId: "welcome-v1" })).toMatchObject({
+      ok: false, error: "start-failed",
+    });
+    expect(win.webContents.send).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [channels.getState, undefined],
+    [channels.start, { scenarioId: "welcome-v1" }],
+    [channels.markSeen, { scenarioId: "welcome-v1" }],
+    [channels.markComplete, { scenarioId: "welcome-v1" }],
+    [channels.dismiss, { scenarioId: "welcome-v1" }],
+    [channels.completeMilestone, { milestoneId: "first-reply" }],
+    [channels.setGuideHidden, { hidden: true }],
+  ])("refuses foreign, nested, and unregistered senders on %s", async (channel, payload) => {
+    const foreign = { ...win.webContents.mainFrame, url: "https://example.invalid" };
+    const subframe = { ...win.webContents.mainFrame };
+    for (const result of [
+      await invokeFrom(win, channel, payload, foreign),
+      await invokeFrom(win, channel, payload, subframe),
+      await invokeFrom(makeFakeWindow(), channel, payload),
+    ]) {
+      expect(result).toMatchObject({ ok: false, error: "unauthorized-frame" });
+    }
+    expect(readFeatures).not.toHaveBeenCalled();
+    expect(existsSync(statePath)).toBe(false);
+    expect(win.webContents.send).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [channels.start, {}, "invalid-scenario-id"],
+    [channels.markComplete, { scenarioId: "" }, "invalid-scenario-id"],
+    [channels.start, { scenarioId: "unknown-tour" }, "invalid-scenario-id"],
+    [channels.markComplete, { scenarioId: "unknown-tour" }, "invalid-scenario-id"],
+    [channels.dismiss, { scenarioId: "unknown-tour" }, "invalid-scenario-id"],
+    [channels.markSeen, { scenarioId: "__proto__" }, "invalid-scenario-id"],
+    [channels.markSeen, { scenarioId: "x".repeat(1024) }, "invalid-scenario-id"],
+    [channels.completeMilestone, { milestoneId: "unknown-milestone" }, "invalid-milestone-id"],
+    [channels.setGuideHidden, { hidden: "true" }, "invalid-guide-hidden"],
+  ])("rejects an invalid payload on %s before writing", async (channel, payload, error) => {
+    expect(await invoke(channel, payload)).toMatchObject({ ok: false, error, message: expect.any(String) });
+    expect(readFeatures).not.toHaveBeenCalled();
+    expect(existsSync(statePath)).toBe(false);
+    expect(win.webContents.send).not.toHaveBeenCalled();
+  });
+
+  it("reports a read failure and retries legacy settings import once", async () => {
+    readFeatures.mockReturnValue({ onboardingCompleted: true });
+    mkdirSync(statePath, { recursive: true });
+    expect(await invoke(channels.getState)).toMatchObject({ ok: false, error: "read-failed" });
+    expect(readFeatures).not.toHaveBeenCalled();
+    rmdirSync(statePath);
+    const imported = await invoke(channels.getState);
+    expect(imported).toEqual({
+      ok: true,
+      state: {
+        ...DEFAULT_TOUR_STATE,
+        scenarios: { "welcome-v1": { seenAt: expect.any(String), completedAt: expect.any(String) } },
+      },
+    });
+    expect(await invoke(channels.getState)).toEqual(imported);
+    expect(readFeatures).toHaveBeenCalledExactlyOnceWith("features");
+  });
+
+  it("reports an atomic write failure, preserves the saved state and allows retry", async () => {
+    await invoke(channels.markComplete, { scenarioId: "welcome-v1" });
+    const before = readFileSync(statePath, "utf8");
+    const open = fs.open;
+    const writeFailure = vi.spyOn(fs, "open").mockImplementation((path, ...args) => {
+      if (String(path).startsWith(`${statePath}.`)) return Promise.reject(new Error("Staging failed"));
+      return open(path, ...args);
+    });
+    const payload = { scenarioId: "browser-tab-v1" };
+    expect(await invoke(channels.dismiss, payload)).toMatchObject({ ok: false, error: "write-failed" });
+    expect(readFileSync(statePath, "utf8")).toBe(before);
+    writeFailure.mockRestore();
+    expect(await invoke(channels.dismiss, payload)).toMatchObject({
+      ok: true,
+      state: {
+        scenarios: {
+          "welcome-v1": { completedAt: expect.any(String) },
+          "browser-tab-v1": { dismissedAt: expect.any(String) },
+        },
       },
     });
   });
-
-  it("mark-complete persists and returns the new state", async () => {
-    const { registerTourHandlers } = await loadModule();
-    registerTourHandlers(makeDeps([makeFakeWindow()]) as never);
-
-    const result = (await invoke("ave:tour:mark-complete", {
-      scenarioId: "first-boot-essentials",
-    })) as {
-      ok: true;
-      state: { lastSeenScenario: string; completedScenarios: string[] };
-    };
-    expect(result.ok).toBe(true);
-    expect(result.state.lastSeenScenario).toBe("first-boot-essentials");
-    expect(result.state.completedScenarios).toEqual(["first-boot-essentials"]);
-
-    const getResult = (await invoke("ave:tour:get-state")) as {
-      ok: true;
-      state: { completedScenarios: string[] };
-    };
-    expect(getResult.state.completedScenarios).toEqual(["first-boot-essentials"]);
-  });
-
-  it("dismiss persists dismissedAt without completing", async () => {
-    const { registerTourHandlers } = await loadModule();
-    registerTourHandlers(makeDeps([makeFakeWindow()]) as never);
-
-    const result = (await invoke("ave:tour:dismiss", {
-      scenarioId: "first-boot-essentials",
-    })) as {
-      ok: true;
-      state: {
-        completedScenarios: string[];
-        dismissedAt: string | null;
-        lastSeenScenario: string | null;
-      };
-    };
-    expect(result.ok).toBe(true);
-    expect(result.state.completedScenarios).toEqual([]);
-    expect(result.state.lastSeenScenario).toBe("first-boot-essentials");
-    expect(typeof result.state.dismissedAt).toBe("string");
-  });
-
-  it("start fans out ave:tour:start to every window", async () => {
-    const win1 = makeFakeWindow();
-    const win2 = makeFakeWindow();
-    const { registerTourHandlers } = await loadModule();
-    registerTourHandlers(makeDeps([win1, win2]) as never);
-
-    const result = await invoke("ave:tour:start", {
-      scenarioId: "first-boot-essentials",
-    });
-    expect(result).toEqual({
-      ok: true,
-      scenarioId: "first-boot-essentials",
-    });
-    const sendSpy1 = win1.webContents.send as ReturnType<typeof vi.fn>;
-    const sendSpy2 = win2.webContents.send as ReturnType<typeof vi.fn>;
-    expect(sendSpy1).toHaveBeenCalledWith("ave:tour:start", {
-      scenarioId: "first-boot-essentials",
-    });
-    expect(sendSpy2).toHaveBeenCalledWith("ave:tour:start", {
-      scenarioId: "first-boot-essentials",
-    });
-  });
-
-  it("rejects mark-complete with empty scenarioId", async () => {
-    const { registerTourHandlers } = await loadModule();
-    registerTourHandlers(makeDeps([makeFakeWindow()]) as never);
-
-    const result = await invoke("ave:tour:mark-complete", { scenarioId: "" });
-    expect(result).toMatchObject({
-      ok: false,
-      error: "invalid-scenario-id",
-    });
-  });
-
-  it("rejects start with a missing scenarioId", async () => {
-    const { registerTourHandlers } = await loadModule();
-    registerTourHandlers(makeDeps([makeFakeWindow()]) as never);
-
-    const result = await invoke("ave:tour:start", {});
-    expect(result).toMatchObject({
-      ok: false,
-      error: "invalid-scenario-id",
-    });
-  });
-
-  it("rejects unauthorized senders", async () => {
-    const { registerTourHandlers } = await loadModule();
-    registerTourHandlers(makeDeps([makeFakeWindow()]) as never);
-
-    const handler = handlers.get("ave:tour:get-state");
-    expect(handler).toBeDefined();
-    const result = await Promise.resolve(
-      handler!({
-        frameId: 0,
-        processId: 0,
-        senderFrame: { url: "https://evil.example/" },
-      } as never),
-    );
-    expect(result).toMatchObject({
-      ok: false,
-      error: "unauthorized-frame",
-    });
-  });
-  it("imports the settings evidence through durable tour-state storage", async () => {
-    const { registerTourHandlers } = await loadModule();
-    const deps = makeDeps([makeFakeWindow()], true);
-    registerTourHandlers(deps as never);
-    await invoke("ave:tour:mark-complete", { scenarioId: "other-tour" });
-    const dismissed = await invoke("ave:tour:dismiss", { scenarioId: "other-tour" }) as { state: { dismissedAt: string } };
-    const result = await invoke("ave:tour:get-state");
-    expect(result).toEqual({
-      ok: true,
-      state: { lastSeenScenario: "other-tour", completedScenarios: ["other-tour", "first-boot-essentials"], dismissedAt: dismissed.state.dismissedAt },
-    });
-    expect(JSON.parse(readFileSync(join(tempDir, "onboarding", "tour-state.json"), "utf8"))).toEqual((result as { state: unknown }).state);
-    expect(deps.settingsService.get).toHaveBeenCalledWith("features");
-  });
-
-  it("reports import failure without erasing legacy evidence and retries durably", async () => {
-    const { registerTourHandlers } = await loadModule();
-    const deps = makeDeps([makeFakeWindow()], true);
-    registerTourHandlers(deps as never);
-    const blocker = join(tempDir, "onboarding");
-    writeFileSync(blocker, "blocked");
-    expect(await invoke("ave:tour:get-state")).toMatchObject({ ok: false, error: "read-failed" });
-    expect(deps.settingsService.get()).toEqual({ onboardingCompleted: true });
-    expect(readFileSync(blocker, "utf8")).toBe("blocked");
-    unlinkSync(blocker);
-    expect(await invoke("ave:tour:get-state")).toMatchObject({
-      ok: true, state: { completedScenarios: ["first-boot-essentials"] },
-    });
-  });
-
 });

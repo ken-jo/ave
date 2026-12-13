@@ -1,20 +1,67 @@
-export interface TourState {
-  lastSeenScenario: string | null;
-  completedScenarios: string[];
-  dismissedAt: string | null;
+import { FIRST_BOOT_SCENARIO_ID } from "./first-boot-tour.js";
+
+const TOUR_SCENARIO_IDS = [
+  FIRST_BOOT_SCENARIO_ID,
+  "approval-card-v1",
+  "terminal-tab-v1",
+  "browser-tab-v1",
+  "marketplace-v1",
+  "work-board-v1",
+  "memory-v1",
+] as const;
+export type TourScenarioId = (typeof TOUR_SCENARIO_IDS)[number];
+
+const GUIDE_MILESTONE_IDS = [
+  "provider-ready",
+  "first-reply",
+  "first-tool-tab",
+  "first-knowledge-view",
+] as const;
+export type GuideMilestoneId = (typeof GUIDE_MILESTONE_IDS)[number];
+
+export function isTourScenarioId(value: unknown): value is TourScenarioId {
+  return TOUR_SCENARIO_IDS.some((id) => id === value);
 }
+
+export function isGuideMilestoneId(value: unknown): value is GuideMilestoneId {
+  return GUIDE_MILESTONE_IDS.some((id) => id === value);
+}
+
+export interface TourScenarioState {
+  seenAt?: string;
+  completedAt?: string;
+  dismissedAt?: string;
+}
+
+export interface TourState {
+  schemaVersion: 2;
+  scenarios: Partial<Record<TourScenarioId, TourScenarioState>>;
+  guideHidden: boolean;
+  guideMilestones: Partial<Record<GuideMilestoneId, { completedAt: string }>>;
+  tipsEnabled: boolean;
+}
+
+export const DEFAULT_TOUR_STATE: TourState = {
+  schemaVersion: 2,
+  scenarios: {},
+  guideHidden: false,
+  guideMilestones: {},
+  tipsEnabled: true,
+};
 
 type TourFailure = { ok: false; error: string; message: string };
 
-/** `ok: false` means the state is unreadable; callers must not replay a completed tour on it. */
 export type TourStateResult = { ok: true; state: TourState } | TourFailure;
 
 export type TourStartResult = { ok: true; scenarioId: string } | TourFailure;
 
 export interface TourApi {
   getState: () => Promise<TourStateResult>;
+  markSeen: (scenarioId: string) => Promise<TourStateResult>;
   markComplete: (scenarioId: string) => Promise<TourStateResult>;
   dismiss: (scenarioId: string) => Promise<TourStateResult>;
+  setGuideHidden: (hidden: boolean) => Promise<TourStateResult>;
+  completeMilestone: (milestoneId: GuideMilestoneId) => Promise<TourStateResult>;
   start: (scenarioId: string) => Promise<TourStartResult>;
   onStart: (handler: (payload: { scenarioId: string }) => void) => () => void;
 }

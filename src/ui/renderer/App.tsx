@@ -237,6 +237,9 @@ export function App() {
     documentEngineOnboardingOpen,
     dismissDocumentEngineOnboarding,
   } = useOnboardingTourController(api);
+  const handleTourSaveError = useCallback(() => {
+    statusPushToast({ severity: "error", message: t("spotlightTour.saveFailed") });
+  }, [statusPushToast, t]);
   const [recentlyDeniedOpen, setRecentlyDeniedOpen] = useState(false);
   // Persist the current settings tab and return view so restart resumes the same page.
   const { settingsTab, setSettingsTab, restoresApplied: settingsTabRestoresApplied } =
@@ -3301,6 +3304,7 @@ export function App() {
               api={api}
               onComplete={onTourComplete}
               onDismiss={onTourDismiss}
+              onSaveError={handleTourSaveError}
             />
             <DevConsoleToggle />
             {/* Every browser tab's page, laid over wherever the tab is shown

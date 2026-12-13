@@ -1,21 +1,18 @@
+import { DEFAULT_TOUR_STATE } from "../../shared/tour-contract.js";
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, readFileSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
-  DEFAULT_TOUR_STATE,
   readTourState,
-  writeTourState,
   markScenarioComplete,
   dismissScenario,
 } from "../tour-state-store.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 
-function tourState(overrides: Partial<Parameters<typeof writeTourState>[0]> = {}): Parameters<typeof writeTourState>[0] {
-  return { lastSeenScenario: null, completedScenarios: [], dismissedAt: null, ...overrides };
-}
-
 // POSIX mode checks are skipped on Windows, where these mode bits are not enforced.
+const noLegacyCompletion = () => false;
+
 describe("tour-state-store", () => {
   let prevAveHome: string | undefined;
   let tempDir: string;
@@ -36,133 +33,103 @@ describe("tour-state-store", () => {
   });
 
   it("returns the default state when no file exists", async () => {
-    const state = await readTourState();
+    const state = await readTourState(noLegacyCompletion);
     expect(state).toEqual(DEFAULT_TOUR_STATE);
   });
 
-  it("round-trips writeTourState → readTourState", async () => {
-    await writeTourState(tourState({ lastSeenScenario: "first-boot-essentials", completedScenarios: ["first-boot-essentials"] }));
-    const state = await readTourState();
-    expect(state.lastSeenScenario).toBe("first-boot-essentials");
-    expect(state.completedScenarios).toEqual(["first-boot-essentials"]);
-    expect(state.dismissedAt).toBeNull();
+  function statePath() {
+    return join(tempDir, "onboarding", "tour-state.json");
+  }
+
+  function seedTourState(value: unknown) {
+    mkdirSync(join(tempDir, "onboarding"), { recursive: true });
+    writeFileSync(statePath(), JSON.stringify(value));
+  }
+
+  it("round-trips a completion and keeps its first timestamp", async () => {
+    const completed = await markScenarioComplete("welcome-v1", noLegacyCompletion);
+    expect(completed.scenarios["welcome-v1"]).toEqual({
+      seenAt: expect.any(String), completedAt: expect.any(String),
+    });
+    expect(await markScenarioComplete("welcome-v1", noLegacyCompletion)).toEqual(completed);
+    expect(await readTourState(noLegacyCompletion)).toEqual(completed);
   });
 
   it("starts empty after quarantining corrupt JSON", async () => {
-    await writeTourState(DEFAULT_TOUR_STATE);
-    const path = join(tempDir, "onboarding", "tour-state.json");
-    writeFileSync(path, "{ not valid json", "utf-8");
-    const state = await readTourState();
-    expect(state).toEqual(DEFAULT_TOUR_STATE);
+    seedTourState(DEFAULT_TOUR_STATE);
+    writeFileSync(statePath(), "{ not valid json");
+    expect(await readTourState(noLegacyCompletion)).toEqual(DEFAULT_TOUR_STATE);
+    expect(() => statSync(statePath())).toThrow();
   });
 
-  it("creates the namespace directory under ~/.ave/onboarding/", async () => {
-    await writeTourState(tourState());
-    const dir = join(tempDir, "onboarding");
-    const file = join(dir, "tour-state.json");
-    expect(statSync(dir).isDirectory()).toBe(true);
-    expect(statSync(file).isFile()).toBe(true);
-    // The file body is the persisted JSON — smoke check that writes land in the namespace directory and nothing else.
-    const parsed = JSON.parse(readFileSync(file, "utf-8")) as unknown;
-    expect(parsed).toEqual(DEFAULT_TOUR_STATE);
-  });
-
-  it("enforces 0o700 directory + 0o600 file modes (POSIX only)", async () => {
+  it("creates the namespace and writes private files", async () => {
+    const state = await markScenarioComplete("welcome-v1", noLegacyCompletion);
+    expect(JSON.parse(readFileSync(statePath(), "utf8"))).toEqual(state);
     if (process.platform === "win32") return;
-    await writeTourState(tourState({ lastSeenScenario: "x" }));
-    const dir = join(tempDir, "onboarding");
-    const file = join(dir, "tour-state.json");
-    const dirMode = statSync(dir).mode & 0o777;
-    const fileMode = statSync(file).mode & 0o777;
-    expect(dirMode).toBe(0o700);
-    expect(fileMode).toBe(0o600);
+    expect(statSync(join(tempDir, "onboarding")).mode & 0o777).toBe(0o700);
+    expect(statSync(statePath()).mode & 0o777).toBe(0o600);
   });
 
-  it("markScenarioComplete is idempotent", async () => {
-    await markScenarioComplete("a");
-    await markScenarioComplete("a");
-    const state = await readTourState();
-    expect(state.completedScenarios).toEqual(["a"]);
-    expect(state.lastSeenScenario).toBe("a");
-  });
-
-  it("dismissScenario records dismissedAt without completing", async () => {
-    const before = new Date().toISOString();
-    const next = await dismissScenario("a");
-    expect(next.completedScenarios).toEqual([]);
-    expect(next.lastSeenScenario).toBe("a");
-    expect(typeof next.dismissedAt).toBe("string");
-    // dismissedAt must be ≥ the timestamp captured just before the call.
-    expect(next.dismissedAt && next.dismissedAt >= before).toBe(true);
-  });
-
-  it("de-dupes corrupted manual edits in completedScenarios", async () => {
-    const dir = join(tempDir, "onboarding");
-    const path = join(dir, "tour-state.json");
-    await writeTourState(DEFAULT_TOUR_STATE);
-    writeFileSync(
-      path,
-      JSON.stringify(tourState({ completedScenarios: ["a", "a", "b", "b", "a"] })),
-      "utf-8",
-    );
-    const state = await readTourState();
-    expect(state.completedScenarios.sort()).toEqual(["a", "b"]);
-  });
-
-  it("rejects markScenarioComplete with an empty scenarioId", async () => {
-    await expect(markScenarioComplete("")).rejects.toThrow(
-      /invalid-scenario-id/,
-    );
-  });
-  it("imports legacy completion once while preserving other state", async () => {
-    const previous = tourState({
-      lastSeenScenario: "another-tour",
-      completedScenarios: ["another-tour"],
-      dismissedAt: "2026-01-01T00:00:00.000Z",
+  it("keeps both scenario dismissals without completing either", async () => {
+    const first = await dismissScenario("terminal-tab-v1", noLegacyCompletion);
+    const both = await dismissScenario("browser-tab-v1", noLegacyCompletion);
+    expect(both.scenarios).toEqual({
+      "terminal-tab-v1": first.scenarios["terminal-tab-v1"],
+      "browser-tab-v1": { seenAt: expect.any(String), dismissedAt: expect.any(String) },
     });
-    await writeTourState(previous);
-    const imported = await readTourState(true);
+    expect(first.scenarios["terminal-tab-v1"]).toEqual({
+      seenAt: expect.any(String), dismissedAt: expect.any(String),
+    });
+    expect(await readTourState(noLegacyCompletion)).toEqual(both);
+  });
+
+  it("migrates the old tour once and writes only v2", async () => {
+    const dismissedAt = "2026-01-01T00:00:00.000Z";
+    seedTourState({
+      lastSeenScenario: "first-boot-essentials",
+      completedScenarios: ["first-boot-essentials", "first-boot-essentials"],
+      dismissedAt,
+    });
+    const imported = await readTourState(noLegacyCompletion);
     expect(imported).toEqual({
-      ...previous,
-      completedScenarios: ["another-tour", "first-boot-essentials"],
+      schemaVersion: 2,
+      scenarios: { "welcome-v1": { seenAt: dismissedAt, completedAt: expect.any(String), dismissedAt } },
+      guideHidden: false,
+      guideMilestones: {},
+      tipsEnabled: true,
     });
-    expect(await readTourState()).toEqual(imported);
-    const path = join(tempDir, "onboarding", "tour-state.json");
-    utimesSync(path, new Date(0), new Date(0));
-    const before = statSync(path).mtimeMs;
-    expect(await readTourState(true)).toEqual(imported);
-    expect(statSync(path).mtimeMs).toBe(before);
+    expect(JSON.parse(readFileSync(statePath(), "utf8"))).toEqual(imported);
+    utimesSync(statePath(), new Date(0), new Date(0));
+    const before = statSync(statePath()).mtimeMs;
+    const legacyEvidence = () => { throw new Error("Legacy evidence read after migration"); };
+    expect(await readTourState(legacyEvidence)).toEqual(imported);
+    expect(statSync(statePath()).mtimeMs).toBe(before);
   });
 
-  it("does not create completion for a false legacy flag", async () => {
-    expect(await readTourState(false)).toEqual(DEFAULT_TOUR_STATE);
-    expect(() => statSync(join(tempDir, "onboarding", "tour-state.json"))).toThrow();
+  it.each(["first-boot-essentials", "another-tour"])("attributes legacy dismissal when the last seen id is %s", async (lastSeenScenario) => {
+    const dismissedAt = "2026-01-01T00:00:00.000Z";
+    seedTourState({ lastSeenScenario, completedScenarios: [], dismissedAt });
+    expect((await readTourState(noLegacyCompletion)).scenarios).toEqual(lastSeenScenario === "first-boot-essentials"
+      ? { "welcome-v1": { seenAt: dismissedAt, dismissedAt } }
+      : {});
   });
 
-  it("rejects failed imports and permits a durable retry", async () => {
-    const blocker = join(tempDir, "onboarding");
-    writeFileSync(blocker, "blocked");
-    await expect(readTourState(true)).rejects.toThrow();
-    expect(readFileSync(blocker, "utf8")).toBe("blocked");
-    // Replace only this test's obstruction; the failed import must not poison the queue.
-    unlinkSync(blocker);
-    expect((await readTourState(true)).completedScenarios).toEqual(["first-boot-essentials"]);
-    expect((await readTourState()).completedScenarios).toEqual(["first-boot-essentials"]);
+  it("imports the legacy settings completion even if a mutation arrives before get-state", async () => {
+    const state = await dismissScenario("terminal-tab-v1", () => true);
+    expect(state.scenarios["welcome-v1"]?.completedAt).toEqual(expect.any(String));
+    expect(await readTourState(noLegacyCompletion)).toEqual(state);
   });
 
-  it("serializes import, completions and dismissal without losing updates", async () => {
-    await Promise.all([
-      readTourState(true),
-      markScenarioComplete("a"),
-      markScenarioComplete("b"),
-      dismissScenario("c"),
-      readTourState(true),
-    ]);
-    expect(await readTourState()).toEqual({
-      lastSeenScenario: "c",
-      completedScenarios: ["first-boot-essentials", "a", "b"],
-      dismissedAt: expect.any(String),
-    });
+  it("fails closed on unsupported versions and permits a later read", async () => {
+    seedTourState({ schemaVersion: 3 });
+    await expect(readTourState(() => true)).rejects.toThrow("Invalid tour state");
+    expect(JSON.parse(readFileSync(statePath(), "utf8"))).toEqual({ schemaVersion: 3 });
+    seedTourState(DEFAULT_TOUR_STATE);
+    expect(await readTourState(noLegacyCompletion)).toEqual(DEFAULT_TOUR_STATE);
   });
 
+  it("does not create a file with no legacy evidence", async () => {
+    expect(await readTourState(() => false)).toEqual(DEFAULT_TOUR_STATE);
+    expect(() => statSync(statePath())).toThrow();
+  });
 });

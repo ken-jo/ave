@@ -1,112 +1,153 @@
 import { join } from "node:path";
 import { openFeatureNamespace, readJsonFileOrEmpty } from "./storage/feature-namespace.js";
-import { isStringArray } from "../shared/is-record.js";
+import { hasExactKeys, hasOnlyKeys, isRecord, isStringArray } from "../shared/is-record.js";
 import { FIRST_BOOT_SCENARIO_ID } from "../shared/first-boot-tour.js";
-import type { TourState } from "../shared/tour-contract.js";
+import {
+  DEFAULT_TOUR_STATE,
+  isGuideMilestoneId,
+  isTourScenarioId,
+  type GuideMilestoneId,
+  type TourScenarioId,
+  type TourScenarioState,
+  type TourState,
+} from "../shared/tour-contract.js";
 
-export const DEFAULT_TOUR_STATE: TourState = {
-  lastSeenScenario: null,
-  completedScenarios: [],
-  dismissedAt: null,
-};
-
-// `~/.ave/onboarding/` namespace — owns `tour-state.json`.
 const ns = openFeatureNamespace("onboarding", undefined, { role: "ordinary" });
 const TOUR_STATE_FILE = "tour-state.json";
+const LEGACY_SCENARIO_ID = "first-boot-essentials";
+const SCENARIO_TIMESTAMP_KEYS = ["seenAt", "completedAt", "dismissedAt"];
 
-function normaliseState(raw: unknown): TourState {
-  if (!raw || typeof raw !== "object") return DEFAULT_TOUR_STATE;
-  const candidate = raw as Record<string, unknown>;
-  const lastSeenScenario =
-    typeof candidate.lastSeenScenario === "string" ? candidate.lastSeenScenario : null;
-  const completedScenarios = isStringArray(candidate.completedScenarios)
-    ? // De-dupe defensively: a corrupted manual edit shouldn't grow the
-      // list every time the renderer marks the same scenario complete.
-      Array.from(new Set(candidate.completedScenarios))
-    : [];
-  const dismissedAt =
-    typeof candidate.dismissedAt === "string" ? candidate.dismissedAt : null;
-  return { lastSeenScenario, completedScenarios, dismissedAt };
+type ReadLegacyCompletion = () => boolean;
+type UpdateTourState = (current: TourState) => TourState;
+
+function isTimestamp(value: unknown): value is string {
+  return typeof value === "string" && Number.isFinite(Date.parse(value));
 }
 
-// Missing or corrupt JSON starts empty; other read failures propagate so an
-// unavailable state cannot replay onboarding or overwrite existing scenarios.
-async function loadTourState(): Promise<TourState> {
-  return readJsonFileOrEmpty(
-    join(ns.dir, TOUR_STATE_FILE),
-    () => normaliseState(DEFAULT_TOUR_STATE),
-    normaliseState,
-  );
+function isTourState(value: Record<string, unknown>): value is TourState & Record<string, unknown> {
+  return value.schemaVersion === 2 &&
+    hasExactKeys(value, Object.keys(DEFAULT_TOUR_STATE)) &&
+    typeof value.guideHidden === "boolean" &&
+    typeof value.tipsEnabled === "boolean" &&
+    isRecord(value.scenarios) &&
+    Object.entries(value.scenarios).every(([id, state]) =>
+      isTourScenarioId(id) && isRecord(state) &&
+      hasOnlyKeys(state, SCENARIO_TIMESTAMP_KEYS) && Object.values(state).every(isTimestamp)
+    ) &&
+    isRecord(value.guideMilestones) &&
+    Object.entries(value.guideMilestones).every(([id, state]) =>
+      isGuideMilestoneId(id) && isRecord(state) &&
+      hasExactKeys(state, ["completedAt"]) && isTimestamp(state.completedAt)
+    );
 }
 
-// Persist the tour state to disk. The feature-namespace helper creates the `~/.ave/onboarding/` directory with 0o700 + writes the file atomically with
-// 0o600 to match the Storage Namespace per Feature rule.
-export function writeTourState(next: TourState): Promise<void> {
-  return serializeTourState(() => ns.writeJson(TOUR_STATE_FILE, normaliseState(next)));
+function migrateTourState(
+  legacy: Record<string, unknown> | undefined,
+  readLegacyCompletion: ReadLegacyCompletion,
+): TourState {
+  const completed =
+    (isStringArray(legacy?.completedScenarios) && legacy.completedScenarios.includes(LEGACY_SCENARIO_ID)) ||
+    readLegacyCompletion();
+  const dismissedAt = legacy?.lastSeenScenario === LEGACY_SCENARIO_ID && isTimestamp(legacy.dismissedAt)
+    ? legacy.dismissedAt
+    : undefined;
+  if (!completed && !dismissedAt) return DEFAULT_TOUR_STATE;
+
+  const completedAt = completed ? new Date().toISOString() : undefined;
+  return {
+    ...DEFAULT_TOUR_STATE,
+    scenarios: {
+      [FIRST_BOOT_SCENARIO_ID]: {
+        seenAt: dismissedAt ?? completedAt,
+        ...(completedAt && { completedAt }),
+        ...(dismissedAt && { dismissedAt }),
+      },
+    },
+  };
 }
 
-// Share one queue with completion and dismissal so importing cannot lose another
-// window's update. Reject the caller on failure and allow later durable retries.
+// Reads, imports, and mutations share a queue. A rejection reaches the caller,
+// while the next transaction can retry against the last durable state.
 let pendingWrite: Promise<unknown> = Promise.resolve();
 
-function serializeTourState<T>(operation: () => Promise<T>): Promise<T> {
-  const result = pendingWrite.then(operation, operation);
-  pendingWrite = result;
-  // Observe the queue rejection without changing the caller's result.
-  void result.catch(() => undefined);
+function transactTourState(
+  readLegacyCompletion: ReadLegacyCompletion,
+  update?: UpdateTourState,
+): Promise<TourState> {
+  const result = pendingWrite.then(async () => {
+    const raw = await readJsonFileOrEmpty<unknown>(
+      join(ns.dir, TOUR_STATE_FILE),
+      () => undefined,
+      (parsed) => parsed,
+    );
+    const record = isRecord(raw) ? raw : undefined;
+    const stored = record && isTourState(record) ? record : undefined;
+    if (raw !== undefined && (!record || ("schemaVersion" in record && !stored))) {
+      throw new Error("Invalid tour state");
+    }
+    const current = stored ?? migrateTourState(record, readLegacyCompletion);
+    const next = update ? update(current) : current;
+    if (stored ? next !== stored : record !== undefined || next !== DEFAULT_TOUR_STATE) {
+      await ns.writeJson(TOUR_STATE_FILE, next);
+    }
+    return next;
+  });
+  pendingWrite = result.catch(() => undefined);
   return result;
 }
 
-/** Legacy completion is import evidence only. An existing completion makes the
- * import idempotent; no settings mutation or additional marker is needed. */
-export function readTourState(legacyOnboardingCompleted = false): Promise<TourState> {
-  return serializeTourState(async () => {
-    const current = await loadTourState();
-    if (!legacyOnboardingCompleted || current.completedScenarios.includes(FIRST_BOOT_SCENARIO_ID)) {
-      return current;
-    }
-    const next = {
+export function readTourState(readLegacyCompletion: ReadLegacyCompletion): Promise<TourState> {
+  return transactTourState(readLegacyCompletion);
+}
+
+function recordScenarioTimestamp(
+  scenarioId: TourScenarioId,
+  field: keyof TourScenarioState,
+  readLegacyCompletion: ReadLegacyCompletion,
+): Promise<TourState> {
+  return transactTourState(readLegacyCompletion, (current) => {
+    const previous = current.scenarios[scenarioId];
+    if (previous?.[field]) return current;
+    const now = new Date().toISOString();
+    return {
       ...current,
-      completedScenarios: [...current.completedScenarios, FIRST_BOOT_SCENARIO_ID],
+      scenarios: {
+        ...current.scenarios,
+        [scenarioId]: { ...previous, seenAt: previous?.seenAt ?? now, [field]: now },
+      },
     };
-    await ns.writeJson(TOUR_STATE_FILE, next);
-    return next;
   });
 }
 
-// Mark `scenarioId` as completed. Idempotent: re-marking a scenario does not duplicate it in `completedScenarios`. Also updates `lastSeenScenario`
-// because completion implies the user saw it.
-export async function markScenarioComplete(scenarioId: string): Promise<TourState> {
-  if (!scenarioId || typeof scenarioId !== "string") {
-    throw new Error("invalid-scenario-id");
-  }
-  return serializeTourState(async () => {
-    const current = await loadTourState();
-    const completed = current.completedScenarios.includes(scenarioId)
-      ? current.completedScenarios
-      : [...current.completedScenarios, scenarioId];
-    const next: TourState = {
-      lastSeenScenario: scenarioId,
-      completedScenarios: completed,
-      dismissedAt: current.dismissedAt,
-    };
-    await ns.writeJson(TOUR_STATE_FILE, next);
-    return next;
-  });
+export function markScenarioSeen(scenarioId: TourScenarioId, readLegacyCompletion: ReadLegacyCompletion): Promise<TourState> {
+  return recordScenarioTimestamp(scenarioId, "seenAt", readLegacyCompletion);
 }
 
-export async function dismissScenario(scenarioId: string): Promise<TourState> {
-  if (!scenarioId || typeof scenarioId !== "string") {
-    throw new Error("invalid-scenario-id");
-  }
-  return serializeTourState(async () => {
-    const current = await loadTourState();
-    const next: TourState = {
-      lastSeenScenario: scenarioId,
-      completedScenarios: current.completedScenarios,
-      dismissedAt: new Date().toISOString(),
+export function markScenarioComplete(scenarioId: TourScenarioId, readLegacyCompletion: ReadLegacyCompletion): Promise<TourState> {
+  return recordScenarioTimestamp(scenarioId, "completedAt", readLegacyCompletion);
+}
+
+export function dismissScenario(scenarioId: TourScenarioId, readLegacyCompletion: ReadLegacyCompletion): Promise<TourState> {
+  return recordScenarioTimestamp(scenarioId, "dismissedAt", readLegacyCompletion);
+}
+
+export function setGuideHidden(hidden: boolean, readLegacyCompletion: ReadLegacyCompletion): Promise<TourState> {
+  return transactTourState(readLegacyCompletion, (current) =>
+    current.guideHidden === hidden ? current : { ...current, guideHidden: hidden });
+}
+
+export function completeGuideMilestone(
+  milestoneId: GuideMilestoneId,
+  readLegacyCompletion: ReadLegacyCompletion,
+): Promise<TourState> {
+  return transactTourState(readLegacyCompletion, (current) => {
+    if (current.guideMilestones[milestoneId]) return current;
+    return {
+      ...current,
+      guideMilestones: {
+        ...current.guideMilestones,
+        [milestoneId]: { completedAt: new Date().toISOString() },
+      },
     };
-    await ns.writeJson(TOUR_STATE_FILE, next);
-    return next;
   });
 }

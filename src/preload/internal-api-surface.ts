@@ -1,4 +1,4 @@
-import type { TourApi, TourStartResult, TourStateResult } from "../shared/tour-contract.js";
+import { isTourScenarioId, type GuideMilestoneId, type TourApi, type TourStartResult, type TourStateResult } from "../shared/tour-contract.js";
 import type { SkillMemoryApi } from "../shared/skill-memory-types.js";
 import { consumeSkillMemoryOwnerInput } from "./skill-memory-input.js";
 import { memoryMapApiSurface } from './memory-map-api-surface.js';
@@ -343,10 +343,16 @@ export function buildInternalApiSurface() {
   },
   tour: {
     getState: async () => ipcRenderer.invoke(CHANNELS.tour.getState) as Promise<TourStateResult>,
+    markSeen: async (scenarioId: string) =>
+      ipcRenderer.invoke(CHANNELS.tour.markSeen, { scenarioId }) as Promise<TourStateResult>,
     markComplete: async (scenarioId: string) =>
       ipcRenderer.invoke(CHANNELS.tour.markComplete, { scenarioId }) as Promise<TourStateResult>,
     dismiss: async (scenarioId: string) =>
       ipcRenderer.invoke(CHANNELS.tour.dismiss, { scenarioId }) as Promise<TourStateResult>,
+    setGuideHidden: async (hidden: boolean) =>
+      ipcRenderer.invoke(CHANNELS.tour.setGuideHidden, { hidden }) as Promise<TourStateResult>,
+    completeMilestone: async (milestoneId: GuideMilestoneId) =>
+      ipcRenderer.invoke(CHANNELS.tour.completeMilestone, { milestoneId }) as Promise<TourStateResult>,
     start: async (scenarioId: string) =>
       ipcRenderer.invoke(CHANNELS.tour.start, { scenarioId }) as Promise<TourStartResult>,
     onStart: (handler) => {
@@ -355,7 +361,7 @@ export function buildInternalApiSurface() {
         payload: { scenarioId?: unknown },
       ) => {
         const id = payload?.scenarioId;
-        if (typeof id === "string" && id.length > 0) {
+        if (isTourScenarioId(id)) {
           handler({ scenarioId: id });
         }
       };

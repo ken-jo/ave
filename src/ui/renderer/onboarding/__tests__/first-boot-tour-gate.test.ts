@@ -1,61 +1,37 @@
 import { describe, expect, it } from "vitest";
-import {
-  hasSeenFirstBootTour,
-  type TourStateResult,
-} from "../first-boot-tour-gate.js";
+import { hasSeenFirstBootTour } from "../first-boot-tour-gate.js";
+import { DEFAULT_TOUR_STATE, type TourState } from "../../../../shared/tour-contract.js";
 import { FIRST_BOOT_SCENARIO_ID } from "../../../../shared/first-boot-tour.js";
 
-function okState(completedScenarios: string[]): TourStateResult {
-  return {
-    ok: true,
-    state: {
-      lastSeenScenario: completedScenarios[completedScenarios.length - 1] ?? null,
-      completedScenarios,
-      dismissedAt: null,
-    },
-  };
+const TIMESTAMP = "2026-01-01T00:00:00.000Z";
+
+function hasSettled(scenarios: TourState["scenarios"]): boolean {
+  return hasSeenFirstBootTour({ ok: true, state: { ...DEFAULT_TOUR_STATE, scenarios } });
 }
 
 describe("hasSeenFirstBootTour", () => {
-  it("returns true when the first-boot scenario is in completedScenarios", () => {
-    expect(hasSeenFirstBootTour(okState([FIRST_BOOT_SCENARIO_ID]))).toBe(true);
-  });
-
-  it("returns true when first-boot is among several completed scenarios", () => {
-    expect(
-      hasSeenFirstBootTour(okState(["some-other-tour", FIRST_BOOT_SCENARIO_ID])),
-    ).toBe(true);
-  });
-
-  it("returns false when the user completed a different tour but not first-boot", () => {
-    expect(hasSeenFirstBootTour(okState(["some-other-tour"]))).toBe(false);
-  });
-
-  it("returns false on an empty completedScenarios list (fresh user)", () => {
-    expect(hasSeenFirstBootTour(okState([]))).toBe(false);
-  });
-
-  it("returns false when the IPC call failed (null)", () => {
-    expect(hasSeenFirstBootTour(null)).toBe(false);
-  });
-
-  it("returns false when the host returned an error result", () => {
-    expect(
-      hasSeenFirstBootTour({ ok: false, error: "read-failed", message: "boom" }),
-    ).toBe(false);
-  });
-  it("recognizes a persisted first-boot dismissal without completion", () => {
-    expect(hasSeenFirstBootTour({
-      ok: true,
-      state: { lastSeenScenario: FIRST_BOOT_SCENARIO_ID, completedScenarios: [], dismissedAt: "2026-01-01T00:00:00.000Z" },
+  it("recognizes a persisted completion among other scenarios", () => {
+    expect(hasSettled({
+      [FIRST_BOOT_SCENARIO_ID]: { completedAt: TIMESTAMP },
+      "browser-tab-v1": { completedAt: TIMESTAMP },
     })).toBe(true);
   });
 
-  it("does not mistake a different scenario's dismissal for first-boot", () => {
-    expect(hasSeenFirstBootTour({
-      ok: true,
-      state: { lastSeenScenario: "another-tour", completedScenarios: [], dismissedAt: "2026-01-01T00:00:00.000Z" },
-    })).toBe(false);
+  it("recognizes a persisted dismissal without completion", () => {
+    expect(hasSettled({ [FIRST_BOOT_SCENARIO_ID]: { dismissedAt: TIMESTAMP } })).toBe(true);
   });
 
+  it("ignores outcomes for other scenarios", () => {
+    expect(hasSettled({ "browser-tab-v1": { completedAt: TIMESTAMP, dismissedAt: TIMESTAMP } })).toBe(false);
+  });
+
+  it("still permits first boot if the tour was only seen", () => {
+    expect(hasSettled({ [FIRST_BOOT_SCENARIO_ID]: { seenAt: TIMESTAMP } })).toBe(false);
+  });
+
+  it("returns false on empty state and failed results", () => {
+    expect(hasSettled({})).toBe(false);
+    expect(hasSeenFirstBootTour(null)).toBe(false);
+    expect(hasSeenFirstBootTour({ ok: false, error: "read-failed", message: "Unable to read tour state" })).toBe(false);
+  });
 });

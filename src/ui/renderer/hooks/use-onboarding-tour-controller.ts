@@ -45,15 +45,8 @@ export function useOnboardingTourController(
       try {
         await checkApiKey();
         const tourState = await api.tour.getState().catch(() => null);
-        // A successful host read includes the durable legacy import. Only consult
-        // the old evidence when that operation failed, so completion cannot replay.
-        const legacyOnboardingCompleted = tourState?.ok !== true &&
-          (await api.getSettings()).features?.onboardingCompleted === true;
         if (cancelled) return;
-        if (
-          legacyOnboardingCompleted ||
-          hasSeenFirstBootTour(tourState)
-        ) {
+        if (hasSeenFirstBootTour(tourState)) {
           // Nothing to tour: the user has been here. Proposals are what is left of onboarding for them, so the gate is open on
           // arrival.
           setProposalGateOpen(true);
@@ -72,7 +65,7 @@ export function useOnboardingTourController(
           );
         if (cancelled || configuredKeys.some(Boolean)) return;
 
-        // The IPC handler broadcasts before its invoke response resolves. Mark this first so a fast dismiss/complete callback
+        // The sender receives the start event before its invoke response resolves. Mark this first so a fast dismiss/complete callback
         // cannot race past the one-time completion notification below.
         firstBootTourStartedRef.current = true;
         const started = await api.tour.start(FIRST_BOOT_SCENARIO_ID);
