@@ -17,6 +17,7 @@ import { rendererShortcutPlatform, useShortcutSettings } from "../hooks/use-shor
 import type { BrowserPageShortcutAction } from "../../../shared/browser-workspace.js";
 import { validateExternalUrl } from "../../../shared/external-url.js";
 import { browserAddressForDisplay } from "../../../shared/browser-address.js";
+import { guideAnchor } from "../onboarding/surface-guides.js";
 
 /** The zoom levels the row offers; a level set elsewhere is listed as its own option. */
 const BROWSER_ZOOM_FACTORS: readonly number[] = [0.5, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3];
@@ -161,6 +162,7 @@ export function BrowserAddressRow({ api, tabId, fallbackUrl, onNavigate, chrome,
         data-native-page-chrome={chrome}
         data-testid="browser-address-row"
         data-tab-id={tabId}
+        {...guideAnchor("browser-address")}
         className="relative flex shrink-0 items-center gap-1 border-b px-2 py-1"
         aria-busy={loading}
         onBlur={(event) => {

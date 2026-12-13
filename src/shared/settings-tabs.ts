@@ -96,7 +96,7 @@ export const SETTINGS_SECTIONS: Record<SettingsTab, readonly string[]> = {
   mcp: ["mcp-servers"],
   "plugin-config": ["plugin-config-installed", "plugin-config-performance"],
   marketplace: ["marketplace-inventory", "marketplace-maintenance"],
-  "getting-started": ["getting-started-milestones", "getting-started-visibility", "getting-started-extras"],
+  "getting-started": ["getting-started-milestones", "getting-started-guides", "getting-started-visibility", "getting-started-release-notes", "getting-started-extras"],
   about: ["about-system-info", "about-updates", "chat-documents"],
 };
 

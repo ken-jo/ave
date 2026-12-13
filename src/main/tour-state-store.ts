@@ -93,18 +93,21 @@ async function readTourFile<T>(
 function parseTourState(record: Record<string, unknown>): ParsedTourFile<TourState> {
   if (record.schemaVersion !== 2) throw new Error("Invalid tour state");
   const scenarios: TourState["scenarios"] = {};
-  let damaged = Object.hasOwn(record, "scenarios") && !isRecord(record.scenarios);
+  let damaged = (Object.hasOwn(record, "scenarios") && !isRecord(record.scenarios))
+    || (Object.hasOwn(record, "tipsEnabled") && typeof record.tipsEnabled !== "boolean")
+    || (Object.hasOwn(record, "guideHidden") && typeof record.guideHidden !== "boolean")
+    || (Object.hasOwn(record, "guideMilestones") && !isRecord(record.guideMilestones));
   for (const [id, input] of Object.entries(isRecord(record.scenarios) ? record.scenarios : {})) {
     if (!isTourScenarioId(id)) continue;
     if (!isRecord(input)) {
-      if (id === FIRST_BOOT_SCENARIO_ID) damaged = true;
+      damaged = true;
       continue;
     }
     const scenario: TourScenarioState = {};
     for (const key of SCENARIO_TIMESTAMP_KEYS) {
       const value = input[key];
       if (isTimestamp(value)) scenario[key] = value;
-      else if (id === FIRST_BOOT_SCENARIO_ID && Object.hasOwn(input, key)) damaged = true;
+      else if (Object.hasOwn(input, key)) damaged = true;
     }
     if (scenario.completedAt && input.source === "inferred") scenario.source = input.source;
     if (Object.keys(scenario).length > 0) scenarios[id] = scenario;
@@ -112,9 +115,9 @@ function parseTourState(record: Record<string, unknown>): ParsedTourFile<TourSta
 
   const guideMilestones: TourState["guideMilestones"] = {};
   for (const [id, input] of Object.entries(isRecord(record.guideMilestones) ? record.guideMilestones : {})) {
-    if (isGuideMilestoneId(id) && isRecord(input) && isTimestamp(input.completedAt)) {
-      guideMilestones[id] = { completedAt: input.completedAt };
-    }
+    if (!isGuideMilestoneId(id)) continue;
+    if (isRecord(input) && isTimestamp(input.completedAt)) guideMilestones[id] = { completedAt: input.completedAt };
+    else damaged = true;
   }
   return {
     damaged,
@@ -176,20 +179,30 @@ function legacyMirror(state: TourState, previous: Record<string, unknown> | unde
   };
 }
 
-function parseLegacyTourFile(record: Record<string, unknown>) {
-  if (record.schemaVersion !== 2 && ("schemaVersion" in record ||
-    !["completedScenarios", "lastSeenScenario", "dismissedAt"].some((key) => Object.hasOwn(record, key)))) {
+function parseLegacyTourFile(record: Record<string, unknown>): ParsedTourFile<{ record: Record<string, unknown>; inlineV2?: TourState }> {
+  if (record.schemaVersion === 2) {
+    const inline = parseTourState(record);
+    return { value: { record, inlineV2: inline.value }, damaged: inline.damaged };
+  }
+  if ("schemaVersion" in record ||
+    !["completedScenarios", "lastSeenScenario", "dismissedAt"].some((key) => Object.hasOwn(record, key))) {
     throw new Error("Invalid tour state");
   }
-  return { value: record };
+  const damaged = (Object.hasOwn(record, "completedScenarios") &&
+    (!Array.isArray(record.completedScenarios) || record.completedScenarios.some((entry) => typeof entry !== "string" || !entry)))
+    || (record.lastSeenScenario != null && typeof record.lastSeenScenario !== "string")
+    || (record.dismissedAt != null && !isTimestamp(record.dismissedAt))
+    || (Object.hasOwn(record, "inferredCompletedAt") && !isTimestamp(record.inferredCompletedAt));
+  return { value: { record }, damaged };
 }
 
 async function readPersistedState(readLegacyCompletion: ReadLegacyCompletion) {
   const primary = await readTourFile(TOUR_STATE_FILE, parseTourState);
   const legacy = await readTourFile(LEGACY_TOUR_STATE_FILE, parseLegacyTourFile);
-  const legacyRecord = legacy.value;
-  // Builds that wrote v2 at the old path left state that also participates in recovery.
-  const inlineV2 = legacyRecord?.schemaVersion === 2 ? parseTourState(legacyRecord).value : undefined;
+  const legacyRecord = legacy.value?.record;
+  const inlineV2 = legacy.value?.inlineV2;
+  const canonical = primary.value || primary.damaged || primary.error ? primary : legacy;
+  const canonicalReadable = !canonical.damaged && !canonical.error;
   const settingsCompleted = readLegacyCompletion();
   const current = primary.value ?? inlineV2 ?? DEFAULT_TOUR_STATE;
   const legacyCompleted = readLegacyScenarios(legacyRecord).includes(LEGACY_SCENARIO_ID);
@@ -206,7 +219,8 @@ async function readPersistedState(readLegacyCompletion: ReadLegacyCompletion) {
     ...(inferredCompletedAt && { source: "inferred" }),
   });
   return {
-    state,
+    state: canonicalReadable || !state.tipsEnabled ? state : { ...state, tipsEnabled: false },
+    canonicalReadable,
     legacyCompleted: legacyCompleted || settingsCompleted || Boolean(inlineV2?.scenarios[FIRST_BOOT_SCENARIO_ID]?.completedAt),
     needsMigration: state !== current || (primary.value === undefined && legacyRecord !== undefined),
     primary,
@@ -220,29 +234,30 @@ async function readPersistedState(readLegacyCompletion: ReadLegacyCompletion) {
 // before the canonical write still leaves downgrade readers with the outcome.
 let pendingWrite: Promise<unknown> = Promise.resolve();
 
-function transactTourState(readLegacyCompletion: ReadLegacyCompletion, update?: UpdateTourState) {
+function transactTourState(readLegacyCompletion: ReadLegacyCompletion, update?: UpdateTourState, writesWelcomeOutcome = false) {
   const result = pendingWrite.then(async () => {
-    const { state: saved, primary, legacy, legacyCompleted, needsMigration, inlineMigration } =
+    const { state: saved, primary, legacy, canonicalReadable, legacyCompleted, needsMigration, inlineMigration } =
       await readPersistedState(readLegacyCompletion);
     const state = update ? update(saved) : saved;
-    const canonicalReadable = !primary.damaged && !primary.error;
     const readError = primary.error ?? legacy.error;
     if (update && readError) throw readError;
-    const writeState = update
-      ? state !== saved || needsMigration || primary.damaged || legacy.damaged
-      : canonicalReadable && needsMigration;
+    // Welcome's explicit outcome can still be saved through its legacy mirror when the primary is damaged.
+    // Keep the damaged eligibility source in place so later reads continue to fail closed.
+    const writeWelcomeMirror = writesWelcomeOutcome && primary.damaged && !legacy.damaged;
+    if (update && !canonicalReadable && !writeWelcomeMirror) throw new Error("Unable to update unreadable tour state");
+    const writeState = canonicalReadable && (needsMigration || Boolean(update && (state !== saved || legacy.damaged)));
     const salvagedWelcome = primary.damaged ? primary.value?.scenarios[FIRST_BOOT_SCENARIO_ID] : undefined;
     const repairMirror = (canonicalReadable && primary.value !== undefined && !legacy.damaged)
       || Boolean(salvagedWelcome?.completedAt || salvagedWelcome?.dismissedAt);
-    if (!readError && (writeState || repairMirror)) {
-      const previous = legacy.value;
+    if (!readError && (writeState || repairMirror || writeWelcomeMirror)) {
+      const previous = legacy.value?.record;
       const mirror = legacyMirror(state, previous);
       try {
         if (writeState || previous?.schemaVersion === 2 || previous?.lastSeenScenario !== mirror.lastSeenScenario ||
           previous?.dismissedAt !== mirror.dismissedAt ||
           previous?.inferredCompletedAt !== mirror.inferredCompletedAt ||
           JSON.stringify(previous?.completedScenarios) !== JSON.stringify(mirror.completedScenarios)) {
-          await ns.writeJson(LEGACY_TOUR_STATE_FILE, inlineMigration ? { ...state, ...mirror } : mirror);
+          await ns.writeJson(LEGACY_TOUR_STATE_FILE, inlineMigration ? { ...(writeState ? state : previous), ...mirror } : mirror);
         }
         if (writeState) await ns.writeJson(TOUR_STATE_FILE, state);
       } catch (err) {
@@ -277,7 +292,7 @@ function recordScenarioTimestamp(
         [scenarioId]: { ...previous, seenAt: previous?.seenAt ?? now, [field]: now },
       },
     };
-  }).then(({ state }) => state);
+  }, scenarioId === FIRST_BOOT_SCENARIO_ID && field !== "seenAt").then(({ state }) => state);
 }
 
 export function markScenarioSeen(scenarioId: TourScenarioId, readLegacyCompletion: ReadLegacyCompletion): Promise<TourState> {
@@ -295,6 +310,11 @@ export function dismissScenario(scenarioId: TourScenarioId, readLegacyCompletion
 export function setGuideHidden(hidden: boolean, readLegacyCompletion: ReadLegacyCompletion): Promise<TourState> {
   return transactTourState(readLegacyCompletion, (current) =>
     current.guideHidden === hidden ? current : { ...current, guideHidden: hidden }).then(({ state }) => state);
+}
+
+export function setTipsEnabled(enabled: boolean, readLegacyCompletion: ReadLegacyCompletion): Promise<TourState> {
+  return transactTourState(readLegacyCompletion, (current) =>
+    current.tipsEnabled === enabled ? current : { ...current, tipsEnabled: enabled }).then(({ state }) => state);
 }
 
 export function completeGuideMilestone(

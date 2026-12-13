@@ -1,0 +1,28 @@
+import type { ReleaseScenarioId } from "../../../shared/tour-contract.js";
+
+/**
+ * What's new: one entry per release that has notes. A few short items drawn from that
+ * release's CHANGELOG section, for people who already use Ave; the CHANGELOG stays the full record.
+ */
+interface ReleaseNoteItem {
+  titleKey: string;
+  bodyKey: string;
+}
+
+interface ReleaseNotes {
+  version: string;
+  items: readonly ReleaseNoteItem[];
+}
+
+export const RELEASE_NOTES: Readonly<Record<ReleaseScenarioId, ReleaseNotes>> = {
+  "release-0.16.0": {
+    version: "0.16",
+    items: [
+      { titleKey: "releaseNotes.workBoardTemplatesTitle", bodyKey: "releaseNotes.workBoardTemplatesBody" },
+      { titleKey: "releaseNotes.projectHomeTitle", bodyKey: "releaseNotes.projectHomeBody" },
+      { titleKey: "releaseNotes.memoryTitle", bodyKey: "releaseNotes.memoryBody" },
+      { titleKey: "releaseNotes.usageTitle", bodyKey: "releaseNotes.usageBody" },
+      { titleKey: "releaseNotes.permissionsTitle", bodyKey: "releaseNotes.permissionsBody" },
+    ],
+  },
+};

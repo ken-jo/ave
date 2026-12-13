@@ -16,6 +16,7 @@ import { shortSessionId } from "../../../shared/session-lookup.js";
 import { sessionDisplayTitle } from "../../../shared/suggestions-session.js";
 import type { MemoryKind, MemorySourceKind } from "../../../memory/memory-manager.js";
 import { SELECTED_ROW_RAISE } from "./sidebar/SelectionPlate.js";
+import { guideAnchor } from "../onboarding/surface-guides.js";
 
 const KIND_FILTERS = ["preference", "constraint", "fact", "goal", "reference", "note"] as const satisfies readonly MemoryKind[];
 const SOURCE_FILTERS = ["user", "assistant", "import", "capture", "unknown"] as const satisfies readonly (MemorySourceKind | "unknown")[];
@@ -316,6 +317,7 @@ export function MemorySearchPanel({ api, project, defaultProject, onStartConvers
       <p className="pb-4 text-body-sm text-muted-foreground">{t("memorySearchPanel.panelDescription")}</p>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
         <Input
+          {...guideAnchor("memory-search")}
           placeholder={t("memorySearchPanel.searchPlaceholder")}
           value={query}
           onChange={(e) => { setQuery(e.target.value); setOriginFilter(null); }}

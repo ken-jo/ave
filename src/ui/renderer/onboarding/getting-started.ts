@@ -1,7 +1,8 @@
 import type { GuideMilestoneId, TourState } from "../../../shared/tour-contract.js";
 
 /** Where a Getting Started row takes the user. Each is a surface the app already has. */
-export type GuideDestination = "provider" | "chat" | "terminal" | "browser" | "work-board" | "memory" | "document-engine";
+export type GuideDestination =
+  | "provider" | "chat" | "terminal" | "browser" | "work-board" | "memory" | "marketplace" | "document-engine";
 
 interface GuideMilestone {
   id: GuideMilestoneId;

@@ -7,6 +7,7 @@ import { Loader } from "../../../../components/ui/loader.js";
 import { useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import { t } from "../../../../i18n/runtime.js";
+import { useOnboardingBlocker } from "../../../../components/ui/modal-presence.js";
 import { Button } from "../../../../components/ui/button.js";
 import { Textarea } from "../../../../components/ui/textarea.js";
 import { MARKDOWN_REMARK_PLUGINS } from "../../utils/markdown-plugins.js";
@@ -156,6 +157,7 @@ export function PlanDecisionControls({ api, itemId, runId, planHash, stale, onDe
   const [error, setError] = useState<string | null>(null);
   const [noteMissing, setNoteMissing] = useState(false);
   const [gone, setGone] = useState(false);
+  useOnboardingBlocker(!gone, "decision");
   const noteRef = useRef<HTMLTextAreaElement | null>(null);
   const approveRef = useRef<HTMLButtonElement | null>(null);
 

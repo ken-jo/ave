@@ -14,6 +14,7 @@ import { TooltipProvider } from "../../components/ui/tooltip.js";
 import { ThemeProvider } from "./theme/index.js";
 import { OverlayContextProvider, type OverlayItem } from "./context/OverlayContext.js";
 import { OnboardingSurfaceVisibilityContext } from "../../components/ui/modal-presence.js";
+import { ReleaseBadge } from "./components/ReleaseBadge.js";
 import { CustomTitleBar } from "./components/CustomTitleBar.js";
 import { MainToolbar } from "./MainToolbar.js";
 import { SubAgentConversationDialog } from "./dialogs/SubAgentConversationDialog.js";
@@ -78,6 +79,7 @@ import { COLLAPSED_RAIL_RESERVE, CONTENT_TITLE_INSET, NARROW_DEAD_BAND_PX, RAIL_
 import { RecentlyDeniedDialog } from "./dialogs/RecentlyDeniedDialog.js";
 import { PluginBackgroundEffectsPrompt } from "./dialogs/PluginBackgroundEffectsPrompt.js";
 import { WelcomeDialog } from "./components/WelcomeDialog.js";
+import { OnboardingEducation } from "./components/OnboardingEducation.js";
 import { GettingStartedRailButton } from "./components/sidebar/GettingStartedRailButton.js";
 import { DevConsoleToggle } from "./components/DevConsoleToggle.js";
 import { ApprovalLaneCard, ApprovalRequestStatus, unattributedRequestLabel } from "./components/permissions/ApprovalDock.js";
@@ -111,6 +113,7 @@ import { usePluginViewRouting } from "./hooks/use-plugin-view-routing.js";
 import { useOnboardingTourController } from "./hooks/use-onboarding-tour-controller.js";
 import { useGuideMilestoneEvents } from "./hooks/use-guide-milestone-events.js";
 import { GuideShownMark } from "./onboarding/GuideShownMark.js";
+import { GuideCue } from "./onboarding/GuideCue.js";
 import { GettingStartedContext, type GettingStartedModel } from "./onboarding/getting-started-context.js";
 import type { GuideDestination } from "./onboarding/getting-started.js";
 import { useGettingStartedShortcut } from "./hooks/use-getting-started-shortcut.js";
@@ -1119,12 +1122,19 @@ export function App() {
     setActiveView(to.view);
   }, [setSettingsTab, setActiveView, mainSurfaces.surfaces, chatGroups]);
   // Settings-section targets are one-shot events; persisting them would replay scrolling on every history visit.
-  const [settingsSectionTarget, setSettingsSectionTarget] = useState<string | null>(null);
-  const clearSettingsSectionTarget = useCallback(() => setSettingsSectionTarget(null), []);
+  const [settingsSectionTarget, setSettingsSectionTarget] = useState<{
+    tab: SettingsPath["tab"];
+    section: string;
+    onVisible?: () => void;
+  } | null>(null);
+  const handleSettingsSectionApplied = useCallback(() => {
+    settingsSectionTarget?.onVisible?.();
+    setSettingsSectionTarget(null);
+  }, [settingsSectionTarget]);
   const navigateToSettingsPath = useCallback(
-    (path: SettingsPath) => {
+    (path: SettingsPath, onVisible?: () => void) => {
       navigateToLocation({ view: "settings", settingsTab: path.tab });
-      setSettingsSectionTarget(path.section ?? null);
+      setSettingsSectionTarget(path.section ? { tab: path.tab, section: path.section, onVisible } : null);
     },
     [navigateToLocation],
   );
@@ -1889,6 +1899,7 @@ export function App() {
       case "browser": showInstanceView(chatGroupsRef.current.focusedId, "web"); return;
       case "work-board": handleViewSelectWithDoctor("work-board"); return;
       case "memory": handleViewSelectWithDoctor("memory"); return;
+      case "marketplace": navigateToSettingsPath({ tab: "marketplace", section: "marketplace-inventory" }); return;
       case "document-engine": navigateToSettingsPath({ tab: "about", section: "chat-documents" }); return;
     }
   }, [goToChat, handleViewSelectWithDoctor, navigateToSettingsPath, openProviderSettings, showInstanceView]);
@@ -1899,7 +1910,11 @@ export function App() {
     replayWelcome: onboarding.replayWelcome,
     focusRequestSeq: guideFocusRequestSeq,
     takeFocusRequest: takeGuideFocusRequest,
-  }), [onboarding.tourState, onboarding.setGuideHidden, onboarding.replayWelcome, openGuideDestination, guideFocusRequestSeq, takeGuideFocusRequest]);
+    replayGuide: onboarding.replayGuide,
+    setTipsEnabled: onboarding.setTipsEnabled,
+    whatsNew: onboarding.whatsNew,
+  }), [onboarding.tourState, onboarding.setGuideHidden, onboarding.replayWelcome, onboarding.replayGuide, onboarding.setTipsEnabled,
+    onboarding.whatsNew, openGuideDestination, guideFocusRequestSeq, takeGuideFocusRequest]);
 
   // The search belongs to that one opening: the panel opened later from the sidebar starts empty.
   useEffect(() => {
@@ -2557,6 +2572,7 @@ export function App() {
       return viewPane("memory", (
         <>
         <GuideShownMark milestone="knowledge-view" shown={paneShown} />
+        <GuideCue lesson="memory-v1" shown={paneShown && chatGroups.focusedId === paneId} surfaceKey={`memory:${paneId}`} />
         <MemoryMapView
           onOpenEmbeddingSettings={() => navigateToSettingsPath({ tab: "chat", section: "memory-embeddings" })}
           api={api}
@@ -2612,12 +2628,16 @@ export function App() {
 
     if (view === "settings") {
       // Settings owns its two-region layout, so the frame adds no inset.
+      const target = paneShown && paneId === chatGroups.focusedId && settingsSectionTarget?.tab === settingsTab
+        ? settingsSectionTarget
+        : null;
       return viewPane("settings", (
         <SettingsInlineView
           api={api}
           initialTab={settingsTab}
-          sectionTarget={settingsSectionTarget}
-          onSectionApplied={clearSettingsSectionTarget}
+          sectionTarget={target?.section}
+          requireSectionVisibility={target?.onVisible !== undefined}
+          onSectionApplied={handleSettingsSectionApplied}
           onSaved={handleInlineSettingsSaved}
           onTabChange={setSettingsTab}
           exactDenyDraft={exactDenyDraft ?? null}
@@ -2684,6 +2704,7 @@ export function App() {
       return viewPane("work-board", (
         <>
         <GuideShownMark milestone="knowledge-view" shown={paneShown} />
+        <GuideCue lesson="work-board-v1" shown={paneShown && chatGroups.focusedId === paneId} surfaceKey={`work-board:${paneId}`} />
         <WorkBoardPanel
           api={api}
           project={activeProject ?? defaultWorkspaceProject}
@@ -2783,6 +2804,9 @@ export function App() {
       return paneShell(view, (
         <>
         <GuideShownMark milestone="tool-tab" shown={paneShown} />
+        {/* The pane the user is working in, not every pane that shows a terminal or page. */}
+        <GuideCue lesson={view === "terminal" ? "terminal-tab-v1" : "browser-tab-v1"}
+          shown={paneShown && chatGroups.focusedId === paneId} surfaceKey={surface.tabId} />
         <SurfacePane
           api={api}
           surface={surface}
@@ -2958,6 +2982,16 @@ export function App() {
                     onOpenItem: (key, projectRoot) => openWorkApprovals({ key, projectRoot }),
                     onOpenAll: () => openWorkApprovals("all"),
                   }}
+                  releaseBadge={onboarding.releaseBadge ? (
+                    <ReleaseBadge
+                      scenarioId={onboarding.releaseBadge}
+                      onOpen={(id) => navigateToSettingsPath(
+                        { tab: "getting-started", section: "getting-started-release-notes" },
+                        () => onboarding.markReleaseSeen(id),
+                      )}
+                      onDismiss={onboarding.markReleaseSeen}
+                    />
+                  ) : null}
                 />
               </CustomTitleBar>
               {/* The floating-card Sidebar is anchored against the full-height shell
@@ -3151,6 +3185,7 @@ export function App() {
                     className="relative isolate flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
                     data-testid={TEST_IDS.routeCanvas}
                   >
+                    <OnboardingEducation onboarding={onboarding} onOpenDestination={openGuideDestination} />
                     <AgentBrowserPipLayer api={api} onOpen={focusObservedBrowser} />
                     {/* Inner ErrorBoundary scoped to the routed main content so a
                         single failing plugin (e.g. stale manifest schema mismatch —

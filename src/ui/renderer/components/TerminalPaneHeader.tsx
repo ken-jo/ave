@@ -6,6 +6,7 @@
  */
 import type { ReactNode } from "react";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../../../components/ui/tooltip.js";
+import { guideAnchor } from "../onboarding/surface-guides.js";
 
 /** The last segment of a directory path — a header has room for a name, not a path. */
 export function directoryName(path: string): string {
@@ -34,7 +35,7 @@ export function TerminalPaneHeader({ blocks, cwdNote, inline, access }: {
   const chip = (
     <Tooltip>
       <TooltipTrigger asChild>
-        <span tabIndex={0} aria-label={about} title={about} data-testid="terminal-pane-host-chip"
+        <span tabIndex={0} aria-label={about} title={about} data-testid="terminal-pane-host-chip" {...guideAnchor("terminal-access")}
           className="flex h-[calc(1lh+0.25rem)] min-w-0 shrink flex-wrap content-start overflow-hidden whitespace-nowrap rounded bg-primary/(--opacity-subtle) px-1.5 py-0.5 text-dense font-medium text-primary outline-none focus-visible:ring-1 focus-visible:ring-ring">
           <span className="shrink-0">{access.chip}</span>
           {/* All or nothing: when the chip is too narrow for the detail it wraps to a second line, which the chip's one-line height hides. The chip then reads

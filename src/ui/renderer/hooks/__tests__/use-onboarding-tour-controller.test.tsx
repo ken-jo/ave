@@ -1,12 +1,15 @@
-import { act, cleanup, render, renderHook, waitFor } from "@testing-library/react";
+import "../../../../../test/renderer/setup.js";
+import { act, cleanup, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FIRST_BOOT_SCENARIO_ID } from "../../../../shared/first-boot-tour.js";
-import { DEFAULT_TOUR_STATE, type OnboardingDecision, type TourState } from "../../../../shared/tour-contract.js";
+import { DEFAULT_TOUR_STATE, type OnboardingDecision, type ReleaseScenarioId, type TourState } from "../../../../shared/tour-contract.js";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "../../../../components/ui/dialog.js";
 import { ApprovalDock } from "../../components/permissions/ApprovalDock.js";
 import { useOnboardingTourController } from "../use-onboarding-tour-controller.js";
 import { getOnboardingBlockerCount } from "../../../../components/ui/modal-presence.js";
 import { deferred } from "../../../../__tests__/support/deferred.js";
+import { OnboardingEducation } from "../../components/OnboardingEducation.js";
+import { GuideCue } from "../../onboarding/GuideCue.js";
 
 const freshDecision: OnboardingDecision = {
   welcomeOutcome: null, returning: false, autoWelcome: true, releaseProposals: false,
@@ -17,9 +20,13 @@ const returningDecision: OnboardingDecision = {
 
 function createApi(decision: OnboardingDecision = freshDecision) {
   const startHandlers = new Set<(payload: { scenarioId: string }) => void>();
+  const tipsHandlers = new Set<(enabled: boolean) => void>();
+  const releaseHandlers = new Set<(id: ReleaseScenarioId) => void>();
+  const availabilityHandlers = new Set<() => void>();
   const saved = (state: TourState = DEFAULT_TOUR_STATE) => vi.fn(async (..._args: unknown[]) => ({ ok: true, state }) as { ok: boolean; state: TourState });
   const api = {
     hasApiKey: vi.fn(async () => true),
+    getAppInfo: vi.fn(async () => ({ version: "0.16.0" })),
     onboarding: { listPending: vi.fn(async () => ({ ok: true, pending: [] })) },
     tour: {
       getState: vi.fn(async () => ({ ok: true, state: DEFAULT_TOUR_STATE, decision }) as unknown),
@@ -29,6 +36,22 @@ function createApi(decision: OnboardingDecision = freshDecision) {
       dismiss: saved(),
       completeMilestone: saved(),
       setGuideHidden: saved(),
+      setTipsEnabled: saved({ ...DEFAULT_TOUR_STATE, tipsEnabled: false }),
+      claimAutoTip: vi.fn(async (..._args: unknown[]) => ({ ok: true, granted: true, token: "test-token" }) as unknown),
+      ackShown: saved(),
+      release: vi.fn(async (_token: string) => ({ ok: true })),
+      onAutoTipAvailable: (handler: () => void) => {
+        availabilityHandlers.add(handler);
+        return () => availabilityHandlers.delete(handler);
+      },
+      onReleaseSeen: (handler: (id: ReleaseScenarioId) => void) => {
+        releaseHandlers.add(handler);
+        return () => releaseHandlers.delete(handler);
+      },
+      onTipsEnabledChanged: (handler: (enabled: boolean) => void) => {
+        tipsHandlers.add(handler);
+        return () => tipsHandlers.delete(handler);
+      },
       onStart: (handler: (payload: { scenarioId: string }) => void) => {
         startHandlers.add(handler);
         return () => startHandlers.delete(handler);
@@ -38,11 +61,54 @@ function createApi(decision: OnboardingDecision = freshDecision) {
   const emitStart = (scenarioId: string) => {
     for (const handler of startHandlers) handler({ scenarioId });
   };
-  return { api: api as never, ...api.tour, listPending: api.onboarding.listPending, hasApiKey: api.hasApiKey, emitStart };
+  const emitTips = (enabled: boolean) => { for (const handler of tipsHandlers) handler(enabled); };
+  const emitAvailability = () => { for (const handler of availabilityHandlers) handler(); };
+  return { api: api as never, ...api.tour, emitReleaseSeen: (id: ReleaseScenarioId) => { for (const handler of releaseHandlers) handler(id); }, emitAvailability, emitTips, listPending: api.onboarding.listPending, hasApiKey: api.hasApiKey, emitStart };
+}
+
+function CompetingEducation({ api }: { api: Parameters<typeof useOnboardingTourController>[0] }) {
+  const onboarding = useOnboardingTourController(api);
+  return (
+    <main>
+      <div>
+        <GuideCue lesson="terminal-tab-v1" surfaceKey="terminal" shown />
+        <button type="button" data-guide-anchor="terminal-access">Terminal</button>
+      </div>
+      <OnboardingEducation onboarding={onboarding} onOpenDestination={() => undefined} />
+    </main>
+  );
 }
 
 describe("useOnboardingTourController", () => {
   afterEach(cleanup);
+
+  it.each(["before", "after"])("retries a guide when availability arrives %s their refusal", async (order) => {
+    const host = createApi(returningDecision);
+    const refusal = deferred<unknown>();
+    const bounds = vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 160, 24));
+    const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    host.claimAutoTip
+      .mockImplementationOnce(() => refusal.promise)
+      .mockResolvedValue({ ok: true, granted: true, token: "terminal-token" });
+    try {
+      render(<CompetingEducation api={host.api} />);
+      await waitFor(() => expect(host.claimAutoTip).toHaveBeenCalledOnce());
+      if (order === "before") await act(async () => host.emitAvailability());
+      expect(host.claimAutoTip).toHaveBeenCalledOnce();
+      await act(async () => refusal.resolve({ ok: true, granted: false, reason: "budget-reserved" }));
+      if (order === "after") {
+        expect(host.claimAutoTip).toHaveBeenCalledOnce();
+        await act(async () => host.emitAvailability());
+      }
+      expect(await screen.findByTestId("surface-guide")).toBeTruthy();
+      await waitFor(() => expect(host.ackShown).toHaveBeenCalledExactlyOnceWith("terminal-token"));
+      expect(host.claimAutoTip.mock.calls).toEqual([["terminal-tab-v1"], ["terminal-tab-v1"]]);
+    } finally {
+      cleanup();
+      focus.mockRestore();
+      bounds.mockRestore();
+    }
+  });
 
   it("starts Welcome from the host decision even if the independent composer key probe disagrees", async () => {
     const { api, start, listPending } = createApi();
@@ -267,5 +333,103 @@ describe("useOnboardingTourController", () => {
     window.dispatchEvent(event);
     expect(event.defaultPrevented).toBe(false);
     expect(returning.start).not.toHaveBeenCalled();
+  });
+
+  it("holds automatic guides until Welcome settles on a fresh profile, and releases them at once on a returning one", async () => {
+    const fresh = createApi();
+    const { result } = renderHook(() => useOnboardingTourController(fresh.api));
+    await waitFor(() => expect(fresh.start).toHaveBeenCalledOnce());
+    expect(result.current.educationReady).toBe(false);
+    await act(async () => {
+      await result.current.settleWelcome("dismiss");
+    });
+    expect(result.current.educationReady).toBe(true);
+    cleanup();
+
+    const returning = createApi(returningDecision);
+    const second = renderHook(() => useOnboardingTourController(returning.api));
+    await waitFor(() => expect(second.result.current.educationReady).toBe(true));
+  });
+
+  it("asks the host for the launch's automatic opportunity and records each guide outcome", async () => {
+    const returning = createApi(returningDecision);
+    const { result } = renderHook(() => useOnboardingTourController(returning.api));
+    await waitFor(() => expect(result.current.tourState).not.toBeNull());
+    expect(await result.current.autoTip.claim("terminal-tab-v1")).toEqual({ token: "test-token" });
+    returning.claimAutoTip.mockResolvedValueOnce({ ok: true, granted: false, reason: "budget-spent" });
+    expect(await result.current.autoTip.claim("browser-tab-v1")).toBe("budget-spent");
+    returning.claimAutoTip.mockResolvedValueOnce({ ok: false, error: "read-failed", message: "x" });
+    expect(await result.current.autoTip.claim("browser-tab-v1")).toBe("failed");
+    returning.claimAutoTip.mockRejectedValueOnce(new Error("gone"));
+    expect(await result.current.autoTip.claim("browser-tab-v1")).toBe("failed");
+    act(() => {
+      result.current.recordGuide("terminal-tab-v1", "seen");
+      result.current.recordGuide("terminal-tab-v1", "complete");
+      result.current.recordGuide("browser-tab-v1", "dismiss");
+    });
+    expect(returning.markSeen).toHaveBeenCalledWith("terminal-tab-v1");
+    expect(returning.markComplete).toHaveBeenCalledWith("terminal-tab-v1");
+    expect(returning.dismiss).toHaveBeenCalledWith("browser-tab-v1");
+  });
+
+  it("turns this window's guide replay into a request with the control that asked, and saves the tips switch", async () => {
+    const returning = createApi(returningDecision);
+    const { result } = renderHook(() => useOnboardingTourController(returning.api));
+    await waitFor(() => expect(result.current.tourState).not.toBeNull());
+    const button = document.createElement("button");
+    document.body.append(button);
+    button.focus();
+    try {
+      act(() => result.current.replayGuide("browser-tab-v1"));
+      expect(returning.start).toHaveBeenCalledWith("browser-tab-v1");
+      act(() => returning.emitStart("browser-tab-v1"));
+      expect(result.current.guideRequest).toEqual({ seq: 1, lesson: "browser-tab-v1", invoker: button });
+      // Welcome's own start is not a guide request.
+      act(() => returning.emitStart(FIRST_BOOT_SCENARIO_ID));
+      expect(result.current.guideRequest?.seq).toBe(1);
+    } finally {
+      button.remove();
+    }
+    await act(async () => {
+      expect(await result.current.setTipsEnabled(false)).toBe(true);
+    });
+    expect(returning.setTipsEnabled).toHaveBeenCalledWith(false);
+    expect(result.current.tourState?.tipsEnabled).toBe(false);
+  });
+
+  it("applies another window's opt-out even if a stale mutation response arrives later", async () => {
+    const returning = createApi(returningDecision);
+    const { result } = renderHook(() => useOnboardingTourController(returning.api));
+    await waitFor(() => expect(result.current.tourState?.tipsEnabled).toBe(true));
+    act(() => returning.emitTips(false));
+    expect(result.current.tourState?.tipsEnabled).toBe(false);
+    await act(async () => { await result.current.setGuideHidden(true); });
+    expect(result.current.tourState?.tipsEnabled).toBe(false);
+    act(() => returning.emitTips(true));
+    expect(result.current.tourState?.tipsEnabled).toBe(true);
+  });
+
+  it.each(["0.16.1", "0.16.0-beta.1", "0.17.0"])("does not offer 0.16 notes in %s", async (version) => {
+    const returning = createApi(returningDecision);
+    const getAppInfo = vi.fn(async () => ({ version }));
+    const api = Object.assign(returning.api as object, { getAppInfo }) as never;
+    const { result } = renderHook(() => useOnboardingTourController(api));
+    await act(async () => { await getAppInfo.mock.results[0]?.value; });
+    expect(result.current.whatsNew).toBeNull();
+    expect(result.current.releaseBadge).toBeNull();
+  });
+
+  it("keeps a cross-window release acknowledgement after an older state reply", async () => {
+    const returning = createApi(returningDecision);
+    const stale = deferred<{ ok: boolean; state: TourState }>();
+    returning.setGuideHidden.mockReturnValueOnce(stale.promise);
+    const { result } = renderHook(() => useOnboardingTourController(returning.api));
+    await waitFor(() => expect(result.current.releaseBadge).toBe("release-0.16.0"));
+    act(() => { void result.current.setGuideHidden(true); });
+    act(() => returning.emitReleaseSeen("release-0.16.0"));
+    expect(result.current.releaseBadge).toBeNull();
+    await act(async () => stale.resolve({ ok: true, state: { ...DEFAULT_TOUR_STATE, guideHidden: true } }));
+    expect(result.current.releaseBadge).toBeNull();
+    expect(result.current.whatsNew).toBe("release-0.16.0");
   });
 });

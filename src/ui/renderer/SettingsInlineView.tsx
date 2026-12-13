@@ -3,12 +3,12 @@
 import { SettingsContent } from "./SettingsContent.js";
 import type { AveApi } from "./types.js";
 import type { ExactDenyDraft } from "./exact-permission-decision.js";
-import { useOnboardingBlocker } from "../../components/ui/modal-presence.js";
 
 export function SettingsInlineView({
   api,
   initialTab,
   sectionTarget = null,
+  requireSectionVisibility,
   onSectionApplied,
   onSaved,
   onTabChange,
@@ -22,6 +22,7 @@ export function SettingsInlineView({
   /** The section inside `initialTab` a deep link named, or `null`. One-shot: the panel reports back through
    * `onSectionApplied` and the window drops it. */
   sectionTarget?: string | null;
+  requireSectionVisibility?: boolean;
   onSectionApplied?: () => void;
   onSaved: () => void;
   /** Required here (unlike on `SettingsContent`): the inline panel is the app's
@@ -35,15 +36,14 @@ export function SettingsInlineView({
   /** Names this view's onboarding registration for a reader that follows it (Welcome's provider-settings handoff). */
   presenceKey?: string | undefined;
 }) {
-  // A drawn Settings view: proposals wait behind it, and Welcome and the guide shortcut open over it.
-  useOnboardingBlocker(true, "settings", presenceKey);
   return (
     <SettingsContent
       api={api}
-
+      presenceKey={presenceKey}
       onSaved={onSaved}
       initialTab={initialTab}
       sectionTarget={sectionTarget}
+      requireSectionVisibility={requireSectionVisibility}
       onSectionApplied={onSectionApplied}
       onTabChange={onTabChange}
       exactDenyDraft={exactDenyDraft}

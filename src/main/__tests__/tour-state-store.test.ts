@@ -64,16 +64,21 @@ describe("tour-state-store", () => {
   });
 
   it("treats a corrupt mirror as no evidence on repeated reads", async () => {
-    seedTourState(DEFAULT_TOUR_STATE);
+    seedTourState(DEFAULT_TOUR_STATE, v2Path());
     writeFileSync(statePath(), "{ not valid json");
     expect(await readStoredTourState(noLegacyCompletion)).toMatchObject({ state: DEFAULT_TOUR_STATE, canonicalReadable: true });
     expect(await readTourState(noLegacyCompletion)).toEqual(DEFAULT_TOUR_STATE);
   });
 
   it("recovers valid completion evidence from a mixed legacy array", async () => {
-    seedTourState({ completedScenarios: ["first-boot-essentials", null, "another-tour"] });
-    expect((await readTourState(noLegacyCompletion)).scenarios["welcome-v1"]?.completedAt).toEqual(expect.any(String));
-    expect(JSON.parse(readFileSync(statePath(), "utf8")).completedScenarios).toEqual(["first-boot-essentials", "another-tour"]);
+    const record = { completedScenarios: ["first-boot-essentials", null, "another-tour"] };
+    seedTourState(record);
+    expect(await readStoredTourState(noLegacyCompletion)).toMatchObject({
+      canonicalReadable: false,
+      state: { tipsEnabled: false, scenarios: { "welcome-v1": { completedAt: expect.any(String) } } },
+    });
+    expect(JSON.parse(readFileSync(statePath(), "utf8"))).toEqual(record);
+    expect(() => statSync(v2Path())).toThrow();
   });
 
   it("keeps good v2 fields when preferences and individual records are damaged", async () => {
@@ -89,6 +94,7 @@ describe("tour-state-store", () => {
     });
     expect(await readTourState(() => true)).toEqual({
       ...DEFAULT_TOUR_STATE,
+      tipsEnabled: false,
       scenarios: { "welcome-v1": { completedAt } },
       guideMilestones: { "first-reply": { completedAt } },
     });
@@ -109,6 +115,7 @@ describe("tour-state-store", () => {
     // A build that stored v2 at the old path can also be upgraded.
     seedTourState(previous);
     const upgraded = await readTourState(noLegacyCompletion);
+    expect(upgraded.tipsEnabled).toBe(false);
     const legacy = JSON.parse(readFileSync(statePath(), "utf8"));
     expect(legacy).toMatchObject({
       lastSeenScenario: outcome === "dismiss" ? "first-boot-essentials" : null,
@@ -250,7 +257,7 @@ describe("tour-state-store", () => {
     expect(await readTourState(noLegacyCompletion)).toEqual(state);
   });
 
-  it("preserves an unsupported canonical version until a write", async () => {
+  it("preserves an unsupported canonical version until it is replaced by a readable file", async () => {
     seedTourState({ schemaVersion: 3 }, v2Path());
     expect(await readStoredTourState(noLegacyCompletion)).toMatchObject({ canonicalReadable: false });
     expect(await readStoredTourState(() => true)).toMatchObject({ canonicalReadable: false, legacyCompleted: true });

@@ -1,4 +1,4 @@
-import { DEFAULT_TOUR_STATE, type TourState } from "../../src/shared/tour-contract.js";
+import { DEFAULT_TOUR_STATE, isReleaseScenarioId, type ReleaseScenarioId, type TourState } from "../../src/shared/tour-contract.js";
 import type { AgentsMdGetResult, AgentsMdSaveResult } from "../../src/shared/agents-md-contract.js";
 import { createMemoryMapApi } from "../../src/__tests__/support/memory-map-api.js";
 import { DEFAULT_SETTINGS } from "../../src/data/settings-defaults.js";
@@ -134,7 +134,8 @@ type ApiOverrides = {
    * A host onboarding store that outlives one render, so a test can reload the window over it. Every tour write lands in it,
    * every read answers from it, and `start` sends the start event to this window as the host does for its caller.
    */
-  tourStore?: { state: TourState };
+  /** `firstRun` makes the host decide this is a first launch: Welcome starts on its own and proposals wait for it. */
+  tourStore?: { state: TourState; firstRun?: boolean };
   turnReview?: TurnReviewResult | ((sessionId: string) => TurnReviewResult);
   subscriptionRuntimeStatus?: unknown;
 
@@ -183,28 +184,82 @@ export const MOCK_DEFAULT_SETTINGS = {
   webView: DEFAULT_SETTINGS.webView,
 };
 
-function storedTour(store: { state: TourState }, startHandlers: Set<(payload: { scenarioId: string }) => void>) {
+type ReleaseSeenListener = (id: ReleaseScenarioId) => void;
+const releaseSeenListeners = new WeakMap<object, Set<ReleaseSeenListener>>();
+
+function storedTour(store: { state: TourState; firstRun?: boolean }, startHandlers: Set<(payload: { scenarioId: string }) => void>) {
+  const releases = releaseSeenListeners.get(store) ?? new Set<ReleaseSeenListener>();
+  releaseSeenListeners.set(store, releases);
   const write = (change: (state: TourState) => TourState) => async () => {
     store.state = change(store.state);
     return { ok: true, state: store.state };
   };
   const now = () => new Date().toISOString();
+  let reservation: { id: keyof TourState["scenarios"]; token: string } | null = null;
+  let autoTipSpent = false;
+  let nextToken = 0;
+  const preferenceListeners = new Set<(enabled: boolean) => void>();
+  const availabilityListeners = new Set<() => void>();
   const scenario = (id: keyof TourState["scenarios"], patch: Record<string, string>) => (state: TourState): TourState => ({
     ...state, scenarios: { ...state.scenarios, [id]: { ...state.scenarios[id], ...patch } },
   });
   // The host's decision as the store implies it. A stored outcome makes the profile returning; the suites that use a store
   // start Welcome themselves, so the store never asks for an automatic one.
   const decisionOf = (state: TourState) => {
+    if (store.firstRun) return { welcomeOutcome: null, returning: false, autoWelcome: true, releaseProposals: false };
     const welcome = state.scenarios["welcome-v1"];
     const welcomeOutcome = welcome?.completedAt ? "completed" : welcome?.dismissedAt ? "dismissed" : null;
     return { welcomeOutcome, returning: welcomeOutcome !== null, autoWelcome: false, releaseProposals: welcomeOutcome !== null };
   };
   return {
     getState: vi.fn(async () => ({ ok: true, state: store.state, decision: decisionOf(store.state) })),
-    markSeen: vi.fn((id: keyof TourState["scenarios"]) => write(scenario(id, { seenAt: now() }))()),
+    markSeen: vi.fn(async (id: keyof TourState["scenarios"]) => {
+      const saved = await write(scenario(id, { seenAt: now() }))();
+      if (isReleaseScenarioId(id)) for (const listener of releases) listener(id);
+      return saved;
+    }),
     markComplete: vi.fn((id: keyof TourState["scenarios"]) => write(scenario(id, { completedAt: now() }))()),
     dismiss: vi.fn((id: keyof TourState["scenarios"]) => write(scenario(id, { dismissedAt: now() }))()),
     setGuideHidden: vi.fn((hidden: boolean) => write((state) => ({ ...state, guideHidden: hidden }))()),
+    setTipsEnabled: vi.fn(async (enabled: boolean) => {
+      const result = await write((state) => ({ ...state, tipsEnabled: enabled }))();
+      for (const listener of preferenceListeners) listener(enabled);
+      return result;
+    }),
+    claimAutoTip: vi.fn(async (id: keyof TourState["scenarios"]) => {
+      const scenario = store.state.scenarios[id];
+      if (!store.state.tipsEnabled) return { ok: true, granted: false, reason: "tips-disabled" };
+      if (scenario?.seenAt || scenario?.completedAt || scenario?.dismissedAt) return { ok: true, granted: false, reason: "already-seen" };
+      if (autoTipSpent) return { ok: true, granted: false, reason: "budget-spent" };
+      if (reservation) return { ok: true, granted: false, reason: "budget-reserved" };
+      reservation = { id, token: String(++nextToken) };
+      return { ok: true, granted: true, token: reservation.token };
+    }),
+    ackShown: vi.fn(async (token: string) => {
+      if (reservation?.token !== token) return { ok: false };
+      const { id } = reservation;
+      reservation = null;
+      autoTipSpent = true;
+      return write(scenario(id, { seenAt: now() }))();
+    }),
+    release: vi.fn(async (token: string) => {
+      if (reservation?.token !== token) return { ok: false };
+      reservation = null;
+      for (const listener of availabilityListeners) listener();
+      return { ok: true };
+    }),
+    onAutoTipAvailable: (listener: () => void) => {
+      availabilityListeners.add(listener);
+      return () => availabilityListeners.delete(listener);
+    },
+    onReleaseSeen: (listener: ReleaseSeenListener) => {
+      releases.add(listener);
+      return () => releases.delete(listener);
+    },
+    onTipsEnabledChanged: (listener: (enabled: boolean) => void) => {
+      preferenceListeners.add(listener);
+      return () => preferenceListeners.delete(listener);
+    },
     completeMilestone: vi.fn((id: string) => write((state) => ({
       ...state, guideMilestones: { ...state.guideMilestones, [id]: { completedAt: now() } },
     }))()),
@@ -570,6 +625,14 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
       markComplete: vi.fn(async () => ({ ok: true, state: DEFAULT_TOUR_STATE })),
       dismiss: vi.fn(async () => ({ ok: true, state: DEFAULT_TOUR_STATE })),
       setGuideHidden: vi.fn(async () => ({ ok: true, state: DEFAULT_TOUR_STATE })),
+      setTipsEnabled: vi.fn(async () => ({ ok: true, state: DEFAULT_TOUR_STATE })),
+      // This launch's automatic lesson is already spent, so suites that are not about lessons never see one open on its own.
+      claimAutoTip: vi.fn(async () => ({ ok: true, granted: false, reason: "budget-spent" })),
+      ackShown: vi.fn(async () => ({ ok: true, state: DEFAULT_TOUR_STATE })),
+      release: vi.fn(async () => ({ ok: true })),
+      onAutoTipAvailable: () => () => undefined,
+      onReleaseSeen: () => () => undefined,
+      onTipsEnabledChanged: () => () => undefined,
       completeMilestone: vi.fn(async () => ({ ok: true, state: DEFAULT_TOUR_STATE })),
       start: vi.fn(async (scenarioId: string) => ({ ok: true, scenarioId })),
       onStart: vi.fn((handler: (payload: { scenarioId: string }) => void) => {
@@ -1089,6 +1152,15 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
     },
   };
 
+  Object.assign(api, {
+    telegramConnection: {
+      snapshot: vi.fn(async () => ({ ok: false, error: "connection-unavailable" })),
+      onChanged: vi.fn(() => () => undefined),
+    },
+    tailnetObserver: { snapshot: vi.fn(async () => ({ ok: false, error: "observer-unavailable" })) },
+    tailnetSharing: { snapshot: vi.fn(async () => ({ ok: false, error: "tailnet-sharing-unavailable" })) },
+    getUsageRange: vi.fn(async () => { throw new Error("Usage fixture unavailable"); }),
+  });
   api.starredAdd = api.addStarred;
   api.starredRemove = api.removeStarred;
 

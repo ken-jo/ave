@@ -6,6 +6,7 @@ import { Button } from "../../../components/ui/button.js";
 import { BrowserWorkspacePanel } from "./BrowserWorkspacePanel.js";
 import { BrowserControlHeader } from "./BrowserControlHeader.js";
 import { BrowserCaptureControls } from "./browser-capture-controls.js";
+import { guideAnchor } from "../onboarding/surface-guides.js";
 
 /** Persistent tab controls share one toolbar; the library body mounts only while open. */
 export function BrowserSurfaceTools({ api, tabId, onOpenUrl, composerGroupId, paneChatGroupId, visible = true }: {
@@ -28,7 +29,7 @@ export function BrowserSurfaceTools({ api, tabId, onOpenUrl, composerGroupId, pa
     setFindFocus((count) => count + 1);
   }), [workspaceApi, tabId]);
   return <div className="shrink-0 border-b" data-native-page-chrome="background">
-    <div className="flex h-7 min-w-0 items-center gap-1" data-testid="browser-control-toolbar">
+    <div className="flex h-7 min-w-0 items-center gap-1" data-testid="browser-control-toolbar" {...guideAnchor("browser-tools")}>
     {api.browserWorkspace && api.browserTabs ? <Button type="button" variant="ghost" size="sm" className="h-7 shrink-0 gap-1 px-2 text-micro"
       onClick={() => setOpen((shown) => !shown)} aria-expanded={open} aria-controls={panelId}
       data-testid="browser-workspace-toggle">

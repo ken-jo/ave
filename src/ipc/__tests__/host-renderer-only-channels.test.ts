@@ -262,6 +262,10 @@ const HOST_ONLY_CHANNELS: ReadonlyArray<readonly [string, string, unknown[]]> = 
   ["tour", CHANNELS.tour.markComplete, [{ scenarioId: "welcome-v1" }]],
   ["tour", CHANNELS.tour.dismiss, [{ scenarioId: "welcome-v1" }]],
   ["tour", CHANNELS.tour.setGuideHidden, [{ hidden: true }]],
+  ["tour", CHANNELS.tour.setTipsEnabled, [{ enabled: false }]],
+  ["tour", CHANNELS.tour.claimAutoTip, [{ scenarioId: "terminal-tab-v1" }]],
+  ["tour", CHANNELS.tour.ackShown, [{ token: "test-token" }]],
+  ["tour", CHANNELS.tour.release, [{ token: "test-token" }]],
   ["tour", CHANNELS.tour.completeMilestone, [{ milestoneId: "provider-ready" }]],
   ["tour", CHANNELS.tour.start, [{ scenarioId: "welcome-v1" }]],
   // Filesystem reach: workspace roots, attachment picking, file preview.

@@ -5,10 +5,15 @@ import { Button } from "../../../components/ui/button.js";
 import { Switch } from "../../../components/ui/switch.js";
 import { SettingsPageHeader, SettingsSection } from "../components/PageShell.js";
 import { GUIDE_MILESTONES, guideProgress, isMilestoneComplete } from "../onboarding/getting-started.js";
+import { SURFACE_GUIDES, SURFACE_GUIDE_IDS } from "../onboarding/surface-guides.js";
+import { RELEASE_NOTES } from "../onboarding/release-notes.js";
 import { useGettingStarted } from "../onboarding/getting-started-context.js";
 import { useSettingsControl } from "../context/SettingsEditorContext.js";
 
-/** Getting Started: the first-step milestones with live completion, the sidebar row's visibility, and Welcome replay. */
+/**
+ * Getting Started: the first-step milestones with live completion, the surface guides on demand, the switch for automatic
+ * guides and tips, the sidebar row's visibility, and Welcome replay.
+ */
 export function GettingStartedTab() {
   const { t } = useTranslation();
   const guide = useGettingStarted();
@@ -20,6 +25,7 @@ export function GettingStartedTab() {
   useEffect(() => {
     if (takeFocusRequest()) rootRef.current?.focus();
   }, [focusRequestSeq, takeFocusRequest]);
+  const [tipsFailed, setTipsFailed] = useState(false);
   const state = guide.state;
   const progress = state === null ? null : guideProgress(state);
   // The guide's visibility lives in the host onboarding state, not the settings document, so it registers its own control.
@@ -31,6 +37,17 @@ export function GettingStartedTab() {
     loading: state === null,
     reset: async () => {
       if (!(await guide.setHidden(false))) throw new Error("Could not save the Getting Started visibility");
+    },
+  });
+
+  const tipsControl = useSettingsControl({
+    id: "onboarding.tipsEnabled",
+    section: "getting-started-guides",
+    label: t("gettingStarted.tipsEnabled"),
+    modified: state?.tipsEnabled === false,
+    loading: state === null,
+    reset: async () => {
+      if (!(await guide.setTipsEnabled(true))) throw new Error("Could not save the automatic guides setting");
     },
   });
 
@@ -93,6 +110,52 @@ export function GettingStartedTab() {
         )}
       </SettingsSection>
 
+      <SettingsSection data-settings-section="getting-started-guides" title={t("gettingStarted.guidesTitle")}>
+        <p className="text-body-sm text-muted-foreground">{t("gettingStarted.guidesDescription")}</p>
+        <ul className="divide-y divide-divider">
+          {SURFACE_GUIDE_IDS.map((lesson) => {
+            const name = t(SURFACE_GUIDES[lesson].titleKey);
+            return (
+              <li key={lesson} className="flex min-w-0 items-center justify-between gap-4 py-2 text-body-sm">
+                <span className="min-w-0 truncate">{name}</span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={(event) => guide.replayGuide(lesson, event.currentTarget)}
+                  aria-label={t("gettingStarted.showGuideLabel", { guide: name })}
+                  data-testid={`getting-started:guide-${lesson}`}
+                >
+                  {t("gettingStarted.showGuide")}
+                </Button>
+              </li>
+            );
+          })}
+        </ul>
+        <div className="flex items-start justify-between gap-4 text-body-sm" {...tipsControl}>
+          <div className="min-w-0 space-y-1">
+            <span id="getting-started-tips-enabled" className="block">{t("gettingStarted.tipsEnabled")}</span>
+            <span id="getting-started-tips-enabled-help" className="block text-muted-foreground">{t("gettingStarted.tipsEnabledHelp")}</span>
+          </div>
+          <Switch
+            checked={state?.tipsEnabled === true}
+            disabled={state === null}
+            onCheckedChange={(checked) => {
+              setTipsFailed(false);
+              void guide.setTipsEnabled(checked).then((saved) => setTipsFailed(!saved));
+            }}
+            aria-labelledby="getting-started-tips-enabled"
+            aria-describedby="getting-started-tips-enabled-help"
+            data-testid="getting-started:tips-enabled"
+          />
+        </div>
+        {tipsFailed ? (
+          <p role="alert" className="text-body-sm text-destructive" data-testid="getting-started:tips-save-failed">
+            {t("gettingStarted.saveFailed")}
+          </p>
+        ) : null}
+      </SettingsSection>
+
       <SettingsSection data-settings-section="getting-started-visibility" title={t("gettingStarted.visibilityTitle")}>
         <div className="flex items-center justify-between gap-4 text-body-sm" {...visibilityControl}>
           <span id="getting-started-show-in-sidebar">{t("gettingStarted.showInSidebar")}</span>
@@ -117,6 +180,19 @@ export function GettingStartedTab() {
           </Button>
         </div>
       </SettingsSection>
+
+      {guide.whatsNew ? (
+        <SettingsSection data-settings-section="getting-started-release-notes" title={t("releaseNotes.title", { version: RELEASE_NOTES[guide.whatsNew].version })}>
+          <ul className="divide-y divide-divider">
+            {RELEASE_NOTES[guide.whatsNew].items.map(({ titleKey, bodyKey }) => (
+              <li key={titleKey} className="space-y-1 py-2 text-body-sm">
+                <h4 className="font-medium">{t(titleKey)}</h4>
+                <p className="text-muted-foreground">{t(bodyKey)}</p>
+              </li>
+            ))}
+          </ul>
+        </SettingsSection>
+      ) : null}
 
       <SettingsSection data-settings-section="getting-started-extras" title={t("gettingStarted.extrasTitle")}>
         <p className="text-body-sm text-muted-foreground">{t("gettingStarted.documentEngineBody")}</p>

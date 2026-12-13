@@ -6,6 +6,7 @@ import { GettingStartedContext, type GettingStartedModel } from "../../onboardin
 import { GettingStartedRailButton } from "../../components/sidebar/GettingStartedRailButton.js";
 import { GettingStartedTab } from "../GettingStartedTab.js";
 import { GUIDE_MILESTONES } from "../../onboarding/getting-started.js";
+import { SURFACE_GUIDE_IDS } from "../../onboarding/surface-guides.js";
 import { en } from "../../../../i18n/messages/en.js";
 import { ko } from "../../../../i18n/messages/ko.js";
 import { retiredPluginIdsIn } from "../../../../../scripts/lib/retired-plugin-ids.mjs";
@@ -20,6 +21,9 @@ function model(state: TourState | null, overrides: Partial<GettingStartedModel> 
     replayWelcome: vi.fn(),
     focusRequestSeq: 0,
     takeFocusRequest: () => false,
+    replayGuide: vi.fn(),
+    setTipsEnabled: vi.fn(async () => true),
+    whatsNew: null,
     ...overrides,
   };
 }
@@ -135,5 +139,45 @@ describe("host onboarding stays host-only", () => {
     for (const catalog of [en, ko]) {
       expect(Object.keys(catalog).filter((key) => key.startsWith("defaultTourScenarios.") || key.startsWith("spotlightTour."))).toEqual([]);
     }
+  });
+
+  it("lists every surface guide with a way to open it here", () => {
+    const guide = model(DEFAULT_TOUR_STATE);
+    renderTab(guide);
+    for (const lesson of SURFACE_GUIDE_IDS) {
+      const button = screen.getByTestId(`getting-started:guide-${lesson}`);
+      fireEvent.click(button);
+      expect(guide.replayGuide).toHaveBeenLastCalledWith(lesson, button);
+      expect(button.getAttribute("aria-label")).toBeTruthy();
+    }
+  });
+
+  it("lists this version's release notes with tips off", () => {
+    renderTab(model({ ...DEFAULT_TOUR_STATE, tipsEnabled: false }, { whatsNew: "release-0.16.0" }));
+    expect(screen.getByRole("heading", { name: "0.16 새 기능" })).toBeTruthy();
+    expect(screen.getByText("업무 보드 템플릿")).toBeTruthy();
+    cleanup();
+    renderTab(model(DEFAULT_TOUR_STATE));
+    expect(screen.queryByRole("heading", { name: "0.16 새 기능" })).toBeNull();
+  });
+
+  it("turns automatic guides and tips off and on through the host state, and reports a failed save", async () => {
+    const setTipsEnabled = vi.fn(async () => true);
+    const { rerender } = renderTab(model(DEFAULT_TOUR_STATE, { setTipsEnabled }));
+    const toggle = screen.getByTestId("getting-started:tips-enabled");
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(toggle);
+    await waitFor(() => expect(setTipsEnabled).toHaveBeenCalledWith(false));
+    const failing = vi.fn(async () => false);
+    rerender(
+      <TooltipProvider>
+        <GettingStartedContext.Provider value={model({ ...DEFAULT_TOUR_STATE, tipsEnabled: false }, { setTipsEnabled: failing })}>
+          <GettingStartedTab />
+        </GettingStartedContext.Provider>
+      </TooltipProvider>,
+    );
+    expect(screen.getByTestId("getting-started:tips-enabled").getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(screen.getByTestId("getting-started:tips-enabled"));
+    await waitFor(() => expect(screen.getByTestId("getting-started:tips-save-failed")).toBeTruthy());
   });
 });
