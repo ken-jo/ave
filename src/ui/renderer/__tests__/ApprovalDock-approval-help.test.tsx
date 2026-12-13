@@ -1,5 +1,5 @@
-import "../../../../test/renderer/setup.js";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { triggerIntersection } from "../../../../test/renderer/setup.js";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { ApprovalDock, ApprovalLaneCard } from "../components/permissions/ApprovalDock.js";
 import { ApprovalHelpContext } from "../onboarding/approval-help-context.js";
@@ -127,15 +127,8 @@ describe("approval help on docked and lane cards", () => {
   });
 
   it.each(["document hidden", "card closed", "pane switched"] as const)(
-    "releases a committed expansion before paint when the %s", async (abandonment) => {
+    "releases an expansion outside the viewport when the %s", async (abandonment) => {
       const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
-      const frames = new Map<number, FrameRequestCallback>();
-      let frameId = 0;
-      const schedule = vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
-        frames.set(++frameId, callback);
-        return frameId;
-      });
-      const cancel = vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => { frames.delete(id); });
       const claim = vi.fn(async (_token: string) => true);
       const release = vi.fn(async (_token: string) => {});
       const ack = vi.fn(async (_token: string) => {});
@@ -147,14 +140,9 @@ describe("approval help on docked and lane cards", () => {
           </ApprovalHelpContext.Provider>
         </OnboardingSurfaceVisibilityContext.Provider>
       );
-      const flushFrame = () => act(() => {
-        const current = [...frames.values()];
-        frames.clear();
-        for (const callback of current) callback(performance.now());
-      });
       try {
         const { rerender, unmount } = render(pane());
-        await waitFor(() => expect(helpExpanded(screen.getByTestId(TEST_IDS.approvalLaneCard))).toBe("true"));
+        const help = await screen.findByTestId("approval-help");
         expect(ack).not.toHaveBeenCalled();
 
         if (abandonment === "document hidden") {
@@ -163,26 +151,65 @@ describe("approval help on docked and lane cards", () => {
         } else {
           rerender(abandonment === "pane switched" ? pane(false) : pane(true, []));
         }
-        flushFrame();
-        flushFrame();
+        const opening = help.querySelector("p");
+        assert(opening);
+        act(() => { expect(triggerIntersection(opening)).toBe(0); });
         expect(release).toHaveBeenCalledExactlyOnceWith(claim.mock.calls[0]?.[0]);
         expect(ack).not.toHaveBeenCalled();
         unmount();
 
         visibility.mockReturnValue("visible");
         render(pane(true, [request("next-visible")]));
-        await waitFor(() => expect(helpExpanded(screen.getByTestId(TEST_IDS.approvalLaneCard))).toBe("true"));
-        flushFrame();
+        const nextHelp = await screen.findByTestId("approval-help");
         expect(ack).not.toHaveBeenCalled();
-        flushFrame();
+        const nextOpening = nextHelp.querySelector("p");
+        assert(nextOpening);
+        act(() => { triggerIntersection(nextOpening); });
         expect(ack).toHaveBeenCalledExactlyOnceWith(claim.mock.calls[1]?.[0]);
       } finally {
-        cancel.mockRestore();
-        schedule.mockRestore();
         visibility.mockRestore();
       }
     },
   );
+
+  it("holds the claim below long evidence and acknowledges once after scrolling into view", async () => {
+    const claim = vi.fn(async (_token: string) => true);
+    const ack = vi.fn(async (_token: string) => {});
+    const release = vi.fn(async (_token: string) => {});
+    render(
+      <ApprovalHelpContext.Provider value={{ claim, ack, release }}>
+        <ApprovalDock conversationLabel="Long command" queue={[{
+          ...request("long-evidence"), toolName: "bash", toolCategory: "shell",
+          args: { command: "echo line\n".repeat(150) },
+        }]} onDecide={vi.fn()} />
+      </ApprovalHelpContext.Provider>,
+    );
+    const help = await screen.findByTestId("approval-help");
+    const scrollSection = help.closest("section.overflow-y-auto");
+    const opening = help.querySelector("p");
+    assert(scrollSection instanceof HTMLElement);
+    assert(opening);
+    expect(screen.getByTestId("approval-action-primary").textContent?.length).toBeGreaterThan(1000);
+    const focus = document.activeElement;
+    act(() => { triggerIntersection(opening, false); });
+    await act(async () => {
+      await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    });
+    expect(ack).not.toHaveBeenCalled();
+    expect(release).not.toHaveBeenCalled();
+    expect(scrollSection.scrollTop).toBe(0);
+    expect(document.activeElement).toBe(focus);
+
+    scrollSection.scrollTop = 1200;
+    fireEvent.scroll(scrollSection);
+    act(() => { expect(triggerIntersection(opening, true, scrollSection)).toBe(1); });
+    expect(ack).not.toHaveBeenCalled();
+    act(() => { expect(triggerIntersection(opening, true, null)).toBe(1); });
+    await waitFor(() => expect(ack).toHaveBeenCalledExactlyOnceWith(claim.mock.calls[0]?.[0]));
+    act(() => { triggerIntersection(opening); });
+    expect(ack).toHaveBeenCalledOnce();
+    expect(document.activeElement).toBe(focus);
+  });
 
   it("answers the lane card's decision keys the same with the help open or closed", async () => {
     vi.stubGlobal("ave", { userApproval: { record: vi.fn().mockResolvedValue({ ok: true }) } });

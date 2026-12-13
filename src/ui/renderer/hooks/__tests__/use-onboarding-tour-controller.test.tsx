@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { triggerIntersection } from "../../../../../test/renderer/setup.js";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { FIRST_BOOT_SCENARIO_ID } from "../../../../shared/first-boot-tour.js";
 import { DEFAULT_TOUR_STATE, type ApprovalHelpAckResult, type ApprovalHelpClaimResult, type OnboardingDecision, type TourState } from "../../../../shared/tour-contract.js";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -305,6 +306,9 @@ describe("useOnboardingTourController", () => {
         render(<FocusedApprovalPane api={first.api} request={card} />);
         const toggle = screen.getByTestId("approval-help-toggle");
         await waitFor(() => expect(toggle.getAttribute("aria-expanded")).toBe("true"));
+        const opening = screen.getByTestId("approval-help").querySelector("p");
+        assert(opening);
+        act(() => { triggerIntersection(opening); });
         await waitFor(() => expect(first.ackApprovalHelp).toHaveBeenCalledOnce());
         await first.ackApprovalHelp.mock.results[0]?.value;
         fireEvent.click(toggle);
@@ -338,6 +342,9 @@ describe("useOnboardingTourController", () => {
       render(<FocusedApprovalPane api={api} request={request} />);
       const first = screen.getByTestId("approval-help-toggle");
       await waitFor(() => expect(first.getAttribute("aria-expanded")).toBe("true"));
+      const opening = screen.getByTestId("approval-help").querySelector("p");
+      assert(opening);
+      act(() => { triggerIntersection(opening); });
       await waitFor(() => expect(ackApprovalHelp).toHaveBeenCalledOnce());
       fireEvent.click(first);
       expect(first.getAttribute("aria-expanded")).toBe("false");

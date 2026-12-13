@@ -2285,7 +2285,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   // egressApprovalCard
   "egressApprovalCard.dockTitle": "네트워크 접근 승인",
   "egressApprovalCard.title": "이 네트워크 연결을 허용할까요?",
-  "egressApprovalCard.body": "샌드박스 안의 {tool} 명령이 아직 허용되지 않은 호스트에 연결하려고 합니다:",
+  "egressApprovalCard.body": "샌드박스 안의 {tool} 명령이 이 호스트에 연결할 수 있도록 승인을 기다리고 있습니다:",
   "egressApprovalCard.conversation": "대화: {conversation}",
   "egressApprovalCard.revokeHint": "이 프로젝트에서 허용과 항상 허용은 이후 샌드박스 명령(이 프로젝트 또는 모든 곳)에서도 이 도메인과 포트에 적용되며, 설정 → 권한 → 네트워크에서 취소할 수 있습니다.",
   "egressApprovalCard.invalid": "이 네트워크 요청은 정보가 빠져 있어 거부만 할 수 있습니다.",
@@ -6096,8 +6096,9 @@ export const ko: Record<MessageCatalogKey, string> = {
   // approvalHelp
   "approvalHelp.toggle": "이 카드가 왜 보이나요?",
   "approvalHelp.request": "이 카드에 적힌 작업이 응답을 기다리고 있으며, 응답하기 전에는 아무것도 실행되지 않습니다. 정확한 입력은 {details}에서 볼 수 있습니다.",
-  "approvalHelp.why": "규칙, 권한 모드, 이전 응답처럼 미리 정해 둔 것 중에 이 작업을 허용하는 것이 없으면 Ave가 묻습니다.",
+  "approvalHelp.why": "현재 권한으로 결정할 수 없거나 작업에 별도 확인이 필요하면 Ave가 직접 묻습니다.",
   "approvalHelp.personOnly": "이런 작업은 사람이 직접 답해야 합니다. 권한 모드나 자동 검토가 대신 답할 수 없습니다.",
+  "approvalHelp.manualRerun": "이 작업을 다시 실행해 달라고 요청했기 때문에 Ave가 새로 승인을 묻습니다. 저장된 권한으로는 이 요청에 응답할 수 없습니다.",
   "approvalHelp.askRule": "직접 만든 질문 규칙에 이 작업이 해당해서, 권한 모드와 상관없이 사람에게 묻습니다. 규칙은 설정에서 바꿀 수 있습니다.",
   "approvalHelp.allowOnce": "이 요청을 이번 한 번만 실행합니다. 실행 직전에 한 번 더 확인하며, 기억해 두지는 않습니다.",
   "approvalHelp.deny": "이 요청을 멈추고 거부했다고 알립니다. 기억해 두지는 않습니다.",

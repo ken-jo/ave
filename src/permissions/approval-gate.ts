@@ -263,6 +263,8 @@ export interface ApprovalRequest {
   reasonCode?: string;
   /** Display only: the host decision that raised this card is a human-only floor. */
   humanOnlyFloor?: true;
+  /** Display only: the bound host decision requires a fresh answer for a manual rerun. */
+  manualRerunApproval?: true;
   // Display-only evidence that the shell analysis budget ran out.
   shellAnalysisLimited?: true;
   // Display fact: a built-in write_file target was not there when the card was built, so the card asks to create a file, not change one.
@@ -384,7 +386,7 @@ export function signApprovalRequest(
 // Input accepted by ApprovalGate.requestAndWait before the host seals nonce/HMAC and derives the renderer-facing `requireExplicit` field. `forceExplicit` is deliberately one-way: callers can only make a prompt stricter than the current policy, never relax it. It is used by execution routes whose substrate requires per-invocation, affirmative consent.
 export type ApprovalRequestInput = Omit<
   ApprovalRequest,
-  "requireExplicit" | "humanOnlyFloor" | "explicitAskRule" | "executionPlan" | "persistentAllowAllowed" | "exactRecordAllowed" | "persistentApprovalCwd" | "shellRule" | "hostTerminalAfterExternalContent" | "homeFolderRefused" | "requestingAgentTitle" | "runStage" | "workBoardProjectApproval" | "readjudication" | "requestedOutputCard"
+  "requireExplicit" | "humanOnlyFloor" | "manualRerunApproval" | "explicitAskRule" | "executionPlan" | "persistentAllowAllowed" | "exactRecordAllowed" | "persistentApprovalCwd" | "shellRule" | "hostTerminalAfterExternalContent" | "homeFolderRefused" | "requestingAgentTitle" | "runStage" | "workBoardProjectApproval" | "readjudication" | "requestedOutputCard"
 > & {
   // Host-only: the tool call this card asks about. Its accepted answer is bound to it and never sent to the renderer.
   readonly invocationToolUseId?: string;
@@ -1769,6 +1771,7 @@ export class ApprovalGate {
       userOwnedSurfaceReviewFallback: requestedSurfaceReviewFallback,
       reasonCode: requestedReasonCode,
       humanOnlyFloor: _requestedHumanOnlyFloor,
+      manualRerunApproval: _requestedManualRerunApproval,
       executionPlan: requestedExecutionPlan,
       executionCwd: _requestedExecutionCwd,
       sandboxCapability: requestedSandboxCapability,
@@ -1792,7 +1795,7 @@ export class ApprovalGate {
       gitBashRuleEnvironment,
       invocationToolUseId,
       ...request
-    } = req as ApprovalRequestInput & { humanOnlyFloor?: unknown; hostTerminalAfterExternalContent?: unknown; homeFolderRefused?: unknown; requestingAgentTitle?: unknown; runStage?: unknown; workBoardProjectApproval?: unknown; readjudication?: unknown; requestedOutputCard?: unknown };
+    } = req as ApprovalRequestInput & { humanOnlyFloor?: unknown; manualRerunApproval?: unknown; hostTerminalAfterExternalContent?: unknown; homeFolderRefused?: unknown; requestingAgentTitle?: unknown; runStage?: unknown; workBoardProjectApproval?: unknown; readjudication?: unknown; requestedOutputCard?: unknown };
     if (toolApprovalWait !== undefined && !isIssuedToolApprovalWait(toolApprovalWait)) {
       return rejectBeforeAnswer("Approval execution budget was not issued by the host");
     }
@@ -2091,10 +2094,12 @@ export class ApprovalGate {
     // Dedicated no-confinement starts carry their evidence in the validated rows. Exact trust consent uses its own branch.
     const extensionFloor = req.kind === "extension-start" &&
       extensionStartApprovalRows(req.args)?.some((row) => row.trustedWindows === undefined) ? "sandbox-unavailable" : undefined;
-    const humanOnlyFloor = permissionFloorCode(pendingApprovalReasonCode(req, this) ?? extensionFloor) !== undefined || appControlCard;
+    const boundReason = pendingApprovalReasonCode(req, this);
+    const humanOnlyFloor = permissionFloorCode(boundReason ?? extensionFloor) !== undefined || appControlCard;
     const fullReq: ApprovalRequest = {
       ...request,
       ...(humanOnlyFloor ? { humanOnlyFloor: true as const } : {}),
+      ...(!humanOnlyFloor && boundReason === "manual-rerun" ? { manualRerunApproval: true as const } : {}),
       ...(ruleAsk === undefined ? {} : { explicitAskRule: true as const }),
       ...(runStage === undefined ? {} : { runStage }),
       ...(readjudication === undefined ? {} : { args: JSON.parse(exactCanonicalStringify(req.args)) }),

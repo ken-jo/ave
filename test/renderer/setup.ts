@@ -117,10 +117,11 @@ class TestIntersectionObserver implements IntersectionObserver {
 }
 
 // Retain intersection state for new observers and return the number of actual watchers.
-export function triggerIntersection(target: Element, isIntersecting = true): number {
-  intersectionStates.set(target, isIntersecting);
+export function triggerIntersection(target: Element, isIntersecting = true, root?: Element | null): number {
+  if (root === undefined) intersectionStates.set(target, isIntersecting);
   let delivered = 0;
   for (const observer of [...liveIntersectionObservers]) {
+    if (root !== undefined && observer.root !== root) continue;
     if (observer.deliver(target, isIntersecting)) delivered += 1;
   }
   return delivered;

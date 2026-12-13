@@ -393,6 +393,16 @@ describe("tour IPC handlers", () => {
     expectCorruptBackup(v2Path, bytes);
   });
 
+  it.each(["{", '{"schemaVersion":99}'])("refuses a damaged legacy-only eligibility file %s", async (contents) => {
+    mkdirSync(dirname(statePath), { recursive: true });
+    const bytes = Buffer.from(contents);
+    writeFileSync(statePath, bytes);
+    expect(await invoke(channels.claimApprovalHelp, FIRST_CLAIM_TOKEN)).toMatchObject({ ok: true, claimed: false });
+    expect(existsSync(v2Path)).toBe(false);
+    expect(readFileSync(statePath)).toEqual(bytes);
+    expectCorruptBackup(statePath, bytes);
+  });
+
   it("rechecks tips before acknowledging a visible lesson", async () => {
     expect(await invoke(channels.claimApprovalHelp, FIRST_CLAIM_TOKEN)).toMatchObject({ ok: true, claimed: true });
     mkdirSync(dirname(v2Path), { recursive: true });

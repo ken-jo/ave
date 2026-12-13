@@ -19,6 +19,7 @@ import type { ApprovalRequest } from "../../types.js";
 import type { ShellRuleApproval } from "../../../../shared/permissions-events.js";
 import { TEST_IDS } from "../../../../shared/test-ids.js";
 import { t } from "../../../../i18n/runtime.js";
+import { en } from "../../../../i18n/messages/en.js";
 import { ApprovalGate, approvalReasonFields } from "../../../../permissions/approval-gate.js";
 import { bindPendingAnswerRequest, openPendingAnswerCard } from "../../../../permissions/pending-answer-policy.js";
 import { decidePermission, SANDBOX_UNAVAILABLE_REASON, type PermissionFloorCode } from "../../../../permissions/decision-pipeline.js";
@@ -255,6 +256,55 @@ describe("ToolApprovalContent approval help", () => {
       }
     },
   );
+
+  it.each([
+    { name: "manual rerun before an ask rule and saved approval", rerun: true, floor: false, expected: "manual-rerun" },
+    { name: "floor before manual rerun", rerun: true, floor: true, expected: "person-only" },
+    { name: "ask rule when only the display code claims a manual rerun", rerun: false, floor: false, expected: "ask-rule" },
+  ])("explains $name from the host-bound decision in Allow mode", async ({ rerun, floor, expected }) => {
+    const pipelineRequest = {
+      tool: { name: "web_fetch", kind: "network", source: "builtin" } as const,
+      mode: "allow" as const, headless: false, manualRerun: rerun,
+      rules: { ask: "Ask rule", remembered: "Saved approval" },
+      ...(floor ? { floor: { code: "other-principal" as const, reason: "Other principal" } } : {}),
+    };
+    const result = decidePermission(pipelineRequest);
+    expect(result.reasonCode).toBe(floor ? "other-principal" : rerun ? "manual-rerun" : "rule-ask");
+    const wc = makeMockWebContents();
+    const gate = new ApprovalGate(wc as never);
+    const opened = { decision: "ask" as const, forceModal: result.outcome === "ask-forced" || result.reasonCode === "manual-rerun",
+      reason: result.reason, reasonCode: result.reasonCode, pipelineRequest, provenance: HOST_PROVENANCE };
+    const binding = openPendingAnswerCard(
+      { getPolicyEpoch: () => "epoch", getPolicyContextEpoch: () => "context" },
+      opened, () => opened, "stale-refused", { gate, requestId: "rerun-card", action: "test", uses: [] },
+    );
+    const callerDisplay = { reasonCode: "manual-rerun", manualRerunApproval: true };
+    const pending = gate.requestAndWait(bindPendingAnswerRequest({
+      id: "rerun-card", category: "tool", kind: "tool", toolName: "web_fetch", toolCategory: "network", source: "builtin",
+      args: { url: "https://example.com" }, reason: result.reason, ...callerDisplay,
+      createdAt: 1, ...(opened.forceModal ? { forceExplicit: true } : {}),
+    }, binding));
+    try {
+      const card = sentApprovalCards<ApprovalRequest>(wc).at(-1);
+      if (!card) throw new Error("The approval gate did not send a card");
+      expect(card.humanOnlyFloor).toBe(floor ? true : undefined);
+      expect(card.manualRerunApproval).toBe(expected === "manual-rerun" ? true : undefined);
+      renderCard(card);
+      openHelp();
+      const copy = expected === "manual-rerun" ? "approvalHelp.manualRerun"
+        : expected === "person-only" ? "approvalHelp.personOnly" : "approvalHelp.askRule";
+      expect(screen.getByTestId(`approval-help-${expected}`)).toHaveTextContent(t(copy));
+      if (expected === "manual-rerun") {
+        expect(en["approvalHelp.manualRerun"]).toBe("You asked to run this again, so Ave asks you fresh; saved permissions don't answer it.");
+      }
+      for (const reason of ["manual-rerun", "person-only", "ask-rule", "why"]) {
+        if (reason !== expected) expect(screen.queryByTestId(`approval-help-${reason}`)).toBeNull();
+      }
+    } finally {
+      gate.disposeAll();
+      await pending;
+    }
+  });
 
   it("explains the host's one-time app-control question without labeling generic agent actions", async () => {
     const wc = makeMockWebContents();

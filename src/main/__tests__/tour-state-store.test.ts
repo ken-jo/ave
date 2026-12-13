@@ -63,10 +63,10 @@ describe("tour-state-store", () => {
     expect(await readTourState(noLegacyCompletion)).toEqual(completed);
   });
 
-  it("treats a corrupt mirror as no evidence on repeated reads", async () => {
+  it("treats a corrupt legacy-only file as unreadable on repeated reads", async () => {
     seedTourState(DEFAULT_TOUR_STATE);
     writeFileSync(statePath(), "{ not valid json");
-    expect(await readStoredTourState(noLegacyCompletion)).toMatchObject({ state: DEFAULT_TOUR_STATE, canonicalReadable: true });
+    expect(await readStoredTourState(noLegacyCompletion)).toMatchObject({ state: DEFAULT_TOUR_STATE, canonicalReadable: false });
     expect(await readTourState(noLegacyCompletion)).toEqual(DEFAULT_TOUR_STATE);
   });
 
@@ -184,6 +184,7 @@ describe("tour-state-store", () => {
   it("can read the authoritative completion when the legacy mirror is corrupt", async () => {
     const completed = await markScenarioComplete("welcome-v1", noLegacyCompletion);
     writeFileSync(statePath(), "{ corrupt mirror");
+    expect(await readStoredTourState(noLegacyCompletion)).toMatchObject({ state: completed, canonicalReadable: true });
     expect(await readTourState(noLegacyCompletion)).toEqual(completed);
   });
 

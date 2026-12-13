@@ -2283,7 +2283,7 @@ export const en = {
   // egressApprovalCard
   "egressApprovalCard.dockTitle": "Approve Network Access",
   "egressApprovalCard.title": "Allow this network connection?",
-  "egressApprovalCard.body": "A sandboxed {tool} command wants to connect to a host that is not allowed yet:",
+  "egressApprovalCard.body": "A sandboxed {tool} command is waiting for your approval to connect to this host:",
   "egressApprovalCard.conversation": "Conversation: {conversation}",
   "egressApprovalCard.revokeHint": "This project and Always apply to this domain and port for future sandboxed commands (in this project, or everywhere); revoke them in Settings → Permissions → Network.",
   "egressApprovalCard.invalid": "This network request is incomplete and can only be denied.",
@@ -6094,8 +6094,9 @@ export const en = {
   // approvalHelp
   "approvalHelp.toggle": "Why am I seeing this?",
   "approvalHelp.request": "The action shown on this card is waiting for your answer, and nothing happens until you give one. {details} shows the exact input.",
-  "approvalHelp.why": "Ave asks you when nothing you have set up, such as a rule, your permission mode or an earlier answer, already allows the action.",
+  "approvalHelp.why": "Ave asks when the current permissions leave an action for you to decide, or when the action needs its own confirmation.",
   "approvalHelp.personOnly": "This kind of action needs a person to answer. Your permission mode and the automatic reviewer can't answer it for you.",
+  "approvalHelp.manualRerun": "You asked to run this again, so Ave asks you fresh; saved permissions don't answer it.",
   "approvalHelp.askRule": "One of your own ask rules matches this action, so Ave asks a person whatever your mode is. You can change the rule in Settings.",
   "approvalHelp.allowOnce": "Runs this request this one time. Ave checks it again just before it runs, and nothing is remembered.",
   "approvalHelp.deny": "Stops this request and reports that you said no. Nothing is remembered.",

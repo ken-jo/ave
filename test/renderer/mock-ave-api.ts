@@ -183,6 +183,14 @@ export const MOCK_DEFAULT_SETTINGS = {
   webView: DEFAULT_SETTINGS.webView,
 };
 
+function inactiveApprovalHelp(readState: () => TourState) {
+  return {
+    claimApprovalHelp: vi.fn(async () => ({ ok: true, claimed: false, state: readState() })),
+    ackApprovalHelp: vi.fn(async () => ({ ok: true, acknowledged: false, state: readState() })),
+    releaseApprovalHelp: vi.fn(async () => ({ ok: true })),
+  };
+}
+
 function storedTour(store: { state: TourState }, startHandlers: Set<(payload: { scenarioId: string }) => void>) {
   const write = (change: (state: TourState) => TourState) => async () => {
     store.state = change(store.state);
@@ -200,6 +208,7 @@ function storedTour(store: { state: TourState }, startHandlers: Set<(payload: { 
     return { welcomeOutcome, returning: welcomeOutcome !== null, autoWelcome: false, releaseProposals: welcomeOutcome !== null };
   };
   return {
+    ...inactiveApprovalHelp(() => store.state),
     getState: vi.fn(async () => ({ ok: true, state: store.state, decision: decisionOf(store.state) })),
     markSeen: vi.fn((id: keyof TourState["scenarios"]) => write(scenario(id, { seenAt: now() }))()),
     markComplete: vi.fn((id: keyof TourState["scenarios"]) => write(scenario(id, { completedAt: now() }))()),
@@ -561,6 +570,7 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
       uninstall: vi.fn(async () => ({ ok: true })),
     } as unknown as Mock,
     tour: overrides.tourStore ? storedTour(overrides.tourStore, tourStartHandlers) : {
+      ...inactiveApprovalHelp(() => DEFAULT_TOUR_STATE),
       getState: vi.fn(async () => ({
         ok: true,
         state: DEFAULT_TOUR_STATE,

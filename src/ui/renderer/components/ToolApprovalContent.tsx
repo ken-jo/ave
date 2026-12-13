@@ -607,7 +607,8 @@ export function ToolApprovalContent({
   const [helpOpenFor, setHelpOpenFor] = useState<string | null>(null);
   // The request whose help onboarding opened by itself; it is not opened again, so a person who closes it keeps it closed.
   const autoHelpRequestRef = useRef<string | null>(null);
-  const helpBodyRef = useRef<HTMLElement>(null);
+  const scrollSectionRef = useRef<HTMLElement>(null);
+  const helpOpeningRef = useRef<HTMLParagraphElement>(null);
   const autoHelpReservationRef = useRef<{ requestId: string; token: string; release: () => void } | null>(null);
   const helpGuide = useContext(ApprovalHelpContext);
   const surfaceShown = useContext(OnboardingSurfaceVisibilityContext);
@@ -833,22 +834,43 @@ export function ToolApprovalContent({
   useLayoutEffect(() => {
     const reservation = autoHelpReservationRef.current;
     if (!helpAutoEligible || !helpGuide || !reservation || helpOpenFor !== reservation.requestId) return;
-    // Schedule from the committed disclosure and leave a frame for it to paint before acknowledging.
-    let frame = requestAnimationFrame(() => {
-      frame = requestAnimationFrame(() => {
-        if (autoHelpReservationRef.current !== reservation) return;
-        const body = helpBodyRef.current;
-        if (document.visibilityState !== "visible" || !body?.isConnected ||
-          body.checkVisibility?.({ visibilityProperty: true }) === false) {
-          reservation.release();
-          return;
-        }
-        autoHelpReservationRef.current = null;
-        autoHelpRequestRef.current = reservation.requestId;
-        void helpGuide.ack(reservation.token);
-      });
-    });
-    return () => cancelAnimationFrame(frame);
+    const scrollSection = scrollSectionRef.current;
+    const opening = helpOpeningRef.current;
+    if (!scrollSection || !opening) return;
+
+    // Observe the opening lines so longer scope explanations do not raise the visibility requirement.
+    // An explicit root can itself be clipped. The viewport observer also checks outer clipping and the window.
+    const threshold = 0.5;
+    let visibleInScrollSection = false;
+    let visibleInWindow = false;
+    const acknowledgeIfVisible = () => {
+      if (!visibleInScrollSection || !visibleInWindow || autoHelpReservationRef.current !== reservation ||
+        document.visibilityState !== "visible" || !opening.isConnected ||
+        opening.checkVisibility?.({ visibilityProperty: true, opacityProperty: true }) === false) return;
+      scrollObserver.disconnect();
+      windowObserver.disconnect();
+      autoHelpReservationRef.current = null;
+      autoHelpRequestRef.current = reservation.requestId;
+      void helpGuide.ack(reservation.token);
+    };
+    const coversOpening = (entries: IntersectionObserverEntry[]) => {
+      const entry = entries.at(-1);
+      return entry?.isIntersecting === true && entry.intersectionRatio >= threshold;
+    };
+    const scrollObserver = new IntersectionObserver((entries) => {
+      visibleInScrollSection = coversOpening(entries);
+      acknowledgeIfVisible();
+    }, { root: scrollSection, threshold });
+    const windowObserver = new IntersectionObserver((entries) => {
+      visibleInWindow = coversOpening(entries);
+      acknowledgeIfVisible();
+    }, { threshold });
+    scrollObserver.observe(opening);
+    windowObserver.observe(opening);
+    return () => {
+      scrollObserver.disconnect();
+      windowObserver.disconnect();
+    };
   }, [helpAutoEligible, helpGuide, helpOpenFor]);
 
   const proposedDecisionIndex = proposedChoice === "deny-once"
@@ -1272,7 +1294,7 @@ export function ToolApprovalContent({
       onKeyDown={handlePanelKeyDown}
     >
       <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="tool-approval-card">
-        <section className={`${keepEvidenceViewport ? "min-h-20 overscroll-auto" : "min-h-0 overscroll-contain"} min-w-0 flex-1 overflow-y-auto overflow-x-hidden px-3 py-2 sm:px-4 sm:py-3 ${narrowLaneScroll ? "@max-[14rem]:overscroll-auto" : ""}`}>
+        <section ref={scrollSectionRef} className={`${keepEvidenceViewport ? "min-h-20 overscroll-auto" : "min-h-0 overscroll-contain"} min-w-0 flex-1 overflow-y-auto overflow-x-hidden px-3 py-2 sm:px-4 sm:py-3 ${narrowLaneScroll ? "@max-[14rem]:overscroll-auto" : ""}`}>
           <div className="space-y-2">
             {actionTitleVisible ? <h3 className="break-words text-body-sm font-semibold" data-testid="approval-action-title">{action.title}</h3> : null}
             {action.primary ? <pre className="whitespace-pre-wrap break-all text-micro" data-testid="approval-action-primary">{action.primary}</pre> : null}
@@ -1420,10 +1442,11 @@ export function ToolApprovalContent({
               model={decisionModel}
               session={shellRule?.floorSessionOnly === true ? "floor" : "conversation"}
               personOnly={request.humanOnlyFloor === true}
+              manualRerun={request.manualRerunApproval === true}
               scopeHints={scopeHints}
               askRule={explicitAskRule}
               open={helpOpenFor === request.id}
-              bodyRef={helpBodyRef}
+              openingRef={helpOpeningRef}
               onOpenChange={(next) => {
                 autoHelpRequestRef.current = request.id;
                 autoHelpReservationRef.current?.release();

@@ -185,6 +185,7 @@ export function EgressHostApprovalCard({
         <h3 className="text-body-sm font-semibold">{t("egressApprovalCard.title")}</h3>
         <p className="min-w-0 break-words text-micro text-muted-foreground">
           {request.humanOnlyFloor ? t("approvalHelp.personOnly")
+            : request.manualRerunApproval ? t("approvalHelp.manualRerun")
             : request.explicitAskRule ? t("approvalHelp.askRule")
             : t("egressApprovalCard.body", { tool })}
         </p>

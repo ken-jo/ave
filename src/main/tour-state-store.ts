@@ -216,7 +216,7 @@ async function readPersistedState(readLegacyCompletion: ReadLegacyCompletion) {
     needsMigration: state !== current || (primary.value === undefined && legacyRecord !== undefined),
     primary,
     legacy,
-    inlineDamaged: primary.value === undefined && inline?.damaged === true,
+    legacyEligibilityDamaged: primary.value === undefined && (legacy.damaged === true || inline?.damaged === true),
     // Keep the inline v2 fields in the first mirror commit until the canonical file exists.
     inlineMigration: inlineV2 !== undefined && primary.value === undefined,
   };
@@ -234,9 +234,9 @@ function queueTourState<T>(operation: () => T | Promise<T>): Promise<T> {
 
 function transactTourState(readLegacyCompletion: ReadLegacyCompletion, update?: UpdateTourState, writeOnlyOnChange = false) {
   return queueTourState(async () => {
-    const { state: saved, primary, legacy, legacyCompleted, needsMigration, inlineMigration, inlineDamaged } =
+    const { state: saved, primary, legacy, legacyCompleted, needsMigration, inlineMigration, legacyEligibilityDamaged } =
       await readPersistedState(readLegacyCompletion);
-    const canonicalReadable = !primary.damaged && !primary.error && !inlineDamaged;
+    const canonicalReadable = !primary.damaged && !primary.error && !legacyEligibilityDamaged;
     const readError = primary.error ?? legacy.error;
     if (update && readError) throw readError;
     const state = update ? update(saved, canonicalReadable) : saved;

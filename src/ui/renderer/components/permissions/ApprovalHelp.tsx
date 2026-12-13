@@ -49,23 +49,25 @@ export function ApprovalHelp({
   model,
   session,
   personOnly,
+  manualRerun = false,
   askRule,
   scopeHints = {},
   open,
   onOpenChange,
-  bodyRef,
+  openingRef,
 }: {
   model: ApprovalDecisionModel;
   session: ApprovalHelpSessionKind;
   /** The host's reason for this card is one only a present person answers (a 질문† floor). */
   personOnly: boolean;
+  manualRerun?: boolean;
   /** The user's own ask rule sent this request to a person. */
   askRule: boolean;
   /** The card's own words for what a remembered choice covers (host-derived), used in place of the general explanation. */
   scopeHints?: Partial<Record<RememberingChoice, string>>;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  bodyRef?: Ref<HTMLElement>;
+  openingRef?: Ref<HTMLParagraphElement>;
 }): ReactElement {
   const { t } = useTranslation();
   const bodyId = useId();
@@ -95,10 +97,10 @@ export function ApprovalHelp({
         <ChevronDown className={`size-3.5 shrink-0 transition-transform ${open ? "rotate-180" : ""}`} aria-hidden />
       </Button>
       {open ? (
-        <section ref={bodyRef} id={bodyId} aria-label={t("approvalHelp.toggle")} className="min-w-0 space-y-1.5 border-t px-3 py-2 text-micro leading-relaxed text-muted-foreground" data-testid="approval-help">
-          <p>{t("approvalHelp.request", { details: t("toolApprovalDialog.reviewDetails") })}</p>
-          {/* One reason per card: a floor comes before an ask rule in the decision tree, and either replaces the ordinary reason. */}
+        <section id={bodyId} aria-label={t("approvalHelp.toggle")} className="min-w-0 space-y-1.5 border-t px-3 py-2 text-micro leading-relaxed text-muted-foreground" data-testid="approval-help">
+          <p ref={openingRef}>{t("approvalHelp.request", { details: t("toolApprovalDialog.reviewDetails") })}</p>
           {personOnly ? <p data-testid="approval-help-person-only">{t("approvalHelp.personOnly")}</p>
+            : manualRerun ? <p data-testid="approval-help-manual-rerun">{t("approvalHelp.manualRerun")}</p>
             : askRule ? <p data-testid="approval-help-ask-rule">{t("approvalHelp.askRule")}</p>
             : <p data-testid="approval-help-why">{t("approvalHelp.why")}</p>}
           <ul className="space-y-1">
