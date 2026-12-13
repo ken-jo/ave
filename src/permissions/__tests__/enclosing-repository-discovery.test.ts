@@ -50,7 +50,7 @@ it.runIf(process.platform === "win32").each(["foreign", "linked", "wrong linked 
       }
       vi.mocked(runGitProbeAsync).mockImplementation(async (_executable, args) => {
         if (args.includes("--get-all")) return { exitCode: 0, stdout: `${worktree}\0` };
-        if (args[0] === "config") return { exitCode: 1, stdout: "" };
+        if (args.includes("--file")) return { exitCode: 1, stdout: "" };
         return { exitCode: 0, stdout: `${[
           root, gitdir, common, join(gitdir, "HEAD"), join(common, "objects"), join(common, "config"), join(gitdir, "config.worktree"),
         ].join("\n")}\n` };

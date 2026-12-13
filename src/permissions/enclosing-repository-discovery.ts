@@ -1,14 +1,13 @@
 import { dirname, isAbsolute, join, normalize, parse, relative, resolve } from "node:path";
 import { aveHome } from "../shared/ave-home.js";
+import { errorMessage } from "../shared/error-message.js";
 import { buildSafeChildEnv } from "../tools/safe-env.js";
-import { resolveHostGit, WINDOWS_VERIFIED_GIT_INSTALLATIONS } from "../shared/host-git-executable.js";
-import { runGitProbeAsync } from "../shared/host-git-probe.js";
+import { prepareVerifiedWorkspaceGitProbe } from "../shared/host-git-executable.js";
 import { admitLocalPath, admitLocalRoute, localFs, withLocalityDecision } from "../shared/local-path-io.js";
 import { tryNativeRealpath } from "../shared/shell-filesystem-path.js";
 import { policyHomeAnchors } from "../shared/policy-home.js";
 import { isWindowsNetworkOrDevicePath } from "../shared/shell-native-path.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
-import { resolveVerifiedExecutable } from "../shared/verified-executable.js";
 import { admitWindowsReparse, readWindowsDacls, windowsObjectKey, windowsPathKey } from "../shared/windows-path-facts.js";
 import { enclosingGitMetadataRows, type EnclosingGitMetadataRows } from "./enclosing-repository-policy.js";
 import { readWorktreeGitfile, validateLinkedWorktreeGitdir } from "./linked-worktree-gitdir.js";
@@ -106,8 +105,8 @@ export function seatbeltSupportsEnclosingMetadata(grant: Pick<EnclosingRepositor
   return [grant.gitdir, grant.common].every(path => path !== grant.root && isEnclosingPath(path, grant.root));
 }
 
-function nearestLayout(project: string, cwd: string): EnclosingRepositoryLayout | undefined {
-  if (!isEnclosingPath(cwd, project)) return;
+function nearestLayout(project: string, cwd: string): EnclosingRepositoryLayout {
+  if (!isEnclosingPath(cwd, project)) throw new Error("Shell cwd is outside the project");
   const configuredState = aveHome();
   const state = tryNativeRealpath(configuredState) ?? configuredState;
   const anchors = [...policyHomeAnchors(), configuredState];
@@ -120,21 +119,34 @@ function nearestLayout(project: string, cwd: string): EnclosingRepositoryLayout 
     const marker = join(path, ".git");
     const entry = inspect(marker, true);
     if (entry !== undefined) {
-      if (local || (!entry.isDirectory() && !entry.isFile())) return;
+      if (local) throw new Error("Project already has a repository marker");
+      if (!entry.isDirectory() && !entry.isFile()) throw new Error("Repository marker is not a file or directory");
       const markerFile = entry.isFile();
       const gitdir = markerFile ? readWorktreeGitfile(path) : marker;
-      if (crossesEnclosingRootFloor(gitdir, anchors, state)) return;
+      if (crossesEnclosingRootFloor(gitdir, anchors, state)) {
+        throw new Error("Git directory overlaps a protected root");
+      }
       requireDirectory(gitdir);
       const commonFile = join(gitdir, "commondir");
       const routingEntries = [marker, commonFile, join(gitdir, "gitdir")];
       const linked = inspect(commonFile, true) === undefined ? undefined : validateLinkedWorktreeGitdir(path);
-      if (linked !== undefined && (!linked.ok || pathKey(linked.gitdir) !== pathKey(gitdir))) return;
-      if (linked === undefined && inspect(join(gitdir, "gitdir"), true) !== undefined) return;
+      if (linked !== undefined && (!linked.ok || pathKey(linked.gitdir) !== pathKey(gitdir))) {
+        throw new Error("Linked worktree association could not be verified");
+      }
+      if (linked === undefined && inspect(join(gitdir, "gitdir"), true) !== undefined) {
+        throw new Error("Ordinary Git directory contains a worktree backlink");
+      }
       const common = linked?.common ?? gitdir;
-      if (crossesEnclosingRootFloor(common, anchors, state)) return;
-      if (process.platform === "darwin" && !seatbeltSupportsEnclosingMetadata({ root: path, gitdir, common })) return;
+      if (crossesEnclosingRootFloor(common, anchors, state)) {
+        throw new Error("Common Git directory overlaps a protected root");
+      }
+      if (process.platform === "darwin" && !seatbeltSupportsEnclosingMetadata({ root: path, gitdir, common })) {
+        throw new Error("macOS requires Git metadata inside the enclosing worktree");
+      }
       const submodule = markerFile && linked === undefined ? submoduleCarrier(path, gitdir, anchors, state, discoveryEntries) : undefined;
-      if (markerFile && linked === undefined && submodule === undefined) return;
+      if (markerFile && linked === undefined && submodule === undefined) {
+        throw new Error("Git file has no verified worktree association");
+      }
       const ownerPaths = [...new Set([path, marker, gitdir, common,
         ...(submodule === undefined ? [] : [submodule.marker, submodule.modules]),
         ...(linked === undefined ? [] : [dirname(gitdir), commonFile, join(gitdir, "gitdir")])])];
@@ -144,6 +156,7 @@ function nearestLayout(project: string, cwd: string): EnclosingRepositoryLayout 
     if (pathKey(path) === pathKey(project)) local = false;
     path = dirname(path);
   }
+  throw new Error("No enclosing repository before the protected root or discovery limit");
 }
 
 function routedPath(stdout: string): string[] {
@@ -177,13 +190,16 @@ export interface EnclosingRepositoryGrant {
   verify(): void;
 }
 
-export async function discoverEnclosingRepository(project: string | undefined, cwd: string, signal?: AbortSignal):
-  Promise<EnclosingRepositoryGrant | undefined> {
-  if ((process.platform !== "win32" && process.platform !== "darwin") || !readEnabled() || project === undefined
-    || signal?.aborted) return;
+export async function discoverEnclosingRepository(
+  project: string | undefined, cwd: string, signal?: AbortSignal, onRefused?: (reason: string) => void,
+): Promise<EnclosingRepositoryGrant | undefined> {
+  const refuse = (reason: string): undefined => { onRefused?.(reason); return undefined; };
+  if (process.platform !== "win32" && process.platform !== "darwin") return refuse("Unsupported platform");
+  if (!readEnabled()) return refuse("Enclosing repository setting is off");
+  if (project === undefined) return refuse("No project directory");
+  if (signal?.aborted) return refuse("Launch cancelled");
   try {
     const layout = withLocalityDecision(() => nearestLayout(project, cwd));
-    if (layout === undefined) return;
     const { root, marker, gitdir, common, markerFile, submodule, ownerPaths, discoveryEntries, routingEntries } = layout;
     const config = join(common, "config");
     const worktreeConfigs = [...new Set([join(common, "config.worktree"), join(gitdir, "config.worktree")])];
@@ -204,56 +220,60 @@ export async function discoverEnclosingRepository(project: string | undefined, c
       if (submodule !== undefined) return false;
       const linked = validateLinkedWorktreeGitdir(root);
       return !linked.ok || pathKey(linked.gitdir) !== pathKey(gitdir) || pathKey(linked.common) !== pathKey(common);
-    })) return;
+    })) return refuse("Git file association changed during discovery");
     if (withLocalityDecision(() => inspect(config)?.isFile() !== true
-      || ["alternates", "http-alternates"].some(name => inspect(join(common, "objects", "info", name), true) !== undefined))) return;
+      || ["alternates", "http-alternates"].some(name => inspect(join(common, "objects", "info", name), true) !== undefined))) {
+      return refuse("Git config is missing or object alternates are configured");
+    }
 
-    const executable = process.platform === "win32"
-      ? resolveVerifiedExecutable(WINDOWS_VERIFIED_GIT_INSTALLATIONS.map(({ executable, roots }) =>
-        ({ executable, installationRoots: roots })))?.executable
-      : await resolveHostGit("verified");
-    if (executable == null || signal?.aborted) return;
+    const runProbe = await prepareVerifiedWorkspaceGitProbe(root);
+    if (runProbe === undefined) return refuse("No verified host Git installation");
+    if (signal?.aborted) return refuse("Launch cancelled");
     const deadline = performance.now() + TOOL_TIMEOUT_POLICY.projectGitQueryMs;
     const env = probeEnvironment();
     if (submodule !== undefined) {
-      const backlink = await runGitProbeAsync(executable, ["config", "--file", config, "--no-includes", "--null",
+      const backlink = await runProbe(["config", "--file", config, "--no-includes", "--null",
         "--get-all", "core.worktree"], { cwd: parse(root).root, env, signal }, deadline);
       const [worktree, terminator, ...other] = backlink.stdout.split("\0");
       if (backlink.exitCode !== 0 || !worktree || /[\r\n]/u.test(worktree) || isWindowsNetworkOrDevicePath(worktree)
-        || terminator !== "" || other.length !== 0 || pathKey(resolve(gitdir, worktree)) !== pathKey(root)) return;
+        || terminator !== "" || other.length !== 0 || pathKey(resolve(gitdir, worktree)) !== pathKey(root)) return refuse("Submodule worktree proof failed");
     }
-    const probe = (trust?: string) => runGitProbeAsync(executable, [
-      ...(trust === undefined ? [] : ["-c", `safe.directory=${trust}`]),
-      "-c", "core.fsmonitor=false", "-c", `core.hooksPath=${process.platform === "win32" ? "NUL" : "/dev/null"}`,
+    const probeLayout = (trust?: string) => runProbe([
       "rev-parse", "--path-format=absolute", "--show-toplevel", "--absolute-git-dir", "--git-common-dir",
       "--git-path", "HEAD", "--git-path", "objects", "--git-path", "config", "--git-path", "config.worktree",
-    ], { cwd, env, signal, captureStderr: true }, deadline);
+    ], { cwd, env, signal, captureStderr: true }, deadline, trust === undefined ? undefined : ["-c", `safe.directory=${trust}`]);
     // An include conditional may change the effective hooks path as HEAD changes.
     const configuredFiles = withLocalityDecision(() => [config, ...worktreeConfigs.filter(path => inspect(path, true) !== undefined)]);
     const hookTargets: string[] = [];
     for (const file of configuredFiles) {
-      const configReply = await runGitProbeAsync(executable, ["config", "--file", file, "--no-includes", "--null", "--get-regexp",
+      const configReply = await runProbe(["config", "--file", file, "--no-includes", "--null", "--get-regexp",
         "^(include[.]|includeif[.]|core[.]hookspath$)"], { cwd: parse(root).root, env, signal }, deadline);
-      if (configReply.exitCode !== 0 && configReply.exitCode !== 1) return;
+      if (configReply.exitCode !== 0 && configReply.exitCode !== 1) {
+        return refuse(`Git config probe failed (exit ${configReply.exitCode ?? "unavailable"})`);
+      }
       const entries = configReply.stdout.split("\0").filter(Boolean);
-      if (entries.some(entry => !entry.startsWith("core.hookspath\n"))) return;
+      if (entries.some(entry => !entry.startsWith("core.hookspath\n"))) return refuse("Git config contains includes");
       for (const entry of entries) {
         const configured = entry.slice("core.hookspath\n".length);
-        if (configured.length === 0 || /[\r\n]/u.test(configured) || configured.startsWith("~")) return;
+        if (configured.length === 0 || /[\r\n]/u.test(configured) || configured.startsWith("~")) return refuse("Configured hook path cannot be verified");
         hookTargets.push(...(isAbsolute(configured) ? [normalize(configured)] : [resolve(root, configured), resolve(gitdir, configured)]));
       }
     }
-    if (observe() !== initial) return;
-    let layoutReply = await probe();
+    if (observe() !== initial) return refuse("Repository routing changed during probing");
+    let layoutReply = await probeLayout();
     let safeDirectory: string | undefined;
     if (layoutReply.exitCode === 128 && /(?:^|\n)fatal: detected dubious ownership in repository at /u.test(layoutReply.stderr ?? "")) {
       safeDirectory = root.replaceAll("\\", "/");
-      layoutReply = await probe(safeDirectory);
+      layoutReply = await probeLayout(safeDirectory);
     }
     const expected = [root, gitdir, common, join(gitdir, "HEAD"), join(common, "objects"), config, join(gitdir, "config.worktree")];
     const resolved = routedPath(layoutReply.stdout);
-    if (layoutReply.exitCode !== 0 || resolved.length !== expected.length
-      || expected.some((entry, i) => pathKey(entry) !== pathKey(resolved[i] ?? ""))) return;
+    if (layoutReply.exitCode !== 0) {
+      return refuse(`Git layout probe failed (exit ${layoutReply.exitCode ?? "unavailable"}${safeDirectory === undefined ? "" : " after exact safe.directory retry"})`);
+    }
+    if (resolved.length !== expected.length || expected.some((entry, i) => pathKey(entry) !== pathKey(resolved[i] ?? ""))) {
+      return refuse("Git layout probe disagrees with the verified paths");
+    }
     const state = aveHome();
     const rows = enclosingGitMetadataRows(gitdir, common, hookTargets);
     const homes = policyHomeAnchors();
@@ -261,7 +281,7 @@ export async function discoverEnclosingRepository(project: string | undefined, c
     if (hookTargets.some(path => crossesEnclosingRootFloor(path, [...homes, state], physicalState)
       || [project, root, ...rows.writableRoots, ...rows.fileSlots, ...rows.subtreeSlots]
         .some(required => isEnclosingPath(required, path))
-      || rows.subtreeSlots.some(slot => isEnclosingPath(path, slot)))) return;
+      || rows.subtreeSlots.some(slot => isEnclosingPath(path, slot)))) return refuse("Configured hook path overlaps a required or protected path");
     const controlsObservation = () => withLocalityDecision(() => JSON.stringify(rows.controls.map(({ path }) => {
       const stat = inspect(path, true);
       if (stat === undefined) return null;
@@ -282,8 +302,8 @@ export async function discoverEnclosingRepository(project: string | undefined, c
       ...(safeDirectory === undefined ? {} : { safeDirectory }),
       movementPins: [...new Set([marker, gitdir, common, ...(rows.readonlyCarrier === undefined ? [] : [rows.readonlyCarrier])])],
     };
-  } catch {
-    return;
+  } catch (error) {
+    return refuse(errorMessage(error));
   }
 }
 

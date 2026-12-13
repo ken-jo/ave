@@ -1,4 +1,4 @@
-import { execFileSync, spawn, type ChildProcess, type ExecFileOptions } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess, type ExecFileOptions, type SpawnOptions } from "node:child_process";
 import { forceKillManagedChildProcess } from "../main/managed-child-processes.js";
 import { spawnHostGitIfWorkspaceFree } from "./host-git.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
@@ -30,13 +30,16 @@ export function runGitProbeSync(path: string, args: string[], options: ProbeOpti
 }
 
 export function runGitProbeAsync(path: string, args: string[], options: ProbeOptions & {
+  readonly workspace?: string;
   readonly captureStderr?: boolean;
   readonly signal?: AbortSignal;
 }, deadline?: number): Promise<ProbeOutput> {
-  const { captureStderr, signal, ...spawnOptions } = options;
+  const { workspace, captureStderr, signal, ...processOptions } = options;
+  const spawnOptions: SpawnOptions = { ...processOptions, windowsHide: true, stdio: ["ignore", "pipe", captureStderr ? "pipe" : "ignore"] };
   const probeDeadline = Math.min(performance.now() + TOOL_TIMEOUT_POLICY.projectGitQueryMs, deadline ?? Infinity);
-  return collectGitProbe(() => spawn(path, args, { ...spawnOptions, windowsHide: true, stdio: ["ignore", "pipe", captureStderr ? "pipe" : "ignore"] }),
-    probeDeadline, MAX_STDOUT_BYTES, signal);
+  // Installation probes only inspect the executable. Repository probes must supply the workspace even when cwd differs.
+  return collectGitProbe(() => workspace === undefined ? spawn(path, args, spawnOptions)
+    : spawnHostGitIfWorkspaceFree(workspace, path, args, spawnOptions, probeDeadline), probeDeadline, MAX_STDOUT_BYTES, signal);
 }
 
 export function runWorkspaceGitProbe(path: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<ProbeOutput> {

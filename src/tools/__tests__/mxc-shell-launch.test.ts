@@ -347,7 +347,7 @@ describe("prepareMxcShellLaunch", () => {
     configureEnclosingRepository(() => enabled);
     const gitPaths = [root, marker, marker, winPath.join(marker, "HEAD"), winPath.join(marker, "objects"),
       winPath.join(marker, "config"), winPath.join(marker, "config.worktree")];
-    h.gitProbe.mockImplementation(async (_git: string, args: string[]) => args[0] === "config"
+    h.gitProbe.mockImplementation(async (_git: string, args: string[]) => args.includes("--file")
       ? { exitCode: 0, stdout: "core.hookspath\nproj/.githooks\0" }
       : { exitCode: 0, stdout: `${gitPaths.join("\r\n")}\r\n` });
     try {

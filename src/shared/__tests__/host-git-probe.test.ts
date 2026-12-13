@@ -38,6 +38,27 @@ it("does not start a repository probe while sandbox writes hold its workspace", 
   }
 });
 
+it("checks the repository hold when a config probe starts outside the workspace", async () => {
+  const workspace = mkdtempSync(join(tmpdir(), "git-probe-workspace-"));
+  const release = holdSandboxGitWrites([workspace]);
+  const args = ["config", "--file", join(workspace, ".git", "config"), "--list"];
+  const options = { cwd: tmpdir(), workspace, env: { GIT_CONFIG_NOSYSTEM: "1" } };
+  try {
+    await expect(runGitProbeAsync("git", args, options)).resolves.toEqual({ stdout: "" });
+    expect(spawn).not.toHaveBeenCalled();
+
+    release();
+    vi.mocked(spawn).mockImplementationOnce(() => gitProbeChild(complete => complete("core.bare=false")));
+    await expect(runGitProbeAsync("git", args, options)).resolves.toEqual({ stdout: "core.bare=false", exitCode: 0 });
+    expect(spawn).toHaveBeenCalledWith("git", args, expect.objectContaining({
+      cwd: options.cwd, env: options.env, shell: false,
+    }));
+  } finally {
+    release();
+    await cleanupTmpDir(workspace);
+  }
+});
+
 it("discards stderr independently of the synchronous stdout limit", () => {
   vi.mocked(execFileSync).mockReturnValue("git version 2.56.0");
   expect(runGitProbeSync("git", ["--version"], {})).toEqual({ stdout: "git version 2.56.0", exitCode: 0 });

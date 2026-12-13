@@ -16,6 +16,7 @@ import { configureHostResources } from "../../main/host-resources.js";
 import { __resetManagedChildProcessesForTest, forceKillAndDrainManagedChildProcesses, forceKillManagedChildProcesses,
   sealManagedChildProcessAdmission, trackManagedChildProcess } from "../../main/managed-child-processes.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
+import * as verifiedExecutable from "../../shared/verified-executable.js";
 import { createContainedShellLifecycle } from "../../tools/contained-shell-lifecycle.js";
 import { prepareMxcPosixShellLaunch } from "../../tools/mxc-posix-shell-launch.js";
 import { quoteSandboxWrappedWord as quote } from "../sandbox-wrapped-command.js";
@@ -24,7 +25,7 @@ import { reserveTailnetListenerPort } from "../../shared/tailnet-listener-port.j
 import { BashTool, backgroundShellManager, createBashKillTool, createBashOutputTool, endShellSession } from "../../tools/shell-tools.js";
 import { resolveTrustedPowerShellExecutable } from "../../shared/powershell-executable.js";
 import { liveEgressInvocationCount, openEgressInvocation } from "../egress-invocations.js";
-import { InvocationProxySocketLimitError, MAX_RETAINABLE_PROXY_SOCKETS, openInvocationProxyListener, type InvocationProxyListener } from "../egress-invocation-listener.js";
+import { _setListenerQuarantineForTest, InvocationProxySocketLimitError, MAX_RETAINABLE_PROXY_SOCKETS, openInvocationProxyListener, type InvocationProxyListener } from "../egress-invocation-listener.js";
 import { startEgressRelayService, stopEgressRelayService, type EgressRelayServiceOptions } from "../egress-relay/relay.js";
 import { configureEnclosingRepository } from "../enclosing-repository-discovery.js";
 import { currentMxcRuntimeHost, establishMxcRuntimeRoot, _forgetMxcRuntimeRootForTest } from "../mxc-runtime-root.js";
@@ -495,6 +496,7 @@ describe.runIf(NATIVE)("native product shell launch", () => {
     env?: Record<string, string>;
     cwd?: string;
     project?: string;
+    onEnclosingRepositoryRefused?: (reason: string) => void;
     signal?: AbortSignal;
     timeoutMs?: number;
   } = {}) {
@@ -509,6 +511,7 @@ describe.runIf(NATIVE)("native product shell launch", () => {
       egressToken: egress.token, commandLine, timeoutMs: options.timeoutMs ?? 10_000,
       cwd: options.cwd ?? project, project: options.project, allowRead: options.allowRead ?? [], allowWrite: options.allowWrite ?? [project],
       denyRead: options.denyRead ?? [], floorPierces: [],
+      _onEnclosingRepositoryRefusedForTest: options.onEnclosingRepositoryRefused,
       env: { HOME: home, PATH: process.env.PATH ?? "/usr/bin:/bin", ...options.env },
     }, lease);
     return { ...prepared, lease };
@@ -573,10 +576,20 @@ describe.runIf(NATIVE)("native product shell launch", () => {
         `reject /bin/mv ${quote(marker)} moved-marker`,
         ...(linked ? [] : [`reject /bin/rmdir ${quote(marker)}`]),
       ];
+      // The runner may only have a Git shim and a user-managed installation. Exercise the real
+      // probes and launch against the fixture Git without depending on host installation proof.
+      const verifiedGit = vi.spyOn(verifiedExecutable, "resolveVerifiedExecutableAsync").mockResolvedValue({ executable: "/usr/bin/git" });
+      const proxyPorts: number[] = [];
+      const prepareRepositoryShell = async (command: string, onEnclosingRepositoryRefused?: (reason: string) => void) => {
+        const prepared = await prepare(command, { project, onEnclosingRepositoryRefused });
+        proxyPorts.push(prepared.proxyPort);
+        return prepared;
+      };
       configureEnclosingRepository(() => true);
       try {
-        const prepared = await prepare(commands.join("\n"), { project });
-        expect(prepared.holdsHostGit).toBe(!linked);
+        let refusal: string | undefined;
+        const prepared = await prepareRepositoryShell(commands.join("\n"), reason => { refusal = reason; });
+        expect(prepared.holdsHostGit, refusal ?? "No enclosing repository refusal was reported").toBe(!linked);
         const result = await run(prepared);
         expect(result.code, result.stderr).toBe(0);
         expect(statSync(marker, { bigint: true }).ino).toBe(markerIdentity);
@@ -584,15 +597,29 @@ describe.runIf(NATIVE)("native product shell launch", () => {
         if (!linked) expect(readFileSync(join(gitdir, "index"), "utf8")).toBe("staged");
         if (linked) {
           const writeRef = "exec /usr/bin/git update-ref refs/heads/contained HEAD";
-          const enabled = await run(await prepare(writeRef, { project }));
+          const enabled = await run(await prepareRepositoryShell(writeRef));
           configureEnclosingRepository(() => false);
-          const disabled = await run(await prepare(writeRef, { project }));
+          const disabled = await run(await prepareRepositoryShell(writeRef));
           expect(enabled.code, enabled.stderr).toBe(128);
           expect(disabled.code, disabled.stderr).toBe(128);
           expect(existsSync(join(common, "refs", "heads", "contained"))).toBe(false);
         }
       } finally {
         configureEnclosingRepository(() => false);
+        verifiedGit.mockRestore();
+        // A launched shell quarantines both binds. Drain this case before the budget test.
+        _setListenerQuarantineForTest(0);
+        try {
+          expect((await Promise.all(leases.map(lease => lease.dispose()))).flat()).toEqual([]);
+          for (const port of proxyPorts) {
+            await vi.waitFor(async () => {
+              await bindPort(port, "127.0.0.1");
+              await bindPort(port, "::1");
+            });
+          }
+        } finally {
+          _setListenerQuarantineForTest(undefined);
+        }
       }
     },
   );

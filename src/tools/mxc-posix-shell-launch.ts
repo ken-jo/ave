@@ -25,6 +25,7 @@ import { detectMxcShellCapability } from "../permissions/sandbox-capability.js";
 import { prepareSandboxBareRepositoryCleanup } from "../permissions/sandbox-bare-repository-cleanup.js";
 import { buildMandatorySandboxWritePolicy, buildSeatbeltSandboxWritePolicy, restrictSandboxGitControlSnapshot } from "../permissions/sandbox-write-policy.js";
 import { startMxcLinuxShell } from "../sandbox/linux-container-shell.js";
+import { errorMessage } from "../shared/error-message.js";
 import { holdSandboxGitWrites } from "../shared/host-git.js";
 import { getPolicyHome } from "../shared/policy-home.js";
 import type { BackgroundShellHandle } from "../shared/shell-tasks.js";
@@ -35,6 +36,7 @@ import { openShellEgressAdmission } from "./shell-egress-admission.js";
 interface PreparePosixShellInput extends Pick<PrepareMxcShellLaunchInput, "egressToken" | "commandLine" | "cwd" | "env" | "timeoutMs"> {
   readonly project?: string;
   readonly enclosingRepository?: EnclosingRepositoryGrant;
+  readonly _onEnclosingRepositoryRefusedForTest?: (reason: string) => void;
   readonly allowRead: readonly string[];
   readonly allowWrite: readonly string[];
   readonly denyRead: readonly string[];
@@ -127,8 +129,11 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
     (current) => rankPosixContainerRows(model, "bubblewrap", current));
   if (held !== undefined) lifecycle.defer(() => held.release());
   let enclosing: EnclosingRepositoryGrant | undefined;
-  const candidate = linux || unattendedShellProfileOf(currentAveHomeBoundarySnapshot()?.sessionId) ? undefined
-    : input.enclosingRepository ?? await discoverEnclosingRepository(input.project, input.cwd, lifecycle.signal);
+  const onRefused = input._onEnclosingRepositoryRefusedForTest;
+  const unattended = !linux && unattendedShellProfileOf(currentAveHomeBoundarySnapshot()?.sessionId);
+  if (unattended) onRefused?.("Unattended shell");
+  const candidate = linux || unattended ? undefined
+    : input.enclosingRepository ?? await discoverEnclosingRepository(input.project, input.cwd, lifecycle.signal, onRefused);
   const seatbeltRequest = (overlay?: EnclosingRepositoryGrant) => ({
     ...buildSeatbeltShellRequest({ ...input, env: overlay === undefined ? env : enclosingRepositoryEnvironment(env, overlay),
       model: overlay === undefined ? model : seatbeltModel(overlay), lookups: { ...lookups, foldsCase }, proxyUrl: listener.url,
@@ -136,15 +141,21 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
     environment: undefined,
   });
   let projected: ReturnType<typeof seatbeltRequest> | undefined;
-  if (candidate !== undefined && input.project !== undefined && seatbeltSupportsEnclosingMetadata(candidate)
-    && enclosingRepositoryFitsWrites(candidate, lookups.canonical(input.project), input.allowWrite.map(lookups.canonical))
-    && candidate.movementPins.every(admittedPath)) {
-    try {
-      candidate.verify();
-      projected = seatbeltRequest(candidate);
-      enclosing = candidate;
-    } catch {
-      // The baseline applies if the full overlay cannot be represented.
+  if (candidate !== undefined) {
+    if (input.project === undefined) onRefused?.("No project directory");
+    else if (!seatbeltSupportsEnclosingMetadata(candidate)) onRefused?.("macOS requires Git metadata inside the enclosing worktree");
+    else if (!enclosingRepositoryFitsWrites(candidate, lookups.canonical(input.project), input.allowWrite.map(lookups.canonical))) {
+      onRefused?.("Enclosing repository overlaps the existing writes outside the project");
+    } else if (!candidate.movementPins.every(admittedPath)) onRefused?.("Repository movement pin overlaps a protected path");
+    else {
+      try {
+        candidate.verify();
+        projected = seatbeltRequest(candidate);
+        enclosing = candidate;
+      } catch (error) {
+        // The baseline applies if the full overlay cannot be represented.
+        onRefused?.(errorMessage(error));
+      }
     }
   }
   const { request, grants, environment } = programs !== undefined && held !== undefined
