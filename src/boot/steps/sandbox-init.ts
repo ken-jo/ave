@@ -889,7 +889,9 @@ async function detectWindowsBootInputs(
       assertMxcHolderRuntime();
       extensionMxc = { state: "available" };
     } catch (error) {
-      if (!(error instanceof MxcCapabilityUnavailableError)) extensionMxc = { state: "unavailable", reason: "request-rejected" };
+      if (workerRequested && !(error instanceof MxcCapabilityUnavailableError)) {
+        extensionMxc = { state: "unavailable", reason: "request-rejected" };
+      }
       log.info({ detail: errorMessage(error) }, "boot: MXC holder runtime unavailable");
     }
   }

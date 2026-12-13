@@ -1451,6 +1451,40 @@ describe("initSandboxGate — Windows MXC substrate", () => {
 });
 
 describe("Windows holder runtime at boot", () => {
+  it.each(["current", "lost"] as const)("scopes a holder digest mismatch with workers off and shared root %s", async root => {
+    const { assertExtensionStartAllowed, probeExtensionStart } = await vi.importActual<typeof import("../../permissions/os-sandbox.js")>("../../permissions/os-sandbox.js");
+    const { __resetExtensionStartsForTest, runExtensionStart, setExtensionStartAsker } = await import("../../permissions/extension-start-consent.js");
+    const probe = deferred<Awaited<ReturnType<typeof import("../../permissions/mxc-windows.js").probeHostMxcPowerShellStart>>>();
+    h.assertHolderRuntime.mockImplementation(() => { throw new Error("Windows job launcher digest mismatch"); });
+    h.detectMxc.mockResolvedValue(MXC_OK);
+    h.startProbe.mockReturnValue(probe.promise);
+    const ask = vi.fn();
+    setExtensionStartAsker({ ask, notify: vi.fn() });
+    try {
+      await initSandboxGate(harness.context(true, false));
+      expect(h.assertHolderRuntime).toHaveBeenCalledOnce();
+      const commit = (kind: "plugin-child" | "worker" | "mcp-stdio") => runExtensionStart(
+        { key: `${kind}:example`, kind, label: "example" }, { sessionId: "example", attended: true }, async authority => {
+          assertExtensionStartAllowed({ ...(kind === "worker" ? { holder: "worker" as const } : {}),
+            start: { key: `${kind}:example`, identity: "fixture definition", authority, spend: true } });
+          return "created";
+        },
+      );
+      expect.soft(getWindowsSandboxSubstrate()?.extensionPlan).toMatchObject({ readiness: "off" });
+      probe.resolve(root === "lost" ? { state: "unavailable", reason: "runtime-root-unproved", detail: "root changed", windowsBuild: null }
+        : { state: "available", windowsBuild: null });
+      await vi.waitFor(() => expect(getWindowsSandboxSubstrate()?.mxc.state).toBe(root === "lost" ? "unavailable" : "available"));
+      for (const kind of ["plugin-child", "worker", "mcp-stdio"] as const) {
+        if (root === "lost") await expect(commit(kind)).rejects.toMatchObject({ code: "extension-readiness-refused" });
+        else await expect(commit(kind)).resolves.toBe("created");
+      }
+      expect(probeExtensionStart()).toBe(root === "lost" ? "refused" : "confined");
+      expect(ask).not.toHaveBeenCalled();
+    } finally {
+      __resetExtensionStartsForTest();
+    }
+  });
+
   it("rejects extension consent when the launcher changes during the prerequisites probe", async () => {
     const { MxcLauncherIntegrityError } = await import("../../permissions/mxc-windows.js");
     const { probeExtensionStart } = await vi.importActual<typeof import("../../permissions/os-sandbox.js")>("../../permissions/os-sandbox.js");
