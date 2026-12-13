@@ -1587,7 +1587,7 @@ describe("Windows holder runtime at boot", () => {
     expect(getWindowsSandboxSubstrate()).toMatchObject({ extensions: "mxc", extensionPlan: { readiness: "ready" } });
   });
 
-  it("degrades boot when its relay session has stopped", async () => {
+  it.each([false, true])("degrades boot when its relay session has stopped (root proof lost: %s)", async (rootUnproved) => {
     h.assertHolderRuntime.mockImplementation(() => {});
     h.detectMxc.mockResolvedValue(MXC_OK);
     const relay = vi.fn().mockReturnValue(true);
@@ -1597,10 +1597,16 @@ describe("Windows holder runtime at boot", () => {
     const boot = initSandboxGate(harness.context(true, true));
     await vi.waitFor(() => expect(h.startProbe).toHaveBeenCalledOnce());
     relay.mockReturnValue(false);
-    probe.resolve(MXC_OK);
+    probe.resolve(rootUnproved
+      ? { state: "unavailable", reason: "runtime-root-unproved", detail: "root changed", windowsBuild: null }
+      : MXC_OK);
     await boot;
     expect(getWindowsSandboxSubstrate()).toMatchObject({
-      shells: "none", extensions: "none", extensionPlan: { selectedBackend: "none", readiness: "unavailable", reason: "runtime-unavailable" },
+      mxc: { state: "unavailable", reason: rootUnproved ? "runtime-root-unproved" : "probe-failed" },
+      shells: "none", extensions: "none",
+      extensionPlan: { selectedBackend: "none", ...(rootUnproved
+        ? { readiness: "rejected", reason: "request-rejected" }
+        : { readiness: "unavailable", reason: "runtime-unavailable" }) },
     });
     expect.soft(getSandboxBootOutcome()).toMatchObject({
       action: "degrade", reason: "degrade-windows-init-failed", causes: ["init-failed"],

@@ -258,27 +258,32 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
       };
       const canSettleWindowsRoute = (): boolean => {
         if (getWindowsSandboxSubstrate() !== lastPublished) return false;
-        if (isWindowsRelayCurrent?.() === true) return true;
-        if (windowsRelayFailure === undefined) {
-          windowsRelayFailure = new Error("Windows sandbox relay stopped during initialization");
+        if (windowsRelayFailure === undefined && isWindowsRelayCurrent?.() === true) return true;
+        windowsRelayFailure ??= new Error("Windows sandbox relay stopped during initialization");
+        if (windowsMxc?.state !== "unavailable" || windowsMxc.reason !== "runtime-root-unproved") {
           windowsMxc = { state: "unavailable", reason: "probe-failed" };
-          windowsExtensionMxc = { state: "unavailable", reason: "runtime-unavailable" };
-          extensionPending = false;
-          recordWindows("none", true);
-          setActiveSandboxCapability({ kind: "none", confidence: "verified", platform: "win32", reason: windowsRelayFailure.message });
         }
+        if (windowsExtensionMxc?.state !== "unavailable" || windowsExtensionMxc.reason !== "request-rejected") {
+          windowsExtensionMxc = { state: "unavailable", reason: "runtime-unavailable" };
+        }
+        extensionPending = false;
+        recordWindows("none", true);
+        setActiveSandboxCapability({ kind: "none", confidence: "verified", platform: "win32", reason: windowsRelayFailure.message });
         return false;
       };
       const settleWindowsStart = ({ mxc, egress, sharedLoss }: Awaited<ReturnType<typeof settleWindowsMxcStartProbe>>): void => {
         if (windowsInputs === undefined || windowsRoute === undefined) return;
         // A route another boot (or a reset) replaced owns its own check; this boot's ends without publishing.
+        // Preserve root integrity refusal even when the relay stops during the same probe.
+        if (mxc.state === "unavailable" && mxc.reason === "runtime-root-unproved") {
+          windowsMxc = mxc;
+          windowsExtensionMxc = { state: "unavailable", reason: "request-rejected" };
+        }
         if (!canSettleWindowsRoute()) { extensionPending = false; return; }
         // PowerShell-only failures leave holder proof intact. Shared losses withdraw it before the next start.
         extensionPending = false;
         if (!windowsInputs.isLauncherCurrent()) windowsExtensionMxc = { state: "unavailable", reason: "request-rejected" };
-        else if (mxc.state === "unavailable" && mxc.reason === "runtime-root-unproved") {
-          windowsExtensionMxc = { state: "unavailable", reason: "request-rejected" };
-        } else if (mxc.state === "unavailable" && sharedLoss && windowsExtensionMxc?.state === "available") {
+        else if (mxc.state === "unavailable" && sharedLoss && windowsExtensionMxc?.state === "available") {
           windowsExtensionMxc = { state: "unavailable", reason: mxc.reason };
         }
         const { started, failed } = windowsRoute;
@@ -518,7 +523,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
             recordWindows(windowsStart, false);
             if (windowsStart !== "none") {
               await settleWindowsExtensionCheck(windowsStart);
-              canSettleWindowsRoute();
+              if (windowsRelayFailure === undefined) canSettleWindowsRoute();
               if (windowsRelayFailure !== undefined) throw windowsRelayFailure;
             }
             const substrate = getWindowsSandboxSubstrate() ?? windowsSubstrateFor(windowsInputs, windowsStart);
