@@ -32,13 +32,15 @@ const EN: Record<string, EnBlock[]> = {
         {
           title: "Windows shell isolation moves to MXC containers",
           points: [
-            "When shell isolation is enabled and the Windows PC meets the launch requirements, shells run in MXC containers. The installer creates no sandbox accounts. Accounts, groups, network filters, registry entries, state files and access-control entries from older installations may remain after updating or uninstalling 0.16.0. App files and their permissions follow normal removal. (#816, #835, #839, #855)"
+            "The legacy sandbox runtime and account setup have been removed. When shell isolation is enabled, isolated shells use MXC once its startup check confirms it is ready. While the check is pending, wait and check the status in Settings → Permissions.",
+            "The installer creates no sandbox accounts. Accounts, groups, network filters, registry entries, state files and access-control entries from older installations may remain after updating or uninstalling 0.16.0. App files and their permissions follow normal removal. (#816, #835, #839, #855, #943)"
           ]
         },
         {
           title: "Two permission settings have been removed",
           points: [
-            "The old Windows shell local-network setting (`features.windowsShellLocalNetworkAccess`) is ignored and dropped on the next settings save. Outbound container traffic goes through Ave’s proxy. Inbound connections to programs inside the container are not guaranteed to be blocked. Host risk classification is always active, and the old `features.hostClassifiesRisk` value is silently dropped. (#570, #676)"
+            "The old Windows shell local-network setting (`features.windowsShellLocalNetworkAccess`) is ignored and dropped on the next settings save. Proxied connections from Windows MXC shells go through Ave, and DNS uses the Windows host resolver. Startup measurements can leave direct IP blocking unknown. Inbound blocking is also unverified.",
+            "Host risk classification always applies to extension and MCP tool calls, and the old `features.hostClassifiesRisk` value is silently dropped. (#570, #614, #676, #734)"
           ]
         },
         {
@@ -56,7 +58,8 @@ const EN: Record<string, EnBlock[]> = {
         {
           title: "Allow writes is now part of Default",
           points: [
-            "There are three permission modes: Default, Auto and Allow. In a chat turn you send, Default runs recoverable in-project writes and isolated shell commands without approval cards. Approval rules still apply to writes outside the project, separate network access, host shells and unavailable isolation. Scheduled and unattended runs have their own rules. (#664, #675, #865, #873, #934)"
+            "There are three permission modes: Default, Auto and Allow. In user-sent chat turns, Default can run checkpoint-backed in-project edits and isolated shell commands without a card. Explicit ask and deny rules and protected-operation checks still apply.",
+            "Routine turns follow separate approval rules. Without a live approver, Default allows only verified read-only commands in isolated shells and requires a saved project grant for in-project edits. (#664, #675, #865, #873, #934)"
           ]
         },
         {
@@ -68,13 +71,40 @@ const EN: Record<string, EnBlock[]> = {
         {
           title: "Home instructions now live in AGENTS.md",
           points: [
-            "When the build changes, Ave refreshes its managed block in your home `AGENTS.md`. The text outside the block is yours. The separate custom instruction file and merge offer have been retired. Copy any instructions you still want into the user area. (#956)"
+            "When the build changes, Ave refreshes its managed block in your home `AGENTS.md`. Automatic loading of `agents.custom.md` and the merge prompt have been removed. To keep instructions from the old file, copy them outside the managed block in your Ave home `AGENTS.md`. (#956)"
           ]
         },
         {
-          title: "Opt in to fallback for models that may take over mid-conversation",
+          title: "Existing fallback entries keep mid-conversation access",
           points: [
-            "Existing fallback entries do not automatically allow a switch mid-conversation. Enable Use mid-conversation for specific fallback entries in Model settings. Chat shows a notice when a switch occurs. (#907)"
+            "On the first settings load after upgrade, Ave enables Use mid-conversation for existing fallback entries. New entries start with it off. After the first model response or compaction summary is recorded, Ave can switch only to enabled entries and only where it can show a notice. (#907)"
+          ]
+        },
+        {
+          title: "Windows verifies existing MCP installations",
+          points: [
+            "Verified legacy MCP installations migrate once. Ave keeps installations or credentials it cannot verify for recovery and withholds them from use.",
+            "If Marketplace shows a recovery entry for an unverifiable provider or messaging package, review it and choose reinstall or remove. (#782)"
+          ]
+        },
+        {
+          title: "Permission records are now in Diagnostics",
+          points: [
+            "The Settings Audit tab and the audit integrity chain have been removed. Ave records permission decisions in the app log. View recent entries in Settings → Diagnostics. (#754)"
+          ]
+        },
+        {
+          title: "Review existing hooks and models",
+          points: [
+            "User and project hooks require approval of their current definition. Project hooks also require project trust.",
+            "When a complete provider listing confirms that a saved model is gone, Ave blocks requests to it. Select another model to continue. (#579, #709)"
+          ]
+        },
+        {
+          title: "Untitled conversations and task deletion behave differently",
+          points: [
+            "After upgrading, existing conversations without a saved title show a name based on their first remaining user message.",
+            "Deleting a Work Board task also deletes its stage conversations. (#911)"
           ]
         },
         {
@@ -131,7 +161,7 @@ const EN: Record<string, EnBlock[]> = {
         {
           title: "Connect to Ave from the command line",
           points: [
-            "Install the `ave` command from the app and use `ave guide` and `ave skills` for help. Connect an external agent through `ave mcp` and review risky changes on an approval card in the app. (#915, #917, #919, #922, #923, #925)"
+            "On Windows and macOS, install the `ave` command from Settings. Use `ave guide` and `ave skills` for help. Connect an external agent through `ave mcp` and review risky changes on an approval card in the app. (#915, #917, #919, #922, #923, #925)"
           ]
         },
         {
@@ -164,13 +194,13 @@ const EN: Record<string, EnBlock[]> = {
         {
           title: "Verified reads and site access need fewer repeated approvals",
           points: [
-            "Verified in-project reads and eligible Git and PowerShell reads run without an approval card. Shell approvals can be scoped to a conversation, and fetching from a site can use the agent browser’s grant for the same origin. (#865, #880, #884, #887, #930, #934, #952)"
+            "Verified in-project reads and eligible Git and PowerShell reads run without an approval card. Shell approvals can be scoped to a conversation. An agent-browser grant for a specific site can cover fetches to the exact same origin in the same attended conversation. The any-site grant applies only to the browser. (#865, #880, #884, #887, #930, #934, #952)"
           ]
         },
         {
           title: "Stronger protections for the home folder, downloads and extension views",
           points: [
-            "Ave shows home-permission problems and how to repair them. Download destinations are checked again before files are moved, and MCP views can use only capabilities declared by their resource. Audit logs mask encoded credentials and personal home paths. (#567, #598, #608, #619, #639, #649, #650, #684, #780, #853, #858)"
+            "Ave shows home-permission problems and how to repair them. Download destinations are checked again before files are moved, and MCP views can use only capabilities declared by their resource. App logs mask encoded credentials and personal home paths. (#567, #598, #608, #619, #639, #649, #650, #684, #780, #853, #858)"
           ]
         }
       ]
