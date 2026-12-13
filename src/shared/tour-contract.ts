@@ -1,13 +1,19 @@
 import { FIRST_BOOT_SCENARIO_ID } from "./first-boot-tour.js";
 
-const TOUR_SCENARIO_IDS = [
-  FIRST_BOOT_SCENARIO_ID,
-  "approval-card-v1",
+const SURFACE_GUIDE_IDS = [
   "terminal-tab-v1",
   "browser-tab-v1",
   "marketplace-v1",
   "work-board-v1",
   "memory-v1",
+] as const;
+export type SurfaceGuideId = (typeof SURFACE_GUIDE_IDS)[number];
+
+const RUNNABLE_TOUR_SCENARIO_IDS = [FIRST_BOOT_SCENARIO_ID, ...SURFACE_GUIDE_IDS] as const;
+
+const TOUR_SCENARIO_IDS = [
+  ...RUNNABLE_TOUR_SCENARIO_IDS,
+  "approval-card-v1",
   // What's new, one ID per app release that has notes: the seen state of one release never carries over to the next.
   "release-0.16.0",
 ] as const;
@@ -45,6 +51,10 @@ export type GuideMilestoneId = (typeof GUIDE_MILESTONE_IDS)[number];
 
 export function isTourScenarioId(value: unknown): value is TourScenarioId {
   return TOUR_SCENARIO_IDS.some((id) => id === value);
+}
+
+export function isRunnableTourScenarioId(value: unknown): value is (typeof RUNNABLE_TOUR_SCENARIO_IDS)[number] {
+  return RUNNABLE_TOUR_SCENARIO_IDS.some((id) => id === value);
 }
 
 export function isGuideMilestoneId(value: unknown): value is GuideMilestoneId {

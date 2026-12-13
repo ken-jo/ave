@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { HOST_FRAME_URL } from "../../../__tests__/test-helpers.js";
 import { CHANNELS } from "../../../contract/app-contract.js";
-import { DEFAULT_TOUR_STATE } from "../../../shared/tour-contract.js";
+import { DEFAULT_TOUR_STATE, type TourStateResult } from "../../../shared/tour-contract.js";
 import { llmVendorSecretKey } from "../../../shared/llm-vendor-defaults.js";
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 import { AVE_HOME_INPUT_MAX_BYTES } from "../../../shared/ave-home-trust.js";
@@ -532,17 +532,18 @@ describe("tour IPC handlers", () => {
   it("writes release history explicitly and broadcasts it to both windows without spending the slot", async () => {
     const scenarioId = "release-0.16.0";
     expect(await invoke(channels.claimAutoTip, { scenarioId })).toMatchObject({ ok: false, error: "invalid-scenario-id" });
-    expect(await invoke(channels.markSeen, { scenarioId })).toMatchObject({
+    const saved = await invoke(channels.markSeen, { scenarioId }) as TourStateResult;
+    expect(saved).toMatchObject({
       ok: true, state: { scenarios: { [scenarioId]: { seenAt: expect.any(String) } } },
     });
     for (const window of [win, secondWin]) {
       expect(window.webContents.send).toHaveBeenCalledExactlyOnceWith(channels.releaseSeen, { scenarioId });
     }
-    expect(await invoke(channels.getState)).toMatchObject({
-      ok: true, state: { scenarios: { [scenarioId]: { seenAt: expect.any(String) } } },
-    });
     expect(await invokeFrom(secondWin, channels.claimAutoTip, { scenarioId: "terminal-tab-v1" }))
       .toMatchObject({ ok: true, granted: true });
+    vi.resetModules();
+    const { readTourState } = await import("../../../main/tour-state-store.js");
+    expect(await readTourState(() => false)).toMatchObject({ state: saved.ok && saved.state });
   });
 
   it("rejects unknown release IDs and broadcasts only saved release history", async () => {
@@ -560,6 +561,12 @@ describe("tour IPC handlers", () => {
       expect(await invoke(channels.claimAutoTip, { scenarioId })).toMatchObject({ ok: false, error: "invalid-scenario-id" });
     }
     expect(await invoke(channels.claimAutoTip, { scenarioId: "work-board-v1" })).toMatchObject({ ok: true, granted: true, token: expect.any(String) });
+  });
+
+  it.each(["release-0.16.0", "approval-card-v1"])("rejects an explicit start for %s", async (scenarioId) => {
+    expect(await invoke(channels.start, { scenarioId })).toMatchObject({ ok: false, error: "invalid-scenario-id" });
+    expect(win.webContents.send).not.toHaveBeenCalled();
+    expect(secondWin.webContents.send).not.toHaveBeenCalled();
   });
 
   it("starts only in the initiating window and leaves the history untouched", async () => {

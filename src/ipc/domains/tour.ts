@@ -11,6 +11,7 @@ import {
   isAutomaticScenarioId,
   isGuideMilestoneId,
   isReleaseScenarioId,
+  isRunnableTourScenarioId,
   isTourScenarioId,
   type AutoTipClaimResult,
   type AutoTipReleaseResult,
@@ -454,8 +455,8 @@ export function registerTourHandlers(deps: IpcDeps): void {
         };
       }
       const scenarioId = isRecord(payload) ? payload.scenarioId : undefined;
-      if (!isTourScenarioId(scenarioId)) {
-        return { ok: false, error: "invalid-scenario-id", message: "Unknown tour scenario" };
+      if (!isRunnableTourScenarioId(scenarioId)) {
+        return { ok: false, error: "invalid-scenario-id", message: "Tour scenario cannot be started" };
       }
       if (!sendToWebContents(e.sender, TOUR_START_CHANNEL, { scenarioId }, log)) {
         return { ok: false, error: "start-failed", message: "Unable to open tour in this window" };

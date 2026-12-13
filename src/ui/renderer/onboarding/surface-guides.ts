@@ -1,5 +1,7 @@
-import type { TourScenarioId, TourState } from "../../../shared/tour-contract.js";
+import type { SurfaceGuideId, TourScenarioId, TourState } from "../../../shared/tour-contract.js";
 import type { GuideDestination } from "./getting-started.js";
+
+export type { SurfaceGuideId } from "../../../shared/tour-contract.js";
 
 /**
  * The surface guides: short lessons that point at a surface's own chrome the first time the user has it in front of them.
@@ -136,9 +138,7 @@ const GUIDES = {
       },
     ],
   },
-} as const satisfies Partial<Record<TourScenarioId, SurfaceGuide>>;
-
-export type SurfaceGuideId = keyof typeof GUIDES;
+} as const satisfies Record<SurfaceGuideId, SurfaceGuide>;
 
 export const SURFACE_GUIDES: Readonly<Record<SurfaceGuideId, SurfaceGuide>> = GUIDES;
 
