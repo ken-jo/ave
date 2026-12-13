@@ -13,6 +13,7 @@ import {
   isTourScenarioId,
   type AutoTipClaimResult,
   type AutoTipReleaseResult,
+  type AutomaticScenarioId,
   type OnboardingDecision,
   type TourScenarioId,
   type TourStartResult,
@@ -292,13 +293,17 @@ export function registerTourHandlers(deps: IpcDeps): void {
     });
   };
 
+  const explicitlySeen = new Set<AutomaticScenarioId>();
   const scenarioMutations = [
     [CHANNELS.tour.markSeen, markScenarioSeen],
     [CHANNELS.tour.markComplete, markScenarioComplete],
     [CHANNELS.tour.dismiss, dismissScenario],
   ] as const;
   for (const [channel, mutate] of scenarioMutations) {
-    handleMutation(channel, "scenarioId", isTourScenarioId, "invalid-scenario-id", "Unknown tour scenario", mutate);
+    handleMutation(channel, "scenarioId", isTourScenarioId, "invalid-scenario-id", "Unknown tour scenario", (scenarioId, readLegacy) => {
+      if (channel === CHANNELS.tour.markSeen && isAutomaticScenarioId(scenarioId)) explicitlySeen.add(scenarioId);
+      return mutate(scenarioId, readLegacy);
+    });
   }
   handleMutation(
     CHANNELS.tour.setGuideHidden,
@@ -362,42 +367,51 @@ export function registerTourHandlers(deps: IpcDeps): void {
       if (!isAutomaticScenarioId(scenarioId)) {
         return { ok: false, error: "invalid-scenario-id", message: "Unknown automatic scenario" };
       }
-      let state: TourState;
-      try {
-        const snapshot = await readTourState(readLegacyCompletion);
-        if (!snapshot.canonicalReadable) {
-          return { ok: false, error: "read-failed", message: "Unable to read tour state" };
-        }
-        state = snapshot.state;
-      } catch {
-        log.warn("Unable to read tour state");
-        return { ok: false, error: "read-failed", message: "Unable to read tour state" };
-      }
-      if (!admitTourSender(event, CHANNELS.tour.claimAutoTip)) return unauthorized;
-      if (!state.tipsEnabled) return { ok: true, granted: false, reason: "tips-disabled" };
-      const scenario = state.scenarios[scenarioId];
-      if (scenario?.seenAt || scenario?.completedAt || scenario?.dismissedAt) {
-        return { ok: true, granted: false, reason: "already-seen" };
-      }
-      // The eligibility read is asynchronous. Checking and taking the slot happen in the same turn.
-      if (autoTipSpent) return { ok: true, granted: false, reason: "budget-spent" };
-      if (autoTipGrant) return { ok: true, granted: false, reason: "budget-reserved" };
       const owner = event.sender;
-      const token = randomUUID();
-      const grant: AutoTipGrant = {
-        owner, scenarioId, token,
-        stopWatching: () => {
-          owner.removeListener("destroyed", abandon);
-          owner.removeListener("render-process-gone", abandon);
-        },
+      let invalidated = false;
+      let grant: AutoTipGrant | undefined;
+      const abandon = () => {
+        invalidated = true;
+        if (grant && autoTipGrant === grant) clearGrant(grant);
       };
-      function abandon() {
-        if (autoTipGrant === grant) clearGrant(grant);
-      }
-      autoTipGrant = grant;
+      const onNavigationStart = (details: { isMainFrame: boolean; isSameDocument: boolean }) => {
+        if (details.isMainFrame && !details.isSameDocument) abandon();
+      };
+      const stopWatching = () => {
+        owner.removeListener("did-start-navigation", onNavigationStart);
+        owner.removeListener("did-navigate", abandon);
+        owner.removeListener("destroyed", abandon);
+        owner.removeListener("render-process-gone", abandon);
+      };
+      owner.on("did-start-navigation", onNavigationStart);
+      owner.once("did-navigate", abandon);
       owner.once("destroyed", abandon);
       owner.once("render-process-gone", abandon);
-      return { ok: true, granted: true, token };
+      try {
+        const snapshot = await readTourState(readLegacyCompletion).catch(() => {
+          log.warn("Unable to read tour state");
+          return null;
+        });
+        if (invalidated || !admitTourSender(event, CHANNELS.tour.claimAutoTip)) return unauthorized;
+        if (!snapshot?.canonicalReadable) {
+          return { ok: false, error: "read-failed", message: "Unable to read tour state" };
+        }
+        const state = snapshot.state;
+        if (!state.tipsEnabled) return { ok: true, granted: false, reason: "tips-disabled" };
+        const scenario = state.scenarios[scenarioId];
+        if (explicitlySeen.has(scenarioId) || scenario?.seenAt || scenario?.completedAt || scenario?.dismissedAt) {
+          return { ok: true, granted: false, reason: "already-seen" };
+        }
+        // The eligibility read is asynchronous. Checking and taking the slot happen in the same turn.
+        if (autoTipSpent) return { ok: true, granted: false, reason: "budget-spent" };
+        if (autoTipGrant) return { ok: true, granted: false, reason: "budget-reserved" };
+        const token = randomUUID();
+        grant = { owner, scenarioId, token, stopWatching };
+        autoTipGrant = grant;
+        return { ok: true, granted: true, token };
+      } finally {
+        if (!grant) stopWatching();
+      }
     },
   );
 

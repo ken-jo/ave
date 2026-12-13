@@ -94,7 +94,7 @@ export type TourStartResult = { ok: true; scenarioId: string } | TourFailure;
 /** Why an automatic lesson or release card may not open now. */
 export type AutoTipRefusal = "tips-disabled" | "already-seen" | "budget-reserved" | "budget-spent";
 
-/** A granted token reserves the launch slot until its owner acknowledges first paint or releases it. */
+/** A granted token reserves the launch slot for its owner's document until acknowledgement, release, or teardown. */
 export type AutoTipClaimResult =
   | { ok: true; granted: true; token: string }
   | { ok: true; granted: false; reason: AutoTipRefusal }
@@ -110,7 +110,9 @@ export interface TourApi {
   setGuideHidden: (hidden: boolean) => Promise<TourStateResult>;
   setTipsEnabled: (enabled: boolean) => Promise<TourStateResult>;
   claimAutoTip: (scenarioId: AutomaticScenarioId) => Promise<AutoTipClaimResult>;
+  /** Spend the slot at the first rendering opportunity with visible content. */
   ackShown: (token: string) => Promise<TourStateResult>;
+  /** Return an unused reservation, including a grant that arrives after its candidate was withdrawn. */
   release: (token: string) => Promise<AutoTipReleaseResult>;
   onAutoTipAvailable: (handler: () => void) => () => void;
   onTipsEnabledChanged: (handler: (enabled: boolean) => void) => () => void;

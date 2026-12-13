@@ -2698,6 +2698,8 @@ export const ko: Record<MessageCatalogKey, string> = {
   "formatIpcError.reviewerRewireFailed": "권한 검토 모델을 새 설정으로 연결하지 못했습니다. 설정이 이전 상태로 되돌려졌습니다.",
   "formatIpcError.persistFailed": "변경 사항을 저장하지 못했습니다.",
   "formatIpcError.invalidScenarioId": "선택한 가이드 투어 항목이 올바르지 않습니다.",
+  "formatIpcError.invalidAutoTipToken": "자동 팁 표시 예약이 만료되었습니다.",
+  "formatIpcError.tourStartFailed": "이 창에서 가이드를 열지 못했습니다.",
   "formatIpcError.writeFailed": "설정을 저장하지 못했습니다.",
   "formatIpcError.settingsUnreadable": "설정 파일을 읽을 수 없어 프로젝트를 표시하거나 추가할 수 없습니다. 파일은 그대로 두었습니다 — ~/.ave/config/settings.json 을 복구하거나 되돌려 주세요.",
   "formatIpcError.aveHomePermissionsUnverified": "Ave 홈 폴더의 접근 권한을 확인하지 못했습니다. Ave를 다시 시작해 권한을 복구하세요. 문제가 계속되면 설정 → 권한을 확인한 뒤 프로젝트를 다시 추가하세요.",

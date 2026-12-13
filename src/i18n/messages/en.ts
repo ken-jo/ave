@@ -2696,6 +2696,8 @@ export const en = {
   "formatIpcError.reviewerRewireFailed": "Failed to connect the permission review model to the new settings. The settings have been reverted to the previous state.",
   "formatIpcError.persistFailed": "Failed to persist the change.",
   "formatIpcError.invalidScenarioId": "The selected guide tour item is invalid.",
+  "formatIpcError.invalidAutoTipToken": "This automatic tip is no longer reserved.",
+  "formatIpcError.tourStartFailed": "Could not open the guide in this window.",
   "formatIpcError.writeFailed": "Failed to save settings.",
   "formatIpcError.settingsUnreadable": "Your settings file could not be read, so projects cannot be listed or added. The file was left untouched — repair or restore ~/.ave/config/settings.json.",
   "formatIpcError.aveHomePermissionsUnverified": "Ave couldn’t verify that its home folder is private. Restart Ave to repair its permissions. If the problem continues, see Settings → Permissions, then try adding the project again.",

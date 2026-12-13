@@ -176,9 +176,9 @@ describe("tour IPC handlers", () => {
     expect(await invoke(channels.markComplete, { scenarioId: "welcome-v1" })).toMatchObject({
       ok: true, state: { scenarios: { "welcome-v1": { completedAt: expect.any(String), dismissedAt } } },
     });
-    expect(JSON.parse(readFileSync(v2Path, "utf8"))).toMatchObject({
-      schemaVersion: 2, scenarios: { "welcome-v1": { completedAt: expect.any(String), dismissedAt } },
-    });
+    expect(legacyReaderHasSeenWelcome()).toBe(true);
+    expect(readFileSync(v2Path)).toEqual(bytes);
+    expect(await invoke(channels.claimAutoTip, { scenarioId: "terminal-tab-v1" })).toMatchObject({ ok: false, error: "read-failed" });
     expectCorruptBackup(v2Path, bytes);
   });
 
@@ -190,6 +190,7 @@ describe("tour IPC handlers", () => {
       const path = file === "canonical" ? v2Path : statePath;
       const bytes = Buffer.from("{");
       mkdirSync(dirname(path), { recursive: true });
+      if (file === "mirror") writeFileSync(v2Path, JSON.stringify(DEFAULT_TOUR_STATE));
       writeFileSync(path, bytes);
       const base = `${path}.corrupt-${Math.trunc(lstatSync(path).mtimeMs)}`;
       mkdirSync(base);
@@ -210,6 +211,7 @@ describe("tour IPC handlers", () => {
     it.each(["canonical", "mirror"] as const)("saves when the %s backup write fails", async (file) => {
       const path = file === "canonical" ? v2Path : statePath;
       mkdirSync(dirname(path), { recursive: true });
+      if (file === "mirror") writeFileSync(v2Path, JSON.stringify(DEFAULT_TOUR_STATE));
       writeFileSync(path, "{");
       const open = fs.open;
       vi.spyOn(fs, "open").mockImplementation((candidate, ...args) =>
@@ -230,6 +232,7 @@ describe("tour IPC handlers", () => {
     const path = file === "canonical" ? v2Path : statePath;
     const original = Buffer.from("{");
     mkdirSync(dirname(v2Path), { recursive: true });
+    if (file === "legacy") writeFileSync(v2Path, JSON.stringify(DEFAULT_TOUR_STATE));
     writeFileSync(path, original);
     const candidate = `${path}.corrupt-${Math.trunc(lstatSync(path).mtimeMs)}`;
     writeFileSync(candidate, "");
@@ -420,6 +423,61 @@ describe("tour IPC handlers", () => {
     expect(await invokeFrom(secondWin, channels.claimAutoTip, { scenarioId: "memory-v1" })).toMatchObject({ granted: true });
   });
 
+  it("keeps the reservation across same-document and subframe navigation, then frees it on reload", async () => {
+    const claim = await invoke(channels.claimAutoTip, { scenarioId: "terminal-tab-v1" }) as { token: string };
+    win.webContents.emit("did-start-navigation", { isMainFrame: true, isSameDocument: true });
+    win.webContents.emit("did-start-navigation", { isMainFrame: false, isSameDocument: false });
+    expect(await invokeFrom(secondWin, channels.claimAutoTip, { scenarioId: "memory-v1" }))
+      .toMatchObject({ granted: false, reason: "budget-reserved" });
+    win.webContents.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false });
+    expect(secondWin.webContents.send).toHaveBeenCalledExactlyOnceWith(channels.autoTipAvailable, undefined);
+    expect(await invoke(channels.ackShown, { token: claim.token })).toMatchObject({ ok: false });
+    expect(await invoke(channels.claimAutoTip, { scenarioId: "terminal-tab-v1" })).toMatchObject({ granted: true });
+  });
+
+  it.each(["reload", "crash"])("cancels a claim when the owner has a %s during the eligibility read", async (event) => {
+    const pending = invoke(channels.claimAutoTip, { scenarioId: "terminal-tab-v1" });
+    if (event === "reload") win.webContents.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false });
+    else win.webContents.emit("render-process-gone");
+    expect(await pending).toMatchObject({ ok: false, error: "unauthorized-frame" });
+    expect(await invokeFrom(secondWin, channels.claimAutoTip, { scenarioId: "memory-v1" })).toMatchObject({ granted: true });
+  });
+
+  it.each([false, true])("handles a crash after grant with acknowledgement=%s", async (acknowledged) => {
+    const claim = await invoke(channels.claimAutoTip, { scenarioId: "terminal-tab-v1" }) as { token: string };
+    if (acknowledged) expect(await invoke(channels.ackShown, { token: claim.token })).toMatchObject({ ok: true });
+    win.webContents.emit("render-process-gone");
+    expect(secondWin.webContents.send).toHaveBeenCalledTimes(acknowledged ? 0 : 1);
+    expect(await invokeFrom(secondWin, channels.claimAutoTip, { scenarioId: "memory-v1" })).toMatchObject(
+      acknowledged ? { granted: false, reason: "budget-spent" } : { granted: true },
+    );
+  });
+
+  it.each([
+    ["malformed JSON", "{"],
+    ["an invalid inline tips preference", JSON.stringify({ ...DEFAULT_TOUR_STATE, tipsEnabled: "false" })],
+  ])("refuses automatic education when legacy-only state contains %s", async (_label, raw) => {
+    mkdirSync(dirname(statePath), { recursive: true });
+    writeFileSync(statePath, raw);
+    readFeatures.mockReturnValue({ onboardingCompleted: true });
+    for (const window of [win, secondWin]) {
+      expect(await invokeFrom(window, channels.getState)).toMatchObject({ ok: true, state: { tipsEnabled: false } });
+      expect(await invokeFrom(window, channels.claimAutoTip, { scenarioId: "terminal-tab-v1" }))
+        .toMatchObject({ ok: false, error: "read-failed" });
+    }
+    expect(await invoke(channels.markSeen, { scenarioId: "terminal-tab-v1" })).toMatchObject({ ok: false, error: "write-failed" });
+    expect(existsSync(v2Path)).toBe(false);
+    expect(readFileSync(statePath, "utf8")).toBe(raw);
+    expectCorruptBackup(statePath, Buffer.from(raw));
+  });
+
+  it("refuses automatic education when the legacy-only path cannot be read", async () => {
+    mkdirSync(statePath, { recursive: true });
+    expect(await invoke(channels.getState)).toMatchObject({ ok: true, state: { tipsEnabled: false } });
+    expect(await invoke(channels.claimAutoTip, { scenarioId: "terminal-tab-v1" })).toMatchObject({ ok: false, error: "read-failed" });
+    expect(existsSync(v2Path)).toBe(false);
+  });
+
   it("fails closed on unreadable canonical state without spending the slot", async () => {
     mkdirSync(v2Path, { recursive: true });
     expect(await invoke(channels.claimAutoTip, { scenarioId: "terminal-tab-v1" })).toMatchObject({ ok: false, error: "read-failed" });
@@ -459,6 +517,16 @@ describe("tour IPC handlers", () => {
     expect(await invoke(channels.claimAutoTip, { scenarioId: "browser-tab-v1" })).toEqual({ ok: true, granted: false, reason: "tips-disabled" });
     expect(await invoke(channels.setTipsEnabled, { enabled: true })).toMatchObject({ ok: true, state: { tipsEnabled: true } });
     expect(await invoke(channels.claimAutoTip, { scenarioId: "browser-tab-v1" })).toMatchObject({ ok: true, granted: true, token: expect.any(String) });
+  });
+
+  it("keeps an explicit showing seen across windows for this launch if the history write fails", async () => {
+    mkdirSync(v2Path, { recursive: true });
+    expect(await invoke(channels.markSeen, { scenarioId: "terminal-tab-v1" })).toMatchObject({ ok: false, error: "write-failed" });
+    rmdirSync(v2Path);
+    expect(await invokeFrom(secondWin, channels.claimAutoTip, { scenarioId: "terminal-tab-v1" }))
+      .toMatchObject({ granted: false, reason: "already-seen" });
+    expect(await invokeFrom(secondWin, channels.claimAutoTip, { scenarioId: "memory-v1" }))
+      .toMatchObject({ granted: true });
   });
 
   it("persists release history on acknowledgement and rejects unknown release IDs", async () => {
