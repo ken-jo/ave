@@ -6830,7 +6830,7 @@ export const en = {
   "toolApprovalDialog.rememberScopeMcpTool": "Remember this tool on server {serverId} with any arguments in the folder {path}. Allow once covers only this call; remembered approvals still respect deny/ask rules and mandatory approval.",
   "toolApprovalDialog.rememberScopeMcpToolGlobal": "Remember this tool on server {serverId} with any arguments in every working directory. Deny/ask rules and mandatory approval still apply.",
   "toolApprovalDialog.rememberScopeOrigin": "Remember this kind of request to {origin} in the folder {path}. A new path or query is risk-checked first and asks again if it looks riskier.",
-  "toolApprovalDialog.rememberScopeOriginGlobal": "Remember this kind of request to {origin} in every project. A new path or query is risk-checked first and asks again if it looks riskier. A deny you save anywhere still wins.",
+  "toolApprovalDialog.rememberScopeOriginGlobal": "Remember this kind of request to {origin} in every project. A new path or query is risk-checked first and asks again if it looks riskier.",
   "toolApprovalDialog.rememberScopePath": "Remember this action on {target} in the folder {path}. Different content is risk-checked first and asks again if it looks riskier.",
   "toolApprovalDialog.rememberScopeFileWrites": "Remember every file create-or-change action on {target} in the folder {path}. Different content is risk-checked first and asks again if it looks riskier.",
   "toolApprovalDialog.rememberScopeTransfer": "Remember this action from {source} to {destination}, without overwriting, in the folder {path}",

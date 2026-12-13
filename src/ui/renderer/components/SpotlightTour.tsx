@@ -116,6 +116,8 @@ export function SpotlightTour({
   }, [activeScenarioId, scenarios, shortcutSettings]);
 
   const currentStep: TourStep | null = scenario?.steps[stepIndex] ?? null;
+  // A cleared binding has no label, and a step left with none shows no key row at all.
+  const keyLabels = (currentStep?.keyHint ?? []).map((id) => shortcutHint(id)).filter((label): label is string => label !== null);
 
   // A modal dialog owns the person's attention and focus, so the tour holds while one is open — one that was already open
   // when the tour was asked to start, and one that opens after it (an extension's background-effects card on first run) —
@@ -459,13 +461,13 @@ export function SpotlightTour({
       >
         {currentStep.body}
       </p>
-      {currentStep.keyHint && currentStep.keyHint.length > 0 ? (
+      {keyLabels.length > 0 ? (
         <div
           data-testid="spotlight-tour:key-hints"
           className="mt-2"
           style={{ display: "flex", gap: 6, flexWrap: "wrap" }}
         >
-          {currentStep.keyHint.map((id) => shortcutHint(id)).filter((label): label is string => label !== null).map((label) => (
+          {keyLabels.map((label) => (
             <Kbd key={label} size="md" aria-label={t("spotlightTour.shortcutAriaLabel", { label })}>
               {label}
             </Kbd>

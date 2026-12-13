@@ -79,6 +79,8 @@ describe("ToolApprovalContent remember scope", () => {
     const everywhere = screen.getByTestId("allow-always-exact-scope").textContent ?? "";
     expect(everywhere).toContain("https://a.example:443에 대한 이 요청을 모든 프로젝트에서 기억합니다");
     expect(everywhere).not.toContain("정확히 이 입력");
+    // It does not promise a deny saved in another project still wins: a project deny only covers its own project.
+    expect(everywhere).not.toContain("거부");
   });
 
   it("keeps the folder sentence for a web_fetch origin card that cannot offer the conversation allow", () => {
