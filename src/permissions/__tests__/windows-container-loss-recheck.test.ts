@@ -43,7 +43,8 @@ describe("container loss recheck after a shell failure", () => {
     setWindowsSandboxSubstrate(windowsSubstrateFor({
       shellRequested: true, workerRequested: true, mxc: available, extensionMxc: available, windowsBuild: null,
     }, "proxy-only"), mxcShellCapability(), undefined, undefined, true);
-    const bootPlan = getWindowsHolderBackendPlan()!;
+    const bootPlan = getWindowsHolderBackendPlan();
+    if (!bootPlan) throw new Error("Expected a ready holder plan before reporting loss");
     const captured = {
       bootPlan, holder: {}, executableIdentity: "a".repeat(64),
       request: buildMxcConfinedChildRequest({

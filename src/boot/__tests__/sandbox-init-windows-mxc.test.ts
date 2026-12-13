@@ -1447,7 +1447,7 @@ describe("Windows holder runtime at boot", () => {
       h.requireLauncher.mockReturnValue("replacement");
       return detectMxcPrerequisites({
         platform: "win32", arch: "x64", resourcePath: "C:/example/resources",
-        windowsBuild: "10.0.26300.9711", exists: () => true, sha256: async () => pinnedWxcExecSha256("x64"),
+        windowsBuild: "10.0.26300.9711", exists: () => true, sha256: async () => pinnedWxcExecSha256("x64") ?? "",
         probeDirectory: "C:/example/probe", systemRoot: "C:/Windows",
         run: async () => { throw new MxcLauncherIntegrityError("Contained shell launcher changed before spawn"); },
       });
