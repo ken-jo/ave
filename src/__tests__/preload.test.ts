@@ -88,10 +88,12 @@ describe("preload — plugin webview asset URLs", () => {
 
   it("routes tour state mutations and validates replay events", async () => {
     const { tour } = await loadAveApi() as unknown as AveApi;
+    await tour.getState();
     await tour.markSeen("terminal-tab-v1");
     await tour.setGuideHidden(true);
     await tour.completeMilestone("first-tool-tab");
     expect(mockInvoke.mock.calls).toEqual([
+      [CHANNELS.tour.getState],
       [CHANNELS.tour.markSeen, { scenarioId: "terminal-tab-v1" }],
       [CHANNELS.tour.setGuideHidden, { hidden: true }],
       [CHANNELS.tour.completeMilestone, { milestoneId: "first-tool-tab" }],

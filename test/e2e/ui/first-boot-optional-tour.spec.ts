@@ -6,8 +6,12 @@ import { buildIsolatedElectronEnv, launchElectron, MAIN_ENTRY, setWindowSize } f
 import type { TourState } from "../../../src/shared/tour-contract.js";
 import { FIRST_BOOT_SCENARIO_ID } from "../../../src/shared/first-boot-tour.js";
 
+function getTourStatePath(aveHome: string): string {
+  return path.join(aveHome, "onboarding", "tour-state.v2.json");
+}
+
 function readTourState(aveHome: string): TourState | null {
-  const tourStatePath = path.join(aveHome, "onboarding", "tour-state.json");
+  const tourStatePath = getTourStatePath(aveHome);
   if (!fs.existsSync(tourStatePath)) return null;
   return JSON.parse(fs.readFileSync(tourStatePath, "utf-8"));
 }
@@ -35,7 +39,7 @@ test.describe("upgraded workspace", () => {
     await expect(mainWindow.getByTestId("main-toolbar")).toBeVisible();
     await expect.poll(() => readTourState(aveHome)?.scenarios[FIRST_BOOT_SCENARIO_ID]?.completedAt).toEqual(expect.any(String));
     await expect(mainWindow.getByTestId("spotlight-tour:card")).toHaveCount(0);
-    const tourStatePath = path.join(aveHome, "onboarding", "tour-state.json");
+    const tourStatePath = getTourStatePath(aveHome);
     const imported = fs.readFileSync(tourStatePath, "utf-8");
     const importedAt = fs.statSync(tourStatePath).mtimeMs;
     await app.close();

@@ -11,12 +11,14 @@ import {
   isTourScenarioId,
   type TourStartResult,
   type TourState,
+  type TourStateReadResult,
   type TourStateResult,
 } from "../../shared/tour-contract.js";
 import { isRecord } from "../../shared/is-record.js";
 import { createLogger } from "../../lib/logger.js";
 import {
   readTourState,
+  TourStateImportError,
   markScenarioComplete,
   markScenarioSeen,
   completeGuideMilestone,
@@ -199,7 +201,7 @@ export function registerTourHandlers(deps: IpcDeps): void {
     CHANNELS.tour.getState,
     async (
       e,
-    ): Promise<TourStateResult> => {
+    ): Promise<TourStateReadResult> => {
       if (!admitTourSender(e, CHANNELS.tour.getState)) {
         return {
           ok: false,
@@ -208,14 +210,18 @@ export function registerTourHandlers(deps: IpcDeps): void {
         };
       }
       try {
-        const state = await readTourState(readLegacyCompletion);
-        return { ok: true, state };
+        return { ok: true, ...await readTourState(readLegacyCompletion) };
       } catch (err) {
         log.warn(
-          { err: errorMessage(err) },
+          { err: errorMessage(err instanceof TourStateImportError ? err.cause : err) },
           "read or legacy import failed",
         );
-        return { ok: false, error: "read-failed", message: "Unable to read tour state" };
+        return {
+          ok: false,
+          error: "read-failed",
+          message: "Unable to read tour state",
+          ...(err instanceof TourStateImportError && err.welcomeSettled && { welcomeSettled: true }),
+        };
       }
     },
   );

@@ -53,10 +53,14 @@ type TourFailure = { ok: false; error: string; message: string };
 
 export type TourStateResult = { ok: true; state: TourState } | TourFailure;
 
+export type TourStateReadResult =
+  | { ok: true; state: TourState; stateExists: boolean }
+  | (TourFailure & { welcomeSettled?: true });
+
 export type TourStartResult = { ok: true; scenarioId: string } | TourFailure;
 
 export interface TourApi {
-  getState: () => Promise<TourStateResult>;
+  getState: () => Promise<TourStateReadResult>;
   markSeen: (scenarioId: string) => Promise<TourStateResult>;
   markComplete: (scenarioId: string) => Promise<TourStateResult>;
   dismiss: (scenarioId: string) => Promise<TourStateResult>;

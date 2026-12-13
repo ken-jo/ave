@@ -39,7 +39,6 @@ export interface SpotlightTourProps {
   onComplete?: (scenarioId: string) => void;
 
   onDismiss?: (scenarioId: string) => void;
-  onSaveError?: () => void;
 }
 
 /**
@@ -90,7 +89,6 @@ export function SpotlightTour({
   initialScenarioId,
   onComplete,
   onDismiss,
-  onSaveError,
 }: SpotlightTourProps) {
   const { t } = useTranslation();
   const [activeScenarioId, setActiveScenarioId] = useState<string | null>(
@@ -98,10 +96,13 @@ export function SpotlightTour({
   );
   const [stepIndex, setStepIndex] = useState(0);
   const savingRef = useRef(false);
+  const closeForNowButtonRef = useRef<HTMLButtonElement>(null);
+  const [failedSaveScenarioId, setFailedSaveScenarioId] = useState<string | null>(null);
 
   // Reset step index whenever a new scenario activates.
   useEffect(() => {
     setStepIndex(0);
+    setFailedSaveScenarioId(null);
   }, [activeScenarioId]);
 
   const scenario: TourScenario | null = useMemo(() => {
@@ -240,7 +241,7 @@ export function SpotlightTour({
         savingRef.current = false;
       }
       if (!saved) {
-        onSaveError?.();
+        setFailedSaveScenarioId(id);
         return;
       }
       setActiveScenarioId((current) => current === id ? null : current);
@@ -251,7 +252,7 @@ export function SpotlightTour({
         // Completion is durable even if a consumer callback fails.
       }
     },
-    [api, onComplete, onDismiss, onSaveError],
+    [api, onComplete, onDismiss],
   );
   const closeAfterDismissal = useCallback((id: string) => {
     void saveOutcome(id, "dismiss");
@@ -275,6 +276,7 @@ export function SpotlightTour({
   useEffect(() => {
     if (!scenario || modalOpen) return;
     const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Enter" && e.target === closeForNowButtonRef.current) return;
       if (e.key === "Escape") {
         e.preventDefault();
         closeAfterDismissal(scenario.id);
@@ -451,6 +453,24 @@ export function SpotlightTour({
           ))}
         </div>
       ) : null}
+      {failedSaveScenarioId === scenario.id && (
+        <div className="mt-4 text-body-sm">
+          <p role="alert">{t("spotlightTour.saveFailed")}</p>
+          <button
+            type="button"
+            ref={closeForNowButtonRef}
+            data-testid="spotlight-tour:close-for-now"
+            className="mt-2 underline"
+            onClick={() => {
+              if (savingRef.current) return;
+              pendingScenarioRef.current = null;
+              setActiveScenarioId(null);
+            }}
+          >
+            {t("spotlightTour.closeForNow")}
+          </button>
+        </div>
+      )}
       <div
         className="mt-4"
         style={{

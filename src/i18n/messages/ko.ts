@@ -6053,6 +6053,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "spotlightTour.stepUnit": "단계",
   "spotlightTour.skip": "건너뛰기",
   "spotlightTour.complete": "완료",
+  "spotlightTour.closeForNow": "지금은 닫기",
   "spotlightTour.saveFailed": "둘러보기 진행 상태를 저장하지 못했습니다. 다시 시도해 주세요.",
   "spotlightTour.next": "다음 →",
   "spotlightTour.shortcutAriaLabel": "단축키: {label}",

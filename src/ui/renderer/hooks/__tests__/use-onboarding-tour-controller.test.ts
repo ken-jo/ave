@@ -7,23 +7,36 @@ import { useOnboardingTourController } from "../use-onboarding-tour-controller.j
 function createApi(options: {
   completedScenario?: boolean;
   stateReadFailed?: boolean;
+  welcomeSettled?: boolean;
   hasApiKey?: boolean;
+  hasConversations?: boolean;
+  stateExists?: boolean;
+  legacyCompleted?: boolean;
+  activeProvider?: boolean;
 } = {}) {
   const start = vi.fn(async () => ({ ok: true, scenarioId: FIRST_BOOT_SCENARIO_ID }));
   const updateSettings = vi.fn(async () => ({ ok: true }));
   const hasApiKey = vi.fn(async () => options.hasApiKey ?? false);
-  const getSettings = vi.fn();
+  const getSettings = vi.fn(async () => ({
+    features: { onboardingCompleted: options.legacyCompleted ?? false },
+    llm: { activeChatRuntime: { kind: "api" } },
+    activeChatModel: { kind: options.activeProvider ? "api" : "none" },
+  }));
+  const chatSessions = vi.fn(async () => ({ sessions: options.hasConversations ? [{ id: "prior-session" }] : [] }));
   const listPending = vi.fn(async () => ({ ok: true as const, pending: [] }));
   const api = {
     hasApiKey,
     getSettings,
+    chatSessions,
     updateSettings,
     onboarding: { listPending },
     tour: {
       getState: vi.fn(async () => options.stateReadFailed ? {
         ok: false, error: "read-failed", message: "Unable to read tour state",
+        ...(options.welcomeSettled && { welcomeSettled: true }),
       } : ({
         ok: true,
+        stateExists: options.stateExists ?? options.completedScenario ?? false,
         state: {
           ...DEFAULT_TOUR_STATE,
           scenarios: options.completedScenario
@@ -34,7 +47,7 @@ function createApi(options: {
       start,
     },
   };
-  return { api: api as never, getState: api.tour.getState, getSettings, hasApiKey, listPending, start, updateSettings };
+  return { api: api as never, getState: api.tour.getState, getSettings, hasApiKey, chatSessions, listPending, start, updateSettings };
 }
 
 describe("useOnboardingTourController", () => {
@@ -107,12 +120,40 @@ describe("useOnboardingTourController", () => {
     expect(fresh.updateSettings).not.toHaveBeenCalled();
   });
 
-  it("waits for a successful host state read before starting the tour or requesting proposals", async () => {
-    const returning = createApi({ stateReadFailed: true });
+  it("does not start for a returning keyless workspace with no tour file", async () => {
+    const returning = createApi({ hasConversations: true });
     renderHook(() => useOnboardingTourController(returning.api));
-    await waitFor(() => expect(returning.getState).toHaveBeenCalledTimes(1));
-    expect(returning.listPending).not.toHaveBeenCalled();
+    await waitFor(() => expect(returning.chatSessions).toHaveBeenCalledWith(expect.objectContaining({ limit: 1 })));
+    expect(returning.start).not.toHaveBeenCalled();
+  });
+
+  it("does not start for a configured keyless provider with no tour file", async () => {
+    const returning = createApi({ activeProvider: true });
+    await act(async () => { renderHook(() => useOnboardingTourController(returning.api)); });
+    expect(returning.getState).toHaveBeenCalledOnce();
+    expect(returning.start).not.toHaveBeenCalled();
+  });
+
+  it("does not start when only other tour state exists", async () => {
+    const returning = createApi({ stateExists: true });
+    await act(async () => { renderHook(() => useOnboardingTourController(returning.api)); });
+    expect(returning.getState).toHaveBeenCalledOnce();
+    expect(returning.start).not.toHaveBeenCalled();
+  });
+
+  it("requests proposals when the host read a legacy outcome but could not write its import", async () => {
+    const returning = createApi({ stateReadFailed: true, welcomeSettled: true });
+    renderHook(() => useOnboardingTourController(returning.api));
+    await waitFor(() => expect(returning.listPending).toHaveBeenCalledOnce());
     expect(returning.getSettings).not.toHaveBeenCalled();
+    expect(returning.start).not.toHaveBeenCalled();
+  });
+
+  it("requests proposals when the legacy completion is known despite a read or import failure", async () => {
+    const returning = createApi({ stateReadFailed: true, legacyCompleted: true });
+    renderHook(() => useOnboardingTourController(returning.api));
+    await waitFor(() => expect(returning.listPending).toHaveBeenCalledOnce());
+    expect(returning.getSettings).toHaveBeenCalledOnce();
     expect(returning.start).not.toHaveBeenCalled();
     expect(returning.updateSettings).not.toHaveBeenCalled();
   });

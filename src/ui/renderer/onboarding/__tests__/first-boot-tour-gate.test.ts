@@ -6,7 +6,7 @@ import { FIRST_BOOT_SCENARIO_ID } from "../../../../shared/first-boot-tour.js";
 const TIMESTAMP = "2026-01-01T00:00:00.000Z";
 
 function hasSettled(scenarios: TourState["scenarios"]): boolean {
-  return hasSeenFirstBootTour({ ok: true, state: { ...DEFAULT_TOUR_STATE, scenarios } });
+  return hasSeenFirstBootTour({ ok: true, stateExists: true, state: { ...DEFAULT_TOUR_STATE, scenarios } });
 }
 
 describe("hasSeenFirstBootTour", () => {
@@ -25,7 +25,7 @@ describe("hasSeenFirstBootTour", () => {
     expect(hasSettled({ "browser-tab-v1": { completedAt: TIMESTAMP, dismissedAt: TIMESTAMP } })).toBe(false);
   });
 
-  it("still permits first boot if the tour was only seen", () => {
+  it("does not treat a seen timestamp as a settled outcome", () => {
     expect(hasSettled({ [FIRST_BOOT_SCENARIO_ID]: { seenAt: TIMESTAMP } })).toBe(false);
   });
 

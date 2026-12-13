@@ -8,7 +8,7 @@
  * externally-exposable subset.
  *
  * Asserts:
- *   1. CONTRACT_VERSION is a string.
+ *   1. The public allow-list matches CONTRACT_VERSION, and tour channels stay internal.
  *   2. every PUBLIC_CHANNELS member is present in the channel inventory.
  *   3. every CHANNEL_GESTURE:"required" channel is present in the inventory
  *      (so the classification tracks real channels) AND is NOT in
@@ -199,6 +199,29 @@ describe("#1409 contract version + public-surface freeze", () => {
   it("CONTRACT_VERSION is a string", () => {
     expect(typeof CONTRACT_VERSION).toBe("string");
     expect(CONTRACT_VERSION.length).toBeGreaterThan(0);
+  });
+
+  it("pins the public channel allow-list to contract version 3.0.0", () => {
+    expect({ version: CONTRACT_VERSION, publicChannels: [...PUBLIC_CHANNELS].sort() }).toEqual({
+      version: "3.0.0",
+      publicChannels: [
+        "ave:chat:get-history",
+        "ave:chat:send",
+        "ave:chat:session-history",
+        "ave:chat:sessions",
+        "ave:permission:get-mode",
+        "ave:plugins:cards",
+        "ave:usage:range",
+        "ave:usage:summary",
+      ],
+    });
+  });
+
+  it("keeps tour channels internal", () => {
+    const publicChannels = new Set<string>(PUBLIC_CHANNELS);
+    for (const channel of Object.values(CHANNELS.tour)) {
+      expect(publicChannels.has(channel)).toBe(false);
+    }
   });
 
   it("every PUBLIC_CHANNELS member is a real registered channel", () => {

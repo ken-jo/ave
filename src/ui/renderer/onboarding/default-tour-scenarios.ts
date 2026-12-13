@@ -33,7 +33,7 @@ export interface TourStep {
 }
 
 export interface TourScenario {
-  /** Stable id persisted in `~/.ave/onboarding/tour-state.json`. */
+  /** Stable id persisted in `~/.ave/onboarding/tour-state.v2.json`. */
   id: string;
   /** Display title shown in the dot-pagination row (`step / total`). */
   title: string;

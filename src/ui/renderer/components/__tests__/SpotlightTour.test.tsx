@@ -199,11 +199,10 @@ describe("SpotlightTour", () => {
     const { api, fireStart, dismiss, markComplete } = spotlightTourHarness();
     const mutation = action === "dismiss" ? dismiss : markComplete;
     const onSaved = vi.fn();
-    const onSaveError = vi.fn();
     mutation.mockResolvedValueOnce({ ok: false, error: "write-failed", message: "Unable to save tour state" });
     mutation.mockRejectedValueOnce(new Error("IPC failure"));
     const { findByTestId, queryByTestId } = render(
-      <SpotlightTour api={api} scenarios={FIXTURE_REGISTRY} onDismiss={onSaved} onComplete={onSaved} onSaveError={onSaveError} />,
+      <SpotlightTour api={api} scenarios={FIXTURE_REGISTRY} onDismiss={onSaved} onComplete={onSaved} />,
     );
     fireStart("test-scenario");
     await findByTestId("spotlight-tour:card");
@@ -211,13 +210,49 @@ describe("SpotlightTour", () => {
     const key = action === "dismiss" ? "Escape" : "Enter";
     for (const failures of [1, 2]) {
       fireEvent.keyDown(window, { key });
-      await waitFor(() => expect(onSaveError).toHaveBeenCalledTimes(failures));
+      await waitFor(() => expect(mutation).toHaveBeenCalledTimes(failures));
+      await findByTestId("spotlight-tour:close-for-now");
       expect(queryByTestId("spotlight-tour:card")?.getAttribute("data-step-index")).toBe("2");
       expect(onSaved).not.toHaveBeenCalled();
     }
     fireEvent.keyDown(window, { key });
     await waitFor(() => expect(queryByTestId("spotlight-tour:card")).toBeNull());
     expect(onSaved).toHaveBeenCalledExactlyOnceWith("test-scenario");
+  });
+
+  it.each(["Skip", "Escape", "backdrop", "Finish"] as const)("restores workspace interaction when %s cannot save", async (exit) => {
+    const { api, fireStart, dismiss, markComplete } = spotlightTourHarness();
+    const workspaceAction = vi.fn();
+    const onSaved = vi.fn();
+    const mutation = exit === "Finish" ? markComplete : dismiss;
+    mutation.mockResolvedValue({ ok: false, error: "write-failed", message: "Unable to save tour state" });
+    const { findByTestId, getByTestId, queryByTestId } = render(
+      <>
+        <button type="button" data-testid="workspace-button" onClick={workspaceAction}>Workspace action</button>
+        <SpotlightTour api={api} scenarios={FIXTURE_REGISTRY} onDismiss={onSaved} onComplete={onSaved} />
+      </>,
+    );
+    fireStart(FIXTURE_SCENARIO.id);
+    await findByTestId("spotlight-tour:card");
+    if (exit === "Escape") {
+      fireEvent.keyDown(window, { key: "Escape" });
+    } else if (exit === "Finish") {
+      fireEvent.keyDown(window, { key: "3" });
+      fireEvent.click(getByTestId("spotlight-tour:next"));
+    } else {
+      fireEvent.click(getByTestId(exit === "Skip" ? "spotlight-tour:skip" : "spotlight-tour:backdrop"));
+    }
+
+    const closeForNow = await findByTestId("spotlight-tour:close-for-now");
+    expect(fireEvent.keyDown(closeForNow, { key: "Enter" })).toBe(true);
+    fireEvent.click(closeForNow);
+    expect(queryByTestId("spotlight-tour")).toBeNull();
+    expect(queryByTestId("spotlight-tour:backdrop")).toBeNull();
+    expect(fireEvent.keyDown(window, { key: "Escape" })).toBe(true);
+    fireEvent.click(getByTestId("workspace-button"));
+    expect(workspaceAction).toHaveBeenCalledOnce();
+    expect(mutation).toHaveBeenCalledOnce();
+    expect(onSaved).not.toHaveBeenCalled();
   });
 
   it("opens immediately when initialScenarioId is provided", async () => {

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, promises as fs, readFileSync, rmdirSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, promises as fs, readFileSync, rmdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { HOST_FRAME_URL } from "../../../__tests__/test-helpers.js";
@@ -43,6 +43,7 @@ function invokeFrom(window: FakeWindow, channel: string, payload?: unknown, send
 
 let tempDir: string;
 let statePath: string;
+let v2Path: string;
 let prevAveHome: string | undefined;
 let win: FakeWindow;
 let secondWin: FakeWindow;
@@ -54,6 +55,7 @@ beforeEach(async () => {
   prevAveHome = process.env.AVE_HOME;
   tempDir = mkdtempSync(join(tmpdir(), "ave-tour-ipc-"));
   statePath = join(tempDir, "onboarding", "tour-state.json");
+  v2Path = join(tempDir, "onboarding", "tour-state.v2.json");
   process.env.AVE_HOME = tempDir;
   win = makeFakeWindow();
   secondWin = makeFakeWindow();
@@ -82,7 +84,7 @@ function invoke(channel: string, payload?: unknown) {
 
 describe("tour IPC handlers", () => {
   it("returns the default for a missing file", async () => {
-    expect(await invoke(channels.getState)).toEqual({ ok: true, state: DEFAULT_TOUR_STATE });
+    expect(await invoke(channels.getState)).toEqual({ ok: true, state: DEFAULT_TOUR_STATE, stateExists: false });
     expect(existsSync(statePath)).toBe(false);
   });
 
@@ -102,7 +104,7 @@ describe("tour IPC handlers", () => {
     expect(state.scenarios["welcome-v1"]?.seenAt).toBe(
       (seen as { state: typeof DEFAULT_TOUR_STATE }).state.scenarios["welcome-v1"]?.seenAt,
     );
-    expect(await invoke(channels.getState)).toEqual(complete);
+    expect(await invoke(channels.getState)).toEqual({ ...complete as object, stateExists: true });
   });
 
   it("serializes concurrent guide and scenario changes from two windows", async () => {
@@ -116,6 +118,7 @@ describe("tour IPC handlers", () => {
     const result = await invoke(channels.getState);
     expect(result).toEqual({
       ok: true,
+      stateExists: true,
       state: {
         ...DEFAULT_TOUR_STATE,
         scenarios: {
@@ -126,7 +129,7 @@ describe("tour IPC handlers", () => {
         guideMilestones: { "first-tool-tab": { completedAt: expect.any(String) } },
       },
     });
-    expect(await invoke(channels.completeMilestone, { milestoneId: "first-tool-tab" })).toEqual(result);
+    expect(await invoke(channels.completeMilestone, { milestoneId: "first-tool-tab" })).toEqual({ ok: true, state: (result as { state: unknown }).state });
     expect(await invoke(channels.setGuideHidden, { hidden: false })).toMatchObject({
       ok: true, state: { guideHidden: false },
     });
@@ -197,6 +200,7 @@ describe("tour IPC handlers", () => {
     const imported = await invoke(channels.getState);
     expect(imported).toEqual({
       ok: true,
+      stateExists: true,
       state: {
         ...DEFAULT_TOUR_STATE,
         scenarios: { "welcome-v1": { seenAt: expect.any(String), completedAt: expect.any(String) } },
@@ -206,17 +210,49 @@ describe("tour IPC handlers", () => {
     expect(readFeatures).toHaveBeenCalledExactlyOnceWith("features");
   });
 
+  it("reports a failed legacy import while keeping the original file", async () => {
+    const legacy = JSON.stringify({ completedScenarios: ["first-boot-essentials"] });
+    mkdirSync(join(tempDir, "onboarding"));
+    writeFileSync(statePath, legacy);
+    const open = fs.open;
+    vi.spyOn(fs, "open").mockImplementation((path, ...args) => {
+      if ([statePath, v2Path].some((file) => String(path).startsWith(`${file}.`))) {
+        return Promise.reject(new Error("Staging failed"));
+      }
+      return open(path, ...args);
+    });
+    expect(await invoke(channels.getState)).toMatchObject({ ok: false, error: "read-failed", welcomeSettled: true });
+    expect(readFileSync(statePath, "utf8")).toBe(legacy);
+    expect(existsSync(v2Path)).toBe(false);
+  });
+
+  it("repairs a failed legacy mirror from the durable v2 outcome on the next read", async () => {
+    const open = fs.open;
+    const failMirror = vi.spyOn(fs, "open").mockImplementation((path, ...args) => {
+      if (String(path).startsWith(`${statePath}.`)) return Promise.reject(new Error("Legacy staging failed"));
+      return open(path, ...args);
+    });
+    expect(await invoke(channels.markComplete, { scenarioId: "welcome-v1" })).toMatchObject({ ok: true });
+    expect(existsSync(statePath)).toBe(false);
+    failMirror.mockRestore();
+
+    expect(await invoke(channels.getState)).toMatchObject({ ok: true, stateExists: true });
+    expect(JSON.parse(readFileSync(statePath, "utf8")).completedScenarios).toEqual(["first-boot-essentials"]);
+  });
+
   it("reports an atomic write failure, preserves the saved state and allows retry", async () => {
     await invoke(channels.markComplete, { scenarioId: "welcome-v1" });
-    const before = readFileSync(statePath, "utf8");
+    const before = readFileSync(v2Path, "utf8");
+    const legacyBefore = readFileSync(statePath, "utf8");
     const open = fs.open;
     const writeFailure = vi.spyOn(fs, "open").mockImplementation((path, ...args) => {
-      if (String(path).startsWith(`${statePath}.`)) return Promise.reject(new Error("Staging failed"));
+      if (String(path).startsWith(`${v2Path}.`)) return Promise.reject(new Error("Staging failed"));
       return open(path, ...args);
     });
     const payload = { scenarioId: "browser-tab-v1" };
     expect(await invoke(channels.dismiss, payload)).toMatchObject({ ok: false, error: "write-failed" });
-    expect(readFileSync(statePath, "utf8")).toBe(before);
+    expect(readFileSync(v2Path, "utf8")).toBe(before);
+    expect(readFileSync(statePath, "utf8")).toBe(legacyBefore);
     writeFailure.mockRestore();
     expect(await invoke(channels.dismiss, payload)).toMatchObject({
       ok: true,

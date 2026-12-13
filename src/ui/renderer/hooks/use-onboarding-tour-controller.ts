@@ -43,27 +43,29 @@ export function useOnboardingTourController(
     let cancelled = false;
     void (async () => {
       try {
-        await checkApiKey();
+        const activeKey = await checkApiKey().catch(() => null);
         const tourState = await api.tour.getState().catch(() => null);
         if (cancelled) return;
-        if (hasSeenFirstBootTour(tourState)) {
+        const welcomeSettled = hasSeenFirstBootTour(tourState) || (tourState?.ok !== true &&
+          (await api.getSettings()).features?.onboardingCompleted === true);
+        if (cancelled) return;
+        if (welcomeSettled) {
           // Nothing to tour: the user has been here. Proposals are what is left of onboarding for them, so the gate is open on
           // arrival.
           setProposalGateOpen(true);
           return;
         }
 
-        if (tourState?.ok !== true) return;
+        if (tourState?.ok !== true || tourState.stateExists || activeKey !== false) return;
 
-        // Preserve the existing-install guard: users who configured a provider before this tour was introduced are not sent
-        // through first-run help.
-        const activeKey = await api.hasApiKey().catch(() => false);
-        const configuredKeys = activeKey
-          ? [true]
-          : await Promise.all(
-            LLM_VENDORS.map((vendor) => api.hasApiKey(vendor).catch(() => false)),
-          );
-        if (cancelled || configuredKeys.some(Boolean)) return;
+        const settings = await api.getSettings();
+        if (settings.features?.onboardingCompleted || settings.llm.activeChatRuntime?.kind === "subscription" ||
+          settings.activeChatModel.kind !== "none") return;
+        const [configuredKeys, history] = await Promise.all([
+          Promise.all(LLM_VENDORS.map((vendor) => api.hasApiKey(vendor))),
+          api.chatSessions({ kind: "all", limit: 1 }),
+        ]);
+        if (cancelled || configuredKeys.some(Boolean) || history.sessions.length > 0) return;
 
         // The sender receives the start event before its invoke response resolves. Mark this first so a fast dismiss/complete callback
         // cannot race past the one-time completion notification below.
