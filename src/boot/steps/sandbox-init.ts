@@ -821,7 +821,7 @@ async function detectWindowsBootInputs(
   shellRequested: boolean,
   workerRequested: boolean,
 ): Promise<WindowsSandboxPlanInputs & { launcherIdentity: string | undefined; isLauncherCurrent: () => boolean }> {
-  const { detectHostMxcPrerequisites, getHostWxcExecIdentity } = await import("../../permissions/mxc-windows.js");
+  const { detectHostMxcPrerequisites, getHostWxcExecIdentity, MxcLauncherIntegrityError } = await import("../../permissions/mxc-windows.js");
   let launcherIdentity: string | undefined;
   try { launcherIdentity = getHostWxcExecIdentity(); } catch { /* Prerequisites determine the refusal. */ }
   const isLauncherCurrent = () => {
@@ -829,7 +829,8 @@ async function detectWindowsBootInputs(
     catch { return false; }
   };
   const mxc = await detectHostMxcPrerequisites(launcherIdentity).catch((error: unknown): MxcSupport => ({
-    state: "unavailable", reason: "probe-failed", windowsBuild: null, detail: errorMessage(error),
+    state: "unavailable", reason: error instanceof MxcLauncherIntegrityError ? "launcher-mismatch" : "probe-failed",
+    windowsBuild: null, detail: errorMessage(error),
   }));
   if (mxc.state === "unavailable") {
     log.warn({ mxcHostState: mxc.state, mxcHostReason: mxc.reason },

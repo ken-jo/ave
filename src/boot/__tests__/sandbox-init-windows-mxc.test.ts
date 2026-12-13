@@ -1436,6 +1436,22 @@ describe("initSandboxGate — Windows MXC substrate", () => {
 });
 
 describe("Windows holder runtime at boot", () => {
+  it("rejects extension consent when the launcher changes during the prerequisites probe", async () => {
+    const { MxcLauncherIntegrityError } = await import("../../permissions/mxc-windows.js");
+    const { probeExtensionStart } = await vi.importActual<typeof import("../../permissions/os-sandbox.js")>("../../permissions/os-sandbox.js");
+    h.detectMxc.mockImplementation(async () => {
+      h.requireLauncher.mockReturnValue("replacement");
+      throw new MxcLauncherIntegrityError("Contained shell launcher changed during verification");
+    });
+    await initSandboxGate(harness.context(false, true));
+    expect(getWindowsSandboxSubstrate()).toMatchObject({
+      mxc: { state: "unavailable", reason: "launcher-mismatch" },
+      extensionPlan: { selectedBackend: "none", readiness: "rejected", reason: "request-rejected" },
+    });
+    expect(probeExtensionStart()).toBe("refused");
+    expect(h.startProbe).not.toHaveBeenCalled();
+  });
+
 
 
 
