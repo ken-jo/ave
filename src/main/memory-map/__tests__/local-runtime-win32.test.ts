@@ -41,7 +41,8 @@ vi.mock('../../../permissions/mxc-windows.js', async importOriginal => ({
   probeHostMxcPowerShellStart: state.containerStart,
 }));
 vi.mock('../../../permissions/mxc-runtime-root.js', () => ({ mxcSandboxHomesParent: () => 'C:/example/ave-runtime/homes' }));
-vi.mock('../../../permissions/sandbox-capability.js', () => ({
+vi.mock('../../../permissions/sandbox-capability.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../../../permissions/sandbox-capability.js')>(),
   detectMxcShellCapability: () => state.substrate?.shells === 'mxc' ? state.verifiedShell : undefined,
   getSandboxGeneration: () => "0",
   getSandboxHomesUnavailable: () => false,
