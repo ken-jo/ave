@@ -39,7 +39,8 @@ import { terminateChildBestEffort } from "../permissions/child-termination.js";
 import { isPathWithin } from "../plugins/plugin-storage-containment.js";
 import { AVE_HOME_RUNTIME_DIRECTORY, AVE_RUNTIME_LAYOUT, aveHome } from "../shared/ave-home.js";
 import { assertMxcHolderStaging } from "../permissions/mxc-filesystem-ownership.js";
-import { createMxcRunStaging, mxcStagingParent, mxcStagingParentPath, removeMxcRunStaging } from "../permissions/mxc-runtime-root.js";
+import { createMxcRunStaging, mxcStagingParentPath, removeMxcRunStaging } from "../permissions/mxc-runtime-root.js";
+import { requireExtensionStagingParent } from "../permissions/windows-extension-start-integrity.js";
 import { assertWriteGrantsOutsideConfinementState, declaredConfinementStatePaths } from "../permissions/confinement-state-paths.js";
 import { renameDirectory, renameDirectorySyncOnce } from "../lib/transient-fs-lock-retry.js";
 import type { WorkerEgressOwner } from "../permissions/egress-invocations.js";
@@ -416,7 +417,7 @@ interface HolderStaging { readonly root: string; readonly home: string; readonly
 
 /** Resolve the staging parent again, which re-reads the runtime root's path, and refuse one that is no longer `parent`. */
 function assertSameStagingParent(parent: string): void {
-  if (mxcStagingParent(process.platform) !== parent) throw new MxcProcessContractError("Container staging parent changed while a holder's directories were created");
+  if (requireExtensionStagingParent() !== parent) throw new MxcProcessContractError("Container staging parent changed while a holder's directories were created");
 }
 
 /** `instance` tells two copies of this module in one process apart: each copy knows only its own live holders.
@@ -442,7 +443,7 @@ const probedStagingParents = new Set<string>();
  */
 function createHolderStaging(): HolderStaging {
   if (process.platform === "linux") requireLinuxOnlineHolderLaunchReadiness();
-  const parent = mxcStagingParent(process.platform);
+  const parent = requireExtensionStagingParent();
   sweepHolderStaging(parent);
   const dir = hostPath().join(parent, randomBytes(16).toString("hex"));
   const home = hostPath().join(dir, "home");

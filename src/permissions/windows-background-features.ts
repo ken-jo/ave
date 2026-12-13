@@ -3,6 +3,7 @@ import type { SessionSearchIndexPolicy, SessionSearchIndexPolicySource } from ".
 import { isAveHomePrivacyVerifiedAtBoot } from "../shared/ave-home.js";
 import { windowsExtensionPlan } from "../shared/sandbox-capability-info.js";
 import { mxcSandboxHomesParent } from "./mxc-runtime-root.js";
+import { checkExtensionRuntimeRootAfterPreparationFailure } from "./windows-extension-start-integrity.js";
 import {
   getSandboxHomesUnavailable,
   getExtensionBackendPlan,
@@ -39,8 +40,10 @@ function hasWindowsBackgroundHealth(): boolean {
   try {
     mxcSandboxHomesParent();
     return true;
-  } catch {
+  } catch (error) {
     markSandboxHomesUnavailable();
+    try { checkExtensionRuntimeRootAfterPreparationFailure(error); }
+    catch { /* The integrity guard already withdrew the plan. */ }
     return false;
   }
 }

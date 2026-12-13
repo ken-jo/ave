@@ -59,7 +59,8 @@ import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
 import { assertMxcHolderLifetimeAdmissionOpen, assertMxcHolderReplacementScopeAvailable, onMxcHolderLifetimeAdmissionSealed, registerMxcHolderLifetime } from "./mxc-holder-lifetime.js";
 import { runLinuxCleanup } from "./mxc-linux-cleanup.js";
 import { requireLinuxOnlineHolderLaunchReadiness } from "./mxc-linux-launch-readiness.js";
-import { mxcRuntimeRootsArea, requireMxcContainerStartRoot } from "./mxc-runtime-root.js";
+import { mxcRuntimeRootsArea } from "./mxc-runtime-root.js";
+import { requireExtensionRuntimeRoot } from "./windows-extension-start-integrity.js";
 import { assertIssuedContainerHomeInPlace, heldIssuedContainerHome, isIssuedContainerHome, issuedContainerHome } from "./sandbox-home-registry.js";
 import { assertWriteGrantsOutsideConfinementState, declaredConfinementStatePaths } from "./confinement-state-paths.js";
 import { assertMxcHolderPrivateDirectories, type MxcExtensionFilesystemOwnership } from "./mxc-filesystem-ownership.js";
@@ -353,7 +354,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
     };
   };
   // A runtime root that was not proved private refuses every container start.
-  const runtimeRoot = linuxReadiness?.runtimeRoot ?? requireMxcContainerStartRoot();
+  const runtimeRoot = linuxReadiness?.runtimeRoot ?? requireExtensionRuntimeRoot();
   spec = Object.freeze({ ...spec, args: Object.freeze([...spec.args]),
     baseEnv: Object.freeze({ ...spec.baseEnv }), egressOwner: Object.freeze({ ...spec.egressOwner }),
     holderEnv: Object.freeze({ ...(spec.holderEnv ?? {}) }),
@@ -588,7 +589,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
     const admission = createMxcExtensionAdmission(admissionInput);
     if (checkProtectedName) {
       // Recheck all independent refusals before exposing a host-eligible result.
-      if (requireMxcContainerStartRoot() !== runtimeRoot) {
+      if (requireExtensionRuntimeRoot() !== runtimeRoot) {
         throw new MxcProcessContractError("Extension backend changed before admission");
       }
       assertMxcExtensionSupervisorPreflight(request, runtimeRoot, windowsFootprint());

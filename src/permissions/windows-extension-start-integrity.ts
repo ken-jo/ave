@@ -1,5 +1,6 @@
 import { MxcExtensionReadinessRefusedError } from "./mxc-extension-errors.js";
-import { proveWindowsMxcRuntimeRoot } from "./mxc-runtime-root.js";
+import { mxcStagingParent, proveWindowsMxcRuntimeRoot, requireMxcContainerStartRoot } from "./mxc-runtime-root.js";
+import { MxcRuntimeRootError } from "./mxc-runtime-floor.js";
 import { assertHostWxcExecPin } from "./mxc-windows.js";
 import { notifyWindowsExtensionIntegrityLoss } from "./windows-extension-integrity-loss.js";
 import { getExtensionBackendPlan, withdrawWindowsContainerRoutes } from "./sandbox-capability.js";
@@ -15,6 +16,30 @@ function refuseIntegrity(reason: "runtime-root-unproved" | "launcher-mismatch"):
   withdrawWindowsContainerRoutes(reason);
   notifyWindowsExtensionIntegrityLoss();
   throw new MxcExtensionReadinessRefusedError();
+}
+
+/** Holder preparation can lose the root before a token exists to spend. */
+export function requireExtensionRuntimeRoot(): string {
+  try { return requireMxcContainerStartRoot(); }
+  catch (error) {
+    if (process.platform === "win32" && error instanceof MxcRuntimeRootError) refuseIntegrity("runtime-root-unproved");
+    throw error;
+  }
+}
+
+/** Staging and HOME preparation may observe a loss before reaching the root read for a holder. */
+export function checkExtensionRuntimeRootAfterPreparationFailure(error: unknown): void {
+  if (process.platform !== "win32" || !(error instanceof MxcRuntimeRootError)) return;
+  try { proveWindowsMxcRuntimeRoot(false); }
+  catch { refuseIntegrity("runtime-root-unproved"); }
+}
+
+export function requireExtensionStagingParent(): string {
+  try { return mxcStagingParent(process.platform); }
+  catch (error) {
+    checkExtensionRuntimeRootAfterPreparationFailure(error);
+    throw error;
+  }
 }
 
 type WindowsExtensionStartMode = "require-proof" | "ordinary-host";

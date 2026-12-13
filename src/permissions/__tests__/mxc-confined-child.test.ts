@@ -1,7 +1,9 @@
 import { invalidateWindowsBackendEvidence } from "../windows-confinement-evidence.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("../windows-extension-start-integrity.js", () => ({
+vi.mock("../windows-extension-start-integrity.js", async original => ({
+  ...await original<typeof import("../windows-extension-start-integrity.js")>(),
+  assertWindowsExtensionStartIntegrity: () => {},
   commitWindowsExtensionStart: (spend: () => unknown) => spend(),
 }));
 import { createHash } from "node:crypto";
@@ -269,7 +271,8 @@ vi.mock("../../shared/windows-path-facts.js", async original => {
 });
 
 import { liveMxcHolderWritableRoots, spawnConfinedChild, spawnMxcConfinedChild, type MxcConfinedChildSpawn, type MxcConfinedChildSpec } from "../confined-child.js";
-import { __resetWindowsSandboxSubstrateForTest, setWindowsSandboxSubstrate } from "../sandbox-capability.js";
+import { __resetWindowsSandboxSubstrateForTest, getExtensionBackendPlan, setWindowsSandboxSubstrate } from "../sandbox-capability.js";
+import { MxcRuntimeRootError } from "../mxc-runtime-floor.js";
 import { mxcShellCapability, windowsSubstrateFor, type WindowsSandboxPlanInputs } from "../../boot/steps/windows-sandbox-plan.js";
 import * as quarantine from "../sandbox-quarantine.js";
 import { deferred } from "../../__tests__/support/deferred.js";
@@ -1461,10 +1464,17 @@ describe("the container runtime root", () => {
       filesystemOwnership: { readRoots: [], writeRoots: writes, hostStorageRoots: [] } };
   }
 
-  it("refuses every start while the root is not proved, before admission, egress or the native spawn", async () => {
+  it("withdraws the ready plan when the root is lost before holder preparation", async () => {
     const before = liveEgressInvocationCount();
-    state.startRoot.mockImplementationOnce(() => { throw new Error("Container runtime root was not established when the sandbox started"); });
-    await expect(spawnMxcConfinedChild(spec())).rejects.toThrow(/not established/u);
+    state.realPlan = true;
+    setWindowsSandboxSubstrate(windowsSubstrateFor({
+      shellRequested: false, workerRequested: true, windowsBuild: null,
+      mxc: { state: "available" }, extensionMxc: { state: "available" },
+    }, "proxy-only"));
+    expect(getExtensionBackendPlan()).toMatchObject({ readiness: "ready" });
+    state.startRoot.mockImplementationOnce(() => { throw new MxcRuntimeRootError("Runtime root was removed"); });
+    await expect(spawnMxcConfinedChild(spec())).rejects.toMatchObject({ code: "extension-readiness-refused" });
+    expect(getExtensionBackendPlan()).toMatchObject({ readiness: "rejected", reason: "request-rejected" });
     expect(state.admit).not.toHaveBeenCalled();
     expect(state.lease).not.toHaveBeenCalled();
     expect(state.spawn).not.toHaveBeenCalled();

@@ -12,6 +12,7 @@ import { getHostResources } from "../main/host-resources.js";
 import { spawnManaged } from "../main/managed-child-processes.js";
 import { buildSafeChildEnv } from "../tools/safe-env.js";
 import { mxcStagingParent, requireMxcContainerStartRoot } from "./mxc-runtime-root.js";
+import { requireExtensionRuntimeRoot } from "./windows-extension-start-integrity.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { observeWindowsBackend, reportWindowsBackendLoss } from "./windows-confinement-evidence.js";
 import { assertMxcExtensionRequest, requireMxcHolderRequest } from "./mxc-extension-request.js";
@@ -461,7 +462,8 @@ async function spawnPackaged(request: ContainerRequest, options: MxcNativeSpawnO
   const filesystem = request.filesystem;
   // Check the exact emitted ranks at the shared launch boundary, before either entry can start a supervisor.
   assertMxcNoWritableDenyAncestorExposure({ readwrite: filesystem.readwritePaths, denied: filesystem.deniedPaths });
-  const root = requireMxcContainerStartRoot();
+  const readRoot = holder === undefined ? requireMxcContainerStartRoot : requireExtensionRuntimeRoot;
+  const root = readRoot();
   const cwdSource = holder?.cwdHold?.source;
   const dataHold = holder?.dataHold;
   const dataSource = dataHold?.source;
@@ -478,7 +480,7 @@ async function spawnPackaged(request: ContainerRequest, options: MxcNativeSpawnO
   };
   const beforeSupervisor = () => {
     options.signal?.throwIfAborted();
-    if (requireMxcContainerStartRoot() !== root) throw new MxcProcessContractError("Container runtime root changed before supervisor start");
+    if (readRoot() !== root) throw new MxcProcessContractError("Container runtime root changed before supervisor start");
     assertDirectoryHold();
     holder?.beforeSupervisor();
   };
