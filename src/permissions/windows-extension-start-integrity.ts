@@ -1,8 +1,8 @@
 import { MxcExtensionReadinessRefusedError } from "./mxc-extension-errors.js";
 import { proveWindowsMxcRuntimeRoot } from "./mxc-runtime-root.js";
 import { assertHostWxcExecPin } from "./mxc-windows.js";
+import { notifyWindowsExtensionIntegrityLoss } from "./windows-extension-integrity-loss.js";
 import { getExtensionBackendPlan, withdrawWindowsContainerRoutes } from "./sandbox-capability.js";
-import { invalidateWindowsBackendEvidence } from "./windows-confinement-evidence.js";
 
 let bootLauncherIdentity: string | undefined;
 
@@ -13,7 +13,7 @@ export function publishWindowsExtensionBootLauncher(identity: string | undefined
 
 function refuseIntegrity(reason: "runtime-root-unproved" | "launcher-mismatch"): never {
   withdrawWindowsContainerRoutes(reason);
-  invalidateWindowsBackendEvidence("container");
+  notifyWindowsExtensionIntegrityLoss();
   throw new MxcExtensionReadinessRefusedError();
 }
 

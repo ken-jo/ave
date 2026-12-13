@@ -263,8 +263,8 @@ describe("installer smoke and packaging discipline", () => {
       expect(jobs.get(id)).toMatch(/^ {4}if: github\.event_name == 'push'$/mu);
     }
     const disposableWindows = "matrix.target == 'win' && github.event_name == 'workflow_dispatch' && inputs.installer_scope == 'windows-disposable'";
-    expect(installers).toContain("AVE_ALLOW_DISPOSABLE_WINDOWS_INSTALLER_SMOKE: "
-      + githubExpression(disposableWindows + " && '1' || ''"));
+    const smokeGrant = githubExpression(`${disposableWindows} && '1' || ''`);
+    expect(installers).toContain(`AVE_ALLOW_DISPOSABLE_WINDOWS_INSTALLER_SMOKE: ${smokeGrant}`);
     for (const probe of ["Verify native owner token flow", "Verify native uninstall dialog automation"]) {
       expect(installers).toContain(`name: ${probe}\n        if: ${disposableWindows}\n`);
     }

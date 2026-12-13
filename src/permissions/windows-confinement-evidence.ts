@@ -1,6 +1,7 @@
 import { windowsExtensionPlan, type SandboxWindowsSubstrateInfo } from "../shared/sandbox-capability-info.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { getWindowsConfinementRoute } from "./os-sandbox.js";
+import { onWindowsExtensionIntegrityLoss } from "./windows-extension-integrity-loss.js";
 import { detectHostMxcPrerequisites, getHostWxcExecIdentity, isSharedMxcStartLoss, probeHostMxcPowerShellStart, resolveHostWxcExecPath, type WindowsPlatformIncompatibilityCode } from "./mxc-windows.js";
 import { detectMxcShellCapability, getExtensionBackendPlan, getWindowsConfinementIntentEpoch, getWindowsSandboxSubstrate, withdrawWindowsContainerRoutes } from "./sandbox-capability.js";
 
@@ -188,6 +189,8 @@ export function invalidateWindowsBackendEvidence(_backend?: WindowsBackend): voi
   containerBackendLossEpoch += 1;
   containerBackend.invalidate();
 }
+
+onWindowsExtensionIntegrityLoss(invalidateWindowsBackendEvidence);
 
 declare const WINDOWS_BACKEND_OBSERVATION: unique symbol;
 /** What a failure observer measured against: one backend's evidence generation and route. */
