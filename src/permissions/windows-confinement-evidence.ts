@@ -237,12 +237,15 @@ export function recheckWindowsContainerBackendAfterShellFailure(dispatch?: Windo
   if (confirmation !== undefined) return confirmation;
   if (performance.now() < confirmationNotBefore) return Promise.resolve();
   const observation = observeWindowsBackend("container");
+  const measured = observations.get(observation)?.measured;
   const flight: Promise<void> = (async () => {
     let confirmedLoss = false;
     try {
       confirmedLoss = isSharedMxcStartLoss(await probeContainerPowerShellStart());
     } catch { /* An inconclusive check cannot establish shared backend loss. */ }
-    if (confirmedLoss) reportWindowsBackendLoss(observation);
+    if (confirmedLoss && measured !== undefined && containerBackend.isObserved(measured)) {
+      reportWindowsBackendLoss(observation);
+    }
     const { windowsContainerConfirmationMinIntervalMs: min, windowsContainerConfirmationMaxIntervalMs: max } = TOOL_TIMEOUT_POLICY;
     confirmationIntervalMs = confirmedLoss ? min : Math.min(max, Math.max(min, confirmationIntervalMs * 2));
     confirmationNotBefore = performance.now() + confirmationIntervalMs;
