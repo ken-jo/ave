@@ -49,11 +49,14 @@ describe("ToolApprovalContent remember scope", () => {
     expect(scopeLine(request("routine_schedule", undefined))).toContain("동일한 인자만");
   });
 
-  it("names the origin for a web_fetch origin scope", () => {
+  it("names the site in the site allow's own conversation scope for a web_fetch origin scope", () => {
     const line = scopeLine(request("web_fetch", {
       kind: "key", key: "k", scope: { kind: "origin", origin: "https://a.example:443" },
     }));
-    expect(line).toContain("https://a.example:443에 대한 이 요청을");
+    // Same scope words as the "이 사이트를 이번 대화 동안 허용" button: the site's host and this conversation, never a folder.
+    expect(line).toContain("이 대화가 끝날 때까지 a.example 열기·가져오기를 다시 묻지 않습니다");
+    expect(line).not.toContain(":443");
+    expect(line).not.toContain("폴더");
     expect(line).not.toContain("web_fetch");
     expect(rememberedTools()).toContain("web_fetch");
     // The card promises reuse only after a risk check — true with a reviewer (fresh review) and without one (rules-only reuse

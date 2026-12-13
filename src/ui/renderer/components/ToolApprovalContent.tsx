@@ -380,6 +380,15 @@ function rememberScopeTools(request: Pick<ApprovalRequest, "toolName" | "source"
   return request.toolName;
 }
 
+/** The site as the user knows it: an origin's host, without a default port. */
+function siteHost(origin: string): string {
+  try {
+    return new URL(origin).host;
+  } catch {
+    return origin;
+  }
+}
+
 /** What "remember" on this card will actually cover. Read only from the host-derived `approvalMemory` on the
  * request; never inferred from args; so the copy cannot promise a narrower scope than the store will apply. */
 function rememberScopeText(
@@ -1659,7 +1668,12 @@ export function ToolApprovalContent({
                 {note}
               </p>
             ))}
-            {decisionModel.variant === "exact" && allowRefusal === null && request.persistentApprovalCwd ? (
+            {coversSite && request.approvalMemory?.kind === "key" && request.approvalMemory.scope.kind === "origin" ? (
+              // The site allow is the card's only remembering choice, so this line describes it in the button's own scope words.
+              <p className="text-tiny text-muted-foreground" data-testid="allow-always-exact-scope">
+                {tHook("toolApprovalDialog.siteAllowScope", { site: siteHost(request.approvalMemory.scope.origin) })}
+              </p>
+            ) : decisionModel.variant === "exact" && allowRefusal === null && request.persistentApprovalCwd ? (
               <p className="text-tiny text-muted-foreground" data-testid="allow-always-exact-scope">
                 {decision.selected === "allow-run"
                   ? tHook("toolApprovalDialog.exactScopeRun")
