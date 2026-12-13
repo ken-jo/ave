@@ -1,6 +1,7 @@
 import { t } from "../../../i18n/runtime.js";
 import { FIRST_BOOT_SCENARIO_ID } from "../../../shared/first-boot-tour.js";
 import type { ShortcutId } from "../../../shared/shortcuts.js";
+import { shortcutHint } from "../hooks/use-shortcuts.js";
 
 export type CompletionTrigger =
   | { kind: "keypress"; shortcutId: ShortcutId }
@@ -41,6 +42,11 @@ export interface TourScenario {
   steps: TourStep[];
 }
 
+/** A step whose copy points at its key badge needs a key to show: a person who cleared the binding reads the keyless copy. */
+function badgeCopy(shortcut: ShortcutId, withBadge: Parameters<typeof t>[0], withoutBadge: Parameters<typeof t>[0]): string {
+  return t(shortcutHint(shortcut) === null ? withoutBadge : withBadge);
+}
+
 /** Keep every tour selector backed by production data-tour-anchor markup and the live keyboard start path. */
 function buildFirstBootEssentials(): TourScenario {
   return {
@@ -50,7 +56,7 @@ function buildFirstBootEssentials(): TourScenario {
       {
         anchorSelector: '[data-tour-anchor="composer-input"]',
         title: t("defaultTourScenarios.firstBootStep1Title"),
-        body: t("defaultTourScenarios.firstBootStep1Body"),
+        body: badgeCopy("composer.sendNow", "defaultTourScenarios.firstBootStep1Body", "defaultTourScenarios.firstBootStep1BodyNoKey"),
         keyHint: ["composer.sendNow"],
         completionTrigger: {
           kind: "input",
@@ -66,14 +72,14 @@ function buildFirstBootEssentials(): TourScenario {
       {
         anchorSelector: '[data-tour-anchor="command-palette-toggle"]',
         title: t("defaultTourScenarios.firstBootStep3Title"),
-        body: t("defaultTourScenarios.firstBootStep3Body"),
+        body: badgeCopy("app.commandPalette", "defaultTourScenarios.firstBootStep3Body", "defaultTourScenarios.firstBootStep3BodyNoKey"),
         keyHint: ["app.commandPalette"],
         completionTrigger: { kind: "keypress", shortcutId: "app.commandPalette" },
       },
       {
         anchorSelector: '[data-tour-anchor="chat-history"]',
         title: t("defaultTourScenarios.firstBootStep4Title"),
-        body: t("defaultTourScenarios.firstBootStep4Body"),
+        body: badgeCopy("app.search", "defaultTourScenarios.firstBootStep4Body", "defaultTourScenarios.firstBootStep4BodyNoKey"),
         keyHint: ["app.search"],
         completionTrigger: { kind: "manual" },
       },

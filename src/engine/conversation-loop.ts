@@ -43,7 +43,10 @@ import { isToolResultStubContent } from "../shared/tool-result-stub.js";
 import { createDlpSafeUuid } from "../shared/dlp-safe-id.js";
 import { createStepTracer, type ConversationTracer } from "./telemetry/tracing.js";
 import { t } from "../i18n/index.js";
+import { resolveContextWindowForRoute } from "../shared/context-budget.js";
 import { compactionModelSelection } from "../shared/compaction-model.js";
+import { generateSuggestedReplies, type SuggestionModelRoute } from "./suggested-replies.js";
+import { redactForLLM } from "../audit/dlp-filter.js";
 import { resolveSystemSubagentRoute } from "./system-subagent-route.js";
 import { buildProvider, generateText, generateTextForRoute, resolveVendorName } from "./turn/provider.js";
 import type { GenerateTextOptions } from "./turn/provider.js";
@@ -168,6 +171,7 @@ export class ConversationLoop {
   get providerBuildError(): string | null { return this.#providerBuildError; }
   private approvalSessionId = createDlpSafeUuid();
   private sessionEpochValue = 0;
+  private suggestedRepliesController: AbortController | undefined;
   /** Read-only: the session identity changes only through `replaceSessionIdentity`. */
   get sessionId(): string {
     return this.approvalSessionId;
@@ -182,6 +186,7 @@ export class ConversationLoop {
    * file-mention read) can outlive a swap.
    */
   replaceSessionIdentity(sessionId: string): void {
+    this.cancelSuggestedReplies();
     if (this.manualCompactionAbortController) this.abortCurrentTurn(new Error("session changed"));
     updateApprovalSurface({ kind: "move", previousSessionId: this.approvalSessionId, sessionId });
     this.approvalSessionId = sessionId;
@@ -293,8 +298,85 @@ export class ConversationLoop {
   }
 
   abortCurrentTurn(reason: Error = new Error("user cancelled turn")): void {
+    this.cancelSuggestedReplies();
     this.currentAbortController?.abort(reason);
     this.manualCompactionAbortController?.abort(reason);
+  }
+
+  cancelSuggestedReplies(): void {
+    this.suggestedRepliesController?.abort();
+    this.suggestedRepliesController = undefined;
+  }
+
+  requestSuggestedReplies(
+    servingRoute: SuggestionModelRoute,
+    userMessage: string,
+    answer: string,
+    publish: (reply: string) => void,
+    options: { turnSignal?: AbortSignal; afterCompletion?: (callback: () => void) => void },
+  ): void {
+    const settings = this.deps.settingsService;
+    const { turnSignal, afterCompletion } = options;
+    const isEnabled = () => settings.get("features")?.suggestedRepliesEnabled !== false
+      && settings.getSaved("features")?.suggestedRepliesEnabled !== false;
+    if (this.sessionKind !== "main" || this.activeSessionTransition || turnSignal?.aborted
+      || !isEnabled()) return;
+    this.cancelSuggestedReplies();
+    const controller = new AbortController();
+    this.suggestedRepliesController = controller;
+    const signal = turnSignal ? AbortSignal.any([controller.signal, turnSignal]) : controller.signal;
+    const unsubscribe = settings.onChanged("features", () => {
+      if (settings.getSaved("features")?.suggestedRepliesEnabled === false) controller.abort();
+    });
+    signal.addEventListener("abort", unsubscribe, { once: true });
+    const request = () => {
+      void this.publishSuggestedReply(servingRoute, userMessage, answer, publish, controller, signal, isEnabled)
+        .finally(() => {
+          signal.removeEventListener("abort", unsubscribe);
+          unsubscribe();
+        });
+    };
+    if (afterCompletion) afterCompletion(request);
+    else request();
+  }
+
+  private async publishSuggestedReply(
+    servingRoute: SuggestionModelRoute,
+    userMessage: string,
+    answer: string,
+    publish: (reply: string) => void,
+    controller: AbortController,
+    signal: AbortSignal,
+    isEnabled: () => boolean,
+  ): Promise<void> {
+    const settings = this.deps.settingsService;
+    try {
+      if (signal.aborted || !isEnabled()) return;
+      let route = servingRoute;
+      const llm = settings.get("llm");
+      const presets = settings.get("marketplace")?.installedProviderPresets;
+      const selection = compactionModelSelection(llm, presets);
+      if (selection.unavailableLabel) return;
+      if (selection.model) {
+        const resolved = await resolveSystemSubagentRoute(this.deps, selection.model);
+        const { catalogModel } = resolveContextWindowForRoute(resolved.llmSettings, presets, resolved.model);
+        route = { provider: resolved.provider, model: resolved.model, catalogModel };
+      }
+      if (signal.aborted || !isEnabled()) return;
+      const redact = settings.get("privacy")?.piiRedactEnabled === true;
+      const suggestions = await generateSuggestedReplies(
+        route, llm.pricingOverrides,
+        redact ? redactForLLM(userMessage).redacted : userMessage,
+        redact ? redactForLLM(answer).redacted : answer,
+        signal, isEnabled,
+      );
+      const reply = suggestions[0];
+      if (reply !== undefined && !signal.aborted && isEnabled()) publish(reply);
+    } catch {
+      // Route resolution or publication cannot affect the settled answer.
+    } finally {
+      if (this.suggestedRepliesController === controller) this.suggestedRepliesController = undefined;
+    }
   }
 
   /** Cancel admitted and running work, and fence later submissions until an explicit session transition. */
@@ -634,6 +716,7 @@ export class ConversationLoop {
     if (this.activeSessionTransition !== null) {
       throw new Error("conversation-loop:session-transition-in-progress");
     }
+    this.cancelSuggestedReplies();
     if (this.manualCompactionAbortController) this.abortCurrentTurn(new Error("session transition started"));
     const lease = Object.freeze({
       sessionId: this.sessionId,
@@ -994,6 +1077,7 @@ export class ConversationLoop {
     if (this.activeSessionTransition !== null) {
       throw new Error("conversation-loop:session-transition-in-progress");
     }
+    this.cancelSuggestedReplies();
     // Every turn starter lands here: a turn on a deleted conversation would write it back.
     if (this.holdsDeletedSession()) throw new Error("session-changed");
     if (this.projectWorkRevoked) {

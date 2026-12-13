@@ -542,6 +542,8 @@ export async function handleChatSend(
           ...(ctx.queueAdmission ? { hostSubmitted: true as const, queueDelivery: ctx.queueAdmission.delivery } : {}),
           attachments: sanitized.attachments,
           inputOrigin,
+          ...(inputOrigin === "user-keyboard" || inputOrigin === "queue-auto"
+            ? { suggestionInput: displayText ?? input, afterCompletion: completion.afterPublish } : {}),
           // Desktop sends only: the payload's userActivation is preload's report of a consumed gesture token (parse refuses a
           // user-keyboard payload without it); main mints the turn's one verified intent from it.
           ...(inputOrigin === "user-keyboard" ? { userKeyboardIntent: mintUserKeyboardIntent({ inputOrigin, userActivation }) } : {}),

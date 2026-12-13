@@ -1,3 +1,5 @@
+import { browserTabRegistry } from "../../main/browser/browser-tab-registry.js";
+import { isBrowserToolName } from "../../shared/browser-tools.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
 import { observeRoutineTurnUsage } from "../routine-run-metrics.js";
 import {
@@ -46,7 +48,6 @@ import { rejectedToolNameFromError, withoutDroppedTools } from "../llm/rejected-
 import { nextToolTrustOrigin, rationaleProvenanceFor } from "./trust-origin.js";
 import { contextBudgetForCurrentRuntime, warnUnstatedReasoningOnce } from "./compaction.js";
 import { dropToolResultImages, countRequestImages, isContextLengthError, applyRequestImageBound } from "../auto-compact.js";
-import { stripSuggestedReplies } from "../suggested-replies.js";
 import { isHostExitAbort } from "./turn-journal.js";
 import { HOST_EXIT_INTERRUPTION } from "../../memory/session-turn-journal.js";
 import { GUIDE_JOINED_MAX_CHARS, mergeGuidanceApprovalReasonPrefixes } from "./guidance-limits.js";
@@ -298,6 +299,9 @@ export async function queryLoop(
     });
     const turnProvider = self.provider instanceof FallbackProvider
       ? self.provider.withCallbacks({
+        onAttempt: (provider, params) => callbacks?.onModelAttempt?.({
+          provider, model: params.model, catalogModel: params.catalogModel,
+        }),
         onFallback: callbacks?.onFallback,
         onStatus: (status) => {
           if (status.phase === "fallback") turnModelSettings = undefined;
@@ -396,6 +400,12 @@ export async function queryLoop(
     let stagedOrigin = overlayTriggerOrigin;
     // Activation writes, reads, and clears must use the same overridden session ID as sessionContext.
     const effectiveSessionId = bounds.sessionIdOverride ?? self.sessionId;
+    let firstBrowserResultId: string | undefined;
+    // Tool result rows stay built inside history.appendToolResult (the host-terminal chokepoint);
+    // this only records which committed row was the round's first browser result.
+    const noteFirstBrowserResult = (toolName: string | undefined, result: { meta: { messageId: string } }) => {
+      if (toolName && isBrowserToolName(toolName)) firstBrowserResultId ??= result.meta.messageId;
+    };
     if ((bounds.spawnDepth ?? 0) === 0) self.deps.permissionManager?.beginPermissionTurn(effectiveSessionId);
     let activeA2ACausalContext =
       isA2AAgentCausalContext(bounds.a2aCausalContext)
@@ -513,10 +523,33 @@ export async function queryLoop(
       });
       return delivery.entries;
     };
-    const assembleProviderMessages = (assistantPrefill?: string): GenericMessage[] => {
-      const messages = self.buildProviderMessages(self.history.getMessages(), effectiveSessionId);
+    const assembleProviderRequest = (assistantPrefill?: string) => {
+      const rows = self.history.getMessages();
+      const handbacks = browserTabRegistry.pendingHandbackNotices(effectiveSessionId);
+      const retainedIds = new Set(handbacks.length > 0 ? rows.flatMap((row) => row.meta?.browserHandbackNoticeIds ?? []) : []);
+      const projected = handbacks.filter(({ id }) => !retainedIds.has(id));
+      const browserResultIndex = firstBrowserResultId === undefined ? -1
+        : rows.findIndex((row) => row.meta?.messageId === firstBrowserResultId);
+      const carrierIndex = browserResultIndex >= 0 ? browserResultIndex : rows.length - 1;
+      const carrier = rows[carrierIndex];
+      const patch = carrier && projected.length > 0 ? {
+        ...hostPartsPatch(carrier, projected.map(({ tabId }) =>
+          `[Host browser control for ${tabId}]\nThe user returned control of this tab. The page may have changed. Use a fresh browser_snapshot taken after Resume before interacting. Keep the current values unless the user asks you to change them.`), {}),
+        browserHandbackNoticeIds: [...(carrier.meta?.browserHandbackNoticeIds ?? []), ...projected.map(({ id }) => id)],
+      } : undefined;
+      // Preview the exact history update on a request-local copy. A failed request leaves the notice pending.
+      if (carrier && patch) rows[carrierIndex] = { ...carrier, meta: { ...carrier.meta, ...patch } };
+      const messages = self.buildProviderMessages(rows, effectiveSessionId);
       // Prefill is wire-only and must follow every transcript row, including a late schedule result.
-      return assistantPrefill === undefined ? messages : [...messages, { role: "assistant", content: assistantPrefill }];
+      if (assistantPrefill !== undefined) messages.push({ role: "assistant", content: assistantPrefill });
+      return { messages, handbacks, carrier, patch };
+    };
+    const commitRequestHandbacks = ({ handbacks, carrier, patch }: ReturnType<typeof assembleProviderRequest>): void => {
+      if (handbacks.length === 0 || abortSignal?.aborted) return;
+      const rows = self.history.getMessages();
+      if (carrier && patch && rows.includes(carrier)) self.history.updateRowMeta(carrier, patch);
+      const committedIds = new Set(rows.flatMap((row) => row.meta?.browserHandbackNoticeIds ?? []));
+      browserTabRegistry.acknowledgeHandbackNotices(effectiveSessionId, handbacks.filter(({ id }) => committedIds.has(id)));
     };
 
     // Turn boundary: every image still in history came from an earlier turn. It becomes a text placeholder (VS Code
@@ -553,9 +586,11 @@ export async function queryLoop(
         );
         // Round-cap is resumable budget exhaustion, not natural completion.
         await self.activeTurnJournal?.settled();
+        const request = assembleProviderRequest();
         const finalized = await finalizeAfterRoundCap({
           provider: turnProvider, model, systemPrompt,
-          messages: assembleProviderMessages(),
+          messages: request.messages,
+          onResponse: () => commitRequestHandbacks(request),
           ...(apiRound?.modelCapabilities !== undefined ? { modelCapabilities: apiRound.modelCapabilities } : {}),
           ...(abortSignal ? { abortSignal } : {}),
         });
@@ -764,7 +799,7 @@ export async function queryLoop(
         if (lastRow && patch) self.history.updateRowMeta(lastRow, patch);
       }
       // Assembly is pure over history so compaction can rebuild without consuming state.
-      const assembleRoundMessages = () => assembleProviderMessages(continuationPrefillText);
+      const assembleRoundRequest = () => assembleProviderRequest(continuationPrefillText);
       const projectRound = (
         messages: GenericMessage[],
         requestSystemPrompt = systemPrompt,
@@ -777,8 +812,8 @@ export async function queryLoop(
       // Flush completed rows before assembling the next provider request.
       const roundJournal = self.activeTurnJournal;
       if (roundJournal) await roundJournal.settled();
-      let messagesForRound = assembleRoundMessages();
-      self.lastRoundInputProjection = projectRound(messagesForRound);
+      let requestForRound = assembleRoundRequest();
+      self.lastRoundInputProjection = projectRound(requestForRound.messages);
 
       // Measure each outgoing request so tool-loop growth can trigger the same preflight compaction.
       if (
@@ -793,7 +828,7 @@ export async function queryLoop(
       ) {
         const projected = self.lastRoundInputProjection.totalTokens;
         // Images stay for the whole turn, so their count, not only their tokens, can outgrow a request.
-        const projectedImages = countRequestImages(messagesForRound);
+        const projectedImages = countRequestImages(requestForRound.messages);
         const imageBound = projectedImages >= REQUEST_IMAGE_COMPACT_THRESHOLD;
         if (projected >= runtimeContextBudget.preflight || imageBound) {
           if (!imageBound && projected < roundCompactArmedAbove) {
@@ -809,7 +844,7 @@ export async function queryLoop(
                 toolSchemas,
                 // Both preflight measurements must include stored host text, replay, and updated summary context.
                 estimateCurrent: () => projectRound(
-                  assembleRoundMessages(),
+                  assembleRoundRequest().messages,
                   self.buildSystemPromptForScope(
                     scope,
                     bounds.rolePrompt,
@@ -841,8 +876,8 @@ export async function queryLoop(
                 );
               }
             }
-            messagesForRound = assembleRoundMessages();
-            self.lastRoundInputProjection = projectRound(messagesForRound);
+            requestForRound = assembleRoundRequest();
+            self.lastRoundInputProjection = projectRound(requestForRound.messages);
             // Re-arm after compaction or require real growth after a no-op.
             roundCompactArmedAbove = (compacted ? self.lastRoundInputProjection.totalTokens : projected) + roundCompactRearmGrowth;
           }
@@ -850,12 +885,12 @@ export async function queryLoop(
       }
       // The image bound holds on every request, whatever the settings, the reviewer, the lock or recovery state allowed
       // compaction to do above.
-      const requestImages = countRequestImages(messagesForRound);
+      const requestImages = countRequestImages(requestForRound.messages);
       if (requestImages >= REQUEST_IMAGE_COMPACT_THRESHOLD) {
         const withheld = applyRequestImageBound(self.history, requestImages - REQUEST_IMAGE_PLACEHOLDER_TARGET);
         decide({ kind: "image.placeholder", branch: "request-bound", data: { images: requestImages, withheld } });
-        messagesForRound = assembleRoundMessages();
-        self.lastRoundInputProjection = projectRound(messagesForRound);
+        requestForRound = assembleRoundRequest();
+        self.lastRoundInputProjection = projectRound(requestForRound.messages);
       }
       if (subscriptionRuntime) self.lastRoundProviderInputTokens = 0;
       const toolExposure = self.buildToolExposureMetrics(
@@ -872,7 +907,7 @@ export async function queryLoop(
         model,
         preflightThresholdTokens: runtimeContextBudget.preflight,
         systemPrompt,
-        messages: messagesForRound,
+        messages: requestForRound.messages,
         toolSchemas,
         activePluginIds: [...scope.activePluginIds],
         projection: self.lastRoundInputProjection,
@@ -913,16 +948,20 @@ export async function queryLoop(
           });
         }
       }
+      const requestPrefill: string | undefined = continuationPrefillText;
       const carryTextAtStreamStart = continuationCarryText;
       const carryThoughtAtStreamStart = continuationCarryThought;
       let streamedText = "";
       let streamedThought = "";
       const renderPartial = () => ({
-        content: storedText(stripSuggestedReplies(carryTextAtStreamStart + streamedText), true),
+        content: storedText(carryTextAtStreamStart + streamedText, true),
         thought: carryThoughtAtStreamStart + streamedThought,
       });
       // The rows this request carries; a row appended after assembly was not sent with it.
-      const requestRows = messagesForRound;
+      const requestRows = requestForRound.messages;
+      if (!(self.provider instanceof FallbackProvider)) {
+        callbacks?.onModelAttempt?.({ provider: turnProvider, model, catalogModel: apiRound?.catalogModel });
+      }
       const stream = await collectActiveRuntimeRoundStream(
         {
           provider: turnProvider,
@@ -941,13 +980,11 @@ export async function queryLoop(
                 callbacks?.onReasoningDelta?.(text);
               }
             : callbacks?.onReasoningDelta,
-          onTextDelta: roundJournal
-            ? (text: string) => {
-                streamedText += text;
-                roundJournal.notePartial(renderPartial);
-                callbacks?.onTextDelta?.(text);
-              }
-            : callbacks?.onTextDelta,
+          onTextDelta: (text: string) => {
+            streamedText += text;
+            roundJournal?.notePartial(renderPartial);
+            callbacks?.onTextDelta?.(text);
+          },
           // A later request that ends without usage must not put the projection back.
           onRequestStarted: () => {
             self.history.noteRequestSent(requestRows);
@@ -1069,6 +1106,13 @@ export async function queryLoop(
               remainingTools: toolSchemas.length,
             },
           });
+          // Restore the accepted prefill before a retry can be stopped or emit more text.
+          continuationPrefillText = requestPrefill;
+          const rejectedDraftHadText = streamedText.length > 0;
+          streamedText = "";
+          streamedThought = "";
+          roundJournal?.notePartial(renderPartial);
+          if (rejectedDraftHadText) callbacks?.onTextReplaced?.(carryTextAtStreamStart);
           // Schema retry does not consume an assistant round; total iterations remain budget-bounded.
           continue;
         }
@@ -1084,11 +1128,7 @@ export async function queryLoop(
             {
               systemPrompt,
               toolSchemas,
-              // This round's host text is already in history.
-              estimateCurrent: () => self.estimateCurrentRequestProjection({
-                systemPrompt,
-                toolSchemas,
-              }),
+              estimateCurrent: () => projectRound(assembleRoundRequest().messages),
             },
             abortSignal,
             callbacks,
@@ -1138,9 +1178,8 @@ export async function queryLoop(
           branch: "interrupted",
           data: { round: roundIndex, priorTextChars: (stream.text ?? "").length },
         });
-        // Strip suggestion markup before persistence; interruption is metadata, never synthetic model prose.
         // Prepend continuation carry so interrupted chains retain their full partial answer.
-        const savedText = stripSuggestedReplies(continuationCarryText + (stream.text ?? ""));
+        const savedText = continuationCarryText + (stream.text ?? "");
         self.history.append({
           role: "assistant",
           // An interrupted answer may stop inside its summary block.
@@ -1155,6 +1194,8 @@ export async function queryLoop(
         return withServingIdentity({ text: savedText, toolCalls: allToolCalls, usage: turnUsage, stopReason: "interrupted" });
       }
 
+      commitRequestHandbacks(requestForRound);
+      firstBrowserResultId = undefined;
       // Aggregate every round; normalized input includes cache, so cumulative fresh input subtracts it.
       // Keep cache reads and writes separate for their distinct prices.
       if (stream.usage) recordProviderUsage(stream.usage, true);
@@ -1164,10 +1205,8 @@ export async function queryLoop(
         self, subscriptionUsage, subscriptionRuntime, stream, stopReason === "end_turn",
       );
       // Keep raw continuation carry to preserve inter-chunk whitespace and exact prefill.
-      // Strip suggestions once from the merged answer before history, callbacks, and return values.
-      const mergedRawText = continuationCarryText + streamText;
+      const mergedText = continuationCarryText + streamText;
       const mergedThought = continuationCarryThought + thoughtContent;
-      const mergedText = stripSuggestedReplies(mergedRawText);
 
       // Length truncation without tools may continue; defer commit and callbacks until one merged answer ends.
       const madeProgress = streamText.length > 0 || thoughtContent.length > 0;
@@ -1197,24 +1236,24 @@ export async function queryLoop(
           data: {
             continuationsRun,
             cap: MAX_LENGTH_CONTINUATIONS,
-            carryTextChars: mergedRawText.length,
+            carryTextChars: mergedText.length,
           },
         });
       }
 
       if (willContinue) {
-        continuationCarryText = mergedRawText;
+        continuationCarryText = mergedText;
         continuationCarryThought = mergedThought;
         // Continue answer text verbatim; reasoning-only truncation reopens its unfinished think block.
         continuationPrefillText =
-          mergedRawText.length > 0 ? mergedRawText : `<think>\n${mergedThought}`;
+          mergedText.length > 0 ? mergedText : `<think>\n${mergedThought}`;
         continuationsRun += 1;
         assistantRoundsRun += 1;
         self.tracer.step("LENGTH_CONTINUATION", {
           round: roundIndex,
           continuationsRun,
           carryTextLen: continuationCarryText.length,
-          reopenedThink: mergedRawText.length === 0,
+          reopenedThink: mergedText.length === 0,
         });
         // Continuations share roundIndex and an open UI card; firing completion here would drop later deltas.
         continue;
@@ -1393,13 +1432,13 @@ export async function queryLoop(
         const content = t("be_conversationLoop.toolCallInvalidArguments", {
           excerpt: tc.invalidInput.raw,
         });
-        self.history.append({
+        noteFirstBrowserResult(tc.name, self.history.appendToolResult({
           role: "tool_result",
           toolUseId: tc.id,
           toolName: tc.name,
           content,
           isError: true,
-        });
+        }));
         allToolCalls.push({ name: tc.name, input: {}, result: content });
         refusedToolCalls += 1;
         decide({
@@ -1691,7 +1730,7 @@ export async function queryLoop(
         const meta = directoryInstructions
           ? { ...resultMeta, directoryInstructions: directoryInstructions.attached }
           : resultMeta;
-        self.history.appendToolResult({
+        noteFirstBrowserResult(toolUse?.name, self.history.appendToolResult({
           role: "tool_result",
           toolUseId: tr.tool_use_id,
           toolName: toolUse?.name,
@@ -1699,7 +1738,7 @@ export async function queryLoop(
           ...(tr.is_error && { isError: true }),
           ...("image" in tr && tr.image ? { image: tr.image } : {}),
           ...(meta ? { meta } : {}),
-        });
+        }));
         appendedToolResultIds.add(tr.tool_use_id);
       };
       let pendingToolResult = Promise.resolve();
@@ -2253,6 +2292,7 @@ export interface RoundCapFinalizeParams {
   messages: GenericMessage[];
   modelCapabilities?: import("../llm/types.js").StreamTurnParams["modelCapabilities"];
   abortSignal?: AbortSignal;
+  onResponse?: () => void;
 }
 
 export interface RoundCapFinalizeResult {
@@ -2273,6 +2313,7 @@ export async function finalizeAfterRoundCap(
 
   let text = "";
   let usage: TokenUsage | undefined;
+  let completed = false;
   try {
     for await (const event of params.provider.streamTurn({
       model: params.model,
@@ -2284,7 +2325,10 @@ export async function finalizeAfterRoundCap(
       ...(params.abortSignal ? { abortSignal: params.abortSignal } : {}),
     })) {
       if (event.type === "text_delta") text += event.text;
-      else if (event.type === "message_complete") usage = event.usage;
+      else if (event.type === "message_complete") {
+        completed = true;
+        usage = event.usage;
+      }
       else if (event.type === "error") {
         log.warn({ error: event.error }, "round-cap finalize: provider error");
         return null;
@@ -2298,6 +2342,8 @@ export async function finalizeAfterRoundCap(
     return null;
   }
 
+  if (params.abortSignal?.aborted) return null;
+  if (completed) params.onResponse?.();
   const trimmed = text.trim();
   if (trimmed.length === 0) return null;
   return usage ? { text: trimmed, usage } : { text: trimmed };

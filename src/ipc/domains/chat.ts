@@ -552,6 +552,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
   type StreamTurnTransport = {
     readonly sink: ConversationStreamEventSink;
     readonly abortSignal?: AbortSignal;
+    readonly afterCompletion?: (callback: () => void) => void;
   };
   // Each tiled group owns its loop, leases, streams, and replay paths.
   const createGroupTurns = (
@@ -565,14 +566,17 @@ export function registerChatHandlers(deps: IpcDeps): void {
     const tryTrackStreamTurn = <T>(factory: (signal: AbortSignal) => Promise<T>): Promise<T> | null =>
       surfaceRuntime.activity.tryTrackTurn(factory);
     const trackSessionMutation = <T>(factory: () => Promise<T>): Promise<T> | null =>
-      surfaceRuntime.activity.trackMutation(factory);
+      surfaceRuntime.activity.trackMutation(() => {
+        loop.cancelSuggestedReplies?.();
+        return factory();
+      });
     const allocateStreamId = () => surfaceRuntime.activity.allocateStreamId();
     const createStreamTurnTransport = (): StreamTurnTransport => {
       const streamId = allocateStreamId();
       return { sink: buildSink(streamId) };
     };
     const runStreamTurn = async (
-      { sink, abortSignal }: StreamTurnTransport,
+      { sink, abortSignal, afterCompletion }: StreamTurnTransport,
       input: string,
       attachments: import("../../engine/llm/types.js").UserContentPart[] | undefined,
       rolePrompt: ActiveRolePrompt | undefined,
@@ -600,6 +604,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
           ...(rolePrompt ? { rolePrompt } : {}),
           ...(thinkingOverride ? { thinkingOverride } : {}),
           ...(safeDisplayText !== undefined ? { displayText: safeDisplayText } : {}),
+          ...(!replayStagedInputOrigin ? { suggestionInput: safeDisplayText ?? sanitized.input, afterCompletion } : {}),
           ...(resumesInterruptedTurn ? { resumesInterruptedTurn } : {}),
         },
       );
@@ -613,7 +618,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
       return tryTrackStreamTurn((abortSignal) => {
         const completion = deferTurnCompletion(transport.sink);
         completion.publishAfterTurnSettles(surfaceRuntime.activity.onTurnSettled);
-        return factory({ ...transport, sink: completion.sink, abortSignal });
+        return factory({ ...transport, sink: completion.sink, abortSignal, afterCompletion: completion.afterPublish });
       });
     };
 
@@ -899,6 +904,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
         ...(streamId === undefined ? {} : { turnId: createPlatformTurnId(streamId) }),
       });
     const turns = createGroupTurns(loop, surfaceRuntime, buildGroupSink, groupDeps);
+    detach.push(surfaceRuntime.activity.onTurnAcquired(() => loop.cancelSuggestedReplies?.()));
     releasePublication = isMain ? undefined : deps.conversationSurfaceRuntime?.publication.add(surfaceRuntime.activity);
     const context: ChatGroupContext = {
       record, sender,
@@ -1412,6 +1418,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
     const pausingGoal = deps.sessionGoalStore?.get(goalSessionId)?.status === "running";
     const admission = pausingGoal ? group.surfaceRuntime.activity.beginSessionTransitionAdmission() : null;
     // Latch Stop before asynchronous goal persistence; hold admission so goal revival cannot race the pause.
+    group.loop.cancelSuggestedReplies?.();
     group.surfaceRuntime.activity.abortActiveTurn();
     try {
       if (pausingGoal) await deps.sessionGoalStore!.pause(goalSessionId);

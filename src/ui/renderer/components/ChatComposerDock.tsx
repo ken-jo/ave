@@ -20,7 +20,7 @@ import type { RefusedConversationDraft } from "../state/refused-conversation-dra
 import type { MessageQueueItem, MessageQueueView } from "../state/message-queue-store.js";
 import type { ApprovalRequest, AveApi } from "../types.js";
 import type { UserKeyboardIntentSnapshot } from "../../../shared/chat-origin.js";
-import type { SuggestedRepliesSnapshot } from "../hooks/use-suggested-replies.js";
+import type { SuggestedReplies } from "../hooks/use-suggested-replies.js";
 import type { QueueDraftOverLimit } from "../hooks/use-conversation-input.js";
 import type { QuickAction } from "./command-actions.js";
 import type { PluginEntry } from "../types.js";
@@ -84,7 +84,7 @@ export interface ChatComposerDockProps {
   trackStaging?: import("../hooks/use-attachment-picker.js").TrackAttachmentStaging;
   newChatNotice?: Pick<StatusBarProps, "visibleToast" | "onToastDismiss">;
   composerSubmitBlocked: boolean;
-  suggestedReplies: SuggestedRepliesSnapshot;
+  suggestedReplies: SuggestedReplies;
   commandActions: QuickAction[];
   plugins: PluginEntry[];
   onSelectPlugin: (viewKey: string) => void;

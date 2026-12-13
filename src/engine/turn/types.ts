@@ -93,6 +93,8 @@ export interface TurnDecisionEvent {
 export interface TurnCallbacks {
   onReasoningDelta?: (text: string) => void;
   onTextDelta?: (text: string) => void;
+  onTextReplaced?: (text: string) => void;
+  onModelAttempt?: (route: import("../suggested-replies.js").SuggestionModelRoute) => void;
   onToolStart?: (name: string, input: Record<string, unknown>, meta: ToolCallMeta,
   ) => void;
   onToolOutput?: (name: string, text: string, meta: ToolCallMeta, options?: ToolOutputOptions) => void;

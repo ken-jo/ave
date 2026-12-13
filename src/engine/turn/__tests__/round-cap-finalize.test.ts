@@ -63,22 +63,28 @@ describe("finalizeAfterRoundCap", () => {
   });
 
   it("returns null on a provider error rather than surfacing a broken hand-off", async () => {
+    const onResponse = vi.fn();
     const result = await finalizeAfterRoundCap({
       ...BASE,
       provider: provider([{ type: "error", error: "boom" } as StreamEvent]),
+      onResponse,
     });
     expect(result).toBeNull();
+    expect(onResponse).not.toHaveBeenCalled();
   });
 
   it("returns null on an empty completion", async () => {
+    const onResponse = vi.fn();
     const result = await finalizeAfterRoundCap({
       ...BASE,
       provider: provider([
         { type: "text_delta", text: "   " },
         { type: "message_complete", stopReason: "end_turn" },
       ]),
+      onResponse,
     });
     expect(result).toBeNull();
+    expect(onResponse).toHaveBeenCalledOnce();
   });
 
   it("does not call the provider at all when already aborted", async () => {

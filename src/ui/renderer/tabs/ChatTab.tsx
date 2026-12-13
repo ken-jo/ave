@@ -59,6 +59,8 @@ export interface ChatTabProps {
   setIdlePreferenceRefresh?: (v: boolean) => void;
   idleMemoryConsolidation?: boolean;
   setIdleMemoryConsolidation?: (v: boolean) => void;
+  suggestedRepliesEnabled?: boolean;
+  setSuggestedRepliesEnabled?: (enabled: boolean) => void;
   automaticSkillMemory?: boolean;
   setAutomaticSkillMemory?: (v: boolean) => void;
   subAgentAutonomousWake?: boolean;
@@ -85,6 +87,8 @@ export function ChatTab({
   setIdlePreferenceRefresh,
   idleMemoryConsolidation,
   setIdleMemoryConsolidation,
+  suggestedRepliesEnabled,
+  setSuggestedRepliesEnabled,
   automaticSkillMemory,
   setAutomaticSkillMemory,
   subAgentAutonomousWake,
@@ -136,6 +140,20 @@ export function ChatTab({
           <div className="space-y-0.5">
             <p className="text-body-sm font-medium">{t("chatTab.autoCompactLabel")}</p>
             <p className="text-dense text-muted-foreground">{t("chatTab.autoCompactHint")}</p>
+          </div>
+        </div>
+        <div className="mt-3 flex items-center gap-3 rounded-md border px-3 py-3" data-setting-row="features.suggestedRepliesEnabled">
+          <Switch
+            data-setting-id="features.suggestedRepliesEnabled"
+            aria-label={t("chatTab.suggestedRepliesLabel")}
+            checked={suggestedRepliesEnabled ?? true}
+            disabled={!settingsLoaded || !setSuggestedRepliesEnabled}
+            className="shrink-0"
+            onCheckedChange={setSuggestedRepliesEnabled}
+          />
+          <div className="space-y-0.5">
+            <p className="text-body-sm font-medium">{t("chatTab.suggestedRepliesLabel")}</p>
+            <p className="text-dense text-muted-foreground">{t("chatTab.suggestedRepliesHint")}</p>
           </div>
         </div>
       </SettingsSection>

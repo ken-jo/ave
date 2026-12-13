@@ -63,6 +63,7 @@ type LiveSettingsValues = {
   idlePreferenceRefresh: boolean;
   idleMemoryConsolidation: boolean;
   automaticSkillMemory: boolean;
+  suggestedRepliesEnabled: boolean;
   subAgentAutonomousWake: boolean;
   subAgentMaxRounds: number;
 };
@@ -72,6 +73,7 @@ function liveSettingsValues(settings: AppSettings): LiveSettingsValues {
     idlePreferenceRefresh: settings.features?.idlePreferenceRefresh ?? false,
     idleMemoryConsolidation: settings.features?.idleMemoryConsolidation ?? false,
     automaticSkillMemory: settings.features?.automaticSkillMemory ?? true,
+    suggestedRepliesEnabled: settings.features?.suggestedRepliesEnabled ?? true,
     subAgentAutonomousWake: settings.features?.subAgentAutonomousWake ?? false,
     subAgentMaxRounds: settings.chat.subAgentMaxRounds ?? SUBAGENT_MAX_ROUNDS_DEFAULT,
   };
@@ -128,6 +130,8 @@ export interface SettingsOrchestrationState {
   idleMemoryConsolidation: boolean;
   setIdleMemoryConsolidation: (v: boolean) => void;
   automaticSkillMemory: boolean;
+  suggestedRepliesEnabled: boolean;
+  setSuggestedRepliesEnabled: (next: boolean) => void;
   setAutomaticSkillMemory: (v: boolean) => void;
   subAgentAutonomousWake: boolean;
   subAgentMaxRounds: number;
@@ -226,11 +230,12 @@ export function useSettingsOrchestration(
   const [idlePreferenceRefresh, setIdlePreferenceRefresh] = useState(false);
   const [idleMemoryConsolidation, setIdleMemoryConsolidation] = useState(false);
   const [automaticSkillMemory, setAutomaticSkillMemory] = useState(true);
+  const [suggestedRepliesEnabled, setSuggestedRepliesEnabled] = useState(true);
   const [subAgentAutonomousWake, setSubAgentAutonomousWake] = useState(false);
   const [subAgentMaxRounds, setSubAgentMaxRounds] = useState(SUBAGENT_MAX_ROUNDS_DEFAULT);
-  const liveRevisionsRef = useRef({ idlePreferenceRefresh: 0, idleMemoryConsolidation: 0, automaticSkillMemory: 0, subAgentAutonomousWake: 0, subAgentMaxRounds: 0 });
+  const liveRevisionsRef = useRef({ idlePreferenceRefresh: 0, idleMemoryConsolidation: 0, automaticSkillMemory: 0, suggestedRepliesEnabled: 0, subAgentAutonomousWake: 0, subAgentMaxRounds: 0 });
   const livePendingRef = useRef(new Set<keyof LiveSettingsValues>());
-  const liveAuthoritativeRef = useRef<LiveSettingsValues>({ idlePreferenceRefresh: false, idleMemoryConsolidation: false, automaticSkillMemory: true, subAgentAutonomousWake: false, subAgentMaxRounds: SUBAGENT_MAX_ROUNDS_DEFAULT });
+  const liveAuthoritativeRef = useRef<LiveSettingsValues>({ idlePreferenceRefresh: false, idleMemoryConsolidation: false, automaticSkillMemory: true, suggestedRepliesEnabled: true, subAgentAutonomousWake: false, subAgentMaxRounds: SUBAGENT_MAX_ROUNDS_DEFAULT });
   const [marketplaceProviderPresetId, setMarketplaceProviderPresetId] = useState("");
   const [marketplaceProviderPresets, setMarketplaceProviderPresets] = useState<MarketplaceInstalledProviderPreset[]>([]);
   const [saving, setSaving] = useState(false);
@@ -355,6 +360,7 @@ export function useSettingsOrchestration(
       setIdlePreferenceRefresh(liveValues.idlePreferenceRefresh);
       setIdleMemoryConsolidation(liveValues.idleMemoryConsolidation);
       setAutomaticSkillMemory(liveValues.automaticSkillMemory);
+      setSuggestedRepliesEnabled(liveValues.suggestedRepliesEnabled);
       setSubAgentAutonomousWake(liveValues.subAgentAutonomousWake);
       setSubAgentMaxRounds(liveValues.subAgentMaxRounds);
       setFallbackChainState(s.llm.fallbackChain.map(fallbackEntryView));
@@ -409,6 +415,7 @@ export function useSettingsOrchestration(
       if (!livePendingRef.current.has("idlePreferenceRefresh")) setIdlePreferenceRefresh(liveValues.idlePreferenceRefresh);
       if (!livePendingRef.current.has("idleMemoryConsolidation")) setIdleMemoryConsolidation(liveValues.idleMemoryConsolidation);
       if (!livePendingRef.current.has("automaticSkillMemory")) setAutomaticSkillMemory(liveValues.automaticSkillMemory);
+      if (!livePendingRef.current.has("suggestedRepliesEnabled")) setSuggestedRepliesEnabled(liveValues.suggestedRepliesEnabled);
       if (!livePendingRef.current.has("subAgentAutonomousWake")) setSubAgentAutonomousWake(liveValues.subAgentAutonomousWake);
       if (!livePendingRef.current.has("subAgentMaxRounds")) setSubAgentMaxRounds(liveValues.subAgentMaxRounds);
       if (!processingDisplayLevelDraftRef.current.dirty) {
@@ -854,6 +861,9 @@ export function useSettingsOrchestration(
   const setIdleMemoryConsolidationLive = useCallback((next: boolean) => {
     if (next !== idleMemoryConsolidation) persistLiveSetting("idleMemoryConsolidation", next, setIdleMemoryConsolidation);
   }, [idleMemoryConsolidation, persistLiveSetting]);
+  const setSuggestedRepliesEnabledLive = useCallback((next: boolean) => {
+    if (next !== suggestedRepliesEnabled) persistLiveSetting("suggestedRepliesEnabled", next, setSuggestedRepliesEnabled);
+  }, [suggestedRepliesEnabled, persistLiveSetting]);
   const setAutomaticSkillMemoryLive = useCallback((next: boolean) => {
     if (next !== automaticSkillMemory) persistLiveSetting("automaticSkillMemory", next, setAutomaticSkillMemory);
   }, [automaticSkillMemory, persistLiveSetting]);
@@ -894,6 +904,7 @@ export function useSettingsOrchestration(
     idlePreferenceRefresh, setIdlePreferenceRefresh: setIdlePreferenceRefreshLive,
     idleMemoryConsolidation, setIdleMemoryConsolidation: setIdleMemoryConsolidationLive,
     automaticSkillMemory, setAutomaticSkillMemory: setAutomaticSkillMemoryLive,
+    suggestedRepliesEnabled, setSuggestedRepliesEnabled: setSuggestedRepliesEnabledLive,
     subAgentAutonomousWake, setSubAgentAutonomousWake: setSubAgentAutonomousWakeLive,
     subAgentMaxRounds, setSubAgentMaxRounds: setSubAgentMaxRoundsLive,
     marketplaceProviderPresetId,

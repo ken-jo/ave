@@ -33,6 +33,7 @@ interface BrowserTabsAccess<G extends BrowserGuest = BrowserGuest> {
   listTabs(windowId: number): BrowserTabView[];
   listSessionTabs(windowId: number, actor: BrowserSessionActor, includeDirectChildren: boolean): BrowserTabView[];
   tabActionAccess(windowId: number, handle: string, actor: BrowserSessionActor): { tab: BrowserTabRecord<G>; paused: boolean } | undefined;
+  waitForResume(tab: BrowserTabRecord<G>, actor: BrowserSessionActor, signal?: AbortSignal): Promise<boolean>;
   acquireControl(tab: BrowserTabRecord<G>, actor: BrowserSessionActor): BrowserControlLease;
   releaseControl(tabId: string, leaseId: string): void;
   /** The tab a conversation acts on when a call names none (its pane chat's tab, else the shown one). */
@@ -47,6 +48,13 @@ interface BrowserTabsAccess<G extends BrowserGuest = BrowserGuest> {
     op: { op: "new"; url: string; sessionId?: string; inTabId?: string; actor: BrowserSessionActor; active?: boolean } | { op: "select" | "close"; tabId: string; actor: BrowserSessionActor },
     options?: { signal?: AbortSignal },
   ): Promise<BrowserTabOpOutcome>;
+}
+
+export interface BrowserSnapshotOptions {
+  interactive?: boolean;
+  delta?: boolean;
+  maxChars?: number;
+  conversationId?: string;
 }
 
 /** One live tab handed to a page action, with the signal that cancels it. */
@@ -65,7 +73,7 @@ export interface BrowserActionTab<G extends BrowserGuest = BrowserGuest> {
 export interface BrowserPageActions<G extends BrowserGuest = BrowserGuest> {
   /** Establish document observation before approval captures its identity. */
   prepare(target: BrowserActionTab<G>): Promise<void>;
-  snapshot(target: BrowserActionTab<G>, options: { interactive?: boolean; delta?: boolean; maxChars?: number }): Promise<BrowserPageSnapshot>;
+  snapshot(target: BrowserActionTab<G>, options: BrowserSnapshotOptions): Promise<BrowserPageSnapshot>;
   readText(target: BrowserActionTab<G>): Promise<BrowserPageText>;
   screenshot(target: BrowserActionTab<G>, options?: BrowserScreenshotOptions): Promise<BrowserScreenshot>;
   /** Best-effort display thumbnail of the tab (from `png` when given); never throws. */

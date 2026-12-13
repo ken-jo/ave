@@ -37,6 +37,12 @@ import { startBrowserPreview } from "../../browser-observation-preview.js";
 import { BrowserRefTable, SNAPSHOT_MAX_CHARS, type AXNode } from "../browser-snapshot.js";
 import { type as typeInto } from "../browser-actions.js";
 import { browserOrigin, createBrowserTools } from "../../../tools/browser-tools.js";
+import { BROWSER_TOOL } from "../../../shared/browser-tools.js";
+import { ApprovalGate } from "../../../permissions/approval-gate.js";
+import { PermissionManager } from "../../../permissions/permission-manager.js";
+import { ToolExecutor } from "../../../tools/executor.js";
+import { ToolRegistry } from "../../../tools/registry.js";
+import { userPermissionContext } from "../../../tools/__tests__/tool-context-fixture.js";
 import { fenceBrowserContent } from "../../../tools/browser-tools-execute.js";
 import { BrowserTabRegistry } from "../browser-tab-registry.js";
 import { BROWSER_ACTION_WORLD, SELECT_NATIVE_OPTION } from "../browser-select-script.js";
@@ -204,6 +210,25 @@ function snapshotFixture() {
 }
 
 describe("browser snapshot refs", () => {
+  it("reads the human-edited value and replaces pre-hand-back refs on the same document", async () => {
+    const { refs, cdp } = snapshotFixture();
+    const field = (value: string) => page([ax("field", "textbox", "Name", { backendDOMNodeId: 17, value: { value } })]);
+    cdp.nodes = field("Original");
+    const before = await snapshot({ ...target(cdp), handbackGeneration: 1 }, {}, refs);
+    const oldRef = /\[ref=(e\d+)\]/.exec(before.text)?.[1];
+    if (!oldRef) throw new Error("Expected a ref before hand-back");
+    cdp.nodes = field("User edit");
+    const resumed = { ...target(cdp), handbackGeneration: 3 };
+    await expect(resolveRef(resumed, oldRef, refs)).rejects.toThrow(/browser_snapshot/);
+    const fresh = await snapshot(resumed, { delta: true }, refs);
+    expect(fresh).toMatchObject({ delta: false, text: expect.stringContaining("User edit") });
+    const newRef = /\[ref=(e\d+)\]/.exec(fresh.text)?.[1];
+    if (!newRef) throw new Error("Expected a ref after hand-back");
+    expect(newRef).not.toBe(oldRef);
+    await expect(resolveRef(resumed, oldRef, refs)).rejects.toThrow(/browser_snapshot/);
+    await expect(resolveRef(resumed, newRef, refs)).resolves.toBe(17);
+  });
+
   it("refuses a zero layout viewport before the location hit test", async () => {
     const { refs, cdp } = snapshotFixture();
     cdp.nodes = page([ax("b", "button", "Save", { backendDOMNodeId: 3 })]);
@@ -1609,13 +1634,87 @@ function adapterFixture(options: {
       approval: { tabId: tab.handle, origin: scope.origin, documentId: scope.documentId, controlGeneration: scope.controlGeneration },
     } as unknown as Parameters<typeof actions.pressKey>[0];
   };
-  return { cdp, guest, registry, router, tab, actions, approve, tool, echo, zoom, layoutOps, navigate: (next: string) => {
+  return { cdp, guest, registry, router, tab, actions, approve, tool, tools, echo, zoom, layoutOps, navigate: (next: string) => {
     url = next;
     cdp.frameTree.frame = { ...cdp.frameTree.frame, url, loaderId: "loader-2" };
     registry.navigationStarted(guest.id, url);
     cdp.events.emit("message", "Page.frameNavigated", { frame: cdp.frameTree.frame });
   } };
 }
+
+it("requires each conversation to observe the resumed page before dispatching fresh production refs", async () => {
+  const { cdp, guest, registry, tab, tools } = adapterFixture({ independent: true });
+  registry.setActiveSurface(1, { kind: "browser", tabId: "user" });
+  Object.assign(guest, { isFocused: () => true });
+  const dir = mkdtempSync(join(tmpdir(), "ave-browser-handback-"));
+  vi.stubEnv("AVE_HOME", join(dir, "home"));
+  onTestFinished(async () => {
+    vi.unstubAllEnvs();
+    await cleanupTmpDir(dir);
+  });
+  const first = "c1000000-0000-4000-8000-000000000001";
+  const second = "c1000000-0000-4000-8000-000000000002";
+  const toolRegistry = new ToolRegistry();
+  for (const tool of tools) toolRegistry.register(tool);
+  const permissions = new PermissionManager(join(dir, "permissions.json"));
+  for (const sessionId of [first, second]) permissions.setUserOwnedSurfaceChoice(sessionId, "browser", "allow");
+  const gate = new ApprovalGate({ isDestroyed: () => false, send: vi.fn() } as never);
+  const executor = new ToolExecutor(toolRegistry, undefined, permissions, undefined, gate);
+  let sequence = 0;
+  const run = async (sessionId: string, name: string, input: Record<string, unknown>) => {
+    const [result] = await executor.executeAll([{ id: `call-${++sequence}`, name, input: { tabId: tab.handle, ...input } }], {
+      sessionId, executionCwd: dir,
+      permissionContext: userPermissionContext({ additionalDirectories: [dir] }),
+    });
+    if (!result) throw new Error("Expected a browser tool result");
+    return { content: result.content, isError: result.is_error === true };
+  };
+  const readRef = (content: string) => {
+    const ref = /\[ref=(e\d+)\]/.exec(content)?.[1];
+    if (!ref) throw new Error(`Missing page ref in: ${content}`);
+    return ref;
+  };
+  const edit = (value: string) => {
+    cdp.nodes = page([ax("field", "textbox", "Date", { backendDOMNodeId: 17, value: { value } })]);
+  };
+  edit("January 4");
+  const before = await run(first, BROWSER_TOOL.snapshot, {});
+  expect(before).toMatchObject({ isError: false, content: expect.stringContaining("January 4") });
+  const oldRef = readRef(before.content);
+
+  registry.acquireControl(tab, { sessionId: first });
+  expect(registry.pause(1, "user")).toBe(true);
+  edit("January 5");
+  expect(registry.resume(1, "user")).toBe(true);
+  const other = await run(second, BROWSER_TOOL.snapshot, { delta: true });
+  expect(other).toMatchObject({ isError: false, content: expect.stringContaining("January 5") });
+  expect.soft(readRef(other.content)).not.toBe(oldRef);
+  expect(await run(first, BROWSER_TOOL.hover, { ref: readRef(other.content) })).toMatchObject({
+    isError: true, content: expect.stringContaining("take a snapshot first"),
+  });
+  const fresh = await run(first, BROWSER_TOOL.snapshot, { delta: true });
+  expect.soft(fresh).toMatchObject({ isError: false, content: expect.stringContaining("January 5") });
+  expect.soft(fresh.content).not.toContain('"delta":true');
+  expect.soft(await run(first, BROWSER_TOOL.hover, { ref: oldRef })).toMatchObject({
+    isError: true, content: expect.stringContaining("browser_snapshot"),
+  });
+  expect.soft(cdp.inputs()).toEqual([]);
+  const freshRef = readRef(fresh.content);
+  expect.soft(freshRef).not.toBe(oldRef);
+  const hovered = await run(first, BROWSER_TOOL.hover, { ref: freshRef });
+  expect(hovered.isError, hovered.content).toBe(false);
+  expect(cdp.inputs()).toEqual(["Input.dispatchMouseEvent"]);
+  expect(cdp.calls.filter((call) => call.method === "DOM.getContentQuads").at(-1)?.params).toEqual({ backendNodeId: 17 });
+  expect(guest.getURL()).toBe("https://a.example/form");
+
+  edit("January 6");
+  expect(await run(second, BROWSER_TOOL.snapshot, {})).toMatchObject({
+    isError: false, content: expect.stringContaining("January 6"),
+  });
+  const delta = await run(first, BROWSER_TOOL.snapshot, { delta: true });
+  expect(delta).toMatchObject({ isError: false, content: expect.stringContaining('+ - textbox "Date"') });
+  expect(delta.content).toContain("January 6");
+});
 
 describe("waiting for a download", () => {
   it("answers at once when a download already ended before the wait began", async () => {

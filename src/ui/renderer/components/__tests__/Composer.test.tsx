@@ -119,7 +119,7 @@ function Harness({
       imageAttachmentLimits={imageAttachmentLimits}
       onImageAttachmentLimitExceeded={onImageAttachmentLimitExceeded}
       onWarning={stableOnWarning}
-      suggestedReplies={suggestedReplies}
+      suggestedReplies={suggestedReplies && { ...suggestedReplies, onAccept: vi.fn(), onDismiss: vi.fn() }}
     />
   );
 }
@@ -648,33 +648,18 @@ describe.each(SURFACES)("Composer [%s]", (surface) => {
       const [attachments, setAttachments] = useState<Attachment[]>([]);
       const counterRef = useRef(0);
       const composerRef = useRef<ComposerHandle | null>(null);
-      // Hook the module-level dismiss into local state by intercepting the
-      // dismissSuggestedReplies call path — the Composer always calls the
-      // module-level function on Escape. Since this Harness does NOT use the
-      // hook (props-driven), we listen to the keydown ourselves and mirror
-      // the dismissal. Composer also calls dismissSuggestedReplies — that's
-      // a module-level no-op in this isolated test (no subscribers), which
-      // is the documented additive behavior.
       return (
-        <div
-          onKeyDownCapture={(e) => {
-            if (e.key === "Escape") {
-              setReps((s) => ({ ...s, isDismissed: true }));
-            }
-          }}
-        >
-          <Composer
-            ref={composerRef}
-            text={text}
-            onTextChange={setText}
-            attachments={attachments}
-            onAttachmentsChange={setAttachments}
-            allocateN={() => ++counterRef.current}
-            saveClipboardImage={mockSave}
-            onSend={vi.fn()}
-            suggestedReplies={reps}
-          />
-        </div>
+        <Composer
+          ref={composerRef}
+          text={text}
+          onTextChange={setText}
+          attachments={attachments}
+          onAttachmentsChange={setAttachments}
+          allocateN={() => ++counterRef.current}
+          saveClipboardImage={mockSave}
+          onSend={vi.fn()}
+          suggestedReplies={{ ...reps, onAccept: vi.fn(), onDismiss: () => setReps({ ...reps, isDismissed: true }) }}
+        />
       );
     }
     render(<HarnessWithDismiss />);
@@ -713,25 +698,6 @@ describe.each(SURFACES)("Composer [%s]", (surface) => {
     // The shared mount fade (styles.css, gated on the motion-ready root and off under reduced motion). The earlier
     // `animate-in` came from a stylesheet that was never loaded, so it never played; this guards the class that does.
     expect(ghost.className).toContain("ave-anim-fade-in");
-  });
-
-  it("Enter (send) releases the dismiss latch (PR-D dismiss memory)", async () => {
-    const { pushSuggestedReply, dismissSuggestedReplies, __resetSuggestedRepliesStoreForTests } =
-      await import("../../hooks/use-suggested-replies.js");
-    __resetSuggestedRepliesStoreForTests();
-    const onSendCb = vi.fn();
-    render(<Harness onSendCb={onSendCb} />);
-    const ta = screen.getByTestId(TEST_IDS.composerTextarea) as HTMLTextAreaElement;
-    // Set up: push + dismiss → latch is set.
-    await act(async () => { pushSuggestedReply("첫"); });
-    await act(async () => { dismissSuggestedReplies(); });
-    fireEvent.change(ta, { target: { value: "hi" } });
-    await act(async () => { fireEvent.keyDown(ta, { key: "Enter" }); });
-    expect(onSendCb).toHaveBeenCalledTimes(1);
-    await act(async () => { pushSuggestedReply("둘"); });
-    // We assert via the public surface: rendering a new Harness with the new snapshot should display the ghost. (Direct hook
-    // inspection would need an extra harness; the latch-clear is already covered by the use-suggested-replies test.)
-    expect(onSendCb).toHaveBeenCalled();
   });
 });
 

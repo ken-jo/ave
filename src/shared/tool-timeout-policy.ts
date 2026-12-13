@@ -21,6 +21,7 @@ export const TOOL_TIMEOUT_POLICY = {
   containedHeadlessBackgroundMaxMs: 2 * 60 * 60 * 1_000,
   containedBackgroundStopWaitMs: 30_000,
   globalCeilingMs: 120_000,
+  browserResumeWaitMs: 90_000,
   browserLayoutWakeMs: 3_000,
   browserChallengeProbeMs: 750,
   browserLayoutIdleGraceMs: 1_500,
@@ -161,6 +162,7 @@ export const TOOL_TIMEOUT_POLICY = {
   reviewerHttpTimeoutMs: 15_000,
   // Provider header and streaming-idle waits share this budget; generation-only gateways may legitimately stay silent beyond page-fetch deadlines.
   modelStreamIdleCeilingMs: 300_000,
+  suggestedRepliesMs: 15_000,
   // Permission-rationale model work is separate from normal tool execution and interactive user waits.
   rationaleGenerationMs: 15_000,
   skillMemoryReviewMs: 60_000,

@@ -66,7 +66,7 @@ import { TEST_IDS } from "../../../shared/test-ids.js";
 import type { RiskLevel, ToolCategory } from "../../../shared/permission-review-status.js";
 import { commandRouteBackendDetail, commandRouteLabel, shellExecutionEnvironmentFacts, shellExecutionEnvironmentNotices } from "../../../shared/shell-execution-environment.js";
 import { terminalCommandLookalikes } from "../../../shared/terminal-command-lookalikes.js";
-import { ApprovalDecisionBar, decisionSlotsDisabled, useApprovalDecisionState } from "./permissions/ApprovalDecisionBar.js";
+import { ApprovalDecisionBar, committedAllowChoice, decisionSlotsDisabled, useApprovalDecisionState } from "./permissions/ApprovalDecisionBar.js";
 import {
   allowRefusalKey,
   exactDecisionModel,
@@ -378,6 +378,15 @@ function rememberScopeTools(request: Pick<ApprovalRequest, "toolName" | "source"
   if (sharesTextWriteMemory(request)) return SHARED_TEXT_WRITE_TOOLS.join(", ");
   if (memory?.kind === "key" && memory.scope.kind === "mcp-tool") return memory.scope.toolName;
   return request.toolName;
+}
+
+/** The site as the user knows it: an origin's host, without a default port. */
+function siteHost(origin: string): string {
+  try {
+    return new URL(origin).host;
+  } catch {
+    return origin;
+  }
 }
 
 /** What "remember" on this card will actually cover. Read only from the host-derived `approvalMemory` on the
@@ -708,6 +717,10 @@ export function ToolApprovalContent({
       ...(runStage === undefined ? {} : { stage: runStage }), ...(coversSite ? { sessionLabelKey: "toolApprovalDialog.siteAllow" } : {}) });
   }, [explicitAskRule, conversationAskOffered, shellRule, outOfDirScopes, outOfDirSuggestedParent, settingsEditing, approvalIsOneShot, finalVerdict, rememberIsSessionOnly, hasSession, exactAllowRefusal, exactDenyRefusal, runStage, coversSite]);
   const decision = useApprovalDecisionState(request?.id ?? null);
+  // The site sentence describes the conversation-long site allow only while that is what the remembering button would commit:
+  // an exact card that offers it, with nothing else selected. Any other choice keeps its own scope sentence.
+  const siteAllowActive = coversSite && decisionModel.variant === "exact"
+    && committedAllowChoice(decisionModel, decision.selected) === "allow-session";
   const readjudicationOffered = request?.readjudication !== undefined && request.source === "plugin"
     && finalVerdict === "high" && decisionModel.variant === "exact" && !approvalIsOneShot
     && request.persistentAllowAllowed === true;
@@ -1659,13 +1672,20 @@ export function ToolApprovalContent({
                 {note}
               </p>
             ))}
-            {decisionModel.variant === "exact" && allowRefusal === null && request.persistentApprovalCwd ? (
+            {siteAllowActive && request.approvalMemory?.kind === "key" && request.approvalMemory.scope.kind === "origin" ? (
+              // The site allow is the choice the remembering button commits now, so this line uses the button's own scope words.
+              <p className="text-tiny text-muted-foreground" data-testid="allow-always-exact-scope">
+                {tHook("toolApprovalDialog.siteAllowScope", { site: siteHost(request.approvalMemory.scope.origin) })}
+              </p>
+            ) : decisionModel.variant === "exact" && allowRefusal === null && request.persistentApprovalCwd ? (
               <p className="text-tiny text-muted-foreground" data-testid="allow-always-exact-scope">
                 {decision.selected === "allow-run"
                   ? tHook("toolApprovalDialog.exactScopeRun")
                   : decision.selected === "allow-everywhere"
                   ? !readjudicateSelected && request.approvalMemory?.kind === "key" && request.approvalMemory.scope.kind === "mcp-tool"
                     ? tHook("toolApprovalDialog.rememberScopeMcpToolGlobal", { serverId: request.approvalMemory.scope.serverId })
+                    : !readjudicateSelected && request.approvalMemory?.kind === "key" && request.approvalMemory.scope.kind === "origin"
+                    ? tHook("toolApprovalDialog.rememberScopeOriginGlobal", { origin: request.approvalMemory.scope.origin })
                     : tHook("toolApprovalDialog.exactScopeEverywhere")
                   : readjudicateSelected
                     ? tHook("toolApprovalDialog.exactPersistentScope", { path: folderName(displayHostPath(request.persistentApprovalCwd)) })
