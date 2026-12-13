@@ -4,6 +4,10 @@ import { tmpdir } from "node:os";
 import { dirname, join, win32 } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("../windows-extension-start-integrity.js", () => ({
+  commitWindowsExtensionStart: (spend: () => unknown) => spend(),
+}));
 import { deferred } from "../../__tests__/support/deferred.js";
 import { mxcPolicyModel } from "../../__tests__/support/mxc-policy-rows.js";
 import { nativePluginLaunch } from "../../__tests__/support/mxc-plugin-launch.js";

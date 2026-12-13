@@ -104,7 +104,6 @@ let _pluginWorkerConfinementForcedAtBoot = false;
 let _bootOutcome: SandboxBootOutcome | null = null;
 let _sandboxGatePendingAtBoot = false;
 let _windowsHolderPlan: SandboxWindowsExtensionPlan | undefined;
-let windowsHolderSuspendedOnRoute: (() => boolean) | undefined;
 let _windowsSubstrate: SandboxWindowsSubstrateInfo | null = null;
 let _mxcShellCapability: SandboxCapability | undefined;
 export interface WindowsMxcShellEgressMeasurement {
@@ -357,19 +356,7 @@ export function getWindowsSandboxSubstrate(): SandboxWindowsSubstrateInfo | null
 }
 
 export function getWindowsHolderBackendPlan(): SandboxWindowsExtensionPlan | undefined {
-  return isWindowsHolderAdmissionSuspended() ? undefined : _windowsHolderPlan;
-}
-
-export function isWindowsHolderAdmissionSuspended(): boolean {
-  return windowsHolderSuspendedOnRoute?.() ?? false;
-}
-
-/** Keep the published proof identity while a newer probe settles. */
-export function suspendWindowsHolderAdmission(isOnMeasuredRoute: () => boolean): () => void {
-  windowsHolderSuspendedOnRoute = isOnMeasuredRoute;
-  return () => {
-    if (windowsHolderSuspendedOnRoute === isOnMeasuredRoute) windowsHolderSuspendedOnRoute = undefined;
-  };
+  return _windowsHolderPlan;
 }
 
 /** A confirmed shared loss withdraws both container routes until the host is proved again. */

@@ -76,7 +76,9 @@ describe.runIf(process.platform === "win32" && wxcExecPathFor("C:\\example", pro
       fixture.resources = join(scratch, "resources");
       const bytes = "pinned launcher fixture";
       fixture.digest = createHash("sha256").update(bytes).digest("hex");
-      launcherPath = wxcExecPathFor(fixture.resources, process.arch)!;
+      const launcher = wxcExecPathFor(fixture.resources, process.arch);
+      if (launcher === undefined) throw new Error("Missing launcher path for the test architecture");
+      launcherPath = launcher;
       mkdirSync(dirname(launcherPath), { recursive: true });
       writeFileSync(launcherPath, bytes);
       const identity = getHostWxcExecIdentity();

@@ -63,7 +63,6 @@ import {
   isPluginWorkerConfinementRequestedAtBoot,
   isPosixExtensionConfinementForcedAtBoot,
   isShellSandboxRequestedAtBoot,
-  isWindowsHolderAdmissionSuspended,
 } from "./sandbox-capability.js";
 import { defaultHooksDir } from "../hooks/hook-discovery.js";
 import { deferWatchedReceipt, WatchedQuarantineError, prepareAbsentProtectedWatch, resetWatchedRows, sweepWatchedRows } from "./windows-watched-rows.js";
@@ -682,10 +681,6 @@ export function assertExtensionStartAllowed(options?: { readonly backend: "mxc";
   const plan = containerPlatform ? getExtensionBackendPlan() : undefined;
   const nativeEntry = options !== undefined && "backend" in options;
   const legacy = nativeEntry ? undefined : options;
-  if (process.platform === "win32" && isWindowsHolderAdmissionSuspended()
-    && (nativeEntry || (legacy?.hostOwned !== true && plan?.requestedBackend === "mxc"))) {
-    throw new MxcExtensionReadinessRefusedError();
-  }
   if (legacy?.hostOwned !== true && (!nativeEntry || options.userHook !== true)) {
     assertForcedPosixExtensionStartAllowed();
   }

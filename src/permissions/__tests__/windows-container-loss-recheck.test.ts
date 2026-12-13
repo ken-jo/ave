@@ -33,7 +33,7 @@ describe("container loss recheck after a shell failure", () => {
     expect(evidence.WINDOWS_BACKEND_EVIDENCE.container.isObserved(measured)).toBe(!lost);
   });
 
-  it.each(["no refresh", "unavailable", "operational"] as const)("settles confirmed shared loss against %s", async (refreshState) => {
+  it("withdraws published readiness and revokes outstanding tokens on confirmed shared loss", async () => {
     const loss = failure("unverified-session", "STATUS_DLL_INIT_FAILED");
     const confirmation = deferred<typeof loss>();
     h.probe.mockReturnValueOnce(confirmation.promise);
@@ -41,7 +41,7 @@ describe("container loss recheck after a shell failure", () => {
     const { buildMxcConfinedChildRequest } = await import("../mxc-confined-child-request.js");
     const { MXC_FIXTURE_BOOTSTRAP } = await import("../../__tests__/support/mxc-supervisor.js");
     const { createMxcExtensionAdmission, consumeMxcExtensionAdmission } = await import("../mxc-extension-admission.js");
-    const { getExtensionBackendPlan, getWindowsHolderBackendPlan, markMcpServerWrapped, setWindowsSandboxSubstrate, unmarkMcpServerWrapped } = await import("../sandbox-capability.js");
+    const { getExtensionBackendPlan, getWindowsHolderBackendPlan, setWindowsSandboxSubstrate } = await import("../sandbox-capability.js");
     const evidence = await import("../windows-confinement-evidence.js");
     const available = { state: "available" } as const;
     setWindowsSandboxSubstrate(windowsSubstrateFor({
@@ -59,45 +59,14 @@ describe("container loss recheck after a shell failure", () => {
       }),
     };
     const receipt = createMxcExtensionAdmission(captured);
-    const pendingReceipt = createMxcExtensionAdmission(captured);
-    const mcpOwner = markMcpServerWrapped("example");
-    let lossSettled = false;
-    const checkLoss = evidence.recheckWindowsContainerBackendAfterShellFailure(evidence.observeWindowsBackend("container", "shell"))
-      .then(() => { lossSettled = true; });
+    const checkLoss = evidence.recheckWindowsContainerBackendAfterShellFailure(evidence.observeWindowsBackend("container", "shell"));
     await vi.waitFor(() => expect(h.probe).toHaveBeenCalledOnce());
-    const owner = evidence.WINDOWS_BACKEND_EVIDENCE.container;
-    const success = { state: "available", windowsBuild: null } as const;
-    if (refreshState === "no refresh") {
-      confirmation.resolve(loss);
-    } else {
-      const probe = deferred<typeof loss | typeof success>();
-      h.probe.mockReturnValueOnce(probe.promise);
-      const refresh = owner.refresh();
-      await vi.waitFor(() => expect(h.probe).toHaveBeenCalledTimes(2));
-      confirmation.resolve(loss);
-      await new Promise<void>(resolve => setImmediate(resolve));
-      expect.soft(lossSettled).toBe(false);
-      expect.soft(getWindowsHolderBackendPlan()).toBeUndefined();
-      unmarkMcpServerWrapped("example", mcpOwner);
-      expect.soft(getWindowsHolderBackendPlan()).toBeUndefined();
-      expect.soft(() => createMxcExtensionAdmission(captured)).toThrow(/evidence/u);
-      expect.soft(() => consumeMxcExtensionAdmission(pendingReceipt, captured)).toThrow(/does not match/u);
-      probe.resolve(refreshState === "operational" ? success : loss);
-      expect(await refresh).toMatchObject({ state: refreshState });
-    }
+    confirmation.resolve(loss);
     await checkLoss;
 
-    const consume = () => consumeMxcExtensionAdmission(receipt, captured);
-    if (refreshState === "operational") {
-      expect(owner.current()).toMatchObject({ state: "operational" });
-      expect(getWindowsHolderBackendPlan()).toBe(bootPlan);
-      expect(consume).not.toThrow();
-      expect(() => consumeMxcExtensionAdmission(pendingReceipt, captured)).toThrow(/does not match/u);
-    } else {
-      expect.soft(getWindowsHolderBackendPlan()).toBeUndefined();
-      expect.soft(getExtensionBackendPlan()).toMatchObject({ readiness: "unavailable", selectedBackend: "none" });
-      expect(consume).toThrow(/does not match/u);
-    }
+    expect(getWindowsHolderBackendPlan()).toBeUndefined();
+    expect(getExtensionBackendPlan()).toMatchObject({ readiness: "unavailable", selectedBackend: "none" });
+    expect(() => consumeMxcExtensionAdmission(receipt, captured)).toThrow(/does not match/u);
   });
 
   it.each([true, false])("refuses extension starts after runtime root proof loss (attended: %s)", async attended => {

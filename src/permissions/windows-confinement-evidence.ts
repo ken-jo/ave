@@ -2,7 +2,7 @@ import { windowsExtensionPlan, type SandboxWindowsSubstrateInfo } from "../share
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { getWindowsConfinementRoute } from "./os-sandbox.js";
 import { detectHostMxcPrerequisites, getHostWxcExecIdentity, isSharedMxcStartLoss, probeHostMxcPowerShellStart, resolveHostWxcExecPath, type WindowsPlatformIncompatibilityCode } from "./mxc-windows.js";
-import { detectMxcShellCapability, getExtensionBackendPlan, getWindowsConfinementIntentEpoch, getWindowsSandboxSubstrate, suspendWindowsHolderAdmission, withdrawWindowsContainerRoutes } from "./sandbox-capability.js";
+import { detectMxcShellCapability, getExtensionBackendPlan, getWindowsConfinementIntentEpoch, getWindowsSandboxSubstrate, withdrawWindowsContainerRoutes } from "./sandbox-capability.js";
 
 export type WindowsBackendState = "operational" | "absent" | "unavailable";
 
@@ -109,30 +109,7 @@ export class WindowsBackendEvidenceOwner {
 
   /** Whether nothing has replaced the evidence since `observe` returned this generation. */
   isObserved(observed: WindowsBackendMeasurement): boolean {
-    return observed.epoch === this.epoch && this.isOnMeasuredRoute(observed);
-  }
-
-  isOnMeasuredRoute(observed: WindowsBackendMeasurement): boolean {
-    return this.isSameRoute(observed.route);
-  }
-
-  /** Wait for newer evidence on the measured route. Only a successful proof can supersede a confirmed loss. */
-  async resolveConfirmedLoss(observed: WindowsBackendMeasurement, apply: (current: WindowsBackendMeasurement) => void, onPending: () => void): Promise<void> {
-    const { route } = observed;
-    while (route !== undefined && this.isSameRoute(route)) {
-      if (this.epoch > observed.epoch) {
-        const pending = this.pending;
-        if (pending !== undefined && sameRoute(route, pending.route)) {
-          onPending();
-          await pending.receipt;
-          continue;
-        }
-        if (this.settled?.epoch === this.epoch && this.settled.state === "operational" && sameRoute(route, this.settled.route)) return;
-      }
-      // Apply in this turn so a refresh cannot intervene between the decision and withdrawal.
-      apply({ epoch: this.epoch, route });
-      return;
-    }
+    return observed.epoch === this.epoch && this.isSameRoute(observed.route);
   }
 
   private isSameRoute(route: readonly unknown[] | undefined): boolean {
@@ -230,13 +207,6 @@ const extensionRoute = () => [
   windowsExtensionPlan(getExtensionBackendPlan()),
 ];
 
-/** Binds an extension preflight to the route and shared loss epoch it measured. */
-export function captureWindowsContainerExtensionRoute(): (proofLossEpoch: number) => boolean {
-  const route = extensionRoute();
-  const epoch = containerBackendLossEpoch;
-  return proofLossEpoch => proofLossEpoch === epoch && epoch === containerBackendLossEpoch && sameRoute(route, extensionRoute());
-}
-
 /** Taken before a failure observer starts measuring, so its later report can only reach the evidence it measured. */
 export function observeWindowsBackend(backend: WindowsBackend, scope: ContainerObservationScope = "common"): WindowsBackendObservation {
   const observation = Object.freeze({ backend }) as WindowsBackendObservation;
@@ -251,14 +221,14 @@ export function reportWindowsBackendLoss(observation: WindowsBackendObservation)
   return observed !== undefined && applyWindowsBackendLoss(observed);
 }
 
-function applyWindowsBackendLoss(observed: ObservedWindowsBackend, reason?: "probe-failed" | "runtime-root-unproved"): boolean {
+function applyWindowsBackendLoss(observed: ObservedWindowsBackend): boolean {
   const shellLost = observed.scope !== "extension" && containerBackend.isObserved(observed.measured);
   const extensionLost = observed.scope !== "shell" && containerBackendLossEpoch === observed.extensionEpoch
     && sameRoute(observed.extensionRoute, extensionRoute());
   if (shellLost) containerBackend.invalidate();
   if (extensionLost) {
     containerBackendLossEpoch += 1;
-    if (observed.scope === "common") withdrawWindowsContainerRoutes(reason);
+    if (observed.scope === "common") withdrawWindowsContainerRoutes();
     containerEvidenceChanged();
   }
   return shellLost || extensionLost;
@@ -280,8 +250,7 @@ export function recheckWindowsContainerBackendAfterShellFailure(dispatch?: Windo
   }
   if (confirmation !== undefined) return confirmation;
   if (performance.now() < confirmationNotBefore) return Promise.resolve();
-  const observation = observeWindowsBackend("container");
-  const observed = observations.get(observation);
+  const route = extensionRoute();
   const flight: Promise<void> = (async () => {
     let lossReason: "probe-failed" | "runtime-root-unproved" | undefined;
     try {
@@ -290,22 +259,10 @@ export function recheckWindowsContainerBackendAfterShellFailure(dispatch?: Windo
         lossReason = result.reason === "runtime-root-unproved" ? result.reason : "probe-failed";
       }
     } catch { /* An inconclusive check cannot establish shared backend loss. */ }
-    if (lossReason !== undefined && observed !== undefined) {
-      let resumeAdmission: (() => void) | undefined;
-      try {
-        await containerBackend.resolveConfirmedLoss(observed.measured, measured => {
-          applyWindowsBackendLoss({ ...observed, measured, extensionEpoch: containerBackendLossEpoch }, lossReason);
-        }, () => {
-          if (resumeAdmission !== undefined) return;
-          resumeAdmission = suspendWindowsHolderAdmission(() => containerBackend.isOnMeasuredRoute(observed.measured));
-          containerEvidenceChanged();
-        });
-      } finally {
-        if (resumeAdmission !== undefined) {
-          resumeAdmission();
-          containerEvidenceChanged();
-        }
-      }
+    // Refreshes cannot republish a withdrawn route. A loss on another boot or relay must leave this route alone.
+    if (lossReason !== undefined && sameRoute(route, extensionRoute())) {
+      withdrawWindowsContainerRoutes(lossReason);
+      invalidateWindowsBackendEvidence("container");
     }
     const { windowsContainerConfirmationMinIntervalMs: min, windowsContainerConfirmationMaxIntervalMs: max } = TOOL_TIMEOUT_POLICY;
     confirmationIntervalMs = lossReason !== undefined ? min : Math.min(max, Math.max(min, confirmationIntervalMs * 2));

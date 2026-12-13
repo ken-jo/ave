@@ -853,7 +853,7 @@ describe("teardown", () => {
   });
 
   it("removes preflight staging before returning a typed limitation", async () => {
-    const limitation = new MxcProtectedNameLimitationError(new MxcWritableDenyAncestorError("D:\\work\\.ave\\commands", "D:\\work"), [], 0);
+    const limitation = new MxcProtectedNameLimitationError(new MxcWritableDenyAncestorError("D:\\work\\.ave\\commands", "D:\\work"), []);
     state.spawn.mockRejectedValueOnce(limitation);
     await expect(spawnMxcBundledHolder(input({ allowProtectedNameLimitation: true }))).rejects.toBe(limitation);
     expect(state.dirs.has(lastSpec().home)).toBe(false);

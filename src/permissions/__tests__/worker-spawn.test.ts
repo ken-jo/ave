@@ -3,6 +3,10 @@ vi.mock("../../shared/windows-configuration-handles.js", async original => (awai
 
 // Launch admission, direct worker streams and control handshakes use the ordinary adapter. Native lifetime belongs to the holder tests.
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from "vitest";
+
+vi.mock("../windows-extension-start-integrity.js", () => ({
+  commitWindowsExtensionStart: (spend: () => unknown) => spend(),
+}));
 import { EventEmitter } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";

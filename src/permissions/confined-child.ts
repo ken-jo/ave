@@ -48,7 +48,7 @@ import {
   WorkerTransportUnsupportedError,
 } from "./mxc-extension-errors.js";
 import { admitMxcExtensionStart, assertMxcExtensionAdmission, createMxcExtensionAdmission, consumeMxcExtensionAdmission } from "./mxc-extension-admission.js";
-import { getWindowsContainerBackendLossEpoch, onWindowsContainerEvidenceChanged } from "./windows-confinement-evidence.js";
+import { onWindowsContainerEvidenceChanged } from "./windows-confinement-evidence.js";
 import { measurePosixExecutableIdentity, posixHolderPaths, seatbeltHolderEnvironment, seatbeltHolderProcess, type MxcHolderProcess } from "./holder-admission-darwin.js";
 import { captureSeatbeltHolderFloors, composeSeatbeltHolderLaunch, startSeatbeltHolder, type SeatbeltHolderFloors, type SeatbeltHolderLaunchInput } from "./seatbelt-holder-launch.js";
 import { newHolderLabels } from "./holder-label-sweep.js";
@@ -442,7 +442,6 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
     }))
     : undefined;
   const labels = darwin ? newHolderLabels() : undefined;
-  const backendLossEpoch = getWindowsContainerBackendLossEpoch();
   const composeFilesystem = (logNotices: boolean) => withLocalityDecision(() => {
     let admitted: { assertStillValid(): void };
     let grants: Pick<MxcFilesystemGrants, "readwrite" | "readonly" | "denied" | "watched">;
@@ -515,7 +514,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
       assertCwd(lookup);
       if (rankedPolicy === undefined) assertMxcNoWritableDenyAncestorExposure(grants, lookup);
       else protectedNameLimitation = inspectMxcProtectedNameLimitation(
-        grants, lookup, rankedPolicy.paths, spec.stagingRoot, backendLossEpoch, rankedPolicy.configuredWriteDenies);
+        grants, lookup, rankedPolicy.paths, spec.stagingRoot, rankedPolicy.configuredWriteDenies);
       footprintPaths = new Map(footprintList.map((path) => [path, lookup.get(path)?.target]));
     }
     const forms = (list: readonly string[]): readonly string[] => Object.freeze([...new Set(list.flatMap(path => {
@@ -589,7 +588,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
     const admission = createMxcExtensionAdmission(admissionInput);
     if (checkProtectedName) {
       // Recheck all independent refusals before exposing a host-eligible result.
-      if (getWindowsContainerBackendLossEpoch() !== backendLossEpoch || requireMxcContainerStartRoot() !== runtimeRoot) {
+      if (requireMxcContainerStartRoot() !== runtimeRoot) {
         throw new MxcProcessContractError("Extension backend changed before admission");
       }
       assertMxcExtensionSupervisorPreflight(request, runtimeRoot, windowsFootprint());
@@ -616,7 +615,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
     if (externalImage && protectedNameLimitation !== undefined) {
       throw new MxcWritableDenyAncestorError(protectedNameLimitation.denied, protectedNameLimitation.grant);
     }
-    throw protectedNameLimitation ?? new MxcExternalImageLimitationError(spec.command, backendLossEpoch);
+    throw protectedNameLimitation ?? new MxcExternalImageLimitationError(spec.command);
   }
   if (dataDirectory !== undefined) admitWindowsRequest(windowsLaunch, "http://127.0.0.1:65535", spec.signal);
   assertMxcHolderLifetimeAdmissionOpen(spec.replacementScope);

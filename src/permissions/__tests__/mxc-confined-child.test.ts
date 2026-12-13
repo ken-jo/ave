@@ -1,5 +1,9 @@
 import { invalidateWindowsBackendEvidence } from "../windows-confinement-evidence.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("../windows-extension-start-integrity.js", () => ({
+  commitWindowsExtensionStart: (spend: () => unknown) => spend(),
+}));
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";

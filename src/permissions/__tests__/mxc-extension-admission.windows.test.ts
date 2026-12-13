@@ -95,7 +95,7 @@ describe.runIf(process.platform === "win32")("Windows container holder write adm
     expect(grants.denied).toContain(deny);
     const lookup = admitWindowsLookupPaths([...grants.readwrite, deny], "mxc-launch");
     const classify = () => inspectMxcProtectedNameLimitation(
-      { readwrite: grants.readwrite, denied: [deny] }, lookup, ranked, staging, 0, configuredWriteDenies);
+      { readwrite: grants.readwrite, denied: [deny] }, lookup, ranked, staging, configuredWriteDenies);
     if (configured) {
       expect(classify).toThrow(new MxcWritableDenyAncestorError(deny, target));
     } else {

@@ -61,9 +61,9 @@ import { __resetExtensionStartsForTest, listPendingExtensionStarts, setExtension
 import { probeExtensionStart } from "../os-sandbox.js";
 import { MxcExtensionReadinessRefusedError, MxcExternalImageLimitationError, MxcImagePathUnverifiedError, MxcProcessCleanupError, MxcProcessContractError, MxcProtectedNameLimitationError, MxcWritableDenyAncestorError } from "../mxc-extension-errors.js";
 import * as mxcExtensionProcess from "../mxc-extension-process.js";
-import { isMcpServerWrapped, setPluginWorkerConfinementRequestedAtBoot, suspendWindowsHolderAdmission } from "../sandbox-capability.js";
+import { isMcpServerWrapped, setPluginWorkerConfinementRequestedAtBoot } from "../sandbox-capability.js";
 import { planWindowsExtensionHolder } from "../mxc-extension-readiness.js";
-import { getWindowsContainerBackendLossEpoch, invalidateWindowsBackendEvidence, WINDOWS_BACKEND_EVIDENCE, type WindowsBackendEvidence } from "../windows-confinement-evidence.js";
+import { WINDOWS_BACKEND_EVIDENCE, type WindowsBackendEvidence } from "../windows-confinement-evidence.js";
 import { openWindowsExtensionAttempt, windowsExtensionKey } from "../windows-extension-lifecycle.js";
 import type { MxcBundledHolderInput } from "../../sandbox/wrap-bundled-command.js";
 import { startWindowsExtensionJob } from "../windows-extension-job.js";
@@ -1949,7 +1949,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     const deny = join(cwd, ".ave", "commands");
     const limitation = new MxcProtectedNameLimitationError(new MxcWritableDenyAncestorError(deny, cwd), [
       { denied: deny, grant: cwd, kind: "required-protected-name", denyRows: [], identities: [] },
-    ], getWindowsContainerBackendLossEpoch());
+    ]);
     startMxc.mockRejectedValue(limitation);
     return limitation;
   }
@@ -1976,7 +1976,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
       resolved.push(image);
       if (cause === "protected-name") throw limitation;
       if (!holder.allowExternalImageLimitation) throw new MxcImagePathUnverifiedError();
-      throw new MxcExternalImageLimitationError(image, getWindowsContainerBackendLossEpoch());
+      throw new MxcExternalImageLimitationError(image);
     });
     const descriptions: string[] = [];
     setExtensionStartAsker({
@@ -2018,7 +2018,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     writeFileSync(image, "fixture image");
     vi.stubEnv("PATH", cwd);
     runtime.spawnHolder.mockImplementationOnce(async (holder: { allowExternalImageLimitation?: boolean }) => {
-      if (holder.allowExternalImageLimitation) throw new MxcExternalImageLimitationError(image, getWindowsContainerBackendLossEpoch());
+      if (holder.allowExternalImageLimitation) throw new MxcExternalImageLimitationError(image);
       throw new MxcImagePathUnverifiedError();
     });
     const ask = vi.fn(async () => new Map<string, "no">());
@@ -2100,26 +2100,18 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     expect(ask).not.toHaveBeenCalled();
   });
 
-  it.each(["suspension", "loss epoch change", "root withdrawal"] as const)("refuses to spend a limitation approval after %s", async loss => {
+  it("refuses to spend a limitation approval after the published route is withdrawn", async () => {
     const limitation = setupProtectedNameLimitation();
     const ask = vi.fn<NonNullable<Parameters<typeof setExtensionStartAsker>[0]>["ask"]>()
       .mockImplementation(async ([request]) => new Map([[approvalKey(request), "yes"]]));
     setExtensionStartAsker({ ask, notify: () => {} });
     const create = vi.fn();
     runtime.spawn.mockImplementation(async ({ assertCreate }: { assertCreate(): void }) => {
-      const resume = loss === "suspension" ? suspendWindowsHolderAdmission(() => true) : undefined;
-      if (loss === "loss epoch change") invalidateWindowsBackendEvidence();
-      if (loss === "root withdrawal") {
-        runtime.ready = false;
-        runtime.readiness = "rejected";
-      }
-      try {
-        assertCreate();
-        create();
-        throw new Error("Fixture reached create");
-      } finally {
-        resume?.();
-      }
+      runtime.ready = false;
+      runtime.readiness = "rejected";
+      assertCreate();
+      create();
+      throw new Error("Fixture reached create");
     });
 
     await expect(begin({ ...input(), limitation })).rejects.toMatchObject({ code: limitation.code });

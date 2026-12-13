@@ -17,8 +17,8 @@ import { assertMxcExtensionSupervisorArtifacts } from "./mxc-extension-process.j
 import { getUserReadDenies, getUserWriteDenies, userReadDenyCovering } from "./os-sandbox.js";
 import { canonicalizePathForMatch } from "./sensitive-paths.js";
 import type { WindowsPlatformIncompatibilityCode } from "./mxc-windows.js";
-import { getExtensionBackendPlan, getWindowsSandboxSubstrate, isWindowsHolderAdmissionSuspended } from "./sandbox-capability.js";
-import { captureWindowsContainerExtensionRoute, WINDOWS_BACKEND_EVIDENCE } from "./windows-confinement-evidence.js";
+import { getExtensionBackendPlan, getWindowsSandboxSubstrate } from "./sandbox-capability.js";
+import { WINDOWS_BACKEND_EVIDENCE } from "./windows-confinement-evidence.js";
 import { INTERPRETERS, PACKAGE_RUNNERS, programName, SHELLS, WRAPPERS } from "./rules/shell-prefix-values.js";
 import type { WindowsExtensionAttempt } from "./windows-extension-lifecycle.js";
 import { startWindowsExtensionJob, type WindowsExtensionJob } from "./windows-extension-job.js";
@@ -64,7 +64,7 @@ function windowsExtensionBackendAllowsHost(hasLimitation: boolean): boolean {
   const plan = getExtensionBackendPlan();
   if (!plan || plan.readiness === "checking" || plan.readiness === "rejected" || plan.reason === "ancestor-already-admitted") return false;
   return hasLimitation
-    ? plan.selectedBackend === "mxc" && plan.readiness === "ready" && !isWindowsHolderAdmissionSuspended()
+    ? plan.selectedBackend === "mxc" && plan.readiness === "ready"
     : plan.selectedBackend === "none" && (plan.readiness === "unavailable" || plan.readiness === "off");
 }
 
@@ -271,8 +271,7 @@ export async function startWindowsExtension<T>(
   return adapter.managed(async <P>(managed: ManagedExtensionAdapter<P>) => {
     for (;;) {
       const classification = eligible && windowsExtensionBackendAllowsHost(true);
-      const routeIsCurrent = classification ? captureWindowsContainerExtensionRoute() : undefined;
-      let limitationProof: { limitation: MxcHostLimitation; assertCurrent: () => void } | undefined;
+      let limitation: MxcHostLimitation | undefined;
       if (mxcSelected() || (platformCandidate && windowsExtensionContainerReady())) {
         try {
           return { route: "mxc", process: await managed.mxc(classification ? {
@@ -281,16 +280,13 @@ export async function startWindowsExtension<T>(
           } : {}) };
         } catch (error) {
           if (!isMxcHostLimitation(error)) throw error;
-          const assertCurrent = () => {
-            if (!routeIsCurrent?.(error.backendLossEpoch) || !windowsExtensionBackendAllowsHost(true)) throw originalLimitation(error);
-          };
-          assertCurrent();
-          limitationProof = { limitation: error, assertCurrent };
+          if (!classification || !windowsExtensionBackendAllowsHost(true)) throw originalLimitation(error);
+          limitation = error;
         }
       }
-      if (!input || !eligible || (selectedAtEntry && !limitationProof)) throw refusal();
+      if (!input || !eligible || (selectedAtEntry && !limitation)) throw refusal();
       try {
-        return await startTrustedWindowsExtension(input, eligible, managed, limitationProof);
+        return await startTrustedWindowsExtension(input, eligible, managed, limitation);
       } catch (error) {
         if (!(error instanceof WindowsExtensionDefinitionChangedError)) throw error;
         input.signal?.throwIfAborted();
@@ -309,10 +305,9 @@ async function startTrustedWindowsExtension<T>(
   input: WindowsExtensionRequest,
   { session, surface, services, policy }: NonNullable<ReturnType<typeof trustedWindowsEligibility>>,
   adapter: ManagedExtensionAdapter<T>,
-  limitationProof: { limitation: MxcHostLimitation; assertCurrent: () => void } | undefined,
+  limitation: MxcHostLimitation | undefined,
 ): Promise<TrustedWindowsExtensionProcess<T>> {
   const { attempt } = input;
-  const limitation = limitationProof?.limitation;
   const ineligible = () => limitation ? originalLimitation(limitation) : refusal();
   if (limitation instanceof MxcExternalImageLimitationError && !session) throw ineligible();
 
@@ -391,7 +386,7 @@ async function startTrustedWindowsExtension<T>(
       definition, surface, policyEpoch: services.policyEpoch(), definitionSeal: sealWindowsExtensionDefinition(definition, key),
     });
     const display = (value: string) => maskSensitiveData(value).masked.slice(0, 500);
-    limitationProof?.assertCurrent();
+    if (limitation && !windowsExtensionBackendAllowsHost(true)) throw ineligible();
     const permit = await authorizeTrustedWindowsStart({
       start: { key: startKey, identity: evidence.definitionSeal, kind: input.kind, label: display(input.componentId), cause: "no-backend",
         trustedWindows: { source: display(definition.source), cwd: display(definition.cwd.path),
@@ -430,7 +425,7 @@ async function startTrustedWindowsExtension<T>(
             && (!windowsExtensionPlatformCandidate() || absence?.state !== "absent" || absence.platformIncompatibility !== cause.code
               || !WINDOWS_BACKEND_EVIDENCE.container.isCurrent(absence))) throw refusal();
           assertManagedChildProcessAdmissionOpen(startKey);
-          limitationProof?.assertCurrent();
+          if (limitation && !windowsExtensionBackendAllowsHost(true)) throw ineligible();
           if (!permit.spend()) throw refusal();
         },
       });

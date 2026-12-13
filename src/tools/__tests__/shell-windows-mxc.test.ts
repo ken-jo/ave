@@ -29,6 +29,10 @@ import { captureTerminalCommands } from "../../__tests__/support/terminal-observ
 import { getHostShellExecutionPlanAuditProjection } from "../../permissions/host-shell-execution-plan.js";
 import { logger } from "../../lib/logger.js";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
+
+vi.mock("../../permissions/windows-extension-start-integrity.js", () => ({
+  commitWindowsExtensionStart: (spend: () => unknown) => spend(),
+}));
 import { consumeMxcExtensionAdmission, createMxcExtensionAdmission } from "../../permissions/mxc-extension-admission.js";
 import { planWindowsExtensionHolder } from "../../permissions/mxc-extension-readiness.js";
 import { createMxcHolderRequest } from "../../__tests__/support/mxc-supervisor.js";
@@ -1515,22 +1519,6 @@ describe("builtin shell — Windows MXC containers", () => {
     childProcessMock.spawn.mockImplementation((command: string) =>
       command === WXC_EXEC ? fakeChild("", 1, STARTUP_DIAGNOSTIC) : fakeChild(PARSED, 0));
   };
-
-  it("drops a failed confirmation that a newer receipt for the same route has outlived", async () => {
-    const { checkStart, owner, lossEpoch } = await issuedContainerEvidence();
-    let settleConfirmation!: (support: typeof START_FAILED) => void;
-    checkStart.mockImplementationOnce(() => new Promise((resolve) => { settleConfirmation = resolve; }));
-    ambiguousCompletion();
-    const completed = executePowerShell(context("ps-mxc-stale-confirmation"));
-    await vi.waitFor(() => expect(checkStart).toHaveBeenCalledOnce());
-    const newer = await owner.refresh();
-    if (newer === undefined) throw new Error("Container evidence was not reissued");
-    expect(newer.state).toBe("operational");
-    settleConfirmation(START_FAILED);
-    expect((await completed).isError).toBe(true);
-    expect.soft(backendEvidence.getWindowsContainerBackendLossEpoch()).toBe(lossEpoch);
-    expect(owner.isCurrent(newer)).toBe(true);
-  });
 
   it("drops a launcher start failure that newer evidence has outlived", async () => {
     const { owner, lossEpoch } = await issuedContainerEvidence();
