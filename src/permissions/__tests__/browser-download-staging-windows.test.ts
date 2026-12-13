@@ -316,7 +316,13 @@ vi.mock("../egress-host-listener.js", async (original) => ({
 vi.mock("../mxc-runtime-root.js", async (original) => {
   const { mxcStagingParentFor } = await import("../../__tests__/support/mxc-staging-parent.js");
   const { simulatedRuntimeRoot } = await import("../../__tests__/support/simulated-win32-drive.js");
-  return { ...simulatedRuntimeRoot(await original()), mxcStagingParent: mxcStagingParentFor() };
+  return {
+    ...simulatedRuntimeRoot(await original()),
+    mxcStagingParent: mxcStagingParentFor(),
+    proveWindowsMxcRuntimeRoot: (required: boolean) => {
+      if (required) expect(runtime.containerBackend).toBe(true);
+    },
+  };
 });
 vi.mock("../workspace-authorized-roots.js", async (original) => ({
   ...await original<typeof import("../workspace-authorized-roots.js")>(),
@@ -335,6 +341,7 @@ vi.mock("../sandbox-capability.js", async (original) => {
 vi.mock("../mxc-windows.js", async (original) => ({
   ...await original<typeof import("../mxc-windows.js")>(),
   getHostWxcExecIdentity: () => "verified-launcher",
+  assertHostWxcExecPin: (identity: string) => expect(identity).toBe("verified-launcher"),
   resolveHostWxcExecPath: async () => launcherPath,
 }));
 
@@ -429,6 +436,7 @@ const { prepareOwnedMxcShellLaunch } = await import("../../__tests__/support/con
 const { existsSync, mkdirSync, mkdtempSync, rmdirSync, writeFileSync } = await import("node:fs");
 const { tmpdir } = await import("node:os");
 const runtimeRoot = await import("../mxc-runtime-root.js");
+const { publishWindowsExtensionBootLauncher } = await import("../windows-extension-start-integrity.js");
 const { mxcStagingParentFor, removeSuiteMxcStagingParent } = await import("../../__tests__/support/mxc-staging-parent.js");
 afterAll(removeSuiteMxcStagingParent);
 const { join: hostJoin } = await vi.importActual<typeof import("node:path")>("node:path");
@@ -748,6 +756,7 @@ describe("the browser download staging folder in a container shell's launch requ
 describe("the browser download staging folder in a container holder's native request", () => {
   beforeEach(async () => {
     runtime.containerBackend = true;
+    publishWindowsExtensionBootLauncher("verified-launcher");
     writeDriveFile(nodePath);
     writeDriveFile(bootstrapPath);
     const { mxcStartRecord } = await import("../../__tests__/support/mxc-supervisor.js");
@@ -768,6 +777,7 @@ describe("the browser download staging folder in a container holder's native req
   });
   afterEach(async () => {
     runtime.containerBackend = false;
+    publishWindowsExtensionBootLauncher(undefined);
     const { drainMxcHolderLifetimes } = await import("../mxc-holder-lifetime.js");
     await drainMxcHolderLifetimes();
   });
