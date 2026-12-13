@@ -32,7 +32,7 @@ import { type ChildProcess, execFile, execFileSync, spawn } from "node:child_pro
 import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { homedir, tmpdir, userInfo } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createBootHostFixture, stationaryLeaseState } from "../../../__tests__/support/host-runtime.js";
@@ -47,6 +47,8 @@ import { MAC_HOLDER_ROUTE, provenMacHolderRoute } from "../../../__tests__/suppo
 import { LINUX_HOLDER_ROUTE, provenLinuxHolderRouteFixture } from "../../../__tests__/support/linux-holder-route.js";
 import { MxcNativeEntryRequiredError } from "../../../permissions/mxc-extension-errors.js";
 import { establishMxcRuntimeRoot } from "../../../permissions/mxc-runtime-root.js";
+import { assertHostWxcExecPin, getHostWxcExecIdentity, wxcExecPathFor } from "../../../permissions/mxc-windows.js";
+import { publishWindowsExtensionBootLauncher } from "../../../permissions/windows-extension-start-integrity.js";
 import type { SpawnConfinement } from "../../../permissions/confined-child.js";
 import { prepareMxcPluginChildLaunch } from "../mxc-plugin-child-launch.js";
 import { windowsPowerShellEnv } from "../../../shared/windows-powershell-env.js";
@@ -391,7 +393,7 @@ function contextFor(installed: Installed, host: ProductionHost, config: Record<s
   };
 }
 
-/** Start the real Windows holder route with a fixture install record and the sealed supervisor payload. */
+/** Start the real Windows holder route with the sealed supervisor payload and boot proofs. */
 async function initializeWindowsHolderRoute(skip: TestContext["skip"]): Promise<void> {
   const mxc = await requireMxcCapability(skip);
   establishMxcRuntimeRoot();
@@ -401,6 +403,11 @@ async function initializeWindowsHolderRoute(skip: TestContext["skip"]): Promise<
     windowsInstall = mkdtempSync(join(realpathSync.native(programFiles), "Ave-Plugin-"));
     const executable = realpathSync.native(process.env.AVE_TEST_NODE_EXEC_PATH ?? process.execPath);
     const resourcePath = await stageMxcSupervisor(windowsInstall, executable);
+    const sourceLauncher = wxcExecPathFor(HOST_RESOURCES.resourcePath, process.arch);
+    const stagedLauncher = wxcExecPathFor(resourcePath, process.arch);
+    if (sourceLauncher === undefined || stagedLauncher === undefined) throw new Error("Missing Windows holder fixture launcher path");
+    mkdirSync(dirname(stagedLauncher), { recursive: true });
+    copyFileSync(sourceLauncher, stagedLauncher);
     const childEntryPath = join(windowsInstall, "plugin-child-main.mjs");
     copyFileSync(pluginChildEntryPath(), childEntryPath);
     windowsRuntime = { executable: join(windowsInstall, "node.exe"), resourcePath, childEntryPath };
@@ -408,12 +415,16 @@ async function initializeWindowsHolderRoute(skip: TestContext["skip"]): Promise<
   const executable = process.execPath;
   vi.stubGlobal("__AVE_WINDOWS_JOB_SHA256__", mxcFixtureBootstrapSha256(windowsRuntime.resourcePath));
   releaseWindowsHolderRoute = () => {
+    publishWindowsExtensionBootLauncher(undefined);
     process.execPath = executable;
     configureHostResources(HOST_RESOURCES);
     __resetWindowsSandboxSubstrateForTest();
   };
   process.execPath = windowsRuntime.executable;
   configureHostResources({ resourcePath: windowsRuntime.resourcePath, isPackaged: true });
+  const launcherIdentity = getHostWxcExecIdentity();
+  assertHostWxcExecPin(launcherIdentity);
+  publishWindowsExtensionBootLauncher(launcherIdentity);
   const { substrate } = planWindowsSandbox({ shellRequested: false, workerRequested: true, mxc, windowsBuild: mxc.windowsBuild });
   setWindowsSandboxSubstrate(substrate);
   await initializeOsSandbox({ allowedDomains: [], strictAllowlist: true, windows: { externalConfinement: true } }, async () => false);
