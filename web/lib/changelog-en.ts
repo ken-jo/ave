@@ -104,7 +104,7 @@ const EN: Record<string, EnBlock[]> = {
           title: "Untitled conversations and task deletion behave differently",
           points: [
             "After upgrading, existing conversations without a saved title show a name based on their first remaining user message.",
-            "Deleting a Work Board task also deletes its stage conversations. (#911)"
+            "When you delete a Work Board task, Ave attempts to clean up its stage conversations. Conversations owned by a live stage stay until the run ends. Ave retries unfinished cleanup at the next startup. (#911, #914)"
           ]
         },
         {

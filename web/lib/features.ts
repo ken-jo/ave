@@ -441,7 +441,7 @@ const ko: Pages = {
       { q: "루틴이 실행되거나 제가 자리를 비우면 누가 승인하나요?", a: "무인 실행에서 사람의 승인이 필요한 요청은 거부됩니다. 앱이 열린 상태에서 자리를 비우면 승인 카드가 설정에 따라 기다립니다. 최근 거부된 요청에서 다시 시도할 수 있는 항목을 골라 새 승인을 요청할 수 있습니다." },
       { q: "어떤 경로는 항상 막히나요?", a: "앱이 관리하는 자격 증명 저장소는 항상 차단합니다. 일반 비밀 파일 읽기는 모드와 규칙에 따라 확인하고, 쓰기는 프로젝트 범위와 체크포인트 등 일반 파일 규칙을 따릅니다. 보호 설정 경로는 모든 모드에서 이번 한 번 승인이 필요합니다." },
       { q: "Windows 설치 프로그램은 샌드박스 계정을 만드나요?", a: "Ave 0.16.0의 Windows 설치 프로그램은 샌드박스 계정을 만들지 않습니다. 0.15.0 등 이전 설치가 남긴 계정이나 기타 샌드박스 상태는 업데이트하거나 새 버전을 제거한 뒤에도 남을 수 있습니다." },
-      { q: "OS 샌드박스는 기본으로 켜져 있나요?", a: "macOS, Linux의 셸 샌드박스는 기본으로 켜집니다. 플러그인 작업자 격리는 별도로 켜는 옵션입니다. 지원 여부와 적용 상태는 권한 설정에서 확인합니다." },
+      { q: "OS 샌드박스는 기본으로 켜져 있나요?", a: "셸 격리 설정은 macOS, Linux, Windows에서 기본으로 켜집니다. 사용자가 직접 선택한 값은 유지됩니다. Windows는 MXC 준비 상태를 별도로 검사합니다. 지원 여부와 적용 상태는 설정 → 권한에서 확인할 수 있습니다. 익스텐션 격리는 별도로 켤 수 있습니다." },
     ],
     next: {
       doc: "권한 모드, 결정 순서, 허용 폴더, 샌드박스와 진단 로그를 설명합니다.",
@@ -847,7 +847,7 @@ const en: Pages = {
       { q: "Who approves when I’m away or a routine runs?", a: "Unattended runs deny requests that need a person’s approval. If the app stays open while you’re away, cards wait according to your settings. Use Recently denied to retry eligible requests with a fresh approval." },
       { q: "Which paths are always blocked?", a: "App-owned credential stores are always blocked. Ordinary secret-file reads follow the mode and rules; writes follow ordinary project and checkpoint rules. Protected configuration paths need one-time approval in every mode." },
       { q: "Does the Windows installer create a sandbox account?", a: "The Ave 0.16.0 Windows installer creates no sandbox accounts. Accounts and other sandbox state created by earlier installers, including 0.15.0, may remain after upgrading or uninstalling the new version." },
-      { q: "Is the OS sandbox on by default?", a: "Shell isolation is on by default on macOS and Linux. Plugin worker confinement is a separate opt-in. Permissions settings show support and the current state." },
+      { q: "Is the OS sandbox on by default?", a: "The shell isolation setting is on by default on macOS, Linux, and Windows. Ave keeps your explicit choice. Windows checks MXC readiness separately. Check support and the active isolation status in Settings → Permissions. Extension isolation is a separate opt-in setting." },
     ],
     next: {
       doc: "Permission modes, how a request is decided, allowed folders, isolation and diagnostic logs.",

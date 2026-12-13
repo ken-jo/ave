@@ -168,7 +168,7 @@ const ko: Record<DocSlug, DocPage> = {
         blocks: [
           { p: "접으면 아이콘 레일이 남습니다. 펼쳤을 때 공간이 충분하면 대화 영역을 밀고, 부족하면 그 위에 겹쳐집니다. 겹쳐진 사이드바는 Escape를 누르거나 바깥을 클릭해 접습니다." },
           { p: "채팅 목록에는 일반 대화, 루틴 실행, 작업 보드 실행, 그리고 시작한 대화 아래에 붙은 사이드 채팅이 함께 있습니다. 일반 대화 줄에서는 이름 바꾸기, 읽지 않음 표시, 읽음 표시, 보관, 공유, 복사, 삭제를 할 수 있습니다." },
-          { p: "제목을 지정하지 않은 대화는 남아 있는 첫 사용자 메시지에서 이름을 가져옵니다. 작업 보드에서 작업을 삭제하면 해당 작업의 단계 대화도 삭제됩니다." },
+          { p: "제목을 지정하지 않은 대화는 남아 있는 첫 사용자 메시지에서 이름을 가져옵니다. 작업 보드에서 작업을 삭제하면 Ave가 해당 작업의 단계 대화 정리를 시도합니다. 실행 중인 단계의 대화는 실행이 끝날 때까지 유지하며, 남은 정리는 다음 시작 시 다시 시도합니다." },
           { p: "답하는 중인 대화에는 표시가 붙고, 내가 보지 않는 곳에서 끝난 턴은 확인할 때까지 읽지 않음으로 남습니다. 프로젝트 탭에서는 프로젝트를 고정, 편집, 보관, 제거합니다." },
         ],
       },
@@ -188,7 +188,7 @@ const ko: Record<DocSlug, DocPage> = {
             ["auto", "자동 검증을 사용합니다. 일반 확인 요청은 리뷰어가 먼저 판단하고, 낮음·중간은 허용하며 높음·오류·중단은 사람에게 묻습니다."],
             ["허용", "일반 요청을 허용합니다. 거부 규칙, 호스트 자격증명 저장소 차단, 보호 경로 등 강제 일회 확인은 유지합니다."],
           ] },
-          { p: "업데이트하면 기존 ‘쓰기 허용’ 모드는 ‘기본’으로 통합됩니다. 루틴 턴에는 별도 승인 규칙이 적용됩니다. 승인할 사람이 없으면 격리 셸은 검증된 읽기 전용 명령으로 제한되며 프로젝트 내부 편집에는 저장된 프로젝트 허용 규칙이 필요합니다. 읽기 전용 MCP 도구는 허용하고, 그 밖의 MCP 도구는 모드에 따라 확인하거나 검증하며 도구별로 승인을 기억할 수 있습니다." },
+          { p: "업데이트하면 기존 ‘쓰기 허용’ 모드는 ‘기본’으로 통합됩니다. 루틴 턴에는 별도 승인 규칙이 적용됩니다. 승인할 사람이 없으면 기본 모드의 격리 셸은 검증된 읽기 전용 명령만 허용하며, 프로젝트 내부 편집에는 저장된 프로젝트 허용 규칙이 필요합니다. 읽기 전용 MCP 도구는 허용하고, 그 밖의 MCP 도구는 모드에 따라 확인하거나 검증하며 도구별로 승인을 기억할 수 있습니다." },
         ],
       },
       {
@@ -234,13 +234,13 @@ const ko: Record<DocSlug, DocPage> = {
         id: "sandbox",
         h: "OS 샌드박스",
         blocks: [
-          { p: "macOS, Linux에서 에이전트 셸 격리는 기본으로 켜져 있습니다. 익스텐션 격리는 별도로 켤 수 있습니다." },
+          { p: "에이전트 셸 격리 설정은 macOS, Linux, Windows에서 기본으로 켜집니다. 사용자가 직접 선택한 값은 유지됩니다. 실제 적용 상태는 설정 → 권한에서 확인할 수 있습니다. 익스텐션 격리는 별도로 켤 수 있습니다." },
           { dl: [
             ["Linux", "격리 검사를 통과하면 Bubblewrap을 사용합니다."],
             ["Windows", "셸 격리가 켜져 있으면 시작 검사에서 MXC가 준비된 것으로 확인된 뒤 격리 셸이 실행됩니다. 검사 상태는 설정 → 권한에서 확인할 수 있습니다."],
           ] },
           { p: "상위 저장소 포함은 기본으로 켜집니다. 자체 저장소가 없는 프로젝트에서 Windows와 macOS의 격리 셸은 상위 Git 작업 트리를 읽고 허용된 Git 메타데이터를 쓸 수 있습니다. 권한 설정에서 이 접근을 끌 수 있습니다." },
-          { p: "프록시 연결은 Ave를 거치고 DNS는 Windows 호스트의 이름 확인 서비스를 사용합니다. 시작 검사에서 직접 IP 통신의 차단 여부를 확인하지 못할 수 있으며 컨테이너로 들어오는 연결의 차단도 확인되지 않았습니다." },
+          { p: "Windows MXC 셸의 프록시 연결은 Ave를 거치고, DNS는 Windows 호스트의 이름 확인 서비스를 사용합니다. 시작 검사에서 직접 IP 통신의 차단 여부를 확인하지 못할 수 있으며 컨테이너로 들어오는 연결의 차단도 확인되지 않았습니다." },
           { p: "이전 Windows 샌드박스 런타임과 계정 설정 기능은 제거됐습니다. Ave 0.16.0의 Windows 설치 프로그램은 샌드박스 계정을 만들지 않습니다. 0.15.0 등 이전 설치가 남긴 계정이나 기타 샌드박스 상태는 업데이트하거나 새 버전을 제거한 뒤에도 남을 수 있습니다." },
         ],
       },
@@ -624,7 +624,7 @@ const en: Record<DocSlug, DocPage> = {
         blocks: [
           { p: "Collapsing leaves an icon rail. An expanded sidebar pushes the canvas when there is room and overlays it when there is not. Press Escape or click outside to collapse the overlay." },
           { p: "The Chats list holds main conversations, routine runs, work-board runs, and side chats nested under the conversation they came from. Main conversation rows offer rename, mark unread, mark read, archive, share, copy and delete." },
-          { p: "A conversation without a saved title takes its name from the first remaining user message. Deleting a Work Board task also deletes its stage conversations." },
+          { p: "A conversation without a saved title takes its name from the first remaining user message. When you delete a Work Board task, Ave attempts to clean up its stage conversations. Conversations owned by a live stage stay until the run ends. Ave retries unfinished cleanup at the next startup." },
           { p: "A conversation that is responding shows it, and a turn that finishes where you aren’t looking stays unread until you look. The Projects tab pins, edits, archives and removes projects." },
         ],
       },
@@ -644,7 +644,7 @@ const en: Record<DocSlug, DocPage> = {
             ["auto", "Uses automatic review. Ordinary requests that would ask go to the reviewer: low and medium allow; high, error or abort asks a person."],
             ["Allow", "Allows ordinary requests. Deny rules, host credential-store blocks and mandatory one-shot approvals remain in force."],
           ] },
-          { p: "The previous Allow writes mode is combined with Default on upgrade. Routine turns follow separate approval rules. Without a live approver, isolated shells are limited to verified read-only commands and in-project edits require a saved project grant. Read-only MCP tools are allowed; other MCP tools ask or review according to the mode and can remember approval per tool." },
+          { p: "The previous Allow writes mode is combined with Default on upgrade. Routine turns follow separate approval rules. Without a live approver, Default allows only verified read-only commands in isolated shells and requires a saved project grant for in-project edits. Read-only MCP tools are allowed; other MCP tools ask or review according to the mode and can remember approval per tool." },
         ],
       },
       {
@@ -690,13 +690,13 @@ const en: Record<DocSlug, DocPage> = {
         id: "sandbox",
         h: "The OS sandbox",
         blocks: [
-          { p: "Agent shell isolation is on by default on macOS and Linux. Extension isolation is a separate opt-in setting." },
+          { p: "The agent shell isolation setting is on by default on macOS, Linux, and Windows. Ave keeps your explicit choice. Check the active isolation status in Settings → Permissions. Extension isolation is a separate opt-in setting." },
           { dl: [
             ["Linux", "Uses Bubblewrap when its isolation checks pass."],
             ["Windows", "With shell isolation enabled, isolated shells use MXC once the startup check confirms it is ready. Check the status in Settings → Permissions."],
           ] },
           { p: "Include enclosing repository is on by default. For projects without their own repository, isolated shells on Windows and macOS can read the enclosing Git worktree and write allowed Git metadata. You can disable this access in Permissions." },
-          { p: "Proxied connections go through Ave and DNS uses the Windows host resolver. Startup measurements can leave direct IP blocking unknown. Inbound blocking is also unverified." },
+          { p: "Proxied connections from Windows MXC shells go through Ave, and DNS uses the Windows host resolver. Startup measurements can leave direct IP blocking unknown. Inbound blocking is also unverified." },
           { p: "The legacy Windows sandbox runtime and account setup have been removed. The Ave 0.16.0 Windows installer creates no sandbox accounts. Accounts and other sandbox state created by earlier installers, including 0.15.0, may remain after upgrading or uninstalling the new version." },
         ],
       },
