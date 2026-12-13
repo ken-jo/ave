@@ -23,7 +23,7 @@ import {
   __resetActiveSandboxCapabilityForTest, __resetSandboxRequestedAtBootForTest, getHostShellExecutionPlan,
   setActiveSandboxCapability, setShellSandboxRequestedAtBoot,
   __resetWindowsSandboxSubstrateForTest, getSandboxGeneration, setWindowsSandboxSubstrate,
-  getExtensionBackendPlan,
+  getExtensionBackendPlan, setPluginWorkerConfinementRequestedAtBoot,
 } from "../../permissions/sandbox-capability.js";
 import { windowsProxyOnlyCapability, windowsSubstrateFor, type WindowsSandboxPlanInputs } from "../../boot/steps/windows-sandbox-plan.js";
 import { deferred } from "../../__tests__/support/deferred.js";
@@ -720,15 +720,19 @@ describe("hook command permission admission", () => {
     expect(permits).toMatchObject({ minted: 1, consumed: [true] });
   });
 
-  it.runIf(process.platform === "win32").each(["before the card", "while the card is open", "intact"] as const)(
-    "guards the Windows hook card and permit when boot launcher evidence is %s", async (stage) => {
+  const hookProofCases = [false, true].flatMap(workerRequested =>
+    (["never proved", "before the card", "while the card is open", "intact"] as const).map(stage => ({ workerRequested, stage })));
+  it.runIf(process.platform === "win32").each(hookProofCases)(
+    "guards the Windows hook card and permit with workers requested $workerRequested and launcher $stage", async ({ workerRequested, stage }) => {
       windowsPartialPlan();
+      setPluginWorkerConfinementRequestedAtBoot(workerRequested);
       setWindowsSandboxSubstrate(windowsSubstrateFor({
-        shellRequested: true, workerRequested: false, windowsBuild: null,
-        mxc: { state: "unavailable", reason: "probe-failed" },
+        shellRequested: true, workerRequested, windowsBuild: null,
+        mxc: { state: "unavailable", reason: stage === "never proved" ? "container-unavailable" : "probe-failed" },
       }, "proxy-only"));
-      publishWindowsExtensionBootLauncher("boot launcher");
+      if (stage !== "never proved") publishWindowsExtensionBootLauncher("boot launcher");
       launcherProof.current = stage !== "before the card";
+      const allowed = stage === "never proved" || stage === "intact";
       const spendApproval = vi.spyOn(approvalReceipts, "consumeHostApprovedOneShotExecutionBinding");
       const p = policy();
       p.permissionManager.setRules([{ pattern: "Bash(node *)", action: "allow", shellRuleVersion: SHELL_RULE_CANONICAL_VERSION }]);
@@ -748,11 +752,11 @@ describe("hook command permission admission", () => {
       };
       const result = await runOneHookScript(hook, payload, { authorizeCommand });
       expect(send.mock.calls.filter(([, request]) => request.nonce)).toHaveLength(stage === "before the card" ? 0 : 1);
-      expect(result.decision, result.reason).toBe(stage === "intact" ? "allow" : "deny");
-      expect.soft(permits.minted).toBe(stage === "intact" ? 1 : 0);
-      expect.soft(spendApproval).toHaveBeenCalledTimes(stage === "intact" ? 1 : 0);
-      expect(permits.consumed).toEqual(stage === "intact" ? [true] : []);
-      expect(getExtensionBackendPlan()?.readiness).toBe(stage === "intact" ? "off" : "rejected");
+      expect(result.decision, result.reason).toBe(allowed ? "allow" : "deny");
+      expect.soft(permits.minted).toBe(allowed ? 1 : 0);
+      expect.soft(spendApproval).toHaveBeenCalledTimes(allowed ? 1 : 0);
+      expect(permits.consumed).toEqual(allowed ? [true] : []);
+      expect(getExtensionBackendPlan()?.readiness).toBe(allowed ? workerRequested ? "unavailable" : "off" : "rejected");
     },
   );
 
@@ -776,7 +780,8 @@ describe("hook command permission admission", () => {
       const authorizeCommand = createHookCommandAuthorizer({ permissionManager: p.permissionManager, approvalGate: gate });
       const running = authorizeCommand({ ...hook, command: ["printf", "ready"] }, payload, p.root);
       const request = await opened.promise;
-      const snapshot = defined(gate.getRequestSnapshot(request.id));
+      const snapshot = gate.getRequestSnapshot(request.id);
+      if (!snapshot) throw new Error("Request snapshot is missing");
       const rule = planApprovalCardRule(snapshot, { action: "allow", scope: "always" }, {
         decision: "allow", scope: "persistent", displayedVerdictAtApproval: snapshot.verdictAtApproval,
       }, p.permissionManager);
