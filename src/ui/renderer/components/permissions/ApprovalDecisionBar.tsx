@@ -40,10 +40,14 @@ export function useApprovalDecisionState(requestId: string | null): ApprovalDeci
   return { selected, draft, select, setDraft };
 }
 
+/** The allow the middle button commits now: the selected allow, or the first one offered while nothing or Always deny is selected. The card's scope line reads this too, so it always explains the button. */
+export function committedAllowChoice(model: ApprovalDecisionModel, selected: RememberingChoice | null): RememberingChoice | null {
+  return selected !== null && selected !== "deny-always" ? selected : defaultAllowChoice(model);
+}
+
 /** The choice each of the three buttons commits now: Deny or the selected Always deny; the selected allow or the first one offered; Allow once. */
 function slotChoices(model: ApprovalDecisionModel, selected: RememberingChoice | null): readonly [ApprovalCardChoice, RememberingChoice | null, ApprovalCardChoice] {
-  const allow = selected !== null && selected !== "deny-always" ? selected : defaultAllowChoice(model);
-  return [selected === "deny-always" ? "deny-always" : "deny-once", allow, "allow-once"];
+  return [selected === "deny-always" ? "deny-always" : "deny-once", committedAllowChoice(model, selected), "allow-once"];
 }
 
 /** The rule text a commit carries: the edited text when the person changed the rule, else none (the host saves the rule it derived). Null when the selected choice needs a written rule and has none yet. */
