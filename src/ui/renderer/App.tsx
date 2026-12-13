@@ -1117,12 +1117,19 @@ export function App() {
     setActiveView(to.view);
   }, [setSettingsTab, setActiveView, mainSurfaces.surfaces, chatGroups]);
   // Settings-section targets are one-shot events; persisting them would replay scrolling on every history visit.
-  const [settingsSectionTarget, setSettingsSectionTarget] = useState<string | null>(null);
-  const clearSettingsSectionTarget = useCallback(() => setSettingsSectionTarget(null), []);
+  const [settingsSectionTarget, setSettingsSectionTarget] = useState<{
+    tab: SettingsPath["tab"];
+    section: string;
+    onVisible?: () => void;
+  } | null>(null);
+  const handleSettingsSectionApplied = useCallback(() => {
+    settingsSectionTarget?.onVisible?.();
+    setSettingsSectionTarget(null);
+  }, [settingsSectionTarget]);
   const navigateToSettingsPath = useCallback(
-    (path: SettingsPath) => {
+    (path: SettingsPath, onVisible?: () => void) => {
       navigateToLocation({ view: "settings", settingsTab: path.tab });
-      setSettingsSectionTarget(path.section ?? null);
+      setSettingsSectionTarget(path.section ? { tab: path.tab, section: path.section, onVisible } : null);
     },
     [navigateToLocation],
   );
@@ -2595,12 +2602,16 @@ export function App() {
 
     if (view === "settings") {
       // Settings owns its two-region layout, so the frame adds no inset.
+      const target = paneShown && paneId === chatGroups.focusedId && settingsSectionTarget?.tab === settingsTab
+        ? settingsSectionTarget
+        : null;
       return viewPane("settings", (
         <SettingsInlineView
           api={api}
           initialTab={settingsTab}
-          sectionTarget={settingsSectionTarget}
-          onSectionApplied={clearSettingsSectionTarget}
+          sectionTarget={target?.section}
+          requireSectionVisibility={target?.onVisible !== undefined}
+          onSectionApplied={handleSettingsSectionApplied}
           onSaved={handleInlineSettingsSaved}
           onTabChange={setSettingsTab}
           exactDenyDraft={exactDenyDraft ?? null}
@@ -2944,17 +2955,17 @@ export function App() {
                     onOpenItem: (key, projectRoot) => openWorkApprovals({ key, projectRoot }),
                     onOpenAll: () => openWorkApprovals("all"),
                   }}
+                  releaseBadge={onboarding.releaseBadge ? (
+                    <ReleaseBadge
+                      scenarioId={onboarding.releaseBadge}
+                      onOpen={(id) => navigateToSettingsPath(
+                        { tab: "getting-started", section: "getting-started-release-notes" },
+                        () => onboarding.markReleaseSeen(id),
+                      )}
+                      onDismiss={onboarding.markReleaseSeen}
+                    />
+                  ) : null}
                 />
-                {onboarding.releaseBadge ? (
-                  <ReleaseBadge
-                    scenarioId={onboarding.releaseBadge}
-                    onOpen={(id) => {
-                      navigateToSettingsPath({ tab: "getting-started", section: "getting-started-release-notes" });
-                      onboarding.markReleaseSeen(id);
-                    }}
-                    onDismiss={onboarding.markReleaseSeen}
-                  />
-                ) : null}
               </CustomTitleBar>
               {/* The floating-card Sidebar is anchored against the full-height shell
                   column above (NOT this content row) so its `top-0` spans up into the

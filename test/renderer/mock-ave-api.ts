@@ -1152,6 +1152,15 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
     },
   };
 
+  Object.assign(api, {
+    telegramConnection: {
+      snapshot: vi.fn(async () => ({ ok: false, error: "connection-unavailable" })),
+      onChanged: vi.fn(() => () => undefined),
+    },
+    tailnetObserver: { snapshot: vi.fn(async () => ({ ok: false, error: "observer-unavailable" })) },
+    tailnetSharing: { snapshot: vi.fn(async () => ({ ok: false, error: "tailnet-sharing-unavailable" })) },
+    getUsageRange: vi.fn(async () => { throw new Error("Usage fixture unavailable"); }),
+  });
   api.starredAdd = api.addStarred;
   api.starredRemove = api.removeStarred;
 

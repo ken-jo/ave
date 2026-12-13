@@ -8,6 +8,7 @@ export function SettingsInlineView({
   api,
   initialTab,
   sectionTarget = null,
+  requireSectionVisibility,
   onSectionApplied,
   onSaved,
   onTabChange,
@@ -20,6 +21,7 @@ export function SettingsInlineView({
   /** The section inside `initialTab` a deep link named, or `null`. One-shot: the panel reports back through
    * `onSectionApplied` and the window drops it. */
   sectionTarget?: string | null;
+  requireSectionVisibility?: boolean;
   onSectionApplied?: () => void;
   onSaved: () => void;
   /** Required here (unlike on `SettingsContent`): the inline panel is the app's
@@ -38,6 +40,7 @@ export function SettingsInlineView({
       onSaved={onSaved}
       initialTab={initialTab}
       sectionTarget={sectionTarget}
+      requireSectionVisibility={requireSectionVisibility}
       onSectionApplied={onSectionApplied}
       onTabChange={onTabChange}
       exactDenyDraft={exactDenyDraft}

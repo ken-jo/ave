@@ -16,27 +16,27 @@ export function ReleaseBadge({ scenarioId, onOpen, onDismiss }: ReleaseBadgeProp
   const title = t("releaseNotes.title", { version: RELEASE_NOTES[scenarioId].version });
   return (
     <div
-      className="relative flex min-w-0 items-center rounded-full border border-divider bg-accent"
+      className="hidden min-w-[26px] max-w-full items-center rounded-full border border-divider bg-accent @min-[26px]/toolbar-spare:flex"
       style={{ WebkitAppRegion: "no-drag" } as CSSProperties}
     >
       <Button
         type="button"
         variant="ghost"
         size="compact"
-        className="min-w-0 rounded-l-full"
+        className="w-[24px] min-w-0 rounded-full px-0 @min-[160px]/toolbar-spare:w-auto @min-[160px]/toolbar-spare:rounded-r-none @min-[160px]/toolbar-spare:px-2"
         data-testid="release-badge:open"
         title={title}
         aria-label={title}
         onClick={() => onOpen(scenarioId)}
       >
         <span aria-hidden="true">✦</span>
-        <span className="truncate">{title}</span>
+        <span className="hidden truncate @min-[160px]/toolbar-spare:block">{title}</span>
       </Button>
       <Button
         type="button"
         variant="ghost"
         size="icon-xs"
-        className="size-6 shrink-0 rounded-r-full"
+        className="hidden size-6 shrink-0 rounded-r-full @min-[160px]/toolbar-spare:inline-flex"
         data-testid="release-badge:dismiss"
         aria-label={t("releaseNotes.dismissBadge")}
         onClick={() => onDismiss(scenarioId)}

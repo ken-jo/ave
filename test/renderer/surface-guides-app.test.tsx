@@ -1,7 +1,8 @@
-import "./setup.js";
+import { triggerIntersection } from "./setup.js";
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { Mock } from "vitest";
+import { userEvent } from "@testing-library/user-event";
 import { renderApp } from "./render-app.js";
 import { makeMockAveApi, DEFAULT_APP_INFO, MOCK_DEFAULT_SETTINGS } from "./mock-ave-api.js";
 import { openSurfaceGuide, tourOf } from "./helpers.js";
@@ -141,26 +142,69 @@ describe("surface guides in the App", () => {
     const second = render(<SecondWindowBadge api={secondApi as never} />);
     expect(await within(second.container).findByTestId("release-badge:open")).toBeTruthy();
     expect(button.closest('[data-testid^="custom-titlebar"]')).toBeTruthy();
+    expect(within(first.container).getByTestId("main-toolbar")).toContainElement(button);
     expect(tourStore.state.scenarios["release-0.16.0"]).toBeUndefined();
     button.focus();
     expect(document.activeElement).toBe(button);
     const scroll = vi.spyOn(Element.prototype, "scrollIntoView");
-    fireEvent.click(button);
+    await userEvent.setup().click(button);
     expect(await within(first.container).findByRole("heading", { name: "0.16 새 기능" })).toBeTruthy();
     const section = first.container.querySelector('[data-settings-section="getting-started-release-notes"]');
+    if (!section) throw new Error("Missing release notes section");
     await waitFor(() => expect(document.activeElement).toBe(section));
     expect(scroll.mock.contexts).toContain(section);
+    expect(tourOf(first.api).markSeen).not.toHaveBeenCalled();
+    act(() => { expect(triggerIntersection(section)).toBeGreaterThan(0); });
     expect(tourOf(first.api).markSeen).toHaveBeenCalledExactlyOnceWith("release-0.16.0");
     await waitFor(() => expect(tourStore.state.scenarios["release-0.16.0"]?.seenAt).toBeDefined());
-    expect(screen.queryByTestId("release-badge:open")).toBeNull();
+    await waitFor(() => expect(screen.queryByTestId("release-badge:open")).toBeNull());
     expect(tourOf(first.api).claimAutoTip).not.toHaveBeenCalled();
     expect(tourOf(secondApi).claimAutoTip).not.toHaveBeenCalled();
   });
 
-  it("dismisses the badge explicitly without opening Settings", async () => {
+  it.each(["modified", "search"] as const)("clears the %s Settings filter and waits for visible release notes", async (filter) => {
+    const user = userEvent.setup();
+    const { api } = await renderApp({ hasApiKey: true, tourStore: returning(), appInfo: { ...DEFAULT_APP_INFO, version: "0.16.0" } });
+    await act(async () => {
+      fireEvent.keyDown(window, { key: "/", code: "Slash", shiftKey: true, ...(/Mac/i.test(navigator.platform) ? { metaKey: true } : { ctrlKey: true }) });
+    });
+    const search = await screen.findByRole("searchbox", { name: "설정 검색" });
+    const modified = screen.getByRole("button", { name: "변경한 설정" });
+    if (filter === "modified") {
+      await user.click(modified);
+      expect(modified).toHaveAttribute("aria-pressed", "true");
+    } else {
+      fireEvent.change(search, { target: { value: "unrelated search" } });
+      expect(search).toHaveValue("unrelated search");
+    }
+    const badge = await screen.findByTestId("release-badge:open");
+    badge.focus();
+    expect(badge).toHaveFocus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(screen.getByRole("searchbox", { name: "설정 검색" })).toHaveValue("");
+      expect(screen.getByRole("button", { name: "변경한 설정" })).toHaveAttribute("aria-pressed", "false");
+    });
+    const section = (await screen.findByRole("heading", { name: "0.16 새 기능" })).closest("section");
+    if (!section) throw new Error("Missing release notes section");
+    await waitFor(() => expect(section).toHaveFocus());
+    act(() => { triggerIntersection(section, false); });
+    expect(tourOf(api).markSeen).not.toHaveBeenCalled();
+    act(() => { expect(triggerIntersection(section)).toBeGreaterThan(0); });
+    await waitFor(() => expect(tourOf(api).markSeen).toHaveBeenCalledExactlyOnceWith("release-0.16.0"));
+  });
+
+  it.each(["pointer", "keyboard"] as const)("dismisses the badge using %s without opening Settings", async (input) => {
     const tourStore = returning();
     const { api } = await renderApp({ hasApiKey: true, tourStore, appInfo: { ...DEFAULT_APP_INFO, version: "0.16.0" } });
-    fireEvent.click(await screen.findByTestId("release-badge:dismiss"));
+    const user = userEvent.setup();
+    const dismiss = await screen.findByTestId("release-badge:dismiss");
+    if (input === "pointer") {
+      await user.click(dismiss);
+    } else {
+      dismiss.focus();
+      await user.keyboard(" ");
+    }
     await waitFor(() => expect(tourStore.state.scenarios["release-0.16.0"]?.seenAt).toBeDefined());
     expect(tourOf(api).markSeen).toHaveBeenCalledExactlyOnceWith("release-0.16.0");
     expect(screen.queryByTestId("release-badge:open")).toBeNull();
