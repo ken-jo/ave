@@ -2169,7 +2169,7 @@ export const en = {
   "defaultTourScenarios.firstBootTitle": "Ave Getting Started Guide",
   "defaultTourScenarios.firstBootStep1Title": "Step 1 · Start a conversation",
   "defaultTourScenarios.firstBootStep1Body": "This text box is where your conversation with Ave begins. Write in the language you prefer. While an answer is running, the shortcut shown below stops it and sends your message right away. Try typing a line now — the tour will advance automatically once input is detected.",
-  "defaultTourScenarios.firstBootStep1BodyNoKey": "This text box is where your conversation with Ave begins. Write in the language you prefer. A message you send while an answer is running waits in the queue; choose Send now there to stop the answer and send it. Try typing a line now — the tour will advance automatically once input is detected.",
+  "defaultTourScenarios.firstBootStep1BodyNoKey": "This text box is where your conversation with Ave begins. Write in the language you prefer. Try typing a line now — the tour will advance automatically once input is detected.",
   "defaultTourScenarios.firstBootStep2Title": "Step 2 · Choose how actions are approved",
   "defaultTourScenarios.firstBootStep2Body": "Default allows ordinary reads, recoverable changes in the working folder and safe sandboxed commands, and asks before anything else. Change the mode in the permission picker; protected actions always ask for one-time approval.",
   "defaultTourScenarios.firstBootStep3Title": "Step 3 · Command Palette",

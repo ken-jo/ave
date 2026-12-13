@@ -19,7 +19,6 @@ describe("default tour key badges", () => {
     const { DEFAULT_TOUR_SCENARIOS } = await import("../default-tour-scenarios.js");
     const steps = Object.values(DEFAULT_TOUR_SCENARIOS).flatMap((scenario) => scenario.steps);
     const pointing = steps.filter((step) => /shown below|아래 표시된 단축키/u.test(step.body));
-    expect(pointing.length).toBeGreaterThan(0);
-    for (const step of pointing) expect(step.keyHint?.length ?? 0, step.title).toBeGreaterThan(0);
+    expect(pointing.map((step) => step.keyHint)).toEqual([["composer.sendNow"], ["app.commandPalette"], ["app.search"]]);
   });
 });

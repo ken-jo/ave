@@ -721,7 +721,8 @@ export function ToolApprovalContent({
   // The site sentence describes the conversation-long site allow only while that is what the remembering button would commit:
   // an exact card that offers it, with nothing else selected. Any other choice keeps its own scope sentence.
   const siteAllowActive = coversSite && decisionModel.variant === "exact"
-    && (decision.selected ?? defaultAllowChoice(decisionModel)) === "allow-session";
+    // Mirrors the bar's slot choice: an Always-deny selection leaves the middle button on the default allow.
+    && (decision.selected !== null && decision.selected !== "deny-always" ? decision.selected : defaultAllowChoice(decisionModel)) === "allow-session";
   const readjudicationOffered = request?.readjudication !== undefined && request.source === "plugin"
     && finalVerdict === "high" && decisionModel.variant === "exact" && !approvalIsOneShot
     && request.persistentAllowAllowed === true;

@@ -50,9 +50,9 @@ describe("ToolApprovalContent remember scope", () => {
   });
 
   it("names the site in the site allow's own conversation scope, and follows the selected choice", () => {
-    const site = { ...request("web_fetch", {
+    const site: ApprovalRequest = { ...request("web_fetch", {
       kind: "key", key: "k", scope: { kind: "origin", origin: "https://a.example:443" },
-    }), sessionId: "s1" };
+    }), toolCategory: "network", sessionId: "s1" };
     const line = scopeLine(site);
     // Same scope words as the "이 사이트를 이번 대화 동안 허용" button: the site's host and this conversation, never a folder.
     expect(line).toContain("이 대화가 끝날 때까지 a.example 열기·가져오기를 다시 묻지 않습니다");
@@ -63,6 +63,9 @@ describe("ToolApprovalContent remember scope", () => {
     // The card promises reuse only after a risk check — true with a reviewer (fresh review) and without one (rules-only reuse
     // of a rules-only row).
     expect(line).toContain("새 경로나 쿼리는 먼저 위험도를 확인하고, 더 위험해 보이면 다시 묻습니다");
+    // Always deny leaves the middle button on the site allow, so the site sentence stays.
+    selectDecision("deny-always");
+    expect(screen.getByTestId("allow-always-exact-scope").textContent).toContain("이 대화가 끝날 때까지 a.example");
     // A project-wide choice is not the conversation-long site allow: its own folder sentence comes back.
     selectDecision("allow-project");
     const always = screen.getByTestId("allow-always-exact-scope").textContent ?? "";

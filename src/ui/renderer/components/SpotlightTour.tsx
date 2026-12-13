@@ -15,7 +15,7 @@ import {
   PopoverAnchor,
   PopoverContent,
 } from "../../../components/ui/popover.js";
-import { matchesShortcut, shortcutHint } from "../hooks/use-shortcuts.js";
+import { matchesShortcut, shortcutHint, useShortcutSettings } from "../hooks/use-shortcuts.js";
 import { Kbd } from "../../../components/ui/kbd.js";
 import { useModalOpen } from "../../../components/ui/modal-presence.js";
 
@@ -107,10 +107,13 @@ export function SpotlightTour({
     dismissedRef.current = false;
   }, [activeScenarioId]);
 
+  // Step copy names a key badge only while that key is bound, so a binding change rebuilds the scenario with the badge.
+  const shortcutSettings = useShortcutSettings();
   const scenario: TourScenario | null = useMemo(() => {
     if (!activeScenarioId) return null;
+    void shortcutSettings;
     return scenarios[activeScenarioId] ?? getTourScenario(activeScenarioId) ?? null;
-  }, [activeScenarioId, scenarios]);
+  }, [activeScenarioId, scenarios, shortcutSettings]);
 
   const currentStep: TourStep | null = scenario?.steps[stepIndex] ?? null;
 

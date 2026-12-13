@@ -2171,7 +2171,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "defaultTourScenarios.firstBootTitle": "Ave 첫 사용 안내",
   "defaultTourScenarios.firstBootStep1Title": "1단계 · 대화 시작",
   "defaultTourScenarios.firstBootStep1Body": "이 텍스트 박스에서 Ave와 대화를 시작합니다. 편한 언어로 입력하세요. 답이 진행 중일 때 아래 표시된 단축키를 누르면 그 답을 멈추고 바로 보냅니다. 지금 한 줄 적어보세요 — 입력이 감지되면 다음 단계로 자동 이동합니다.",
-  "defaultTourScenarios.firstBootStep1BodyNoKey": "이 텍스트 박스에서 Ave와 대화를 시작합니다. 편한 언어로 입력하세요. 답이 진행 중일 때 보낸 메시지는 대기열에 들어가고, 대기열에서 '지금 보내기'를 고르면 진행 중인 답을 멈추고 보냅니다. 지금 한 줄 적어보세요 — 입력이 감지되면 다음 단계로 자동 이동합니다.",
+  "defaultTourScenarios.firstBootStep1BodyNoKey": "이 텍스트 박스에서 Ave와 대화를 시작합니다. 편한 언어로 입력하세요. 지금 한 줄 적어보세요 — 입력이 감지되면 다음 단계로 자동 이동합니다.",
   "defaultTourScenarios.firstBootStep2Title": "2단계 · 작업 승인 방식 선택",
   "defaultTourScenarios.firstBootStep2Body": "기본은 일반 읽기, 작업 폴더 안의 복구 가능한 변경, 안전한 샌드박스 명령을 허용하고 나머지는 확인합니다. 권한 선택기에서 모드를 바꿀 수 있으며, 보호 대상은 항상 이번 한 번 승인이 필요합니다.",
   "defaultTourScenarios.firstBootStep3Title": "3단계 · 명령 팔레트",
