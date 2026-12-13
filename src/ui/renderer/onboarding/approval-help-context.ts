@@ -11,8 +11,8 @@ export const APPROVAL_HELP_SCENARIO_ID: TourScenarioId = "approval-card-v1";
 export interface ApprovalHelpGuide {
   /**
    * True when the card showing `requestId` may open its help by itself. The first card to ask after the host state is read
-   * (tips on, scenario not yet seen) is granted and the scenario is recorded as seen; that card stays granted, every other
-   * card is refused. It never moves focus or decides anything.
+   * (tips on, scenario not yet seen) is granted and the scenario is recorded as seen. Later calls are refused, including for the same
+   * request after a remount. It never moves focus or decides anything.
    */
   claimFirstExpansion: (requestId: string) => boolean;
 }

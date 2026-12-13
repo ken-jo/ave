@@ -96,6 +96,9 @@ describe("GettingStartedTab", () => {
     const sample = screen.getByTestId("approval-help-sample");
     expect(within(sample).getByTestId("approval-help-toggle").getAttribute("aria-expanded")).toBe("true");
     expect(within(sample).getAllByTestId("approval-help-scope").length).toBeGreaterThan(0);
+    const reviewDetails = sample.querySelector("details");
+    expect(reviewDetails?.querySelector("summary")).not.toBeNull();
+    expect(reviewDetails?.textContent).toContain("https://example.com/docs");
     const buttons = within(sample).getByTestId("approval-decision-actions").querySelectorAll("button");
     expect(buttons.length).toBeGreaterThan(0);
     for (const button of buttons) {

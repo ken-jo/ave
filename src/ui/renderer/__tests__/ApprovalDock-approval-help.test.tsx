@@ -1,6 +1,6 @@
 import "../../../../test/renderer/setup.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, createEvent, fireEvent, render, screen, within } from "@testing-library/react";
 import { ApprovalDock, ApprovalLaneCard } from "../components/permissions/ApprovalDock.js";
 import { ApprovalHelpContext } from "../onboarding/approval-help-context.js";
 import { OnboardingSurfaceVisibilityContext, registerOpenModal } from "../../../components/ui/modal-presence.js";
@@ -82,6 +82,28 @@ describe("approval help on docked and lane cards", () => {
     expect(helpExpanded(screen.getByTestId(TEST_IDS.approvalLaneCard))).toBe("true");
   });
 
+  it("claims the lesson once when a hidden document becomes visible", () => {
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    try {
+      const claimFirstExpansion = vi.fn(() => true);
+      render(
+        <ApprovalHelpContext.Provider value={{ claimFirstExpansion }}>
+          <ApprovalLaneCard conversationLabel="Host request" queue={[request("hidden-window")]} onDecide={vi.fn()} />
+        </ApprovalHelpContext.Provider>,
+      );
+      const lane = screen.getByTestId(TEST_IDS.approvalLaneCard);
+      expect(claimFirstExpansion).not.toHaveBeenCalled();
+      expect(helpExpanded(lane)).toBe("false");
+      visibility.mockReturnValue("visible");
+      fireEvent(document, new Event("visibilitychange"));
+      expect(helpExpanded(lane)).toBe("true");
+      fireEvent(document, new Event("visibilitychange"));
+      expect(claimFirstExpansion).toHaveBeenCalledExactlyOnceWith("hidden-window");
+    } finally {
+      visibility.mockRestore();
+    }
+  });
+
   it("answers the lane card's decision keys the same with the help open or closed", async () => {
     vi.stubGlobal("ave", { userApproval: { record: vi.fn().mockResolvedValue({ ok: true }) } });
     const run = async (withHelp: boolean) => {
@@ -93,11 +115,17 @@ describe("approval help on docked and lane cards", () => {
           const lane = screen.getByTestId(TEST_IDS.approvalLaneCard);
           const toggle = within(lane).getByTestId("approval-help-toggle");
           if (withHelp) fireEvent.click(toggle);
-          // The lane card ignores keys until it is armed.
-          await act(async () => { await new Promise((resolve) => setTimeout(resolve, 600)); });
           const element = target === "panel" ? within(lane).getByTestId("tool-approval-panel") : toggle;
           element.focus();
-          fireEvent.keyDown(element, { key });
+          const early = createEvent.keyDown(element, { key });
+          Object.defineProperty(early, "timeStamp", { value: 0 });
+          fireEvent(element, early);
+          expect(onDecide).not.toHaveBeenCalled();
+          expect(element).toHaveFocus();
+          const armed = createEvent.keyDown(element, { key });
+          Object.defineProperty(armed, "timeStamp", { value: armed.timeStamp + 600 });
+          fireEvent(element, armed);
+          expect(element).toHaveFocus();
           await act(async () => { await Promise.resolve(); });
           results.push([key, target, onDecide.mock.calls]);
           unmount();
@@ -113,5 +141,5 @@ describe("approval help on docked and lane cards", () => {
     expect(closed).toContainEqual(["d", "help-toggle", [["deny-once", undefined]]]);
     expect(closed).toContainEqual(["Escape", "help-toggle", [["deny-once", undefined]]]);
     vi.unstubAllGlobals();
-  }, 15_000);
+  });
 });

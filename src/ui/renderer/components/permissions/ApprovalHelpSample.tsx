@@ -21,13 +21,23 @@ export function ApprovalHelpSample(): ReactElement {
     sessionLabelKey: "toolApprovalDialog.siteAllow",
   }), []);
   const decision = useApprovalDecisionState(SAMPLE_REQUEST_ID);
+  const target = t("approvalHelp.sampleTarget");
   const [helpOpen, setHelpOpen] = useState(true);
   return (
     <section aria-label={t("approvalHelp.sampleLabel")} className="min-w-0 space-y-2 rounded-lg border bg-card p-3" data-testid="approval-help-sample">
       <p className="text-body-sm font-semibold">{t("approvalHelp.sampleTitle")}</p>
-      <pre className="whitespace-pre-wrap break-all text-micro">{t("approvalHelp.sampleTarget")}</pre>
+      <pre className="whitespace-pre-wrap break-all text-micro">{target}</pre>
       <p className="rounded-md border-l-2 border-warning bg-warning/(--opacity-subtle) px-3 py-2 text-micro">{t("approvalHelp.sampleImpact")}</p>
-      <ApprovalHelp model={model} session="site" personOnly={false} askRule={false} open={helpOpen} onOpenChange={setHelpOpen} />
+      <ApprovalHelp model={model} session="conversation" personOnly={false} askRule={false} open={helpOpen} onOpenChange={setHelpOpen}
+        scopeHints={{
+          "allow-session": t("toolApprovalDialog.siteAllowScope", { site: "example.com" }),
+          "allow-project": t("toolApprovalDialog.rememberScopeOrigin", { origin: "https://example.com", path: "sample-project" }),
+          "allow-everywhere": t("toolApprovalDialog.rememberScopeOriginGlobal", { origin: "https://example.com" }),
+        }} />
+      <details>
+        <summary className="text-micro">{t("toolApprovalDialog.reviewDetails")}</summary>
+        <pre className="whitespace-pre-wrap break-all text-micro">{JSON.stringify({ url: target }, null, 2)}</pre>
+      </details>
       <p className="text-tiny text-muted-foreground">{t("approvalHelp.sampleNote")}</p>
       <ApprovalDecisionBar model={model} state={decision} disabled={SAMPLE_DISABLED} onCommit={sampleDecides} />
     </section>

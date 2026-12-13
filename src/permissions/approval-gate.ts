@@ -28,7 +28,7 @@ import type { PermissionEvaluationContext } from "./evaluation-context.js";
 import { matchesReviewerApprovalBasis, type ReviewerApprovalBasis, type ReviewerDispatchOutcome } from "./permission-manager.js";
 import { matchesApprovalRuleBasis, type ApprovalRuleBasis } from "./approval-rule-evidence.js";
 import { pendingAnswerDefersAllowSaves, pendingRuleAsk, spendStandingAnswer, type PermissionQuestion, type StaleAnswerOutcome, type StandingAnswer } from "./pending-answer-policy.js";
-import { NO_APPROVER_MESSAGE, SANDBOX_UNAVAILABLE_REASON, type PermissionDecisionRequest } from "./decision-pipeline.js";
+import { NO_APPROVER_MESSAGE, permissionFloorCode, SANDBOX_UNAVAILABLE_REASON, type PermissionDecisionRequest } from "./decision-pipeline.js";
 import { isIssuedToolApprovalWait, withToolApprovalWait, type ToolApprovalWait } from "../tools/executor-ceiling.js";
 import { maskSensitiveData } from "../audit/dlp-filter.js";
 import { formatApprovalArgs, isExactApprovalText, maskArgsForDisplay, requestedOutputArgsError } from "../shared/approval-args-display.js";
@@ -150,9 +150,12 @@ export function approvalReasonFields(
     /** A user-owned surface review fallback: the ordinary card draws it with the host's reason, as the gate forwards no code for it. */
     readonly surfaceReviewFallback?: boolean;
   },
-): Pick<ApprovalRequest, "reasonCode" | "reasonDetail" | "shellAnalysisLimited"> {
-  const analysis = result.pipelineRequest?.shellAnalysisLimited ? { shellAnalysisLimited: true as const } : {};
-  if (result.reasonCode === "shell-analysis-limit") return { ...analysis, reasonCode: result.reasonCode };
+): Pick<ApprovalRequest, "reasonCode" | "reasonDetail" | "shellAnalysisLimited" | "humanOnlyFloor"> {
+  const displayFacts = {
+    ...(result.pipelineRequest?.shellAnalysisLimited ? { shellAnalysisLimited: true as const } : {}),
+    ...(permissionFloorCode(result.reasonCode) !== undefined ? { humanOnlyFloor: true as const } : {}),
+  };
+  if (result.reasonCode === "shell-analysis-limit") return { ...displayFacts, reasonCode: result.reasonCode };
   // The other-principal floor's host reason is an English audit literal; the code lets the card word it on any card kind.
   const otherPrincipal = result.reasonCode === "other-principal" && card.externalContentNote !== true ? "other-principal" as const : undefined;
   // A specific no-sandbox cause is already a localized sentence; only the generic English fallback is worded.
@@ -162,7 +165,7 @@ export function approvalReasonFields(
     ? WORDED_ASK_REASON_CODES.find((code) => code === result.reasonCode) : undefined;
   if (!card.fileTarget) {
     const code = worded ?? otherPrincipal;
-    return code === undefined ? analysis : { ...analysis, reasonCode: code, ...deletedRootDetail(code, result) };
+    return code === undefined ? displayFacts : { ...displayFacts, reasonCode: code, ...deletedRootDetail(code, result) };
   }
   const reasonCode = APPROVAL_REASON_CODES.find((code) => code === result.reasonCode
     && (card.folderCard === undefined || code === "protected-path" || code === "project-escape")) ?? worded ?? otherPrincipal;
@@ -171,7 +174,7 @@ export function approvalReasonFields(
   const secretPattern = facts?.secretPattern;
   const deletedRoot = deletedRootDetail(reasonCode, result).reasonDetail?.deletedRoot;
   return {
-    ...analysis,
+    ...displayFacts,
     ...(reasonCode === undefined ? {} : { reasonCode }),
     ...(protectedEntry === undefined && secretPattern === undefined && deletedRoot === undefined ? {} : { reasonDetail: {
       ...(protectedEntry === undefined ? {} : { protectedEntry }),
@@ -259,6 +262,8 @@ export interface ApprovalRequest {
   id: string;
   // Display-only code for localizing the permission reason. The gate never reads it from an answer.
   reasonCode?: string;
+  /** Display only: the host decision that raised this card is a human-only floor. */
+  humanOnlyFloor?: true;
   // Display-only evidence that the shell analysis budget ran out.
   shellAnalysisLimited?: true;
   // Display fact: a built-in write_file target was not there when the card was built, so the card asks to create a file, not change one.

@@ -1,5 +1,9 @@
 // @vitest-environment jsdom
 import "../../../../../test/renderer/setup.js";
+import "../../../../__tests__/vitest-approval-presentation.js";
+import { captureShellWorkingDirectoryIdentity } from "../../../../permissions/shell-working-directory-identity.js";
+import { createShellApprovalDirectory } from "../../../../permissions/host-shell-execution-permit.js";
+import { buildHostShellExecutionPlan } from "../../../../permissions/host-shell-execution-plan.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { ToolApprovalContent } from "../ToolApprovalContent.js";
@@ -9,7 +13,9 @@ import type { ApprovalRequest } from "../../types.js";
 import type { ShellRuleApproval } from "../../../../shared/permissions-events.js";
 import { TEST_IDS } from "../../../../shared/test-ids.js";
 import { t } from "../../../../i18n/runtime.js";
-import { permissionFloorCode } from "../../../../permissions/decision-pipeline.js";
+import { ApprovalGate, approvalReasonFields } from "../../../../permissions/approval-gate.js";
+import { decidePermission, SANDBOX_UNAVAILABLE_REASON, type PermissionFloorCode } from "../../../../permissions/decision-pipeline.js";
+import { makeMockWebContents, sentApprovalCards } from "../../../../__tests__/test-helpers.js";
 
 const EXACT_RULE = "Bash(npm test)";
 
@@ -40,7 +46,7 @@ function shellRequest(rule: Partial<ShellRuleApproval> = {}, overrides: Partial<
 function floorRequest(sessionWaiver: boolean): ApprovalRequest {
   return shellRequest(
     { exactRule: null, denyRule: null, denyAllowed: false, floorSessionOnly: true, sessionAllowed: sessionWaiver, persistentAllowed: false },
-    { id: "help-floor", reasonCode: "sandbox-unavailable", requireExplicit: true, persistentAllowAllowed: false },
+    { id: "help-floor", humanOnlyFloor: true, requireExplicit: true, persistentAllowAllowed: false },
   );
 }
 
@@ -97,11 +103,26 @@ describe("ToolApprovalContent approval help", () => {
     // The card's own host-derived scope words, the same the line under the row shows for the selected choice.
     expect(scopeText("allow-project")).toContain(t("toolApprovalDialog.decisionAllowProject"));
     expect(scopeText("allow-project")).toContain(t("toolApprovalDialog.exactPersistentScope", { path: "project" }));
-    expect(scopeText("allow-everywhere")).toContain(t("toolApprovalDialog.exactScopeEverywhere"));
+    expect(scopeText("allow-everywhere")).toContain("프로젝트에 저장한 거부는 그 프로젝트에서 여전히 우선합니다.");
     expect(scopeText("deny-always")).toContain(t("approvalHelp.scopeDenyAlways"));
     expect(screen.getByTestId("approval-help-middle-default"))
       .toHaveTextContent(t("approvalHelp.middleDefault", { choice: t("toolApprovalDialog.decisionAllowSession") }));
     expect(screen.queryByTestId("approval-help-no-memory")).toBeNull();
+  });
+
+  it("explains the origin shared across URLs in the site and Everywhere choices", () => {
+    renderCard(exactRequest({
+      toolName: "web_fetch", toolCategory: "network", args: { url: "https://example.com/docs?a=1" },
+      approvalMemory: { kind: "key", key: "site", scope: { kind: "origin", origin: "https://example.com" } },
+    }));
+    openHelp();
+    expect(scopeText("allow-session")).toContain("example.com 열기·가져오기를 다시 묻지 않습니다.");
+    expect(scopeText("allow-everywhere")).toContain("https://example.com에 대한 이 요청을 모든 프로젝트에서 기억합니다.");
+    expect(scopeText("allow-everywhere")).toContain("새 경로나 쿼리는 먼저 위험도를 확인하고");
+    selectDecision("allow-everywhere");
+    expect(screen.getByTestId("allow-always-exact-scope")).toHaveTextContent(
+      t("toolApprovalDialog.rememberScopeOriginGlobal", { origin: "https://example.com" }),
+    );
   });
 
   it("drops project and everywhere when the host keeps the answer to this conversation", () => {
@@ -115,8 +136,8 @@ describe("ToolApprovalContent approval help", () => {
     renderCard(shellRequest({ denyAllowed: false }));
     openHelp();
     expect(helpScopes()).toEqual(["allow-session", "allow-project", "allow-everywhere"]);
-    expect(scopeText("allow-project")).toContain(t("approvalHelp.scopeProject"));
-    expect(scopeText("allow-everywhere")).toContain(t("approvalHelp.scopeEverywhere"));
+    expect(scopeText("allow-project")).toContain("이 프로젝트에서 일치하는 명령에 대한 허용 규칙을 저장합니다.");
+    expect(scopeText("allow-everywhere")).toContain("모든 프로젝트에서 일치하는 명령에 대한 허용 규칙을 저장합니다.");
   });
 
   it("suggests no remembered scope on a forced floor card that answers once", () => {
@@ -131,7 +152,7 @@ describe("ToolApprovalContent approval help", () => {
 
   it("suggests no remembered scope on a protected-path card the host answers once", () => {
     renderCard(exactRequest({
-      id: "help-protected", reasonCode: "protected-path", reasonDetail: { protectedEntry: ".git" }, requireExplicit: true,
+      id: "help-protected", humanOnlyFloor: true, reasonCode: "protected-path", reasonDetail: { protectedEntry: ".git" }, requireExplicit: true,
       allowedChoices: ["allow-once", "deny-once"], persistentAllowAllowed: false, exactRecordAllowed: false,
     }));
     openHelp();
@@ -140,17 +161,72 @@ describe("ToolApprovalContent approval help", () => {
     expect(screen.queryByTestId("approval-help-why")).toBeNull();
   });
 
-  it("calls a card person-only exactly for the host's floor reason codes", () => {
-    const codes = ["protected-path", "critical-delete", "project-escape", "other-principal", "sandbox-unavailable", "shell-analysis-limit",
-      "secret-read", "file-write", "shell-approval", "network-approval", "external-tool", "exfiltration-guardrail", "manual-rerun",
-      "automation-paused", "review-required", "reviewer-human-required", "rule-analysis-ask", "rule-ask", "destination-rule-ask"];
-    for (const reasonCode of codes) {
-      const { unmount } = renderCard(exactRequest({ id: `help-${reasonCode}`, reasonCode }));
-      openHelp();
-      expect([reasonCode, screen.queryByTestId("approval-help-person-only") !== null])
-        .toEqual([reasonCode, permissionFloorCode(reasonCode) !== undefined]);
-      unmount();
-    }
+  it.each([
+    { code: "protected-path", fileTarget: true },
+    { code: "critical-delete", fileTarget: false },
+    { code: "project-escape", fileTarget: true },
+    { code: "other-principal", fileTarget: false },
+    { code: "other-principal", fileTarget: false, externalContentNote: true },
+    { code: "sandbox-unavailable", fileTarget: false, reason: SANDBOX_UNAVAILABLE_REASON },
+    { code: "sandbox-unavailable", fileTarget: false, reason: t("shellExecution.gitBashHostApproval") },
+    { code: "shell-analysis-limit", fileTarget: false },
+  ] satisfies { code: PermissionFloorCode; fileTarget: boolean; externalContentNote?: boolean; reason?: string }[])(
+    "shows human-only help for host floor $code (external note $externalContentNote, reason $reason)",
+    async ({ code, fileTarget, externalContentNote, reason = "Host floor reason" }) => {
+      const tool = fileTarget ? { name: "write_file", kind: "write" } as const
+        : { name: externalContentNote ? "terminal_run" : "bash", kind: "shell" } as const;
+      const pipelineRequest = { tool: { ...tool, source: "builtin" as const }, mode: "allow" as const, headless: false,
+        floor: { code, reason } };
+      const result = decidePermission(pipelineRequest);
+      expect(result.outcome).toBe("ask-forced");
+      const wc = makeMockWebContents();
+      const gate = new ApprovalGate(wc as never);
+      const controller = new AbortController();
+      const cwd = process.cwd();
+      const command = "npm test";
+      const plan = buildHostShellExecutionPlan({
+        platform: process.platform, requestedSandbox: true,
+        activeCapability: { kind: "none", platform: process.platform, confidence: "verified", reason: "No containment" },
+      });
+      const directory = tool.name === "bash" ? createShellApprovalDirectory({
+        plan, planIdentity: plan.identity, toolName: tool.name, toolUseId: "floor-tool-use",
+        command, requestedCwd: undefined, executionCwd: cwd, resolvedCwd: cwd,
+        cwdIdentity: captureShellWorkingDirectoryIdentity(cwd), timeoutSeconds: 30,
+        executionMode: "default", justification: undefined, runInBackground: false, allowedDirectories: [],
+      }) : undefined;
+      const pending = gate.requestAndWait({
+        id: "floor-card", category: "tool", kind: "tool", toolName: tool.name, toolCategory: tool.kind, source: "builtin",
+        args: fileTarget ? { path: "/workspace/project/notes.txt" } : { command, timeoutSeconds: 30 },
+        ...(directory === undefined ? {} : { processCwd: { directory } }),
+        ...(externalContentNote ? { sessionId: "conversation", durableApprovalRecordAllowed: false, hostTerminal: {
+          tabId: "terminal", terminalSessionId: "terminal-session", sessionId: "conversation", shell: "bash",
+          physicalCwd: cwd, cwdDevice: "1", cwdInode: "2", command, afterExternalContent: true,
+        } } : {}),
+        createdAt: 1, reason: result.reason, forceExplicit: true, abortSignal: controller.signal,
+        ...approvalReasonFields({ ...result, pipelineRequest }, { fileTarget, ...(externalContentNote ? { externalContentNote } : {}) }),
+      });
+      try {
+        const card = sentApprovalCards<ApprovalRequest>(wc).at(-1);
+        if (!card) throw new Error("The approval gate did not send a card");
+        expect(card.humanOnlyFloor).toBe(true);
+        if (externalContentNote) expect(card.hostTerminalAfterExternalContent).toBe(true);
+        expect(card.reasonCode).toBe(externalContentNote || code === "sandbox-unavailable" && reason !== SANDBOX_UNAVAILABLE_REASON ? undefined : code);
+        renderCard(card);
+        openHelp();
+        expect(screen.getByTestId("approval-help-person-only")).toHaveTextContent(t("approvalHelp.personOnly"));
+        expect(screen.queryByTestId("approval-help-why")).toBeNull();
+      } finally {
+        controller.abort();
+        await pending.finally(() => directory?.dispose());
+      }
+    },
+  );
+
+  it("does not infer a floor from a display reason or a waiver flag", () => {
+    renderCard(shellRequest({ floorSessionOnly: true }, { reasonCode: "sandbox-unavailable" }));
+    openHelp();
+    expect(screen.getByTestId("approval-help-why")).toBeInTheDocument();
+    expect(screen.queryByTestId("approval-help-person-only")).toBeNull();
   });
 
   it("offers only the floor's own conversation waiver when the host does", () => {
@@ -158,6 +234,7 @@ describe("ToolApprovalContent approval help", () => {
     openHelp();
     expect(helpScopes()).toEqual(["allow-session"]);
     expect(scopeText("allow-session")).toContain(t("approvalHelp.scopeSessionFloor"));
+    expect(screen.getByTestId("approval-help")).not.toHaveTextContent(/menus beside|menu beside Deny/i);
     expect(scopeText("allow-session")).not.toContain(t("approvalHelp.scopeSession"));
     expect(screen.getByTestId("approval-help-person-only")).toBeInTheDocument();
     expect(screen.queryByTestId("approval-help-why")).toBeNull();
@@ -207,8 +284,11 @@ describe("ToolApprovalContent approval help", () => {
         const deny = screen.getByTestId(TEST_IDS.denyButton);
         deny.focus();
         fireEvent.keyDown(deny, { key: "ArrowRight" });
+        expect(screen.getByTestId(TEST_IDS.allowSessionButton)).toHaveFocus();
         fireEvent.keyDown(document.activeElement ?? panel, { key: "ArrowRight" });
+        expect(screen.getByTestId(TEST_IDS.approveButton)).toHaveFocus();
         fireEvent.keyDown(document.activeElement ?? panel, { key: "ArrowRight" });
+        expect(deny).toHaveFocus();
       },
       allowOnce: () => { fireEvent.click(screen.getByTestId(TEST_IDS.approveButton)); },
       deny: () => { fireEvent.click(screen.getByTestId(TEST_IDS.denyButton)); },
@@ -218,14 +298,17 @@ describe("ToolApprovalContent approval help", () => {
       denyAlways: () => { selectDecision("deny-always"); fireEvent.click(screen.getByTestId(TEST_IDS.denyButton)); },
     };
     const run = async (request: ApprovalRequest, withHelp: boolean) => {
-      const log: unknown[] = [];
+      const log = [];
       for (const [name, step] of Object.entries(steps)) {
         const record = vi.fn().mockResolvedValue({ ok: true });
         vi.stubGlobal("ave", { userApproval: { record } });
         const { onDecide, unmount } = renderCard(request);
         if (withHelp) openHelp();
         const panel = screen.getByTestId("tool-approval-panel");
+        const keyboardTarget = name.endsWith("OnHelpToggle") ? helpToggle() : panel;
+        keyboardTarget.focus();
         await step(panel);
+        if (name.startsWith("key") || name === "escape") expect(keyboardTarget).toHaveFocus();
         await act(async () => { await Promise.resolve(); });
         log.push({
           name,
@@ -242,8 +325,44 @@ describe("ToolApprovalContent approval help", () => {
     for (const request of [exactRequest(), shellRequest(), floorRequest(true)]) {
       const closed = await run(request, false);
       const open = await run(request, true);
-      expect(JSON.stringify(open)).toBe(JSON.stringify(closed));
-      expect(closed.some((entry) => (entry as { decided: unknown[] }).decided.length > 0)).toBe(true);
+      expect(open).toEqual(closed);
+      const entries = Object.fromEntries(closed.map(({ name, ...entry }) => [name, entry]));
+      for (const action of ["keyA", "keyAOnHelpToggle", "allowOnce"]) {
+        expect(entries[action]?.decided).toEqual([["allow-once", undefined]]);
+      }
+      for (const action of ["keyD", "keyDOnHelpToggle", "deny"]) {
+        expect(entries[action]?.decided).toEqual([["deny-once"]]);
+      }
+      expect(entries.escape?.decided).toEqual(request.requireExplicit ? [] : [["deny-once"]]);
+      expect(entries.arrows?.decided).toEqual([]);
+      for (const action of ["keyA", "keyAOnHelpToggle", "keyD", "keyDOnHelpToggle", "escape", "arrows", "allowOnce", "deny"]) {
+        expect(entries[action]?.recorded).toEqual([]);
+      }
+      expect(entries.arrows?.focused).toBe(TEST_IDS.denyButton);
+
+      const record = (decision: "allow" | "deny", scope: string, ruleScope?: string) => [[{
+        requestId: request.id, toolName: request.toolName, args: JSON.stringify(request.args),
+        source: request.source, decision, scope, verdictAtApproval: "medium", nlJustification: null,
+        trustOrigin: request.trustOrigin, approvalCacheKey: request.approvalCacheKey,
+        ...(ruleScope === undefined ? {} : { rule: { action: decision, scope: ruleScope } }),
+      }]];
+      const shell = request.shellRule !== undefined;
+      expect(entries.middle?.decided).toEqual([[shell ? "allow-once" : "allow-session", undefined]]);
+      expect(entries.middle?.recorded).toEqual(record("allow", "session", shell ? "session" : undefined));
+      if (request.humanOnlyFloor) {
+        for (const action of ["project", "everywhere", "denyAlways"]) {
+          // A refused selection leaves the active slot on its default choice.
+          expect(entries[action]?.decided).toEqual(action === "denyAlways" ? [["deny-once"]] : [["allow-once", undefined]]);
+          expect(entries[action]?.recorded).toEqual(action === "denyAlways" ? [] : record("allow", "session", "session"));
+        }
+      } else {
+        expect(entries.project?.decided).toEqual([[shell ? "allow-once" : "allow-always", undefined]]);
+        expect(entries.project?.recorded).toEqual(record("allow", "persistent", shell ? "project" : undefined));
+        expect(entries.everywhere?.decided).toEqual([[shell ? "allow-once" : "allow-always", undefined]]);
+        expect(entries.everywhere?.recorded).toEqual(record("allow", shell ? "persistent" : "global", shell ? "always" : undefined));
+        expect(entries.denyAlways?.decided).toEqual([["deny-once"]]);
+        expect(entries.denyAlways?.recorded).toEqual(record("deny", "persistent", shell ? "always" : undefined));
+      }
     }
   });
 

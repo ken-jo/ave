@@ -115,12 +115,6 @@ const EMPTY_ENUM_OPTION_LABEL = '""';
 
 const UNSUPPORTED_ELICITATION_SCHEMA: ElicitationSchemaParseResult = { supported: false, fields: [] };
 
-// The host reason codes of the 질문† (ask-human) floors the permission decision tree lists (the host's `PERMISSION_FLOOR_CODES`):
-// only a present person answers them, never the mode or the reviewer. The help says so only when the host named one of them.
-const PERSON_ONLY_REASON_CODES: ReadonlySet<string> = new Set([
-  "protected-path", "critical-delete", "project-escape", "other-principal", "sandbox-unavailable", "shell-analysis-limit",
-]);
-
 /** The dedicated card that draws `request` instead of this one, or null when this card draws it. The render routes on this, and
  * only this card carries the approval help, so the help's first automatic opening is never spent on a card without it. */
 function dedicatedCardOf(request: ApprovalRequest): "browser-site" | "user-owned-surface" | "extension-start" | "egress-host" | null {
@@ -399,6 +393,15 @@ function rememberScopeTools(request: Pick<ApprovalRequest, "toolName" | "source"
   if (sharesTextWriteMemory(request)) return SHARED_TEXT_WRITE_TOOLS.join(", ");
   if (memory?.kind === "key" && memory.scope.kind === "mcp-tool") return memory.scope.toolName;
   return request.toolName;
+}
+
+/** The host and port displayed for an origin in a conversation site grant. */
+function siteHost(origin: string): string {
+  try {
+    return new URL(origin).host;
+  } catch {
+    return origin;
+  }
 }
 
 /** What "remember" on this card will actually cover. Read only from the host-derived `approvalMemory` on the
@@ -781,10 +784,15 @@ export function ToolApprovalContent({
   const helpAutoEligible = helpRequestId !== null && firstHelpEligible && surfaceShown && !modalOpen && !interactionLocked;
   useEffect(() => {
     if (!helpAutoEligible || helpRequestId === null || helpGuide === null) return;
-    if (autoHelpRequestRef.current === helpRequestId) return;
-    if (!helpGuide.claimFirstExpansion(helpRequestId)) return;
-    autoHelpRequestRef.current = helpRequestId;
-    setHelpOpenFor(helpRequestId);
+    const expandIfVisible = () => {
+      if (document.visibilityState !== "visible" || autoHelpRequestRef.current === helpRequestId) return;
+      if (!helpGuide.claimFirstExpansion(helpRequestId)) return;
+      autoHelpRequestRef.current = helpRequestId;
+      setHelpOpenFor(helpRequestId);
+    };
+    expandIfVisible();
+    document.addEventListener("visibilitychange", expandIfVisible);
+    return () => document.removeEventListener("visibilitychange", expandIfVisible);
   }, [helpAutoEligible, helpGuide, helpRequestId]);
 
   const proposedDecisionIndex = proposedChoice === "deny-once"
@@ -1165,11 +1173,15 @@ export function ToolApprovalContent({
     : choice === "allow-everywhere"
     ? !readjudicateSelected && request.approvalMemory?.kind === "key" && request.approvalMemory.scope.kind === "mcp-tool"
       ? tHook("toolApprovalDialog.rememberScopeMcpToolGlobal", { serverId: request.approvalMemory.scope.serverId })
-      : tHook("toolApprovalDialog.exactScopeEverywhere")
+      : !readjudicateSelected && request.approvalMemory?.kind === "key" && request.approvalMemory.scope.kind === "origin"
+        ? tHook("toolApprovalDialog.rememberScopeOriginGlobal", { origin: request.approvalMemory.scope.origin })
+        : tHook("toolApprovalDialog.exactScopeEverywhere")
     : readjudicateSelected
       ? tHook("toolApprovalDialog.exactPersistentScope", { path: folderName(displayHostPath(cwd)) })
       : rememberScopeText(tHook, request, cwd);
   const scopeHints: Partial<Record<RememberingChoice, string>> = {
+    ...(decisionModel.variant === "exact" && coversSite && request.approvalMemory?.kind === "key" && request.approvalMemory.scope.kind === "origin"
+      ? { "allow-session": tHook("toolApprovalDialog.siteAllowScope", { site: siteHost(request.approvalMemory.scope.origin) }) } : {}),
     ...(exactScopeCwd === null ? {} : {
       "allow-run": exactScopeText("allow-run", exactScopeCwd),
       "allow-project": exactScopeText("allow-project", exactScopeCwd),
@@ -1343,8 +1355,8 @@ export function ToolApprovalContent({
             {/* What the card asks and what each choice it offers does; never a decision. */}
             <ApprovalHelp
               model={decisionModel}
-              session={shellRule?.floorSessionOnly === true ? "floor" : coversSite ? "site" : "conversation"}
-              personOnly={(request.reasonCode !== undefined && PERSON_ONLY_REASON_CODES.has(request.reasonCode)) || shellRule?.floorSessionOnly === true}
+              session={shellRule?.floorSessionOnly === true ? "floor" : "conversation"}
+              personOnly={request.humanOnlyFloor === true}
               scopeHints={scopeHints}
               askRule={explicitAskRule}
               open={helpOpenFor === request.id}

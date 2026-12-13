@@ -15,8 +15,8 @@ import {
 } from "./approval-decision.js";
 
 /** What "Allow for this conversation" holds on this card, as the card's own request says: the no-confinement floor's session
- * waiver, the agent browser's site grant for a `web_fetch` origin, or an ordinary conversation answer. */
-export type ApprovalHelpSessionKind = "floor" | "site" | "conversation";
+ * waiver or an ordinary conversation answer. Host-derived scopes can supply their own wording. */
+export type ApprovalHelpSessionKind = "floor" | "conversation";
 
 /** What each remembered choice does on this card. One choice id means different things per card type, so the variant decides. */
 function scopeExplanationKey(model: ApprovalDecisionModel, choice: RememberingChoice, session: ApprovalHelpSessionKind): string {
@@ -25,19 +25,18 @@ function scopeExplanationKey(model: ApprovalDecisionModel, choice: RememberingCh
       return "approvalHelp.scopeDenyAlways";
     case "allow-session":
       if (model.variant === "path-grant") return "approvalHelp.scopeSessionFolder";
-      return session === "floor" ? "approvalHelp.scopeSessionFloor"
-        : session === "site" ? "approvalHelp.scopeSessionSite"
-        : "approvalHelp.scopeSession";
+      return session === "floor" ? "approvalHelp.scopeSessionFloor" : "approvalHelp.scopeSession";
     case "allow-run":
       return "approvalHelp.scopeRun";
     case "allow-project":
       // The Git Bash card saves its exact command as a project rule.
-      return model.variant === "git-bash" ? "approvalHelp.scopeGitBashExact" : "approvalHelp.scopeProject";
+      return model.variant === "git-bash" ? "approvalHelp.scopeGitBashExact"
+        : model.variant === "shell" ? "approvalHelp.scopeShellProject" : "approvalHelp.scopeProject";
     case "allow-everywhere":
       // A folder card's lasting allow keeps the folder; the Git Bash card's saves its prefix as a project rule.
       return model.variant === "path-grant" ? "approvalHelp.scopeFolder"
         : model.variant === "git-bash" ? "approvalHelp.scopeGitBashPrefix"
-        : "approvalHelp.scopeEverywhere";
+        : model.variant === "shell" ? "approvalHelp.scopeShellEverywhere" : "toolApprovalDialog.exactScopeEverywhere";
   }
 }
 
@@ -106,7 +105,7 @@ export function ApprovalHelp({
           </ul>
           {scopes.length > 0 ? (
             <>
-              <p>{t("approvalHelp.scopeIntro", { deny: t(DECISION_LABEL_KEYS["deny-once"]) })}</p>
+              <p>{t("approvalHelp.scopeIntro")}</p>
               <ul className="space-y-1">
                 {scopes.map((choice) => (
                   <li key={choice} data-testid="approval-help-scope" data-choice={choice}>

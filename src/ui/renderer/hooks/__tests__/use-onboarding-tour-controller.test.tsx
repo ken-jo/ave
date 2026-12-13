@@ -1,9 +1,12 @@
-import { act, cleanup, render, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FIRST_BOOT_SCENARIO_ID } from "../../../../shared/first-boot-tour.js";
 import { DEFAULT_TOUR_STATE, type OnboardingDecision, type TourState } from "../../../../shared/tour-contract.js";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "../../../../components/ui/dialog.js";
-import { ApprovalDock } from "../../components/permissions/ApprovalDock.js";
+import { useState } from "react";
+import type { ApprovalRequest } from "../../types.js";
+import { ApprovalHelpContext } from "../../onboarding/approval-help-context.js";
+import { ApprovalDock, ApprovalLaneCard } from "../../components/permissions/ApprovalDock.js";
 import { useOnboardingTourController } from "../use-onboarding-tour-controller.js";
 import { getOnboardingBlockerCount } from "../../../../components/ui/modal-presence.js";
 
@@ -38,6 +41,20 @@ function createApi(decision: OnboardingDecision = freshDecision) {
     for (const handler of startHandlers) handler({ scenarioId });
   };
   return { api: api as never, ...api.tour, listPending: api.onboarding.listPending, hasApiKey: api.hasApiKey, emitStart };
+}
+
+function FocusedApprovalPane({ api, request }: {
+  api: Parameters<typeof useOnboardingTourController>[0];
+  request: ApprovalRequest;
+}) {
+  const { approvalHelp } = useOnboardingTourController(api);
+  const [focus, setFocus] = useState("left");
+  return (
+    <ApprovalHelpContext.Provider value={approvalHelp}>
+      <button type="button" onFocus={() => setFocus("right")}>Right pane</button>
+      <ApprovalLaneCard key={focus} conversationLabel={focus} queue={[request]} onDecide={vi.fn()} />
+    </ApprovalHelpContext.Provider>
+  );
 }
 
 describe("useOnboardingTourController", () => {
@@ -261,10 +278,40 @@ describe("useOnboardingTourController", () => {
       act(() => { first = result.current.approvalHelp.claimFirstExpansion("req-1"); });
       expect(first).toBe(true);
       expect(result.current.approvalHelp.claimFirstExpansion("req-2")).toBe(false);
-      // The claiming card keeps its claim across re-renders, after the seen state has come back.
+      expect(result.current.approvalHelp.claimFirstExpansion("req-1")).toBe(false);
       await waitFor(() => expect(result.current.tourState?.scenarios["approval-card-v1"]?.seenAt).toBeDefined());
-      expect(result.current.approvalHelp.claimFirstExpansion("req-1")).toBe(true);
+      expect(result.current.approvalHelp.claimFirstExpansion("req-1")).toBe(false);
       expect(markSeen).toHaveBeenCalledExactlyOnceWith("approval-card-v1");
+    });
+
+    it("keeps a closed lesson closed when pane focus remounts the same unattributed request", async () => {
+      const { api, markSeen } = withState(DEFAULT_TOUR_STATE);
+      markSeen.mockImplementation(async () => ({ ok: true, state: seenState() }));
+      const request: ApprovalRequest = {
+        id: "unattributed", category: "tool", toolName: "web_fetch", toolCategory: "network",
+        args: { url: "https://example.com" }, reason: "Review access", createdAt: 1, requireExplicit: false,
+      };
+      render(<FocusedApprovalPane api={api} request={request} />);
+      const first = screen.getByTestId("approval-help-toggle");
+      await waitFor(() => expect(first.getAttribute("aria-expanded")).toBe("true"));
+      fireEvent.click(first);
+      expect(first.getAttribute("aria-expanded")).toBe("false");
+      act(() => screen.getByRole("button", { name: "Right pane" }).focus());
+      const remounted = screen.getByTestId("approval-help-toggle");
+      expect(remounted).not.toBe(first);
+      expect(remounted.getAttribute("aria-expanded")).toBe("false");
+      expect(markSeen).toHaveBeenCalledExactlyOnceWith("approval-card-v1");
+    });
+
+    it("reads the current tips state even from a guide retained across a settings change", async () => {
+      const { api, markSeen, setGuideHidden } = withState(DEFAULT_TOUR_STATE);
+      setGuideHidden.mockResolvedValue({ ok: true, state: { ...DEFAULT_TOUR_STATE, tipsEnabled: false } });
+      const { result } = renderHook(() => useOnboardingTourController(api));
+      await waitFor(() => expect(result.current.tourState).not.toBeNull());
+      const guide = result.current.approvalHelp;
+      await act(async () => { await result.current.setGuideHidden(true); });
+      expect(guide.claimFirstExpansion("req-1")).toBe(false);
+      expect(markSeen).not.toHaveBeenCalled();
     });
 
     it("never opens the help by itself before the state is read, once it was seen, or with tips turned off", async () => {

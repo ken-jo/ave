@@ -74,7 +74,6 @@ export function useOnboardingTourController(
   // A mutation answers with the newest state; a boot read that lands after it must not roll it back.
   const mutatedRef = useRef(false);
   const tourStateRef = useRef(tourState);
-  tourStateRef.current = tourState;
   const milestonesInFlightRef = useRef(new Set<GuideMilestoneId>());
   // Until the boot read returns, milestone events are held rather than written; an unread state writes nothing.
   const bootKnownRef = useRef(false);
@@ -86,6 +85,7 @@ export function useOnboardingTourController(
   const applyResult = useCallback((result: TourStateResult): boolean => {
     if (!result.ok) return false;
     mutatedRef.current = true;
+    tourStateRef.current = result.state;
     setTourState(result.state);
     return true;
   }, []);
@@ -209,11 +209,12 @@ export function useOnboardingTourController(
     }
   }, [api, applyResult]);
 
-  const claimApprovalHelp = useCallback((requestId: string, state: TourState | null) => {
-    if (approvalHelpClaimRef.current !== null) return approvalHelpClaimRef.current === requestId;
+  const claimApprovalHelp = useCallback((requestId: string) => {
+    const state = tourStateRef.current;
     // An unread state grants nothing; the card asks again when the state arrives.
     if (!bootKnownRef.current || state === null || !state.tipsEnabled) return false;
     if (state.scenarios[APPROVAL_HELP_SCENARIO_ID]?.seenAt !== undefined) return false;
+    if (approvalHelpClaimRef.current !== null) return false;
     approvalHelpClaimRef.current = requestId;
     // Recorded once: a failed save is not retried this launch, so the help opens by itself at most once per launch.
     void api.tour.markSeen(APPROVAL_HELP_SCENARIO_ID).then(applyResult, () => false).then((saved) => {
@@ -223,7 +224,7 @@ export function useOnboardingTourController(
   }, [api, applyResult]);
   // A new object per host state, so a card that asked before the state was read asks again once it is.
   const approvalHelp = useMemo<ApprovalHelpGuide>(() => ({
-    claimFirstExpansion: (requestId) => claimApprovalHelp(requestId, tourState),
+    claimFirstExpansion: (requestId) => tourState !== null && claimApprovalHelp(requestId),
   }), [claimApprovalHelp, tourState]);
 
   useEffect(() => {
