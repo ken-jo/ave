@@ -378,6 +378,50 @@ describe("SurfaceGuideHost", () => {
     expect(document.activeElement).toBe(invoker);
   });
 
+  it("records a visible replay when its anchor goes stale and suppresses the next automatic cue", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const onReplayClosed = vi.fn();
+    const { props, update, setContent } = setup({ onReplayClosed }, null);
+    update({ replay: { seq: 1, lesson: "terminal-tab-v1", invoker: null } });
+    setContent(<TerminalPane />);
+    await flush();
+    expect(guide()).not.toBeNull();
+    setContent(<TerminalPane anchors={false} />);
+    await flush();
+    await act(async () => { vi.advanceTimersByTime(GUIDE_STALE_GRACE_MS + 1); });
+    expect(onReplayClosed).toHaveBeenCalledExactlyOnceWith(1);
+    expect(props.record).toHaveBeenCalledExactlyOnceWith("terminal-tab-v1", "seen");
+    update({ replay: null });
+    setContent(<TerminalPane />);
+    await flush();
+    expect(guide()).toBeNull();
+    expect(props.autoTip.claim).not.toHaveBeenCalled();
+  });
+
+  it("leaves the history alone when a replay loses its anchor before its first visible frame", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "requestAnimationFrame", "cancelAnimationFrame"] });
+    const onReplayClosed = vi.fn();
+    const { props, update, setContent } = setup({ autoReady: false, onReplayClosed });
+    update({ replay: { seq: 1, lesson: "terminal-tab-v1", invoker: null } });
+    await act(async () => {});
+    expect(guide()).not.toBeNull();
+    setContent(null);
+    await act(async () => {});
+    await act(async () => { vi.advanceTimersByTime(GUIDE_STALE_GRACE_MS + 1); });
+    expect(onReplayClosed).toHaveBeenCalledExactlyOnceWith(1);
+    expect(props.record).not.toHaveBeenCalled();
+  });
+
+  it("records a visible replay that another replay replaces", async () => {
+    const { props, update } = setup({ autoReady: false });
+    update({ replay: { seq: 1, lesson: "terminal-tab-v1", invoker: null } });
+    await flush();
+    update({ replay: { seq: 2, lesson: "memory-v1", invoker: null } });
+    await flush();
+    expect(props.record).toHaveBeenCalledExactlyOnceWith("terminal-tab-v1", "seen");
+    expect(props.autoTip.claim).not.toHaveBeenCalled();
+  });
+
   it("opens a requested guide in place when its surface is already on screen", async () => {
     const { props, update } = setup({ tourState: { ...DEFAULT_TOUR_STATE, tipsEnabled: false } });
     update({ replay: { seq: 1, lesson: "terminal-tab-v1", invoker: null } });

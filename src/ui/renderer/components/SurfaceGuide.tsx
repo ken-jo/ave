@@ -157,7 +157,13 @@ export function SurfaceGuideHost(props: SurfaceGuideHostProps) {
     hold(false);
     setPlaced(false);
     missingSinceRef.current = null;
-    if (active.replaySeq !== null) propsRef.current.onReplayClosed?.(active.replaySeq);
+    if (active.replaySeq !== null) {
+      if (presentedSeq.current === active.seq) {
+        autoTip.markSeen(active.lesson);
+        propsRef.current.record(active.lesson, "seen");
+      }
+      propsRef.current.onReplayClosed?.(active.replaySeq);
+    }
     const invoker = active.invoker;
     const focused = document.activeElement;
     if (restoreFocus && invoker?.isConnected && (focused === null || focused === document.body || contentRef.current?.contains(focused))) {
@@ -208,7 +214,7 @@ export function SurfaceGuideHost(props: SurfaceGuideHostProps) {
       const cue = findCue(active.lesson, active.surfaceKey);
       const scope = cue?.scope();
       const anchor = scope ? findGuideAnchor(scope, stepOf(active.lesson, active.stepIndex).anchors) : null;
-      if (!cue || (waitingForPaint && !anchor)) {
+      if (!cue || (!anchor && (waitingForPaint || !automatic))) {
         // Let a tab move between panes before releasing its unpainted reservation or closing its callout.
         missingSinceRef.current ??= now;
         if (now - missingSinceRef.current >= GUIDE_STALE_GRACE_MS) close();
@@ -330,10 +336,7 @@ export function SurfaceGuideHost(props: SurfaceGuideHostProps) {
   const finish = useCallback((outcome: "complete" | "dismiss") => {
     const active = activeRef.current;
     if (!active) return;
-    if (active.replaySeq !== null) {
-      autoTip.markSeen(active.lesson);
-      propsRef.current.record(active.lesson, "seen");
-    } else if (autoTip.spent()) {
+    if (active.replaySeq === null && autoTip.spent()) {
       propsRef.current.record(active.lesson, outcome);
     }
     close();
