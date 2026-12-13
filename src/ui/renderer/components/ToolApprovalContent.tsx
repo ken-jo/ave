@@ -69,6 +69,7 @@ import { terminalCommandLookalikes } from "../../../shared/terminal-command-look
 import { ApprovalDecisionBar, decisionSlotsDisabled, useApprovalDecisionState } from "./permissions/ApprovalDecisionBar.js";
 import {
   allowRefusalKey,
+  defaultAllowChoice,
   exactDecisionModel,
   oneShotDecisionModel, conversationAskDecisionModel,
   offersFloorSessionWaiver,
@@ -717,6 +718,10 @@ export function ToolApprovalContent({
       ...(runStage === undefined ? {} : { stage: runStage }), ...(coversSite ? { sessionLabelKey: "toolApprovalDialog.siteAllow" } : {}) });
   }, [explicitAskRule, conversationAskOffered, shellRule, outOfDirScopes, outOfDirSuggestedParent, settingsEditing, approvalIsOneShot, finalVerdict, rememberIsSessionOnly, hasSession, exactAllowRefusal, exactDenyRefusal, runStage, coversSite]);
   const decision = useApprovalDecisionState(request?.id ?? null);
+  // The site sentence describes the conversation-long site allow only while that is what the remembering button would commit:
+  // an exact card that offers it, with nothing else selected. Any other choice keeps its own scope sentence.
+  const siteAllowActive = coversSite && decisionModel.variant === "exact"
+    && (decision.selected ?? defaultAllowChoice(decisionModel)) === "allow-session";
   const readjudicationOffered = request?.readjudication !== undefined && request.source === "plugin"
     && finalVerdict === "high" && decisionModel.variant === "exact" && !approvalIsOneShot
     && request.persistentAllowAllowed === true;
@@ -1668,8 +1673,8 @@ export function ToolApprovalContent({
                 {note}
               </p>
             ))}
-            {coversSite && request.approvalMemory?.kind === "key" && request.approvalMemory.scope.kind === "origin" ? (
-              // The site allow is the card's only remembering choice, so this line describes it in the button's own scope words.
+            {siteAllowActive && request.approvalMemory?.kind === "key" && request.approvalMemory.scope.kind === "origin" ? (
+              // The site allow is the choice the remembering button commits now, so this line uses the button's own scope words.
               <p className="text-tiny text-muted-foreground" data-testid="allow-always-exact-scope">
                 {tHook("toolApprovalDialog.siteAllowScope", { site: siteHost(request.approvalMemory.scope.origin) })}
               </p>
