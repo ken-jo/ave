@@ -17,7 +17,6 @@ import {
   subscriptionAcceptsModelOverride,
   type SubscriptionChatRuntimeSelection,
 } from "../../shared/subscription-runtime.js";
-import { stripSuggestedReplies } from "../suggested-replies.js";
 import { t } from "../../i18n/index.js";
 import { estimateTokens } from "../../shared/token-estimate.js";
 import { clampBackgroundOutputTokenLimit } from "../llm/output-token-limit.js";
@@ -321,6 +320,5 @@ export async function generateTextForRoute(
       if (!outputLimitReached || abortSignal?.aborted) throw error;
     }
     if (abortSignal?.aborted) throw new Error("LLM generation aborted");
-    // Strip reply markup because plugins and routines consume the returned text verbatim.
-    return stripSuggestedReplies(text).trim();
+    return text.trim();
 }

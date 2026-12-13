@@ -3,12 +3,13 @@ import type {
   PlatformConversationEvent,
   PlatformConversationEventSink,
 } from "../../engine/conversation-platform-protocol.js";
-import { detectFromStream } from "../../lib/stream-markers.js";
 import { deriveTurnFailureSummary } from "../../engine/turn-failure-summary.js";
 import type { ChatInputOrigin, QueueDelivery, RemoteControllerAuthority, VerifiedUserKeyboardIntent } from "../../shared/chat-origin.js";
 import type { ActiveRolePrompt } from "../../data/role-presets.js";
 import type { ConversationLoop, RunTurnOptions, TurnResult } from "../../engine/conversation-loop.js";
 import type { UserContentPart } from "../../engine/llm/types.js";
+import type { SuggestionModelRoute } from "../../engine/suggested-replies.js";
+import { detectFromStream } from "../../lib/stream-markers.js";
 import { createDlpSafeUuid } from "../../shared/dlp-safe-id.js";
 import {
   authorizationRequiredStateForOutput,
@@ -19,10 +20,6 @@ import {
   countResourceAttachmentFences,
   MCP_RESOURCE_ATTACHMENTS_PER_TURN,
 } from "../../shared/mcp-resource-bounds.js";
-import {
-  createStreamingFilter,
-  stripSuggestedReplies,
-} from "../../engine/suggested-replies.js";
 
 export type ConversationStreamEventSink = PlatformConversationEventSink;
 
@@ -31,9 +28,11 @@ export function deferTurnCompletion(sink: ConversationStreamEventSink): {
   sink: ConversationStreamEventSink;
   failHostSubmittedTurn(): void;
   publish(): void;
+  afterPublish(callback: () => void): void;
   publishAfterTurnSettles(onTurnSettled: (listener: () => void) => () => void): void;
 } {
   let terminal: Extract<PlatformConversationEvent, { kind: "turn.completed" | "turn.error" }> | undefined;
+  let afterPublish: (() => void) | undefined;
   let hostSubmitted = false;
   let reportedError = false;
   const publish = (): void => {
@@ -41,6 +40,9 @@ export function deferTurnCompletion(sink: ConversationStreamEventSink): {
     const event = terminal;
     terminal = undefined;
     sink(event);
+    const callback = afterPublish;
+    afterPublish = undefined;
+    if (event.kind === "turn.completed") callback?.();
   };
   return {
     sink: (event) => {
@@ -62,6 +64,7 @@ export function deferTurnCompletion(sink: ConversationStreamEventSink): {
       };
     },
     publish,
+    afterPublish: (callback) => { afterPublish = callback; },
     publishAfterTurnSettles: (onTurnSettled) => {
       let settled = false;
       let unsubscribe: (() => void) | undefined;
@@ -114,6 +117,9 @@ export async function runStreamedTurn(
     queueDelivery?: QueueDelivery;
     abortSignal?: AbortSignal;
     maxRounds?: number;
+    /** The main composer input before file mentions expand it into model context. */
+    suggestionInput?: string;
+    afterCompletion?: (callback: () => void) => void;
   },
 ): Promise<TurnResult> {
   // Mint row identity before timeline emission and pass that same id into history persistence.
@@ -137,9 +143,9 @@ export async function runStreamedTurn(
   }
   const inputOrigin = envelope?.kind.inputOrigin ?? options.inputOrigin;
   const originSource = envelope?.source ?? null;
-  // Withhold possible trailing suggestion tags until parsing completes; see docs/architecture/proposals/suggested-replies-ghost-text.md.
-  let suggestedRepliesFilter = createStreamingFilter();
-  let roundSuggestion: string | null = null;
+  let suggestionRoute: SuggestionModelRoute | undefined;
+  let suggestionInput = options.suggestionInput;
+  let hasFinalAnswer = false;
   send({ kind: "turn.started" });
   // Announce input once after turn.started with host-resolved origin for every surface.
   send({
@@ -160,22 +166,20 @@ export async function runStreamedTurn(
         ownerDetail: { text },
       }),
       onTextDelta: (text) => {
-        roundSuggestion = null;
-        const visible = suggestedRepliesFilter.feed(text);
-        if (visible) send({ kind: "assistant.text.delta", text: visible });
+        hasFinalAnswer = false;
+        send({ kind: "assistant.text.delta", text });
       },
+      onTextReplaced: (text) => send({ kind: "assistant.text.replaced", ownerDetail: { text } }),
+      ...(options.suggestionInput === undefined ? {} : {
+        onModelAttempt: (route: SuggestionModelRoute) => { suggestionRoute = route; },
+      }),
       onAssistantRound: ({ roundIndex, text, thought, stopReason, hasToolCalls, messageId, continuesForGuidance }) => {
-        const visible = stripSuggestedReplies(text);
-        const { suggestedReply } = suggestedRepliesFilter.finish();
-        roundSuggestion = stopReason === "end_turn" && !hasToolCalls
-          && detectFromStream(visible).cleanedText.trim() ? suggestedReply : null;
-        // The canonical body includes any literal suffix held back by the filter.
-        suggestedRepliesFilter = createStreamingFilter();
+        hasFinalAnswer = stopReason === "end_turn" && !hasToolCalls && !continuesForGuidance;
         send({
           kind: "assistant.round.completed",
           round: {
             roundIndex,
-            text: visible,
+            text,
             stopReason,
             hasToolCalls,
             ...(continuesForGuidance ? { continuesForGuidance } : {}),
@@ -267,7 +271,7 @@ export async function runStreamedTurn(
           send({ kind: "compaction.failed" });
           return;
         }
-        roundSuggestion = null;
+        hasFinalAnswer = false;
         send({
           kind: "turn.error",
           // Derive share-safe failures from a closed table, never raw errors.
@@ -329,7 +333,8 @@ export async function runStreamedTurn(
       onLlmStatus: (status) => send({ kind: "model.status", ownerDetail: { status } }),
       onFallback: (from, to) => send({ kind: "model.fallback", from, to }),
       onGuidanceInjected: (text, row) => {
-        if (row.roundBoundary) roundSuggestion = null;
+        if (row.roundBoundary) hasFinalAnswer = false;
+        if (row.steering && suggestionInput !== undefined) suggestionInput = text;
         send({
           kind: "guidance.applied",
           text,
@@ -381,9 +386,6 @@ export async function runStreamedTurn(
       userMessageId,
     },
   );
-  const { trailing } = suggestedRepliesFilter.finish();
-  if (trailing) send({ kind: "assistant.text.delta", text: trailing });
-  send({ kind: "suggestions.updated", reply: result.stopReason === "end_turn" ? roundSuggestion : null });
   const authorizationRequired = authorizationRequiredStateForOutput(
     result.authorizationRequired,
   );
@@ -396,5 +398,16 @@ export async function runStreamedTurn(
       ? { authorizationRequired }
       : {}),
   });
+  if (suggestionRoute && hasFinalAnswer && suggestionInput?.trim()
+    && result.stopReason === "end_turn" && !result.projectWorkRevoked) {
+    const answer = detectFromStream(result.text).cleanedText;
+    if (answer.trim() && result.route !== "command") {
+      conversationLoop.requestSuggestedReplies(
+        suggestionRoute, suggestionInput, answer,
+        (reply) => send({ kind: "suggestions.updated", reply }),
+        { turnSignal: options.abortSignal, afterCompletion: options.afterCompletion },
+      );
+    }
+  }
   return result;
 }

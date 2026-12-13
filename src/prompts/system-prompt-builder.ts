@@ -753,14 +753,6 @@ export class SystemPromptBuilder {
       },
     });
 
-    // Keep the suggested-replies wire contract aligned with docs/architecture/proposals/suggested-replies-ghost-text.md.
-    this.sources.push({
-      id: 9.85,
-      name: "Suggested Replies",
-      refresh: "static",
-      build: () => t("be_systemPromptBuilder.suggestedRepliesInstruction"),
-    });
-
     this.sources.sort((a, b) => a.id - b.id);
   }
 }

@@ -16,6 +16,7 @@ import {
   markTurnAssistantInterrupted,
   setAssistantError,
   TranscriptBoundaries,
+  replaceStreamingAssistantText,
   upsertStreamingAssistant,
   type ChatEntry,
 } from "../../../lib/chat-stream-state.js";
@@ -245,6 +246,11 @@ export function useChatState(
           const base = p;
           return upsertStreamingAssistant(base, message, "status");
         });
+      } else if (ev.type === "text_replaced" && typeof ev.text === "string") {
+        if (finalAssistantRoundClosedRef.current) return;
+        const text = ev.text;
+        streamRef.current = text;
+        setEntries((p) => replaceStreamingAssistantText(p, text));
       } else if (ev.type === "text_delta" && ev.text) {
         if (finalAssistantRoundClosedRef.current) {
           if (debugStreamEnabled) {
@@ -709,6 +715,7 @@ export function useChatState(
   }, [releaseActiveStream]);
 
   const appendUserMessage = useCallback((content: string, injectHint?: "queue" | "interrupt"): void => {
+    resetSuggestedReplies();
     setEntries((p) => appendUserEntry(p, content, injectHint));
   }, []);
 

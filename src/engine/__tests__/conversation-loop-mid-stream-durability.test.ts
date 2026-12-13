@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { ConversationLoop } from "../conversation-loop.js";
-import type { GenericMessage, LLMProvider, StreamEvent, StreamTurnParams } from "../llm/types.js";
+import type { GenericMessage, LLMProvider, StreamEvent, StreamTurnParams, StructuredOutputRequest } from "../llm/types.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { createDynamicTool } from "../../tools/base.js";
 import { MemoryManager } from "../../memory/memory-manager.js";
@@ -21,6 +21,14 @@ import { SubAgentRunner, exactToolScope } from "../subagent-runner.js";
 import { openFeatureNamespace } from "../../main/storage/feature-namespace.js";
 import { makeConversationPermissionDeps } from "./support/conversation-loop-fixtures.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
+
+import { deferTurnCompletion, runStreamedTurn } from "../../ipc/handlers/chat-stream.js";
+import { createLegacyChatStreamEventSink } from "../../api/platform-conversation-legacy-adapter.js";
+import type { ChatStreamEvent } from "../../lib/chat-stream-state.js";
+import type { PlatformConversationEvent } from "../conversation-platform-protocol.js";
+import * as systemSubagentRoutes from "../system-subagent-route.js";
+import type { LLMSettings } from "../../data/settings-store.js";
+import { DEFAULT_SETTINGS } from "../../data/settings-defaults.js";
 
 const SESSION_ID = "5d1e2f3a-46a9-493a-8a3e-f277ba673230";
 
@@ -94,9 +102,15 @@ function toolRound(text: string, id: string, name: string): StreamEvent[] {
   ];
 }
 
-function buildLoop(memoryManager: MemoryManager, toolRegistry: ToolRegistry, provider: LLMProvider): ConversationLoop {
+function buildLoop(
+  memoryManager: MemoryManager,
+  toolRegistry: ToolRegistry,
+  provider: LLMProvider,
+  settings: ReturnType<typeof fakeLlmSettings> & Pick<LLMSettings, "compactionModelSelection"> = fakeLlmSettings(),
+  suggestedRepliesEnabled = true,
+): ConversationLoop {
   const loop = new ConversationLoop({
-    settingsService: { get: () => fakeLlmSettings(), getSecret: () => "test-key" },
+    settingsService: { get: (key: string) => key === "features" ? { suggestedRepliesEnabled } : settings, getSecret: () => "test-key" },
     systemPromptBuilder: { build: () => "system" },
     toolRegistry,
     memoryManager,
@@ -308,6 +322,187 @@ describe("mid-stream durability", () => {
     expect(messages.map((m) => m.role)).toEqual(["user", "assistant", "tool_result", "assistant"]);
     expect(messages.some((m) => m.meta?.interrupted)).toBe(false);
     expect(existsSync(turnInflightPath(join(dir, "sessions"), SESSION_ID))).toBe(false);
+  });
+
+  it.each(["", "Accepted "])("settles a stopped schema retry with accepted prefill %j", async (prefill) => {
+    const toolRegistry = new ToolRegistry();
+    toolRegistry.register(okTool("probe_tool", "probe output"));
+    const error = "400 Invalid schema for function 'probe_tool'";
+    const abort = new AbortController();
+    const provider = new ScriptedProvider([
+      ...(prefill ? [[
+        { type: "text_delta", text: prefill },
+        { type: "message_complete", stopReason: "max_tokens" },
+      ] satisfies StreamEvent[]] : []),
+      [
+        { type: "text_delta", text: "Draft " },
+        {
+          type: "error",
+          error,
+          providerError: {
+            origin: "provider",
+            statusCode: 400,
+            providerCode: "invalid_function_parameters",
+            messagePreview: error,
+          },
+        },
+      ],
+      streamThenBlock("Final", () => abort.abort()),
+    ]);
+    const loop = buildLoop(
+      new MemoryManager({ aveDir: dir }), toolRegistry, provider, fakeLlmSettings({ provider: "openai-compatible" }),
+    );
+    const frames: ChatStreamEvent[] = [];
+    const sink = createLegacyChatStreamEventSink((_channel, event) => { frames.push(event as ChatStreamEvent); }, { streamId: 1 });
+    const result = await runStreamedTurn(loop, "write", sink, { ...userKeyboardTurn(), abortSignal: abort.signal });
+
+    const textFrames = frames.filter((frame) => frame.type === "text_delta" || frame.type === "text_replaced");
+    expect(textFrames).toEqual([
+      ...(prefill ? [{ type: "text_delta", streamId: 1, text: prefill }] : []),
+      { type: "text_delta", streamId: 1, text: "Draft " },
+      { type: "text_replaced", streamId: 1, text: prefill },
+      { type: "text_delta", streamId: 1, text: "Final" },
+    ]);
+    expect(frames).toContainEqual({ type: "done", streamId: 1, interrupted: true });
+    const finalText = `${prefill}Final`;
+    expect(result).toMatchObject({ text: finalText, stopReason: "interrupted" });
+    const reloaded = (new MemoryManager({ aveDir: dir }).sessions.loadSession(SESSION_ID) ?? []) as GenericMessage[];
+    expect(historyToEntries(reloaded.map(serializeHistoryMessage)).at(-1)).toMatchObject({
+      kind: "assistant", text: finalText, interrupted: true,
+    });
+  });
+
+  it("settles the same literal answer with suggestions enabled or disabled and retries only the auxiliary call", async () => {
+    const chunks = ["  시작 ", "\n<suggested_", "replies>literal</suggested_replies>", "  \n"];
+    const text = chunks.join("");
+    const results = [];
+    for (const enabled of [true, false]) {
+      const provider = new ScriptedProvider([[
+        ...chunks.map(text => ({ type: "text_delta" as const, text })),
+        { type: "message_complete", stopReason: "end_turn" },
+      ]]);
+      const generateStructured = vi.fn<(request: StructuredOutputRequest) => Promise<unknown>>()
+        .mockRejectedValueOnce(new Error("connection lost"))
+        .mockResolvedValueOnce({ suggestions: ["Show another example"] });
+      const loop = buildLoop(
+        new MemoryManager({ aveDir: dir }), new ToolRegistry(),
+        Object.assign(provider, { generateStructured }), fakeLlmSettings(), enabled,
+      );
+      const events: PlatformConversationEvent[] = [];
+      const result = await runStreamedTurn(loop, "Question", event => { events.push(event); }, {
+        ...userKeyboardTurn(), suggestionInput: "Question",
+      });
+      if (enabled) {
+        await vi.waitFor(() => expect(events.at(-1)).toEqual({ kind: "suggestions.updated", reply: "Show another example" }));
+        expect(generateStructured).toHaveBeenCalledTimes(2);
+        expect(events.map(event => event.kind).indexOf("turn.completed")).toBeLessThan(
+          events.map(event => event.kind).indexOf("suggestions.updated"),
+        );
+        expect(generateStructured.mock.calls[0]?.[0].prompt).toBe(JSON.stringify({ userMessage: "Question", answer: text }));
+      } else {
+        expect(generateStructured).not.toHaveBeenCalled();
+        expect(events.some(event => event.kind === "suggestions.updated")).toBe(false);
+      }
+      expect(provider.seen).toHaveLength(1);
+      expect(events.flatMap(event => event.kind === "assistant.text.delta" ? [event.text] : [])).toEqual(chunks);
+      expect(result.text).toBe(text);
+      const persisted = loop.getHistory().getMessages().findLast(message => message.role === "assistant");
+      expect(persisted?.content).toBe(text);
+      results.push(events.filter(event => event.kind === "assistant.text.delta" || event.kind === "assistant.round.completed"));
+    }
+    expect(results[0]?.filter(event => event.kind === "assistant.text.delta")).toEqual(
+      results[1]?.filter(event => event.kind === "assistant.text.delta"),
+    );
+  });
+
+  it.each(["stop", "switch", "new message"] as const)("cancels a pending auxiliary request on %s", async (action) => {
+    const calls = signal();
+    const aborted = signal();
+    const provider = new ScriptedProvider([
+      [{ type: "text_delta", text: "An answer" }, { type: "message_complete", stopReason: "end_turn" }],
+      [{ type: "text_delta", text: "A later answer" }, { type: "message_complete", stopReason: "end_turn" }],
+    ]);
+    const generateStructured = vi.fn(async ({ abortSignal }: StructuredOutputRequest) => {
+      calls.fire();
+      await new Promise<void>(resolve => abortSignal.addEventListener("abort", () => {
+        aborted.fire();
+        resolve();
+      }, { once: true }));
+      // Even a transport that resolves a valid object after an abort cannot publish it.
+      return { suggestions: ["Stale reply"] };
+    });
+    const loop = buildLoop(new MemoryManager({ aveDir: dir }), new ToolRegistry(), Object.assign(provider, { generateStructured }));
+    const events: PlatformConversationEvent[] = [];
+    const emit = (event: PlatformConversationEvent) => { events.push(event); };
+    await runStreamedTurn(loop, "First", emit, { ...userKeyboardTurn(), suggestionInput: "First" });
+    await calls.fired;
+    switch (action) {
+      case "stop": loop.abortCurrentTurn(); break;
+      case "switch": loop.replaceSessionIdentity("96bf7d15-f2a0-42c1-ad5f-83c189813ca0"); break;
+      case "new message": await runStreamedTurn(loop, "Second", emit, userKeyboardTurn()); break;
+    }
+    await aborted.fired;
+    await Promise.resolve();
+    expect(events.some(event => event.kind === "suggestions.updated")).toBe(false);
+    expect(generateStructured).toHaveBeenCalledOnce();
+  });
+
+  it.each(["interrupted", "failed"] as const)("does not start suggestions for a %s answer", async (outcome) => {
+    const abort = new AbortController();
+    const provider = new ScriptedProvider(outcome === "interrupted"
+      ? [streamThenBlock("Partial", () => abort.abort())]
+      : [[{ type: "text_delta", text: "Partial" }, { type: "error", error: "model failed" }]]);
+    const generateStructured = vi.fn();
+    const loop = buildLoop(new MemoryManager({ aveDir: dir }), new ToolRegistry(), Object.assign(provider, { generateStructured }));
+    await runStreamedTurn(loop, "Question", () => {}, {
+      ...userKeyboardTurn(), suggestionInput: "Question", abortSignal: abort.signal,
+    });
+    expect(generateStructured).not.toHaveBeenCalled();
+  });
+
+  it("starts the configured auxiliary model after the deferred completion frame", async () => {
+    const provider = new ScriptedProvider([[
+      { type: "text_delta", text: "An answer" },
+      { type: "message_complete", stopReason: "end_turn" },
+    ]]);
+    const generateStructured = vi.fn(async () => ({ suggestions: ["Keep looking"] }));
+    const resolveRoute = vi.spyOn(systemSubagentRoutes, "resolveSystemSubagentRoute").mockResolvedValue({
+      provider: Object.assign(new ScriptedProvider([]), { generateStructured }),
+      llmSettings: DEFAULT_SETTINGS.llm,
+      model: "small-model",
+    });
+    const selected = { vendor: "openai" as const, model: "small-model" };
+    const loop = buildLoop(new MemoryManager({ aveDir: dir }), new ToolRegistry(), provider, {
+      ...fakeLlmSettings(), compactionModelSelection: selected,
+    });
+    const events: PlatformConversationEvent[] = [];
+    const completion = deferTurnCompletion(event => { events.push(event); });
+    await runStreamedTurn(loop, "Question", completion.sink, {
+      ...userKeyboardTurn(), suggestionInput: "Question", afterCompletion: completion.afterPublish,
+    });
+    expect(resolveRoute).not.toHaveBeenCalled();
+    completion.publish();
+    expect(events.at(-1)).toMatchObject({ kind: "turn.completed" });
+    await vi.waitFor(() => expect(events.at(-1)).toEqual({ kind: "suggestions.updated", reply: "Keep looking" }));
+    expect(resolveRoute).toHaveBeenCalledWith(expect.anything(), selected);
+    expect(generateStructured).toHaveBeenCalledWith(expect.objectContaining({ model: "small-model" }));
+    expect(provider.seen).toHaveLength(1);
+  });
+
+  it("cancels deferred suggestion startup if the conversation changes before publication", async () => {
+    const provider = new ScriptedProvider([[
+      { type: "text_delta", text: "An answer" },
+      { type: "message_complete", stopReason: "end_turn" },
+    ]]);
+    const generateStructured = vi.fn();
+    const loop = buildLoop(new MemoryManager({ aveDir: dir }), new ToolRegistry(), Object.assign(provider, { generateStructured }));
+    const completion = deferTurnCompletion(() => {});
+    await runStreamedTurn(loop, "Question", completion.sink, {
+      ...userKeyboardTurn(), suggestionInput: "Question", afterCompletion: completion.afterPublish,
+    });
+    loop.replaceSessionIdentity("96bf7d15-f2a0-42c1-ad5f-83c189813ca0");
+    completion.publish();
+    expect(generateStructured).not.toHaveBeenCalled();
   });
 
   it("snapshots the streaming text, which a reload after a death folds back in under the round's id", async () => {

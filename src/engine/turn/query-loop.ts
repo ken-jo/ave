@@ -46,7 +46,6 @@ import { rejectedToolNameFromError, withoutDroppedTools } from "../llm/rejected-
 import { nextToolTrustOrigin, rationaleProvenanceFor } from "./trust-origin.js";
 import { contextBudgetForCurrentRuntime, warnUnstatedReasoningOnce } from "./compaction.js";
 import { dropToolResultImages, countRequestImages, isContextLengthError, applyRequestImageBound } from "../auto-compact.js";
-import { stripSuggestedReplies } from "../suggested-replies.js";
 import { isHostExitAbort } from "./turn-journal.js";
 import { HOST_EXIT_INTERRUPTION } from "../../memory/session-turn-journal.js";
 import { GUIDE_JOINED_MAX_CHARS, mergeGuidanceApprovalReasonPrefixes } from "./guidance-limits.js";
@@ -298,6 +297,9 @@ export async function queryLoop(
     });
     const turnProvider = self.provider instanceof FallbackProvider
       ? self.provider.withCallbacks({
+        onAttempt: (provider, params) => callbacks?.onModelAttempt?.({
+          provider, model: params.model, catalogModel: params.catalogModel,
+        }),
         onFallback: callbacks?.onFallback,
         onStatus: (status) => {
           if (status.phase === "fallback") turnModelSettings = undefined;
@@ -913,16 +915,20 @@ export async function queryLoop(
           });
         }
       }
+      const requestPrefill: string | undefined = continuationPrefillText;
       const carryTextAtStreamStart = continuationCarryText;
       const carryThoughtAtStreamStart = continuationCarryThought;
       let streamedText = "";
       let streamedThought = "";
       const renderPartial = () => ({
-        content: storedText(stripSuggestedReplies(carryTextAtStreamStart + streamedText), true),
+        content: storedText(carryTextAtStreamStart + streamedText, true),
         thought: carryThoughtAtStreamStart + streamedThought,
       });
       // The rows this request carries; a row appended after assembly was not sent with it.
       const requestRows = messagesForRound;
+      if (!(self.provider instanceof FallbackProvider)) {
+        callbacks?.onModelAttempt?.({ provider: turnProvider, model, catalogModel: apiRound?.catalogModel });
+      }
       const stream = await collectActiveRuntimeRoundStream(
         {
           provider: turnProvider,
@@ -941,13 +947,11 @@ export async function queryLoop(
                 callbacks?.onReasoningDelta?.(text);
               }
             : callbacks?.onReasoningDelta,
-          onTextDelta: roundJournal
-            ? (text: string) => {
-                streamedText += text;
-                roundJournal.notePartial(renderPartial);
-                callbacks?.onTextDelta?.(text);
-              }
-            : callbacks?.onTextDelta,
+          onTextDelta: (text: string) => {
+            streamedText += text;
+            roundJournal?.notePartial(renderPartial);
+            callbacks?.onTextDelta?.(text);
+          },
           // A later request that ends without usage must not put the projection back.
           onRequestStarted: () => {
             self.history.noteRequestSent(requestRows);
@@ -1069,6 +1073,13 @@ export async function queryLoop(
               remainingTools: toolSchemas.length,
             },
           });
+          // Restore the accepted prefill before a retry can be stopped or emit more text.
+          continuationPrefillText = requestPrefill;
+          const rejectedDraftHadText = streamedText.length > 0;
+          streamedText = "";
+          streamedThought = "";
+          roundJournal?.notePartial(renderPartial);
+          if (rejectedDraftHadText) callbacks?.onTextReplaced?.(carryTextAtStreamStart);
           // Schema retry does not consume an assistant round; total iterations remain budget-bounded.
           continue;
         }
@@ -1138,9 +1149,8 @@ export async function queryLoop(
           branch: "interrupted",
           data: { round: roundIndex, priorTextChars: (stream.text ?? "").length },
         });
-        // Strip suggestion markup before persistence; interruption is metadata, never synthetic model prose.
         // Prepend continuation carry so interrupted chains retain their full partial answer.
-        const savedText = stripSuggestedReplies(continuationCarryText + (stream.text ?? ""));
+        const savedText = continuationCarryText + (stream.text ?? "");
         self.history.append({
           role: "assistant",
           // An interrupted answer may stop inside its summary block.
@@ -1164,10 +1174,8 @@ export async function queryLoop(
         self, subscriptionUsage, subscriptionRuntime, stream, stopReason === "end_turn",
       );
       // Keep raw continuation carry to preserve inter-chunk whitespace and exact prefill.
-      // Strip suggestions once from the merged answer before history, callbacks, and return values.
-      const mergedRawText = continuationCarryText + streamText;
+      const mergedText = continuationCarryText + streamText;
       const mergedThought = continuationCarryThought + thoughtContent;
-      const mergedText = stripSuggestedReplies(mergedRawText);
 
       // Length truncation without tools may continue; defer commit and callbacks until one merged answer ends.
       const madeProgress = streamText.length > 0 || thoughtContent.length > 0;
@@ -1197,24 +1205,24 @@ export async function queryLoop(
           data: {
             continuationsRun,
             cap: MAX_LENGTH_CONTINUATIONS,
-            carryTextChars: mergedRawText.length,
+            carryTextChars: mergedText.length,
           },
         });
       }
 
       if (willContinue) {
-        continuationCarryText = mergedRawText;
+        continuationCarryText = mergedText;
         continuationCarryThought = mergedThought;
         // Continue answer text verbatim; reasoning-only truncation reopens its unfinished think block.
         continuationPrefillText =
-          mergedRawText.length > 0 ? mergedRawText : `<think>\n${mergedThought}`;
+          mergedText.length > 0 ? mergedText : `<think>\n${mergedThought}`;
         continuationsRun += 1;
         assistantRoundsRun += 1;
         self.tracer.step("LENGTH_CONTINUATION", {
           round: roundIndex,
           continuationsRun,
           carryTextLen: continuationCarryText.length,
-          reopenedThink: mergedRawText.length === 0,
+          reopenedThink: mergedText.length === 0,
         });
         // Continuations share roundIndex and an open UI card; firing completion here would drop later deltas.
         continue;

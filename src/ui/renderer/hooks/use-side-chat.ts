@@ -14,6 +14,7 @@ import {
   isTranscriptFrame,
   markTurnAssistantInterrupted,
   setAssistantError,
+  replaceStreamingAssistantText,
   upsertStreamingAssistant,
   type ChatEntry,
   type ChatStreamEvent,
@@ -443,6 +444,11 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
         const message = formatLlmStatusMessage(ev);
         if (!message) return;
         setEntries((p) => upsertStreamingAssistant(p, message, "status"));
+      } else if (ev.type === "text_replaced" && typeof ev.text === "string") {
+        if (finalAssistantRoundClosedRef.current) return;
+        const text = ev.text;
+        streamRef.current = text;
+        setEntries((p) => replaceStreamingAssistantText(p, text));
       } else if (ev.type === "text_delta" && ev.text) {
         if (finalAssistantRoundClosedRef.current) return;
         const delta = ev.text;

@@ -32,7 +32,7 @@ export const SECTION_SETTING_CONTROLS: Readonly<Record<string, readonly SettingC
   "appearance-font": [{ path: "appearance.font.family", label: "appearanceTab.fontFamilyLabel" }, { path: "appearance.font.sizeScale", label: "appearanceTab.fontSizeLabel" }],
   "appearance-terminal": [{ path: "appearance.terminalFont.family", label: "appearanceTab.terminalFamily" }, { path: "appearance.terminalFont.size", label: "appearanceTab.terminalSize" }, { path: "appearance.terminalFont.lineHeight", label: "appearanceTab.terminalLineHeight" }, { path: "appearance.terminal.scrollback", label: "appearanceTab.terminalScrollback" }, { path: "appearance.terminal.cursorStyle", label: "appearanceTab.terminalCursor" }, { path: "appearance.terminal.copyOnSelect", label: "appearanceTab.terminalCopyOnSelect" }, { path: "appearance.terminal.optionAsMeta", label: "appearanceTab.terminalOptionAsMeta" }, { path: "appearance.terminal.shell", label: "appearanceTab.terminalShell" }],
   "appearance-zoom": [{ path: "appearance.zoomLevel", label: "appearanceTab.zoom" }],
-  "chat-optimization": [{ path: "chat.autoCompact", label: "chatTab.autoCompactLabel" }],
+  "chat-optimization": [{ path: "chat.autoCompact", label: "chatTab.autoCompactLabel" }, { path: "features.suggestedRepliesEnabled", label: "chatTab.suggestedRepliesLabel" }],
   "chat-documents": [
     { path: "documents.openMode", label: "documentSettings.title" },
     { path: "documents.editorCommand", label: "documentSettings.editorCommandLabel" },

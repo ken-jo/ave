@@ -26,6 +26,8 @@ export type CheckpointTrigger = "auto-compact" | "manual";
 
 export const EMPTY_ASSISTANT_RESPONSE_TEXT = t("be_chatStreamState.emptyAssistantResponse");
 
+export type ChatStreamTextReplacement = { type: "text_replaced"; text: string };
+
 export type ChatStreamEvent = {
   type: string;
   streamId?: number;
@@ -587,6 +589,13 @@ export function upsertStreamingAssistant(
     next.push({ kind: "assistant" as const, text, streaming: true });
   }
   return next;
+}
+
+export function replaceStreamingAssistantText(entries: ChatEntry[], text: string): ChatEntry[] {
+  if (text) return upsertStreamingAssistant(entries, text);
+  const index = streamingEntryIdx(entries, "assistant");
+  if (index < 0) return entries;
+  return [...entries.slice(0, index), ...entries.slice(index + 1)];
 }
 
 export function finalizeStreamingReasoning(

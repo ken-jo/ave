@@ -1,6 +1,7 @@
 // Reject slash-command prefixes in suggested replies; keep dismissal latched for the turn until a new user message. See
 // docs/architecture/proposals/suggested-replies-ghost-text.md.
 import { useEffect, useSyncExternalStore } from "react";
+import { hasSuggestedReplyCommandPrefix } from "../../../shared/suggested-reply.js";
 import { getApi } from "../api-client.js";
 
 export interface SuggestedRepliesSnapshot {
@@ -13,14 +14,6 @@ const EMPTY_SNAPSHOT: SuggestedRepliesSnapshot = {
   text: null,
   isDismissed: false,
 };
-
-// A suggestion matching this pattern is dropped before it reaches the store.
-// Spec §10 / #980 intent = drop LLM-generated executable command payloads
-// even when they are single-token host commands (`/clear`, `/help`, `!ls`)
-// because Tab-accept fills the composer and the next Enter can execute it
-// unintentionally. `$` is limited to env-assignment shape so natural
-// currency/prose suggestions are not silently removed.
-const COMMAND_PREFIX_PATTERN = /^(?:\/\S*|!\S*|\$[A-Za-z_][A-Za-z0-9_]*=)/;
 
 // Module-level store — single source of truth for all subscribers. Reset to
 // `EMPTY_SNAPSHOT` on every empty push so React's `Object.is` snapshot check
@@ -54,7 +47,7 @@ function getSnapshot(): SuggestedRepliesSnapshot {
 function sanitizeReply(reply: unknown): string | null {
   if (typeof reply !== "string") return null;
   const trimmed = reply.trim();
-  if (trimmed.length === 0 || COMMAND_PREFIX_PATTERN.test(trimmed)) return null;
+  if (trimmed.length === 0 || hasSuggestedReplyCommandPrefix(trimmed)) return null;
   return reply;
 }
 
@@ -136,6 +129,7 @@ function ensureIpcWired(): void {
   try {
     const api = getApi();
     ipcUnsub = api.onChatStream((ev) => {
+      if (ev.type === "user_message") resetSuggestedReplies();
       if (ev.type !== "suggested_replies") return;
       const reply = (ev as { reply?: unknown }).reply;
       pushSuggestedReply(typeof reply === "string" ? reply : null);
