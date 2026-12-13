@@ -10,10 +10,12 @@ For current Windows confinement and transport, see the
 platform comparisons and legacy Windows relay details below describe the
 protocol migration. Versioned schemas record their released contracts.
 
-**Released contract.** Ave 0.15.0 is the first release to serve protocol `"5"`
-and serves it exclusively (`HOST_PROTOCOL_VERSION`,
-`src/plugins/isolation/host-api-wire.ts`). Extensions targeting it declare
-`requires.hostProtocol: "5"` and `requires.minAppVersion: "0.15.0"`.
+**Released contract.** Ave 0.15.0 introduced protocol `"5"`, which Ave 0.16.0
+continues to serve exclusively (`HOST_PROTOCOL_VERSION`,
+`src/plugins/isolation/host-api-wire.ts`). Extensions using the additive
+`authDeviceCode/*` wire methods introduced in 0.16.0 declare
+`requires.hostProtocol: "5"` and `requires.minAppVersion: "0.16.0"`.
+Extensions that only use the 0.15.0 surface may retain the earlier minimum.
 Ave 0.14.0 serves protocol `"3"`; extensions for that host retain
 `requires.hostProtocol: "3"` and `requires.minAppVersion: "0.14.0"`.
 Protocol 5 keeps protocol 4's host-generated state on plugin loopback OAuth
@@ -44,8 +46,8 @@ frozen at its original public URL. Neither v0.14.1 nor v0.14.2 existed as a
 release tag.
 The v5 JSON schema, generator, and parity test remain. Section 6.1 describes the
 current schema policy; the older publication plans below are historical.
-Publish protocol-5 plugin replacements with the coordinated 0.15.0 app release
-and `requires.minAppVersion: "0.15.0"`.
+Vendor the contract from the app tag for the declared minimum app version.
+The `v0.16.0` tag carries the additive device-code methods.
 
 Status: design, decided; the wire step ([§9.4](../history/plugin-hostapi-protocol-migration.md#94-the-wire-step-implementation-plan)) is implemented on `main`; the Lease step
 ([§9.1](../history/plugin-hostapi-protocol-migration.md#91-steps), §4.1, [§9.5](../history/plugin-hostapi-protocol-migration.md#95-the-lease-release-target-alerts-integration-and-publication-sequence-decisions-8-and-19)) was amended on 2026-09-27 with decisions 8-26 (§13), in two rounds
