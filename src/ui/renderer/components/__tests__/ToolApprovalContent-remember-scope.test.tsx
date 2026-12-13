@@ -64,13 +64,21 @@ describe("ToolApprovalContent remember scope", () => {
     // of a rules-only row).
     expect(line).toContain("새 경로나 쿼리는 먼저 위험도를 확인하고, 더 위험해 보이면 다시 묻습니다");
     // Always deny leaves the middle button on the site allow, so the site sentence stays.
+    expect(screen.getByTestId(TEST_IDS.allowSessionButton)).toHaveAttribute("data-choice", "allow-session");
     selectDecision("deny-always");
+    // The line explains what the middle button commits, so both stay on the site allow.
+    expect(screen.getByTestId(TEST_IDS.allowSessionButton)).toHaveAttribute("data-choice", "allow-session");
     expect(screen.getByTestId("allow-always-exact-scope").textContent).toContain("이 대화가 끝날 때까지 a.example");
     // A project-wide choice is not the conversation-long site allow: its own folder sentence comes back.
     selectDecision("allow-project");
     const always = screen.getByTestId("allow-always-exact-scope").textContent ?? "";
     expect(always).toContain("https://a.example:443에 대한 이 요청을 'project' 폴더에서 기억합니다");
     expect(always).not.toContain("이 대화가 끝날 때까지");
+    // Everywhere remembers by origin too, not "this exact input".
+    selectDecision("allow-everywhere");
+    const everywhere = screen.getByTestId("allow-always-exact-scope").textContent ?? "";
+    expect(everywhere).toContain("https://a.example:443에 대한 이 요청을 모든 프로젝트에서 기억합니다");
+    expect(everywhere).not.toContain("정확히 이 입력");
   });
 
   it("keeps the folder sentence for a web_fetch origin card that cannot offer the conversation allow", () => {

@@ -6832,6 +6832,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "toolApprovalDialog.rememberScopeMcpTool": "{serverId} 서버의 이 도구를 모든 인자에 대해 '{path}' 폴더에서 기억합니다. 한 번 허용은 현재 호출에만 적용되며, 기억해도 거부·확인 규칙과 필수 승인은 유지됩니다.",
   "toolApprovalDialog.rememberScopeMcpToolGlobal": "{serverId} 서버의 이 도구를 모든 인자와 작업 경로에서 기억합니다. 거부·확인 규칙과 필수 승인은 유지됩니다.",
   "toolApprovalDialog.rememberScopeOrigin": "{origin}에 대한 이 요청을 '{path}' 폴더에서 기억합니다. 새 경로나 쿼리는 먼저 위험도를 확인하고, 더 위험해 보이면 다시 묻습니다.",
+  "toolApprovalDialog.rememberScopeOriginGlobal": "{origin}에 대한 이 요청을 모든 프로젝트에서 기억합니다. 새 경로나 쿼리는 먼저 위험도를 확인하고, 더 위험해 보이면 다시 묻습니다. 어디서든 저장한 거부가 여전히 우선합니다.",
   "toolApprovalDialog.rememberScopePath": "{target}에 대한 이 작업을 '{path}' 폴더에서 기억합니다. 내용이 다르면 먼저 위험도를 확인하고, 더 위험해 보이면 다시 묻습니다.",
   "toolApprovalDialog.rememberScopeFileWrites": "{target}에 대한 파일 만들기·수정 작업 전체를 '{path}' 폴더에서 기억합니다. 내용이 다르면 먼저 위험도를 확인하고, 더 위험해 보이면 다시 묻습니다.",
   "toolApprovalDialog.rememberScopeTransfer": "{source}에서 {destination}(으)로의 이 작업을 덮어쓰기 없이 '{path}' 폴더에서 기억합니다",
