@@ -877,10 +877,15 @@ async function detectWindowsBootInputs(
     : mxc.state === "available" ? { state: "checking" } : { state: "unavailable", reason: mxc.reason,
       ...(mxc.containerBackendAbsent === true && mxc.baseContainerApiPresent === false
         ? { containerBackendAbsent: true } : {}) };
+  let sharedProofRejected = launcherRejected;
+  if (hostMxc.state === "unavailable" && hostMxc.reason === "runtime-root-unproved") {
+    const { proveWindowsMxcRuntimeRoot } = await import("../../permissions/mxc-runtime-root.js");
+    // An optional proof only refuses when a previously established root can no longer be verified.
+    try { proveWindowsMxcRuntimeRoot(false); } catch { sharedProofRejected = true; }
+  }
   let extensionMxc: WindowsSandboxPlanInputs["extensionMxc"] = hostMxc.state === "unavailable"
-    && (workerRequested || hostMxc.reason === "launcher-mismatch")
-    ? { state: "unavailable", reason: hostMxc.reason === "launcher-mismatch" || hostMxc.reason === "runtime-root-unproved"
-      ? "request-rejected" : hostMxc.reason }
+    && (workerRequested || sharedProofRejected)
+    ? { state: "unavailable", reason: sharedProofRejected ? "request-rejected" : hostMxc.reason }
     : { state: "unavailable", reason: "runtime-unavailable" };
   if ((shellRequested || workerRequested) && hostMxc.state === "checking") {
     const { MxcCapabilityUnavailableError } = await import("../../permissions/mxc-extension-errors.js");

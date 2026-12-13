@@ -42,6 +42,8 @@ const h = vi.hoisted(() => ({
   proofState: vi.fn(),
   adoptProof: vi.fn(() => true),
   assertHolderRuntime: vi.fn(),
+  assertLauncherPin: vi.fn(),
+  proveRoot: vi.fn(),
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
   homesCalls: [] as string[],
@@ -53,6 +55,8 @@ vi.mock("../../permissions/mxc-runtime-root.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../permissions/mxc-runtime-root.js")>();
   return {
     ...actual,
+    proveWindowsMxcRuntimeRoot: (required: boolean) => h.proveRoot.getMockImplementation() === undefined
+      ? actual.proveWindowsMxcRuntimeRoot(required) : h.proveRoot(required),
     // This file's simulated drive holds no provable root; the boot gate's own handling of either outcome is what is checked.
     establishMxcSandboxHomesParent: () => {
       h.homesCalls.push("establish");
@@ -86,7 +90,7 @@ vi.mock("../../permissions/mxc-windows.js", async (importOriginal) => ({
   detectHostMxcPrerequisites: h.detectMxc,
   probeHostMxcPowerShellStart: h.startProbe,
   getHostWxcExecIdentity: h.requireLauncher,
-  assertHostWxcExecPin: () => {},
+  assertHostWxcExecPin: h.assertLauncherPin,
   resolveHostWxcExecPath: h.verifyLauncher,
 }));
 
@@ -208,6 +212,8 @@ beforeEach(() => {
   });
   h.offlineConfinement.mockReset().mockReturnValue(false);
   h.requireLauncher.mockReset().mockReturnValue("C:/example/resources/wxc-exec.exe");
+  h.assertLauncherPin.mockReset();
+  h.proveRoot.mockReset();
   h.verifyLauncher.mockReset().mockImplementation(async () => h.requireLauncher());
   h.runtimeActive.mockReset().mockReturnValue(false);
   h.checkDeps.mockReset();
@@ -641,6 +647,56 @@ describe("initSandboxGate — Windows sandbox HOME parent", () => {
       "boot: Windows sandbox HOME root unavailable: %s", "root not private",
     );
     expect(h.detectMxc).toHaveBeenCalledOnce();
+  });
+
+  const hookBootCases = [false, true].flatMap(workers =>
+    (["never set up", "proved root lost", "proved launcher lost"] as const).map(evidence => ({ workers, evidence })));
+  it.each(hookBootCases)("applies the ordinary hook policy after boot with workers $workers and MXC $evidence", async ({ workers, evidence }) => {
+    const { createHookCommandAuthorizer } = await import("../../hooks/hook-command-policy.js");
+    const { PermissionManager } = await import("../../permissions/permission-manager.js");
+    const { answeringRequestAndWait } = await import("../../__tests__/support/answering-approval-gate.js");
+    const { assertExtensionStartAllowed } = await vi.importActual<typeof import("../../permissions/os-sandbox.js")>("../../permissions/os-sandbox.js");
+    const scratch = await mkdtemp(join(tmpdir(), "boot-hook-policy-"));
+    const absent = evidence === "never set up";
+    if (absent) {
+      h.establishHomesError = new Error("Root was never established");
+      h.requireLauncher.mockImplementation(() => { throw new Error("Launcher is missing"); });
+      h.detectMxc.mockResolvedValue({ ...MXC_OLD, reason: "binary-missing" });
+    }
+    setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: scratch, sid: "S-1-5-21-1000" });
+    try {
+      await initSandboxGate(harness.context(true, workers));
+      const requestAndWait = answeringRequestAndWait(() => ({ choice: "deny-once" }));
+      const permissionManager = new PermissionManager(join(scratch, "permissions.json"));
+      const authorize = createHookCommandAuthorizer({ permissionManager, approvalGate: { requestAndWait } });
+      if (evidence === "proved launcher lost") {
+        expect(h.assertLauncherPin).toHaveBeenCalledOnce();
+        h.assertLauncherPin.mockImplementation(() => { throw new Error("Launcher changed after boot"); });
+      }
+      if (evidence === "proved root lost") {
+        expect(h.homesCalls[0]).toBe("establish");
+        h.proveRoot.mockImplementation(() => { throw new Error("Root changed after boot"); });
+      }
+      const authorizeHook = () => authorize({ id: "example:pre", hookType: "pre", command: ["printf", "ready"],
+        hookPath: join(scratch, "hook.cmd"), configDir: scratch, source: "config" },
+      { hookType: "pre", toolName: "read_file", input: {}, source: "builtin", category: "read",
+        sessionId: "example", trustOrigin: "user-keyboard" }, scratch);
+      if (absent) {
+        expect.soft(getWindowsSandboxSubstrate()).toMatchObject({ mxc: { state: "unavailable", reason: "runtime-root-unproved" },
+          extensionPlan: { selectedBackend: "none", readiness: workers ? "unavailable" : "off" } });
+        const startWorker = () => assertExtensionStartAllowed({ holder: "worker" });
+        if (workers) expect.soft(startWorker).toThrow(expect.objectContaining({ unconfinedCause: "no-backend" }));
+        else expect.soft(startWorker).not.toThrow();
+        await expect.soft(authorizeHook()).resolves.toMatchObject({ decision: "deny", reason: "user denied hook command" });
+        expect(requestAndWait).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ forceExplicit: true }));
+      } else {
+        await expect(authorizeHook()).rejects.toMatchObject({ code: "extension-readiness-refused" });
+        expect(getWindowsSandboxSubstrate()?.extensionPlan).toMatchObject({ readiness: "rejected", reason: "request-rejected" });
+        expect(requestAndWait).not.toHaveBeenCalled();
+      }
+    } finally {
+      await cleanupTmpDir(scratch);
+    }
   });
 
   it("keeps the extension plan off when the launcher was never installed", async () => {
@@ -1569,7 +1625,10 @@ describe("Windows holder runtime at boot", () => {
     const { __resetExtensionStartsForTest, runExtensionStart, setExtensionStartAsker } = await import("../../permissions/extension-start-consent.js");
     h.assertHolderRuntime.mockImplementation(() => {});
     h.detectMxc.mockResolvedValue(MXC_OK);
-    if (phase === "root setup") h.establishHomesError = new Error("root not private");
+    if (phase === "root setup") {
+      h.establishHomesError = new Error("root was replaced during HOME setup");
+      h.proveRoot.mockImplementation(() => { throw new Error("Previously proved root was lost"); });
+    }
     else h.startProbe.mockResolvedValue({ state: "unavailable", reason: "runtime-root-unproved", detail: "root changed", windowsBuild: null });
     const asker = { ask: vi.fn(answerEachStart(() => "no")), notify: vi.fn() };
     const launch = vi.fn();
