@@ -35,6 +35,13 @@ import {
 } from "./mxc-runtime-floor.js";
 export { MxcRuntimeRootError, MxcRuntimeRootRemovedError, MxcRuntimeRootUnsupportedFilesystemError } from "./mxc-runtime-floor.js";
 
+export class WindowsMxcRuntimeRootAbsentError extends MxcRuntimeRootError {
+  constructor(cause: unknown) {
+    super("Container runtime root is absent", { cause });
+    this.name = "WindowsMxcRuntimeRootAbsentError";
+  }
+}
+
 /** What the selector reads from the host. Production uses `currentMxcRuntimeHost()`; a test replaces single fields. */
 export interface MxcRuntimeHost {
   readonly platform: NodeJS.Platform;
@@ -492,6 +499,10 @@ function createWindowsRuntimeRoot(host: MxcRuntimeHost): EstablishedRoot {
       // The private descriptor is part of the creation, so the root is never open to the accounts its parent admits.
       windows.createPrivateDirectory(root);
     } catch (error) {
+      // Classify absence only before any root was seen or successfully created, with a fresh non-following lookup.
+      if ((error as NodeJS.ErrnoException).code === "ENOENT" && lstatSync(root, { throwIfNoEntry: false }) === undefined) {
+        throw new WindowsMxcRuntimeRootAbsentError(error);
+      }
       return refuse("Container runtime root could not be created", error);
     }
   } else if (existing.isSymbolicLink() || !existing.isDirectory()) {

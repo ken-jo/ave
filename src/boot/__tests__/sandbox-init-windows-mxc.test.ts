@@ -4,7 +4,7 @@ vi.mock("node:fs", async original => (await import("../../__tests__/support/simu
 
 /** Check each Windows substrate combination and the boot outcome reported to Settings. */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { mkdtemp, readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -47,6 +47,7 @@ const h = vi.hoisted(() => ({
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
   homesCalls: [] as string[],
+  establishHomes: undefined as (() => string) | undefined,
   establishHomesError: undefined as Error | undefined,
   homesParentError: undefined as Error | undefined,
 }));
@@ -57,11 +58,10 @@ vi.mock("../../permissions/mxc-runtime-root.js", async (importOriginal) => {
     ...actual,
     proveWindowsMxcRuntimeRoot: (required: boolean) => h.proveRoot.getMockImplementation() === undefined
       ? actual.proveWindowsMxcRuntimeRoot(required) : h.proveRoot(required),
-    // This file's simulated drive holds no provable root; the boot gate's own handling of either outcome is what is checked.
     establishMxcSandboxHomesParent: () => {
       h.homesCalls.push("establish");
       if (h.establishHomesError !== undefined) throw h.establishHomesError;
-      return "C:/example/ave-runtime/homes";
+      return h.establishHomes?.() ?? "C:/example/ave-runtime/homes";
     },
     mxcSandboxHomesParent: () => {
       h.homesCalls.push("parent");
@@ -225,6 +225,7 @@ beforeEach(() => {
   h.startProbe.mockResolvedValue({ state: "available", windowsBuild: "10.0.26300.9711" });
   h.assertHolderRuntime.mockReset().mockImplementation(() => { throw new MxcCapabilityUnavailableError("Holder assets unavailable"); });
   h.homesCalls.length = 0;
+  h.establishHomes = undefined;
   h.establishHomesError = undefined;
   h.homesParentError = undefined;
   vi.stubEnv("AVE_SANDBOX_ENABLED", "");
@@ -637,10 +638,10 @@ describe("initSandboxGate — Windows sandbox HOME parent", () => {
       expect(h.startProbe).not.toHaveBeenCalled();
     });
 
-  it("reports the unproved root to Settings without rejecting the disabled extension plan", async () => {
+  it("rejects an unproved root even with both sandbox settings off", async () => {
     h.establishHomesError = new Error("root not private");
     await initSandboxGate(harness.context(false, false));
-    expect(getWindowsSandboxSubstrate()).toMatchObject({ mxc: { state: "unavailable", reason: "runtime-root-unproved" }, extensionPlan: { requestedBackend: "none", readiness: "off", reason: "not-requested" } });
+    expect(getWindowsSandboxSubstrate()).toMatchObject({ mxc: { state: "unavailable", reason: "runtime-root-unproved" }, extensionPlan: { requestedBackend: "none", readiness: "rejected", reason: "request-rejected" } });
     expect(getSandboxHomesUnavailable()).toBe(true);
     expect(h.logger.warn).toHaveBeenCalledWith(
       { mxcRuntimeRootState: "unavailable", mxcRuntimeRootReason: "runtime-root-unproved" },
@@ -650,22 +651,54 @@ describe("initSandboxGate — Windows sandbox HOME parent", () => {
   });
 
   const hookBootCases = [false, true].flatMap(workers =>
-    (["never set up", "proved root lost", "proved launcher lost"] as const).map(evidence => ({ workers, evidence })));
-  it.each(hookBootCases)("applies the ordinary hook policy after boot with workers $workers and MXC $evidence", async ({ workers, evidence }) => {
+    (["absent root", "invalid ACL", "reparse point", "observation error", "proved root lost", "proved launcher lost"] as const)
+      .map(evidence => ({ workers, evidence })));
+  it.skipIf(ORIGINAL_PLATFORM !== "win32").each(hookBootCases)("routes hook and worker starts after boot with workers $workers and MXC $evidence", async ({ workers, evidence }) => {
     const { createHookCommandAuthorizer } = await import("../../hooks/hook-command-policy.js");
     const { PermissionManager } = await import("../../permissions/permission-manager.js");
     const { answeringRequestAndWait } = await import("../../__tests__/support/answering-approval-gate.js");
     const { assertExtensionStartAllowed } = await vi.importActual<typeof import("../../permissions/os-sandbox.js")>("../../permissions/os-sandbox.js");
-    const scratch = await mkdtemp(join(tmpdir(), "boot-hook-policy-"));
-    const absent = evidence === "never set up";
-    if (absent) {
-      h.establishHomesError = new Error("Root was never established");
-      h.requireLauncher.mockImplementation(() => { throw new Error("Launcher is missing"); });
-      h.detectMxc.mockResolvedValue({ ...MXC_OLD, reason: "binary-missing" });
-    }
-    setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: scratch, sid: "S-1-5-21-1000" });
+    const runtime = await vi.importActual<typeof import("../../permissions/mxc-runtime-root.js")>("../../permissions/mxc-runtime-root.js");
+    const scratch = realpathSync.native(await mkdtemp(join(tmpdir(), "boot-hook-policy-")));
+    const cacheHome = join(scratch, "cache");
+    const absent = evidence === "absent root";
+    const lossAfterBoot = evidence === "proved root lost" || evidence === "proved launcher lost";
+    const root = join(cacheHome, runtime.AVE_APP_ID, "mxc-runtime");
+    const sid = "S-1-5-21-1000";
+    const identity = { volumeSerial: "0x0000000000000001", fileId: `0x${"0".repeat(31)}2` };
+    const readFacts = vi.fn(() => {
+      if (evidence === "observation error") throw Object.assign(new Error("Root descriptor could not be read"), { code: "EACCES" });
+      return { exists: true, directory: true, attributes: 16, reparseTag: 0, reparseTarget: null, ancestors: [],
+        ...identity, volumeSerialNumber: identity.volumeSerial, fileIndex: "0x0000000000000002", changeTime: "0x0000000000000003",
+        currentUserSid: sid, elevated: false, canonical: root, fileSystemName: "NTFS",
+        dacl: { identity, owner: sid, protected: false, nullDacl: false, aces: [] } } as const;
+    });
+    const createPrivateDirectory = vi.fn(() => {
+      throw Object.assign(new Error("Private directory creation did not find its helper"), { code: "ENOENT" });
+    });
+    setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: scratch, sid });
     try {
+      if (!lossAfterBoot) {
+        if (evidence === "reparse point") {
+          const target = join(scratch, "target");
+          mkdirSync(target);
+          mkdirSync(join(cacheHome, runtime.AVE_APP_ID), { recursive: true });
+          symlinkSync(target, root, "junction");
+        } else if (!absent) {
+          mkdirSync(root, { recursive: true });
+        }
+        h.establishHomes = () => runtime.establishMxcSandboxHomesParent({
+          ...runtime.currentMxcRuntimeHost(), cacheHome, aveHome: join(scratch, "ave-home"),
+          windows: { createPrivateDirectory, readFacts, upgradeLegacyPrivateDirectory: vi.fn() },
+        });
+        h.requireLauncher.mockImplementation(() => { throw new Error("Launcher is missing"); });
+        h.detectMxc.mockResolvedValue({ ...MXC_OLD, reason: "binary-missing" });
+      }
       await initSandboxGate(harness.context(true, workers));
+      if (!lossAfterBoot) {
+        expect(createPrivateDirectory).toHaveBeenCalledTimes(absent ? 1 : 0);
+        expect(readFacts).toHaveBeenCalledTimes(evidence === "invalid ACL" || evidence === "observation error" ? 1 : 0);
+      }
       const requestAndWait = answeringRequestAndWait(() => ({ choice: "deny-once" }));
       const permissionManager = new PermissionManager(join(scratch, "permissions.json"));
       const authorize = createHookCommandAuthorizer({ permissionManager, approvalGate: { requestAndWait } });
@@ -690,11 +723,13 @@ describe("initSandboxGate — Windows sandbox HOME parent", () => {
         await expect.soft(authorizeHook()).resolves.toMatchObject({ decision: "deny", reason: "user denied hook command" });
         expect(requestAndWait).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ forceExplicit: true }));
       } else {
-        await expect(authorizeHook()).rejects.toMatchObject({ code: "extension-readiness-refused" });
-        expect(getWindowsSandboxSubstrate()?.extensionPlan).toMatchObject({ readiness: "rejected", reason: "request-rejected" });
-        expect(requestAndWait).not.toHaveBeenCalled();
+        await expect.soft(authorizeHook()).rejects.toMatchObject({ code: "extension-readiness-refused" });
+        expect.soft(getWindowsSandboxSubstrate()?.extensionPlan).toMatchObject({ readiness: "rejected", reason: "request-rejected" });
+        expect.soft(requestAndWait).not.toHaveBeenCalled();
+        expect(() => assertExtensionStartAllowed({ holder: "worker", commit: true })).toThrow(expect.objectContaining({ code: "extension-readiness-refused" }));
       }
     } finally {
+      runtime._forgetMxcRuntimeRootForTest(cacheHome);
       await cleanupTmpDir(scratch);
     }
   });

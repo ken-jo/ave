@@ -43,7 +43,7 @@ const log = createLogger("ave");
 class PosixBootRefusalError extends Error {}
 
 // This start could not prove the container runtime root private: no container, and no sandbox HOME, until a restart.
-let runtimeRootFailure: string | undefined;
+let runtimeRootFailure: "absent" | "unproved" | undefined;
 const PARSER_WARMUP_POLL_MS = 250;
 
 /**
@@ -93,16 +93,16 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
   // before anything can ask for a HOME; a root that cannot be proved private leaves every HOME refused.
   // The sweep is not awaited: the in-use set and live owner markers keep this process's HOMEs, and a slow probe must not hold boot.
   if (process.platform === "win32") {
-    const { establishMxcSandboxHomesParent } = await import("../../permissions/mxc-runtime-root.js");
+    const { establishMxcSandboxHomesParent, WindowsMxcRuntimeRootAbsentError } = await import("../../permissions/mxc-runtime-root.js");
     try {
       establishMxcSandboxHomesParent();
       runtimeRootFailure = undefined;
       log.info({ mxcRuntimeRootState: "available" }, "boot: MXC runtime root proved");
     } catch (error) {
-      runtimeRootFailure = errorMessage(error);
+      runtimeRootFailure = error instanceof WindowsMxcRuntimeRootAbsentError ? "absent" : "unproved";
       log.warn(
         { mxcRuntimeRootState: "unavailable", mxcRuntimeRootReason: "runtime-root-unproved" },
-        "boot: Windows sandbox HOME root unavailable: %s", runtimeRootFailure,
+        "boot: Windows sandbox HOME root unavailable: %s", errorMessage(error),
       );
       const { markSandboxHomesUnavailable } = await import("../../permissions/sandbox-capability.js");
       markSandboxHomesUnavailable();
@@ -877,12 +877,7 @@ async function detectWindowsBootInputs(
     : mxc.state === "available" ? { state: "checking" } : { state: "unavailable", reason: mxc.reason,
       ...(mxc.containerBackendAbsent === true && mxc.baseContainerApiPresent === false
         ? { containerBackendAbsent: true } : {}) };
-  let sharedProofRejected = launcherRejected;
-  if (hostMxc.state === "unavailable" && hostMxc.reason === "runtime-root-unproved") {
-    const { proveWindowsMxcRuntimeRoot } = await import("../../permissions/mxc-runtime-root.js");
-    // An optional proof only refuses when a previously established root can no longer be verified.
-    try { proveWindowsMxcRuntimeRoot(false); } catch { sharedProofRejected = true; }
-  }
+  const sharedProofRejected = launcherRejected || runtimeRootFailure === "unproved";
   let extensionMxc: WindowsSandboxPlanInputs["extensionMxc"] = hostMxc.state === "unavailable"
     && (workerRequested || sharedProofRejected)
     ? { state: "unavailable", reason: sharedProofRejected ? "request-rejected" : hostMxc.reason }
