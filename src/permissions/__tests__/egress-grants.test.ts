@@ -237,6 +237,8 @@ describe("EgressGrantStore", () => {
   });
 
   it("migrates a v1 workspace grant to a project grant on the same root, and the next write stores version 2", async () => {
+    // An incomplete enclosing marker keeps project discovery inside the fixture.
+    mkdirSync(join(dir, ".git"));
     // Owner 2026-10-25 (five-choice network card): the v1 names are migrated once, explicitly, never matched as aliases.
     const v1 = {
       version: 1,
