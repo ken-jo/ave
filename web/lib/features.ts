@@ -393,9 +393,8 @@ const ko: Pages = {
       title: "얼마나 자주 물을지는 내가 정합니다",
       body: "모든 모드에서 거부 규칙과 보호된 작업에 대한 검사가 적용됩니다.",
       points: [
-        ["기본.", "새 설치의 기본값입니다. 일반 읽기와 입증된 읽기 전용 샌드박스 명령은 허용하고, 파일 변경과 나머지 작업은 확인합니다."],
-        ["쓰기 허용.", "복구 가능한 프로젝트 파일 변경과 안전한 샌드박스 명령을 허용합니다. 프로젝트 밖 쓰기, 호스트 셸, 네트워크, 비밀 파일 읽기와 그 외 MCP 작업은 확인합니다."],
-        ["auto.", "쓰기 허용과 같은 자동 허용 뒤 나머지는 리뷰어가 검증합니다. 저·중위험은 허용하고, 고위험이나 오류는 사용자가 확인합니다."],
+        ["기본.", "사용자가 보낸 대화 턴에서 프로젝트 안의 복구 가능한 변경과 격리 셸 명령을 승인 카드 없이 실행합니다. 프로젝트 밖 쓰기, 호스트 셸과 별도 네트워크 접근에는 승인 규칙을 적용합니다."],
+        ["auto.", "자동 검증 대상은 리뷰어가 판단합니다. 저·중위험은 허용하고, 고위험이나 오류는 사용자가 확인합니다."],
         ["허용.", "일반 작업은 진행할 수 있습니다. 일부 보호 작업에는 일회성 승인이 필요할 수 있습니다."],
       ],
       pic: { k: "settings-permissions", alt: "auto와 허용 모드가 보이는 권한 설정. 부재 중 자동 스킵 0분(무제한)과 민감값이 가려진 최근 거부 내역" },
@@ -421,7 +420,7 @@ const ko: Pages = {
         },
         {
           title: "OS 샌드박스",
-          body: "Ave는 에이전트 셸 명령을 격리할 수 있습니다. 익스텐션 격리는 별도 설정입니다.",
+          body: "Windows에서 셸 격리가 켜져 있고 실행 요건을 충족하면 MXC 컨테이너를 사용합니다. 익스텐션 격리는 별도 설정입니다.",
           pic: { k: "settings-sandbox", alt: "OS 도구 샌드박스가 켜져 있고 macOS에서 파일 쓰기, 프로세스, 네트워크를 가둔다는 설명이 보이는 설정 화면" },
           w: 4,
         },
@@ -455,7 +454,7 @@ const ko: Pages = {
       { q: "‘항상 허용’은 무엇을 기억하나요?", a: "카드에 표시된 도구·대상·범위와 선택한 적용 기간을 기억합니다. MCP 도구의 경우 같은 서버의 해당 도구를 모든 인자에 대해 허용할 수 있습니다. 거부·확인 규칙과 필수 승인은 계속 적용됩니다." },
       { q: "루틴이 실행되거나 제가 자리를 비우면 누가 승인하나요?", a: "무인 실행에서 사람의 승인이 필요한 요청은 거부됩니다. 앱이 열린 상태에서 자리를 비우면 승인 카드가 설정에 따라 기다립니다. 최근 거부된 요청에서 다시 시도할 수 있는 항목을 골라 새 승인을 요청할 수 있습니다." },
       { q: "어떤 경로는 항상 막히나요?", a: "앱이 관리하는 자격 증명 저장소는 항상 차단합니다. 일반 비밀 파일 읽기는 모드와 규칙에 따라 확인하고, 쓰기는 프로젝트 범위와 체크포인트 등 일반 파일 규칙을 따릅니다. 보호 설정 경로는 모든 모드에서 이번 한 번 승인이 필요합니다." },
-      { q: "Windows 설치 프로그램은 샌드박스 계정을 만드나요?", a: "0.15.0을 포함한 일부 이전 버전의 설치 프로그램은 샌드박스 계정 생성을 시도했습니다. 0.15.0 이후 버전의 설치 프로그램은 샌드박스 계정을 만들지 않습니다." },
+      { q: "Windows 설치 프로그램은 샌드박스 계정을 만드나요?", a: "Ave 0.16.0의 Windows 설치 프로그램은 샌드박스 계정을 만들지 않습니다. 0.15.0 등 이전 설치가 남긴 계정이나 기타 샌드박스 상태는 업데이트하거나 새 버전을 제거한 뒤에도 남을 수 있습니다." },
       { q: "OS 샌드박스는 기본으로 켜져 있나요?", a: "macOS, Linux의 셸 샌드박스는 기본으로 켜집니다. 플러그인 작업자 격리는 별도로 켜는 옵션입니다. 지원 여부와 적용 상태는 권한 설정에서 확인합니다." },
     ],
     next: {
@@ -814,9 +813,8 @@ const en: Pages = {
       title: "You decide how often it asks",
       body: "Deny rules and checks for protected actions apply in every mode.",
       points: [
-        ["Default.", "The default for new installs. Ordinary reads and proven read-only sandboxed commands are allowed; file changes and other actions ask."],
-        ["Allow writes.", "Recoverable project file edits and safe sandboxed commands are allowed. Outside-project writes, host shells, network calls, secret-file reads and other MCP actions ask."],
-        ["auto.", "Allows the same actions as Allow writes, then reviews other eligible requests. Low and medium risk allow; high risk and errors ask a person."],
+        ["Default.", "In chat turns you send, recoverable in-project edits and isolated shell commands can run without a card. Outside writes, host shells and separate network access follow approval rules."],
+        ["auto.", "Automatically reviews eligible requests. Low and medium risk allow; high risk and errors ask a person."],
         ["Allow.", "Ordinary actions can proceed. Some protected actions may still need one-time approval."],
       ],
       pic: { k: "settings-permissions", alt: "Permissions settings showing auto and Allow, owner-away auto-skip at 0 (unlimited), and a redacted Recently denied entry" },
@@ -842,7 +840,7 @@ const en: Pages = {
         },
         {
           title: "The OS sandbox",
-          body: "Ave can isolate agent shell commands. Extension isolation is a separate setting.",
+          body: "On Windows, isolated shells use MXC containers when launch requirements are met. Extension isolation is a separate setting.",
           pic: { k: "settings-sandbox", alt: "The OS Tool Sandbox setting turned on, describing how it confines file writes, processes and network on macOS" },
           w: 4,
         },
@@ -876,7 +874,7 @@ const en: Pages = {
       { q: "What does Always allow remember?", a: "It remembers the displayed tool, target and scope for the duration you choose. MCP tool approval can cover every argument of that tool on the same server. Deny/ask rules and mandatory approvals still apply." },
       { q: "Who approves when I’m away or a routine runs?", a: "Unattended runs deny requests that need a person’s approval. If the app stays open while you’re away, cards wait according to your settings. Use Recently denied to retry eligible requests with a fresh approval." },
       { q: "Which paths are always blocked?", a: "App-owned credential stores are always blocked. Ordinary secret-file reads follow the mode and rules; writes follow ordinary project and checkpoint rules. Protected configuration paths need one-time approval in every mode." },
-      { q: "Does the Windows installer create a sandbox account?", a: "Some older installers, including 0.15.0, attempted to create a sandbox account. Installers after 0.15.0 create none." },
+      { q: "Does the Windows installer create a sandbox account?", a: "The Ave 0.16.0 Windows installer creates no sandbox accounts. Accounts and other sandbox state created by earlier installers, including 0.15.0, may remain after upgrading or uninstalling the new version." },
       { q: "Is the OS sandbox on by default?", a: "Shell isolation is on by default on macOS and Linux. Plugin worker confinement is a separate opt-in. Permissions settings show support and the current state." },
     ],
     next: {

@@ -182,12 +182,11 @@ const ko: Record<DocSlug, DocPage> = {
         h: "권한 모드",
         blocks: [
           { dl: [
-            ["기본", "새 설치 기본값. 일반 읽기와 샌드박스 안에서 검증된 읽기 전용 셸은 허용하고, 파일 쓰기와 나머지 셸·네트워크 요청은 확인합니다."],
-            ["쓰기 허용", "복구 가능한 프로젝트 파일 변경과 안전한 격리 셸을 허용합니다. 프로젝트 밖 쓰기는 폴더 승인과 함께 카드 한 장으로 확인합니다."],
-            ["auto", "쓰기 허용에 자동 검증을 더합니다. 일반 확인 요청은 리뷰어가 먼저 판단하고, 낮음·중간은 허용하며 높음·오류·중단은 사람에게 묻습니다."],
+            ["기본", "사용자가 보낸 대화 턴에서는 일반 읽기와 프로젝트 안의 복구 가능한 쓰기, 격리 셸 명령을 승인 카드 없이 실행합니다. 프로젝트 밖 쓰기, 별도 네트워크 접근과 호스트 셸은 승인 규칙을 따릅니다."],
+            ["auto", "자동 검증을 사용합니다. 일반 확인 요청은 리뷰어가 먼저 판단하고, 낮음·중간은 허용하며 높음·오류·중단은 사람에게 묻습니다."],
             ["허용", "일반 요청을 허용합니다. 거부 규칙, 호스트 자격증명 저장소 차단, 보호 경로 등 강제 일회 확인은 유지합니다."],
           ] },
-          { p: "기존 사용자는 저장한 모드의 동작을 유지합니다. 읽기 전용 MCP 도구는 허용하고, 그 밖의 MCP 도구는 모드에 따라 확인하거나 검증하며 도구별로 승인을 기억할 수 있습니다." },
+          { p: "업데이트하면 기존 ‘쓰기 허용’ 모드는 ‘기본’으로 통합됩니다. 예약 또는 무인 실행에는 별도 승인 규칙이 적용됩니다. 읽기 전용 MCP 도구는 허용하고, 그 밖의 MCP 도구는 모드에 따라 확인하거나 검증하며 도구별로 승인을 기억할 수 있습니다." },
         ],
       },
       {
@@ -216,7 +215,8 @@ const ko: Record<DocSlug, DocPage> = {
         h: "승인",
         blocks: [
           { p: "자리를 비웠을 때 승인 카드를 얼마나 기다리게 할지 설정 → 권한에서 정할 수 있습니다. 최근 거부된 요청에서 다시 시도할 수 있는 항목을 골라 새 승인을 요청하세요." },
-          { p: "거부 규칙은 허용보다 우선합니다. 저장한 MCP 승인은 해당 도구 전체에 적용됩니다." },
+          { p: "거부 규칙은 허용보다 우선합니다. 저장한 MCP 승인은 해당 도구 전체에 적용됩니다. 에이전트 브라우저에서 부여한 사이트 권한은 같은 출처에서 웹 내용을 가져올 때도 적용됩니다." },
+          { p: "백그라운드에서 모델이나 보조 프로그램을 사용하는 익스텐션은 설치별로 승인을 받습니다. 제거한 뒤 다시 설치하면 다시 묻습니다." },
         ],
       },
       {
@@ -235,9 +235,10 @@ const ko: Record<DocSlug, DocPage> = {
           { p: "macOS, Linux에서 에이전트 셸 격리는 기본으로 켜져 있습니다. 익스텐션 격리는 별도로 켤 수 있습니다." },
           { dl: [
             ["Linux", "격리 검사를 통과하면 Bubblewrap을 사용합니다."],
-            ["Windows", "설정 → 권한에서 격리 상태를 확인하세요."],
+            ["Windows", "셸 격리가 켜져 있고 실행 요건을 충족하면 MXC 컨테이너를 사용합니다. 상태는 설정 → 권한에서 확인할 수 있습니다."],
           ] },
-          { p: "0.15.0을 포함한 일부 이전 버전의 설치 프로그램은 샌드박스 계정 생성을 시도했습니다. 0.15.0 이후 버전의 설치 프로그램은 샌드박스 계정을 만들지 않습니다." },
+          { p: "상위 저장소 포함은 기본으로 켜집니다. 자체 저장소가 없는 프로젝트에서 Windows와 macOS의 격리 셸은 상위 Git 작업 트리를 읽고 허용된 Git 메타데이터를 쓸 수 있습니다. 권한 설정에서 이 접근을 끌 수 있습니다." },
+          { p: "Ave 0.16.0의 Windows 설치 프로그램은 샌드박스 계정을 만들지 않습니다. 0.15.0 등 이전 설치가 남긴 계정이나 기타 샌드박스 상태는 업데이트하거나 새 버전을 제거한 뒤에도 남을 수 있습니다." },
         ],
       },
       {
@@ -263,7 +264,7 @@ const ko: Record<DocSlug, DocPage> = {
             ["entry", "JavaScript 모듈입니다."],
             ["process", "익스텐션 격리가 작동해야 하며 Windows에서는 사용할 수 없습니다."],
           ] },
-          { p: "Ave 0.15.0용 플러그인은 호스트 프로토콜 5와 최소 앱 버전 0.15.0을 선언합니다. 0.15.0은 첫 프로토콜 5 릴리스입니다." },
+          { p: "Ave 0.16.0은 호스트 프로토콜 5를 사용합니다. 기기 코드 인증처럼 0.16.0에서 추가된 기능을 사용하는 플러그인은 최소 앱 버전 0.16.0을 선언합니다. 0.15.0의 기능만 사용한다면 기존 최소 버전을 유지할 수 있습니다." },
         ],
       },
       {
@@ -271,6 +272,7 @@ const ko: Record<DocSlug, DocPage> = {
         h: "설치",
         blocks: [
           { p: "마켓플레이스 탭이나 링크로 설치합니다. 링크는 확인 화면만 열고, 설치는 내가 확인한 다음에 일어납니다." },
+          { p: "Windows에서는 확인 가능한 기존 MCP 설치를 한 번 이전합니다. 확인할 수 없는 설치나 자격 증명은 복구할 수 있도록 보존하며 실행에 사용하지 않습니다." },
           { code: "ave://install/<kind>/<name>@<source>\nave://uninstall/<kind>/<name>@<source>\nave://marketplace/add?url=<repository>" },
           { p: "개발 중인 플러그인은 패키징하지 않은 빌드를 AVE_DEV=1 로 실행한 뒤 설정 → 확장 설정 → 개발자 도구 → 로컬 폴더에서 설치로 올립니다." },
         ],
@@ -633,12 +635,11 @@ const en: Record<DocSlug, DocPage> = {
         h: "Permission modes",
         blocks: [
           { dl: [
-            ["Default", "The default for new installs. Allows ordinary reads and proven read-only sandboxed shells. File writes, other shells and network requests ask."],
-            ["Allow writes", "Allows recoverable project file edits and safe confined shells. A write outside the project asks once, with the folder grant on the same card."],
-            ["auto", "Allow writes plus automatic review. Ordinary requests that would ask go to the reviewer: low and medium allow; high, error or abort asks a person."],
+            ["Default", "In chat turns you send, ordinary reads, recoverable in-project writes and isolated shell commands can run without a card. Outside writes, separate network access and host shells follow approval rules."],
+            ["auto", "Uses automatic review. Ordinary requests that would ask go to the reviewer: low and medium allow; high, error or abort asks a person."],
             ["Allow", "Allows ordinary requests. Deny rules, host credential-store blocks and mandatory one-shot approvals remain in force."],
           ] },
-          { p: "Existing users keep their stored mode behavior. Read-only MCP tools are allowed; other MCP tools ask or review according to the mode and can remember approval per tool." },
+          { p: "The previous Allow writes mode is combined with Default on upgrade. Scheduled and unattended runs follow their own approval rules. Read-only MCP tools are allowed; other MCP tools ask or review according to the mode and can remember approval per tool." },
         ],
       },
       {
@@ -667,7 +668,8 @@ const en: Record<DocSlug, DocPage> = {
         h: "Approving",
         blocks: [
           { p: "In Settings → Permissions, set how long approval cards wait while you’re away. Use Recently denied to retry eligible requests with a fresh approval." },
-          { p: "Deny rules take precedence. A saved MCP approval applies to the whole tool." },
+          { p: "Deny rules take precedence. A saved MCP approval applies to the whole tool. An agent-browser site grant also covers web fetches to that origin." },
+          { p: "Extensions that use a model or helper program in the background ask for approval per installation. Ave asks again if you uninstall and reinstall the extension." },
         ],
       },
       {
@@ -686,9 +688,10 @@ const en: Record<DocSlug, DocPage> = {
           { p: "Agent shell isolation is on by default on macOS and Linux. Extension isolation is a separate opt-in setting." },
           { dl: [
             ["Linux", "Uses Bubblewrap when its isolation checks pass."],
-            ["Windows", "See Settings → Permissions for isolation status."],
+            ["Windows", "Uses MXC containers when shell isolation is enabled and launch requirements are met. Check the status in Settings → Permissions."],
           ] },
-          { p: "Some older installers, including 0.15.0, attempted to create a sandbox account. Installers after 0.15.0 create none." },
+          { p: "Include enclosing repository is on by default. For projects without their own repository, isolated shells on Windows and macOS can read the enclosing Git worktree and write allowed Git metadata. You can disable this access in Permissions." },
+          { p: "The Ave 0.16.0 Windows installer creates no sandbox accounts. Accounts and other sandbox state created by earlier installers, including 0.15.0, may remain after upgrading or uninstalling the new version." },
         ],
       },
       {
@@ -714,7 +717,7 @@ const en: Record<DocSlug, DocPage> = {
             ["entry", "A JavaScript module."],
             ["process", "Requires working extension isolation and is unavailable on Windows."],
           ] },
-          { p: "Plugins for Ave 0.15.0 declare host protocol 5 and minimum app version 0.15.0. Ave 0.15.0 is the first protocol-5 release." },
+          { p: "Ave 0.16.0 serves host protocol 5. Extensions using features added in 0.16.0, such as device-code authentication, declare minimum app version 0.16.0. Extensions using only the 0.15.0 feature set may keep their earlier minimum." },
         ],
       },
       {
@@ -722,6 +725,7 @@ const en: Record<DocSlug, DocPage> = {
         h: "Installing",
         blocks: [
           { p: "Install from the Marketplace tab or from a link. A link only opens a confirmation screen; nothing installs until you confirm." },
+          { p: "On Windows, Ave migrates older MCP installations once it can verify their records. Installations or credentials that cannot be verified are kept for recovery and withheld from use." },
           { code: "ave://install/<kind>/<name>@<source>\nave://uninstall/<kind>/<name>@<source>\nave://marketplace/add?url=<repository>" },
           { p: "For a plugin you are building, run an unpackaged build with AVE_DEV=1 and choose Settings → Extension Settings → Developer tools → Install from local folder." },
         ],

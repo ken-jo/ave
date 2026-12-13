@@ -21,6 +21,221 @@ type EnBlock =
   | { kind: "list"; items: EnItem[] };
 
 const EN: Record<string, EnBlock[]> = {
+  "v0.16.0": [
+    {
+      kind: "h3",
+      text: "Before you update"
+    },
+    {
+      kind: "list",
+      items: [
+        {
+          title: "Windows shell isolation moves to MXC containers",
+          points: [
+            "When shell isolation is enabled and the Windows PC meets the launch requirements, shells run in MXC containers. The installer creates no sandbox accounts. Accounts, groups, network filters, registry entries, state files and access-control entries from older installations may remain after updating or uninstalling 0.16.0. App files and their permissions follow normal removal. (#816, #835, #839, #855)"
+          ]
+        },
+        {
+          title: "Two permission settings have been removed",
+          points: [
+            "The old Windows shell local-network setting (`features.windowsShellLocalNetworkAccess`) is ignored and dropped on the next settings save. Outbound container traffic goes through Ave’s proxy. Inbound connections to programs inside the container are not guaranteed to be blocked. Host risk classification is always active, and the old `features.hostClassifiesRisk` value is silently dropped. (#570, #676)"
+          ]
+        },
+        {
+          title: "Some saved approvals are requested again",
+          points: [
+            "The internal sandbox identifier changed from `asrt` to `os-sandbox`. Ave asks once more the next time it encounters a request whose approval was saved under the old identifier. (#855)"
+          ]
+        },
+        {
+          title: "Include enclosing repository is enabled by default",
+          points: [
+            "When a project has no repository of its own, isolated shells on Windows and macOS can read the enclosing Git worktree, including sibling folders. File writes stay inside the project, with specific Git metadata writable for Git operations. Turn off Include enclosing repository in Permissions to remove this access. (#960)"
+          ]
+        },
+        {
+          title: "Allow writes is now part of Default",
+          points: [
+            "There are three permission modes: Default, Auto and Allow. In a chat turn you send, Default runs recoverable in-project writes and isolated shell commands without approval cards. Approval rules still apply to writes outside the project, separate network access, host shells and unavailable isolation. Scheduled and unattended runs have their own rules. (#664, #675, #865, #873, #934)"
+          ]
+        },
+        {
+          title: "Background commands replace the isolated agent terminal",
+          points: [
+            "Run long isolated tasks as background commands in chat. Terminal tools act on the host terminal you bind to that conversation. Previous terminal network grants can still be viewed or revoked. (#823, #826)"
+          ]
+        },
+        {
+          title: "Home instructions now live in AGENTS.md",
+          points: [
+            "When the build changes, Ave refreshes its managed block in your home `AGENTS.md`. The text outside the block is yours. The separate custom instruction file and merge offer have been retired. Copy any instructions you still want into the user area. (#956)"
+          ]
+        },
+        {
+          title: "Opt in to fallback for models that may take over mid-conversation",
+          points: [
+            "Existing fallback entries do not automatically allow a switch mid-conversation. Enable Use mid-conversation for specific fallback entries in Model settings. Chat shows a notice when a switch occurs. (#907)"
+          ]
+        },
+        {
+          title: "Host protocol stays at 5, with app version 0.16.0 required for new methods",
+          points: [
+            "Extensions that call newly added methods such as device-code authentication (`authDeviceCode/*`) should vendor the contract from the v0.16.0 tag and declare `hostProtocol: \"5\"` and `minAppVersion: \"0.16.0\"`. Tool handlers must be own function properties of the `handlers` object. An inherited prototype method is treated as a missing handler and its tool is disabled. (#578, #620)"
+          ]
+        }
+      ]
+    },
+    {
+      kind: "h3",
+      text: "New features"
+    },
+    {
+      kind: "list",
+      items: [
+        {
+          title: "Run repeatable work from templates on the Work Board",
+          points: [
+            "Propose templates in chat and review stage workspaces, subagents, gates and approvals on the board. Schedule an approved version and apply budgets and breakers to eligible unattended runs. Request separate approval for outputs and retry failed stages. (#583, #588, #601, #653, #686, #687, #689, #707, #708, #719, #729, #732, #742, #762)"
+          ]
+        },
+        {
+          title: "Project home and chat bring related work together",
+          points: [
+            "See recent conversations, activity while you were away, upcoming events and routine health on project home. Scheduled results appear in their linked chat. Pages and terminals sit under their owning conversation in the sidebar, and the work panel follows the conversation. (#808, #819, #877, #881, #931, #935)"
+          ]
+        },
+        {
+          title: "Review work requests from a paired phone",
+          points: [
+            "Follow the Tailnet pairing steps to view shared work and approval cards for supported output and app-control requests. You can submit decisions while your paired device still has authority. (#724, #730, #736, #753, #809, #918)"
+          ]
+        },
+        {
+          title: "Explore memory and save lessons from completed work",
+          points: [
+            "Filter memories by kind and source, and explore related entries on the memory map. At the end of a task, Ave can apply a lesson you taught it to a skill and let you undo the save. (#566, #627, #726, #743, #827)"
+          ]
+        },
+        {
+          title: "See subscription usage and model connection status",
+          points: [
+            "See usage, reset times, observation times and burn-rate warnings reported by supported providers. The model picker follows connection status, and request costs reflect the route that served the request. (#569, #711, #757)"
+          ]
+        },
+        {
+          title: "Use local Agent Plugins and connect to remote MCP servers",
+          points: [
+            "Set up skills and supported MCP servers from Agent Plugin packages. Remote MCP supports device-code sign-in and proof-bound credentials when configured, and verified skill resources require consent. Server tasks retain progress and results. (#572, #574, #578, #790, #795, #801, #817, #821, #825)"
+          ]
+        },
+        {
+          title: "Connect to Ave from the command line",
+          points: [
+            "Install the `ave` command from the app and use `ave guide` and `ave skills` for help. Connect an external agent through `ave mcp` and review risky changes on an approval card in the app. (#915, #917, #919, #922, #923, #925)"
+          ]
+        },
+        {
+          title: "Workspace layout and approval signals have been refreshed",
+          points: [
+            "Chat, the Work Board and the sidebar have updated spacing and contrast in light and dark themes. Recent chats and notification badges are easier to find, and a distinct signal marks cards that need your attention. (#585, #850, #857, #861, #864, #866, #868, #875, #876, #897, #902, #904)"
+          ]
+        }
+      ]
+    },
+    {
+      kind: "h3",
+      text: "Permissions and security"
+    },
+    {
+      kind: "list",
+      items: [
+        {
+          title: "See where a command will run and why it needs approval",
+          points: [
+            "Command blocks and approval cards show the execution route, working directory, exit status and approval reasons where applicable. The composer remains usable while an approval card is open when space permits. (#746, #806, #853, #858, #879, #932, #952)"
+          ]
+        },
+        {
+          title: "Isolation requests and host execution follow separate approval rules",
+          points: [
+            "macOS uses Seatbelt containers and Linux uses bubblewrap containers. When requested isolation is unavailable, running a host shell requires a separate decision or a matching saved rule. On Windows, some extension starts with unavailable isolation require desktop consent or trust bound to the exact definition. (#664, #668, #674, #675, #727, #738, #761, #764, #798, #805, #815, #830)"
+          ]
+        },
+        {
+          title: "Verified reads and site access need fewer repeated approvals",
+          points: [
+            "Verified in-project reads and eligible Git and PowerShell reads run without an approval card. Shell approvals can be scoped to a conversation, and fetching from a site can use the agent browser’s grant for the same origin. (#865, #880, #884, #887, #930, #934, #952)"
+          ]
+        },
+        {
+          title: "Stronger protections for the home folder, downloads and extension views",
+          points: [
+            "Ave shows home-permission problems and how to repair them. Download destinations are checked again before files are moved, and MCP views can use only capabilities declared by their resource. Audit logs mask encoded credentials and personal home paths. (#567, #598, #608, #619, #639, #649, #650, #684, #780, #853, #858)"
+          ]
+        }
+      ]
+    },
+    {
+      kind: "h3",
+      text: "For extension developers"
+    },
+    {
+      kind: "list",
+      items: [
+        {
+          title: "The host manages device-code authentication",
+          points: [
+            "Opted-in extensions can use the host-managed device-code flow, including expiry and cancellation. Connections that require proof-bound authentication are refused if it is unsupported. (#578)"
+          ]
+        },
+        {
+          title: "Link local packages and extension builds during development",
+          points: [
+            "Load local Agent Plugins and skills and link built Ave extensions during development. Activation follows package changes and installation state. (#790, #799, #801, #803, #804, #817)"
+          ]
+        }
+      ]
+    },
+    {
+      kind: "h3",
+      text: "Fixes"
+    },
+    {
+      kind: "list",
+      items: [
+        {
+          title: "Browser tabs and captures stay with the right chat",
+          points: [
+            "Parked pages remain available, and pages opened by the agent do not move your view away from the current tab. Captures go to the corresponding chat, and downloads use checked destinations. (#568, #598, #713, #744, #933, #935)"
+          ]
+        },
+        {
+          title: "Chat queues, cancellation and deletion behave reliably",
+          points: [
+            "Queued messages stay visible until they can be sent. Cancelled responses stop streaming, and starting a new chat during a turn or deleting an open chat no longer restores stale state. (#872, #894, #901, #903, #921)"
+          ]
+        },
+        {
+          title: "Windows commands and project browsing are more reliable",
+          points: [
+            "PowerShell output uses UTF-8, and terminal panes can open Windows PowerShell when PowerShell 7 is absent. Git handles linked worktrees and non-repository folders correctly, and listings and searches are faster in large projects. (#858, #871, #884, #926, #941, #951, #954)"
+          ]
+        },
+        {
+          title: "Workflow workspaces and routine failure reports have improved",
+          points: [
+            "Stages use the appropriate project folder, with handling for ignored files and Git LFS. Blocked routines and stages report why they stopped and let you find the relevant card. (#740, #874, #878, #888, #889, #890, #891, #893, #910, #914)"
+          ]
+        },
+        {
+          title: "Installation, settings and document handling fixes",
+          points: [
+            "Marketplace first sync and Windows package selection have been fixed. Settings controls and focus work more reliably, as does editing workbooks on Windows. The Linux document engine is available when its required filter has been verified. (#594, #697, #782, #829, #856, #869, #911, #944)"
+          ]
+        }
+      ]
+    }
+  ],
   "v0.15.0": [
     {
       kind: "h3",
