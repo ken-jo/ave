@@ -9,17 +9,20 @@ import { CHANNELS } from "../../contract/app-contract.js";
 import {
   isGuideMilestoneId,
   isTourScenarioId,
+  type OnboardingDecision,
   type TourStartResult,
   type TourState,
   type TourStateReadResult,
   type TourStateResult,
 } from "../../shared/tour-contract.js";
 import { isRecord } from "../../shared/is-record.js";
+import { FIRST_BOOT_SCENARIO_ID } from "../../shared/first-boot-tour.js";
+import { LLM_VENDORS, llmVendorSecretKey } from "../../shared/llm-vendor-defaults.js";
+import { marketplaceProviderPresetSecretKey } from "../../shared/marketplace-package-assets.js";
 import { createLogger } from "../../lib/logger.js";
 import { hasPriorUsage } from "../../main/onboarding-prior-usage.js";
 import {
   readTourState,
-  TourStateImportError,
   markScenarioComplete,
   markScenarioSeen,
   completeGuideMilestone,
@@ -64,9 +67,8 @@ function readLocale(value: unknown): string {
 export function registerTourHandlers(deps: IpcDeps): void {
 
   const readLegacyCompletion = () => deps.settingsService.get("features")?.onboardingCompleted === true;
-  const priorUsageError = new Error("Unable to check prior conversation usage");
   let priorUsageUnavailable = false;
-  const readPriorUsage = async (): Promise<boolean> => {
+  const readPriorUsage = async (): Promise<boolean | undefined> => {
     if (!priorUsageUnavailable) {
       try {
         return await hasPriorUsage();
@@ -75,7 +77,16 @@ export function registerTourHandlers(deps: IpcDeps): void {
         log.warn("Unable to check prior conversation usage; automatic Welcome skipped");
       }
     }
-    throw priorUsageError;
+    return undefined;
+  };
+  const hasConfiguredProvider = async (): Promise<boolean> => {
+    const { settingsService } = deps;
+    if (settingsService.get("llm").activeChatRuntime.kind === "subscription") return true;
+    const presetKeys = (settingsService.get("marketplace").installedProviderPresets ?? [])
+      .map((preset) => marketplaceProviderPresetSecretKey(preset.providerId));
+    const stored = await Promise.all([...LLM_VENDORS.map(llmVendorSecretKey), ...presetKeys]
+      .map((key) => settingsService.hasStoredSecret(key)));
+    return stored.some(Boolean);
   };
   const admitTourSender = (event: IpcMainInvokeEvent, channel: string): boolean => {
     if (validateAppWindowMainFrameSender(event, deps)) return true;
@@ -221,18 +232,27 @@ export function registerTourHandlers(deps: IpcDeps): void {
           ok: false,
           error: UNAUTHORIZED_FRAME.error,
           message: "sender frame is not authorized",
-          settled: false,
         };
       }
       try {
-        return { ok: true, ...await readTourState(readLegacyCompletion, readPriorUsage) };
-      } catch (err) {
-        if (err !== priorUsageError) log.warn("Unable to read or import tour state");
+        const { state, canonicalReadable, legacyCompleted } = await readTourState(readLegacyCompletion);
+        const welcome = state.scenarios[FIRST_BOOT_SCENARIO_ID];
+        const welcomeOutcome = welcome?.completedAt ? "completed" : welcome?.dismissedAt ? "dismissed" : null;
+        const priorUsage = legacyCompleted || await readPriorUsage();
+        const provider = priorUsage === true ? false : await hasConfiguredProvider().catch(() => {
+          log.warn("Unable to check provider setup; automatic Welcome skipped");
+          return undefined;
+        });
+        const returning = priorUsage === true || provider === true;
+        const autoWelcome = !welcomeOutcome && canonicalReadable && priorUsage === false && provider === false;
+        const decision: OnboardingDecision = { welcomeOutcome, returning, autoWelcome, releaseProposals: !autoWelcome };
+        return { ok: true, state, decision };
+      } catch {
+        log.warn("Unable to read tour state");
         return {
           ok: false,
           error: "read-failed",
           message: "Unable to read tour state",
-          settled: err instanceof TourStateImportError && err.settled,
         };
       }
     },

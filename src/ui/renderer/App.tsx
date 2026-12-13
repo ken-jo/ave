@@ -231,7 +231,7 @@ export function App() {
 
   const {
     onTourComplete,
-    onTourDismiss,
+    onTourClose,
     checkApiKey,
     effectiveHasApiKey,
     documentEngineOnboardingOpen,
@@ -3300,7 +3300,8 @@ export function App() {
             <SpotlightTour
               api={api}
               onComplete={onTourComplete}
-              onDismiss={onTourDismiss}
+              onDismiss={onTourClose}
+              onCloseForNow={onTourClose}
             />
             <DevConsoleToggle />
             {/* Every browser tab's page, laid over wherever the tab is shown

@@ -518,7 +518,11 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
       uninstall: vi.fn(async () => ({ ok: true })),
     } as unknown as Mock,
     tour: {
-      getState: vi.fn(async () => ({ ok: true, state: DEFAULT_TOUR_STATE, stateExists: false, settled: false })),
+      getState: vi.fn(async () => ({
+        ok: true,
+        state: DEFAULT_TOUR_STATE,
+        decision: { welcomeOutcome: null, returning: true, autoWelcome: false, releaseProposals: true },
+      })),
       markSeen: vi.fn(async () => ({ ok: true, state: DEFAULT_TOUR_STATE })),
       markComplete: vi.fn(async () => ({ ok: true, state: DEFAULT_TOUR_STATE })),
       dismiss: vi.fn(async () => ({ ok: true, state: DEFAULT_TOUR_STATE })),

@@ -1,162 +1,115 @@
-import { DEFAULT_TOUR_STATE } from "../../../../shared/tour-contract.js";
-import { FIRST_BOOT_SCENARIO_ID } from "../../../../shared/first-boot-tour.js";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { FIRST_BOOT_SCENARIO_ID } from "../../../../shared/first-boot-tour.js";
+import { DEFAULT_TOUR_STATE, type OnboardingDecision } from "../../../../shared/tour-contract.js";
+import { TEST_IDS } from "../../../../shared/test-ids.js";
 import { useOnboardingTourController } from "../use-onboarding-tour-controller.js";
 
-function createApi(options: {
-  completedScenario?: boolean;
-  stateReadFailed?: boolean;
-  settled?: boolean;
-  hasApiKey?: boolean;
-  stateExists?: boolean;
-  legacyCompleted?: boolean;
-  activeProvider?: boolean;
-} = {}) {
-  const start = vi.fn(async () => ({ ok: true, scenarioId: FIRST_BOOT_SCENARIO_ID }));
-  const updateSettings = vi.fn(async () => ({ ok: true }));
-  const hasApiKey = vi.fn(async () => options.hasApiKey ?? false);
-  const getSettings = vi.fn(async () => ({
-    features: { onboardingCompleted: options.legacyCompleted ?? false },
-    llm: { activeChatRuntime: { kind: "api" } },
-    activeChatModel: { kind: options.activeProvider ? "api" : "none" },
-  }));
-  const chatSessions = vi.fn();
-  const listPending = vi.fn(async () => ({ ok: true as const, pending: [] }));
+const freshDecision: OnboardingDecision = {
+  welcomeOutcome: null, returning: false, autoWelcome: true, releaseProposals: false,
+};
+
+function createApi(decision: OnboardingDecision = freshDecision) {
   const api = {
-    hasApiKey,
-    getSettings,
-    chatSessions,
-    updateSettings,
-    onboarding: { listPending },
+    hasApiKey: vi.fn(async () => true),
+    onboarding: { listPending: vi.fn(async () => ({ ok: true, pending: [] })) },
     tour: {
-      getState: vi.fn(async () => options.stateReadFailed ? {
-        ok: false, error: "read-failed", message: "Unable to read tour state",
-        settled: options.settled ?? false,
-      } : ({
-        ok: true,
-        settled: options.settled ?? options.completedScenario ?? false,
-        stateExists: options.stateExists ?? options.completedScenario ?? false,
-        state: {
-          ...DEFAULT_TOUR_STATE,
-          scenarios: options.completedScenario
-            ? { [FIRST_BOOT_SCENARIO_ID]: { completedAt: "2026-01-01T00:00:00.000Z" } }
-            : {},
-        },
-      })),
-      start,
+      getState: vi.fn(async () => ({ ok: true, state: DEFAULT_TOUR_STATE, decision })),
+      start: vi.fn(async () => ({ ok: true, scenarioId: FIRST_BOOT_SCENARIO_ID })),
     },
   };
-  return { api: api as never, getState: api.tour.getState, getSettings, hasApiKey, chatSessions, listPending, start, updateSettings };
+  return { api: api as never, ...api.tour, listPending: api.onboarding.listPending, hasApiKey: api.hasApiKey };
 }
 
 describe("useOnboardingTourController", () => {
-  it("starts the optional tour once for a fresh keyless workspace and handles a dismissal once without writing settings", async () => {
-    const { api, start, updateSettings, listPending } = createApi();
+  it("uses the main decision even if the independent composer key probe disagrees", async () => {
+    const { api, start, listPending } = createApi();
     const { result, rerender } = renderHook(() => useOnboardingTourController(api));
-
-    await waitFor(() => expect(start).toHaveBeenCalledWith(FIRST_BOOT_SCENARIO_ID));
+    await waitFor(() => expect(start).toHaveBeenCalledExactlyOnceWith(FIRST_BOOT_SCENARIO_ID));
+    expect(result.current.effectiveHasApiKey).toBe(true);
     rerender();
-    expect(start).toHaveBeenCalledTimes(1);
-
-    act(() => result.current.onTourDismiss());
-    expect(result.current.documentEngineOnboardingOpen).toBe(false);
-    expect(updateSettings).not.toHaveBeenCalled();
-    // A dismissal is not a completion: the user said they did not want to be walked through the app, so no proposal is put in
-    // front of them either.
+    expect(start).toHaveBeenCalledOnce();
     expect(listPending).not.toHaveBeenCalled();
-
-    act(() => result.current.onTourComplete());
-    expect(updateSettings).not.toHaveBeenCalled();
   });
 
-  it("asks the host for proposals once, after the tour completes", async () => {
-    const { api, start, listPending, updateSettings } = createApi();
+  it("releases proposals once on Welcome completion and opens the installer", async () => {
+    const { api, start, listPending } = createApi();
     const { result, rerender } = renderHook(() => useOnboardingTourController(api));
-
-    await waitFor(() => expect(start).toHaveBeenCalledWith(FIRST_BOOT_SCENARIO_ID));
-    expect(listPending).not.toHaveBeenCalled();
-
-    act(() => result.current.onTourComplete());
-    await waitFor(() => expect(listPending).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(start).toHaveBeenCalledOnce());
+    act(() => result.current.onTourComplete(FIRST_BOOT_SCENARIO_ID));
+    await waitFor(() => expect(listPending).toHaveBeenCalledOnce());
     expect(result.current.documentEngineOnboardingOpen).toBe(true);
     act(() => result.current.dismissDocumentEngineOnboarding());
-    expect(result.current.documentEngineOnboardingOpen).toBe(false);
-
-    // The gate opens once per launch, however many times the tree re-renders.
     rerender();
-    act(() => result.current.onTourComplete());
-    expect(listPending).toHaveBeenCalledTimes(1);
-    expect(updateSettings).not.toHaveBeenCalled();
+    act(() => result.current.onTourComplete(FIRST_BOOT_SCENARIO_ID));
+    expect(result.current.documentEngineOnboardingOpen).toBe(false);
+    expect(listPending).toHaveBeenCalledOnce();
   });
 
-  it("asks for proposals at boot for a returning user, who gets no tour", async () => {
-    const returning = createApi({ completedScenario: true });
-    renderHook(() => useOnboardingTourController(returning.api));
-
-    await waitFor(() => expect(returning.listPending).toHaveBeenCalledTimes(1));
-    expect(returning.start).not.toHaveBeenCalled();
-    expect(returning.getSettings).not.toHaveBeenCalled();
+  it("releases proposals on Skip or Close for now without opening the installer", async () => {
+    const { api, start, listPending } = createApi();
+    const { result } = renderHook(() => useOnboardingTourController(api));
+    await waitFor(() => expect(start).toHaveBeenCalledOnce());
+    act(() => result.current.onTourClose("terminal-tab-v1"));
+    expect(listPending).not.toHaveBeenCalled();
+    act(() => result.current.onTourClose(FIRST_BOOT_SCENARIO_ID));
+    await waitFor(() => expect(listPending).toHaveBeenCalledOnce());
+    expect(result.current.documentEngineOnboardingOpen).toBe(false);
   });
 
-  it("does not start for a returning user or an already configured provider", async () => {
-    const returning = createApi({ completedScenario: true });
-    renderHook(() => useOnboardingTourController(returning.api));
-    await waitFor(() => expect(returning.getState).toHaveBeenCalled());
-    expect(returning.start).not.toHaveBeenCalled();
-
-    const configured = createApi({ hasApiKey: true });
-    renderHook(() => useOnboardingTourController(configured.api));
-    await waitFor(() => expect(configured.hasApiKey).toHaveBeenCalled());
-    expect(configured.start).not.toHaveBeenCalled();
-  });
-  it("does not automatically replay a tour when state is unavailable", async () => {
-    const fresh = createApi();
-    fresh.getState.mockRejectedValue(new Error("read failed"));
-    renderHook(() => useOnboardingTourController(fresh.api));
-    await waitFor(() => expect(fresh.getState).toHaveBeenCalledTimes(1));
-    expect(fresh.start).not.toHaveBeenCalled();
-    expect(fresh.listPending).not.toHaveBeenCalled();
-    expect(fresh.updateSettings).not.toHaveBeenCalled();
-  });
-
-  it("does not start for a returning keyless workspace with no tour file", async () => {
-    const returning = createApi({ settled: true });
-    renderHook(() => useOnboardingTourController(returning.api));
-    await waitFor(() => expect(returning.listPending).toHaveBeenCalledOnce());
-    expect(returning.chatSessions).not.toHaveBeenCalled();
-    expect(returning.start).not.toHaveBeenCalled();
+  it("waits for a boot modal before requesting proposals on a returning profile", async () => {
+    const { api, getState, start, listPending, hasApiKey } = createApi({
+      ...freshDecision, returning: true, autoWelcome: false, releaseProposals: true,
+    });
+    hasApiKey.mockImplementation(() => new Promise(() => undefined));
+    const modal = document.createElement("div");
+    modal.setAttribute("role", "dialog");
+    modal.dataset.state = "open";
+    document.body.append(modal);
+    try {
+      await act(async () => { renderHook(() => useOnboardingTourController(api)); });
+      expect(getState).toHaveBeenCalledOnce();
+      expect(start).not.toHaveBeenCalled();
+      expect(listPending).not.toHaveBeenCalled();
+      act(() => { modal.dataset.state = "closed"; });
+      await waitFor(() => expect(listPending).toHaveBeenCalledOnce());
+    } finally {
+      modal.remove();
+    }
   });
 
-  it("does not start for a configured keyless provider with no tour file", async () => {
-    const returning = createApi({ activeProvider: true });
-    await act(async () => { renderHook(() => useOnboardingTourController(returning.api)); });
-    expect(returning.getState).toHaveBeenCalledOnce();
-    expect(returning.start).not.toHaveBeenCalled();
+  it("waits for an approval arriving during Welcome before requesting proposals", async () => {
+    const { api, start, listPending } = createApi();
+    const { result } = renderHook(() => useOnboardingTourController(api));
+    await waitFor(() => expect(start).toHaveBeenCalledOnce());
+    const approval = document.createElement("div");
+    approval.dataset.testid = TEST_IDS.approvalDock;
+    document.body.append(approval);
+    try {
+      act(() => result.current.onTourClose(FIRST_BOOT_SCENARIO_ID));
+      expect(listPending).not.toHaveBeenCalled();
+      act(() => approval.remove());
+      await waitFor(() => expect(listPending).toHaveBeenCalledOnce());
+    } finally {
+      approval.remove();
+    }
   });
 
-  it("does not start when only other tour state exists", async () => {
-    const returning = createApi({ stateExists: true });
-    await act(async () => { renderHook(() => useOnboardingTourController(returning.api)); });
-    expect(returning.getState).toHaveBeenCalledOnce();
-    expect(returning.start).not.toHaveBeenCalled();
+  it("requests proposals when the host suppresses Welcome for damaged canonical state", async () => {
+    const { api, start, listPending } = createApi({
+      ...freshDecision, autoWelcome: false, releaseProposals: true,
+    });
+    renderHook(() => useOnboardingTourController(api));
+    await waitFor(() => expect(listPending).toHaveBeenCalledOnce());
+    expect(start).not.toHaveBeenCalled();
   });
 
-  it("requests proposals when the host read a legacy outcome but could not write its import", async () => {
-    const returning = createApi({ stateReadFailed: true, settled: true });
-    renderHook(() => useOnboardingTourController(returning.api));
-    await waitFor(() => expect(returning.listPending).toHaveBeenCalledOnce());
-    expect(returning.getSettings).not.toHaveBeenCalled();
-    expect(returning.start).not.toHaveBeenCalled();
+  it("does not present onboarding when the IPC itself fails", async () => {
+    const { api, getState, start, listPending } = createApi();
+    getState.mockRejectedValue(new Error("read failed"));
+    await act(async () => { renderHook(() => useOnboardingTourController(api)); });
+    expect(getState).toHaveBeenCalledOnce();
+    expect(start).not.toHaveBeenCalled();
+    expect(listPending).not.toHaveBeenCalled();
   });
-
-  it("requests proposals when the legacy completion is known despite a read or import failure", async () => {
-    const returning = createApi({ stateReadFailed: true, legacyCompleted: true });
-    renderHook(() => useOnboardingTourController(returning.api));
-    await waitFor(() => expect(returning.listPending).toHaveBeenCalledOnce());
-    expect(returning.getSettings).toHaveBeenCalledOnce();
-    expect(returning.start).not.toHaveBeenCalled();
-    expect(returning.updateSettings).not.toHaveBeenCalled();
-  });
-
 });

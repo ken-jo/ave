@@ -8,6 +8,7 @@ import type { SubAgentTranscriptRequest, SubAgentTranscriptResult } from "../sha
 import type { AgentObservationEvent } from "../shared/agent-observation.js";
 import { ROUTINES, WORK_BOARD } from "../shared/ipc-channels.js";
 import type { AveApi, AvePreviewApi } from "../ui/renderer/types.js";
+import { DEFAULT_TOUR_STATE, type TourStateReadResult } from "../shared/tour-contract.js";
 
 const exposed = new Map<string, unknown>();
 const mockInvoke = vi.fn();
@@ -88,7 +89,12 @@ describe("preload — plugin webview asset URLs", () => {
 
   it("routes tour state mutations and validates replay events", async () => {
     const { tour } = await loadAveApi() as unknown as AveApi;
-    await tour.getState();
+    const read: TourStateReadResult = {
+      ok: true, state: DEFAULT_TOUR_STATE,
+      decision: { welcomeOutcome: null, returning: true, autoWelcome: false, releaseProposals: true },
+    };
+    mockInvoke.mockResolvedValueOnce(read);
+    expect(await tour.getState()).toEqual(read);
     await tour.markSeen("terminal-tab-v1");
     await tour.setGuideHidden(true);
     await tour.completeMilestone("first-tool-tab");

@@ -1,4 +1,4 @@
-import { isTourScenarioId, type GuideMilestoneId, type TourApi, type TourStartResult, type TourStateReadResult, type TourStateResult } from "../shared/tour-contract.js";
+import { isTourScenarioId, type GuideMilestoneId, type TourApi, type TourStartResult, type TourStateResult } from "../shared/tour-contract.js";
 import type { SkillMemoryApi } from "../shared/skill-memory-types.js";
 import { consumeSkillMemoryOwnerInput } from "./skill-memory-input.js";
 import { memoryMapApiSurface } from './memory-map-api-surface.js';
@@ -342,7 +342,7 @@ export function buildInternalApiSurface() {
     },
   },
   tour: {
-    getState: async () => ipcRenderer.invoke(CHANNELS.tour.getState) as Promise<TourStateReadResult>,
+    getState: () => ipcRenderer.invoke(CHANNELS.tour.getState) as ReturnType<TourApi["getState"]>,
     markSeen: async (scenarioId: string) =>
       ipcRenderer.invoke(CHANNELS.tour.markSeen, { scenarioId }) as Promise<TourStateResult>,
     markComplete: async (scenarioId: string) =>

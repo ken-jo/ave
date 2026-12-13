@@ -63,11 +63,11 @@ describe("tour-state-store", () => {
     expect(await readTourState(noLegacyCompletion)).toEqual(completed);
   });
 
-  it("reports corrupt JSON as unknown on repeated reads", async () => {
+  it("treats a corrupt mirror as no evidence on repeated reads", async () => {
     seedTourState(DEFAULT_TOUR_STATE);
     writeFileSync(statePath(), "{ not valid json");
-    await expect(readTourState(noLegacyCompletion)).rejects.toThrow("Invalid tour state");
-    await expect(readTourState(noLegacyCompletion)).rejects.toThrow("Invalid tour state");
+    expect(await readStoredTourState(noLegacyCompletion)).toMatchObject({ state: DEFAULT_TOUR_STATE, canonicalReadable: true });
+    expect(await readTourState(noLegacyCompletion)).toEqual(DEFAULT_TOUR_STATE);
   });
 
   it("recovers valid completion evidence from a mixed legacy array", async () => {
@@ -147,21 +147,21 @@ describe("tour-state-store", () => {
     }, v2Path());
 
     expect(await readStoredTourState(noLegacyCompletion)).toMatchObject({
-      settled: true,
+      legacyCompleted: true,
       state: { guideHidden: true, scenarios: { "welcome-v1": { completedAt: expect.any(String) } } },
     });
     expect(JSON.parse(readFileSync(statePath(), "utf8")).completedScenarios).toEqual(["first-boot-essentials"]);
   });
 
   it.each(["legacy completion", "legacy dismissal", "settings"] as const)(
-    "reads a settled state from %s after v2 is truncated", async (evidence) => {
+    "reads Welcome evidence from %s after v2 is truncated", async (evidence) => {
       const dismissedAt = "2026-02-01T00:00:00.000Z";
       seedTourState(DEFAULT_TOUR_STATE, v2Path());
       writeFileSync(v2Path(), "{");
       if (evidence === "legacy completion") seedTourState({ completedScenarios: ["first-boot-essentials"] });
       if (evidence === "legacy dismissal") seedTourState({ lastSeenScenario: "first-boot-essentials", dismissedAt });
       expect(await readStoredTourState(() => evidence === "settings")).toMatchObject({
-        settled: true,
+        canonicalReadable: false,
         state: { scenarios: { "welcome-v1": evidence === "legacy dismissal"
           ? { dismissedAt } : { completedAt: expect.any(String) } } },
       });
@@ -176,7 +176,7 @@ describe("tour-state-store", () => {
     seedTourState({ lastSeenScenario: "first-boot-essentials", dismissedAt: newer });
     for (const path of [statePath(), v2Path()]) utimesSync(path, new Date(older), new Date(older));
     expect(await readStoredTourState(() => true)).toMatchObject({
-      settled: true,
+      legacyCompleted: true,
       state: { scenarios: { "welcome-v1": { completedAt: expect.any(String), dismissedAt: newer } } },
     });
   });
@@ -250,12 +250,12 @@ describe("tour-state-store", () => {
     expect(await readTourState(noLegacyCompletion)).toEqual(state);
   });
 
-  it("fails closed on unsupported versions and permits a later read", async () => {
-    seedTourState({ schemaVersion: 3 });
-    await expect(readTourState(noLegacyCompletion)).rejects.toThrow("Invalid tour state");
-    expect(await readStoredTourState(() => true)).toMatchObject({ settled: true });
-    expect(JSON.parse(readFileSync(statePath(), "utf8"))).toEqual({ schemaVersion: 3 });
-    seedTourState(DEFAULT_TOUR_STATE);
+  it("preserves an unsupported canonical version until a write", async () => {
+    seedTourState({ schemaVersion: 3 }, v2Path());
+    expect(await readStoredTourState(noLegacyCompletion)).toMatchObject({ canonicalReadable: false });
+    expect(await readStoredTourState(() => true)).toMatchObject({ canonicalReadable: false, legacyCompleted: true });
+    expect(JSON.parse(readFileSync(v2Path(), "utf8"))).toEqual({ schemaVersion: 3 });
+    seedTourState(DEFAULT_TOUR_STATE, v2Path());
     expect(await readTourState(noLegacyCompletion)).toEqual(DEFAULT_TOUR_STATE);
   });
 

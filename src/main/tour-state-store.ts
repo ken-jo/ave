@@ -1,4 +1,6 @@
+import { lstatSync } from "node:fs";
 import { join } from "node:path";
+import { createLogger } from "../lib/logger.js";
 import { readAveHomeInputSync } from "../shared/ave-home-trust.js";
 import { isRecord } from "../shared/is-record.js";
 import { FIRST_BOOT_SCENARIO_ID } from "../shared/first-boot-tour.js";
@@ -11,8 +13,9 @@ import {
   type TourScenarioState,
   type TourState,
 } from "../shared/tour-contract.js";
-import { openFeatureNamespace } from "./storage/feature-namespace.js";
+import { openFeatureNamespace, replaceNamespaceFile } from "./storage/feature-namespace.js";
 
+const log = createLogger("tour-state");
 const ns = openFeatureNamespace("onboarding", undefined, { role: "ordinary" });
 const TOUR_STATE_FILE = "tour-state.v2.json";
 const LEGACY_TOUR_STATE_FILE = "tour-state.json";
@@ -20,34 +23,43 @@ const LEGACY_SCENARIO_ID = "first-boot-essentials";
 const SCENARIO_TIMESTAMP_KEYS = ["seenAt", "completedAt", "dismissedAt"] as const;
 
 type ReadLegacyCompletion = () => boolean;
-type ReadPriorUsage = () => Promise<boolean>;
 type UpdateTourState = (current: TourState) => TourState;
-
-export class TourStateImportError extends Error {
-  constructor(readonly settled: boolean, cause: unknown) {
-    super("Unable to import tour state", { cause });
-  }
-}
 
 function isTimestamp(value: unknown): value is string {
   return typeof value === "string" && Number.isFinite(Date.parse(value));
 }
 
-function readTourFile(name: string): Record<string, unknown> | undefined {
+async function readTourFile<T>(name: string, parse: (record: Record<string, unknown>) => T): Promise<{
+  value?: T;
+  damaged?: boolean;
+  error?: unknown;
+}> {
   const path = join(ns.dir, name);
-  const input = readAveHomeInputSync(path, { requireRegularFile: true });
-  if (input.status === "absent") return undefined;
-  if (input.status !== "trusted") throw new Error("Unable to read tour state");
-
-  // Keep damaged files in place so the next read still sees an unknown profile.
-  let record: unknown;
   try {
-    record = JSON.parse(input.bytes.toString("utf8"));
-  } catch {
-    throw new Error("Invalid tour state");
+    const input = readAveHomeInputSync(path, { requireRegularFile: true });
+    if (input.status === "absent") return {};
+    if (input.status !== "trusted") throw new Error("Unable to read tour state");
+    try {
+      const record: unknown = JSON.parse(input.bytes.toString("utf8"));
+      if (!isRecord(record)) throw new Error("Invalid tour state");
+      return { value: parse(record) };
+    } catch {
+      // Leave the original in place until a write replaces it. Its mtime makes the backup
+      // name stable across reads, retries and restarts.
+      for (let timestamp = Math.trunc(lstatSync(path).mtimeMs); ; timestamp += 1) {
+        const backupName = `${name}.corrupt-${timestamp}`;
+        const backup = readAveHomeInputSync(join(ns.dir, backupName), { requireRegularFile: true });
+        if (backup.status === "trusted" && backup.bytes.equals(input.bytes)) break;
+        if (backup.status !== "absent") continue;
+        await replaceNamespaceFile(ns, backupName, input.bytes);
+        break;
+      }
+      return { damaged: true };
+    }
+  } catch (error) {
+    log.warn("Unable to read or preserve tour state");
+    return { error };
   }
-  if (!isRecord(record)) throw new Error("Invalid tour state");
-  return record;
 }
 
 function parseTourState(record: Record<string, unknown>): TourState {
@@ -109,11 +121,6 @@ function mergeWelcomeOutcome(current: TourState, evidence: TourScenarioState): T
   };
 }
 
-function isSettled(state: TourState): boolean {
-  const welcome = state.scenarios[FIRST_BOOT_SCENARIO_ID];
-  return Boolean(welcome?.completedAt || welcome?.dismissedAt);
-}
-
 function legacyMirror(state: TourState, previous: Record<string, unknown> | undefined) {
   const welcome = state.scenarios[FIRST_BOOT_SCENARIO_ID];
   const completedScenarios = readLegacyScenarios(previous);
@@ -127,38 +134,26 @@ function legacyMirror(state: TourState, previous: Record<string, unknown> | unde
       : typeof previous?.lastSeenScenario === "string" ? previous.lastSeenScenario : null,
     completedScenarios,
     dismissedAt: welcome?.dismissedAt ?? legacyDismissedAt,
-    // The old reader ignores this timestamp. It lets v2 recover inference provenance after an interrupted write.
+    // Preserve the provenance of completions saved by builds that inferred them from history.
     ...(welcome?.source === "inferred" && { inferredCompletedAt: welcome.completedAt }),
   };
 }
 
-function readLegacyTourFile() {
-  const record = readTourFile(LEGACY_TOUR_STATE_FILE);
-  if (record && record.schemaVersion !== 2 && ("schemaVersion" in record ||
+function parseLegacyTourFile(record: Record<string, unknown>) {
+  if (record.schemaVersion !== 2 && ("schemaVersion" in record ||
     !["completedScenarios", "lastSeenScenario", "dismissedAt"].some((key) => Object.hasOwn(record, key)))) {
     throw new Error("Invalid tour state");
   }
   return record;
 }
 
-function readAttempt<T>(read: () => T): { value?: T; error?: Error } {
-  try {
-    return { value: read() };
-  } catch (cause) {
-    return { error: cause instanceof Error ? cause : new Error("Unable to read tour state", { cause }) };
-  }
-}
-
-function readPersistedState(readLegacyCompletion: ReadLegacyCompletion) {
-  const primary = readAttempt(() => {
-    const record = readTourFile(TOUR_STATE_FILE);
-    return record ? parseTourState(record) : undefined;
-  });
-  const legacy = readAttempt(readLegacyTourFile);
+async function readPersistedState(readLegacyCompletion: ReadLegacyCompletion) {
+  const primary = await readTourFile(TOUR_STATE_FILE, parseTourState);
+  const legacy = await readTourFile(LEGACY_TOUR_STATE_FILE, parseLegacyTourFile);
   const legacyRecord = legacy.value;
   // Builds that wrote v2 at the old path left state that also participates in recovery.
   const inlineV2 = legacyRecord?.schemaVersion === 2 ? parseTourState(legacyRecord) : undefined;
-  const settings = readAttempt(readLegacyCompletion);
+  const settingsCompleted = readLegacyCompletion();
   const current = primary.value ?? inlineV2 ?? DEFAULT_TOUR_STATE;
   const legacyCompleted = readLegacyScenarios(legacyRecord).includes(LEGACY_SCENARIO_ID);
   const inferredCompletedAt = legacyCompleted && isTimestamp(legacyRecord?.inferredCompletedAt)
@@ -169,17 +164,16 @@ function readPersistedState(readLegacyCompletion: ReadLegacyCompletion) {
     : undefined;
   const withInline = mergeWelcomeOutcome(current, inlineV2?.scenarios[FIRST_BOOT_SCENARIO_ID] ?? {});
   const state = mergeWelcomeOutcome(withInline, {
-    completedAt: inferredCompletedAt ?? (legacyCompleted || settings.value ? new Date().toISOString() : undefined),
+    completedAt: inferredCompletedAt ?? (legacyCompleted || settingsCompleted ? new Date().toISOString() : undefined),
     dismissedAt: legacyDismissedAt,
     ...(inferredCompletedAt && { source: "inferred" }),
   });
-  const stateExists = Boolean(primary.value || legacyRecord || state !== DEFAULT_TOUR_STATE);
   return {
     state,
-    stateExists,
-    needsWrite: (!primary.value && stateExists) || state !== current,
-    readError: primary.error ?? legacy.error ?? settings.error,
-    legacyRecord,
+    legacyCompleted: legacyCompleted || settingsCompleted || Boolean(inlineV2?.scenarios[FIRST_BOOT_SCENARIO_ID]?.completedAt),
+    needsMigration: state !== current || (primary.value === undefined && legacyRecord !== undefined),
+    primary,
+    legacy,
     // Keep the inline v2 fields in the first mirror commit until the canonical file exists.
     inlineMigration: inlineV2 !== undefined && primary.value === undefined,
   };
@@ -189,47 +183,41 @@ function readPersistedState(readLegacyCompletion: ReadLegacyCompletion) {
 // before the canonical write still leaves downgrade readers with the outcome.
 let pendingWrite: Promise<unknown> = Promise.resolve();
 
-function transactTourState(readLegacyCompletion: ReadLegacyCompletion, update?: UpdateTourState, readPriorUsage?: ReadPriorUsage) {
+function transactTourState(readLegacyCompletion: ReadLegacyCompletion, update?: UpdateTourState) {
   const result = pendingWrite.then(async () => {
-    const persisted = readPersistedState(readLegacyCompletion);
-    let state = persisted.state;
-    if (persisted.readError) {
-      // Preserve unreadable files and report whatever the remaining sources proved.
-      if (update || !isSettled(state)) throw persisted.readError;
-      return { state, stateExists: true, settled: true };
-    }
-    if (update) {
-      state = update(state);
-    } else if (!isSettled(state) && await readPriorUsage?.()) {
-      state = mergeWelcomeOutcome(state, { completedAt: new Date().toISOString(), source: "inferred" });
-    }
-    const settled = isSettled(state);
-    const writeState = persisted.needsWrite || state !== persisted.state;
-    const stateExists = persisted.stateExists || writeState;
-    if (stateExists) {
-      const previous = persisted.legacyRecord;
+    const { state: saved, primary, legacy, legacyCompleted, needsMigration, inlineMigration } =
+      await readPersistedState(readLegacyCompletion);
+    const state = update ? update(saved) : saved;
+    const canonicalReadable = !primary.damaged && !primary.error;
+    const readError = primary.error ?? legacy.error;
+    if (update && readError) throw readError;
+    const writeState = update
+      ? state !== saved || needsMigration || primary.damaged || legacy.damaged
+      : canonicalReadable && needsMigration;
+    if (!readError && (writeState || (primary.value && !legacy.damaged))) {
+      const previous = legacy.value;
       const mirror = legacyMirror(state, previous);
       try {
         if (writeState || previous?.schemaVersion === 2 || previous?.lastSeenScenario !== mirror.lastSeenScenario ||
           previous?.dismissedAt !== mirror.dismissedAt ||
           previous?.inferredCompletedAt !== mirror.inferredCompletedAt ||
           JSON.stringify(previous?.completedScenarios) !== JSON.stringify(mirror.completedScenarios)) {
-          await ns.writeJson(LEGACY_TOUR_STATE_FILE, persisted.inlineMigration ? { ...state, ...mirror } : mirror);
+          await ns.writeJson(LEGACY_TOUR_STATE_FILE, inlineMigration ? { ...state, ...mirror } : mirror);
         }
         if (writeState) await ns.writeJson(TOUR_STATE_FILE, state);
       } catch (err) {
         if (update) throw err;
-        throw new TourStateImportError(settled, err);
+        log.warn("Unable to migrate tour state");
       }
     }
-    return { state, stateExists, settled };
+    return { state, canonicalReadable, legacyCompleted };
   });
   pendingWrite = result.catch(() => undefined);
   return result;
 }
 
-export function readTourState(readLegacyCompletion: ReadLegacyCompletion, readPriorUsage?: ReadPriorUsage) {
-  return transactTourState(readLegacyCompletion, undefined, readPriorUsage);
+export function readTourState(readLegacyCompletion: ReadLegacyCompletion) {
+  return transactTourState(readLegacyCompletion);
 }
 
 function recordScenarioTimestamp(
@@ -239,8 +227,9 @@ function recordScenarioTimestamp(
 ): Promise<TourState> {
   return transactTourState(readLegacyCompletion, (current) => {
     const previous = current.scenarios[scenarioId];
-    if (previous?.[field]) return current;
     const now = new Date().toISOString();
+    const previousTimestamp = previous?.[field];
+    if (previousTimestamp && (field !== "dismissedAt" || Date.parse(previousTimestamp) >= Date.parse(now))) return current;
     return {
       ...current,
       scenarios: {

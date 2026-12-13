@@ -1,13 +1,15 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, promises as fs, readFileSync, rmdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, promises as fs, readFileSync, readdirSync, rmdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { HOST_FRAME_URL } from "../../../__tests__/test-helpers.js";
 import { CHANNELS } from "../../../contract/app-contract.js";
 import { DEFAULT_TOUR_STATE } from "../../../shared/tour-contract.js";
+import { llmVendorSecretKey } from "../../../shared/llm-vendor-defaults.js";
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 
 const channels = CHANNELS.tour;
+const freshDecision = { welcomeOutcome: null, returning: false, autoWelcome: true, releaseProposals: false };
 const handlers = new Map<string, (...args: unknown[]) => unknown>();
 const defaultSession = {};
 const warn = vi.hoisted(() => vi.fn());
@@ -58,7 +60,9 @@ let v2Path: string;
 let prevAveHome: string | undefined;
 let win: FakeWindow;
 let secondWin: FakeWindow;
-let readFeatures: ReturnType<typeof vi.fn<() => { onboardingCompleted: boolean }>>;
+let readFeatures: ReturnType<typeof vi.fn<(section: string) => { onboardingCompleted: boolean }>>;
+let hasStoredSecret: ReturnType<typeof vi.fn<(key: string) => Promise<boolean>>>;
+let activeChatRuntime: { kind: string; provider?: string };
 
 beforeEach(async () => {
   handlers.clear();
@@ -71,10 +75,19 @@ beforeEach(async () => {
   process.env.AVE_HOME = tempDir;
   win = makeFakeWindow();
   secondWin = makeFakeWindow();
-  readFeatures = vi.fn(() => ({ onboardingCompleted: false }));
+  readFeatures = vi.fn((_section: string) => ({ onboardingCompleted: false }));
+  hasStoredSecret = vi.fn(async (_key: string) => false);
+  activeChatRuntime = { kind: "api" };
   const { registerTourHandlers } = await import("../tour.js");
   registerTourHandlers({
-    settingsService: { get: readFeatures },
+    settingsService: {
+      get: (section: string) => {
+        if (section === "llm") return { activeChatRuntime };
+        if (section === "marketplace") return { installedProviderPresets: [] };
+        return readFeatures(section);
+      },
+      hasStoredSecret,
+    },
     getMainWindow: () => win,
     getAppWindows: () => [win, secondWin],
   } as never);
@@ -94,6 +107,13 @@ function invoke(channel: string, payload?: unknown) {
   return invokeFrom(win, channel, payload);
 }
 
+function expectCorruptBackup(path: string, bytes: Buffer) {
+  const name = path.slice(dirname(path).length + 1);
+  const backups = readdirSync(dirname(path)).filter((file) => file.startsWith(`${name}.corrupt-`));
+  expect(backups).toHaveLength(1);
+  expect(readFileSync(join(dirname(path), backups[0]!))).toEqual(bytes);
+}
+
 // The older reader at 4cc40f27a normalizes only the three v1 fields before applying its boot gate.
 function legacyReaderHasSeenWelcome(): boolean {
   if (!existsSync(statePath)) return false;
@@ -104,8 +124,72 @@ function legacyReaderHasSeenWelcome(): boolean {
 }
 
 describe("tour IPC handlers", () => {
+  it.each([channels.markSeen, channels.completeMilestone])(
+    "offers Welcome after a partial write via %s", async (channel) => {
+      expect(await invoke(channel, { scenarioId: "welcome-v1", milestoneId: "first-tool-tab" })).toMatchObject({ ok: true });
+      expect(await invoke(channels.getState)).toMatchObject({
+        ok: true, decision: { welcomeOutcome: null, returning: false, autoWelcome: true, releaseProposals: false },
+      });
+    },
+  );
+
+  it("saves a v2 outcome and rebuilds a damaged mirror with one byte-exact backup", async () => {
+    mkdirSync(dirname(v2Path), { recursive: true });
+    writeFileSync(v2Path, JSON.stringify({
+      ...DEFAULT_TOUR_STATE,
+      guideHidden: true,
+    }));
+    const sessions = join(tempDir, "side-chat", "sessions");
+    mkdirSync(sessions, { recursive: true });
+    writeFileSync(join(sessions, sessionFile), "");
+    const bytes = Buffer.from([0x7b, 0xff]);
+    writeFileSync(statePath, bytes);
+    for (const sender of [win, secondWin]) {
+      expect(await invokeFrom(sender, channels.getState)).toMatchObject({
+        ok: true, decision: { welcomeOutcome: null, returning: true, autoWelcome: false, releaseProposals: true },
+      });
+      expect(readFileSync(statePath)).toEqual(bytes);
+    }
+    expect(await invoke(channels.markComplete, { scenarioId: "welcome-v1" })).toMatchObject({
+      ok: true, state: { guideHidden: true, scenarios: { "welcome-v1": { completedAt: expect.any(String) } } },
+    });
+    expect(legacyReaderHasSeenWelcome()).toBe(true);
+    expectCorruptBackup(statePath, bytes);
+  });
+
+  it("releases proposals for damaged v2 and lets Help finish with the readable union", async () => {
+    const bytes = Buffer.from("{");
+    const dismissedAt = "2026-01-01T00:00:00.000Z";
+    mkdirSync(dirname(v2Path), { recursive: true });
+    writeFileSync(v2Path, bytes);
+    expect(await invoke(channels.getState)).toMatchObject({
+      ok: true, decision: { welcomeOutcome: null, returning: false, autoWelcome: false, releaseProposals: true },
+    });
+    writeFileSync(statePath, JSON.stringify({ lastSeenScenario: "first-boot-essentials", dismissedAt }));
+    expect(await invoke(channels.start, { scenarioId: "welcome-v1" })).toMatchObject({ ok: true });
+    expect(await invoke(channels.markComplete, { scenarioId: "welcome-v1" })).toMatchObject({
+      ok: true, state: { scenarios: { "welcome-v1": { completedAt: expect.any(String), dismissedAt } } },
+    });
+    expect(JSON.parse(readFileSync(v2Path, "utf8"))).toMatchObject({
+      schemaVersion: 2, scenarios: { "welcome-v1": { completedAt: expect.any(String), dismissedAt } },
+    });
+    expectCorruptBackup(v2Path, bytes);
+  });
+
+  it.each(["stored API key", "selected subscription"])("releases proposals for a %s without history", async (provider) => {
+    if (provider === "stored API key") {
+      hasStoredSecret.mockImplementation(async (key) => key === llmVendorSecretKey("claude"));
+    } else {
+      activeChatRuntime = { kind: "subscription", provider: "codex-plan" };
+    }
+    expect(await invoke(channels.getState)).toMatchObject({
+      ok: true, decision: { welcomeOutcome: null, returning: true, autoWelcome: false, releaseProposals: true },
+    });
+    expect(existsSync(v2Path)).toBe(false);
+  });
+
   it("returns the default for a missing file", async () => {
-    expect(await invoke(channels.getState)).toEqual({ ok: true, state: DEFAULT_TOUR_STATE, stateExists: false, settled: false });
+    expect(await invoke(channels.getState)).toEqual({ ok: true, state: DEFAULT_TOUR_STATE, decision: freshDecision });
     expect(existsSync(statePath)).toBe(false);
   });
 
@@ -125,7 +209,10 @@ describe("tour IPC handlers", () => {
     expect(state.scenarios["welcome-v1"]?.seenAt).toBe(
       (seen as { state: typeof DEFAULT_TOUR_STATE }).state.scenarios["welcome-v1"]?.seenAt,
     );
-    expect(await invoke(channels.getState)).toEqual({ ...complete as object, stateExists: true, settled: true });
+    expect(await invoke(channels.getState)).toEqual({
+      ...complete as object,
+      decision: { welcomeOutcome: "completed", returning: true, autoWelcome: false, releaseProposals: true },
+    });
   });
 
   it("serializes concurrent guide and scenario changes from two windows", async () => {
@@ -139,8 +226,7 @@ describe("tour IPC handlers", () => {
     const result = await invoke(channels.getState);
     expect(result).toEqual({
       ok: true,
-      stateExists: true,
-      settled: false,
+      decision: freshDecision,
       state: {
         ...DEFAULT_TOUR_STATE,
         scenarios: {
@@ -214,16 +300,17 @@ describe("tour IPC handlers", () => {
   });
 
   it("reports a read failure and retries legacy settings import once", async () => {
-    mkdirSync(statePath, { recursive: true });
-    expect(await invoke(channels.getState)).toMatchObject({ ok: false, error: "read-failed" });
+    mkdirSync(v2Path, { recursive: true });
+    expect(await invoke(channels.getState)).toMatchObject({
+      ok: true, decision: { ...freshDecision, autoWelcome: false, releaseProposals: true },
+    });
     expect(readFeatures).toHaveBeenCalledExactlyOnceWith("features");
     readFeatures.mockReturnValue({ onboardingCompleted: true });
-    rmdirSync(statePath);
+    rmdirSync(v2Path);
     const imported = await invoke(channels.getState);
     expect(imported).toEqual({
       ok: true,
-      stateExists: true,
-      settled: true,
+      decision: { welcomeOutcome: "completed", returning: true, autoWelcome: false, releaseProposals: true },
       state: {
         ...DEFAULT_TOUR_STATE,
         scenarios: { "welcome-v1": { seenAt: expect.any(String), completedAt: expect.any(String) } },
@@ -233,7 +320,7 @@ describe("tour IPC handlers", () => {
     expect(readFeatures.mock.calls).toEqual([["features"], ["features"], ["features"]]);
   });
 
-  it("reports a failed legacy import while keeping the original file", async () => {
+  it("returns the decision from readable evidence when migration cannot write", async () => {
     const legacy = JSON.stringify({ completedScenarios: ["first-boot-essentials"] });
     mkdirSync(join(tempDir, "onboarding"));
     writeFileSync(statePath, legacy);
@@ -244,7 +331,9 @@ describe("tour IPC handlers", () => {
       }
       return open(path, ...args);
     });
-    expect(await invoke(channels.getState)).toMatchObject({ ok: false, error: "read-failed", settled: true });
+    expect(await invoke(channels.getState)).toMatchObject({
+      ok: true, decision: { welcomeOutcome: "completed", returning: true, releaseProposals: true },
+    });
     expect(readFileSync(statePath, "utf8")).toBe(legacy);
     expect(existsSync(v2Path)).toBe(false);
   });
@@ -273,7 +362,9 @@ describe("tour IPC handlers", () => {
       expect(existsSync(v2Path)).toBe(false);
       expect(legacyReaderHasSeenWelcome()).toBe(true);
       stopAtV2.mockRestore();
-      expect(await invoke(channels.getState)).toMatchObject({ ok: true, settled: true });
+      expect(await invoke(channels.getState)).toMatchObject({
+        ok: true, decision: { welcomeOutcome: channel === channels.dismiss ? "dismissed" : "completed", releaseProposals: true },
+      });
       expect(existsSync(v2Path)).toBe(true);
     },
   );
@@ -285,7 +376,9 @@ describe("tour IPC handlers", () => {
       scenarios: { "welcome-v1": { completedAt: "2026-01-01T00:00:00.000Z" } },
     }));
     expect(legacyReaderHasSeenWelcome()).toBe(false);
-    expect(await invoke(channels.getState)).toMatchObject({ ok: true, settled: true });
+    expect(await invoke(channels.getState)).toMatchObject({
+      ok: true, decision: { welcomeOutcome: "completed", releaseProposals: true },
+    });
     expect(legacyReaderHasSeenWelcome()).toBe(true);
   });
 
@@ -296,31 +389,28 @@ describe("tour IPC handlers", () => {
     ["side-chat", `side-chat/sessions/${sessionFile}`],
     ["subagent and work-board conversations", `subagent/sessions/${sessionFile}`],
     ["work-board run transcript", `work-board/sessions/1/${sessionFile}`],
-  ])("settles and persists %s history without loading the transcript", async (_family, relativePath) => {
+  ])("recognizes %s history without recording a Welcome outcome", async (_family, relativePath) => {
     const transcript = join(tempDir, relativePath);
     mkdirSync(dirname(transcript), { recursive: true });
     writeFileSync(transcript, "Unreadable as a transcript", { mode: 0o000 });
-    const expected = {
-      ok: true, settled: true,
-      state: { scenarios: { "welcome-v1": { completedAt: expect.any(String), source: "inferred" } } },
-    };
-    expect(await invoke(channels.getState)).toMatchObject(expected);
-    expect(JSON.parse(readFileSync(v2Path, "utf8"))).toMatchObject(expected.state);
-    expect(legacyReaderHasSeenWelcome()).toBe(true);
-    const probe = vi.spyOn(fs, "opendir");
-    expect(await invoke(channels.getState)).toMatchObject(expected);
-    expect(probe).not.toHaveBeenCalled();
+    expect(await invoke(channels.getState)).toEqual({
+      ok: true, state: DEFAULT_TOUR_STATE,
+      decision: { welcomeOutcome: null, returning: true, autoWelcome: false, releaseProposals: true },
+    });
+    expect(existsSync(v2Path)).toBe(false);
+    expect(existsSync(statePath)).toBe(false);
   });
 
   it("reports unknown history when a session directory cannot be opened", async () => {
     writeFileSync(join(tempDir, "sessions"), "Not a directory");
-    expect(await invoke(channels.getState)).toMatchObject({ ok: false, error: "read-failed", settled: false });
-    expect(await invokeFrom(secondWin, channels.getState)).toMatchObject({ ok: false, settled: false });
+    const decision = { ...freshDecision, autoWelcome: false, releaseProposals: true };
+    expect(await invoke(channels.getState)).toMatchObject({ ok: true, decision });
+    expect(await invokeFrom(secondWin, channels.getState)).toMatchObject({ ok: true, decision });
     expect(warn).toHaveBeenCalledExactlyOnceWith("Unable to check prior conversation usage; automatic Welcome skipped");
     expect(existsSync(v2Path)).toBe(false);
   });
 
-  it("uses directory entries for a large archive and recovers inferred settlement after a v2 commit failure", async () => {
+  it("uses directory entries for a large archive without loading transcripts", async () => {
     const sessions = join(tempDir, "sessions");
     mkdirSync(sessions);
     for (let index = 0; index < 512; index += 1) {
@@ -328,21 +418,27 @@ describe("tour IPC handlers", () => {
     }
     const directoryProbe = vi.spyOn(fs, "opendir");
     const readFile = vi.spyOn(fs, "readFile");
-    const rename = fs.rename;
-    const stopAtV2 = vi.spyOn(fs, "rename").mockImplementation((from, to) =>
-      to === v2Path ? Promise.reject(new Error("Interrupted before v2 commit")) : rename(from, to));
-    expect(await invoke(channels.getState)).toMatchObject({ ok: false, error: "read-failed", settled: true });
+    expect(await invoke(channels.getState)).toMatchObject({
+      ok: true, decision: { returning: true, releaseProposals: true },
+    });
     expect(directoryProbe).toHaveBeenCalledExactlyOnceWith(sessions);
     expect(readFile.mock.calls.some(([path]) => String(path).endsWith(".jsonl"))).toBe(false);
-    expect(legacyReaderHasSeenWelcome()).toBe(true);
     expect(existsSync(v2Path)).toBe(false);
-    stopAtV2.mockRestore();
-    directoryProbe.mockClear();
+  });
+
+  it("recovers a completion previously inferred and committed to the mirror", async () => {
+    const completedAt = "2026-01-01T00:00:00.000Z";
+    mkdirSync(dirname(statePath), { recursive: true });
+    writeFileSync(statePath, JSON.stringify({
+      completedScenarios: ["first-boot-essentials"], inferredCompletedAt: completedAt,
+    }));
+    const directoryProbe = vi.spyOn(fs, "opendir");
     expect(await invoke(channels.getState)).toMatchObject({
-      ok: true, settled: true,
-      state: { scenarios: { "welcome-v1": { completedAt: expect.any(String), source: "inferred" } } },
+      ok: true, decision: { welcomeOutcome: "completed", returning: true, releaseProposals: true },
+      state: { scenarios: { "welcome-v1": { completedAt, source: "inferred" } } },
     });
     expect(directoryProbe).not.toHaveBeenCalled();
+    expect(existsSync(v2Path)).toBe(true);
   });
 
   it("reports an atomic write failure, preserves the saved state and allows retry", async () => {

@@ -54,9 +54,16 @@ type TourFailure = { ok: false; error: string; message: string };
 
 export type TourStateResult = { ok: true; state: TourState } | TourFailure;
 
+export interface OnboardingDecision {
+  welcomeOutcome: "completed" | "dismissed" | null;
+  returning: boolean;
+  autoWelcome: boolean;
+  releaseProposals: boolean;
+}
+
 export type TourStateReadResult =
-  | { ok: true; state: TourState; stateExists: boolean; settled: boolean }
-  | (TourFailure & { settled: boolean });
+  | { ok: true; state: TourState; decision: OnboardingDecision }
+  | TourFailure;
 
 export type TourStartResult = { ok: true; scenarioId: string } | TourFailure;
 

@@ -30,15 +30,9 @@ export interface SpotlightTourProps {
   scenarios?: Readonly<Record<string, TourScenario>>;
   /** Tests can open a scenario immediately without waiting for tour.onStart; production leaves the override undefined. */
   initialScenarioId?: string;
-  /**
-   * Fired right after the user reaches the last step of a scenario and the
-   * tour closes (NOT on early-dismissal). The host opens its plugin-onboarding
-   * proposal gate on this, so the user is offered a real first plugin task
-   * instead of a dead-end UX transition.
-   */
   onComplete?: (scenarioId: string) => void;
-
   onDismiss?: (scenarioId: string) => void;
+  onCloseForNow?: (scenarioId: string) => void;
 }
 
 /**
@@ -90,6 +84,7 @@ export function SpotlightTour({
   initialScenarioId,
   onComplete,
   onDismiss,
+  onCloseForNow,
 }: SpotlightTourProps) {
   const { t } = useTranslation();
   const [activeScenarioId, setActiveScenarioId] = useState<string | null>(
@@ -490,6 +485,7 @@ export function SpotlightTour({
               if (savingRef.current) return;
               pendingScenarioRef.current = null;
               setActiveScenarioId(null);
+              onCloseForNow?.(scenario.id);
             }}
           >
             {t("spotlightTour.closeForNow")}

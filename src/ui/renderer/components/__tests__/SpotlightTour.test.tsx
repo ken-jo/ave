@@ -225,12 +225,13 @@ describe("SpotlightTour", () => {
     const { api, fireStart, dismiss, markComplete } = spotlightTourHarness();
     const workspaceAction = vi.fn();
     const onSaved = vi.fn();
+    const onCloseForNow = vi.fn();
     const mutation = exit === "Finish" ? markComplete : dismiss;
     mutation.mockResolvedValue({ ok: false, error: "write-failed", message: "Unable to save tour state" });
     const { findByTestId, getByTestId, queryByTestId } = render(
       <>
         <button type="button" data-testid="workspace-button" onClick={workspaceAction}>Workspace action</button>
-        <SpotlightTour api={api} scenarios={FIXTURE_REGISTRY} onDismiss={onSaved} onComplete={onSaved} />
+        <SpotlightTour api={api} scenarios={FIXTURE_REGISTRY} onDismiss={onSaved} onComplete={onSaved} onCloseForNow={onCloseForNow} />
       </>,
     );
     fireStart(FIXTURE_SCENARIO.id);
@@ -254,6 +255,7 @@ describe("SpotlightTour", () => {
     expect(workspaceAction).toHaveBeenCalledOnce();
     expect(mutation).toHaveBeenCalledOnce();
     expect(onSaved).not.toHaveBeenCalled();
+    expect(onCloseForNow).toHaveBeenCalledExactlyOnceWith(FIXTURE_SCENARIO.id);
   });
 
   it.each(["workspace control", "composer"] as const)("focuses recovery on Escape and restores the %s on close", async (target) => {
