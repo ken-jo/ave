@@ -49,17 +49,45 @@ describe("ToolApprovalContent remember scope", () => {
     expect(scopeLine(request("routine_schedule", undefined))).toContain("동일한 인자만");
   });
 
-  it("names the origin for a web_fetch origin scope", () => {
-    const line = scopeLine(request("web_fetch", {
+  it("names the site in the site allow's own conversation scope, and follows the selected choice", () => {
+    const site: ApprovalRequest = { ...request("web_fetch", {
       kind: "key", key: "k", scope: { kind: "origin", origin: "https://a.example:443" },
-    }));
-    expect(line).toContain("https://a.example:443에 대한 이 요청을");
+    }), toolCategory: "network", sessionId: "s1" };
+    const line = scopeLine(site);
+    // Same scope words as the "이 사이트를 이번 대화 동안 허용" button: the site's host and this conversation, never a folder.
+    expect(line).toContain("이 대화가 끝날 때까지 a.example 열기·가져오기를 다시 묻지 않습니다");
+    expect(line).not.toContain(":443");
+    expect(line).not.toContain("폴더");
     expect(line).not.toContain("web_fetch");
     expect(rememberedTools()).toContain("web_fetch");
     // The card promises reuse only after a risk check — true with a reviewer (fresh review) and without one (rules-only reuse
     // of a rules-only row).
     expect(line).toContain("새 경로나 쿼리는 먼저 위험도를 확인하고, 더 위험해 보이면 다시 묻습니다");
-    expect(line).not.toContain("동일한 인자만");
+    // Always deny leaves the middle button on the site allow, so the site sentence stays.
+    expect(screen.getByTestId(TEST_IDS.allowSessionButton)).toHaveAttribute("data-choice", "allow-session");
+    selectDecision("deny-always");
+    // The line explains what the middle button commits, so both stay on the site allow.
+    expect(screen.getByTestId(TEST_IDS.allowSessionButton)).toHaveAttribute("data-choice", "allow-session");
+    expect(screen.getByTestId("allow-always-exact-scope").textContent).toContain("이 대화가 끝날 때까지 a.example");
+    // A project-wide choice is not the conversation-long site allow: its own folder sentence comes back.
+    selectDecision("allow-project");
+    const always = screen.getByTestId("allow-always-exact-scope").textContent ?? "";
+    expect(always).toContain("https://a.example:443에 대한 이 요청을 'project' 폴더에서 기억합니다");
+    expect(always).not.toContain("이 대화가 끝날 때까지");
+    // Everywhere remembers by origin too, not "this exact input".
+    selectDecision("allow-everywhere");
+    const everywhere = screen.getByTestId("allow-always-exact-scope").textContent ?? "";
+    expect(everywhere).toContain("https://a.example:443에 대한 이 요청을 모든 프로젝트에서 기억합니다");
+    expect(everywhere).not.toContain("정확히 이 입력");
+    // It does not promise a deny saved in another project still wins: a project deny only covers its own project.
+    expect(everywhere).not.toContain("거부");
+  });
+
+  it("keeps the folder sentence for a web_fetch origin card that cannot offer the conversation allow", () => {
+    const line = scopeLine(request("web_fetch", {
+      kind: "key", key: "k", scope: { kind: "origin", origin: "https://a.example:443" },
+    }));
+    expect(line).not.toContain("이 대화가 끝날 때까지");
   });
 
   it.each(["write_file", "edit_file", "multi_edit", "apply_patch"])("discloses the shared text-write tools for builtin %s path memory", (toolName) => {

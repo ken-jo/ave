@@ -50,6 +50,7 @@ export interface ActionTarget {
   // Host frame metadata also includes children outside the protocol target.
   iframeOrigins?(): readonly string[];
   documentId?(): number;
+  readonly handbackGeneration?: number | undefined;
   captureViewport?(): Promise<BrowserViewportImage>;
   // Revalidate host identity in the same turn that dispatches the command.
   assertCurrent?(keyboard: boolean): void;

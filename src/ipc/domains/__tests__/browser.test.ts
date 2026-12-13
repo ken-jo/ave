@@ -5,6 +5,7 @@ import { CHANNELS } from "../../../contract/app-contract.js";
 import { hostFrameEvent, isolatedAppFrameEvent } from "../../../__tests__/test-helpers.js";
 
 const handlers = new Map<string, (...args: unknown[]) => unknown>();
+const readBrowserDependency = vi.fn();
 vi.mock("../../../main/browser/browser-workspace-desktop.js", () => ({
   getBrowserWorkspaceService: () => ({ onChanged: vi.fn(), onOpenTab: vi.fn(), onFindResult: vi.fn(), onPageShortcut: vi.fn(), tabsChanged: vi.fn() }),
   refreshBrowserPopupControl: vi.fn(),
@@ -53,7 +54,7 @@ function invoke(channel: string, event: IpcMainInvokeEvent, payload: unknown): u
 beforeEach(() => {
   handlers.clear();
   browserTabRegistry.__reset();
-  registerBrowserHandlers({  } as never);
+  registerBrowserHandlers(new Proxy({}, { get: readBrowserDependency }) as never);
 });
 
 afterEach(() => {
@@ -71,6 +72,23 @@ function hostedGuest(id: number, url: string) {
 }
 
 describe("browser IPC", () => {
+  it("resumes browser control after the turn ends without calling a conversation service or enqueuing a turn", () => {
+    const tabId = "browser:resume";
+    const guest = hostedGuest(40, "https://a.example/");
+    browserTabRegistry.guestAttached(guest as never, 7);
+    expect(invoke(CHANNELS.browser.bindTab, fromWindow(), { tabId, webContentsId: guest.id })).toEqual({ ok: true });
+    const tab = browserTabRegistry.liveRendererTab(7, tabId);
+    if (!tab) throw new Error("Expected a live browser tab");
+    const sessionId = "c1000000-0000-4000-8000-000000000001";
+    browserTabRegistry.acquireControl(tab, { sessionId });
+    expect(invoke(CHANNELS.browser.pause, fromWindow(), { tabId })).toEqual({ ok: true });
+    browserTabRegistry.endTurnControl(sessionId, "ended-turn");
+    readBrowserDependency.mockClear();
+    expect(invoke(CHANNELS.browser.resume, fromWindow(), { tabId })).toEqual({ ok: true });
+    expect(tab.controlMode).toBe("agent-active");
+    expect(readBrowserDependency).not.toHaveBeenCalled();
+  });
+
   it("routes private pointer input only from the owning top-level UI with a validated envelope", () => {
     const input = vi.spyOn(BrowserNativeSurfaceHost.prototype, "input").mockReturnValue(true);
     const payload = { tabId: "native", webContentsId: 43, epoch: 2, sequence: 1, type: "mouseDown", x: 100, y: 150,

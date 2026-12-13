@@ -15,7 +15,7 @@ import {
   PopoverAnchor,
   PopoverContent,
 } from "../../../components/ui/popover.js";
-import { matchesShortcut, shortcutHint } from "../hooks/use-shortcuts.js";
+import { matchesShortcut, shortcutHint, useShortcutSettings } from "../hooks/use-shortcuts.js";
 import { Kbd } from "../../../components/ui/kbd.js";
 import { useModalOpen } from "../../../components/ui/modal-presence.js";
 
@@ -107,12 +107,17 @@ export function SpotlightTour({
     dismissedRef.current = false;
   }, [activeScenarioId]);
 
+  // Step copy names a key badge only while that key is bound, so a binding change rebuilds the scenario with the badge.
+  const shortcutSettings = useShortcutSettings();
   const scenario: TourScenario | null = useMemo(() => {
     if (!activeScenarioId) return null;
+    void shortcutSettings;
     return scenarios[activeScenarioId] ?? getTourScenario(activeScenarioId) ?? null;
-  }, [activeScenarioId, scenarios]);
+  }, [activeScenarioId, scenarios, shortcutSettings]);
 
   const currentStep: TourStep | null = scenario?.steps[stepIndex] ?? null;
+  // A cleared binding has no label, and a step left with none shows no key row at all.
+  const keyLabels = (currentStep?.keyHint ?? []).map((id) => shortcutHint(id)).filter((label): label is string => label !== null);
 
   // A modal dialog owns the person's attention and focus, so the tour holds while one is open — one that was already open
   // when the tour was asked to start, and one that opens after it (an extension's background-effects card on first run) —
@@ -456,13 +461,13 @@ export function SpotlightTour({
       >
         {currentStep.body}
       </p>
-      {currentStep.keyHint && currentStep.keyHint.length > 0 ? (
+      {keyLabels.length > 0 ? (
         <div
           data-testid="spotlight-tour:key-hints"
           className="mt-2"
           style={{ display: "flex", gap: 6, flexWrap: "wrap" }}
         >
-          {currentStep.keyHint.map((id) => shortcutHint(id)).filter((label): label is string => label !== null).map((label) => (
+          {keyLabels.map((label) => (
             <Kbd key={label} size="md" aria-label={t("spotlightTour.shortcutAriaLabel", { label })}>
               {label}
             </Kbd>

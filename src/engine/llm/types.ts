@@ -163,14 +163,16 @@ export interface MessageMeta {
   omittedScheduleRunsThrough?: string;
   /**
    * Host-written text sent after this row (turn context, a progress
-   * notification, skill memory). It is written once, before the first request
-   * that carries the row, and every later request repeats it unchanged, so the
-   * history stays append-only. It lives in metadata, not content: the
+   * notification, skill memory, browser hand-back). The round normally writes
+   * it before sending; browser hand-back parts commit after a provider response.
+   * Later requests replay committed parts. It lives in metadata, so the
    * transcript, titles and quote evidence see only what the row's author wrote.
    * On a user row the texts follow its own parts; after any other row they form
    * one host user row. See projectHostParts.
    */
   hostParts?: string[];
+  /** Registry identities of browser hand-back notices stored in hostParts. */
+  browserHandbackNoticeIds?: string[];
   /**
    * The value of each turn-context item this row's hostParts emitted, by item
    * key. A later turn emits an item only when it differs from the latest copy

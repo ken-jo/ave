@@ -8,21 +8,26 @@ import type { GenericMessage, MessageMeta, UserContentPart } from "../llm/types.
 export function projectHostParts(rows: readonly GenericMessage[]): GenericMessage[] {
   if (!rows.some((row) => (row.meta?.hostParts?.length ?? 0) > 0)) return [...rows];
   const out: GenericMessage[] = [];
-  for (const row of rows) {
+  const toolParts: string[] = [];
+  for (const [index, row] of rows.entries()) {
     const parts = row.meta?.hostParts ?? [];
-    if (parts.length === 0) {
+    const { hostParts: _parts, hostContextState: _state, browserHandbackNoticeIds: _noticeIds, ...meta } = row.meta ?? {};
+    if (row.role === "tool_result") {
+      out.push(parts.length > 0 ? { ...row, meta } : row);
+      toolParts.push(...parts);
+      // Keep sibling results together in the provider request.
+      if (toolParts.length > 0 && rows[index + 1]?.role !== "tool_result") {
+        out.push({ role: "user", content: toolParts.join("\n\n") });
+        toolParts.length = 0;
+      }
+    } else if (parts.length === 0) {
       out.push(row);
-      continue;
-    }
-    const { hostParts: _parts, hostContextState: _state, ...meta } = row.meta ?? {};
-    if (row.role === "user") {
+    } else if (row.role === "user") {
       const own: UserContentPart[] = typeof row.content === "string" ? [{ type: "text", text: row.content }] : [...row.content];
       out.push({ ...row, content: [...own, ...parts.map((text) => ({ type: "text" as const, text }))], meta });
-      continue;
+    } else {
+      out.push({ ...row, meta } as GenericMessage, { role: "user", content: parts.join("\n\n") });
     }
-    // After a tool result or an assistant row the texts form one host row; the adapter joins it with an
-    // adjacent user message the same way on every request.
-    out.push({ ...row, meta } as GenericMessage, { role: "user", content: parts.join("\n\n") });
   }
   return out;
 }
