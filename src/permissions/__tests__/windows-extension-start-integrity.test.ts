@@ -180,7 +180,7 @@ describe.runIf(process.platform === "win32" && wxcExecPathFor("C:\\example", pro
       const start = { key: "plugin-child:plain-host", identity: "fixture definition", kind: "plugin-child",
         label: "fixture", cause: "no-backend" } as const satisfies PendingExtensionStart;
       const authority = await requestExtensionStartConsent(start, { sessionId: "fixture", attended: true });
-      expect(authority).toBeDefined();
+      if (!authority || typeof authority === "string") throw new Error("Fixture consent was refused");
       expect(ask).toHaveBeenCalledOnce();
       const commit = () => assertExtensionStartAllowed({ start: { ...start, authority, spend: true } });
       expect(commit).not.toThrow();
