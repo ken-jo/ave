@@ -243,4 +243,46 @@ describe("useOnboardingTourController", () => {
     expect(event.defaultPrevented).toBe(false);
     expect(returning.start).not.toHaveBeenCalled();
   });
+
+  describe("approval help", () => {
+    const seenState = (tipsEnabled = true): TourState => ({ ...DEFAULT_TOUR_STATE, tipsEnabled, scenarios: { "approval-card-v1": { seenAt: "2026-01-01T00:00:00.000Z" } } });
+    function withState(state: TourState) {
+      const created = createApi(returningDecision);
+      created.getState.mockImplementation(async () => ({ ok: true, state, decision: returningDecision }));
+      return created;
+    }
+
+    it("lets one card open its help by itself and records the approval scenario as seen once", async () => {
+      const { api, markSeen } = createApi(returningDecision);
+      markSeen.mockImplementation(async () => ({ ok: true, state: seenState() }));
+      const { result } = renderHook(() => useOnboardingTourController(api));
+      await waitFor(() => expect(result.current.tourState).not.toBeNull());
+      let first = false;
+      act(() => { first = result.current.approvalHelp.claimFirstExpansion("req-1"); });
+      expect(first).toBe(true);
+      expect(result.current.approvalHelp.claimFirstExpansion("req-2")).toBe(false);
+      // The claiming card keeps its claim across re-renders, after the seen state has come back.
+      await waitFor(() => expect(result.current.tourState?.scenarios["approval-card-v1"]?.seenAt).toBeDefined());
+      expect(result.current.approvalHelp.claimFirstExpansion("req-1")).toBe(true);
+      expect(markSeen).toHaveBeenCalledExactlyOnceWith("approval-card-v1");
+    });
+
+    it("never opens the help by itself before the state is read, once it was seen, or with tips turned off", async () => {
+      const unread = createApi(returningDecision);
+      unread.getState.mockImplementation(() => new Promise(() => undefined));
+      const pending = renderHook(() => useOnboardingTourController(unread.api));
+      expect(pending.result.current.approvalHelp.claimFirstExpansion("req-1")).toBe(false);
+      pending.unmount();
+
+      for (const state of [seenState(), { ...DEFAULT_TOUR_STATE, tipsEnabled: false }]) {
+        const { api, markSeen } = withState(state);
+        const { result, unmount } = renderHook(() => useOnboardingTourController(api));
+        await waitFor(() => expect(result.current.tourState).not.toBeNull());
+        expect(result.current.approvalHelp.claimFirstExpansion("req-1")).toBe(false);
+        expect(markSeen).not.toHaveBeenCalled();
+        unmount();
+      }
+      expect(unread.markSeen).not.toHaveBeenCalled();
+    });
+  });
 });

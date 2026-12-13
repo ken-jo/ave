@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "../../../../components/ui/tooltip.js";
 import { DEFAULT_TOUR_STATE, type TourState } from "../../../../shared/tour-contract.js";
@@ -82,6 +82,35 @@ describe("GettingStartedTab", () => {
     renderTab(guide);
     fireEvent.click(screen.getByTestId("getting-started:replay-welcome"));
     expect(guide.replayWelcome).toHaveBeenCalledTimes(1);
+  });
+
+  it("replays the approval help on a read-only sample card that decides nothing", () => {
+    const record = vi.fn();
+    const decide = vi.fn();
+    const markSeen = vi.fn();
+    vi.stubGlobal("ave", { userApproval: { record }, approval: { decide }, tour: { markSeen } });
+    const guide = model(DEFAULT_TOUR_STATE);
+    renderTab(guide);
+    expect(screen.queryByTestId("approval-help-sample")).toBeNull();
+    fireEvent.click(screen.getByTestId("getting-started:approval-sample"));
+    const sample = screen.getByTestId("approval-help-sample");
+    expect(within(sample).getByTestId("approval-help-toggle").getAttribute("aria-expanded")).toBe("true");
+    expect(within(sample).getAllByTestId("approval-help-scope").length).toBeGreaterThan(0);
+    const buttons = within(sample).getByTestId("approval-decision-actions").querySelectorAll("button");
+    expect(buttons.length).toBeGreaterThan(0);
+    for (const button of buttons) {
+      expect(button.disabled).toBe(true);
+      fireEvent.click(button);
+    }
+    for (const key of ["a", "d", "Escape", "Enter", " "]) {
+      fireEvent.keyDown(sample, { key });
+      for (const button of buttons) fireEvent.keyDown(button, { key });
+    }
+    expect(record).not.toHaveBeenCalled();
+    expect(decide).not.toHaveBeenCalled();
+    expect(markSeen).not.toHaveBeenCalled();
+    expect(guide.open).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
   });
 
   it("fails clearly outside its provider", () => {

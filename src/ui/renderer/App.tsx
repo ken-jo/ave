@@ -112,6 +112,7 @@ import { useOnboardingTourController } from "./hooks/use-onboarding-tour-control
 import { useGuideMilestoneEvents } from "./hooks/use-guide-milestone-events.js";
 import { GuideShownMark } from "./onboarding/GuideShownMark.js";
 import { GettingStartedContext, type GettingStartedModel } from "./onboarding/getting-started-context.js";
+import { ApprovalHelpContext } from "./onboarding/approval-help-context.js";
 import type { GuideDestination } from "./onboarding/getting-started.js";
 import { useGettingStartedShortcut } from "./hooks/use-getting-started-shortcut.js";
 import { usePluginLifecycleRefresh } from "./hooks/use-plugin-lifecycle-refresh.js";
@@ -2833,6 +2834,7 @@ export function App() {
         <TooltipProvider>
           <NotificationHistoryContext.Provider value={notificationHistory}>
           <GettingStartedContext.Provider value={gettingStarted}>
+          <ApprovalHelpContext.Provider value={onboarding.approvalHelp}>
           {/* IMPORTANT (render-order coupling): OverlayContextProvider MUST stay
               INSIDE this stack. It populates `addFireRef.current` DURING ITS
               RENDER (a synchronous assignment, before any effects fire), so the
@@ -3384,6 +3386,7 @@ export function App() {
           </OverlayContextProvider>
           </ApprovalSurfaceProvider>
           </PaneChatNavigationProvider>
+          </ApprovalHelpContext.Provider>
           </GettingStartedContext.Provider>
           </NotificationHistoryContext.Provider>
         </TooltipProvider>

@@ -4,6 +4,7 @@ import { useTranslation } from "../../../i18n/react.js";
 import { FIRST_BOOT_SCENARIO_ID } from "../../../shared/first-boot-tour.js";
 import type { GuideMilestoneId, TourState, TourStateResult } from "../../../shared/tour-contract.js";
 import { getOnboardingBlockerCount, registerPendingSurface, subscribeOnboardingUnblocked } from "../../../components/ui/modal-presence.js";
+import { APPROVAL_HELP_SCENARIO_ID, type ApprovalHelpGuide } from "../onboarding/approval-help-context.js";
 
 type Api = ReturnType<typeof getApi>;
 
@@ -49,6 +50,8 @@ export interface UseOnboardingTourControllerResult {
   replayWelcome: () => void;
   completeMilestone: (id: GuideMilestoneId) => void;
   setGuideHidden: (hidden: boolean) => Promise<boolean>;
+  /** Grants the first approval card its one automatic help opening; a new object whenever the host state changes. */
+  approvalHelp: ApprovalHelpGuide;
 }
 
 /**
@@ -77,6 +80,8 @@ export function useOnboardingTourController(
   const bootKnownRef = useRef(false);
   const heldMilestonesRef = useRef(new Set<GuideMilestoneId>());
   const flushHeldMilestonesRef = useRef<() => void>(() => undefined);
+  // The request whose card was granted the approval help's automatic opening this launch; it is granted to one card only.
+  const approvalHelpClaimRef = useRef<string | null>(null);
 
   const applyResult = useCallback((result: TourStateResult): boolean => {
     if (!result.ok) return false;
@@ -204,6 +209,23 @@ export function useOnboardingTourController(
     }
   }, [api, applyResult]);
 
+  const claimApprovalHelp = useCallback((requestId: string, state: TourState | null) => {
+    if (approvalHelpClaimRef.current !== null) return approvalHelpClaimRef.current === requestId;
+    // An unread state grants nothing; the card asks again when the state arrives.
+    if (!bootKnownRef.current || state === null || !state.tipsEnabled) return false;
+    if (state.scenarios[APPROVAL_HELP_SCENARIO_ID]?.seenAt !== undefined) return false;
+    approvalHelpClaimRef.current = requestId;
+    // Recorded once: a failed save is not retried this launch, so the help opens by itself at most once per launch.
+    void api.tour.markSeen(APPROVAL_HELP_SCENARIO_ID).then(applyResult, () => false).then((saved) => {
+      if (!saved) console.warn("[ave] could not record that the approval help was shown");
+    });
+    return true;
+  }, [api, applyResult]);
+  // A new object per host state, so a card that asked before the state was read asks again once it is.
+  const approvalHelp = useMemo<ApprovalHelpGuide>(() => ({
+    claimFirstExpansion: (requestId) => claimApprovalHelp(requestId, tourState),
+  }), [claimApprovalHelp, tourState]);
+
   useEffect(() => {
     if (!canRequestProposals || proposalsRequestedRef.current) return;
     // One clearance check (the onboarding blocker registry) decides both this request and each proposal's delivery.
@@ -231,5 +253,6 @@ export function useOnboardingTourController(
     replayWelcome,
     completeMilestone,
     setGuideHidden,
+    approvalHelp,
   };
 }
