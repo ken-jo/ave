@@ -56,13 +56,16 @@ describe("useOnboardingTourController", () => {
   it("says whether its startup requested the automatic Welcome, once the boot read returns", async () => {
     const fresh = createApi();
     const first = renderHook(() => useOnboardingTourController(fresh.api));
-    expect(first.result.current.startupWelcome).toBe("pending");
-    await waitFor(() => expect(first.result.current.startupWelcome).toBe("requested"));
+    expect(first.result.current.welcomeBootReady).toBe(false);
+    expect(first.result.current.welcomeStartCount).toBe(0);
+    await waitFor(() => expect(first.result.current.welcomeBootReady).toBe(true));
+    expect(first.result.current.welcomeStartCount).toBe(1);
     expect(fresh.start).toHaveBeenCalledOnce();
 
     const returning = createApi(returningDecision);
     const second = renderHook(() => useOnboardingTourController(returning.api));
-    await waitFor(() => expect(second.result.current.startupWelcome).toBe("not-requested"));
+    await waitFor(() => expect(second.result.current.welcomeBootReady).toBe(true));
+    expect(second.result.current.welcomeStartCount).toBe(0);
     expect(returning.start).not.toHaveBeenCalled();
   });
 

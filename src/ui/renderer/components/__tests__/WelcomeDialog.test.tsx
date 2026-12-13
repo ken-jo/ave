@@ -23,6 +23,11 @@ function SettingsView({ paneKey }: { paneKey: string }) {
   return null;
 }
 
+function DecisionInOtherPane() {
+  useOnboardingBlocker(true, "decision");
+  return null;
+}
+
 function setup(overrides: Partial<WelcomeDialogProps> = {}) {
   const props: WelcomeDialogProps = {
     request: null,
@@ -106,6 +111,18 @@ describe("WelcomeDialog", () => {
     expect(props.onReturnFromProviderSettings).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(screen.getByTestId("welcome-dialog:continue")).toBeTruthy());
     expect(screen.getByTestId("welcome-dialog:provider-status").getAttribute("data-ready")).toBe("true");
+  });
+
+  it("honors an explicit replay while the provider settings pane remains open", async () => {
+    const { props, update } = setup();
+    update({ request: auto(1) });
+    fireEvent.click(screen.getByTestId("welcome-dialog:open-provider-settings"));
+    render(<SettingsView paneKey="settings:pane-a" />);
+    expect(dialog()).toBeNull();
+
+    update({ request: replay(2, null) });
+    await waitFor(() => expect(dialog()).not.toBeNull());
+    expect(props.onShown).toHaveBeenCalledTimes(2);
   });
 
   it("continues to step 2 when ready and finishes with Go to chat, saving a completion before handing focus to the composer", async () => {
@@ -384,7 +401,7 @@ describe("WelcomeDialog automatic start and the user's editor", () => {
   });
 
   it("does not take the caret while the user is typing when the delayed boot start lands, and opens once the editor is quiet", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     const composer = focusedEditor();
     const { props, update } = setup();
     fireEvent.input(composer, { target: { value: "hel" } });
@@ -408,7 +425,7 @@ describe("WelcomeDialog automatic start and the user's editor", () => {
   });
 
   it("waits out the quiet period after an IME commit before it appears", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     const composer = focusedEditor();
     const { update } = setup();
     fireEvent.compositionStart(composer);
@@ -427,7 +444,7 @@ describe("WelcomeDialog automatic start and the user's editor", () => {
   });
 
   it("rechecks when focus leaves the editor", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     const composer = focusedEditor();
     const button = document.createElement("button");
     document.body.append(button);
@@ -440,11 +457,69 @@ describe("WelcomeDialog automatic start and the user's editor", () => {
     expect(dialog()).not.toBeNull();
   });
 
+  it("releases a composition without an end event on focusout", () => {
+    const composer = focusedEditor();
+    const button = document.createElement("button");
+    document.body.append(button);
+    const { update } = setup();
+    fireEvent.compositionStart(composer);
+    update({ request: auto(1) });
+    expect(dialog()).toBeNull();
+    act(() => button.focus());
+    expect(dialog()).not.toBeNull();
+  });
+
+  it("releases an abandoned composition after a bounded idle retry", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const composer = focusedEditor();
+    const { update } = setup();
+    fireEvent.compositionStart(composer);
+    update({ request: auto(1) });
+    expect(dialog()).toBeNull();
+    act(() => vi.advanceTimersByTime(WELCOME_TYPING_QUIET_MS));
+    expect(dialog()).toBeNull();
+    act(() => vi.advanceTimersByTime(20_000));
+    expect(dialog()).not.toBeNull();
+  });
+
+  it("clears an abandoned composition when the window blurs", () => {
+    const composer = focusedEditor();
+    const { update } = setup();
+    fireEvent.compositionStart(composer);
+    update({ request: auto(1) });
+    expect(dialog()).toBeNull();
+    fireEvent.blur(window);
+    expect(dialog()).not.toBeNull();
+  });
+
+  it("clears abandoned composition on visibility change and waits for a visible document", () => {
+    const composer = focusedEditor();
+    const { props, update } = setup();
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    try {
+      fireEvent.compositionStart(composer);
+      update({ request: auto(1) });
+      fireEvent(document, new Event("visibilitychange"));
+      expect(dialog()).toBeNull();
+      expect(props.onShown).not.toHaveBeenCalled();
+      visibility.mockReturnValue("visible");
+      fireEvent(document, new Event("visibilitychange"));
+      expect(dialog()).not.toBeNull();
+      expect(props.onShown).toHaveBeenCalledOnce();
+    } finally {
+      visibility.mockRestore();
+    }
+  });
+
   it("a replay is the user's own request: it opens at once even from a busy editor", async () => {
     const composer = focusedEditor();
-    const { update } = setup({ workspaceReady: false });
+    const { props, update } = setup({ workspaceReady: false });
     fireEvent.input(composer, { target: { value: "typing" } });
+    fireEvent.compositionStart(composer);
     update({ request: replay(1, composer) });
+    expect(dialog()).toBeNull();
+    expect(props.onShown).not.toHaveBeenCalled();
+    update({ workspaceReady: true });
     await waitFor(() => expect(dialog()).not.toBeNull());
   });
 });
@@ -503,4 +578,28 @@ describe("WelcomeDialog focus return", () => {
     fireEvent.click(screen.getByTestId("welcome-dialog:skip"));
     await waitFor(() => expect(props.onFocusComposer).toHaveBeenCalledTimes(1));
   });
+});
+
+it("a second automatic start behind a decision still waits for the user's ongoing typing", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  const composer = document.createElement("textarea");
+  document.body.append(composer);
+  const { props, update } = setup();
+  update({ request: auto(1) });
+  expect(dialog()).not.toBeNull();
+  await act(async () => { fireEvent.click(screen.getByTestId("welcome-dialog:skip")); });
+  expect(dialog()).toBeNull();
+  const decision = render(<DecisionInOtherPane />);
+  composer.focus();
+  fireEvent.input(composer, { target: { value: "Typing" } });
+  update({ request: auto(2) });
+  expect(dialog()).toBeNull();
+  expect(props.onShown).toHaveBeenCalledTimes(1);
+  fireEvent.input(composer, { target: { value: "Typing more" } });
+  await act(async () => { decision.unmount(); });
+  expect(dialog()).toBeNull();
+  expect(props.onShown).toHaveBeenCalledTimes(1);
+  act(() => vi.advanceTimersByTime(WELCOME_TYPING_QUIET_MS));
+  expect(dialog()).not.toBeNull();
+  expect(props.onShown).toHaveBeenCalledTimes(2);
 });

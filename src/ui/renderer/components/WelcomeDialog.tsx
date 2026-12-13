@@ -17,15 +17,15 @@ import type { WelcomeOutcome, WelcomeRequest } from "../hooks/use-onboarding-tou
 import {
   OnboardingDialogKindContext,
   countOnboardingBlockers,
-  registerPendingSurface,
   subscribeOnboardingBlockers,
+  useOnboardingBlocker,
   useOnboardingEntryPresent,
 } from "../../../components/ui/modal-presence.js";
 
 export interface WelcomeDialogProps {
   /** The latest Welcome start; a new one opens Welcome, a new one while it is showing keeps its step. */
   request: WelcomeRequest | null;
-  /** The window's saved panes and tabs have been put back. An automatic Welcome waits for it. */
+  /** The window's saved panes and tabs have been put back. */
   workspaceReady: boolean;
   /** The app's chat readiness, null while it loads. */
   providerReady: boolean | null;
@@ -64,28 +64,14 @@ function isEditable(element: Element | null): boolean {
   return false;
 }
 
-/**
- * Something else has the user's attention: an IME composition, a window the user cannot see, or a decision (a modal, an
- * approval card, a question, a browser prompt) that is actually on screen. Decisions come from the registry, which only
- * counts a surface whose pane is drawn. Welcome looks past its own entries (its dialog, its pending starts) and past drawn
- * Settings views, which it may be replayed from or sit in front of. Welcome waits rather than covering a decision or pulling
- * focus out of it.
- */
-function attentionTaken(composing: boolean): boolean {
-  return composing || document.visibilityState === "hidden"
-    || countOnboardingBlockers(["welcome", "welcome-pending", "settings"]) > 0;
+/** A composition without further events expires so a missing end cannot hold Welcome indefinitely. */
+const COMPOSITION_IDLE_LIMIT_MS = 15_000;
+
+function canShowWelcome(workspaceReady: boolean, blockers: number, visible: boolean, typingQuiet: boolean): boolean {
+  return workspaceReady && blockers === 0 && visible && typingQuiet;
 }
 
-/**
- * The first-run Welcome: two steps, dismissible at any point. Step 1 gets a provider ready, step 2 points to the composer
- * and to Getting Started. Its outcome is saved by the host; a failed save offers to close for now without one.
- *
- * An automatic Welcome is the app's idea, so before it first appears it also waits for the restored workspace and for the
- * user to stop typing: it never takes the caret out of an editor in use or out of an IME composition. Typing is read from the
- * edits themselves, and it rechecks once they have been quiet for a moment (a composition's commit counts as typing) or the
- * editor loses focus. A replay is the
- * user's own request and only waits for other modals and compositions. Focus goes back to where Welcome took it from.
- */
+/** The first-run Welcome is dismissible at either step and waits for a visible, clear workspace. */
 export function WelcomeDialog({
   request,
   workspaceReady,
@@ -107,138 +93,119 @@ export function WelcomeDialog({
   const stepHeadingFocusPendingRef = useRef(false);
   const [saving, setSaving] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
-  const [held, setHeld] = useState(true);
-  const phaseRef = useRef(phase);
-  phaseRef.current = phase;
-  const requestRef = useRef(request);
-  requestRef.current = request;
-  const workspaceReadyRef = useRef(workspaceReady);
-  workspaceReadyRef.current = workspaceReady;
-  // The request Welcome has been on screen for; until then an automatic one still waits for a quiet editor.
+  const [openSeq, setOpenSeq] = useState<number | null>(null);
+  const takenSeqRef = useRef<number | null>(null);
   const presentedSeqRef = useRef<number | null>(null);
-
-  // A composition or an edit can happen before Welcome is asked for, so both are tracked for the component's whole life.
-  const composingRef = useRef(false);
+  const currentRef = useRef({ request, phase, workspaceReady, onShown });
+  const returnFocusRef = useRef<HTMLElement | null>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const compositionUntilRef = useRef(Number.NEGATIVE_INFINITY);
   const lastEditAtRef = useRef(Number.NEGATIVE_INFINITY);
-  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const evaluate = useCallback(() => {
-    if (retryTimerRef.current !== null) {
-      clearTimeout(retryTimerRef.current);
-      retryTimerRef.current = null;
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  const evaluate = useCallback(function evaluate(content?: HTMLDivElement | null): boolean {
+    clearTimeout(retryTimerRef.current);
+    const current = currentRef.current;
+    if (current.phase !== "active" || !current.request) {
+      setOpenSeq(null);
+      return false;
     }
-    const current = requestRef.current;
-    let wait = attentionTaken(composingRef.current);
-    if (!wait && current?.kind === "automatic" && presentedSeqRef.current !== current.seq) {
-      if (!workspaceReadyRef.current) {
-        wait = true;
-      } else {
-        // Typing is read from the edits themselves (see `onEdit`), not from where focus happens to be.
-        const quietFor = Date.now() - lastEditAtRef.current;
-        if (quietFor < WELCOME_TYPING_QUIET_MS) {
-          wait = true;
-          retryTimerRef.current = setTimeout(evaluate, WELCOME_TYPING_QUIET_MS - quietFor);
-        }
+    const { seq, kind, invoker } = current.request;
+    const now = performance.now();
+    const quietAt = Math.max(compositionUntilRef.current, lastEditAtRef.current + WELCOME_TYPING_QUIET_MS);
+    const blockers = countOnboardingBlockers(["welcome", "welcome-pending", "settings"]);
+    const visible = document.visibilityState === "visible";
+    const quiet = kind === "replay" || now >= quietAt;
+    const allowed = canShowWelcome(current.workspaceReady, blockers, visible, quiet);
+    setOpenSeq(allowed ? seq : null);
+    if (!quiet && current.workspaceReady && visible && blockers === 0) {
+      retryTimerRef.current = setTimeout(evaluate, quietAt - now);
+    }
+    if (allowed && content?.isConnected && content.dataset.welcomeRequest === String(seq) && presentedSeqRef.current !== seq) {
+      presentedSeqRef.current = seq;
+      const active = document.activeElement;
+      if (invoker) {
+        returnFocusRef.current = invoker;
+      } else if (active instanceof HTMLElement && active !== document.body && !content.contains(active)) {
+        returnFocusRef.current = active;
       }
+      current.onShown();
     }
-    setHeld((previous) => (previous === wait ? previous : wait));
+    return allowed;
   }, []);
-  useEffect(() => () => {
-    if (retryTimerRef.current !== null) clearTimeout(retryTimerRef.current);
-  }, []);
-  useEffect(() => {
-    const recheckIfAsked = () => {
-      if (phaseRef.current === "active") evaluate();
+
+  // Track editing even before a request arrives. Each source rechecks the same live gate.
+  useLayoutEffect(() => {
+    const recheck = () => evaluate();
+    const resetComposition = () => {
+      compositionUntilRef.current = Number.NEGATIVE_INFINITY;
     };
-    const onCompositionStart = () => {
-      composingRef.current = true;
-      recheckIfAsked();
+    const handleComposition = () => {
+      compositionUntilRef.current = performance.now() + COMPOSITION_IDLE_LIMIT_MS;
+      evaluate();
     };
-    const onCompositionEnd = () => {
-      composingRef.current = false;
-      // The commit is typing too: the quiet period starts from it, so Welcome does not land on the next keystroke.
-      lastEditAtRef.current = Date.now();
-      recheckIfAsked();
+    const handleCompositionEnd = () => {
+      resetComposition();
+      lastEditAtRef.current = performance.now();
+      evaluate();
     };
-    const onEdit = (event: Event) => {
+    const handleEdit = (event: Event) => {
       if (!isEditable(event.target as Element | null)) return;
-      lastEditAtRef.current = Date.now();
-      recheckIfAsked();
+      lastEditAtRef.current = performance.now();
+      evaluate();
     };
-    // Leaving the editor ends the typing there, so Welcome need not wait out the quiet period.
-    const onLeaveEditor = (event: FocusEvent) => {
-      if (!isEditable(event.target as Element | null)) return;
-      lastEditAtRef.current = Number.NEGATIVE_INFINITY;
-      recheckIfAsked();
+    const handleFocusOut = (event: FocusEvent) => {
+      resetComposition();
+      if (isEditable(event.target as Element | null)) lastEditAtRef.current = Number.NEGATIVE_INFINITY;
+      evaluate();
     };
-    document.addEventListener("compositionstart", onCompositionStart, true);
-    document.addEventListener("compositionend", onCompositionEnd, true);
-    document.addEventListener("input", onEdit, true);
-    document.addEventListener("keydown", onEdit, true);
-    document.addEventListener("focusout", onLeaveEditor, true);
+    const handleWindowChange = () => {
+      resetComposition();
+      evaluate();
+    };
+    const unsubscribe = subscribeOnboardingBlockers(recheck);
+    document.addEventListener("compositionstart", handleComposition, true);
+    document.addEventListener("compositionupdate", handleComposition, true);
+    document.addEventListener("compositionend", handleCompositionEnd, true);
+    document.addEventListener("input", handleEdit, true);
+    document.addEventListener("keydown", handleEdit, true);
+    document.addEventListener("focusout", handleFocusOut, true);
+    document.addEventListener("visibilitychange", handleWindowChange);
+    window.addEventListener("blur", handleWindowChange);
     return () => {
-      document.removeEventListener("compositionstart", onCompositionStart, true);
-      document.removeEventListener("compositionend", onCompositionEnd, true);
-      document.removeEventListener("input", onEdit, true);
-      document.removeEventListener("keydown", onEdit, true);
-      document.removeEventListener("focusout", onLeaveEditor, true);
+      unsubscribe();
+      clearTimeout(retryTimerRef.current);
+      currentRef.current.request?.releaseHold();
+      document.removeEventListener("compositionstart", handleComposition, true);
+      document.removeEventListener("compositionupdate", handleComposition, true);
+      document.removeEventListener("compositionend", handleCompositionEnd, true);
+      document.removeEventListener("input", handleEdit, true);
+      document.removeEventListener("keydown", handleEdit, true);
+      document.removeEventListener("focusout", handleFocusOut, true);
+      document.removeEventListener("visibilitychange", handleWindowChange);
+      window.removeEventListener("blur", handleWindowChange);
     };
   }, [evaluate]);
 
-  // While Welcome wants the screen, follow the blocker registry and the window being shown.
-  useEffect(() => {
-    if (phase !== "active") return;
-    evaluate();
-    const stop = subscribeOnboardingBlockers(evaluate);
-    document.addEventListener("visibilitychange", evaluate);
-    return () => {
-      stop();
-      document.removeEventListener("visibilitychange", evaluate);
-    };
-  }, [phase, evaluate]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: evaluate reads both through refs; a new request or a restored workspace changes its answer.
-  useEffect(() => {
-    if (phaseRef.current === "active") evaluate();
-  }, [evaluate, request, workspaceReady]);
-
-  // Welcome takes each start once. Taking it before paint keeps the start's token and Welcome's own entry (below) in step.
-  const [takenSeq, setTakenSeq] = useState<number | null>(null);
+  // Keep proposals queued while Welcome waits, shows, or is away in provider settings.
+  useOnboardingBlocker(phase !== "idle", "welcome-pending");
   useLayoutEffect(() => {
-    if (request === null || request.seq === takenSeq) return;
-    setTakenSeq(request.seq);
-    if (phaseRef.current === "active") return;
-    if (phaseRef.current === "idle") setStep(1);
-    setSaveFailed(false);
-    setPhase("active");
-  }, [request, takenSeq]);
+    currentRef.current = { request, phase, workspaceReady, onShown };
+    if (request && request.seq !== takenSeqRef.current) {
+      takenSeqRef.current = request.seq;
+      if (phase === "idle" || (phase === "away" && request.kind === "replay")) {
+        if (phase === "idle") setStep(1);
+        setSaveFailed(false);
+        setPhase("active");
+        return;
+      }
+    }
+    // The registry already holds Welcome's entry before the incoming request releases its hold.
+    if (phase !== "idle") request?.releaseHold();
+    evaluate(openSeq === request?.seq ? contentRef.current : null);
+  }, [evaluate, onShown, openSeq, phase, request, workspaceReady]);
 
-  const open = phase === "active" && !held;
-
-  // While Welcome is wanted (waiting, showing, stepped aside for another dialog or away in provider settings) it is an
-  // onboarding blocker in its own right, so proposals never slip in while it is momentarily off screen.
-  useLayoutEffect(() => {
-    if (phase === "idle") return;
-    return registerPendingSurface("welcome-pending");
-  }, [phase]);
-
-  // A start's own token goes once Welcome has taken it and holds the entry above (declared first, so it is already
-  // registered here): the count never touches zero in between. A start that arrives while Welcome is already wanted, even
-  // stepped aside or mid-save, is taken into that same Welcome and its token goes with it.
-  useLayoutEffect(() => {
-    if (request !== null && request.seq === takenSeq && phase !== "idle") request.releaseHold();
-  }, [request, takenSeq, phase]);
-  // Welcome going away drops a start it never took.
-  useEffect(() => () => requestRef.current?.releaseHold(), []);
-
-  // Where focus goes when Welcome closes without handing it on: the replay control the user pressed, or the element Welcome
-  // first took focus from.
-  const returnFocusRef = useRef<HTMLElement | null>(null);
-  useEffect(() => {
-    if (!open || request === null || presentedSeqRef.current === request.seq) return;
-    presentedSeqRef.current = request.seq;
-    const active = document.activeElement;
-    returnFocusRef.current = request.invoker ?? (active instanceof HTMLElement && active !== document.body ? active : null);
-    onShown();
-  }, [open, request, onShown]);
+  const open = phase === "active" && request !== null && openSeq === request.seq;
 
   const returnFocus = useCallback((fallbackToComposer: boolean) => {
     const target = returnFocusRef.current;
@@ -295,7 +262,7 @@ export function WelcomeDialog({
       onOpenGettingStarted();
       // The replay control lives in Getting Started, so it is still there to take focus back; an editor the guide now covers
       // is not.
-      if (requestRef.current?.kind === "replay") returnFocus(false);
+      if (currentRef.current.request?.kind === "replay") returnFocus(false);
       else returnFocusRef.current = null;
     } else {
       returnFocus(true);
@@ -352,13 +319,18 @@ export function WelcomeDialog({
       }}
     >
       <DialogContent
+        ref={contentRef}
         size="sm"
         data-testid={TEST_IDS.welcomeDialog}
+        data-welcome-request={open ? openSeq : undefined}
         data-step={step}
         // A stray press outside must not skip Welcome; Skip and Escape do.
         onPointerDownOutside={(event) => event.preventDefault()}
         onInteractOutside={(event) => event.preventDefault()}
         // Every way out decides where focus goes (back, to the composer, or on to the next view), so Radix does not.
+        onOpenAutoFocus={(event) => {
+          if (!evaluate(contentRef.current)) event.preventDefault();
+        }}
         onCloseAutoFocus={(event) => event.preventDefault()}
         onKeyDown={handleGuideShortcut}
       >

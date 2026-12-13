@@ -35,12 +35,9 @@ export interface UseOnboardingTourControllerResult {
   tourState: TourState | null;
   /** The latest Welcome start this window received, null before the first. */
   welcomeRequest: WelcomeRequest | null;
-  /**
-   * What this window's startup did about Welcome: `pending` until the boot read returns, then whether the host's decision
-   * had it request the automatic start. Drawn on the app shell so a check can tell a start that was never asked for from
-   * one that has not arrived yet.
-   */
-  startupWelcome: "pending" | "requested" | "not-requested";
+  welcomeBootReady: boolean;
+  /** Counts calls made by this renderer, including a start that the host refuses. */
+  welcomeStartCount: number;
   markWelcomeSeen: () => void;
   /** Persists the Welcome outcome; false when the host could not save it, so the caller keeps Welcome recoverable. */
   settleWelcome: (outcome: WelcomeOutcome) => Promise<boolean>;
@@ -65,7 +62,8 @@ export function useOnboardingTourController(
   const [canRequestProposals, setCanRequestProposals] = useState(false);
   const [tourState, setTourState] = useState<TourState | null>(null);
   const [welcomeRequest, setWelcomeRequest] = useState<WelcomeRequest | null>(null);
-  const [startupWelcome, setStartupWelcome] = useState<UseOnboardingTourControllerResult["startupWelcome"]>("pending");
+  const [welcomeBootReady, setWelcomeBootReady] = useState(false);
+  const [welcomeStartCount, setWelcomeStartCount] = useState(0);
   // Set while this window's own replay is on its way to the host; undefined means the next start is the automatic one.
   const pendingReplayRef = useRef<HTMLElement | null | undefined>(undefined);
   const proposalsRequestedRef = useRef(false);
@@ -96,6 +94,11 @@ export function useOnboardingTourController(
     void checkApiKey().catch(() => undefined);
   }, [checkApiKey]);
 
+  const startWelcome = useCallback(() => {
+    setWelcomeStartCount((count) => count + 1);
+    return api.tour.start(FIRST_BOOT_SCENARIO_ID);
+  }, [api]);
+
   useEffect(() => {
     let cancelled = false;
     void (async () => {
@@ -109,8 +112,9 @@ export function useOnboardingTourController(
         bootKnownRef.current = true;
         flushHeldMilestonesRef.current();
         if (result.decision.releaseProposals) setCanRequestProposals(true);
-        setStartupWelcome(result.decision.autoWelcome ? "requested" : "not-requested");
-        if (result.decision.autoWelcome) await api.tour.start(FIRST_BOOT_SCENARIO_ID);
+        const start = result.decision.autoWelcome ? startWelcome() : undefined;
+        setWelcomeBootReady(true);
+        await start;
       } catch {
         // Welcome can always be opened later from Getting Started.
       }
@@ -118,7 +122,7 @@ export function useOnboardingTourController(
     return () => {
       cancelled = true;
     };
-  }, [api]);
+  }, [api, startWelcome]);
 
   // The latest start, whose token is the only one that can still be outstanding: each start releases the one before it.
   const latestRequestRef = useRef<WelcomeRequest | null>(null);
@@ -168,13 +172,13 @@ export function useOnboardingTourController(
   const replayWelcome = useCallback(() => {
     const active = document.activeElement;
     pendingReplayRef.current = active instanceof HTMLElement && active !== document.body ? active : null;
-    void api.tour.start(FIRST_BOOT_SCENARIO_ID).then((started) => {
+    void startWelcome().then((started) => {
       if (!started.ok) pendingReplayRef.current = undefined;
     }, (error: unknown) => {
       pendingReplayRef.current = undefined;
       console.warn("[ave] could not open Welcome:", error);
     });
-  }, [api]);
+  }, [startWelcome]);
 
   const completeMilestone = useCallback((id: GuideMilestoneId) => {
     if (!bootKnownRef.current) {
@@ -225,7 +229,8 @@ export function useOnboardingTourController(
     effectiveHasApiKey: hasApiKey,
     tourState,
     welcomeRequest,
-    startupWelcome,
+    welcomeBootReady,
+    welcomeStartCount,
     markWelcomeSeen,
     settleWelcome,
     closeWelcomeForNow,

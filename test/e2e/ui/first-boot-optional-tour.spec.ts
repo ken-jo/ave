@@ -18,21 +18,17 @@ function readTourState(aveHome: string): TourState | null {
   return JSON.parse(fs.readFileSync(tourStatePath, "utf-8"));
 }
 
-/**
- * A positive startup point: the app shell says what the renderer's startup did about Welcome once its boot read returned
- * (`requested` or `not-requested`), so a Welcome that never shows is told apart from one that has not arrived yet. Returns
- * the host decision alongside it.
- */
-async function startupDecision(page: Page): Promise<OnboardingDecision & { rendererRequestedWelcome: boolean }> {
+/** Wait for boot to settle, then read the renderer’s actual calls independently of the host decision. */
+async function startupDecision(page: Page): Promise<OnboardingDecision & { rendererWelcomeStarts: number }> {
   const shell = page.getByTestId("app-shell");
-  await expect(shell).toHaveAttribute("data-onboarding-startup-welcome", /^(requested|not-requested)$/, { timeout: 60_000 });
-  const rendererRequestedWelcome = await shell.getAttribute("data-onboarding-startup-welcome") === "requested";
+  await expect(shell).toHaveAttribute("data-welcome-boot-ready", "true", { timeout: 60_000 });
+  const rendererWelcomeStarts = Number(await shell.getAttribute("data-welcome-start-count") ?? Number.NaN);
   const decision = await page.evaluate(async () => {
     const result = await window.aveApi.tour.getState();
     if (!result.ok) throw new Error(`tour state unreadable: ${result.error}`);
     return result.decision;
   });
-  return { ...decision, rendererRequestedWelcome };
+  return { ...decision, rendererWelcomeStarts };
 }
 
 test.describe("fresh workspace", () => {
@@ -72,9 +68,12 @@ test.describe("fresh workspace", () => {
     await expect(composer).toHaveValue("hello");
 
     // The composition commits; Welcome comes once the editor has been quiet, and gives the caret back when it closes.
-    await composer.evaluate((element) => {
+    const shownImmediately = await composer.evaluate(async (element) => {
       element.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "" }));
+      await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+      return document.querySelector('[data-testid="welcome-dialog"]') !== null;
     });
+    expect(shownImmediately).toBe(false);
     await expect(mainWindow.getByTestId("welcome-dialog")).toBeVisible({ timeout: 10_000 });
     await mainWindow.getByTestId("welcome-dialog:skip").click();
     await expect(composer).toBeFocused();
@@ -97,7 +96,7 @@ test.describe("fresh workspace", () => {
     await mainWindow.getByTestId("welcome-dialog:skip").click();
     await expect.poll(() => typeof readTourState(aveHome)?.scenarios[FIRST_BOOT_SCENARIO_ID]?.dismissedAt === "string").toBe(true);
     await mainWindow.reload();
-    expect(await startupDecision(mainWindow)).toMatchObject({ welcomeOutcome: "dismissed", autoWelcome: false, rendererRequestedWelcome: false });
+    expect(await startupDecision(mainWindow)).toMatchObject({ welcomeOutcome: "dismissed", autoWelcome: false, rendererWelcomeStarts: 0 });
     await expect(mainWindow.getByTestId("welcome-dialog")).toHaveCount(0);
   });
 
@@ -141,7 +140,7 @@ test.describe("configured workspace", () => {
 
   test("finishing Welcome at step 2 is stored as a completion and read back after a reload", async ({ app, mainWindow, aveHome }) => {
     await setWindowSize(app, 1280, 800);
-    expect(await startupDecision(mainWindow)).toMatchObject({ welcomeOutcome: null, autoWelcome: false, rendererRequestedWelcome: false });
+    expect(await startupDecision(mainWindow)).toMatchObject({ welcomeOutcome: null, autoWelcome: false, rendererWelcomeStarts: 0 });
     await mainWindow.evaluate(() => { void window.aveApi.tour.start("welcome-v1"); });
     const dialog = mainWindow.getByTestId("welcome-dialog");
     await expect(dialog).toBeVisible();
@@ -154,7 +153,7 @@ test.describe("configured workspace", () => {
     expect(readTourState(aveHome)?.scenarios[FIRST_BOOT_SCENARIO_ID]?.dismissedAt).toBeUndefined();
 
     await mainWindow.reload();
-    expect(await startupDecision(mainWindow)).toMatchObject({ welcomeOutcome: "completed", autoWelcome: false, rendererRequestedWelcome: false });
+    expect(await startupDecision(mainWindow)).toMatchObject({ welcomeOutcome: "completed", autoWelcome: false, rendererWelcomeStarts: 0 });
     await expect(mainWindow.getByTestId("welcome-dialog")).toHaveCount(0);
   });
 });
@@ -189,7 +188,7 @@ test.describe("upgraded workspace", () => {
       const win = await relaunched.firstWindow();
       await win.locator('[data-testid="main-toolbar"]').first().waitFor({ state: "visible", timeout: 60_000 });
       await setWindowSize(relaunched, 1280, 800);
-      expect(await startupDecision(win)).toMatchObject({ welcomeOutcome: "completed", autoWelcome: false, rendererRequestedWelcome: false });
+      expect(await startupDecision(win)).toMatchObject({ welcomeOutcome: "completed", autoWelcome: false, rendererWelcomeStarts: 0 });
       await expect(win.getByTestId("welcome-dialog")).toHaveCount(0);
       expect(fs.readFileSync(tourStatePath, "utf-8")).toBe(imported);
       expect(fs.statSync(tourStatePath).mtimeMs).toBe(importedAt);
