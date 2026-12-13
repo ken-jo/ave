@@ -143,7 +143,11 @@ describe.runIf(host === "darwin" || host === "linux")("a refused POSIX container
       rows: enclosingGitMetadataRows(gitdir, rowsCommon, []), movementPins: [marker, gitdir, common], verify } : undefined;
     const input = { cwd, project: cwd, egressToken: invocation.token, commandLine: "printf control",
       env: { PATH: "/usr/bin:/bin" }, allowRead: [cwd], allowWrite: [cwd], denyRead: [], floorPierces: [], timeoutMs: 0 };
-    const launch = await prepareMxcPosixShellLaunch({ ...input, enclosingRepository }, lifecycle);
+    // The protected write floor pins the host runtime's ancestors.
+    const originalExecPath = process.execPath;
+    process.execPath = "/home/example/.bun/bin/bun";
+    const launch = await prepareMxcPosixShellLaunch({ ...input, enclosingRepository }, lifecycle)
+      .finally(() => { process.execPath = originalExecPath; });
     const [staging] = readdirSync(runtimeRoot);
     if (staging === undefined) throw new Error("Launch did not stage a request");
     const staged = readFileSync(join(runtimeRoot, staging, "request.json"), "utf8");
