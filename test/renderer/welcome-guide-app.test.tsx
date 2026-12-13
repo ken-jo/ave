@@ -2,6 +2,8 @@ import "./setup.js";
 import { afterEach, describe, it, expect, onTestFinished, vi } from "vitest";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { Mock } from "vitest";
+import type { StructuredOutputRequest } from "../../src/engine/llm/types.js";
+import type { ChatStreamEvent } from "../../src/lib/chat-stream-state.js";
 import { renderApp } from "./render-app.js";
 import { clickSidebarNavRow, collectTiles, focusTile, required, runComposerSlashAction, splitIntoTwoTiles, tourOf } from "./helpers.js";
 import * as mainSurfaceStore from "../../src/ui/renderer/preview/main-surfaces.js";
@@ -117,6 +119,8 @@ describe("Welcome and Getting Started in the App", () => {
     await act(async () => { fireEvent.click(screen.getByTestId("getting-started:replay-welcome")); });
     expect(await screen.findByTestId(TEST_IDS.welcomeDialog)).toBeTruthy();
     expect((api.tour as unknown as { start: Mock }).start).toHaveBeenCalledWith(FIRST_BOOT_SCENARIO_ID);
+    expect(tourOf(api).claimAutoTip).not.toHaveBeenCalled();
+    expect(tourOf(api).ackShown).not.toHaveBeenCalled();
   });
 
   it("starts Welcome while Settings stays open in another pane", async () => {
@@ -174,25 +178,41 @@ describe("Welcome and Getting Started in the App", () => {
     await waitFor(() => expect(tourOf(api).completeMilestone).toHaveBeenCalledWith("first-reply"));
   });
 
-  it("renders a Stop-hook revision in the pane and credits its first reply", async () => {
-    const { api, emitChatStream } = await renderApp();
+  it("credits the visible indexed Stop revision and suggests a reply based on that final answer", async () => {
+    const { api, emitChatStream } = await renderApp({
+      settings: { ...MOCK_DEFAULT_SETTINGS, features: { suggestedRepliesEnabled: true } },
+    });
     await waitFor(() => expect(tourOf(api).getState).toHaveBeenCalled());
     const hook = deferStopHookRevision();
-    const running = hook.run(emitChatStream, {
+    const provider = required(hook.loop.provider, "test provider");
+    provider.generateStructured = vi.fn(async ({ prompt }: StructuredOutputRequest) => ({
+      suggestions: [`Follow up on: ${(JSON.parse(prompt) as { answer: string }).answer}`],
+    }));
+    const frames: ChatStreamEvent[] = [];
+    const running = hook.run((frame) => {
+      frames.push(frame);
+      emitChatStream(frame);
+    }, {
       streamId: 1, sessionId: MOCK_DEFAULT_SESSION_ID, answerConversationId: MOCK_DEFAULT_SESSION_ID,
-    });
+    }, undefined, "Question");
     try {
       await act(async () => { await hook.entered; });
       expect(screen.getByText("Draft answer")).toBeInTheDocument();
       expect(tourOf(api).completeMilestone).not.toHaveBeenCalledWith("first-reply");
+      expect(screen.queryByTestId("suggested-replies-ghost")).toBeNull();
     } finally {
       await act(async () => { hook.release(); await running; });
     }
     expect(screen.getByText("Revised answer")).toBeVisible();
+    expect(screen.queryByText("Draft answer")).toBeNull();
+    await waitFor(() => expect(tourOf(api).completeMilestone.mock.calls.filter(([id]) => id === "first-reply")).toHaveLength(1));
+    expect(await screen.findByTestId("suggested-replies-ghost")).toHaveTextContent("Follow up on: Revised answer");
+    const revised = frames.find((frame) => frame.type === "assistant_round" && frame.text === "Revised answer");
+    expect(revised).toMatchObject({ roundIndex: 1, messageId: expect.any(String) });
+    expect(frames.find((frame) => frame.type === "done")?.answerSucceeded?.messageId).toBe(revised?.messageId);
     const work = within(screen.getByTestId("work-group"));
     fireEvent.click(work.getByRole("button", { expanded: false }));
     expect(work.getByText("Draft answer")).toBeVisible();
-    expect.soft(tourOf(api).completeMilestone.mock.calls.filter(([id]) => id === "first-reply")).toHaveLength(1);
   });
 
   it("completes first-reply from a final answer that arrives whole, with no text before it", async () => {

@@ -15,9 +15,15 @@ export function deferStopHookRevision(outcome?: "success" | "error" | "interrupt
   const finishRevision = deferred<void>();
   let requestedRevision = false;
   const allow = async () => ({ decision: "allow", results: [] });
+  const features = { suggestedRepliesEnabled: true };
   const loop = new ConversationLoop(makeBasicConversationLoopDeps({
     disableSessionPersistence: true,
-    settingsService: { get: () => fakeLlmSettings({ model: "gpt-4o-mini" }), getSecret: () => undefined },
+    settingsService: {
+      get: (section: string) => section === "features" ? features : fakeLlmSettings({ model: "gpt-4o-mini" }),
+      getSaved: () => features,
+      onChanged: () => () => undefined,
+      getSecret: () => undefined,
+    },
     scriptHookManager: {
       setTrustedHooks() {},
       setTrustedRegistry() {},
@@ -60,9 +66,9 @@ export function deferStopHookRevision(outcome?: "success" | "error" | "interrupt
     release: release.resolve,
     revisionStarted: revisionStarted.promise,
     finishRevision: finishRevision.resolve,
-    run: (emit: (frame: ChatStreamEvent) => void, projection: LegacyChatStreamProjectionOptions, abortSignal?: AbortSignal) =>
+    run: (emit: (frame: ChatStreamEvent) => void, projection: LegacyChatStreamProjectionOptions, abortSignal?: AbortSignal, suggestionInput?: string) =>
       runStreamedTurn(loop, "Question", createLegacyChatStreamEventSink((_channel, payload) => {
         emit(payload as ChatStreamEvent);
-      }, projection), { ...userKeyboardTurn(), ...(abortSignal ? { abortSignal } : {}) }),
+      }, projection), { ...userKeyboardTurn(), abortSignal, suggestionInput }),
   };
 }
