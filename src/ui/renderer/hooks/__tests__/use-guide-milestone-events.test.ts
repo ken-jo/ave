@@ -1,22 +1,32 @@
-import { act, renderHook } from "@testing-library/react";
+import { act, render, renderHook } from "@testing-library/react";
+import { createElement, Fragment } from "react";
+import { GuideShownMark } from "../../onboarding/GuideShownMark.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatStreamEvent } from "../../../../lib/chat-stream-state.js";
 import { clearActiveSurface, showActiveSurface } from "../../preview/active-surface.js";
 import { useGuideMilestoneEvents } from "../use-guide-milestone-events.js";
-import { announceReplyShown, announceSideToolTabShown, ReplyShownTracker } from "../../onboarding/guide-signals.js";
+import type { ChatEntry } from "../../../../lib/chat-stream-state.js";
+import { announceReplyShown, announceToolTabShown, hasDisplayedReply, ReplyTurnTracker } from "../../onboarding/guide-signals.js";
 
-function setup(initial: { providerReady?: boolean | null; activeView?: string } = {}) {
+function setup(initial: { providerReady?: boolean | null } = {}) {
   const completeMilestone = vi.fn();
-  const props = { providerReady: initial.providerReady ?? null, activeView: initial.activeView ?? "home" };
+  const props = { providerReady: initial.providerReady ?? null };
   const hook = renderHook((current: typeof props) => useGuideMilestoneEvents({ completeMilestone, ...current }), { initialProps: props });
   return { completeMilestone, rerender: hook.rerender, unmount: hook.unmount };
 }
 
-/** Feeds frames to one stream's tracker and reports which frames ended a shown reply. */
-function replies(frames: ChatStreamEvent[]): number[] {
-  const tracker = new ReplyShownTracker("pane");
-  return frames.flatMap((frame, index) => (tracker.observe(frame) ? [index] : []));
+/** Feeds frames to one stream's tracker and lists each turn outcome it reported, with the frame that ended the turn. */
+function outcomes(frames: ChatStreamEvent[]): Array<[number, string]> {
+  const tracker = new ReplyTurnTracker("pane");
+  return frames.flatMap((frame, index) => {
+    const outcome = tracker.observe(frame);
+    return outcome === null ? [] : [[index, outcome] as [number, string]];
+  });
 }
+
+const user = (text: string): ChatEntry => ({ kind: "user", text });
+/** A settled answer, "Hello" unless the case gives its own text; `extra` marks what kind of entry it is. */
+const answer = (extra: Partial<Extract<ChatEntry, { kind: "assistant" }>> = {}): ChatEntry => ({ kind: "assistant", text: "Hello", ...extra });
 
 afterEach(() => {
   clearActiveSurface();
@@ -25,35 +35,39 @@ afterEach(() => {
 describe("useGuideMilestoneEvents", () => {
   it("completes provider-ready from chat readiness, not while it is loading or unavailable", () => {
     const { completeMilestone, rerender } = setup({ providerReady: null });
-    rerender({ providerReady: false, activeView: "home" });
+    rerender({ providerReady: false });
     expect(completeMilestone).not.toHaveBeenCalledWith("provider-ready");
-    rerender({ providerReady: true, activeView: "home" });
+    rerender({ providerReady: true });
     expect(completeMilestone).toHaveBeenCalledWith("provider-ready");
   });
 
-  it("a stream's turn counts as a shown reply only when reply text came before a clean finish", () => {
-    expect(replies([
+  it("reports a clean finish as a success and an error, an interruption or a command route as a failure", () => {
+    expect(outcomes([
       { type: "text_delta", streamId: 1, text: "Hi" },
       { type: "error", streamId: 1, error: "boom" },
       { type: "text_delta", streamId: 2, text: "Hi" },
       { type: "done", streamId: 2, interrupted: true },
       { type: "text_delta", streamId: 3, text: "/help" },
       { type: "done", streamId: 3, route: "command" } as ChatStreamEvent,
-      // A completion frame with no reply before it.
       { type: "done", streamId: 4 },
-      { type: "text_delta", streamId: 5, text: "  " },
-      { type: "done", streamId: 5 },
-      { type: "text_delta", streamId: 6, text: "Hello" },
-      { type: "done", streamId: 6 },
-    ])).toEqual([10]);
+      // A straggler of a settled turn reports nothing.
+      { type: "done", streamId: 4 },
+    ])).toEqual([[1, "failed"], [3, "failed"], [5, "failed"], [6, "succeeded"]]);
   });
 
-  it("does not carry reply text from a superseded turn into the next one", () => {
-    expect(replies([
-      { type: "text_delta", streamId: 1, text: "partial" },
-      { type: "llm_status", streamId: 2 },
-      { type: "done", streamId: 2 },
-    ])).toEqual([]);
+  it("finds a shown reply only in a settled answer to the latest user message", () => {
+    expect(hasDisplayedReply([user("hi"), answer()])).toBe(true);
+    expect(hasDisplayedReply([user("hi"), answer({ phase: "final" })])).toBe(true);
+    expect(hasDisplayedReply([user("hi")])).toBe(false);
+    expect(hasDisplayedReply([user("hi"), answer({ text: "   " })])).toBe(false);
+    expect(hasDisplayedReply([user("hi"), answer({ text: "Hel", streaming: true })])).toBe(false);
+    expect(hasDisplayedReply([user("hi"), answer({ interrupted: true })])).toBe(false);
+    expect(hasDisplayedReply([user("hi"), answer({ text: "boom", systemNotice: "stream-error" })])).toBe(false);
+    expect(hasDisplayedReply([user("hi"), answer({ text: "boom", terminalError: true })])).toBe(false);
+    expect(hasDisplayedReply([user("/help"), answer({ text: "Commands", route: "command" })])).toBe(false);
+    expect(hasDisplayedReply([user("hi"), answer({ text: "Thinking", phase: "status" })])).toBe(false);
+    // An earlier turn's answer does not answer the latest message.
+    expect(hasDisplayedReply([user("hi"), answer(), user("again")])).toBe(false);
   });
 
   it("completes first-reply when any conversation in the window announces a shown reply", () => {
@@ -69,24 +83,23 @@ describe("useGuideMilestoneEvents", () => {
     expect(completeMilestone).not.toHaveBeenCalledWith("first-tool-tab");
   });
 
-  it.each(["terminal", "web"])("completes first-tool-tab when the focused pane shows a %s tab", (view) => {
-    const { completeMilestone, rerender } = setup();
-    expect(completeMilestone).not.toHaveBeenCalledWith("first-tool-tab");
-    rerender({ providerReady: null, activeView: view });
-    expect(completeMilestone).toHaveBeenCalledWith("first-tool-tab");
-  });
-
   it("completes first-tool-tab when a drawn side panel shows a tool tab", () => {
     const { completeMilestone } = setup();
-    act(() => announceSideToolTabShown());
+    act(() => announceToolTabShown());
     expect(completeMilestone).toHaveBeenCalledWith("first-tool-tab");
   });
 
-  it.each(["work-board", "memory"])("completes first-knowledge-view when %s is shown", (view) => {
-    const { completeMilestone, rerender } = setup();
-    rerender({ providerReady: null, activeView: "routines" });
+  it("completes first-tool-tab and first-knowledge-view from a drawn mark, and nothing while its tile is hidden", () => {
+    const { completeMilestone } = setup();
+    const marks = render(createElement(Fragment, null,
+      createElement(GuideShownMark, { milestone: "tool-tab", shown: false }),
+      createElement(GuideShownMark, { milestone: "knowledge-view", shown: false })));
+    expect(completeMilestone).not.toHaveBeenCalledWith("first-tool-tab");
     expect(completeMilestone).not.toHaveBeenCalledWith("first-knowledge-view");
-    rerender({ providerReady: null, activeView: view });
+    marks.rerender(createElement(Fragment, null,
+      createElement(GuideShownMark, { milestone: "tool-tab", shown: true }),
+      createElement(GuideShownMark, { milestone: "knowledge-view", shown: true })));
+    expect(completeMilestone).toHaveBeenCalledWith("first-tool-tab");
     expect(completeMilestone).toHaveBeenCalledWith("first-knowledge-view");
   });
 

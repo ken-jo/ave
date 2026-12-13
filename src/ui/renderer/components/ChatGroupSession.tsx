@@ -67,7 +67,8 @@ import type { ProcessingDisplayLevel } from "../../../shared/processing-display-
 import type { MemoryFixTarget } from "./MemoryFixCard.js";
 import { ScheduleChatChip } from "./schedule/ScheduleChatChip.js";
 import { getAccessibilitySignalEngine, TurnSignalTracker } from "../accessibility-signal-engine.js";
-import { announceReplyShown, ReplyShownTracker } from "../onboarding/guide-signals.js";
+import { ReplyTurnTracker } from "../onboarding/guide-signals.js";
+import { useFirstReplyCredit } from "../hooks/use-first-reply-credit.js";
 import { notifyWorkspaceFilesChanged, notifyWorkspaceFilesChangedByStream } from "../utils/workspace-files-signal.js";
 
 /**
@@ -723,11 +724,16 @@ export function ChatGroupSession({
     if (cue) getAccessibilitySignalEngine().signal(cue.id, cue.eventKey);
   }), [api, turnSignalTracker]);
 
-  // Getting Started credits the first reply this pane showed; every pane follows its own stream.
+  // Getting Started credits the first reply this pane showed: every pane follows its own stream, and a pane the view is not
+  // drawing (Settings or another view routed over it, or a tile the tree hides) holds the credit until it draws again.
+  const [replyCreditPending, setReplyCreditPending] = useState(false);
+  const settleReplyCredit = useCallback(() => setReplyCreditPending(false), []);
+  useFirstReplyCredit({ pending: replyCreditPending, settle: settleReplyCredit }, entries, streaming, !hidden);
   useEffect(() => {
-    const replies = new ReplyShownTracker(chatGroupId);
+    const replies = new ReplyTurnTracker(chatGroupId);
     return api.onChatStream((ev) => {
-      if (replies.observe(ev)) announceReplyShown();
+      const outcome = replies.observe(ev);
+      if (outcome !== null) setReplyCreditPending(outcome === "succeeded");
     });
   }, [api, chatGroupId]);
 

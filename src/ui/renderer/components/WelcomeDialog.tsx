@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { CheckCircle2, CircleDashed } from "lucide-react";
 import { useTranslation } from "../../../i18n/react.js";
 import {
@@ -12,7 +12,7 @@ import {
 import { Button } from "../../../components/ui/button.js";
 import { Kbd } from "../../../components/ui/kbd.js";
 import { BLOCKING_SURFACE_SELECTOR, TEST_IDS } from "../../../shared/test-ids.js";
-import { shortcutHint, useShortcutSettings } from "../hooks/use-shortcuts.js";
+import { matchesShortcut, shortcutHint, useShortcutSettings } from "../hooks/use-shortcuts.js";
 import type { WelcomeOutcome, WelcomeRequest } from "../hooks/use-onboarding-tour-controller.js";
 
 export interface WelcomeDialogProps {
@@ -90,6 +90,8 @@ export function WelcomeDialog({
   useShortcutSettings();
   const [phase, setPhase] = useState<Phase>("idle");
   const [step, setStep] = useState<1 | 2>(1);
+  const stepHeadingRef = useRef<HTMLHeadingElement>(null);
+  const stepHeadingFocusPendingRef = useRef(false);
   const [saving, setSaving] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
   const [held, setHeld] = useState(true);
@@ -276,6 +278,29 @@ export function WelcomeDialog({
     onOpenProviderSettings();
   }, [onOpenProviderSettings]);
 
+  // Continue hands focus to the new step's heading, so its context is read first and a second Enter does not land on the
+  // button that replaced Continue.
+  const continueToStart = useCallback(() => {
+    stepHeadingFocusPendingRef.current = true;
+    setStep(2);
+  }, []);
+  useEffect(() => {
+    if (step !== 2 || !stepHeadingFocusPendingRef.current) return;
+    stepHeadingFocusPendingRef.current = false;
+    stepHeadingRef.current?.focus();
+  }, [step]);
+
+  /**
+   * Welcome holds the keyboard while it is open, so the guide shortcut is answered here, never by the window behind it. On
+   * step 2, where it is shown, it finishes Welcome exactly like Open Getting Started, failed save included.
+   */
+  const handleGuideShortcut = useCallback((event: ReactKeyboardEvent) => {
+    if (event.nativeEvent.isComposing || !matchesShortcut("app.startTour", event.nativeEvent)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (step === 2) void settle("complete", "getting-started");
+  }, [step, settle]);
+
   const guideShortcut = shortcutHint("app.startTour");
   const stepLabel = t("welcomeDialog.stepLabel", { current: String(step), total: "2" });
 
@@ -296,10 +321,11 @@ export function WelcomeDialog({
         onInteractOutside={(event) => event.preventDefault()}
         // Every way out decides where focus goes (back, to the composer, or on to the next view), so Radix does not.
         onCloseAutoFocus={(event) => event.preventDefault()}
+        onKeyDown={handleGuideShortcut}
       >
         <DialogHeader>
           <p className="text-dense text-muted-foreground" data-testid="welcome-dialog:step-label">{stepLabel}</p>
-          <DialogTitle>{t(step === 1 ? "welcomeDialog.connectTitle" : "welcomeDialog.startTitle")}</DialogTitle>
+          <DialogTitle ref={stepHeadingRef} tabIndex={-1} className="outline-none">{t(step === 1 ? "welcomeDialog.connectTitle" : "welcomeDialog.startTitle")}</DialogTitle>
           <DialogDescription>
             {t(step === 1 ? "welcomeDialog.connectBody" : "welcomeDialog.startBody")}
           </DialogDescription>
@@ -347,7 +373,7 @@ export function WelcomeDialog({
                 {t("welcomeDialog.skip")}
               </Button>
               {providerReady === true ? (
-                <Button type="button" disabled={saving} onClick={() => setStep(2)} data-testid="welcome-dialog:continue">
+                <Button type="button" disabled={saving} onClick={continueToStart} data-testid="welcome-dialog:continue">
                   {t("welcomeDialog.continue")}
                 </Button>
               ) : (

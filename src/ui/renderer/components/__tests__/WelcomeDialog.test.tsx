@@ -31,6 +31,20 @@ function setup(overrides: Partial<WelcomeDialogProps> = {}) {
 }
 
 const dialog = () => screen.queryByTestId("welcome-dialog");
+const primary = /Mac/i.test(navigator.platform) ? { metaKey: true } : { ctrlKey: true };
+
+/** Presses the default guide chord on an element inside Welcome and says whether the key travelled on to the window. */
+function pressGuideChordIn(target: HTMLElement): { reachedWindow: boolean } {
+  const seen = { reachedWindow: false };
+  const listener = () => { seen.reachedWindow = true; };
+  window.addEventListener("keydown", listener);
+  try {
+    fireEvent.keyDown(target, { key: "/", code: "Slash", shiftKey: true, ...primary });
+  } finally {
+    window.removeEventListener("keydown", listener);
+  }
+  return seen;
+}
 
 afterEach(() => {
   vi.useRealTimers();
@@ -96,6 +110,56 @@ describe("WelcomeDialog", () => {
     fireEvent.click(screen.getByTestId("welcome-dialog:open-getting-started"));
     await waitFor(() => expect(props.onOpenGettingStarted).toHaveBeenCalledTimes(1));
     expect(props.onSettle).toHaveBeenCalledWith("complete");
+  });
+
+  it("the guide shortcut shown on step 2 finishes Welcome the same way Open Getting Started does", async () => {
+    const { props, update } = setup({ providerReady: true });
+    update({ request: auto(1) });
+    await waitFor(() => expect(dialog()).not.toBeNull());
+    fireEvent.click(screen.getByTestId("welcome-dialog:continue"));
+    const chord = pressGuideChordIn(screen.getByTestId("welcome-dialog"));
+    // Welcome owns the chord while it is open: nothing behind it sees the key.
+    expect(chord.reachedWindow).toBe(false);
+    await waitFor(() => expect(props.onOpenGettingStarted).toHaveBeenCalledTimes(1));
+    expect(props.onSettle).toHaveBeenCalledWith("complete");
+    await waitFor(() => expect(dialog()).toBeNull());
+  });
+
+  it("keeps Welcome open with Close for now when the guide shortcut's save fails, and opens nothing behind it", async () => {
+    const { props, update } = setup({ providerReady: true, onSettle: vi.fn(async () => false) });
+    update({ request: auto(1) });
+    await waitFor(() => expect(dialog()).not.toBeNull());
+    fireEvent.click(screen.getByTestId("welcome-dialog:continue"));
+    pressGuideChordIn(screen.getByTestId("welcome-dialog"));
+    expect(await screen.findByTestId("welcome-dialog:close-for-now")).toBeTruthy();
+    expect(props.onOpenGettingStarted).not.toHaveBeenCalled();
+    expect(dialog()).not.toBeNull();
+  });
+
+  it("does not act on the guide shortcut on step 1, where it is not offered", async () => {
+    const { props, update } = setup({ providerReady: true });
+    update({ request: auto(1) });
+    await waitFor(() => expect(dialog()).not.toBeNull());
+    const chord = pressGuideChordIn(screen.getByTestId("welcome-dialog"));
+    expect(chord.reachedWindow).toBe(false);
+    await act(async () => { await Promise.resolve(); });
+    expect(props.onSettle).not.toHaveBeenCalled();
+    expect(props.onOpenGettingStarted).not.toHaveBeenCalled();
+  });
+
+  it("moves focus to the step 2 heading after Continue, so a second Enter does not finish Welcome", async () => {
+    const { props, update } = setup({ providerReady: true });
+    update({ request: auto(1) });
+    await waitFor(() => expect(dialog()).not.toBeNull());
+    const cont = screen.getByTestId("welcome-dialog:continue");
+    cont.focus();
+    fireEvent.click(cont);
+    const heading = screen.getByRole("heading", { name: /.+/ });
+    await waitFor(() => expect(document.activeElement).toBe(heading));
+    // The focused heading is the one that names the dialog, now with step 2's title.
+    expect(screen.getByRole("dialog").getAttribute("aria-labelledby")).toBe(heading.id);
+    expect(screen.getByTestId("welcome-dialog").getAttribute("data-step")).toBe("2");
+    expect(props.onSettle).not.toHaveBeenCalled();
   });
 
   it("skips with Skip or Escape and saves a dismissal; an outside press does not skip", async () => {

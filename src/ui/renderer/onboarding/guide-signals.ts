@@ -2,36 +2,56 @@
  * What Getting Started counts as done, reported by the surfaces that showed it. A milestone is credited from what the user
  * saw, not from a store that also tracks what the agent targets.
  */
+import type { ChatEntry } from "../../../lib/chat-stream-state.js";
 import { TurnSignalTracker, type TurnStreamFrame } from "../accessibility-signal-engine.js";
 
-/** The frames a reply tracker reads: the turn frames plus the assistant text that shows the reply on screen. */
-export type ReplyStreamFrame = TurnStreamFrame & { text?: string; interrupted?: true };
+/** The frames a reply tracker reads: the turn frames plus the interruption mark a stopped turn closes with. */
+export type ReplyStreamFrame = TurnStreamFrame & { interrupted?: true };
+
+/** How a turn of one conversation stream ended, for Getting Started's first reply. */
+export type ReplyTurnOutcome = "succeeded" | "failed";
 
 /**
- * Follows one conversation stream (a pane's chat group or the side chat) and says when a turn ends with a reply the user saw:
- * assistant text arrived in that turn and it finished without an error, a stop, an interruption or a command route. A
- * terminal frame with no reply text before it earns nothing. Each stream needs its own tracker.
+ * Follows one conversation stream (a pane's chat group or the side chat) and says how each turn ended: `succeeded` when it
+ * finished without an error, a stop, an interruption or a command route, `failed` when it ended any other way the turn
+ * tracker reports. It does not decide whether a reply was shown; the transcript does (see `hasDisplayedReply`). Each stream
+ * needs its own tracker.
  */
-export class ReplyShownTracker {
+export class ReplyTurnTracker {
   private readonly turns: TurnSignalTracker;
-  private repliedStream: number | null | undefined;
 
   constructor(streamKey: string) {
     this.turns = new TurnSignalTracker(streamKey);
   }
 
-  observe(frame: ReplyStreamFrame): boolean {
-    const streamId = typeof frame.streamId === "number" ? frame.streamId : null;
-    if (frame.type === "text_delta" && typeof frame.text === "string" && frame.text.trim() !== "") {
-      this.repliedStream = streamId;
-    }
+  observe(frame: ReplyStreamFrame): ReplyTurnOutcome | null {
     const cue = this.turns.observe(frame);
-    if (frame.type !== "done" && frame.type !== "error") return false;
-    const replied = this.repliedStream !== undefined && (streamId === null || this.repliedStream === streamId);
-    // Whatever the outcome, the next turn starts without reply text.
-    this.repliedStream = undefined;
-    return cue?.id === "turnFinished" && frame.interrupted !== true && replied;
+    if (cue === null) {
+      // A command route settles its turn without a cue; it is not a reply.
+      return frame.type === "done" && frame.route === "command" ? "failed" : null;
+    }
+    return cue.id === "turnFinished" && frame.interrupted !== true ? "succeeded" : "failed";
   }
+}
+
+/**
+ * The transcript, after the stream was reduced into it, shows an answer to the latest user message: a settled assistant
+ * entry with text that is not a status line, a host notice, an error, an interrupted draft or a command result.
+ */
+export function hasDisplayedReply(entries: readonly ChatEntry[]): boolean {
+  let latestUser = -1;
+  entries.forEach((entry, index) => {
+    if (entry.kind === "user") latestUser = index;
+  });
+  return entries.slice(latestUser + 1).some((entry) => entry.kind === "assistant"
+    && entry.text.trim() !== ""
+    && entry.streaming !== true
+    && entry.phase !== "status"
+    && entry.route !== "command"
+    && entry.systemNotice === undefined
+    && entry.terminalError !== true
+    && entry.interrupted !== true
+    && entry.restored !== true);
 }
 
 /** A small in-window channel: each pane, side panel or side chat says what the user was shown; Getting Started listens. */
@@ -51,15 +71,21 @@ function channel() {
 }
 
 const replyShown = channel();
-const sideToolTabShown = channel();
+const toolTabShown = channel();
+const knowledgeViewShown = channel();
 
-/** A conversation in this window showed a finished reply. */
+/** A conversation in this window showed a finished reply (see `useFirstReplyCredit`). */
 export const announceReplyShown = replyShown.announce;
 export const onReplyShown = replyShown.listen;
 
 /**
- * A side panel drew a terminal or browser tab at its front. A parked or closed panel's front tab is not shown, even when it
- * is the agent's target, so it is not announced.
+ * A terminal or browser tab was drawn: a pane showing the live surface (not the placeholder for a gone one), or a side panel
+ * with the tab at its front. A parked or closed panel's front tab is not shown, even when it is the agent's target, so it is
+ * not announced.
  */
-export const announceSideToolTabShown = sideToolTabShown.announce;
-export const onSideToolTabShown = sideToolTabShown.listen;
+export const announceToolTabShown = toolTabShown.announce;
+export const onToolTabShown = toolTabShown.listen;
+
+/** A pane drew the work board or the memory view. */
+export const announceKnowledgeViewShown = knowledgeViewShown.announce;
+export const onKnowledgeViewShown = knowledgeViewShown.listen;

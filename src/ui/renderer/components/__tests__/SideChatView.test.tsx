@@ -22,6 +22,7 @@ import { CONVERSATION_INPUT_MAX_CHARS } from "../../../../shared/conversation-in
 import { t } from "../../../../i18n/runtime.js";
 import type { ApprovalRequest, AskUserQuestionRequest } from "../../types.js";
 import { clearComposerDrafts } from "../../state/composer-draft-store.js";
+import { onReplyShown } from "../../onboarding/guide-signals.js";
 
 beforeEach(() => { vi.stubGlobal("ave", makeMockAveNamespace().ns); });
 afterEach(() => { cleanup(); clearComposerDrafts(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
@@ -1344,5 +1345,56 @@ describe("SideChatView — attachment refusals are shown, not logged", () => {
     expect(prepareFileDrop).toHaveBeenCalledTimes(1);
     expect(warn).not.toHaveBeenCalled();
     warn.mockRestore();
+  });
+});
+
+describe("SideChatView — Getting Started's first reply", () => {
+  function renderPresented(api: AveApi) {
+    const tree = (shown: boolean) => (
+      <TooltipProvider>
+        <ApprovalSurfaceProvider value={approvalSurfaceStub()}>
+          <SideChatView api={api} shown={shown} />
+        </ApprovalSurfaceProvider>
+      </TooltipProvider>
+    );
+    const result = render(tree(true));
+    return { present: (shown: boolean) => act(() => { result.rerender(tree(shown)); }) };
+  }
+
+  it("holds the credit while the side chat is not shown and gives it when the reply comes into view", async () => {
+    const credited = vi.fn();
+    const stop = onReplyShown(credited);
+    try {
+      const { api, emit, acceptTurn } = makeApi();
+      const { present } = renderPresented(api);
+      await startTurn();
+      await acceptTurn(1);
+      present(false);
+      emit({ type: "assistant_round", text: "Side answer", stopReason: "end_turn", hasToolCalls: false, streamId: 1 } as ChatStreamEvent);
+      emit({ type: "done", streamId: 1 });
+      expect(credited).not.toHaveBeenCalled();
+
+      present(true);
+      expect(screen.getByTestId("side-chat-view").textContent).toContain("Side answer");
+      expect(credited).toHaveBeenCalledOnce();
+    } finally {
+      stop();
+    }
+  });
+
+  it("gives no credit for a failed side-chat turn", async () => {
+    const credited = vi.fn();
+    const stop = onReplyShown(credited);
+    try {
+      const { api, emit, acceptTurn } = makeApi();
+      renderPresented(api);
+      await startTurn();
+      await acceptTurn(1);
+      emit({ type: "text_delta", streamId: 1, text: "partial" });
+      emit({ type: "error", streamId: 1, error: "boom" });
+      expect(credited).not.toHaveBeenCalled();
+    } finally {
+      stop();
+    }
   });
 });

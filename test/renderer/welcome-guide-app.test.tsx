@@ -3,8 +3,8 @@ import { afterEach, describe, it, expect } from "vitest";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import type { Mock } from "vitest";
 import { renderApp } from "./render-app.js";
-import { focusTile, required, runComposerSlashAction, splitIntoTwoTiles } from "./helpers.js";
-import type { MockAveApi } from "./mock-ave-api.js";
+import { clickSidebarNavRow, focusTile, required, runComposerSlashAction, splitIntoTwoTiles } from "./helpers.js";
+import { MOCK_DEFAULT_SETTINGS, type MockAveApi } from "./mock-ave-api.js";
 import { TEST_IDS, testIdSelector } from "../../src/shared/test-ids.js";
 import { FIRST_BOOT_SCENARIO_ID } from "../../src/shared/first-boot-tour.js";
 import { DEFAULT_TOUR_STATE, type TourState } from "../../src/shared/tour-contract.js";
@@ -80,13 +80,37 @@ describe("Welcome and Getting Started in the App", () => {
     expect(screen.getByTestId("welcome-dialog:continue")).toBeTruthy();
   });
 
+  it("the guide shortcut pressed inside Welcome finishes it first, then opens Getting Started in front", async () => {
+    const { api, emitTourStart } = await renderApp();
+    await waitFor(() => expect(tourOf(api).getState).toHaveBeenCalled());
+    await act(async () => { emitTourStart(FIRST_BOOT_SCENARIO_ID); });
+    await act(async () => { fireEvent.click(await screen.findByTestId("welcome-dialog:continue")); });
+    await act(async () => {
+      fireEvent.keyDown(screen.getByTestId(TEST_IDS.welcomeDialog), { key: "/", code: "Slash", shiftKey: true, ...primary });
+    });
+    await waitFor(() => expect(tourOf(api).markComplete).toHaveBeenCalledWith(FIRST_BOOT_SCENARIO_ID));
+    await waitFor(() => expect(screen.queryByTestId(TEST_IDS.welcomeDialog)).toBeNull());
+    await waitFor(() => expect(guideShown()).toBe(true));
+  });
+
+  it("a guide shortcut that reaches the window while Welcome is open does not open Getting Started behind it", async () => {
+    const { api, emitTourStart } = await renderApp();
+    await waitFor(() => expect(tourOf(api).getState).toHaveBeenCalled());
+    await act(async () => { emitTourStart(FIRST_BOOT_SCENARIO_ID); });
+    await screen.findByTestId(TEST_IDS.welcomeDialog);
+    await pressGuideChord();
+    await act(async () => { await Promise.resolve(); });
+    expect(guideShown()).toBe(false);
+    expect(screen.queryByTestId(TEST_IDS.welcomeDialog)).not.toBeNull();
+  });
+
   it("opens Getting Started from the command palette", async () => {
     const { container } = await renderApp();
     await runComposerSlashAction(container, "시작하기", "시작하기 안내 열기");
     await waitFor(() => expect(guideShown()).toBe(true));
   });
 
-  it("completes first-reply from a reply shown in the second pane, and not from a bare completion frame", async () => {
+  it("completes first-reply from a reply the second pane shows, and not from a bare completion frame", async () => {
     const { container, api, emitGroupChatStream } = await renderApp();
     await waitFor(() => expect(tourOf(api).getState).toHaveBeenCalled());
     const second = required((await splitIntoTwoTiles(container))[1] ?? null, "second tile");
@@ -96,19 +120,96 @@ describe("Welcome and Getting Started in the App", () => {
       emitGroupChatStream(second.chatGroupId, { type: "text_delta", streamId: 41, text: "Hello from the second pane" });
       emitGroupChatStream(second.chatGroupId, { type: "done", streamId: 41 });
     });
+    await waitFor(() => expect(second.element.textContent).toContain("Hello from the second pane"));
     await waitFor(() => expect(tourOf(api).completeMilestone).toHaveBeenCalledWith("first-reply"));
   });
 
-  it("does not complete first-reply from an interrupted or failed turn", async () => {
+  it("completes first-reply from a final answer that arrives whole, with no text before it", async () => {
+    const { container, api, emitChatStream } = await renderApp();
+    await waitFor(() => expect(tourOf(api).getState).toHaveBeenCalled());
+    await act(async () => {
+      emitChatStream({ type: "assistant_round", streamId: 45, text: "The whole answer at once", stopReason: "end_turn", hasToolCalls: false });
+      emitChatStream({ type: "done", streamId: 45 });
+    });
+    await waitFor(() => expect(container.textContent).toContain("The whole answer at once"));
+    await waitFor(() => expect(tourOf(api).completeMilestone).toHaveBeenCalledWith("first-reply"));
+  });
+
+  it("holds first-reply while Settings covers the conversation, and credits it when the user returns to it", async () => {
+    const { container, api, emitChatStream, emitViewActivate } = await renderApp();
+    await waitFor(() => expect(tourOf(api).getState).toHaveBeenCalled());
+    await act(async () => { emitChatStream({ type: "text_delta", streamId: 46, text: "Answered behind Settings" }); });
+    await act(async () => { emitViewActivate("settings"); });
+    await waitFor(() => expect(document.querySelector("[data-settings-section]")).not.toBeNull());
+    await act(async () => { emitChatStream({ type: "done", streamId: 46 }); });
+    await act(async () => { await Promise.resolve(); });
+    expect(tourOf(api).completeMilestone).not.toHaveBeenCalledWith("first-reply");
+
+    await act(async () => { emitViewActivate("home"); });
+    await waitFor(() => expect(container.textContent).toContain("Answered behind Settings"));
+    await waitFor(() => expect(tourOf(api).completeMilestone).toHaveBeenCalledWith("first-reply"));
+  });
+
+  it("does not complete first-reply from an interrupted turn", async () => {
     const { api, emitChatStream } = await renderApp();
     await waitFor(() => expect(tourOf(api).getState).toHaveBeenCalled());
     await act(async () => {
       emitChatStream({ type: "text_delta", streamId: 50, text: "partial" });
       emitChatStream({ type: "done", streamId: 50, interrupted: true });
+    });
+    await act(async () => { await Promise.resolve(); });
+    expect(tourOf(api).completeMilestone).not.toHaveBeenCalledWith("first-reply");
+  });
+
+  it("does not complete first-reply from a failed turn", async () => {
+    const { api, emitChatStream } = await renderApp();
+    await waitFor(() => expect(tourOf(api).getState).toHaveBeenCalled());
+    await act(async () => {
       emitChatStream({ type: "text_delta", streamId: 51, text: "partial" });
       emitChatStream({ type: "error", streamId: 51, error: "boom" });
     });
+    await act(async () => { await Promise.resolve(); });
     expect(tourOf(api).completeMilestone).not.toHaveBeenCalledWith("first-reply");
+  });
+
+  it("does not complete first-reply from a bare completion with no answer", async () => {
+    const { api, emitChatStream } = await renderApp();
+    await waitFor(() => expect(tourOf(api).getState).toHaveBeenCalled());
+    await act(async () => {
+      emitChatStream({ type: "assistant_round", streamId: 52, text: "", stopReason: "end_turn", hasToolCalls: false });
+      emitChatStream({ type: "done", streamId: 52 });
+    });
+    await act(async () => { await Promise.resolve(); });
+    expect(tourOf(api).completeMilestone).not.toHaveBeenCalledWith("first-reply");
+  });
+});
+
+describe("Getting Started tool and knowledge milestones from what the panes draw", () => {
+  const terminal = { kind: "terminal", tabId: "terminal:abcd1234-1", ordinal: 1, cwd: null, url: null, projectRoot: "/ws" } as const;
+  const splitLayout = (focusedId: string, surfaces: Record<string, unknown>, openSurfaces: unknown[]) => ({
+    version: 3, panels: {},
+    tree: { kind: "split", axis: "row", children: [{ kind: "leaf", chatGroupId: "main" }, { kind: "leaf", chatGroupId: "group-2" }], sizes: [0.5, 0.5] },
+    focusedId, surfaces, openSurfaces, panelOpenIds: [], thumbnailOpenIds: [], sideTabs: {},
+  });
+
+  it("credits a terminal drawn in a pane that does not have focus", async () => {
+    const { container, api } = await renderApp({
+      hasApiKey: true, terminal: true,
+      settings: { ...MOCK_DEFAULT_SETTINGS, system: { closeBehavior: "hide-to-tray", mainLayout: splitLayout("main", { "group-2": terminal }, [terminal]) } },
+    });
+    await waitFor(() => expect(container.querySelector('[data-testid="pane-cell:group-2"] [data-surface-kind="terminal"]')).not.toBeNull());
+    await waitFor(() => expect(tourOf(api).completeMilestone).toHaveBeenCalledWith("first-tool-tab"));
+  });
+
+  it("credits the work board from the pane that draws it", async () => {
+    const { container, api } = await renderApp({ hasApiKey: true });
+    await waitFor(() => expect(tourOf(api).getState).toHaveBeenCalled());
+    const second = required((await splitIntoTwoTiles(container))[1] ?? null, "second tile");
+    await focusTile(second);
+    expect(tourOf(api).completeMilestone).not.toHaveBeenCalledWith("first-knowledge-view");
+    await act(async () => { await clickSidebarNavRow("features", "toolbar-work-board"); });
+    await waitFor(() => expect(second.element.querySelector('[data-testid="main-pane-shell"][data-view="work-board"]')).not.toBeNull());
+    await waitFor(() => expect(tourOf(api).completeMilestone).toHaveBeenCalledWith("first-knowledge-view"));
   });
 });
 

@@ -4,7 +4,8 @@ import { test, expect } from "./fixtures.js";
 import { buildIsolatedElectronEnv, launchElectron, MAIN_ENTRY, setWindowSize } from "./seeded-electron.js";
 import { closeInlineSettings } from "./inline-settings.js";
 
-import type { TourState } from "../../../src/shared/tour-contract.js";
+import type { Page } from "@playwright/test";
+import type { OnboardingDecision, TourState } from "../../../src/shared/tour-contract.js";
 import { FIRST_BOOT_SCENARIO_ID } from "../../../src/shared/first-boot-tour.js";
 
 function getTourStatePath(aveHome: string): string {
@@ -15,6 +16,19 @@ function readTourState(aveHome: string): TourState | null {
   const tourStatePath = getTourStatePath(aveHome);
   if (!fs.existsSync(tourStatePath)) return null;
   return JSON.parse(fs.readFileSync(tourStatePath, "utf-8"));
+}
+
+/**
+ * A positive startup point: the Getting Started rail entry draws only once the renderer has read the stored tour state, and
+ * the host decision that read returned is what decides whether Welcome starts on its own.
+ */
+async function startupDecision(page: Page): Promise<OnboardingDecision> {
+  await page.getByTestId("sidebar-getting-started").waitFor({ state: "visible", timeout: 60_000 });
+  return page.evaluate(async () => {
+    const result = await window.aveApi.tour.getState();
+    if (!result.ok) throw new Error(`tour state unreadable: ${result.error}`);
+    return result.decision;
+  });
 }
 
 test.describe("fresh workspace", () => {
@@ -61,20 +75,21 @@ test.describe("fresh workspace", () => {
     await expect(mainWindow.getByTestId("welcome-dialog:provider-status")).toBeVisible();
   });
 
-  test("a finished Welcome is stored and does not come back after a reload", async ({ app, mainWindow, aveHome }) => {
+  test("a skipped Welcome is stored and does not come back after a reload", async ({ app, mainWindow, aveHome }) => {
     await setWindowSize(app, 1280, 800);
     await expect(mainWindow.getByTestId("welcome-dialog")).toBeVisible();
     await mainWindow.getByTestId("welcome-dialog:skip").click();
     await expect.poll(() => typeof readTourState(aveHome)?.scenarios[FIRST_BOOT_SCENARIO_ID]?.dismissedAt === "string").toBe(true);
     await mainWindow.reload();
-    await mainWindow.getByTestId("main-toolbar").first().waitFor({ state: "visible", timeout: 60_000 });
-    await mainWindow.waitForTimeout(3_000);
+    expect(await startupDecision(mainWindow)).toMatchObject({ welcomeOutcome: "dismissed", autoWelcome: false });
     await expect(mainWindow.getByTestId("welcome-dialog")).toHaveCount(0);
   });
 
   test("after a failed save, Close for now leaves no outcome and Welcome can still be finished after a reload", async ({ app, mainWindow, aveHome }) => {
     await setWindowSize(app, 1280, 800);
     await expect(mainWindow.getByTestId("welcome-dialog")).toBeVisible();
+    // The shown record is written first; the failure must hit the outcome write, not race the seen write.
+    await expect.poll(() => typeof readTourState(aveHome)?.scenarios[FIRST_BOOT_SCENARIO_ID]?.seenAt === "string").toBe(true);
     // The onboarding folder becomes a file, so the host cannot write the outcome: a recoverable failure.
     const onboardingDir = path.dirname(getTourStatePath(aveHome));
     const parked = `${onboardingDir}.parked`;
@@ -90,13 +105,41 @@ test.describe("fresh workspace", () => {
       fs.rmSync(onboardingDir, { force: true });
       if (fs.existsSync(parked)) fs.renameSync(parked, onboardingDir);
     }
-    expect(readTourState(aveHome)?.scenarios[FIRST_BOOT_SCENARIO_ID]?.dismissedAt).toBeUndefined();
+    // The partial record survived: shown, with no outcome.
+    const record = readTourState(aveHome)?.scenarios[FIRST_BOOT_SCENARIO_ID];
+    expect(record?.seenAt).toEqual(expect.any(String));
+    expect(record?.completedAt).toBeUndefined();
+    expect(record?.dismissedAt).toBeUndefined();
 
     await mainWindow.reload();
     await mainWindow.getByTestId("main-toolbar").first().waitFor({ state: "visible", timeout: 60_000 });
     await expect(mainWindow.getByTestId("welcome-dialog")).toBeVisible({ timeout: 15_000 });
     await mainWindow.getByTestId("welcome-dialog:skip").click();
     await expect.poll(() => typeof readTourState(aveHome)?.scenarios[FIRST_BOOT_SCENARIO_ID]?.dismissedAt === "string").toBe(true);
+  });
+});
+
+test.describe("configured workspace", () => {
+  // A configured provider means the host does not start Welcome by itself; the window asks for it, as Help does.
+  test.use({ onboardingCompleted: false, seedApiKey: true });
+
+  test("finishing Welcome at step 2 is stored as a completion and read back after a reload", async ({ app, mainWindow, aveHome }) => {
+    await setWindowSize(app, 1280, 800);
+    expect(await startupDecision(mainWindow)).toMatchObject({ welcomeOutcome: null, autoWelcome: false });
+    await mainWindow.evaluate(() => { void window.aveApi.tour.start("welcome-v1"); });
+    const dialog = mainWindow.getByTestId("welcome-dialog");
+    await expect(dialog).toBeVisible();
+    await mainWindow.getByTestId("welcome-dialog:continue").click();
+    // Continue hands focus to the new step's heading, not to the button that replaced it.
+    await expect(dialog.getByRole("heading")).toBeFocused();
+    await mainWindow.getByTestId("welcome-dialog:go-to-chat").click();
+    await expect(dialog).toHaveCount(0);
+    await expect.poll(() => typeof readTourState(aveHome)?.scenarios[FIRST_BOOT_SCENARIO_ID]?.completedAt === "string").toBe(true);
+    expect(readTourState(aveHome)?.scenarios[FIRST_BOOT_SCENARIO_ID]?.dismissedAt).toBeUndefined();
+
+    await mainWindow.reload();
+    expect(await startupDecision(mainWindow)).toMatchObject({ welcomeOutcome: "completed", autoWelcome: false });
+    await expect(mainWindow.getByTestId("welcome-dialog")).toHaveCount(0);
   });
 });
 
@@ -130,8 +173,7 @@ test.describe("upgraded workspace", () => {
       const win = await relaunched.firstWindow();
       await win.locator('[data-testid="main-toolbar"]').first().waitFor({ state: "visible", timeout: 60_000 });
       await setWindowSize(relaunched, 1280, 800);
-      // The controller reads tour state on mount; give Welcome the time it would need to appear.
-      await win.waitForTimeout(3_000);
+      expect(await startupDecision(win)).toMatchObject({ welcomeOutcome: "completed", autoWelcome: false });
       await expect(win.getByTestId("welcome-dialog")).toHaveCount(0);
       expect(fs.readFileSync(tourStatePath, "utf-8")).toBe(imported);
       expect(fs.statSync(tourStatePath).mtimeMs).toBe(importedAt);

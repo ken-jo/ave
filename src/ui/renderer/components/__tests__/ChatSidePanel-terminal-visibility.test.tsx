@@ -89,7 +89,7 @@ describe("ChatSidePanel host terminal privacy", () => {
 });
 
 function GuidedHarness({ visible, completeMilestone }: { visible: boolean; completeMilestone: (id: GuideMilestoneId) => void }) {
-  useGuideMilestoneEvents({ completeMilestone, providerReady: null, activeView: "home" });
+  useGuideMilestoneEvents({ completeMilestone, providerReady: null });
   return <Harness visible={visible} />;
 }
 

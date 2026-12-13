@@ -110,6 +110,7 @@ import { isSuggestionsSession, sessionDisplayTitle } from "../../shared/suggesti
 import { usePluginViewRouting } from "./hooks/use-plugin-view-routing.js";
 import { useOnboardingTourController } from "./hooks/use-onboarding-tour-controller.js";
 import { useGuideMilestoneEvents } from "./hooks/use-guide-milestone-events.js";
+import { GuideShownMark } from "./onboarding/GuideShownMark.js";
 import { GettingStartedContext, type GettingStartedModel } from "./onboarding/getting-started-context.js";
 import type { GuideDestination } from "./onboarding/getting-started.js";
 import { useGettingStartedShortcut } from "./hooks/use-getting-started-shortcut.js";
@@ -1499,7 +1500,6 @@ export function App() {
   useGuideMilestoneEvents({
     completeMilestone: onboarding.completeMilestone,
     providerReady: effectiveLlmReady,
-    activeView,
   });
   const subscriptionUnavailableProvider = subscriptionRuntimePolicy.unavailableProvider;
   const subscriptionPendingProvider = subscriptionRuntimePolicy.pendingProvider;
@@ -2465,7 +2465,7 @@ export function App() {
   );
 
   /** Each routed pane renders its own view and returns to its own conversation. */
-  const renderPaneRoute = (view: InlineViewKey, paneId: string, settle: ReactNode): ReactNode => {
+  const renderPaneRoute = (view: InlineViewKey, paneId: string, settle: ReactNode, paneShown: boolean): ReactNode => {
     // Closing a routed view reveals its conversation; toolbar history remains the sole owner of replay.
     const closePane = () => chatGroups.setPaneContent(paneId, PANE_HOME);
     /** Label the control for the dismissed view because the pane itself remains open. */
@@ -2529,6 +2529,8 @@ export function App() {
     if (view === "memory") {
       const MemoryMapView = /Windows/i.test(navigator.userAgent) ? MemoryViewWin32 : MemoryView;
       return viewPane("memory", (
+        <>
+        <GuideShownMark milestone="knowledge-view" shown={paneShown} />
         <MemoryMapView
           onOpenEmbeddingSettings={() => navigateToSettingsPath({ tab: "chat", section: "memory-embeddings" })}
           api={api}
@@ -2546,6 +2548,7 @@ export function App() {
             return loaded;
           }}
         />
+        </>
       ));
     }
 
@@ -2652,6 +2655,8 @@ export function App() {
 
     if (view === "work-board") {
       return viewPane("work-board", (
+        <>
+        <GuideShownMark milestone="knowledge-view" shown={paneShown} />
         <WorkBoardPanel
           api={api}
           project={activeProject ?? defaultWorkspaceProject}
@@ -2676,6 +2681,7 @@ export function App() {
             })();
           }}
         />
+        </>
       ));
     }
 
@@ -2748,6 +2754,8 @@ export function App() {
       // Closing a terminal/web surface ends it and returns the pane to its conversation.
       const closeSurface = () => closeMainSurface(surface.tabId);
       return paneShell(view, (
+        <>
+        <GuideShownMark milestone="tool-tab" shown={paneShown} />
         <SurfacePane
           api={api}
           surface={surface}
@@ -2774,6 +2782,7 @@ export function App() {
             if (beside === null) chatGroups.setPaneContent(paneId, location);
           }}
         />
+        </>
       ));
     }
 
@@ -3247,7 +3256,7 @@ export function App() {
                                   >
                                     {({ actions, trailing, titleAccessory, content, settle, currentSessionId: tileSessionId }) => (
                                       <>
-                                      {renderPaneRoute(paneView, group.id, settle)}
+                                      {renderPaneRoute(paneView, group.id, settle, !group.hidden)}
                                       <div className={paneView === "home" ? "contents" : "hidden"}>
                                       <OnboardingSurfaceVisibilityContext.Provider value={!group.hidden && paneView === "home"}>
                                       <PaneFrame

@@ -12,6 +12,7 @@ import { registerComposerTarget } from "../preview/composer-targets.js";
 import { ComposerApiKeyChip, ComposerVisionUnsupportedHint, resolveComposerRuntimeGates } from "./ChatComposerDock.js";
 import { AttachButton, ComposerShellTasksHelp, ShortcutsButton, TurnControlButton } from "./InputActionBar.js";
 import { MessageQueuePanel } from "./MessageQueuePanel.js";
+import { useFirstReplyCredit } from "../hooks/use-first-reply-credit.js";
 import { useSideChat } from "../hooks/use-side-chat.js";
 import { useChatScroll } from "../hooks/use-chat-scroll.js";
 import { useConversationInput } from "../hooks/use-conversation-input.js";
@@ -225,6 +226,7 @@ function SideChatSession({
   }, [upsertToast]);
   const {
     entries,
+    replyCredit,
     turnSummaryByTurnStart,
     isStreaming,
     sessionId,
@@ -280,6 +282,8 @@ function SideChatSession({
     void onSessionsChanged?.();
   }, [sideChat, paneTabId, newSession, beginPaneReset, clear, onSessionsChanged]);
   const tileHidden = chatContext?.hidden === true;
+  // Getting Started's first reply counts once this transcript is on screen: its tab is up in an open panel of a drawn tile.
+  useFirstReplyCredit(replyCredit, entries, isStreaming, shown && composerVisible && !tileHidden);
   // Late session-mutation replies cannot restore a claim after teardown.
   useLayoutEffect(() => {
     bindingActiveRef.current = true;
