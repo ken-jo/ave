@@ -18,10 +18,12 @@ import { runOneHookScript, type RunnableHook } from "../script-hook-runner.js";
 import { ScriptHookManager } from "../script-hook-manager.js";
 import type { ScriptHookStdin } from "../script-hook-types.js";
 import { ApprovalGate, type ApprovalRequest, type ApprovalRequestInput } from "../../permissions/approval-gate.js";
+import * as approvalReceipts from "../../permissions/approval-gate.js";
 import {
   __resetActiveSandboxCapabilityForTest, __resetSandboxRequestedAtBootForTest, getHostShellExecutionPlan,
   setActiveSandboxCapability, setShellSandboxRequestedAtBoot,
   __resetWindowsSandboxSubstrateForTest, getSandboxGeneration, setWindowsSandboxSubstrate,
+  getExtensionBackendPlan,
 } from "../../permissions/sandbox-capability.js";
 import { windowsProxyOnlyCapability, windowsSubstrateFor, type WindowsSandboxPlanInputs } from "../../boot/steps/windows-sandbox-plan.js";
 import { deferred } from "../../__tests__/support/deferred.js";
@@ -558,7 +560,7 @@ describe("hook command permission admission", () => {
       const p = allowAll();
       const first = await admitOnGate(p, "allow-session");
       expect(first.result.decision, first.result.reason).toBe("allow");
-      expect(permits).toMatchObject({ minted: 1, consumed: [] });
+      expect(permits).toMatchObject({ minted: 0, consumed: [] });
       expect(first.result.spendHostPermit).toBeTypeOf("function");
       first.result.spendHostPermit?.();
       expect(permits).toMatchObject({ minted: 1, consumed: [true] });
@@ -573,7 +575,7 @@ describe("hook command permission admission", () => {
       const other = await first.authorizeCommand(exactHook, payload, process.cwd());
       expect(other.decision, other.reason).toBe("allow");
       expect(first.wc.send.mock.calls.filter(([, sent]) => (sent as ApprovalRequest | undefined)?.nonce !== undefined)).toHaveLength(1);
-      expect(permits.minted).toBe(3);
+      expect(permits.minted).toBe(2);
 
       // Headless still denies; another conversation, the ended conversation and a fresh permission state (a restart) ask again.
       const headless = await turnExtensionPolicyContext.run(resolveTurnExtensionPolicy(undefined, true),
@@ -718,28 +720,39 @@ describe("hook command permission admission", () => {
     expect(permits).toMatchObject({ minted: 1, consumed: [true] });
   });
 
-  it.runIf(process.platform === "win32").each(["before the card", "after the answer", "intact"] as const)(
+  it.runIf(process.platform === "win32").each(["before the card", "while the card is open", "intact"] as const)(
     "guards the Windows hook card and permit when boot launcher evidence is %s", async (stage) => {
       windowsPartialPlan();
+      setWindowsSandboxSubstrate(windowsSubstrateFor({
+        shellRequested: true, workerRequested: false, windowsBuild: null,
+        mxc: { state: "unavailable", reason: "probe-failed" },
+      }, "proxy-only"));
       publishWindowsExtensionBootLauncher("boot launcher");
       launcherProof.current = stage !== "before the card";
+      const spendApproval = vi.spyOn(approvalReceipts, "consumeHostApprovedOneShotExecutionBinding");
       const p = policy();
       p.permissionManager.setRules([{ pattern: "Bash(node *)", action: "allow", shellRuleVersion: SHELL_RULE_CANONICAL_VERSION }]);
       const send = vi.fn((_channel: string, request: ApprovalRequest) => {
-        if (request.nonce) queueMicrotask(() => gate.resolve(request.id, { requestId: request.id, choice: "allow-once", nonce: request.nonce, hmac: request.hmac }));
+        if (request.nonce) queueMicrotask(() => {
+          if (stage === "while the card is open") launcherProof.current = false;
+          gate.resolve(request.id, { requestId: request.id, choice: "allow-once", nonce: request.nonce, hmac: request.hmac });
+        });
       });
       const gate = new ApprovalGate({ isDestroyed: () => false, send } as never);
       const authorize = createHookCommandAuthorizer({ permissionManager: p.permissionManager, approvalGate: gate });
       const authorizeCommand: HookCommandAuthorizer = async (...args) => {
         const admission = await authorize(...args);
+        expect.soft(permits.minted).toBe(0);
         expect.soft(permits.consumed).toEqual([]);
-        if (stage === "after the answer") launcherProof.current = false;
         return admission;
       };
       const result = await runOneHookScript(hook, payload, { authorizeCommand });
       expect(send.mock.calls.filter(([, request]) => request.nonce)).toHaveLength(stage === "before the card" ? 0 : 1);
       expect(result.decision, result.reason).toBe(stage === "intact" ? "allow" : "deny");
+      expect.soft(permits.minted).toBe(stage === "intact" ? 1 : 0);
+      expect.soft(spendApproval).toHaveBeenCalledTimes(stage === "intact" ? 1 : 0);
       expect(permits.consumed).toEqual(stage === "intact" ? [true] : []);
+      expect(getExtensionBackendPlan()?.readiness).toBe(stage === "intact" ? "off" : "rejected");
     },
   );
 

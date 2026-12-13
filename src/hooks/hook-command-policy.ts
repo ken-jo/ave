@@ -178,9 +178,9 @@ export function createHookCommandAuthorizer(deps: {
     const requireSavedHeadlessRule = current.reasonCode === HEADLESS_HOST_RULE_REASON_CODE;
     let spendHostPermit: (() => void) | undefined;
     if (plan.requiresExplicitUserApproval || requireSavedHeadlessRule) {
-      // `current` carries the proof of a non-human pass of the sandbox-unavailable ask: the session grant or an exact saved rule.
-      const permit = mintHostShellExecutionPermit({ plan, answer, requireSavedHeadlessRule, allowRuleDecision: current, floorSessionDecision: current, permissionManager: deps.permissionManager, binding });
       spendHostPermit = () => {
+        // Minting spends the signed approval, session grant, or exact saved rule proof.
+        const permit = mintHostShellExecutionPermit({ plan, answer, requireSavedHeadlessRule, allowRuleDecision: current, floorSessionDecision: current, permissionManager: deps.permissionManager, binding });
         if (!consumeHostShellExecutionPermit({ ...binding, permit })) throw new Error("Hook host execution approval receipt is invalid");
       };
     }
