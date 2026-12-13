@@ -290,13 +290,16 @@ public static class HomeDirectoryDacl {
     return native != null && (native.Status == unchecked((int)0xC0000034) || native.Status == unchecked((int)0xC000003A) ||
       native.Status == unchecked((int)0xC0000056) || native.Status == unchecked((int)0xC0000123));
   }
-  public static SafeFileHandle OpenHome(string path, SecurityIdentifier user, bool create, bool readOnly = false) {
+  public static SafeFileHandle OpenHome(string path, SecurityIdentifier user, bool create, bool readOnly = false, string expectedParentIdentity = null) {
     string fullPath = System.IO.Path.GetFullPath(path);
     string parentPath = System.IO.Path.GetDirectoryName(fullPath);
     string leaf = System.IO.Path.GetFileName(fullPath);
     if (String.IsNullOrEmpty(parentPath) || String.IsNullOrEmpty(leaf)) throw new InvalidOperationException("Directory path is invalid");
-    using (SafeFileHandle parent = CreateFile(parentPath, 0x00100001, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero)) {
+    using (SafeFileHandle parent = CreateFile(parentPath, expectedParentIdentity == null ? 0x00100001u : 0x00100081u, expectedParentIdentity == null ? 7u : 3u,
+        IntPtr.Zero, 3, expectedParentIdentity == null ? 0x02000000u : 0x02200000u, IntPtr.Zero)) {
       if (parent.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error(), "Directory parent handle could not be opened");
+      if (expectedParentIdentity != null && ((Attributes(parent) & 0x400) != 0 || Identity(parent) != expectedParentIdentity))
+        throw new InvalidOperationException("Directory parent identity changed");
       return OpenRelative(parent, leaf, user, create ? 3u : 1u, true, true, true, readOnly, readOnly ? 7u : 3u);
     }
   }

@@ -172,7 +172,8 @@ describe.runIf(windows)("Windows runtime root", () => {
   const hostOf = (overrides: Partial<MxcRuntimeHost> = {}, deps: Partial<MxcWindowsRuntimeHost> = {}): MxcRuntimeHost => ({
     ...currentMxcRuntimeHost(), platform: "win32", cacheHome: base, aveHome: home,
     windows: {
-      createPrivateDirectory: (path) => { created.push(path); if (!existsSync(path)) mkdirSync(path); },
+      ...WINDOWS_RUNTIME_HOST,
+      createPrivateDirectory: (path) => { created.push(path); if (!existsSync(path)) mkdirSync(path); return "verified"; },
       upgradeLegacyPrivateDirectory: () => undefined,
       readFacts: (path) => facts(path),
       ...deps,
@@ -242,6 +243,19 @@ describe.runIf(windows)("Windows runtime root", () => {
       const absent = join(scratch, "absent", "Local");
       expect(mxcRuntimeRootFloorPath(absent)).toBe(join(absent, AVE_APP_ID, "mxc-runtime"));
       expect(establishMxcRuntimeRoot(hostOf({ cacheHome: absent }))).toBe(join(absent, AVE_APP_ID, "mxc-runtime"));
+    });
+
+    it("refuses native creation when the verified parent has been replaced", () => {
+      const root = rootPath();
+      const parent = join(base, AVE_APP_ID);
+      mkdirSync(parent);
+      const observedParent = WINDOWS_RUNTIME_HOST.readPathFacts(root).ancestors.at(-1);
+      if (observedParent?.exists !== true) throw new Error("Fixture parent was not observed");
+      const identity = `${observedParent.volumeSerial}:${observedParent.fileId}`;
+      renameSync(parent, join(base, "previous-parent"));
+      mkdirSync(parent);
+      expect(() => WINDOWS_RUNTIME_HOST.createPrivateDirectory(root, identity)).toThrow(/Directory parent identity changed/u);
+      expect(existsSync(root)).toBe(false);
     });
 
     it("names the floor's path as spelled when the directory cannot be resolved", () => {

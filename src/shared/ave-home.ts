@@ -1116,10 +1116,17 @@ const DEFAULT_CREATE_RUNTIME: AveHomeCreateRuntime = {
   exists: (path) => { try { lstatSync(path); return true; } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return false; throw error; } },
   create: (home) => {
     mkdirSync(dirname(home), { recursive: true });
-    const { file, args, options } = windowsHomeCreateRequest(home);
-    runWindowsNative(() => execFileSync(file, args, options));
+    if (createWindowsPrivateDirectory(home) !== "verified") throw new Error("Home is absent after creation");
   },
 };
+
+/** The native relative open reports target absence only on a verified parent handle. */
+export function createWindowsPrivateDirectory(path: string, parentIdentity?: string): "verified" | "target-absent" {
+  const { file, args, options } = windowsHomeCreateRequest(path, parentIdentity);
+  const result = runWindowsNative(() => execFileSync(file, args, options)).trim();
+  if (result === "verified" || (result === "target-absent" && parentIdentity !== undefined)) return result;
+  throw new Error("Private directory creation reported an unexpected result");
+}
 
 /**
  * The pre-lock phase, run by every process start before the host-instance lock: on Windows, if AVE_HOME does not exist yet, the
@@ -1158,7 +1165,7 @@ ${WINDOWS_HOME_BOUNDARY_SOURCE}
 }
 
 /** Create-only: OpenHome with the create disposition and the owner-only descriptor, then a read-only RootSafe check. */
-function windowsHomeCreateRequest(home: string) {
+function windowsHomeCreateRequest(home: string, parentIdentity?: string) {
   const script = `$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue';
     $request = ConvertFrom-Json $env:AVE_DACL_REQUEST;
     $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent();
@@ -1166,16 +1173,22 @@ function windowsHomeCreateRequest(home: string) {
     Add-Type -TypeDefinition @'
 ${WINDOWS_HOME_BOUNDARY_SOURCE}
 '@;
-    $homeHandle = [HomeDirectoryDacl]::OpenHome($request.home, $identity.User, $true);
+    if ($null -eq $request.parentIdentity) {
+      $homeHandle = [HomeDirectoryDacl]::OpenHome($request.home, $identity.User, $true);
+    } else {
+      $homeHandle = [HomeDirectoryDacl]::OpenHome($request.home, $identity.User, $true, $false, $request.parentIdentity);
+      if ($null -eq $homeHandle) { [Console]::Write('target-absent'); return }
+    }
     try {
       if (-not [HomeDirectoryDacl]::RootSafe([HomeDirectoryDacl]::Read($homeHandle), $identity.User, $elevated, $request.readOnlyRights)) { throw 'Home protection is unverified after create' }
+      [Console]::Write('verified');
     } finally { $homeHandle.Dispose() }`;
   const bootstrap = "$s=[Console]::In.ReadToEnd(); & ([ScriptBlock]::Create($s))";
   return { file: win32SystemBinary("WindowsPowerShell/v1.0/powershell"), args: [
     "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(bootstrap, "utf16le").toString("base64"),
   ], options: { input: script, encoding: "utf-8" as const, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] as ["pipe", "pipe", "pipe"],
     timeout: TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs + TOOL_TIMEOUT_POLICY.windowsAclRequestMs,
-    env: windowsPowerShellEnv({ ...process.env, AVE_DACL_REQUEST: JSON.stringify({ home, readOnlyRights: WINDOWS_HOME_ROOT_READ_ONLY_RIGHTS }) }) } };
+    env: windowsPowerShellEnv({ ...process.env, AVE_DACL_REQUEST: JSON.stringify({ home, parentIdentity, readOnlyRights: WINDOWS_HOME_ROOT_READ_ONLY_RIGHTS }) }) } };
 }
 
 /**

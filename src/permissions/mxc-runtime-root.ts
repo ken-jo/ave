@@ -12,7 +12,7 @@ import { renameDirectorySyncOnce } from "../lib/transient-fs-lock-retry.js";
 import { parseProcStat } from "../lib/proc-stat.js";
 import { aveHome } from "../shared/ave-home.js";
 import { AVE_HOME_ISOLATION_GUARD_ACTIVE } from "../shared/ave-home-test-guard.js";
-import { windowsObjectKey, type WindowsDaclFacts } from "../shared/windows-path-facts.js";
+import { admitWindowsReparse, windowsObjectKey, windowsPathKey, type WindowsDaclFacts } from "../shared/windows-path-facts.js";
 import { MxcProcessContractError } from "./mxc-extension-errors.js";
 import {
   claimStaleInstanceRoots, createInstanceRoot, posixInstanceRootPlatform,
@@ -36,8 +36,8 @@ import {
 export { MxcRuntimeRootError, MxcRuntimeRootRemovedError, MxcRuntimeRootUnsupportedFilesystemError } from "./mxc-runtime-floor.js";
 
 export class WindowsMxcRuntimeRootAbsentError extends MxcRuntimeRootError {
-  constructor(cause: unknown) {
-    super("Container runtime root is absent", { cause });
+  constructor() {
+    super("Container runtime root is absent");
     this.name = "WindowsMxcRuntimeRootAbsentError";
   }
 }
@@ -478,6 +478,19 @@ function existingHomesFacts(windows: MxcWindowsRuntimeHost, root: string): Windo
   const entry = lstatSync(homes, { throwIfNoEntry: false });
   return entry?.isDirectory() === true && !entry.isSymbolicLink() ? windows.readFacts(homes) : undefined;
 }
+
+/** The native walk resolves the leaf relative to the retained parent chain. */
+function absentWindowsRuntimeRootAncestors(windows: MxcWindowsRuntimeHost, root: string): [string, ...string[]] {
+  const facts = windows.readPathFacts(root);
+  const parent = facts.ancestors.at(-1);
+  if (facts.exists !== false || admitWindowsReparse(facts) !== true || parent?.canonical == null
+    || windowsPathKey(parent.canonical) !== windowsPathKey(winPath.dirname(root))
+    || !facts.ancestors.every(ancestor => ancestor.exists === true && ancestor.directory)) {
+    refuse("Container runtime root absence could not be verified");
+  }
+  return [windowsObjectKey(parent), ...facts.ancestors.slice(0, -1).map(windowsObjectKey)];
+}
+
 function createWindowsRuntimeRoot(host: MxcRuntimeHost): EstablishedRoot {
   const windows = windowsRuntimeHost(host);
   const planned = plannedWindowsRuntimeRoot(host);
@@ -495,15 +508,21 @@ function createWindowsRuntimeRoot(host: MxcRuntimeHost): EstablishedRoot {
   if (root !== planned) refuse("The account's local application data directory changed while the container runtime root was established");
   const existing = lstatSync(root, { throwIfNoEntry: false });
   if (existing === undefined) {
+    const ancestors = absentWindowsRuntimeRootAncestors(windows, root);
+    const [parentIdentity] = ancestors;
+    let creation: ReturnType<MxcWindowsRuntimeHost["createPrivateDirectory"]>;
     try {
       // The private descriptor is part of the creation, so the root is never open to the accounts its parent admits.
-      windows.createPrivateDirectory(root);
+      creation = windows.createPrivateDirectory(root, parentIdentity);
     } catch (error) {
-      // Classify absence only before any root was seen or successfully created, with a fresh non-following lookup.
-      if ((error as NodeJS.ErrnoException).code === "ENOENT" && lstatSync(root, { throwIfNoEntry: false }) === undefined) {
-        throw new WindowsMxcRuntimeRootAbsentError(error);
-      }
       return refuse("Container runtime root could not be created", error);
+    }
+    if (creation === "target-absent") {
+      const current = absentWindowsRuntimeRootAncestors(windows, root);
+      if (current.length !== ancestors.length || current.some((identity, index) => identity !== ancestors[index])) {
+        refuse("Container runtime root parent chain changed during creation");
+      }
+      throw new WindowsMxcRuntimeRootAbsentError();
     }
   } else if (existing.isSymbolicLink() || !existing.isDirectory()) {
     refuse("Container runtime root is a link or not a directory");

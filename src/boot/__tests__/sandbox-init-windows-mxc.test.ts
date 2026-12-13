@@ -4,7 +4,7 @@ vi.mock("node:fs", async original => (await import("../../__tests__/support/simu
 
 /** Check each Windows substrate combination and the boot outcome reported to Settings. */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { mkdtemp, readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -651,7 +651,8 @@ describe("initSandboxGate — Windows sandbox HOME parent", () => {
   });
 
   const hookBootCases = [false, true].flatMap(workers =>
-    (["absent root", "invalid ACL", "reparse point", "observation error", "proved root lost", "proved launcher lost"] as const)
+    (["typed absence", "missing helper", "parent replaced", "parent redirected", "invalid ACL", "reparse point",
+      "observation error", "proved root lost", "proved launcher lost"] as const)
       .map(evidence => ({ workers, evidence })));
   it.skipIf(ORIGINAL_PLATFORM !== "win32").each(hookBootCases)("routes hook and worker starts after boot with workers $workers and MXC $evidence", async ({ workers, evidence }) => {
     const { createHookCommandAuthorizer } = await import("../../hooks/hook-command-policy.js");
@@ -659,11 +660,15 @@ describe("initSandboxGate — Windows sandbox HOME parent", () => {
     const { answeringRequestAndWait } = await import("../../__tests__/support/answering-approval-gate.js");
     const { assertExtensionStartAllowed } = await vi.importActual<typeof import("../../permissions/os-sandbox.js")>("../../permissions/os-sandbox.js");
     const runtime = await vi.importActual<typeof import("../../permissions/mxc-runtime-root.js")>("../../permissions/mxc-runtime-root.js");
+    const { WINDOWS_RUNTIME_HOST } = await import("../../permissions/mxc-runtime-root-windows.js");
     const scratch = realpathSync.native(await mkdtemp(join(tmpdir(), "boot-hook-policy-")));
     const cacheHome = join(scratch, "cache");
-    const absent = evidence === "absent root";
+    const absent = evidence === "typed absence";
+    const replaceParent = evidence === "parent replaced" || evidence === "parent redirected";
+    const missingLeaf = absent || replaceParent || evidence === "missing helper";
     const lossAfterBoot = evidence === "proved root lost" || evidence === "proved launcher lost";
-    const root = join(cacheHome, runtime.AVE_APP_ID, "mxc-runtime");
+    const parent = join(cacheHome, runtime.AVE_APP_ID);
+    const root = join(parent, "mxc-runtime");
     const sid = "S-1-5-21-1000";
     const identity = { volumeSerial: "0x0000000000000001", fileId: `0x${"0".repeat(31)}2` };
     const readFacts = vi.fn(() => {
@@ -673,8 +678,18 @@ describe("initSandboxGate — Windows sandbox HOME parent", () => {
         currentUserSid: sid, elevated: false, canonical: root, fileSystemName: "NTFS",
         dacl: { identity, owner: sid, protected: false, nullDacl: false, aces: [] } } as const;
     });
+    const readPathFacts = vi.fn(WINDOWS_RUNTIME_HOST.readPathFacts);
     const createPrivateDirectory = vi.fn(() => {
-      throw Object.assign(new Error("Private directory creation did not find its helper"), { code: "ENOENT" });
+      if (evidence === "missing helper") {
+        throw Object.assign(new Error("Private directory creation did not find its helper"), { code: "ENOENT" });
+      }
+      if (replaceParent) {
+        const originalParent = join(cacheHome, "original-parent");
+        renameSync(parent, originalParent);
+        if (evidence === "parent redirected") symlinkSync(originalParent, parent, "junction");
+        else mkdirSync(parent);
+      }
+      return "target-absent" as const;
     });
     setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: scratch, sid });
     try {
@@ -682,21 +697,21 @@ describe("initSandboxGate — Windows sandbox HOME parent", () => {
         if (evidence === "reparse point") {
           const target = join(scratch, "target");
           mkdirSync(target);
-          mkdirSync(join(cacheHome, runtime.AVE_APP_ID), { recursive: true });
+          mkdirSync(parent, { recursive: true });
           symlinkSync(target, root, "junction");
-        } else if (!absent) {
+        } else if (!missingLeaf) {
           mkdirSync(root, { recursive: true });
         }
         h.establishHomes = () => runtime.establishMxcSandboxHomesParent({
           ...runtime.currentMxcRuntimeHost(), cacheHome, aveHome: join(scratch, "ave-home"),
-          windows: { createPrivateDirectory, readFacts, upgradeLegacyPrivateDirectory: vi.fn() },
+          windows: { ...WINDOWS_RUNTIME_HOST, createPrivateDirectory, readPathFacts, readFacts },
         });
         h.requireLauncher.mockImplementation(() => { throw new Error("Launcher is missing"); });
         h.detectMxc.mockResolvedValue({ ...MXC_OLD, reason: "binary-missing" });
       }
       await initSandboxGate(harness.context(true, workers));
       if (!lossAfterBoot) {
-        expect(createPrivateDirectory).toHaveBeenCalledTimes(absent ? 1 : 0);
+        expect(createPrivateDirectory).toHaveBeenCalledTimes(missingLeaf ? 1 : 0);
         expect(readFacts).toHaveBeenCalledTimes(evidence === "invalid ACL" || evidence === "observation error" ? 1 : 0);
       }
       const requestAndWait = answeringRequestAndWait(() => ({ choice: "deny-once" }));

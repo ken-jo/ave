@@ -39,7 +39,15 @@ vi.mock("../mxc-launcher.js", async original => ({
 vi.mock("../mxc-runtime-root-windows.js", async original => ({
   ...await original<typeof import("../mxc-runtime-root-windows.js")>(),
   WINDOWS_RUNTIME_HOST: {
-    createPrivateDirectory: (path: string) => { mkdirSync(path); },
+    createPrivateDirectory: (path: string) => { mkdirSync(path); return "verified"; },
+    readPathFacts: (path: string) => ({
+      exists: false, canonical: null, directory: false, volumeSerial: null, fileId: null, volumeSerialNumber: null,
+      fileIndex: null, changeTime: null, attributes: 0, reparseTag: 0, reparseTarget: null,
+      ancestors: [{
+        exists: true, canonical: dirname(path), directory: true, volumeSerial: "0x1", fileId: "0x1",
+        volumeSerialNumber: "0x1", fileIndex: "0x1", changeTime: "0x1", attributes: 16, reparseTag: 0, reparseTarget: null,
+      }],
+    }),
     readFacts: (path: string): WindowsDaclFacts => {
       const identity = { volumeSerial: "0x1", fileId: "0x2" };
       const account = "S-1-5-21-1";
