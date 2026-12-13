@@ -12,9 +12,13 @@ export function publishWindowsExtensionBootLauncher(identity: string | undefined
   bootLauncherIdentity = identity;
 }
 
-function refuseIntegrity(reason: "runtime-root-unproved" | "launcher-mismatch"): never {
+function publishIntegrityLoss(reason: "runtime-root-unproved" | "launcher-mismatch"): void {
   withdrawWindowsContainerRoutes(reason);
   notifyWindowsExtensionIntegrityLoss();
+}
+
+function refuseIntegrity(reason: "runtime-root-unproved" | "launcher-mismatch"): never {
+  publishIntegrityLoss(reason);
   throw new MxcExtensionReadinessRefusedError();
 }
 
@@ -27,11 +31,19 @@ export function requireExtensionRuntimeRoot(): string {
   }
 }
 
-/** Staging and HOME preparation may observe a loss before reaching the root read for a holder. */
-export function checkExtensionRuntimeRootAfterPreparationFailure(error: unknown): void {
-  if (process.platform !== "win32" || !(error instanceof MxcRuntimeRootError)) return;
+/** Distinguish loss of the proved root from an unavailable HOME or staging directory. */
+export function publishRuntimeRootLossAfterPreparationFailure(error: unknown): boolean {
+  if (process.platform !== "win32" || !(error instanceof MxcRuntimeRootError)) return false;
   try { proveWindowsMxcRuntimeRoot(false); }
-  catch { refuseIntegrity("runtime-root-unproved"); }
+  catch {
+    publishIntegrityLoss("runtime-root-unproved");
+    return true;
+  }
+  return false;
+}
+
+export function checkExtensionRuntimeRootAfterPreparationFailure(error: unknown): void {
+  if (publishRuntimeRootLossAfterPreparationFailure(error)) throw new MxcExtensionReadinessRefusedError();
 }
 
 export function requireExtensionStagingParent(): string {

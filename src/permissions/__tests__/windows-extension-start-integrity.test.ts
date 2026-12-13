@@ -15,13 +15,15 @@ import {
 } from "../extension-start-consent.js";
 import { buildMxcConfinedChildRequest } from "../mxc-confined-child-request.js";
 import { consumeMxcExtensionAdmission, createMxcExtensionAdmission } from "../mxc-extension-admission.js";
-import { _forgetMxcRuntimeRootForTest, establishMxcRuntimeRoot } from "../mxc-runtime-root.js";
+import { _forgetMxcRuntimeRootForTest, establishMxcRuntimeRoot, establishMxcSandboxHomesParent } from "../mxc-runtime-root.js";
 import { assertHostWxcExecPin, getHostWxcExecIdentity, wxcExecPathFor } from "../mxc-windows.js";
 import { assertExtensionStartAllowed } from "../os-sandbox.js";
 import {
-  __resetSandboxRequestedAtBootForTest, __resetWindowsSandboxSubstrateForTest, getExtensionBackendPlan,
+  __resetSandboxHomesUnavailableForTest, __resetSandboxRequestedAtBootForTest, __resetWindowsSandboxSubstrateForTest,
+  getExtensionBackendPlan, getSandboxHomesUnavailable,
   setPluginWorkerConfinementRequestedAtBoot, setWindowsSandboxSubstrate,
 } from "../sandbox-capability.js";
+import { createSandboxProcessHome } from "../sandbox-process-home.js";
 import { publishWindowsExtensionBootLauncher } from "../windows-extension-start-integrity.js";
 import { WindowsExtensionTrust } from "../windows-extension-trust.js";
 
@@ -93,6 +95,7 @@ describe.runIf(process.platform === "win32" && wxcExecPathFor("C:\\example", pro
     afterEach(() => {
       publishWindowsExtensionBootLauncher(undefined);
       __resetExtensionStartsForTest();
+      __resetSandboxHomesUnavailableForTest();
       __resetSandboxRequestedAtBootForTest();
       __resetWindowsSandboxSubstrateForTest();
       _resetAveHomePrivacyForTest();
@@ -130,6 +133,21 @@ describe.runIf(process.platform === "win32" && wxcExecPathFor("C:\\example", pro
         expect(commit).not.toThrow();
         expect(getExtensionBackendPlan()).toMatchObject({ readiness: "off" });
       }
+      expect(ask).not.toHaveBeenCalled();
+    });
+
+    it("publishes an integrity rejection during plugin child HOME allocation after root loss", () => {
+      const root = establishMxcRuntimeRoot();
+      establishMxcSandboxHomesParent();
+      setWindowsSandboxSubstrate(windowsSubstrateFor({
+        workerRequested: false, shellRequested: false, windowsBuild: null,
+        mxc: { state: "unavailable", reason: "container-unavailable" },
+      }, "none"));
+      rmSync(root, { recursive: true });
+
+      expect(() => createSandboxProcessHome()).toThrow(expect.objectContaining({ code: "sandbox-home-unavailable" }));
+      expect(getSandboxHomesUnavailable()).toBe(true);
+      expect(getExtensionBackendPlan()).toMatchObject({ readiness: "rejected", reason: "request-rejected" });
       expect(ask).not.toHaveBeenCalled();
     });
 
