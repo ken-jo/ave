@@ -12,6 +12,7 @@ import type { AveApi } from '../../types.js';
 import type { MemoryGraphRenderer } from '../memory-graph-renderer.js';
 import { MemoryView } from '../MemoryView.js';
 import { MemoryViewWin32 } from '../MemoryViewWin32.js';
+import { autoTipControls } from '../../../../../test/renderer/helpers.js';
 import { GuideCue } from '../../onboarding/GuideCue.js';
 import { SurfaceGuideHost } from '../SurfaceGuide.js';
 import { DEFAULT_TOUR_STATE } from '../../../../shared/tour-contract.js';
@@ -594,7 +595,7 @@ describe('memory guide on both layouts', () => {
         <GuideCue lesson="memory-v1" shown surfaceKey="memory:main" />
         <View {...props} />
       </div>
-      <SurfaceGuideHost tourState={DEFAULT_TOUR_STATE} autoReady replay={null} claim={vi.fn(async () => 'granted' as const)} record={vi.fn()} onOpenDestination={vi.fn()} />
+      <SurfaceGuideHost tourState={DEFAULT_TOUR_STATE} autoReady replay={null} autoTip={autoTipControls()} record={vi.fn()} onOpenDestination={vi.fn()} />
     </>);
     await screen.findByRole('tab', { name: ko['memoryMap.manage'] });
     const guide = () => document.querySelector('[data-testid="surface-guide"]');

@@ -4,7 +4,8 @@ import type { ReactNode } from "react";
 import { DEFAULT_TOUR_STATE, type TourState } from "../../../../shared/tour-contract.js";
 import { getOnboardingBlockerCount, registerOpenModal } from "../../../../components/ui/modal-presence.js";
 import { GuideCue, useGuideHostingBlocker } from "../../onboarding/GuideCue.js";
-import { guideAnchor, type AutoTipClaimOutcome, type GuideReplayRequest, type SurfaceGuideId } from "../../onboarding/surface-guides.js";
+import { guideAnchor, type GuideReplayRequest } from "../../onboarding/surface-guides.js";
+import type { AutoTipClaimOutcome } from "../../onboarding/auto-tip.js";
 import { EDITING_QUIET_MS } from "../../onboarding/guide-attention.js";
 import {
   GUIDE_STALE_GRACE_MS,
@@ -12,7 +13,7 @@ import {
   type SurfaceGuideHostProps,
 } from "../SurfaceGuide.js";
 import { WEB_SURFACE_LAYER_Z } from "../WebSurfaceLayer.js";
-import { flushOnboardingWork as flush } from "../../../../../test/renderer/helpers.js";
+import { autoTipControls, flushOnboardingWork as flush } from "../../../../../test/renderer/helpers.js";
 
 /** jsdom draws nothing; an element is on screen unless it or an ancestor says `data-box="none"`. */
 function stubLayout() {
@@ -53,12 +54,11 @@ function MemoryPane({ search }: { search: boolean }) {
 }
 
 function setup(overrides: Partial<SurfaceGuideHostProps> = {}, children: ReactNode = <TerminalPane />) {
-  const claim = vi.fn(async (_lesson: SurfaceGuideId): Promise<AutoTipClaimOutcome> => "granted");
   const props: SurfaceGuideHostProps = {
     tourState: DEFAULT_TOUR_STATE,
     autoReady: true,
     replay: null,
-    claim,
+    autoTip: autoTipControls(),
     record: vi.fn(),
     onOpenDestination: vi.fn(),
     ...overrides,
@@ -109,17 +109,17 @@ describe("SurfaceGuideHost", () => {
     const terminal = screen.getByLabelText("terminal input");
     terminal.focus();
     await flush();
-    expect(props.claim).toHaveBeenCalledExactlyOnceWith("terminal-tab-v1");
+    expect(props.autoTip.claim).toHaveBeenCalledExactlyOnceWith("terminal-tab-v1");
     expect(guide()?.getAttribute("data-guide-lesson")).toBe("terminal-tab-v1");
     expect(guide()?.getAttribute("role")).toBe("dialog");
     expect(guide()?.textContent).toContain("이 터미널이 실행되는 곳");
     // A focused terminal is not editing, and the guide leaves the focus where the user put it.
     expect(document.activeElement).toBe(terminal);
-    expect(props.record).toHaveBeenCalledExactlyOnceWith("terminal-tab-v1", "seen");
+    expect(props.autoTip.ackShown).toHaveBeenCalledExactlyOnceWith("test-token");
     expect(screen.getByTestId("surface-guide:announcer")?.textContent).toContain("이 터미널이 실행되는 곳");
   });
 
-  it("is drawn in the portal layer above embedded and native pages", async () => {
+  it("portals to the body at the callout layer", async () => {
     setup();
     await flush();
     const content = guide();
@@ -138,7 +138,7 @@ describe("SurfaceGuideHost", () => {
     await flush();
     update({ tourState: { ...DEFAULT_TOUR_STATE, tipsEnabled: false }, autoReady: true });
     await flush();
-    expect(props.claim).not.toHaveBeenCalled();
+    expect(props.autoTip.claim).not.toHaveBeenCalled();
     expect(guide()).toBeNull();
     update({ tourState: DEFAULT_TOUR_STATE });
     await flush();
@@ -149,14 +149,14 @@ describe("SurfaceGuideHost", () => {
     const seen: TourState = { ...DEFAULT_TOUR_STATE, scenarios: { "terminal-tab-v1": { seenAt: "2026-12-01T00:00:00.000Z" } } };
     const { props } = setup({ tourState: seen });
     await flush();
-    expect(props.claim).not.toHaveBeenCalled();
+    expect(props.autoTip.claim).not.toHaveBeenCalled();
     expect(guide()).toBeNull();
   });
 
   it("waits for an anchor that arrives later instead of pointing at nothing", async () => {
     const { props, setContent } = setup({}, <TerminalPane anchors={false} blocks={false} />);
     await flush();
-    expect(props.claim).not.toHaveBeenCalled();
+    expect(props.autoTip.claim).not.toHaveBeenCalled();
     setContent(<TerminalPane />);
     await flush();
     expect(guide()?.textContent).toContain("이 터미널이 실행되는 곳");
@@ -172,7 +172,7 @@ describe("SurfaceGuideHost", () => {
     setContent(<TerminalPane />);
     await flush();
     expect(guide()?.textContent).toContain("이 터미널이 실행되는 곳");
-    expect(props.record).toHaveBeenCalledExactlyOnceWith("terminal-tab-v1", "seen");
+    expect(props.autoTip.ackShown).toHaveBeenCalledExactlyOnceWith("test-token");
   });
 
   it("follows its surface to another pane and drops a guide whose surface left", async () => {
@@ -193,18 +193,20 @@ describe("SurfaceGuideHost", () => {
     });
     await flush();
     expect(guide()).toBeNull();
-    expect(props.record).toHaveBeenCalledExactlyOnceWith("terminal-tab-v1", "seen");
+    expect(props.autoTip.ackShown).toHaveBeenCalledExactlyOnceWith("test-token");
   });
 
   it("drops a request whose surface changed while the host was deciding", async () => {
     let grant!: (outcome: AutoTipClaimOutcome) => void;
     const claim = vi.fn(() => new Promise<AutoTipClaimOutcome>((resolve) => { grant = resolve; }));
-    const { setContent, props } = setup({ claim });
+    const { setContent, props } = setup({ autoTip: autoTipControls(claim) });
     await flush();
     setContent(<TerminalPane shown={false} />);
-    await act(async () => grant("granted"));
+    await act(async () => grant({ token: "test-token" }));
     await flush();
     expect(guide()).toBeNull();
+    expect(props.autoTip.release).toHaveBeenCalledExactlyOnceWith("test-token");
+    expect(props.autoTip.ackShown).not.toHaveBeenCalled();
     expect(props.record).not.toHaveBeenCalled();
   });
 
@@ -212,7 +214,7 @@ describe("SurfaceGuideHost", () => {
     let release = registerOpenModal();
     const { props } = setup();
     await flush();
-    expect(props.claim).not.toHaveBeenCalled();
+    expect(props.autoTip.claim).not.toHaveBeenCalled();
     act(() => release());
     await flush();
     expect(guide()).not.toBeNull();
@@ -222,7 +224,7 @@ describe("SurfaceGuideHost", () => {
     act(() => release());
     await flush();
     expect(guide()).not.toBeNull();
-    expect(props.record).toHaveBeenCalledTimes(1);
+    expect(props.autoTip.ackShown).toHaveBeenCalledTimes(1);
   });
 
   it("waits while the window is hidden or the user is composing or typing", async () => {
@@ -230,7 +232,7 @@ describe("SurfaceGuideHost", () => {
     visibility = "hidden";
     const { props } = setup();
     await flush();
-    expect(props.claim).not.toHaveBeenCalled();
+    expect(props.autoTip.claim).not.toHaveBeenCalled();
     act(() => {
       fireEvent.compositionStart(window);
     });
@@ -239,17 +241,17 @@ describe("SurfaceGuideHost", () => {
       document.dispatchEvent(new Event("visibilitychange"));
     });
     await flush();
-    expect(props.claim).not.toHaveBeenCalled();
+    expect(props.autoTip.claim).not.toHaveBeenCalled();
     act(() => {
       fireEvent.compositionEnd(window);
     });
     await flush();
-    expect(props.claim).not.toHaveBeenCalled();
+    expect(props.autoTip.claim).not.toHaveBeenCalled();
     await act(async () => {
       vi.advanceTimersByTime(EDITING_QUIET_MS + 10);
     });
     await flush();
-    expect(props.claim).toHaveBeenCalledTimes(1);
+    expect(props.autoTip.claim).toHaveBeenCalledTimes(1);
     expect(guide()).not.toBeNull();
   });
 
@@ -261,7 +263,7 @@ describe("SurfaceGuideHost", () => {
     });
     update({ autoReady: true });
     await flush();
-    expect(props.claim).not.toHaveBeenCalled();
+    expect(props.autoTip.claim).not.toHaveBeenCalled();
     await act(async () => {
       vi.advanceTimersByTime(EDITING_QUIET_MS + 10);
     });
@@ -271,12 +273,12 @@ describe("SurfaceGuideHost", () => {
 
   it("opens at most once per launch: a refused claim or a finished guide ends automatic guides in this window", async () => {
     const claim = vi.fn(async (): Promise<AutoTipClaimOutcome> => "budget-spent");
-    const { props, setContent } = setup({ claim });
+    const { props, setContent } = setup({ autoTip: autoTipControls(claim) });
     await flush();
     expect(guide()).toBeNull();
     setContent(<TerminalPane surfaceKey="term-2" />);
     await flush();
-    expect(props.claim).toHaveBeenCalledTimes(1);
+    expect(props.autoTip.claim).toHaveBeenCalledTimes(1);
     cleanup();
 
     const second = setup();
@@ -287,7 +289,7 @@ describe("SurfaceGuideHost", () => {
     expect(guide()).toBeNull();
     second.setContent(<TerminalPane surfaceKey="term-3" />);
     await flush();
-    expect(second.props.claim).toHaveBeenCalledTimes(1);
+    expect(second.props.autoTip.claim).toHaveBeenCalledTimes(1);
   });
 
   it("walks the steps it can point at and finishes on the last one", async () => {
@@ -299,15 +301,40 @@ describe("SurfaceGuideHost", () => {
     expect(props.record).toHaveBeenLastCalledWith("terminal-tab-v1", "complete");
   });
 
-  it("closes on Escape, but not while an IME is composing", async () => {
+  it("leaves Terminal Escape and IME events untouched and dismisses only from its own controls", async () => {
     const { props } = setup();
     await flush();
-    const target = screen.getByLabelText("terminal input");
-    fireEvent.keyDown(target, { key: "Escape", isComposing: true });
+    const terminal = screen.getByLabelText("terminal input");
+    terminal.focus();
+    const seen = vi.fn((event: Event) => event.defaultPrevented);
+    terminal.addEventListener("keydown", seen);
+    for (const isComposing of [false, true]) {
+      expect(fireEvent.keyDown(terminal, { key: "Escape", isComposing })).toBe(true);
+      expect(guide()).not.toBeNull();
+    }
+    expect(seen.mock.results.map((result) => result.value)).toEqual([false, false]);
+    const close = screen.getByTestId("surface-guide:close");
+    close.focus();
+    expect(fireEvent.keyDown(close, { key: "Escape", isComposing: true })).toBe(true);
     expect(guide()).not.toBeNull();
-    fireEvent.keyDown(target, { key: "Escape" });
+    fireEvent.keyDown(close, { key: "Escape" });
     expect(guide()).toBeNull();
     expect(props.record).toHaveBeenLastCalledWith("terminal-tab-v1", "dismiss");
+  });
+
+  it("defers a replay whose anchor arrives during IME composition", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const { update, setContent } = setup({ autoReady: false }, null);
+    update({ replay: { seq: 1, lesson: "terminal-tab-v1", invoker: null } });
+    await flush();
+    fireEvent.compositionStart(window);
+    setContent(<TerminalPane />);
+    await flush();
+    expect(guide()).toBeNull();
+    fireEvent.compositionEnd(window);
+    await act(async () => { vi.advanceTimersByTime(EDITING_QUIET_MS); });
+    await flush();
+    expect(guide()).not.toBeNull();
   });
 
   it("stays open when the user clicks elsewhere", async () => {
@@ -341,7 +368,7 @@ describe("SurfaceGuideHost", () => {
     setContent(<TerminalPane />);
     await flush();
     expect(guide()).not.toBeNull();
-    expect(props.claim).not.toHaveBeenCalled();
+    expect(props.autoTip.claim).not.toHaveBeenCalled();
     fireEvent.click(screen.getByTestId("surface-guide:close"));
     expect(guide()).toBeNull();
     expect(props.record).not.toHaveBeenCalled();
@@ -396,6 +423,6 @@ describe("SurfaceGuideHost", () => {
   it("holds a terminal guide while Settings is open in another pane", async () => {
     const { props } = setup({}, <><SettingsSurface /><TerminalPane /></>);
     await flush();
-    expect(props.claim).not.toHaveBeenCalled();
+    expect(props.autoTip.claim).not.toHaveBeenCalled();
   });
 });

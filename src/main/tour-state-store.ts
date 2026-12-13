@@ -93,7 +93,8 @@ async function readTourFile<T>(
 function parseTourState(record: Record<string, unknown>): ParsedTourFile<TourState> {
   if (record.schemaVersion !== 2) throw new Error("Invalid tour state");
   const scenarios: TourState["scenarios"] = {};
-  let damaged = Object.hasOwn(record, "scenarios") && !isRecord(record.scenarios);
+  let damaged = (Object.hasOwn(record, "scenarios") && !isRecord(record.scenarios))
+    || (Object.hasOwn(record, "tipsEnabled") && typeof record.tipsEnabled !== "boolean");
   for (const [id, input] of Object.entries(isRecord(record.scenarios) ? record.scenarios : {})) {
     if (!isTourScenarioId(id)) continue;
     if (!isRecord(input)) {

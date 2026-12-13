@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import { DEFAULT_TOUR_STATE } from "../../../../shared/tour-contract.js";
 import { makeMockAveApi } from "../../../../../test/renderer/mock-ave-api.js";
-import { openSurfaceGuide, withApprovalSurface } from "../../../../../test/renderer/helpers.js";
+import { autoTipControls, openSurfaceGuide, withApprovalSurface } from "../../../../../test/renderer/helpers.js";
 import type { AveApi } from "../../types.js";
 import { GuideCue, useGuideHostingBlocker } from "../../onboarding/GuideCue.js";
 import type { SurfaceGuideId } from "../../onboarding/surface-guides.js";
@@ -25,14 +25,14 @@ function stubLayout() {
 
 function renderSurface(lesson: SurfaceGuideId, surface: ReactNode, options: { insideBlocker?: boolean } = {}) {
   const record = vi.fn();
-  const claim = vi.fn(async () => "granted" as const);
+  const claim = vi.fn(async () => ({ token: "test-token" }));
   render(withApprovalSurface(
     <>
       <div>
         <GuideCue lesson={lesson} shown surfaceKey={lesson} insideBlocker={options.insideBlocker ?? false} />
         {surface}
       </div>
-      <SurfaceGuideHost tourState={DEFAULT_TOUR_STATE} autoReady replay={null} claim={claim} record={record} onOpenDestination={vi.fn()} />
+      <SurfaceGuideHost tourState={DEFAULT_TOUR_STATE} autoReady replay={null} autoTip={autoTipControls(claim)} record={record} onOpenDestination={vi.fn()} />
     </>,
   ));
   return { record, claim };

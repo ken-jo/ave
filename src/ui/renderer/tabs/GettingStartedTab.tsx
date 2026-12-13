@@ -115,7 +115,7 @@ export function GettingStartedTab() {
                   type="button"
                   size="sm"
                   variant="outline"
-                  onClick={() => guide.replayGuide(lesson)}
+                  onClick={(event) => guide.replayGuide(lesson, event.currentTarget)}
                   aria-label={t("gettingStarted.showGuideLabel", { guide: name })}
                   data-testid={`getting-started:guide-${lesson}`}
                 >
@@ -131,7 +131,7 @@ export function GettingStartedTab() {
               type="button"
               size="sm"
               variant="outline"
-              onClick={() => { if (guide.whatsNew) guide.replayRelease(guide.whatsNew); }}
+              onClick={(event) => { if (guide.whatsNew) guide.replayRelease(guide.whatsNew, event.currentTarget); }}
               data-testid="getting-started:whats-new"
             >
               {t("gettingStarted.whatsNew", { version: RELEASE_NOTES[guide.whatsNew].version })}

@@ -78,8 +78,7 @@ import { COLLAPSED_RAIL_RESERVE, CONTENT_TITLE_INSET, NARROW_DEAD_BAND_PX, RAIL_
 import { RecentlyDeniedDialog } from "./dialogs/RecentlyDeniedDialog.js";
 import { PluginBackgroundEffectsPrompt } from "./dialogs/PluginBackgroundEffectsPrompt.js";
 import { WelcomeDialog } from "./components/WelcomeDialog.js";
-import { SurfaceGuideHost } from "./components/SurfaceGuide.js";
-import { ReleaseCornerCard } from "./components/ReleaseCornerCard.js";
+import { OnboardingEducation } from "./components/OnboardingEducation.js";
 import { GettingStartedRailButton } from "./components/sidebar/GettingStartedRailButton.js";
 import { DevConsoleToggle } from "./components/DevConsoleToggle.js";
 import { ApprovalLaneCard, ApprovalRequestStatus, unattributedRequestLabel } from "./components/permissions/ApprovalDock.js";
@@ -239,9 +238,6 @@ export function App() {
   });
 
   const onboarding = useOnboardingTourController(api);
-  // The release card goes first: surface guides open on their own only once its turn this launch is over.
-  const [releaseTurnOver, setReleaseTurnOver] = useState(false);
-  const endReleaseTurn = useCallback(() => setReleaseTurnOver(true), []);
   const { checkApiKey, effectiveHasApiKey } = onboarding;
   const [recentlyDeniedOpen, setRecentlyDeniedOpen] = useState(false);
   // Persist the current settings tab and return view so restart resumes the same page.
@@ -3141,6 +3137,7 @@ export function App() {
                     className="relative isolate flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
                     data-testid={TEST_IDS.routeCanvas}
                   >
+                    <OnboardingEducation onboarding={onboarding} onOpenDestination={openGuideDestination} />
                     <AgentBrowserPipLayer api={api} onOpen={focusObservedBrowser} />
                     {/* Inner ErrorBoundary scoped to the routed main content so a
                         single failing plugin (e.g. stale manifest schema mismatch —
@@ -3392,24 +3389,6 @@ export function App() {
               onGoToChat={goToChat}
               onFocusComposer={focusComposer}
               onOpenGettingStarted={openGettingStarted}
-            />
-            <ReleaseCornerCard
-              version={onboarding.appVersion}
-              launch={onboarding.releaseLaunch}
-              tourState={onboarding.tourState}
-              autoReady={onboarding.educationReady}
-              replay={onboarding.releaseRequest}
-              claim={onboarding.claimAutoTip}
-              record={onboarding.recordGuide}
-              onAutoResolved={endReleaseTurn}
-            />
-            <SurfaceGuideHost
-              tourState={onboarding.tourState}
-              autoReady={onboarding.educationReady && releaseTurnOver}
-              replay={onboarding.guideRequest}
-              claim={onboarding.claimAutoTip}
-              record={onboarding.recordGuide}
-              onOpenDestination={openGuideDestination}
             />
             <DevConsoleToggle />
             {/* Every browser tab's page, laid over wherever the tab is shown

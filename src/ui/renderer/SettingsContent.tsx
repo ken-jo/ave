@@ -59,7 +59,7 @@ import { clearSettingsFilter, filterRenderedSettings, highlightSettingsMatches }
 import { SettingsEditorFieldset, SettingsEditorProvider } from "./context/SettingsEditorContext.js";
 import { TEST_IDS } from "../../shared/test-ids.js";
 import { MODEL_CHOOSER_SECTION } from "./utils/app-shell-requests.js";
-import { GuideCue } from "./onboarding/GuideCue.js";
+import { GuideCue, useGuideHostingBlocker } from "./onboarding/GuideCue.js";
 
 type SettingsNavItem = { value: SettingsTab; icon: LucideIcon; labelKey: string };
 
@@ -280,6 +280,7 @@ export function SettingsContent({
   // Measure panel width rather than viewport width; split panes can be narrow on wide displays. The dead band prevents
   // resize oscillation.
   const [rootElement, setRootElement] = useState<HTMLDivElement | null>(null);
+  useGuideHostingBlocker(rootElement);
   const { isNarrow } = useContainerNarrow(rootElement, { enter: SETTINGS_NARROW_ENTER_WIDTH, exit: SETTINGS_NARROW_EXIT_WIDTH });
 
   // Retain narrow navigation depth across resize; a category selected while wide should remain the detail page when

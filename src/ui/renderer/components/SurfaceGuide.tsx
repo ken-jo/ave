@@ -12,8 +12,10 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { X } from "lucide-react";
 import { useTranslation } from "../../../i18n/react.js";
 import { Button } from "../../../components/ui/button.js";
-import { Popover, PopoverAnchor, PopoverContent } from "../../../components/ui/popover.js";
+import { Anchor, Content, Root } from "@radix-ui/react-popper";
+import { createPortal } from "react-dom";
 import { getOnboardingBlockerCount, subscribeOnboardingBlockers } from "../../../components/ui/modal-presence.js";
+import { useAutoTip, useFirstVisibleFrame, type AutoTipControls } from "../onboarding/auto-tip.js";
 import type { TourState } from "../../../shared/tour-contract.js";
 import type { GuideDestination } from "../onboarding/getting-started.js";
 import { guideHostingBlockerCount, listGuideCues, subscribeGuideCues, type GuideCueEntry } from "../onboarding/GuideCue.js";
@@ -22,7 +24,6 @@ import {
   GUIDE_ANCHOR_ATTRIBUTE,
   SURFACE_GUIDES,
   scenarioSettled,
-  type AutoTipClaimOutcome,
   type GuideRecord,
   type GuideReplayRequest,
   type SurfaceGuideId,
@@ -40,7 +41,9 @@ export interface SurfaceGuideHostProps {
   /** Welcome has settled this launch, or was never due. */
   autoReady: boolean;
   replay: GuideReplayRequest | null;
-  claim: (lesson: SurfaceGuideId) => Promise<AutoTipClaimOutcome>;
+  autoTip: AutoTipControls;
+  otherReplay?: boolean;
+  onReplayClosed?: (seq: number) => void;
   record: (lesson: SurfaceGuideId, outcome: GuideRecord) => void;
   onOpenDestination: (destination: GuideDestination) => void;
 }
@@ -50,7 +53,7 @@ interface ActiveGuide {
   lesson: SurfaceGuideId;
   surfaceKey: string;
   stepIndex: number;
-  forced: boolean;
+  replaySeq: number | null;
   invoker: HTMLElement | null;
   anchor: HTMLElement | null;
 }
@@ -100,15 +103,13 @@ export function SurfaceGuideHost(props: SurfaceGuideHostProps) {
   propsRef.current = props;
   const [view, setView] = useState<ActiveGuide | null>(null);
   const [held, setHeld] = useState(false);
+  const heldRef = useRef(false);
+  const [placed, setPlaced] = useState(false);
+  const presentedSeq = useRef(0);
   const [announcement, setAnnouncement] = useState("");
   const activeRef = useRef<ActiveGuide | null>(null);
   const seqRef = useRef(0);
-  const pendingReplayRef = useRef<{ lesson: SurfaceGuideId; invoker: HTMLElement | null; until: number } | null>(null);
-  // This window's automatic guide has been decided for the launch: shown, refused by the host, or the claim failed.
-  const autoDoneRef = useRef(false);
-  const grantedRef = useRef<SurfaceGuideId | null>(null);
-  const claimingRef = useRef(false);
-  const skippedRef = useRef(new Set<SurfaceGuideId>());
+  const pendingReplayRef = useRef<(GuideReplayRequest & { until: number }) | null>(null);
   const missingSinceRef = useRef<number | null>(null);
   const trackerRef = useRef<EditingTracker | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
@@ -123,8 +124,15 @@ export function SurfaceGuideHost(props: SurfaceGuideHostProps) {
     queuedRef.current = true;
     queueMicrotask(() => {
       queuedRef.current = false;
-      evaluateRef.current();
+      if (trackerRef.current) evaluateRef.current();
     });
+  }, []);
+
+  const autoTip = useAutoTip<SurfaceGuideId>(props.autoTip, schedule);
+  const hold = useCallback((next: boolean) => {
+    heldRef.current = next;
+    setHeld(next);
+    if (next) setPlaced(false);
   }, []);
 
   const scheduleLater = useCallback((ms: number) => {
@@ -141,108 +149,114 @@ export function SurfaceGuideHost(props: SurfaceGuideHostProps) {
     setView(next);
   }, []);
 
-  const close = useCallback(() => {
+  const close = useCallback((restoreFocus = true) => {
     const active = activeRef.current;
     if (!active) return;
+    autoTip.abandon();
     show(null);
-    setHeld(false);
+    hold(false);
+    setPlaced(false);
     missingSinceRef.current = null;
-    if (!active.forced) autoDoneRef.current = true;
-    // Focus goes back only to the control that asked for the guide, and only if it still has nowhere better to be.
+    if (active.replaySeq !== null) propsRef.current.onReplayClosed?.(active.replaySeq);
     const invoker = active.invoker;
     const focused = document.activeElement;
-    if (active.forced && invoker?.isConnected && (focused === null || focused === document.body || contentRef.current?.contains(focused))) {
+    if (restoreFocus && invoker?.isConnected && (focused === null || focused === document.body || contentRef.current?.contains(focused))) {
       invoker.focus();
     }
     schedule();
-  }, [schedule, show]);
+  }, [autoTip, hold, schedule, show]);
 
-  const activate = useCallback((found: Located, forced: boolean, invoker: HTMLElement | null) => {
+  const activate = useCallback((found: Located, replay: GuideReplayRequest | null) => {
     seqRef.current += 1;
     missingSinceRef.current = null;
-    setHeld(false);
+    hold(false);
+    setPlaced(false);
     show({
       seq: seqRef.current,
       lesson: found.cue.lesson,
       surfaceKey: found.cue.surfaceKey,
       stepIndex: found.stepIndex,
-      forced,
-      invoker,
+      replaySeq: replay?.seq ?? null,
+      invoker: replay?.invoker ?? null,
       anchor: found.anchor,
     });
-  }, [show]);
+  }, [hold, show]);
 
   const evaluate = useCallback(() => {
-    const { tourState, autoReady } = propsRef.current;
+    const { tourState, autoReady, otherReplay } = propsRef.current;
     const now = Date.now();
-    // Something other than the cue's own surface is open in the onboarding blocker registry.
+    const editing = trackerRef.current?.editing(now);
     const blockedFor = (cue: GuideCueEntry) =>
       getOnboardingBlockerCount() - (cue.insideBlocker ? guideHostingBlockerCount() : 0) > 0;
     const hidden = document.visibilityState !== "visible";
     const active = activeRef.current;
+    if (otherReplay) {
+      pendingReplayRef.current = null;
+      autoTip.abandon();
+      close(false);
+      return;
+    }
 
     if (active) {
-      if (!active.forced && tourState && !tourState.tipsEnabled) {
+      const automatic = active.replaySeq === null;
+      if (!automatic) autoTip.abandon();
+      const waitingForPaint = presentedSeq.current !== active.seq;
+      if (automatic && (!tourState?.tipsEnabled || (waitingForPaint && !windowAttended()))) {
         close();
         return;
       }
       const cue = findCue(active.lesson, active.surfaceKey);
-      if (!cue) {
-        // The surface left the front, or is moving to another pane; drop the guide unless it comes back at once.
+      const scope = cue?.scope();
+      const anchor = scope ? findGuideAnchor(scope, stepOf(active.lesson, active.stepIndex).anchors) : null;
+      if (!cue || (waitingForPaint && !anchor)) {
+        // Let a tab move between panes before releasing its unpainted reservation or closing its callout.
         missingSinceRef.current ??= now;
         if (now - missingSinceRef.current >= GUIDE_STALE_GRACE_MS) close();
-        else scheduleLater(GUIDE_STALE_GRACE_MS - (now - missingSinceRef.current));
-        setHeld(true);
+        else {
+          hold(true);
+          scheduleLater(GUIDE_STALE_GRACE_MS - (now - missingSinceRef.current));
+        }
         return;
       }
       missingSinceRef.current = null;
-      const scope = cue.scope();
-      const anchor = scope ? findGuideAnchor(scope, stepOf(active.lesson, active.stepIndex).anchors) : null;
       if (anchor !== active.anchor || cue.surfaceKey !== active.surfaceKey) {
         show({ ...active, anchor, surfaceKey: cue.surfaceKey });
       }
-      // A detached anchor, a modal, an approval or a hidden window holds the guide where it is; it comes back after.
-      setHeld(blockedFor(cue) || hidden || anchor === null);
+      hold(blockedFor(cue) || hidden || anchor === null || Boolean((waitingForPaint || heldRef.current) && editing));
       return;
     }
 
     const replay = pendingReplayRef.current;
     if (replay) {
-      if (now > replay.until) {
+      autoTip.abandon();
+      const found = locate(replay.lesson);
+      if (found) {
+        if (hidden || editing || blockedFor(found.cue)) return;
         pendingReplayRef.current = null;
-      } else {
-        if (hidden) return;
-        const found = locate(replay.lesson);
-        if (!found || blockedFor(found.cue)) return;
-        pendingReplayRef.current = null;
-        activate(found, true, replay.invoker);
+        activate(found, replay);
         return;
       }
+      if (now <= replay.until) return;
+      pendingReplayRef.current = null;
+      propsRef.current.onReplayClosed?.(replay.seq);
     }
-
-    if (!autoReady || tourState === null || !tourState.tipsEnabled || autoDoneRef.current || claimingRef.current) return;
-    if (!windowAttended() || trackerRef.current?.editing(now)) return;
-
-    const granted = grantedRef.current;
-    if (granted !== null) {
-      const found = locate(granted);
-      if (found && !blockedFor(found.cue)) activate(found, false, null);
+    if (!autoReady || !tourState?.tipsEnabled || !windowAttended()) {
+      autoTip.abandon();
       return;
     }
+    const reserved = autoTip.reservation();
+    if (reserved) {
+      const found = locate(reserved);
+      if (!found || scenarioSettled(tourState, reserved)) autoTip.abandon();
+      else if (!editing && !blockedFor(found.cue)) activate(found, null);
+      return;
+    }
+    if (editing) return;
     for (const cue of listGuideCues()) {
-      if (skippedRef.current.has(cue.lesson) || scenarioSettled(tourState, cue.lesson)) continue;
-      if (blockedFor(cue) || !locateStep(cue, 0)) continue;
-      claimingRef.current = true;
-      void propsRef.current.claim(cue.lesson).then((outcome) => outcome, () => "failed" as const).then((outcome) => {
-        claimingRef.current = false;
-        if (outcome === "granted") grantedRef.current = cue.lesson;
-        else if (outcome === "already-seen") skippedRef.current.add(cue.lesson);
-        else autoDoneRef.current = true;
-        schedule();
-      });
-      return;
+      if (scenarioSettled(tourState, cue.lesson) || blockedFor(cue) || !locateStep(cue, 0)) continue;
+      if (autoTip.request(cue.lesson)) return;
     }
-  }, [activate, close, schedule, scheduleLater, show]);
+  }, [activate, autoTip, close, hold, scheduleLater, show]);
   evaluateRef.current = evaluate;
 
   // Everything that can change the answer asks again: surfaces coming and going, the blocker registry, the window's
@@ -253,10 +267,11 @@ export function SurfaceGuideHost(props: SurfaceGuideHostProps) {
     const stops = [
       subscribeGuideCues(schedule),
       subscribeOnboardingBlockers(schedule),
-      tracker.subscribeQuiet(schedule),
+      tracker.subscribe(schedule),
     ];
     document.addEventListener("visibilitychange", schedule);
     window.addEventListener("focus", schedule);
+    window.addEventListener("blur", schedule);
     const observer = new MutationObserver((records) => {
       const own = contentRef.current;
       if (own && records.every((record) => own.contains(record.target))) return;
@@ -273,6 +288,7 @@ export function SurfaceGuideHost(props: SurfaceGuideHostProps) {
       for (const stop of stops) stop();
       document.removeEventListener("visibilitychange", schedule);
       window.removeEventListener("focus", schedule);
+      window.removeEventListener("blur", schedule);
       observer.disconnect();
       tracker.dispose();
       trackerRef.current = null;
@@ -282,35 +298,31 @@ export function SurfaceGuideHost(props: SurfaceGuideHostProps) {
   }, [schedule]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: evaluate reads both through a ref; a change to either can change its answer.
-  useEffect(schedule, [props.tourState, props.autoReady, schedule]);
+  useEffect(schedule, [props.tourState, props.autoReady, props.otherReplay, props.autoTip.revision, schedule]);
 
-  // A guide the user asked for replaces whatever is open and takes the user to its surface when it is not on screen.
+  // An explicit replay replaces the active guide and navigates to its destination if needed.
   const replaySeq = props.replay?.seq;
   // biome-ignore lint/correctness/useExhaustiveDependencies: the request is read through a ref; each new request has a new seq.
   useEffect(() => {
     const request = propsRef.current.replay;
     if (!request) return;
-    if (activeRef.current) {
-      const wasAutomatic = !activeRef.current.forced;
-      show(null);
-      if (wasAutomatic) autoDoneRef.current = true;
-    }
-    pendingReplayRef.current = { lesson: request.lesson, invoker: request.invoker, until: Date.now() + GUIDE_REPLAY_WAIT_MS };
+    close(false);
+    autoTip.abandon();
+    pendingReplayRef.current = { ...request, until: Date.now() + GUIDE_REPLAY_WAIT_MS };
     if (!locate(request.lesson)) propsRef.current.onOpenDestination(SURFACE_GUIDES[request.lesson].destination);
     schedule();
     scheduleLater(GUIDE_REPLAY_WAIT_MS + 1);
-  }, [replaySeq, schedule, scheduleLater, show]);
+  }, [autoTip, close, replaySeq, schedule, scheduleLater]);
 
-  // Seen when it is first drawn, once per opening. A requested guide records nothing.
-  const recordedSeqRef = useRef(0);
-  const shownNow = view !== null && !held && view.anchor !== null;
-  useEffect(() => {
-    if (!shownNow || !view) return;
+  const shownNow = view !== null && !held && !props.otherReplay && view.anchor !== null
+    && (!props.replay || props.replay.seq === view.replaySeq)
+    && (view.replaySeq !== null || props.tourState?.tipsEnabled === true);
+  useFirstVisibleFrame(shownNow && placed && presentedSeq.current !== view.seq ? view.seq : null, contentRef, () => {
+    if (!view || activeRef.current?.seq !== view.seq) return;
+    presentedSeq.current = view.seq;
     setAnnouncement(t(stepOf(view.lesson, view.stepIndex).titleKey));
-    if (view.forced || recordedSeqRef.current === view.seq) return;
-    recordedSeqRef.current = view.seq;
-    propsRef.current.record(view.lesson, "seen");
-  }, [shownNow, view, t]);
+    if (view.replaySeq === null) autoTip.acknowledge();
+  });
 
   const anchorRef = useMemo(() => ({ current: null as HTMLElement | null }), []);
   anchorRef.current = view?.anchor ?? null;
@@ -318,16 +330,16 @@ export function SurfaceGuideHost(props: SurfaceGuideHostProps) {
   const finish = useCallback(() => {
     const active = activeRef.current;
     if (!active) return;
-    if (!active.forced) propsRef.current.record(active.lesson, "complete");
+    if (active.replaySeq === null && autoTip.spent()) propsRef.current.record(active.lesson, "complete");
     close();
-  }, [close]);
+  }, [autoTip, close]);
 
   const dismiss = useCallback(() => {
     const active = activeRef.current;
     if (!active) return;
-    if (!active.forced) propsRef.current.record(active.lesson, "dismiss");
+    if (active.replaySeq === null && autoTip.spent()) propsRef.current.record(active.lesson, "dismiss");
     close();
-  }, [close]);
+  }, [autoTip, close]);
 
   const nextStep = view ? (() => {
     const cue = findCue(view.lesson, view.surfaceKey);
@@ -352,27 +364,30 @@ export function SurfaceGuideHost(props: SurfaceGuideHostProps) {
   return (
     <>
       <div className="sr-only" role="status" aria-live="polite" data-testid="surface-guide:announcer">{announcement}</div>
-      {view && guide && step ? (
-        <Popover open={shownNow} onOpenChange={(open) => { if (!open) dismiss(); }}>
-          <PopoverAnchor virtualRef={anchorRef} />
-          <PopoverContent
+      {shownNow && guide && step ? (
+        <Root>
+          <Anchor virtualRef={anchorRef} />
+          {createPortal(
+          <Content
             ref={contentRef}
             side={step.side}
             align="start"
             collisionPadding={8}
-            className="w-80 space-y-2 p-3"
+            sideOffset={4}
+            className="ave-float z-50 w-80 max-w-[calc(100vw-1rem)] origin-(--radix-popper-transform-origin) space-y-2 rounded-md border bg-popover p-3 text-popover-foreground shadow-e3"
+            role="dialog"
+            data-state="open"
+            onPlaced={() => setPlaced(true)}
             aria-labelledby={titleId}
             aria-describedby={bodyId}
             data-testid="surface-guide"
             data-guide-lesson={view.lesson}
             data-guide-step={view.stepIndex}
             data-guide-target={view.anchor?.getAttribute(GUIDE_ANCHOR_ATTRIBUTE) ?? undefined}
-            // Passive: it never takes focus, a click elsewhere leaves it open, and Escape waits for an IME to finish.
-            onOpenAutoFocus={(event) => event.preventDefault()}
-            onCloseAutoFocus={(event) => event.preventDefault()}
-            onInteractOutside={(event) => event.preventDefault()}
-            onEscapeKeyDown={(event) => {
-              if (event.isComposing) event.preventDefault();
+            onKeyDown={(event) => {
+              if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
+              event.stopPropagation();
+              dismiss();
             }}
           >
             <div className="flex items-start gap-2">
@@ -393,8 +408,8 @@ export function SurfaceGuideHost(props: SurfaceGuideHostProps) {
                 {t(nextStep ? "surfaceGuides.next" : "surfaceGuides.done")}
               </Button>
             </div>
-          </PopoverContent>
-        </Popover>
+          </Content>, document.body)}
+        </Root>
       ) : null}
     </>
   );

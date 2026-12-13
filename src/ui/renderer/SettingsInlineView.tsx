@@ -3,7 +3,6 @@
 import { SettingsContent } from "./SettingsContent.js";
 import type { AveApi } from "./types.js";
 import type { ExactDenyDraft } from "./exact-permission-decision.js";
-import { useGuideHostingBlocker } from "./onboarding/GuideCue.js";
 
 export function SettingsInlineView({
   api,
@@ -32,8 +31,6 @@ export function SettingsInlineView({
   onExactDenySaved?: (requestId: string) => void;
   onDiscardExactDeny?: () => void;
 }) {
-  // Settings hosts the Marketplace guide, which must not wait for Settings itself.
-  useGuideHostingBlocker();
   return (
     <SettingsContent
       api={api}

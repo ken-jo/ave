@@ -146,7 +146,7 @@ describe("host onboarding stays host-only", () => {
     for (const lesson of SURFACE_GUIDE_IDS) {
       const button = screen.getByTestId(`getting-started:guide-${lesson}`);
       fireEvent.click(button);
-      expect(guide.replayGuide).toHaveBeenLastCalledWith(lesson);
+      expect(guide.replayGuide).toHaveBeenLastCalledWith(lesson, button);
       expect(button.getAttribute("aria-label")).toBeTruthy();
     }
   });
@@ -157,7 +157,7 @@ describe("host onboarding stays host-only", () => {
     const button = screen.getByTestId("getting-started:whats-new");
     expect(button.textContent).toBe("0.16.0 새 기능 보기");
     fireEvent.click(button);
-    expect(guide.replayRelease).toHaveBeenCalledExactlyOnceWith("release-0.16.0");
+    expect(guide.replayRelease).toHaveBeenCalledExactlyOnceWith("release-0.16.0", button);
     cleanup();
     renderTab(model(DEFAULT_TOUR_STATE));
     expect(screen.queryByTestId("getting-started:whats-new")).toBeNull();

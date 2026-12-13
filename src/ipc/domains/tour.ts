@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 
 
 
@@ -8,10 +9,10 @@ import { validateAppWindowMainFrameSender } from "../app-window-sender.js";
 import { CHANNELS } from "../../contract/app-contract.js";
 import {
   isAutomaticScenarioId,
-  isReleaseScenarioId,
   isGuideMilestoneId,
   isTourScenarioId,
   type AutoTipClaimResult,
+  type AutoTipReleaseResult,
   type OnboardingDecision,
   type TourScenarioId,
   type TourStartResult,
@@ -43,7 +44,7 @@ import {
   type PendingOnboardingProposal,
 } from "../../main/onboarding-proposal-store.js";
 import { OVERLAY_V1 } from "../../shared/ipc-channels.js";
-import { sendToWebContents } from "../safe-send.js";
+import { sendToWebContents, sendToWindow } from "../safe-send.js";
 import { DEFAULT_LOCALE } from "../../i18n/locale.js";
 import type { IpcDeps } from "../types.js";
 import { errorMessage } from "../../shared/error-message.js";
@@ -316,53 +317,112 @@ export function registerTourHandlers(deps: IpcDeps): void {
     completeGuideMilestone,
   );
 
+  const broadcastTourEvent = (channel: string, payload?: unknown) => {
+    for (const window of deps.getAppWindows?.() ?? [deps.getMainWindow()]) {
+      sendToWindow(window, channel, payload, log);
+    }
+  };
+
   handleMutation(
     CHANNELS.tour.setTipsEnabled,
     "enabled",
     (value): value is boolean => typeof value === "boolean",
     "invalid-tips-enabled",
     "Tips require a boolean",
-    setTipsEnabled,
+    async (enabled, readLegacy) => {
+      const state = await setTipsEnabled(enabled, readLegacy);
+      broadcastTourEvent(CHANNELS.tour.tipsEnabledChanged, { enabled: state.tipsEnabled });
+      return state;
+    },
   );
 
-  // The one per-launch opportunity for automatic education, shared by every window: the first automatic lesson or release
-  // card that claims it keeps it, so a lesson whose surface moves can claim again and nothing else opens on its own this
-  // launch. A release card has no surface to move; it is granted once, to one window.
-  let autoTipHolder: TourScenarioId | null = null;
+  interface AutoTipGrant {
+    owner: WebContents;
+    scenarioId: TourScenarioId;
+    token: string;
+    stopWatching: () => void;
+  }
+  let autoTipGrant: AutoTipGrant | null = null;
+  let autoTipSpent = false;
+  const clearGrant = (grant: AutoTipGrant) => {
+    autoTipGrant = null;
+    grant.stopWatching();
+    if (!autoTipSpent) broadcastTourEvent(CHANNELS.tour.autoTipAvailable);
+  };
+  const unauthorized = { ...UNAUTHORIZED_FRAME, ok: false, message: "sender frame is not authorized" } as const;
+  const invalidToken = { ok: false, error: "invalid-auto-tip-token", message: "Invalid automatic tip token" } as const;
+  const matchesGrant = (grant: AutoTipGrant, event: IpcMainInvokeEvent, payload: unknown) =>
+    grant.owner === event.sender && isRecord(payload) && grant.token === payload.token;
+
   ipcMain.handle(
     CHANNELS.tour.claimAutoTip,
-    async (e, payload: unknown): Promise<AutoTipClaimResult> => {
-      if (!admitTourSender(e, CHANNELS.tour.claimAutoTip)) {
-        return {
-          ok: false,
-          error: UNAUTHORIZED_FRAME.error,
-          message: "sender frame is not authorized",
-        };
-      }
+    async (event, payload: unknown): Promise<AutoTipClaimResult> => {
+      if (!admitTourSender(event, CHANNELS.tour.claimAutoTip)) return unauthorized;
       const scenarioId = isRecord(payload) ? payload.scenarioId : undefined;
       if (!isAutomaticScenarioId(scenarioId)) {
         return { ok: false, error: "invalid-scenario-id", message: "Unknown automatic scenario" };
       }
       let state: TourState;
       try {
-        ({ state } = await readTourState(readLegacyCompletion));
+        const snapshot = await readTourState(readLegacyCompletion);
+        if (!snapshot.canonicalReadable) {
+          return { ok: false, error: "read-failed", message: "Unable to read tour state" };
+        }
+        state = snapshot.state;
       } catch {
         log.warn("Unable to read tour state");
         return { ok: false, error: "read-failed", message: "Unable to read tour state" };
       }
-      // Checked and taken in one synchronous step after the read, so two windows claiming together cannot both win.
+      if (!admitTourSender(event, CHANNELS.tour.claimAutoTip)) return unauthorized;
       if (!state.tipsEnabled) return { ok: true, granted: false, reason: "tips-disabled" };
       const scenario = state.scenarios[scenarioId];
       if (scenario?.seenAt || scenario?.completedAt || scenario?.dismissedAt) {
         return { ok: true, granted: false, reason: "already-seen" };
       }
-      if (autoTipHolder !== null && (autoTipHolder !== scenarioId || isReleaseScenarioId(scenarioId))) {
-        return { ok: true, granted: false, reason: "budget-spent" };
+      // The eligibility read is asynchronous. Checking and taking the slot happen in the same turn.
+      if (autoTipSpent) return { ok: true, granted: false, reason: "budget-spent" };
+      if (autoTipGrant) return { ok: true, granted: false, reason: "budget-reserved" };
+      const owner = event.sender;
+      const token = randomUUID();
+      const grant: AutoTipGrant = {
+        owner, scenarioId, token,
+        stopWatching: () => {
+          owner.removeListener("destroyed", abandon);
+          owner.removeListener("render-process-gone", abandon);
+        },
+      };
+      function abandon() {
+        if (autoTipGrant === grant) clearGrant(grant);
       }
-      autoTipHolder = scenarioId;
-      return { ok: true, granted: true };
+      autoTipGrant = grant;
+      owner.once("destroyed", abandon);
+      owner.once("render-process-gone", abandon);
+      return { ok: true, granted: true, token };
     },
   );
+
+  ipcMain.handle(CHANNELS.tour.ackShown, async (event, payload: unknown): Promise<TourStateResult> => {
+    if (!admitTourSender(event, CHANNELS.tour.ackShown)) return unauthorized;
+    const grant = autoTipGrant;
+    if (!grant || !matchesGrant(grant, event, payload)) return invalidToken;
+    // First paint spends the launch slot even if persisting the seen timestamp fails.
+    autoTipSpent = true;
+    clearGrant(grant);
+    try {
+      return { ok: true, state: await markScenarioSeen(grant.scenarioId, readLegacyCompletion) };
+    } catch (err) {
+      log.error({ err: errorMessage(err) }, "Unable to save automatic tip history");
+      return { ok: false, error: "write-failed", message: "Unable to save tour state" };
+    }
+  });
+
+  ipcMain.handle(CHANNELS.tour.release, (event, payload: unknown): AutoTipReleaseResult => {
+    if (!admitTourSender(event, CHANNELS.tour.release)) return unauthorized;
+    const grant = autoTipGrant;
+    if (!grant || !matchesGrant(grant, event, payload)) return invalidToken;
+    clearGrant(grant);
+    return { ok: true };
+  });
 
   ipcMain.handle(
     CHANNELS.tour.start,

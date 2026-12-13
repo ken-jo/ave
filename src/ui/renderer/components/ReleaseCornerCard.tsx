@@ -1,13 +1,3 @@
-/**
- * What's new: a small card in the window's corner that tells a returning user what changed in the release they just
- * updated to.
- *
- * It opens on its own at most once per release, for a user who used Ave before this launch, once Welcome has settled,
- * when tips are on, the window is shown and focused, nothing in the onboarding blocker registry is open, the user is not
- * typing, and the host grants this launch's one automatic opportunity, which it shares with the surface guides. It never
- * takes focus and is recorded seen when first drawn. A first run takes the release as seen without showing it. A card the
- * user asks for (Getting Started) skips all of that, records nothing, and gives focus back when it closes.
- */
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { useTranslation } from "../../../i18n/react.js";
@@ -16,7 +6,10 @@ import { getOnboardingBlockerCount, subscribeOnboardingBlockers } from "../../..
 import { releaseScenarioId, type ReleaseScenarioId, type TourState } from "../../../shared/tour-contract.js";
 import { createEditingTracker, windowAttended, type EditingTracker } from "../onboarding/guide-attention.js";
 import { RELEASE_NOTES, type ReleaseLaunch, type ReleaseReplayRequest } from "../onboarding/release-notes.js";
-import { scenarioSettled, type AutoTipClaimOutcome, type GuideRecord } from "../onboarding/surface-guides.js";
+import { scenarioSettled, type GuideRecord } from "../onboarding/surface-guides.js";
+
+import { useAutoTip, useFirstVisibleFrame, type AutoTipControls } from "../onboarding/auto-tip.js";
+import { guideHostingScopeFor, isGuideHostingScopeActive } from "../onboarding/GuideCue.js";
 
 export interface ReleaseCornerCardProps {
   /** The running app's version; undefined while it is read, null when it could not be. */
@@ -28,16 +21,17 @@ export interface ReleaseCornerCardProps {
   /** Welcome has settled this launch, or was never due. */
   autoReady: boolean;
   replay: ReleaseReplayRequest | null;
-  claim: (scenarioId: ReleaseScenarioId) => Promise<AutoTipClaimOutcome>;
+  autoTip: AutoTipControls;
+  otherReplay?: boolean;
+  onReplayClosed?: (seq: number) => void;
   record: (scenarioId: ReleaseScenarioId, outcome: GuideRecord) => void;
-  /** This launch's automatic card has been decided: shown, refused, or not due. Called once. */
-  onAutoResolved: () => void;
 }
 
 interface OpenCard {
   seq: number;
   scenarioId: ReleaseScenarioId;
-  forced: boolean;
+  replaySeq: number | null;
+  settingsScope: Element | null;
   invoker: HTMLElement | null;
 }
 
@@ -47,11 +41,11 @@ export function ReleaseCornerCard(props: ReleaseCornerCardProps) {
   propsRef.current = props;
   const [view, setView] = useState<OpenCard | null>(null);
   const [held, setHeld] = useState(false);
+  const heldRef = useRef(false);
+  const presentedSeq = useRef(0);
   const [announcement, setAnnouncement] = useState("");
   const activeRef = useRef<OpenCard | null>(null);
   const seqRef = useRef(0);
-  const resolvedRef = useRef(false);
-  const claimingRef = useRef(false);
   const trackerRef = useRef<EditingTracker | null>(null);
   const cardRef = useRef<HTMLElement | null>(null);
   const queuedRef = useRef(false);
@@ -63,8 +57,14 @@ export function ReleaseCornerCard(props: ReleaseCornerCardProps) {
     queuedRef.current = true;
     queueMicrotask(() => {
       queuedRef.current = false;
-      evaluateRef.current();
+      if (trackerRef.current) evaluateRef.current();
     });
+  }, []);
+
+  const autoTip = useAutoTip<ReleaseScenarioId>(props.autoTip, schedule);
+  const hold = useCallback((next: boolean) => {
+    heldRef.current = next;
+    setHeld(next);
   }, []);
 
   const show = useCallback((next: OpenCard | null) => {
@@ -72,69 +72,64 @@ export function ReleaseCornerCard(props: ReleaseCornerCardProps) {
     setView(next);
   }, []);
 
-  const resolve = useCallback(() => {
-    if (resolvedRef.current) return;
-    resolvedRef.current = true;
-    propsRef.current.onAutoResolved();
-  }, []);
-
-  const close = useCallback((outcome: GuideRecord | null) => {
+  const close = useCallback((outcome: GuideRecord | null, restoreFocus = true) => {
     const active = activeRef.current;
     if (!active) return;
-    if (!active.forced && outcome) propsRef.current.record(active.scenarioId, outcome);
-    // Focus goes back only to the control that asked for the card, and only if it still has nowhere better to be.
+    autoTip.abandon();
+    if (active.replaySeq === null && outcome && autoTip.spent()) propsRef.current.record(active.scenarioId, outcome);
     const focused = document.activeElement;
     const focusWasHere = focused === null || focused === document.body || cardRef.current?.contains(focused) === true;
     show(null);
-    setHeld(false);
-    if (active.forced && active.invoker?.isConnected && focusWasHere) active.invoker.focus();
-  }, [show]);
+    hold(false);
+    if (active.replaySeq !== null) propsRef.current.onReplayClosed?.(active.replaySeq);
+    if (restoreFocus && active.invoker?.isConnected && focusWasHere) active.invoker.focus();
+    schedule();
+  }, [autoTip, hold, schedule, show]);
 
+  const firstRunRecorded = useRef(false);
   const evaluate = useCallback(() => {
-    const { version, launch, tourState, autoReady } = propsRef.current;
-    const blocked = getOnboardingBlockerCount() > 0;
-    const hidden = document.visibilityState !== "visible";
+    const { version, launch, tourState, autoReady, otherReplay } = propsRef.current;
     const active = activeRef.current;
+    const editing = trackerRef.current?.editing();
+    const blockers = getOnboardingBlockerCount();
 
+    if (otherReplay) {
+      autoTip.abandon();
+      close(null, false);
+      return;
+    }
     if (active) {
-      if (active.forced) return;
-      if (tourState && !tourState.tipsEnabled) {
+      if (active.replaySeq !== null) autoTip.abandon();
+      const waitingForPaint = presentedSeq.current !== active.seq;
+      if (active.replaySeq === null && (!tourState?.tipsEnabled || (waitingForPaint && !windowAttended()))) {
         close(null);
         return;
       }
-      // A modal, an approval or a hidden window holds the card; it comes back after.
-      setHeld(blocked || hidden);
+      const exempt = isGuideHostingScopeActive(active.settingsScope) ? 1 : 0;
+      hold(blockers > exempt || document.visibilityState !== "visible"
+        || Boolean((waitingForPaint || heldRef.current) && editing));
       return;
     }
 
-    if (resolvedRef.current || claimingRef.current) return;
-    if (version === undefined || launch === null || tourState === null) return;
-    const scenarioId = version === null ? null : releaseScenarioId(version);
-    if (scenarioId === null) {
-      resolve();
-      return;
-    }
-    if (launch === "first-run") {
-      // Someone who starts on this release has nothing to catch up on, now or on a later launch.
+    const scenarioId = version ? releaseScenarioId(version) : null;
+    if (!scenarioId || !tourState) return;
+    if (launch === "first-run" && !firstRunRecorded.current) {
+      firstRunRecorded.current = true;
       if (!scenarioSettled(tourState, scenarioId)) propsRef.current.record(scenarioId, "seen");
-      resolve();
+    }
+    if (launch !== "returning" || !tourState.tipsEnabled || scenarioSettled(tourState, scenarioId)
+      || !autoReady || !windowAttended()) {
+      autoTip.abandon();
       return;
     }
-    if (launch !== "returning" || !tourState.tipsEnabled || scenarioSettled(tourState, scenarioId)) {
-      resolve();
-      return;
-    }
-    if (!autoReady || blocked || !windowAttended() || trackerRef.current?.editing(Date.now())) return;
-    claimingRef.current = true;
-    void propsRef.current.claim(scenarioId).then((outcome) => outcome, () => "failed" as const).then((outcome) => {
-      claimingRef.current = false;
-      resolve();
-      if (outcome !== "granted" || activeRef.current) return;
+    if (blockers > 0 || editing) return;
+    if (autoTip.reservation() === scenarioId) {
       seqRef.current += 1;
-      show({ seq: seqRef.current, scenarioId, forced: false, invoker: null });
-      schedule();
-    });
-  }, [close, resolve, schedule, show]);
+      show({ seq: seqRef.current, scenarioId, replaySeq: null, invoker: null, settingsScope: null });
+      return;
+    }
+    autoTip.request(scenarioId);
+  }, [autoTip, close, hold, show]);
   evaluateRef.current = evaluate;
 
   // Everything that can change the answer asks again: the blocker registry, the window's visibility and focus, and the end
@@ -142,43 +137,52 @@ export function ReleaseCornerCard(props: ReleaseCornerCardProps) {
   useEffect(() => {
     const tracker = createEditingTracker(window);
     trackerRef.current = tracker;
-    const stops = [subscribeOnboardingBlockers(schedule), tracker.subscribeQuiet(schedule)];
+    const stops = [subscribeOnboardingBlockers(schedule), tracker.subscribe(schedule)];
     document.addEventListener("visibilitychange", schedule);
     window.addEventListener("focus", schedule);
+    window.addEventListener("blur", schedule);
     schedule();
     return () => {
       for (const stop of stops) stop();
       document.removeEventListener("visibilitychange", schedule);
       window.removeEventListener("focus", schedule);
+      window.removeEventListener("blur", schedule);
       tracker.dispose();
       trackerRef.current = null;
     };
   }, [schedule]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: evaluate reads them through a ref; a change to any can change its answer.
-  useEffect(schedule, [props.version, props.launch, props.tourState, props.autoReady, schedule]);
+  useEffect(schedule, [props.version, props.launch, props.tourState, props.autoReady, props.otherReplay, props.autoTip.revision, schedule]);
 
-  // A card the user asked for replaces an automatic one and opens at once.
   const replaySeq = props.replay?.seq;
   // biome-ignore lint/correctness/useExhaustiveDependencies: the request is read through a ref; each new request has a new seq.
   useEffect(() => {
     const request = propsRef.current.replay;
     if (!request) return;
+    close(null, false);
+    autoTip.abandon();
     seqRef.current += 1;
-    setHeld(false);
-    show({ seq: seqRef.current, scenarioId: request.scenarioId, forced: true, invoker: request.invoker });
-  }, [replaySeq, show]);
+    hold(true);
+    show({
+      seq: seqRef.current,
+      scenarioId: request.scenarioId,
+      replaySeq: request.seq,
+      invoker: request.invoker,
+      settingsScope: guideHostingScopeFor(request.invoker),
+    });
+    schedule();
+  }, [autoTip, close, hold, replaySeq, schedule, show]);
 
-  // Seen when it is first drawn, once per opening. A requested card records nothing.
-  const recordedSeqRef = useRef(0);
-  const shownNow = view !== null && !held;
-  useEffect(() => {
-    if (!shownNow || !view) return;
+  const shownNow = view !== null && !held && !props.otherReplay
+    && (!props.replay || props.replay.seq === view.replaySeq)
+    && (view.replaySeq !== null || props.tourState?.tipsEnabled === true);
+  useFirstVisibleFrame(shownNow && presentedSeq.current !== view.seq ? view.seq : null, cardRef, () => {
+    if (!view || activeRef.current?.seq !== view.seq) return;
+    presentedSeq.current = view.seq;
     setAnnouncement(t("releaseNotes.title", { version: RELEASE_NOTES[view.scenarioId].version }));
-    if (view.forced || recordedSeqRef.current === view.seq) return;
-    recordedSeqRef.current = view.seq;
-    propsRef.current.record(view.scenarioId, "seen");
-  }, [shownNow, view, t]);
+    if (view.replaySeq === null) autoTip.acknowledge();
+  });
 
   const notes = view ? RELEASE_NOTES[view.scenarioId] : null;
 
@@ -189,9 +193,9 @@ export function ReleaseCornerCard(props: ReleaseCornerCardProps) {
         <section
           ref={cardRef}
           aria-labelledby={titleId}
-          className="ave-float fixed right-4 bottom-4 z-50 w-80 max-w-[calc(100vw-2rem)] space-y-2 rounded-md border bg-popover p-3 text-popover-foreground shadow-e3"
+          className="ave-float m-2 ml-auto max-h-[40%] w-80 max-w-[calc(100%-1rem)] shrink-0 space-y-2 overflow-y-auto rounded-md border bg-popover p-3 text-popover-foreground shadow-e3"
           data-state="open"
-          data-side="top"
+          data-side="bottom"
           data-testid="release-card"
           data-release={view?.scenarioId}
           onKeyDown={(event) => {

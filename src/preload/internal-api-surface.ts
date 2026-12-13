@@ -1,4 +1,4 @@
-import { isTourScenarioId, type AutoTipClaimResult, type GuideMilestoneId, type TourApi, type TourStartResult, type TourStateResult } from "../shared/tour-contract.js";
+import { isTourScenarioId, type AutoTipClaimResult, type AutoTipReleaseResult, type GuideMilestoneId, type TourApi, type TourStartResult, type TourStateResult } from "../shared/tour-contract.js";
 import type { SkillMemoryApi } from "../shared/skill-memory-types.js";
 import { consumeSkillMemoryOwnerInput } from "./skill-memory-input.js";
 import { memoryMapApiSurface } from './memory-map-api-surface.js';
@@ -353,8 +353,24 @@ export function buildInternalApiSurface() {
       ipcRenderer.invoke(CHANNELS.tour.setGuideHidden, { hidden }) as Promise<TourStateResult>,
     setTipsEnabled: async (enabled: boolean) =>
       ipcRenderer.invoke(CHANNELS.tour.setTipsEnabled, { enabled }) as Promise<TourStateResult>,
-    claimAutoTip: async (scenarioId: string) =>
+    claimAutoTip: async (scenarioId) =>
       ipcRenderer.invoke(CHANNELS.tour.claimAutoTip, { scenarioId }) as Promise<AutoTipClaimResult>,
+    ackShown: async (token) =>
+      ipcRenderer.invoke(CHANNELS.tour.ackShown, { token }) as Promise<TourStateResult>,
+    release: async (token) =>
+      ipcRenderer.invoke(CHANNELS.tour.release, { token }) as Promise<AutoTipReleaseResult>,
+    onAutoTipAvailable: (handler) => {
+      const listener = () => handler();
+      ipcRenderer.on(CHANNELS.tour.autoTipAvailable, listener);
+      return () => ipcRenderer.removeListener(CHANNELS.tour.autoTipAvailable, listener);
+    },
+    onTipsEnabledChanged: (handler) => {
+      const listener = (_event: unknown, payload: { enabled?: unknown }) => {
+        if (typeof payload?.enabled === "boolean") handler(payload.enabled);
+      };
+      ipcRenderer.on(CHANNELS.tour.tipsEnabledChanged, listener);
+      return () => ipcRenderer.removeListener(CHANNELS.tour.tipsEnabledChanged, listener);
+    },
     completeMilestone: async (milestoneId: GuideMilestoneId) =>
       ipcRenderer.invoke(CHANNELS.tour.completeMilestone, { milestoneId }) as Promise<TourStateResult>,
     start: async (scenarioId: string) =>

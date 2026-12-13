@@ -12,6 +12,7 @@ const TOUR_SCENARIO_IDS = [
   "release-0.16.0",
 ] as const;
 export type TourScenarioId = (typeof TOUR_SCENARIO_IDS)[number];
+export type AutomaticScenarioId = Exclude<TourScenarioId, typeof FIRST_BOOT_SCENARIO_ID>;
 
 /** A release card's scenario: `release-<app version>`. */
 export type ReleaseScenarioId = Extract<TourScenarioId, `release-${string}`>;
@@ -27,10 +28,10 @@ export function releaseScenarioId(version: string): ReleaseScenarioId | null {
 }
 
 /**
- * Scenarios that may open on their own: the surface lessons and the release cards. Welcome is decided by the host at boot
+ * Scenarios that may open on their own: surface lessons, approval help and release cards. Welcome is decided by the host at boot
  * and never spends the per-launch budget.
  */
-export function isAutomaticScenarioId(value: unknown): value is TourScenarioId {
+export function isAutomaticScenarioId(value: unknown): value is AutomaticScenarioId {
   return isTourScenarioId(value) && value !== FIRST_BOOT_SCENARIO_ID;
 }
 
@@ -91,16 +92,15 @@ export type TourStateReadResult =
 export type TourStartResult = { ok: true; scenarioId: string } | TourFailure;
 
 /** Why an automatic lesson or release card may not open now. */
-export type AutoTipRefusal = "tips-disabled" | "already-seen" | "budget-spent";
+export type AutoTipRefusal = "tips-disabled" | "already-seen" | "budget-reserved" | "budget-spent";
 
-/**
- * The host's answer to "may this scenario open on its own?". At most one automatic lesson or release card opens per launch,
- * across every window; the scenario that won the claim may claim again (a moved surface), no other may.
- */
+/** A granted token reserves the launch slot until its owner acknowledges first paint or releases it. */
 export type AutoTipClaimResult =
-  | { ok: true; granted: true }
+  | { ok: true; granted: true; token: string }
   | { ok: true; granted: false; reason: AutoTipRefusal }
   | TourFailure;
+
+export type AutoTipReleaseResult = { ok: true } | TourFailure;
 
 export interface TourApi {
   getState: () => Promise<TourStateReadResult>;
@@ -109,7 +109,11 @@ export interface TourApi {
   dismiss: (scenarioId: string) => Promise<TourStateResult>;
   setGuideHidden: (hidden: boolean) => Promise<TourStateResult>;
   setTipsEnabled: (enabled: boolean) => Promise<TourStateResult>;
-  claimAutoTip: (scenarioId: string) => Promise<AutoTipClaimResult>;
+  claimAutoTip: (scenarioId: AutomaticScenarioId) => Promise<AutoTipClaimResult>;
+  ackShown: (token: string) => Promise<TourStateResult>;
+  release: (token: string) => Promise<AutoTipReleaseResult>;
+  onAutoTipAvailable: (handler: () => void) => () => void;
+  onTipsEnabledChanged: (handler: (enabled: boolean) => void) => () => void;
   completeMilestone: (milestoneId: GuideMilestoneId) => Promise<TourStateResult>;
   start: (scenarioId: string) => Promise<TourStartResult>;
   onStart: (handler: (payload: { scenarioId: string }) => void) => () => void;

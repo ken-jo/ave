@@ -1,4 +1,4 @@
-import type { AutoTipRefusal, TourScenarioId, TourState } from "../../../shared/tour-contract.js";
+import type { TourScenarioId, TourState } from "../../../shared/tour-contract.js";
 import type { GuideDestination } from "./getting-started.js";
 
 /**
@@ -153,9 +153,6 @@ export function scenarioSettled(state: TourState, id: TourScenarioId): boolean {
   const scenario = state.scenarios[id];
   return Boolean(scenario?.seenAt || scenario?.completedAt || scenario?.dismissedAt);
 }
-
-/** The host's answer to an automatic claim, or `failed` when it could not be asked. */
-export type AutoTipClaimOutcome = "granted" | AutoTipRefusal | "failed";
 
 /** What a window records about a scenario it showed on its own: drawn, finished, or closed. */
 export type GuideRecord = "seen" | "complete" | "dismiss";

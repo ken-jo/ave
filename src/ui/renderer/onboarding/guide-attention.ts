@@ -34,8 +34,8 @@ export function windowAttended(doc: Document = document): boolean {
 export interface EditingTracker {
   /** An IME composition is open, or a key went down within the quiet period. */
   editing: (now?: number) => boolean;
-  /** Called once the user has been quiet for the whole period, after each burst of typing or composition. */
-  subscribeQuiet: (listener: () => void) => () => void;
+  /** Called when editing begins and after the full quiet period. */
+  subscribe: (listener: () => void) => () => void;
   dispose: () => void;
 }
 
@@ -48,22 +48,28 @@ export function createEditingTracker(target: Window = window): EditingTracker {
   let lastKeyAt = Number.NEGATIVE_INFINITY;
   let quietTimer: ReturnType<typeof setTimeout> | null = null;
   const listeners = new Set<() => void>();
+  const notify = () => {
+    for (const listener of [...listeners]) listener();
+  };
   const armQuiet = () => {
     if (quietTimer !== null) clearTimeout(quietTimer);
     quietTimer = setTimeout(() => {
       quietTimer = null;
       if (composing) return;
-      for (const listener of [...listeners]) listener();
+      notify();
     }, EDITING_QUIET_MS);
   };
   const onKeyDown = (event: KeyboardEvent) => {
     // Modifier presses alone and the keys a guide itself answers to are not typing.
     if (event.key === "Escape" || event.key === "Shift" || event.key === "Control" || event.key === "Alt" || event.key === "Meta") return;
+    if ((event.metaKey || event.ctrlKey) && !event.getModifierState("AltGraph")) return;
     lastKeyAt = Date.now();
     armQuiet();
+    notify();
   };
   const onCompositionStart = () => {
     composing = true;
+    notify();
   };
   const onCompositionEnd = () => {
     composing = false;
@@ -75,7 +81,7 @@ export function createEditingTracker(target: Window = window): EditingTracker {
   target.addEventListener("compositionend", onCompositionEnd, true);
   return {
     editing: (now = Date.now()) => composing || now - lastKeyAt < EDITING_QUIET_MS,
-    subscribeQuiet: (listener) => {
+    subscribe: (listener) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },

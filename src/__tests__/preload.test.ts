@@ -87,7 +87,7 @@ describe("preload — plugin webview asset URLs", () => {
     delete process.env.AVE_DEV_CONSOLE;
   });
 
-  it("routes tour state mutations and validates replay events", async () => {
+  it("routes tour requests and validates replay and preference events", async () => {
     const { tour } = await loadAveApi() as unknown as AveApi;
     const read: TourStateReadResult = {
       ok: true, state: DEFAULT_TOUR_STATE,
@@ -100,6 +100,8 @@ describe("preload — plugin webview asset URLs", () => {
     await tour.completeMilestone("first-tool-tab");
     await tour.setTipsEnabled(false);
     await tour.claimAutoTip("browser-tab-v1");
+    await tour.ackShown("example-token");
+    await tour.release("example-token");
     expect(mockInvoke.mock.calls).toEqual([
       [CHANNELS.tour.getState],
       [CHANNELS.tour.markSeen, { scenarioId: "terminal-tab-v1" }],
@@ -107,6 +109,8 @@ describe("preload — plugin webview asset URLs", () => {
       [CHANNELS.tour.completeMilestone, { milestoneId: "first-tool-tab" }],
       [CHANNELS.tour.setTipsEnabled, { enabled: false }],
       [CHANNELS.tour.claimAutoTip, { scenarioId: "browser-tab-v1" }],
+      [CHANNELS.tour.ackShown, { token: "example-token" }],
+      [CHANNELS.tour.release, { token: "example-token" }],
     ]);
 
     const handleStart = vi.fn();
@@ -118,6 +122,22 @@ describe("preload — plugin webview asset URLs", () => {
     expect(handleStart).toHaveBeenCalledExactlyOnceWith({ scenarioId: "welcome-v1" });
     unsubscribe();
     expect(mockRemoveListener).toHaveBeenCalledWith(CHANNELS.tour.start, listener);
+
+    const handleTips = vi.fn();
+    const handleAvailable = vi.fn();
+    const unwatchTips = tour.onTipsEnabledChanged(handleTips);
+    const unwatchAvailable = tour.onAutoTipAvailable(handleAvailable);
+    const tipsListener = mockOn.mock.calls.find(([channel]) => channel === CHANNELS.tour.tipsEnabledChanged)?.[1];
+    const availableListener = mockOn.mock.calls.find(([channel]) => channel === CHANNELS.tour.autoTipAvailable)?.[1];
+    tipsListener({}, { enabled: "false" });
+    tipsListener({}, { enabled: false });
+    availableListener({});
+    expect(handleTips).toHaveBeenCalledExactlyOnceWith(false);
+    expect(handleAvailable).toHaveBeenCalledExactlyOnceWith();
+    unwatchTips();
+    unwatchAvailable();
+    expect(mockRemoveListener).toHaveBeenCalledWith(CHANNELS.tour.tipsEnabledChanged, tipsListener);
+    expect(mockRemoveListener).toHaveBeenCalledWith(CHANNELS.tour.autoTipAvailable, availableListener);
   });
 
   it("forwards the Settings source token on config and secret writes", async () => {

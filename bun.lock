@@ -64,6 +64,7 @@
         "@electron/asar": "4.3.4",
         "@electron/rebuild": "^4.2.1",
         "@playwright/test": "^1.65.2",
+        "@radix-ui/react-popper": "1.4.0",
         "@tailwindcss/cli": "^4.3.5",
         "@tailwindcss/postcss": "^4.3.5",
         "@tailwindcss/typography": "^0.5.20",

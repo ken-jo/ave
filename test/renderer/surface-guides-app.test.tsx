@@ -93,8 +93,8 @@ describe("surface guides in the App", () => {
       createdAt: new Date().toISOString(),
     }));
     expect(await screen.findByText("Try the next extension feature")).toBeTruthy();
-    await act(async () => { fireEvent.keyDown(document.body, { key: "Escape" }); });
-    await waitFor(() => expect(guide()).toBeNull());
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(guide()).not.toBeNull();
     expect(onboarding.listPending).toHaveBeenCalledOnce();
     expect(onboarding.answer).not.toHaveBeenCalled();
     // Only the host's own scenario IDs reach the budget.
@@ -109,34 +109,50 @@ describe("surface guides in the App", () => {
     await waitFor(() => expect(guide()?.getAttribute("data-guide-target")).toBe("marketplace-search"));
   });
 
-  it("shows a returning user what's new before any guide, and the guide waits for a later launch", async () => {
+  it("puts the release card in the route canvas and spends the automatic slot once", async () => {
     const store = returning();
-    const { api } = await renderApp({
-      hasApiKey: true, terminal: true, tourStore: store, appInfo: { ...DEFAULT_APP_INFO, version: "0.16.0" },
-      settings: { ...MOCK_DEFAULT_SETTINGS, system: { closeBehavior: "hide-to-tray", mainLayout: splitLayout("group-2") } },
+    const { api, container } = await renderApp({
+      hasApiKey: true, tourStore: store, appInfo: { ...DEFAULT_APP_INFO, version: "0.16.0" },
     });
     const card = await screen.findByTestId("release-card");
     expect(card.textContent).toContain("Ave 0.16.0의 새 기능");
+    const routedContent = container.querySelector('[data-testid="chat-surface"]');
+    expect(card.parentElement?.contains(routedContent)).toBe(true);
+    if (!routedContent) throw new Error("Missing routed content");
+    expect(card.compareDocumentPosition(routedContent) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(tourOf(api).claimAutoTip.mock.calls[0]).toEqual(["release-0.16.0"]);
     await waitFor(() => expect(store.state.scenarios["release-0.16.0"]?.seenAt).toBeDefined());
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
-    // The terminal guide asked after the card and was refused: one automatic tip per launch.
     expect(guide()).toBeNull();
     expect(store.state.scenarios["terminal-tab-v1"]).toBeUndefined();
   });
 
-  it("keeps guides waiting until the release card has had its turn", async () => {
+  it("lets an eligible guide use the budget while release eligibility is still loading", async () => {
     let answerVersion: (info: unknown) => void = () => undefined;
     const version = new Promise((resolve) => { answerVersion = resolve; });
     const { api } = await renderApp({
       hasApiKey: true, terminal: true, tourStore: returning(), appInfo: version,
       settings: { ...MOCK_DEFAULT_SETTINGS, system: { closeBehavior: "hide-to-tray", mainLayout: splitLayout("group-2") } },
     });
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
-    expect(tourOf(api).claimAutoTip).not.toHaveBeenCalled();
+    await waitFor(() => expect(guide()).not.toBeNull());
+    expect(tourOf(api).claimAutoTip.mock.calls[0]).toEqual(["terminal-tab-v1"]);
     await act(async () => { answerVersion({ ...DEFAULT_APP_INFO, version: "0.16.0" }); });
+    expect(screen.queryByTestId("release-card")).toBeNull();
+  });
+
+  it("replaces the automatic release card with a guide replay, then replaces that with a release replay", async () => {
+    const store = returning();
+    const { api } = await renderApp({ hasApiKey: true, terminal: true, tourStore: store, appInfo: { ...DEFAULT_APP_INFO, version: "0.16.0" } });
+    await screen.findByTestId("release-card");
+    await waitFor(() => expect(store.state.scenarios["release-0.16.0"]?.seenAt).toBeDefined());
+    await act(async () => { await tourOf(api).start("terminal-tab-v1"); });
+    await waitFor(() => expect(guide()?.getAttribute("data-guide-lesson")).toBe("terminal-tab-v1"));
+    expect(screen.queryByTestId("release-card")).toBeNull();
+    await act(async () => { await tourOf(api).start("release-0.16.0"); });
     expect(await screen.findByTestId("release-card")).toBeTruthy();
-    expect(tourOf(api).claimAutoTip.mock.calls[0]).toEqual(["release-0.16.0"]);
+    expect(guide()).toBeNull();
+    expect(tourOf(api).ackShown).toHaveBeenCalledOnce();
+    expect(store.state.scenarios["terminal-tab-v1"]).toBeUndefined();
   });
 
   it("takes this release as seen on a first run and shows nothing", async () => {

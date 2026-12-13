@@ -1,11 +1,20 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_TOUR_STATE, type ReleaseScenarioId, type TourState } from "../../../../shared/tour-contract.js";
+import { DEFAULT_TOUR_STATE, type TourState } from "../../../../shared/tour-contract.js";
+import { deferred } from "../../../../__tests__/support/deferred.js";
 import { registerOpenModal } from "../../../../components/ui/modal-presence.js";
 import { EDITING_QUIET_MS } from "../../onboarding/guide-attention.js";
-import type { AutoTipClaimOutcome } from "../../onboarding/surface-guides.js";
+import { useState } from "react";
+import { useGuideHostingBlocker } from "../../onboarding/GuideCue.js";
+import type { AutoTipClaimOutcome } from "../../onboarding/auto-tip.js";
 import { ReleaseCornerCard, type ReleaseCornerCardProps } from "../ReleaseCornerCard.js";
-import { flushOnboardingWork as flush } from "../../../../../test/renderer/helpers.js";
+import { autoTipControls, flushOnboardingWork as flush } from "../../../../../test/renderer/helpers.js";
+
+function Settings({ label }: { label: string }) {
+  const [element, setElement] = useState<HTMLElement | null>(null);
+  useGuideHostingBlocker(element);
+  return <section ref={setElement} aria-label={label}><button type="button">What's new</button></section>;
+}
 
 function setup(overrides: Partial<ReleaseCornerCardProps> = {}) {
   const props: ReleaseCornerCardProps = {
@@ -14,9 +23,8 @@ function setup(overrides: Partial<ReleaseCornerCardProps> = {}) {
     tourState: DEFAULT_TOUR_STATE,
     autoReady: true,
     replay: null,
-    claim: vi.fn(async (_id: ReleaseScenarioId): Promise<AutoTipClaimOutcome> => "granted"),
+    autoTip: autoTipControls(),
     record: vi.fn(),
-    onAutoResolved: vi.fn(),
     ...overrides,
   };
   const tree = () => (
@@ -65,12 +73,12 @@ describe("ReleaseCornerCard", () => {
     const composer = screen.getByLabelText("composer");
     composer.focus();
     await flush();
-    expect(props.claim).toHaveBeenCalledExactlyOnceWith("release-0.16.0");
+    expect(props.autoTip.claim).toHaveBeenCalledExactlyOnceWith("release-0.16.0");
     expect(card()?.textContent).toContain("Ave 0.16.0의 새 기능");
     expect(card()?.querySelectorAll("li")).toHaveLength(5);
+    expect(card()?.classList.contains("fixed")).toBe(false);
     expect(document.activeElement).toBe(composer);
-    expect(props.record).toHaveBeenCalledExactlyOnceWith("release-0.16.0", "seen");
-    expect(props.onAutoResolved).toHaveBeenCalled();
+    expect(props.autoTip.ackShown).toHaveBeenCalledExactlyOnceWith("test-token");
     expect(screen.getByTestId("release-card:announcer").textContent).toBe("Ave 0.16.0의 새 기능");
   });
 
@@ -83,10 +91,9 @@ describe("ReleaseCornerCard", () => {
     ]) {
       const { props } = setup(overrides);
       await flush();
-      expect(props.claim).not.toHaveBeenCalled();
+      expect(props.autoTip.claim).not.toHaveBeenCalled();
       expect(card()).toBeNull();
       expect(props.record).not.toHaveBeenCalled();
-      expect(props.onAutoResolved).toHaveBeenCalled();
       cleanup();
     }
   });
@@ -94,10 +101,9 @@ describe("ReleaseCornerCard", () => {
   it("takes this release as already seen on a first run, so a new user never gets it later", async () => {
     const { props } = setup({ launch: "first-run" });
     await flush();
-    expect(props.claim).not.toHaveBeenCalled();
+    expect(props.autoTip.claim).not.toHaveBeenCalled();
     expect(card()).toBeNull();
     expect(props.record).toHaveBeenCalledExactlyOnceWith("release-0.16.0", "seen");
-    expect(props.onAutoResolved).toHaveBeenCalled();
   });
 
   it("waits for the host state, the app version and Welcome before it decides", async () => {
@@ -109,27 +115,25 @@ describe("ReleaseCornerCard", () => {
     await flush();
     update({ launch: "returning" });
     await flush();
-    expect(props.claim).not.toHaveBeenCalled();
-    expect(props.onAutoResolved).not.toHaveBeenCalled();
+    expect(props.autoTip.claim).not.toHaveBeenCalled();
     update({ autoReady: true });
     await flush();
-    expect(props.claim).toHaveBeenCalledOnce();
+    expect(props.autoTip.claim).toHaveBeenCalledOnce();
   });
 
   it("stays closed when the host spends this launch's tip elsewhere", async () => {
-    const { props } = setup({ claim: vi.fn(async (): Promise<AutoTipClaimOutcome> => "budget-spent") });
+    const { props } = setup({ autoTip: autoTipControls(vi.fn(async (): Promise<AutoTipClaimOutcome> => "budget-spent")) });
     await flush();
-    expect(props.claim).toHaveBeenCalledOnce();
+    expect(props.autoTip.claim).toHaveBeenCalledOnce();
     expect(card()).toBeNull();
     expect(props.record).not.toHaveBeenCalled();
-    expect(props.onAutoResolved).toHaveBeenCalled();
   });
 
   it("waits behind anything in the onboarding blocker registry and steps aside for one opened over it", async () => {
     const hold = registerOpenModal();
     const { props } = setup();
     await flush();
-    expect(props.claim).not.toHaveBeenCalled();
+    expect(props.autoTip.claim).not.toHaveBeenCalled();
     act(() => hold());
     await flush();
     expect(card()).not.toBeNull();
@@ -139,7 +143,7 @@ describe("ReleaseCornerCard", () => {
     act(() => second());
     await flush();
     expect(card()).not.toBeNull();
-    expect(props.record).toHaveBeenCalledTimes(1);
+    expect(props.autoTip.ackShown).toHaveBeenCalledTimes(1);
   });
 
   it("waits while the window is hidden or the user is typing", async () => {
@@ -147,7 +151,7 @@ describe("ReleaseCornerCard", () => {
     visibility = "hidden";
     const { props } = setup();
     await flush();
-    expect(props.claim).not.toHaveBeenCalled();
+    expect(props.autoTip.claim).not.toHaveBeenCalled();
     act(() => {
       fireEvent.keyDown(window, { key: "a" });
     });
@@ -156,7 +160,7 @@ describe("ReleaseCornerCard", () => {
       document.dispatchEvent(new Event("visibilitychange"));
     });
     await flush();
-    expect(props.claim).not.toHaveBeenCalled();
+    expect(props.autoTip.claim).not.toHaveBeenCalled();
     await act(async () => {
       vi.advanceTimersByTime(EDITING_QUIET_MS + 10);
     });
@@ -198,7 +202,7 @@ describe("ReleaseCornerCard", () => {
     update({ tourState: { ...DEFAULT_TOUR_STATE, tipsEnabled: false } });
     await flush();
     expect(card()).toBeNull();
-    expect(props.record).toHaveBeenCalledTimes(1);
+    expect(props.autoTip.ackShown).toHaveBeenCalledTimes(1);
   });
 
   it("opens on request whatever was seen or switched off, records nothing and gives focus back", async () => {
@@ -214,20 +218,102 @@ describe("ReleaseCornerCard", () => {
     screen.getByTestId("release-card:done").focus();
     fireEvent.click(screen.getByTestId("release-card:done"));
     expect(card()).toBeNull();
-    expect(props.claim).not.toHaveBeenCalled();
+    expect(props.autoTip.claim).not.toHaveBeenCalled();
     expect(props.record).not.toHaveBeenCalled();
     expect(document.activeElement).toBe(invoker());
   });
 
-  it("opens on request even while a surface such as Settings is in the blocker registry", async () => {
+  it("rechecks editing after an automatic claim resolves", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const claim = deferred<AutoTipClaimOutcome>();
+    const { props } = setup({ autoTip: autoTipControls(() => claim.promise) });
+    await flush();
+    fireEvent.compositionStart(screen.getByLabelText("composer"));
+    claim.resolve({ token: "test-token" });
+    await flush();
+    expect(card()).toBeNull();
+    expect(props.record).not.toHaveBeenCalled();
+    fireEvent.compositionEnd(screen.getByLabelText("composer"));
+    await act(async () => { vi.advanceTimersByTime(EDITING_QUIET_MS); });
+    await flush();
+    expect(card()).not.toBeNull();
+  });
+
+  it("releases a late grant after tips are switched off before paint", async () => {
+    const answer = deferred<AutoTipClaimOutcome>();
+    const autoTip = autoTipControls(vi.fn(() => answer.promise));
+    const { update } = setup({ autoTip });
+    await flush();
+    expect(autoTip.claim).toHaveBeenCalledOnce();
+    update({ tourState: { ...DEFAULT_TOUR_STATE, tipsEnabled: false } });
+    await flush();
+    await act(async () => answer.resolve({ token: "late-token" }));
+    await flush();
+    expect(card()).toBeNull();
+    expect(autoTip.release).toHaveBeenCalledExactlyOnceWith("late-token");
+    expect(autoTip.ackShown).not.toHaveBeenCalled();
+  });
+
+  it("releases a mounted card that is displaced before its first painted frame", async () => {
+    const frame = vi.spyOn(window, "requestAnimationFrame").mockReturnValue(1);
+    const { props, update } = setup();
+    await act(async () => {});
+    expect(card()).not.toBeNull();
+    expect(frame).toHaveBeenCalled();
+    expect(props.autoTip.ackShown).not.toHaveBeenCalled();
+    update({ otherReplay: true });
+    await act(async () => {});
+    expect(card()).toBeNull();
+    expect(props.autoTip.release).toHaveBeenCalledExactlyOnceWith("test-token");
+    expect(props.autoTip.ackShown).not.toHaveBeenCalled();
+  });
+
+  it("exempts only the invoking Settings pane while replaying", async () => {
+    const mount = (replay: ReleaseCornerCardProps["replay"], other: boolean) => (
+      <>
+        <Settings label="Invoking settings" />
+        {other && <Settings label="Other settings" />}
+        <ReleaseCornerCard version="0.16.0" launch="returning" tourState={settled()} autoReady
+          replay={replay} autoTip={autoTipControls()} record={vi.fn()} />
+      </>
+    );
+    const { rerender } = render(mount(null, true));
+    const invoker = within(screen.getByRole("region", { name: "Invoking settings" })).getByRole("button");
+    const replay = { seq: 1, scenarioId: "release-0.16.0", invoker } as const;
+    rerender(mount(replay, true));
+    await flush();
+    expect(card()).toBeNull();
+    rerender(mount(replay, false));
+    await flush();
+    expect(card()).not.toBeNull();
+    const decision = registerOpenModal();
+    try {
+      await flush();
+      expect(card()).toBeNull();
+    } finally {
+      act(decision);
+    }
+    await flush();
+    expect(card()).not.toBeNull();
+  });
+
+  it("defers an explicit replay behind a blocker and while editing after it clears", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     const hold = registerOpenModal();
     try {
       const { update } = setup({ tourState: settled() });
       update({ replay: { seq: 1, scenarioId: "release-0.16.0", invoker: null } });
       await flush();
+      expect(card()).toBeNull();
+      fireEvent.keyDown(screen.getByLabelText("composer"), { key: "a" });
+      act(hold);
+      await flush();
+      expect(card()).toBeNull();
+      await act(async () => { vi.advanceTimersByTime(EDITING_QUIET_MS); });
+      await flush();
       expect(card()).not.toBeNull();
     } finally {
-      act(() => hold());
+      act(hold);
     }
   });
 });

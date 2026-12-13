@@ -1,3 +1,4 @@
+import type { AutoTipControls } from "../../src/ui/renderer/onboarding/auto-tip.js";
 import { createElement, type ReactElement } from "react";
 import { act, fireEvent, render, waitFor, within } from "@testing-library/react";
 import { TooltipProvider } from "../../src/components/ui/tooltip.js";
@@ -85,7 +86,7 @@ export function withApprovalSurface(node: ReactElement, surface: ApprovalSurface
 }
 
 type TourMocks = Record<
-  "getState" | "markSeen" | "markComplete" | "dismiss" | "completeMilestone" | "setGuideHidden" | "setTipsEnabled" | "claimAutoTip" | "start",
+  "getState" | "markSeen" | "markComplete" | "dismiss" | "completeMilestone" | "setGuideHidden" | "setTipsEnabled" | "claimAutoTip" | "ackShown" | "release" | "start",
   Mock
 >;
 /** The mock API types each namespace as one `Mock`; this names the tour calls the app suites read. */
@@ -96,6 +97,15 @@ export async function flushOnboardingWork() {
   await act(async () => {
     for (let i = 0; i < 4; i += 1) await Promise.resolve();
   });
+  await act(async () => {
+    await new Promise<void>((resolve) => requestAnimationFrame(() => {
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+    }));
+  });
+}
+
+export function autoTipControls(claim: AutoTipControls["claim"] = vi.fn(async () => ({ token: "test-token" }))) {
+  return { claim, ackShown: vi.fn(), release: vi.fn(), revision: 0 };
 }
 
 /** The surface guide callout open in this window, if any. */

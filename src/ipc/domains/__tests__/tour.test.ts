@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, promises as fs, readFileSync, readdirSync, rmdirSync, truncateSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -40,13 +41,13 @@ vi.mock("electron", () => ({
 function makeFakeWindow() {
   return {
     isDestroyed: () => false,
-    webContents: {
+    webContents: Object.assign(new EventEmitter(), {
       send: vi.fn(),
       getType: () => "window",
       isDestroyed: () => false,
       session: defaultSession,
       mainFrame: { url: HOST_FRAME_URL, isDestroyed: () => false, detached: false },
-    },
+    }),
   };
 }
 
@@ -380,18 +381,75 @@ describe("tour IPC handlers", () => {
     });
   });
 
-  it("grants one automatic lesson per launch across windows and lets the winner claim again", async () => {
-    const [first, second] = await Promise.all([
-      invokeFrom(win, channels.claimAutoTip, { scenarioId: "terminal-tab-v1" }),
-      invokeFrom(secondWin, channels.claimAutoTip, { scenarioId: "browser-tab-v1" }),
-    ]);
-    expect(first).toEqual({ ok: true, granted: true });
-    expect(second).toEqual({ ok: true, granted: false, reason: "budget-spent" });
-    // A surface that moved to another pane or window asks again for the same lesson.
-    expect(await invokeFrom(secondWin, channels.claimAutoTip, { scenarioId: "terminal-tab-v1" })).toEqual({ ok: true, granted: true });
-    expect(await invoke(channels.claimAutoTip, { scenarioId: "memory-v1" })).toEqual({ ok: true, granted: false, reason: "budget-spent" });
-    // A claim records nothing; the lesson's own paint does.
+  it.each(["terminal-tab-v1", "approval-card-v1", "release-0.16.0"])(
+    "reserves a single launch slot across two windows for Terminal and %s", async (otherScenario) => {
+      const results = await Promise.all([
+        invokeFrom(win, channels.claimAutoTip, { scenarioId: "terminal-tab-v1" }),
+        invokeFrom(secondWin, channels.claimAutoTip, { scenarioId: otherScenario }),
+      ]);
+      expect(results.filter((value) => (value as { granted?: boolean }).granted)).toHaveLength(1);
+      expect(results).toContainEqual({ ok: true, granted: false, reason: "budget-reserved" });
+      expect(existsSync(v2Path)).toBe(false);
+    },
+  );
+
+  it("releases a reservation before first paint and binds acknowledgement to the next owner", async () => {
+    const claim = await invoke(channels.claimAutoTip, { scenarioId: "terminal-tab-v1" });
+    expect(claim).toMatchObject({ ok: true, granted: true, token: expect.any(String) });
+    const { token } = claim as { token: string };
+    expect(await invokeFrom(secondWin, channels.release, { token })).toMatchObject({ ok: false });
+    expect(await invokeFrom(secondWin, channels.ackShown, { token })).toMatchObject({ ok: false });
+    expect(await invoke(channels.release, { token })).toEqual({ ok: true });
+    expect(secondWin.webContents.send).toHaveBeenCalledWith(channels.autoTipAvailable, undefined);
     expect(existsSync(v2Path)).toBe(false);
+    const retried = await invokeFrom(secondWin, channels.claimAutoTip, { scenarioId: "approval-card-v1" });
+    expect(retried).toMatchObject({ ok: true, granted: true, token: expect.any(String) });
+    const nextToken = (retried as { token: string }).token;
+    expect(nextToken).not.toBe(token);
+    expect(await invoke(channels.ackShown, { token })).toMatchObject({ ok: false });
+    expect(await invokeFrom(secondWin, channels.ackShown, { token: nextToken })).toMatchObject({
+      ok: true, state: { scenarios: { "approval-card-v1": { seenAt: expect.any(String) } } },
+    });
+    expect(await invokeFrom(secondWin, channels.release, { token: nextToken })).toMatchObject({ ok: false });
+    expect(await invoke(channels.claimAutoTip, { scenarioId: "terminal-tab-v1" })).toMatchObject({ granted: false, reason: "budget-spent" });
+  });
+
+  it("frees a reservation when its unacknowledged owner closes", async () => {
+    expect(await invoke(channels.claimAutoTip, { scenarioId: "terminal-tab-v1" })).toMatchObject({ granted: true });
+    win.webContents.emit("destroyed");
+    expect(await invokeFrom(secondWin, channels.claimAutoTip, { scenarioId: "memory-v1" })).toMatchObject({ granted: true });
+  });
+
+  it("fails closed on unreadable canonical state without spending the slot", async () => {
+    mkdirSync(v2Path, { recursive: true });
+    expect(await invoke(channels.claimAutoTip, { scenarioId: "terminal-tab-v1" })).toMatchObject({ ok: false, error: "read-failed" });
+    rmdirSync(v2Path);
+    expect(await invoke(channels.claimAutoTip, { scenarioId: "terminal-tab-v1" })).toMatchObject({ ok: true, granted: true });
+  });
+
+  it("refuses a malformed canonical tips preference", async () => {
+    mkdirSync(dirname(v2Path), { recursive: true });
+    writeFileSync(v2Path, JSON.stringify({ ...DEFAULT_TOUR_STATE, tipsEnabled: "false" }));
+    expect(await invoke(channels.claimAutoTip, { scenarioId: "terminal-tab-v1" })).toMatchObject({ ok: false, error: "read-failed" });
+  });
+
+  it("keeps the launch spent if the first-paint history write fails", async () => {
+    const claim = await invoke(channels.claimAutoTip, { scenarioId: "terminal-tab-v1" });
+    expect(claim).toMatchObject({ granted: true });
+    mkdirSync(v2Path, { recursive: true });
+    expect(await invoke(channels.ackShown, { token: (claim as { token: string }).token })).toMatchObject({ ok: false, error: "write-failed" });
+    rmdirSync(v2Path);
+    win.webContents.emit("destroyed");
+    expect(await invokeFrom(secondWin, channels.claimAutoTip, { scenarioId: "browser-tab-v1" })).toMatchObject({
+      granted: false, reason: "budget-spent",
+    });
+  });
+
+  it("broadcasts the saved tips preference to both app windows", async () => {
+    expect(await invoke(channels.setTipsEnabled, { enabled: false })).toMatchObject({ ok: true });
+    for (const window of [win, secondWin]) {
+      expect(window.webContents.send).toHaveBeenCalledExactlyOnceWith(channels.tipsEnabledChanged, { enabled: false });
+    }
   });
 
   it("refuses a claim for a lesson already shown or while tips are off, without spending the budget", async () => {
@@ -400,13 +458,14 @@ describe("tour IPC handlers", () => {
     expect(await invoke(channels.setTipsEnabled, { enabled: false })).toMatchObject({ ok: true, state: { tipsEnabled: false } });
     expect(await invoke(channels.claimAutoTip, { scenarioId: "browser-tab-v1" })).toEqual({ ok: true, granted: false, reason: "tips-disabled" });
     expect(await invoke(channels.setTipsEnabled, { enabled: true })).toMatchObject({ ok: true, state: { tipsEnabled: true } });
-    expect(await invoke(channels.claimAutoTip, { scenarioId: "browser-tab-v1" })).toEqual({ ok: true, granted: true });
+    expect(await invoke(channels.claimAutoTip, { scenarioId: "browser-tab-v1" })).toMatchObject({ ok: true, granted: true, token: expect.any(String) });
   });
 
-  it("shares the budget with this release's card and keeps each release's seen state to itself", async () => {
-    expect(await invoke(channels.claimAutoTip, { scenarioId: "release-0.16.0" })).toEqual({ ok: true, granted: true });
-    expect(await invoke(channels.claimAutoTip, { scenarioId: "terminal-tab-v1" })).toEqual({ ok: true, granted: false, reason: "budget-spent" });
-    expect(await invoke(channels.markSeen, { scenarioId: "release-0.16.0" })).toMatchObject({
+  it("persists release history on acknowledgement and rejects unknown release IDs", async () => {
+    const claim = await invoke(channels.claimAutoTip, { scenarioId: "release-0.16.0" });
+    expect(claim).toMatchObject({ ok: true, granted: true, token: expect.any(String) });
+    expect(await invoke(channels.claimAutoTip, { scenarioId: "terminal-tab-v1" })).toEqual({ ok: true, granted: false, reason: "budget-reserved" });
+    expect(await invoke(channels.ackShown, { token: (claim as { token: string }).token })).toMatchObject({
       ok: true, state: { scenarios: { "release-0.16.0": { seenAt: expect.any(String) } } },
     });
     expect(await invoke(channels.claimAutoTip, { scenarioId: "release-0.16.0" })).toEqual({ ok: true, granted: false, reason: "already-seen" });
@@ -417,20 +476,20 @@ describe("tour IPC handlers", () => {
     }
   });
 
-  it("grants the release card to one window only, even when every window asks before any has drawn it", async () => {
+  it("reserves the release card for one of two claimants before acknowledgement", async () => {
     const results = await Promise.all([
       invokeFrom(win, channels.claimAutoTip, { scenarioId: "release-0.16.0" }),
       invokeFrom(secondWin, channels.claimAutoTip, { scenarioId: "release-0.16.0" }),
     ]);
-    expect(results).toContainEqual({ ok: true, granted: true });
-    expect(results).toContainEqual({ ok: true, granted: false, reason: "budget-spent" });
+    expect(results).toContainEqual({ ok: true, granted: true, token: expect.any(String) });
+    expect(results).toContainEqual({ ok: true, granted: false, reason: "budget-reserved" });
   });
 
   it("never lets Welcome or a plugin proposal key spend the automatic budget", async () => {
     for (const scenarioId of ["welcome-v1", "proposal:acme.plugin:setup", "acme.plugin:setup"]) {
       expect(await invoke(channels.claimAutoTip, { scenarioId })).toMatchObject({ ok: false, error: "invalid-scenario-id" });
     }
-    expect(await invoke(channels.claimAutoTip, { scenarioId: "work-board-v1" })).toEqual({ ok: true, granted: true });
+    expect(await invoke(channels.claimAutoTip, { scenarioId: "work-board-v1" })).toMatchObject({ ok: true, granted: true, token: expect.any(String) });
   });
 
   it("starts only in the initiating window and leaves the history untouched", async () => {
@@ -459,6 +518,8 @@ describe("tour IPC handlers", () => {
     [channels.setGuideHidden, { hidden: true }],
     [channels.setTipsEnabled, { enabled: false }],
     [channels.claimAutoTip, { scenarioId: "terminal-tab-v1" }],
+    [channels.ackShown, { token: "foreign-token" }],
+    [channels.release, { token: "foreign-token" }],
   ])("refuses foreign, nested, and unregistered senders on %s", async (channel, payload) => {
     const foreign = { ...win.webContents.mainFrame, url: "https://example.invalid" };
     const subframe = { ...win.webContents.mainFrame };
@@ -486,6 +547,8 @@ describe("tour IPC handlers", () => {
     [channels.setGuideHidden, { hidden: "true" }, "invalid-guide-hidden"],
     [channels.setTipsEnabled, { enabled: "false" }, "invalid-tips-enabled"],
     [channels.claimAutoTip, { scenarioId: "unknown-tour" }, "invalid-scenario-id"],
+    [channels.ackShown, { token: true }, "invalid-auto-tip-token"],
+    [channels.release, {}, "invalid-auto-tip-token"],
   ])("rejects an invalid payload on %s before writing", async (channel, payload, error) => {
     expect(await invoke(channel, payload)).toMatchObject({ ok: false, error, message: expect.any(String) });
     expect(readFeatures).not.toHaveBeenCalled();
