@@ -90,6 +90,10 @@ async function afterPack(context: Awaited<ReturnType<typeof createPackage>>["con
       const require = createRequire(process.argv[3]);
       // The before-pack record of the fixture's helper, as the packager process holds it for after-pack.
       const arch = { 1: 'x64', 3: 'arm64' }[context.arch];
+      if (context.electronPlatformName === 'win32') {
+        const { recordWindowsJobPackageFixture } = await import(process.argv[10]);
+        recordWindowsJobPackageFixture(context.appOutDir, arch);
+      }
       const helper = process.argv[5];
       const helperSha256 = createHash('sha256').update(helper).digest('hex');
       const build = { binarySha256: helperSha256, imageSha256: helperSha256 };
@@ -145,7 +149,8 @@ async function afterPack(context: Awaited<ReturnType<typeof createPackage>>["con
   `;
   const result = spawnSync(process.execPath, ["--input-type=module", "-e", script, JSON.stringify(context),
     macPins ?? join(context.appOutDir, "resources", "fixture-sdk-pins.json"), require.resolve("../../scripts/electron-after-pack.cjs"),
-    pathToFileURL(require.resolve("../../scripts/lib/windows-path-kind-package.mjs")).href, PATH_KIND_HELPER, JSON.stringify(copy ?? null), PATH_KIND_BUNDLE, HOLDER_SWEEP_PACKAGE, HOLDER_SWEEP_HELPER], {
+    pathToFileURL(require.resolve("../../scripts/lib/windows-path-kind-package.mjs")).href, PATH_KIND_HELPER, JSON.stringify(copy ?? null), PATH_KIND_BUNDLE, HOLDER_SWEEP_PACKAGE, HOLDER_SWEEP_HELPER,
+    new URL("../../src/__tests__/support/windows-job-package-fixture.mjs", import.meta.url).href], {
     env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }, encoding: "utf8",
   });
   if (result.error) throw result.error;

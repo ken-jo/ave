@@ -103,7 +103,7 @@ describe("Windows post-sign packaging", () => {
     const script = `
       import { createRequire, registerHooks } from "node:module";
 
-      const [hook, appOutDir, arch, productFilename] = process.argv.slice(1);
+      const [hook, appOutDir, arch, productFilename, packageFixture] = process.argv.slice(1);
       const require = createRequire(import.meta.url);
 
       const calls = [];
@@ -121,12 +121,14 @@ describe("Windows post-sign packaging", () => {
         return nextLoad(url, context);
       }});
 
+      const { recordWindowsJobPackageFixture } = await import(packageFixture);
+      recordWindowsJobPackageFixture(appOutDir, { 1: "x64", 3: "arm64" }[arch]);
       await require(hook)({ electronPlatformName: "win32", appOutDir, arch: Number(arch), packager: { appInfo: { productFilename } } });
       console.log(JSON.stringify(calls));
     `;
     const result = spawnSync(process.execPath, ["--input-type=module", "-e", script,
       require.resolve("../../../scripts/electron-after-sign.cjs"),
-      appOutDir, String(arch), productFilename,
+      appOutDir, String(arch), productFilename, new URL("../../__tests__/support/windows-job-package-fixture.mjs", import.meta.url).href,
     ], { env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }, encoding: "utf8", windowsHide: true });
 
     expect(result.error).toBeUndefined();
