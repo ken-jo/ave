@@ -8,7 +8,7 @@ import { BrowserPagePrompts } from "../../components/BrowserPagePrompts.js";
 import { QuestionOverlay } from "../../components/QuestionOverlay.js";
 import { WelcomeDialog } from "../../components/WelcomeDialog.js";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "../../../../components/ui/dialog.js";
-import { getOnboardingBlockerCount, OnboardingSurfaceVisibilityContext } from "../../../../components/ui/modal-presence.js";
+import { countOnboardingBlockers, getOnboardingBlockerCount, OnboardingSurfaceVisibilityContext } from "../../../../components/ui/modal-presence.js";
 import { __setBrowserPageStatusForTest } from "../../preview/browser-page-status.js";
 import type { BrowserWorkspaceState } from "../../../../shared/browser-workspace.js";
 import type { OverlayItem } from "../../context/OverlayContext.js";
@@ -75,7 +75,7 @@ function bootProposalController(listPending: () => Promise<unknown>) {
 }
 
 /** A returning profile's onboarding with Welcome started by hand, as Help's replay or a late host start does. */
-function welcomeApi() {
+function welcomeApi(dismiss?: () => Promise<unknown>) {
   let start: ((payload: { scenarioId: string }) => void) | undefined;
   const saved = async () => ({ ok: true, state: DEFAULT_TOUR_STATE });
   const api = {
@@ -93,7 +93,7 @@ function welcomeApi() {
       },
       markSeen: saved,
       markComplete: saved,
-      dismiss: saved,
+      dismiss: dismiss ?? saved,
       completeMilestone: saved,
       setGuideHidden: saved,
     },
@@ -109,13 +109,10 @@ function WelcomeHarness({ api }: { api: never }) {
   return (
     <WelcomeDialog
       request={onboarding.welcomeRequest}
-      queueHold={onboarding.welcomeQueueHold}
       workspaceReady
       providerReady
-      settingsShown={false}
-      settingsViewsDrawn={0}
       onShown={onboarding.markWelcomeSeen}
-      onOpenProviderSettings={() => undefined}
+      onOpenProviderSettings={() => "settings:pane"}
       onReturnFromProviderSettings={() => undefined}
       onSettle={onboarding.settleWelcome}
       onCloseForNow={onboarding.closeWelcomeForNow}
@@ -269,8 +266,9 @@ describe("useRoutineOverlay — onboarding proposal answers", () => {
 
     act(() => emitStart());
     expect(welcome.queryByTestId(TEST_IDS.welcomeDialog)).toBeNull();
-    // The question, the accepted start's queue token and waiting Welcome's own entry.
-    expect(getOnboardingBlockerCount()).toBe(3);
+    // The question and waiting Welcome's own entry; the start's token went once Welcome took the start.
+    expect(countOnboardingBlockers([])).toBe(2);
+    expect(countOnboardingBlockers(["decision"])).toBe(1);
     expect(listPending).not.toHaveBeenCalled();
     expect(s.queueAdd).not.toHaveBeenCalled();
 
@@ -278,7 +276,7 @@ describe("useRoutineOverlay — onboarding proposal answers", () => {
     question.unmount();
     if (outcome === "dismissed") {
       await welcome.findByTestId(TEST_IDS.welcomeDialog);
-      // Welcome's own entry and its dialog; the token went once the dialog was registered.
+      // Welcome's own entry and its dialog.
       expect(getOnboardingBlockerCount()).toBe(2);
       expect(listPending).not.toHaveBeenCalled();
       expect(s.queueAdd).not.toHaveBeenCalled();
@@ -319,6 +317,40 @@ describe("useRoutineOverlay — onboarding proposal answers", () => {
       expect(listPending).toHaveBeenCalledOnce();
       expect(s.queueAdd).toHaveBeenCalledExactlyOnceWith(item);
     });
+    expect(getOnboardingBlockerCount()).toBe(0);
+  });
+
+  it("leaves no blocker behind when a second start lands while a stepped-aside Welcome is still saving Skip", async () => {
+    const s = setup();
+    const { pending, item } = manifestProposal();
+    const listPending = vi.fn(async () => ({ ok: true, pending }));
+    const save = deferred<void>();
+    const { api, emitStart } = welcomeApi(async () => {
+      await save.promise;
+      return { ok: true, state: DEFAULT_TOUR_STATE };
+    });
+    const welcome = render(<WelcomeHarness api={api} />);
+    await act(async () => { await Promise.resolve(); });
+    act(() => emitStart());
+    await welcome.findByTestId(TEST_IDS.welcomeDialog);
+    fireEvent.click(welcome.getByTestId("welcome-dialog:skip"));
+
+    // Another dialog takes the screen while the save is in flight, and a second start arrives behind it.
+    const other = render(<Dialog open><DialogContent>
+      <DialogTitle>Other</DialogTitle><DialogDescription>Another decision.</DialogDescription>
+    </DialogContent></Dialog>);
+    await waitFor(() => expect(welcome.queryByTestId(TEST_IDS.welcomeDialog)).toBeNull());
+    act(() => emitStart());
+    await act(async () => { bootProposalController(listPending); });
+    s.show(item);
+
+    await act(async () => { save.resolve(); });
+    await act(async () => { other.unmount(); });
+    await waitFor(() => {
+      expect(listPending).toHaveBeenCalledOnce();
+      expect(s.queueAdd).toHaveBeenCalledExactlyOnceWith(item);
+    });
+    expect(welcome.queryByTestId(TEST_IDS.welcomeDialog)).toBeNull();
     expect(getOnboardingBlockerCount()).toBe(0);
   });
 

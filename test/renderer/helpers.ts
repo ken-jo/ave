@@ -87,7 +87,7 @@ export function withApprovalSurface(node: ReactElement, surface: ApprovalSurface
 /** Render settings outside the App inside the Getting Started context the App provides, so every tab can mount. */
 export function withGettingStarted(node: ReactElement): ReactElement {
   return createElement(GettingStartedContext.Provider, {
-    value: { state: DEFAULT_TOUR_STATE, open: vi.fn(), setHidden: vi.fn(async () => true), replayWelcome: vi.fn() },
+    value: { state: DEFAULT_TOUR_STATE, open: vi.fn(), setHidden: vi.fn(async () => true), replayWelcome: vi.fn(), focusRequestSeq: 0, takeFocusRequest: () => false },
   }, node);
 }
 

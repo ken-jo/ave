@@ -169,6 +169,11 @@ import { errorMessage } from "../../shared/error-message.js";
 import type { MemoryFixTarget } from "./components/MemoryFixCard.js";
 
 /** A canvas not laid out yet measures 0x0 — that is "unmeasured", not "no room". */
+/** The onboarding registry key a pane's Settings view registers under. */
+function settingsPresenceKey(paneId: string): string {
+  return `settings:${paneId}`;
+}
+
 function measuredCanvasSize(canvas: HTMLElement | null) {
   return canvas && canvas.clientWidth > 0 && canvas.clientHeight > 0
     ? { width: canvas.clientWidth, height: canvas.clientHeight }
@@ -1852,11 +1857,30 @@ export function App() {
     focusComposer();
   }, [setActiveView, focusComposer]);
   const openGettingStarted = useCallback(() => onOpenSettings("getting-started"), [onOpenSettings]);
+  // Welcome finishing into Getting Started hands focus on into the guide, which takes it once it is drawn.
+  const guideFocusRequestedRef = useRef(false);
+  const [guideFocusRequestSeq, setGuideFocusRequestSeq] = useState(0);
+  const takeGuideFocusRequest = useCallback(() => {
+    const requested = guideFocusRequestedRef.current;
+    guideFocusRequestedRef.current = false;
+    return requested;
+  }, []);
+  const openGettingStartedFocused = useCallback(() => {
+    guideFocusRequestedRef.current = true;
+    setGuideFocusRequestSeq((seq) => seq + 1);
+    openGettingStarted();
+  }, [openGettingStarted]);
   useGettingStartedShortcut(openGettingStarted);
   const openProviderSettings = useCallback(
     () => navigateToSettingsPath({ tab: "llm", section: "llm-providers" }),
     [navigateToSettingsPath],
   );
+  // Welcome follows the Settings view in the pane the route goes to (the focused one, or a pane being created), not focus.
+  const openWelcomeProviderSettings = useCallback(() => {
+    const paneId = newPaneTargetRef.current ?? chatGroupsRef.current.focusedId;
+    openProviderSettings();
+    return settingsPresenceKey(paneId);
+  }, [openProviderSettings]);
   const openGuideDestination = useCallback((destination: GuideDestination) => {
     switch (destination) {
       case "provider": openProviderSettings(); return;
@@ -1873,7 +1897,9 @@ export function App() {
     open: openGuideDestination,
     setHidden: onboarding.setGuideHidden,
     replayWelcome: onboarding.replayWelcome,
-  }), [onboarding.tourState, onboarding.setGuideHidden, onboarding.replayWelcome, openGuideDestination]);
+    focusRequestSeq: guideFocusRequestSeq,
+    takeFocusRequest: takeGuideFocusRequest,
+  }), [onboarding.tourState, onboarding.setGuideHidden, onboarding.replayWelcome, openGuideDestination, guideFocusRequestSeq, takeGuideFocusRequest]);
 
   // The search belongs to that one opening: the panel opened later from the sidebar starts empty.
   useEffect(() => {
@@ -2597,6 +2623,7 @@ export function App() {
           exactDenyDraft={exactDenyDraft ?? null}
           onExactDenySaved={handleExactDenySaved ?? (() => undefined)}
           onDiscardExactDeny={() => setExactDenyDraft(null)}
+          presenceKey={settingsPresenceKey(paneId)}
         />
       ), "none");
     }
@@ -2852,7 +2879,7 @@ export function App() {
             {/* `relative` makes THIS full-height shell column the positioning
                 context for the floating-card Sidebar, which starts one band down
                 (`--shell-card-top`) on the tiles' top line. */}
-            <div ref={setShellElement} data-testid="app-shell" data-sidebar-state={sidebarState} className="relative grid h-screen min-w-0 grid-cols-[minmax(0,1fr)] grid-rows-[var(--shell-canvas-top)_minmax(0,1fr)] overflow-hidden">
+            <div ref={setShellElement} data-testid="app-shell" data-sidebar-state={sidebarState} data-onboarding-startup-welcome={onboarding.startupWelcome} className="relative grid h-screen min-w-0 grid-cols-[minmax(0,1fr)] grid-rows-[var(--shell-canvas-top)_minmax(0,1fr)] overflow-hidden">
               {/* Single top band — window controls + the app toolbar cluster live
                   together here. The toolbar content is passed as children so it
                   renders IN the band (no separate toolbar row below it). */}
@@ -3362,19 +3389,16 @@ export function App() {
             <PluginBackgroundEffectsPrompt />
             <WelcomeDialog
               request={onboarding.welcomeRequest}
-              queueHold={onboarding.welcomeQueueHold}
               workspaceReady={workspaceHydrated}
               providerReady={effectiveLlmReady}
-              settingsShown={activeView === "settings"}
-              settingsViewsDrawn={chatGroups.groups.filter((group) => !group.hidden && chatGroups.contentById[group.id]?.view === "settings").length}
               onShown={onboarding.markWelcomeSeen}
-              onOpenProviderSettings={openProviderSettings}
+              onOpenProviderSettings={openWelcomeProviderSettings}
               onReturnFromProviderSettings={handleInlineSettingsSaved}
               onSettle={onboarding.settleWelcome}
               onCloseForNow={onboarding.closeWelcomeForNow}
               onGoToChat={goToChat}
               onFocusComposer={focusComposer}
-              onOpenGettingStarted={openGettingStarted}
+              onOpenGettingStarted={openGettingStartedFocused}
             />
             <DevConsoleToggle />
             {/* Every browser tab's page, laid over wherever the tab is shown

@@ -53,18 +53,31 @@ describe("useOnboardingTourController", () => {
     expect(listPending).not.toHaveBeenCalled();
   });
 
+  it("says whether its startup requested the automatic Welcome, once the boot read returns", async () => {
+    const fresh = createApi();
+    const first = renderHook(() => useOnboardingTourController(fresh.api));
+    expect(first.result.current.startupWelcome).toBe("pending");
+    await waitFor(() => expect(first.result.current.startupWelcome).toBe("requested"));
+    expect(fresh.start).toHaveBeenCalledOnce();
+
+    const returning = createApi(returningDecision);
+    const second = renderHook(() => useOnboardingTourController(returning.api));
+    await waitFor(() => expect(second.result.current.startupWelcome).toBe("not-requested"));
+    expect(returning.start).not.toHaveBeenCalled();
+  });
+
   it("turns each Welcome start event into a request, and ignores other scenarios", async () => {
     const fresh = createApi();
     const { result } = renderHook(() => useOnboardingTourController(fresh.api));
     await waitFor(() => expect(fresh.start).toHaveBeenCalledOnce());
     expect(result.current.welcomeRequest).toBeNull();
     act(() => fresh.emitStart(FIRST_BOOT_SCENARIO_ID));
-    expect(result.current.welcomeRequest).toEqual({ seq: 1, kind: "automatic", invoker: null });
+    expect(result.current.welcomeRequest).toMatchObject({ seq: 1, kind: "automatic", invoker: null });
     act(() => fresh.emitStart("terminal-tab-v1"));
     expect(result.current.welcomeRequest?.seq).toBe(1);
   });
 
-  it("takes the pending-surface token in the same task it accepts a start, once, and drops it on unmount", async () => {
+  it("takes each start's own token in the task it accepts it, a newer start replacing the older one, and drops it on unmount", async () => {
     const { api, emitStart, start } = createApi(returningDecision);
     const { result, unmount } = renderHook(() => useOnboardingTourController(api));
     await waitFor(() => expect(result.current.tourState).not.toBeNull());
@@ -72,8 +85,11 @@ describe("useOnboardingTourController", () => {
     const before = getOnboardingBlockerCount();
     act(() => emitStart(FIRST_BOOT_SCENARIO_ID));
     expect(getOnboardingBlockerCount()).toBe(before + 1);
-    expect(result.current.welcomeQueueHold.held()).toBe(true);
+    const first = result.current.welcomeRequest;
     act(() => emitStart(FIRST_BOOT_SCENARIO_ID));
+    // The second start's token replaces the first one's: one outstanding token, owned by the latest start.
+    expect(getOnboardingBlockerCount()).toBe(before + 1);
+    first?.releaseHold();
     expect(getOnboardingBlockerCount()).toBe(before + 1);
     unmount();
     expect(getOnboardingBlockerCount()).toBe(before);
@@ -225,9 +241,9 @@ describe("useOnboardingTourController", () => {
       act(() => result.current.replayWelcome());
       expect(returning.start).toHaveBeenCalledWith(FIRST_BOOT_SCENARIO_ID);
       act(() => returning.emitStart(FIRST_BOOT_SCENARIO_ID));
-      expect(result.current.welcomeRequest).toEqual({ seq: 1, kind: "replay", invoker: button });
+      expect(result.current.welcomeRequest).toMatchObject({ seq: 1, kind: "replay", invoker: button });
       act(() => returning.emitStart(FIRST_BOOT_SCENARIO_ID));
-      expect(result.current.welcomeRequest).toEqual({ seq: 2, kind: "automatic", invoker: null });
+      expect(result.current.welcomeRequest).toMatchObject({ seq: 2, kind: "automatic", invoker: null });
     } finally {
       button.remove();
     }

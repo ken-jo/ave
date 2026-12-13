@@ -52,10 +52,7 @@ export const MODAL_DIALOG_SELECTOR = MODAL_DIALOG_SELECTORS.join(", ");
 
 /** Blocking dialogs, approvals, and questions pause queueing and tours; composer-local checks must use blockingSurfaceCovers rather than the whole document. */
 export const BLOCKING_SURFACE_SELECTOR = [
-  // Exclude the Welcome dialog from the blocking set or it would hold behind itself.
-  ...MODAL_DIALOG_SELECTORS.map(
-    (selector) => `${selector}:not(${testIdSelector(TEST_IDS.welcomeDialog)})`,
-  ),
+  ...MODAL_DIALOG_SELECTORS,
   testIdSelector(TEST_IDS.approvalDock),
   testIdSelector(TEST_IDS.questionOverlay),
 ].join(", ");

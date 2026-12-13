@@ -19,16 +19,20 @@ function readTourState(aveHome: string): TourState | null {
 }
 
 /**
- * A positive startup point: the Getting Started rail entry draws only once the renderer has read the stored tour state, and
- * the host decision that read returned is what decides whether Welcome starts on its own.
+ * A positive startup point: the app shell says what the renderer's startup did about Welcome once its boot read returned
+ * (`requested` or `not-requested`), so a Welcome that never shows is told apart from one that has not arrived yet. Returns
+ * the host decision alongside it.
  */
-async function startupDecision(page: Page): Promise<OnboardingDecision> {
-  await page.getByTestId("sidebar-getting-started").waitFor({ state: "visible", timeout: 60_000 });
-  return page.evaluate(async () => {
+async function startupDecision(page: Page): Promise<OnboardingDecision & { rendererRequestedWelcome: boolean }> {
+  const shell = page.getByTestId("app-shell");
+  await expect(shell).toHaveAttribute("data-onboarding-startup-welcome", /^(requested|not-requested)$/, { timeout: 60_000 });
+  const rendererRequestedWelcome = await shell.getAttribute("data-onboarding-startup-welcome") === "requested";
+  const decision = await page.evaluate(async () => {
     const result = await window.aveApi.tour.getState();
     if (!result.ok) throw new Error(`tour state unreadable: ${result.error}`);
     return result.decision;
   });
+  return { ...decision, rendererRequestedWelcome };
 }
 
 test.describe("fresh workspace", () => {
@@ -52,13 +56,25 @@ test.describe("fresh workspace", () => {
     await expect(mainWindow.getByTestId("welcome-dialog")).toHaveCount(0);
     const composer = mainWindow.getByTestId("composer-textarea").first();
     await composer.click();
-    await composer.pressSequentially("hello", { delay: 60 });
-    // A start the host sends that this window did not ask for is the automatic kind, as a delayed boot request would be.
-    await mainWindow.evaluate(() => { void window.aveApi.tour.start("welcome-v1"); });
-    await composer.pressSequentially(" there", { delay: 300 });
+    await composer.fill("hello");
+    // The user is mid-word in an IME composition when the start lands.
+    await composer.evaluate((element) => {
+      element.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true, data: "" }));
+    });
+    // A start the host sends that this window did not ask for is the automatic kind, as a delayed boot request would be. The
+    // host sends the start to the window before it answers, so once this resolves the window has accepted it.
+    const accepted = await mainWindow.evaluate(() => window.aveApi.tour.start("welcome-v1"));
+    expect(accepted).toMatchObject({ ok: true });
+    // Let the accepted start commit and paint.
+    await mainWindow.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
     await expect(mainWindow.getByTestId("welcome-dialog")).toHaveCount(0);
     await expect(composer).toBeFocused();
-    await expect(composer).toHaveValue("hello there");
+    await expect(composer).toHaveValue("hello");
+
+    // The composition commits; Welcome comes once the editor has been quiet, and gives the caret back when it closes.
+    await composer.evaluate((element) => {
+      element.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "" }));
+    });
     await expect(mainWindow.getByTestId("welcome-dialog")).toBeVisible({ timeout: 10_000 });
     await mainWindow.getByTestId("welcome-dialog:skip").click();
     await expect(composer).toBeFocused();
@@ -81,7 +97,7 @@ test.describe("fresh workspace", () => {
     await mainWindow.getByTestId("welcome-dialog:skip").click();
     await expect.poll(() => typeof readTourState(aveHome)?.scenarios[FIRST_BOOT_SCENARIO_ID]?.dismissedAt === "string").toBe(true);
     await mainWindow.reload();
-    expect(await startupDecision(mainWindow)).toMatchObject({ welcomeOutcome: "dismissed", autoWelcome: false });
+    expect(await startupDecision(mainWindow)).toMatchObject({ welcomeOutcome: "dismissed", autoWelcome: false, rendererRequestedWelcome: false });
     await expect(mainWindow.getByTestId("welcome-dialog")).toHaveCount(0);
   });
 
@@ -125,7 +141,7 @@ test.describe("configured workspace", () => {
 
   test("finishing Welcome at step 2 is stored as a completion and read back after a reload", async ({ app, mainWindow, aveHome }) => {
     await setWindowSize(app, 1280, 800);
-    expect(await startupDecision(mainWindow)).toMatchObject({ welcomeOutcome: null, autoWelcome: false });
+    expect(await startupDecision(mainWindow)).toMatchObject({ welcomeOutcome: null, autoWelcome: false, rendererRequestedWelcome: false });
     await mainWindow.evaluate(() => { void window.aveApi.tour.start("welcome-v1"); });
     const dialog = mainWindow.getByTestId("welcome-dialog");
     await expect(dialog).toBeVisible();
@@ -138,7 +154,7 @@ test.describe("configured workspace", () => {
     expect(readTourState(aveHome)?.scenarios[FIRST_BOOT_SCENARIO_ID]?.dismissedAt).toBeUndefined();
 
     await mainWindow.reload();
-    expect(await startupDecision(mainWindow)).toMatchObject({ welcomeOutcome: "completed", autoWelcome: false });
+    expect(await startupDecision(mainWindow)).toMatchObject({ welcomeOutcome: "completed", autoWelcome: false, rendererRequestedWelcome: false });
     await expect(mainWindow.getByTestId("welcome-dialog")).toHaveCount(0);
   });
 });
@@ -173,7 +189,7 @@ test.describe("upgraded workspace", () => {
       const win = await relaunched.firstWindow();
       await win.locator('[data-testid="main-toolbar"]').first().waitFor({ state: "visible", timeout: 60_000 });
       await setWindowSize(relaunched, 1280, 800);
-      expect(await startupDecision(win)).toMatchObject({ welcomeOutcome: "completed", autoWelcome: false });
+      expect(await startupDecision(win)).toMatchObject({ welcomeOutcome: "completed", autoWelcome: false, rendererRequestedWelcome: false });
       await expect(win.getByTestId("welcome-dialog")).toHaveCount(0);
       expect(fs.readFileSync(tourStatePath, "utf-8")).toBe(imported);
       expect(fs.statSync(tourStatePath).mtimeMs).toBe(importedAt);

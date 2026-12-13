@@ -1382,6 +1382,35 @@ describe("SideChatView — Getting Started's first reply", () => {
     }
   });
 
+  it("credits a succeeded answer once the side chat comes into view, even after a later turn failed while it was hidden", async () => {
+    const credited = vi.fn();
+    const stop = onReplyShown(credited);
+    try {
+      const { api, emit, acceptTurn } = makeApi();
+      const { present } = renderPresented(api);
+      await startTurn();
+      await acceptTurn(1);
+      present(false);
+      // Delivered as deltas and closed by done, with no final round stamp.
+      emit({ type: "text_delta", streamId: 1, text: "Side answer" });
+      emit({ type: "done", streamId: 1 });
+      // A follow-up goes out while the side chat is out of view, and its turn fails there.
+      await startTurn("A follow-up");
+      await acceptTurn(2);
+      emit({ type: "text_delta", streamId: 2, text: "partial" });
+      emit({ type: "error", streamId: 2, error: "boom" });
+      expect(credited).not.toHaveBeenCalled();
+
+      present(true);
+      const transcript = screen.getByTestId("side-chat-view").textContent ?? "";
+      expect(transcript).toContain("Side answer");
+      expect(transcript).toContain("A follow-up");
+      expect(credited).toHaveBeenCalled();
+    } finally {
+      stop();
+    }
+  });
+
   it("gives no credit for a failed side-chat turn", async () => {
     const credited = vi.fn();
     const stop = onReplyShown(credited);

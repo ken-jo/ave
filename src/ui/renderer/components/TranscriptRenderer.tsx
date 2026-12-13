@@ -2,7 +2,7 @@ import type { ScheduleRunRecord } from "../../../shared/routines-types.js";
 import type { AveApi } from "../types.js";
 import { ScheduleRunRecordLine } from "./schedule/ScheduleRunRecordLine.js";
 import { Loader } from "../../../components/ui/loader.js";
-import { useMemo, useState } from "react";
+import { useContext, useMemo, useState } from "react";
 import type React from "react";
 import { useTranslation } from "../../../i18n/react.js";
 import { chatSurface } from "./chat-surface.js";
@@ -24,6 +24,8 @@ import { entryRenderRevision } from "../utils/chat-entry-revision.js";
 import { TerminalObservationCommands, useTerminalObservation } from "./TerminalObservationContent.js";
 import { BrowserToolPageLines, browserPageTrail } from "./BrowserToolPageLine.js";
 import { AssistantCard } from "./AssistantCard.js";
+import { GuideReplyShownContext, GuideShownMark } from "../onboarding/GuideShownMark.js";
+import { isSucceededAnswer } from "../onboarding/guide-signals.js";
 import { UserMessageEditor } from "./UserMessageEditor.js";
 import { ToolGroupCard, toolSandboxModes } from "./ToolGroupCard.js";
 import type { ViewModeState } from "./ViewModeBanner.js";
@@ -172,6 +174,7 @@ export function TranscriptRenderer({
   const { t, locale } = useTranslation();
   const terminalObservation = useTerminalObservation(currentSessionId, observeTerminal, entries.length);
   const openNativeContextMenu = useNativeContextMenu();
+  const replyShown = useContext(GuideReplyShownContext);
 
   // Cluster fields with explicit inert defaults. These defaults ARE the no-regression contract: forgetting one produces
   // wrong runtime output (footers / actions silently vanish) with no type error.
@@ -826,8 +829,15 @@ export function TranscriptRenderer({
               ...(onToggleStar ? { onToggleStar: () => void onToggleStar(idx) } : {}),
             }
           : {};
+      const turnEnd = nextTurnStartAfter[i] ?? -1;
+      const succeeded = replyShown && !viewMode && isSucceededAnswer(
+        entry,
+        activeEntries.slice(turnStartIdx + 1, turnEnd === -1 ? activeEntries.length : turnEnd),
+        streaming && turnStartIdx === lastTurnStartIdx,
+      );
       rendered.push(
           <div key={idx} data-chat-entry-index={idx} className={`${ringCls} min-w-0 w-full max-w-full overflow-x-hidden rounded-lg`}>
+          {succeeded ? <GuideShownMark milestone="reply" shown /> : null}
           <AssistantCard
             entry={entry}
             isStarred={!!isEntryStarred(idx)}
@@ -869,6 +879,7 @@ export function TranscriptRenderer({
   }, [
     activeVendor,
     currentSessionId,
+    replyShown,
     locale,
     debugStreamEnabled,
     editBusy,

@@ -3,49 +3,16 @@
  * saw, not from a store that also tracks what the agent targets.
  */
 import type { ChatEntry } from "../../../lib/chat-stream-state.js";
-import { TurnSignalTracker, type TurnStreamFrame } from "../accessibility-signal-engine.js";
-
-/** The frames a reply tracker reads: the turn frames plus the interruption mark a stopped turn closes with. */
-export type ReplyStreamFrame = TurnStreamFrame & { interrupted?: true };
-
-/** How a turn of one conversation stream began or ended, for Getting Started's first reply. */
-export type ReplyTurnOutcome = "started" | "succeeded" | "failed";
 
 /**
- * Follows one conversation stream (a pane's chat group or the side chat) and says how each turn ended: `succeeded` when it
- * finished without an error, a stop, an interruption or a command route, `failed` when it ended any other way the turn
- * tracker reports. A new user message reports `started`, so credit an earlier turn left pending (one the user stopped, for
- * instance, reports no end) never lands on a later transcript. It does not decide whether a reply was shown; the transcript does (see `hasDisplayedReply`). Each stream
- * needs its own tracker.
+ * Getting Started's first reply, decided per transcript entry: an assistant answer with text, settled, that is not a status
+ * line, a host notice, an error, an interrupted draft, a command result or a replayed history row, in a turn that is no longer
+ * streaming and that nothing in it failed or was stopped (`turn` is every entry of that turn). The transcript draws a
+ * `GuideShownMark` with each such answer, so the credit comes from the answer being on screen, whichever turn it belongs to.
  */
-export class ReplyTurnTracker {
-  private readonly turns: TurnSignalTracker;
-
-  constructor(streamKey: string) {
-    this.turns = new TurnSignalTracker(streamKey);
-  }
-
-  observe(frame: ReplyStreamFrame): ReplyTurnOutcome | null {
-    const cue = this.turns.observe(frame);
-    if (frame.type === "user_message") return "started";
-    if (cue === null) {
-      // A command route settles its turn without a cue; it is not a reply.
-      return frame.type === "done" && frame.route === "command" ? "failed" : null;
-    }
-    return cue.id === "turnFinished" && frame.interrupted !== true ? "succeeded" : "failed";
-  }
-}
-
-/**
- * The transcript, after the stream was reduced into it, shows an answer to the latest user message: a settled assistant
- * entry with text that is not a status line, a host notice, an error, an interrupted draft or a command result.
- */
-export function hasDisplayedReply(entries: readonly ChatEntry[]): boolean {
-  let latestUser = -1;
-  entries.forEach((entry, index) => {
-    if (entry.kind === "user") latestUser = index;
-  });
-  return entries.slice(latestUser + 1).some((entry) => entry.kind === "assistant"
+export function isSucceededAnswer(entry: ChatEntry, turn: readonly ChatEntry[], turnStreaming: boolean): boolean {
+  return !turnStreaming
+    && entry.kind === "assistant"
     && entry.text.trim() !== ""
     && entry.streaming !== true
     && entry.phase !== "status"
@@ -53,7 +20,8 @@ export function hasDisplayedReply(entries: readonly ChatEntry[]): boolean {
     && entry.systemNotice === undefined
     && entry.terminalError !== true
     && entry.interrupted !== true
-    && entry.restored !== true);
+    && entry.restored !== true
+    && !turn.some((other) => other.kind === "assistant" && (other.terminalError === true || other.interrupted === true));
 }
 
 /** A small in-window channel: each pane, side panel or side chat says what the user was shown; Getting Started listens. */
@@ -76,7 +44,7 @@ const replyShown = channel();
 const toolTabShown = channel();
 const knowledgeViewShown = channel();
 
-/** A conversation in this window showed a finished reply (see `useFirstReplyCredit`). */
+/** A conversation in this window showed a succeeded answer (see `isSucceededAnswer`). */
 export const announceReplyShown = replyShown.announce;
 export const onReplyShown = replyShown.listen;
 

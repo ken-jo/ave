@@ -1,8 +1,6 @@
 /** Side chat uses shared transcript reducers but subscribes only to its dedicated stream channel; adopt stream ids from
  * matching preludes and drop stale frames before reduction. User sends interrupt, queue drains do not; approval requests
  * remain in the global gate. */
-import { ReplyTurnTracker } from "../onboarding/guide-signals.js";
-import type { FirstReplyCredit } from "./use-first-reply-credit.js";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { t } from "../../../i18n/runtime.js";
 import {
@@ -65,8 +63,6 @@ interface SideChatSendOptions {
 
 export interface UseSideChat {
   entries: ChatEntry[];
-  /** Getting Started's first-reply credit this chat holds until its view shows the reply (see `useFirstReplyCredit`). */
-  replyCredit: FirstReplyCredit;
   turnSummaryByTurnStart: Map<number, TurnSummary>;
   isStreaming: boolean;
   sessionId: string | null;
@@ -117,8 +113,6 @@ type SessionChangeResult = Awaited<ReturnType<NonNullable<AveApi["sideChat"]>["n
 interface SideChatSnapshot {
   entries: ChatEntry[];
   isStreaming: boolean;
-  /** A turn of this chat succeeded and Getting Started has not been told yet: the view announces it once it shows the reply. */
-  replyCreditPending: boolean;
   sessionId: string | null;
   draftOwnerToken: symbol;
 }
@@ -132,7 +126,7 @@ function createSideChatRuntime(retained: boolean) {
   const runtime = {
     retained,
     hydrated: false,
-    snapshot: { entries: [], isStreaming: false, replyCreditPending: false, sessionId: null, draftOwnerToken: Symbol() } as SideChatSnapshot,
+    snapshot: { entries: [], isStreaming: false, sessionId: null, draftOwnerToken: Symbol() } as SideChatSnapshot,
     listeners: new Set<() => void>(),
     unsubscribe: null as (() => void) | null,
     sessionIdRef: runtimeRef<string | null>(null),
@@ -172,9 +166,6 @@ function createSideChatRuntime(retained: boolean) {
       update({ entries: typeof next === "function" ? next(runtime.snapshot.entries) : next });
     },
     setIsStreaming: (isStreaming: boolean) => update({ isStreaming }),
-    setReplyCreditPending: (replyCreditPending: boolean) => {
-      if (runtime.snapshot.replyCreditPending !== replyCreditPending) update({ replyCreditPending });
-    },
     // First binding keeps the composer owner, including pending attachments.
     getSessionIdentity: () => paneResetPending ? undefined : attachmentOwnerToken,
     beginPaneReset: () => {
@@ -252,11 +243,7 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
     railChats.set(railScope, rail);
     return rail;
   }, [sideChat, options?.paneTabId, railScope]);
-  const { entries, isStreaming, replyCreditPending, sessionId, draftOwnerToken } = useSyncExternalStore(runtime.subscribe, runtime.read, runtime.read);
-  const replyCredit = useMemo<FirstReplyCredit>(
-    () => ({ pending: replyCreditPending, settle: () => runtime.setReplyCreditPending(false) }),
-    [replyCreditPending, runtime],
-  );
+  const { entries, isStreaming, sessionId, draftOwnerToken } = useSyncExternalStore(runtime.subscribe, runtime.read, runtime.read);
   const { setEntries, setIsStreaming, setSessionId } = runtime;
   const sessionIdRef = runtime.sessionIdRef;
   const viewMountedRef = runtime.viewMountedRef;
@@ -402,9 +389,6 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
   // The stale-frame guard still precedes reducers and session/UI mutations.
   useEffect(() => {
     if (!api.sideChat || runtime.unsubscribe !== null) return;
-    // Getting Started credits a reply the side chat showed, tracked apart from every pane stream; the view holds the credit
-    // until it shows the reply.
-    const sideReplies = new ReplyTurnTracker("side-chat");
     const handleSideStreamEvent = (event: ChatStreamEvent) => {
       // A side chat's tools write project files too: open file lists and viewers ask main again.
       notifyWorkspaceFilesChangedByStream(event);
@@ -434,8 +418,6 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
 
       const ev = event;
       if (!runtime.boundaries.accept(ev)) return;
-      const replyOutcome = sideReplies.observe(ev);
-      if (replyOutcome !== null) runtime.setReplyCreditPending(replyOutcome === "succeeded");
       if (ev.type === "user_message") {
         if (isStreamingRef.current
           && activeSendRequestIdRef.current !== null
@@ -913,7 +895,6 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
 
   return {
     entries,
-    replyCredit,
     turnSummaryByTurnStart,
     isStreaming,
     sessionId,

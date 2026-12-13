@@ -1,4 +1,4 @@
-import { createContext, useContext, useLayoutEffect, useSyncExternalStore } from "react";
+import { createContext, useCallback, useContext, useLayoutEffect, useSyncExternalStore } from "react";
 
 /**
  * Whether a modal dialog is open anywhere in this window. `DialogContent` registers while it is mounted, so the count is
@@ -7,22 +7,53 @@ import { createContext, useContext, useLayoutEffect, useSyncExternalStore } from
  */
 let openModals = 0;
 const listeners = new Set<() => void>();
-let inlineOnboardingBlockers = 0;
 const onboardingListeners = new Set<() => void>();
 let unblockNotificationPending = false;
+
+/**
+ * What an onboarding registration is, so each reader names what it looks past instead of subtracting counts:
+ * - `decision`: a surface that holds a decision the user has to see (a modal, an approval, a question, a browser prompt).
+ * - `settings`: a drawn Settings view. Proposals wait behind it; Welcome and the guide shortcut open over it.
+ * - `welcome`: Welcome's own dialog while it is on screen.
+ * - `welcome-pending`: Welcome wanting the screen without being on it (an accepted start, or Welcome stepped aside).
+ */
+export type OnboardingBlockerKind = "decision" | "settings" | "welcome" | "welcome-pending";
+
+interface OnboardingEntry {
+  kind: OnboardingBlockerKind;
+  /** Names one particular registration, for a reader that follows that surface (see `useOnboardingEntryPresent`). */
+  key?: string | undefined;
+}
+const onboardingEntries = new Set<OnboardingEntry>();
 
 /** Retained pane content can remain mounted while its pane is hidden. */
 export const OnboardingSurfaceVisibilityContext = createContext(true);
 
+/** The kind a DialogContent registers as; Welcome's dialog sets it to `welcome`. */
+export const OnboardingDialogKindContext = createContext<OnboardingBlockerKind>("decision");
+
+/** Every visible registration. Proposals wait for this to reach zero. */
 export function getOnboardingBlockerCount(): number {
-  return openModals + inlineOnboardingBlockers;
+  return onboardingEntries.size;
+}
+
+/** Visible registrations other than the kinds the reader looks past. */
+export function countOnboardingBlockers(ignoring: readonly OnboardingBlockerKind[]): number {
+  let count = 0;
+  for (const entry of onboardingEntries) if (!ignoring.includes(entry.kind)) count += 1;
+  return count;
+}
+
+function isOnboardingEntryPresent(key: string): boolean {
+  for (const entry of onboardingEntries) if (entry.key === key) return true;
+  return false;
 }
 
 const blockerChangeListeners = new Set<() => void>();
 
 /**
- * Every change to the blocker count, up or down. A surface that queues behind the others (Welcome) reads the count minus its
- * own registrations, which never reaches zero while it holds a token, so it cannot wait for `subscribeOnboardingUnblocked`.
+ * Every change to the registrations, up or down. A reader that looks past some kinds (Welcome, the guide shortcut) cannot
+ * wait for `subscribeOnboardingUnblocked`, which only fires once nothing at all is registered.
  */
 export function subscribeOnboardingBlockers(listener: () => void): () => void {
   blockerChangeListeners.add(listener);
@@ -50,27 +81,41 @@ function notifyOnboardingUnblocked(): void {
   });
 }
 
-function registerOnboardingBlocker(): () => void {
-  inlineOnboardingBlockers += 1;
+/** Register one entry; the returned release is idempotent so a double cleanup cannot drive the count negative. */
+function registerOnboardingEntry(kind: OnboardingBlockerKind, key?: string): () => void {
+  const entry: OnboardingEntry = { kind, key };
+  onboardingEntries.add(entry);
   notifyBlockersChanged();
   let released = false;
   return () => {
     if (released) return;
     released = true;
-    inlineOnboardingBlockers -= 1;
+    onboardingEntries.delete(entry);
     notifyBlockersChanged();
     notifyOnboardingUnblocked();
   };
 }
 
 /** Take a hold when queuing a surface, and release it after the surface registers or the start is dropped. */
-export const registerPendingSurface = registerOnboardingBlocker;
+export function registerPendingSurface(kind: OnboardingBlockerKind = "welcome-pending"): () => void {
+  return registerOnboardingEntry(kind);
+}
 
-export function useOnboardingBlocker(active: boolean): void {
+/**
+ * Registers while `active` and drawn: a surface inside a hidden pane (`OnboardingSurfaceVisibilityContext`) registers
+ * nothing. `key` names this registration for a reader that follows it.
+ */
+export function useOnboardingBlocker(active: boolean, kind: OnboardingBlockerKind = "decision", key?: string): void {
   const visible = useContext(OnboardingSurfaceVisibilityContext);
   useLayoutEffect(() => {
-    if (active && visible) return registerOnboardingBlocker();
-  }, [active, visible]);
+    if (active && visible) return registerOnboardingEntry(kind, key);
+  }, [active, visible, kind, key]);
+}
+
+/** Whether the registration named `key` is present, that is, its surface is mounted, active and drawn. */
+export function useOnboardingEntryPresent(key: string): boolean {
+  const read = useCallback(() => isOnboardingEntryPresent(key), [key]);
+  return useSyncExternalStore(subscribeOnboardingBlockers, read, () => false);
 }
 
 function emit(): void {
@@ -78,18 +123,17 @@ function emit(): void {
 }
 
 /** Register one open modal; the returned release is idempotent so a double cleanup cannot drive the count negative. */
-export function registerOpenModal(): () => void {
+export function registerOpenModal(kind: OnboardingBlockerKind = "decision"): () => void {
   openModals += 1;
   emit();
-  notifyBlockersChanged();
+  const releaseEntry = registerOnboardingEntry(kind);
   let released = false;
   return () => {
     if (released) return;
     released = true;
     openModals -= 1;
     emit();
-    notifyBlockersChanged();
-    notifyOnboardingUnblocked();
+    releaseEntry();
   };
 }
 

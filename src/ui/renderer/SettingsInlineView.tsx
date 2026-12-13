@@ -15,6 +15,7 @@ export function SettingsInlineView({
   exactDenyDraft = null,
   onExactDenySaved,
   onDiscardExactDeny,
+  presenceKey,
 }: {
   api: AveApi;
   initialTab: string;
@@ -31,8 +32,11 @@ export function SettingsInlineView({
   exactDenyDraft?: ExactDenyDraft | null;
   onExactDenySaved?: (requestId: string) => void;
   onDiscardExactDeny?: () => void;
+  /** Names this view's onboarding registration for a reader that follows it (Welcome's provider-settings handoff). */
+  presenceKey?: string | undefined;
 }) {
-  useOnboardingBlocker(true);
+  // A drawn Settings view: proposals wait behind it, and Welcome and the guide shortcut open over it.
+  useOnboardingBlocker(true, "settings", presenceKey);
   return (
     <SettingsContent
       api={api}

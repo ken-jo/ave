@@ -1,21 +1,21 @@
 import { useEffect, useRef } from "react";
-import { BLOCKING_SURFACE_SELECTOR, TEST_IDS, testIdSelector } from "../../../shared/test-ids.js";
+import { countOnboardingBlockers } from "../../../components/ui/modal-presence.js";
 import { matchesShortcut } from "./use-shortcuts.js";
 
 /**
  * The guide shortcut (`app.startTour`, rebindable in Shortcuts) opens Getting Started, whether or not its sidebar entry is
- * shown. It stays out of an IME composition and of another modal, approval card or question. While Welcome is open it
- * answers the shortcut itself (finishing into Getting Started), so the window does not open the guide behind it.
+ * shown. It stays out of an IME composition and of any drawn decision (a modal, an approval card, a question, a browser
+ * prompt) as the onboarding registry counts them, so a card kept in a hidden pane does not hold it. It opens over a drawn
+ * Settings view (the guide is a Settings page) and past a Welcome that is waiting off screen. While Welcome's own dialog
+ * is up, Welcome answers the shortcut itself (finishing into Getting Started), so the window does not.
  */
-const WELCOME_SELECTOR = testIdSelector(TEST_IDS.welcomeDialog);
-
 export function useGettingStartedShortcut(open: () => void): void {
   const openRef = useRef(open);
   openRef.current = open;
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
       if (event.isComposing || !matchesShortcut("app.startTour", event)) return;
-      if (document.querySelector(BLOCKING_SURFACE_SELECTOR) || document.querySelector(WELCOME_SELECTOR)) return;
+      if (countOnboardingBlockers(["settings", "welcome-pending"]) > 0) return;
       event.preventDefault();
       openRef.current();
     };

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CheckCircle2, Circle } from "lucide-react";
 import { useTranslation } from "../../../i18n/react.js";
 import { Button } from "../../../components/ui/button.js";
@@ -13,6 +13,13 @@ export function GettingStartedTab() {
   const { t } = useTranslation();
   const guide = useGettingStarted();
   const [visibilityFailed, setVisibilityFailed] = useState(false);
+  // Focus handed on to the guide (Welcome finishing into it) lands on the guide itself once it is drawn.
+  const rootRef = useRef<HTMLDivElement>(null);
+  const { focusRequestSeq, takeFocusRequest } = guide;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each new request is taken once, here or on the guide's next mount.
+  useEffect(() => {
+    if (takeFocusRequest()) rootRef.current?.focus();
+  }, [focusRequestSeq, takeFocusRequest]);
   const state = guide.state;
   const progress = state === null ? null : guideProgress(state);
   // The guide's visibility lives in the host onboarding state, not the settings document, so it registers its own control.
@@ -28,7 +35,7 @@ export function GettingStartedTab() {
   });
 
   return (
-    <div data-testid="getting-started-tab">
+    <div ref={rootRef} tabIndex={-1} className="outline-none" data-testid="getting-started-tab">
       <SettingsPageHeader title={t("gettingStarted.title")} description={t("gettingStarted.description")} />
 
       <SettingsSection

@@ -1,16 +1,17 @@
 import "./setup.js";
-import { afterEach, describe, it, expect, vi } from "vitest";
+import { afterEach, describe, it, expect, onTestFinished, vi } from "vitest";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import type { Mock } from "vitest";
 import { renderApp } from "./render-app.js";
 import { clickSidebarNavRow, collectTiles, focusTile, required, runComposerSlashAction, splitIntoTwoTiles } from "./helpers.js";
 import * as mainSurfaceStore from "../../src/ui/renderer/preview/main-surfaces.js";
-import { MOCK_DEFAULT_SETTINGS, type MockAveApi } from "./mock-ave-api.js";
+import { MOCK_DEFAULT_SESSION_ID, MOCK_DEFAULT_SETTINGS, type MockAveApi } from "./mock-ave-api.js";
 import { TEST_IDS, testIdSelector } from "../../src/shared/test-ids.js";
 import { FIRST_BOOT_SCENARIO_ID } from "../../src/shared/first-boot-tour.js";
 import { DEFAULT_TOUR_STATE, type TourState } from "../../src/shared/tour-contract.js";
 import { NO_SHORTCUT_OVERRIDES } from "../../src/shared/shortcuts.js";
 import { setShortcutSettings } from "../../src/ui/renderer/hooks/use-shortcuts.js";
+import { onToolTabShown } from "../../src/ui/renderer/onboarding/guide-signals.js";
 
 type TourMocks = Record<"getState" | "markSeen" | "markComplete" | "dismiss" | "completeMilestone" | "setGuideHidden", Mock>;
 /** The mock API types each namespace as one `Mock`; this names the tour calls the suite reads. */
@@ -81,17 +82,22 @@ describe("Welcome and Getting Started in the App", () => {
     expect(screen.getByTestId("welcome-dialog:continue")).toBeTruthy();
   });
 
-  it("the guide shortcut pressed inside Welcome finishes it first, then opens Getting Started in front", async () => {
+  it.each(["guide shortcut", "Open Getting Started"] as const)("the %s on Welcome's step 2 finishes it first, then opens Getting Started in front with focus in it", async (how) => {
     const { api, emitTourStart } = await renderApp();
     await waitFor(() => expect(tourOf(api).getState).toHaveBeenCalled());
     await act(async () => { emitTourStart(FIRST_BOOT_SCENARIO_ID); });
     await act(async () => { fireEvent.click(await screen.findByTestId("welcome-dialog:continue")); });
+    // Continue put focus on the step heading; the shortcut is pressed from there.
+    const heading = required(document.activeElement as HTMLElement | null, "step heading");
+    expect(screen.getByTestId(TEST_IDS.welcomeDialog).contains(heading)).toBe(true);
     await act(async () => {
-      fireEvent.keyDown(screen.getByTestId(TEST_IDS.welcomeDialog), { key: "/", code: "Slash", shiftKey: true, ...primary });
+      if (how === "guide shortcut") fireEvent.keyDown(heading, { key: "/", code: "Slash", shiftKey: true, ...primary });
+      else fireEvent.click(screen.getByTestId("welcome-dialog:open-getting-started"));
     });
     await waitFor(() => expect(tourOf(api).markComplete).toHaveBeenCalledWith(FIRST_BOOT_SCENARIO_ID));
     await waitFor(() => expect(screen.queryByTestId(TEST_IDS.welcomeDialog)).toBeNull());
     await waitFor(() => expect(guideShown()).toBe(true));
+    await waitFor(() => expect(screen.getByTestId("getting-started-tab").contains(document.activeElement)).toBe(true));
   });
 
   it("a guide shortcut that reaches the window while Welcome is open does not open Getting Started behind it", async () => {
@@ -123,6 +129,29 @@ describe("Welcome and Getting Started in the App", () => {
     await waitFor(() => expect(required(first ?? null, "first tile").element.querySelector("[data-settings-section]")).not.toBeNull());
     await focusTile(required(second ?? null, "second tile"));
     await act(async () => { emitTourStart(FIRST_BOOT_SCENARIO_ID); });
+    expect(await screen.findByTestId(TEST_IDS.welcomeDialog)).toBeTruthy();
+  });
+
+  it("keeps Welcome aside while the provider settings it opened stay drawn, whichever tile has focus", async () => {
+    const { container, api, emitTourStart } = await renderApp({ hasApiKey: false });
+    await waitFor(() => expect(tourOf(api).getState).toHaveBeenCalled());
+    const [first, second] = (await splitIntoTwoTiles(container)).map((tile) => required(tile ?? null, "tile"));
+    await focusTile(required(first ?? null, "first tile"));
+    await act(async () => { emitTourStart(FIRST_BOOT_SCENARIO_ID); });
+    await act(async () => { fireEvent.click(await screen.findByTestId("welcome-dialog:open-provider-settings")); });
+    const providers = await waitFor(() => required(
+      required(first ?? null, "first tile").element.querySelector('[data-settings-section="llm-providers"]'), "provider settings"));
+
+    // Moving focus to the other conversation does not leave the provider settings, which are still on screen.
+    await focusTile(required(second ?? null, "second tile"));
+    await act(async () => { await Promise.resolve(); });
+    expect(providers.isConnected).toBe(true);
+    expect(screen.queryByTestId(TEST_IDS.welcomeDialog)).toBeNull();
+
+    // Closing them in their own tile is leaving them.
+    await act(async () => {
+      fireEvent.click(required(required(first ?? null, "first tile").element.querySelector<HTMLElement>('[data-testid="pane-close"]'), "close"));
+    });
     expect(await screen.findByTestId(TEST_IDS.welcomeDialog)).toBeTruthy();
   });
 
@@ -169,6 +198,27 @@ describe("Welcome and Getting Started in the App", () => {
 
     await act(async () => { emitViewActivate("home"); });
     await waitFor(() => expect(container.textContent).toContain("Answered behind Settings"));
+    await waitFor(() => expect(tourOf(api).completeMilestone).toHaveBeenCalledWith("first-reply"));
+  });
+
+  it("credits a successful answer the user returns to, even after a later turn behind Settings failed", async () => {
+    const { container, api, emitChatStream, emitViewActivate } = await renderApp();
+    await waitFor(() => expect(tourOf(api).getState).toHaveBeenCalled());
+    await act(async () => { emitViewActivate("settings"); });
+    await waitFor(() => expect(document.querySelector("[data-settings-section]")).not.toBeNull());
+    await act(async () => {
+      emitChatStream({ type: "text_delta", streamId: 60, text: "The first answer" });
+      emitChatStream({ type: "done", streamId: 60 });
+    });
+    await act(async () => {
+      emitChatStream({ type: "user_message", streamId: 61, text: "A queued follow-up", hostSubmitted: true, sessionId: MOCK_DEFAULT_SESSION_ID });
+      emitChatStream({ type: "error", streamId: 61, error: "boom" });
+    });
+    await act(async () => { await Promise.resolve(); });
+    expect(tourOf(api).completeMilestone).not.toHaveBeenCalledWith("first-reply");
+
+    await act(async () => { emitViewActivate("home"); });
+    await waitFor(() => expect(container.textContent).toContain("The first answer"));
     await waitFor(() => expect(tourOf(api).completeMilestone).toHaveBeenCalledWith("first-reply"));
   });
 
@@ -230,20 +280,23 @@ describe("Getting Started tool and knowledge milestones from what the panes draw
       surfaceStore = useMainSurfaces();
       return surfaceStore;
     });
-    const { container, api } = await renderApp({
+    const { container } = await renderApp({
       hasApiKey: true, terminal: true,
       settings: { ...MOCK_DEFAULT_SETTINGS, system: { closeBehavior: "hide-to-tray", mainLayout: splitLayout("main", { "group-2": terminal }, [terminal]) } },
     });
     const cell = () => required(container.querySelector<HTMLElement>('[data-testid="pane-cell:group-2"]'), "second pane cell");
     await waitFor(() => expect(cell().querySelector('[data-surface-kind="terminal"]')).not.toBeNull());
+    // The terminal was credited while it was drawn and the controller saves a milestone once, so this listens to what the
+    // pane itself announces from here on.
+    const announced = vi.fn();
+    onTestFinished(onToolTabShown(announced));
     // The surface ends behind the pane's back: the pane still names a terminal view and draws the placeholder for it.
     await act(async () => { surfaceStore.close(terminal.tabId); });
     await waitFor(() => expect(cell().querySelector('[data-testid="surface-pane-gone"]')).not.toBeNull());
-    tourOf(api).completeMilestone.mockClear();
     await focusTile(required(collectTiles(container).find((tile) => tile.chatGroupId === "group-2") ?? null, "second tile"));
     await act(async () => { await Promise.resolve(); });
     expect(cell().querySelector('[data-testid="surface-pane-gone"]')).not.toBeNull();
-    expect(tourOf(api).completeMilestone).not.toHaveBeenCalledWith("first-tool-tab");
+    expect(announced).not.toHaveBeenCalled();
   });
 
   it("credits the work board from the pane that draws it", async () => {

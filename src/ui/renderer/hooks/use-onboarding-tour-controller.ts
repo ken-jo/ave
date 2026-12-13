@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { getApi } from "../api-client.js";
 import { useTranslation } from "../../../i18n/react.js";
 import { FIRST_BOOT_SCENARIO_ID } from "../../../shared/first-boot-tour.js";
@@ -17,18 +17,13 @@ export interface WelcomeRequest {
   seq: number;
   kind: "automatic" | "replay";
   invoker: HTMLElement | null;
-}
-
-/**
- * The pending-surface token an accepted Welcome start holds in the onboarding blocker registry, so nothing queued behind
- * onboarding (proposals) slips in between the start and Welcome's first visible step. Welcome releases it once its step is
- * registered as an open modal; the controller releases it when the window's onboarding unmounts.
- */
-export interface WelcomeQueueHold {
-  /** The token is still counted in the registry. */
-  held: () => boolean;
-  /** Idempotent. */
-  release: () => void;
+  /**
+   * Releases this start's own pending-surface token in the onboarding registry, taken when the start was accepted so nothing
+   * queued behind onboarding (proposals) slips in before Welcome takes the request. Welcome releases it once it has taken the
+   * request and holds its own entry; the controller releases it when a newer start replaces this one before that, and when
+   * the window's onboarding unmounts. Idempotent.
+   */
+  releaseHold: () => void;
 }
 
 export interface UseOnboardingTourControllerResult {
@@ -40,7 +35,12 @@ export interface UseOnboardingTourControllerResult {
   tourState: TourState | null;
   /** The latest Welcome start this window received, null before the first. */
   welcomeRequest: WelcomeRequest | null;
-  welcomeQueueHold: WelcomeQueueHold;
+  /**
+   * What this window's startup did about Welcome: `pending` until the boot read returns, then whether the host's decision
+   * had it request the automatic start. Drawn on the app shell so a check can tell a start that was never asked for from
+   * one that has not arrived yet.
+   */
+  startupWelcome: "pending" | "requested" | "not-requested";
   markWelcomeSeen: () => void;
   /** Persists the Welcome outcome; false when the host could not save it, so the caller keeps Welcome recoverable. */
   settleWelcome: (outcome: WelcomeOutcome) => Promise<boolean>;
@@ -65,6 +65,7 @@ export function useOnboardingTourController(
   const [canRequestProposals, setCanRequestProposals] = useState(false);
   const [tourState, setTourState] = useState<TourState | null>(null);
   const [welcomeRequest, setWelcomeRequest] = useState<WelcomeRequest | null>(null);
+  const [startupWelcome, setStartupWelcome] = useState<UseOnboardingTourControllerResult["startupWelcome"]>("pending");
   // Set while this window's own replay is on its way to the host; undefined means the next start is the automatic one.
   const pendingReplayRef = useRef<HTMLElement | null | undefined>(undefined);
   const proposalsRequestedRef = useRef(false);
@@ -108,6 +109,7 @@ export function useOnboardingTourController(
         bootKnownRef.current = true;
         flushHeldMilestonesRef.current();
         if (result.decision.releaseProposals) setCanRequestProposals(true);
+        setStartupWelcome(result.decision.autoWelcome ? "requested" : "not-requested");
         if (result.decision.autoWelcome) await api.tour.start(FIRST_BOOT_SCENARIO_ID);
       } catch {
         // Welcome can always be opened later from Getting Started.
@@ -118,28 +120,27 @@ export function useOnboardingTourController(
     };
   }, [api]);
 
-  const queueTokenRef = useRef<(() => void) | null>(null);
-  const welcomeQueueHold = useMemo<WelcomeQueueHold>(() => ({
-    held: () => queueTokenRef.current !== null,
-    release: () => {
-      const release = queueTokenRef.current;
-      queueTokenRef.current = null;
-      release?.();
-    },
-  }), []);
-  useEffect(() => () => welcomeQueueHold.release(), [welcomeQueueHold]);
+  // The latest start, whose token is the only one that can still be outstanding: each start releases the one before it.
+  const latestRequestRef = useRef<WelcomeRequest | null>(null);
+  useEffect(() => () => latestRequestRef.current?.releaseHold(), []);
 
   useEffect(() => api.tour.onStart(({ scenarioId }) => {
     if (scenarioId !== FIRST_BOOT_SCENARIO_ID) return;
     // Taken in the same task the start is accepted in: a proposal check that runs before Welcome renders already sees it.
-    queueTokenRef.current ??= registerPendingSurface();
+    const releaseHold = registerPendingSurface("welcome-pending");
     const replayInvoker = pendingReplayRef.current;
     pendingReplayRef.current = undefined;
-    setWelcomeRequest((previous) => ({
+    const previous = latestRequestRef.current;
+    const request: WelcomeRequest = {
       seq: (previous?.seq ?? 0) + 1,
       kind: replayInvoker === undefined ? "automatic" : "replay",
       invoker: replayInvoker ?? null,
-    }));
+      releaseHold,
+    };
+    latestRequestRef.current = request;
+    // A start Welcome has not taken yet is superseded by this one, token and all.
+    previous?.releaseHold();
+    setWelcomeRequest(request);
   }), [api]);
 
   const markWelcomeSeen = useCallback(() => {
@@ -224,7 +225,7 @@ export function useOnboardingTourController(
     effectiveHasApiKey: hasApiKey,
     tourState,
     welcomeRequest,
-    welcomeQueueHold,
+    startupWelcome,
     markWelcomeSeen,
     settleWelcome,
     closeWelcomeForNow,

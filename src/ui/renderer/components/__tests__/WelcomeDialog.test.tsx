@@ -4,21 +4,32 @@ import { WELCOME_TYPING_QUIET_MS, WelcomeDialog, type WelcomeDialogProps } from 
 import type { WelcomeRequest } from "../../hooks/use-onboarding-tour-controller.js";
 import { ApprovalDock } from "../permissions/ApprovalDock.js";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "../../../../components/ui/dialog.js";
-import { getOnboardingBlockerCount, registerPendingSurface } from "../../../../components/ui/modal-presence.js";
+import {
+  OnboardingSurfaceVisibilityContext,
+  countOnboardingBlockers,
+  getOnboardingBlockerCount,
+  registerPendingSurface,
+  useOnboardingBlocker,
+} from "../../../../components/ui/modal-presence.js";
 
-const auto = (seq: number): WelcomeRequest => ({ seq, kind: "automatic", invoker: null });
-const replay = (seq: number, invoker: HTMLElement | null): WelcomeRequest => ({ seq, kind: "replay", invoker });
+const auto = (seq: number, releaseHold: () => void = () => undefined): WelcomeRequest =>
+  ({ seq, kind: "automatic", invoker: null, releaseHold });
+const replay = (seq: number, invoker: HTMLElement | null): WelcomeRequest =>
+  ({ seq, kind: "replay", invoker, releaseHold: () => undefined });
+
+/** A pane's Settings view as it registers in the onboarding registry: under its pane's key, and only while drawn. */
+function SettingsView({ paneKey }: { paneKey: string }) {
+  useOnboardingBlocker(true, "settings", paneKey);
+  return null;
+}
 
 function setup(overrides: Partial<WelcomeDialogProps> = {}) {
   const props: WelcomeDialogProps = {
     request: null,
-    queueHold: { held: () => false, release: vi.fn() },
     workspaceReady: true,
     providerReady: false,
-    settingsShown: false,
-    settingsViewsDrawn: 0,
     onShown: vi.fn(),
-    onOpenProviderSettings: vi.fn(),
+    onOpenProviderSettings: vi.fn(() => "settings:pane-a"),
     onReturnFromProviderSettings: vi.fn(),
     onSettle: vi.fn(async () => true),
     onCloseForNow: vi.fn(),
@@ -83,11 +94,15 @@ describe("WelcomeDialog", () => {
     await waitFor(() => expect(dialog()).toBeNull());
     expect(props.onSettle).not.toHaveBeenCalled();
 
-    update({ settingsShown: true });
+    const providerPane = render(<SettingsView paneKey="settings:pane-a" />);
+    // Settings shown and then closed in another pane is not the user leaving the provider settings.
+    const otherPane = render(<SettingsView paneKey="settings:pane-b" />);
+    await act(async () => { otherPane.unmount(); });
     expect(dialog()).toBeNull();
     expect(props.onReturnFromProviderSettings).not.toHaveBeenCalled();
 
-    update({ settingsShown: false, providerReady: true });
+    update({ providerReady: true });
+    await act(async () => { providerPane.unmount(); });
     expect(props.onReturnFromProviderSettings).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(screen.getByTestId("welcome-dialog:continue")).toBeTruthy());
     expect(screen.getByTestId("welcome-dialog:provider-status").getAttribute("data-ready")).toBe("true");
@@ -243,17 +258,51 @@ describe("WelcomeDialog", () => {
     expect(screen.getByTestId("welcome-dialog:step-label").textContent).toContain("2");
   });
 
-  it("holds the accepted start's queue token until its step is on screen, and does not wait behind it", async () => {
-    let held = true;
-    const release = vi.fn(() => { held = false; });
-    const token = registerPendingSurface();
-    const { update } = setup({ providerReady: true, queueHold: { held: () => held, release: () => { release(); token(); } } });
+  it("releases a start's token once it takes the start, and does not wait behind it", async () => {
+    const token = registerPendingSurface("welcome-pending");
+    const release = vi.fn(token);
+    const { update } = setup({ providerReady: true });
     expect(getOnboardingBlockerCount()).toBe(1);
-    update({ request: auto(1) });
+    update({ request: auto(1, release) });
     await waitFor(() => expect(dialog()).not.toBeNull());
     expect(release).toHaveBeenCalled();
     // Only Welcome's own entries are left: the one it holds while wanted, and its dialog.
+    expect(countOnboardingBlockers([])).toBe(2);
+    expect(countOnboardingBlockers(["welcome", "welcome-pending"])).toBe(0);
+  });
+
+  it("takes a start that arrives while it is stepped aside, releasing that start's token at once", async () => {
+    const { update } = setup({ providerReady: true });
+    update({ request: auto(1) });
+    await waitFor(() => expect(dialog()).not.toBeNull());
+    const modal = render(<Dialog open><DialogContent>
+      <DialogTitle>Other</DialogTitle><DialogDescription>Another decision.</DialogDescription>
+    </DialogContent></Dialog>);
+    await waitFor(() => expect(dialog()).toBeNull());
+
+    const release = vi.fn(registerPendingSurface("welcome-pending"));
+    update({ request: auto(2, release) });
+    expect(release).toHaveBeenCalledOnce();
+    // Welcome's own entry while wanted, and the other dialog.
     expect(getOnboardingBlockerCount()).toBe(2);
+    await act(async () => { modal.unmount(); });
+    await waitFor(() => expect(dialog()).not.toBeNull());
+  });
+
+  it("opens past an approval kept in a hidden pane", async () => {
+    render(
+      <OnboardingSurfaceVisibilityContext.Provider value={false}>
+        <div style={{ display: "none" }}>
+          <ApprovalDock conversationLabel="Work Board" onDecide={vi.fn()} queue={[{
+            id: "approval", category: "tool", toolName: "read_file", toolCategory: "read", args: {},
+            reason: "Review the file operation", createdAt: Date.now(), requireExplicit: false,
+          }]} />
+        </div>
+      </OnboardingSurfaceVisibilityContext.Provider>,
+    );
+    const { update } = setup({ providerReady: true });
+    update({ request: auto(1) });
+    await waitFor(() => expect(dialog()).not.toBeNull());
   });
 
   it("never opens during an IME composition and opens once it ends", async () => {

@@ -9,6 +9,10 @@ export interface GettingStartedModel {
   open: (destination: GuideDestination) => void;
   setHidden: (hidden: boolean) => Promise<boolean>;
   replayWelcome: () => void;
+  /** Bumped when the app asks for focus to move into the guide (Welcome finishing into it). */
+  focusRequestSeq: number;
+  /** Whether a focus request is outstanding; taking it clears it, so a later remount of the guide does not take focus. */
+  takeFocusRequest: () => boolean;
 }
 
 export const GettingStartedContext = createContext<GettingStartedModel | null>(null);

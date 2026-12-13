@@ -12,7 +12,7 @@ import { registerComposerTarget } from "../preview/composer-targets.js";
 import { ComposerApiKeyChip, ComposerVisionUnsupportedHint, resolveComposerRuntimeGates } from "./ChatComposerDock.js";
 import { AttachButton, ComposerShellTasksHelp, ShortcutsButton, TurnControlButton } from "./InputActionBar.js";
 import { MessageQueuePanel } from "./MessageQueuePanel.js";
-import { useFirstReplyCredit } from "../hooks/use-first-reply-credit.js";
+import { GuideReplyShownContext } from "../onboarding/GuideShownMark.js";
 import { useSideChat } from "../hooks/use-side-chat.js";
 import { useChatScroll } from "../hooks/use-chat-scroll.js";
 import { useConversationInput } from "../hooks/use-conversation-input.js";
@@ -226,7 +226,6 @@ function SideChatSession({
   }, [upsertToast]);
   const {
     entries,
-    replyCredit,
     turnSummaryByTurnStart,
     isStreaming,
     sessionId,
@@ -282,8 +281,9 @@ function SideChatSession({
     void onSessionsChanged?.();
   }, [sideChat, paneTabId, newSession, beginPaneReset, clear, onSessionsChanged]);
   const tileHidden = chatContext?.hidden === true;
-  // Getting Started's first reply counts once this transcript is on screen: its tab is up in an open panel of a drawn tile.
-  useFirstReplyCredit(replyCredit, entries, isStreaming, shown && composerVisible && !tileHidden);
+  // Getting Started's first reply counts an answer this transcript draws only while it is on screen: its tab is up in an open
+  // panel of a drawn tile.
+  const replyShown = shown && composerVisible && !tileHidden;
   // Late session-mutation replies cannot restore a claim after teardown.
   useLayoutEffect(() => {
     bindingActiveRef.current = true;
@@ -604,6 +604,7 @@ function SideChatSession({
           // keep-all: Korean wraps between words, not inside one, in the narrow rail.
           <EmptyState align="center" className="break-keep p-0 pt-6" title={t("chatPreviewRail.sideChat.empty")} data-testid="side-chat-empty" />
         ) : (
+          <GuideReplyShownContext.Provider value={replyShown}>
           <TranscriptRenderer
             observeTerminal={shown && !tileHidden && sessionOwned}
             entries={entries}
@@ -615,6 +616,7 @@ function SideChatSession({
               runtime?.processingDisplayLevel ?? DEFAULT_PROCESSING_DISPLAY_LEVEL
             }
           />
+          </GuideReplyShownContext.Provider>
         )}
         <div ref={chatEndRef} />
       </div>

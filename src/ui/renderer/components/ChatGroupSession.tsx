@@ -67,8 +67,7 @@ import type { ProcessingDisplayLevel } from "../../../shared/processing-display-
 import type { MemoryFixTarget } from "./MemoryFixCard.js";
 import { ScheduleChatChip } from "./schedule/ScheduleChatChip.js";
 import { getAccessibilitySignalEngine, TurnSignalTracker } from "../accessibility-signal-engine.js";
-import { ReplyTurnTracker } from "../onboarding/guide-signals.js";
-import { useFirstReplyCredit } from "../hooks/use-first-reply-credit.js";
+import { GuideReplyShownContext } from "../onboarding/GuideShownMark.js";
 import { notifyWorkspaceFilesChanged, notifyWorkspaceFilesChangedByStream } from "../utils/workspace-files-signal.js";
 
 /**
@@ -724,19 +723,6 @@ export function ChatGroupSession({
     if (cue) getAccessibilitySignalEngine().signal(cue.id, cue.eventKey);
   }), [api, turnSignalTracker]);
 
-  // Getting Started credits the first reply this pane showed: every pane follows its own stream, and a pane the view is not
-  // drawing (Settings or another view routed over it, or a tile the tree hides) holds the credit until it draws again.
-  const [replyCreditPending, setReplyCreditPending] = useState(false);
-  const settleReplyCredit = useCallback(() => setReplyCreditPending(false), []);
-  useFirstReplyCredit({ pending: replyCreditPending, settle: settleReplyCredit }, entries, streaming, !hidden);
-  useEffect(() => {
-    const replies = new ReplyTurnTracker(chatGroupId);
-    return api.onChatStream((ev) => {
-      const outcome = replies.observe(ev);
-      if (outcome !== null) setReplyCreditPending(outcome === "succeeded");
-    });
-  }, [api, chatGroupId]);
-
   const handleAbort = useCallback(async () => {
     turnSignalTracker.noteUserStop();
     // The owned completion frame marks the interrupted draft.
@@ -1280,6 +1266,9 @@ export function ChatGroupSession({
   const pendingAppDraft = composerDraft.pendingAppDrafts?.[0];
   const content = (
     <ChatContextProvider value={chatContextValue}>
+      {/* Getting Started's first reply counts an answer this transcript draws only while the view draws this tile (not
+          Settings or another view routed over it, nor a tile the tree hides). */}
+      <GuideReplyShownContext.Provider value={!hidden}>
       <ChatView
         api={api}
         onOpenRoutine={env.onOpenRoutine}
@@ -1368,6 +1357,7 @@ export function ChatGroupSession({
           onDismiss: dismissPendingAppDraft,
         } : undefined}
       />
+      </GuideReplyShownContext.Provider>
       {/* The arguments form belongs to the tile that asked for the prompt:
           a window-level dialog would send the result to whichever tile
           happened to be focused when the user finished typing. */}

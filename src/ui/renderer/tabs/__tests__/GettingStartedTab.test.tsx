@@ -18,6 +18,8 @@ function model(state: TourState | null, overrides: Partial<GettingStartedModel> 
     open: vi.fn(),
     setHidden: vi.fn(async () => true),
     replayWelcome: vi.fn(),
+    focusRequestSeq: 0,
+    takeFocusRequest: () => false,
     ...overrides,
   };
 }
