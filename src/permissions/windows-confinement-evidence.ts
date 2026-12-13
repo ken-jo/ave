@@ -29,6 +29,11 @@ function sameRoute(left: readonly unknown[], right: readonly unknown[]): boolean
   return left.length === right.length && left.every((identity, index) => Object.is(identity, right[index]));
 }
 
+interface WindowsBackendMeasurement {
+  readonly epoch: number;
+  readonly route: readonly unknown[] | undefined;
+}
+
 /** Owns the epoch and the exact receipt issued by its current probe. */
 export class WindowsBackendEvidenceOwner {
   private epoch = 0;
@@ -94,7 +99,7 @@ export class WindowsBackendEvidenceOwner {
   }
 
   /** The evidence generation and route a failure observer starts measuring against. */
-  observe(): { readonly epoch: number; readonly route: readonly unknown[] | undefined } {
+  observe(): WindowsBackendMeasurement {
     try {
       return { epoch: this.epoch, route: this.provider.route() };
     } catch {
@@ -103,10 +108,32 @@ export class WindowsBackendEvidenceOwner {
   }
 
   /** Whether nothing has replaced the evidence since `observe` returned this generation. */
-  isObserved(observed: { readonly epoch: number; readonly route: readonly unknown[] | undefined }): boolean {
-    if (observed.route === undefined || observed.epoch !== this.epoch) return false;
+  isObserved(observed: WindowsBackendMeasurement): boolean {
+    return observed.epoch === this.epoch && this.isSameRoute(observed.route);
+  }
+
+  /** Wait for newer evidence on the measured route. Only a successful proof can supersede a confirmed loss. */
+  async resolveConfirmedLoss(observed: WindowsBackendMeasurement, apply: (current: WindowsBackendMeasurement) => void): Promise<void> {
+    const { route } = observed;
+    while (route !== undefined && this.isSameRoute(route)) {
+      if (this.epoch > observed.epoch) {
+        const pending = this.pending;
+        if (pending !== undefined && sameRoute(route, pending.route)) {
+          await pending.receipt;
+          continue;
+        }
+        if (this.settled?.epoch === this.epoch && this.settled.state === "operational" && sameRoute(route, this.settled.route)) return;
+      }
+      // Apply in this turn so a refresh cannot intervene between the decision and withdrawal.
+      apply({ epoch: this.epoch, route });
+      return;
+    }
+  }
+
+  private isSameRoute(route: readonly unknown[] | undefined): boolean {
+    if (route === undefined) return false;
     try {
-      return sameRoute(observed.route, this.provider.route());
+      return sameRoute(route, this.provider.route());
     } catch {
       return false;
     }
@@ -185,12 +212,14 @@ declare const WINDOWS_BACKEND_OBSERVATION: unique symbol;
 export interface WindowsBackendObservation { readonly [WINDOWS_BACKEND_OBSERVATION]: true; readonly backend: WindowsBackend }
 
 type ContainerObservationScope = "shell" | "extension" | "common";
-const observations = new WeakMap<WindowsBackendObservation, {
+interface ObservedWindowsBackend {
   scope: ContainerObservationScope;
-  measured: ReturnType<WindowsBackendEvidenceOwner["observe"]>;
+  measured: WindowsBackendMeasurement;
   extensionEpoch: number;
   extensionRoute: readonly unknown[];
-}>();
+}
+
+const observations = new WeakMap<WindowsBackendObservation, ObservedWindowsBackend>();
 const extensionRoute = () => [
   getSandboxGeneration(), ...getWindowsConfinementRoute(),
   windowsExtensionPlan(getExtensionBackendPlan()), getWindowsHolderBackendPlan(),
@@ -207,7 +236,10 @@ export function observeWindowsBackend(backend: WindowsBackend, scope: ContainerO
 /** Revokes the evidence the observer measured. A report that outlived that evidence is dropped: it changes nothing. */
 export function reportWindowsBackendLoss(observation: WindowsBackendObservation): boolean {
   const observed = observations.get(observation);
-  if (!observed) return false;
+  return observed !== undefined && applyWindowsBackendLoss(observed);
+}
+
+function applyWindowsBackendLoss(observed: ObservedWindowsBackend): boolean {
   const shellLost = observed.scope !== "extension" && containerBackend.isObserved(observed.measured);
   const extensionLost = observed.scope !== "shell" && containerBackendLossEpoch === observed.extensionEpoch
     && sameRoute(observed.extensionRoute, extensionRoute());
@@ -237,14 +269,16 @@ export function recheckWindowsContainerBackendAfterShellFailure(dispatch?: Windo
   if (confirmation !== undefined) return confirmation;
   if (performance.now() < confirmationNotBefore) return Promise.resolve();
   const observation = observeWindowsBackend("container");
-  const measured = observations.get(observation)?.measured;
+  const observed = observations.get(observation);
   const flight: Promise<void> = (async () => {
     let confirmedLoss = false;
     try {
       confirmedLoss = isSharedMxcStartLoss(await probeContainerPowerShellStart());
     } catch { /* An inconclusive check cannot establish shared backend loss. */ }
-    if (confirmedLoss && measured !== undefined && containerBackend.isObserved(measured)) {
-      reportWindowsBackendLoss(observation);
+    if (confirmedLoss && observed !== undefined) {
+      await containerBackend.resolveConfirmedLoss(observed.measured, measured => {
+        applyWindowsBackendLoss({ ...observed, measured });
+      });
     }
     const { windowsContainerConfirmationMinIntervalMs: min, windowsContainerConfirmationMaxIntervalMs: max } = TOOL_TIMEOUT_POLICY;
     confirmationIntervalMs = confirmedLoss ? min : Math.min(max, Math.max(min, confirmationIntervalMs * 2));

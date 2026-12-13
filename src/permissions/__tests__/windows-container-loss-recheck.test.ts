@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { deferred } from "../../__tests__/support/deferred.js";
 
 const h = vi.hoisted(() => ({ probe: vi.fn() }));
 vi.mock("../mxc-windows.js", async (importOriginal) => ({
@@ -31,8 +32,10 @@ describe("container loss recheck after a shell failure", () => {
     expect(evidence.WINDOWS_BACKEND_EVIDENCE.container.isObserved(measured)).toBe(!lost);
   });
 
-  it("withdraws the ready holder route and revokes its outstanding admission after confirmed shared loss", async () => {
-    h.probe.mockResolvedValue(failure("unverified-session", "STATUS_DLL_INIT_FAILED"));
+  it.each(["no refresh", "unavailable", "operational"] as const)("settles confirmed shared loss against %s", async (refreshState) => {
+    const loss = failure("unverified-session", "STATUS_DLL_INIT_FAILED");
+    const confirmation = deferred<typeof loss>();
+    h.probe.mockReturnValueOnce(confirmation.promise);
     const { mxcShellCapability, windowsSubstrateFor } = await import("../../boot/steps/windows-sandbox-plan.js");
     const { buildMxcConfinedChildRequest } = await import("../mxc-confined-child-request.js");
     const { MXC_FIXTURE_BOOTSTRAP } = await import("../../__tests__/support/mxc-supervisor.js");
@@ -55,11 +58,37 @@ describe("container loss recheck after a shell failure", () => {
       }),
     };
     const receipt = createMxcExtensionAdmission(captured);
-    await evidence.recheckWindowsContainerBackendAfterShellFailure(evidence.observeWindowsBackend("container", "shell"));
-    expect(h.probe).toHaveBeenCalledOnce();
-    expect.soft(getWindowsHolderBackendPlan()).toBeUndefined();
-    expect.soft(getExtensionBackendPlan()).toMatchObject({ readiness: "unavailable", selectedBackend: "none" });
-    expect(() => consumeMxcExtensionAdmission(receipt, captured)).toThrow(/does not match/u);
+    let lossSettled = false;
+    const checkLoss = evidence.recheckWindowsContainerBackendAfterShellFailure(evidence.observeWindowsBackend("container", "shell"))
+      .then(() => { lossSettled = true; });
+    await vi.waitFor(() => expect(h.probe).toHaveBeenCalledOnce());
+    const owner = evidence.WINDOWS_BACKEND_EVIDENCE.container;
+    const success = { state: "available", windowsBuild: null } as const;
+    if (refreshState === "no refresh") {
+      confirmation.resolve(loss);
+    } else {
+      const probe = deferred<typeof loss | typeof success>();
+      h.probe.mockReturnValueOnce(probe.promise);
+      const refresh = owner.refresh();
+      await vi.waitFor(() => expect(h.probe).toHaveBeenCalledTimes(2));
+      confirmation.resolve(loss);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect.soft(lossSettled).toBe(false);
+      probe.resolve(refreshState === "operational" ? success : loss);
+      expect(await refresh).toMatchObject({ state: refreshState });
+    }
+    await checkLoss;
+
+    const consume = () => consumeMxcExtensionAdmission(receipt, captured);
+    if (refreshState === "operational") {
+      expect(owner.current()).toMatchObject({ state: "operational" });
+      expect(getWindowsHolderBackendPlan()).toBe(bootPlan);
+      expect(consume).not.toThrow();
+    } else {
+      expect.soft(getWindowsHolderBackendPlan()).toBeUndefined();
+      expect.soft(getExtensionBackendPlan()).toMatchObject({ readiness: "unavailable", selectedBackend: "none" });
+      expect(consume).toThrow(/does not match/u);
+    }
   });
 
   it("does not probe for a shell failure measured against evidence that was already replaced", async () => {
