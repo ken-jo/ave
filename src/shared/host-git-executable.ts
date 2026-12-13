@@ -4,10 +4,11 @@ import { dirname, join, posix, win32 } from "node:path";
 import { queryWindowsSystemDirectory, queryWindowsSystemDirectorySync } from "../main/windows-path-kind-launcher.js";
 import { buildSafeChildEnv } from "../tools/safe-env.js";
 import { type GitVersion, meetsMinimumGitVersion, parseGitVersion } from "./git-version.js";
+import { buildHostGitArgs } from "./host-git.js";
 import { runGitProbeAsync, runGitProbeSync } from "./host-git-probe.js";
 import { check, runChecksAsync, runChecksSync, throwPastDeadline, type Checks } from "./sync-async-checks.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
-import { resolveVerifiedExecutableAsync, type VerifiedExecutableCandidate } from "./verified-executable.js";
+import { resolveVerifiedExecutable, resolveVerifiedExecutableAsync, type VerifiedExecutableCandidate } from "./verified-executable.js";
 
 export interface InstallerGitInstall {
   path: string;
@@ -452,6 +453,19 @@ export function resolveHostGit(policy: "verified" | { packaged: boolean }): Prom
   }
   const { git } = discoverHostGitSync(installerGitRoot(policy.packaged));
   return gitLaunch(git);
+}
+
+type VerifiedWorkspaceProbeOptions = Omit<Parameters<typeof runGitProbeAsync>[2], "workspace">;
+
+/** Bind short repository probes to the verified executable and the workspace whose hold governs them. */
+export async function prepareVerifiedWorkspaceGitProbe(workspace: string) {
+  const executable = process.platform === "win32"
+    ? resolveVerifiedExecutable(WINDOWS_VERIFIED_GIT_INSTALLATIONS.map(({ executable, roots }) =>
+      ({ executable, installationRoots: roots })))?.executable
+    : await resolveHostGit("verified");
+  if (executable == null) return undefined;
+  return (args: readonly string[], options: VerifiedWorkspaceProbeOptions, deadline: number, configArgs?: readonly string[]) =>
+    runGitProbeAsync(executable, buildHostGitArgs(args, { configArgs }), { ...options, workspace }, deadline);
 }
 
 function gitLaunch(git: DiscoveredGit | null): HostGitLaunch | null {

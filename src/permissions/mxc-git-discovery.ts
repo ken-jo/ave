@@ -12,6 +12,7 @@ export interface MxcGitDiscoveryScope {
   readonly cwd: string;
   readonly vacantWriteDenies: readonly string[];
   readonly independentWriteDenies: readonly string[];
+  readonly enclosingRepository?: { readonly root: string; readonly marker: string };
   readonly onCeiling?: (directory: string) => void;
 }
 
@@ -85,7 +86,7 @@ export function assertMxcGitDiscoveryCeiling(directory: string | undefined): ass
   }
 }
 
-export function measureMxcGitMarkers({ project, cwd, onCeiling }: MxcGitDiscoveryScope): {
+export function measureMxcGitMarkers({ project, cwd, onCeiling, enclosingRepository }: MxcGitDiscoveryScope): {
   readonly markers: readonly MxcGitMarker[];
   readonly protectedMarkers: readonly string[];
 } {
@@ -96,9 +97,10 @@ export function measureMxcGitMarkers({ project, cwd, onCeiling }: MxcGitDiscover
   const protectedMarkers: string[] = [];
   const ceiling = win32.dirname(project);
   if (ceiling !== project) {
-    onCeiling?.(ceiling);
+    onCeiling?.(enclosingRepository === undefined ? ceiling : win32.dirname(enclosingRepository.root));
     for (let current = ceiling; ; current = win32.dirname(current)) {
-      protectedMarkers.push(win32.join(current, ".git"));
+      const marker = win32.join(current, ".git");
+      if (enclosingRepository === undefined || windowsPathKey(marker) !== windowsPathKey(enclosingRepository.marker)) protectedMarkers.push(marker);
       if (win32.dirname(current) === current) break;
     }
   }

@@ -163,3 +163,7 @@ export function linkedWorktreeGitReads(roots: readonly string[],
   }
   return reads;
 }
+
+export function readWorktreeGitfile(root: string): string {
+  return readPathFile(join(root, ".git"), root, "gitdir: ", "gitfile-unreadable");
+}

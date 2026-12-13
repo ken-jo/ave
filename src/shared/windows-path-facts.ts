@@ -313,6 +313,7 @@ export interface HeldWindowsDirectory {
   bind(launcher: ChildProcess, policy?: HeldWindowsPolicy): HeldWindowsRun;
   /** False once the helper that owns the handles has exited or failed, or after `release`. */
   isHeld(): boolean;
+  onLoss(listener: () => void): () => void;
   /** Idempotent. Resolves once the helper has closed its handles. */
   release(): Promise<void>;
 }
@@ -342,9 +343,11 @@ export function holdWindowsDirectory(path: string, forSupervisor = false, signal
   let lost = false;
   let run: HeldWindowsRun | undefined;
   let onLost: (() => void) | undefined;
+  const lossListeners = new Set<() => void>();
   const release = (): Promise<void> => {
     if (released) return closed;
     released = true;
+    lossListeners.clear();
     child.stdin?.destroy();
     channel.destroy();
     child.kill();
@@ -513,6 +516,11 @@ export function holdWindowsDirectory(path: string, forSupervisor = false, signal
     stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"],
     bind,
     isHeld: () => !released && !lost,
+    onLoss(listener) {
+      if (lost && !released) listener();
+      else if (!released) lossListeners.add(listener);
+      return () => { lossListeners.delete(listener); };
+    },
     release,
   });
   return new Promise((resolve) => {
@@ -532,8 +540,11 @@ export function holdWindowsDirectory(path: string, forSupervisor = false, signal
     };
     const failed = (): void => {
       if (!settled) { settle(undefined); return; }
+      if (lost || released) return;
       lost = true;
       onLost?.();
+      for (const listener of lossListeners) listener();
+      lossListeners.clear();
     };
     const abort = () => settle(undefined);
     const timer = setTimeout(abort, TOOL_TIMEOUT_POLICY.windowsPathKindQueryMs);

@@ -12,6 +12,7 @@ import { mxcShellCapability, planWindowsSandbox, windowsProxyOnlyCapability } fr
 import { getLocale, setLocale } from "../../i18n/index.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { openEgressInvocation } from "../../permissions/egress-invocations.js";
+import { configureEnclosingRepository } from "../../permissions/enclosing-repository-discovery.js";
 import * as osSandbox from "../../permissions/os-sandbox.js";
 import { establishMxcRuntimeRoot, establishMxcSandboxHomesParent } from "../../permissions/mxc-runtime-root.js";
 import * as mxc from "../../permissions/mxc-windows.js";
@@ -43,8 +44,11 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
     GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(base, "empty.gitconfig") } });
 
   async function run(cwd: string, command: string, extraAllowedDirectories: string[] = [],
-    { cwdOverride, inspectPreLaunchResult = false }: { cwdOverride?: string; inspectPreLaunchResult?: boolean } = {}) {
-    const context = { cwd, extraAllowedDirectories, metadata: {}, hostShellExecutionPlan: getHostShellExecutionPlan() };
+    { cwdOverride, inspectPreLaunchResult = false, blockReadsOutsideWorkingDirectories = false }: {
+      cwdOverride?: string; inspectPreLaunchResult?: boolean; blockReadsOutsideWorkingDirectories?: boolean;
+    } = {}) {
+    const context = { cwd, extraAllowedDirectories, metadata: {}, hostShellExecutionPlan: getHostShellExecutionPlan(),
+      blockReadsOutsideWorkingDirectories };
     expect(context.hostShellExecutionPlan.mode).toBe("os-sandbox");
     const result = await new PowerShellTool().execute({
       command, timeoutSeconds: TIMEOUT_SECONDS, ...(cwdOverride === undefined ? {} : { cwd: cwdOverride }),
@@ -265,6 +269,7 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
     vi.stubEnv("USERPROFILE", profile);
     vi.stubEnv("HOME", profile);
     const transport = vi.spyOn(mxc, "openMxcRequestTransport");
+    configureEnclosingRepository(() => false);
     try {
       const status = await run(project, "git status; exit $LASTEXITCODE");
       expect(status.metadata?.returncode, status.output).toBe(128);
@@ -280,6 +285,99 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
       expect(read.output).not.toContain("tracked parent sibling");
       expect(snapshotMetadata(marker)).toEqual(before);
     } finally {
+      transport.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("keeps a same-owner foreign gitfile on baseline discovery", timeout, async ({ skip }) => {
+    await ready(skip);
+    const root = join(base, "foreign-gitfile");
+    const project = join(root, "project");
+    const other = join(base, "foreign-checkout");
+    const foreignMetadata = join(other, ".git");
+    mkdirSync(project, { recursive: true });
+    mkdirSync(other);
+    git(other, "init", "-q");
+    git(other, "commit", "-q", "--allow-empty", "-m", "other checkout");
+    writeFileSync(join(root, ".git"), `gitdir: ${foreignMetadata.replaceAll("\\", "/")}\n`);
+    git(root, "rev-parse", "--absolute-git-dir");
+    const before = snapshotMetadata(foreignMetadata);
+    configureEnclosingRepository(() => true);
+    const transport = vi.spyOn(mxc, "openMxcRequestTransport");
+    try {
+      const result = await run(project, "git status; exit $LASTEXITCODE");
+      expect(result.metadata?.returncode, result.output).toBe(128);
+      expect(result.output).toContain("fatal: not a git repository");
+      const request = transport.mock.lastCall?.[0];
+      expect(request?.process.env).toContain(`GIT_CEILING_DIRECTORIES=${root}`);
+      expect(request?.filesystem.readwritePaths).not.toContain(foreignMetadata);
+      expect(snapshotMetadata(foreignMetadata)).toEqual(before);
+    } finally {
+      transport.mockRestore();
+      configureEnclosingRepository(() => false);
+    }
+  });
+
+  it("uses the enclosing repository below the profile through the contained shell tool", {
+    timeout: 2 * timeout.timeout,
+  }, async ({ skip }) => {
+    await ready(skip);
+    const profile = mkdtempSync(join(base, "owned-profile-"));
+    const area = join(profile, ".ave-test-tmp", "fixture", "layout");
+    const repo = join(area, "userrepo");
+    const project = join(repo, "proj");
+    const marker = join(repo, ".git");
+    const stray = join(profile, ".git");
+    const state = join(area, "home");
+    const local = join(area, "localappdata");
+    const temp = join(area, "tmp");
+    for (const directory of [project, stray, state, local, temp]) mkdirSync(directory, { recursive: true });
+    writeFileSync(join(repo, "root.txt"), "enclosing sibling");
+    const transport = vi.spyOn(mxc, "openMxcRequestTransport");
+    vi.stubEnv("USERPROFILE", profile);
+    vi.stubEnv("HOME", profile);
+    vi.stubEnv("AVE_HOME", state);
+    vi.stubEnv("LOCALAPPDATA", local);
+    vi.stubEnv("TEMP", temp);
+    vi.mocked(policyHome.policyHomeAnchors).mockReturnValue([profile]);
+    let enabled = false;
+    configureEnclosingRepository(() => enabled);
+    try {
+      git(repo, "init", "-q");
+      git(repo, "add", "root.txt");
+      git(repo, "commit", "-qm", "seed");
+      const status = "git status; exit $LASTEXITCODE";
+      const off = await run(project, status);
+      expect(off.metadata?.returncode, off.output).toBe(128);
+      expect(transport.mock.lastCall?.[0].process.env).toContain(`GIT_CEILING_DIRECTORIES=${repo}`);
+      enabled = true;
+      const on = await run(project, status);
+      expect(on.metadata?.returncode, on.output).toBe(0);
+      const request = transport.mock.lastCall?.[0];
+      expect(request?.filesystem.readwritePaths).toContain(marker);
+      expect(request?.filesystem.readonlyPaths).toContain(repo);
+      expect([...(request?.filesystem.readwritePaths ?? []), ...(request?.filesystem.readonlyPaths ?? [])]
+        .some(path => mxc.isWindowsPathAtOrUnder(stray, path))).toBe(false);
+      expect(request?.process.env).toContain(`GIT_CEILING_DIRECTORIES=${area}`);
+      const analysis = { blockReadsOutsideWorkingDirectories: true };
+      const read = await run(project, "Get-Content ..\\root.txt", [], analysis);
+      expect(read.output).toContain("enclosing sibling");
+      const write = await run(project, "Set-Content ..\\root.txt changed", [], { ...analysis, inspectPreLaunchResult: true });
+      expect(write.isError, write.output).toBe(true);
+      expect(readFileSync(join(repo, "root.txt"), "utf8")).toBe("enclosing sibling");
+      writeFileSync(join(project, "added.txt"), "contained");
+      const mutate = await run(project, [
+        "git add added.txt; if ($LASTEXITCODE) { exit $LASTEXITCODE }",
+        "git -c user.name=Fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm contained",
+        "if ($LASTEXITCODE) { exit $LASTEXITCODE }",
+        "git branch contained; exit $LASTEXITCODE",
+      ].join("; "));
+      expect(mutate.metadata?.returncode, mutate.output).toBe(0);
+      git(repo, "cat-file", "-e", "contained:proj/added.txt");
+    } finally {
+      configureEnclosingRepository(() => false);
+      vi.mocked(policyHome.policyHomeAnchors).mockReturnValue([join(base, "policy-home")]);
       transport.mockRestore();
       vi.unstubAllEnvs();
     }

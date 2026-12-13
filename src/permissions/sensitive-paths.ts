@@ -1334,6 +1334,7 @@ function sensitivePatternIndex(insensitivePlatform: boolean, admissionOnly: bool
 interface SensitivePathMatcherOptions {
   inspectKeyMaterial?: boolean;
   includeKeyMaterial?: boolean;
+  includeEnvironmentFiles?: boolean;
   keyMaterialByName?: boolean;
   resolveNativePath?: (path: string) => string;
   /** A caller-owned descriptor to inspect when a grant covers the path and the path still names the open file. */
@@ -1585,7 +1586,9 @@ function createPathSensitivityMatcher(
       const lower = candidate.toLowerCase();
       for (const ordinal of eligible) {
         const { pattern, test, readOnly, insensitive, literal } = patterns[ordinal]!;
-        if (pattern === "**/.env.*" && isEnvironmentTemplatePath(candidate, insensitive)) continue;
+        if (pattern === "**/.env" || pattern === "**/.env.*") {
+          if (options.includeEnvironmentFiles === false || isEnvironmentTemplatePath(candidate, insensitive)) continue;
+        }
         if (!(insensitive ? lower.includes(literal) : candidate.includes(literal))) continue;
         spend?.();
         if (!(canReadSession && readOnly) && test(candidate)) {

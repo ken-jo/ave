@@ -14,7 +14,7 @@ import * as policyPipe from "../mxc-policy-pipe.js";
 import { prepareOwnedMxcShellLaunch } from "../../__tests__/support/contained-shell-launch.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { WINDOWS_COMMAND_LINE_LIMIT, WINDOWS_COMMAND_LINE_MARGIN, windowsCommandLineLength } from "../../shared/windows-command-line.js";
-import { buildMxcShellRequest, isWindowsPathAtOrUnder, mxcRequestArgs, MXC_REQUEST_CHARACTER_LIMIT, openMxcRequestTransport, parseMxcDryRunOutput, parseMxcProbeOutput, resolveHostWxcExecPath } from "../mxc-windows.js";
+import { buildMxcShellRequest, isWindowsPathAtOrUnder, mxcRequestArgs, MXC_REQUEST_CHARACTER_LIMIT, openMxcRequestTransport, parseMxcDryRunOutput, parseMxcProbeOutput, resolveHostWxcExecPath, selectMxcEnclosingRequest } from "../mxc-windows.js";
 import { rankAdmittedMxcLists, rankMxcLists } from "../../__tests__/support/mxc-policy-rows.js";
 
 const LAUNCHER = String.raw`C:\Program Files\Ave\resources\mxc\x64\wxc-exec.exe`;
@@ -56,6 +56,17 @@ describe("request size admission", () => {
     const inline = await openMxcRequestTransport(body, LAUNCHER);
     expect(inline.args).toEqual(args);
     await inline.release();
+  });
+
+  it("selects the enclosing request at the transport limit and returns baseline above it", () => {
+    const baseline = request();
+    const padding = MXC_REQUEST_CHARACTER_LIMIT - JSON.stringify(baseline).length;
+    const atLimit = request(padding);
+    const aboveLimit = request(padding + 1);
+    expect(JSON.stringify(atLimit)).toHaveLength(MXC_REQUEST_CHARACTER_LIMIT);
+    expect(JSON.stringify(aboveLimit)).toHaveLength(MXC_REQUEST_CHARACTER_LIMIT + 1);
+    expect(selectMxcEnclosingRequest(baseline, atLimit)).toBe(atLimit);
+    expect(selectMxcEnclosingRequest(baseline, aboveLimit)).toBe(baseline);
   });
 
   it("refuses oversized JSON before opening any server", async () => {

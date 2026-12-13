@@ -1,12 +1,17 @@
-import { mkdtempSync, mkdirSync, realpathSync, renameSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useVerifiedAveHomePrivacy as installVerifiedAveHomePrivacy } from "../../__tests__/support/ave-home-privacy.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
+import { configureHostResources } from "../../main/host-resources.js";
+import { configureEnclosingRepository } from "../../permissions/enclosing-repository-discovery.js";
+import { enclosingGitMetadataRows } from "../../permissions/enclosing-repository-policy.js";
 import { openEgressInvocation } from "../../permissions/egress-invocations.js";
 import { startEgressRelayService, stopEgressRelayService } from "../../permissions/egress-relay/relay.js";
+import * as posixPolicy from "../../permissions/mxc-posix.js";
 import { captureShellWorkingDirectoryIdentity } from "../../permissions/shell-working-directory-identity.js";
+import * as policyHome from "../../shared/policy-home.js";
 import { createContainedShellLifecycle } from "../contained-shell-lifecycle.js";
 import { prepareMxcPosixShellLaunch } from "../mxc-posix-shell-launch.js";
 
@@ -77,6 +82,9 @@ describe.runIf(host === "darwin" || host === "linux")("a refused POSIX container
       expect(await lifecycle.dispose()).toEqual([]);
       expect(harness.hostSpawn).not.toHaveBeenCalled();
     } finally {
+      configureEnclosingRepository(() => false);
+      vi.restoreAllMocks();
+      vi.unstubAllEnvs();
       invocation.release();
       await stopEgressRelayService();
       setProcessPlatform(host);
@@ -91,6 +99,73 @@ describe.runIf(host === "darwin" || host === "linux")("a refused POSIX container
       ...options,
     }, lifecycle);
   const authorize = async (grant: () => boolean) => grant();
+
+  it.each(["setting off", "linked worktree with external metadata", "linked worktree with external common directory",
+    "gitfile-backed submodule with external metadata"] as const)("stages the baseline request with %s", async mode => {
+    const enabled = mode !== "setting off";
+    configureEnclosingRepository(() => enabled);
+    const marker = join(root, ".git");
+    if (!enabled) mkdirSync(marker);
+    const home = join(root, "profile");
+    const state = join(root, "ave-home");
+    mkdirSync(home);
+    mkdirSync(state);
+    configureHostResources({ resourcePath: join(root, "resources"), isPackaged: false });
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("XDG_CONFIG_HOME", join(home, ".config"));
+    vi.stubEnv("AVE_HOME", state);
+    vi.spyOn(policyHome, "policyHomeAnchors").mockReturnValue([home]);
+    vi.spyOn(posixPolicy, "posixPathFoldsCase").mockReturnValue(false);
+    // The reference uses a case-sensitive volume with the same fixture layout and no host root listing.
+    const policyLookups = posixPolicy.posixPolicyLookups;
+    vi.spyOn(posixPolicy, "posixPolicyLookups").mockImplementation((home, foldsCase) => {
+      const lookups = policyLookups(home, foldsCase);
+      const fixturePath = (path: string) => path === root || path.startsWith(`${root}/`);
+      const ancestor = (path: string) => path === "/" || root.startsWith(`${path}/`);
+      return {
+        ...lookups,
+        canonical: path => fixturePath(path) ? lookups.canonical(path) : path,
+        exists: path => ancestor(path) || (fixturePath(path) && lookups.exists(path)),
+        readable: path => ancestor(path) || (fixturePath(path) && lookups.readable(path)),
+        children: (path, limit) => fixturePath(path) ? lookups.children(path, limit) : [],
+      };
+    });
+    const externalCommon = join(root, "..", "primary", ".git");
+    const common = mode === "gitfile-backed submodule with external metadata"
+      ? join(externalCommon, "modules", "workspace") : externalCommon;
+    const gitdir = mode === "linked worktree with external common directory" ? join(root, "metadata")
+      : mode === "linked worktree with external metadata" ? join(common, "worktrees", "workspace") : common;
+    const verify = vi.fn();
+    // Discovery requires linked entries under the common directory. Supply rows for the local entry
+    // to exercise the adapter's independent common-directory check with a synthetic candidate.
+    const rowsCommon = mode === "linked worktree with external common directory" ? gitdir : common;
+    const enclosingRepository = enabled ? { root, marker, markerFile: true, common, gitdir,
+      rows: enclosingGitMetadataRows(gitdir, rowsCommon, []), movementPins: [marker, gitdir, common], verify } : undefined;
+    const input = { cwd, project: cwd, egressToken: invocation.token, commandLine: "printf control",
+      env: { PATH: "/usr/bin:/bin" }, allowRead: [cwd], allowWrite: [cwd], denyRead: [], floorPierces: [], timeoutMs: 0 };
+    // The protected write floor pins the host runtime's ancestors.
+    const originalExecPath = process.execPath;
+    process.execPath = "/home/example/.bun/bin/bun";
+    const launch = await prepareMxcPosixShellLaunch({ ...input, enclosingRepository }, lifecycle)
+      .finally(() => { process.execPath = originalExecPath; });
+    const [staging] = readdirSync(runtimeRoot);
+    if (staging === undefined) throw new Error("Launch did not stage a request");
+    const staged = readFileSync(join(runtimeRoot, staging, "request.json"), "utf8");
+    const ancestorPins: string[] = [];
+    for (let parent = dirname(root); parent !== "/"; parent = dirname(parent)) {
+      ancestorPins.push(` (literal "${parent}")`);
+    }
+    const serializedPins = JSON.stringify(ancestorPins.join("")).slice(1, -1);
+    // Captured from the macOS launch path at e9fe029116.
+    const fixture = new URL("../../permissions/__tests__/fixtures/seatbelt-shell-request-baseline.txt", import.meta.url);
+    const expected = readFileSync(fixture, "utf8")
+      .replace("<TMP_ANCESTOR_PINS>", serializedPins)
+      .replaceAll("<TMP_ROOT>", root)
+      .replaceAll("<PROXY_PORT>", String(launch.proxyPort));
+    expect(`${staged}\n`).toBe(expected);
+    expect(launch.holdsHostGit).toBe(false);
+    expect(verify).not.toHaveBeenCalled();
+  });
 
   it("refuses a working directory inside another instance's runtime root", async () => {
     const other = join(runtimeRoot, "..", "fedc4321");

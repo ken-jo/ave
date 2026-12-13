@@ -1,10 +1,11 @@
-import { execFileSync, spawn, type ChildProcess, type ExecFileOptions } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess, type ExecFileOptions, type SpawnOptions } from "node:child_process";
 import { forceKillManagedChildProcess } from "../main/managed-child-processes.js";
 import { spawnHostGitIfWorkspaceFree } from "./host-git.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
 
 interface ProbeOutput {
   stdout: string;
+  stderr?: string;
   exitCode?: number;
 }
 
@@ -28,10 +29,17 @@ export function runGitProbeSync(path: string, args: string[], options: ProbeOpti
   }
 }
 
-export function runGitProbeAsync(path: string, args: string[], options: ProbeOptions, deadline?: number): Promise<ProbeOutput> {
+export function runGitProbeAsync(path: string, args: string[], options: ProbeOptions & {
+  readonly workspace?: string;
+  readonly captureStderr?: boolean;
+  readonly signal?: AbortSignal;
+}, deadline?: number): Promise<ProbeOutput> {
+  const { workspace, captureStderr, signal, ...processOptions } = options;
+  const spawnOptions: SpawnOptions = { ...processOptions, windowsHide: true, stdio: ["ignore", "pipe", captureStderr ? "pipe" : "ignore"] };
   const probeDeadline = Math.min(performance.now() + TOOL_TIMEOUT_POLICY.projectGitQueryMs, deadline ?? Infinity);
-  return collectGitProbe(() => spawn(path, args, { ...options, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }),
-    probeDeadline, MAX_STDOUT_BYTES);
+  // Installation probes only inspect the executable. Repository probes must supply the workspace even when cwd differs.
+  return collectGitProbe(() => workspace === undefined ? spawn(path, args, spawnOptions)
+    : spawnHostGitIfWorkspaceFree(workspace, path, args, spawnOptions, probeDeadline), probeDeadline, MAX_STDOUT_BYTES, signal);
 }
 
 export function runWorkspaceGitProbe(path: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<ProbeOutput> {
@@ -49,9 +57,10 @@ function collectGitProbe(start: () => ChildProcess | "held" | "no-folder", deadl
       resolve({ stdout: "" });
       return;
     }
-    const stdout = child.stdout;
+    const { stdout, stderr } = child;
     if (!stdout) throw new Error("Git probe must pipe stdout");
     const chunks: Buffer[] = [];
+    const errors: Buffer[] = [];
     let bytes = 0;
     let settled = false;
     const settle = (result: ProbeOutput) => {
@@ -66,6 +75,7 @@ function collectGitProbe(start: () => ChildProcess | "held" | "no-folder", deadl
       if (settled) return;
       settle({ stdout: "" });
       stdout.destroy();
+      stderr?.destroy();
       try {
         // The Windows tree kill runs asynchronously; elsewhere the undetached probe gets a plain signal, keeping sync child APIs off discovery.
         if (process.platform === "win32") void forceKillManagedChildProcess(child, "host git probe stopped");
@@ -77,13 +87,16 @@ function collectGitProbe(start: () => ChildProcess | "held" | "no-folder", deadl
     const timer = setTimeout(stop, Math.ceil(deadline - performance.now()));
     timer.unref();
     signal?.addEventListener("abort", stop, { once: true });
-    stdout.on("data", (chunk: Buffer) => {
+    const append = (target: Buffer[], chunk: Buffer): void => {
       if (settled) return;
       bytes += chunk.length;
       if (bytes > maxOutputBytes) stop();
-      else chunks.push(chunk);
-    });
+      else target.push(chunk);
+    };
+    stdout.on("data", (chunk: Buffer) => append(chunks, chunk));
+    stderr?.on("data", (chunk: Buffer) => append(errors, chunk));
     child.on("error", () => settle({ stdout: "" }));
-    child.once("close", (code) => settle({ stdout: Buffer.concat(chunks).toString("utf8"), exitCode: code ?? undefined }));
+    child.once("close", (code) => settle({ stdout: Buffer.concat(chunks).toString("utf8"), exitCode: code ?? undefined,
+      ...(stderr ? { stderr: Buffer.concat(errors).toString("utf8") } : {}) }));
   }).catch(() => ({ stdout: "" }));
 }

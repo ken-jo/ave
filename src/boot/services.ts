@@ -11,6 +11,7 @@ import { DEFAULT_LOCALE, normalizeLocale, setLocale, tryLoadLocaleMessages,
 } from "../i18n/index.js";
 import { WindowsSessionRepository } from "../memory/session-repository-win32.js";
 import { MemoryManager, type MemoryManagerOptions } from "../memory/memory-manager.js";
+import { configureEnclosingRepository } from "../permissions/enclosing-repository-discovery.js";
 import { configureSeatbeltLocalPorts } from "../permissions/seatbelt-local-ports.js";
 import { isWindowsBackgroundFeatureReleaseEnabled, sessionSearchIndexPolicySource } from "../permissions/windows-background-features.js";
 import { registerShutdownHook } from "../main/app-shutdown.js";
@@ -178,6 +179,7 @@ export async function bootstrapCoreServices(mainWindow: MainWindow | null, host:
   });
 
   configureSeatbeltLocalPorts(() => settingsService.get("features")?.isolatedCommandLocalPorts === true);
+  configureEnclosingRepository(() => settingsService.get("features")?.includeEnclosingRepository !== false);
   const toolRegistry = new ToolRegistry();
   // Register shell tools with canonical permission metadata so approval and AST validation apply.
   toolRegistry.register(new BashTool());

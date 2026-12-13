@@ -45,6 +45,20 @@ describe("modified settings actions", () => {
     expect(api.updateSettings).not.toHaveBeenCalled();
   });
 
+  it("resets enclosing repository access through the security settings boundary", async () => {
+    const settings = structuredClone(DEFAULT_SETTINGS);
+    requiredFixture(settings.features).includeEnclosingRepository = false;
+    const { container, api, ns } = setup("permissions-os-sandbox", settings);
+    ns.permission.updateSecuritySettings.mockResolvedValue(structuredClone(DEFAULT_SETTINGS));
+    const reset = await waitFor(() => {
+      const button = container.querySelector<HTMLButtonElement>('[data-setting-id="features.includeEnclosingRepository"] button');
+      assert(button); return button;
+    });
+    fireEvent.click(reset);
+    await waitFor(() => expect(ns.permission.updateSecuritySettings).toHaveBeenCalledWith({ features: { includeEnclosingRepository: true } }));
+    expect(api.updateSettings).not.toHaveBeenCalled();
+  });
+
   it("keeps the modified marker and a visible error when persistence is refused", async () => {
     const settings = structuredClone(DEFAULT_SETTINGS); settings.chat.autoCompact = false;
     const { container, api, findByRole } = setup("chat-optimization", settings);

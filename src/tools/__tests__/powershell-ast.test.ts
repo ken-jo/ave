@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { beforeAll, afterEach, describe, expect, it } from "vitest";
@@ -21,6 +21,26 @@ function check(summary: PowerShellAstSummary) {
 beforeAll(() => configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false }));
 
 describe("native PowerShell AST facts", () => {
+  it("admits a sibling read under the enclosing worktree while keeping the write boundary", () => {
+    const profile = mkdtempSync(join(tmpdir(), "ave-ps-facts-"));
+    roots.push(profile);
+    const repo = join(profile, "userrepo");
+    const project = join(repo, "proj");
+    mkdirSync(project, { recursive: true });
+    mkdirSync(join(repo, "ab"));
+    writeFileSync(join(repo, "ab", "root.txt"), "sibling");
+    writeFileSync(join(profile, "outside.txt"), "outside");
+    const read = command("Get-Content", [literal("../ab/root.txt")]);
+    const write = command("Set-Content", [literal("../ab/root.txt"), literal("changed")]);
+    const outside = command("Get-Content", [literal("../../outside.txt")]);
+    expect(findPowerShellAstPathViolation(read, project, project, [], true)?.kind).toBe("sandbox-boundary");
+    expect(findPowerShellAstPathViolation(read, project, project, [], true, undefined, undefined, repo)).toBeNull();
+    for (const ast of [write, outside]) {
+      expect(findPowerShellAstPathViolation(ast, project, project, [], true, undefined, undefined, repo)?.kind)
+        .toBe("sandbox-boundary");
+    }
+  });
+
   it("keeps detached process invocation structurally denied even with a literal read body", () => {
     expect(validatePowerShellAst(command("Start-Process", [literal("pwsh"),
       { kind: "parameter", name: "ArgumentList", text: "-ArgumentList", argument: literal("-c Get-Content /outside/notes.txt") },

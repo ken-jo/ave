@@ -713,6 +713,7 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
       command: () => { throw new Error("Unexpected held launcher command"); },
       bind: () => { throw new Error("Unexpected held launcher bind"); },
       isHeld: () => true,
+      onLoss: () => () => {},
       release: async () => {},
     };
     const supervisor = vi.mocked(spawnManaged);

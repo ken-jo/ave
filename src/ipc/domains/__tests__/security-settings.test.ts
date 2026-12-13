@@ -47,6 +47,18 @@ describe('security settings user consent boundary', () => {
     });
     expect(await f.call({ features: { osToolSandbox: false } })).toMatchObject({ ok: false });
   });
+  it("requires a native gesture and audits the enclosing repository setting", async () => {
+    const f = setup();
+    const patch = { features: { includeEnclosingRepository: false } };
+    expect(containsSecuritySettings(patch)).toBe(true);
+    expect(await f.call(patch)).toMatchObject({ ok: false, error: "user-keyboard-required" });
+    f.contents.emit("before-mouse-event", {}, { type: "mouseUp" });
+    await f.call(patch);
+    expect(f.settingsService.patch).toHaveBeenCalledExactlyOnceWith(patch);
+    expect(f.events).toHaveBeenLastCalledWith({
+      event: "security_settings_changed", phase: "committed", includeEnclosingRepository: false,
+    });
+  });
   it.each(['blur', 'did-start-navigation', 'destroyed'])('invalidates pending native input after %s', async (name) => {
     const f = setup(); f.contents.emit('before-input-event', {}, { type: 'keyDown', isAutoRepeat: false }); f.contents.emit(name);
     expect(await f.call({ features: { osToolSandbox: false } })).toMatchObject({ ok: false });

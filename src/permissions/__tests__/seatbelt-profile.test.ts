@@ -8,6 +8,7 @@ import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { shellPolicyModel } from "../../tools/mxc-shell-launch.js";
 import { getBuiltinShellReadPolicy, getDefaultSensitiveWriteDenyEntries, getProtectedReadDenyFloor } from "../os-sandbox.js";
 import { buildSeatbeltShellRequest } from "../mxc-macos.js";
+import { enclosingGitMetadataRows } from "../enclosing-repository-policy.js";
 import { buildSeatbeltSandboxWritePolicy } from "../sandbox-write-policy.js";
 import { posixPolicyLookups, rankPosixContainerRows, type PosixPolicyLookups } from "../mxc-posix.js";
 import { buildPolicyModel, policyFloorRow, policyGrantRow, type PolicyModel, type PolicyRow } from "../policy-model.js";
@@ -37,7 +38,118 @@ function fixture(paths = lookups) {
   return { model, grants, lookups: paths, unixSocketRoots: [], proxyPort: 9000 };
 }
 
+function enclosingProfile(root: string, project: string, common: string, paths: PosixPolicyLookups) {
+  const marker = `${root}/.git`;
+  const carrier = `${common}/worktrees`;
+  const gitdir = `${carrier}/active`;
+  const hook = `${project}/.githooks`;
+  const rows = enclosingGitMetadataRows(gitdir, common, [hook]);
+  const movementPins = [marker, common, carrier, gitdir];
+  const enclosingRepository = { root, marker, markerFile: true, common, gitdir, rows, movementPins, verify() {} };
+  const model = buildPolicyModel({ userGrants: [], extensionManifests: [], floors: [], launchGrants: [
+    policyGrantRow(root, "ro", "launch-grant", true),
+    ...[project, ...rows.writableRoots].map(path => policyGrantRow(path, "rw", "launch-grant", true)),
+  ] });
+  const { request } = buildSeatbeltShellRequest({ model, lookups: paths, cwd: project, commandLine: "true",
+    env: {}, timeoutMs: 5000, proxyUrl: "http://127.0.0.1:9000", enclosingRepository });
+  return { profile: request.seatbelt.profileOverride, rows, movementPins, marker, carrier, gitdir, hook };
+}
+
 describe("Seatbelt shell profile", () => {
+  it("preserves the baseline profile bytes without the overlay", () => {
+    const profile = buildSeatbeltShellProfile(fixture());
+    expect(profile).toBe(readFileSync(new URL("./fixtures/seatbelt-shell-baseline.txt", import.meta.url), "utf8"));
+  });
+
+  it.each([true, false])("keeps a case-distinct carrier sibling read-only when present is %s", present => {
+    const root = "/workspace/repo";
+    const common = `${root}/.git`;
+    const carrier = `${common}/worktrees`;
+    const sibling = `${carrier}/ACTIVE`;
+    const { profile } = enclosingProfile(root, `${root}/project`, common, {
+      ...lookups, foldsCase: false, exists: path => path !== sibling || present,
+      children: path => path === carrier ? ["active", ...(present ? ["ACTIVE"] : [])] : [],
+    });
+    const rule = profile.split("\n").find(line => line.includes(`(require-all (subpath "${carrier}")`));
+    expect(rule).toContain(`(require-all (subpath "${carrier}") (require-not (subpath "${carrier}/active")))`);
+    expect(rule).not.toMatch(/\(require-not \(regex|\(require-not \(subpath "[^"]*\/ACTIVE"/u);
+  });
+  it.each([true, false])("lowers every shared metadata control with existing entries set to %s", (present) => {
+    const root = "/workspace/repo";
+    const project = `${root}/project`;
+    const common = "/workspace/primary/.git";
+    const carrier = `${common}/worktrees`;
+    const active = `${carrier}/active`;
+    const result = enclosingProfile(root, project, common, { ...lookups,
+      exists: path => ![...enclosingGitMetadataRows(active, common, [`${project}/.githooks`]).controls.map(row => row.path),
+        `${carrier}/inactive`].includes(path) || present });
+    const writeDenies = result.profile.split("\n").find(line => line.startsWith("(deny file-write* file-write-create file-write-unlink ")
+      && line.includes(`"${result.hook}"`));
+    expect(writeDenies).toBeDefined();
+    for (const { path, extent } of result.rows.controls) {
+      expect(writeDenies).toContain(`(${extent === "literal" ? "literal" : "subpath"} "${path}")`);
+    }
+    for (const path of result.rows.fileSlots) expect(writeDenies).not.toContain(`(literal "${path}")`);
+    expect(writeDenies).toContain(`(require-all (subpath "${carrier}") (require-not (subpath "${active}"))`);
+    expect(writeDenies).toContain(`(literal "${result.marker}")`);
+    const moves = result.profile.split("\n").find(line => line.startsWith("(deny file-write-unlink file-write-create "));
+    for (const path of result.movementPins) expect(moves).toContain(`(literal "${path}")`);
+  });
+
+  it.runIf(process.platform === "darwin" && process.env.AVE_REQUIRE_SANDBOX_CASES === "1")(
+    "enforces linked-worktree controls and rename destinations in the kernel", () => {
+      const scratch = realpathSync.native(mkdtempSync(join(tmpdir(), "enclosing-seatbelt-")));
+      try {
+        const root = join(scratch, "repo");
+        const project = join(root, "project");
+        const common = join(scratch, "primary", ".git");
+        const active = join(common, "worktrees", "active");
+        const inactive = join(common, "worktrees", "inactive");
+        const distinct = join(common, "worktrees", "ACTIVE");
+        const vacantDistinct = join(common, "worktrees", "ActIVE");
+        const hooks = join(project, ".githooks");
+        const config = join(common, "config");
+        const head = join(active, "HEAD");
+        const sibling = join(root, "sibling");
+        const marker = join(root, ".git");
+        for (const directory of [project, active, inactive, hooks]) mkdirSync(directory, { recursive: true });
+        for (const file of [config, head, sibling, marker, join(inactive, "HEAD"), join(hooks, "pre-commit")]) {
+          writeFileSync(file, "original");
+        }
+        const caseSensitive = !existsSync(distinct);
+        if (caseSensitive) {
+          mkdirSync(distinct);
+          writeFileSync(join(distinct, "HEAD"), "original");
+        }
+        const { profile } = enclosingProfile(root, project, common, posixPolicyLookups(scratch, false));
+        const script = [
+          'test "$(/bin/cat "$1")" = original || exit 11',
+          'printf staged > "$2.lock" && /bin/mv -f "$2.lock" "$2" || exit 12',
+          'printf source > "$3" || exit 13',
+          'if [ "$4" != "-" ] && /bin/mkdir "$4"; then exit 16; fi',
+          'shift 4',
+          'for target do',
+          '  if (printf changed > "$target"); then exit 14; fi',
+          '  if /bin/mv -f ./stage "$target"; then exit 15; fi',
+          'done',
+        ].join("\n");
+        const native = spawnSync("/usr/bin/sandbox-exec", ["-p", profile, "/bin/sh", "-c", script, "probe",
+          sibling, head, join(project, "stage"), caseSensitive ? vacantDistinct : "-", config, `${config}.lock`, marker,
+          join(hooks, "pre-commit"), join(hooks, "new-hook"), join(inactive, "HEAD"),
+          join(common, "worktrees", "future"), sibling, ...(caseSensitive ? [join(distinct, "HEAD")] : [])],
+        { cwd: project, encoding: "utf8", timeout: 15_000 });
+        expect(native.status, native.stderr).toBe(0);
+        expect(readFileSync(head, "utf8")).toBe("staged");
+        expect(readFileSync(config, "utf8")).toBe("original");
+        expect(existsSync(`${config}.lock`)).toBe(false);
+        if (caseSensitive) {
+          expect(readFileSync(join(distinct, "HEAD"), "utf8")).toBe("original");
+          expect(existsSync(vacantDistinct)).toBe(false);
+        }
+      } finally {
+        rmSync(scratch, { recursive: true, force: true });
+      }
+    });
   it("adds bind and inbound rules while keeping IP egress on the invocation proxy", () => {
     const input = fixture();
     const off = buildSeatbeltShellProfile(input);

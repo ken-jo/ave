@@ -1,3 +1,4 @@
+import { isEnclosingPath } from "../permissions/enclosing-repository-discovery.js";
 import { randomUUID } from "node:crypto";
 import { readShellOptionValue as readOptionValue } from "../shared/shell-option-value.js";
 import { classifySedArgumentSlots } from "../shared/shell-sed-arguments.js";
@@ -124,10 +125,13 @@ export function findResolvedShellPathViolation(
   blockReadsOutsideWorkingDirectories: boolean,
   canonicalize: (path: string) => string = canonicalizePathForMatch,
   missingRevision?: string,
+  enclosingReadRoot?: string,
 ): ShellPathPolicyViolation | null {
   const admission = checkResolvedShellPathAdmission(absolute, label, effect, canonicalize, missingRevision);
   if (admission !== undefined) return admission;
   if (!pathEffectIsConfined(effect, blockReadsOutsideWorkingDirectories)) return null;
+  if (effect === "read" && enclosingReadRoot !== undefined && isEnclosingPath(absolute, enclosingReadRoot)
+    && isEnclosingPath(canonicalize(absolute), enclosingReadRoot)) return null;
   return checkShellPathBoundary(absolute, label, sandboxRoot, extraAllowedDirectories);
 }
 
@@ -1995,7 +1999,7 @@ export function createShellPathCanonicalizer(): (path: string) => string {
 function findShellPathPolicyViolationInDecision(
   command: string, cwd: string, sandboxRoot: string, extraAllowedDirectories: readonly string[],
   blockReadsOutsideWorkingDirectories: boolean,
-  facts: ShellExecutionFacts = { dialect: "bash", environment: {} },
+  facts: ShellExecutionFacts & { readonly enclosingReadRoot?: string } = { dialect: "bash", environment: {} },
   evidence?: PermissionPathEvidence[],
   onUnknownWrite?: (reason: string) => void,
   targetProof?: ShellWriteTargetProof,
@@ -2005,6 +2009,7 @@ function findShellPathPolicyViolationInDecision(
   argumentView?: { rootAlreadyParsed: true; literalBodiesAlreadyInspected: boolean },
   observeDirectory = observeWindowsShellDirectories,
 ): ShellPathPolicyViolation | null {
+  const { enclosingReadRoot } = facts;
   const canonicalize = createShellPathCanonicalizer();
   const opaqueEvidenceForPath = evidence ? createPermissionPathEvidence(sandboxRoot, undefined, { inspectHostFiles: false }) : undefined;
   const evidenceForPath = facts.guestPosixPaths ? opaqueEvidenceForPath : evidence ? createPermissionPathEvidence(sandboxRoot, canonicalize, {
@@ -2109,7 +2114,7 @@ function findShellPathPolicyViolationInDecision(
       return;
     }
     if (pending) { pending.push({ absolute, label, effect, missingRevision }); return; }
-    const violation = findResolvedShellPathViolation(absolute, label, sandboxRoot, extraAllowedDirectories, effect, blockReadsOutsideWorkingDirectories, canonicalize);
+    const violation = findResolvedShellPathViolation(absolute, label, sandboxRoot, extraAllowedDirectories, effect, blockReadsOutsideWorkingDirectories, canonicalize, undefined, enclosingReadRoot);
     if (violation) throw new PathPolicyError(violation);
   };
   // On Windows the resolved operands of every cwd state are judged after the walk, in walk order, so their lookups share one
@@ -2121,7 +2126,7 @@ function findShellPathPolicyViolationInDecision(
     const confined = pending.filter(entry => pathEffectIsConfined(entry.effect, blockReadsOutsideWorkingDirectories));
     if (confined.length > 0) pinSandboxLookups([...confined.map(entry => entry.absolute), sandboxRoot, ...extraAllowedDirectories]);
     for (const { absolute, label, effect, missingRevision } of pending.splice(0)) {
-      const violation = findResolvedShellPathViolation(absolute, label, sandboxRoot, extraAllowedDirectories, effect, blockReadsOutsideWorkingDirectories, canonicalize, missingRevision);
+      const violation = findResolvedShellPathViolation(absolute, label, sandboxRoot, extraAllowedDirectories, effect, blockReadsOutsideWorkingDirectories, canonicalize, missingRevision, enclosingReadRoot);
       if (violation) return violation;
     }
     return null;

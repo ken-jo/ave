@@ -1458,6 +1458,7 @@ export interface MxcProtectedReadScan {
   readonly signal?: AbortSignal;
   readonly gitLayouts?: readonly Readonly<{ marker: string; gitdir: string; common: string }>[];
   readonly requiredPaths?: readonly string[];
+  readonly ordinaryReadRoot?: string;
 }
 
 export class MxcProtectedReadCoverageError extends Error {
@@ -1469,8 +1470,11 @@ export class MxcProtectedReadCoverageError extends Error {
 function scanProtectedReadRows(
   grants: readonly AdmittedObligation[], masks: readonly AdmittedObligation[], spend: () => void,
   gitLayouts: NonNullable<MxcProtectedReadScan["gitLayouts"]>,
+  ordinaryReadRoot?: string,
 ): { readonly denies: readonly AdmittedObligation[]; readonly classes: ReadonlyMap<string, string> } {
   const matchSensitive = createSensitivePathMatcher("read", undefined, path => path, { inspectKeyMaterial: false });
+  const matchRepositorySensitive = ordinaryReadRoot === undefined ? matchSensitive : createSensitivePathMatcher("read", undefined, path => path,
+    { includeKeyMaterial: false, includeEnvironmentFiles: false, inspectKeyMaterial: false });
   const controls = [...SANDBOX_LOADER_ENTRIES, ...SANDBOX_NAMED_ENTRIES];
   const gitControls: readonly string[] = [...GIT_CONTROL_ENTRIES, "info/attributes", "ave.id", "ave-pins"];
   const classes = new Map<string, string>();
@@ -1499,7 +1503,8 @@ function scanProtectedReadRows(
       if (kind === "file" && stats.nlink !== 1) throw new Error("File link equivalence is unverified");
       if (kind === "file" && name === ".git" && !knownMarkers.has(key)) throw new Error("Git marker routing is unverified");
       seen.set(key, { path, kind });
-      const matched = matchSensitive(path) ?? protectedControlEntryFor(path, value => value)
+      const ordinaryRead = ordinaryReadRoot !== undefined && isWindowsPathAtOrUnder(path, ordinaryReadRoot);
+      const matched = (ordinaryRead ? matchRepositorySensitive(path) : matchSensitive(path)) ?? protectedControlEntryFor(path, value => value)
         ?? controls.find(entry => normalized.includes(`/${entry}/`));
       if (matched !== undefined) classes.set(path, matched);
       if (name === "head" && kind === "file") contexts.add(winPath.dirname(path));
@@ -1582,7 +1587,7 @@ export function rankMxcFilesystem(
         assertWithinDeadline();
       };
       const ranked = rankAdmittedMxcFilesystem(admitted, patterns, userPatterns, required, otherWriteDenies,
-        retainPaths, gitDiscovery, spend, scan.gitLayouts, scan.requiredPaths);
+        retainPaths, gitDiscovery, spend, scan.gitLayouts, scan.requiredPaths, scan.ordinaryReadRoot);
       assertWithinDeadline();
       return ranked;
     } catch (error) {
@@ -1608,6 +1613,7 @@ function rankAdmittedMxcFilesystem(
   spend?: () => void,
   gitLayouts: NonNullable<MxcProtectedReadScan["gitLayouts"]> = [],
   requiredPaths: readonly string[] = [],
+  ordinaryReadRoot?: string,
 ): MxcFilesystemGrants {
   requireEnforceable(set);
   if (set.scope.principal !== "mxc") throw new TypeError("Filesystem obligations were issued for another principal");
@@ -1713,7 +1719,7 @@ function rankAdmittedMxcFilesystem(
   // Discovery rows held for vacancy block creation. Pattern reach includes them, but the object walk does not.
   const protectedReads = spend === undefined ? undefined : scanProtectedReadRows(
     [...writes, ...reads].filter(entry => entry.origin.source !== "git-discovery" || entry.kind !== "missing"),
-    denied, spend, gitLayouts,
+    denied, spend, gitLayouts, ordinaryReadRoot,
   );
   const coveredVacantMarkers = new Set<AdmittedObligation>();
   if (protectedReads !== undefined) {
@@ -1952,6 +1958,10 @@ export function mxcRequestArgs(request: MxcContainerRequest, launcher: string, p
     throw policyTooLarge(length, WINDOWS_COMMAND_LINE_LIMIT - WINDOWS_COMMAND_LINE_MARGIN - 1);
   }
   return args;
+}
+
+export function selectMxcEnclosingRequest(baseline: MxcContainerRequest, candidate: MxcContainerRequest): MxcContainerRequest {
+  return JSON.stringify(candidate).length <= MXC_REQUEST_CHARACTER_LIMIT ? candidate : baseline;
 }
 
 export interface MxcRequestTransport {

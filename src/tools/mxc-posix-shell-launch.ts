@@ -5,8 +5,11 @@ import { t } from "../i18n/index.js";
 import { isAppShutdownStarted } from "../main/app-state.js";
 import {
   aveHomeReadBoundaryCovering, getDefaultSensitiveWriteDenyEntries, getProtectedReadDenyFloor,
-  getUserReadDenies, protectedReadDenyMatcher, runWithSandboxWritePreflight,
+  getUserReadDenies, getUserWriteDenies, protectedReadDenyMatcher, runWithSandboxWritePreflight,
 } from "../permissions/os-sandbox.js";
+import { discoverEnclosingRepository, enclosingRepositoryEnvironment, enclosingRepositoryFitsWrites, seatbeltSupportsEnclosingMetadata, type EnclosingRepositoryGrant } from "../permissions/enclosing-repository-discovery.js";
+import { currentAveHomeBoundarySnapshot } from "../permissions/ave-home-boundary-snapshot.js";
+import { unattendedShellProfileOf } from "../permissions/unattended-lane-registry.js";
 import { seatbeltLocalPortsEnabled } from "../permissions/seatbelt-local-ports.js";
 import { buildSeatbeltShellRequest } from "../permissions/mxc-macos.js";
 import { finishMxcBackgroundShell, recordMxcBackgroundShell, retryMxcBackgroundShellStop } from "../permissions/mxc-background-shell-marker.js";
@@ -22,6 +25,7 @@ import { detectMxcShellCapability } from "../permissions/sandbox-capability.js";
 import { prepareSandboxBareRepositoryCleanup } from "../permissions/sandbox-bare-repository-cleanup.js";
 import { buildMandatorySandboxWritePolicy, buildSeatbeltSandboxWritePolicy, restrictSandboxGitControlSnapshot } from "../permissions/sandbox-write-policy.js";
 import { startMxcLinuxShell } from "../sandbox/linux-container-shell.js";
+import { errorMessage } from "../shared/error-message.js";
 import { holdSandboxGitWrites } from "../shared/host-git.js";
 import { getPolicyHome } from "../shared/policy-home.js";
 import type { BackgroundShellHandle } from "../shared/shell-tasks.js";
@@ -30,6 +34,9 @@ import { containerShellEnvironment, shellPolicyModel, type PrepareMxcShellLaunch
 import { openShellEgressAdmission } from "./shell-egress-admission.js";
 
 interface PreparePosixShellInput extends Pick<PrepareMxcShellLaunchInput, "egressToken" | "commandLine" | "cwd" | "env" | "timeoutMs"> {
+  readonly project?: string;
+  readonly enclosingRepository?: EnclosingRepositoryGrant;
+  readonly _onEnclosingRepositoryRefusedForTest?: (reason: string) => void;
   readonly allowRead: readonly string[];
   readonly allowWrite: readonly string[];
   readonly denyRead: readonly string[];
@@ -98,17 +105,19 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
     denyRead, userDenyRead, lookups, grants: [...allowRead, ...mandatory.allowWrite, ...input.floorPierces], signal: lifecycle.signal,
   }) : { denyRead, userDenyRead, rows: [] };
   // Linux rows come from the one Linux container builder, shared with extension holders; macOS keeps its own.
+  const seatbeltModel = (enclosing?: EnclosingRepositoryGrant) => shellPolicyModel({
+    allowRead: enclosing === undefined ? allowRead : [...allowRead, enclosing.root],
+    allowWrite: enclosing === undefined ? mandatory.allowWrite : [...mandatory.allowWrite, ...enclosing.rows.writableRoots],
+    denyRead: reads.denyRead, userDenyRead: reads.userDenyRead, protectedFloor, denyWrite: [],
+    floorPierces: input.floorPierces,
+  }, [...reads.rows, ...mandatory.literalRows, ...mandatory.patternRows,
+    ...[...sensitive, ...(enclosing === undefined ? [] : getUserWriteDenies())].map(entry =>
+    policyFloorRow(typeof entry === "string" ? entry : entry.path, "ro", "protected-name", typeof entry !== "string"))], true);
   const model = programs !== undefined ? linuxContainerPolicyModel({
     allowRead: input.allowRead.filter(admittedPath), allowWrite: mandatory.allowWrite,
     denyRead: reads.denyRead, userDenyRead: reads.userDenyRead, floorPierces: input.floorPierces,
     derivedRows: [...reads.rows, ...mandatory.literalRows, ...mandatory.patternRows], programs, runtimeRoot,
-  }) : shellPolicyModel({
-    allowRead, allowWrite: mandatory.allowWrite,
-    denyRead: reads.denyRead, userDenyRead: reads.userDenyRead, protectedFloor,
-    denyWrite: [],
-    floorPierces: input.floorPierces,
-  }, [...reads.rows, ...mandatory.literalRows, ...mandatory.patternRows, ...sensitive.map(entry =>
-    policyFloorRow(typeof entry === "string" ? entry : entry.path, "ro", "protected-name", typeof entry !== "string"))], true);
+  }) : seatbeltModel();
   const roots = [hostHome, input.cwd, ...mandatory.allowWrite];
   const foldsCase = !linux && roots.every(path => posixPathFoldsCase(lookups.canonical(path)));
 
@@ -119,12 +128,42 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
   const held = programs === undefined ? undefined : await holdMxcLinuxPlaceholders(lookups,
     (current) => rankPosixContainerRows(model, "bubblewrap", current));
   if (held !== undefined) lifecycle.defer(() => held.release());
+  let enclosing: EnclosingRepositoryGrant | undefined;
+  const onRefused = input._onEnclosingRepositoryRefusedForTest;
+  const unattended = !linux && unattendedShellProfileOf(currentAveHomeBoundarySnapshot()?.sessionId);
+  if (unattended) onRefused?.("Unattended shell");
+  const candidate = linux || unattended ? undefined
+    : input.enclosingRepository ?? await discoverEnclosingRepository(input.project, input.cwd, lifecycle.signal, onRefused);
+  const seatbeltRequest = (overlay?: EnclosingRepositoryGrant) => ({
+    ...buildSeatbeltShellRequest({ ...input, env: overlay === undefined ? env : enclosingRepositoryEnvironment(env, overlay),
+      model: overlay === undefined ? model : seatbeltModel(overlay), lookups: { ...lookups, foldsCase }, proxyUrl: listener.url,
+      allowLocalPorts: seatbeltLocalPortsEnabled(), routingPins: mandatory.routingPins, enclosingRepository: overlay }),
+    environment: undefined,
+  });
+  let projected: ReturnType<typeof seatbeltRequest> | undefined;
+  if (candidate !== undefined) {
+    if (input.project === undefined) onRefused?.("No project directory");
+    else if (!seatbeltSupportsEnclosingMetadata(candidate)) onRefused?.("macOS requires Git metadata inside the enclosing worktree");
+    else if (!enclosingRepositoryFitsWrites(candidate, lookups.canonical(input.project), input.allowWrite.map(lookups.canonical))) {
+      onRefused?.("Enclosing repository overlaps the existing writes outside the project");
+    } else if (!candidate.movementPins.every(admittedPath)) onRefused?.("Repository movement pin overlaps a protected path");
+    else {
+      try {
+        candidate.verify();
+        projected = seatbeltRequest(candidate);
+        enclosing = candidate;
+      } catch (error) {
+        // The baseline applies if the full overlay cannot be represented.
+        onRefused?.(errorMessage(error));
+      }
+    }
+  }
   const { request, grants, environment } = programs !== undefined && held !== undefined
     ? { grants: held.grants, ...buildBubblewrapShellRequest({
       ...input, env, grants: held.grants, lookups, helper: programs.helper, proxyUrl: listener.url,
     }) }
-    : { ...buildSeatbeltShellRequest({ ...input, env, model, lookups: { ...lookups, foldsCase }, proxyUrl: listener.url,
-      allowLocalPorts: seatbeltLocalPortsEnabled(), routingPins: mandatory.routingPins }), environment: undefined };
+    : projected ?? seatbeltRequest();
+  if (enclosing !== undefined) lifecycle.defer(holdSandboxGitWrites([enclosing.root, ...enclosing.rows.writableRoots]));
   assertAdmission();
   programs?.validate();
   if (linux) assertShellRuntimeRoot(runtimeRoot);
@@ -157,7 +196,7 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
     carvedReadLimitedAt: grants.carvedReadLimitedAt,
     proxyPort: listener.port,
     narrowedWriteRoots: mandatory.narrowedWriteRoots,
-    holdsHostGit: cleanupGit !== undefined && writeRoots.length > 0,
+    holdsHostGit: enclosing !== undefined || (cleanupGit !== undefined && writeRoots.length > 0),
     retryStop: () => marked && !verifiedExit ? retryMxcBackgroundShellStop(staging, isAppShutdownStarted()) : Promise.resolve(verifiedExit),
     checkBackend() {
       assertAdmission();
@@ -170,6 +209,7 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
     start(label: string, authorize: MxcShellRunAuthorizer, authorizeEnvironmentRelease: () => boolean) {
       if (egress.active) throw new Error("Container shell launch already started");
       assertAdmission();
+      enclosing?.verify();
       egress.activate();
       const revoke = (): void => lifecycle.revoke();
       if (programs !== undefined && held !== undefined) {
@@ -240,6 +280,7 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
           }
           return authorize(() => {
             assertAdmission();
+            enclosing?.verify();
             return grant();
           });
         }, () => { requestHandedOff = true; });
