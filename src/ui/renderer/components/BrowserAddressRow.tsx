@@ -45,7 +45,7 @@ export const WEB_PANEL_ADDRESS_ROW_TEST_IDS: BrowserAddressRowTestIds = {
  * finishing, a redirect) does not erase the draft; leaving the field, Escape, and back, forward or reload put the page's
  * real address back, so the row never shows a typed address over a page it is not showing.
  */
-export function BrowserAddressRow({ api, tabId, fallbackUrl, onNavigate, chrome, testIds }: {
+export function BrowserAddressRow({ api, tabId, fallbackUrl, onNavigate, chrome, testIds, visible = true }: {
   api: AveApi;
   tabId: string;
   /** The address the host pointed the tab at, shown until the page reports its own. */
@@ -55,6 +55,7 @@ export function BrowserAddressRow({ api, tabId, fallbackUrl, onNavigate, chrome,
   /** Which host surface the row sits on, for the native page layer's chrome treatment. */
   chrome: "background" | "card";
   testIds: BrowserAddressRowTestIds;
+  visible?: boolean;
 }) {
   const { t } = useTranslation();
   const surface = useBrowserSurface(tabId);
@@ -274,7 +275,7 @@ export function BrowserAddressRow({ api, tabId, fallbackUrl, onNavigate, chrome,
           ))}
         </div>
       ) : null}
-      <BrowserPagePrompts tabId={tabId} />
+      <BrowserPagePrompts tabId={tabId} visible={visible} />
       {siteInfoOpen && api.browserWorkspace ? <BrowserSiteInfo api={api.browserWorkspace} tabId={tabId} chrome={chrome} /> : null}
     </>
   );

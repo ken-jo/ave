@@ -3,7 +3,7 @@ import type { getApi } from "../api-client.js";
 import { useTranslation } from "../../../i18n/react.js";
 import { FIRST_BOOT_SCENARIO_ID } from "../../../shared/first-boot-tour.js";
 import { BLOCKING_SURFACE_SELECTOR } from "../../../shared/test-ids.js";
-import { isProposalUiClear, observeProposalUiChanges } from "../onboarding/proposal-ui.js";
+import { getOnboardingBlockerCount, subscribeOnboardingUnblocked } from "../../../components/ui/modal-presence.js";
 import { matchesShortcut } from "./use-shortcuts.js";
 
 type Api = ReturnType<typeof getApi>;
@@ -77,12 +77,12 @@ export function useOnboardingTourController(
   useEffect(() => {
     if (!canRequestProposals || proposalsRequestedRef.current) return;
     const requestWhenClear = () => {
-      if (!isProposalUiClear()) return;
+      if (getOnboardingBlockerCount() !== 0) return;
       proposalsRequestedRef.current = true;
       stopObserving();
       void api.onboarding.listPending(locale).catch(() => undefined);
     };
-    const stopObserving = observeProposalUiChanges(requestWhenClear);
+    const stopObserving = subscribeOnboardingUnblocked(requestWhenClear);
     requestWhenClear();
     return stopObserving;
   }, [api, canRequestProposals, locale]);

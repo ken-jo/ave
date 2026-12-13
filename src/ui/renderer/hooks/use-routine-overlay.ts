@@ -19,7 +19,7 @@ import { isSuggestionsSession } from "../../../shared/suggestions-session.js";
 import { parseSettingsPath, type SettingsPath } from "../../../shared/settings-tabs.js";
 import { parseStagedEnvelopePayload } from "../../../shared/staged-origins.js";
 import type { OnboardingProposalDisposition } from "../../../main/onboarding-proposal-store.js";
-import { isProposalUiClear, observeProposalUiChanges } from "../onboarding/proposal-ui.js";
+import { getOnboardingBlockerCount, subscribeOnboardingUnblocked } from "../../../components/ui/modal-presence.js";
 
 type Api = ReturnType<typeof getApi>;
 
@@ -172,15 +172,12 @@ export function useRoutineOverlay({
   useEffect(() => {
     if (typeof api.onOverlayShow !== "function") return;
     const deferredProposals = new Map<string, OverlayItem>();
-    let stopObserving: (() => void) | undefined;
     const stageCard = (incoming: OverlayItem) => {
       const item = stage(incoming);
       overlayItemsRef.current.set(item.id, item);
     };
     const stageDeferredProposals = () => {
-      if (!isProposalUiClear()) return;
-      stopObserving?.();
-      stopObserving = undefined;
+      if (getOnboardingBlockerCount() !== 0) return;
       for (const item of deferredProposals.values()) stageCard(item);
       deferredProposals.clear();
     };
@@ -208,12 +205,12 @@ export function useRoutineOverlay({
       if (incoming.source.kind === "proposal") {
         deferredProposals.set(incoming.id, incoming);
         stageDeferredProposals();
-        if (deferredProposals.size > 0) stopObserving ??= observeProposalUiChanges(stageDeferredProposals);
       } else {
         stageCard(incoming);
       }
     };
     const changedDuringPull = new Set<string>();
+    const stopObserving = subscribeOnboardingUnblocked(stageDeferredProposals);
     alertSnapshotChangesRef.current = changedDuringPull;
     const finishPull = () => {
       if (alertSnapshotChangesRef.current === changedDuringPull) alertSnapshotChangesRef.current = null;
@@ -231,10 +228,6 @@ export function useRoutineOverlay({
           // longer stands by.
           alertSnapshotChangesRef.current?.add(id);
           deferredProposals.delete(id);
-          if (deferredProposals.size === 0) {
-            stopObserving?.();
-            stopObserving = undefined;
-          }
           overlayItemsRef.current.delete(id);
           dismissRef.current?.(id);
         })
@@ -250,7 +243,7 @@ export function useRoutineOverlay({
     } else {
       finishPull();
     }
-    return () => { pulled = false; finishPull(); unsubShow(); unsubDismiss(); stopObserving?.(); };
+    return () => { pulled = false; finishPull(); unsubShow(); unsubDismiss(); stopObserving(); };
   }, [api, stage, registry]);
 
   // User confirmation gates staged plugin and app prompts; preserve envelope provenance and retain the item lookup after

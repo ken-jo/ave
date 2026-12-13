@@ -7,6 +7,7 @@ import type { ReviewerSuggestion } from "../../hooks/use-permission-signals.js";
 import type { ApprovalChoice, ApprovalRequest } from "../../types.js";
 import type { UserApprovalVerdict } from "../../../../shared/permissions-events.js";
 import { Badge } from "../../../../components/ui/badge.js";
+import { useOnboardingBlocker } from "../../../../components/ui/modal-presence.js";
 import { approvalAction } from "./approval-action.js";
 import { ToolApprovalContent } from "../ToolApprovalContent.js";
 import { FLOATING_LANE_ITEM_WIDTH } from "../FloatingRightLane.js";
@@ -90,6 +91,7 @@ export function CoveredConversationApprovalDock({
 export interface ApprovalDockProps {
   /** The requests this surface draws, head first. */
   queue: readonly ApprovalRequest[];
+  visible?: boolean;
   /** What the card calls the conversation that asked; the tile's title, not its id. */
   conversationLabel: string;
   /** Return to the conversation while another surface covers its pane. */
@@ -337,6 +339,7 @@ function focusPendingQuestion(scope: HTMLElement | null): boolean {
  * reading and navigating around the card, and a card in one tile leaves every other tile untouched: no backdrop, no focus steal, no inert composer outside its own scope. All ApprovalRequest variants share this one queue head and no approval surface uses role=dialog, aria-modal, a backdrop, a focus trap, or body scroll lock. */
 export function ApprovalDock({
   queue,
+  visible = true,
   conversationLabel,
   onOpenConversation,
   proposedChoice = null,
@@ -356,6 +359,7 @@ export function ApprovalDock({
   const rootRef = useRef<HTMLElement>(null);
   const { layout, stackedRef } = useDockLayout(rootRef, requestId !== null);
   const { clearance, insets: laneInsets, laneRoom, covered } = layout;
+  useOnboardingBlocker(visible && request !== null && !covered);
   const stacked = clearance !== null;
   // The scope outlives the section: once the queue empties the section is gone, and the focus handoff
   // below still has to find this surface's question card. Captured at commit while the section is mounted.
@@ -631,6 +635,7 @@ export function ApprovalRequestStatus({ queue }: Pick<ApprovalDockProps, "queue"
  * nothing's focus. It is in the lane because the lane is where the focused pane already draws what the user may act on without a conversation behind it, and it follows focus for the same reason those cards do. It answers through the same signed `decide` path as every other card and shows the same review details. */
 export function ApprovalLaneCard({
   queue,
+  visible = true,
   conversationLabel,
   proposedChoice = null,
   onDecide,
@@ -642,6 +647,7 @@ export function ApprovalLaneCard({
   const titleId = useId();
   const request = queue[0];
   const approvalKeyboard = useApprovalKeyboard(request?.id ?? null);
+  useOnboardingBlocker(visible && request !== undefined);
   if (!request) return null;
   const title = approvalAction(request, t).title;
   const remaining = Math.max(0, queue.length - 1);

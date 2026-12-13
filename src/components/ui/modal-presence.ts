@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { createContext, useContext, useLayoutEffect, useSyncExternalStore } from "react";
 
 /**
  * Whether a modal dialog is open anywhere in this window. `DialogContent` registers while it is mounted, so the count is
@@ -7,6 +7,45 @@ import { useSyncExternalStore } from "react";
  */
 let openModals = 0;
 const listeners = new Set<() => void>();
+let inlineOnboardingBlockers = 0;
+const onboardingListeners = new Set<() => void>();
+let unblockNotificationPending = false;
+
+/** Retained pane content can remain mounted while its pane is hidden. */
+export const OnboardingSurfaceVisibilityContext = createContext(true);
+
+export function getOnboardingBlockerCount(): number {
+  return openModals + inlineOnboardingBlockers;
+}
+
+export function subscribeOnboardingUnblocked(listener: () => void): () => void {
+  onboardingListeners.add(listener);
+  return () => onboardingListeners.delete(listener);
+}
+
+function notifyOnboardingUnblocked(): void {
+  if (getOnboardingBlockerCount() !== 0 || unblockNotificationPending) return;
+  unblockNotificationPending = true;
+  // A commit can move an approval between surfaces. Wait for all of its layout effects before draining the queue.
+  queueMicrotask(() => {
+    unblockNotificationPending = false;
+    if (getOnboardingBlockerCount() === 0) {
+      for (const listener of onboardingListeners) listener();
+    }
+  });
+}
+
+export function useOnboardingBlocker(active: boolean): void {
+  const visible = useContext(OnboardingSurfaceVisibilityContext);
+  useLayoutEffect(() => {
+    if (!active || !visible) return;
+    inlineOnboardingBlockers += 1;
+    return () => {
+      inlineOnboardingBlockers -= 1;
+      notifyOnboardingUnblocked();
+    };
+  }, [active, visible]);
+}
 
 function emit(): void {
   for (const listener of listeners) listener();
@@ -22,15 +61,16 @@ export function registerOpenModal(): () => void {
     released = true;
     openModals -= 1;
     emit();
+    notifyOnboardingUnblocked();
   };
 }
 
-export function subscribeModalPresence(listener: () => void): () => void {
+function subscribeModalPresence(listener: () => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
 }
 
-export function isModalOpen(): boolean {
+function isModalOpen(): boolean {
   return openModals > 0;
 }
 

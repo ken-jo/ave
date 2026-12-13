@@ -43,8 +43,12 @@ async function preserveDamagedTourFile(name: string, path: string, bytes: Buffer
       const entry = lstatSync(backupPath, { throwIfNoEntry: false });
       if (entry) {
         if (!entry.isFile()) continue;
-        const backup = readAveHomeInputSync(backupPath, { requireRegularFile: true });
-        if (backup.status === "trusted" && backup.bytes.equals(bytes)) return;
+        try {
+          const backup = readAveHomeInputSync(backupPath, { requireRegularFile: true });
+          if (backup.status === "trusted" && backup.bytes.equals(bytes)) return;
+        } catch {
+          // A candidate that cannot be compared still owns this name. Try the next suffix.
+        }
         continue;
       }
       try {
@@ -227,7 +231,10 @@ function transactTourState(readLegacyCompletion: ReadLegacyCompletion, update?: 
     const writeState = update
       ? state !== saved || needsMigration || primary.damaged || legacy.damaged
       : canonicalReadable && needsMigration;
-    if (!readError && (writeState || (canonicalReadable && primary.value && !legacy.damaged))) {
+    const salvagedWelcome = primary.damaged ? primary.value?.scenarios[FIRST_BOOT_SCENARIO_ID] : undefined;
+    const repairMirror = (canonicalReadable && primary.value !== undefined && !legacy.damaged)
+      || Boolean(salvagedWelcome?.completedAt || salvagedWelcome?.dismissedAt);
+    if (!readError && (writeState || repairMirror)) {
       const previous = legacy.value;
       const mirror = legacyMirror(state, previous);
       try {

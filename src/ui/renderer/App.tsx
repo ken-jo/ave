@@ -13,6 +13,7 @@ import { disposeLiveTerminal } from "./preview/live-terminal-registry.js";
 import { TooltipProvider } from "../../components/ui/tooltip.js";
 import { ThemeProvider } from "./theme/index.js";
 import { OverlayContextProvider, type OverlayItem } from "./context/OverlayContext.js";
+import { OnboardingSurfaceVisibilityContext } from "../../components/ui/modal-presence.js";
 import { CustomTitleBar } from "./components/CustomTitleBar.js";
 import { MainToolbar } from "./MainToolbar.js";
 import { SubAgentConversationDialog } from "./dialogs/SubAgentConversationDialog.js";
@@ -3155,6 +3156,7 @@ export function App() {
                                   data-testid={`pane-cell:${group.id}`}
                                   data-hidden={group.hidden ? "true" : undefined}
                                 >
+                                  <OnboardingSurfaceVisibilityContext.Provider value={!group.hidden}>
                                   {/* The tile owns its conversation: every hook inside is
                                       keyed on its group-bound api, so two tiles stream at
                                       once without either seeing the other's transcript.
@@ -3258,6 +3260,7 @@ export function App() {
                                       </>
                                     )}
                                   </ChatGroupSession>
+                                  </OnboardingSurfaceVisibilityContext.Provider>
                                 </div>
                                 );
                                 })}

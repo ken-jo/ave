@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type PointerEvent, type RefOb
 import { createPortal } from "react-dom";
 import { Camera } from "lucide-react";
 import { Button } from "../../../components/ui/button.js";
+import { useOnboardingBlocker } from "../../../components/ui/modal-presence.js";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../../../components/ui/dropdown-menu.js";
 import { useTranslation } from "../../../i18n/react.js";
 import type { BrowserCaptureRequest, BrowserWorkspaceApi, BrowserWorkspaceTab } from "../../../shared/browser-workspace.js";
@@ -24,6 +25,7 @@ function CaptureAreaOverlay({ selection, overlayRef, onCancel, onSelect }: {
   onCancel: () => void;
   onSelect: (clip: NonNullable<BrowserCaptureRequest["clip"]>) => void;
 }) {
+  useOnboardingBlocker(true);
   const { t } = useTranslation();
   const pointerIdRef = useRef<number | null>(null);
   const [start, setStart] = useState<Point | null>(null);

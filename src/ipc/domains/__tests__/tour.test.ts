@@ -225,20 +225,21 @@ describe("tour IPC handlers", () => {
     });
   });
 
-  it("saves even when an existing backup cannot be read", async () => {
+  it.each(["canonical", "legacy"])("preserves the damaged %s bytes when the first backup cannot be read", async (file) => {
+    const path = file === "canonical" ? v2Path : statePath;
+    const original = Buffer.from("{");
     mkdirSync(dirname(v2Path), { recursive: true });
-    writeFileSync(v2Path, "{");
-    const candidate = `${v2Path}.corrupt-${Math.trunc(lstatSync(v2Path).mtimeMs)}`;
+    writeFileSync(path, original);
+    const candidate = `${path}.corrupt-${Math.trunc(lstatSync(path).mtimeMs)}`;
     writeFileSync(candidate, "");
     truncateSync(candidate, AVE_HOME_INPUT_MAX_BYTES + 1);
 
-    expect(await invoke(channels.getState)).toMatchObject({
-      ok: true, decision: { autoWelcome: false, releaseProposals: true },
-    });
+    expect(await invoke(channels.getState)).toMatchObject({ ok: true });
     expect(await invoke(channels.dismiss, { scenarioId: "welcome-v1" })).toMatchObject({ ok: true });
     expect(lstatSync(candidate).size).toBe(AVE_HOME_INPUT_MAX_BYTES + 1);
+    expect(readFileSync(`${candidate}-1`)).toEqual(original);
     expect(legacyReaderHasSeenWelcome()).toBe(true);
-    expect(storeWarn).toHaveBeenCalledExactlyOnceWith("Unable to preserve damaged tour state");
+    expect(storeWarn).not.toHaveBeenCalledWith("Unable to preserve damaged tour state");
   });
 
   it.each([
@@ -295,6 +296,17 @@ describe("tour IPC handlers", () => {
 
   it("suppresses Welcome when every key check rejects", async () => {
     hasStoredSecret.mockRejectedValue(new Error("Keys unavailable"));
+    expect(await invoke(channels.getState)).toMatchObject({
+      ok: true, decision: { ...freshDecision, autoWelcome: false, releaseProposals: true },
+    });
+    expect(warn).toHaveBeenCalledExactlyOnceWith("Unable to check provider setup; automatic Welcome skipped");
+  });
+
+  it("suppresses Welcome when a key check rejects and the other keys are absent", async () => {
+    hasStoredSecret.mockImplementation(async (key) => {
+      if (key === llmVendorSecretKey("claude")) throw new Error("Key unavailable");
+      return false;
+    });
     expect(await invoke(channels.getState)).toMatchObject({
       ok: true, decision: { ...freshDecision, autoWelcome: false, releaseProposals: true },
     });
@@ -505,6 +517,26 @@ describe("tour IPC handlers", () => {
       ok: true, decision: { welcomeOutcome: "completed", releaseProposals: true },
     });
     expect(legacyReaderHasSeenWelcome()).toBe(true);
+  });
+
+  it("mirrors a salvaged completion while preserving damaged canonical bytes", async () => {
+    const completedAt = "2026-01-01T00:00:00.000Z";
+    const bytes = Buffer.from(JSON.stringify({
+      ...DEFAULT_TOUR_STATE,
+      scenarios: { "welcome-v1": { completedAt, dismissedAt: "invalid" } },
+    }));
+    mkdirSync(dirname(v2Path), { recursive: true });
+    writeFileSync(v2Path, bytes);
+    expect(legacyReaderHasSeenWelcome()).toBe(false);
+
+    expect(await invoke(channels.getState)).toMatchObject({
+      ok: true,
+      state: { scenarios: { "welcome-v1": { completedAt } } },
+      decision: { welcomeOutcome: "completed", autoWelcome: false, releaseProposals: true },
+    });
+    expect(legacyReaderHasSeenWelcome()).toBe(true);
+    expect(readFileSync(v2Path)).toEqual(bytes);
+    expectCorruptBackup(v2Path, bytes);
   });
 
   const sessionFile = "11111111-1111-4111-8111-111111111111.jsonl";

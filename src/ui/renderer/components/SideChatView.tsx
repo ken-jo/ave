@@ -751,9 +751,10 @@ function SideChatSession({
       </div>
       {/* Same z-index for both cards, so DOM order stacks them: the approval
           comes last and stays the topmost decision, as it does in ChatView. */}
-      <QuestionOverlay api={api} requests={askQuestions} onResolved={dismissAskQuestion} />
+      <QuestionOverlay api={api} requests={askQuestions} onResolved={dismissAskQuestion} visible={shown && !tileHidden} />
       <ApprovalDock
         queue={pendingApprovals}
+        visible={shown && !tileHidden}
         conversationLabel={t("chatPreviewRail.sideChat.title")}
         onDecide={(choice, pattern, extras) => {
           if (approvalHead === null) return;

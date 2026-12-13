@@ -86,8 +86,8 @@ export function registerTourHandlers(deps: IpcDeps): void {
       .map((preset) => marketplaceProviderPresetSecretKey(preset.providerId));
     const stored = await Promise.allSettled([...LLM_VENDORS.map(llmVendorSecretKey), ...presetKeys]
       .map(async (key) => settingsService.hasStoredSecret(key)));
-    const resolved = stored.flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
-    return resolved.length > 0 ? resolved.some(Boolean) : undefined;
+    if (stored.some((result) => result.status === "fulfilled" && result.value)) return true;
+    return stored.some((result) => result.status === "rejected") ? undefined : false;
   };
   const admitTourSender = (event: IpcMainInvokeEvent, channel: string): boolean => {
     if (validateAppWindowMainFrameSender(event, deps)) return true;

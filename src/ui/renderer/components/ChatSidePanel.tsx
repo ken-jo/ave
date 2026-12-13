@@ -544,7 +544,7 @@ function ContentTabView({
     return (
       <div className="flex h-full min-h-0 flex-col" data-testid="chat-side-panel-content-browser" data-tab-id={tab.id}>
       <BrowserAddressRow api={api} tabId={tab.id} chrome="background" testIds={SIDE_PANEL_ADDRESS_ROW_TEST_IDS}
-        fallbackUrl={browserTarget.url} onNavigate={(url) => onBrowserUrlChange(tab.id, url)} />
+        fallbackUrl={browserTarget.url} visible={visible} onNavigate={(url) => onBrowserUrlChange(tab.id, url)} />
       <BrowserSurfaceTools api={api} tabId={tab.id} composerGroupId={composerGroupId} onOpenUrl={(url) => {
         void navigateBrowserTabAsUser(api, tab.id, () => onBrowserUrlChange(tab.id, url));
       }} />
@@ -1332,6 +1332,7 @@ export function ChatSidePanel({
           ) : activeTab.kind === "browser" ? (
             <BrowserWorkspace
               api={api}
+              visible={visible}
               composerGroupId={chatGroupId}
               tabId={activeTab.id}
               targets={browserTargets}
@@ -1384,7 +1385,7 @@ export function ChatSidePanel({
                 data-tab-id={tab.id}
               >
                 <div className="min-h-0 flex-1">
-                  <ContentTabView api={api} sessionId={sessionId} visible={visible} tab={tab} targetById={targetById} composerGroupId={chatGroupId}
+                  <ContentTabView api={api} sessionId={sessionId} visible={shown && visible} tab={tab} targetById={targetById} composerGroupId={chatGroupId}
                     manualUrl={browserUrlByTab[tab.id] ?? null} onBrowserUrlChange={setBrowserTabUrl} />
                 </div>
               </div>

@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
-import { act, render, renderHook, waitFor } from "@testing-library/react";
-import { useImperativeHandle, useState, type Ref } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, renderHook, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { useRoutineOverlay } from "../use-routine-overlay.js";
 import { useOnboardingTourController } from "../use-onboarding-tour-controller.js";
 import { ApprovalLaneCard } from "../../components/permissions/ApprovalDock.js";
+import { BrowserPagePrompts } from "../../components/BrowserPagePrompts.js";
+import { QuestionOverlay } from "../../components/QuestionOverlay.js";
+import { __setBrowserPageStatusForTest } from "../../preview/browser-page-status.js";
+import type { BrowserWorkspaceState } from "../../../../shared/browser-workspace.js";
 import type { OverlayItem } from "../../context/OverlayContext.js";
 import { pendingOnboardingProposals } from "../../../../main/onboarding-proposal-store.js";
 import type { PluginManifestFields, PluginOnboardingAction } from "../../../../plugins/public-contract.js";
@@ -49,12 +52,6 @@ function manifestProposal() {
     createdAt: new Date().toISOString(),
   };
   return { pending, item };
-}
-
-function SettingsPane({ onToggle }: { onToggle: Ref<(open: boolean) => void> }) {
-  const [open, setOpen] = useState(false);
-  useImperativeHandle(onToggle, () => setOpen, []);
-  return open ? <div data-testid={TEST_IDS.mainPaneShell} data-view="settings" /> : null;
 }
 
 function bootProposalController(listPending: () => Promise<unknown>) {
@@ -137,6 +134,11 @@ function setup() {
 }
 
 describe("useRoutineOverlay — onboarding proposal answers", () => {
+  afterEach(() => {
+    cleanup();
+    act(() => __setBrowserPageStatusForTest(null));
+  });
+
   it("requests and stages one manifest proposal after a floating approval clears", async () => {
     const approval = render(
       <ApprovalLaneCard
@@ -181,7 +183,11 @@ describe("useRoutineOverlay — onboarding proposal answers", () => {
     });
     bootProposalController(listPending);
     await waitFor(() => expect(listPending).toHaveBeenCalledOnce());
-    const question = render(<div data-testid={TEST_IDS.questionOverlay} />);
+    const question = render(<QuestionOverlay api={{} as never} requests={[{
+      id: "question", sessionId: "conversation", createdAt: Date.now(),
+      questions: [{ question: "Which option?", choices: ["First", "Second"] }],
+    }]} onResolved={vi.fn()} />);
+    expect(question.getByTestId(TEST_IDS.questionOverlay)).toBeTruthy();
     await act(async () => { response.resolve(); });
     expect(s.queueAdd).not.toHaveBeenCalled();
 
@@ -190,30 +196,50 @@ describe("useRoutineOverlay — onboarding proposal answers", () => {
     expect(listPending).toHaveBeenCalledOnce();
   });
 
-  it("holds the next host push until Settings closes after acceptance", async () => {
+  it.each(["initial request", "host push"])("holds the %s during a browser permission prompt", async (path) => {
     const s = setup();
-    let setSettingsOpen: (open: boolean) => void = () => { throw new Error("Settings pane is missing"); };
-    const settings = render(<SettingsPane onToggle={(toggle) => { if (toggle) setSettingsOpen = toggle; }} />);
-    s.onNavigateToSettings.mockImplementation(() => setSettingsOpen(true));
-    const { item } = manifestProposal();
-    const next = proposalItem({ kind: "none" });
-    s.answer.mockImplementation(async () => {
-      s.show(next);
-      return { ok: true, pending: [] };
+    const { pending, item } = manifestProposal();
+    const response = deferred<void>();
+    const listPending = vi.fn(async () => {
+      await response.promise;
+      s.show(item);
+      return { ok: true, pending };
     });
+    const tabId = "browser:1";
+    const promptId = "permission-request";
+    const state: BrowserWorkspaceState = {
+      revision: 1, bookmarks: [], history: [], sitePermissions: [], downloads: [], tabs: [],
+      storageStatus: "ready", capabilities: { fullscreen: false },
+      pages: [{ tabId, loading: false, loadError: null, prompts: [{
+        id: promptId, kind: "permission", origin: "https://example.com", permissions: ["geolocation"],
+      }] }],
+    };
+    const answerPrompt = vi.fn(async () => ({ ok: true, value: null }));
+    const browserApi = { browserWorkspace: { answerPrompt } } as never;
 
-    s.show(item);
-    expect(s.queueAdd).toHaveBeenCalledExactlyOnceWith(item);
-    await act(async () => {
-      await s.hook.result.current.handleProposalAnswer(item.id, "accepted", TILE);
+    if (path === "host push") {
+      bootProposalController(listPending);
+      await waitFor(() => expect(listPending).toHaveBeenCalledOnce());
+    }
+
+    act(() => __setBrowserPageStatusForTest(state, browserApi));
+    const prompt = render(<BrowserPagePrompts tabId={tabId} visible />);
+    expect(prompt.getByRole("alertdialog")).toBeTruthy();
+    if (path === "initial request") {
+      await act(async () => { bootProposalController(listPending); });
+      expect(listPending).not.toHaveBeenCalled();
+    }
+    await act(async () => { response.resolve(); });
+    expect(s.queueAdd).not.toHaveBeenCalled();
+
+    fireEvent.click(prompt.getByTestId("browser-page-prompt-block"));
+    expect(answerPrompt).toHaveBeenCalledExactlyOnceWith({
+      tabId, promptId, answer: { kind: "permission", choice: "block" },
     });
-    expect(s.answer).toHaveBeenCalledExactlyOnceWith("example:configure", "accepted", "en");
-    expect(settings.getByTestId(TEST_IDS.mainPaneShell)).toBeTruthy();
-    expect(s.queueAdd).toHaveBeenCalledTimes(1);
-
-    act(() => setSettingsOpen(false));
-    await waitFor(() => expect(s.queueAdd).toHaveBeenCalledTimes(2));
-    expect(s.queueAdd).toHaveBeenLastCalledWith(next);
+    act(() => __setBrowserPageStatusForTest({ ...state, revision: 2, pages: [] }, browserApi));
+    expect(prompt.queryByRole("alertdialog")).toBeNull();
+    await waitFor(() => expect(s.queueAdd).toHaveBeenCalledExactlyOnceWith(item));
+    expect(listPending).toHaveBeenCalledOnce();
   });
 
   it("keeps a proposal inline where the user is, not in the Suggestions conversation", () => {

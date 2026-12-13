@@ -3,6 +3,7 @@
 import { SettingsContent } from "./SettingsContent.js";
 import type { AveApi } from "./types.js";
 import type { ExactDenyDraft } from "./exact-permission-decision.js";
+import { useOnboardingBlocker } from "../../components/ui/modal-presence.js";
 
 export function SettingsInlineView({
   api,
@@ -31,6 +32,7 @@ export function SettingsInlineView({
   onExactDenySaved?: (requestId: string) => void;
   onDiscardExactDeny?: () => void;
 }) {
+  useOnboardingBlocker(true);
   return (
     <SettingsContent
       api={api}

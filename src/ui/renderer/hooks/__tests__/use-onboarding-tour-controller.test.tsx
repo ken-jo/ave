@@ -1,8 +1,9 @@
-import { act, renderHook, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { act, cleanup, render, renderHook, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { FIRST_BOOT_SCENARIO_ID } from "../../../../shared/first-boot-tour.js";
 import { DEFAULT_TOUR_STATE, type OnboardingDecision } from "../../../../shared/tour-contract.js";
-import { TEST_IDS } from "../../../../shared/test-ids.js";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "../../../../components/ui/dialog.js";
+import { ApprovalDock } from "../../components/permissions/ApprovalDock.js";
 import { useOnboardingTourController } from "../use-onboarding-tour-controller.js";
 
 const freshDecision: OnboardingDecision = {
@@ -22,6 +23,8 @@ function createApi(decision: OnboardingDecision = freshDecision) {
 }
 
 describe("useOnboardingTourController", () => {
+  afterEach(cleanup);
+
   it("uses the main decision even if the independent composer key probe disagrees", async () => {
     const { api, start, listPending } = createApi();
     const { result, rerender } = renderHook(() => useOnboardingTourController(api));
@@ -62,37 +65,29 @@ describe("useOnboardingTourController", () => {
       ...freshDecision, returning: true, autoWelcome: false, releaseProposals: true,
     });
     hasApiKey.mockImplementation(() => new Promise(() => undefined));
-    const modal = document.createElement("div");
-    modal.setAttribute("role", "dialog");
-    modal.dataset.state = "open";
-    document.body.append(modal);
-    try {
-      await act(async () => { renderHook(() => useOnboardingTourController(api)); });
-      expect(getState).toHaveBeenCalledOnce();
-      expect(start).not.toHaveBeenCalled();
-      expect(listPending).not.toHaveBeenCalled();
-      act(() => { modal.dataset.state = "closed"; });
-      await waitFor(() => expect(listPending).toHaveBeenCalledOnce());
-    } finally {
-      modal.remove();
-    }
+    const modal = render(<Dialog open><DialogContent>
+      <DialogTitle>Setup</DialogTitle><DialogDescription>Review the setup before continuing.</DialogDescription>
+    </DialogContent></Dialog>);
+    await act(async () => { renderHook(() => useOnboardingTourController(api)); });
+    expect(getState).toHaveBeenCalledOnce();
+    expect(start).not.toHaveBeenCalled();
+    expect(listPending).not.toHaveBeenCalled();
+    modal.unmount();
+    await waitFor(() => expect(listPending).toHaveBeenCalledOnce());
   });
 
   it("waits for an approval arriving during Welcome before requesting proposals", async () => {
     const { api, start, listPending } = createApi();
     const { result } = renderHook(() => useOnboardingTourController(api));
     await waitFor(() => expect(start).toHaveBeenCalledOnce());
-    const approval = document.createElement("div");
-    approval.dataset.testid = TEST_IDS.approvalDock;
-    document.body.append(approval);
-    try {
-      act(() => result.current.onTourClose(FIRST_BOOT_SCENARIO_ID));
-      expect(listPending).not.toHaveBeenCalled();
-      act(() => approval.remove());
-      await waitFor(() => expect(listPending).toHaveBeenCalledOnce());
-    } finally {
-      approval.remove();
-    }
+    const approval = render(<ApprovalDock conversationLabel="Conversation" onDecide={vi.fn()} queue={[{
+      id: "approval", category: "tool", toolName: "read_file", toolCategory: "read", args: {},
+      reason: "Review the file operation", createdAt: Date.now(), requireExplicit: false,
+    }]} />);
+    act(() => result.current.onTourClose(FIRST_BOOT_SCENARIO_ID));
+    expect(listPending).not.toHaveBeenCalled();
+    approval.unmount();
+    await waitFor(() => expect(listPending).toHaveBeenCalledOnce());
   });
 
   it("requests proposals when the host suppresses Welcome for damaged canonical state", async () => {

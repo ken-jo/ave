@@ -17,7 +17,7 @@ import {
 } from "../../../components/ui/popover.js";
 import { matchesShortcut, shortcutHint } from "../hooks/use-shortcuts.js";
 import { Kbd } from "../../../components/ui/kbd.js";
-import { useModalOpen } from "../../../components/ui/modal-presence.js";
+import { useModalOpen, useOnboardingBlocker } from "../../../components/ui/modal-presence.js";
 
 export interface SpotlightTourApi {
   tour: Pick<TourApi, "onStart" | "markComplete" | "dismiss">;
@@ -118,6 +118,7 @@ export function SpotlightTour({
   // and comes back at the same step once it closes. Held is not dismissed: nothing is persisted and Escape belongs to the
   // dialog. DESIGN.md holds notices behind a modal the same way.
   const modalOpen = useModalOpen();
+  useOnboardingBlocker(currentStep !== null && !modalOpen);
   useLayoutEffect(() => {
     if (scenario) {
       if (!modalOpen && previousFocusRef.current === null) {
