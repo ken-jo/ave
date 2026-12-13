@@ -1393,12 +1393,16 @@ describe("SideChatView — Getting Started's first reply", () => {
   });
 
   it.each([
-    ["rail", "pending Stop hook"],
-    ["rail", "streaming revision"],
-    ["pane", "streaming revision"],
-    ["rail", "revision after reasoning"],
-    ["pane", "revision after reasoning"],
-  ] as const)("%s settles the transcript when Escape cancels a %s", async (surface, stage) => {
+    ["rail", "pending Stop hook", "full"],
+    ["rail", "streaming revision", "full"],
+    ["pane", "streaming revision", "full"],
+    ["rail", "revision after reasoning", "tools"],
+    ["rail", "revision after reasoning", "reasoning"],
+    ["rail", "revision after reasoning", "full"],
+    ["pane", "revision after reasoning", "tools"],
+    ["pane", "revision after reasoning", "reasoning"],
+    ["pane", "revision after reasoning", "full"],
+  ] as const)("%s settles the transcript when Escape cancels a %s in %s", async (surface, stage, processingDisplayLevel) => {
     const { api, emit, spies, publishRunning } = makeApi();
     const boundSurface = surface === "pane"
       ? { kind: "terminal" as const, tabId: "terminal:fixture", name: "Shell", detail: null, detailTitle: null }
@@ -1408,7 +1412,7 @@ describe("SideChatView — Getting Started's first reply", () => {
       if (!sideChat) throw new Error("Missing side chat API");
       sideChat.paneHistory = vi.fn(async () => ({ ok: true as const, sessionId: null, messages: [] }));
     }
-    renderView(api, undefined, { boundSurface });
+    renderView(api, { processingDisplayLevel }, { boundSurface });
     await act(async () => {});
     const revising = stage !== "pending Stop hook";
     const afterReasoning = stage === "revision after reasoning";
@@ -1441,7 +1445,8 @@ describe("SideChatView — Getting Started's first reply", () => {
       await act(async () => { hook.release(); hook.finishRevision(); await spies.send.mock.results[0]?.value; });
     }
     if (revising) {
-      for (const group of screen.getAllByTestId("work-group")) {
+      if (afterReasoning) expect(screen.getByText("Revised answer")).toBeVisible();
+      for (const group of screen.queryAllByTestId("work-group")) {
         const toggle = within(group).queryByRole("button", { expanded: false });
         if (toggle) fireEvent.click(toggle);
       }
@@ -1450,7 +1455,8 @@ describe("SideChatView — Getting Started's first reply", () => {
     } else {
       expect(screen.queryByTestId("assistant-interrupted-badge")).not.toBeInTheDocument();
     }
-    expect(screen.getByText("Draft answer")).toBeVisible();
+    if (processingDisplayLevel === "full") expect(screen.getByText("Draft answer")).toBeVisible();
+    else expect(screen.queryByText("Draft answer")).toBeNull();
   });
 
   it("holds the credit while the side chat is not shown and gives it when the reply comes into view", async () => {

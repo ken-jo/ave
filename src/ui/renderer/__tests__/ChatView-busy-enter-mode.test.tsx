@@ -316,8 +316,12 @@ describe("main chat busy Enter mode", () => {
     expect(app.api.chatSend).toHaveBeenCalledOnce();
   });
 
-  it("keeps an interrupted Stop-hook revision after reasoning when the composer receives Escape", async () => {
-    const app = await renderApp({ hasApiKey: true, sideChat: true });
+  it.each(["tools", "reasoning", "full"] as const)("keeps an interrupted Stop-hook revision after reasoning when the composer receives Escape in %s", async (processingDisplayLevel) => {
+    const app = await renderApp({
+      hasApiKey: true,
+      sideChat: true,
+      settings: { ...MOCK_DEFAULT_SETTINGS, chat: { ...MOCK_DEFAULT_SETTINGS.chat, processingDisplayLevel } },
+    });
     const pane = await waitFor(() => within(byTestId(app.container, "chat-main-column")));
     const textarea = await pane.findByTestId(TEST_IDS.composerTextarea);
     const hook = deferStopHookRevision("interrupted", 1);
@@ -355,13 +359,14 @@ describe("main chat busy Enter mode", () => {
         app.emitChatQueueRunning(MAIN_CHAT_GROUP_ID, false, MOCK_DEFAULT_SESSION_ID);
       });
     }
-    for (const group of pane.getAllByTestId("work-group")) {
+    expect(pane.getByText("Revised answer")).toBeVisible();
+    expect(pane.getByTestId("assistant-interrupted-badge")).toBeVisible();
+    for (const group of pane.queryAllByTestId("work-group")) {
       const toggle = within(group).queryByRole("button", { expanded: false });
       if (toggle) fireEvent.click(toggle);
     }
-    expect(pane.getByText("Draft answer")).toBeVisible();
-    expect(pane.getByText("Revised answer")).toBeVisible();
-    expect(pane.getByTestId("assistant-interrupted-badge")).toBeVisible();
+    if (processingDisplayLevel === "full") expect(pane.getByText("Draft answer")).toBeVisible();
+    else expect(pane.queryByText("Draft answer")).toBeNull();
   });
 
   it("shows only the paused notice after shortening an oversized main draft and pressing Stop", async () => {

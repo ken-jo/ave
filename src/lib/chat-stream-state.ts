@@ -744,7 +744,7 @@ export function setAssistantError(
   // Stamp live host-error notices immediately so styling matches replay.
   const settled = finalizeStreamingReasoning(entries, fallbackThought);
   const next = partialText
-    ? finalizeStreamingAssistant(settled, partialText, { overrideText: partialText, phase: "work" })
+    ? finalizeStreamingAssistant(settled, partialText, { overrideText: partialText, phase: "final" })
     : settled;
   const assistantIdx = streamingEntryIdx(next, "assistant");
 
@@ -1287,7 +1287,7 @@ export function settleAssistantRound(
   return finalizeStreamingAssistant(finalizeStreamingReasoning(next, thought), text, {
     overrideText: text,
     route: outcome.route,
-    phase: outcome.interrupted ? undefined : "final",
+    phase: text || !outcome.interrupted ? "final" : undefined,
     interrupted: outcome.interrupted,
   });
 }

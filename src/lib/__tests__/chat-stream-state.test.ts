@@ -56,8 +56,8 @@ describe("assistant round transitions", () => {
   });
 
   it.each([
-    [{ type: "error", message: "Provider failed" }, { text: "Partial", phase: "work" }, "Provider failed"],
-    [{ type: "done", interrupted: true }, { text: "Partial", interrupted: true }, undefined],
+    [{ type: "error", message: "Provider failed" }, { text: "Partial", phase: "final" }, "Provider failed"],
+    [{ type: "done", interrupted: true }, { text: "Partial", phase: "final", interrupted: true }, undefined],
   ] as const)("preserves prior work, open thought and tools on $0.type", (outcome, partial, error) => {
     const draft = { kind: "assistant", text: "Draft", phase: "work", streaming: false } as const;
     const withTool = applyToolStart([draft], {

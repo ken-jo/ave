@@ -217,8 +217,8 @@ function deliver(callbacks: TurnCallbacks, text = STEER, messageId = "steer-row"
   callbacks.onGuidanceInjected?.(text, { messageId, steering: true, roundBoundary: true });
 }
 
-function transcript(entries: ChatEntry[], streaming: boolean, isMain: boolean) {
-  return <TooltipProvider>{LEVELS.map(level => <TranscriptRenderer
+function transcript(entries: ChatEntry[], streaming: boolean, isMain: boolean, levels: readonly typeof LEVELS[number][] = LEVELS) {
+  return <TooltipProvider>{levels.map(level => <TranscriptRenderer
     key={level}
     entries={entries}
     streaming={streaming}
@@ -227,6 +227,21 @@ function transcript(entries: ChatEntry[], streaming: boolean, isMain: boolean) {
     turnSummaryByTurnStart={indexTurnSummaries(entries)}
     actions={isMain ? { onRetryEffort: vi.fn() } : undefined}
   />)}</TooltipProvider>;
+}
+
+function expectRevisionError(view: ReturnType<typeof mountSurface>, isMain: boolean, message: string) {
+  for (const level of LEVELS) {
+    const rendered = render(transcript(view.entries(), view.streaming(), isMain, [level]));
+    try {
+      const partial = rendered.getByText("Revised answer");
+      const error = rendered.getByText(message);
+      expect(partial, level).toBeVisible();
+      expect(error, level).toBeVisible();
+      expect(partial.compareDocumentPosition(error), level).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    } finally {
+      rendered.unmount();
+    }
+  }
 }
 
 function QueueSurface({ command, subscribe }: {
@@ -391,8 +406,11 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
       streaming: false,
     });
     if (outcome === "error") {
+      const message = view.wire.find((frame) => frame.type === "error")?.error;
+      if (!message) throw new Error("Expected a provider error frame");
       expect(answers).toHaveLength(3);
-      expect(answers[2]).toMatchObject({ terminalError: true, text: view.wire.find((frame) => frame.type === "error")?.error });
+      expect(answers[2]).toMatchObject({ terminalError: true, text: message });
+      expectRevisionError(view, surface === "main", message);
     } else {
       expect(answers).toHaveLength(2);
     }
@@ -455,8 +473,9 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
       expect(answers(view.entries())).toEqual(answers(saved));
     } else if (outcome === "error") {
       const error = view.wire.find((frame) => frame.type === "error")?.error;
-      expect(error).toBeTruthy();
+      if (!error) throw new Error("Expected a provider error frame");
       expect(answers(view.entries()).map(({ text }) => text)).toEqual(["Draft answer", "Revised answer", error]);
+      expectRevisionError(view, surface === "main", error);
     } else {
       expect(receipts).toHaveLength(1);
       expect(view.entries()).toContainEqual(expect.objectContaining({
