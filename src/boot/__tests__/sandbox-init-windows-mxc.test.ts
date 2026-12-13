@@ -1484,6 +1484,33 @@ describe("Windows holder runtime at boot", () => {
     }));
   });
 
+  it("holds a requested extension for per-start consent when no launcher was established at boot", async () => {
+    const { assertExtensionStartAllowed, probeExtensionStart } = await vi.importActual<typeof import("../../permissions/os-sandbox.js")>("../../permissions/os-sandbox.js");
+    const { answerEachStart, FIXTURE_START_IDENTITY } = await import("../../__tests__/support/approved-extension-start.js");
+    const { __resetExtensionStartsForTest, runExtensionStart, setExtensionStartAsker } = await import("../../permissions/extension-start-consent.js");
+    h.requireLauncher.mockImplementation(() => { throw new Error("launcher missing"); });
+    h.detectMxc.mockResolvedValue({ ...MXC_OLD, reason: "binary-missing" });
+    await initSandboxGate(harness.context(false, true));
+    setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: tmpdir(), sid: "S-1-5-21-1000" });
+    expect(getWindowsSandboxSubstrate()).toMatchObject({
+      extensionPlan: { selectedBackend: "none", readiness: "unavailable", reason: "binary-missing" },
+    });
+    expect(probeExtensionStart()).toBe("no-backend");
+    expect(h.startProbe).not.toHaveBeenCalled();
+    const ask = vi.fn(answerEachStart(() => "yes"));
+    setExtensionStartAsker({ ask, notify: () => {} });
+    try {
+      const pending = { key: "plugin-child:example", kind: "plugin-child" as const, label: "example" };
+      await expect(runExtensionStart(pending, { sessionId: "example", attended: true }, async authority => {
+        assertExtensionStartAllowed({ start: { key: pending.key, identity: FIXTURE_START_IDENTITY, authority, spend: true } });
+        return "created";
+      })).resolves.toBe("created");
+      expect(ask).toHaveBeenCalledExactlyOnceWith([expect.objectContaining({ cause: "no-backend" })], expect.anything());
+    } finally {
+      __resetExtensionStartsForTest();
+    }
+  });
+
 
   it("selects verified extension containers without consulting residual account readiness", async () => {
     h.assertHolderRuntime.mockImplementation(() => {});

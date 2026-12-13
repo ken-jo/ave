@@ -879,8 +879,7 @@ async function detectWindowsBootInputs(
         ? { containerBackendAbsent: true } : {}) };
   let extensionMxc: WindowsSandboxPlanInputs["extensionMxc"] = hostMxc.state === "unavailable"
     && (workerRequested || hostMxc.reason === "launcher-mismatch")
-    ? { state: "unavailable", reason: launcherIdentity === undefined || hostMxc.reason === "binary-missing"
-      || hostMxc.reason === "launcher-mismatch" || hostMxc.reason === "runtime-root-unproved"
+    ? { state: "unavailable", reason: hostMxc.reason === "launcher-mismatch" || hostMxc.reason === "runtime-root-unproved"
       ? "request-rejected" : hostMxc.reason }
     : { state: "unavailable", reason: "runtime-unavailable" };
   if ((shellRequested || workerRequested) && hostMxc.state === "checking") {
