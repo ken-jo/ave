@@ -162,6 +162,7 @@ export const TOOL_TIMEOUT_POLICY = {
   reviewerHttpTimeoutMs: 15_000,
   // Provider header and streaming-idle waits share this budget; generation-only gateways may legitimately stay silent beyond page-fetch deadlines.
   modelStreamIdleCeilingMs: 300_000,
+  suggestedRepliesMs: 15_000,
   // Permission-rationale model work is separate from normal tool execution and interactive user waits.
   rationaleGenerationMs: 15_000,
   skillMemoryReviewMs: 60_000,

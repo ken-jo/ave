@@ -1245,9 +1245,10 @@ describe("ConversationLoop queryLoop", () => {
 
   // Supported runtimes continue length-truncated answers with a wire-only assistant prefill.
 
-  it("continues a length-limited round with one suggestion filter across provider requests", async () => {
-    const text = "<ave-schedule-result>copied</ave-schedule-result> Part one and part two.";
-    const prefill = `${text}<sugges`;
+  it("continues a length-limited round with literal markup and whitespace across provider requests", async () => {
+    const prefill = "<ave-schedule-result>copied</ave-schedule-result> Part one and part two.\n<sugges";
+    const continuation = "ted_replies>Show another example</suggested_replies>  \n";
+    const text = prefill + continuation;
     const toolRegistry = new ToolRegistry();
     const provider = new RecordingPromptProvider([
       [
@@ -1255,7 +1256,7 @@ describe("ConversationLoop queryLoop", () => {
         { type: "message_complete", stopReason: "max_tokens" },
       ],
       [
-        { type: "text_delta", text: "ted_replies>Show another example</suggested_replies>" },
+        { type: "text_delta", text: continuation },
         { type: "message_complete", stopReason: "end_turn" },
       ],
     ]);
@@ -1280,7 +1281,6 @@ describe("ConversationLoop queryLoop", () => {
 
     expect(events.filter(event => event.kind === "assistant.text.delta").map(event => event.text).join("")).toBe(text);
     expect(events.filter(event => event.kind === "assistant.round.completed").map(event => event.round.text)).toEqual([text]);
-    expect(events.filter(event => event.kind === "suggestions.updated")).toEqual([{ kind: "suggestions.updated", reply: "Show another example" }]);
 
     expect(result.stopReason).toBe("end_turn");
     expect(result.text).toBe(text);
@@ -1335,7 +1335,7 @@ describe("ConversationLoop queryLoop", () => {
 
       expect(result).toMatchObject({
         stopReason: "max_tokens",
-        text: "Subscription part one",
+        text: "Subscription part one ",
       });
       expect(provider.params).toHaveLength(1);
       expect(provider.params[0]?.model).toBe("default");
@@ -1408,8 +1408,8 @@ describe("ConversationLoop queryLoop", () => {
 
     expect(calls).toBe(4);
     expect(result.stopReason).toBe("max_tokens");
-    // Preserve whitespace between chunks; trim only the final merged answer.
-    expect(result.text).toBe("chunk-1 chunk-2 chunk-3 chunk-4");
+    // Preserve whitespace between chunks and at the end of the answer.
+    expect(result.text).toBe("chunk-1 chunk-2 chunk-3 chunk-4 ");
   });
 
   it("does NOT continue a max_tokens round for a non-openai-compatible vendor", async () => {

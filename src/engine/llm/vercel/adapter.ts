@@ -11,6 +11,9 @@
 import { reasoningEffortForBudget } from "../../../shared/reasoning-effort.js";
 import { customProviderWire, type CustomProviderWire } from "../../../shared/custom-provider.js";
 import {
+  generateText,
+  NoObjectGeneratedError,
+  Output,
   streamText,
   jsonSchema,
   smoothStream,
@@ -32,6 +35,7 @@ import type {
   LLMVendor,
   StreamEvent,
   StreamTurnParams,
+  StructuredOutputRequest,
   ThinkingBlock,
   ToolSchema,
 } from "../types.js";
@@ -381,6 +385,54 @@ export class VercelUnifiedProvider implements LLMProvider {
       case "google-gemini": return "gemini";
       case "openai-responses": return "openai";
       case "openai-chat": return "openai-compatible";
+    }
+  }
+
+  async generateStructured(request: StructuredOutputRequest): Promise<unknown> {
+    const slot = this.protocolVendor();
+    // A compatible protocol alone does not establish native schema support.
+    if (this.vendorSlot !== slot || this.providerMetadata) return undefined;
+    if (slot !== "claude" && slot !== "openai" && slot !== "azure-foundry" && slot !== "gemini" && slot !== "vertex-ai") {
+      return undefined;
+    }
+    const baseUrl = slot === "vertex-ai" ? undefined : this.baseUrl;
+    const catalog = catalogModelFor(slot, request.model, request.catalogModel, baseUrl);
+    if (catalog?.model.structuredOutput !== true) return undefined;
+    request.abortSignal.throwIfAborted();
+    const responses = slot === "azure-foundry" || this.usesResponsesWire(
+      request.model, resolveReasoningSupport({ vendor: slot, model: request.model, catalogModel: request.catalogModel, baseUrl }), baseUrl,
+    );
+    let served: ServedRouteEvidence | undefined;
+    const model = this.resolveModel(request.model, responses, (address) => {
+      served = servedRouteEvidence(slot, baseUrl?.trim() || undefined, sdkBaseUrl(slot, baseUrl), address);
+    });
+    try {
+      const result = await generateText({
+        model,
+        instructions: request.systemPrompt,
+        prompt: request.prompt,
+        // All retries belong to the auxiliary caller.
+        maxRetries: 0,
+        maxOutputTokens: request.outputTokenLimit,
+        abortSignal: request.abortSignal,
+        output: Output.object({ name: "suggested_replies", schema: jsonSchema(request.schema) }),
+        ...(slot === "claude" ? { providerOptions: { anthropic: { structuredOutputMode: "outputFormat" } } }
+          : responses ? { providerOptions: { [slot === "azure-foundry" ? "azure" : "openai"]: { store: false } } }
+          : {}),
+        telemetry: { recordInputs: false, recordOutputs: false, functionId: "ave.suggested-replies" },
+        onStepEnd: ({ usage }) => request.onUsage({
+          inputTokens: usage.inputTokens ?? 0,
+          outputTokens: usage.outputTokens ?? 0,
+          cacheReadTokens: usage.inputTokenDetails?.cacheReadTokens,
+          cacheWriteTokens: usage.inputTokenDetails?.cacheWriteTokens,
+          reasoningTokens: usage.outputTokenDetails?.reasoningTokens,
+          ...(served === undefined ? {} : { servedRoute: served }),
+        }),
+      });
+      return result.finishReason === "stop" ? result.output : undefined;
+    } catch (error) {
+      if (NoObjectGeneratedError.isInstance(error) || (APICallError.isInstance(error) && !error.isRetryable)) return undefined;
+      throw error;
     }
   }
 

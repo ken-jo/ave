@@ -194,7 +194,7 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, acceptsPend
   const debugStreamEnabled = isDebugStreamEnabled();
   // The conversation column is the drop target, not only the input: a file let go over the transcript is attached too.
   const composerDropZone = useMemo(() => composerDropZoneProps(composerRef), [composerRef]);
-  const suggestedReplies = useSuggestedReplies();
+  const suggestedReplies = useSuggestedReplies(api);
   const suggestedRepliesActive = hasActiveSuggestedReplies(suggestedReplies);
   const readingColumnClass = "chat-reading-column mx-auto w-full max-w-(--reading-column-max)";
   const {

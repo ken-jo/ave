@@ -1,5 +1,6 @@
 // Adapt the canonical semantic timeline to legacy IPC and SSE frames.
 import { CHANNELS } from "../contract/app-contract.js";
+import type { ChatStreamTextReplacement } from "../lib/chat-stream-state.js";
 import { createStreamBroadcaster } from "./stream-broadcaster.js";
 import type {
   LegacyChatStreamSink,
@@ -63,6 +64,11 @@ function projectPlatformConversationEventToLegacyChatFrame(
       }));
     case "assistant.text.delta":
       return streamFrame(streamChannel, withStreamId({ type: "text_delta", text: event.text }));
+    case "assistant.text.replaced":
+      return streamFrame(streamChannel, withStreamId({
+        type: "text_replaced",
+        text: event.ownerDetail.text,
+      } satisfies ChatStreamTextReplacement));
     case "assistant.round.completed":
       return streamFrame(streamChannel, withStreamId({
         type: "assistant_round",

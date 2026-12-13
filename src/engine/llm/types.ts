@@ -716,6 +716,17 @@ export interface ProviderRequestInputProjection {
   toolSchemaTokens: number;
 }
 
+export interface StructuredOutputRequest {
+  model: string;
+  catalogModel?: string;
+  systemPrompt: string;
+  prompt: string;
+  schema: import("ai").JSONSchema7;
+  outputTokenLimit: number;
+  abortSignal: AbortSignal;
+  onUsage: (usage: TokenUsage) => void;
+}
+
 export interface LLMProvider {
   readonly vendor: LLMVendor;
   /**
@@ -742,6 +753,8 @@ export interface LLMProvider {
     input: ProviderRequestInputProjectionParams,
   ): ProviderRequestInputProjection | undefined;
   streamTurn(params: StreamTurnParams): AsyncIterable<StreamEvent>;
+  /** Undefined output means this route has no native schema mode or returned no valid object. */
+  generateStructured?(request: StructuredOutputRequest): Promise<unknown>;
 }
 
 export interface ProviderConfig {

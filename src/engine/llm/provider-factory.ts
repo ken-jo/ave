@@ -14,6 +14,7 @@ import type {
   ProviderConfig,
   StreamEvent,
   StreamTurnParams,
+  StructuredOutputRequest,
 } from "./types.js";
 import { createOpenAiProvider } from "./openai/provider.js";
 
@@ -67,6 +68,12 @@ class LazyVercelProvider implements LLMProvider {
   async *streamTurn(params: StreamTurnParams): AsyncIterable<StreamEvent> {
     const inner = await this.getInner();
     yield* inner.streamTurn(params);
+  }
+
+  async generateStructured(request: StructuredOutputRequest): Promise<unknown> {
+    const inner = await this.getInner();
+    request.abortSignal.throwIfAborted();
+    return inner.generateStructured?.(request);
   }
 }
 

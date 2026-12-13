@@ -10,6 +10,7 @@ import { resolveModelContextWindow } from "../../../src/shared/context-budget.js
 import { useCostEstimate } from "../../../src/ui/renderer/hooks/use-cost-estimate.js";
 import { useCurrentSession, useSessionList } from "../../../src/ui/renderer/hooks/use-sessions.js";
 import { useStarred } from "../../../src/ui/renderer/hooks/use-starred.js";
+import { historyToEntries } from "../../../src/ui/renderer/utils/history.js";
 import type { AveApi } from "../../../src/ui/renderer/types.js";
 import type { ChatEntry } from "../../../src/lib/chat-stream-state.js";
 
@@ -58,6 +59,37 @@ describe("useChatState", () => {
       );
       expect(hasAssistant).toBe(true);
     });
+  });
+
+  it.each(["", "Accepted"])("settles a stopped retry with accepted text %j", (prefill) => {
+    const { api, emitChatStream } = makeMockAveApi();
+    const { result } = renderHook(() => useChatState(api as unknown as AveApi, () => {}));
+    const streamId = 1;
+    const separator = prefill ? " " : "";
+    const draft = `${prefill}${separator}Draft`;
+    const finalText = `${prefill}${separator}Final`;
+    act(() => {
+      result.current.appendUserEntry("Try again");
+      emitChatStream({ type: "text_delta", text: draft, streamId });
+    });
+    expect(result.current.entries.at(-1)).toMatchObject({ text: draft, streaming: true });
+    act(() => emitChatStream({ type: "text_replaced", text: prefill, streamId }));
+    if (prefill) {
+      expect(result.current.entries.at(-1)).toMatchObject({ text: prefill, streaming: true });
+    } else {
+      expect(result.current.entries.at(-1)?.kind).toBe("user");
+    }
+    act(() => emitChatStream({ type: "text_delta", text: `${separator}Final`, streamId }));
+    expect(result.current.entries.at(-1)).toMatchObject({ text: finalText, streaming: true });
+
+    act(() => emitChatStream({ type: "done", interrupted: true, streamId }));
+    const settled = { kind: "assistant", text: finalText, interrupted: true };
+    expect(result.current.entries.at(-1)).toMatchObject({ ...settled, streaming: false });
+    act(() => result.current.applyLoadedSession(historyToEntries([
+      { index: 0, role: "user", content: "Try again" },
+      { index: 1, role: "assistant", content: finalText, interrupted: true },
+    ])));
+    expect(result.current.entries.at(-1)).toMatchObject(settled);
   });
 
   it("keeps the permission review verdict once the matching tool runs", async () => {
