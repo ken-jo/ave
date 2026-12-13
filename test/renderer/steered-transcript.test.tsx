@@ -347,6 +347,61 @@ const cases = Object.values(TerminalPath).flatMap(path =>
   (SCENARIOS[path] as readonly Scenario[]).map(scenario => ({ path, scenario, name: scenario.name })));
 
 describe.each(SURFACES)("committed answers on %s in all processing displays", (surface) => {
+  it.each([
+    { name: "provider error after reasoning", outcome: "error", reasoningRounds: 1, replayRound: undefined },
+    { name: "a late delta from the completed reasoning round", outcome: "success", reasoningRounds: 1, replayRound: 1 },
+    { name: "consecutive reasoning rounds with a late delta", outcome: "success", reasoningRounds: 2, replayRound: 2 },
+  ] as const)("keeps round boundaries through $name", async ({ outcome, reasoningRounds, replayRound }) => {
+    const view = mountSurface(surface);
+    const hook = deferStopHookRevision(outcome, reasoningRounds);
+    let running: ReturnType<typeof view.send> | undefined;
+    let live: ChatEntry[] = [];
+    try {
+      await act(async () => {
+        running = view.send("Question", async () => ({
+          ok: true,
+          result: await hook.run((frame) => {
+            view.emit(frame);
+            if (replayRound !== undefined && frame.type === "assistant_round" && frame.roundIndex === replayRound) {
+              view.emit({ type: "text_delta", streamId: frame.streamId, roundIndex: replayRound, text: "Late completed text" });
+            }
+          }, {
+            streamId: 10, sessionId: SESSION_ID, answerConversationId: SESSION_ID, sendRequestId: view.sendRequestId(),
+          }),
+        }));
+        await hook.entered;
+      });
+      await act(async () => { hook.release(); await hook.revisionStarted; });
+      live = view.entries();
+    } finally {
+      await act(async () => { hook.release(); hook.finishRevision(); await running; });
+    }
+    expect(live).toContainEqual(expect.objectContaining({ kind: "assistant", text: "Revised answer", streaming: true }));
+    const reasoning = view.entries().filter((entry) => entry.kind === "reasoning");
+    expect(reasoning.map((entry) => entry.text)).toEqual([
+      ...Array.from({ length: reasoningRounds }, (_, index) => `Revision thought ${index + 1}`),
+      "Revision reasoning",
+    ]);
+    expect(reasoning.every((entry) => !entry.streaming)).toBe(true);
+    const answers = view.entries().filter((entry) => entry.kind === "assistant").filter((entry) => entry.text);
+    expect(answers[0]).toMatchObject({ text: "Draft answer", phase: "work" });
+    expect(answers[0]?.interrupted).toBeFalsy();
+    expect(answers[1]).toMatchObject({
+      text: outcome === "success" ? "Revised answer finished" : "Revised answer",
+      streaming: false,
+    });
+    if (outcome === "error") {
+      expect(answers).toHaveLength(3);
+      expect(answers[2]).toMatchObject({ terminalError: true, text: view.wire.find((frame) => frame.type === "error")?.error });
+    } else {
+      expect(answers).toHaveLength(2);
+    }
+    expect(answers[1]?.interrupted).toBeFalsy();
+    const receipts = view.wire.flatMap((frame) => frame.answerSucceeded ? [frame.answerSucceeded] : []);
+    expect(receipts).toHaveLength(outcome === "success" ? 1 : 0);
+    if (outcome === "success") expect(answers[1]?.messageId).toBe(receipts[0]?.messageId);
+  });
+
   it.each(["success", "interrupted", "error"] as const)("keeps a streaming Stop-hook revision on %s", async (outcome) => {
     const view = mountSurface(surface);
     const hook = deferStopHookRevision(outcome);
@@ -627,6 +682,9 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
     let dispatch!: (event: PlatformConversationEvent) => void;
     let pending!: Promise<void>;
     let earlyRun: Promise<unknown> | undefined;
+    let nextRoundIndex = 0;
+    const commit = (callbacks: TurnCallbacks, text: string, messageId: string, options?: Parameters<typeof round>[3]) =>
+      round(callbacks, text, messageId, { ...options, roundIndex: nextRoundIndex++ });
     await act(async () => {
       pending = view.send("Start", async () => {
         dispatch = view.sink(firstStream);
@@ -647,14 +705,14 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
         const loop = { async runTurn(_input: string, callbacks: TurnCallbacks, signal: AbortSignal): Promise<TurnResult> {
           if (scenario.toolFirst) {
             callbacks.onTextDelta?.("Tool narration");
-            round(callbacks, "Tool narration", "tool-row", { hasToolCalls: true, stopReason: "tool_use" });
+            commit(callbacks, "Tool narration", "tool-row", { hasToolCalls: true, stopReason: "tool_use" });
             const tool = { groupId: "tools", toolUseId: "inspect", displayOrder: 0 };
             callbacks.onToolStart?.("inspect", {}, tool);
             callbacks.onToolEnd?.("inspect", "Found file", false, tool, undefined, 1);
           }
           if (!scenario.control) {
             callbacks.onTextDelta?.(first + (scenario.firstSuggestion ? "<suggested_replies>Earlier candidate</suggested_replies>" : ""));
-            round(callbacks, first, "first-row", { continuesForGuidance: true });
+            commit(callbacks, first, "first-row", { continuesForGuidance: true });
           }
           ready.resolve(callbacks);
           await finish.promise;
@@ -701,7 +759,7 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
       if (scenario.second === "tool") {
         callbacks.onTextDelta?.("Tool narration");
         if (scenario.guide) deliver(callbacks);
-        round(callbacks, "Tool narration", "tool-row", { hasToolCalls: true, stopReason: "tool_use" });
+        commit(callbacks, "Tool narration", "tool-row", { hasToolCalls: true, stopReason: "tool_use" });
       }
       if (scenario.partial && path !== TerminalPath.PlainStop && scenario.guide) deliver(callbacks);
       if (scenario.partial) callbacks.onTextDelta?.(PARTIAL);
@@ -712,17 +770,17 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
         callbacks.onTextDelta?.("<suggested_replies>Current candidate</suggested_replies>");
         if (scenario.guide) deliver(callbacks);
         if (scenario.toolFirst) deliver(callbacks, "Keep the examples", "second-steer");
-        round(callbacks, NEXT, "second-row", { roundIndex: 2, thought: "Continuation thought" });
+        commit(callbacks, NEXT, "second-row", { thought: "Continuation thought" });
         dispatch({ kind: "usage.reported", ownerDetail: SUMMARY });
       } else if (scenario.second === "reasoning") {
         callbacks.onReasoningDelta?.("Consider the options");
         deliver(callbacks);
-        round(callbacks, "", "reasoning-row", { thought: "Consider the options" });
+        commit(callbacks, "", "reasoning-row", { thought: "Consider the options" });
         callbacks.onReasoningDelta?.("Need more details");
-        round(callbacks, "", "nudge-row", { thought: "Need more details" });
+        commit(callbacks, "", "nudge-row", { thought: "Need more details" });
       } else if (scenario.second === "empty") {
         if (scenario.guide) deliver(callbacks);
-        round(callbacks, "", "empty-row");
+        commit(callbacks, "", "empty-row");
       } else if (scenario.guide && !scenario.partial && scenario.second !== "tool" && scenario.result !== "interrupted") {
         deliver(callbacks);
       }

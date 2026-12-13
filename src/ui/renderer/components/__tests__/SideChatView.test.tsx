@@ -1396,6 +1396,8 @@ describe("SideChatView — Getting Started's first reply", () => {
     ["rail", "pending Stop hook"],
     ["rail", "streaming revision"],
     ["pane", "streaming revision"],
+    ["rail", "revision after reasoning"],
+    ["pane", "revision after reasoning"],
   ] as const)("%s settles the transcript when Escape cancels a %s", async (surface, stage) => {
     const { api, emit, spies, publishRunning } = makeApi();
     const boundSurface = surface === "pane"
@@ -1408,8 +1410,9 @@ describe("SideChatView — Getting Started's first reply", () => {
     }
     renderView(api, undefined, { boundSurface });
     await act(async () => {});
-    const revising = stage === "streaming revision";
-    const hook = deferStopHookRevision(revising ? "interrupted" : undefined);
+    const revising = stage !== "pending Stop hook";
+    const afterReasoning = stage === "revision after reasoning";
+    const hook = deferStopHookRevision(revising ? "interrupted" : undefined, afterReasoning ? 1 : 0);
     const abort = new AbortController();
     spies.abort.mockImplementationOnce(async () => {
       abort.abort();
@@ -1418,7 +1421,12 @@ describe("SideChatView — Getting Started's first reply", () => {
     });
     spies.send.mockImplementationOnce(async (_input, _attachments, _originSessionId, sendRequestId) => {
       publishRunning(true);
-      const result = await hook.run(emit, { streamId: 1, sessionId: "side-1", answerConversationId: "side-1", sendRequestId }, abort.signal);
+      const result = await hook.run((frame) => {
+        emit(frame);
+        if (afterReasoning && frame.type === "assistant_round" && frame.roundIndex === 1) {
+          emit({ type: "text_delta", streamId: 1, roundIndex: 1, text: "Late completed text" });
+        }
+      }, { streamId: 1, sessionId: "side-1", answerConversationId: "side-1", sendRequestId }, abort.signal);
       return { ok: true, result };
     });
     try {

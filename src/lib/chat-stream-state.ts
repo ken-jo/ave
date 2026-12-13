@@ -19,6 +19,7 @@ import { t } from "../i18n/index.js";
 import { guidanceDropNotice } from "../i18n/guidance-drop-notice.js";
 import type { ExecutionMode } from "../shared/permission-mode.js";
 import { parseResolvedModelPricing, type ModelUsageSegment } from "../shared/model-pricing.js";
+import { detectFromStream } from "./stream-markers.js";
 
 type TokenUsageSegment = ModelUsageSegment<LLMVendor>;
 
@@ -1197,36 +1198,98 @@ export function isNewerChatStream(event: ChatStreamEvent, lastStreamId: number):
   return typeof event.streamId === "number" && event.streamId > lastStreamId;
 }
 
-export type AssistantRoundState = Pick<ChatStreamEvent, "streamId" | "roundIndex" | "messageId"> & {
-  phase: "closed" | "revision" | "committed";
+export type AssistantRoundState = {
+  streamId: number | undefined;
+  highestCommittedRound: number;
+  openRound: number | null;
 };
 
-const ASSISTANT_ROUND_FRAME_TYPES = new Set([
-  "text_delta", "reasoning_delta", "assistant_round", "tool_start", "tool_output", "tool_end", "permission_review",
-]);
+// Only presentation needs to remember the answer that is visible while Stop runs.
+export type AssistantRoundView = AssistantRoundState & {
+  pendingStop?: { messageId: string | undefined };
+};
 
-/** Reopen only on a later round of the same turn, and move the committed draft into the work group. */
+/** Advance the owned assistant stream. Legacy deltas omit the index of the first round. */
+export function advanceAssistantRound(
+  state: AssistantRoundState,
+  event: Pick<ChatStreamEvent, "type" | "streamId" | "roundIndex">,
+): AssistantRoundState | null {
+  const roundIndex = event.roundIndex ?? state.openRound ?? state.highestCommittedRound + 1;
+  if (event.streamId !== state.streamId || !Number.isSafeInteger(roundIndex)
+    || roundIndex <= state.highestCommittedRound || (state.openRound !== null && roundIndex !== state.openRound)) return null;
+  return event.type === "assistant_round"
+    ? { ...state, highestCommittedRound: roundIndex, openRound: null }
+    : { ...state, openRound: roundIndex };
+}
+
+/** Tool events have their own identities and can follow the assistant commit that requested them. */
 export function acceptAssistantRoundFrame(
   event: ChatStreamEvent,
-  state: { current: AssistantRoundState | null },
+  state: { current: AssistantRoundView | null },
+  boundaries: TranscriptBoundaries,
   updateEntries: (update: (entries: ChatEntry[]) => ChatEntry[]) => void,
+  streamedThought: string,
 ): boolean {
-  const round = state.current;
-  if (!round || !ASSISTANT_ROUND_FRAME_TYPES.has(event.type)) return true;
-  const { streamId, roundIndex } = event;
-  const { roundIndex: previousRoundIndex } = round;
-  const indexed = typeof round.streamId === "number" && streamId === round.streamId
-    && typeof previousRoundIndex === "number" && typeof roundIndex === "number";
-  if (round.phase === "revision") return indexed && roundIndex === previousRoundIndex;
-  if (round.phase === "committed") return !indexed || roundIndex >= previousRoundIndex;
-  if (!indexed || roundIndex <= previousRoundIndex) return false;
-  state.current = { phase: "revision", streamId, roundIndex };
-  if (round.messageId !== undefined) {
-    updateEntries((entries) => entries.map((entry) => entry.kind === "assistant" && entry.messageId === round.messageId
+  if (event.type !== "text_delta" && event.type !== "reasoning_delta" && event.type !== "assistant_round") return boundaries.accept(event);
+  const round: AssistantRoundView = state.current ?? { streamId: event.streamId, highestCommittedRound: -1, openRound: null };
+  const next = advanceAssistantRound(round, event);
+  if (!next || !boundaries.accept(event)) return false;
+  const pendingStop = event.type === "assistant_round" && event.stopReason === "end_turn" && !event.hasToolCalls
+    && !event.continuesForGuidance && (visibleRoundText(event.text ?? "") || !(event.thought ?? streamedThought).trim())
+    ? { messageId: event.messageId }
+    : undefined;
+  state.current = { ...next, pendingStop };
+  const messageId = round.pendingStop?.messageId;
+  if (messageId !== undefined) {
+    updateEntries((entries) => entries.map((entry) => entry.kind === "assistant" && entry.messageId === messageId
       ? { ...entry, phase: "work" }
       : entry));
   }
   return true;
+}
+
+export function applyAssistantStatus(entries: ChatEntry[], message: string, round: AssistantRoundView | null): ChatEntry[] {
+  return round?.pendingStop ? entries : upsertStreamingAssistant(entries, message, "status");
+}
+
+type AssistantRoundSettlement =
+  | { type: "error"; message: string; systemNotice?: AssistantEntry["systemNotice"]; noticePaneTabId?: string }
+  | { type: "done"; route?: "command"; interrupted?: boolean };
+
+function visibleRoundText(rawText: string): string {
+  const { cleanedText } = detectFromStream(rawText);
+  return cleanedText.trim().length > 0 ? cleanedText : "";
+}
+
+export function commitAssistantRound(entries: ChatEntry[], event: ChatStreamEvent, thought: string): ChatEntry[] {
+  const text = visibleRoundText(event.text ?? "");
+  return finalizeStreamingAssistant(finalizeStreamingReasoning(entries, event.thought ?? thought), text, {
+    phase: text && event.stopReason === "end_turn" && !event.hasToolCalls ? "final" : "work",
+    overrideText: text,
+    messageId: event.messageId,
+    interrupted: false,
+  });
+}
+
+/** Settle the live draft and leave prior committed rounds and tool rows intact. */
+export function settleAssistantRound(
+  entries: ChatEntry[],
+  rawText: string,
+  thought: string,
+  outcome: AssistantRoundSettlement,
+): ChatEntry[] {
+  const text = visibleRoundText(rawText);
+  if (outcome.type === "error") {
+    return setAssistantError(entries, outcome.message, thought, outcome.systemNotice, outcome.noticePaneTabId, text);
+  }
+  const next = dropPendingLlmStatusAssistant(entries);
+  if (!rawText && !thought && !outcome.interrupted) return next;
+  return finalizeStreamingAssistant(finalizeStreamingReasoning(next, thought), text, {
+    overrideText: text,
+    route: outcome.route,
+    phase: outcome.interrupted ? undefined : "final",
+    interrupted: outcome.interrupted,
+  });
 }
 
 /** Record identities before scheduling renderer updates, including rounds that produce no visible row. */

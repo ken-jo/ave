@@ -8,7 +8,7 @@ import { fakeLlmSettings } from "../../shared/__tests__/fake-llm-settings.js";
 import { deferred } from "./deferred.js";
 import { userKeyboardTurn } from "./user-keyboard-turn.js";
 
-export function deferStopHookRevision(outcome?: "success" | "error" | "interrupted") {
+export function deferStopHookRevision(outcome?: "success" | "error" | "interrupted", reasoningRounds = 0) {
   const entered = deferred<void>();
   const release = deferred<void>();
   const revisionStarted = deferred<void>();
@@ -38,8 +38,12 @@ export function deferStopHookRevision(outcome?: "success" | "error" | "interrupt
     async *streamTurn(): AsyncIterable<StreamEvent> {
       if (++round === 1) {
         yield { type: "text_delta", text: "Draft answer" };
+      } else if (round <= reasoningRounds + 1) {
+        yield { type: "reasoning_delta", text: `Revision thought ${round - 1}` };
       } else {
-        if (outcome === "success") yield { type: "reasoning_delta", text: "Revision reasoning" };
+        if (outcome === "success" || reasoningRounds > 0) {
+          yield { type: "reasoning_delta", text: "Revision reasoning" };
+        }
         yield { type: "text_delta", text: "Revised answer" };
         revisionStarted.resolve();
         if (outcome) await finishRevision.promise;
