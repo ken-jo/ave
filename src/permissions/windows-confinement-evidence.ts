@@ -236,7 +236,7 @@ export function recheckWindowsContainerBackendAfterShellFailure(dispatch?: Windo
   }
   if (confirmation !== undefined) return confirmation;
   if (performance.now() < confirmationNotBefore) return Promise.resolve();
-  const observation = observeWindowsBackend("container", "shell");
+  const observation = observeWindowsBackend("container");
   const flight: Promise<void> = (async () => {
     let confirmedLoss = false;
     try {
