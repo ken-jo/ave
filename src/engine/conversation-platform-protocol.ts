@@ -62,7 +62,6 @@ interface ConversationAssistantRound {
   readonly text: string;
   readonly stopReason: "end_turn" | "tool_use" | "max_tokens";
   readonly hasToolCalls: boolean;
-  /** Queued guidance or accepted Stop-hook feedback will trigger another round in this turn. */
   readonly continuesForGuidance?: true;
   /** Reasoning is intentionally owner-only by default. */
   readonly ownerDetail: {

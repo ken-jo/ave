@@ -3,10 +3,12 @@ import { act, fireEvent, render, renderHook, within } from "@testing-library/rea
 import { useRef } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { createLegacyChatStreamEventSink } from "../../src/api/platform-conversation-legacy-adapter.js";
+import { userKeyboardTurn } from "../../src/__tests__/support/user-keyboard-turn.js";
+import { makeBasicConversationLoopDeps } from "../../src/engine/__tests__/support/conversation-loop-fixtures.js";
 import { TooltipProvider } from "../../src/components/ui/tooltip.js";
 import { createConversationActivityCoordinator } from "../../src/engine/conversation-activity-coordinator.js";
 import type { PlatformConversationEvent } from "../../src/engine/conversation-platform-protocol.js";
-import type { GenericMessage } from "../../src/engine/llm/types.js";
+import type { GenericMessage, StreamEvent } from "../../src/engine/llm/types.js";
 import { ConversationLoop, type GuidanceQueueEntry, type TurnCallbacks, type TurnResult } from "../../src/engine/conversation-loop.js";
 import { t } from "../../src/i18n/runtime.js";
 import { handleChatSend } from "../../src/ipc/handlers/chat.js";
@@ -343,6 +345,60 @@ const cases = Object.values(TerminalPath).flatMap(path =>
   (SCENARIOS[path] as readonly Scenario[]).map(scenario => ({ path, scenario, name: scenario.name })));
 
 describe.each(SURFACES)("committed answers on %s in all processing displays", (surface) => {
+  it("keeps the steer above the answer it shaped when Stop adds context", async () => {
+    const view = mountSurface(surface);
+    const entered = deferred<void>();
+    const release = deferred<void>();
+    const allow = { decision: "allow", results: [] };
+    const loop = new ConversationLoop(makeBasicConversationLoopDeps({
+      disableSessionPersistence: true,
+      scriptHookManager: {
+        setTrustedHooks() {},
+        setTrustedRegistry() {},
+        size: () => 0,
+        runUserPromptSubmit: async () => allow,
+        async runLifecycleEvent(event: string) {
+          if (event !== "Stop") return allow;
+          entered.resolve();
+          await release.promise;
+          return {
+            decision: "allow",
+            results: [{
+              additionalContext: "Hook context", hookType: "Stop", hookPath: "/hooks/stop",
+              commandIdentity: "stop", decision: "allow",
+            }],
+          };
+        },
+      },
+    }));
+    let roundCount = 0;
+    loop.provider = {
+      vendor: "openai",
+      async *streamTurn(): AsyncIterable<StreamEvent> {
+        const first = ++roundCount === 1;
+        if (first) loop.queueGuidance(STEER);
+        yield { type: "text_delta", text: first ? FIRST : NEXT };
+        yield { type: "message_complete", stopReason: "end_turn" };
+      },
+    };
+    let running: ReturnType<typeof view.send> | undefined;
+    try {
+      await act(async () => {
+        running = view.send("Start", async () => ({
+          ok: true,
+          result: await runStreamedTurn(loop, "Start", view.sink(10), userKeyboardTurn()),
+        }));
+        await entered.promise;
+      });
+    } finally {
+      await act(async () => { release.resolve(); await running; });
+    }
+    const transcriptRows = view.entries().flatMap((entry) => entry.kind === "assistant" || entry.kind === "user"
+      ? [entry.text.includes("Hook context") ? "Hook context" : entry.text]
+      : []);
+    expect(transcriptRows).toEqual(["Start", FIRST, STEER, NEXT, "Hook context"]);
+  });
+
   it.each([
     ["step-limit", "응답 단계 한도", "round-cap"],
     ["joined-limit", "합산 글자 수 한도", "end_turn"],

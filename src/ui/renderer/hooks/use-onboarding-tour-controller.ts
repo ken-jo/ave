@@ -35,7 +35,8 @@ export interface UseOnboardingTourControllerResult {
   tourState: TourState | null;
   /** The latest Welcome start this window received, null before the first. */
   welcomeRequest: WelcomeRequest | null;
-  welcomeBootReady: boolean;
+  /** The boot read and any automatic start it requested have settled. */
+  welcomeStartupSettled: boolean;
   /** Counts calls made by this renderer, including a start that the host refuses. */
   welcomeStartCount: number;
   markWelcomeSeen: () => void;
@@ -62,7 +63,7 @@ export function useOnboardingTourController(
   const [canRequestProposals, setCanRequestProposals] = useState(false);
   const [tourState, setTourState] = useState<TourState | null>(null);
   const [welcomeRequest, setWelcomeRequest] = useState<WelcomeRequest | null>(null);
-  const [welcomeBootReady, setWelcomeBootReady] = useState(false);
+  const [welcomeStartupSettled, setWelcomeStartupSettled] = useState(false);
   const [welcomeStartCount, setWelcomeStartCount] = useState(0);
   // Set while this window's own replay is on its way to the host; undefined means the next start is the automatic one.
   const pendingReplayRef = useRef<HTMLElement | null | undefined>(undefined);
@@ -112,11 +113,11 @@ export function useOnboardingTourController(
         bootKnownRef.current = true;
         flushHeldMilestonesRef.current();
         if (result.decision.releaseProposals) setCanRequestProposals(true);
-        const start = result.decision.autoWelcome ? startWelcome() : undefined;
-        setWelcomeBootReady(true);
-        await start;
+        if (result.decision.autoWelcome) await startWelcome();
       } catch {
         // Welcome can always be opened later from Getting Started.
+      } finally {
+        if (!cancelled) setWelcomeStartupSettled(true);
       }
     })();
     return () => {
@@ -229,7 +230,7 @@ export function useOnboardingTourController(
     effectiveHasApiKey: hasApiKey,
     tourState,
     welcomeRequest,
-    welcomeBootReady,
+    welcomeStartupSettled,
     welcomeStartCount,
     markWelcomeSeen,
     settleWelcome,

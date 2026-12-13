@@ -23,7 +23,7 @@ import { t } from "../../../../i18n/runtime.js";
 import type { ApprovalRequest, AskUserQuestionRequest } from "../../types.js";
 import { clearComposerDrafts } from "../../state/composer-draft-store.js";
 import { onReplyShown } from "../../onboarding/guide-signals.js";
-import { collectStopHookRevisionFrames } from "../../../../__tests__/support/stop-hook-revision.js";
+import { deferStopHookRevision } from "../../../../__tests__/support/stop-hook-revision.js";
 
 beforeEach(() => { vi.stubGlobal("ave", makeMockAveNamespace().ns); });
 afterEach(() => { cleanup(); clearComposerDrafts(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
@@ -87,6 +87,7 @@ function makeApi() {
   } as unknown as AveApi;
   return {
     api,
+    publishRunning,
     emitFallback: (event: { from: string; to: string; streamId?: number }) => act(() => { for (const handler of fallbackHandlers) handler(event); }),
     dispatch: (e: ChatStreamEvent) => { for (const h of handlers) h(e); },
     emit: (e: ChatStreamEvent) => act(() => {
@@ -1366,16 +1367,58 @@ describe("SideChatView — Getting Started's first reply", () => {
     const credited = vi.fn();
     const stop = onReplyShown(credited);
     try {
-      const { api, emit, acceptTurn } = makeApi();
+      const { api, emit, spies } = makeApi();
       renderPresented(api);
-      await startTurn("Question");
-      await acceptTurn(1);
-      for (const frame of await collectStopHookRevisionFrames("side-1")) emit(frame);
-      expect.soft(screen.getByTestId("side-chat-view").textContent).toContain("Revised answer");
-      expect.soft(credited).toHaveBeenCalledOnce();
+      const hook = deferStopHookRevision();
+      spies.send.mockImplementationOnce(async (_input, _attachments, _originSessionId, sendRequestId) => ({
+        ok: true,
+        result: await hook.run(emit, { streamId: 1, sessionId: "side-1", answerConversationId: "side-1", sendRequestId }),
+      }));
+      try {
+        await startTurn("Question");
+        await act(async () => { await hook.entered; });
+        expect(screen.getByText("Draft answer")).toBeInTheDocument();
+        expect(credited).not.toHaveBeenCalled();
+      } finally {
+        await act(async () => { hook.release(); await spies.send.mock.results[0]?.value; });
+      }
+      expect(screen.getByText("Revised answer")).toBeVisible();
+      const work = within(sideComposer().view.getByTestId("work-group"));
+      fireEvent.click(work.getByRole("button", { expanded: false }));
+      expect(work.getByText("Draft answer")).toBeVisible();
+      expect(credited).toHaveBeenCalledOnce();
     } finally {
       stop();
     }
+  });
+
+  it("keeps the completed answer visible when Escape cancels a pending Stop hook", async () => {
+    const { api, emit, spies, publishRunning } = makeApi();
+    renderPresented(api);
+    const hook = deferStopHookRevision();
+    const abort = new AbortController();
+    spies.abort.mockImplementationOnce(async () => {
+      abort.abort();
+      publishRunning(false);
+      return { ok: true };
+    });
+    spies.send.mockImplementationOnce(async (_input, _attachments, _originSessionId, sendRequestId) => {
+      publishRunning(true);
+      const result = await hook.run(emit, { streamId: 1, sessionId: "side-1", answerConversationId: "side-1", sendRequestId }, abort.signal);
+      return { ok: true, result };
+    });
+    try {
+      await startTurn("Question");
+      await act(async () => { await hook.entered; });
+      expect(screen.getByText("Draft answer")).toBeVisible();
+      fireEvent.keyDown(sideComposer().textarea, { key: "Escape" });
+      await waitFor(() => expect(spies.abort).toHaveBeenCalledOnce());
+      expect.soft(screen.queryByText("Draft answer")).toBeVisible();
+    } finally {
+      await act(async () => { hook.release(); await spies.send.mock.results[0]?.value; });
+    }
+    expect(screen.getByText("Draft answer")).toBeVisible();
+    expect(screen.queryByTestId("assistant-interrupted-badge")).not.toBeInTheDocument();
   });
 
   it("holds the credit while the side chat is not shown and gives it when the reply comes into view", async () => {

@@ -8,9 +8,6 @@ import type { Page } from "@playwright/test";
 import type { OnboardingDecision, TourState } from "../../../src/shared/tour-contract.js";
 import { FIRST_BOOT_SCENARIO_ID } from "../../../src/shared/first-boot-tour.js";
 
-const TYPING_QUIET_PERIOD_MS = 1_500;
-const MAX_STARTUP_DELAY_MS = 1_500;
-
 function getTourStatePath(aveHome: string): string {
   return path.join(aveHome, "onboarding", "tour-state.v2.json");
 }
@@ -24,12 +21,7 @@ function readTourState(aveHome: string): TourState | null {
 /** Wait for boot to settle, then read the renderer’s actual calls independently of the host decision. */
 async function startupDecision(page: Page): Promise<OnboardingDecision & { rendererWelcomeStarts: number }> {
   const shell = page.getByTestId("app-shell");
-  await expect(shell).toHaveAttribute("data-welcome-boot-ready", "true", { timeout: 60_000 });
-  await page.evaluate(async (maxStartupDelay) => {
-    await new Promise<void>((resolve) => requestIdleCallback(() => resolve(), { timeout: maxStartupDelay }));
-    await new Promise<void>((resolve) => setTimeout(resolve, maxStartupDelay));
-    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-  }, MAX_STARTUP_DELAY_MS);
+  await expect(shell).toHaveAttribute("data-welcome-startup-settled", "true", { timeout: 60_000 });
   const rendererWelcomeStarts = Number(await shell.getAttribute("data-welcome-start-count") ?? Number.NaN);
   const decision = await page.evaluate(async () => {
     const result = await window.aveApi.tour.getState();
@@ -76,12 +68,9 @@ test.describe("fresh workspace", () => {
     await expect(composer).toHaveValue("hello");
 
     // The composition commits; Welcome comes once the editor has been quiet, and gives the caret back when it closes.
-    const shownBeforeQuiet = await composer.evaluate(async (element, checkpointMs) => {
+    await composer.evaluate((element) => {
       element.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "" }));
-      await new Promise<void>((resolve) => setTimeout(resolve, checkpointMs));
-      return document.querySelector('[data-testid="welcome-dialog"]') !== null;
-    }, TYPING_QUIET_PERIOD_MS - 200);
-    expect(shownBeforeQuiet).toBe(false);
+    });
     await expect(mainWindow.getByTestId("welcome-dialog")).toBeVisible({ timeout: 10_000 });
     await mainWindow.getByTestId("welcome-dialog:skip").click();
     await expect(composer).toBeFocused();

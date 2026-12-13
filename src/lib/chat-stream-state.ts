@@ -1192,6 +1192,22 @@ export function isNewerChatStream(event: ChatStreamEvent, lastStreamId: number):
   return typeof event.streamId === "number" && event.streamId > lastStreamId;
 }
 
+export type AssistantRoundIdentity = Pick<ChatStreamEvent, "streamId" | "roundIndex" | "messageId">;
+
+/** After end_turn, only a newer canonical round in the same turn can extend the answer. */
+export function isLaterAssistantRound(event: AssistantRoundIdentity, closed: AssistantRoundIdentity): boolean {
+  return typeof closed.streamId === "number" && event.streamId === closed.streamId
+    && typeof closed.roundIndex === "number" && typeof event.roundIndex === "number"
+    && event.roundIndex > closed.roundIndex;
+}
+
+export function markAssistantRoundAsWork(entries: ChatEntry[], messageId: string | undefined): ChatEntry[] {
+  if (messageId === undefined) return entries;
+  return entries.map((entry) => entry.kind === "assistant" && entry.messageId === messageId
+    ? { ...entry, phase: "work" }
+    : entry);
+}
+
 /** Record identities before scheduling renderer updates, including rounds that produce no visible row. */
 export class TranscriptBoundaries {
   private streamId: number | undefined;

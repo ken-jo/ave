@@ -1,6 +1,6 @@
 import "./setup.js";
 import { afterEach, describe, it, expect, onTestFinished, vi } from "vitest";
-import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { Mock } from "vitest";
 import { renderApp } from "./render-app.js";
 import { clickSidebarNavRow, collectTiles, focusTile, required, runComposerSlashAction, splitIntoTwoTiles } from "./helpers.js";
@@ -12,7 +12,7 @@ import { DEFAULT_TOUR_STATE, type TourState } from "../../src/shared/tour-contra
 import { NO_SHORTCUT_OVERRIDES } from "../../src/shared/shortcuts.js";
 import { setShortcutSettings } from "../../src/ui/renderer/hooks/use-shortcuts.js";
 import { onToolTabShown } from "../../src/ui/renderer/onboarding/guide-signals.js";
-import { collectStopHookRevisionFrames } from "../../src/__tests__/support/stop-hook-revision.js";
+import { deferStopHookRevision } from "../../src/__tests__/support/stop-hook-revision.js";
 
 type TourMocks = Record<"getState" | "markSeen" | "markComplete" | "dismiss" | "completeMilestone" | "setGuideHidden", Mock>;
 /** The mock API types each namespace as one `Mock`; this names the tour calls the suite reads. */
@@ -177,13 +177,23 @@ describe("Welcome and Getting Started in the App", () => {
   });
 
   it("renders a Stop-hook revision in the pane and credits its first reply", async () => {
-    const { container, api, emitChatStream } = await renderApp();
+    const { api, emitChatStream } = await renderApp();
     await waitFor(() => expect(tourOf(api).getState).toHaveBeenCalled());
-    const frames = await collectStopHookRevisionFrames(MOCK_DEFAULT_SESSION_ID);
-    await act(async () => {
-      for (const frame of frames) emitChatStream(frame);
+    const hook = deferStopHookRevision();
+    const running = hook.run(emitChatStream, {
+      streamId: 1, sessionId: MOCK_DEFAULT_SESSION_ID, answerConversationId: MOCK_DEFAULT_SESSION_ID,
     });
-    expect.soft(container.textContent).toContain("Revised answer");
+    try {
+      await act(async () => { await hook.entered; });
+      expect(screen.getByText("Draft answer")).toBeInTheDocument();
+      expect(tourOf(api).completeMilestone).not.toHaveBeenCalledWith("first-reply");
+    } finally {
+      await act(async () => { hook.release(); await running; });
+    }
+    expect(screen.getByText("Revised answer")).toBeVisible();
+    const work = within(screen.getByTestId("work-group"));
+    fireEvent.click(work.getByRole("button", { expanded: false }));
+    expect(work.getByText("Draft answer")).toBeVisible();
     expect.soft(tourOf(api).completeMilestone.mock.calls.filter(([id]) => id === "first-reply")).toHaveLength(1);
   });
 

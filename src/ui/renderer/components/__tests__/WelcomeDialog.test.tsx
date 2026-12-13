@@ -437,7 +437,7 @@ describe("WelcomeDialog automatic start and the user's editor", () => {
     await act(async () => { await Promise.resolve(); });
     expect(dialog()).toBeNull();
     expect(document.activeElement).toBe(composer);
-    await act(async () => { vi.advanceTimersByTime(WELCOME_TYPING_QUIET_MS - 1); });
+    await act(async () => { vi.advanceTimersByTime(1_499); });
     expect(dialog()).toBeNull();
     await act(async () => { vi.advanceTimersByTime(1); });
     expect(dialog()).not.toBeNull();

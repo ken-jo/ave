@@ -6,6 +6,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "../../../
 import { ApprovalDock } from "../../components/permissions/ApprovalDock.js";
 import { useOnboardingTourController } from "../use-onboarding-tour-controller.js";
 import { getOnboardingBlockerCount } from "../../../../components/ui/modal-presence.js";
+import { deferred } from "../../../../__tests__/support/deferred.js";
 
 const freshDecision: OnboardingDecision = {
   welcomeOutcome: null, returning: false, autoWelcome: true, releaseProposals: false,
@@ -53,18 +54,23 @@ describe("useOnboardingTourController", () => {
     expect(listPending).not.toHaveBeenCalled();
   });
 
-  it("says whether its startup requested the automatic Welcome, once the boot read returns", async () => {
+  it("settles Welcome startup after the automatic start finishes or the host declines to start", async () => {
     const fresh = createApi();
+    const startResult = deferred<{ ok: boolean; scenarioId: string }>();
+    fresh.start.mockReturnValueOnce(startResult.promise);
     const first = renderHook(() => useOnboardingTourController(fresh.api));
-    expect(first.result.current.welcomeBootReady).toBe(false);
+    expect(first.result.current.welcomeStartupSettled).toBe(false);
     expect(first.result.current.welcomeStartCount).toBe(0);
-    await waitFor(() => expect(first.result.current.welcomeBootReady).toBe(true));
+    await waitFor(() => expect(first.result.current.welcomeStartCount).toBe(1));
+    expect(first.result.current.welcomeStartupSettled).toBe(false);
+    startResult.resolve({ ok: true, scenarioId: FIRST_BOOT_SCENARIO_ID });
+    await waitFor(() => expect(first.result.current.welcomeStartupSettled).toBe(true));
     expect(first.result.current.welcomeStartCount).toBe(1);
     expect(fresh.start).toHaveBeenCalledOnce();
 
     const returning = createApi(returningDecision);
     const second = renderHook(() => useOnboardingTourController(returning.api));
-    await waitFor(() => expect(second.result.current.welcomeBootReady).toBe(true));
+    await waitFor(() => expect(second.result.current.welcomeStartupSettled).toBe(true));
     expect(second.result.current.welcomeStartCount).toBe(0);
     expect(returning.start).not.toHaveBeenCalled();
   });
