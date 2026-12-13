@@ -2455,7 +2455,7 @@ export function App() {
     const paneShell = (view: InlineViewKey, frame: ReactNode) => (
       <div
         className="flex min-h-0 min-w-0 flex-1 flex-col"
-        data-testid="main-pane-shell"
+        data-testid={TEST_IDS.mainPaneShell}
         data-view={view}
       >
         {frame}

@@ -1,9 +1,16 @@
 // @vitest-environment jsdom
-import { renderHook, act } from "@testing-library/react";
+import { act, render, renderHook, waitFor } from "@testing-library/react";
+import { useImperativeHandle, useState, type Ref } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { useRoutineOverlay } from "../use-routine-overlay.js";
+import { useOnboardingTourController } from "../use-onboarding-tour-controller.js";
+import { ApprovalLaneCard } from "../../components/permissions/ApprovalDock.js";
 import type { OverlayItem } from "../../context/OverlayContext.js";
-import type { PluginOnboardingAction } from "../../../../plugins/public-contract.js";
+import { pendingOnboardingProposals } from "../../../../main/onboarding-proposal-store.js";
+import type { PluginManifestFields, PluginOnboardingAction } from "../../../../plugins/public-contract.js";
+import { DEFAULT_TOUR_STATE } from "../../../../shared/tour-contract.js";
+import { TEST_IDS } from "../../../../shared/test-ids.js";
+import { deferred } from "../../../../__tests__/support/deferred.js";
 
 /**
  * Answering an onboarding proposal from the renderer.
@@ -14,6 +21,56 @@ import type { PluginOnboardingAction } from "../../../../plugins/public-contract
  * insertion cards use, because nothing about it starts a turn.
  */
 const TILE = "group-1";
+
+const manifest = {
+  id: "example",
+  onboarding: {
+    highlights: [{
+      id: "configure",
+      copy: { en: { headline: "Configure the extension", body: "Review the available settings.", actionLabel: "Open Settings" } },
+      action: { kind: "settings", path: "plugin-config" },
+    }],
+  },
+} satisfies Pick<PluginManifestFields, "id" | "onboarding">;
+
+function manifestProposal() {
+  const pending = pendingOnboardingProposals(
+    [{ pluginId: manifest.id, onboarding: manifest.onboarding }], { answers: {} }, new Set(), "en",
+  );
+  const [head] = pending;
+  if (!head) throw new Error("Expected a manifest proposal");
+  const item: OverlayItem = {
+    id: `proposal:${head.key}`,
+    source: { kind: "proposal", pluginId: head.pluginId, proposalId: head.proposalId, action: head.action },
+    title: head.headline,
+    summary: head.body,
+    running: false,
+    primaryActionLabel: head.actionLabel,
+    createdAt: new Date().toISOString(),
+  };
+  return { pending, item };
+}
+
+function SettingsPane({ onToggle }: { onToggle: Ref<(open: boolean) => void> }) {
+  const [open, setOpen] = useState(false);
+  useImperativeHandle(onToggle, () => setOpen, []);
+  return open ? <div data-testid={TEST_IDS.mainPaneShell} data-view="settings" /> : null;
+}
+
+function bootProposalController(listPending: () => Promise<unknown>) {
+  const api = {
+    hasApiKey: async () => true,
+    tour: {
+      getState: async () => ({
+        ok: true,
+        state: DEFAULT_TOUR_STATE,
+        decision: { welcomeOutcome: null, returning: true, autoWelcome: false, releaseProposals: true },
+      }),
+    },
+    onboarding: { listPending },
+  };
+  renderHook(() => useOnboardingTourController(api as never));
+}
 
 function proposalItem(action: PluginOnboardingAction): OverlayItem {
   return {
@@ -80,6 +137,85 @@ function setup() {
 }
 
 describe("useRoutineOverlay — onboarding proposal answers", () => {
+  it("requests and stages one manifest proposal after a floating approval clears", async () => {
+    const approval = render(
+      <ApprovalLaneCard
+        conversationLabel="Conversation"
+        queue={[{
+          id: "approval",
+          category: "tool",
+          toolName: "read_file",
+          toolCategory: "read",
+          args: {},
+          reason: "Review the file operation",
+          createdAt: Date.now(),
+          requireExplicit: false,
+        }]}
+        onDecide={vi.fn()}
+      />,
+    );
+    expect(approval.getByTestId(TEST_IDS.approvalLaneCard)).toBeTruthy();
+    const s = setup();
+    const { pending, item } = manifestProposal();
+    const listPending = vi.fn(async () => {
+      s.show(item);
+      return { ok: true, pending };
+    });
+    await act(async () => { bootProposalController(listPending); });
+    expect(listPending).not.toHaveBeenCalled();
+    expect(s.queueAdd).not.toHaveBeenCalled();
+
+    approval.unmount();
+    await waitFor(() => expect(s.queueAdd).toHaveBeenCalledExactlyOnceWith(item));
+    expect(listPending).toHaveBeenCalledOnce();
+  });
+
+  it("holds a host push when a question opens during listPending", async () => {
+    const s = setup();
+    const { pending, item } = manifestProposal();
+    const response = deferred<void>();
+    const listPending = vi.fn(async () => {
+      await response.promise;
+      s.show(item);
+      return { ok: true, pending };
+    });
+    bootProposalController(listPending);
+    await waitFor(() => expect(listPending).toHaveBeenCalledOnce());
+    const question = render(<div data-testid={TEST_IDS.questionOverlay} />);
+    await act(async () => { response.resolve(); });
+    expect(s.queueAdd).not.toHaveBeenCalled();
+
+    question.unmount();
+    await waitFor(() => expect(s.queueAdd).toHaveBeenCalledExactlyOnceWith(item));
+    expect(listPending).toHaveBeenCalledOnce();
+  });
+
+  it("holds the next host push until Settings closes after acceptance", async () => {
+    const s = setup();
+    let setSettingsOpen: (open: boolean) => void = () => { throw new Error("Settings pane is missing"); };
+    const settings = render(<SettingsPane onToggle={(toggle) => { if (toggle) setSettingsOpen = toggle; }} />);
+    s.onNavigateToSettings.mockImplementation(() => setSettingsOpen(true));
+    const { item } = manifestProposal();
+    const next = proposalItem({ kind: "none" });
+    s.answer.mockImplementation(async () => {
+      s.show(next);
+      return { ok: true, pending: [] };
+    });
+
+    s.show(item);
+    expect(s.queueAdd).toHaveBeenCalledExactlyOnceWith(item);
+    await act(async () => {
+      await s.hook.result.current.handleProposalAnswer(item.id, "accepted", TILE);
+    });
+    expect(s.answer).toHaveBeenCalledExactlyOnceWith("example:configure", "accepted", "en");
+    expect(settings.getByTestId(TEST_IDS.mainPaneShell)).toBeTruthy();
+    expect(s.queueAdd).toHaveBeenCalledTimes(1);
+
+    act(() => setSettingsOpen(false));
+    await waitFor(() => expect(s.queueAdd).toHaveBeenCalledTimes(2));
+    expect(s.queueAdd).toHaveBeenLastCalledWith(next);
+  });
+
   it("keeps a proposal inline where the user is, not in the Suggestions conversation", () => {
     const s = setup();
     const item = proposalItem({ kind: "composer", prompt: "Start recording the meeting" });

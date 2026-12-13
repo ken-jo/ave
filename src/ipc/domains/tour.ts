@@ -79,14 +79,15 @@ export function registerTourHandlers(deps: IpcDeps): void {
     }
     return undefined;
   };
-  const hasConfiguredProvider = async (): Promise<boolean> => {
+  const hasConfiguredProvider = async (): Promise<boolean | undefined> => {
     const { settingsService } = deps;
     if (settingsService.get("llm").activeChatRuntime.kind === "subscription") return true;
     const presetKeys = (settingsService.get("marketplace").installedProviderPresets ?? [])
       .map((preset) => marketplaceProviderPresetSecretKey(preset.providerId));
-    const stored = await Promise.all([...LLM_VENDORS.map(llmVendorSecretKey), ...presetKeys]
-      .map((key) => settingsService.hasStoredSecret(key)));
-    return stored.some(Boolean);
+    const stored = await Promise.allSettled([...LLM_VENDORS.map(llmVendorSecretKey), ...presetKeys]
+      .map(async (key) => settingsService.hasStoredSecret(key)));
+    const resolved = stored.flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
+    return resolved.length > 0 ? resolved.some(Boolean) : undefined;
   };
   const admitTourSender = (event: IpcMainInvokeEvent, channel: string): boolean => {
     if (validateAppWindowMainFrameSender(event, deps)) return true;
@@ -239,10 +240,10 @@ export function registerTourHandlers(deps: IpcDeps): void {
         const welcome = state.scenarios[FIRST_BOOT_SCENARIO_ID];
         const welcomeOutcome = welcome?.completedAt ? "completed" : welcome?.dismissedAt ? "dismissed" : null;
         const priorUsage = legacyCompleted || await readPriorUsage();
-        const provider = priorUsage === true ? false : await hasConfiguredProvider().catch(() => {
+        const provider = priorUsage === true ? false : await hasConfiguredProvider().catch(() => undefined);
+        if (provider === undefined) {
           log.warn("Unable to check provider setup; automatic Welcome skipped");
-          return undefined;
-        });
+        }
         const returning = priorUsage === true || provider === true;
         const autoWelcome = !welcomeOutcome && canonicalReadable && priorUsage === false && provider === false;
         const decision: OnboardingDecision = { welcomeOutcome, returning, autoWelcome, releaseProposals: !autoWelcome };

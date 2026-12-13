@@ -25,11 +25,15 @@ export function registerOpenModal(): () => void {
   };
 }
 
-function subscribe(listener: () => void): () => void {
+export function subscribeModalPresence(listener: () => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
 }
 
+export function isModalOpen(): boolean {
+  return openModals > 0;
+}
+
 export function useModalOpen(): boolean {
-  return useSyncExternalStore(subscribe, () => openModals > 0, () => false);
+  return useSyncExternalStore(subscribeModalPresence, isModalOpen, () => false);
 }

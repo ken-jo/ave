@@ -2,8 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { getApi } from "../api-client.js";
 import { useTranslation } from "../../../i18n/react.js";
 import { FIRST_BOOT_SCENARIO_ID } from "../../../shared/first-boot-tour.js";
-import { BLOCKING_SURFACE_SELECTOR, TEST_IDS, testIdSelector } from "../../../shared/test-ids.js";
-import { useModalOpen } from "../../../components/ui/modal-presence.js";
+import { BLOCKING_SURFACE_SELECTOR } from "../../../shared/test-ids.js";
+import { isProposalUiClear, observeProposalUiChanges } from "../onboarding/proposal-ui.js";
 import { matchesShortcut } from "./use-shortcuts.js";
 
 type Api = ReturnType<typeof getApi>;
@@ -19,13 +19,10 @@ export interface UseOnboardingTourControllerResult {
   dismissDocumentEngineOnboarding: () => void;
 }
 
-const PROPOSAL_BLOCKER_SELECTOR = `${BLOCKING_SURFACE_SELECTOR}, ${testIdSelector(TEST_IDS.spotlightTourCard)}`;
-
 export function useOnboardingTourController(
   api: Api,
 ): UseOnboardingTourControllerResult {
   const { locale } = useTranslation();
-  const modalOpen = useModalOpen();
   const [hasApiKey, setHasApiKey] = useState<boolean | null>(null);
   const [canRequestProposals, setCanRequestProposals] = useState(false);
   const [documentEngineOnboardingOpen, setDocumentEngineOnboardingOpen] = useState(false);
@@ -78,23 +75,17 @@ export function useOnboardingTourController(
   }, [onTourClose]);
 
   useEffect(() => {
-    if (!canRequestProposals || modalOpen || proposalsRequestedRef.current) return;
+    if (!canRequestProposals || proposalsRequestedRef.current) return;
     const requestWhenClear = () => {
-      if (document.querySelector(PROPOSAL_BLOCKER_SELECTOR)) return;
+      if (!isProposalUiClear()) return;
       proposalsRequestedRef.current = true;
-      observer.disconnect();
+      stopObserving();
       void api.onboarding.listPending(locale).catch(() => undefined);
     };
-    const observer = new MutationObserver(requestWhenClear);
-    observer.observe(document.body, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ["data-state", "data-testid", "role"],
-    });
+    const stopObserving = observeProposalUiChanges(requestWhenClear);
     requestWhenClear();
-    return () => observer.disconnect();
-  }, [api, canRequestProposals, locale, modalOpen]);
+    return stopObserving;
+  }, [api, canRequestProposals, locale]);
 
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {

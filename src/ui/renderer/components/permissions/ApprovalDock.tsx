@@ -649,7 +649,7 @@ export function ApprovalLaneCard({
     <section
       className={`${chatSurface({ elevation: "signal" })} pointer-events-auto flex ${FLOATING_LANE_ITEM_WIDTH} max-h-[min(100%,60dvh,28rem)] min-w-0 flex-col overflow-x-hidden overflow-y-auto overscroll-contain @max-[14rem]:max-h-[min(60dvh,28rem)] text-input-bar-foreground`}
       {...approvalKeyboard}
-      data-testid="approval-lane-card"
+      data-testid={TEST_IDS.approvalLaneCard}
       data-signal="approval"
       data-approval-request-id={request.id}
       data-approval-tool-name={request.toolName}

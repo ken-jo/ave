@@ -13,7 +13,7 @@ import {
   type TourScenarioState,
   type TourState,
 } from "../shared/tour-contract.js";
-import { openFeatureNamespace, replaceNamespaceFile } from "./storage/feature-namespace.js";
+import { openFeatureNamespace, writeNewNamespaceFile } from "./storage/feature-namespace.js";
 
 const log = createLogger("tour-state");
 const ns = openFeatureNamespace("onboarding", undefined, { role: "ordinary" });
@@ -24,53 +24,83 @@ const SCENARIO_TIMESTAMP_KEYS = ["seenAt", "completedAt", "dismissedAt"] as cons
 
 type ReadLegacyCompletion = () => boolean;
 type UpdateTourState = (current: TourState) => TourState;
+type ParsedTourFile<T> = { value?: T; damaged?: boolean };
+
+const reportedBackupFailures = new Set<string>();
 
 function isTimestamp(value: unknown): value is string {
   return typeof value === "string" && Number.isFinite(Date.parse(value));
 }
 
-async function readTourFile<T>(name: string, parse: (record: Record<string, unknown>) => T): Promise<{
-  value?: T;
-  damaged?: boolean;
-  error?: unknown;
-}> {
+async function preserveDamagedTourFile(name: string, path: string, bytes: Buffer): Promise<void> {
+  try {
+    // Keep the base name stable across reads and retries. An occupied name
+    // can belong to a different damaged input with the same mtime.
+    const base = `${name}.corrupt-${Math.trunc(lstatSync(path).mtimeMs)}`;
+    for (let counter = 0; ; counter += 1) {
+      const backupName = counter === 0 ? base : `${base}-${counter}`;
+      const backupPath = join(ns.dir, backupName);
+      const entry = lstatSync(backupPath, { throwIfNoEntry: false });
+      if (entry) {
+        if (!entry.isFile()) continue;
+        const backup = readAveHomeInputSync(backupPath, { requireRegularFile: true });
+        if (backup.status === "trusted" && backup.bytes.equals(bytes)) return;
+        continue;
+      }
+      try {
+        await writeNewNamespaceFile(ns, backupName, bytes);
+        return;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      }
+    }
+  } catch {
+    if (reportedBackupFailures.has(name)) return;
+    reportedBackupFailures.add(name);
+    log.warn("Unable to preserve damaged tour state");
+  }
+}
+
+async function readTourFile<T>(
+  name: string,
+  parse: (record: Record<string, unknown>) => ParsedTourFile<T>,
+): Promise<ParsedTourFile<T> & { error?: unknown }> {
   const path = join(ns.dir, name);
   try {
     const input = readAveHomeInputSync(path, { requireRegularFile: true });
     if (input.status === "absent") return {};
     if (input.status !== "trusted") throw new Error("Unable to read tour state");
+    let parsed: ParsedTourFile<T>;
     try {
       const record: unknown = JSON.parse(input.bytes.toString("utf8"));
       if (!isRecord(record)) throw new Error("Invalid tour state");
-      return { value: parse(record) };
+      parsed = parse(record);
     } catch {
-      // Leave the original in place until a write replaces it. Its mtime makes the backup
-      // name stable across reads, retries and restarts.
-      for (let timestamp = Math.trunc(lstatSync(path).mtimeMs); ; timestamp += 1) {
-        const backupName = `${name}.corrupt-${timestamp}`;
-        const backup = readAveHomeInputSync(join(ns.dir, backupName), { requireRegularFile: true });
-        if (backup.status === "trusted" && backup.bytes.equals(input.bytes)) break;
-        if (backup.status !== "absent") continue;
-        await replaceNamespaceFile(ns, backupName, input.bytes);
-        break;
-      }
-      return { damaged: true };
+      parsed = { damaged: true };
     }
+    if (parsed.damaged) await preserveDamagedTourFile(name, path, input.bytes);
+    return parsed;
   } catch (error) {
-    log.warn("Unable to read or preserve tour state");
+    log.warn("Unable to read tour state");
     return { error };
   }
 }
 
-function parseTourState(record: Record<string, unknown>): TourState {
+function parseTourState(record: Record<string, unknown>): ParsedTourFile<TourState> {
   if (record.schemaVersion !== 2) throw new Error("Invalid tour state");
   const scenarios: TourState["scenarios"] = {};
+  let damaged = Object.hasOwn(record, "scenarios") && !isRecord(record.scenarios);
   for (const [id, input] of Object.entries(isRecord(record.scenarios) ? record.scenarios : {})) {
-    if (!isTourScenarioId(id) || !isRecord(input)) continue;
+    if (!isTourScenarioId(id)) continue;
+    if (!isRecord(input)) {
+      if (id === FIRST_BOOT_SCENARIO_ID) damaged = true;
+      continue;
+    }
     const scenario: TourScenarioState = {};
     for (const key of SCENARIO_TIMESTAMP_KEYS) {
       const value = input[key];
       if (isTimestamp(value)) scenario[key] = value;
+      else if (id === FIRST_BOOT_SCENARIO_ID && Object.hasOwn(input, key)) damaged = true;
     }
     if (scenario.completedAt && input.source === "inferred") scenario.source = input.source;
     if (Object.keys(scenario).length > 0) scenarios[id] = scenario;
@@ -83,11 +113,14 @@ function parseTourState(record: Record<string, unknown>): TourState {
     }
   }
   return {
-    ...DEFAULT_TOUR_STATE,
-    scenarios,
-    guideMilestones,
-    guideHidden: typeof record.guideHidden === "boolean" ? record.guideHidden : DEFAULT_TOUR_STATE.guideHidden,
-    tipsEnabled: typeof record.tipsEnabled === "boolean" ? record.tipsEnabled : DEFAULT_TOUR_STATE.tipsEnabled,
+    damaged,
+    value: {
+      ...DEFAULT_TOUR_STATE,
+      scenarios,
+      guideMilestones,
+      guideHidden: typeof record.guideHidden === "boolean" ? record.guideHidden : DEFAULT_TOUR_STATE.guideHidden,
+      tipsEnabled: typeof record.tipsEnabled === "boolean" ? record.tipsEnabled : DEFAULT_TOUR_STATE.tipsEnabled,
+    },
   };
 }
 
@@ -144,7 +177,7 @@ function parseLegacyTourFile(record: Record<string, unknown>) {
     !["completedScenarios", "lastSeenScenario", "dismissedAt"].some((key) => Object.hasOwn(record, key)))) {
     throw new Error("Invalid tour state");
   }
-  return record;
+  return { value: record };
 }
 
 async function readPersistedState(readLegacyCompletion: ReadLegacyCompletion) {
@@ -152,7 +185,7 @@ async function readPersistedState(readLegacyCompletion: ReadLegacyCompletion) {
   const legacy = await readTourFile(LEGACY_TOUR_STATE_FILE, parseLegacyTourFile);
   const legacyRecord = legacy.value;
   // Builds that wrote v2 at the old path left state that also participates in recovery.
-  const inlineV2 = legacyRecord?.schemaVersion === 2 ? parseTourState(legacyRecord) : undefined;
+  const inlineV2 = legacyRecord?.schemaVersion === 2 ? parseTourState(legacyRecord).value : undefined;
   const settingsCompleted = readLegacyCompletion();
   const current = primary.value ?? inlineV2 ?? DEFAULT_TOUR_STATE;
   const legacyCompleted = readLegacyScenarios(legacyRecord).includes(LEGACY_SCENARIO_ID);
@@ -194,7 +227,7 @@ function transactTourState(readLegacyCompletion: ReadLegacyCompletion, update?: 
     const writeState = update
       ? state !== saved || needsMigration || primary.damaged || legacy.damaged
       : canonicalReadable && needsMigration;
-    if (!readError && (writeState || (primary.value && !legacy.damaged))) {
+    if (!readError && (writeState || (canonicalReadable && primary.value && !legacy.damaged))) {
       const previous = legacy.value;
       const mirror = legacyMirror(state, previous);
       try {

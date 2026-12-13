@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, promises as fs, readFileSync, readdirSync, rmdirSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, promises as fs, readFileSync, readdirSync, rmdirSync, truncateSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { HOST_FRAME_URL } from "../../../__tests__/test-helpers.js";
@@ -7,20 +7,24 @@ import { CHANNELS } from "../../../contract/app-contract.js";
 import { DEFAULT_TOUR_STATE } from "../../../shared/tour-contract.js";
 import { llmVendorSecretKey } from "../../../shared/llm-vendor-defaults.js";
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
+import { AVE_HOME_INPUT_MAX_BYTES } from "../../../shared/ave-home-trust.js";
 
 const channels = CHANNELS.tour;
 const freshDecision = { welcomeOutcome: null, returning: false, autoWelcome: true, releaseProposals: false };
 const handlers = new Map<string, (...args: unknown[]) => unknown>();
 const defaultSession = {};
 const warn = vi.hoisted(() => vi.fn());
+const storeWarn = vi.hoisted(() => vi.fn());
 
 vi.mock("../../../lib/logger.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../../lib/logger.js")>();
   return {
     ...actual,
-    createLogger: (component: string) => component === "tour-ipc"
-      ? { ...actual.createLogger(component), warn }
-      : actual.createLogger(component),
+    createLogger: (component: string) => ({
+      ...actual.createLogger(component),
+      ...(component === "tour-ipc" && { warn }),
+      ...(component === "tour-state" && { warn: storeWarn }),
+    }),
   };
 });
 
@@ -67,6 +71,7 @@ let activeChatRuntime: { kind: string; provider?: string };
 beforeEach(async () => {
   handlers.clear();
   warn.mockClear();
+  storeWarn.mockClear();
   vi.resetModules();
   prevAveHome = process.env.AVE_HOME;
   tempDir = mkdtempSync(join(tmpdir(), "ave-tour-ipc-"));
@@ -174,6 +179,126 @@ describe("tour IPC handlers", () => {
       schemaVersion: 2, scenarios: { "welcome-v1": { completedAt: expect.any(String), dismissedAt } },
     });
     expectCorruptBackup(v2Path, bytes);
+  });
+
+  describe.each([
+    ["Finish", channels.markComplete, "completed"],
+    ["Skip", channels.dismiss, "dismissed"],
+  ] as const)("%s with a damaged input", (_label, channel, welcomeOutcome) => {
+    it.each(["canonical", "mirror"] as const)("tries a new name when %s backup candidates are occupied", async (file) => {
+      const path = file === "canonical" ? v2Path : statePath;
+      const bytes = Buffer.from("{");
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, bytes);
+      const base = `${path}.corrupt-${Math.trunc(lstatSync(path).mtimeMs)}`;
+      mkdirSync(base);
+      writeFileSync(`${base}-1`, "Earlier backup");
+
+      expect(await invoke(channels.getState)).toMatchObject({ ok: true });
+      expect(readFileSync(path)).toEqual(bytes);
+      expect(await invoke(channel, { scenarioId: "welcome-v1" })).toMatchObject({ ok: true });
+      expect(await invoke(channels.getState)).toMatchObject({ ok: true, decision: { welcomeOutcome } });
+      expect(legacyReaderHasSeenWelcome()).toBe(true);
+      expect(lstatSync(base).isDirectory()).toBe(true);
+      expect(readFileSync(`${base}-1`, "utf8")).toBe("Earlier backup");
+      expect(readFileSync(`${base}-2`)).toEqual(bytes);
+      expect(existsSync(`${base}-3`)).toBe(false);
+      expect(storeWarn).not.toHaveBeenCalled();
+    });
+
+    it.each(["canonical", "mirror"] as const)("saves when the %s backup write fails", async (file) => {
+      const path = file === "canonical" ? v2Path : statePath;
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, "{");
+      const open = fs.open;
+      vi.spyOn(fs, "open").mockImplementation((candidate, ...args) =>
+        String(candidate).includes(".corrupt-")
+          ? Promise.reject(new Error(`Cannot write ${candidate}`))
+          : open(candidate, ...args));
+
+      expect(await invoke(channels.getState)).toMatchObject({ ok: true });
+      expect(readFileSync(path, "utf8")).toBe("{");
+      expect(await invoke(channel, { scenarioId: "welcome-v1" })).toMatchObject({ ok: true });
+      expect(await invoke(channels.getState)).toMatchObject({ ok: true, decision: { welcomeOutcome } });
+      expect(legacyReaderHasSeenWelcome()).toBe(true);
+      expect(storeWarn).toHaveBeenCalledExactlyOnceWith("Unable to preserve damaged tour state");
+    });
+  });
+
+  it("saves even when an existing backup cannot be read", async () => {
+    mkdirSync(dirname(v2Path), { recursive: true });
+    writeFileSync(v2Path, "{");
+    const candidate = `${v2Path}.corrupt-${Math.trunc(lstatSync(v2Path).mtimeMs)}`;
+    writeFileSync(candidate, "");
+    truncateSync(candidate, AVE_HOME_INPUT_MAX_BYTES + 1);
+
+    expect(await invoke(channels.getState)).toMatchObject({
+      ok: true, decision: { autoWelcome: false, releaseProposals: true },
+    });
+    expect(await invoke(channels.dismiss, { scenarioId: "welcome-v1" })).toMatchObject({ ok: true });
+    expect(lstatSync(candidate).size).toBe(AVE_HOME_INPUT_MAX_BYTES + 1);
+    expect(legacyReaderHasSeenWelcome()).toBe(true);
+    expect(storeWarn).toHaveBeenCalledExactlyOnceWith("Unable to preserve damaged tour state");
+  });
+
+  it.each([
+    { schemaVersion: 2, scenarios: [] },
+    { schemaVersion: 2, scenarios: { "welcome-v1": null } },
+    { schemaVersion: 2, scenarios: { "welcome-v1": { completedAt: "invalid" } } },
+  ])("suppresses Welcome for malformed canonical eligibility fields: %j", async (record) => {
+    const bytes = Buffer.from(JSON.stringify(record));
+    mkdirSync(dirname(v2Path), { recursive: true });
+    writeFileSync(v2Path, bytes);
+    expect(await invoke(channels.getState)).toMatchObject({
+      ok: true, decision: { ...freshDecision, autoWelcome: false, releaseProposals: true },
+    });
+    expect(readFileSync(v2Path)).toEqual(bytes);
+    expectCorruptBackup(v2Path, bytes);
+  });
+
+  it("keeps readable evidence from damaged canonical state", async () => {
+    const seenAt = "2026-01-01T00:00:00.000Z";
+    const record = { schemaVersion: 2, scenarios: { "welcome-v1": { seenAt, dismissedAt: null } }, guideHidden: true };
+    const bytes = Buffer.from(JSON.stringify(record));
+    mkdirSync(dirname(v2Path), { recursive: true });
+    writeFileSync(v2Path, bytes);
+    expect(await invoke(channels.getState)).toMatchObject({
+      ok: true,
+      state: { guideHidden: true, scenarios: { "welcome-v1": { seenAt } } },
+      decision: { ...freshDecision, autoWelcome: false, releaseProposals: true },
+    });
+    expect(readFileSync(v2Path)).toEqual(bytes);
+    expectCorruptBackup(v2Path, bytes);
+  });
+
+  it("offers Welcome for a valid partial canonical file", async () => {
+    const partial = JSON.stringify({ schemaVersion: 2, guideHidden: true });
+    mkdirSync(dirname(v2Path), { recursive: true });
+    writeFileSync(v2Path, partial);
+    expect(await invoke(channels.getState)).toMatchObject({
+      ok: true, state: { guideHidden: true }, decision: freshDecision,
+    });
+    expect(readFileSync(v2Path, "utf8")).toBe(partial);
+    expect(readdirSync(dirname(v2Path)).some((name) => name.includes(".corrupt-"))).toBe(false);
+  });
+
+  it("recognizes a configured provider when another key check rejects", async () => {
+    hasStoredSecret.mockImplementation(async (key) => {
+      if (key === llmVendorSecretKey("claude")) return true;
+      throw new Error("Key unavailable");
+    });
+    expect(await invoke(channels.getState)).toMatchObject({
+      ok: true, decision: { ...freshDecision, returning: true, autoWelcome: false, releaseProposals: true },
+    });
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("suppresses Welcome when every key check rejects", async () => {
+    hasStoredSecret.mockRejectedValue(new Error("Keys unavailable"));
+    expect(await invoke(channels.getState)).toMatchObject({
+      ok: true, decision: { ...freshDecision, autoWelcome: false, releaseProposals: true },
+    });
+    expect(warn).toHaveBeenCalledExactlyOnceWith("Unable to check provider setup; automatic Welcome skipped");
   });
 
   it.each(["stored API key", "selected subscription"])("releases proposals for a %s without history", async (provider) => {
