@@ -475,6 +475,8 @@ export const COMMON_IPC_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   "provider-preset-refresh-failed": "formatIpcError.providerPresetRefreshFailed",
   // ── Tutorial-C — tour:{start,mark-complete,dismiss} validation ──
   "invalid-scenario-id": "formatIpcError.invalidScenarioId",
+  // The window that asked to open a guide could not be sent the start.
+  "start-failed": "formatIpcError.tourStartFailed",
   "write-failed": "formatIpcError.writeFailed",
   // ── Audit sample throttle (pre-existing in audit.ts) ──
   "rate-limited": "formatIpcError.rateLimited",
