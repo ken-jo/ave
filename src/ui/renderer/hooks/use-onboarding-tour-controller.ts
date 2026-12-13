@@ -80,7 +80,6 @@ export function useOnboardingTourController(
   const bootKnownRef = useRef(false);
   const heldMilestonesRef = useRef(new Set<GuideMilestoneId>());
   const flushHeldMilestonesRef = useRef<() => void>(() => undefined);
-  const approvalHelpPendingRef = useRef(false);
 
   const applyResult = useCallback((result: TourStateResult): boolean => {
     if (!result.ok) return false;
@@ -210,24 +209,33 @@ export function useOnboardingTourController(
     }
   }, [api, applyResult]);
 
-  const claimApprovalHelp = useCallback(async (): Promise<boolean> => {
-    const state = tourStateRef.current;
-    if (!bootKnownRef.current || !state?.tipsEnabled || state.scenarios[APPROVAL_HELP_SCENARIO_ID]?.seenAt
-      || approvalHelpPendingRef.current) return false;
-    approvalHelpPendingRef.current = true;
-    try {
-      const result = await api.tour.claimApprovalHelp();
-      return result.ok && applyResult(result) && result.claimed;
-    } catch {
-      return false;
-    } finally {
-      approvalHelpPendingRef.current = false;
-    }
-  }, [api, applyResult]);
-  // Wake cards when boot state first becomes available. A claim response must not replace an in-flight guide.
   const approvalHelp = useMemo<ApprovalHelpGuide>(() => ({
-    claimFirstExpansion: async () => tourReady && claimApprovalHelp(),
-  }), [claimApprovalHelp, tourReady]);
+    async claim(token) {
+      const state = tourStateRef.current;
+      if (!tourReady || !bootKnownRef.current || !state?.tipsEnabled || state.scenarios[APPROVAL_HELP_SCENARIO_ID]?.seenAt) return false;
+      try {
+        const result = await api.tour.claimApprovalHelp(token);
+        if (!result.ok) return false;
+        if (!result.claimed) applyResult(result);
+        return result.claimed;
+      } catch {
+        return false;
+      }
+    },
+    async ack(token) {
+      try {
+        applyResult(await api.tour.ackApprovalHelp(token));
+      } catch {
+        // The lesson is optional and can never block an approval.
+      } finally {
+        // An acknowledgement that failed before reaching the transaction can still leave a reservation.
+        await api.tour.releaseApprovalHelp(token).catch(() => undefined);
+      }
+    },
+    async release(token) {
+      await api.tour.releaseApprovalHelp(token).catch(() => undefined);
+    },
+  }), [api, applyResult, tourReady]);
 
   useEffect(() => {
     if (!canRequestProposals || proposalsRequestedRef.current) return;

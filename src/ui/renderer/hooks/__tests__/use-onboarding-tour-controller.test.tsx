@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FIRST_BOOT_SCENARIO_ID } from "../../../../shared/first-boot-tour.js";
-import { DEFAULT_TOUR_STATE, type ApprovalHelpClaimResult, type OnboardingDecision, type TourState } from "../../../../shared/tour-contract.js";
+import { DEFAULT_TOUR_STATE, type ApprovalHelpAckResult, type ApprovalHelpClaimResult, type OnboardingDecision, type TourState } from "../../../../shared/tour-contract.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -30,7 +30,9 @@ function createApi(decision: OnboardingDecision = freshDecision) {
       getState: vi.fn(async () => ({ ok: true, state: DEFAULT_TOUR_STATE, decision }) as unknown),
       start: vi.fn(async () => ({ ok: true, scenarioId: FIRST_BOOT_SCENARIO_ID })),
       markSeen: saved(),
-      claimApprovalHelp: vi.fn<() => Promise<ApprovalHelpClaimResult>>(async () => ({ ok: true, claimed: false, state: DEFAULT_TOUR_STATE })),
+      claimApprovalHelp: vi.fn<(token: string) => Promise<ApprovalHelpClaimResult>>(async () => ({ ok: true, claimed: false, state: DEFAULT_TOUR_STATE })),
+      ackApprovalHelp: vi.fn<(token: string) => Promise<ApprovalHelpAckResult>>(async () => ({ ok: true, acknowledged: false, state: DEFAULT_TOUR_STATE })),
+      releaseApprovalHelp: vi.fn(async (_token: string) => ({ ok: true as const })),
       markComplete: saved(),
       dismiss: saved(),
       completeMilestone: saved(),
@@ -280,11 +282,20 @@ describe("useOnboardingTourController", () => {
       try {
         const host = await import("../../../../main/tour-state-store.js");
         const readLegacy = () => false;
-        const claim = async () => ({ ok: true as const, ...await host.claimApprovalHelp(readLegacy) });
         const first = withState(DEFAULT_TOUR_STATE);
         const second = withState(DEFAULT_TOUR_STATE);
-        first.claimApprovalHelp.mockImplementation(claim);
-        second.claimApprovalHelp.mockImplementation(claim);
+        for (const window of [first, second]) {
+          window.claimApprovalHelp.mockImplementation(async (token) => ({
+            ok: true, ...await host.claimApprovalHelp({ token, owner: window, isCurrent: () => true }, readLegacy),
+          }));
+          window.ackApprovalHelp.mockImplementation(async (token) => ({
+            ok: true, ...await host.ackApprovalHelp(token, window, readLegacy),
+          }));
+          window.releaseApprovalHelp.mockImplementation(async (token) => {
+            await host.releaseApprovalHelp(token, window);
+            return { ok: true };
+          });
+        }
         const card: ApprovalRequest = {
           id: "first-window", category: "tool", toolName: "web_fetch", toolCategory: "network",
           args: { url: "https://example.com" }, reason: "Review access", createdAt: 1, requireExplicit: false,
@@ -294,6 +305,8 @@ describe("useOnboardingTourController", () => {
         render(<FocusedApprovalPane api={first.api} request={card} />);
         const toggle = screen.getByTestId("approval-help-toggle");
         await waitFor(() => expect(toggle.getAttribute("aria-expanded")).toBe("true"));
+        await waitFor(() => expect(first.ackApprovalHelp).toHaveBeenCalledOnce());
+        await first.ackApprovalHelp.mock.results[0]?.value;
         fireEvent.click(toggle);
         const secondCard = render(
           <ApprovalHelpContext.Provider value={secondWindow.result.current.approvalHelp}>
@@ -315,8 +328,9 @@ describe("useOnboardingTourController", () => {
     });
 
     it("keeps a closed lesson closed when pane focus remounts the same unattributed request", async () => {
-      const { api, claimApprovalHelp } = withState(DEFAULT_TOUR_STATE);
-      claimApprovalHelp.mockImplementation(async () => ({ ok: true, claimed: true, state: seenState() }));
+      const { api, claimApprovalHelp, ackApprovalHelp } = withState(DEFAULT_TOUR_STATE);
+      claimApprovalHelp.mockResolvedValue({ ok: true, claimed: true, state: DEFAULT_TOUR_STATE });
+      ackApprovalHelp.mockResolvedValue({ ok: true, acknowledged: true, state: seenState() });
       const request: ApprovalRequest = {
         id: "unattributed", category: "tool", toolName: "web_fetch", toolCategory: "network",
         args: { url: "https://example.com" }, reason: "Review access", createdAt: 1, requireExplicit: false,
@@ -324,6 +338,7 @@ describe("useOnboardingTourController", () => {
       render(<FocusedApprovalPane api={api} request={request} />);
       const first = screen.getByTestId("approval-help-toggle");
       await waitFor(() => expect(first.getAttribute("aria-expanded")).toBe("true"));
+      await waitFor(() => expect(ackApprovalHelp).toHaveBeenCalledOnce());
       fireEvent.click(first);
       expect(first.getAttribute("aria-expanded")).toBe("false");
       act(() => screen.getByRole("button", { name: "Right pane" }).focus());
@@ -340,7 +355,7 @@ describe("useOnboardingTourController", () => {
       await waitFor(() => expect(result.current.tourState).not.toBeNull());
       const guide = result.current.approvalHelp;
       await act(async () => { await result.current.setGuideHidden(true); });
-      expect(await guide.claimFirstExpansion("req-1")).toBe(false);
+      expect(await guide.claim("req-1")).toBe(false);
       expect(claimApprovalHelp).not.toHaveBeenCalled();
     });
 
@@ -348,14 +363,14 @@ describe("useOnboardingTourController", () => {
       const unread = createApi(returningDecision);
       unread.getState.mockImplementation(() => new Promise(() => undefined));
       const pending = renderHook(() => useOnboardingTourController(unread.api));
-      expect(await pending.result.current.approvalHelp.claimFirstExpansion("req-1")).toBe(false);
+      expect(await pending.result.current.approvalHelp.claim("req-1")).toBe(false);
       pending.unmount();
 
       for (const state of [seenState(), { ...DEFAULT_TOUR_STATE, tipsEnabled: false }]) {
         const { api, claimApprovalHelp } = withState(state);
         const { result, unmount } = renderHook(() => useOnboardingTourController(api));
         await waitFor(() => expect(result.current.tourState).not.toBeNull());
-        expect(await result.current.approvalHelp.claimFirstExpansion("req-1")).toBe(false);
+        expect(await result.current.approvalHelp.claim("req-1")).toBe(false);
         expect(claimApprovalHelp).not.toHaveBeenCalled();
         unmount();
       }

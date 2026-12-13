@@ -840,6 +840,7 @@ describe("preload contextBridge world shape lock", () => {
             "spawn",
           ],
           "tour": [
+            "ackApprovalHelp",
             "claimApprovalHelp",
             "completeMilestone",
             "dismiss",
@@ -847,6 +848,7 @@ describe("preload contextBridge world shape lock", () => {
             "markComplete",
             "markSeen",
             "onStart",
+            "releaseApprovalHelp",
             "setGuideHidden",
             "start",
           ],

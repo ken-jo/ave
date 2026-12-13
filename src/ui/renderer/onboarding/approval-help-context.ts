@@ -5,12 +5,10 @@ import { createContext } from "react";
  * onboarding's to grant: once per install, on one card, while tips are on.
  */
 export interface ApprovalHelpGuide {
-  /**
-   * True when the card showing `requestId` may open its help by itself. The first card to ask after the host state is read
-   * (tips on, scenario not yet seen) is granted and the scenario is recorded as seen. Later calls are refused, including for the same
-   * request after a remount. It never moves focus or decides anything.
-   */
-  claimFirstExpansion: (requestId: string) => Promise<boolean>;
+  /** Reserve the automatic lesson until the eligible card paints or abandons it. */
+  claim: (token: string) => Promise<boolean>;
+  ack: (token: string) => Promise<void>;
+  release: (token: string) => Promise<void>;
 }
 
 /**

@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -606,6 +607,8 @@ export function ToolApprovalContent({
   const [helpOpenFor, setHelpOpenFor] = useState<string | null>(null);
   // The request whose help onboarding opened by itself; it is not opened again, so a person who closes it keeps it closed.
   const autoHelpRequestRef = useRef<string | null>(null);
+  const helpBodyRef = useRef<HTMLElement>(null);
+  const autoHelpReservationRef = useRef<{ requestId: string; token: string; release: () => void } | null>(null);
   const helpGuide = useContext(ApprovalHelpContext);
   const surfaceShown = useContext(OnboardingSurfaceVisibilityContext);
   const modalOpen = useModalOpen();
@@ -782,27 +785,71 @@ export function ToolApprovalContent({
   // has the screen and the card can be answered. Opening it moves no focus and decides nothing.
   const helpRequestId = open && request && dedicatedCardOf(request) === null ? request.id : null;
   const helpAutoEligible = helpRequestId !== null && firstHelpEligible && surfaceShown && !modalOpen && !interactionLocked;
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!helpAutoEligible || helpRequestId === null || helpGuide === null) return;
-    let active = true;
-    let requested = false;
-    const expandIfVisible = () => {
-      if (document.visibilityState !== "visible" || requested || autoHelpRequestRef.current === helpRequestId) return;
-      requested = true;
-      void helpGuide.claimFirstExpansion(helpRequestId).then((claimed) => {
-        requested = false;
-        if (!claimed || !active || document.visibilityState !== "visible" || autoHelpRequestRef.current === helpRequestId) return;
-        autoHelpRequestRef.current = helpRequestId;
+    const syncVisibility = () => {
+      if (document.visibilityState !== "visible") {
+        autoHelpReservationRef.current?.release();
+        return;
+      }
+      if (autoHelpReservationRef.current || autoHelpRequestRef.current === helpRequestId) return;
+      const token = crypto.randomUUID();
+      const reservation = {
+        requestId: helpRequestId,
+        token,
+        release: () => {
+          if (autoHelpReservationRef.current !== reservation) return;
+          autoHelpReservationRef.current = null;
+          setHelpOpenFor((openFor) => openFor === helpRequestId ? null : openFor);
+          void helpGuide.release(token);
+        },
+      };
+      autoHelpReservationRef.current = reservation;
+      void helpGuide.claim(token).then((claimed) => {
+        if (autoHelpReservationRef.current !== reservation) return;
+        if (!claimed) {
+          autoHelpReservationRef.current = null;
+          void helpGuide.release(token);
+          return;
+        }
+        if (document.visibilityState !== "visible") {
+          reservation.release();
+          return;
+        }
         setHelpOpenFor(helpRequestId);
       });
     };
-    expandIfVisible();
-    document.addEventListener("visibilitychange", expandIfVisible);
+    const abandon = () => autoHelpReservationRef.current?.release();
+    syncVisibility();
+    document.addEventListener("visibilitychange", syncVisibility);
+    window.addEventListener("pagehide", abandon);
     return () => {
-      active = false;
-      document.removeEventListener("visibilitychange", expandIfVisible);
+      abandon();
+      document.removeEventListener("visibilitychange", syncVisibility);
+      window.removeEventListener("pagehide", abandon);
     };
   }, [helpAutoEligible, helpGuide, helpRequestId]);
+
+  useLayoutEffect(() => {
+    const reservation = autoHelpReservationRef.current;
+    if (!helpAutoEligible || !helpGuide || !reservation || helpOpenFor !== reservation.requestId) return;
+    // Schedule from the committed disclosure and leave a frame for it to paint before acknowledging.
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        if (autoHelpReservationRef.current !== reservation) return;
+        const body = helpBodyRef.current;
+        if (document.visibilityState !== "visible" || !body?.isConnected ||
+          body.checkVisibility?.({ visibilityProperty: true }) === false) {
+          reservation.release();
+          return;
+        }
+        autoHelpReservationRef.current = null;
+        autoHelpRequestRef.current = reservation.requestId;
+        void helpGuide.ack(reservation.token);
+      });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [helpAutoEligible, helpGuide, helpOpenFor]);
 
   const proposedDecisionIndex = proposedChoice === "deny-once"
     ? 0
@@ -1376,8 +1423,10 @@ export function ToolApprovalContent({
               scopeHints={scopeHints}
               askRule={explicitAskRule}
               open={helpOpenFor === request.id}
+              bodyRef={helpBodyRef}
               onOpenChange={(next) => {
                 autoHelpRequestRef.current = request.id;
+                autoHelpReservationRef.current?.release();
                 setHelpOpenFor(next ? request.id : null);
               }}
             />

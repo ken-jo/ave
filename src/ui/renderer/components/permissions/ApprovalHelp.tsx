@@ -2,7 +2,7 @@
  * decision model and never decides: it reads the choices the row offers (`allowMenuChoices`, `defaultAllowChoice`, each option's
  * `offered` and `labelKey`), so it names a remembered scope only when this card offers it. It has no key handler, takes no focus by
  * itself, and its toggle is an ordinary button, so the card's decision keys and answers are the same with it open or closed. */
-import { useId, type ReactElement } from "react";
+import { useId, type Ref, type ReactElement } from "react";
 import { ChevronDown, HelpCircle } from "lucide-react";
 import { Button } from "../../../../components/ui/button.js";
 import { useTranslation } from "../../../../i18n/react.js";
@@ -53,6 +53,7 @@ export function ApprovalHelp({
   scopeHints = {},
   open,
   onOpenChange,
+  bodyRef,
 }: {
   model: ApprovalDecisionModel;
   session: ApprovalHelpSessionKind;
@@ -64,6 +65,7 @@ export function ApprovalHelp({
   scopeHints?: Partial<Record<RememberingChoice, string>>;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  bodyRef?: Ref<HTMLElement>;
 }): ReactElement {
   const { t } = useTranslation();
   const bodyId = useId();
@@ -93,7 +95,7 @@ export function ApprovalHelp({
         <ChevronDown className={`size-3.5 shrink-0 transition-transform ${open ? "rotate-180" : ""}`} aria-hidden />
       </Button>
       {open ? (
-        <section id={bodyId} aria-label={t("approvalHelp.toggle")} className="min-w-0 space-y-1.5 border-t px-3 py-2 text-micro leading-relaxed text-muted-foreground" data-testid="approval-help">
+        <section ref={bodyRef} id={bodyId} aria-label={t("approvalHelp.toggle")} className="min-w-0 space-y-1.5 border-t px-3 py-2 text-micro leading-relaxed text-muted-foreground" data-testid="approval-help">
           <p>{t("approvalHelp.request", { details: t("toolApprovalDialog.reviewDetails") })}</p>
           {/* One reason per card: a floor comes before an ask rule in the decision tree, and either replaces the ordinary reason. */}
           {personOnly ? <p data-testid="approval-help-person-only">{t("approvalHelp.personOnly")}</p>

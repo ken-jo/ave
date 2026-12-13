@@ -2091,10 +2091,10 @@ export class ApprovalGate {
     // Dedicated no-confinement starts carry their evidence in the validated rows. Exact trust consent uses its own branch.
     const extensionFloor = req.kind === "extension-start" &&
       extensionStartApprovalRows(req.args)?.some((row) => row.trustedWindows === undefined) ? "sandbox-unavailable" : undefined;
-    const humanOnlyFloor = permissionFloorCode(pendingApprovalReasonCode(req, this) ?? extensionFloor);
+    const humanOnlyFloor = permissionFloorCode(pendingApprovalReasonCode(req, this) ?? extensionFloor) !== undefined || appControlCard;
     const fullReq: ApprovalRequest = {
       ...request,
-      ...(humanOnlyFloor === undefined ? {} : { humanOnlyFloor: true as const }),
+      ...(humanOnlyFloor ? { humanOnlyFloor: true as const } : {}),
       ...(ruleAsk === undefined ? {} : { explicitAskRule: true as const }),
       ...(runStage === undefined ? {} : { runStage }),
       ...(readjudication === undefined ? {} : { args: JSON.parse(exactCanonicalStringify(req.args)) }),

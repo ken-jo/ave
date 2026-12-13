@@ -1,3 +1,9 @@
+// @vitest-environment jsdom
+import "../../../test/renderer/setup.js";
+import { createElement } from "react";
+import { render } from "@testing-library/react";
+import { ToolApprovalContent } from "../../ui/renderer/components/ToolApprovalContent.js";
+import { t } from "../../i18n/runtime.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -165,8 +171,18 @@ describe("actual shell network pipeline authority", () => {
     const request = await f.card(1);
     expect(request).toMatchObject({ kind: "egress-host", humanOnlyFloor: true });
     expect(request.egressHost?.scopes).toEqual(["once"]);
-    f.answer(request, false);
-    await expect(pending).resolves.toMatchObject({ allow: false });
+    const view = render(createElement(ToolApprovalContent, {
+      request, open: true, conversationLabel: "Conversation", onDecide: vi.fn(),
+    }));
+    try {
+      const card = view.getByTestId("egress-approval-card");
+      expect(card).toHaveTextContent(t("approvalHelp.personOnly"));
+      expect(card).not.toHaveTextContent(t("egressApprovalCard.body", { tool: "Bash" }));
+    } finally {
+      view.unmount();
+      f.answer(request, false);
+      await expect(pending).resolves.toMatchObject({ allow: false });
+    }
     expect(review).not.toHaveBeenCalled();
     expect(f.onNoApprover).not.toHaveBeenCalled();
   });

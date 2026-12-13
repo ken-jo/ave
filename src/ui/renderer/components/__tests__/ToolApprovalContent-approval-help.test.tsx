@@ -24,6 +24,9 @@ import { bindPendingAnswerRequest, openPendingAnswerCard } from "../../../../per
 import { decidePermission, SANDBOX_UNAVAILABLE_REASON, type PermissionFloorCode } from "../../../../permissions/decision-pipeline.js";
 import { makeMockWebContents, sentApprovalCards } from "../../../../__tests__/test-helpers.js";
 
+import { buildAppCommandCardApprover } from "../../../../main/local-api-server.js";
+import { buildSingleFlightAgentActionApprover } from "../../../../permissions/agent-action-approver.js";
+
 const EXACT_RULE = "Bash(npm test)";
 
 function exactRequest(overrides: Partial<ApprovalRequest> = {}): ApprovalRequest {
@@ -253,6 +256,47 @@ describe("ToolApprovalContent approval help", () => {
     },
   );
 
+  it("explains the host's one-time app-control question without labeling generic agent actions", async () => {
+    const wc = makeMockWebContents();
+    const gate = new ApprovalGate(wc as never);
+    const approve = buildSingleFlightAgentActionApprover(gate);
+    const appControl = buildAppCommandCardApprover(approve);
+    if (!approve || !appControl) throw new Error("Missing app-control approver");
+    const action = appControl({
+      card: {
+        command: "conversation.archive",
+        targets: [{ id: "conversation", title: "Notes", modifiedAt: "2026-01-01T00:00:00.000Z" }],
+        consequence: { kind: "archive-conversation" },
+      },
+      origin: "cli",
+    });
+    try {
+      await waitFor(() => expect(sentApprovalCards(wc)).toHaveLength(1));
+      const [card] = sentApprovalCards<ApprovalRequest>(wc);
+      if (!card) throw new Error("Missing app-control card");
+      expect(card.humanOnlyFloor).toBe(true);
+      const view = renderCard(card);
+      openHelp();
+      expect(screen.getByTestId("approval-help-person-only")).toHaveTextContent(t("approvalHelp.personOnly"));
+      gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac }, wc as never);
+      await expect(action).resolves.toMatchObject({ approved: true });
+      view.unmount();
+
+      const generic = approve({ toolName: "other_action", args: {}, reason: "Review change", trustOrigin: "user-keyboard" });
+      await waitFor(() => expect(sentApprovalCards(wc)).toHaveLength(2));
+      const [, genericCard] = sentApprovalCards<ApprovalRequest>(wc);
+      if (!genericCard) throw new Error("Missing agent-action card");
+      renderCard(genericCard);
+      openHelp();
+      expect(screen.getByTestId("approval-help-why")).toHaveTextContent(t("approvalHelp.why"));
+      gate.disposeAll();
+      await generic;
+    } finally {
+      gate.disposeAll();
+      await action;
+    }
+  });
+
   it("explains the floor on an actual plugin effect card in Allow mode", async () => {
     const dir = mkdtempSync(join(tmpdir(), "approval-help-effect-"));
     const permissionManager = new PermissionManager(join(dir, "policy.json"));
@@ -438,24 +482,24 @@ describe("ToolApprovalContent approval help", () => {
     const outside = document.createElement("button");
     document.body.append(outside);
     outside.focus();
-    const claimFirstExpansion = vi.fn(async () => true);
-    renderCard(exactRequest(), { guide: { claimFirstExpansion }, firstHelpEligible: true });
-    expect(claimFirstExpansion).toHaveBeenCalledWith("help-exact");
+    const claim = vi.fn(async (_token: string) => true);
+    renderCard(exactRequest(), { guide: { claim, ack: async () => {}, release: async () => {} }, firstHelpEligible: true });
+    expect(claim).toHaveBeenCalledWith(expect.any(String));
     await waitFor(() => expect(helpToggle()).toHaveAttribute("aria-expanded", "true"));
     expect(document.activeElement).toBe(outside);
     outside.remove();
   });
 
   it("stays closed, and claims nothing, on a card that is not eligible, locked, or whose claim is refused", () => {
-    const claimFirstExpansion = vi.fn(async () => true);
-    const { unmount } = renderCard(exactRequest(), { guide: { claimFirstExpansion } });
+    const claim = vi.fn(async (_token: string) => true);
+    const { unmount } = renderCard(exactRequest(), { guide: { claim, ack: async () => {}, release: async () => {} } });
     expect(helpToggle()).toHaveAttribute("aria-expanded", "false");
     unmount();
-    const locked = renderCard(exactRequest(), { guide: { claimFirstExpansion }, firstHelpEligible: true, interactionLocked: true });
+    const locked = renderCard(exactRequest(), { guide: { claim, ack: async () => {}, release: async () => {} }, firstHelpEligible: true, interactionLocked: true });
     expect(helpToggle()).toHaveAttribute("aria-expanded", "false");
     locked.unmount();
-    expect(claimFirstExpansion).not.toHaveBeenCalled();
-    renderCard(exactRequest(), { guide: { claimFirstExpansion: async () => false }, firstHelpEligible: true });
+    expect(claim).not.toHaveBeenCalled();
+    renderCard(exactRequest(), { guide: { claim: async () => false, ack: async () => {}, release: async () => {} }, firstHelpEligible: true });
     expect(helpToggle()).toHaveAttribute("aria-expanded", "false");
   });
 
@@ -467,11 +511,11 @@ describe("ToolApprovalContent approval help", () => {
         <ToolApprovalContent conversationLabel="conversation" open request={request} onDecide={onDecide} firstHelpEligible />
       </ApprovalHelpContext.Provider>
     );
-    const { rerender } = render(card({ claimFirstExpansion: async () => true }));
+    const { rerender } = render(card({ claim: async () => true, ack: async () => {}, release: async () => {} }));
     await waitFor(() => expect(helpToggle()).toHaveAttribute("aria-expanded", "true"));
     openHelp();
     expect(helpToggle()).toHaveAttribute("aria-expanded", "false");
-    rerender(card({ claimFirstExpansion: async () => true }));
+    rerender(card({ claim: async () => true, ack: async () => {}, release: async () => {} }));
     expect(helpToggle()).toHaveAttribute("aria-expanded", "false");
   });
 });

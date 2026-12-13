@@ -94,20 +94,23 @@ async function readTourFile<T>(
 function parseTourState(record: Record<string, unknown>): ParsedTourFile<TourState> {
   if (record.schemaVersion !== 2) throw new Error("Invalid tour state");
   const scenarios: TourState["scenarios"] = {};
-  let damaged = Object.hasOwn(record, "scenarios") && !isRecord(record.scenarios);
+  let damaged = (Object.hasOwn(record, "scenarios") && !isRecord(record.scenarios))
+    || (Object.hasOwn(record, "tipsEnabled") && typeof record.tipsEnabled !== "boolean");
   for (const [id, input] of Object.entries(isRecord(record.scenarios) ? record.scenarios : {})) {
     if (!isTourScenarioId(id)) continue;
+    const checksEligibility = id === FIRST_BOOT_SCENARIO_ID || id === APPROVAL_HELP_SCENARIO_ID;
     if (!isRecord(input)) {
-      if (id === FIRST_BOOT_SCENARIO_ID) damaged = true;
+      if (checksEligibility) damaged = true;
       continue;
     }
     const scenario: TourScenarioState = {};
     for (const key of SCENARIO_TIMESTAMP_KEYS) {
       const value = input[key];
       if (isTimestamp(value)) scenario[key] = value;
-      else if (id === FIRST_BOOT_SCENARIO_ID && Object.hasOwn(input, key)) damaged = true;
+      else if (checksEligibility && Object.hasOwn(input, key)) damaged = true;
     }
     if (scenario.completedAt && input.source === "inferred") scenario.source = input.source;
+    else if (id === APPROVAL_HELP_SCENARIO_ID && Object.hasOwn(input, "source")) damaged = true;
     if (Object.keys(scenario).length > 0) scenarios[id] = scenario;
   }
 
@@ -190,7 +193,8 @@ async function readPersistedState(readLegacyCompletion: ReadLegacyCompletion) {
   const legacy = await readTourFile(LEGACY_TOUR_STATE_FILE, parseLegacyTourFile);
   const legacyRecord = legacy.value;
   // Builds that wrote v2 at the old path left state that also participates in recovery.
-  const inlineV2 = legacyRecord?.schemaVersion === 2 ? parseTourState(legacyRecord).value : undefined;
+  const inline = legacyRecord?.schemaVersion === 2 ? parseTourState(legacyRecord) : undefined;
+  const inlineV2 = inline?.value;
   const settingsCompleted = readLegacyCompletion();
   const current = primary.value ?? inlineV2 ?? DEFAULT_TOUR_STATE;
   const legacyCompleted = readLegacyScenarios(legacyRecord).includes(LEGACY_SCENARIO_ID);
@@ -212,6 +216,7 @@ async function readPersistedState(readLegacyCompletion: ReadLegacyCompletion) {
     needsMigration: state !== current || (primary.value === undefined && legacyRecord !== undefined),
     primary,
     legacy,
+    inlineDamaged: primary.value === undefined && inline?.damaged === true,
     // Keep the inline v2 fields in the first mirror commit until the canonical file exists.
     inlineMigration: inlineV2 !== undefined && primary.value === undefined,
   };
@@ -221,14 +226,21 @@ async function readPersistedState(readLegacyCompletion: ReadLegacyCompletion) {
 // before the canonical write still leaves downgrade readers with the outcome.
 let pendingWrite: Promise<unknown> = Promise.resolve();
 
-function transactTourState(readLegacyCompletion: ReadLegacyCompletion, update?: UpdateTourState) {
-  const result = pendingWrite.then(async () => {
-    const { state: saved, primary, legacy, legacyCompleted, needsMigration, inlineMigration } =
+function queueTourState<T>(operation: () => T | Promise<T>): Promise<T> {
+  const result = pendingWrite.then(operation);
+  pendingWrite = result.catch(() => undefined);
+  return result;
+}
+
+function transactTourState(readLegacyCompletion: ReadLegacyCompletion, update?: UpdateTourState, writeOnlyOnChange = false) {
+  return queueTourState(async () => {
+    const { state: saved, primary, legacy, legacyCompleted, needsMigration, inlineMigration, inlineDamaged } =
       await readPersistedState(readLegacyCompletion);
-    const canonicalReadable = !primary.damaged && !primary.error;
+    const canonicalReadable = !primary.damaged && !primary.error && !inlineDamaged;
     const readError = primary.error ?? legacy.error;
     if (update && readError) throw readError;
     const state = update ? update(saved, canonicalReadable) : saved;
+    if (writeOnlyOnChange && state === saved) return { state, canonicalReadable, legacyCompleted };
     const writeState = update
       ? state !== saved || needsMigration || primary.damaged || legacy.damaged
       : canonicalReadable && needsMigration;
@@ -253,8 +265,6 @@ function transactTourState(readLegacyCompletion: ReadLegacyCompletion, update?: 
     }
     return { state, canonicalReadable, legacyCompleted };
   });
-  pendingWrite = result.catch(() => undefined);
-  return result;
 }
 
 export function readTourState(readLegacyCompletion: ReadLegacyCompletion) {
@@ -281,24 +291,56 @@ function recordScenarioTimestamp(
   }).then(({ state }) => state);
 }
 
-let approvalHelpClaimed = false;
+type ApprovalHelpClaim = {
+  token: string;
+  owner: object;
+  isCurrent: () => boolean;
+};
 
-export async function claimApprovalHelp(readLegacyCompletion: ReadLegacyCompletion): Promise<{ claimed: boolean; state: TourState }> {
+let approvalHelpClaim: ApprovalHelpClaim | undefined;
+let approvalHelpAcknowledged = false;
+
+function canShowApprovalHelp(current: TourState, canonicalReadable: boolean): boolean {
+  return canonicalReadable && current.tipsEnabled && !current.scenarios[APPROVAL_HELP_SCENARIO_ID]?.seenAt;
+}
+
+export async function claimApprovalHelp(claim: ApprovalHelpClaim, readLegacyCompletion: ReadLegacyCompletion): Promise<{ claimed: boolean; state: TourState }> {
   let claimed = false;
   const { state } = await transactTourState(readLegacyCompletion, (current, canonicalReadable) => {
-    const previous = current.scenarios[APPROVAL_HELP_SCENARIO_ID];
-    if (!canonicalReadable || approvalHelpClaimed || !current.tipsEnabled || previous?.seenAt) return current;
-    // The transaction checks and records one claim across all windows. Keep the launch claim if the write fails.
-    claimed = approvalHelpClaimed = true;
+    if (approvalHelpClaim && !approvalHelpClaim.isCurrent()) approvalHelpClaim = undefined;
+    if (!approvalHelpClaim && !approvalHelpAcknowledged && claim.isCurrent() && canShowApprovalHelp(current, canonicalReadable)) {
+      approvalHelpClaim = claim;
+      claimed = true;
+    }
+    return current;
+  }, true);
+  return { claimed, state };
+}
+
+export async function ackApprovalHelp(token: string, owner: object, readLegacyCompletion: ReadLegacyCompletion): Promise<{ acknowledged: boolean; state: TourState }> {
+  let acknowledged = false;
+  const { state } = await transactTourState(readLegacyCompletion, (current, canonicalReadable) => {
+    if (approvalHelpClaim?.token !== token || approvalHelpClaim.owner !== owner) return current;
+    const claim = approvalHelpClaim;
+    approvalHelpClaim = undefined;
+    if (!claim.isCurrent() || !canShowApprovalHelp(current, canonicalReadable)) return current;
+    // A visible lesson uses the launch budget even if persisting the timestamp fails.
+    acknowledged = approvalHelpAcknowledged = true;
     return {
       ...current,
       scenarios: {
         ...current.scenarios,
-        [APPROVAL_HELP_SCENARIO_ID]: { ...previous, seenAt: new Date().toISOString() },
+        [APPROVAL_HELP_SCENARIO_ID]: { ...current.scenarios[APPROVAL_HELP_SCENARIO_ID], seenAt: new Date().toISOString() },
       },
     };
+  }, true);
+  return { acknowledged, state };
+}
+
+export function releaseApprovalHelp(token: string, owner: object): Promise<void> {
+  return queueTourState(() => {
+    if (approvalHelpClaim?.token === token && approvalHelpClaim.owner === owner) approvalHelpClaim = undefined;
   });
-  return { claimed, state };
 }
 
 export function markScenarioSeen(scenarioId: TourScenarioId, readLegacyCompletion: ReadLegacyCompletion): Promise<TourState> {

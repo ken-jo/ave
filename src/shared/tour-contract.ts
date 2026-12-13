@@ -56,6 +56,8 @@ type TourFailure = { ok: false; error: string; message: string };
 
 export type TourStateResult = { ok: true; state: TourState } | TourFailure;
 
+export type ApprovalHelpAckResult = { ok: true; acknowledged: boolean; state: TourState } | TourFailure;
+export type ApprovalHelpReleaseResult = { ok: true } | TourFailure;
 export type ApprovalHelpClaimResult = { ok: true; claimed: boolean; state: TourState } | TourFailure;
 
 export interface OnboardingDecision {
@@ -73,7 +75,9 @@ export type TourStartResult = { ok: true; scenarioId: string } | TourFailure;
 
 export interface TourApi {
   getState: () => Promise<TourStateReadResult>;
-  claimApprovalHelp: () => Promise<ApprovalHelpClaimResult>;
+  claimApprovalHelp: (token: string) => Promise<ApprovalHelpClaimResult>;
+  ackApprovalHelp: (token: string) => Promise<ApprovalHelpAckResult>;
+  releaseApprovalHelp: (token: string) => Promise<ApprovalHelpReleaseResult>;
   markSeen: (scenarioId: string) => Promise<TourStateResult>;
   markComplete: (scenarioId: string) => Promise<TourStateResult>;
   dismiss: (scenarioId: string) => Promise<TourStateResult>;
