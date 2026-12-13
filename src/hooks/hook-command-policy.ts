@@ -117,8 +117,12 @@ export function createHookCommandAuthorizer(deps: {
     try {
     let approval: ApprovalDecision | undefined;
     const asksPerson = result.decision === "ask";
-    if (asksPerson) assertWindowsExtensionStartIntegrity("ordinary-host");
-    const card = asksPerson ? openPendingAnswerCard(deps.permissionManager, result, check, "stale-refused",
+    const assertIntegrity = () => assertWindowsExtensionStartIntegrity("ordinary-host");
+    if (asksPerson) assertIntegrity();
+    const card = asksPerson ? openPendingAnswerCard(deps.permissionManager, result, () => {
+      assertIntegrity();
+      return check();
+    }, "stale-refused",
       { gate: deps.approvalGate, requestId: id, action: toolUseAction(id), uses: ["rule-save", "shell-permit", "shell-policy"] }) : undefined;
     const opened = card?.epochs;
     let answer: StandingAnswer | undefined;
@@ -171,7 +175,7 @@ export function createHookCommandAuthorizer(deps: {
     if (effectIdentity(current) !== requestedEffect) return { decision: "deny", reason: "Hook command effect changed during approval" };
     if (!matchesShellWorkingDirectoryIdentity(cwd, cwdIdentity)) return { decision: "deny", reason: "Hook working directory changed during approval" };
     if (card && approval) {
-      const { refusal } = await saveStandingAnswerRule(card, approval);
+      const { refusal } = await saveStandingAnswerRule(card, approval, assertIntegrity);
       if (refusal !== undefined) return { decision: "deny", reason: refusal };
     }
     const policyEpoch = deps.permissionManager.getPolicyEpoch();

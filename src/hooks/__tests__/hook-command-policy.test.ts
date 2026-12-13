@@ -4,7 +4,7 @@ vi.mock("../../shared/windows-configuration-handles.js", async original => (awai
 vi.mock("node:fs", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationFs(await original()));
 
 import { SHELL_RULE_CANONICAL_VERSION } from "../../shared/shell-rule-version.js";
-import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, unlinkSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, symlinkSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -37,7 +37,7 @@ import { PermissionTestResources } from "../../permissions/__tests__/test-resour
 import { NO_APPROVER_MESSAGE } from "../../permissions/decision-pipeline.js";
 import type { ToolInvocationContext } from "../../permissions/reviewer/risk-classifier.js";
 import { shellRuleCoversCommand } from "../../permissions/rules/shell-rule-approval.js";
-import { saveApprovalCardRule } from "../../permissions/approval-rule-save.js";
+import { planApprovalCardRule, saveApprovalCardRule } from "../../permissions/approval-rule-save.js";
 import { cardGate, defined } from "../../__tests__/support/forced-shell-card.js";
 import * as workingDirectory from "../../permissions/shell-working-directory-identity.js";
 import { publishWindowsExtensionBootLauncher } from "../../permissions/windows-extension-start-integrity.js";
@@ -753,6 +753,51 @@ describe("hook command permission admission", () => {
       expect.soft(spendApproval).toHaveBeenCalledTimes(stage === "intact" ? 1 : 0);
       expect(permits.consumed).toEqual(stage === "intact" ? [true] : []);
       expect(getExtensionBackendPlan()?.readiness).toBe(stage === "intact" ? "off" : "rejected");
+    },
+  );
+
+  it.runIf(process.platform === "win32").each(["intact", "lost while open", "lost during persistence"] as const)(
+    "saves an always-allow hook rule only with intact Windows proof (%s)", async evidence => {
+      setShellSandboxRequestedAtBoot(false);
+      setWindowsSandboxSubstrate(windowsSubstrateFor({
+        shellRequested: false, workerRequested: false, windowsBuild: null,
+        mxc: { state: "unavailable", reason: "container-unavailable" },
+      }, "none"));
+      publishWindowsExtensionBootLauncher("boot launcher");
+      const p = policy();
+      p.permissionManager.setMode("strict");
+      const file = join(p.root, "permissions.json");
+      const adds = vi.spyOn(p.permissionManager, "addRulePersist");
+      const opened = deferred<ApprovalRequest>();
+      const wc = { isDestroyed: () => false, send: (_channel: string, request: ApprovalRequest) => {
+        if (request.nonce) opened.resolve(request);
+      } };
+      const gate = new ApprovalGate(wc as never);
+      const authorizeCommand = createHookCommandAuthorizer({ permissionManager: p.permissionManager, approvalGate: gate });
+      const running = authorizeCommand({ ...hook, command: ["printf", "ready"] }, payload, p.root);
+      const request = await opened.promise;
+      const snapshot = defined(gate.getRequestSnapshot(request.id));
+      const rule = planApprovalCardRule(snapshot, { action: "allow", scope: "always" }, {
+        decision: "allow", scope: "persistent", displayedVerdictAtApproval: snapshot.verdictAtApproval,
+      }, p.permissionManager);
+      if (!rule.ok) throw new Error(`Always-allow rule was not offered (${rule.error}): ${rule.message}`);
+      expect(gate.stageAllowSave(request.id, async controller => {
+        if (evidence === "lost during persistence") launcherProof.current = false;
+        const from = p.permissionManager.getPolicyEpoch();
+        const saved = await rule.persist(controller);
+        return saved.ok ? { ok: true, store: "rules", from, to: p.permissionManager.getPolicyEpoch(), scope: saved.scope }
+          : { ok: false, error: saved.message ?? saved.error };
+      })).toBe(true);
+      if (evidence === "lost while open") launcherProof.current = false;
+      expect(gate.resolveFromDesktopRenderer(request.id, {
+        requestId: request.id, choice: "allow-always", nonce: request.nonce, hmac: request.hmac,
+      }, wc as never)).toMatchObject({ choice: "allow-always" });
+      const result = await running;
+      expect(result.decision, result.reason).toBe(evidence === "intact" ? "allow" : "deny");
+      expect(adds).toHaveBeenCalledTimes(evidence === "intact" ? 1 : 0);
+      const rules = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")).rules : [];
+      expect(rules).toHaveLength(evidence === "intact" ? 1 : 0);
+      expect(getExtensionBackendPlan()?.readiness).toBe(evidence === "intact" ? "off" : "rejected");
     },
   );
 

@@ -240,11 +240,12 @@ export function pendingAnswerDefersAllowSaves(request: ApprovalRequestInput, gat
 
 /** Write the allow the person asked a card to remember, once its answer stands. `saved`: the policy now holds it. `refusal`: the
  * write failed or the policy moved with it; the answer is void and the call is refused. */
-export async function saveStandingAnswerRule(card: PendingAnswerCard, decision: ApprovalDecision): Promise<{ readonly saved: boolean; readonly refusal?: string }> {
+export async function saveStandingAnswerRule(card: PendingAnswerCard, decision: ApprovalDecision, assertSaveCurrent?: () => void): Promise<{ readonly saved: boolean; readonly refusal?: string }> {
   const bound = boundCards.get(card);
   const verdict = card.verdict;
   if (bound === undefined || verdict?.kind !== "stands") return { saved: false };
   if (bound.directAsk && decision.choice === "allow-session") {
+    assertSaveCurrent?.();
     const saved = bound.gate.hasHumanApprovalAnswer?.(decision) === true && bound.askSubject !== undefined && bound.sessionId !== undefined &&
       bound.manager.rememberAskRuleAnswer?.(verdict.proof, bound.action, bound.askSubject, bound.sessionId) === true;
     if (!saved) {
@@ -253,7 +254,7 @@ export async function saveStandingAnswerRule(card: PendingAnswerCard, decision: 
     }
     return { saved: true };
   }
-  const result = await bound.gate.commitStagedAllowSaves?.(decision, verdict.proof, bound.action) ?? { saved: false };
+  const result = await bound.gate.commitStagedAllowSaves?.(decision, verdict.proof, bound.action, assertSaveCurrent) ?? { saved: false };
   if (result.refusal !== undefined || result.routeChanged) standingAnswers.delete(verdict.proof);
   if (result.routeChanged) throw new ConversationShellRouteChangedError();
   return result;
