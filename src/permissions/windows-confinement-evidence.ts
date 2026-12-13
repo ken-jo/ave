@@ -230,6 +230,13 @@ const extensionRoute = () => [
   windowsExtensionPlan(getExtensionBackendPlan()),
 ];
 
+/** Binds an extension preflight to the route and shared loss epoch it measured. */
+export function captureWindowsContainerExtensionRoute(): (proofLossEpoch: number) => boolean {
+  const route = extensionRoute();
+  const epoch = containerBackendLossEpoch;
+  return proofLossEpoch => proofLossEpoch === epoch && epoch === containerBackendLossEpoch && sameRoute(route, extensionRoute());
+}
+
 /** Taken before a failure observer starts measuring, so its later report can only reach the evidence it measured. */
 export function observeWindowsBackend(backend: WindowsBackend, scope: ContainerObservationScope = "common"): WindowsBackendObservation {
   const observation = Object.freeze({ backend }) as WindowsBackendObservation;

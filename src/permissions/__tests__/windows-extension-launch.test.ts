@@ -57,9 +57,9 @@ import { __resetExtensionStartsForTest, listPendingExtensionStarts, setExtension
 import { probeExtensionStart } from "../os-sandbox.js";
 import { MxcExtensionReadinessRefusedError, MxcExternalImageLimitationError, MxcImagePathUnverifiedError, MxcProcessCleanupError, MxcProcessContractError, MxcProtectedNameLimitationError, MxcWritableDenyAncestorError } from "../mxc-extension-errors.js";
 import * as mxcExtensionProcess from "../mxc-extension-process.js";
-import { isMcpServerWrapped, setPluginWorkerConfinementRequestedAtBoot } from "../sandbox-capability.js";
+import { isMcpServerWrapped, setPluginWorkerConfinementRequestedAtBoot, suspendWindowsHolderAdmission } from "../sandbox-capability.js";
 import { planWindowsExtensionHolder } from "../mxc-extension-readiness.js";
-import { getWindowsContainerBackendLossEpoch, WINDOWS_BACKEND_EVIDENCE, type WindowsBackendEvidence } from "../windows-confinement-evidence.js";
+import { getWindowsContainerBackendLossEpoch, invalidateWindowsBackendEvidence, WINDOWS_BACKEND_EVIDENCE, type WindowsBackendEvidence } from "../windows-confinement-evidence.js";
 import { openWindowsExtensionAttempt, windowsExtensionKey } from "../windows-extension-lifecycle.js";
 import type { MxcBundledHolderInput } from "../../sandbox/wrap-bundled-command.js";
 import { startWindowsExtensionJob } from "../windows-extension-job.js";
@@ -85,6 +85,7 @@ const runtime = vi.hoisted(() => {
     rejectedPlan: { selectedBackend: "none", readiness: "rejected" },
     unavailableMxc: { mxc: { state: "unavailable", reason: "container-unavailable", containerBackendAbsent: true },
       accountBackendAbsent: true },
+    availableMxc: { mxc: { state: "available" } },
     ready: false, spawn: vi.fn(), spawnHolder: vi.fn(), spawnPluginChild: vi.fn(),
     mxcPlan: { selectedBackend: "mxc", readiness: "ready" },
     extensionPlan: undefined as ReturnType<typeof planWindowsExtensionHolder> | undefined,
@@ -171,7 +172,7 @@ vi.mock("../sandbox-capability.js", async (original) => ({
     : runtime.extensionPlan ?? (runtime.realEvidence ? runtime.unavailablePlan : {
       unavailable: runtime.unavailablePlan, off: runtime.offPlan, checking: runtime.checkingPlan, rejected: runtime.rejectedPlan,
     }[runtime.readiness]),
-  getWindowsSandboxSubstrate: () => runtime.realEvidence ? runtime.unavailableMxc : ({ mxc: {
+  getWindowsSandboxSubstrate: () => runtime.ready ? runtime.availableMxc : runtime.realEvidence ? runtime.unavailableMxc : ({ mxc: {
     state: "unavailable", reason: "container-unavailable",
     ...(runtime.typedPlatformAbsence ? { containerBackendAbsent: true } : {}),
   } }),
@@ -2093,6 +2094,34 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     expect(runtime.spawnHolder).toHaveBeenCalledOnce();
     expect(runtime.spawn).not.toHaveBeenCalled();
     expect(ask).not.toHaveBeenCalled();
+  });
+
+  it.each(["suspension", "loss epoch change", "root withdrawal"] as const)("refuses to spend a limitation approval after %s", async loss => {
+    const limitation = setupProtectedNameLimitation();
+    const ask = vi.fn<NonNullable<Parameters<typeof setExtensionStartAsker>[0]>["ask"]>()
+      .mockImplementation(async ([request]) => new Map([[approvalKey(request), "yes"]]));
+    setExtensionStartAsker({ ask, notify: () => {} });
+    const create = vi.fn();
+    runtime.spawn.mockImplementation(async ({ assertCreate }: { assertCreate(): void }) => {
+      const resume = loss === "suspension" ? suspendWindowsHolderAdmission(() => true) : undefined;
+      if (loss === "loss epoch change") invalidateWindowsBackendEvidence();
+      if (loss === "root withdrawal") {
+        runtime.ready = false;
+        runtime.readiness = "rejected";
+      }
+      try {
+        assertCreate();
+        create();
+        throw new Error("Fixture reached create");
+      } finally {
+        resume?.();
+      }
+    });
+
+    await expect(begin({ ...input(), limitation })).rejects.toMatchObject({ code: limitation.code });
+    expect(ask).toHaveBeenCalledOnce();
+    expect(runtime.spawn).toHaveBeenCalledOnce();
+    expect(create).not.toHaveBeenCalled();
   });
 
   it("refuses saved host trust after a configured write deny overlaps the protected name", async () => {
