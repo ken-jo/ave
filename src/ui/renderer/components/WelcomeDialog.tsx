@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { CheckCircle2, CircleDashed } from "lucide-react";
 import { useTranslation } from "../../../i18n/react.js";
 import {
@@ -11,13 +11,16 @@ import {
 } from "../../../components/ui/dialog.js";
 import { Button } from "../../../components/ui/button.js";
 import { Kbd } from "../../../components/ui/kbd.js";
-import { BLOCKING_SURFACE_SELECTOR, TEST_IDS } from "../../../shared/test-ids.js";
+import { TEST_IDS } from "../../../shared/test-ids.js";
 import { matchesShortcut, shortcutHint, useShortcutSettings } from "../hooks/use-shortcuts.js";
-import type { WelcomeOutcome, WelcomeRequest } from "../hooks/use-onboarding-tour-controller.js";
+import type { WelcomeOutcome, WelcomeQueueHold, WelcomeRequest } from "../hooks/use-onboarding-tour-controller.js";
+import { getOnboardingBlockerCount, subscribeOnboardingBlockers } from "../../../components/ui/modal-presence.js";
 
 export interface WelcomeDialogProps {
   /** The latest Welcome start; a new one opens Welcome, a new one while it is showing keeps its step. */
   request: WelcomeRequest | null;
+  /** The registry token the accepted start holds until Welcome's step is on screen. */
+  queueHold: WelcomeQueueHold;
   /** The window's saved panes and tabs have been put back. An automatic Welcome waits for it. */
   workspaceReady: boolean;
   /** The app's chat readiness, null while it loads. */
@@ -56,11 +59,14 @@ function isEditable(element: Element | null): boolean {
 }
 
 /**
- * Something else has the user's attention: another modal, an approval card or a question, an IME composition, or a
- * window the user cannot see. Welcome waits rather than covering it or pulling focus out of it.
+ * Something else has the user's attention: an IME composition, a window the user cannot see, or another onboarding blocker
+ * (a modal, an approval card, a question, a browser prompt) that is actually on screen. Blockers come from the registry, which
+ * only counts a surface whose pane is drawn, minus Welcome's own entries: its queue token, its own open dialog and the
+ * Settings view it may be replayed from or sit in front of. Welcome waits rather than covering a blocker or pulling focus out
+ * of it.
  */
-function attentionTaken(composing: boolean): boolean {
-  return composing || document.visibilityState === "hidden" || document.querySelector(BLOCKING_SURFACE_SELECTOR) !== null;
+function attentionTaken(composing: boolean, ownBlockers: number): boolean {
+  return composing || document.visibilityState === "hidden" || getOnboardingBlockerCount() - ownBlockers > 0;
 }
 
 /**
@@ -74,6 +80,7 @@ function attentionTaken(composing: boolean): boolean {
  */
 export function WelcomeDialog({
   request,
+  queueHold,
   workspaceReady,
   providerReady,
   settingsShown,
@@ -99,6 +106,12 @@ export function WelcomeDialog({
   phaseRef.current = phase;
   const requestRef = useRef(request);
   requestRef.current = request;
+  const queueHoldRef = useRef(queueHold);
+  queueHoldRef.current = queueHold;
+  const settingsShownRef = useRef(settingsShown);
+  settingsShownRef.current = settingsShown;
+  // Welcome's dialog node: while it is attached, its DialogContent is one of the registry's open modals.
+  const contentRef = useRef<HTMLDivElement>(null);
   const workspaceReadyRef = useRef(workspaceReady);
   workspaceReadyRef.current = workspaceReady;
   // The request Welcome has been on screen for; until then an automatic one still waits for a quiet editor.
@@ -114,7 +127,10 @@ export function WelcomeDialog({
       retryTimerRef.current = null;
     }
     const current = requestRef.current;
-    let wait = attentionTaken(composingRef.current);
+    const ownBlockers = (queueHoldRef.current.held() ? 1 : 0)
+      + (contentRef.current?.isConnected ? 1 : 0)
+      + (settingsShownRef.current ? 1 : 0);
+    let wait = attentionTaken(composingRef.current, ownBlockers);
     if (!wait && current?.kind === "automatic" && presentedSeqRef.current !== current.seq) {
       if (!workspaceReadyRef.current) {
         wait = true;
@@ -166,15 +182,27 @@ export function WelcomeDialog({
     };
   }, [evaluate]);
 
-  // While Welcome wants the screen, watch for surfaces opening and closing and for the window being shown.
+  // While Welcome wants the screen, follow the blocker registry and the window being shown.
   useEffect(() => {
     if (phase !== "active") return;
     evaluate();
-    const observer = new MutationObserver(evaluate);
-    observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-state"] });
+    // A registration lands mid-commit (a dialog registers from its ref callback, before Welcome's own ref is set), so the
+    // check waits for the commit to finish, as the registry's own unblock notice does.
+    let scheduled = false;
+    let live = true;
+    const evaluateAfterCommit = () => {
+      if (scheduled) return;
+      scheduled = true;
+      queueMicrotask(() => {
+        scheduled = false;
+        if (live) evaluate();
+      });
+    };
+    const stop = subscribeOnboardingBlockers(evaluateAfterCommit);
     document.addEventListener("visibilitychange", evaluate);
     return () => {
-      observer.disconnect();
+      live = false;
+      stop();
       document.removeEventListener("visibilitychange", evaluate);
     };
   }, [phase, evaluate]);
@@ -194,6 +222,15 @@ export function WelcomeDialog({
   }, [request]);
 
   const open = phase === "active" && !held;
+
+  // Welcome's step is registered (its dialog is an open modal) by the time this layout effect runs, so the queue token can go
+  // without the count touching zero in between.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new start while Welcome is already open takes a new token, which goes at once.
+  useLayoutEffect(() => {
+    if (open) queueHold.release();
+  }, [open, request, queueHold]);
+  // A start Welcome never got to show is dropped with it.
+  useEffect(() => () => queueHold.release(), [queueHold]);
 
   // Where focus goes when Welcome closes without handing it on: the replay control the user pressed, or the element Welcome
   // first took focus from.
@@ -313,6 +350,7 @@ export function WelcomeDialog({
       }}
     >
       <DialogContent
+        ref={contentRef}
         size="sm"
         data-testid={TEST_IDS.welcomeDialog}
         data-step={step}

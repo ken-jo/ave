@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { getApi } from "../api-client.js";
 import { useTranslation } from "../../../i18n/react.js";
 import { FIRST_BOOT_SCENARIO_ID } from "../../../shared/first-boot-tour.js";
 import type { GuideMilestoneId, TourState, TourStateResult } from "../../../shared/tour-contract.js";
-import { getOnboardingBlockerCount, subscribeOnboardingUnblocked } from "../../../components/ui/modal-presence.js";
+import { getOnboardingBlockerCount, registerPendingSurface, subscribeOnboardingUnblocked } from "../../../components/ui/modal-presence.js";
 
 type Api = ReturnType<typeof getApi>;
 
@@ -19,6 +19,18 @@ export interface WelcomeRequest {
   invoker: HTMLElement | null;
 }
 
+/**
+ * The pending-surface token an accepted Welcome start holds in the onboarding blocker registry, so nothing queued behind
+ * onboarding (proposals) slips in between the start and Welcome's first visible step. Welcome releases it once its step is
+ * registered as an open modal; the controller releases it when the window's onboarding unmounts.
+ */
+export interface WelcomeQueueHold {
+  /** The token is still counted in the registry. */
+  held: () => boolean;
+  /** Idempotent. */
+  release: () => void;
+}
+
 export interface UseOnboardingTourControllerResult {
   /** Probes and stores the currently active provider-key state. */
   checkApiKey: () => Promise<boolean>;
@@ -28,6 +40,7 @@ export interface UseOnboardingTourControllerResult {
   tourState: TourState | null;
   /** The latest Welcome start this window received, null before the first. */
   welcomeRequest: WelcomeRequest | null;
+  welcomeQueueHold: WelcomeQueueHold;
   markWelcomeSeen: () => void;
   /** Persists the Welcome outcome; false when the host could not save it, so the caller keeps Welcome recoverable. */
   settleWelcome: (outcome: WelcomeOutcome) => Promise<boolean>;
@@ -105,8 +118,21 @@ export function useOnboardingTourController(
     };
   }, [api]);
 
+  const queueTokenRef = useRef<(() => void) | null>(null);
+  const welcomeQueueHold = useMemo<WelcomeQueueHold>(() => ({
+    held: () => queueTokenRef.current !== null,
+    release: () => {
+      const release = queueTokenRef.current;
+      queueTokenRef.current = null;
+      release?.();
+    },
+  }), []);
+  useEffect(() => () => welcomeQueueHold.release(), [welcomeQueueHold]);
+
   useEffect(() => api.tour.onStart(({ scenarioId }) => {
     if (scenarioId !== FIRST_BOOT_SCENARIO_ID) return;
+    // Taken in the same task the start is accepted in: a proposal check that runs before Welcome renders already sees it.
+    queueTokenRef.current ??= registerPendingSurface();
     const replayInvoker = pendingReplayRef.current;
     pendingReplayRef.current = undefined;
     setWelcomeRequest((previous) => ({
@@ -180,7 +206,7 @@ export function useOnboardingTourController(
 
   useEffect(() => {
     if (!canRequestProposals || proposalsRequestedRef.current) return;
-    // One clearance check (proposal-ui.ts) decides both this request and each proposal's delivery.
+    // One clearance check (the onboarding blocker registry) decides both this request and each proposal's delivery.
     const requestWhenClear = () => {
       if (getOnboardingBlockerCount() !== 0) return;
       proposalsRequestedRef.current = true;
@@ -198,6 +224,7 @@ export function useOnboardingTourController(
     effectiveHasApiKey: hasApiKey,
     tourState,
     welcomeRequest,
+    welcomeQueueHold,
     markWelcomeSeen,
     settleWelcome,
     closeWelcomeForNow,

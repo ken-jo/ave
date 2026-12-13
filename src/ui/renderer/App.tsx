@@ -3362,6 +3362,7 @@ export function App() {
             <PluginBackgroundEffectsPrompt />
             <WelcomeDialog
               request={onboarding.welcomeRequest}
+              queueHold={onboarding.welcomeQueueHold}
               workspaceReady={workspaceHydrated}
               providerReady={effectiveLlmReady}
               settingsShown={activeView === "settings"}

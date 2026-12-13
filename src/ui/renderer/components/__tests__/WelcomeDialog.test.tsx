@@ -2,6 +2,9 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WELCOME_TYPING_QUIET_MS, WelcomeDialog, type WelcomeDialogProps } from "../WelcomeDialog.js";
 import type { WelcomeRequest } from "../../hooks/use-onboarding-tour-controller.js";
+import { ApprovalDock } from "../permissions/ApprovalDock.js";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "../../../../components/ui/dialog.js";
+import { getOnboardingBlockerCount, registerPendingSurface } from "../../../../components/ui/modal-presence.js";
 
 const auto = (seq: number): WelcomeRequest => ({ seq, kind: "automatic", invoker: null });
 const replay = (seq: number, invoker: HTMLElement | null): WelcomeRequest => ({ seq, kind: "replay", invoker });
@@ -9,6 +12,7 @@ const replay = (seq: number, invoker: HTMLElement | null): WelcomeRequest => ({ 
 function setup(overrides: Partial<WelcomeDialogProps> = {}) {
   const props: WelcomeDialogProps = {
     request: null,
+    queueHold: { held: () => false, release: vi.fn() },
     workspaceReady: true,
     providerReady: false,
     settingsShown: false,
@@ -212,30 +216,43 @@ describe("WelcomeDialog", () => {
     expect(screen.getByTestId("welcome-dialog:step-label").textContent).toContain("1");
   });
 
-  it("waits behind an approval card and resumes at the same step when it closes", async () => {
-    const dock = document.createElement("div");
-    dock.setAttribute("data-testid", "approval-dock");
-    document.body.append(dock);
+  it("waits behind an approval card and resumes at the same step when another modal closes", async () => {
+    const dock = render(<ApprovalDock conversationLabel="Conversation" onDecide={vi.fn()} queue={[{
+      id: "approval", category: "tool", toolName: "read_file", toolCategory: "read", args: {},
+      reason: "Review the file operation", createdAt: Date.now(), requireExplicit: false,
+    }]} />);
     const { props, update } = setup({ providerReady: true });
     update({ request: auto(1) });
     await act(async () => { await Promise.resolve(); });
     expect(dialog()).toBeNull();
     expect(props.onShown).not.toHaveBeenCalled();
 
-    await act(async () => { dock.remove(); });
+    await act(async () => { dock.unmount(); });
     await waitFor(() => expect(dialog()).not.toBeNull());
     fireEvent.click(screen.getByTestId("welcome-dialog:continue"));
 
-    const modal = document.createElement("div");
-    modal.setAttribute("role", "dialog");
-    modal.setAttribute("data-state", "open");
-    await act(async () => { document.body.append(modal); });
+    const modal = render(<Dialog open><DialogContent>
+      <DialogTitle>Other</DialogTitle><DialogDescription>Another decision.</DialogDescription>
+    </DialogContent></Dialog>);
     await waitFor(() => expect(dialog()).toBeNull());
     expect(props.onSettle).not.toHaveBeenCalled();
 
-    await act(async () => { modal.remove(); });
+    await act(async () => { modal.unmount(); });
     await waitFor(() => expect(dialog()).not.toBeNull());
     expect(screen.getByTestId("welcome-dialog:step-label").textContent).toContain("2");
+  });
+
+  it("holds the accepted start's queue token until its step is on screen, and does not wait behind it", async () => {
+    let held = true;
+    const release = vi.fn(() => { held = false; });
+    const token = registerPendingSurface();
+    const { update } = setup({ providerReady: true, queueHold: { held: () => held, release: () => { release(); token(); } } });
+    expect(getOnboardingBlockerCount()).toBe(1);
+    update({ request: auto(1) });
+    await waitFor(() => expect(dialog()).not.toBeNull());
+    expect(release).toHaveBeenCalled();
+    // Only Welcome's own dialog is left.
+    expect(getOnboardingBlockerCount()).toBe(1);
   });
 
   it("never opens during an IME composition and opens once it ends", async () => {

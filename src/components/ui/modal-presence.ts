@@ -18,6 +18,21 @@ export function getOnboardingBlockerCount(): number {
   return openModals + inlineOnboardingBlockers;
 }
 
+const blockerChangeListeners = new Set<() => void>();
+
+/**
+ * Every change to the blocker count, up or down. A surface that queues behind the others (Welcome) reads the count minus its
+ * own registrations, which never reaches zero while it holds a token, so it cannot wait for `subscribeOnboardingUnblocked`.
+ */
+export function subscribeOnboardingBlockers(listener: () => void): () => void {
+  blockerChangeListeners.add(listener);
+  return () => blockerChangeListeners.delete(listener);
+}
+
+function notifyBlockersChanged(): void {
+  for (const listener of [...blockerChangeListeners]) listener();
+}
+
 export function subscribeOnboardingUnblocked(listener: () => void): () => void {
   onboardingListeners.add(listener);
   return () => onboardingListeners.delete(listener);
@@ -37,11 +52,13 @@ function notifyOnboardingUnblocked(): void {
 
 function registerOnboardingBlocker(): () => void {
   inlineOnboardingBlockers += 1;
+  notifyBlockersChanged();
   let released = false;
   return () => {
     if (released) return;
     released = true;
     inlineOnboardingBlockers -= 1;
+    notifyBlockersChanged();
     notifyOnboardingUnblocked();
   };
 }
@@ -64,12 +81,14 @@ function emit(): void {
 export function registerOpenModal(): () => void {
   openModals += 1;
   emit();
+  notifyBlockersChanged();
   let released = false;
   return () => {
     if (released) return;
     released = true;
     openModals -= 1;
     emit();
+    notifyBlockersChanged();
     notifyOnboardingUnblocked();
   };
 }

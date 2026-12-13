@@ -5,6 +5,7 @@ import { DEFAULT_TOUR_STATE, type OnboardingDecision, type TourState } from "../
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "../../../../components/ui/dialog.js";
 import { ApprovalDock } from "../../components/permissions/ApprovalDock.js";
 import { useOnboardingTourController } from "../use-onboarding-tour-controller.js";
+import { getOnboardingBlockerCount } from "../../../../components/ui/modal-presence.js";
 
 const freshDecision: OnboardingDecision = {
   welcomeOutcome: null, returning: false, autoWelcome: true, releaseProposals: false,
@@ -61,6 +62,21 @@ describe("useOnboardingTourController", () => {
     expect(result.current.welcomeRequest).toEqual({ seq: 1, kind: "automatic", invoker: null });
     act(() => fresh.emitStart("terminal-tab-v1"));
     expect(result.current.welcomeRequest?.seq).toBe(1);
+  });
+
+  it("takes the pending-surface token in the same task it accepts a start, once, and drops it on unmount", async () => {
+    const { api, emitStart, start } = createApi(returningDecision);
+    const { result, unmount } = renderHook(() => useOnboardingTourController(api));
+    await waitFor(() => expect(result.current.tourState).not.toBeNull());
+    expect(start).not.toHaveBeenCalled();
+    const before = getOnboardingBlockerCount();
+    act(() => emitStart(FIRST_BOOT_SCENARIO_ID));
+    expect(getOnboardingBlockerCount()).toBe(before + 1);
+    expect(result.current.welcomeQueueHold.held()).toBe(true);
+    act(() => emitStart(FIRST_BOOT_SCENARIO_ID));
+    expect(getOnboardingBlockerCount()).toBe(before + 1);
+    unmount();
+    expect(getOnboardingBlockerCount()).toBe(before);
   });
 
   it.each([

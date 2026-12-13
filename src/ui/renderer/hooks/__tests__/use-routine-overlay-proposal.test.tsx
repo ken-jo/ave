@@ -3,11 +3,11 @@ import { act, cleanup, fireEvent, render, renderHook, waitFor } from "@testing-l
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useRoutineOverlay } from "../use-routine-overlay.js";
 import { useOnboardingTourController } from "../use-onboarding-tour-controller.js";
-import { ApprovalLaneCard } from "../../components/permissions/ApprovalDock.js";
+import { ApprovalDock, ApprovalLaneCard } from "../../components/permissions/ApprovalDock.js";
 import { BrowserPagePrompts } from "../../components/BrowserPagePrompts.js";
 import { QuestionOverlay } from "../../components/QuestionOverlay.js";
-import { SpotlightTour, type SpotlightTourApi } from "../../components/SpotlightTour.js";
-import { getOnboardingBlockerCount } from "../../../../components/ui/modal-presence.js";
+import { WelcomeDialog } from "../../components/WelcomeDialog.js";
+import { getOnboardingBlockerCount, OnboardingSurfaceVisibilityContext } from "../../../../components/ui/modal-presence.js";
 import { __setBrowserPageStatusForTest } from "../../preview/browser-page-status.js";
 import type { BrowserWorkspaceState } from "../../../../shared/browser-workspace.js";
 import type { OverlayItem } from "../../context/OverlayContext.js";
@@ -71,6 +71,57 @@ function bootProposalController(listPending: () => Promise<unknown>) {
     onboarding: { listPending },
   };
   renderHook(() => useOnboardingTourController(api as never));
+}
+
+/** A returning profile's onboarding with Welcome started by hand, as Help's replay or a late host start does. */
+function welcomeApi() {
+  let start: ((payload: { scenarioId: string }) => void) | undefined;
+  const saved = async () => ({ ok: true, state: DEFAULT_TOUR_STATE });
+  const api = {
+    hasApiKey: async () => true,
+    tour: {
+      getState: async () => ({
+        ok: true,
+        state: DEFAULT_TOUR_STATE,
+        decision: { welcomeOutcome: null, returning: true, autoWelcome: false, releaseProposals: true },
+      }),
+      start: async () => ({ ok: true, scenarioId: FIRST_BOOT_SCENARIO_ID }),
+      onStart: (listener: (payload: { scenarioId: string }) => void) => {
+        start = listener;
+        return () => { start = undefined; };
+      },
+      markSeen: saved,
+      markComplete: saved,
+      dismiss: saved,
+      completeMilestone: saved,
+      setGuideHidden: saved,
+    },
+    // Welcome's own controller; the proposal request under test comes from `bootProposalController`.
+    onboarding: { listPending: async () => ({ ok: true, pending: [] }) },
+  };
+  return { api: api as never, emitStart: () => start?.({ scenarioId: FIRST_BOOT_SCENARIO_ID }) };
+}
+
+/** The window's onboarding controller driving Welcome, as App wires them. */
+function WelcomeHarness({ api }: { api: never }) {
+  const onboarding = useOnboardingTourController(api);
+  return (
+    <WelcomeDialog
+      request={onboarding.welcomeRequest}
+      queueHold={onboarding.welcomeQueueHold}
+      workspaceReady
+      providerReady
+      settingsShown={false}
+      onShown={onboarding.markWelcomeSeen}
+      onOpenProviderSettings={() => undefined}
+      onReturnFromProviderSettings={() => undefined}
+      onSettle={onboarding.settleWelcome}
+      onCloseForNow={onboarding.closeWelcomeForNow}
+      onGoToChat={() => undefined}
+      onFocusComposer={() => undefined}
+      onOpenGettingStarted={() => undefined}
+    />
+  );
 }
 
 function proposalItem(action: PluginOnboardingAction): OverlayItem {
@@ -209,20 +260,14 @@ describe("useRoutineOverlay — onboarding proposal answers", () => {
       questions: [{ question: "Which option?", choices: ["First", "Second"] }],
     }]} onResolved={vi.fn()} />);
     expect(question.getByTestId(TEST_IDS.questionOverlay)).toBeTruthy();
-    let start: Parameters<SpotlightTourApi["tour"]["onStart"]>[0] | undefined;
-    const api: SpotlightTourApi = {
-      tour: {
-        onStart: (listener) => { start = listener; return () => { start = undefined; }; },
-        markComplete: async () => ({ ok: true, state: DEFAULT_TOUR_STATE }),
-        dismiss: async () => ({ ok: true, state: DEFAULT_TOUR_STATE }),
-      },
-    };
-    const welcome = render(<SpotlightTour api={api} />);
+    const { api, emitStart } = welcomeApi();
+    const welcome = render(<WelcomeHarness api={api} />);
     await act(async () => { bootProposalController(listPending); });
     s.show(item);
 
-    act(() => start?.({ scenarioId: FIRST_BOOT_SCENARIO_ID }));
-    expect(welcome.queryByTestId(TEST_IDS.spotlightTourCard)).toBeNull();
+    act(() => emitStart());
+    expect(welcome.queryByTestId(TEST_IDS.welcomeDialog)).toBeNull();
+    // The question and the accepted start's queue token.
     expect(getOnboardingBlockerCount()).toBe(2);
     expect(listPending).not.toHaveBeenCalled();
     expect(s.queueAdd).not.toHaveBeenCalled();
@@ -230,17 +275,55 @@ describe("useRoutineOverlay — onboarding proposal answers", () => {
     if (outcome === "dropped") welcome.unmount();
     question.unmount();
     if (outcome === "dismissed") {
-      await welcome.findByTestId(TEST_IDS.spotlightTourCard);
+      await welcome.findByTestId(TEST_IDS.welcomeDialog);
+      // Welcome's own dialog took over from its token.
       expect(getOnboardingBlockerCount()).toBe(1);
       expect(listPending).not.toHaveBeenCalled();
       expect(s.queueAdd).not.toHaveBeenCalled();
-      fireEvent.click(welcome.getByTestId("spotlight-tour:skip"));
+      fireEvent.click(welcome.getByTestId("welcome-dialog:skip"));
     }
     await waitFor(() => {
       expect(listPending).toHaveBeenCalledOnce();
       expect(s.queueAdd).toHaveBeenCalledExactlyOnceWith(item);
     });
     expect(getOnboardingBlockerCount()).toBe(0);
+  });
+
+  it("opens Welcome past an approval in a hidden pane, and releases proposals after it", async () => {
+    const s = setup();
+    const { pending, item } = manifestProposal();
+    const listPending = vi.fn(async () => ({ ok: true, pending }));
+    // A Work Board approval left in a pane the split tree hides (maximized away): mounted, but drawn nowhere.
+    const hiddenPane = render(
+      <OnboardingSurfaceVisibilityContext.Provider value={false}>
+        <div data-hidden="true" style={{ display: "none" }}>
+          <ApprovalDock conversationLabel="Work Board" onDecide={vi.fn()} queue={[{
+            id: "board-approval", category: "tool", toolName: "read_file", toolCategory: "read", args: {},
+            reason: "Review the file operation", createdAt: Date.now(), requireExplicit: false,
+          }]} />
+        </div>
+      </OnboardingSurfaceVisibilityContext.Provider>,
+    );
+    expect(hiddenPane.getByTestId(TEST_IDS.approvalDock)).toBeTruthy();
+    expect(getOnboardingBlockerCount()).toBe(0);
+    const { api, emitStart } = welcomeApi();
+    const welcome = render(<WelcomeHarness api={api} />);
+    await act(async () => { await Promise.resolve(); });
+    act(() => emitStart());
+    // The window's proposal request boots behind the accepted start: its token holds the request.
+    await act(async () => { bootProposalController(listPending); });
+    s.show(item);
+    await welcome.findByTestId(TEST_IDS.welcomeDialog);
+    expect(listPending).not.toHaveBeenCalled();
+    expect(s.queueAdd).not.toHaveBeenCalled();
+
+    fireEvent.click(welcome.getByTestId("welcome-dialog:skip"));
+    await waitFor(() => {
+      expect(listPending).toHaveBeenCalledOnce();
+      expect(s.queueAdd).toHaveBeenCalledExactlyOnceWith(item);
+    });
+    expect(getOnboardingBlockerCount()).toBe(0);
+    hiddenPane.unmount();
   });
 
   it.each(["initial request", "host push"])("holds the %s during a browser permission prompt", async (path) => {

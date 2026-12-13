@@ -105,6 +105,15 @@ describe("Welcome and Getting Started in the App", () => {
     expect(screen.queryByTestId(TEST_IDS.welcomeDialog)).not.toBeNull();
   });
 
+  it("replays Welcome from Getting Started in front of Settings, which does not hold it back", async () => {
+    const { container, api } = await renderApp({ tourStore: { state: { ...DEFAULT_TOUR_STATE, scenarios: { [FIRST_BOOT_SCENARIO_ID]: { completedAt: "2026-01-01T00:00:00.000Z" } } } } });
+    await runComposerSlashAction(container, "시작하기", "시작하기 안내 열기");
+    await waitFor(() => expect(guideShown()).toBe(true));
+    await act(async () => { fireEvent.click(screen.getByTestId("getting-started:replay-welcome")); });
+    expect(await screen.findByTestId(TEST_IDS.welcomeDialog)).toBeTruthy();
+    expect((api.tour as unknown as { start: Mock }).start).toHaveBeenCalledWith(FIRST_BOOT_SCENARIO_ID);
+  });
+
   it("opens Getting Started from the command palette", async () => {
     const { container } = await renderApp();
     await runComposerSlashAction(container, "시작하기", "시작하기 안내 열기");
