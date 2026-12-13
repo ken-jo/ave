@@ -24,6 +24,8 @@ import type { BrowserPreviewImage } from "../shared/browser-workspace.js";
 import type { BrowserUploadPickerRequest, BrowserUploadResult } from "../main/browser/browser-upload.js";
 import { t } from "../i18n/index.js";
 import { issueUserOwnedBrowserScope } from "../permissions/user-owned-browser-scope.js";
+import type { ToolResult } from "./executor-contract.js";
+import { stageToolResultCommit } from "./tool-result-commit.js";
 import type { ApprovalRequestInput } from "../permissions/approval-gate.js";
 
 /** What the tools need of the main-side tab registry. */
@@ -49,6 +51,13 @@ interface BrowserTabsAccess<G extends BrowserGuest = BrowserGuest> {
   ): Promise<BrowserTabOpOutcome>;
 }
 
+export interface BrowserSnapshotOptions {
+  interactive?: boolean;
+  delta?: boolean;
+  maxChars?: number;
+  conversationId?: string;
+}
+
 /** One live tab handed to a page action, with the signal that cancels it. */
 export interface BrowserActionTab<G extends BrowserGuest = BrowserGuest> {
   readonly tab: BrowserTabRecord<G>;
@@ -65,7 +74,7 @@ export interface BrowserActionTab<G extends BrowserGuest = BrowserGuest> {
 export interface BrowserPageActions<G extends BrowserGuest = BrowserGuest> {
   /** Establish document observation before approval captures its identity. */
   prepare(target: BrowserActionTab<G>): Promise<void>;
-  snapshot(target: BrowserActionTab<G>, options: { interactive?: boolean; delta?: boolean; maxChars?: number }): Promise<BrowserPageSnapshot>;
+  snapshot(target: BrowserActionTab<G>, options: BrowserSnapshotOptions): Promise<BrowserPageSnapshot>;
   readText(target: BrowserActionTab<G>): Promise<BrowserPageText>;
   screenshot(target: BrowserActionTab<G>, options?: BrowserScreenshotOptions): Promise<BrowserScreenshot>;
   /** Best-effort display thumbnail of the tab (from `png` when given); never throws. */
@@ -132,6 +141,37 @@ export function isCanonicalBrowserNavigationTool(tool: unknown): boolean {
 
 /** A tab handle from browser_tabs (minted by the main-side registry). */
 export const BROWSER_TAB_ID_PATTERN = /^tab-\d+$/;
+
+const handbackTabByTool = new WeakMap<Tool, (tabId: string, sessionId: string) => BrowserTabRecord<BrowserGuest> | undefined>();
+const HANDBACK_NOTE = "The user returned control of this tab. The page may have changed. Take a fresh browser_snapshot before interacting. Keep the current values unless the user asks you to change them.";
+
+export function browserHandbackNoticeFor(
+  tool: Tool,
+  scope: ApprovalMemoryScope | undefined,
+  sessionId: string | undefined,
+): ((result: ToolResult) => ToolResult) | undefined {
+  if (!sessionId || (scope?.kind !== "browser-origin" && scope?.kind !== "browser-agent-tabs") || scope.tabId === undefined) return;
+  const tab = handbackTabByTool.get(tool)?.(scope.tabId, sessionId);
+  if (!tab?.handback?.pendingNotices.has(sessionId) || scope.controlGeneration !== tab.controlGeneration) return;
+  const { generation, pendingNotices } = tab.handback;
+  return (result) => {
+    stageToolResultCommit(result, () => {
+      const pending = pendingNotices.get(sessionId) ?? [];
+      const notices = pending.filter((entry) => entry <= generation);
+      if (!notices.length) return;
+      const notice = `\n\n[Host browser control for ${tab.handle}]\n${HANDBACK_NOTE}`;
+      return {
+        suffix: notice.repeat(notices.length),
+        acknowledge: () => {
+          const remaining = pending.filter((entry) => entry > generation);
+          if (remaining.length) pendingNotices.set(sessionId, remaining);
+          else pendingNotices.delete(sessionId);
+        },
+      };
+    });
+    return result;
+  };
+}
 
 export type BrowserToolInput = Record<string, unknown>;
 
@@ -453,6 +493,7 @@ export function createBrowserTools<G extends BrowserGuest>(deps: BrowserToolDeps
     }),
   ].map((tool) => {
     canonicalBrowserTools.add(tool);
+    handbackTabByTool.set(tool, (tabId, sessionId) => policy.resolveTab({ tabId }, sessionId)?.tab);
     const resolveScope = tool.approvalMemoryScope;
     if (resolveScope) tool.approvalMemoryScope = async (raw, ctx) => {
       const scope = await resolveScope(raw, ctx);

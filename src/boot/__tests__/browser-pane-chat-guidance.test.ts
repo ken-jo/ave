@@ -25,7 +25,7 @@ afterEach(() => {
   setLocale(previousLocale);
 });
 
-function createLoop(windowId?: number, onNavigate?: (tool: ReturnType<typeof createBrowserTools>[number]) => void) {
+function createLoop(windowId?: number, onNavigate?: (tool: ReturnType<typeof createBrowserTools>[number]) => void, denyNavigate = false) {
   const pluginRuntime = { listPluginCards: () => [] } as unknown as Parameters<typeof createSystemPromptBuilder>[0]["pluginRuntime"];
   const deps = makeBasicConversationLoopDeps({
     pluginRuntime,
@@ -42,6 +42,7 @@ function createLoop(windowId?: number, onNavigate?: (tool: ReturnType<typeof cre
     deps.toolRegistry.register(tool);
     if (tool.name === BROWSER_TOOL.navigate) onNavigate?.(tool);
   }
+  if (denyNavigate) deps.toolRegistry.setDenyRules([{ pattern: BROWSER_TOOL.navigate }]);
   if (windowId === undefined) {
     const systemPromptBuilder = createSystemPromptBuilder({ memoryManager: deps.memoryManager, toolRegistry: deps.toolRegistry, pluginRuntime });
     return createConversationLoop({ ...deps, systemPromptBuilder } as unknown as Parameters<typeof createConversationLoop>[0]);
@@ -67,6 +68,10 @@ describe("browser pane turn guidance", () => {
     const rule = "If you see a CAPTCHA or other human-verification challenge, stop interacting with that page immediately. Do not click Submit, press Enter, or interact with the challenge. Show the tab, ask the user to complete verification in the browser panel, and wait for their next instruction before acting on the page.";
     expect(loop.buildSystemPromptForScope(SCOPE).match(/<available-tools>[\s\S]*?<\/available-tools>/)?.[0]).toContain(rule);
     expect(loop.buildSystemPromptForScope({ ...SCOPE, includeEgress: false })).not.toContain(rule);
+    const limited = createLoop(windowId, undefined, true).buildSystemPromptForScope(SCOPE);
+    expect(limited).not.toContain(`**${BROWSER_TOOL.navigate}**`);
+    expect(limited).toContain(`**${BROWSER_TOOL.click}**`);
+    expect(limited).toContain(rule);
   });
 
   it("withholds the bound tab while another conversation holds its lease", () => {

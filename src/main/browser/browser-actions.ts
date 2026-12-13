@@ -14,7 +14,7 @@ import { createBrowserTabActivity } from "./browser-tab-activity.js";
 import { gateBrowserSiteNavigation, type BrowserSiteNavigationGate } from "./browser-site-navigation.js";
 import { stageBrowserUpload, type BrowserUploadPickerRequest, type BrowserUploadResult, type BrowserUploadSelection } from "./browser-upload.js";
 import type { WebContents } from "electron";
-import type { BrowserActionTab, BrowserPageActions } from "../../tools/browser-tools.js";
+import type { BrowserActionTab, BrowserPageActions, BrowserSnapshotOptions } from "../../tools/browser-tools.js";
 import { OBSERVATION_LIMITS, type BrowserObservationElement } from "../../shared/agent-observation.js";
 import { validateExternalUrl } from "../../shared/external-url.js";
 import { browserOrigin, type BrowserPageReadiness, type BrowserPageSnapshot } from "../../shared/browser-tools.js";
@@ -174,7 +174,7 @@ export async function settlePageContent(cdp: CdpSession, signal: AbortSignal, as
 
 export async function snapshot(
   target: ActionTarget,
-  options: { interactive?: boolean; delta?: boolean; maxChars?: number },
+  options: BrowserSnapshotOptions,
   refs: BrowserRefTable = browserRefs,
 ): Promise<BrowserPageSnapshot> {
   throwIfAborted(target.signal);
@@ -1731,7 +1731,7 @@ export function createBrowserPageActions(
       throwIfAborted(live.signal);
       if (live.tab.guest !== guest) throw new BrowserActionError("tab-gone", "the tab was replaced");
     },
-    snapshot: async (live: LiveTab, options: { interactive?: boolean; delta?: boolean; maxChars?: number }) => awake(live, async () => {
+    snapshot: async (live: LiveTab, options: BrowserSnapshotOptions) => awake(live, async () => {
       const guest = live.tab.guest;
       if (!guest || guest.isDestroyed()) throw new BrowserActionError("tab-gone", "the tab was closed");
       const target = await targetFor(live, attribution, hostContentOrigin);

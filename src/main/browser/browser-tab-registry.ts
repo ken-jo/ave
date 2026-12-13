@@ -156,7 +156,7 @@ export interface BrowserTabRecord<G extends BrowserGuest> {
   controlGeneration: number;
   handback?: {
     readonly generation: number;
-    readonly pendingNotices: Set<string>;
+    readonly pendingNotices: Map<string, readonly number[]>;
     // A first page input needs a snapshot of the current approval generation.
     readonly pageInputBySession: Map<string, number | "completed">;
   };
@@ -725,9 +725,11 @@ export class BrowserTabRegistry<G extends BrowserGuest> {
     tab.actions.abort(new Error("browser control was resumed with new authority"));
     tab.actions = new AbortController();
     tab.controlGeneration++;
+    const pendingNotices = tab.handback?.pendingNotices ?? new Map<string, readonly number[]>();
+    pendingNotices.set(controller.sessionId, [...(pendingNotices.get(controller.sessionId) ?? []), tab.controlGeneration]);
     tab.handback = {
       generation: tab.controlGeneration,
-      pendingNotices: new Set([...(tab.handback?.pendingNotices ?? []), controller.sessionId]),
+      pendingNotices,
       pageInputBySession: new Map(),
     };
     tab.lease = null;

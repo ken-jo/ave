@@ -1,3 +1,4 @@
+import { carryToolResultCommits } from "./tool-result-commit.js";
 import type { CommandRoute } from "../shared/agent-observation.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { isHostRefusal, markHostRefusal } from "./host-refusal.js";
@@ -66,6 +67,7 @@ import type { ExecutionGrant } from "../permissions/execution-router.js";
 import type {
   ToolCategory,
   ToolExecutionContext,
+  ToolExecutionResult,
   ToolResultImage,
   ToolSource,
   TrustLevel,
@@ -485,6 +487,7 @@ export async function executeAuthorizedToolInvocation(
   }
   let content: string;
   let isError = false;
+  let handlerResult: ToolExecutionResult | undefined;
   let handlerRefused = false;
   let uiPayload: import("../mcp/types.js").McpUiPayload | undefined;
   let rawResult: unknown;
@@ -1520,6 +1523,7 @@ export async function executeAuthorizedToolInvocation(
     terminationReason = "error";
   } else if (outcome.ok) {
     const result = outcome.value;
+    handlerResult = result;
     if (result.isError && terminalReapproval) {
       context.onHostTerminalWriteRefused?.(terminalReapproval.generation, terminalReapproval.policyEpoch);
     }
@@ -1966,7 +1970,9 @@ export async function executeAuthorizedToolInvocation(
   });
   if (sandboxBlock !== undefined) attachSandboxBlock(completedResult, sandboxBlock);
   if (shellExecutableRefused) markShellExecutableRefusal(completedResult);
-  return completedResult;
+  return !isError && terminationReason === "ok" && handlerResult !== undefined
+    ? carryToolResultCommits(handlerResult, completedResult)
+    : completedResult;
   } catch (error) {
     completePluginAuthFailure(error);
     if (operationExecutionDomain && resolvedPluginOperation) {

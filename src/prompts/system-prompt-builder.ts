@@ -20,7 +20,7 @@ import { verifyAveScratchDir } from "../shared/ave-scratch.js";
 import { hostScriptRuntimePaths } from "../main/host-script-runtime.js";
 import type { ProjectIdentity } from "../shared/project-identity.js";
 import { escapeHtml } from "../shared/escape-html.js";
-import { BROWSER_TOOL } from "../shared/browser-tools.js";
+import { BROWSER_TOOL, isBrowserToolName } from "../shared/browser-tools.js";
 import { BROWSER_HUMAN_VERIFICATION_GUIDANCE } from "../shared/browser-challenge.js";
 import { formatLocalIsoWithOffset, hostTimeZone } from "../shared/format-time.js";
 import type { TurnContextItem } from "./turn-context.js";
@@ -609,8 +609,8 @@ export class SystemPromptBuilder {
           ? toolRegistry.getToolSchemasForScope(scope, true)
           : toolRegistry.getToolSchemas(undefined, true);
         if (schemas.length === 0) return "";
-        const browserEnabled = schemas.some((schema) => schema.name === BROWSER_TOOL.navigate);
-        const paneGuidance = this.activeSessionId && deps.getBrowserPaneGuidance && browserEnabled
+        const browserEnabled = schemas.some((schema) => isBrowserToolName(schema.name));
+        const paneGuidance = this.activeSessionId && deps.getBrowserPaneGuidance && schemas.some((schema) => schema.name === BROWSER_TOOL.navigate)
           ? deps.getBrowserPaneGuidance(this.activeSessionId)
           : "";
         return [

@@ -94,8 +94,8 @@ interface TabRefState {
   documentId?: number;
   handbackGeneration?: number;
   readonly byNode: Map<number, string>;
-  // The last snapshot's lines per mode, for `delta`.
-  readonly lastLines: Map<"full" | "interactive", readonly string[]>;
+  // The last snapshot's lines per conversation and mode, for `delta`.
+  readonly lastLines: Map<string, readonly string[]>;
 }
 
 export function pageKey(url: string): string {
@@ -146,12 +146,12 @@ export class BrowserRefTable {
   }
 
   // Render a snapshot of `nodes` (one tab, one page). `interactive` keeps only the elements a person acts on, as a flat list. `delta` returns only the
-  // lines added or removed since this tab's previous snapshot in the same mode.
+  // lines added or removed since this conversation's previous snapshot of the tab in the same mode.
   render(
     tabId: string,
     pageUrl: string,
     nodes: readonly AXNode[],
-    options: { interactive?: boolean; delta?: boolean; maxChars?: number; iframeOrigins?: readonly string[]; loaderId?: string; documentId?: number; handbackGeneration?: number; nativeSelectOptions?: ReadonlyMap<number, readonly BrowserSelectOption[]> } = {},
+    options: { interactive?: boolean; delta?: boolean; maxChars?: number; conversationId?: string; iframeOrigins?: readonly string[]; loaderId?: string; documentId?: number; handbackGeneration?: number; nativeSelectOptions?: ReadonlyMap<number, readonly BrowserSelectOption[]> } = {},
   ): { text: string; truncated: boolean; refCount: number; delta: boolean } {
     const state = this.tabState(tabId, pageKey(pageUrl), options.loaderId, options.documentId, options.handbackGeneration);
     const byId = new Map(nodes.map((node) => [node.nodeId, node]));
@@ -186,9 +186,9 @@ export class BrowserRefTable {
     if (root) visit(root, 0, new Set());
     for (const origin of options.iframeOrigins ?? []) lines.push(`- iframe ${quote(origin)} [contents omitted; no refs]`);
 
-    const mode = interactive ? "interactive" : "full";
-    const previous = state.lastLines.get(mode);
-    state.lastLines.set(mode, lines);
+    const baselineKey = `${interactive ? "interactive" : "full"}:${options.conversationId ?? ""}`;
+    const previous = state.lastLines.get(baselineKey);
+    state.lastLines.set(baselineKey, lines);
     let body = lines;
     let isDelta = false;
     if (options.delta === true && previous !== undefined) {

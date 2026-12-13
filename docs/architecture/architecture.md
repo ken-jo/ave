@@ -2032,10 +2032,16 @@ approval does not survive pause followed by Resume. Renderers subscribe before
 their initial state fetch and ignore older revisions.
 
 Resume records the hand-back in host memory for the controlling conversation
-and tab. The next tool result for that tab carries a one-time host notice.
-Page input requires a snapshot from the resumed control interval in the acting
-conversation, and element refs from before Resume expire. Resume starts no
-conversation turn.
+and tab. The next committed tool result for that tab, including a denial,
+carries a host notice for each pending Resume. The notice is acknowledged at
+the conversation append.
+
+Before first page input or navigation of an existing HTTP(S) page, the acting
+conversation needs a full snapshot of the resumed page in its history. The
+first qualifying snapshot ignores delta requests. Delta baselines belong to
+the conversation and tab. Element refs from before Resume expire. New and
+blank tabs can load their initial page, and navigation retains its destination
+approval. Resume starts no conversation turn.
 
 Native mouse receipts do not expose an injected-versus-human source bit. Ordinary
 pointer/range drag uses host-armed one-shot correlation of the exact live guest,

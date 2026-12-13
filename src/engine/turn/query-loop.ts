@@ -1,3 +1,4 @@
+import { commitToolResult } from "../../tools/tool-result-commit.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
 import { observeRoutineTurnUsage } from "../routine-run-metrics.js";
 import {
@@ -1691,14 +1692,17 @@ export async function queryLoop(
         const meta = directoryInstructions
           ? { ...resultMeta, directoryInstructions: directoryInstructions.attached }
           : resultMeta;
-        self.history.appendToolResult({
-          role: "tool_result",
-          toolUseId: tr.tool_use_id,
-          toolName: toolUse?.name,
-          content: directoryInstructions ? `${tr.content}\n\n${directoryInstructions.text}` : tr.content,
-          ...(tr.is_error && { isError: true }),
-          ...("image" in tr && tr.image ? { image: tr.image } : {}),
-          ...(meta ? { meta } : {}),
+        commitToolResult(tr, (content) => {
+          const committed = self.history.appendToolResult({
+            role: "tool_result",
+            toolUseId: tr.tool_use_id,
+            toolName: toolUse?.name,
+            content: directoryInstructions ? `${content}\n\n${directoryInstructions.text}` : content,
+            ...(tr.is_error && { isError: true }),
+            ...("image" in tr && tr.image ? { image: tr.image } : {}),
+            ...(meta ? { meta } : {}),
+          });
+          return toolResultContentReachesWire(committed.meta);
         });
         appendedToolResultIds.add(tr.tool_use_id);
       };

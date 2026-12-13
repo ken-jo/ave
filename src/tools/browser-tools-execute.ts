@@ -2,6 +2,7 @@
 // Frame every page read as untrusted web data.
 import { browserApprovalErrorOf } from "./pipeline/approval-outcome.js";
 import type { ToolExecutionContext, ToolExecutionResult } from "./types.js";
+import { stageToolResultCommit } from "./tool-result-commit.js";
 import { authorizedApprovalMemoryScope } from "./approval-memory-context.js";
 import { observeAgentBrowserCommand } from "./agent-browser-observation.js";
 import type { BrowserObservationAction, BrowserObservationElement } from "../shared/agent-observation.js";
@@ -42,7 +43,6 @@ const PAGE_OBSERVATION_ACTIONS = Object.freeze({
 } as const);
 
 const NO_WINDOW = "the browser tools are available only to a conversation in an app window (or its sub-agents); this session has no browser";
-const HANDBACK_NOTE = "The user returned control of this tab. The page may have changed. Take a fresh browser_snapshot before interacting. Keep the current values unless the user asks you to change them.";
 
 function failure(error: string): ToolExecutionResult {
   return { output: fenceBrowserContent({ error }), isError: true };
@@ -285,10 +285,10 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
     expectedDownloadUrl?: string) => safely(async () => {
     const tab = target.resolved.tab;
     const actor = actorOf(ctx, deps);
-    const handback = action === "navigate" ? undefined : tab.handback;
+    const handback = action === "navigate" && target.resolved.origin === null ? undefined : tab.handback;
     const inputState = handback?.pageInputBySession.get(actor.sessionId);
     if (handback && inputState !== "completed" && inputState !== tab.controlGeneration) {
-      return failure("Take a fresh browser_snapshot of this tab after Resume before sending page input, and use refs from that snapshot.");
+      return failure("Take a fresh browser_snapshot of this tab after Resume before navigating or sending page input, and use refs from that snapshot.");
     }
     const lease = deps.tabs.acquireControl(tab, actor);
     let lifecycle: ReturnType<typeof browserControlLifecycle> | undefined;
@@ -456,24 +456,26 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
         if (!fresh.ok) return fresh.result;
         const changed = unchangedSinceApproval(ctx, fresh.resolved);
         if (changed) return changed;
-        const shot = await actions.snapshot(
-          pageTarget(ctx, fresh),
-          { interactive: input.interactive === true, delta: input.delta === true, ...(input.maxChars === undefined ? {} : { maxChars: input.maxChars as number }) },
-        );
+        const { tab } = fresh.resolved;
+        const sessionId = actorOf(ctx, deps).sessionId;
+        const generation = tab.controlGeneration;
+        const handback = tab.handback;
+        const inputState = handback?.pageInputBySession.get(sessionId);
+        const needsObservation = handback !== undefined && inputState !== "completed" && inputState !== generation;
+        const shot = await actions.snapshot(pageTarget(ctx, fresh), {
+          interactive: input.interactive === true,
+          delta: !needsObservation && input.delta === true,
+          conversationId: sessionId,
+          ...(input.maxChars === undefined ? {} : { maxChars: input.maxChars as number }),
+        });
         const browserPreview = await previewOf(actions, pageTarget(ctx, fresh));
         const completed = recheck(input, ctx, fresh);
         if (!completed.ok) return completed.result;
         const changedAfterSnapshot = unchangedSinceApproval(ctx, completed.resolved);
         if (changedAfterSnapshot) return changedAfterSnapshot;
-        const tab = completed.resolved.tab;
-        const pageInputBySession = tab.handback?.pageInputBySession;
-        const sessionId = toolSessionId(ctx);
-        if (!completed.resolved.paused && sessionId && pageInputBySession?.get(sessionId) !== "completed") {
-          pageInputBySession?.set(sessionId, tab.controlGeneration);
-        }
-        const render = input.maxChars === undefined ? fenceBrowserReadContent : fenceBrowserContent;
+        const render = needsObservation || input.maxChars === undefined ? fenceBrowserReadContent : fenceBrowserContent;
         // A download begins after the click that asked for it has already returned, so the page's next reading carries it.
-        return withPreview({ output: render(withDismissedDialogs(target.resolved.tab.guest?.id, {
+        const result = withPreview({ output: render(withDismissedDialogs(target.resolved.tab.guest?.id, {
           tabId: target.resolved.tab.handle,
           url: shot.url,
           title: shot.title,
@@ -482,6 +484,19 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
           ...(shot.delta ? { delta: true } : {}),
           ...(shot.truncated ? { truncated: true } : {}),
         }), shot.text), isError: false }, browserPreview);
+        if (needsObservation && !shot.delta && !completed.resolved.paused) {
+          stageToolResultCommit(result, () => {
+            const current = recheck(input, ctx, completed);
+            if (!current.ok || current.resolved.paused || unchangedSinceApproval(ctx, current.resolved)) return;
+            return {
+              requiresFullContent: true,
+              acknowledge: () => {
+                if (handback.pageInputBySession.get(sessionId) !== "completed") handback.pageInputBySession.set(sessionId, generation);
+              },
+            };
+          });
+        }
+        return result;
       }), ctx.abortSignal);
     },
 
@@ -691,28 +706,8 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
   for (const name of Object.values(BROWSER_TOOL)) {
     const execute = executors[name];
     executors[name] = (input, ctx) => safely(async () => {
-      const runTool = () => Object.keys(input).some((key) => !allowed[name].includes(key))
-        ? Promise.resolve(failure("unexpected browser tool input field"))
-        : execute(input, ctx);
-      const sessionId = toolSessionId(ctx);
-      const approval = authorizedApprovalMemoryScope(ctx);
-      const opensTab = name === BROWSER_TOOL.tabNew || (name === BROWSER_TOOL.navigate && input.tabId === undefined
-        && approval?.kind === "browser-origin" && approval.tabOpener === "agent" && approval.tabId === undefined);
-      if (!sessionId || opensTab || (name === BROWSER_TOOL.tabs && input.select === undefined)) return runTool();
-      const target = live(name === BROWSER_TOOL.tabs ? { tabId: input.select } : input, ctx);
-      const tab = target.ok ? target.resolved.tab : undefined;
-      const handback = tab?.handback;
-      if (!tab || !handback?.pendingNotices.delete(sessionId)) return runTool();
-      let delivered = false;
-      try {
-        const result = await safely(runTool);
-        if (ctx.abortSignal?.aborted) return result;
-        const notice = `[Host browser control for ${tab.handle}]\n${HANDBACK_NOTE}`;
-        delivered = true;
-        return { ...result, output: `${result.output}\n\n${notice}`, notice };
-      } finally {
-        if (!delivered && tab.handback === handback) handback.pendingNotices.add(sessionId);
-      }
+      if (Object.keys(input).some((key) => !allowed[name].includes(key))) return failure("unexpected browser tool input field");
+      return execute(input, ctx);
     });
   }
   return executors;
