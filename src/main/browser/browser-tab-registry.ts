@@ -267,7 +267,7 @@ export class BrowserTabRegistry<G extends BrowserGuest> {
   // Pane tabs an agent asked to close while a conversation was bound to them.
   private readonly closingByAgent = new Set<string>();
   private readonly pending = new Map<string, PendingTabOp>();
-  private readonly handbackNotices = new Map<string, Map<string, number>>();
+  private readonly handbackNotices = new Map<string, Set<string>>();
   private nextAttachment = 0;
   private readonly injectedTouches = new Map<number, { pressed: boolean; down: boolean; shown: boolean }>();
   private readonly touchWatches = new Set<TouchWatchState>();
@@ -745,12 +745,14 @@ export class BrowserTabRegistry<G extends BrowserGuest> {
     for (const finish of this.resumeWaiters.get(tab) ?? []) finish(resumed);
   }
 
-  takeHandbackNotices(sessionId: string): string[] {
+  /** Clear the pending notices after the conversation synchronously commits their history carrier. */
+  commitHandbackNotices(sessionId: string, commit: (notes: readonly string[]) => void): boolean {
     const pending = this.handbackNotices.get(sessionId);
-    if (!pending) return [];
-    this.handbackNotices.delete(sessionId);
-    return [...pending].flatMap(([tabId, count]) => Array.from({ length: count }, () =>
+    if (!pending) return false;
+    commit([...pending].map((tabId) =>
       `[Host browser control for ${tabId}]\nThe user returned control of this tab. The page may have changed. Use a fresh browser_snapshot taken after Resume before interacting. Keep the current values unless the user asks you to change them.`));
+    this.handbackNotices.delete(sessionId);
+    return true;
   }
 
   private resumeRecord(tab: BrowserTabRecord<G>): boolean {
@@ -762,8 +764,8 @@ export class BrowserTabRegistry<G extends BrowserGuest> {
     tab.actions.abort(new Error("browser control was resumed with new authority"));
     tab.actions = new AbortController();
     tab.controlGeneration++;
-    const pending = this.handbackNotices.get(controller.sessionId) ?? new Map<string, number>();
-    pending.set(tab.handle, (pending.get(tab.handle) ?? 0) + 1);
+    const pending = this.handbackNotices.get(controller.sessionId) ?? new Set<string>();
+    pending.add(tab.handle);
     this.handbackNotices.set(controller.sessionId, pending);
     tab.handback = { generation: tab.controlGeneration, snapshotsBySession: new Map() };
     tab.lease = null;

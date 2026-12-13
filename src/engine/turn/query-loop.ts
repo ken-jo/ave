@@ -399,19 +399,19 @@ export async function queryLoop(
     // Activation writes, reads, and clears must use the same overridden session ID as sessionContext.
     const effectiveSessionId = bounds.sessionIdOverride ?? self.sessionId;
     const appendConversationToolResult = (message: Extract<GenericMessage, { role: "tool_result" }>) => {
-      const notes = message.toolName && isBrowserToolName(message.toolName)
-        ? browserTabRegistry.takeHandbackNotices(effectiveSessionId)
-        : [];
-      const patch = hostPartsPatch(message, notes, {});
-      self.history.appendToolResult(patch ? { ...message, meta: { ...message.meta, ...patch } } : message);
+      if (message.toolName && isBrowserToolName(message.toolName)
+        && browserTabRegistry.commitHandbackNotices(effectiveSessionId, (notes) => {
+          self.history.appendToolResult({ ...message, meta: { ...message.meta, ...hostPartsPatch(message, notes, {}) } });
+        })) return;
+      self.history.appendToolResult(message);
     };
     const writeRoundHandbackNotes = (): boolean => {
-      const lastRow = self.history.getMessages().at(-1);
-      if (!lastRow) return false;
-      const patch = hostPartsPatch(lastRow, browserTabRegistry.takeHandbackNotices(effectiveSessionId), {});
-      if (!patch) return false;
-      self.history.updateRowMeta(lastRow, patch);
-      return true;
+      // Attach to committed history so a round that exits before dispatch can roll back guidance independently.
+      const carrier = self.history.getMessages().findLast((row) => row.meta?.hostInjectionId === undefined);
+      if (!carrier) return false;
+      return browserTabRegistry.commitHandbackNotices(effectiveSessionId, (notes) => {
+        self.history.updateRowMeta(carrier, hostPartsPatch(carrier, notes, {}) ?? {});
+      });
     };
     if ((bounds.spawnDepth ?? 0) === 0) self.deps.permissionManager?.beginPermissionTurn(effectiveSessionId);
     let activeA2ACausalContext =

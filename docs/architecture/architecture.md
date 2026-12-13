@@ -2032,9 +2032,11 @@ approval does not survive pause followed by Resume. Renderers subscribe before
 their initial state fetch and ignore older revisions.
 
 Resume records a host notice for the controlling conversation and registry tab,
-including a tab with an opaque origin. The conversation attaches pending notices
-to its first committed browser tool result, including refusals. If the next
-model round comes first, it carries them as host context.
+including a tab with an opaque origin. Repeated Resumes before delivery share
+one pending notice for that conversation and tab. The conversation attaches
+pending notices to its first committed browser tool result, including refusals.
+If the next model round comes first, it stores them as host context on a row
+that survives guidance rollback.
 
 Page input and navigation on a handed-back HTTP(S) page require a successful
 snapshot by the acting conversation after Resume, at the current document and

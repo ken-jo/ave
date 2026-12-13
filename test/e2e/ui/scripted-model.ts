@@ -7,11 +7,15 @@ export type ScriptedStep =
   | { text: string }
   | { error: { status: number; code: string; message: string; metadata?: Record<string, string> } };
 
+type ScriptedRequestMessage = { role: string; content: unknown };
+
 export interface ScriptedModel {
   model: string;
   baseUrl: string;
   /** Tool results the app sent back, in order: what the model would have seen. */
   toolResults(): string[];
+  /** Messages in each request that offered tools, in dispatch order. */
+  requests(): readonly (readonly ScriptedRequestMessage[])[];
   close(): Promise<void>;
 }
 
@@ -23,6 +27,7 @@ export interface ScriptedModel {
  */
 export async function startScriptedModel(steps: readonly (ScriptedStep | Promise<ScriptedStep>)[], model = "scripted-e2e-model"): Promise<ScriptedModel> {
   const toolResults: string[] = [];
+  const requests: ScriptedRequestMessage[][] = [];
   const send = (response: ServerResponse, delta: Record<string, unknown>, finish: string | null) => {
     response.write(`data: ${JSON.stringify({ id: "scripted", object: "chat.completion.chunk", created: 0,
       model, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`);
@@ -37,9 +42,11 @@ export async function startScriptedModel(steps: readonly (ScriptedStep | Promise
     const chunks: Buffer[] = [];
     for await (const chunk of request) chunks.push(Buffer.from(chunk));
     const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
-      messages?: Array<{ role: string; content: unknown }>; tools?: unknown[];
+      messages?: ScriptedRequestMessage[]; tools?: unknown[];
     };
-    const results = (body.messages ?? []).filter((message) => message.role === "tool")
+    const messages = body.messages ?? [];
+    if (body.tools?.length) requests.push(messages);
+    const results = messages.filter((message) => message.role === "tool")
       .map((message) => typeof message.content === "string" ? message.content : JSON.stringify(message.content));
     if (body.tools?.length && results.length > toolResults.length) toolResults.splice(0, toolResults.length, ...results);
     const step: ScriptedStep = !body.tools?.length ? { text: "ok" } : await (steps[results.length] ?? { text: "Done." });
@@ -72,6 +79,7 @@ export async function startScriptedModel(steps: readonly (ScriptedStep | Promise
     model,
     baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`,
     toolResults: () => [...toolResults],
+    requests: () => [...requests],
     close: () => new Promise<void>((resolve, reject) => {
       server.closeAllConnections();
       server.close((error) => error ? reject(error) : resolve());
