@@ -6962,7 +6962,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "toolApprovalDialog.decisionAllowProject": "이 프로젝트에서 항상 허용",
   "toolApprovalDialog.decisionAllowEverywhere": "모든 곳에서 항상 허용",
   "toolApprovalDialog.decisionAllowFolder": "이 폴더를 항상 허용",
-  "toolApprovalDialog.exactScopeEverywhere": "모든 프로젝트에서 이 도구를 정확히 이 입력으로 실행할 때 기억합니다. 어디서든 저장한 거부가 여전히 우선합니다.",
+  "toolApprovalDialog.exactScopeEverywhere": "모든 프로젝트에서 이 도구를 정확히 이 입력으로 실행할 때 기억합니다. 프로젝트에 저장한 거부는 그 프로젝트에서 여전히 우선합니다.",
   "toolApprovalDialog.shellDecodedCommand": "디코딩한 -EncodedCommand 스크립트 (호스트가 검사함, 어떤 규칙도 적용되지 않음):",
   "toolApprovalDialog.moreDenyChoices": "거부 선택지 더 보기",
   "toolApprovalDialog.moreAllowChoices": "허용 선택지 더 보기",

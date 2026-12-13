@@ -6960,7 +6960,7 @@ export const en = {
   "toolApprovalDialog.decisionAllowProject": "Always allow in this project",
   "toolApprovalDialog.decisionAllowEverywhere": "Always allow everywhere",
   "toolApprovalDialog.decisionAllowFolder": "Always allow this folder",
-  "toolApprovalDialog.exactScopeEverywhere": "Remembered for this tool with this exact input in every project. A deny you save anywhere still wins.",
+  "toolApprovalDialog.exactScopeEverywhere": "Remembered for this tool with this exact input in every project. A deny saved for a project still wins in that project.",
   "toolApprovalDialog.shellDecodedCommand": "Decoded -EncodedCommand script (checked by the host; no rule covers it):",
   "toolApprovalDialog.moreDenyChoices": "More deny choices",
   "toolApprovalDialog.moreAllowChoices": "More allow choices",
