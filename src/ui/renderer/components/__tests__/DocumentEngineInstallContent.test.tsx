@@ -27,14 +27,10 @@ function installation(initial = ABSENT) {
 describe("optional document engine installation", () => {
   it("discloses the extension size and local processing before a direct setup action", async () => {
     const { api, install } = installation();
-    const dismissed = vi.fn();
-    render(<DocumentEngineInstallContent darwin api={api} onDismiss={dismissed} />);
+    render(<DocumentEngineInstallContent darwin api={api} />);
     expect(await screen.findByTestId("document-engine-size")).toHaveTextContent("HWP import extension · 300 MiB download · LibreOffice 26.8.1");
     expect(screen.getByRole("heading")).toHaveTextContent("Document engine (LibreOffice) (optional)");
     expect(screen.getByText(/private copy/)).toBeTruthy();
-    expect(install).not.toHaveBeenCalled();
-    fireEvent.click(screen.getAllByRole("button", { name: /^Later$/ }).at(-1)!);
-    expect(dismissed).toHaveBeenCalledOnce();
     expect(install).not.toHaveBeenCalled();
   });
 

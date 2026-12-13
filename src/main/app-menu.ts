@@ -126,7 +126,9 @@ function createHelpMenu(): MenuItemConstructorOptions {
   return {
     label: t("be_main.menuHelp"),
     role: "help",
-    submenu: [],
+    submenu: [
+      { label: t("be_main.menuGettingStarted"), click: () => activateInlineSettings("getting-started") },
+    ],
   };
 }
 

@@ -67,6 +67,7 @@ import type { ProcessingDisplayLevel } from "../../../shared/processing-display-
 import type { MemoryFixTarget } from "./MemoryFixCard.js";
 import { ScheduleChatChip } from "./schedule/ScheduleChatChip.js";
 import { getAccessibilitySignalEngine, TurnSignalTracker } from "../accessibility-signal-engine.js";
+import { announceReplyShown, ReplyShownTracker } from "../onboarding/reply-signal.js";
 import { notifyWorkspaceFilesChanged, notifyWorkspaceFilesChangedByStream } from "../utils/workspace-files-signal.js";
 
 /**
@@ -722,6 +723,14 @@ export function ChatGroupSession({
     if (cue) getAccessibilitySignalEngine().signal(cue.id, cue.eventKey);
   }), [api, turnSignalTracker]);
 
+  // Getting Started credits the first reply this pane showed; every pane follows its own stream.
+  useEffect(() => {
+    const replies = new ReplyShownTracker(chatGroupId);
+    return api.onChatStream((ev) => {
+      if (replies.observe(ev)) announceReplyShown();
+    });
+  }, [api, chatGroupId]);
+
   const handleAbort = useCallback(async () => {
     turnSignalTracker.noteUserStop();
     // The owned completion frame marks the interrupted draft.
@@ -1141,6 +1150,7 @@ export function ChatGroupSession({
       else setQuestion(text);
     },
     offerComposerText,
+    focusComposer: () => setComposerFocusRequest({}),
     stageAppMessage: (text, source) => {
       if (resetInputRef.current) stagedAppDraftRef.current = { text, source };
       else stageAppMessage(text, source);

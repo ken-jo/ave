@@ -145,7 +145,6 @@
     "src/ui/renderer/components/__tests__/PluginAuthSection.test.tsx": 1,
     "src/ui/renderer/components/__tests__/SidebarPluginDoctor.test.tsx": 1,
     "src/ui/renderer/components/__tests__/StarredView.test.tsx": 3,
-    "src/ui/renderer/components/__tests__/tour-anchors-trigger.test.tsx": 8,
     "src/ui/renderer/components/__tests__/UnifiedSearchPanel.test.tsx": 1,
     "src/ui/renderer/hooks/__tests__/use-marketplace-announcements.test.ts": 5,
     "src/ui/renderer/hooks/__tests__/use-native-context-menu.test.tsx": 2,

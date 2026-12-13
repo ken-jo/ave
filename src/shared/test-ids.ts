@@ -24,9 +24,9 @@ export const TEST_IDS = {
   settingsMobileBack: "settings-mobile-back",
   settingsPageTitle: "settings-page-title",
   slashPickerTrigger: "slash-picker-trigger",
-  spotlightTourCard: "spotlight-tour:card",
   tokenCostBadge: "token-cost-badge",
   viewPathBack: "view-path-back",
+  welcomeDialog: "welcome-dialog",
 } as const;
 
 export type TestId = (typeof TEST_IDS)[keyof typeof TEST_IDS];
@@ -52,9 +52,9 @@ export const MODAL_DIALOG_SELECTOR = MODAL_DIALOG_SELECTORS.join(", ");
 
 /** Blocking dialogs, approvals, and questions pause queueing and tours; composer-local checks must use blockingSurfaceCovers rather than the whole document. */
 export const BLOCKING_SURFACE_SELECTOR = [
-  // Exclude the tour dialog from the blocking set or it would queue behind itself.
+  // Exclude the Welcome dialog from the blocking set or it would hold behind itself.
   ...MODAL_DIALOG_SELECTORS.map(
-    (selector) => `${selector}:not(${testIdSelector(TEST_IDS.spotlightTourCard)})`,
+    (selector) => `${selector}:not(${testIdSelector(TEST_IDS.welcomeDialog)})`,
   ),
   testIdSelector(TEST_IDS.approvalDock),
   testIdSelector(TEST_IDS.questionOverlay),

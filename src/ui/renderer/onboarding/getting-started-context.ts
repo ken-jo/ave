@@ -1,0 +1,20 @@
+import { createContext, useContext } from "react";
+import type { TourState } from "../../../shared/tour-contract.js";
+import type { GuideDestination } from "./getting-started.js";
+
+/** What the Getting Started panel needs from the app: the host state and the ways to act on it. */
+export interface GettingStartedModel {
+  /** Null until the host state has been read. */
+  state: TourState | null;
+  open: (destination: GuideDestination) => void;
+  setHidden: (hidden: boolean) => Promise<boolean>;
+  replayWelcome: () => void;
+}
+
+export const GettingStartedContext = createContext<GettingStartedModel | null>(null);
+
+export function useGettingStarted(): GettingStartedModel {
+  const model = useContext(GettingStartedContext);
+  if (model === null) throw new Error("Getting Started is rendered outside its GettingStartedContext provider");
+  return model;
+}

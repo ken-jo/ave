@@ -105,6 +105,8 @@ export interface SidebarProps {
    */
   modelConfigured?: boolean | null;
   onOpenSettings: () => void;
+  /** The Getting Started entry, placed above search and settings; absent when the window shows no guide. */
+  gettingStartedEntry?: React.ReactNode;
   /** The window's project selection (plan D1); undefined until it and the project list have loaded. */
   projectSelection?: ProjectSelection;
   /** The selected project; undefined in the all-projects view. */
@@ -256,7 +258,6 @@ interface NavItemProps {
   collapsed: boolean;
   "data-testid"?: string;
   "data-viewkey"?: string;
-  "data-tour-anchor"?: string;
   title?: string;
   tooltipLabel?: string;
   trailingSlot?: React.ReactNode;
@@ -279,7 +280,6 @@ function NavItem({
   collapsed,
   "data-testid": testId,
   "data-viewkey": dataViewKey,
-  "data-tour-anchor": tourAnchor,
   title,
   tooltipLabel,
   trailingSlot,
@@ -298,7 +298,6 @@ function NavItem({
       title={title}
       data-testid={testId}
       data-viewkey={dataViewKey}
-      data-tour-anchor={tourAnchor}
       {...plateRow(viewKey)}
       className={[
         `relative ${RAIL_CONTROL_SIZE_CLASS} aspect-square flex items-center justify-center rounded-nested transition-colors`,
@@ -322,7 +321,6 @@ function NavItem({
       title={title}
       data-testid={testId}
       data-viewkey={dataViewKey}
-      data-tour-anchor={tourAnchor}
       {...plateRow(viewKey)}
       className={[
         "relative w-full flex items-center gap-2.5 rounded-nested px-2.5 py-1.5 text-body-sm transition-colors",
@@ -716,6 +714,7 @@ export function Sidebar({
   subscriptionRuntimePolicy,
   hasApiKey,
   onOpenSettings,
+  gettingStartedEntry,
   subscriptionUnavailable = false,
   subscriptionPending = false,
   modelConfigured = null,
@@ -1152,12 +1151,12 @@ export function Sidebar({
       )}
       footer={(
         <>
+          {gettingStartedEntry}
           <RailButton
             label={t("mainToolbar.unifiedSearch", { shortcut: searchHint })}
             icon={<Search className="h-4 w-4" />}
             onClick={onOpenUnifiedSearch}
             data-testid="sidebar-search"
-            data-tour-anchor="chat-history"
           />
           <RailButton
             label={settingsNote ? `${settingsLabel} · ${settingsNote}` : settingsLabel}
@@ -1167,7 +1166,6 @@ export function Sidebar({
             onClick={settingsHandlers.onClick}
             onContextMenu={settingsHandlers.onContextMenu}
             data-testid="sidebar-settings"
-            data-tour-anchor="settings-entry"
             badge={modelConfigured === false ? (
               <span
                 role="img"

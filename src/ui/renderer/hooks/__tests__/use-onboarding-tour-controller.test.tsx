@@ -1,7 +1,7 @@
 import { act, cleanup, render, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FIRST_BOOT_SCENARIO_ID } from "../../../../shared/first-boot-tour.js";
-import { DEFAULT_TOUR_STATE, type OnboardingDecision } from "../../../../shared/tour-contract.js";
+import { DEFAULT_TOUR_STATE, type OnboardingDecision, type TourState } from "../../../../shared/tour-contract.js";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "../../../../components/ui/dialog.js";
 import { ApprovalDock } from "../../components/permissions/ApprovalDock.js";
 import { useOnboardingTourController } from "../use-onboarding-tour-controller.js";
@@ -9,23 +9,40 @@ import { useOnboardingTourController } from "../use-onboarding-tour-controller.j
 const freshDecision: OnboardingDecision = {
   welcomeOutcome: null, returning: false, autoWelcome: true, releaseProposals: false,
 };
+const returningDecision: OnboardingDecision = {
+  welcomeOutcome: "completed", returning: true, autoWelcome: false, releaseProposals: true,
+};
 
 function createApi(decision: OnboardingDecision = freshDecision) {
+  const startHandlers = new Set<(payload: { scenarioId: string }) => void>();
+  const saved = (state: TourState = DEFAULT_TOUR_STATE) => vi.fn(async (..._args: unknown[]) => ({ ok: true, state }) as { ok: boolean; state: TourState });
   const api = {
     hasApiKey: vi.fn(async () => true),
     onboarding: { listPending: vi.fn(async () => ({ ok: true, pending: [] })) },
     tour: {
-      getState: vi.fn(async () => ({ ok: true, state: DEFAULT_TOUR_STATE, decision })),
+      getState: vi.fn(async () => ({ ok: true, state: DEFAULT_TOUR_STATE, decision }) as unknown),
       start: vi.fn(async () => ({ ok: true, scenarioId: FIRST_BOOT_SCENARIO_ID })),
+      markSeen: saved(),
+      markComplete: saved(),
+      dismiss: saved(),
+      completeMilestone: saved(),
+      setGuideHidden: saved(),
+      onStart: (handler: (payload: { scenarioId: string }) => void) => {
+        startHandlers.add(handler);
+        return () => startHandlers.delete(handler);
+      },
     },
   };
-  return { api: api as never, ...api.tour, listPending: api.onboarding.listPending, hasApiKey: api.hasApiKey };
+  const emitStart = (scenarioId: string) => {
+    for (const handler of startHandlers) handler({ scenarioId });
+  };
+  return { api: api as never, ...api.tour, listPending: api.onboarding.listPending, hasApiKey: api.hasApiKey, emitStart };
 }
 
 describe("useOnboardingTourController", () => {
   afterEach(cleanup);
 
-  it("uses the main decision even if the independent composer key probe disagrees", async () => {
+  it("starts Welcome from the host decision even if the independent composer key probe disagrees", async () => {
     const { api, start, listPending } = createApi();
     const { result, rerender } = renderHook(() => useOnboardingTourController(api));
     await waitFor(() => expect(start).toHaveBeenCalledExactlyOnceWith(FIRST_BOOT_SCENARIO_ID));
@@ -35,35 +52,49 @@ describe("useOnboardingTourController", () => {
     expect(listPending).not.toHaveBeenCalled();
   });
 
-  it("releases proposals once on Welcome completion and opens the installer", async () => {
-    const { api, start, listPending } = createApi();
-    const { result, rerender } = renderHook(() => useOnboardingTourController(api));
-    await waitFor(() => expect(start).toHaveBeenCalledOnce());
-    act(() => result.current.onTourComplete(FIRST_BOOT_SCENARIO_ID));
-    await waitFor(() => expect(listPending).toHaveBeenCalledOnce());
-    expect(result.current.documentEngineOnboardingOpen).toBe(true);
-    act(() => result.current.dismissDocumentEngineOnboarding());
-    rerender();
-    act(() => result.current.onTourComplete(FIRST_BOOT_SCENARIO_ID));
-    expect(result.current.documentEngineOnboardingOpen).toBe(false);
-    expect(listPending).toHaveBeenCalledOnce();
+  it("turns each Welcome start event into a request, and ignores other scenarios", async () => {
+    const fresh = createApi();
+    const { result } = renderHook(() => useOnboardingTourController(fresh.api));
+    await waitFor(() => expect(fresh.start).toHaveBeenCalledOnce());
+    expect(result.current.welcomeRequest).toBeNull();
+    act(() => fresh.emitStart(FIRST_BOOT_SCENARIO_ID));
+    expect(result.current.welcomeRequest).toEqual({ seq: 1, kind: "automatic", invoker: null });
+    act(() => fresh.emitStart("terminal-tab-v1"));
+    expect(result.current.welcomeRequest?.seq).toBe(1);
   });
 
-  it("releases proposals on Skip or Close for now without opening the installer", async () => {
-    const { api, start, listPending } = createApi();
-    const { result } = renderHook(() => useOnboardingTourController(api));
-    await waitFor(() => expect(start).toHaveBeenCalledOnce());
-    act(() => result.current.onTourClose("terminal-tab-v1"));
-    expect(listPending).not.toHaveBeenCalled();
-    act(() => result.current.onTourClose(FIRST_BOOT_SCENARIO_ID));
-    await waitFor(() => expect(listPending).toHaveBeenCalledOnce());
-    expect(result.current.documentEngineOnboardingOpen).toBe(false);
+  it.each([
+    ["complete", "markComplete"],
+    ["dismiss", "dismiss"],
+  ] as const)("saves a %s outcome and then releases proposals once", async (outcome, method) => {
+    const fresh = createApi();
+    const { result } = renderHook(() => useOnboardingTourController(fresh.api));
+    await waitFor(() => expect(fresh.start).toHaveBeenCalledOnce());
+    let saved = false;
+    await act(async () => { saved = await result.current.settleWelcome(outcome); });
+    expect(saved).toBe(true);
+    expect(fresh[method]).toHaveBeenCalledWith(FIRST_BOOT_SCENARIO_ID);
+    await waitFor(() => expect(fresh.listPending).toHaveBeenCalledOnce());
+    await act(async () => { await result.current.settleWelcome(outcome); });
+    expect(fresh.listPending).toHaveBeenCalledOnce();
+  });
+
+  it("reports a failed or rejected save and keeps proposals back until Close for now", async () => {
+    const fresh = createApi();
+    fresh.dismiss.mockResolvedValueOnce({ ok: false } as never);
+    fresh.markComplete.mockRejectedValueOnce(new Error("write failed"));
+    const { result } = renderHook(() => useOnboardingTourController(fresh.api));
+    await waitFor(() => expect(fresh.start).toHaveBeenCalledOnce());
+    await act(async () => { expect(await result.current.settleWelcome("dismiss")).toBe(false); });
+    await act(async () => { expect(await result.current.settleWelcome("complete")).toBe(false); });
+    expect(fresh.listPending).not.toHaveBeenCalled();
+
+    act(() => result.current.closeWelcomeForNow());
+    await waitFor(() => expect(fresh.listPending).toHaveBeenCalledOnce());
   });
 
   it("waits for a boot modal before requesting proposals on a returning profile", async () => {
-    const { api, getState, start, listPending, hasApiKey } = createApi({
-      ...freshDecision, returning: true, autoWelcome: false, releaseProposals: true,
-    });
+    const { api, getState, start, listPending, hasApiKey } = createApi(returningDecision);
     hasApiKey.mockImplementation(() => new Promise(() => undefined));
     const modal = render(<Dialog open><DialogContent>
       <DialogTitle>Setup</DialogTitle><DialogDescription>Review the setup before continuing.</DialogDescription>
@@ -77,34 +108,123 @@ describe("useOnboardingTourController", () => {
   });
 
   it("waits for an approval arriving during Welcome before requesting proposals", async () => {
-    const { api, start, listPending } = createApi();
-    const { result } = renderHook(() => useOnboardingTourController(api));
-    await waitFor(() => expect(start).toHaveBeenCalledOnce());
+    const fresh = createApi();
+    const { result } = renderHook(() => useOnboardingTourController(fresh.api));
+    await waitFor(() => expect(fresh.start).toHaveBeenCalledOnce());
     const approval = render(<ApprovalDock conversationLabel="Conversation" onDecide={vi.fn()} queue={[{
       id: "approval", category: "tool", toolName: "read_file", toolCategory: "read", args: {},
       reason: "Review the file operation", createdAt: Date.now(), requireExplicit: false,
     }]} />);
-    act(() => result.current.onTourClose(FIRST_BOOT_SCENARIO_ID));
-    expect(listPending).not.toHaveBeenCalled();
+    await act(async () => { await result.current.settleWelcome("dismiss"); });
+    expect(fresh.listPending).not.toHaveBeenCalled();
     approval.unmount();
-    await waitFor(() => expect(listPending).toHaveBeenCalledOnce());
+    await waitFor(() => expect(fresh.listPending).toHaveBeenCalledOnce());
   });
 
   it("requests proposals when the host suppresses Welcome for damaged canonical state", async () => {
-    const { api, start, listPending } = createApi({
-      ...freshDecision, autoWelcome: false, releaseProposals: true,
-    });
+    const { api, start, listPending } = createApi({ ...freshDecision, autoWelcome: false, releaseProposals: true });
     renderHook(() => useOnboardingTourController(api));
     await waitFor(() => expect(listPending).toHaveBeenCalledOnce());
     expect(start).not.toHaveBeenCalled();
   });
 
-  it("does not present onboarding when the IPC itself fails", async () => {
-    const { api, getState, start, listPending } = createApi();
+  it("does not present onboarding, or write a milestone, when the IPC itself fails", async () => {
+    const { api, getState, start, listPending, completeMilestone } = createApi();
     getState.mockRejectedValue(new Error("read failed"));
-    await act(async () => { renderHook(() => useOnboardingTourController(api)); });
+    const hook = await act(async () => renderHook(() => useOnboardingTourController(api)));
     expect(getState).toHaveBeenCalledOnce();
+    act(() => hook.result.current.completeMilestone("first-reply"));
     expect(start).not.toHaveBeenCalled();
     expect(listPending).not.toHaveBeenCalled();
+    expect(completeMilestone).not.toHaveBeenCalled();
+  });
+
+  it("records that Welcome was shown and adopts the returned state", async () => {
+    const fresh = createApi();
+    const seen = { ...DEFAULT_TOUR_STATE, scenarios: { [FIRST_BOOT_SCENARIO_ID]: { seenAt: "2026-01-01T00:00:00.000Z" } } };
+    fresh.markSeen.mockResolvedValueOnce({ ok: true, state: seen });
+    const { result } = renderHook(() => useOnboardingTourController(fresh.api));
+    await waitFor(() => expect(result.current.tourState).not.toBeNull());
+    act(() => result.current.markWelcomeSeen());
+    await waitFor(() => expect(result.current.tourState).toEqual(seen));
+  });
+
+  it("holds milestone events until the boot read returns, then writes each once", async () => {
+    const fresh = createApi(returningDecision);
+    let resolveRead: (value: unknown) => void = () => undefined;
+    fresh.getState.mockImplementationOnce(() => new Promise((resolve) => { resolveRead = resolve; }));
+    const { result } = renderHook(() => useOnboardingTourController(fresh.api));
+    await waitFor(() => expect(fresh.getState).toHaveBeenCalledOnce());
+    act(() => {
+      result.current.completeMilestone("provider-ready");
+      result.current.completeMilestone("provider-ready");
+    });
+    expect(fresh.completeMilestone).not.toHaveBeenCalled();
+    await act(async () => { resolveRead({ ok: true, state: DEFAULT_TOUR_STATE, decision: returningDecision }); });
+    await waitFor(() => expect(fresh.completeMilestone).toHaveBeenCalledTimes(1));
+    expect(fresh.completeMilestone).toHaveBeenCalledWith("provider-ready");
+  });
+
+  it("saves each milestone once, skips milestones the state holds, and retries after a failed save", async () => {
+    const done = { ...DEFAULT_TOUR_STATE, guideMilestones: { "first-reply": { completedAt: "2026-01-01T00:00:00.000Z" } } };
+    const fresh = createApi(returningDecision);
+    fresh.getState.mockResolvedValueOnce({ ok: true, state: done, decision: returningDecision });
+    fresh.completeMilestone.mockResolvedValueOnce({ ok: false } as never);
+    const { result } = renderHook(() => useOnboardingTourController(fresh.api));
+    await waitFor(() => expect(result.current.tourState).toEqual(done));
+    act(() => result.current.completeMilestone("first-reply"));
+    expect(fresh.completeMilestone).not.toHaveBeenCalled();
+
+    act(() => {
+      result.current.completeMilestone("first-tool-tab");
+      result.current.completeMilestone("first-tool-tab");
+    });
+    expect(fresh.completeMilestone).toHaveBeenCalledTimes(1);
+    await act(async () => { await Promise.resolve(); });
+    act(() => result.current.completeMilestone("first-tool-tab"));
+    await waitFor(() => expect(fresh.completeMilestone).toHaveBeenCalledTimes(2));
+  });
+
+  it("hides and reopens the guide through the host state", async () => {
+    const fresh = createApi(returningDecision);
+    const hidden = { ...DEFAULT_TOUR_STATE, guideHidden: true };
+    fresh.setGuideHidden.mockResolvedValueOnce({ ok: true, state: hidden }).mockResolvedValueOnce({ ok: false } as never);
+    const { result } = renderHook(() => useOnboardingTourController(fresh.api));
+    await waitFor(() => expect(result.current.tourState).not.toBeNull());
+    await act(async () => { expect(await result.current.setGuideHidden(true)).toBe(true); });
+    expect(result.current.tourState?.guideHidden).toBe(true);
+    await act(async () => { expect(await result.current.setGuideHidden(false)).toBe(false); });
+    expect(result.current.tourState?.guideHidden).toBe(true);
+    expect(fresh.setGuideHidden).toHaveBeenLastCalledWith(false);
+  });
+
+  it("marks this window's own replay as the user's, with the control that asked, and leaves the next start automatic", async () => {
+    const returning = createApi(returningDecision);
+    const { result } = renderHook(() => useOnboardingTourController(returning.api));
+    await waitFor(() => expect(returning.listPending).toHaveBeenCalled());
+    const button = document.createElement("button");
+    document.body.append(button);
+    button.focus();
+    try {
+      act(() => result.current.replayWelcome());
+      expect(returning.start).toHaveBeenCalledWith(FIRST_BOOT_SCENARIO_ID);
+      act(() => returning.emitStart(FIRST_BOOT_SCENARIO_ID));
+      expect(result.current.welcomeRequest).toEqual({ seq: 1, kind: "replay", invoker: button });
+      act(() => returning.emitStart(FIRST_BOOT_SCENARIO_ID));
+      expect(result.current.welcomeRequest).toEqual({ seq: 2, kind: "automatic", invoker: null });
+    } finally {
+      button.remove();
+    }
+  });
+
+  it("does not answer the guide shortcut itself; the app routes it to Getting Started", async () => {
+    const returning = createApi(returningDecision);
+    renderHook(() => useOnboardingTourController(returning.api));
+    await waitFor(() => expect(returning.listPending).toHaveBeenCalled());
+    const chord = /Mac/i.test(navigator.platform) ? { metaKey: true } : { ctrlKey: true };
+    const event = new KeyboardEvent("keydown", { key: "/", code: "Slash", shiftKey: true, bubbles: true, cancelable: true, ...chord });
+    window.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(false);
+    expect(returning.start).not.toHaveBeenCalled();
   });
 });

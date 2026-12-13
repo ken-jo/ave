@@ -1,7 +1,8 @@
 import { test, expect } from './fixtures.js';
 import { openInlineSettings } from './inline-settings.js';
 
-test.use({ seedApiKey: false });
+// Keyless credentials on a returning profile: no Welcome to step around.
+test.use({ seedApiKey: false, onboardingCompleted: true });
 
 test('first-run model setup reveals credentials only after an explicit choice', async ({ app, mainWindow }, testInfo) => {
   await expect(mainWindow.getByTestId('iab-status-model-setup')).toBeVisible();

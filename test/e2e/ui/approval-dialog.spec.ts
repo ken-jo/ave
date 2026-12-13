@@ -601,8 +601,6 @@ test('a short split pane keeps a lane approval above a covering shell dock whose
   // it, so work at 1440. Stack two rows while the window has room, split the top row in two so its pane is too narrow to
   // seat a lane card beside the dock, then shrink the window so each row sits at the pane height floor.
   await setWindowSize(app, 1440, 860, mainWindow);
-  const skipTour = mainWindow.getByTestId('spotlight-tour:skip');
-  if (await skipTour.isVisible()) await skipTour.click();
   const panes = liveByTestId(mainWindow, 'pane');
   await liveByTestId(mainWindow, 'pane-split').first().click();
   await liveByTestId(mainWindow, 'pane-split-column').click();

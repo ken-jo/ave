@@ -1,4 +1,4 @@
-import { DEFAULT_TOUR_STATE } from "../../src/shared/tour-contract.js";
+import { DEFAULT_TOUR_STATE, type TourState } from "../../src/shared/tour-contract.js";
 import type { AgentsMdGetResult, AgentsMdSaveResult } from "../../src/shared/agents-md-contract.js";
 import { createMemoryMapApi } from "../../src/__tests__/support/memory-map-api.js";
 import { DEFAULT_SETTINGS } from "../../src/data/settings-defaults.js";
@@ -130,6 +130,11 @@ type ApiOverrides = {
   history?: ({ sessionId: string } & HistoryMock) | Promise<{ sessionId: string } & HistoryMock>;
   historyBySession?: Record<string, HistoryMock | Promise<HistoryMock>>;
   hasApiKey?: boolean;
+  /**
+   * A host onboarding store that outlives one render, so a test can reload the window over it. Every tour write lands in it,
+   * every read answers from it, and `start` sends the start event to this window as the host does for its caller.
+   */
+  tourStore?: { state: TourState };
   turnReview?: TurnReviewResult | ((sessionId: string) => TurnReviewResult);
   subscriptionRuntimeStatus?: unknown;
 
@@ -177,6 +182,42 @@ export const MOCK_DEFAULT_SETTINGS = {
   // Every stored snapshot carries the browsing flow; the web tab reads it as soon as it mounts from the editor's copy.
   webView: DEFAULT_SETTINGS.webView,
 };
+
+function storedTour(store: { state: TourState }, startHandlers: Set<(payload: { scenarioId: string }) => void>) {
+  const write = (change: (state: TourState) => TourState) => async () => {
+    store.state = change(store.state);
+    return { ok: true, state: store.state };
+  };
+  const now = () => new Date().toISOString();
+  const scenario = (id: keyof TourState["scenarios"], patch: Record<string, string>) => (state: TourState): TourState => ({
+    ...state, scenarios: { ...state.scenarios, [id]: { ...state.scenarios[id], ...patch } },
+  });
+  // The host's decision as the store implies it. A stored outcome makes the profile returning; the suites that use a store
+  // start Welcome themselves, so the store never asks for an automatic one.
+  const decisionOf = (state: TourState) => {
+    const welcome = state.scenarios["welcome-v1"];
+    const welcomeOutcome = welcome?.completedAt ? "completed" : welcome?.dismissedAt ? "dismissed" : null;
+    return { welcomeOutcome, returning: welcomeOutcome !== null, autoWelcome: false, releaseProposals: welcomeOutcome !== null };
+  };
+  return {
+    getState: vi.fn(async () => ({ ok: true, state: store.state, decision: decisionOf(store.state) })),
+    markSeen: vi.fn((id: keyof TourState["scenarios"]) => write(scenario(id, { seenAt: now() }))()),
+    markComplete: vi.fn((id: keyof TourState["scenarios"]) => write(scenario(id, { completedAt: now() }))()),
+    dismiss: vi.fn((id: keyof TourState["scenarios"]) => write(scenario(id, { dismissedAt: now() }))()),
+    setGuideHidden: vi.fn((hidden: boolean) => write((state) => ({ ...state, guideHidden: hidden }))()),
+    completeMilestone: vi.fn((id: string) => write((state) => ({
+      ...state, guideMilestones: { ...state.guideMilestones, [id]: { completedAt: now() } },
+    }))()),
+    start: vi.fn(async (scenarioId: string) => {
+      for (const handler of [...startHandlers]) handler({ scenarioId });
+      return { ok: true, scenarioId };
+    }),
+    onStart: vi.fn((handler: (payload: { scenarioId: string }) => void) => {
+      startHandlers.add(handler);
+      return () => startHandlers.delete(handler);
+    }),
+  } as unknown as Mock;
+}
 
 function seedSettings(override: unknown): unknown {
   const settings = override ?? MOCK_DEFAULT_SETTINGS;
@@ -312,6 +353,8 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
   /** Which groups' loops were released; one spy per group, see the body. */
   releasedGroupIds: () => string[];
   emitChatStream: (ev: ChatStreamEvent) => void;
+  /** One secondary pane's stream only, as the host sends a turn of that pane. */
+  emitGroupChatStream: (chatGroupId: string, ev: ChatStreamEvent) => void;
   emitChatQueueRunning: (chatGroupId: string, running: boolean, sessionId?: string) => void;
   emitChatQueueHeld: (chatGroupId: string, held: boolean) => void;
   /** `ave:chat:fallback` addressed to one tile, as preload's per-group filter delivers it. */
@@ -517,7 +560,7 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
       cancel: vi.fn(async () => ({ ok: true })),
       uninstall: vi.fn(async () => ({ ok: true })),
     } as unknown as Mock,
-    tour: {
+    tour: overrides.tourStore ? storedTour(overrides.tourStore, tourStartHandlers) : {
       getState: vi.fn(async () => ({
         ok: true,
         state: DEFAULT_TOUR_STATE,
@@ -1062,6 +1105,9 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
     emitChatStream: (ev) => {
       chatStreamHandlers.forEach((h) => h(ev));
       groupStreamHandlers.forEach((handlers) => handlers.forEach((h) => h(ev)));
+    },
+    emitGroupChatStream: (chatGroupId, ev) => {
+      for (const h of groupStreamHandlers.get(chatGroupId) ?? []) h(ev);
     },
     emitChatQueueRunning: (chatGroupId, running, sessionId) => inputFixture(chatGroupId).setRunning(running, sessionId),
     emitChatQueueHeld: (chatGroupId, held) => inputFixture(chatGroupId).setHeld(held),

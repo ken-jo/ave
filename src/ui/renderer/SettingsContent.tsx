@@ -22,6 +22,7 @@ import {
   Rocket,
   Keyboard,
   Network,
+  ListChecks,
   ChevronLeft,
   ChevronRight,
   type LucideIcon,
@@ -47,6 +48,7 @@ import { GitMarketplaceTab } from "./tabs/git-marketplace/GitMarketplaceTab.js";
 import { AboutTab, useAppInfo } from "./tabs/AboutTab.js";
 import { StartupTab } from "./tabs/StartupTab.js";
 import { ShortcutsTab } from "./tabs/ShortcutsTab.js";
+import { GettingStartedTab } from "./tabs/GettingStartedTab.js";
 import { useSettingsOrchestration } from "./hooks/use-settings-orchestration.js";
 import { useSettingsSectionArrival } from "./hooks/use-settings-tab.js";
 import { useDebouncedSave } from "./hooks/use-debounced-save.js";
@@ -120,6 +122,7 @@ const SETTINGS_NAV: { group: string; items: SettingsNavItem[] }[] = [
   {
     group: "",
     items: [
+      { value: "getting-started", icon: ListChecks, labelKey: SETTINGS_TAB_LABEL_KEYS["getting-started"] },
       { value: "about", icon: Info, labelKey: SETTINGS_TAB_LABEL_KEYS["about"] },
     ],
   },
@@ -667,6 +670,7 @@ export function SettingsContent({
 
           <TabsContent data-settings-panel="startup" forceMount={filterActive ? true : undefined} value="startup" className={tabContentCls}><StartupTab /></TabsContent>
           <TabsContent data-settings-panel="shortcuts" forceMount={filterActive ? true : undefined} value="shortcuts" className={tabContentCls}><ShortcutsTab /></TabsContent>
+          <TabsContent data-settings-panel="getting-started" forceMount={filterActive ? true : undefined} value="getting-started" className={tabContentCls}><GettingStartedTab /></TabsContent>
           <TabsContent data-settings-panel="permissions" forceMount={filterActive ? true : undefined} value="permissions" className={tabContentCls}>
             <PermissionsTab
               exactDenyDraft={exactDenyDraft}

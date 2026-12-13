@@ -1,6 +1,7 @@
 /** Side chat uses shared transcript reducers but subscribes only to its dedicated stream channel; adopt stream ids from
  * matching preludes and drop stale frames before reduction. User sends interrupt, queue drains do not; approval requests
  * remain in the global gate. */
+import { announceReplyShown, ReplyShownTracker } from "../onboarding/reply-signal.js";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { t } from "../../../i18n/runtime.js";
 import {
@@ -389,6 +390,8 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
   // The stale-frame guard still precedes reducers and session/UI mutations.
   useEffect(() => {
     if (!api.sideChat || runtime.unsubscribe !== null) return;
+    // Getting Started credits a reply the side chat showed, tracked apart from every pane stream.
+    const sideReplies = new ReplyShownTracker("side-chat");
     const handleSideStreamEvent = (event: ChatStreamEvent) => {
       // A side chat's tools write project files too: open file lists and viewers ask main again.
       notifyWorkspaceFilesChangedByStream(event);
@@ -418,6 +421,7 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
 
       const ev = event;
       if (!runtime.boundaries.accept(ev)) return;
+      if (sideReplies.observe(ev)) announceReplyShown();
       if (ev.type === "user_message") {
         if (isStreamingRef.current
           && activeSendRequestIdRef.current !== null

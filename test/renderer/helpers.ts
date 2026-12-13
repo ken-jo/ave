@@ -7,6 +7,8 @@ import { TEST_IDS, testIdSelector } from "../../src/shared/test-ids.js";
 import type { ToolActivityState } from "../../src/ui/renderer/components/ToolActivity.js";
 import { ApprovalSurfaceClaims, ApprovalSurfaceProvider, type ApprovalSurfaceContextValue } from "../../src/ui/renderer/hooks/use-approval.js";
 import { expect, vi } from "vitest";
+import { DEFAULT_TOUR_STATE } from "../../src/shared/tour-contract.js";
+import { GettingStartedContext } from "../../src/ui/renderer/onboarding/getting-started-context.js";
 export { relativeLuminance } from "../contrast-helpers.js";
 export { deferred } from "../../src/__tests__/support/deferred.js";
 
@@ -80,6 +82,13 @@ export function approvalSurfaceStub(): ApprovalSurfaceContextValue {
 /** Render a surface that draws approval cards (the work board) inside the window's approval context. */
 export function withApprovalSurface(node: ReactElement, surface: ApprovalSurfaceContextValue = approvalSurfaceStub()): ReactElement {
   return createElement(ApprovalSurfaceProvider, { value: surface }, node);
+}
+
+/** Render settings outside the App inside the Getting Started context the App provides, so every tab can mount. */
+export function withGettingStarted(node: ReactElement): ReactElement {
+  return createElement(GettingStartedContext.Provider, {
+    value: { state: DEFAULT_TOUR_STATE, open: vi.fn(), setHidden: vi.fn(async () => true), replayWelcome: vi.fn() },
+  }, node);
 }
 
 export async function submitChatMessage(

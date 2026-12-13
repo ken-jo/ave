@@ -77,7 +77,8 @@ import { isInlineViewKey, isInstanceViewKey, parseInlineViewKey, type InlineView
 import { COLLAPSED_RAIL_RESERVE, CONTENT_TITLE_INSET, NARROW_DEAD_BAND_PX, RAIL_BAND_LEAD, SHELL_GUTTER, sidebarPushThreshold } from "../../shared/shell-geometry.js";
 import { RecentlyDeniedDialog } from "./dialogs/RecentlyDeniedDialog.js";
 import { PluginBackgroundEffectsPrompt } from "./dialogs/PluginBackgroundEffectsPrompt.js";
-import { SpotlightTour } from "./components/SpotlightTour.js";
+import { WelcomeDialog } from "./components/WelcomeDialog.js";
+import { GettingStartedRailButton } from "./components/sidebar/GettingStartedRailButton.js";
 import { DevConsoleToggle } from "./components/DevConsoleToggle.js";
 import { ApprovalLaneCard, ApprovalRequestStatus, unattributedRequestLabel } from "./components/permissions/ApprovalDock.js";
 import { OverlayCardRegion } from "./components/OverlayCardRegion.js";
@@ -108,7 +109,10 @@ import { useRoutineOverlay } from "./hooks/use-routine-overlay.js";
 import { isSuggestionsSession, sessionDisplayTitle } from "../../shared/suggestions-session.js";
 import { usePluginViewRouting } from "./hooks/use-plugin-view-routing.js";
 import { useOnboardingTourController } from "./hooks/use-onboarding-tour-controller.js";
-import { DocumentEngineInstallContent } from "./components/DocumentEngineInstallContent.js";
+import { useGuideMilestoneEvents } from "./hooks/use-guide-milestone-events.js";
+import { GettingStartedContext, type GettingStartedModel } from "./onboarding/getting-started-context.js";
+import type { GuideDestination } from "./onboarding/getting-started.js";
+import { useGettingStartedShortcut } from "./hooks/use-getting-started-shortcut.js";
 import { usePluginLifecycleRefresh } from "./hooks/use-plugin-lifecycle-refresh.js";
 import type { NotificationToastMeta, ToastItem } from "./hooks/use-status-bar.js";
 import { useWindowNotices } from "./hooks/use-window-notices.js";
@@ -230,14 +234,8 @@ export function App() {
     });
   });
 
-  const {
-    onTourComplete,
-    onTourClose,
-    checkApiKey,
-    effectiveHasApiKey,
-    documentEngineOnboardingOpen,
-    dismissDocumentEngineOnboarding,
-  } = useOnboardingTourController(api);
+  const onboarding = useOnboardingTourController(api);
+  const { checkApiKey, effectiveHasApiKey } = onboarding;
   const [recentlyDeniedOpen, setRecentlyDeniedOpen] = useState(false);
   // Persist the current settings tab and return view so restart resumes the same page.
   const { settingsTab, setSettingsTab, restoresApplied: settingsTabRestoresApplied } =
@@ -314,7 +312,7 @@ export function App() {
     });
   }, []);
   // Pane layout, terminal directories and page addresses persist across launches.
-  useMainLayout(api, chatGroups, mainSurfaces);
+  const { hydrated: workspaceHydrated } = useMainLayout(api, chatGroups, mainSurfaces);
   // Watch every terminal for attention notifications, including hidden terminals.
   const terminalNotificationTitle = useCallback(() => t("mainPanels.terminalNotificationTitle"), [t]);
   useTerminalAttentionWatcher(api.terminal, terminalNotificationTitle);
@@ -1498,6 +1496,11 @@ export function App() {
     },
     [effectiveHasApiKey, chatReadyWithoutApiKey, subscriptionChatReady, subscriptionRuntimeSelected, retiredLlmProvider],
   );
+  useGuideMilestoneEvents({
+    completeMilestone: onboarding.completeMilestone,
+    providerReady: effectiveLlmReady,
+    activeView,
+  });
   const subscriptionUnavailableProvider = subscriptionRuntimePolicy.unavailableProvider;
   const subscriptionPendingProvider = subscriptionRuntimePolicy.pendingProvider;
   // Use activeChatModel for readiness, and wait for the settings snapshot before showing configuration alerts.
@@ -1838,6 +1841,40 @@ export function App() {
     setMemoryPanelQuery((current) => ({ text: query, nonce: (current?.nonce ?? 0) + 1 }));
     setActiveView("memory");
   }, [setActiveView]);
+  // Getting Started and Welcome reach existing surfaces only; none of these completes a milestone by itself.
+  // The focused pane's composer, not the first one in the document: it takes focus once its view has drawn it. Focus stays
+  // inside this window.
+  const focusComposer = useCallback(() => {
+    chatGroupSessions.read(chatGroupsRef.current.focusedId)?.focusComposer();
+  }, [chatGroupSessions]);
+  const goToChat = useCallback(() => {
+    setActiveView("home");
+    focusComposer();
+  }, [setActiveView, focusComposer]);
+  const openGettingStarted = useCallback(() => onOpenSettings("getting-started"), [onOpenSettings]);
+  useGettingStartedShortcut(openGettingStarted);
+  const openProviderSettings = useCallback(
+    () => navigateToSettingsPath({ tab: "llm", section: "llm-providers" }),
+    [navigateToSettingsPath],
+  );
+  const openGuideDestination = useCallback((destination: GuideDestination) => {
+    switch (destination) {
+      case "provider": openProviderSettings(); return;
+      case "chat": goToChat(); return;
+      case "terminal": showInstanceView(chatGroupsRef.current.focusedId, "terminal"); return;
+      case "browser": showInstanceView(chatGroupsRef.current.focusedId, "web"); return;
+      case "work-board": handleViewSelectWithDoctor("work-board"); return;
+      case "memory": handleViewSelectWithDoctor("memory"); return;
+      case "document-engine": navigateToSettingsPath({ tab: "about", section: "chat-documents" }); return;
+    }
+  }, [goToChat, handleViewSelectWithDoctor, navigateToSettingsPath, openProviderSettings, showInstanceView]);
+  const gettingStarted = useMemo<GettingStartedModel>(() => ({
+    state: onboarding.tourState,
+    open: openGuideDestination,
+    setHidden: onboarding.setGuideHidden,
+    replayWelcome: onboarding.replayWelcome,
+  }), [onboarding.tourState, onboarding.setGuideHidden, onboarding.replayWelcome, openGuideDestination]);
+
   // The search belongs to that one opening: the panel opened later from the sidebar starts empty.
   useEffect(() => {
     if (activeView !== "memory") setMemoryPanelQuery(null);
@@ -2248,12 +2285,16 @@ export function App() {
             statusPushToast({ severity: "warning", message: t("pluginStudio.checkLocalSources") });
           }
         },
+      }, {
+        id: "getting-started",
+        label: withShortcutHint(t("gettingStarted.commandOpen"), "app.startTour", shortcutSettings),
+        run: openGettingStarted,
       }, PANEL_COMMANDS.map((command) => ({
         id: command.id,
         label: withShortcutHint(t(command.labelKey), command.id, shortcutSettings),
         run: () => runPanelCommand(command.id),
       }))),
-    [api, pluginViews, locale, handleNewChat, handleViewSelect, onOpenSettings, showInstanceView, runPanelCommand, t, shortcutSettings, statusPushToast],
+    [api, pluginViews, locale, handleNewChat, handleViewSelect, onOpenSettings, showInstanceView, runPanelCommand, t, shortcutSettings, statusPushToast, openGettingStarted],
   );
 
   const onNewChatForProject = useCallback((project: { projectRoot?: string; projectName?: string }) => {
@@ -2781,6 +2822,7 @@ export function App() {
       <ThemeProvider api={api}>
         <TooltipProvider>
           <NotificationHistoryContext.Provider value={notificationHistory}>
+          <GettingStartedContext.Provider value={gettingStarted}>
           {/* IMPORTANT (render-order coupling): OverlayContextProvider MUST stay
               INSIDE this stack. It populates `addFireRef.current` DURING ITS
               RENDER (a synchronous assignment, before any effects fire), so the
@@ -2923,6 +2965,13 @@ export function App() {
                 subscriptionRuntimePolicy={subscriptionRuntimePolicy}
                 modelConfigured={chatModelConfigured}
                 onOpenSettings={() => onOpenSettings()}
+                gettingStartedEntry={(
+                  <GettingStartedRailButton
+                    state={onboarding.tourState}
+                    current={activeView === "settings" && settingsTab === "getting-started"}
+                    onOpen={openGettingStarted}
+                  />
+                )}
                 projectSelection={projectSelection.selection}
                 selectedProject={activeProject}
                 recentProjectRoots={projectSelection.recentProjectRoots}
@@ -2982,7 +3031,6 @@ export function App() {
                     data-testid="window-notice-strip"
                   >
                     <div className="flex flex-col gap-2 pt-2 [&:not(:has(>*))]:hidden [&>*]:m-0" data-testid="window-notice-banners">
-                      {documentEngineOnboardingOpen ? <DocumentEngineInstallContent onDismiss={dismissDocumentEngineOnboarding} /> : null}
                       <RetiredProviderNotice
                         retiredProvider={subscriptionRuntimeSelected ? null : retiredLlmProvider}
                         onChooseProvider={() => onOpenSettings("llm")}
@@ -3302,11 +3350,19 @@ export function App() {
             <HoldWhileClosing>{openSubAgentSession && <SubAgentConversationDialog api={api} session={sessions.find((row) => row.id === openSubAgentSession.id) ?? openSubAgentSession} onClose={() => setOpenSubAgentSession(null)} />}</HoldWhileClosing>
             <RecentlyDeniedDialog open={recentlyDeniedOpen} onOpenChange={setRecentlyDeniedOpen} />
             <PluginBackgroundEffectsPrompt />
-            <SpotlightTour
-              api={api}
-              onComplete={onTourComplete}
-              onDismiss={onTourClose}
-              onCloseForNow={onTourClose}
+            <WelcomeDialog
+              request={onboarding.welcomeRequest}
+              workspaceReady={workspaceHydrated}
+              providerReady={effectiveLlmReady}
+              settingsShown={activeView === "settings"}
+              onShown={onboarding.markWelcomeSeen}
+              onOpenProviderSettings={openProviderSettings}
+              onReturnFromProviderSettings={handleInlineSettingsSaved}
+              onSettle={onboarding.settleWelcome}
+              onCloseForNow={onboarding.closeWelcomeForNow}
+              onGoToChat={goToChat}
+              onFocusComposer={focusComposer}
+              onOpenGettingStarted={openGettingStarted}
             />
             <DevConsoleToggle />
             {/* Every browser tab's page, laid over wherever the tab is shown
@@ -3316,6 +3372,7 @@ export function App() {
           </OverlayContextProvider>
           </ApprovalSurfaceProvider>
           </PaneChatNavigationProvider>
+          </GettingStartedContext.Provider>
           </NotificationHistoryContext.Provider>
         </TooltipProvider>
       </ThemeProvider>

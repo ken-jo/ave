@@ -6,7 +6,6 @@ import { getLocale, setLocale, t } from "../../../../i18n/runtime.js";
 import type { DocumentEngineApi } from "../../../../shared/document-engine-api.js";
 import type { DocumentEngineInstallationState } from "../../../../shared/document-engine.js";
 import type { MarketplaceAnnouncement } from "../../../../shared/marketplace-announcements.js";
-import { deferred } from "../../../../__tests__/support/deferred.js";
 import { NotificationHistoryContext } from "../../context/NotificationHistoryContext.js";
 import { createNotificationHistory, notificationCounts } from "../../notification-history.js";
 import { DeprecatedModelNotice, RetiredProviderNotice } from "../RetiredProviderNotice.js";
@@ -201,95 +200,6 @@ describe("banner notification history", () => {
     act(() => required(required(history.getSnapshot()[0]).actions?.[0]).run());
     expect(onAction).toHaveBeenCalledExactlyOnceWith(required(replacement.actions[0]).target);
     expect(history.getSnapshot()[0]).toMatchObject({ id: record.id, createdAt: record.createdAt, read: true });
-  });
-
-  it("does not reinterpret a saved document install action as uninstall after the engine becomes ready", async () => {
-    vi.useFakeTimers();
-    const history = createNotificationHistory();
-    const api = installation();
-    await act(async () => {
-      render(<NotificationHistoryContext.Provider value={history}>
-        <DocumentEngineInstallContent api={api} onDismiss={vi.fn()} />
-      </NotificationHistoryContext.Provider>);
-    });
-    const installButton = screen.getByRole("button", { name: t("documentEngine.app.install") });
-    expect(installButton).toBeEnabled();
-    const installAction = required(required(history.getSnapshot()[0]).actions?.[0]);
-    api.status.mockResolvedValueOnce({ ok: true, state: { ...ABSENT, phase: "ready" } });
-    // Flush status promises and history effects before inspecting the saved actions.
-    await act(async () => { fireEvent.click(installButton); });
-    expect(api.install).toHaveBeenCalledOnce();
-    expect(screen.getByRole("button", { name: t("documentEngine.app.uninstall") })).toBeEnabled();
-    const uninstallAction = required(required(history.getSnapshot()[0]).actions?.[0]);
-    expect(uninstallAction).toMatchObject({ label: t("documentEngine.app.uninstall"), disabled: false });
-    await act(async () => { installAction.run(); });
-    expect(api.install).toHaveBeenCalledOnce();
-    expect(api.uninstall).not.toHaveBeenCalled();
-    await act(async () => { uninstallAction.run(); });
-    expect(api.uninstall).toHaveBeenCalledOnce();
-    expect(screen.getByRole("button", { name: t("documentEngine.app.install") })).toBeEnabled();
-  });
-
-  it("mirrors the install action and disables it in both places while an installation is in flight", async () => {
-    const history = createNotificationHistory();
-    const api = installation();
-    const pending = deferred<Awaited<ReturnType<DocumentEngineApi["install"]>>>();
-    api.install.mockReturnValueOnce(pending.promise as never);
-    render(<NotificationHistoryContext.Provider value={history}>
-      <DocumentEngineInstallContent api={api} onDismiss={vi.fn()} />
-    </NotificationHistoryContext.Provider>);
-    const button = await screen.findByRole("button", { name: t("documentEngine.app.install") });
-    await waitFor(() => expect(button).toBeEnabled());
-    expect(screen.getByTestId("document-engine-install")).toBeVisible();
-    const record = required(history.getSnapshot()[0]);
-    expect(record).toMatchObject({ source: "banner", severity: "info" });
-    expect(record.message).toContain(t("documentEngine.app.title"));
-    expect(record.message).toContain(t("documentEngine.app.description"));
-    expect(record.actions?.[0]).toMatchObject({ label: button.textContent, disabled: false });
-    expect(api.install).not.toHaveBeenCalled();
-    act(() => { history.markRead(); required(record.actions?.[0]).run(); });
-    expect(api.install).toHaveBeenCalledOnce();
-    expect(button).toBeDisabled();
-    expect(history.getSnapshot()[0]?.actions?.[0]?.disabled).toBe(true);
-    act(() => required(record.actions?.[0]).run());
-    expect(api.install).toHaveBeenCalledOnce();
-    expect(notificationCounts(history.getSnapshot(), 0).unread).toBe(0);
-    await act(async () => pending.resolve({ ok: true }));
-    await waitFor(() => expect(button).toBeEnabled());
-    fireEvent.click(button);
-    await waitFor(() => expect(api.install).toHaveBeenCalledTimes(2));
-  });
-
-  it("leaves document installation history after unmount and removes its executable action", async () => {
-    const history = createNotificationHistory();
-    const api = installation();
-    const { unmount } = render(<NotificationHistoryContext.Provider value={history}>
-      <DocumentEngineInstallContent api={api} onDismiss={vi.fn()} />
-    </NotificationHistoryContext.Provider>);
-    await waitFor(() => expect(screen.getByRole("button", { name: t("documentEngine.app.install") })).toBeEnabled());
-    const record = required(history.getSnapshot()[0]);
-    const runInstall = required(record.actions?.[0]).run;
-    unmount();
-    expect(history.getSnapshot()[0]).toMatchObject({ id: record.id, message: record.message, actions: [] });
-    act(() => runInstall());
-    expect(api.install).not.toHaveBeenCalled();
-  });
-
-  it("keeps unsupported installation actions disabled in the banner and history", async () => {
-    const history = createNotificationHistory();
-    const api = installation({ ...ABSENT, phase: "unsupported", error: "unsupported-platform" });
-    render(<NotificationHistoryContext.Provider value={history}>
-      <DocumentEngineInstallContent api={api} onDismiss={vi.fn()} />
-    </NotificationHistoryContext.Provider>);
-    const button = await screen.findByRole("button", { name: t("documentEngine.retry") });
-    await waitFor(() => expect(history.getSnapshot()[0]?.actions?.[0]?.label).toBe(button.textContent));
-    expect(button).toBeDisabled();
-    expect(screen.getByTestId("document-engine-install").querySelector('[role="alert"], [role="status"], [aria-live]')).toBeNull();
-    const record = required(history.getSnapshot()[0]);
-    expect(record.actions?.[0]).toMatchObject({ label: button.textContent, disabled: true });
-    act(() => required(record.actions?.[0]).run());
-    expect(api.install).not.toHaveBeenCalled();
-    expect(notificationCounts(history.getSnapshot(), 0).error).toBe(true);
   });
 
   it("does not record the settings installation panel as a window banner", async () => {

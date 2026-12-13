@@ -135,9 +135,6 @@ export function SlashPicker({
           aria-label={t("slashPicker.ariaLabel", { shortcut: paletteHint })}
           aria-haspopup="menu"
           data-testid={TEST_IDS.slashPickerTrigger}
-          // SpotlightTour anchor: step 3 of the `welcome-v1` scenario highlights this toggle, see
-          // `default-tour-scenarios.ts`.
-          data-tour-anchor="command-palette-toggle"
           onClick={() => { void openMenu(); }}
         >
           <CommandIcon className="h-3.5 w-3.5" />

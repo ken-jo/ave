@@ -67,6 +67,7 @@ const handleFor = (streaming: boolean, entries: readonly ChatEntry[] = NO_ENTRIE
   loadSession: async () => false,
   prefillComposer: () => {},
   offerComposerText: () => false,
+  focusComposer: () => {},
   stageAppMessage: () => {},
   appendSystemEntry: () => {},
   startNewChat: async () => false,

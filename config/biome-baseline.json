@@ -10118,26 +10118,6 @@
       "count": 1
     },
     {
-      "file": "src/ui/renderer/components/SpotlightTour.tsx",
-      "category": "lint/a11y/noStaticElementInteractions",
-      "count": 1
-    },
-    {
-      "file": "src/ui/renderer/components/SpotlightTour.tsx",
-      "category": "lint/a11y/useKeyWithClickEvents",
-      "count": 1
-    },
-    {
-      "file": "src/ui/renderer/components/SpotlightTour.tsx",
-      "category": "lint/correctness/useExhaustiveDependencies",
-      "count": 3
-    },
-    {
-      "file": "src/ui/renderer/components/SpotlightTour.tsx",
-      "category": "lint/suspicious/noArrayIndexKey",
-      "count": 1
-    },
-    {
       "file": "src/ui/renderer/components/StarredView.tsx",
       "category": "lint/a11y/useButtonType",
       "count": 1
@@ -10623,16 +10603,6 @@
       "count": 8
     },
     {
-      "file": "src/ui/renderer/components/__tests__/SpotlightTour.test.tsx",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 1
-    },
-    {
-      "file": "src/ui/renderer/components/__tests__/SpotlightTour.test.tsx",
-      "category": "lint/style/useImportType",
-      "count": 1
-    },
-    {
       "file": "src/ui/renderer/components/__tests__/StarredView.test.tsx",
       "category": "lint/style/noNonNullAssertion",
       "count": 3
@@ -10826,11 +10796,6 @@
       "file": "src/ui/renderer/components/__tests__/terminal-block-anchors.test.ts",
       "category": "lint/style/noNonNullAssertion",
       "count": 6
-    },
-    {
-      "file": "src/ui/renderer/components/__tests__/tour-anchors-trigger.test.tsx",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 5
     },
     {
       "file": "src/ui/renderer/components/chat-group-session-registry.ts",

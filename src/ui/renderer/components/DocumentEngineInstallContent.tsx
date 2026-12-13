@@ -1,7 +1,6 @@
-import { useBannerNotice } from "../context/NotificationHistoryContext.js";
 import { Loader } from "../../../components/ui/loader.js";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Download, Trash2, X } from "lucide-react";
+import { Download, Trash2 } from "lucide-react";
 import { Button } from "../../../components/ui/button.js";
 import { useTranslation } from "../../../i18n/react.js";
 import type { DocumentEngineApi, DocumentEngineApiError } from "../../../shared/document-engine-api.js";
@@ -45,8 +44,7 @@ function installationErrorKey(error: DocumentEngineApiError): string {
 }
 
 /** Optional installation is a direct user action and grants no document write authority. */
-export function DocumentEngineInstallContent({ onDismiss, api = getApi().documentEngine, darwin = isDarwin() }: {
-  onDismiss?: () => void;
+export function DocumentEngineInstallContent({ api = getApi().documentEngine, darwin = isDarwin() }: {
   api?: DocumentEngineApi;
   darwin?: boolean;
 }) {
@@ -135,22 +133,6 @@ export function DocumentEngineInstallContent({ onDismiss, api = getApi().documen
   // Runtime admission of an installed engine is not an install operation and cannot be cancelled.
   const cancellable = working && state?.phase !== "verifying-installation";
 
-  const historyActions = statusReadFailed || appMissing
-    ? [{ label: t("documentEngine.checkAgain"), disabled: acting, run: () => { void refresh(); } }]
-    : cancellable
-      ? [{ label: t("documentEngine.cancel"), disabled: acting || state?.phase === "cancelling", run: () => { void handleAction("cancel"); } }]
-      : working ? []
-        : ready ? [{ label: uninstallLabel, disabled: acting, run: () => { void handleAction("uninstall"); } }]
-          : [{ label: t(error ? "documentEngine.retry" : "documentEngine.install"), disabled: acting || (!state && !error) || !supported, run: () => { void handleAction("install"); } }];
-  if (canRemoveUnavailable) {
-    historyActions.push({ label: uninstallLabel, disabled: acting, run: () => { void handleAction("uninstall"); } });
-  }
-  const announcedByHistory = useBannerNotice("banner:document-engine", onDismiss ? {
-    severity: error && error !== "cancelled" ? "error" : "info",
-    message: [t("documentEngine.title"), t("documentEngine.description"), error ? t(installationErrorKey(error)) : null].filter(Boolean).join(" "),
-    actions: historyActions,
-  } : null);
-
   return <section className="space-y-3 rounded-lg border border-border bg-background p-4" data-testid="document-engine-install">
     <div className="flex items-start gap-3">
       <Download aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
@@ -158,9 +140,6 @@ export function DocumentEngineInstallContent({ onDismiss, api = getApi().documen
         <h3 className="text-body-sm font-medium">{t("documentEngine.title")} <span className="font-normal text-muted-foreground">{t("documentEngine.optional")}</span></h3>
         <p className="text-micro text-muted-foreground">{t("documentEngine.description")}</p>
       </div>
-      {onDismiss ? <Button variant="ghost" size="icon-xs" aria-label={t("documentEngine.later")} onClick={onDismiss}>
-        <X aria-hidden="true" className="h-3.5 w-3.5" />
-      </Button> : null}
     </div>
     {state ? <p className="text-micro text-muted-foreground" data-testid="document-engine-size">{t("documentEngine.size", {
       download: mebibytes(state.downloadBytes), installed: mebibytes(state.installedBytes), version: state.version,
@@ -182,7 +161,7 @@ export function DocumentEngineInstallContent({ onDismiss, api = getApi().documen
         value={state.downloadedBytes} aria-label={t("documentEngine.downloading")} />}
     </div>}
     {ready && <p role="status" className="text-micro text-muted-foreground">{t("documentEngine.ready")}</p>}
-    {error && <p role={announcedByHistory ? undefined : error === "cancelled" ? "status" : "alert"} className="text-micro text-destructive">{t(installationErrorKey(error))}</p>}
+    {error && <p role={error === "cancelled" ? "status" : "alert"} className="text-micro text-destructive">{t(installationErrorKey(error))}</p>}
     {statusReadFailed && error === "integrity-failed" ? <p className="text-micro text-muted-foreground">{t("documentEngine.repairRequired")}</p> : null}
     {!supported && !error && <p role="status" className="text-micro text-muted-foreground">{t("documentEngine.unsupported")}</p>}
     {appMissing && !error ? <p role="status" className="text-micro text-muted-foreground" data-testid="document-engine-app-missing">
@@ -204,7 +183,6 @@ export function DocumentEngineInstallContent({ onDismiss, api = getApi().documen
       {canRemoveUnavailable
         ? <Button type="button" size="sm" variant="outline" disabled={acting} onClick={() => void handleAction("uninstall")}>
           <Trash2 aria-hidden="true" className="mr-1 h-3.5 w-3.5" />{uninstallLabel}</Button> : null}
-      {onDismiss ? <Button type="button" size="sm" variant="ghost" onClick={onDismiss}>{t("documentEngine.later")}</Button> : null}
     </div>
   </section>;
 }
