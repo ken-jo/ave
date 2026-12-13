@@ -240,14 +240,14 @@ export function reportWindowsBackendLoss(observation: WindowsBackendObservation)
   return observed !== undefined && applyWindowsBackendLoss(observed);
 }
 
-function applyWindowsBackendLoss(observed: ObservedWindowsBackend): boolean {
+function applyWindowsBackendLoss(observed: ObservedWindowsBackend, reason?: "probe-failed" | "runtime-root-unproved"): boolean {
   const shellLost = observed.scope !== "extension" && containerBackend.isObserved(observed.measured);
   const extensionLost = observed.scope !== "shell" && containerBackendLossEpoch === observed.extensionEpoch
     && sameRoute(observed.extensionRoute, extensionRoute());
   if (shellLost) containerBackend.invalidate();
   if (extensionLost) {
     containerBackendLossEpoch += 1;
-    if (observed.scope === "common") withdrawWindowsContainerRoutes();
+    if (observed.scope === "common") withdrawWindowsContainerRoutes(reason);
     containerEvidenceChanged();
   }
   return shellLost || extensionLost;
@@ -272,15 +272,18 @@ export function recheckWindowsContainerBackendAfterShellFailure(dispatch?: Windo
   const observation = observeWindowsBackend("container");
   const observed = observations.get(observation);
   const flight: Promise<void> = (async () => {
-    let confirmedLoss = false;
+    let lossReason: "probe-failed" | "runtime-root-unproved" | undefined;
     try {
-      confirmedLoss = isSharedMxcStartLoss(await probeContainerPowerShellStart());
+      const result = await probeContainerPowerShellStart();
+      if (result.state === "unavailable" && isSharedMxcStartLoss(result)) {
+        lossReason = result.reason === "runtime-root-unproved" ? result.reason : "probe-failed";
+      }
     } catch { /* An inconclusive check cannot establish shared backend loss. */ }
-    if (confirmedLoss && observed !== undefined) {
+    if (lossReason !== undefined && observed !== undefined) {
       let resumeAdmission: (() => void) | undefined;
       try {
         await containerBackend.resolveConfirmedLoss(observed.measured, measured => {
-          applyWindowsBackendLoss({ ...observed, measured, extensionEpoch: containerBackendLossEpoch });
+          applyWindowsBackendLoss({ ...observed, measured, extensionEpoch: containerBackendLossEpoch }, lossReason);
         }, () => {
           if (resumeAdmission !== undefined) return;
           resumeAdmission = suspendWindowsHolderAdmission();
@@ -294,7 +297,7 @@ export function recheckWindowsContainerBackendAfterShellFailure(dispatch?: Windo
       }
     }
     const { windowsContainerConfirmationMinIntervalMs: min, windowsContainerConfirmationMaxIntervalMs: max } = TOOL_TIMEOUT_POLICY;
-    confirmationIntervalMs = confirmedLoss ? min : Math.min(max, Math.max(min, confirmationIntervalMs * 2));
+    confirmationIntervalMs = lossReason !== undefined ? min : Math.min(max, Math.max(min, confirmationIntervalMs * 2));
     confirmationNotBefore = performance.now() + confirmationIntervalMs;
   })().finally(() => {
     if (confirmation === flight) confirmation = undefined;

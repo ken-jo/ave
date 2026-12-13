@@ -362,14 +362,16 @@ export function suspendWindowsHolderAdmission(): () => void {
 }
 
 /** A confirmed shared loss withdraws both container routes until the host is proved again. */
-export function withdrawWindowsContainerRoutes(): void {
+export function withdrawWindowsContainerRoutes(reason: "probe-failed" | "runtime-root-unproved" = "probe-failed"): void {
   const current = _windowsSubstrate;
-  if (!current || (_windowsHolderPlan === undefined && current.shells !== "mxc")) return;
+  const integrityRefusal = reason === "runtime-root-unproved";
+  if (!current || (_windowsHolderPlan === undefined && current.shells !== "mxc"
+      && (!integrityRefusal || (current.mxc.state === "unavailable" && current.mxc.reason === reason)))) return;
   const { extensionPlan, ...substrate } = current;
-  const unavailable = { state: "unavailable", reason: "runtime-unavailable" } as const;
+  const unavailable = { state: "unavailable", reason: integrityRefusal ? "request-rejected" : "runtime-unavailable" } as const;
   setWindowsSandboxSubstrate({
     ...substrate,
-    mxc: { state: "unavailable", reason: "probe-failed" },
+    mxc: { state: "unavailable", reason },
     shells: current.shells === "none" ? "none" : "approved-host",
     extensions: "none",
     shellEgressIdentity: "shared",

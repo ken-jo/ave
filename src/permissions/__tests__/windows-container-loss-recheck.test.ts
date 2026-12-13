@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { deferred } from "../../__tests__/support/deferred.js";
+import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 
 const h = vi.hoisted(() => ({ probe: vi.fn() }));
 vi.mock("../mxc-windows.js", async (importOriginal) => ({
@@ -93,6 +94,49 @@ describe("container loss recheck after a shell failure", () => {
       expect.soft(getWindowsHolderBackendPlan()).toBeUndefined();
       expect.soft(getExtensionBackendPlan()).toMatchObject({ readiness: "unavailable", selectedBackend: "none" });
       expect(consume).toThrow(/does not match/u);
+    }
+  });
+
+  it.each([true, false])("refuses extension starts after runtime root proof loss (attended: %s)", async attended => {
+    h.probe.mockResolvedValue(failure("runtime-root-unproved", "root changed"));
+    const { windowsSubstrateFor } = await import("../../boot/steps/windows-sandbox-plan.js");
+    const { answerEachStart, FIXTURE_START_IDENTITY } = await import("../../__tests__/support/approved-extension-start.js");
+    const { setAveHomePrivacyAtBoot, _resetAveHomePrivacyForTest } = await import("../../shared/ave-home.js");
+    const { assertExtensionStartAllowed } = await import("../os-sandbox.js");
+    const { setPluginWorkerConfinementRequestedAtBoot, setWindowsSandboxSubstrate, getWindowsSandboxSubstrate } = await import("../sandbox-capability.js");
+    const { __resetExtensionStartsForTest, runExtensionStart, setExtensionStartAsker } = await import("../extension-start-consent.js");
+    const { recheckWindowsContainerBackendAfterShellFailure } = await import("../windows-confinement-evidence.js");
+    const platform = process.platform;
+    const asker = { ask: vi.fn(answerEachStart(() => "no")), notify: vi.fn() };
+    const launch = vi.fn();
+    const pending = { key: "plugin-child:example", kind: "plugin-child" as const, label: "example" };
+    try {
+      setProcessPlatform("win32");
+      setPluginWorkerConfinementRequestedAtBoot(true);
+      setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: "C:/Users/alice/.ave", sid: "S-1-5-21-1" });
+      setExtensionStartAsker(asker);
+      setWindowsSandboxSubstrate(windowsSubstrateFor({
+        shellRequested: false, workerRequested: true, mxc: { state: "available" },
+        extensionMxc: { state: "available" }, windowsBuild: null,
+      }, "proxy-only"));
+
+      await recheckWindowsContainerBackendAfterShellFailure();
+
+      expect.soft(getWindowsSandboxSubstrate()).toMatchObject({
+        mxc: { state: "unavailable", reason: "runtime-root-unproved" },
+        extensionPlan: { selectedBackend: "none", readiness: "rejected", reason: "request-rejected" },
+      });
+      await expect.soft(runExtensionStart(pending, { sessionId: "example", attended }, async authority => {
+        assertExtensionStartAllowed({ start: { key: pending.key, identity: FIXTURE_START_IDENTITY, authority, spend: true } });
+        launch();
+      })).rejects.toMatchObject({ code: "extension-readiness-refused" });
+      expect.soft(asker.ask).not.toHaveBeenCalled();
+      expect.soft(asker.notify).not.toHaveBeenCalled();
+      expect(launch).not.toHaveBeenCalled();
+    } finally {
+      __resetExtensionStartsForTest();
+      _resetAveHomePrivacyForTest();
+      setProcessPlatform(platform);
     }
   });
 
