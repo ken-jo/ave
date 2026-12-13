@@ -11,6 +11,9 @@ export function makeSubagentLoopDeps(
   return {
     settingsService: {
       get: () => fakeLlmSettings(),
+      // Loop fixtures exercise turns, not the post-answer suggestion call, so keep it off.
+      getSaved: (key: string) => (key === "features" ? { suggestedRepliesEnabled: false } : fakeLlmSettings()),
+      onChanged: () => () => undefined,
       getSecret: () => "test-key",
     },
     systemPromptBuilder: {

@@ -27,6 +27,8 @@ export type CheckpointTrigger = "auto-compact" | "manual";
 
 export const EMPTY_ASSISTANT_RESPONSE_TEXT = t("be_chatStreamState.emptyAssistantResponse");
 
+export type ChatStreamTextReplacement = { type: "text_replaced"; text: string; roundIndex?: number };
+
 export type ChatStreamEvent = {
   type: string;
   streamId?: number;
@@ -593,6 +595,13 @@ export function upsertStreamingAssistant(
     next.push({ kind: "assistant" as const, text, streaming: true });
   }
   return next;
+}
+
+export function replaceStreamingAssistantText(entries: ChatEntry[], text: string): ChatEntry[] {
+  if (text) return upsertStreamingAssistant(entries, text);
+  const index = streamingEntryIdx(entries, "assistant");
+  if (index < 0) return entries;
+  return [...entries.slice(0, index), ...entries.slice(index + 1)];
 }
 
 export function finalizeStreamingReasoning(
@@ -1230,8 +1239,12 @@ export function acceptAssistantRoundFrame(
   updateEntries: (update: (entries: ChatEntry[]) => ChatEntry[]) => void,
   streamedThought: string,
 ): boolean {
-  if (event.type !== "text_delta" && event.type !== "reasoning_delta" && event.type !== "assistant_round") return boundaries.accept(event);
+  if (event.type !== "text_delta" && event.type !== "text_replaced" && event.type !== "reasoning_delta" && event.type !== "assistant_round") return boundaries.accept(event);
   const round: AssistantRoundView = state.current ?? { streamId: event.streamId, highestCommittedRound: -1, openRound: null };
+  // A new round after Stop must identify itself. An unindexed late frame cannot revise a committed answer.
+  if (round.pendingStop && event.roundIndex === undefined) return false;
+  // A provider retry can replace the current draft only while its round is still open.
+  if (event.type === "text_replaced" && round.openRound === null) return false;
   const next = advanceAssistantRound(round, event);
   if (!next || !boundaries.accept(event)) return false;
   const pendingStop = event.type === "assistant_round" && event.stopReason === "end_turn" && !event.hasToolCalls

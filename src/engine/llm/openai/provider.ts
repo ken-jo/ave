@@ -5,11 +5,12 @@ import type {
   ProviderRequestInputProjectionParams,
   StreamEvent,
   StreamTurnParams,
+  StructuredOutputRequest,
 } from "../types.js";
 import { projectOpenAiMessages, projectOpenAiTools } from "./request.js";
 import { estimateRequestInputProjection } from "../../request-input-projection.js";
 
-type OpenAiTransport = Pick<LLMProvider, "streamTurn" | "projectRequestInput" | "listSubscriptionModels">;
+type OpenAiTransport = Pick<LLMProvider, "streamTurn" | "projectRequestInput" | "listSubscriptionModels" | "generateStructured">;
 
 export type OpenAiProviderConnection =
   | {
@@ -58,6 +59,11 @@ export class OpenAiProvider implements LLMProvider {
       return Promise.reject(new Error("model catalog unavailable for this connection"));
     }
     return this.transport.listSubscriptionModels();
+  }
+
+  async generateStructured(request: StructuredOutputRequest): Promise<unknown> {
+    if (this.connectionKind !== "api-key") return undefined;
+    return this.transport.generateStructured?.(request);
   }
 
   projectRequestInput(

@@ -66,6 +66,7 @@ function fallbackRoutesFor(
 export interface FallbackCallbacks {
   onFallback?: (from: string, to: string) => void;
   onStatus?: (status: FallbackStatus) => void;
+  onAttempt?: (provider: LLMProvider, params: StreamTurnParams) => void;
 }
 
 export interface FallbackStatus {
@@ -170,6 +171,7 @@ async function* attemptStreamWithRetries(
       maxAttempts: MAX_ATTEMPTS_PER_PROVIDER,
     });
     try {
+      callbacks?.onAttempt?.(provider, params);
       yield* attemptStream(provider, params);
       return;
     } catch (err) {
@@ -293,6 +295,10 @@ export class FallbackProvider implements LLMProvider {
 
   streamTurn(params: StreamTurnParams): AsyncIterable<StreamEvent> {
     return this.streamTurnWithCallbacks(params);
+  }
+
+  async generateStructured(request: import("../types.js").StructuredOutputRequest): Promise<unknown> {
+    return this.primary.generateStructured?.(request);
   }
 }
 

@@ -20,7 +20,8 @@ import { verifyAveScratchDir } from "../shared/ave-scratch.js";
 import { hostScriptRuntimePaths } from "../main/host-script-runtime.js";
 import type { ProjectIdentity } from "../shared/project-identity.js";
 import { escapeHtml } from "../shared/escape-html.js";
-import { BROWSER_TOOL } from "../shared/browser-tools.js";
+import { BROWSER_TOOL, isBrowserToolName } from "../shared/browser-tools.js";
+import { BROWSER_HUMAN_VERIFICATION_GUIDANCE } from "../shared/browser-challenge.js";
 import { formatLocalIsoWithOffset, hostTimeZone } from "../shared/format-time.js";
 import type { TurnContextItem } from "./turn-context.js";
 import { execTurnRequested } from "../main/exec-mode.js";
@@ -608,6 +609,7 @@ export class SystemPromptBuilder {
           ? toolRegistry.getToolSchemasForScope(scope, true)
           : toolRegistry.getToolSchemas(undefined, true);
         if (schemas.length === 0) return "";
+        const browserEnabled = schemas.some((schema) => isBrowserToolName(schema.name));
         const paneGuidance = this.activeSessionId && deps.getBrowserPaneGuidance && schemas.some((schema) => schema.name === BROWSER_TOOL.navigate)
           ? deps.getBrowserPaneGuidance(this.activeSessionId)
           : "";
@@ -615,6 +617,7 @@ export class SystemPromptBuilder {
           "<available-tools>",
           t("be_systemPromptBuilder.toolSchemasAvailableIntro"),
           t("be_systemPromptBuilder.toolSchemasSourceNote"),
+          ...(browserEnabled ? [BROWSER_HUMAN_VERIFICATION_GUIDANCE] : []),
           ...(paneGuidance ? [paneGuidance] : []),
           "",
           ...renderToolGroups(schemas, (s) =>
@@ -751,14 +754,6 @@ export class SystemPromptBuilder {
         if (!this.routineMode) return "";
         return t("be_systemPromptBuilder.routineSummaryTagInstruction");
       },
-    });
-
-    // Keep the suggested-replies wire contract aligned with docs/architecture/proposals/suggested-replies-ghost-text.md.
-    this.sources.push({
-      id: 9.85,
-      name: "Suggested Replies",
-      refresh: "static",
-      build: () => t("be_systemPromptBuilder.suggestedRepliesInstruction"),
     });
 
     this.sources.sort((a, b) => a.id - b.id);

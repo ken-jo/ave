@@ -393,7 +393,7 @@ function rememberScopeTools(request: Pick<ApprovalRequest, "toolName" | "source"
   return request.toolName;
 }
 
-/** The host and port displayed for an origin in a conversation site grant. */
+/** The site as the user knows it: an origin's host, without a default port. */
 function siteHost(origin: string): string {
   try {
     return new URL(origin).host;

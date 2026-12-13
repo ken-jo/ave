@@ -118,7 +118,7 @@ describe("computeComposerPlaceholder", () => {
   });
 
   it("streaming + 활성 chip 이 동시에 있으면 추천 UI 가 placeholder 를 숨김", () => {
-    // `suggested_replies` 이벤트가 `done`보다 먼저 도착하므로, streaming placeholder 를 유지하면 ghost/chip 과 같은 textarea 줄에서 겹쳐 보인다.
+    // Even in a transient mixed state, the ghost owns the textarea hint.
     expect(
       computeComposerPlaceholder({
         hasApiKey: true,

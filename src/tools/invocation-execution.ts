@@ -35,7 +35,8 @@ import { runWithAgentObservationInvocation } from "./agent-observation-context.j
 import { preparedShellCommand } from "./prepared-shell-invocation.js";
 import { screenEgressRequest } from "../permissions/reviewer/risk-classifier.js";
 import { browserApprovalCardFacts, isCanonicalBrowserTool } from "./browser-tools.js";
-import { browserOrigin } from "../shared/browser-tools.js";
+import { BROWSER_TOOL, browserOrigin } from "../shared/browser-tools.js";
+import { trimOversizedToolResult } from "../shared/tool-result-trim.js";
 import { validateExternalUrl } from "../shared/external-url.js";
 import { isCanonicalWebFetchTool } from "./web-fetch.js";
 import { runWithEffectGateContext, type EffectApprovalRefusal } from "../permissions/effect-enforcement.js";
@@ -1871,11 +1872,17 @@ export async function executeAuthorizedToolInvocation(
     }
   }
 
+  const contentBeforeFeedback = content;
   if (postFeedback) content = `${content}\n\n[Hook Feedback]\n${postFeedback}`;
   if (scriptPost.results.length > 0 && scriptPost.decision === "deny") {
     content = `${content}\n\n[Script Hook Feedback]\n${scriptPost.reason}`;
   }
   if (preResult.feedback) content = `${content}\n\n[Pre-Hook Note]\n${preResult.feedback}`;
+  // Keep the snapshot and its existing output budget when hook diagnostics would displace it.
+  if (!isError && toolUse.name === BROWSER_TOOL.snapshot && isCanonicalBrowserTool(tool)
+    && content !== contentBeforeFeedback && trimOversizedToolResult(content).truncated) {
+    content = contentBeforeFeedback;
+  }
 
   // ── Step 7b: DLP 민감 데이터 마스킹 ────────────
   //

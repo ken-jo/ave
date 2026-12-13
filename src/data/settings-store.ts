@@ -498,6 +498,8 @@ export interface FeatureFlags {
   idleMemoryConsolidation?: boolean;
   /** Review verified skill invocations at task or session completion. */
   automaticSkillMemory?: boolean;
+  /** Allow a separate model request for main chat follow-ups. */
+  suggestedRepliesEnabled?: boolean;
   /** When true, a queued background sub-agent Message may start a new parent turn while that exact parent
    * session is loaded and idle. Default false: the durable mailbox joins the user's next turn instead. */
   subAgentAutonomousWake?: boolean;

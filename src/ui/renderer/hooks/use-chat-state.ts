@@ -18,6 +18,7 @@ import {
   setAssistantError,
   settleAssistantRound,
   TranscriptBoundaries,
+  replaceStreamingAssistantText,
   upsertStreamingAssistant,
   type AssistantRoundView,
   type ChatEntry,
@@ -27,7 +28,7 @@ import { debugLog, isDebugStreamEnabled } from "../../../lib/debug-stream.js";
 import { isMissingStagedEnvelopeErrorMessage } from "../../../shared/staged-origins.js";
 import type { AveApi } from "../types.js";
 import { RETRY_STEERING_NOT_RESENT, type ContinueAuthority } from "../../../shared/chat-origin.js";
-import { resetSuggestedReplies } from "./use-suggested-replies.js";
+import { suggestedRepliesStore } from "./use-suggested-replies.js";
 import { errorMessage } from "../../../shared/error-message.js";
 import { PERMISSIONS } from "../../../shared/ipc-channels.js";
 
@@ -79,6 +80,7 @@ export function useChatState(
    */
   onProviderFallback: (message: string) => void,
 ) {
+  const suggestions = suggestedRepliesStore(api);
   const [entries, setEntries] = useState<ChatEntry[]>([]);
   const [streaming, updateStreaming] = useState(false);
   const streamingRef = useRef(false);
@@ -156,6 +158,11 @@ export function useChatState(
         });
       }
       const streamId = typeof ev.streamId === "number" ? ev.streamId : null;
+      // Suggestions are post-terminal frames. They cannot adopt or reopen a transcript stream.
+      if (ev.type === "suggested_replies") {
+        if (streamId !== null) suggestions.publish(streamId, "reply" in ev ? ev.reply : undefined);
+        return;
+      }
       if (ev.type === "guidance_dropped") {
         // Engine cleanup can settle guidance after the stream reported an error.
         if (streamId === null || streamId === (activeStreamIdRef.current ?? failedStreamIdRef.current)) {
@@ -177,6 +184,7 @@ export function useChatState(
           if (retiredStreamIdRef.current !== null && streamId <= retiredStreamIdRef.current) {
             if (!retiredToolEnd) return;
           } else {
+            suggestions.reset();
             failedStreamIdRef.current = null;
             activeStreamIdRef.current = streamId;
             if (debugStreamEnabled) debugLog("stream", "activeStreamId:adopt", { streamId });
@@ -201,6 +209,7 @@ export function useChatState(
               retiredStreamIdRef.current ?? activeStreamIdRef.current,
               activeStreamIdRef.current,
             );
+            suggestions.reset();
             supersededStreamIdRef.current = null;
             activeStreamIdRef.current = streamId;
             if (debugStreamEnabled) debugLog("stream", "activeStreamId:supersede", { streamId });
@@ -218,6 +227,7 @@ export function useChatState(
       }
       if (!acceptAssistantRoundFrame(ev, assistantRoundRef, boundariesRef.current, setEntries, thoughtRef.current)) return;
       if (ev.type === "user_message") {
+        suggestions.reset();
         if (ev.hostSubmitted && streamId !== null && streamId > hostSubmittedStreamIdRef.current) {
           hostSubmittedStreamIdRef.current = streamId;
           setStreaming(true);
@@ -233,6 +243,10 @@ export function useChatState(
         if (!message) return;
         const round = assistantRoundRef.current;
         setEntries((p) => applyAssistantStatus(p, message, round));
+      } else if (ev.type === "text_replaced" && typeof ev.text === "string") {
+        const text = ev.text;
+        streamRef.current = text;
+        setEntries((p) => replaceStreamingAssistantText(p, text));
       } else if (ev.type === "text_delta" && ev.text) {
         // The accumulator advances HERE, not inside the updater. React runs an
         // updater at flush time, so a ref mutated in one only catches up when
@@ -310,6 +324,10 @@ export function useChatState(
       } else if (isTranscriptFrame(ev)) {
         setEntries((p) => applyTranscriptFrame(p, ev));
       } else if (ev.type === "done") {
+        if (streamId !== null && !ev.interrupted && !ev.projectWorkRevoked
+          && ev.route !== "command" && streamId !== supersededStreamIdRef.current) {
+          suggestions.complete(streamId);
+        }
         // Defensive clear — if compact started but compact_notice never arrived (engine error path swallowed the throw), this
         // prevents the indicator from sticking forever.
         setIsCompacting(false);
@@ -348,11 +366,12 @@ export function useChatState(
 
     return () => {
       unsub();
+      suggestions.reset();
       if (w.__aveChatStream && w.__aveChatStream._emit === handleStreamEvent) {
         delete w.__aveChatStream;
       }
     };
-  }, [api, releaseActiveStream, setStreaming]);
+  }, [api, releaseActiveStream, setStreaming, suggestions]);
 
   // Imperative method exposed to App.tsx — App owns the trigger-import
   // listener (it has access to handleAsk for the auto-fired chat
@@ -407,6 +426,7 @@ export function useChatState(
   }, []);
 
   const beginStreamingRequest = useCallback(() => {
+    suggestions.reset();
     const requestId = ++streamingRequestRef.current;
     if (activeStreamIdRef.current === null) assistantRoundRef.current = null;
     if (isDebugStreamEnabled()) {
@@ -417,7 +437,7 @@ export function useChatState(
     }
     setStreaming(true);
     return requestId;
-  }, [setStreaming]);
+  }, [setStreaming, suggestions]);
 
   const finishStreamingRequest = useCallback((requestId: number) => {
     const match = streamingRequestRef.current === requestId;
@@ -570,13 +590,13 @@ export function useChatState(
     assistantRoundRef.current = null;
     // Same class as applyLoadedSession: the transcript on screen is replaced, so the previous conversation's suggestions no
     // longer follow from it.
-    resetSuggestedReplies();
+    suggestions.reset();
     streamRef.current = "";
     thoughtRef.current = "";
     assistantRoundRef.current = null;
     releaseActiveStream();
     setEntries(seeded);
-  }, [releaseActiveStream]);
+  }, [releaseActiveStream, suggestions]);
 
   const clearForNewChat = useCallback(() => {
     setEntries([]);
@@ -589,16 +609,17 @@ export function useChatState(
     // They are also load-bearing for layout — a leftover snapshot keeps the
     // brand-new, empty conversation reading as "suggestions on screen", which
     // holds the composer docked at the bottom instead of centering it.
-    resetSuggestedReplies();
+    suggestions.reset();
     // New chat: any prior session's in-flight compact indicator is stale.
     setIsCompacting(false);
     setCompactTriggerSource(null);
     setIsRecoveryExhausted(false);
-  }, [releaseActiveStream]);
+  }, [releaseActiveStream, suggestions]);
 
   const appendUserMessage = useCallback((content: string, injectHint?: "queue" | "interrupt"): void => {
+    suggestions.reset();
     setEntries((p) => appendUserEntry(p, content, injectHint));
-  }, []);
+  }, [suggestions]);
 
   const dropUserMessage = useCallback((content: string): void => {
     setEntries((p) => dropOptimisticUserEntry(p, content));
@@ -668,9 +689,9 @@ export function useChatState(
     setIsCompacting(false);
     // The loaded session did not produce the pending suggestions; whatever the user was reading before is gone from the
     // transcript.
-    resetSuggestedReplies();
+    suggestions.reset();
     setEntries(loaded);
-  }, [releaseActiveStream]);
+  }, [releaseActiveStream, suggestions]);
 
   const applyInitialSession = useCallback((loaded: ChatEntry[]) => {
     assistantRoundRef.current = null;
@@ -691,9 +712,9 @@ export function useChatState(
     setIsCompacting(false);
     // The rewind drops the assistant turn the suggestions were generated from, so they no longer describe any reply the user
     // can see.
-    resetSuggestedReplies();
+    suggestions.reset();
     setEntries((p) => p.slice(0, entryIndex + 1));
-  }, [releaseActiveStream]);
+  }, [releaseActiveStream, suggestions]);
 
   /** Intercept /compact and leave successful history rendering to compact_notice. */
   const handleCompactCommand = useCallback(

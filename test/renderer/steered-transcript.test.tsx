@@ -52,7 +52,7 @@ interface Scenario {
   name: string;
   control?: true;
   firstSuffix?: string;
-  firstSuggestion?: true;
+  checkpoint?: true;
   toolFirst?: true;
   second?: "answer" | "empty" | "reasoning" | "tool";
   guide?: true;
@@ -73,7 +73,7 @@ const SCENARIOS = {
     { name: "usable continuation", guide: true, second: "answer" },
     { name: "empty continuation", guide: true, second: "empty" },
     { name: "empty after held suffix", guide: true, second: "empty", firstSuffix: "<s" },
-    { name: "next answer after a suggestion", guide: true, second: "answer", firstSuggestion: true },
+    { name: "next answer after a checkpoint", guide: true, second: "answer", checkpoint: true },
     { name: "reasoning nudges end without an answer", guide: true, second: "reasoning" },
     { name: "tool work before two delivered rows", guide: true, second: "answer", toolFirst: true },
     { name: "ordinary completion", control: true, second: "answer" },
@@ -82,7 +82,7 @@ const SCENARIOS = {
     { name: "context error and done", notice: "context-error", result: "context-error" },
     { name: "provider error and done", guide: true, notice: "stream-error", result: "stream-error" },
     { name: "cap diagnostic", notice: "cap", result: "round-cap" },
-    { name: "failure without an error frame", result: "stream-error", firstSuggestion: true },
+    { name: "failure without an error frame", result: "stream-error" },
   ],
   [TerminalPath.NonAnswerReturn]: [
     { name: "input wait", guide: true, second: "tool", result: "input-required" },
@@ -730,7 +730,7 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
             callbacks.onToolEnd?.("inspect", "Found file", false, tool, undefined, 1);
           }
           if (!scenario.control) {
-            callbacks.onTextDelta?.(first + (scenario.firstSuggestion ? "<suggested_replies>Earlier candidate</suggested_replies>" : ""));
+            callbacks.onTextDelta?.(first);
             commit(callbacks, first, "first-row", { continuesForGuidance: true });
           }
           ready.resolve(callbacks);
@@ -772,7 +772,7 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
       expect(view.entries().find(row => row.kind === "assistant" && row.text === first)).toMatchObject({ messageId: "first-row" });
     }
     await act(async () => {
-      if (scenario.firstSuggestion && scenario.second === "answer") {
+      if (scenario.checkpoint) {
         dispatch({ kind: "compaction.completed", removedMessages: 1, freedTokens: 100, estimatedAfter: 40, ownerDetail: {} });
       }
       if (scenario.second === "tool") {
@@ -786,7 +786,6 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
       if (scenario.second === "answer") {
         callbacks.onReasoningDelta?.("Continuation thought");
         callbacks.onTextDelta?.(NEXT);
-        callbacks.onTextDelta?.("<suggested_replies>Current candidate</suggested_replies>");
         if (scenario.guide) deliver(callbacks);
         if (scenario.toolFirst) deliver(callbacks, "Keep the examples", "second-steer");
         commit(callbacks, NEXT, "second-row", { thought: "Continuation thought" });
@@ -971,9 +970,5 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
       if (isMain) expect(rendered.queryAllByTitle(t("turnActionBar.retryButton"))).toHaveLength(3);
     }
     if (path === TerminalPath.Superseded) expect(rendered.queryByText(/Execution failed/)).toBeNull();
-    const suggestions = view.wire.filter(frame => frame.type === "suggested_replies");
-    if (suggestions.length > 0) {
-      expect(suggestions).toMatchObject([{ reply: scenario.second === "answer" ? "Current candidate" : null }]);
-    }
   });
 });

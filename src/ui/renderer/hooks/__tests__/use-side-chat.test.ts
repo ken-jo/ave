@@ -1477,6 +1477,39 @@ describe("useSideChat unified-transcript rendering (tool / thinking / permission
     )).toBe(false);
   });
 
+  it.each(["", "Accepted"])("settles a stopped retry with accepted text %j", async (prefill) => {
+    const { api, emit, acceptTurn, spies } = makeApi();
+    const { result } = renderHook(() => useSideChat(api));
+    await act(async () => { await result.current.send("Try again"); });
+    acceptTurn(1);
+    const separator = prefill ? " " : "";
+    const draft = `${prefill}${separator}Draft`;
+    const finalText = `${prefill}${separator}Final`;
+    emit({ type: "text_delta", text: draft, streamId: 1 });
+    expect(lastAssistant(result.current.entries)).toMatchObject({ text: draft, streaming: true });
+    emit({ type: "text_replaced", text: prefill, streamId: 1 });
+    if (prefill) {
+      expect(lastAssistant(result.current.entries)).toMatchObject({ text: prefill, streaming: true });
+    } else {
+      expect(lastAssistant(result.current.entries)).toBeUndefined();
+    }
+    emit({ type: "text_delta", text: `${separator}Final`, streamId: 1 });
+    expect(lastAssistant(result.current.entries)).toMatchObject({ text: finalText, streaming: true });
+
+    await act(async () => { await result.current.abort(); });
+    emit({ type: "done", interrupted: true, streamId: 1 });
+    const settled = { kind: "assistant", text: finalText, interrupted: true };
+    expect(lastAssistant(result.current.entries)).toMatchObject({ ...settled, streaming: false });
+    spies.load.mockResolvedValueOnce({
+      ok: true, sessionId: "side-1", messages: [
+        { index: 0, role: "user", content: "Try again" },
+        { index: 1, role: "assistant", content: finalText, interrupted: true },
+      ],
+    });
+    await act(async () => { await result.current.loadSession("side-1"); });
+    expect(lastAssistant(result.current.entries)).toMatchObject(settled);
+  });
+
   it("renders a tool_start/tool_end pair as a tool_group entry (parity with main)", async () => {
     const { api, emit, acceptTurn } = makeApi();
     const { result } = renderHook(() => useSideChat(api));

@@ -2,6 +2,7 @@
 // Human input pauses mutation; active-surface hints are not authority and missing bound tabs must fail.
 // Layout restores creator and pane-conversation identity, never control leases or origin approvals.
 import type { WebContents } from "electron";
+import { randomUUID } from "node:crypto";
 import type {
   ActiveWorkspaceSurface,
   BrowserTabBindRequest,
@@ -19,6 +20,7 @@ import { parseBrowserSessionActor } from "../../shared/browser-surface.js";
 import { isSavedTerminalOrPage, savedPanelTabs, type MainLayoutSnapshot, type SavedMainSurface, type SavedSurface } from "../../shared/main-layout.js";
 import { createLogger } from "../../lib/logger.js";
 import type { BrowserTabOpener } from "../../shared/permissions-events.js";
+import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { browserOrigin } from "../../shared/browser-tools.js";
 import { currentAgentObservationIdentity } from "../../tools/agent-observation-context.js";
 import { rebindBrowserPopupNavigation, retireBrowserPopupNavigation } from "./browser-popup-navigation.js";
@@ -154,6 +156,10 @@ export interface BrowserTabRecord<G extends BrowserGuest> {
   agentOrigin: string | null;
   controlMode: BrowserControlMode;
   controlGeneration: number;
+  handback?: {
+    readonly generation: number;
+    readonly snapshotsBySession: Map<string, { documentId: number; controlGeneration: number }>;
+  };
   readonly targetKind: "embedded" | "popup";
   readonly openerTabId: string | null;
   owner: BrowserSessionActor | null;
@@ -168,6 +174,12 @@ export interface BrowserTabRecord<G extends BrowserGuest> {
 export interface BrowserTabView extends BrowserTabControlView {
   readonly openedBy: BrowserTabOpener;
   readonly active: boolean;
+}
+
+export interface BrowserHandbackNotice {
+  /** Identifies one conversation, registry tab and control generation across process lifetimes. */
+  readonly id: string;
+  readonly tabId: string;
 }
 
 // How the registry reaches a window's renderer. Installed by the browser IPC domain.
@@ -246,6 +258,7 @@ export class BrowserTabRegistry<G extends BrowserGuest> {
   private readonly handleByWindowTab = new Map<string, string>();
   // A takeover before bind must also prevent a pending new-tab request from granting control later.
   private readonly userOwnedTabs = new Set<string>();
+  private readonly resumeWaiters = new Map<BrowserTabRecord<G>, Set<(resumed: boolean) => void>>();
   private readonly pausedControllers = new Map<string, BrowserSessionActor>();
   private readonly nativeTabs = new Map<string, { select(): boolean | Promise<boolean>; close(): void }>();
   private readonly activePopup = new Map<number, string>();
@@ -261,6 +274,7 @@ export class BrowserTabRegistry<G extends BrowserGuest> {
   // Pane tabs an agent asked to close while a conversation was bound to them.
   private readonly closingByAgent = new Set<string>();
   private readonly pending = new Map<string, PendingTabOp>();
+  private readonly handbackNotices = new Map<string, Map<string, BrowserHandbackNotice>>();
   private nextAttachment = 0;
   private readonly injectedTouches = new Map<number, { pressed: boolean; down: boolean; shown: boolean }>();
   private readonly touchWatches = new Set<TouchWatchState>();
@@ -557,6 +571,7 @@ export class BrowserTabRegistry<G extends BrowserGuest> {
       if (tab.guest !== guest) continue;
       tab.guest = null;
       this.settlingLeases.delete(tab.handle);
+      this.settleResumeWaiters(tab, false);
       this.invalidateActions(tab, "the tab's page was closed");
       tab.lease = null;
       if (this.activePopup.get(tab.windowId) === tab.handle) this.activePopup.delete(tab.windowId);
@@ -639,6 +654,7 @@ export class BrowserTabRegistry<G extends BrowserGuest> {
         other.guest = null;
         this.settlingLeases.delete(other.handle);
         other.documentId++;
+        this.settleResumeWaiters(other, false);
         this.invalidateActions(other, "the tab's page moved");
         other.lease = null;
         this.broadcastControl(other.windowId);
@@ -647,6 +663,7 @@ export class BrowserTabRegistry<G extends BrowserGuest> {
     if (tab.guest !== entry.guest) {
       this.settlingLeases.delete(tab.handle);
       tab.documentId++;
+      this.settleResumeWaiters(tab, false);
       this.invalidateActions(tab, "the tab's page was replaced");
       tab.lease = null;
     }
@@ -710,17 +727,62 @@ export class BrowserTabRegistry<G extends BrowserGuest> {
     return !tab || tab.targetKind !== "popup" ? false : this.resumeRecord(tab);
   }
 
+  waitForResume(tab: BrowserTabRecord<G>, actor: BrowserSessionActor, signal?: AbortSignal): Promise<boolean> {
+    const controller = this.pausedControllers.get(tab.handle) ?? tab.owner;
+    if (tab.controlMode !== "human-paused" || controller?.sessionId !== actor.sessionId
+      || !this.tabActionAccess(tab.windowId, tab.handle, actor) || signal?.aborted) return Promise.resolve(false);
+    const waiters = this.resumeWaiters.get(tab) ?? new Set<(resumed: boolean) => void>();
+    this.resumeWaiters.set(tab, waiters);
+    return new Promise((resolve) => {
+      const finish = (resumed: boolean) => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", abort);
+        waiters.delete(finish);
+        if (!waiters.size) this.resumeWaiters.delete(tab);
+        resolve(resumed);
+      };
+      const abort = () => finish(false);
+      const timer = setTimeout(abort, TOOL_TIMEOUT_POLICY.browserResumeWaitMs);
+      signal?.addEventListener("abort", abort, { once: true });
+      waiters.add(finish);
+    });
+  }
+
+  private settleResumeWaiters(tab: BrowserTabRecord<G>, resumed: boolean): void {
+    for (const finish of this.resumeWaiters.get(tab) ?? []) finish(resumed);
+  }
+
+  pendingHandbackNotices(sessionId: string): BrowserHandbackNotice[] {
+    return [...(this.handbackNotices.get(sessionId)?.values() ?? [])];
+  }
+
+  acknowledgeHandbackNotices(sessionId: string, notices: readonly BrowserHandbackNotice[]): void {
+    const pending = this.handbackNotices.get(sessionId);
+    if (!pending) return;
+    for (const { id, tabId } of notices) {
+      // A Resume while the request was in flight is still pending.
+      if (pending.get(tabId)?.id === id) pending.delete(tabId);
+    }
+    if (pending.size === 0) this.handbackNotices.delete(sessionId);
+  }
+
   private resumeRecord(tab: BrowserTabRecord<G>): boolean {
-    if (!tab || tab.controlMode !== "human-paused" || (!tab.owner && !this.pausedControllers.has(tab.handle))) return false;
+    const controller = this.pausedControllers.get(tab.handle) ?? tab.owner;
+    if (tab.controlMode !== "human-paused" || !controller) return false;
     const url = tab.guest!.getURL();
     if (url !== "about:blank" && browserOrigin(url) === null) return false;
     if (tab.guest) retireBrowserPopupNavigation(tab.guest, tab.lease?.id);
     tab.actions.abort(new Error("browser control was resumed with new authority"));
     tab.actions = new AbortController();
     tab.controlGeneration++;
+    const pending = this.handbackNotices.get(controller.sessionId) ?? new Map<string, BrowserHandbackNotice>();
+    pending.set(tab.handle, { id: randomUUID(), tabId: tab.handle });
+    this.handbackNotices.set(controller.sessionId, pending);
+    tab.handback = { generation: tab.controlGeneration, snapshotsBySession: new Map() };
     tab.lease = null;
     tab.controlMode = "agent-active";
     if (tab.rendererTabId !== null) this.userOwnedTabs.delete(windowTabKey(tab.windowId, tab.rendererTabId));
+    this.settleResumeWaiters(tab, true);
     this.broadcastControl(tab.windowId);
     return true;
   }
@@ -1292,6 +1354,7 @@ export class BrowserTabRegistry<G extends BrowserGuest> {
     }
     for (const tab of this.tabs.values()) {
       if (tab.windowId !== windowId) continue;
+      this.settleResumeWaiters(tab, false);
       this.invalidateActions(tab, "the browser window was closed");
       this.settlingLeases.delete(tab.handle);
       tab.lease = null;
@@ -1637,6 +1700,7 @@ export class BrowserTabRegistry<G extends BrowserGuest> {
   }
 
   __reset(): void {
+    for (const waiters of this.resumeWaiters.values()) for (const finish of waiters) finish(false);
     for (const tab of this.tabs.values()) if (tab.guest) retireBrowserPopupNavigation(tab.guest);
     for (const pending of this.pendingFocus.values()) pending.settle(false);
     this.focusReceipts.clear();
@@ -1650,6 +1714,7 @@ export class BrowserTabRegistry<G extends BrowserGuest> {
     this.handleByWindowTab.clear();
     this.userOwnedTabs.clear();
     this.pausedControllers.clear();
+    this.handbackNotices.clear();
     this.nativeTabs.clear();
     this.activePopup.clear();
     this.revisions.clear();

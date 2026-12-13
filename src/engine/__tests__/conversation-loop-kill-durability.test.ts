@@ -83,9 +83,10 @@ describe("SIGKILL mid-turn", () => {
     expect(partial).toMatchObject({ role: "assistant", meta: { interrupted: true, interruptedBy: "host-exit" } });
     // Recovery guarantees an ordered stream prefix; throttle scheduling determines its length.
     const content = String(partial.content);
-    const chunks = content.split(" ");
+    // The partial answer is persisted byte-for-byte as streamed, each delta being `chunk-N `.
+    const chunks = content.trimEnd().split(" ");
     expect(chunks.length).toBeGreaterThanOrEqual(1);
-    expect(content).toBe(chunks.map((_, i) => `chunk-${i}`).join(" "));
+    expect(content).toBe(chunks.map((_, i) => `chunk-${i} `).join(""));
     process.stderr.write(`[kill-test] streamed>=41 chunks before SIGKILL, recovered ${chunks.length}\n`);
     expect(messages).toHaveLength(2 + TOOL_ROUNDS * 2);
     expect(new Set(messages.map((m) => m.meta?.messageId)).size).toBe(messages.length);

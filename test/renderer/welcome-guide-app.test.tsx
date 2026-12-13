@@ -5,7 +5,7 @@ import type { Mock } from "vitest";
 import { renderApp } from "./render-app.js";
 import { clickSidebarNavRow, collectTiles, focusTile, required, runComposerSlashAction, splitIntoTwoTiles, tourOf } from "./helpers.js";
 import * as mainSurfaceStore from "../../src/ui/renderer/preview/main-surfaces.js";
-import { MOCK_DEFAULT_SESSION_ID, MOCK_DEFAULT_SETTINGS, type MockAveApi } from "./mock-ave-api.js";
+import { MOCK_DEFAULT_SESSION_ID, MOCK_DEFAULT_SETTINGS } from "./mock-ave-api.js";
 import { TEST_IDS, testIdSelector } from "../../src/shared/test-ids.js";
 import { FIRST_BOOT_SCENARIO_ID } from "../../src/shared/first-boot-tour.js";
 import { DEFAULT_TOUR_STATE, type TourState } from "../../src/shared/tour-contract.js";

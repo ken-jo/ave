@@ -15,6 +15,7 @@ import {
   markAnswerSucceeded,
   setAssistantError,
   settleAssistantRound,
+  replaceStreamingAssistantText,
   upsertStreamingAssistant,
   type AssistantRoundView,
   type ChatEntry,
@@ -444,6 +445,10 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
         if (!message) return;
         const round = assistantRoundRef.current;
         setEntries((p) => applyAssistantStatus(p, message, round));
+      } else if (ev.type === "text_replaced" && typeof ev.text === "string") {
+        const text = ev.text;
+        streamRef.current = text;
+        setEntries((p) => replaceStreamingAssistantText(p, text));
       } else if (ev.type === "text_delta" && ev.text) {
         const delta = ev.text;
         streamRef.current += delta;

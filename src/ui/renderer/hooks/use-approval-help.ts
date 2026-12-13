@@ -66,7 +66,7 @@ export function useApprovalHelp(requestId: string | null, blockerOwner: symbol |
       window.removeEventListener("pagehide", handlePageHide);
       window.removeEventListener("pageshow", handlePageShow);
     };
-  }, [schedule, withdraw]);
+  }, [withdraw]);
 
   useLayoutEffect(() => {
     const current = candidate.current;
@@ -83,10 +83,10 @@ export function useApprovalHelp(requestId: string | null, blockerOwner: symbol |
     }
   });
 
-  const observe = eligible && openFor === requestId && tip.reservation() !== undefined;
+  const observedRequestId = eligible && openFor === requestId && tip.reservation() !== undefined ? requestId : null;
   useLayoutEffect(() => {
     setReasonVisible(false);
-    if (!observe || !scrollRef.current || !reasonRef.current) return;
+    if (observedRequestId === null || !scrollRef.current || !reasonRef.current) return;
     const reason = reasonRef.current;
     const threshold = 0.5;
     let insideScrollport = false;
@@ -109,9 +109,9 @@ export function useApprovalHelp(requestId: string | null, blockerOwner: symbol |
       scrollObserver.disconnect();
       windowObserver.disconnect();
     };
-  }, [observe, requestId]);
+  }, [observedRequestId]);
 
-  useFirstVisibleFrame(observe && reasonVisible ? 0 : null, reasonRef, () => {
+  useFirstVisibleFrame(observedRequestId !== null && reasonVisible ? 0 : null, reasonRef, () => {
     const current = candidate.current;
     if (!eligible || !reasonVisible || !current || current.requestId !== requestId || current.owner !== blockerOwner ||
       !onlyOwnBlocker() || !pageActive.current || !windowAttended()) return;

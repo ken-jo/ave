@@ -107,6 +107,7 @@ export type PlatformConversationEvent =
   }
   | { readonly kind: "assistant.reasoning.delta"; readonly ownerDetail: { readonly text: string } }
   | { readonly kind: "assistant.text.delta"; readonly text: string }
+  | { readonly kind: "assistant.text.replaced"; readonly ownerDetail: { readonly text: string } }
   | { readonly kind: "assistant.round.completed"; readonly round: ConversationAssistantRound }
   | {
     readonly kind: "tool.started";

@@ -1,6 +1,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WELCOME_TYPING_QUIET_MS, WelcomeDialog, type WelcomeDialogProps } from "../WelcomeDialog.js";
+import { __resetShortcutsForTest, setShortcutSettings } from "../../hooks/use-shortcuts.js";
+import { NO_SHORTCUT_OVERRIDES } from "../../../../shared/shortcuts.js";
 import type { WelcomeRequest } from "../../hooks/use-onboarding-tour-controller.js";
 import { ApprovalDock } from "../permissions/ApprovalDock.js";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "../../../../components/ui/dialog.js";
@@ -70,6 +72,7 @@ function pressGuideChordIn(target: HTMLElement): { reachedWindow: boolean } {
 afterEach(() => {
   vi.useRealTimers();
   cleanup();
+  __resetShortcutsForTest();
   document.body.innerHTML = "";
 });
 
@@ -372,6 +375,21 @@ describe("WelcomeDialog", () => {
     expect(text(content.getAttribute("aria-labelledby") ?? "")).not.toBe(firstName);
     expect(text(describedBy()[0] ?? "")).not.toBe(firstDescription);
     expect(text(describedBy()[0] ?? "")).not.toBe("");
+  });
+
+  it("updates the mounted guide shortcut hint when its key is cleared and restored", async () => {
+    setup({ request: auto(1), providerReady: true });
+    fireEvent.click(await screen.findByTestId("welcome-dialog:continue"));
+    const hint = () => screen.queryByTestId("welcome-dialog:guide-shortcut-hint");
+    expect(hint()).not.toBeNull();
+
+    act(() => setShortcutSettings({ ...NO_SHORTCUT_OVERRIDES, bindings: { "app.startTour": "" } }));
+    expect(hint()).toBeNull();
+    expect(screen.getByTestId("welcome-dialog:open-getting-started").hasAttribute("disabled")).toBe(false);
+
+    act(() => setShortcutSettings(NO_SHORTCUT_OVERRIDES));
+    expect(hint()).not.toBeNull();
+    expect(screen.getByTestId("welcome-dialog:step-label").textContent).toContain("2");
   });
 
   it("shows the guide shortcut, not a replay shortcut, on step 2", async () => {

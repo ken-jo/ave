@@ -1,7 +1,8 @@
 /** Pane side chats bind every turn to their surface tab; rail side chats name no tab. Both use the shared transcript
  * renderer. */
+import { OnboardingSurfaceVisibilityContext } from "../../../components/ui/modal-presence.js";
 import { EmptyState } from "../../../components/ui/empty-state.js";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { ChevronDown, Plus } from "lucide-react";
 import { useTranslation } from "../../../i18n/react.js";
 import { Button } from "../../../components/ui/button.js";
@@ -281,6 +282,7 @@ function SideChatSession({
     void onSessionsChanged?.();
   }, [sideChat, paneTabId, newSession, beginPaneReset, clear, onSessionsChanged]);
   const tileHidden = chatContext?.hidden === true;
+  const paneVisible = useContext(OnboardingSurfaceVisibilityContext);
   // Getting Started's first reply counts an answer this transcript draws only while it is on screen: its tab is up in an open
   // panel of a drawn tile.
   const replyShown = shown && composerVisible && !tileHidden;
@@ -758,18 +760,19 @@ function SideChatSession({
       {/* Same z-index for both cards, so DOM order stacks them: the approval
           comes last and stays the topmost decision, as it does in ChatView. */}
       <QuestionOverlay api={api} requests={askQuestions} onResolved={dismissAskQuestion} visible={shown && !tileHidden} />
-      <ApprovalDock
-        queue={pendingApprovals}
-        visible={shown && !tileHidden}
-        conversationLabel={t("chatPreviewRail.sideChat.title")}
-        onDecide={(choice, pattern, extras) => {
-          if (approvalHead === null) return;
-          void approvals.decide(approvalHead.id, choice, pattern, extras);
-        }}
-        onOpenPermanentDeny={approvals.openPermanentDeny}
-        interactionLocked={approvalHead !== null && approvals.lockedRequestId === approvalHead.id}
-        reviewerSuggestion={approvals.reviewerSuggestion}
-      />
+      <OnboardingSurfaceVisibilityContext.Provider value={paneVisible && shown && !tileHidden}>
+        <ApprovalDock
+          queue={pendingApprovals}
+          conversationLabel={t("chatPreviewRail.sideChat.title")}
+          onDecide={(choice, pattern, extras) => {
+            if (approvalHead === null) return;
+            void approvals.decide(approvalHead.id, choice, pattern, extras);
+          }}
+          onOpenPermanentDeny={approvals.openPermanentDeny}
+          interactionLocked={approvalHead !== null && approvals.lockedRequestId === approvalHead.id}
+          reviewerSuggestion={approvals.reviewerSuggestion}
+        />
+      </OnboardingSurfaceVisibilityContext.Provider>
       </div>
     </div>
   );

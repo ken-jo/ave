@@ -95,11 +95,12 @@ describe("approval card default view in plain words", () => {
 
   it("names the remember scope by its folder and keeps the full path in the details", () => {
     renderCard({
-      id: "plain-remember", category: "tool", kind: "tool", toolName: "web_fetch", toolCategory: "network", source: "builtin",
-      trustOrigin: "llm-tool-arg", sessionId: SESSION, args: { url: "https://api.example.com/v1/forecast" }, reason: "User confirmation required",
+      // A folder-scoped memory; a web_fetch site allow is conversation-scoped and names no folder.
+      id: "plain-remember", category: "tool", kind: "tool", toolName: "routine_schedule", toolCategory: "write", source: "builtin",
+      trustOrigin: "llm-tool-arg", sessionId: SESSION, args: { name: "daily" }, reason: "User confirmation required",
       createdAt: 0, requireExplicit: false, persistentAllowAllowed: true, persistentApprovalCwd: "/private/tmp/w1/cx5/ptmeasure/scratch-project",
-      ruleVerdict: { level: "low", reason: "network public host (screened)" },
-      approvalMemory: { kind: "key", key: "origin:https://api.example.com:443", scope: { kind: "origin", origin: "https://api.example.com:443" } },
+      ruleVerdict: { level: "low", reason: "routine schedule" },
+      approvalMemory: { kind: "args" },
     } as ApprovalRequest);
     selectDecision("allow-project");
     const shown = defaultViewText();

@@ -407,7 +407,7 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
   api: MockAveApi;
   /** Which groups' loops were released; one spy per group, see the body. */
   releasedGroupIds: () => string[];
-  emitChatStream: (ev: ChatStreamEvent) => void;
+  emitChatStream: (ev: ChatStreamEvent, chatGroupId?: string) => void;
   /** One secondary pane's stream only, as the host sends a turn of that pane. */
   emitGroupChatStream: (chatGroupId: string, ev: ChatStreamEvent) => void;
   emitChatQueueRunning: (chatGroupId: string, running: boolean, sessionId?: string) => void;
@@ -569,7 +569,7 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
 
   const chatStreamHandlers = new Set<(ev: ChatStreamEvent) => void>();
   // Preload labels each stream frame with its chat group and every tile hears only its own; a send's announcement reaches only
-  // the tile that sent it. `emitChatStream` still speaks to every tile.
+  // the tile that sent it. Unaddressed test frames speak to every tile.
   const groupStreamHandlers = new Map<string, Set<(ev: ChatStreamEvent) => void>>();
   let sendingGroupId: string | null = null;
   const agentSpawnEventHandlers = new Set<(event: AgentSpawnEvent) => void>();
@@ -1174,9 +1174,10 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
         .filter(([, group]) => group.chatGroupRelease.mock.calls.length > 0)
         .map(([chatGroupId]) => chatGroupId),
     ],
-    emitChatStream: (ev) => {
-      chatStreamHandlers.forEach((h) => h(ev));
-      groupStreamHandlers.forEach((handlers) => handlers.forEach((h) => h(ev)));
+    emitChatStream: (ev, chatGroupId) => {
+      if (chatGroupId === undefined || chatGroupId === MAIN_CHAT_GROUP_ID) chatStreamHandlers.forEach((h) => h(ev));
+      if (chatGroupId === undefined) groupStreamHandlers.forEach((handlers) => { handlers.forEach((h) => h(ev)); });
+      else groupStreamHandlers.get(chatGroupId)?.forEach((h) => h(ev));
     },
     emitGroupChatStream: (chatGroupId, ev) => {
       for (const h of groupStreamHandlers.get(chatGroupId) ?? []) h(ev);

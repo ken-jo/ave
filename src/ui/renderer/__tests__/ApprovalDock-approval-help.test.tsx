@@ -28,7 +28,9 @@ describe("approval help on docked and lane cards", () => {
     const claim = vi.fn(async () => ({ token: "approval-help-token" }));
     const { unmount } = render(
       <ApprovalHelpContext.Provider value={{ claim, ackShown: () => {}, release: () => {}, revision: 0 }}>
-        <ApprovalDock visible={false} conversationLabel="Side chat" queue={[request("side-hidden")]} onDecide={vi.fn()} />
+        <OnboardingSurfaceVisibilityContext.Provider value={false}>
+          <ApprovalDock conversationLabel="Side chat" queue={[request("side-hidden")]} onDecide={vi.fn()} />
+        </OnboardingSurfaceVisibilityContext.Provider>
       </ApprovalHelpContext.Provider>,
     );
     expect(helpExpanded(screen.getByTestId(TEST_IDS.approvalDock))).toBe("false");
@@ -46,12 +48,6 @@ describe("approval help on docked and lane cards", () => {
 
   it("opens by itself on a visible lane card only, and never inside a hidden retained pane", async () => {
     const claim = vi.fn(async () => ({ token: "approval-help-token" }));
-    const hidden = render(
-      <ApprovalHelpContext.Provider value={{ claim, ackShown: () => {}, release: () => {}, revision: 0 }}>
-        <ApprovalLaneCard visible={false} conversationLabel="Host request" queue={[request("lane-hidden")]} onDecide={vi.fn()} />
-      </ApprovalHelpContext.Provider>,
-    );
-    hidden.unmount();
     const retained = render(
       <OnboardingSurfaceVisibilityContext.Provider value={false}>
         <ApprovalHelpContext.Provider value={{ claim, ackShown: () => {}, release: () => {}, revision: 0 }}>
@@ -254,7 +250,9 @@ describe("approval help on docked and lane cards", () => {
     for (const card of screen.getAllByTestId(TEST_IDS.approvalLaneCard)) {
       expect(helpExpanded(card)).toBe("false");
     }
-    fireEvent.click(screen.getAllByTestId("approval-help-toggle")[0]!);
+    const [firstToggle] = screen.getAllByTestId("approval-help-toggle");
+    assert(firstToggle);
+    fireEvent.click(firstToggle);
     const reason = screen.getByTestId("approval-help-why");
     act(() => { expect(triggerIntersection(reason)).toBe(0); });
     expect(claim).not.toHaveBeenCalled();

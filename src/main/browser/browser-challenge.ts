@@ -1,4 +1,4 @@
-import type { BrowserChallenge, BrowserChallengeVendor } from "../../shared/browser-challenge.js";
+import { BROWSER_HUMAN_VERIFICATION_GUIDANCE, type BrowserChallenge, type BrowserChallengeVendor } from "../../shared/browser-challenge.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { isRecord } from "../../shared/is-record.js";
 
@@ -25,7 +25,8 @@ const CHALLENGE_MARKERS: readonly ChallengeMarker[] = [
 ];
 
 function challenge(vendor: BrowserChallengeVendor): BrowserChallenge {
-  return { vendor, hint: "The user can solve it in the web panel." };
+  // Invisible verification badges appear on ordinary pages, so a marker only adds guidance.
+  return { vendor, hint: BROWSER_HUMAN_VERIFICATION_GUIDANCE };
 }
 
 /** Optional fixed read-only annotation: one total budget, at most four searches, no page strings in executable input. */

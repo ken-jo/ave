@@ -32,7 +32,7 @@ export type RenderAppReturn = {
   unmount: RenderResult["unmount"];
   api: MockAveApi;
   releasedGroupIds: () => string[];
-  emitChatStream: (ev: unknown) => void;
+  emitChatStream: (ev: unknown, chatGroupId?: string) => void;
   emitGroupChatStream: ReturnType<typeof makeMockAveApi>["emitGroupChatStream"];
   emitChatQueueRunning: ReturnType<typeof makeMockAveApi>["emitChatQueueRunning"];
   emitChatQueueHeld: ReturnType<typeof makeMockAveApi>["emitChatQueueHeld"];

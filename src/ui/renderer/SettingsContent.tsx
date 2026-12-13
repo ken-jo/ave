@@ -648,6 +648,8 @@ export function SettingsContent({
               setIdlePreferenceRefresh={s.setIdlePreferenceRefresh}
               idleMemoryConsolidation={s.idleMemoryConsolidation}
               setIdleMemoryConsolidation={s.setIdleMemoryConsolidation}
+              suggestedRepliesEnabled={s.suggestedRepliesEnabled}
+              setSuggestedRepliesEnabled={s.setSuggestedRepliesEnabled}
               automaticSkillMemory={s.automaticSkillMemory}
               setAutomaticSkillMemory={s.setAutomaticSkillMemory}
               subAgentAutonomousWake={s.subAgentAutonomousWake}

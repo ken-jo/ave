@@ -49,6 +49,19 @@ describe("exact tool approval: the shared decision row", () => {
     expect(screen.getByTestId("approval-choice-allow-session")).toHaveTextContent(t("toolApprovalDialog.siteAllow"));
   });
 
+  it.each([
+    [null, "session"],
+    ["deny-always", "session"],
+    ["allow-project", "persistent"],
+    ["allow-everywhere", "global"],
+  ] as const)("a web_fetch origin card with %s selected saves the site at %s scope from the middle button", async (choice, scope) => {
+    const { record } = renderCard(exactRequest({ toolName: "web_fetch", toolCategory: "network", args: { url: "https://a.example/x" },
+      approvalMemory: { kind: "key", key: "web_fetch:origin", scope: { kind: "origin", origin: "https://a.example:443" } } }));
+    if (choice !== null) selectDecision(choice);
+    fireEvent.click(screen.getByTestId(TEST_IDS.allowSessionButton));
+    await waitFor(() => expect(record).toHaveBeenCalledWith(expect.objectContaining({ decision: "allow", scope })));
+  });
+
   it("offers session, project and everywhere, and draws no rule editor", () => {
     renderCard(exactRequest());
     expect(screen.getByTestId("approval-decision-bar")).toHaveAttribute("data-approval-variant", "exact");

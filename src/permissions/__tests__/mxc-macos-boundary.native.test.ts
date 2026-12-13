@@ -528,7 +528,14 @@ describe.runIf(NATIVE)("native product shell launch", () => {
       const linked = mode === "external linked metadata";
       const main = linked ? join(root, "main") : repo;
       mkdirSync(main);
-      const git = (cwd: string, ...args: string[]) => execFileSync("/usr/bin/git", [
+      const developerDirectory = process.env.DEVELOPER_DIR;
+      const developerEnv: Record<string, string> = developerDirectory ? { DEVELOPER_DIR: developerDirectory } : {};
+      // Resolve the fixture executable on the host so the contained runs exercise Git directly.
+      const gitExecutable = realpathSync.native(execFileSync("/usr/bin/xcrun", ["--find", "git"], {
+        encoding: "utf8", timeout: TOOL_TIMEOUT_POLICY.gitWorkspaceProbeMs,
+        env: { PATH: "/usr/bin:/bin", HOME: home, TMPDIR: root, ...developerEnv },
+      }).trim());
+      const git = (cwd: string, ...args: string[]) => execFileSync(gitExecutable, [
         "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgSign=false", ...args,
       ], { cwd, env: { HOME: home, PATH: "/usr/bin:/bin", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" }, stdio: "pipe" });
       git(main, "init", "-q");
@@ -576,12 +583,14 @@ describe.runIf(NATIVE)("native product shell launch", () => {
         `reject /bin/mv ${quote(marker)} moved-marker`,
         ...(linked ? [] : [`reject /bin/rmdir ${quote(marker)}`]),
       ];
-      // The runner may only have a Git shim and a user-managed installation. Exercise the real
-      // probes and launch against the fixture Git without depending on host installation proof.
-      const verifiedGit = vi.spyOn(verifiedExecutable, "resolveVerifiedExecutableAsync").mockResolvedValue({ executable: "/usr/bin/git" });
+      // Exercise the real repository probes with the fixture Git independently of host installation proof.
+      const verifiedGit = vi.spyOn(verifiedExecutable, "resolveVerifiedExecutableAsync").mockResolvedValue({ executable: gitExecutable });
       const proxyPorts: number[] = [];
       const prepareRepositoryShell = async (command: string, onEnclosingRepositoryRefused?: (reason: string) => void) => {
-        const prepared = await prepare(command, { project, onEnclosingRepositoryRefused });
+        const prepared = await prepare(command, { project, onEnclosingRepositoryRefused, env: linked ? {
+          // Ignore any warm lookup cache and expose a lookup if this launch ever uses the shim again.
+          LC_ALL: "C", xcrun_nocache: "1", xcrun_verbose: "1", ...developerEnv,
+        } : undefined });
         proxyPorts.push(prepared.proxyPort);
         return prepared;
       };
@@ -596,12 +605,15 @@ describe.runIf(NATIVE)("native product shell launch", () => {
         expect(paths.map(path => existsSync(path) ? readFileSync(path) : undefined)).toEqual(before);
         if (!linked) expect(readFileSync(join(gitdir, "index"), "utf8")).toBe("staged");
         if (linked) {
-          const writeRef = "exec /usr/bin/git update-ref refs/heads/contained HEAD";
+          const writeRef = `exec ${quote(gitExecutable)} update-ref refs/heads/contained HEAD`;
           const enabled = await run(await prepareRepositoryShell(writeRef));
           configureEnclosingRepository(() => false);
           const disabled = await run(await prepareRepositoryShell(writeRef));
-          expect(enabled.code, enabled.stderr).toBe(128);
-          expect(disabled.code, disabled.stderr).toBe(128);
+          for (const result of [enabled, disabled]) {
+            expect(result.code, result.stderr).toBe(128);
+            expect(result.stderr).toMatch(/^fatal: update_ref failed for ref 'refs\/heads\/contained': cannot lock ref /mu);
+            expect(result.stderr).not.toContain("xcrun_db");
+          }
           expect(existsSync(join(common, "refs", "heads", "contained"))).toBe(false);
         }
       } finally {
