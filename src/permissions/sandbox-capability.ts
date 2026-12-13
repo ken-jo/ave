@@ -103,6 +103,7 @@ let _pluginWorkerConfinementForcedAtBoot = false;
 let _bootOutcome: SandboxBootOutcome | null = null;
 let _sandboxGatePendingAtBoot = false;
 let _windowsHolderPlan: SandboxWindowsExtensionPlan | undefined;
+let windowsHolderSuspensionGeneration: number | undefined;
 let _windowsSubstrate: SandboxWindowsSubstrateInfo | null = null;
 let _mxcShellCapability: SandboxCapability | undefined;
 export interface WindowsMxcShellEgressMeasurement {
@@ -298,6 +299,7 @@ export function setWindowsSandboxSubstrate(
   const extensionPlan = plan === undefined ? undefined
     : previousPlan !== undefined && sameExtensionPlan(previousPlan, plan) ? previousPlan
       : Object.freeze(plan);
+  const previousHolderPlan = _windowsHolderPlan;
   _windowsHolderPlan = holderReady
     ? _windowsHolderPlan ?? Object.freeze(planWindowsExtensionHolder({ requested: true, mxc: { state: "available" } }))
     : undefined;
@@ -308,7 +310,7 @@ export function setWindowsSandboxSubstrate(
     ? egressProtocolCoverageFor("mxc") : undefined);
   const coverageOnly = coverage !== previous?.shellEgressProtocolCoverage && previous?.shells === "mxc"
     && info.shells === "mxc" && info.mxc.state === "available" && previous.mxc.state === "available"
-    && previous.extensions === info.extensions && previousPlan === extensionPlan
+    && previous.extensions === info.extensions && previousPlan === extensionPlan && previousHolderPlan === _windowsHolderPlan
     && previous.windowsBuild === info.windowsBuild
     && _mxcShellCapability !== undefined && mxcShellCapability !== undefined
     && sameShellCapability(_mxcShellCapability, mxcShellCapability);
@@ -343,7 +345,20 @@ export function getWindowsSandboxSubstrate(): SandboxWindowsSubstrateInfo | null
 }
 
 export function getWindowsHolderBackendPlan(): SandboxWindowsExtensionPlan | undefined {
-  return _windowsHolderPlan;
+  return isWindowsHolderAdmissionSuspended() ? undefined : _windowsHolderPlan;
+}
+
+export function isWindowsHolderAdmissionSuspended(): boolean {
+  return windowsHolderSuspensionGeneration === _sandboxGeneration;
+}
+
+/** Keep the published proof identity while a newer probe settles. */
+export function suspendWindowsHolderAdmission(): () => void {
+  const generation = _sandboxGeneration;
+  windowsHolderSuspensionGeneration = generation;
+  return () => {
+    if (windowsHolderSuspensionGeneration === generation) windowsHolderSuspensionGeneration = undefined;
+  };
 }
 
 /** A confirmed shared loss withdraws both container routes until the host is proved again. */

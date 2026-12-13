@@ -4,6 +4,7 @@ import { assertSandboxWindowsExtensionPlan, type SandboxWindowsExtensionPlan } f
 import { MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcInstallAclWeakError, MxcProcessContractError } from "./mxc-extension-errors.js";
 import { mxcRequestDigest, type MxcExtensionStartRecord } from "./mxc-extension-protocol.js";
 import { getWindowsContainerBackendLossEpoch } from "./windows-confinement-evidence.js";
+import { isWindowsHolderAdmissionSuspended } from "./sandbox-capability.js";
 import { requireMxcHolderRequest } from "./mxc-extension-request.js";
 import { classifyMxcExtensionReadiness, settleWindowsExtensionReadiness, type WindowsExtensionMxcState } from "./mxc-extension-readiness.js";
 
@@ -29,6 +30,7 @@ const admissions = new WeakMap<MxcExtensionAdmission, AdmissionRecord>();
 /** Mints the receipt that authorizes native creation for this exact request. It carries no readiness: the holder is
  * admitted only by `admitMxcExtensionStart`, on the evidence of its own start. */
 export function createMxcExtensionAdmission(input: AdmissionIdentity): MxcExtensionAdmission {
+  if (isWindowsHolderAdmissionSuspended()) throw new MxcCapabilityUnavailableError("Native containment evidence is suspended");
   requireMxcHolderRequest(input.request);
   assertSandboxWindowsExtensionPlan(input.bootPlan);
   if (input.bootPlan.selectedBackend !== "mxc" || input.bootPlan.readiness !== "ready"
@@ -43,7 +45,7 @@ export function createMxcExtensionAdmission(input: AdmissionIdentity): MxcExtens
 }
 
 function hasCurrentBackendEvidence(record: AdmissionRecord): boolean {
-  return record.backendLossEpoch === getWindowsContainerBackendLossEpoch();
+  return !isWindowsHolderAdmissionSuspended() && record.backendLossEpoch === getWindowsContainerBackendLossEpoch();
 }
 
 /** Spend immediately at the native spawn boundary; a mismatch or a second use burns the receipt rather than enabling retries. */

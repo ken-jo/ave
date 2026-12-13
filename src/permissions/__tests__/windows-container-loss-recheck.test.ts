@@ -58,6 +58,7 @@ describe("container loss recheck after a shell failure", () => {
       }),
     };
     const receipt = createMxcExtensionAdmission(captured);
+    const pendingReceipt = createMxcExtensionAdmission(captured);
     let lossSettled = false;
     const checkLoss = evidence.recheckWindowsContainerBackendAfterShellFailure(evidence.observeWindowsBackend("container", "shell"))
       .then(() => { lossSettled = true; });
@@ -74,6 +75,9 @@ describe("container loss recheck after a shell failure", () => {
       confirmation.resolve(loss);
       await new Promise<void>(resolve => setImmediate(resolve));
       expect.soft(lossSettled).toBe(false);
+      expect.soft(getWindowsHolderBackendPlan()).toBeUndefined();
+      expect.soft(() => createMxcExtensionAdmission(captured)).toThrow(/evidence/u);
+      expect.soft(() => consumeMxcExtensionAdmission(pendingReceipt, captured)).toThrow(/does not match/u);
       probe.resolve(refreshState === "operational" ? success : loss);
       expect(await refresh).toMatchObject({ state: refreshState });
     }
@@ -84,6 +88,7 @@ describe("container loss recheck after a shell failure", () => {
       expect(owner.current()).toMatchObject({ state: "operational" });
       expect(getWindowsHolderBackendPlan()).toBe(bootPlan);
       expect(consume).not.toThrow();
+      expect(() => consumeMxcExtensionAdmission(pendingReceipt, captured)).toThrow(/does not match/u);
     } else {
       expect.soft(getWindowsHolderBackendPlan()).toBeUndefined();
       expect.soft(getExtensionBackendPlan()).toMatchObject({ readiness: "unavailable", selectedBackend: "none" });

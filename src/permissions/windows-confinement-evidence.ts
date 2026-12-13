@@ -2,7 +2,7 @@ import { windowsExtensionPlan, type SandboxWindowsSubstrateInfo } from "../share
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { getWindowsConfinementRoute } from "./os-sandbox.js";
 import { detectHostMxcPrerequisites, getHostWxcExecIdentity, isSharedMxcStartLoss, probeHostMxcPowerShellStart, resolveHostWxcExecPath, type WindowsPlatformIncompatibilityCode } from "./mxc-windows.js";
-import { detectMxcShellCapability, getSandboxGeneration, getExtensionBackendPlan, getWindowsHolderBackendPlan, getWindowsSandboxSubstrate, withdrawWindowsContainerRoutes } from "./sandbox-capability.js";
+import { detectMxcShellCapability, getSandboxGeneration, getExtensionBackendPlan, getWindowsSandboxSubstrate, suspendWindowsHolderAdmission, withdrawWindowsContainerRoutes } from "./sandbox-capability.js";
 
 export type WindowsBackendState = "operational" | "absent" | "unavailable";
 
@@ -113,12 +113,13 @@ export class WindowsBackendEvidenceOwner {
   }
 
   /** Wait for newer evidence on the measured route. Only a successful proof can supersede a confirmed loss. */
-  async resolveConfirmedLoss(observed: WindowsBackendMeasurement, apply: (current: WindowsBackendMeasurement) => void): Promise<void> {
+  async resolveConfirmedLoss(observed: WindowsBackendMeasurement, apply: (current: WindowsBackendMeasurement) => void, onPending: () => void): Promise<void> {
     const { route } = observed;
     while (route !== undefined && this.isSameRoute(route)) {
       if (this.epoch > observed.epoch) {
         const pending = this.pending;
         if (pending !== undefined && sameRoute(route, pending.route)) {
+          onPending();
           await pending.receipt;
           continue;
         }
@@ -222,7 +223,7 @@ interface ObservedWindowsBackend {
 const observations = new WeakMap<WindowsBackendObservation, ObservedWindowsBackend>();
 const extensionRoute = () => [
   getSandboxGeneration(), ...getWindowsConfinementRoute(),
-  windowsExtensionPlan(getExtensionBackendPlan()), getWindowsHolderBackendPlan(),
+  windowsExtensionPlan(getExtensionBackendPlan()),
 ];
 
 /** Taken before a failure observer starts measuring, so its later report can only reach the evidence it measured. */
@@ -276,9 +277,21 @@ export function recheckWindowsContainerBackendAfterShellFailure(dispatch?: Windo
       confirmedLoss = isSharedMxcStartLoss(await probeContainerPowerShellStart());
     } catch { /* An inconclusive check cannot establish shared backend loss. */ }
     if (confirmedLoss && observed !== undefined) {
-      await containerBackend.resolveConfirmedLoss(observed.measured, measured => {
-        applyWindowsBackendLoss({ ...observed, measured });
-      });
+      let resumeAdmission: (() => void) | undefined;
+      try {
+        await containerBackend.resolveConfirmedLoss(observed.measured, measured => {
+          applyWindowsBackendLoss({ ...observed, measured, extensionEpoch: containerBackendLossEpoch });
+        }, () => {
+          if (resumeAdmission !== undefined) return;
+          resumeAdmission = suspendWindowsHolderAdmission();
+          containerEvidenceChanged();
+        });
+      } finally {
+        if (resumeAdmission !== undefined) {
+          resumeAdmission();
+          containerEvidenceChanged();
+        }
+      }
     }
     const { windowsContainerConfirmationMinIntervalMs: min, windowsContainerConfirmationMaxIntervalMs: max } = TOOL_TIMEOUT_POLICY;
     confirmationIntervalMs = confirmedLoss ? min : Math.min(max, Math.max(min, confirmationIntervalMs * 2));
