@@ -272,7 +272,9 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
         // PowerShell-only failures leave holder proof intact. Shared losses withdraw it before the next start.
         extensionPending = false;
         if (!windowsInputs.isLauncherCurrent()) windowsExtensionMxc = { state: "unavailable", reason: "request-rejected" };
-        else if (mxc.state === "unavailable" && sharedLoss && windowsExtensionMxc?.state === "available") {
+        else if (mxc.state === "unavailable" && mxc.reason === "runtime-root-unproved") {
+          windowsExtensionMxc = { state: "unavailable", reason: "request-rejected" };
+        } else if (mxc.state === "unavailable" && sharedLoss && windowsExtensionMxc?.state === "available") {
           windowsExtensionMxc = { state: "unavailable", reason: mxc.reason };
         }
         const { started, failed } = windowsRoute;
@@ -855,7 +857,8 @@ async function detectWindowsBootInputs(
       ...(mxc.containerBackendAbsent === true && mxc.baseContainerApiPresent === false
         ? { containerBackendAbsent: true } : {}) };
   let extensionMxc: WindowsSandboxPlanInputs["extensionMxc"] = hostMxc.state === "unavailable"
-    ? { state: "unavailable", reason: hostMxc.reason === "launcher-mismatch" ? "request-rejected" : hostMxc.reason }
+    ? { state: "unavailable", reason: hostMxc.reason === "launcher-mismatch" || hostMxc.reason === "runtime-root-unproved"
+      ? "request-rejected" : hostMxc.reason }
     : { state: "unavailable", reason: "runtime-unavailable" };
   if ((shellRequested || workerRequested) && hostMxc.state === "checking") {
     const { MxcCapabilityUnavailableError } = await import("../../permissions/mxc-extension-errors.js");
