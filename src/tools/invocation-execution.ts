@@ -1970,7 +1970,7 @@ export async function executeAuthorizedToolInvocation(
   });
   if (sandboxBlock !== undefined) attachSandboxBlock(completedResult, sandboxBlock);
   if (shellExecutableRefused) markShellExecutableRefusal(completedResult);
-  return !isError && terminationReason === "ok" && handlerResult !== undefined
+  return handlerResult !== undefined && content.startsWith(handlerResult.output)
     ? carryToolResultCommits(handlerResult, completedResult)
     : completedResult;
   } catch (error) {

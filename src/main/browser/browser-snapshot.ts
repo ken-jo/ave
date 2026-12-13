@@ -151,7 +151,7 @@ export class BrowserRefTable {
     tabId: string,
     pageUrl: string,
     nodes: readonly AXNode[],
-    options: { interactive?: boolean; delta?: boolean; maxChars?: number; conversationId?: string; iframeOrigins?: readonly string[]; loaderId?: string; documentId?: number; handbackGeneration?: number; nativeSelectOptions?: ReadonlyMap<number, readonly BrowserSelectOption[]> } = {},
+    options: { interactive?: boolean; delta?: boolean; complete?: boolean; maxChars?: number; conversationId?: string; iframeOrigins?: readonly string[]; loaderId?: string; documentId?: number; handbackGeneration?: number; nativeSelectOptions?: ReadonlyMap<number, readonly BrowserSelectOption[]> } = {},
   ): { text: string; truncated: boolean; refCount: number; delta: boolean } {
     const state = this.tabState(tabId, pageKey(pageUrl), options.loaderId, options.documentId, options.handbackGeneration);
     const byId = new Map(nodes.map((node) => [node.nodeId, node]));
@@ -201,7 +201,7 @@ export class BrowserRefTable {
       ];
       if (body.length === 0) body = ["(no changes since the previous snapshot)"];
     }
-    const capped = capLines(body, options.maxChars ?? SNAPSHOT_MAX_CHARS);
+    const capped = options.complete ? { text: body.join("\n"), truncated: false } : capLines(body, options.maxChars ?? SNAPSHOT_MAX_CHARS);
     return { text: capped.text, truncated: capped.truncated, refCount: seenRefs.size, delta: isDelta };
   }
 

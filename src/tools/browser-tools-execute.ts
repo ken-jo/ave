@@ -2,7 +2,7 @@
 // Frame every page read as untrusted web data.
 import { browserApprovalErrorOf } from "./pipeline/approval-outcome.js";
 import type { ToolExecutionContext, ToolExecutionResult } from "./types.js";
-import { stageToolResultCommit } from "./tool-result-commit.js";
+import { stageToolResultObservation } from "./tool-result-commit.js";
 import { authorizedApprovalMemoryScope } from "./approval-memory-context.js";
 import { observeAgentBrowserCommand } from "./agent-browser-observation.js";
 import type { BrowserObservationAction, BrowserObservationElement } from "../shared/agent-observation.js";
@@ -19,6 +19,7 @@ import {
   BROWSER_PRESSABLE_KEYS,
   BROWSER_TAB_ID_PATTERN,
   browserOrigin,
+  handbackNoticeForTab,
   type BrowserActionTab,
   type BrowserPageActions,
   type BrowserToolDeps,
@@ -90,7 +91,7 @@ function boundedHeader(value: unknown, budget: number, state: { truncated: boole
 }
 
 // Neutralize all page strings before framing so content cannot close or forge a trust boundary.
-export function fenceBrowserContent(header: unknown, body?: string): string {
+export function fenceBrowserContent(header: unknown, body?: string, complete = false): string {
   const prefix = `${BROWSER_CONTENT_FENCE_OPEN}\n${t("be_browserTools.untrusted")}\n`;
   const suffix = "\n</browser-content>";
   const separator = body === undefined ? "" : "\n";
@@ -99,10 +100,10 @@ export function fenceBrowserContent(header: unknown, body?: string): string {
   const record = header !== null && typeof header === "object" && !Array.isArray(header) ? header : { result: header };
   // Reserve the truncation field before allocating the header and page outline.
   let json = boundedHeader(record, budget - 20, state) ?? "{}";
-  const safeBody = body === undefined ? undefined : neutralize(body.slice(0, BROWSER_OUTPUT_MAX_CHARS));
-  if (body !== undefined && (body.length > BROWSER_OUTPUT_MAX_CHARS || safeBody!.length > budget - json.length)) state.truncated = true;
+  const safeBody = body === undefined ? undefined : neutralize(complete ? body : body.slice(0, BROWSER_OUTPUT_MAX_CHARS));
+  if (!complete && body !== undefined && (body.length > BROWSER_OUTPUT_MAX_CHARS || safeBody!.length > budget - json.length)) state.truncated = true;
   if (state.truncated) json = JSON.stringify({ ...JSON.parse(json) as Record<string, unknown>, truncated: true });
-  const outline = safeBody === undefined ? "" : safeBody.slice(0, Math.max(0, budget - json.length));
+  const outline = safeBody === undefined ? "" : complete ? safeBody : safeBody.slice(0, Math.max(0, budget - json.length));
   return `${prefix}${json}${separator}${outline}${suffix}`;
 }
 
@@ -111,7 +112,8 @@ function fenced(header: unknown, body?: string): ToolExecutionResult {
 }
 
 // Bound both the host's raw result and its escaped transport form with shared estimation and headroom.
-export function fenceBrowserReadContent(header: Record<string, unknown>, body: string): string {
+export function fenceBrowserReadContent(header: Record<string, unknown>, body: string, complete = false): string {
+  if (complete) return fenceBrowserContent(header, body, true);
   const budget = Math.floor(MAX_TOOL_RESULT_TOKENS * 0.8);
   const fits = (output: string) => estimateTokens(output) <= budget && estimateTokens(JSON.stringify(output)) <= budget;
   const render = (length: number) => {
@@ -182,8 +184,24 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
       return { ok: false, result: failure(`no browser tab ${JSON.stringify(handle)}; call browser_tabs to list this window's tabs`) };
     }
     const signals = [...(mutation ? [resolved.tab.actions.signal] : []), ...(ctx.abortSignal ? [ctx.abortSignal] : [])];
-    if (mutation && resolved.paused) return { ok: false, result: failure("browser control is paused; ask the user to resume this tab") };
     return { ok: true, windowId: scope.windowId, resolved, signal: AbortSignal.any(signals) };
+  };
+
+  const mutationTarget = async (input: BrowserToolInput, ctx: ToolExecutionContext): Promise<ReturnType<typeof live>> => {
+    const target = live(input, ctx, true);
+    if (!target.ok || !target.resolved.paused) return target;
+    const { tab } = target.resolved;
+    const actor = actorOf(ctx, deps);
+    const approval = authorizedApprovalMemoryScope(ctx);
+    // A takeover during an approval card invalidates that call before it can wait.
+    const approvedWhilePaused = approval?.kind === "browser-origin" && approval.tabId === tab.handle
+      && approval.documentId === tab.documentId && approval.controlGeneration === tab.controlGeneration;
+    const resumed = approvedWhilePaused && !ctx.headless && await deps.tabs.waitForResume(tab, actor, ctx.abortSignal);
+    if (resumed) {
+      const result = failure("The previous browser action was stopped. Take a fresh browser_snapshot before sending page input.");
+      return { ok: false, result: handbackNoticeForTab<ToolExecutionResult>(tab, actor.sessionId)?.(result) ?? result };
+    }
+    return { ok: false, result: failure("browser control is paused; ask the user to resume this tab") };
   };
 
   // Recheck the exact approved tab and document to prevent page changes during approval.
@@ -288,7 +306,7 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
     const handback = action === "navigate" && target.resolved.origin === null ? undefined : tab.handback;
     const inputState = handback?.pageInputBySession.get(actor.sessionId);
     if (handback && inputState !== "completed" && inputState !== tab.controlGeneration) {
-      return failure("Take a fresh browser_snapshot of this tab after Resume before navigating or sending page input, and use refs from that snapshot.");
+      return failure("Take a fresh browser_snapshot of this tab after Resume before navigating or sending page input, and use refs from that snapshot. For a large snapshot, finish reading it with read_tool_result_chunk.");
     }
     const lease = deps.tabs.acquireControl(tab, actor);
     let lifecycle: ReturnType<typeof browserControlLifecycle> | undefined;
@@ -389,7 +407,7 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
   ) => async (input: BrowserToolInput, ctx: ToolExecutionContext): Promise<ToolExecutionResult> => {
     const invalid = validate(input);
     if (invalid) return failure(invalid);
-    const target = live(input, ctx, true);
+    const target = await mutationTarget(input, ctx);
     if (!target.ok) return target.result;
     const changed = unchangedSinceApproval(ctx, target.resolved);
     if (changed) return changed;
@@ -466,7 +484,7 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
           interactive: input.interactive === true,
           delta: !needsObservation && input.delta === true,
           conversationId: sessionId,
-          ...(input.maxChars === undefined ? {} : { maxChars: input.maxChars as number }),
+          ...(needsObservation ? { complete: true } : input.maxChars === undefined ? {} : { maxChars: input.maxChars as number }),
         });
         const browserPreview = await previewOf(actions, pageTarget(ctx, fresh));
         const completed = recheck(input, ctx, fresh);
@@ -483,17 +501,12 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
           ...(shot.challenge ? { challenge: shot.challenge } : {}),
           ...(shot.delta ? { delta: true } : {}),
           ...(shot.truncated ? { truncated: true } : {}),
-        }), shot.text), isError: false }, browserPreview);
-        if (needsObservation && !shot.delta && !completed.resolved.paused) {
-          stageToolResultCommit(result, () => {
+        }), shot.text, needsObservation), isError: false }, browserPreview);
+        if (needsObservation && !shot.delta && !shot.truncated && !completed.resolved.paused) {
+          stageToolResultObservation(result, result.output, sessionId, () => {
             const current = recheck(input, ctx, completed);
             if (!current.ok || current.resolved.paused || unchangedSinceApproval(ctx, current.resolved)) return;
-            return {
-              requiresFullContent: true,
-              acknowledge: () => {
-                if (handback.pageInputBySession.get(sessionId) !== "completed") handback.pageInputBySession.set(sessionId, generation);
-              },
-            };
+            if (handback.pageInputBySession.get(sessionId) !== "completed") handback.pageInputBySession.set(sessionId, generation);
           });
         }
         return result;
@@ -586,7 +599,7 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
       if (input.tabId === undefined && approved?.kind === "browser-origin" && approved.tabOpener === "agent" && approved.tabId === undefined) {
         return openAgentTab(url, ctx);
       }
-      const target = live(input, ctx, true);
+      const target = await mutationTarget(input, ctx);
       if (!target.ok) return target.result;
       const changed = navigationUnchangedSinceApproval(ctx, target.resolved, url.origin);
       if (changed) return changed;
@@ -621,7 +634,7 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
     [BROWSER_TOOL.upload]: async (input, ctx) => {
       const invalid = validRef(input);
       if (invalid) return failure(invalid);
-      const target = live(input, ctx, true);
+      const target = await mutationTarget(input, ctx);
       if (!target.ok) return target.result;
       const changed = unchangedSinceApproval(ctx, target.resolved);
       if (changed) return changed;

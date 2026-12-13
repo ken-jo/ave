@@ -3148,7 +3148,7 @@ async function runToolInvocationAttempt(
     });
 
     assertIssuedConversationShellRoute(hostShellExecutionPlan);
-    const stageBrowserNotice = browserHandbackNoticeFor(tool, approvalMemory.kind === "key" ? approvalMemory.scope : undefined, sessionId);
+    const stageBrowserNotice = browserHandbackNoticeFor(tool, approvalMemory.kind === "key" ? approvalMemory.scope : undefined, sessionId, finalInput);
     const authorization = await authorizeToolInvocation({
       hostTerminalReapproval: hostTerminalReapproval !== undefined,
       ...(taintedProjectRead ? { taintedProjectRead: true as const } : {}),

@@ -1702,7 +1702,7 @@ export async function queryLoop(
             ...("image" in tr && tr.image ? { image: tr.image } : {}),
             ...(meta ? { meta } : {}),
           });
-          return toolResultContentReachesWire(committed.meta);
+          return { row: committed, fullContent: toolResultContentReachesWire(committed.meta) };
         });
         appendedToolResultIds.add(tr.tool_use_id);
       };

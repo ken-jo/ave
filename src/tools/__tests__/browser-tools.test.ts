@@ -1,3 +1,5 @@
+import { ConversationHistory } from "../../engine/conversation-history.js";
+import { prepareMarkedToolResultsForWire, toolResultContentReachesWire } from "../../engine/wire-serialize.js";
 import { trackInvocationCorrelations, collectPermissionEvents } from "../../__tests__/support/permission-events.js";
 import type { UserOwnedSurfaceChoice } from "../../shared/permissions-events.js";
 import { setReviewerForTest } from "../../__tests__/support/reviewer-judge.js";
@@ -205,6 +207,7 @@ describe("browser tools", () => {
 
     const registry = new ToolRegistry();
     for (const tool of browserTools) registry.register(tool);
+    registry.register(createReadToolResultChunkTool());
     const manager = new PermissionManager(join(dir, "permissions.json"));
     manager.setMode(options.mode ?? "strict");
 
@@ -254,15 +257,24 @@ describe("browser tools", () => {
     };
     const gate = new ApprovalGate(nativeWebContents as never, undefined, options.approvalWaitMs);
     const executor = new ToolExecutor(registry, undefined, manager, undefined, gate, undefined);
+    const history = new ConversationHistory();
     let seq = 0;
     const run = async (name: string, input: Record<string, unknown>, sessionId: string | undefined = HOST_SESSION, delivery: "commit" | "discard" | "interrupt" = "commit") => {
+      seq += 1;
+      const toolUseId = `call-${seq}`;
       let browserPreview: unknown;
       let committed: string | undefined;
       const [result] = await executor.executeAll(
-        [{ id: `call-${seq += 1}`, name, input }],
+        [{ id: toolUseId, name, input }],
         {
+          toolResultChunkReader: (id) => history.getMessages().find((row): row is Extract<typeof row, { role: "tool_result" }> =>
+            row.role === "tool_result" && row.toolUseId === id) ?? null,
           onToolResult: (result) => {
-            if (delivery === "commit") commitToolResult(result, (content) => { committed = content; return true; });
+            if (delivery === "commit") commitToolResult(result, (content) => {
+              committed = content;
+              const row = history.appendToolResult({ role: "tool_result", toolUseId, toolName: name, content });
+              return { row, fullContent: toolResultContentReachesWire(row.meta) };
+            });
           },
           callbacks: { onToolEnd: (_name, _result, _isError, meta) => {
             if (delivery === "interrupt") throw new Error("Result finalization interrupted");
@@ -274,7 +286,9 @@ describe("browser tools", () => {
         },
       );
       await Promise.all(recordings);
-      return { output: committed ?? result!.content, isError: result!.is_error === true, browserPreview };
+      const row = history.getMessages().at(-1);
+      const wire = row?.role === "tool_result" && row.toolUseId === toolUseId ? prepareMarkedToolResultsForWire([row])[0]?.content : undefined;
+      return { output: committed ?? result!.content, isError: result!.is_error === true, browserPreview, toolUseId, wire };
     };
 
     let nextGuest = 100;
@@ -297,7 +311,7 @@ describe("browser tools", () => {
       guest.url = url;
       return { handle: outcome.tabId, guest };
     };
-    return { run, cards, settled, gate, page, tabs, userTab, agentTab, ops, browserTools, manager };
+    return { run, hooks: executor.getHookRunner(), cards, settled, gate, page, tabs, userTab, agentTab, ops, browserTools, manager };
   }
 
   it.each(["site consent", "destination action"] as const)(
@@ -1639,6 +1653,7 @@ describe("browser tools", () => {
     expect(h.page.calls.map((call) => call.action)).toEqual(denySurface ? [] : ["readText"]);
 
     if (!denySurface) {
+      vi.spyOn(h.tabs, "waitForResume").mockResolvedValue(false);
       const mutation = await h.run(BROWSER_TOOL.click, { ref: "e1" });
       expect(mutation).toMatchObject({ isError: true, output: expect.stringContaining("paused") });
       expect(h.page.calls.map((call) => call.action)).toEqual(["readText"]);
@@ -1658,6 +1673,7 @@ describe("browser tools", () => {
     expect(stopped.output).toContain("changed after approval");
     expect(tabs.liveTab(agent.handle)?.actions.signal.aborted).toBe(true);
     expect((await run(BROWSER_TOOL.snapshot, { tabId: agent.handle })).isError).toBe(false);
+    vi.spyOn(tabs, "waitForResume").mockResolvedValue(false);
     const blocked = await run(BROWSER_TOOL.click, { tabId: agent.handle, ref: "e1" });
     expect(blocked.isError).toBe(true);
     expect(blocked.output).toContain("paused");
@@ -1745,6 +1761,113 @@ describe("browser tools", () => {
     expect(cards.some((card) => card.browserSite)).toBe(true);
     expect((await navigate(blank.handle)).isError).toBe(false);
     expect(blank.guest.url).toBe(url);
+  });
+
+  it("delivers the resumed blank pane notice without reading the page or altering destination consent", async () => {
+    const { run, cards, page, tabs, userTab } = harness({ noTabOpener: true });
+    const { handle, guest } = userTab("about:blank");
+    const rendererTabId = `renderer-${guest.id}`;
+    tabs.bindConversationSurface(HOST_SESSION, { windowId: 1, surface: { kind: "browser", tabId: rendererTabId } });
+    const tab = tabs.liveTab(handle);
+    if (!tab) throw new Error("Expected a live browser tab");
+    tabs.acquireControl(tab, { sessionId: HOST_SESSION });
+    expect(tabs.pause(1, rendererTabId)).toBe(true);
+    expect(tabs.resume(1, rendererTabId)).toBe(true);
+    const notice = "The user returned control of this tab.";
+    expect(await run(BROWSER_TOOL.snapshot, {})).toMatchObject({ isError: true, wire: expect.stringContaining(notice) });
+    expect((await run(BROWSER_TOOL.snapshot, {})).output).not.toContain(notice);
+    expect(page.calls).toEqual([]);
+    expect(await run(BROWSER_TOOL.navigate, { url: "https://b.example/results" })).toMatchObject({ isError: false });
+    expect(cards.some((card) => card.userOwnedSurface === "browser")).toBe(true);
+  });
+
+  it("keeps a complete resumed snapshot inline when post-tool feedback exceeds the history cap", async () => {
+    const { run, hooks, tabs, agentTab } = harness();
+    const { handle: tabId, guest } = await agentTab("https://a.example/form");
+    hooks.registerPostHook("diagnostic", ({ toolName }) => toolName === BROWSER_TOOL.snapshot
+      ? { feedback: "diagnostic detail ".repeat(2_000) } : undefined);
+    tabs.userInput(guest.id);
+    expect(tabs.resume(1, `renderer-${guest.id}`)).toBe(true);
+
+    const snapshot = await run(BROWSER_TOOL.snapshot, { tabId });
+    expect.soft(snapshot.wire).toContain("[ref=e1]");
+    expect.soft(snapshot.wire).not.toContain("truncated by host");
+    expect((await run(BROWSER_TOOL.pressKey, { tabId, key: "Escape" })).isError).toBe(false);
+  });
+
+  it("requires delivery of the full oversized observation through chunks on the same live page", async () => {
+    const { run, hooks, page, tabs, agentTab } = harness();
+    hooks.registerPostHook("diagnostic", ({ toolName }) => toolName === "read_tool_result_chunk"
+      ? { feedback: "diagnostic detail ".repeat(2_000) } : undefined);
+    const { handle: tabId, guest } = await agentTab("https://a.example/form");
+    const original = page.actions.snapshot;
+    page.actions.snapshot = async (...args) => ({
+      ...await original(...args),
+      text: `${'- button "Option" [ref=e1]\n'.repeat(480)}- textbox "Edited value" [ref=e2]`,
+    });
+    tabs.userInput(guest.id);
+    expect(tabs.resume(1, `renderer-${guest.id}`)).toBe(true);
+    const snapshot = () => run(BROWSER_TOOL.snapshot, { tabId, maxChars: 50_000 });
+    const press = () => run(BROWSER_TOOL.pressKey, { tabId, key: "Escape" });
+    const readChunks = async (toolUseId: string, afterFirst?: () => Promise<void>) => {
+      let offset: number | null = 0;
+      let delivered = "";
+      while (offset !== null) {
+        const chunk = await run("read_tool_result_chunk", { toolUseId, offset });
+        expect(chunk.isError).toBe(false);
+        const response = JSON.parse(String(chunk.wire)) as { chunk: string; nextOffset: number | null };
+        delivered += response.chunk;
+        if (offset === 0) await afterFirst?.();
+        offset = response.nextOffset;
+      }
+      expect(delivered).toContain('textbox "Edited value"');
+    };
+
+    const stale = await snapshot();
+    expect(stale.wire).toContain("truncated by host");
+    expect(stale.wire).toContain("The user returned control of this tab.");
+    expect((await press()).isError).toBe(true);
+    await readChunks(stale.toolUseId, async () => {
+      expect((await press()).isError).toBe(true);
+      tabs.documentChanged(guest.id);
+    });
+    expect((await press()).isError).toBe(true);
+    await readChunks((await snapshot()).toolUseId);
+    expect((await press()).isError).toBe(false);
+  });
+
+  it("refuses to credit a clipped snapshot and accepts the next complete observation", async () => {
+    const { run, page, tabs, agentTab } = harness();
+    const { handle: tabId, guest } = await agentTab("https://a.example/form");
+    const original = page.actions.snapshot;
+    page.actions.snapshot = async (...args) => ({ ...await original(...args), truncated: true });
+    tabs.userInput(guest.id);
+    expect(tabs.resume(1, `renderer-${guest.id}`)).toBe(true);
+    await run(BROWSER_TOOL.snapshot, { tabId });
+    expect.soft((await run(BROWSER_TOOL.pressKey, { tabId, key: "Escape" })).isError).toBe(true);
+    page.actions.snapshot = original;
+    await run(BROWSER_TOOL.snapshot, { tabId });
+    expect((await run(BROWSER_TOOL.pressKey, { tabId, key: "Escape" })).isError).toBe(false);
+  });
+
+  it("continues only the already waiting call on Resume and requires a new observation", async () => {
+    const { run, page, tabs, agentTab } = harness();
+    const waitForResume = vi.spyOn(tabs, "waitForResume");
+    const { handle: tabId, guest } = await agentTab("https://a.example/form");
+    const other = await agentTab("https://b.example/form");
+    tabs.userInput(guest.id);
+    tabs.userInput(other.guest.id);
+    const finished = vi.fn();
+    const waiting = run(BROWSER_TOOL.click, { tabId, ref: "e1" }).then((result) => { finished(); return result; });
+    await vi.waitFor(() => expect(waitForResume).toHaveBeenCalledOnce());
+    expect(tabs.resume(1, `renderer-${other.guest.id}`)).toBe(true);
+    await run(BROWSER_TOOL.snapshot, { tabId: other.handle });
+    expect.soft(finished).not.toHaveBeenCalled();
+    expect(tabs.resume(1, `renderer-${guest.id}`)).toBe(true);
+    expect(await waiting).toMatchObject({ output: expect.stringContaining("The user returned control of this tab.") });
+    expect(page.calls.some(({ action }) => action === "click")).toBe(false);
+    expect((await run(BROWSER_TOOL.snapshot, { tabId })).output).not.toContain("The user returned control of this tab.");
+    expect((await run(BROWSER_TOOL.click, { tabId, ref: "e1" })).isError).toBe(false);
   });
 
   it("commits the hand-back notice on a denied shared-surface call", async () => {

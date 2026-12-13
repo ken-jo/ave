@@ -1672,9 +1672,9 @@ it("requires each conversation to observe the resumed page before dispatching fr
       onToolResult: (result) => commitToolResult(result, (body) => {
         const history = histories.get(sessionId);
         if (!history) throw new Error("Expected a history for the acting conversation");
-        history.appendToolResult({ role: "tool_result", toolUseId: result.tool_use_id, content: body });
+        const row = history.appendToolResult({ role: "tool_result", toolUseId: result.tool_use_id, content: body });
         content = body;
-        return true;
+        return { row, fullContent: row.meta.truncated === undefined };
       }),
     });
     return { content, isError: result?.is_error === true };

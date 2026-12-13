@@ -35,6 +35,7 @@ interface BrowserTabsAccess<G extends BrowserGuest = BrowserGuest> {
   listTabs(windowId: number): BrowserTabView[];
   listSessionTabs(windowId: number, actor: BrowserSessionActor, includeDirectChildren: boolean): BrowserTabView[];
   tabActionAccess(windowId: number, handle: string, actor: BrowserSessionActor): { tab: BrowserTabRecord<G>; paused: boolean } | undefined;
+  waitForResume(tab: BrowserTabRecord<G>, actor: BrowserSessionActor, signal?: AbortSignal): Promise<boolean>;
   acquireControl(tab: BrowserTabRecord<G>, actor: BrowserSessionActor): BrowserControlLease;
   releaseControl(tabId: string, leaseId: string): void;
   /** The tab a conversation acts on when a call names none (its pane chat's tab, else the shown one). */
@@ -54,6 +55,7 @@ interface BrowserTabsAccess<G extends BrowserGuest = BrowserGuest> {
 export interface BrowserSnapshotOptions {
   interactive?: boolean;
   delta?: boolean;
+  complete?: boolean;
   maxChars?: number;
   conversationId?: string;
 }
@@ -142,6 +144,7 @@ export function isCanonicalBrowserNavigationTool(tool: unknown): boolean {
 /** A tab handle from browser_tabs (minted by the main-side registry). */
 export const BROWSER_TAB_ID_PATTERN = /^tab-\d+$/;
 
+const opaqueNoticeTargets = new WeakMap<object, { sessionId: string; tab: BrowserTabRecord<BrowserGuest>; generation: number }>();
 const handbackTabByTool = new WeakMap<Tool, (tabId: string, sessionId: string) => BrowserTabRecord<BrowserGuest> | undefined>();
 const HANDBACK_NOTE = "The user returned control of this tab. The page may have changed. Take a fresh browser_snapshot before interacting. Keep the current values unless the user asks you to change them.";
 
@@ -149,13 +152,25 @@ export function browserHandbackNoticeFor(
   tool: Tool,
   scope: ApprovalMemoryScope | undefined,
   sessionId: string | undefined,
+  input: object,
 ): ((result: ToolResult) => ToolResult) | undefined {
-  if (!sessionId || (scope?.kind !== "browser-origin" && scope?.kind !== "browser-agent-tabs") || scope.tabId === undefined) return;
-  const tab = handbackTabByTool.get(tool)?.(scope.tabId, sessionId);
-  if (!tab?.handback?.pendingNotices.has(sessionId) || scope.controlGeneration !== tab.controlGeneration) return;
+  if (!sessionId) return;
+  const target = scope === undefined ? opaqueNoticeTargets.get(input) : undefined;
+  opaqueNoticeTargets.delete(input);
+  const tabScope = scope?.kind === "browser-origin" || scope?.kind === "browser-agent-tabs" ? scope : undefined;
+  const tab = tabScope?.tabId !== undefined
+    ? handbackTabByTool.get(tool)?.(tabScope.tabId, sessionId)
+    : target?.sessionId === sessionId && handbackTabByTool.get(tool)?.(target.tab.handle, sessionId) === target.tab ? target.tab : undefined;
+  if (!tab || tab.controlGeneration !== (tabScope?.controlGeneration ?? target?.generation)) return;
+  return handbackNoticeForTab(tab, sessionId);
+}
+
+export function handbackNoticeForTab<T extends object>(tab: BrowserTabRecord<BrowserGuest>, sessionId: string): ((result: T) => T) | undefined {
+  if (!tab.handback?.pendingNotices.has(sessionId)) return;
   const { generation, pendingNotices } = tab.handback;
   return (result) => {
     stageToolResultCommit(result, () => {
+      if (tab.handback?.generation !== generation) return;
       const pending = pendingNotices.get(sessionId) ?? [];
       const notices = pending.filter((entry) => entry <= generation);
       if (!notices.length) return;
@@ -248,6 +263,10 @@ export function createBrowserTools<G extends BrowserGuest>(deps: BrowserToolDeps
   };
   const pageScope = async (raw: unknown, ctx?: ToolPolicyContext): Promise<ApprovalMemoryScope | undefined> => {
     const resolved = await observedTab(raw, ctx);
+    if (resolved?.origin === null && ctx?.sessionId) {
+      // An opaque page has a tab identity for notice delivery and no site approval scope.
+      opaqueNoticeTargets.set(asInput(raw), { sessionId: ctx.sessionId, tab: resolved.tab, generation: resolved.tab.controlGeneration });
+    }
     return resolved?.origin ? {
       kind: "browser-origin",
       origin: resolved.origin,

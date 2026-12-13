@@ -2038,10 +2038,18 @@ the conversation append.
 
 Before first page input or navigation of an existing HTTP(S) page, the acting
 conversation needs a full snapshot of the resumed page in its history. The
-first qualifying snapshot ignores delta requests. Delta baselines belong to
-the conversation and tab. Element refs from before Resume expire. New and
-blank tabs can load their initial page, and navigation retains its destination
-approval. Resume starts no conversation turn.
+first qualifying snapshot uses a full outline for the requested view, with
+chunk recovery when the inline budget is too small. Oversized hook feedback
+may be omitted to deliver the outline inline. Only delivery of the complete
+outline credits the same live document and control generation. Delta
+baselines belong to the conversation and tab. Element refs from before Resume
+expire. New and blank tabs can load their initial page, and navigation retains
+its destination approval.
+
+An admitted mutation blocked on Human control waits up to 90 seconds for
+Resume on that conversation's tab. Resume completes the waiting call with
+the notice and a request for a fresh snapshot. The original action remains
+stopped. Resume never enqueues a turn.
 
 Native mouse receipts do not expose an injected-versus-human source bit. Ordinary
 pointer/range drag uses host-armed one-shot correlation of the exact live guest,

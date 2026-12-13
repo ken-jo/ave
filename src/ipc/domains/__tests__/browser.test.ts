@@ -72,15 +72,17 @@ function hostedGuest(id: number, url: string) {
 }
 
 describe("browser IPC", () => {
-  it("resumes browser control without calling a conversation service or enqueuing a turn", () => {
+  it("resumes browser control after the turn ends without calling a conversation service or enqueuing a turn", () => {
     const tabId = "browser:resume";
     const guest = hostedGuest(40, "https://a.example/");
     browserTabRegistry.guestAttached(guest as never, 7);
     expect(invoke(CHANNELS.browser.bindTab, fromWindow(), { tabId, webContentsId: guest.id })).toEqual({ ok: true });
     const tab = browserTabRegistry.liveRendererTab(7, tabId);
     if (!tab) throw new Error("Expected a live browser tab");
-    browserTabRegistry.acquireControl(tab, { sessionId: "c1000000-0000-4000-8000-000000000001" });
+    const sessionId = "c1000000-0000-4000-8000-000000000001";
+    browserTabRegistry.acquireControl(tab, { sessionId });
     expect(invoke(CHANNELS.browser.pause, fromWindow(), { tabId })).toEqual({ ok: true });
+    browserTabRegistry.endTurnControl(sessionId, "ended-turn");
     readBrowserDependency.mockClear();
     expect(invoke(CHANNELS.browser.resume, fromWindow(), { tabId })).toEqual({ ok: true });
     expect(tab.controlMode).toBe("agent-active");
