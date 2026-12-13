@@ -16,7 +16,7 @@ import { planWindowsExtensionHolder } from "../../permissions/mxc-extension-read
 import { __issueHostShellExecutionPlanForTest } from "../../permissions/sandbox-capability.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
-import { publishWindowsExtensionBootLauncher } from "../../permissions/windows-extension-start-integrity.js";
+import { commitWindowsExtensionStart, publishWindowsExtensionBootLauncher } from "../../permissions/windows-extension-start-integrity.js";
 
 const state = vi.hoisted(() => ({
   selected: true as boolean | undefined,
@@ -190,6 +190,7 @@ beforeEach(() => {
   state.startAllowed.mockReset();
   state.proveRoot.mockReset();
   state.proveLauncher.mockReset();
+  askExtensionStart.mockClear();
   state.shellPlan = shellPlan("os-sandbox");
 });
 
@@ -472,10 +473,13 @@ describe("user hook follows its admitted host-shell plan", () => {
     expect(state.plainSpawn).not.toHaveBeenCalled();
   });
 
-  it.each(["intact", "root lost", "launcher lost"])("checks %s MXC evidence after approval of the Windows host plan", async (evidence) => {
+  const holderFailureCases = [false, true].flatMap(workerRequested =>
+    (["intact", "root lost", "launcher lost"] as const).map(evidence => ({ workerRequested, evidence })));
+  it.each(holderFailureCases)("checks $evidence MXC proofs after a holder failure with workers requested: $workerRequested", async ({ workerRequested, evidence }) => {
     const inputs: WindowsSandboxPlanInputs = {
-      shellRequested: true, workerRequested: true, windowsBuild: null,
+      shellRequested: true, workerRequested, windowsBuild: null,
       mxc: { state: "unavailable", reason: "probe-failed" },
+      extensionMxc: { state: "unavailable", reason: workerRequested ? "request-rejected" : "runtime-unavailable" },
     };
     const substrate = windowsSubstrateFor(inputs, "proxy-only");
     const plan = __issueHostShellExecutionPlanForTest(buildHostShellExecutionPlan({
@@ -511,18 +515,28 @@ describe("user hook follows its admitted host-shell plan", () => {
         return options.authorizeCommand();
       },
       });
+      expect.soft(state.proveRoot).toHaveBeenCalledWith(false);
+      const createHost = vi.fn();
       if (evidence === "intact") {
-        expect(result).toMatchObject({ decision: "allow", reason: "host hook ran" });
+        expect.soft(result).toMatchObject({ decision: "allow", reason: "host hook ran" });
+        expect.soft(() => commitWindowsExtensionStart(createHost, "ordinary-host")).not.toThrow();
+        expect(createHost).toHaveBeenCalledOnce();
         expect(order).toEqual(["approved", "spawn"]);
         expect(state.plainSpawn.mock.calls[0]?.[0]).toBe(command);
         expect(state.proveLauncher).toHaveBeenCalledWith("boot fixture");
       } else {
         expect(result).toMatchObject({ decision: "deny", reason: expect.stringContaining("extension-readiness-refused") });
         expect(capabilityState.getExtensionBackendPlan()).toMatchObject({ readiness: "rejected" });
+        expect(capabilityState.getWindowsSandboxSubstrate()?.mxc).toMatchObject({
+          state: "unavailable", reason: evidence === "root lost" ? "runtime-root-unproved" : "launcher-mismatch",
+        });
+        expect(() => commitWindowsExtensionStart(createHost, "ordinary-host")).toThrow(expect.objectContaining({ code: "extension-readiness-refused" }));
+        expect(createHost).not.toHaveBeenCalled();
         expect(order).toEqual(["approved"]);
         expect(state.plainSpawn).not.toHaveBeenCalled();
       }
       expect(state.holderSpawn).not.toHaveBeenCalled();
+      expect(askExtensionStart).not.toHaveBeenCalled();
     } finally {
       capabilityState.__resetWindowsSandboxSubstrateForTest();
     }

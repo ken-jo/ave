@@ -91,7 +91,7 @@ export function presentExtensionStartConsent(start: ExtensionStartPresentation |
     && start.authority.key === start.key && start.authority.identity === start.identity;
   if (start.spend === true) {
     try {
-      if (live) return commitWindowsExtensionStart(() => liveConsents.delete(consent), "ordinary-host");
+      if (live) return commitWindowsExtensionStart(() => liveConsents.delete(consent), "extension-consent");
     } finally { liveConsents.delete(consent); }
   }
   return live;
@@ -234,7 +234,7 @@ export async function authorizeTrustedWindowsStart(input: {
     const revision = currentRevision();
     let rememberDefinition = false;
     if (revision === undefined) {
-      assertWindowsExtensionStartIntegrity("ordinary-host");
+      assertWindowsExtensionStartIntegrity("extension-consent");
       const answers = await asker?.ask([attempt], session);
       if (answers === undefined || typeof answers === "string" || !active()) return undefined;
       const answer = answers.get(attempt.key);
@@ -445,7 +445,7 @@ async function showCards(sessionId: string, waitingForCard: Asked[]): Promise<vo
         }
       }
       if (batch.length === 0 || asker === undefined) continue;
-      try { assertWindowsExtensionStartIntegrity("ordinary-host"); }
+      try { assertWindowsExtensionStartIntegrity("extension-consent"); }
       catch { for (const asked of batch) settleAsked(asked, "integrity-refused"); continue; }
       const signal = cardAbortSignal(batch);
       let answers: Awaited<ReturnType<ExtensionStartAsker["ask"]>>;

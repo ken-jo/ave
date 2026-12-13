@@ -3,7 +3,7 @@ import { mxcStagingParent, proveWindowsMxcRuntimeRoot, requireMxcContainerStartR
 import { MxcRuntimeRootError } from "./mxc-runtime-floor.js";
 import { assertHostWxcExecPin } from "./mxc-windows.js";
 import { notifyWindowsExtensionIntegrityLoss } from "./windows-extension-integrity-loss.js";
-import { getExtensionBackendPlan, withdrawWindowsContainerRoutes } from "./sandbox-capability.js";
+import { getExtensionBackendPlan, getWindowsSandboxSubstrate, withdrawWindowsContainerRoutes } from "./sandbox-capability.js";
 
 let bootLauncherIdentity: string | undefined;
 
@@ -54,12 +54,18 @@ export function requireExtensionStagingParent(): string {
   }
 }
 
-type WindowsExtensionStartMode = "require-proof" | "ordinary-host";
+type WindowsExtensionStartMode = "require-proof" | "extension-consent" | "ordinary-host";
 
 /** Recheck boot proofs before offering consent and again at the synchronous creation boundary. */
 export function assertWindowsExtensionStartIntegrity(mode: WindowsExtensionStartMode): void {
   if (process.platform !== "win32") return;
-  if (getExtensionBackendPlan()?.readiness === "rejected") throw new MxcExtensionReadinessRefusedError();
+  if (getExtensionBackendPlan()?.readiness === "rejected") {
+    // A holder refusal still binds extension admission. Ordinary host starts depend on the shared proofs.
+    const mxc = getWindowsSandboxSubstrate()?.mxc;
+    const sharedProofRejected = mxc?.state === "unavailable"
+      && (mxc.reason === "runtime-root-unproved" || mxc.reason === "launcher-mismatch");
+    if (mode !== "ordinary-host" || sharedProofRejected) throw new MxcExtensionReadinessRefusedError();
+  }
   try { proveWindowsMxcRuntimeRoot(mode === "require-proof"); }
   catch { refuseIntegrity("runtime-root-unproved"); }
   if (bootLauncherIdentity !== undefined) {
