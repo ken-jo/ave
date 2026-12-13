@@ -1,6 +1,6 @@
 import { createRequire } from "node:module";
 import type * as Ffi from "koffi";
-import { hasUntrustedInstallWriters, findMachineInstallRoot } from "./mxc-install-acl.js";
+import { assertMxcInstallAcl, findMachineInstallRoot } from "./mxc-install-acl.js";
 import { resolveMxcHolderBootstrap, resolveMxcNativeResources } from "./mxc-holder-bootstrap.js";
 import { randomBytes } from "node:crypto";
 import { PassThrough, Writable, type Duplex } from "node:stream";
@@ -24,7 +24,7 @@ import PINS from "./mxc-launcher-pins.json" with { type: "json" };
 import { MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcInstallAclWeakError, MxcLaunchRejectedError, MxcProcessCleanupError, MxcProcessContractError, WindowsExtensionDefinitionChangedError, MxcSupervisorLostError } from "./mxc-extension-errors.js";
 import { assertMxcStartPathsMeasurable, createMxcStartAuthorization, type MxcStartAuthorization } from "./mxc-start-authorization.js";
 import { commitUnderAdmission } from "../shared/admission-commit.js";
-import { admitWindowsReparse, readWindowsDacls, type HeldWindowsDirectory } from "../shared/windows-path-facts.js";
+import type { HeldWindowsDirectory } from "../shared/windows-path-facts.js";
 import { stripExtendedPathPrefix } from "./sandbox-path-spelling.js";
 import type { MxcHeldImageEntry } from "./mxc-supervisor-image-hold.js";
 
@@ -421,12 +421,7 @@ export function assertMxcHolderRuntime(): void {
   assertMxcExtensionSupervisorArtifacts();
   const { resourcePath } = resolveMxcExtensionSupervisor();
   if (winPath.relative(winPath.join(installRoot, "resources"), resourcePath) !== "") throw new MxcImagePathUnverifiedError();
-  const executable = readWindowsDacls([process.execPath], { access: true })[0];
-  const resources = readWindowsDacls([resourcePath], { parent: true, access: true })[0];
-  if (!executable || executable.directory || admitWindowsReparse(executable, "evidence") !== true
-    || !resources?.directory || admitWindowsReparse(resources, "evidence") !== true
-    || hasUntrustedInstallWriters(executable.dacl, false) || hasUntrustedInstallWriters(resources.dacl, true)
-    || hasUntrustedInstallWriters(resources.parent, true)) throw new MxcInstallAclWeakError();
+  assertMxcInstallAcl(process.execPath, resourcePath);
   resolveMxcHolderBootstrap();
   assertMxcSupervisorPayloadStatic();
 }
