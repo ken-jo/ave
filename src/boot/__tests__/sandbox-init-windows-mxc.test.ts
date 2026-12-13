@@ -1587,7 +1587,7 @@ describe("Windows holder runtime at boot", () => {
     expect(getWindowsSandboxSubstrate()).toMatchObject({ extensions: "mxc", extensionPlan: { readiness: "ready" } });
   });
 
-  it("discards a successful probe when its relay session has stopped", async () => {
+  it("degrades boot when its relay session has stopped", async () => {
     h.assertHolderRuntime.mockImplementation(() => {});
     h.detectMxc.mockResolvedValue(MXC_OK);
     const relay = vi.fn().mockReturnValue(true);
@@ -1602,6 +1602,11 @@ describe("Windows holder runtime at boot", () => {
     expect(getWindowsSandboxSubstrate()).toMatchObject({
       shells: "none", extensions: "none", extensionPlan: { selectedBackend: "none", readiness: "unavailable", reason: "runtime-unavailable" },
     });
+    expect.soft(getSandboxBootOutcome()).toMatchObject({
+      action: "degrade", reason: "degrade-windows-init-failed", causes: ["init-failed"],
+      dependencyErrors: ["Windows sandbox relay stopped during initialization"],
+    });
+    expect(detectSandboxCapability()).toMatchObject({ kind: "none" });
   });
 
   it("settles an unanswered container probe", async () => {

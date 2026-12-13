@@ -232,6 +232,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
       let windowsRoute: { readonly started: "proxy-only" | "none"; readonly failed: boolean } | undefined;
       let lastPublished: ReturnType<typeof getWindowsSandboxSubstrate> = null;
       let isWindowsRelayCurrent: (() => boolean) | undefined;
+      let windowsRelayFailure: Error | undefined;
       // Extension holders also depend on the shared substrate: a verified holder route stays
       // checking until that probe settles it, before boot completes and so before any extension start.
       let windowsExtensionMxc = windowsInputs?.extensionMxc;
@@ -258,11 +259,14 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
       const canSettleWindowsRoute = (): boolean => {
         if (getWindowsSandboxSubstrate() !== lastPublished) return false;
         if (isWindowsRelayCurrent?.() === true) return true;
-        const unavailable = { state: "unavailable", reason: "runtime-unavailable" } as const;
-        windowsMxc = { state: "unavailable", reason: "probe-failed" };
-        windowsExtensionMxc = unavailable;
-        extensionPending = false;
-        recordWindows("none", true);
+        if (windowsRelayFailure === undefined) {
+          windowsRelayFailure = new Error("Windows sandbox relay stopped during initialization");
+          windowsMxc = { state: "unavailable", reason: "probe-failed" };
+          windowsExtensionMxc = { state: "unavailable", reason: "runtime-unavailable" };
+          extensionPending = false;
+          recordWindows("none", true);
+          setActiveSandboxCapability({ kind: "none", confidence: "verified", platform: "win32", reason: windowsRelayFailure.message });
+        }
         return false;
       };
       const settleWindowsStart = ({ mxc, egress, sharedLoss }: Awaited<ReturnType<typeof settleWindowsMxcStartProbe>>): void => {
@@ -512,7 +516,11 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
           if (windowsInputs !== undefined && windowsStart !== undefined) {
             isWindowsRelayCurrent = initialized.isCurrent;
             recordWindows(windowsStart, false);
-            if (windowsStart !== "none") await settleWindowsExtensionCheck(windowsStart);
+            if (windowsStart !== "none") {
+              await settleWindowsExtensionCheck(windowsStart);
+              canSettleWindowsRoute();
+              if (windowsRelayFailure !== undefined) throw windowsRelayFailure;
+            }
             const substrate = getWindowsSandboxSubstrate() ?? windowsSubstrateFor(windowsInputs, windowsStart);
             const extensionWarning = workerRequested ? windowsExtensionBootWarning(substrate) : undefined;
             if (extensionWarning !== undefined) log.warn(extensionWarning);
@@ -592,7 +600,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
             } else {
               log.warn("boot: OS isolation could not start this session. Cause: %s", cause);
             }
-            recordWindows(windowsStart ?? "none", true);
+            if (windowsRelayFailure === undefined) recordWindows(windowsStart ?? "none", true);
             recordGate("degrade", failureReason, [cause], failureCauses);
             // Probe failure must leave capability none for UI and reviewer.
           }
