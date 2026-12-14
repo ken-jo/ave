@@ -2,9 +2,16 @@
 import { promises as fs } from "node:fs";
 import { join, dirname } from "node:path";
 import {
+  openFeatureNamespace,
   writeFileAtomicAtPath,
 } from "../main/storage/feature-namespace.js";
 import { PROPOSALS_FILE, type ProposalsFile } from "./board-file.js";
+
+const workBoardNamespace = openFeatureNamespace("work-board", undefined, { role: "ordinary" });
+
+export function workBoardStorageRoot(): string {
+  return workBoardNamespace.dir;
+}
 
 export function workBoardProposalsPath(boardFile: string): string {
   return join(dirname(boardFile), PROPOSALS_FILE);

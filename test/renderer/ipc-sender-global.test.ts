@@ -78,7 +78,11 @@ const CHANNEL_MANIFEST: Record<string, "mutating" | "sensitive" | "public-read">
   "ave:routines:remove": "mutating",
   "ave:routines:trigger-now": "mutating",
   // Tour and plugin onboarding proposals
-  "ave:tour:get-state": "sensitive",
+  [CHANNELS.tour.getState]: "sensitive",
+  [CHANNELS.tour.claimAutoTip]: "mutating",
+  [CHANNELS.tour.ackShown]: "mutating",
+  [CHANNELS.tour.release]: "mutating",
+  [CHANNELS.tour.setTipsEnabled]: "mutating",
   "ave:tour:mark-complete": "mutating",
   "ave:tour:dismiss": "mutating",
   "ave:tour:start": "mutating",
@@ -88,8 +92,9 @@ const CHANNEL_MANIFEST: Record<string, "mutating" | "sensitive" | "public-read">
 
 /** Channels registered through a shared helper whose own `ipcMain.handle(channel, …)` carries the guard. */
 const SHARED_REGISTRARS: Record<string, string> = {
-  "ave:tour:mark-complete": "handleScenarioMutation",
-  "ave:tour:dismiss": "handleScenarioMutation",
+  [CHANNELS.tour.markComplete]: "scenarioMutations",
+  [CHANNELS.tour.dismiss]: "scenarioMutations",
+  [CHANNELS.tour.setTipsEnabled]: "handleMutation",
 };
 
 describe("ipc-bridge.ts — mutating/sensitive channels have a sender guard", () => {
@@ -176,9 +181,14 @@ describe("ipc-bridge.ts — mutating/sensitive channels have a sender guard", ()
   // A helper-registered channel must be passed to the helper, and the helper's own handle block is checked.
   const handlerSnippet = (src: string, channel: string): string | null => {
     const registrar = SHARED_REGISTRARS[channel];
+    if (registrar === "scenarioMutations") {
+      const entries = src.match(/const scenarioMutations = \[([\s\S]*?)\] as const;/)?.[1];
+      if (!entries?.includes(`["${channel}",`) || !src.includes("handleMutation(channel,")) return null;
+      return handlerSnippet(src, CHANNELS.tour.setTipsEnabled);
+    }
     if (registrar) {
       if (!new RegExp(`\\b${registrar}\\(\\s*"${escapeRegex(channel)}"\\s*,`).test(src)) return null;
-      const helperIdx = src.indexOf(`const ${registrar} = `);
+      const helperIdx = src.indexOf(`const ${registrar} =`);
       if (helperIdx < 0) return null;
       const handleIdx = src.slice(helperIdx).search(/ipcMain\.handle\(\s*channel\s*,/);
       if (handleIdx < 0) return null;
@@ -193,7 +203,7 @@ describe("ipc-bridge.ts — mutating/sensitive channels have a sender guard", ()
     return nextHandleRealIdx > 0 ? afterChannel.slice(0, nextHandleRealIdx) : afterChannel.slice(0, 1000);
   };
   // admitHostRendererSender validates the sender and audits the refusal in one call.
-  const SENDER_GUARD = /\b(?:validate(?:HostRenderer)?Sender|admitHostRendererSender)\(/;
+  const SENDER_GUARD = /\b(?:validate(?:HostRenderer)?Sender|admitHostRendererSender|admitTourSender)\(/;
 
   it("rejects a handler without a sender guard even when the next handler has one", () => {
     const fixture = [

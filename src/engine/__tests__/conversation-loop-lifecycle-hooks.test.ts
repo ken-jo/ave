@@ -9,6 +9,10 @@ import { ToolRegistry } from "../../tools/registry.js";
 import { MAX_STOP_HOOK_CONTINUATIONS } from "../turn/query-loop.js";
 import { makeBasicConversationLoopDeps, ScriptedTurnProvider as FakeProvider } from "./support/conversation-loop-fixtures.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
+import { deferred } from "../../__tests__/support/deferred.js";
+import { runStreamedTurn } from "../../ipc/handlers/chat-stream.js";
+import { deferStopHookRevision } from "../../__tests__/support/stop-hook-revision.js";
+import type { PlatformConversationEvent } from "../conversation-platform-protocol.js";
 
 function completeTurn(): StreamEvent[] {
   return [
@@ -166,7 +170,31 @@ describe("ConversationLoop — #811 m2 lifecycle events", () => {
 });
 
 describe("ConversationLoop — Stop hook continuation", () => {
-  type StopDispatch = { decision: "allow" | "deny"; reason: string; results: Array<{ blockFeedback?: string }> };
+  it("publishes the revision as the terminal answer row named by the receipt", async () => {
+    const hook = deferStopHookRevision();
+    const events: PlatformConversationEvent[] = [];
+    const running = runStreamedTurn(hook.loop, "Question", (event) => { events.push(event); }, userKeyboardTurn());
+    await hook.entered;
+    const pendingEvents = [...events];
+    hook.release();
+    const result = await running;
+    expect(pendingEvents).toContainEqual(expect.objectContaining({
+      kind: "assistant.round.completed", round: expect.objectContaining({ text: "Draft answer" }),
+    }));
+    expect(pendingEvents.some((event) => event.kind === "turn.completed")).toBe(false);
+    const rounds = events.flatMap((event) => event.kind === "assistant.round.completed" ? [event.round] : []);
+    expect(result).toMatchObject({ text: "Revised answer", stopReason: "end_turn" });
+    expect(rounds.map((round) => round.text)).toEqual(["Draft answer", "Revised answer"]);
+    const terminalRound = rounds.at(-1);
+    expect(events.at(-1)).toEqual({
+      kind: "turn.completed",
+      ownerDetail: { answerMessageId: terminalRound?.ownerDetail.messageId },
+    });
+    expect(terminalRound?.text).toBe("Revised answer");
+    expect(rounds[0]).not.toHaveProperty("continuesForGuidance");
+  });
+
+  type StopDispatch = { decision: "allow" | "deny"; reason: string; results: Array<{ blockFeedback?: string; timedOut?: boolean }> };
   const BLOCK: StopDispatch = { decision: "deny", reason: "hook blocked", results: [{ blockFeedback: "Run the focused tests first." }] };
   const ALLOW: StopDispatch = { decision: "allow", reason: "noop", results: [] };
 
@@ -183,13 +211,42 @@ describe("ConversationLoop — Stop hook continuation", () => {
     return provider;
   }
 
-  function stopManager(stop: (call: number) => StopDispatch, stopEvent = "Stop") {
+  function stopManager(stop: (call: number) => StopDispatch | Promise<StopDispatch>, stopEvent = "Stop") {
     const mgr = stubManager();
     let stops = 0;
     const runLifecycleEvent = vi.fn(async (event: string, _sessionId: string, _origin: string, _payload?: Record<string, unknown>) =>
       event === stopEvent ? stop(++stops) : ALLOW);
     return { ...mgr, runLifecycleEvent };
   }
+
+  it.each(["allow", "timeout", "error"] as const)("settles a committed answer once after Stop returns %s", async (outcome) => {
+    const entered = deferred<void>();
+    const release = deferred<void>();
+    const provider = countingProvider();
+    const manager = stopManager(async () => {
+      entered.resolve();
+      await release.promise;
+      if (outcome === "error") throw new Error("hook dispatch failed");
+      if (outcome === "timeout") return { decision: "deny", reason: "hook timeout", results: [{ timedOut: true }] };
+      return ALLOW;
+    });
+    const loop = buildLoop(provider, manager as unknown as ReturnType<typeof stubManager>);
+    loop.provider = provider;
+    const events: PlatformConversationEvent[] = [];
+    const running = runStreamedTurn(loop, "Question", (event) => { events.push(event); }, userKeyboardTurn());
+    await entered.promise;
+    const pendingRound = events.find((event) => event.kind === "assistant.round.completed");
+    const completedWhilePending = events.some((event) => event.kind === "turn.completed");
+    release.resolve();
+    await expect(running).resolves.toMatchObject({ text: "answer 1", stopReason: "end_turn" });
+    expect(pendingRound?.round.text).toBe("answer 1");
+    expect(completedWhilePending).toBe(false);
+    expect(provider.calls).toBe(1);
+    expect(events.filter((event) => event.kind === "assistant.round.completed")).toEqual([pendingRound]);
+    expect(events.filter((event) => event.kind === "turn.completed")).toEqual([{
+      kind: "turn.completed", ownerDetail: { answerMessageId: pendingRound?.round.ownerDetail.messageId },
+    }]);
+  });
 
   it("continues a sub-agent turn through SubagentStop and leaves its Stop observe-only", async () => {
     const provider = countingProvider();
@@ -299,11 +356,13 @@ describe("ConversationLoop — #811 m2 UserPromptSubmit (BLOCKING, fail-closed)"
     const loop = buildLoop(provider, mgr);
     (loop as { provider: LLMProvider | null }).provider = provider;
 
-    const result = await loop.runTurn("blocked term", undefined, undefined, { ...userKeyboardTurn(),
-    });
+    const sink = vi.fn();
+    const result = await runStreamedTurn(loop, "blocked term", sink, userKeyboardTurn());
     expect(result.stopReason).toBe("blocked");
     expect(result.toolCalls).toEqual([]);
     expect(result.text).toContain("policy: blocked term");
+    expect(sink).toHaveBeenCalledWith({ kind: "assistant.text.delta", text: result.text });
+    expect(sink).toHaveBeenLastCalledWith({ kind: "turn.completed" });
     expect(turns).not.toHaveBeenCalled();
     // Stop must not fire when the query loop never started.
     expect(mgr.runLifecycleEvent.mock.calls.some((c) => c[0] === "Stop")).toBe(false,

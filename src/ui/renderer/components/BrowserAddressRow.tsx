@@ -17,6 +17,7 @@ import { rendererShortcutPlatform, useShortcutSettings } from "../hooks/use-shor
 import type { BrowserPageShortcutAction } from "../../../shared/browser-workspace.js";
 import { validateExternalUrl } from "../../../shared/external-url.js";
 import { browserAddressForDisplay } from "../../../shared/browser-address.js";
+import { guideAnchor } from "../onboarding/surface-guides.js";
 
 /** The zoom levels the row offers; a level set elsewhere is listed as its own option. */
 const BROWSER_ZOOM_FACTORS: readonly number[] = [0.5, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3];
@@ -45,7 +46,7 @@ export const WEB_PANEL_ADDRESS_ROW_TEST_IDS: BrowserAddressRowTestIds = {
  * finishing, a redirect) does not erase the draft; leaving the field, Escape, and back, forward or reload put the page's
  * real address back, so the row never shows a typed address over a page it is not showing.
  */
-export function BrowserAddressRow({ api, tabId, fallbackUrl, onNavigate, chrome, testIds }: {
+export function BrowserAddressRow({ api, tabId, fallbackUrl, onNavigate, chrome, testIds, visible = true }: {
   api: AveApi;
   tabId: string;
   /** The address the host pointed the tab at, shown until the page reports its own. */
@@ -55,6 +56,7 @@ export function BrowserAddressRow({ api, tabId, fallbackUrl, onNavigate, chrome,
   /** Which host surface the row sits on, for the native page layer's chrome treatment. */
   chrome: "background" | "card";
   testIds: BrowserAddressRowTestIds;
+  visible?: boolean;
 }) {
   const { t } = useTranslation();
   const surface = useBrowserSurface(tabId);
@@ -160,6 +162,7 @@ export function BrowserAddressRow({ api, tabId, fallbackUrl, onNavigate, chrome,
         data-native-page-chrome={chrome}
         data-testid="browser-address-row"
         data-tab-id={tabId}
+        {...guideAnchor("browser-address")}
         className="relative flex shrink-0 items-center gap-1 border-b px-2 py-1"
         aria-busy={loading}
         onBlur={(event) => {
@@ -274,7 +277,7 @@ export function BrowserAddressRow({ api, tabId, fallbackUrl, onNavigate, chrome,
           ))}
         </div>
       ) : null}
-      <BrowserPagePrompts tabId={tabId} />
+      <BrowserPagePrompts tabId={tabId} visible={visible} />
       {siteInfoOpen && api.browserWorkspace ? <BrowserSiteInfo api={api.browserWorkspace} tabId={tabId} chrome={chrome} /> : null}
     </>
   );

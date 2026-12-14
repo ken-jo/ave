@@ -84,7 +84,7 @@ function registeredHostEvent(): IpcMainInvokeEvent {
   const event = hostFrameEvent();
   Object.assign(event.senderFrame!, { processId: 1, routingId: 0, detached: false, isDestroyed: () => false });
   Object.assign(event.sender, { id: 1, mainFrame: event.senderFrame, session: defaultSession,
-    getType: () => "window", isDestroyed: () => false });
+    getType: () => "window", isDestroyed: () => false, send: vi.fn() });
   appWindows.push({ isDestroyed: () => false, webContents: event.sender });
   return event;
 }
@@ -258,7 +258,16 @@ const HOST_ONLY_CHANNELS: ReadonlyArray<readonly [string, string, unknown[]]> = 
   ["prompts", CHANNELS.prompts.save, [{}]],
   // Onboarding state.
   ["tour", CHANNELS.tour.getState, []],
-  ["tour", CHANNELS.tour.start, ["scenario"]],
+  ["tour", CHANNELS.tour.markSeen, [{ scenarioId: "welcome-v1" }]],
+  ["tour", CHANNELS.tour.markComplete, [{ scenarioId: "welcome-v1" }]],
+  ["tour", CHANNELS.tour.dismiss, [{ scenarioId: "welcome-v1" }]],
+  ["tour", CHANNELS.tour.setGuideHidden, [{ hidden: true }]],
+  ["tour", CHANNELS.tour.setTipsEnabled, [{ enabled: false }]],
+  ["tour", CHANNELS.tour.claimAutoTip, [{ scenarioId: "terminal-tab-v1" }]],
+  ["tour", CHANNELS.tour.ackShown, [{ token: "test-token" }]],
+  ["tour", CHANNELS.tour.release, [{ token: "test-token" }]],
+  ["tour", CHANNELS.tour.completeMilestone, [{ milestoneId: "provider-ready" }]],
+  ["tour", CHANNELS.tour.start, [{ scenarioId: "welcome-v1" }]],
   // Filesystem reach: workspace roots, attachment picking, file preview.
   ["workspace", CHANNELS.workspace.listRoots, []],
   ["workspace", CHANNELS.workspace.listDir, [{ path: "/" }]],
@@ -409,8 +418,8 @@ describe("host-renderer-only IPC channels", () => {
     });
 
     test.each(table)("%s %s does not refuse the host renderer", async (domain, channel, args) => {
-      // Preview and the default-app open admit only a registered app window's main frame.
-      const event = domain === "preview" || channel === CHANNELS.workspace.openPath || channel === CHANNELS.workspace.openInEditor
+      // These channels admit only a registered app window's main frame.
+      const event = domain === "preview" || domain === "tour" || channel === CHANNELS.workspace.openPath || channel === CHANNELS.workspace.openInEditor
         || channel === CHANNELS.workspace.readForEdit || channel === CHANNELS.workspace.saveEdit
         ? registeredHostEvent() : hostFrameEvent();
       if (channel === CHANNELS.preview.documentOpenAck) Object.assign(event.sender, { mainFrame: event.senderFrame });

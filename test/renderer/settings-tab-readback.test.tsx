@@ -6,7 +6,7 @@ import { describe, it, expect, vi, afterEach } from "vitest";
 import { render, fireEvent, waitFor } from "@testing-library/react";
 import { useState } from "react";
 import { DEFAULT_APP_INFO, makeMockAveApi, makeMockAveNamespace } from "./mock-ave-api.js";
-import { activeSettingsTab, clickSettingsTab, settingsTabTrigger } from "./helpers.js";
+import { activeSettingsTab, clickSettingsTab, settingsTabTrigger, withGettingStarted } from "./helpers.js";
 import { t } from "../../src/i18n/runtime.js";
 
 afterEach(() => {
@@ -32,7 +32,7 @@ async function renderWithConsumer(embedder: Embedder, prepare?: (api: ReturnType
     return (
       <ThemeProvider initialAppearance={DEFAULT_APPEARANCE}><TooltipProvider>
         <div data-testid="consumer-tab">{settingsTab}</div>
-        {embedder === "content" ? (
+        {withGettingStarted(embedder === "content" ? (
           <SettingsContent
             api={api as never}
 
@@ -48,7 +48,7 @@ async function renderWithConsumer(embedder: Embedder, prepare?: (api: ReturnType
             initialTab={settingsTab}
             onTabChange={setSettingsTab}
           />
-        )}
+        ))}
       </TooltipProvider></ThemeProvider>
     );
   }

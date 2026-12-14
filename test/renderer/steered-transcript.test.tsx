@@ -3,10 +3,13 @@ import { act, fireEvent, render, renderHook, within } from "@testing-library/rea
 import { useRef } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { createLegacyChatStreamEventSink } from "../../src/api/platform-conversation-legacy-adapter.js";
+import { deferStopHookRevision } from "../../src/__tests__/support/stop-hook-revision.js";
+import { userKeyboardTurn } from "../../src/__tests__/support/user-keyboard-turn.js";
+import { makeBasicConversationLoopDeps } from "../../src/engine/__tests__/support/conversation-loop-fixtures.js";
 import { TooltipProvider } from "../../src/components/ui/tooltip.js";
 import { createConversationActivityCoordinator } from "../../src/engine/conversation-activity-coordinator.js";
 import type { PlatformConversationEvent } from "../../src/engine/conversation-platform-protocol.js";
-import type { GenericMessage } from "../../src/engine/llm/types.js";
+import type { GenericMessage, StreamEvent } from "../../src/engine/llm/types.js";
 import { ConversationLoop, type GuidanceQueueEntry, type TurnCallbacks, type TurnResult } from "../../src/engine/conversation-loop.js";
 import { t } from "../../src/i18n/runtime.js";
 import { handleChatSend } from "../../src/ipc/handlers/chat.js";
@@ -189,6 +192,7 @@ function mountSurface(surface: typeof SURFACES[number]) {
   );
   return {
     wire, emit, sink, abort,
+    sendRequestId: () => send.mock.calls.at(-1)?.[3],
     armInterrupt: () => { if (isMain) main.current.markLastAssistantInterrupted(); },
     entries: () => isMain ? main.current.entries : side.current.entries,
     streaming: () => isMain ? main.current.streaming : side.current.isStreaming,
@@ -213,8 +217,8 @@ function deliver(callbacks: TurnCallbacks, text = STEER, messageId = "steer-row"
   callbacks.onGuidanceInjected?.(text, { messageId, steering: true, roundBoundary: true });
 }
 
-function transcript(entries: ChatEntry[], streaming: boolean, isMain: boolean) {
-  return <TooltipProvider>{LEVELS.map(level => <TranscriptRenderer
+function transcript(entries: ChatEntry[], streaming: boolean, isMain: boolean, levels: readonly typeof LEVELS[number][] = LEVELS) {
+  return <TooltipProvider>{levels.map(level => <TranscriptRenderer
     key={level}
     entries={entries}
     streaming={streaming}
@@ -223,6 +227,21 @@ function transcript(entries: ChatEntry[], streaming: boolean, isMain: boolean) {
     turnSummaryByTurnStart={indexTurnSummaries(entries)}
     actions={isMain ? { onRetryEffort: vi.fn() } : undefined}
   />)}</TooltipProvider>;
+}
+
+function expectRevisionError(view: ReturnType<typeof mountSurface>, isMain: boolean, message: string) {
+  for (const level of LEVELS) {
+    const rendered = render(transcript(view.entries(), view.streaming(), isMain, [level]));
+    try {
+      const partial = rendered.getByText("Revised answer");
+      const error = rendered.getByText(message);
+      expect(partial, level).toBeVisible();
+      expect(error, level).toBeVisible();
+      expect(partial.compareDocumentPosition(error), level).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    } finally {
+      rendered.unmount();
+    }
+  }
 }
 
 function QueueSurface({ command, subscribe }: {
@@ -343,6 +362,184 @@ const cases = Object.values(TerminalPath).flatMap(path =>
   (SCENARIOS[path] as readonly Scenario[]).map(scenario => ({ path, scenario, name: scenario.name })));
 
 describe.each(SURFACES)("committed answers on %s in all processing displays", (surface) => {
+  it.each([
+    { name: "provider error after reasoning", outcome: "error", reasoningRounds: 1, replayRound: undefined },
+    { name: "a late delta from the completed reasoning round", outcome: "success", reasoningRounds: 1, replayRound: 1 },
+    { name: "consecutive reasoning rounds with a late delta", outcome: "success", reasoningRounds: 2, replayRound: 2 },
+  ] as const)("keeps round boundaries through $name", async ({ outcome, reasoningRounds, replayRound }) => {
+    const view = mountSurface(surface);
+    const hook = deferStopHookRevision(outcome, reasoningRounds);
+    let running: ReturnType<typeof view.send> | undefined;
+    let live: ChatEntry[] = [];
+    try {
+      await act(async () => {
+        running = view.send("Question", async () => ({
+          ok: true,
+          result: await hook.run((frame) => {
+            view.emit(frame);
+            if (replayRound !== undefined && frame.type === "assistant_round" && frame.roundIndex === replayRound) {
+              view.emit({ type: "text_delta", streamId: frame.streamId, roundIndex: replayRound, text: "Late completed text" });
+            }
+          }, {
+            streamId: 10, sessionId: SESSION_ID, answerConversationId: SESSION_ID, sendRequestId: view.sendRequestId(),
+          }),
+        }));
+        await hook.entered;
+      });
+      await act(async () => { hook.release(); await hook.revisionStarted; });
+      live = view.entries();
+    } finally {
+      await act(async () => { hook.release(); hook.finishRevision(); await running; });
+    }
+    expect(live).toContainEqual(expect.objectContaining({ kind: "assistant", text: "Revised answer", streaming: true }));
+    const reasoning = view.entries().filter((entry) => entry.kind === "reasoning");
+    expect(reasoning.map((entry) => entry.text)).toEqual([
+      ...Array.from({ length: reasoningRounds }, (_, index) => `Revision thought ${index + 1}`),
+      "Revision reasoning",
+    ]);
+    expect(reasoning.every((entry) => !entry.streaming)).toBe(true);
+    const answers = view.entries().filter((entry) => entry.kind === "assistant").filter((entry) => entry.text);
+    expect(answers[0]).toMatchObject({ text: "Draft answer", phase: "work" });
+    expect(answers[0]?.interrupted).toBeFalsy();
+    expect(answers[1]).toMatchObject({
+      text: outcome === "success" ? "Revised answer finished" : "Revised answer",
+      streaming: false,
+    });
+    if (outcome === "error") {
+      const message = view.wire.find((frame) => frame.type === "error")?.error;
+      if (!message) throw new Error("Expected a provider error frame");
+      expect(answers).toHaveLength(3);
+      expect(answers[2]).toMatchObject({ terminalError: true, text: message });
+      expectRevisionError(view, surface === "main", message);
+    } else {
+      expect(answers).toHaveLength(2);
+    }
+    expect(answers[1]?.interrupted).toBeFalsy();
+    const receipts = view.wire.flatMap((frame) => frame.answerSucceeded ? [frame.answerSucceeded] : []);
+    expect(receipts).toHaveLength(outcome === "success" ? 1 : 0);
+    if (outcome === "success") expect(answers[1]?.messageId).toBe(receipts[0]?.messageId);
+  });
+
+  it.each(["success", "interrupted", "error"] as const)("keeps a streaming Stop-hook revision on %s", async (outcome) => {
+    const view = mountSurface(surface);
+    const hook = deferStopHookRevision(outcome);
+    const abort = new AbortController();
+    view.abort.mockImplementationOnce(async () => {
+      abort.abort();
+      return { ok: true };
+    });
+    let running: ReturnType<typeof view.send> | undefined;
+    try {
+      await act(async () => {
+        running = view.send("Question", async () => ({
+          ok: true,
+          result: await hook.run(view.emit, {
+            streamId: 10, sessionId: SESSION_ID, answerConversationId: SESSION_ID, sendRequestId: view.sendRequestId(),
+          }, abort.signal),
+        }));
+        await hook.entered;
+      });
+      await act(async () => { hook.release(); await hook.revisionStarted; });
+      if (outcome === "success") {
+        expect(view.entries()).toContainEqual(expect.objectContaining({
+          kind: "reasoning", text: "Revision reasoning", streaming: true,
+        }));
+        const beforeStaleFrames = view.entries();
+        await act(async () => {
+          view.emit({ type: "text_delta", streamId: 10, roundIndex: 0, text: "Late draft text" });
+          view.emit({ type: "reasoning_delta", streamId: 11, roundIndex: 2, text: "Foreign reasoning" });
+        });
+        expect(view.entries()).toEqual(beforeStaleFrames);
+        const rendered = render(transcript(view.entries(), true, surface === "main"));
+        expect(within(rendered.container).getAllByText("Revised answer").length).toBeGreaterThan(0);
+        expect(view.wire.some((frame) => frame.type === "done")).toBe(false);
+      }
+      if (outcome === "interrupted") {
+        await act(async () => { view.armInterrupt(); await view.stop(); });
+        expect(abort.signal.aborted).toBe(true);
+      }
+    } finally {
+      await act(async () => { hook.release(); hook.finishRevision(); await running; });
+    }
+    const answers = (entries: ChatEntry[]) => entries.flatMap((entry) =>
+      entry.kind === "assistant" && entry.text ? [{ text: entry.text, interrupted: entry.interrupted === true }] : []);
+    const receipts = view.wire.flatMap((frame) => frame.answerSucceeded ? [frame.answerSucceeded] : []);
+    if (outcome === "interrupted") {
+      const saved = historyToEntries(hook.loop.history.getMessages().map(serializeHistoryMessage));
+      expect(answers(saved)).toEqual([
+        { text: "Draft answer", interrupted: false },
+        { text: "Revised answer", interrupted: true },
+      ]);
+      expect(answers(view.entries())).toEqual(answers(saved));
+    } else if (outcome === "error") {
+      const error = view.wire.find((frame) => frame.type === "error")?.error;
+      if (!error) throw new Error("Expected a provider error frame");
+      expect(answers(view.entries()).map(({ text }) => text)).toEqual(["Draft answer", "Revised answer", error]);
+      expectRevisionError(view, surface === "main", error);
+    } else {
+      expect(receipts).toHaveLength(1);
+      expect(view.entries()).toContainEqual(expect.objectContaining({
+        text: "Revised answer finished", phase: "final", messageId: receipts[0]?.messageId,
+      }));
+      return;
+    }
+    expect(receipts).toEqual([]);
+  });
+
+  it("keeps the steer above the answer it shaped when Stop adds context", async () => {
+    const view = mountSurface(surface);
+    const entered = deferred<void>();
+    const release = deferred<void>();
+    const allow = { decision: "allow", results: [] };
+    const loop = new ConversationLoop(makeBasicConversationLoopDeps({
+      disableSessionPersistence: true,
+      scriptHookManager: {
+        setTrustedHooks() {},
+        setTrustedRegistry() {},
+        size: () => 0,
+        runUserPromptSubmit: async () => allow,
+        async runLifecycleEvent(event: string) {
+          if (event !== "Stop") return allow;
+          entered.resolve();
+          await release.promise;
+          return {
+            decision: "allow",
+            results: [{
+              additionalContext: "Hook context", hookType: "Stop", hookPath: "/hooks/stop",
+              commandIdentity: "stop", decision: "allow",
+            }],
+          };
+        },
+      },
+    }));
+    let roundCount = 0;
+    loop.provider = {
+      vendor: "openai",
+      async *streamTurn(): AsyncIterable<StreamEvent> {
+        const first = ++roundCount === 1;
+        if (first) loop.queueGuidance(STEER);
+        yield { type: "text_delta", text: first ? FIRST : NEXT };
+        yield { type: "message_complete", stopReason: "end_turn" };
+      },
+    };
+    let running: ReturnType<typeof view.send> | undefined;
+    try {
+      await act(async () => {
+        running = view.send("Start", async () => ({
+          ok: true,
+          result: await runStreamedTurn(loop, "Start", view.sink(10), userKeyboardTurn()),
+        }));
+        await entered.promise;
+      });
+    } finally {
+      await act(async () => { release.resolve(); await running; });
+    }
+    const transcriptRows = view.entries().flatMap((entry) => entry.kind === "assistant" || entry.kind === "user"
+      ? [entry.text.includes("Hook context") ? "Hook context" : entry.text]
+      : []);
+    expect(transcriptRows).toEqual(["Start", FIRST, STEER, NEXT, "Hook context"]);
+  });
+
   it.each([
     ["step-limit", "응답 단계 한도", "round-cap"],
     ["joined-limit", "합산 글자 수 한도", "end_turn"],
@@ -504,6 +701,9 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
     let dispatch!: (event: PlatformConversationEvent) => void;
     let pending!: Promise<void>;
     let earlyRun: Promise<unknown> | undefined;
+    let nextRoundIndex = 0;
+    const commit = (callbacks: TurnCallbacks, text: string, messageId: string, options?: Parameters<typeof round>[3]) =>
+      round(callbacks, text, messageId, { ...options, roundIndex: nextRoundIndex++ });
     await act(async () => {
       pending = view.send("Start", async () => {
         dispatch = view.sink(firstStream);
@@ -524,14 +724,14 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
         const loop = { async runTurn(_input: string, callbacks: TurnCallbacks, signal: AbortSignal): Promise<TurnResult> {
           if (scenario.toolFirst) {
             callbacks.onTextDelta?.("Tool narration");
-            round(callbacks, "Tool narration", "tool-row", { hasToolCalls: true, stopReason: "tool_use" });
+            commit(callbacks, "Tool narration", "tool-row", { hasToolCalls: true, stopReason: "tool_use" });
             const tool = { groupId: "tools", toolUseId: "inspect", displayOrder: 0 };
             callbacks.onToolStart?.("inspect", {}, tool);
             callbacks.onToolEnd?.("inspect", "Found file", false, tool, undefined, 1);
           }
           if (!scenario.control) {
             callbacks.onTextDelta?.(first);
-            round(callbacks, first, "first-row", { continuesForGuidance: true });
+            commit(callbacks, first, "first-row", { continuesForGuidance: true });
           }
           ready.resolve(callbacks);
           await finish.promise;
@@ -578,7 +778,7 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
       if (scenario.second === "tool") {
         callbacks.onTextDelta?.("Tool narration");
         if (scenario.guide) deliver(callbacks);
-        round(callbacks, "Tool narration", "tool-row", { hasToolCalls: true, stopReason: "tool_use" });
+        commit(callbacks, "Tool narration", "tool-row", { hasToolCalls: true, stopReason: "tool_use" });
       }
       if (scenario.partial && path !== TerminalPath.PlainStop && scenario.guide) deliver(callbacks);
       if (scenario.partial) callbacks.onTextDelta?.(PARTIAL);
@@ -588,17 +788,17 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
         callbacks.onTextDelta?.(NEXT);
         if (scenario.guide) deliver(callbacks);
         if (scenario.toolFirst) deliver(callbacks, "Keep the examples", "second-steer");
-        round(callbacks, NEXT, "second-row", { roundIndex: 2, thought: "Continuation thought" });
+        commit(callbacks, NEXT, "second-row", { thought: "Continuation thought" });
         dispatch({ kind: "usage.reported", ownerDetail: SUMMARY });
       } else if (scenario.second === "reasoning") {
         callbacks.onReasoningDelta?.("Consider the options");
         deliver(callbacks);
-        round(callbacks, "", "reasoning-row", { thought: "Consider the options" });
+        commit(callbacks, "", "reasoning-row", { thought: "Consider the options" });
         callbacks.onReasoningDelta?.("Need more details");
-        round(callbacks, "", "nudge-row", { thought: "Need more details" });
+        commit(callbacks, "", "nudge-row", { thought: "Need more details" });
       } else if (scenario.second === "empty") {
         if (scenario.guide) deliver(callbacks);
-        round(callbacks, "", "empty-row");
+        commit(callbacks, "", "empty-row");
       } else if (scenario.guide && !scenario.partial && scenario.second !== "tool" && scenario.result !== "interrupted") {
         deliver(callbacks);
       }

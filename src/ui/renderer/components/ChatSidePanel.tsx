@@ -45,6 +45,7 @@ import { AgentStatusGlyph, type AgentStatusBadge } from "./AgentStatusGlyph.js";
 import { TerminalAttentionDot } from "./TerminalAttentionDot.js";
 import { useTerminalAttention } from "../preview/terminal-attention.js";
 import { showActiveSurface } from "../preview/active-surface.js";
+import { GuideCue } from "../onboarding/GuideCue.js";
 import { BrowserSurfaceTools } from "./BrowserSurfaceTools.js";
 import { navigateBrowserTabAsUser, useAgentControlledTabIds } from "../preview/agent-browser-bridge.js";
 import { VerticalSplitLayout } from "./VerticalSplitLayout.js";
@@ -56,6 +57,7 @@ import { useApprovalSurface } from "../hooks/use-approval.js";
 import type { ChatEntry } from "../../../lib/chat-stream-state.js";
 import { TranscriptRenderer } from "./TranscriptRenderer.js";
 import { historyToEntries } from "../utils/history.js";
+import { GuideReplyShownContext, GuideShownMark } from "../onboarding/GuideShownMark.js";
 import {
   BrowserWorkspace,
   VisitedSites,
@@ -295,6 +297,8 @@ export function SubAgentTranscriptDetail({
         </div>
       ) : null}
       {entries.length > 0 ? (
+        // A sub-agent's answers are not replies to the user, so they never count as Getting Started's first reply.
+        <GuideReplyShownContext.Provider value={false}>
         <TranscriptRenderer
           observeTerminal={visible && Boolean(spawn.childSessionId)}
           entries={entries}
@@ -305,6 +309,7 @@ export function SubAgentTranscriptDetail({
             chatContext?.processingDisplayLevel ?? DEFAULT_PROCESSING_DISPLAY_LEVEL
           }
         />
+        </GuideReplyShownContext.Provider>
       ) : !isHydrating && !isHydrationFailed ? (
         <div className="py-1 text-micro text-muted-foreground">
           {spawn.status === "running"
@@ -543,9 +548,10 @@ function ContentTabView({
   if (browserTarget) {
     return (
       <div className="flex h-full min-h-0 flex-col" data-testid="chat-side-panel-content-browser" data-tab-id={tab.id}>
+      <GuideShownMark milestone="tool-tab" shown={visible} />
       <BrowserAddressRow api={api} tabId={tab.id} chrome="background" testIds={SIDE_PANEL_ADDRESS_ROW_TEST_IDS}
-        fallbackUrl={browserTarget.url} onNavigate={(url) => onBrowserUrlChange(tab.id, url)} />
-      <BrowserSurfaceTools api={api} tabId={tab.id} composerGroupId={composerGroupId} onOpenUrl={(url) => {
+        fallbackUrl={browserTarget.url} visible={visible} onNavigate={(url) => onBrowserUrlChange(tab.id, url)} />
+      <BrowserSurfaceTools api={api} tabId={tab.id} composerGroupId={composerGroupId} visible={visible} onOpenUrl={(url) => {
         void navigateBrowserTabAsUser(api, tab.id, () => onBrowserUrlChange(tab.id, url));
       }} />
       <UrlDocumentViewer
@@ -1284,6 +1290,10 @@ export function ChatSidePanel({
         data-testid="chat-preview-rail"
         className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden"
       >
+        {frontSurface ? (
+          <GuideCue lesson={frontSurface.kind === "terminal" ? "terminal-tab-v1" : "browser-tab-v1"} shown={visible}
+            surfaceKey={frontSurface.tabId} />
+        ) : null}
         {tabStripContent}
 
         <div className="relative min-h-0 flex-1 overflow-hidden" data-active-tab-kind={activeTab?.kind} data-active-tab-mode={activeTab?.mode}>
@@ -1330,14 +1340,18 @@ export function ChatSidePanel({
               onSelect={onSelect}
             />
           ) : activeTab.kind === "browser" ? (
-            <BrowserWorkspace
-              api={api}
-              composerGroupId={chatGroupId}
-              tabId={activeTab.id}
-              targets={browserTargets}
-              manualUrl={browserUrlByTab[activeTab.id] ?? null}
-              onManualUrlChange={setBrowserTabUrl}
-            />
+            <>
+              <GuideShownMark milestone="tool-tab" shown={visible} />
+              <BrowserWorkspace
+                api={api}
+                visible={visible}
+                composerGroupId={chatGroupId}
+                tabId={activeTab.id}
+                targets={browserTargets}
+                manualUrl={browserUrlByTab[activeTab.id] ?? null}
+                onManualUrlChange={setBrowserTabUrl}
+              />
+            </>
           ) : activeTab.kind === "terminal" ? (
             <SidePanelTerminal
               api={api}
@@ -1384,7 +1398,7 @@ export function ChatSidePanel({
                 data-tab-id={tab.id}
               >
                 <div className="min-h-0 flex-1">
-                  <ContentTabView api={api} sessionId={sessionId} visible={visible} tab={tab} targetById={targetById} composerGroupId={chatGroupId}
+                  <ContentTabView api={api} sessionId={sessionId} visible={shown && visible} tab={tab} targetById={targetById} composerGroupId={chatGroupId}
                     manualUrl={browserUrlByTab[tab.id] ?? null} onBrowserUrlChange={setBrowserTabUrl} />
                 </div>
               </div>

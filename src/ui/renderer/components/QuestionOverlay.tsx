@@ -3,15 +3,18 @@ import { AskUserQuestionCard, type AskUserQuestionRequest } from "./AskUserQuest
 import { focusIsFreeFor } from "./permissions/ApprovalDock.js";
 import type { AveApi } from "../types.js";
 import { TEST_IDS, testIdSelector } from "../../../shared/test-ids.js";
+import { useOnboardingBlocker } from "../../../components/ui/modal-presence.js";
 
 export interface QuestionOverlayProps {
   api: AveApi;
   requests: AskUserQuestionRequest[];
+  visible?: boolean;
   onResolved: (id: string) => void;
 }
 
-export function QuestionOverlay({ api, requests, onResolved }: QuestionOverlayProps) {
+export function QuestionOverlay({ api, requests, onResolved, visible = true }: QuestionOverlayProps) {
   const current = requests[0];
+  useOnboardingBlocker(visible && current !== undefined);
   const rootRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {

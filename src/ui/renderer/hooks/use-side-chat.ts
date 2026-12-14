@@ -4,23 +4,24 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { t } from "../../../i18n/runtime.js";
 import {
+  acceptAssistantRoundFrame,
+  applyAssistantStatus,
+  commitAssistantRound,
   applyReasoningDelta,
   applyTranscriptFrame,
   isNewerChatStream,
   TranscriptBoundaries,
-  dropPendingLlmStatusAssistant,
-  finalizeStreamingAssistant,
-  finalizeStreamingReasoning,
   isTranscriptFrame,
-  markTurnAssistantInterrupted,
+  markAnswerSucceeded,
   setAssistantError,
+  settleAssistantRound,
   replaceStreamingAssistantText,
   upsertStreamingAssistant,
+  type AssistantRoundView,
   type ChatEntry,
   type ChatStreamEvent,
 } from "../../../lib/chat-stream-state.js";
 import { formatLlmStatusMessage } from "../../../lib/llm-status-message.js";
-import { detectFromStream } from "../../../lib/stream-markers.js";
 import type { UserContentPart } from "../../../engine/llm/types.js";
 import type { PaneChatSurface } from "../../../shared/browser-surface.js";
 import type { SerializedHistoryMessage } from "../../../shared/chat-history.js";
@@ -143,7 +144,7 @@ function createSideChatRuntime(retained: boolean) {
     onSessionBoundRef: runtimeRef<UseSideChatOptions["onSessionBound"]>(undefined),
     streamRef: runtimeRef(""),
     thoughtRef: runtimeRef(""),
-    finalAssistantRoundClosedRef: runtimeRef(false),
+    assistantRoundRef: runtimeRef<AssistantRoundView | null>(null),
     terminalStreamClosedRef: runtimeRef<"error" | "done" | null>(null),
     boundaries: new TranscriptBoundaries(),
     activeStreamIdRef: runtimeRef<number | null>(null),
@@ -287,9 +288,8 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
   // exactly as the main transcript does.
   const streamRef = runtime.streamRef;
   const thoughtRef = runtime.thoughtRef;
-  // Final assistant text is canonical at assistant_round(end_turn). Later deltas in the same stream are protocol tail noise,
-  // not a new response.
-  const finalAssistantRoundClosedRef = runtime.finalAssistantRoundClosedRef;
+  // A canonical round keeps its answer visible while Stop runs. A later committed round can supersede it.
+  const assistantRoundRef = runtime.assistantRoundRef;
   const terminalStreamClosedRef = runtime.terminalStreamClosedRef;
 
   // Adopt monotonic streamId only from a matching prelude; deliberate send/abort/session transitions re-arm the guard, while
@@ -318,7 +318,7 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
   const resetStreamAccumulators = useCallback(() => {
     streamRef.current = "";
     thoughtRef.current = "";
-    finalAssistantRoundClosedRef.current = false;
+    assistantRoundRef.current = null;
   }, [runtime]);
 
   // …and abandon the turn on top of that: the guard is re-armed so the NEXT
@@ -418,7 +418,7 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
       if (terminal && !(terminal === "error" && event.type === "guidance_dropped")) return;
 
       const ev = event;
-      if (!runtime.boundaries.accept(ev)) return;
+      if (!acceptAssistantRoundFrame(ev, assistantRoundRef, runtime.boundaries, setEntries, thoughtRef.current)) return;
       if (ev.type === "user_message") {
         if (isStreamingRef.current
           && activeSendRequestIdRef.current !== null
@@ -440,45 +440,27 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
       } else if (ev.type === "llm_status") {
         // A terminal frame has closed this stream. Do not let delayed provider status resurrect a dismissed placeholder after
         // done, error, or abort.
-        if (!isStreamingRef.current || finalAssistantRoundClosedRef.current) return;
+        if (!isStreamingRef.current) return;
         const message = formatLlmStatusMessage(ev);
         if (!message) return;
-        setEntries((p) => upsertStreamingAssistant(p, message, "status"));
+        const round = assistantRoundRef.current;
+        setEntries((p) => applyAssistantStatus(p, message, round));
       } else if (ev.type === "text_replaced" && typeof ev.text === "string") {
-        if (finalAssistantRoundClosedRef.current) return;
         const text = ev.text;
         streamRef.current = text;
         setEntries((p) => replaceStreamingAssistantText(p, text));
       } else if (ev.type === "text_delta" && ev.text) {
-        if (finalAssistantRoundClosedRef.current) return;
         const delta = ev.text;
         streamRef.current += delta;
         const text = streamRef.current;
         setEntries((p) => upsertStreamingAssistant(p, text));
       } else if (ev.type === "reasoning_delta" && ev.text) {
-        if (finalAssistantRoundClosedRef.current) return;
         thoughtRef.current += ev.text;
         const thought = thoughtRef.current;
         setEntries((p) => applyReasoningDelta(p, thought));
       } else if (ev.type === "assistant_round") {
-        const endsRound = ev.stopReason === "end_turn" && !ev.hasToolCalls;
-        if (finalAssistantRoundClosedRef.current) return;
-        const thought = ev.thought ?? thoughtRef.current;
-        const rawText = ev.text ?? "";
-        const finalText = visibleText(detectFromStream(rawText).cleanedText);
-        setEntries((p) => {
-          let next = finalizeStreamingReasoning(p, thought);
-          next = finalizeStreamingAssistant(next, finalText, {
-            phase: finalText && endsRound ? "final" : "work",
-            overrideText: finalText,
-            interrupted: false,
-            ...(ev.messageId !== undefined ? { messageId: ev.messageId } : {}),
-          });
-          return next;
-        });
-        // Reasoning-only rounds can be nudged into another provider request.
-        finalAssistantRoundClosedRef.current = endsRound && !ev.continuesForGuidance
-          && (finalText.length > 0 || thought.trim().length === 0);
+        const thought = thoughtRef.current;
+        setEntries((p) => commitAssistantRound(p, ev, thought));
         streamRef.current = "";
         thoughtRef.current = "";
       } else if (isTranscriptFrame(ev)) {
@@ -490,21 +472,20 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
         // Read the accumulated thought HERE, not inside the updater: React runs the updater at flush time, by which point the
         // synchronous `resetStreamAccumulators()` below has already emptied the ref.
         const thought = thoughtRef.current;
-        setEntries((p) => setAssistantError(p, ev.error || t("useChatState.unknownError"), thought, ev.systemNotice));
+        const text = streamRef.current;
+        setEntries((p) => settleAssistantRound(p, text, thought, {
+          type: "error", message: ev.error || t("useChatState.unknownError"), systemNotice: ev.systemNotice,
+        }));
         setStreaming(false);
         resetStreamAccumulators();
       } else if (ev.type === "done") {
         terminalStreamClosedRef.current = "done";
-        if (!finalAssistantRoundClosedRef.current && (streamRef.current || thoughtRef.current)) {
-          const detected = detectFromStream(streamRef.current);
-          const finalText = visibleText(detected.cleanedText);
-          const thought = thoughtRef.current;
-          setEntries((p) => {
-            const next = finalizeStreamingReasoning(p, thought);
-            return finalizeStreamingAssistant(next, finalText, { overrideText: finalText, interrupted: ev.interrupted });
-          });
-        } else {
-          setEntries(dropPendingLlmStatusAssistant);
+        const text = streamRef.current;
+        const thought = thoughtRef.current;
+        setEntries((p) => settleAssistantRound(p, text, thought, { type: "done", interrupted: ev.interrupted }));
+        const answer = ev.answerSucceeded;
+        if (answer?.conversationId === sessionIdRef.current) {
+          setEntries((entries) => markAnswerSucceeded(entries, answer.messageId));
         }
         setStreaming(false);
         resetStreamAccumulators();
@@ -551,20 +532,14 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
     // Retire the stream before awaiting abort so its trailing done cannot drain onto the replacement turn; preserve partial
     // answers with interrupted status and drop empty ones.
     const thought = thoughtRef.current;
+    const text = streamRef.current;
     const sendRequestId = activeSendRequestIdRef.current;
     const streaming = isStreamingRef.current;
     resetStreamState();
     setStreaming(false);
     if (streaming) {
       // The guard now drops closing frames, so settle retained rows locally.
-      setEntries((p) => finalizeStreamingAssistant(
-        markTurnAssistantInterrupted(finalizeStreamingReasoning(
-          dropPendingStreamingAssistant(dropPendingLlmStatusAssistant(p)),
-          thought,
-        )),
-        "",
-        { phase: "work" },
-      ));
+      setEntries((p) => settleAssistantRound(p, text, thought, { type: "done", interrupted: true }));
     }
     return { sendRequestId, generation: sendGenerationRef.current };
   }, [resetStreamState, setStreaming]);
@@ -668,7 +643,7 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
         terminalStreamClosed: terminalStreamClosedRef.current,
         stream: streamRef.current,
         thought: thoughtRef.current,
-        finalAssistantRoundClosed: finalAssistantRoundClosedRef.current,
+        assistantRound: assistantRoundRef.current,
       };
       // Re-arm the stale-frame guard + clear accumulators: the next turn's matching prelude adopts its streamId (see
       // activeStreamIdRef doc).
@@ -716,12 +691,13 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
           }
           // Localize side-chat refusal codes through the same map as main chat.
           const thought = thoughtRef.current;
+          const text = streamRef.current;
           const refusalMessage = formatIpcError(result.error, undefined);
           const noticePaneTabId = refusalPaneTabId(result);
           const systemNotice = sideChatFailureNotice(result.error);
           const ownsStream = activeStreamIdRef.current !== null;
           setEntries((p) => ownsStream || !streamStateBeforeSend.streaming
-            ? setAssistantError(p, refusalMessage, thought, systemNotice, noticePaneTabId)
+            ? settleAssistantRound(p, text, thought, { type: "error", message: refusalMessage, systemNotice, noticePaneTabId })
             : [...p.filter(entry => entry !== userEntry), ...setAssistantError([], refusalMessage, "", systemNotice, noticePaneTabId)]);
           if (ownsStream) {
             notifyAccepted();
@@ -742,7 +718,7 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
           terminalStreamClosedRef.current = streamStateBeforeSend.terminalStreamClosed;
           streamRef.current = streamStateBeforeSend.stream;
           thoughtRef.current = streamStateBeforeSend.thought;
-          finalAssistantRoundClosedRef.current = streamStateBeforeSend.finalAssistantRoundClosed;
+          assistantRoundRef.current = streamStateBeforeSend.assistantRound;
           if (streamStateBeforeSend.sessionChangeIntent !== null) {
             const sessionIntent = restoreSessionIntent(streamStateBeforeSend.sessionChangeIntent);
             (sessionIntent.refusedSends ??= []).push({ userEntry, message: refusalMessage, noticePaneTabId, systemNotice });
@@ -769,14 +745,10 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
         // Left raw on purpose: this branch is a transport failure, not a handler code (the handler returns `{ ok: false, error }`
         // above for those), so there is nothing to look up and the message is the only diagnostic.
         const thought = thoughtRef.current;
-        setEntries((p) =>
-          setAssistantError(
-            p,
-            errorMessage(err),
-            thought,
-            "stream-error",
-          ),
-        );
+        const text = streamRef.current;
+        setEntries((p) => settleAssistantRound(p, text, thought, {
+          type: "error", message: errorMessage(err), systemNotice: "stream-error",
+        }));
         setStreaming(false);
         // Delivery is uncertain. Abandon this request so delayed frames cannot revive it as another turn after the transport
         // failure.
@@ -940,18 +912,4 @@ function judgeStreamFrame(
   }
   // A frame from a superseded turn (aborted / replaced) is dropped.
   return streamId === activeStreamId.current;
-}
-
-function visibleText(text: string): string {
-  return text.trim().length > 0 ? text : "";
-}
-
-// Drop a trailing still-streaming assistant entry on abort so it doesn't hang with a spinner
-// (finalizeStreamingReasoning/Assistant then settle any thought).
-function dropPendingStreamingAssistant(entries: ChatEntry[]): ChatEntry[] {
-  const last = entries[entries.length - 1];
-  if (last && last.kind === "assistant" && last.streaming === true && last.text.length === 0) {
-    return entries.slice(0, -1);
-  }
-  return entries;
 }

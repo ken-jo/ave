@@ -13,6 +13,8 @@ import { disposeLiveTerminal } from "./preview/live-terminal-registry.js";
 import { TooltipProvider } from "../../components/ui/tooltip.js";
 import { ThemeProvider } from "./theme/index.js";
 import { OverlayContextProvider, type OverlayItem } from "./context/OverlayContext.js";
+import { OnboardingSurfaceVisibilityContext } from "../../components/ui/modal-presence.js";
+import { ReleaseBadge } from "./components/ReleaseBadge.js";
 import { CustomTitleBar } from "./components/CustomTitleBar.js";
 import { MainToolbar } from "./MainToolbar.js";
 import { SubAgentConversationDialog } from "./dialogs/SubAgentConversationDialog.js";
@@ -76,7 +78,9 @@ import { isInlineViewKey, isInstanceViewKey, parseInlineViewKey, type InlineView
 import { COLLAPSED_RAIL_RESERVE, CONTENT_TITLE_INSET, NARROW_DEAD_BAND_PX, RAIL_BAND_LEAD, SHELL_GUTTER, sidebarPushThreshold } from "../../shared/shell-geometry.js";
 import { RecentlyDeniedDialog } from "./dialogs/RecentlyDeniedDialog.js";
 import { PluginBackgroundEffectsPrompt } from "./dialogs/PluginBackgroundEffectsPrompt.js";
-import { SpotlightTour } from "./components/SpotlightTour.js";
+import { WelcomeDialog } from "./components/WelcomeDialog.js";
+import { OnboardingEducation } from "./components/OnboardingEducation.js";
+import { GettingStartedRailButton } from "./components/sidebar/GettingStartedRailButton.js";
 import { DevConsoleToggle } from "./components/DevConsoleToggle.js";
 import { ApprovalLaneCard, ApprovalRequestStatus, unattributedRequestLabel } from "./components/permissions/ApprovalDock.js";
 import { OverlayCardRegion } from "./components/OverlayCardRegion.js";
@@ -107,7 +111,13 @@ import { useRoutineOverlay } from "./hooks/use-routine-overlay.js";
 import { isSuggestionsSession, sessionDisplayTitle } from "../../shared/suggestions-session.js";
 import { usePluginViewRouting } from "./hooks/use-plugin-view-routing.js";
 import { useOnboardingTourController } from "./hooks/use-onboarding-tour-controller.js";
-import { DocumentEngineInstallContent } from "./components/DocumentEngineInstallContent.js";
+import { useGuideMilestoneEvents } from "./hooks/use-guide-milestone-events.js";
+import { GuideShownMark } from "./onboarding/GuideShownMark.js";
+import { GuideCue } from "./onboarding/GuideCue.js";
+import { GettingStartedContext, type GettingStartedModel } from "./onboarding/getting-started-context.js";
+import { ApprovalHelpContext } from "./onboarding/approval-help-context.js";
+import type { GuideDestination } from "./onboarding/getting-started.js";
+import { useGettingStartedShortcut } from "./hooks/use-getting-started-shortcut.js";
 import { usePluginLifecycleRefresh } from "./hooks/use-plugin-lifecycle-refresh.js";
 import type { NotificationToastMeta, ToastItem } from "./hooks/use-status-bar.js";
 import { useWindowNotices } from "./hooks/use-window-notices.js";
@@ -163,6 +173,11 @@ import { errorMessage } from "../../shared/error-message.js";
 import type { MemoryFixTarget } from "./components/MemoryFixCard.js";
 
 /** A canvas not laid out yet measures 0x0 — that is "unmeasured", not "no room". */
+/** The onboarding registry key a pane's Settings view registers under. */
+function settingsPresenceKey(paneId: string): string {
+  return `settings:${paneId}`;
+}
+
 function measuredCanvasSize(canvas: HTMLElement | null) {
   return canvas && canvas.clientWidth > 0 && canvas.clientHeight > 0
     ? { width: canvas.clientWidth, height: canvas.clientHeight }
@@ -229,14 +244,8 @@ export function App() {
     });
   });
 
-  const {
-    onTourComplete,
-    onTourDismiss,
-    checkApiKey,
-    effectiveHasApiKey,
-    documentEngineOnboardingOpen,
-    dismissDocumentEngineOnboarding,
-  } = useOnboardingTourController(api);
+  const onboarding = useOnboardingTourController(api);
+  const { checkApiKey, effectiveHasApiKey } = onboarding;
   const [recentlyDeniedOpen, setRecentlyDeniedOpen] = useState(false);
   // Persist the current settings tab and return view so restart resumes the same page.
   const { settingsTab, setSettingsTab, restoresApplied: settingsTabRestoresApplied } =
@@ -313,7 +322,7 @@ export function App() {
     });
   }, []);
   // Pane layout, terminal directories and page addresses persist across launches.
-  useMainLayout(api, chatGroups, mainSurfaces);
+  const { hydrated: workspaceHydrated } = useMainLayout(api, chatGroups, mainSurfaces);
   // Watch every terminal for attention notifications, including hidden terminals.
   const terminalNotificationTitle = useCallback(() => t("mainPanels.terminalNotificationTitle"), [t]);
   useTerminalAttentionWatcher(api.terminal, terminalNotificationTitle);
@@ -1114,12 +1123,19 @@ export function App() {
     setActiveView(to.view);
   }, [setSettingsTab, setActiveView, mainSurfaces.surfaces, chatGroups]);
   // Settings-section targets are one-shot events; persisting them would replay scrolling on every history visit.
-  const [settingsSectionTarget, setSettingsSectionTarget] = useState<string | null>(null);
-  const clearSettingsSectionTarget = useCallback(() => setSettingsSectionTarget(null), []);
+  const [settingsSectionTarget, setSettingsSectionTarget] = useState<{
+    tab: SettingsPath["tab"];
+    section: string;
+    onVisible?: () => void;
+  } | null>(null);
+  const handleSettingsSectionApplied = useCallback(() => {
+    settingsSectionTarget?.onVisible?.();
+    setSettingsSectionTarget(null);
+  }, [settingsSectionTarget]);
   const navigateToSettingsPath = useCallback(
-    (path: SettingsPath) => {
+    (path: SettingsPath, onVisible?: () => void) => {
       navigateToLocation({ view: "settings", settingsTab: path.tab });
-      setSettingsSectionTarget(path.section ?? null);
+      setSettingsSectionTarget(path.section ? { tab: path.tab, section: path.section, onVisible } : null);
     },
     [navigateToLocation],
   );
@@ -1497,6 +1513,10 @@ export function App() {
     },
     [effectiveHasApiKey, chatReadyWithoutApiKey, subscriptionChatReady, subscriptionRuntimeSelected, retiredLlmProvider],
   );
+  useGuideMilestoneEvents({
+    completeMilestone: onboarding.completeMilestone,
+    providerReady: effectiveLlmReady,
+  });
   const subscriptionUnavailableProvider = subscriptionRuntimePolicy.unavailableProvider;
   const subscriptionPendingProvider = subscriptionRuntimePolicy.pendingProvider;
   // Use activeChatModel for readiness, and wait for the settings snapshot before showing configuration alerts.
@@ -1837,6 +1857,66 @@ export function App() {
     setMemoryPanelQuery((current) => ({ text: query, nonce: (current?.nonce ?? 0) + 1 }));
     setActiveView("memory");
   }, [setActiveView]);
+  // Getting Started and Welcome reach existing surfaces only; none of these completes a milestone by itself.
+  // The focused pane's composer, not the first one in the document: it takes focus once its view has drawn it. Focus stays
+  // inside this window.
+  const focusComposer = useCallback(() => {
+    chatGroupSessions.read(chatGroupsRef.current.focusedId)?.focusComposer();
+  }, [chatGroupSessions]);
+  const goToChat = useCallback(() => {
+    setActiveView("home");
+    focusComposer();
+  }, [setActiveView, focusComposer]);
+  const openGettingStarted = useCallback(() => onOpenSettings("getting-started"), [onOpenSettings]);
+  // Welcome finishing into Getting Started hands focus on into the guide, which takes it once it is drawn.
+  const guideFocusRequestedRef = useRef(false);
+  const [guideFocusRequestSeq, setGuideFocusRequestSeq] = useState(0);
+  const takeGuideFocusRequest = useCallback(() => {
+    const requested = guideFocusRequestedRef.current;
+    guideFocusRequestedRef.current = false;
+    return requested;
+  }, []);
+  const openGettingStartedFocused = useCallback(() => {
+    guideFocusRequestedRef.current = true;
+    setGuideFocusRequestSeq((seq) => seq + 1);
+    openGettingStarted();
+  }, [openGettingStarted]);
+  useGettingStartedShortcut(openGettingStarted);
+  const openProviderSettings = useCallback(
+    () => navigateToSettingsPath({ tab: "llm", section: "llm-providers" }),
+    [navigateToSettingsPath],
+  );
+  // Welcome follows the Settings view in the pane the route goes to (the focused one, or a pane being created), not focus.
+  const openWelcomeProviderSettings = useCallback(() => {
+    const paneId = newPaneTargetRef.current ?? chatGroupsRef.current.focusedId;
+    openProviderSettings();
+    return settingsPresenceKey(paneId);
+  }, [openProviderSettings]);
+  const openGuideDestination = useCallback((destination: GuideDestination) => {
+    switch (destination) {
+      case "provider": openProviderSettings(); return;
+      case "chat": goToChat(); return;
+      case "terminal": showInstanceView(chatGroupsRef.current.focusedId, "terminal"); return;
+      case "browser": showInstanceView(chatGroupsRef.current.focusedId, "web"); return;
+      case "work-board": handleViewSelectWithDoctor("work-board"); return;
+      case "memory": handleViewSelectWithDoctor("memory"); return;
+      case "marketplace": navigateToSettingsPath({ tab: "marketplace", section: "marketplace-inventory" }); return;
+      case "document-engine": navigateToSettingsPath({ tab: "about", section: "chat-documents" }); return;
+    }
+  }, [goToChat, handleViewSelectWithDoctor, navigateToSettingsPath, openProviderSettings, showInstanceView]);
+  const gettingStarted = useMemo<GettingStartedModel>(() => ({
+    state: onboarding.tourState,
+    open: openGuideDestination,
+    setHidden: onboarding.setGuideHidden,
+    replayWelcome: onboarding.replayWelcome,
+    focusRequestSeq: guideFocusRequestSeq,
+    takeFocusRequest: takeGuideFocusRequest,
+    replayGuide: onboarding.replayGuide,
+    setTipsEnabled: onboarding.setTipsEnabled,
+    whatsNew: onboarding.whatsNew,
+  }), [onboarding.tourState, onboarding.setGuideHidden, onboarding.replayWelcome, onboarding.replayGuide, onboarding.setTipsEnabled,
+    onboarding.whatsNew, openGuideDestination, guideFocusRequestSeq, takeGuideFocusRequest]);
+
   // The search belongs to that one opening: the panel opened later from the sidebar starts empty.
   useEffect(() => {
     if (activeView !== "memory") setMemoryPanelQuery(null);
@@ -2247,12 +2327,16 @@ export function App() {
             statusPushToast({ severity: "warning", message: t("pluginStudio.checkLocalSources") });
           }
         },
+      }, {
+        id: "getting-started",
+        label: withShortcutHint(t("gettingStarted.commandOpen"), "app.startTour", shortcutSettings),
+        run: openGettingStarted,
       }, PANEL_COMMANDS.map((command) => ({
         id: command.id,
         label: withShortcutHint(t(command.labelKey), command.id, shortcutSettings),
         run: () => runPanelCommand(command.id),
       }))),
-    [api, pluginViews, locale, handleNewChat, handleViewSelect, onOpenSettings, showInstanceView, runPanelCommand, t, shortcutSettings, statusPushToast],
+    [api, pluginViews, locale, handleNewChat, handleViewSelect, onOpenSettings, showInstanceView, runPanelCommand, t, shortcutSettings, statusPushToast, openGettingStarted],
   );
 
   const onNewChatForProject = useCallback((project: { projectRoot?: string; projectName?: string }) => {
@@ -2423,7 +2507,7 @@ export function App() {
   );
 
   /** Each routed pane renders its own view and returns to its own conversation. */
-  const renderPaneRoute = (view: InlineViewKey, paneId: string, settle: ReactNode): ReactNode => {
+  const renderPaneRoute = (view: InlineViewKey, paneId: string, settle: ReactNode, paneShown: boolean): ReactNode => {
     // Closing a routed view reveals its conversation; toolbar history remains the sole owner of replay.
     const closePane = () => chatGroups.setPaneContent(paneId, PANE_HOME);
     /** Label the control for the dismissed view because the pane itself remains open. */
@@ -2455,7 +2539,7 @@ export function App() {
     const paneShell = (view: InlineViewKey, frame: ReactNode) => (
       <div
         className="flex min-h-0 min-w-0 flex-1 flex-col"
-        data-testid="main-pane-shell"
+        data-testid={TEST_IDS.mainPaneShell}
         data-view={view}
       >
         {frame}
@@ -2487,6 +2571,9 @@ export function App() {
     if (view === "memory") {
       const MemoryMapView = /Windows/i.test(navigator.userAgent) ? MemoryViewWin32 : MemoryView;
       return viewPane("memory", (
+        <>
+        <GuideShownMark milestone="knowledge-view" shown={paneShown} />
+        <GuideCue lesson="memory-v1" shown={paneShown && chatGroups.focusedId === paneId} surfaceKey={`memory:${paneId}`} />
         <MemoryMapView
           onOpenEmbeddingSettings={() => navigateToSettingsPath({ tab: "chat", section: "memory-embeddings" })}
           api={api}
@@ -2504,6 +2591,7 @@ export function App() {
             return loaded;
           }}
         />
+        </>
       ));
     }
 
@@ -2541,17 +2629,22 @@ export function App() {
 
     if (view === "settings") {
       // Settings owns its two-region layout, so the frame adds no inset.
+      const target = paneShown && paneId === chatGroups.focusedId && settingsSectionTarget?.tab === settingsTab
+        ? settingsSectionTarget
+        : null;
       return viewPane("settings", (
         <SettingsInlineView
           api={api}
           initialTab={settingsTab}
-          sectionTarget={settingsSectionTarget}
-          onSectionApplied={clearSettingsSectionTarget}
+          sectionTarget={target?.section}
+          requireSectionVisibility={target?.onVisible !== undefined}
+          onSectionApplied={handleSettingsSectionApplied}
           onSaved={handleInlineSettingsSaved}
           onTabChange={setSettingsTab}
           exactDenyDraft={exactDenyDraft ?? null}
           onExactDenySaved={handleExactDenySaved ?? (() => undefined)}
           onDiscardExactDeny={() => setExactDenyDraft(null)}
+          presenceKey={settingsPresenceKey(paneId)}
         />
       ), "none");
     }
@@ -2610,6 +2703,9 @@ export function App() {
 
     if (view === "work-board") {
       return viewPane("work-board", (
+        <>
+        <GuideShownMark milestone="knowledge-view" shown={paneShown} />
+        <GuideCue lesson="work-board-v1" shown={paneShown && chatGroups.focusedId === paneId} surfaceKey={`work-board:${paneId}`} />
         <WorkBoardPanel
           api={api}
           project={activeProject ?? defaultWorkspaceProject}
@@ -2634,6 +2730,7 @@ export function App() {
             })();
           }}
         />
+        </>
       ));
     }
 
@@ -2706,10 +2803,16 @@ export function App() {
       // Closing a terminal/web surface ends it and returns the pane to its conversation.
       const closeSurface = () => closeMainSurface(surface.tabId);
       return paneShell(view, (
+        <>
+        <GuideShownMark milestone="tool-tab" shown={paneShown} />
+        {/* The pane the user is working in, not every pane that shows a terminal or page. */}
+        <GuideCue lesson={view === "terminal" ? "terminal-tab-v1" : "browser-tab-v1"}
+          shown={paneShown && chatGroups.focusedId === paneId} surfaceKey={surface.tabId} />
         <SurfacePane
           api={api}
           surface={surface}
           paneId={paneId}
+          tileShown={paneShown}
           frame={{
             ...asTile,
             onClose: closeSurface,
@@ -2732,6 +2835,7 @@ export function App() {
             if (beside === null) chatGroups.setPaneContent(paneId, location);
           }}
         />
+        </>
       ));
     }
 
@@ -2780,6 +2884,9 @@ export function App() {
       <ThemeProvider api={api}>
         <TooltipProvider>
           <NotificationHistoryContext.Provider value={notificationHistory}>
+          <GettingStartedContext.Provider value={gettingStarted}>
+          <ApprovalHelpContext.Provider value={onboarding.educationReady && onboarding.tourState?.tipsEnabled && !onboarding.guideRequest
+            ? onboarding.autoTip : null}>
           {/* IMPORTANT (render-order coupling): OverlayContextProvider MUST stay
               INSIDE this stack. It populates `addFireRef.current` DURING ITS
               RENDER (a synchronous assignment, before any effects fire), so the
@@ -2799,7 +2906,7 @@ export function App() {
             {/* `relative` makes THIS full-height shell column the positioning
                 context for the floating-card Sidebar, which starts one band down
                 (`--shell-card-top`) on the tiles' top line. */}
-            <div ref={setShellElement} data-testid="app-shell" data-sidebar-state={sidebarState} className="relative grid h-screen min-w-0 grid-cols-[minmax(0,1fr)] grid-rows-[var(--shell-canvas-top)_minmax(0,1fr)] overflow-hidden">
+            <div ref={setShellElement} data-testid="app-shell" data-sidebar-state={sidebarState} data-welcome-startup-settled={onboarding.welcomeStartupSettled} data-welcome-start-count={onboarding.welcomeStartCount} data-welcome-gate-evaluated-seq={onboarding.welcomeGateEvaluatedSeq ?? undefined} className="relative grid h-screen min-w-0 grid-cols-[minmax(0,1fr)] grid-rows-[var(--shell-canvas-top)_minmax(0,1fr)] overflow-hidden">
               {/* Single top band — window controls + the app toolbar cluster live
                   together here. The toolbar content is passed as children so it
                   renders IN the band (no separate toolbar row below it). */}
@@ -2878,6 +2985,16 @@ export function App() {
                     onOpenItem: (key, projectRoot) => openWorkApprovals({ key, projectRoot }),
                     onOpenAll: () => openWorkApprovals("all"),
                   }}
+                  releaseBadge={onboarding.releaseBadge ? (
+                    <ReleaseBadge
+                      scenarioId={onboarding.releaseBadge}
+                      onOpen={(id) => navigateToSettingsPath(
+                        { tab: "getting-started", section: "getting-started-release-notes" },
+                        () => onboarding.markReleaseSeen(id),
+                      )}
+                      onDismiss={onboarding.markReleaseSeen}
+                    />
+                  ) : null}
                 />
               </CustomTitleBar>
               {/* The floating-card Sidebar is anchored against the full-height shell
@@ -2922,6 +3039,13 @@ export function App() {
                 subscriptionRuntimePolicy={subscriptionRuntimePolicy}
                 modelConfigured={chatModelConfigured}
                 onOpenSettings={() => onOpenSettings()}
+                gettingStartedEntry={(
+                  <GettingStartedRailButton
+                    state={onboarding.tourState}
+                    current={activeView === "settings" && settingsTab === "getting-started"}
+                    onOpen={openGettingStarted}
+                  />
+                )}
                 projectSelection={projectSelection.selection}
                 selectedProject={activeProject}
                 recentProjectRoots={projectSelection.recentProjectRoots}
@@ -2981,7 +3105,6 @@ export function App() {
                     data-testid="window-notice-strip"
                   >
                     <div className="flex flex-col gap-2 pt-2 [&:not(:has(>*))]:hidden [&>*]:m-0" data-testid="window-notice-banners">
-                      {documentEngineOnboardingOpen ? <DocumentEngineInstallContent onDismiss={dismissDocumentEngineOnboarding} /> : null}
                       <RetiredProviderNotice
                         retiredProvider={subscriptionRuntimeSelected ? null : retiredLlmProvider}
                         onChooseProvider={() => onOpenSettings("llm")}
@@ -3065,6 +3188,7 @@ export function App() {
                     className="relative isolate flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
                     data-testid={TEST_IDS.routeCanvas}
                   >
+                    <OnboardingEducation onboarding={onboarding} onOpenDestination={openGuideDestination} />
                     <AgentBrowserPipLayer api={api} onOpen={focusObservedBrowser} />
                     {/* Inner ErrorBoundary scoped to the routed main content so a
                         single failing plugin (e.g. stale manifest schema mismatch —
@@ -3155,6 +3279,7 @@ export function App() {
                                   data-testid={`pane-cell:${group.id}`}
                                   data-hidden={group.hidden ? "true" : undefined}
                                 >
+                                  <OnboardingSurfaceVisibilityContext.Provider value={!group.hidden}>
                                   {/* The tile owns its conversation: every hook inside is
                                       keyed on its group-bound api, so two tiles stream at
                                       once without either seeing the other's transcript.
@@ -3197,8 +3322,9 @@ export function App() {
                                   >
                                     {({ actions, trailing, titleAccessory, content, settle, currentSessionId: tileSessionId }) => (
                                       <>
-                                      {renderPaneRoute(paneView, group.id, settle)}
+                                      {renderPaneRoute(paneView, group.id, settle, !group.hidden)}
                                       <div className={paneView === "home" ? "contents" : "hidden"}>
+                                      <OnboardingSurfaceVisibilityContext.Provider value={!group.hidden && paneView === "home"}>
                                       <PaneFrame
                                         title={
                                           sessionDisplayTitle(
@@ -3254,10 +3380,12 @@ export function App() {
                                       >
                                         {content}
                                       </PaneFrame>
+                                      </OnboardingSurfaceVisibilityContext.Provider>
                                       </div>
                                       </>
                                     )}
                                   </ChatGroupSession>
+                                  </OnboardingSurfaceVisibilityContext.Provider>
                                 </div>
                                 );
                                 })}
@@ -3297,10 +3425,19 @@ export function App() {
             <HoldWhileClosing>{openSubAgentSession && <SubAgentConversationDialog api={api} session={sessions.find((row) => row.id === openSubAgentSession.id) ?? openSubAgentSession} onClose={() => setOpenSubAgentSession(null)} />}</HoldWhileClosing>
             <RecentlyDeniedDialog open={recentlyDeniedOpen} onOpenChange={setRecentlyDeniedOpen} />
             <PluginBackgroundEffectsPrompt />
-            <SpotlightTour
-              api={api}
-              onComplete={onTourComplete}
-              onDismiss={onTourDismiss}
+            <WelcomeDialog
+              request={onboarding.welcomeRequest}
+              workspaceReady={workspaceHydrated}
+              providerReady={effectiveLlmReady}
+              onShown={onboarding.markWelcomeSeen}
+              onGateEvaluated={onboarding.recordWelcomeGateEvaluation}
+              onOpenProviderSettings={openWelcomeProviderSettings}
+              onReturnFromProviderSettings={handleInlineSettingsSaved}
+              onSettle={onboarding.settleWelcome}
+              onCloseForNow={onboarding.closeWelcomeForNow}
+              onGoToChat={goToChat}
+              onFocusComposer={focusComposer}
+              onOpenGettingStarted={openGettingStartedFocused}
             />
             <DevConsoleToggle />
             {/* Every browser tab's page, laid over wherever the tab is shown
@@ -3310,6 +3447,8 @@ export function App() {
           </OverlayContextProvider>
           </ApprovalSurfaceProvider>
           </PaneChatNavigationProvider>
+          </ApprovalHelpContext.Provider>
+          </GettingStartedContext.Provider>
           </NotificationHistoryContext.Provider>
         </TooltipProvider>
       </ThemeProvider>

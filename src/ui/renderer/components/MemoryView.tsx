@@ -13,6 +13,7 @@ import { MEMORY_SOURCE_TOKENS } from './memory-graph-renderer.js';
 
 import { SkillMemoryContent } from './SkillMemoryContent.js';
 import { Progress } from "../../../components/ui/progress.js";
+import { guideAnchor } from '../onboarding/surface-guides.js';
 
 const CARD_PAGE_SIZE = 24;
 const BUILD_STATUS_REFRESH_MS = 1500;
@@ -150,10 +151,10 @@ export function MemoryView(props: MemorySearchPanelProps & { onOpenEmbeddingSett
   const toggleProject = (id: string) => setFilters(previous => ({ ...previous, projectIds: previous.projectIds?.includes(id) ? previous.projectIds.filter(value => value !== id) : [...previous.projectIds ?? [], id] }));
   return <Tabs data-testid="memory-view" value={tab} onValueChange={setTab} className="@container flex min-h-0 min-w-0 flex-1 flex-col gap-3">
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <TabsList aria-label={t('memoryMap.views')}>
+      <TabsList aria-label={t('memoryMap.views')} {...guideAnchor('memory-views')}>
         <TabsTrigger value="map">{t('memoryMap.map')}</TabsTrigger>
         <TabsTrigger value="cards">{t('memoryMap.cards')}</TabsTrigger>
-        <TabsTrigger value="manage">{t('memoryMap.manage')}</TabsTrigger>
+        <TabsTrigger value="manage" {...guideAnchor('memory-manage')}>{t('memoryMap.manage')}</TabsTrigger>
         <TabsTrigger value="skills">{t('skillMemory.tab')}</TabsTrigger>
       </TabsList>
       {(tab === 'map' || tab === 'cards') && <Button size="sm" variant="outline" disabled={state === 'building' || state === 'loading' || state === 'unconfigured' || state === 'unavailable'} onClick={() => void handleBuild()}>{t('memoryMap.rebuild')}</Button>}

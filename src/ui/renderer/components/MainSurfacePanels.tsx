@@ -107,8 +107,10 @@ export function surfacePaneChatGroup(paneId: string): string {
  * this pane's tab and, for a terminal, the terminal's 변경 파일 view.
  */
 function SurfaceWorkPanel({
-  api, surface, paneId, runtime, onSessionsChanged, open, onClose, tab, onTab, changesTab, onControlSlot,
+  api, surface, paneId, runtime, onSessionsChanged, open, onClose, tab, onTab, changesTab, onControlSlot, tileShown,
 }: {
+  /** The tile holding this panel is drawn: a tile the split tree hides keeps its panel mounted but shows nothing. */
+  tileShown: boolean;
   /** Receives the element where a terminal repeats its control strip while this panel floats over it, and null when it does not. */
   onControlSlot?: (slot: HTMLElement | null) => void;
   api: AveApi;
@@ -175,7 +177,7 @@ function SurfaceWorkPanel({
               boundSurface={surface}
               runtime={runtime}
               chatGroupId={surfacePaneChatGroup(paneId)}
-              composerVisible={open && shownTab === "chat"}
+              composerVisible={tileShown && open && shownTab === "chat"}
               onSessionsChanged={onSessionsChanged}
             />
           </div>
@@ -201,11 +203,14 @@ export function SurfacePane({
   chatOpen,
   onChatOpenChange,
   onSessionsChanged,
+  tileShown,
 }: {
   api: AveApi;
   surface: MainSurface;
   paneId: string;
   frame: FrameProps;
+  /** The tile holding this pane is drawn; the split tree keeps hidden tiles mounted. */
+  tileShown: boolean;
   /** The model readiness the pane's own chat composer needs. */
   chatRuntime: SideChatRuntime;
   /** Presentation state belongs to the tab, so pane navigation cannot lose it. */
@@ -311,7 +316,7 @@ export function SurfacePane({
           />
         )}
       </div>
-      <SurfaceWorkPanel api={api} surface={boundSurface} paneId={paneId} runtime={chatRuntime} onSessionsChanged={onSessionsChanged}
+      <SurfaceWorkPanel api={api} surface={boundSurface} paneId={paneId} runtime={chatRuntime} onSessionsChanged={onSessionsChanged} tileShown={tileShown}
         open={chatOpen} onClose={() => onChatOpenChange(false)} tab={panelTab} onTab={setPanelTab}
         changesTab={surface.kind === "terminal" ? review?.changed ?? 0 : null}
         {...(surface.kind === "terminal" ? { onControlSlot: setControlMirror } : {})} />

@@ -1,5 +1,5 @@
 import { chatSurface } from "../chat-surface.js";
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { canonicalStringify } from "../../../../shared/canonical-json.js";
 import { useTranslation } from "../../../../i18n/react.js";
 import type { ApprovalDecisionExtras } from "../../hooks/use-approval.js";
@@ -7,6 +7,7 @@ import type { ReviewerSuggestion } from "../../hooks/use-permission-signals.js";
 import type { ApprovalChoice, ApprovalRequest } from "../../types.js";
 import type { UserApprovalVerdict } from "../../../../shared/permissions-events.js";
 import { Badge } from "../../../../components/ui/badge.js";
+import { useOnboardingBlocker } from "../../../../components/ui/modal-presence.js";
 import { approvalAction } from "./approval-action.js";
 import { ToolApprovalContent } from "../ToolApprovalContent.js";
 import { FLOATING_LANE_ITEM_WIDTH } from "../FloatingRightLane.js";
@@ -356,6 +357,9 @@ export function ApprovalDock({
   const rootRef = useRef<HTMLElement>(null);
   const { layout, stackedRef } = useDockLayout(rootRef, requestId !== null);
   const { clearance, insets: laneInsets, laneRoom, covered } = layout;
+  // A dock overlapping this one owns a decision in the same scope. Pane and panel visibility govern registration.
+  const blockerOwner = useMemo(() => Symbol(requestId ?? undefined), [requestId]);
+  useOnboardingBlocker(request !== null, "decision", undefined, blockerOwner);
   const stacked = clearance !== null;
   // The scope outlives the section: once the queue empties the section is gone, and the focus handoff
   // below still has to find this surface's question card. Captured at commit while the section is mounted.
@@ -602,6 +606,7 @@ export function ApprovalDock({
         proposedChoice={proposedChoice}
         interactionLocked={interactionLocked}
         reviewerSuggestion={reviewerSuggestion}
+        helpBlockerOwner={!covered ? blockerOwner : undefined}
       />
 
       <ApprovalRequestStatus queue={queue} />
@@ -642,6 +647,9 @@ export function ApprovalLaneCard({
   const titleId = useId();
   const request = queue[0];
   const approvalKeyboard = useApprovalKeyboard(request?.id ?? null);
+  const requestId = request?.id;
+  const blockerOwner = useMemo(() => Symbol(requestId), [requestId]);
+  useOnboardingBlocker(request !== undefined, "decision", undefined, blockerOwner);
   if (!request) return null;
   const title = approvalAction(request, t).title;
   const remaining = Math.max(0, queue.length - 1);
@@ -649,7 +657,7 @@ export function ApprovalLaneCard({
     <section
       className={`${chatSurface({ elevation: "signal" })} pointer-events-auto flex ${FLOATING_LANE_ITEM_WIDTH} max-h-[min(100%,60dvh,28rem)] min-w-0 flex-col overflow-x-hidden overflow-y-auto overscroll-contain @max-[14rem]:max-h-[min(60dvh,28rem)] text-input-bar-foreground`}
       {...approvalKeyboard}
-      data-testid="approval-lane-card"
+      data-testid={TEST_IDS.approvalLaneCard}
       data-signal="approval"
       data-approval-request-id={request.id}
       data-approval-tool-name={request.toolName}
@@ -690,6 +698,7 @@ export function ApprovalLaneCard({
         proposedChoice={proposedChoice}
         interactionLocked={interactionLocked}
         reviewerSuggestion={reviewerSuggestion}
+        helpBlockerOwner={blockerOwner}
       />
     </section>
   );

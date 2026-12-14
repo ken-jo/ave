@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { t } from "../../i18n/index.js";
 import {
+  advanceAssistantRound,
   appendImportedTriggerEntry,
   appendUserEntry,
   applyReasoningDelta,
@@ -19,12 +20,59 @@ import {
   finalizeStreamingAssistant,
   markTurnAssistantInterrupted,
   setAssistantError,
+  settleAssistantRound,
   upsertPermissionReview,
   upsertStreamingReasoning,
   upsertStreamingAssistant,
   type ChatEntry,
   type ChatStreamEvent,
 } from "../chat-stream-state.js";
+
+describe("assistant round transitions", () => {
+  const streamId = 7;
+  const idle = { streamId, highestCommittedRound: -1, openRound: null };
+  const open = { ...idle, openRound: 0 };
+  const committedThought = { ...idle, highestCommittedRound: 0 };
+  const secondThought = { ...idle, highestCommittedRound: 1 };
+  const openAnswer = { ...secondThought, openRound: 2 };
+
+  it.each([
+    ["opens on an unindexed first delta", idle, { type: "reasoning_delta", streamId }, open],
+    ["continues the current round", open, { type: "text_delta", streamId, roundIndex: 0 }, open],
+    ["rejects an overlapping round", open, { type: "text_delta", streamId, roundIndex: 1 }, null],
+    ["rejects an overlapping commit", open, { type: "assistant_round", streamId, roundIndex: 1 }, null],
+    ["commits a reasoning-only round", open, { type: "assistant_round", streamId, roundIndex: 0, thought: "Think" }, committedThought],
+    ["rejects the completed index", committedThought, { type: "text_delta", streamId, roundIndex: 0 }, null],
+    ["rejects a foreign stream", committedThought, { type: "reasoning_delta", streamId: 8, roundIndex: 1 }, null],
+    ["rejects a foreign stream while open", openAnswer, { type: "text_delta", streamId: 8, roundIndex: 2 }, null],
+    ["commits the next reasoning-only round", { ...committedThought, openRound: 1 }, { type: "assistant_round", streamId, roundIndex: 1, thought: "Think again" }, secondThought],
+    ["opens after consecutive reasoning-only commits", secondThought, { type: "text_delta", streamId, roundIndex: 2 }, openAnswer],
+    ["rejects stale reasoning while the next answer streams", openAnswer, { type: "reasoning_delta", streamId, roundIndex: 1 }, null],
+    ["commits text", openAnswer, { type: "assistant_round", streamId, roundIndex: 2, text: "Answer" }, { ...idle, highestCommittedRound: 2 }],
+    ["commits a round with no streamed deltas", secondThought, { type: "assistant_round", streamId, roundIndex: 3, text: "Answer" }, { ...idle, highestCommittedRound: 3 }],
+    ["rejects an invalid index", idle, { type: "text_delta", streamId, roundIndex: Number.NaN }, null],
+  ] as const)("%s", (_name, from, event, to) => {
+    expect(advanceAssistantRound(from, event)).toEqual(to);
+  });
+
+  it.each([
+    [{ type: "error", message: "Provider failed" }, { text: "Partial", phase: "final" }, "Provider failed"],
+    [{ type: "done", interrupted: true }, { text: "Partial", phase: "final", interrupted: true }, undefined],
+  ] as const)("preserves prior work, open thought and tools on $0.type", (outcome, partial, error) => {
+    const draft = { kind: "assistant", text: "Draft", phase: "work", streaming: false } as const;
+    const withTool = applyToolStart([draft], {
+      groupId: "group", toolUseId: "tool", name: "inspect", input: {},
+    });
+    const withThought = applyReasoningDelta(withTool, "Open thought");
+    const entries = upsertStreamingAssistant(withThought, "Partial");
+    const settled = settleAssistantRound(entries, "Partial", "Open thought", outcome);
+    expect(settled.slice(0, 2)).toEqual(withTool);
+    expect(settled[2]).toMatchObject({ kind: "reasoning", text: "Open thought", streaming: false });
+    expect(settled[3]).toMatchObject({ kind: "assistant", streaming: false, ...partial });
+    if (error) expect(settled[4]).toMatchObject({ kind: "assistant", text: error, terminalError: true });
+    else expect(settled).toHaveLength(4);
+  });
+});
 
 describe("live tool output", () => {
   const started = (): ChatEntry[] => applyToolStart([], {

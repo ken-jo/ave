@@ -48,6 +48,7 @@ const TAB_SOURCES: Record<SettingsTab, readonly string[]> = {
     "components/PluginAuthSection.tsx",
   ],
   marketplace: ["tabs/git-marketplace/GitMarketplaceTab.tsx"],
+  "getting-started": ["tabs/GettingStartedTab.tsx"],
   about: ["tabs/AboutTab.tsx", "tabs/DocumentSettingsContent.tsx"],
 };
 

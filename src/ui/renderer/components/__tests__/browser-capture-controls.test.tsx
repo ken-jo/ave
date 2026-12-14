@@ -7,6 +7,7 @@ import type { BrowserWorkspaceApi } from "../../../../shared/browser-workspace.j
 import { t, translate } from "../../../../i18n/index.js";
 import { deferred } from "../../../../__tests__/support/deferred.js";
 import { BrowserCaptureControls } from "../browser-capture-controls.js";
+import { getOnboardingBlockerCount, OnboardingSurfaceVisibilityContext } from "../../../../components/ui/modal-presence.js";
 import { registerComposerTarget, resetComposerTargetsForTest } from "../../preview/composer-targets.js";
 import { setWebSurfaceElement } from "../../preview/web-surfaces.js";
 import { useAttachmentPicker } from "../../hooks/use-attachment-picker.js";
@@ -17,7 +18,7 @@ const PANE_SESSION = Symbol();
 const getSessionIdentity = () => PANE_SESSION;
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); resetComposerTargetsForTest(); setWebSurfaceElement(TAB, null); });
 
-function mount(paneChatGroupId?: string) {
+function mount(paneChatGroupId?: string, hiddenSurface?: "pane" | "tab") {
   vi.spyOn(document.body, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, window.innerWidth, window.innerHeight));
   const attachImage = vi.fn(async () => true);
   registerComposerTarget({ groupId: "conversation", kind: "conversation", attach: () => true, attachImage, available: () => true, element: () => null });
@@ -27,8 +28,17 @@ function mount(paneChatGroupId?: string) {
   const guest = document.createElement("div");
   guest.getBoundingClientRect = () => ({ x: 100, y: 150, width: 500, height: 400 } as DOMRect);
   setWebSurfaceElement(TAB, guest);
-  const view = render(<BrowserCaptureControls api={api} tabId={TAB} composerGroupId="conversation" paneChatGroupId={paneChatGroupId} />);
-  return { ...view, api, capture, getState, attachImage, guest };
+  const controls = (shown: boolean) => {
+    const captureControls = (
+      <BrowserCaptureControls api={api} tabId={TAB} composerGroupId="conversation" paneChatGroupId={paneChatGroupId}
+        visible={hiddenSurface !== "tab" || shown} />
+    );
+    return hiddenSurface === "pane" ? (
+      <OnboardingSurfaceVisibilityContext.Provider value={shown}>{captureControls}</OnboardingSurfaceVisibilityContext.Provider>
+    ) : captureControls;
+  };
+  const view = render(controls(true));
+  return { ...view, api, capture, getState, attachImage, guest, setShown: (shown: boolean) => view.rerender(controls(shown)) };
 }
 
 async function openCaptureMenu() {
@@ -176,6 +186,20 @@ describe("browser user captures", () => {
     const overlay = await screen.findByTestId("browser-capture-overlay");
     expect(overlay).toHaveFocus();
     fireEvent.keyDown(overlay, { key: "Escape" });
+    expect(screen.queryByTestId("browser-capture-overlay")).toBeNull();
+    expect(capture).not.toHaveBeenCalled();
+  });
+
+  it.each(["pane", "tab"] as const)("cancels the portaled area selection when its %s is hidden", async (surface) => {
+    const { capture, setShown } = mount(undefined, surface);
+    await choose("browser-capture-area");
+    expect(await screen.findByTestId("browser-capture-overlay")).toHaveFocus();
+    expect(getOnboardingBlockerCount()).toBe(1);
+
+    setShown(false);
+    expect(screen.queryByTestId("browser-capture-overlay")).toBeNull();
+    expect(getOnboardingBlockerCount()).toBe(0);
+    setShown(true);
     expect(screen.queryByTestId("browser-capture-overlay")).toBeNull();
     expect(capture).not.toHaveBeenCalled();
   });

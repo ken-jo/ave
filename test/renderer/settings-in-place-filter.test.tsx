@@ -8,7 +8,7 @@ import { ThemeProvider } from "../../src/ui/renderer/theme/ThemeProvider.js";
 import { TooltipProvider } from "../../src/components/ui/tooltip.js";
 import { _unregisteredSettingsControlsForTest } from "../../src/ui/renderer/context/SettingsEditorContext.js";
 import { SettingsContent } from "../../src/ui/renderer/SettingsContent.js";
-import { clickSettingsTab, deferred } from "./helpers.js";
+import { clickSettingsTab, deferred, withGettingStarted } from "./helpers.js";
 import { makeMockAveApi, makeMockAveNamespace } from "./mock-ave-api.js";
 import { requiredFixture } from "../../src/__tests__/support/required-fixture.js";
 const previousLocale = getLocale();
@@ -39,7 +39,7 @@ async function renderSettings(settings = DEFAULT_SETTINGS) {
   const defaultsRead = deferred<Awaited<ReturnType<typeof api.getSettingsDefaults>>>();
   api.getSettings.mockReturnValueOnce(settingsRead.promise);
   api.getSettingsDefaults.mockReturnValueOnce(defaultsRead.promise);
-  const view = render(<ThemeProvider initialAppearance={DEFAULT_APPEARANCE}><TooltipProvider><SettingsContent api={api as never} onSaved={() => {}} initialTab="web" /></TooltipProvider></ThemeProvider>);
+  const view = render(<ThemeProvider initialAppearance={DEFAULT_APPEARANCE}><TooltipProvider>{withGettingStarted(<SettingsContent api={api as never} onSaved={() => {}} initialTab="web" />)}</TooltipProvider></ThemeProvider>);
   expect(view.container.querySelector("fieldset.contents")).toBeDisabled();
   await act(async () => {
     settingsRead.resolve(await readSettings());

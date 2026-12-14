@@ -1068,6 +1068,7 @@ export function VisitedSites({
  */
 export function BrowserWorkspace({
   api,
+  visible,
   tabId,
   targets,
   manualUrl,
@@ -1075,6 +1076,7 @@ export function BrowserWorkspace({
   composerGroupId,
 }: {
   api: AveApi;
+  visible: boolean;
   tabId: string;
   targets: ChatPreviewTarget[];
   manualUrl: string | null;
@@ -1115,9 +1117,10 @@ export function BrowserWorkspace({
     <div className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden" data-testid="chat-side-panel-browser-workspace">
       {/* The tab owns the one address row; the viewer's own header is suppressed (showHeader=false). */}
       <BrowserAddressRow api={api} tabId={tabId} chrome="background" testIds={SIDE_PANEL_ADDRESS_ROW_TEST_IDS}
+        visible={visible}
         fallbackUrl={manualUrl ?? (latestTarget?.kind === "url" ? latestTarget.url : null)}
         onNavigate={(url) => onManualUrlChange(tabId, url)} />
-      <BrowserSurfaceTools api={api} tabId={tabId} composerGroupId={composerGroupId}
+      <BrowserSurfaceTools api={api} tabId={tabId} composerGroupId={composerGroupId} visible={visible}
         onOpenUrl={(url) => { void navigateBrowserTabAsUser(api, tabId, () => onManualUrlChange(tabId, url)); }} />
       <div className="min-h-0 w-full min-w-0 flex-1 overflow-hidden">
         {displayedTarget?.kind === "html" ? (

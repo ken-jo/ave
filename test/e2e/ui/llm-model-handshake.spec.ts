@@ -2,7 +2,8 @@ import { test, expect } from './fixtures.js';
 import { closeInlineSettings, openInlineSettings } from './inline-settings.js';
 import { TEST_IDS } from "../../../src/shared/test-ids.js";
 
-test.use({ seedApiKey: false });
+// Keyless credentials on a returning profile: no Welcome to step around.
+test.use({ seedApiKey: false, onboardingCompleted: true });
 
 test.describe('unselected chat model', () => {
   test('fresh settings show no selected model', async ({ app, mainWindow }, testInfo) => {

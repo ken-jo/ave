@@ -67,6 +67,8 @@ import type { RiskLevel, ToolCategory } from "../../../shared/permission-review-
 import { commandRouteBackendDetail, commandRouteLabel, shellExecutionEnvironmentFacts, shellExecutionEnvironmentNotices } from "../../../shared/shell-execution-environment.js";
 import { terminalCommandLookalikes } from "../../../shared/terminal-command-lookalikes.js";
 import { ApprovalDecisionBar, committedAllowChoice, decisionSlotsDisabled, useApprovalDecisionState } from "./permissions/ApprovalDecisionBar.js";
+import { ApprovalHelp } from "./permissions/ApprovalHelp.js";
+import { useApprovalHelp } from "../hooks/use-approval-help.js";
 import {
   allowRefusalKey,
   exactDecisionModel,
@@ -78,6 +80,7 @@ import {
   ruleSaveFor,
   shellDecisionModel,
   type ApprovalCardChoice,
+  type RememberingChoice,
 } from "./permissions/approval-decision.js";
 
 type ElicitationFieldKind = ElicitationSchemaFieldKind;
@@ -109,6 +112,16 @@ const INTEGER_INPUT_RE = /^[+-]?\d+$/;
 const EMPTY_ENUM_OPTION_LABEL = '""';
 
 const UNSUPPORTED_ELICITATION_SCHEMA: ElicitationSchemaParseResult = { supported: false, fields: [] };
+
+/** The dedicated card that draws `request` instead of this one, or null when this card draws it. The render routes on this, and
+ * only this card carries the approval help, so the help's first automatic opening is never spent on a card without it. */
+function dedicatedCardOf(request: ApprovalRequest): "browser-site" | "user-owned-surface" | "extension-start" | "egress-host" | null {
+  if (request.browserSite !== undefined) return "browser-site";
+  if (request.userOwnedSurface !== undefined && request.userOwnedSurfaceReviewFallback !== true) return "user-owned-surface";
+  if (request.kind === "extension-start") return "extension-start";
+  if (request.kind === "egress-host") return "egress-host";
+  return null;
+}
 
 // A worded code whose host reason names a source, signal or analysis keeps that reason as a details row.
 const HOST_REASON_DETAIL_CODES: ReadonlySet<string> = new Set(["other-principal", "exfiltration-guardrail", "rule-analysis-ask"]);
@@ -542,6 +555,7 @@ export function ToolApprovalContent({
   interactionLocked = false,
   proposedChoice = null,
   reviewerSuggestion = null,
+  helpBlockerOwner,
 }: {
   open: boolean;
   request: ApprovalRequest | null;
@@ -572,6 +586,8 @@ export function ToolApprovalContent({
   proposedChoice?: ApprovalChoice | null;
   /** The window's held reviewer suggestion; `null` draws no band. */
   reviewerSuggestion?: ReviewerSuggestion | null;
+  /** Identifies this card’s visible blocker registration. */
+  helpBlockerOwner?: symbol | undefined;
 }) {
   const { t: tHook } = useTranslation();
   const approvalNotice = useApprovalSurfaceNotice();
@@ -583,6 +599,10 @@ export function ToolApprovalContent({
   const recordingRequestIdRef = useRef<string | null>(null);
   const decisionButtonRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [decisionIndex, setDecisionIndex] = useState(0);
+  const help = useApprovalHelp(
+    open && request && dedicatedCardOf(request) === null ? request.id : null,
+    interactionLocked || recordingDecision ? undefined : helpBlockerOwner,
+  );
   activeRequestIdRef.current = request?.id ?? null;
   const userProvidedPurpose =
     request?.approvalPurpose?.source === "conversation" &&
@@ -717,10 +737,6 @@ export function ToolApprovalContent({
       ...(runStage === undefined ? {} : { stage: runStage }), ...(coversSite ? { sessionLabelKey: "toolApprovalDialog.siteAllow" } : {}) });
   }, [explicitAskRule, conversationAskOffered, shellRule, outOfDirScopes, outOfDirSuggestedParent, settingsEditing, approvalIsOneShot, finalVerdict, rememberIsSessionOnly, hasSession, exactAllowRefusal, exactDenyRefusal, runStage, coversSite]);
   const decision = useApprovalDecisionState(request?.id ?? null);
-  // The site sentence describes the conversation-long site allow only while that is what the remembering button would commit:
-  // an exact card that offers it, with nothing else selected. Any other choice keeps its own scope sentence.
-  const siteAllowActive = coversSite && decisionModel.variant === "exact"
-    && committedAllowChoice(decisionModel, decision.selected) === "allow-session";
   const readjudicationOffered = request?.readjudication !== undefined && request.source === "plugin"
     && finalVerdict === "high" && decisionModel.variant === "exact" && !approvalIsOneShot
     && request.persistentAllowAllowed === true;
@@ -735,6 +751,7 @@ export function ToolApprovalContent({
   const [denyDecisionDisabled, alwaysAllowDecisionDisabled, allowOnceDecisionDisabled] = slotsDisabled;
   const allowRefusal = allowRefusalKey(decisionModel);
   const persistentUnavailableReason = allowRefusal === null ? null : tHook(allowRefusal);
+  const homeFolderRefused = request?.homeFolderRefused === true;
 
   // Exactly one enabled decision must remain in the tab order. Default to the fail-closed Reject
   // action so a pending Enter/Space from the covered composer can never become an accidental approval.
@@ -938,7 +955,7 @@ export function ToolApprovalContent({
           const parent = outOfDirScopes?.always?.path;
           if (choice === "allow-everywhere" && parent !== undefined) {
             // A refused home folder cannot keep a folder grant: answer once, for the exact target, and say why.
-            if (request?.homeFolderRefused === true) {
+            if (homeFolderRefused) {
               approvalNotice?.(tHook("toolApprovalDialog.homeFolderRefusedOnce"));
               void recordThenRespond(null, () => onDecide("allow-once", undefined));
             } else void recordThenRespond(null, () => onDecide("allow-always", parent));
@@ -961,7 +978,7 @@ export function ToolApprovalContent({
       case "network":
         return;
     }
-  }, [onDecide, recordThenRespond, approvalExtras, decisionModel, outOfDirScopes, request, approvalNotice, tHook, readjudicateSelected]);
+  }, [onDecide, recordThenRespond, approvalExtras, decisionModel, outOfDirScopes, request, homeFolderRefused, approvalNotice, tHook, readjudicateSelected]);
 
   const approveDisabledDescriptionId = isUnsupportedElicitationForm || elicitationInvalid
     ? "mcp-elicitation-input-unavailable"
@@ -1039,17 +1056,18 @@ export function ToolApprovalContent({
     ? `${stageLabel} · ${tHook("toolApprovalDialog.requestingAgent", { title: request.requestingAgentTitle })}`
     : undefined;
   const surfaceLabel = stageAgentLabel ?? conversationLabel;
-  if (request.browserSite !== undefined) return <BrowserSiteApprovalCard key={request.id} request={request} conversationLabel={stageLabel ?? conversationLabel} interactionLocked={interactionLocked} onDecide={onDecide} />;
-  if (request.userOwnedSurface !== undefined && request.userOwnedSurfaceReviewFallback !== true) {
+  const dedicatedCard = dedicatedCardOf(request);
+  if (dedicatedCard === "browser-site") return <BrowserSiteApprovalCard key={request.id} request={request} conversationLabel={stageLabel ?? conversationLabel} interactionLocked={interactionLocked} onDecide={onDecide} />;
+  if (dedicatedCard === "user-owned-surface" && request.userOwnedSurface !== undefined) {
     return <UserOwnedSurfaceApprovalCard key={request.id} request={request} conversationLabel={surfaceLabel} interactionLocked={interactionLocked} onDecide={onDecide} pendingCount={pendingCount}
       targetDescription={request.userOwnedSurface === "browser" ? browserTargetText(tHook, request) : terminalTargetText(tHook, request)}
       notes={request.userOwnedSurface === "host-terminal" ? terminalCommandNotes(tHook, request) : []}
       command={request.userOwnedSurface === "host-terminal" ? hostTerminalCommandFacts(tHook, request) : null} />;
   }
-  if (request.kind === "extension-start") {
+  if (dedicatedCard === "extension-start") {
     return <ExtensionStartApprovalCard key={request.id} request={request} conversationLabel={surfaceLabel} interactionLocked={interactionLocked} onDecide={onDecide} />;
   }
-  if (request.kind === "egress-host") {
+  if (dedicatedCard === "egress-host") {
     return (
       <EgressHostApprovalCard
         request={request}
@@ -1125,6 +1143,39 @@ export function ToolApprovalContent({
         : categoryImpact;
   // Reviewer and model text can quote a path; an invisible character in it must not reorder the sentence.
   const highRiskReason = revealHiddenCharacters((userProvidedPurpose || reviewedImpact || categoryImpact).slice(0, 220), { lineBreaks: false });
+  // What a remembered exact approval covers, per choice, from the host-derived memory scope: the line under the decision row shows the
+  // selected choice's, and the help states each offered choice's in the same words.
+  const exactScopeCwd = decisionModel.variant === "exact" && allowRefusal === null && request.persistentApprovalCwd ? request.persistentApprovalCwd : null;
+  const siteScopeText = coversSite && decisionModel.variant === "exact"
+    && request.approvalMemory?.kind === "key" && request.approvalMemory.scope.kind === "origin"
+    ? tHook("toolApprovalDialog.siteAllowScope", { site: siteHost(request.approvalMemory.scope.origin) }) : undefined;
+  const exactScopeText = (choice: RememberingChoice | null, cwd: string | null): string | null => choice === "allow-session" && siteScopeText !== undefined
+    ? siteScopeText
+    : cwd === null
+    ? null
+    : choice === "allow-run"
+    ? tHook("toolApprovalDialog.exactScopeRun")
+    : choice === "allow-everywhere"
+    ? !readjudicateSelected && request.approvalMemory?.kind === "key" && request.approvalMemory.scope.kind === "mcp-tool"
+      ? tHook("toolApprovalDialog.rememberScopeMcpToolGlobal", { serverId: request.approvalMemory.scope.serverId })
+      : !readjudicateSelected && request.approvalMemory?.kind === "key" && request.approvalMemory.scope.kind === "origin"
+        ? tHook("toolApprovalDialog.rememberScopeOriginGlobal", { origin: request.approvalMemory.scope.origin })
+        : tHook("toolApprovalDialog.exactScopeEverywhere")
+    : readjudicateSelected
+      ? tHook("toolApprovalDialog.exactPersistentScope", { path: folderName(displayHostPath(cwd)) })
+      : rememberScopeText(tHook, request, cwd);
+  const liveScopeText = exactScopeText(committedAllowChoice(decisionModel, decision.selected), exactScopeCwd);
+  const scopeHints: Partial<Record<RememberingChoice, string>> = {
+    ...(siteScopeText === undefined ? {} : { "allow-session": siteScopeText }),
+    ...(exactScopeCwd === null ? {} : {
+      "allow-run": exactScopeText("allow-run", exactScopeCwd) ?? undefined,
+      "allow-project": exactScopeText("allow-project", exactScopeCwd) ?? undefined,
+      "allow-everywhere": exactScopeText("allow-everywhere", exactScopeCwd) ?? undefined,
+    }),
+    ...(outOfDirScopes?.always ? {
+      "allow-everywhere": tHook(homeFolderRefused ? "approvalHelp.scopeFolderRefused" : "toolApprovalDialog.folderAddsProject"),
+    } : {}),
+  };
   const impactSummary = revealHiddenCharacters((showsHighRiskReason
     ? highRiskReason
     : (request.approvalPurpose?.text.trim() || reviewedImpact || categoryImpact)
@@ -1144,7 +1195,7 @@ export function ToolApprovalContent({
       onKeyDown={handlePanelKeyDown}
     >
       <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="tool-approval-card">
-        <section className={`${keepEvidenceViewport ? "min-h-20 overscroll-auto" : "min-h-0 overscroll-contain"} min-w-0 flex-1 overflow-y-auto overflow-x-hidden px-3 py-2 sm:px-4 sm:py-3 ${narrowLaneScroll ? "@max-[14rem]:overscroll-auto" : ""}`}>
+        <section ref={help.scrollRef} className={`${keepEvidenceViewport ? "min-h-20 overscroll-auto" : "min-h-0 overscroll-contain"} min-w-0 flex-1 overflow-y-auto overflow-x-hidden px-3 py-2 sm:px-4 sm:py-3 ${narrowLaneScroll ? "@max-[14rem]:overscroll-auto" : ""}`}>
           <div className="space-y-2">
             {actionTitleVisible ? <h3 className="break-words text-body-sm font-semibold" data-testid="approval-action-title">{action.title}</h3> : null}
             {action.primary ? <pre className="whitespace-pre-wrap break-all text-micro" data-testid="approval-action-primary">{action.primary}</pre> : null}
@@ -1286,6 +1337,19 @@ export function ToolApprovalContent({
                     </div>
                   ) : null}
                 </div>
+
+            {/* What the card asks and what each choice it offers does; never a decision. */}
+            <ApprovalHelp
+              model={decisionModel}
+              session={shellRule?.floorSessionOnly === true ? "floor" : "conversation"}
+              personOnly={request.humanOnlyFloor === true}
+              manualRerun={request.manualRerunApproval === true}
+              scopeHints={scopeHints}
+              askRule={explicitAskRule || request.reasonCode === "destination-rule-ask"}
+              open={help.open}
+              reasonRef={help.reasonRef}
+              onOpenChange={help.setOpen}
+            />
 
             {/* An edit is approved by reading it, so the change sits on the card, not inside the collapsed input. */}
             <ApprovalEditDiff request={request} />
@@ -1672,24 +1736,9 @@ export function ToolApprovalContent({
                 {note}
               </p>
             ))}
-            {siteAllowActive && request.approvalMemory?.kind === "key" && request.approvalMemory.scope.kind === "origin" ? (
-              // The site allow is the choice the remembering button commits now, so this line uses the button's own scope words.
+            {liveScopeText !== null ? (
               <p className="text-tiny text-muted-foreground" data-testid="allow-always-exact-scope">
-                {tHook("toolApprovalDialog.siteAllowScope", { site: siteHost(request.approvalMemory.scope.origin) })}
-              </p>
-            ) : decisionModel.variant === "exact" && allowRefusal === null && request.persistentApprovalCwd ? (
-              <p className="text-tiny text-muted-foreground" data-testid="allow-always-exact-scope">
-                {decision.selected === "allow-run"
-                  ? tHook("toolApprovalDialog.exactScopeRun")
-                  : decision.selected === "allow-everywhere"
-                  ? !readjudicateSelected && request.approvalMemory?.kind === "key" && request.approvalMemory.scope.kind === "mcp-tool"
-                    ? tHook("toolApprovalDialog.rememberScopeMcpToolGlobal", { serverId: request.approvalMemory.scope.serverId })
-                    : !readjudicateSelected && request.approvalMemory?.kind === "key" && request.approvalMemory.scope.kind === "origin"
-                    ? tHook("toolApprovalDialog.rememberScopeOriginGlobal", { origin: request.approvalMemory.scope.origin })
-                    : tHook("toolApprovalDialog.exactScopeEverywhere")
-                  : readjudicateSelected
-                    ? tHook("toolApprovalDialog.exactPersistentScope", { path: folderName(displayHostPath(request.persistentApprovalCwd)) })
-                    : rememberScopeText(tHook, request, request.persistentApprovalCwd)}
+                {liveScopeText}
               </p>
             ) : null}
             {interactionLocked ? (

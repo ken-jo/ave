@@ -40,6 +40,7 @@ import { SourceBadges, SourcesView } from "./SourcesView.js";
 import { UpdatesCard, type AutoUpdateSwitchChange } from "./UpdatesCard.js";
 import { onUpdateReview, takeUpdateReview } from "./update-review-request.js";
 import { SELECTED_ROW_RAISE } from "../../components/sidebar/SelectionPlate.js";
+import { guideAnchor } from "../../onboarding/surface-guides.js";
 
 type View = "browse" | "sources" | "direct" | "studio" | "local";
 
@@ -581,6 +582,7 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
               placeholder={t("gitMarketplace.searchPlaceholder")}
               aria-label={t("gitMarketplace.searchPlaceholder")}
               data-testid="git-marketplace:search"
+              {...guideAnchor("marketplace-search")}
             />
             <div className="flex flex-wrap gap-1.5" role="group" aria-label={t("gitMarketplace.sourceFilterLabel")}>
               {[null, ...shownSources.map((source) => source.id)].map((id) => {
@@ -628,6 +630,7 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
                 }}
                 className={cn("shrink-0 whitespace-nowrap rounded-md px-2.5 py-1 text-micro", installedOnly ? `${SELECTED_ROW_RAISE} font-medium text-foreground` : "text-muted-foreground hover:bg-muted/(--opacity-half) hover:text-foreground")}
                 data-testid="git-marketplace:installed"
+                {...guideAnchor("marketplace-installed")}
               >
                 {t("gitMarketplace.installedTab")}
               </button>

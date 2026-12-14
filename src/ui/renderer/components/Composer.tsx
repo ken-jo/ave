@@ -985,11 +985,6 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
           // The well around it is the recess; the field inside it is not a second one.
           data-depth={undefined}
           data-depth-role={undefined}
-          // SpotlightTour anchor. The first-boot tour pins step 1 + step 4 to
-          // the MAIN textarea, so the attribute MUST remain stable there and
-          // must not appear on the side chat's field. If it moves, update
-          // `default-tour-scenarios.ts` in the same commit.
-          {...(surface === "main" ? { "data-tour-anchor": "composer-input" } : {})}
           value={text}
           disabled={textareaDisabled}
           readOnly={readOnly}

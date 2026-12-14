@@ -9,6 +9,55 @@ import {
 } from "../platform-conversation-legacy-adapter.js";
 
 describe("platform conversation legacy adapter", () => {
+  it("tracks renderer round indices independently for each timeline turn", () => {
+    const timeline = createPlatformConversationTimeline();
+    const sink = vi.fn();
+    createPlatformConversationLegacyStreamAdapter(timeline, { includeAnswerSucceeded: true }).subscribe(sink);
+    const first = createPlatformConversationEventSink(timeline, { conversationId: "first", turnId: createPlatformTurnId(8) });
+    const second = createPlatformConversationEventSink(timeline, { conversationId: "second", turnId: createPlatformTurnId(9) });
+    const tool = { name: "read_file", groupId: "draft-tools", toolUseId: "tool-1", displayOrder: 0 };
+    first({ kind: "turn.started" });
+    first({
+      kind: "assistant.round.completed",
+      round: { roundIndex: 0, text: "", stopReason: "tool_use", hasToolCalls: true, ownerDetail: { messageId: "call", thought: "" } },
+    });
+    first({ kind: "tool.started", tool, ownerDetail: { input: {} } });
+    expect(sink).toHaveBeenLastCalledWith(CHANNELS.chat.stream, expect.objectContaining({ type: "tool_start", streamId: 8, roundIndex: 0 }));
+    first({
+      kind: "assistant.round.completed",
+      round: { roundIndex: 1, text: "Draft", stopReason: "end_turn", hasToolCalls: false, ownerDetail: { messageId: "draft", thought: "" } },
+    });
+    second({ kind: "turn.started" });
+    second({ kind: "assistant.text.delta", text: "Other turn" });
+    expect(sink).toHaveBeenLastCalledWith(CHANNELS.chat.stream, { type: "text_delta", streamId: 9, text: "Other turn" });
+    first({ kind: "assistant.reasoning.delta", ownerDetail: { text: "Revision" } });
+    expect(sink).toHaveBeenLastCalledWith(CHANNELS.chat.stream, { type: "reasoning_delta", streamId: 8, roundIndex: 2, text: "Revision" });
+    first({ kind: "tool.output.delta", tool, ownerDetail: { text: "Late output" } });
+    expect(sink).toHaveBeenLastCalledWith(CHANNELS.chat.stream, expect.objectContaining({ type: "tool_output", streamId: 8, roundIndex: 0 }));
+  });
+
+  it("sends answer identity on desktop completion frames and omits it from the public stream", () => {
+    const timeline = createPlatformConversationTimeline();
+    const chat = vi.fn();
+    const publicStream = vi.fn();
+    const sideChat = vi.fn();
+    createPlatformConversationLegacyStreamAdapter(timeline, { includeAnswerSucceeded: true }).subscribe(chat);
+    createPlatformConversationLegacyStreamAdapter(timeline).subscribe(publicStream);
+    const event = { kind: "turn.completed", ownerDetail: { answerMessageId: "answer-row" } } as const;
+    timeline.publish({ conversationId: "chat-session", turnId: createPlatformTurnId(8), event });
+    createLegacyChatStreamEventSink(sideChat, { streamId: 9, answerConversationId: "side-session", streamChannel: CHANNELS.sidechat.stream })(event);
+
+    expect(chat).toHaveBeenCalledWith(CHANNELS.chat.stream, {
+      type: "done", streamId: 8,
+      answerSucceeded: { conversationId: "chat-session", turnId: "local-stream/8", messageId: "answer-row" },
+    });
+    expect(publicStream).toHaveBeenCalledWith(CHANNELS.chat.stream, { type: "done", streamId: 8 });
+    expect(sideChat).toHaveBeenCalledWith(CHANNELS.sidechat.stream, {
+      type: "done", streamId: 9,
+      answerSucceeded: { conversationId: "side-session", turnId: "local-stream/9", messageId: "answer-row" },
+    });
+  });
+
   it("preserves project work revocation in the terminal owner frame", () => {
     const sink = vi.fn();
     const send = createLegacyChatStreamEventSink(sink, { streamId: 7 });

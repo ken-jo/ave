@@ -10,7 +10,8 @@ import { WorkflowTemplateLibrary } from "./work-board/WorkflowTemplateLibrary.js
 import { workBoardStage } from "../../../shared/work-board-lifecycle.js";
 import { EmptyState } from "../../../components/ui/empty-state.js";
 import { Loader } from "../../../components/ui/loader.js";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { OnboardingSurfaceVisibilityContext } from "../../../components/ui/modal-presence.js";
 import { AlertTriangle, GripVertical, CheckCircle2, CircleStop, ListTree, PanelRight, Play, Plus, RefreshCw, ShieldAlert, XCircle } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import { t } from "../../../i18n/runtime.js";
@@ -86,6 +87,7 @@ import {
 import { WorkApprovalStack, type WorkApprovalActions } from "./work-approvals/WorkApprovalStack.js";
 import { workApprovalActions } from "./work-approvals/approval-actions.js";
 import { PlanDecisionControls } from "./work-approvals/PlanDecisionControls.js";
+import { guideAnchor } from "../onboarding/surface-guides.js";
 
 export interface WorkBoardPanelProps {
   api: AveApi;
@@ -811,7 +813,8 @@ function BoardColumn({
     <section ref={setNodeRef} data-board-stage={stage} data-drop-enabled={!disabled} title={refusal ? t(`workBoard.${refusal}`) : undefined} data-drop-target={!disabled && isOver || undefined}
       data-depth="sink-soft" data-depth-role="lane"
       className="flex min-h-0 flex-col overflow-hidden rounded-lg bg-sink-soft shadow-(--depth-sink-soft) data-drop-target:ring-2 data-drop-target:ring-ring" data-testid={testId}>
-      <div className={`items-center justify-between px-3 pt-2 ${narrow ? "hidden" : "flex"}`}>
+      <div className={`items-center justify-between px-3 pt-2 ${narrow ? "hidden" : "flex"}`}
+        {...(stage === "planned" ? guideAnchor("work-board-statuses") : stage === "review" ? guideAnchor("work-board-review") : {})}>
         <h3 className="text-micro font-semibold uppercase tracking-wider text-muted-foreground">{heading}</h3>
         <span
           className="flex h-5 min-w-[20px] items-center justify-center whitespace-nowrap rounded-full bg-muted px-1.5 text-tiny font-semibold text-muted-foreground"
@@ -1819,6 +1822,7 @@ export function WorkBoardPanel({
   const narrowTab = narrowTabChoice ?? (approvalCount !== null && approvalCount > 0 ? "approvals" : "overview");
   const setNarrowTab = setNarrowTabChoice;
   const stackHidden = narrow && narrowTab !== "approvals";
+  const paneVisible = useContext(OnboardingSurfaceVisibilityContext);
   // A badge-popover navigation names an item in the stack; on a narrow panel that means showing the stack's tab. A wide panel shows the
   // stack anyway, so nothing is stored there: a choice stored while wide would open an empty 확인 필요 tab after a later shrink.
   useEffect(() => {
@@ -2313,7 +2317,7 @@ export function WorkBoardPanel({
 
   const columns = narrow ? (
     <div className="flex min-h-[20rem] flex-1 flex-col gap-2" data-testid="work-board-columns" data-layout="tabs">
-      <BoardStageTabs value={statusTab} onValueChange={setStatusTab}
+      <BoardStageTabs value={statusTab} onValueChange={setStatusTab} guide="work-board-statuses"
         counts={{ planned: planned.length, "in-progress": inProgress.length, review: review.length, completed: completed.length }} />
       <div role="tabpanel" className="flex min-h-0 flex-1 flex-col">
         {statusTab === "planned" && renderColumn(t("workBoard.columnPlanned"), planned, t("workBoard.emptyPlanned"), "work-board-column-planned", plannedSchedule, true)}
@@ -2389,7 +2393,7 @@ export function WorkBoardPanel({
       {unreadableRuns.length > 0 && <UnreadableRunCards runs={unreadableRuns} onDiscard={(run) => { void removeEntry({ runRecord: { position: run.position, hash: run.hash } }, "workBoard.unreadableRunChanged", run.itemId); }} />}
       <div className="@container flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
         {narrow && (
-          <div role="tablist" className="flex gap-1" data-testid="work-board-tabs">
+          <div role="tablist" className="flex gap-1" data-testid="work-board-tabs" {...guideAnchor("work-board-review")}>
             {/* Spec case 17: [개요 | 확인 필요 N]; which one is selected first is decided above, not by the order. */}
             <Button
               role="tab"
@@ -2417,18 +2421,20 @@ export function WorkBoardPanel({
             it before its first response would leave the count empty and the tab stuck on overview. It takes a focus request only while
             shown; the request itself switches the narrow layout to this tab first. */}
         <div hidden={stackHidden} data-testid="work-board-approvals-region">
-          <WorkApprovalStack
-            api={api}
-            project={project}
-            actions={approvalActions}
-            onOpenApproval={onOpenApproval}
-            focusKey={stackHidden ? undefined : approvalFocusKey}
-            onFocusConsumed={onApprovalFocusConsumed}
-            showAllRequest={stackHidden ? undefined : approvalShowAll}
-            onShowAllConsumed={onApprovalShowAllConsumed}
-            onCountChange={setApprovalCount}
-            parkedToolApprovals={parkedTools}
-          />
+          <OnboardingSurfaceVisibilityContext.Provider value={paneVisible && !stackHidden}>
+            <WorkApprovalStack
+              api={api}
+              project={project}
+              actions={approvalActions}
+              onOpenApproval={onOpenApproval}
+              focusKey={stackHidden ? undefined : approvalFocusKey}
+              onFocusConsumed={onApprovalFocusConsumed}
+              showAllRequest={stackHidden ? undefined : approvalShowAll}
+              onShowAllConsumed={onApprovalShowAllConsumed}
+              onCountChange={setApprovalCount}
+              parkedToolApprovals={parkedTools}
+            />
+          </OnboardingSurfaceVisibilityContext.Provider>
         </div>
         {(!narrow || narrowTab === "overview") && (
           <>

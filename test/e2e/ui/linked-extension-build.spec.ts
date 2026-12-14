@@ -190,6 +190,7 @@ test.use({
   devFlag: false,
   launchEnv: { AVE_DEV: undefined, [LEGACY_RELOAD_FLAG]: undefined },
   seedApiKey: false,
+  onboardingCompleted: true,
   seedLocale: "en",
   seedViewFixturePlugin: false,
 });

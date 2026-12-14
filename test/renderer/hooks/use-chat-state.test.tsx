@@ -92,6 +92,23 @@ describe("useChatState", () => {
     expect(result.current.entries.at(-1)).toMatchObject(settled);
   });
 
+  it("replaces only the current draft while preserving the previously committed answer", () => {
+    const { api, emitChatStream } = makeMockAveApi();
+    const { result } = renderHook(() => useChatState(api as unknown as AveApi, () => {}));
+    const streamId = 1;
+    act(() => {
+      result.current.appendUserEntry("Start");
+      emitChatStream({ type: "text_delta", text: "First answer", streamId, roundIndex: 0 });
+      emitChatStream({ type: "assistant_round", text: "First answer", stopReason: "end_turn", streamId, roundIndex: 0 });
+      emitChatStream({ type: "text_replaced", text: "Late replacement", streamId, roundIndex: 0 });
+      emitChatStream({ type: "text_delta", text: "Rejected retry", streamId, roundIndex: 1 });
+      emitChatStream({ type: "text_replaced", text: "Stale replacement", streamId, roundIndex: 0 });
+    });
+    expect(result.current.entries.at(-1)).toMatchObject({ kind: "assistant", text: "Rejected retry" });
+    act(() => emitChatStream({ type: "text_replaced", text: "", streamId, roundIndex: 1 }));
+    expect(result.current.entries.filter((entry) => entry.kind === "assistant").map((entry) => entry.text)).toEqual(["First answer"]);
+  });
+
   it("keeps the permission review verdict once the matching tool runs", async () => {
     const { api, emitChatStream } = makeMockAveApi();
     const { result } = renderHook(() => useChatState(api as unknown as AveApi, () => {}));

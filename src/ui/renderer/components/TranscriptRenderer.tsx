@@ -2,7 +2,7 @@ import type { ScheduleRunRecord } from "../../../shared/routines-types.js";
 import type { AveApi } from "../types.js";
 import { ScheduleRunRecordLine } from "./schedule/ScheduleRunRecordLine.js";
 import { Loader } from "../../../components/ui/loader.js";
-import { useMemo, useState } from "react";
+import { useContext, useMemo, useState } from "react";
 import type React from "react";
 import { useTranslation } from "../../../i18n/react.js";
 import { chatSurface } from "./chat-surface.js";
@@ -24,6 +24,7 @@ import { entryRenderRevision } from "../utils/chat-entry-revision.js";
 import { TerminalObservationCommands, useTerminalObservation } from "./TerminalObservationContent.js";
 import { BrowserToolPageLines, browserPageTrail } from "./BrowserToolPageLine.js";
 import { AssistantCard } from "./AssistantCard.js";
+import { GuideReplyShownContext } from "../onboarding/GuideShownMark.js";
 import { UserMessageEditor } from "./UserMessageEditor.js";
 import { ToolGroupCard, toolSandboxModes } from "./ToolGroupCard.js";
 import type { ViewModeState } from "./ViewModeBanner.js";
@@ -906,12 +907,15 @@ export function TranscriptRenderer({
   ]);
 
   const enterIds = useMemo(() => transcriptEnterIds(entries), [entries]);
+  const replyShown = useContext(GuideReplyShownContext);
 
   // A session, and a checkpoint view of it, is its own population: what it shows on arrival is restored, not new. The
   // scope gets every enter id the entries hold, so an item inside a collapsed group is known before it ever mounts.
   return (
     <EnterScope scopeKey={`${currentSessionId ?? ""}:${viewMode ? "view" : "live"}`} ids={enterIds}>
-      {rendered}
+      <GuideReplyShownContext.Provider value={replyShown && !viewMode}>
+        {rendered}
+      </GuideReplyShownContext.Provider>
     </EnterScope>
   );
 }

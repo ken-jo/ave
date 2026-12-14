@@ -26,6 +26,8 @@ import { tmpdir } from "node:os";
 import { join, resolve, sep, win32 } from "node:path";
 import { configureHostResources } from "../../../main/host-resources.js";
 import * as namespace from "../../../main/storage/feature-namespace.js";
+import { createRunTranscript } from "../../../work-board/run-transcript.js";
+import * as workBoardStorage from "../../../work-board/storage.js";
 import { autoStageOf, stageOf } from "../../../work-board/workflow/__tests__/stage-fixtures.js";
 import { stageRunHarness } from "../../../work-board/workflow/__tests__/stage-run-harness.js";
 import { PERMISSIONS, WORK_APPROVALS, WORK_BOARD } from "../../../shared/ipc-channels.js";
@@ -863,14 +865,14 @@ it("scopes run progress, failure, list, get, transcript, reports, briefings, app
     expect(JSON.stringify(await handler(WORK_BOARD.list)(eventB, { projectRoot: rootA }))).not.toContain("Project A private stage result");
     expect(JSON.stringify(await handler(WORK_APPROVALS.list)(eventB, { projectRoot: rootA }))).not.toContain("Project A private stage result");
     const record = await h.item(id);
-    const transcriptDir = join(h.dir, "sessions", String(id));
-    mkdirSync(transcriptDir, { recursive: true });
-    writeFileSync(join(transcriptDir, `${record.runId}.jsonl`), `${JSON.stringify({ kind: "turn", text: "Project A transcript" })}\n`);
-    const feature = vi.spyOn(namespace, "openFeatureNamespace").mockReturnValue({ dir: h.dir } as ReturnType<typeof namespace.openFeatureNamespace>);
+    if (!record.runId) throw new Error("Missing workflow run");
+    await createRunTranscript(workBoardStorage.createDirStorage(h.dir), id, record.runId)
+      .append({ phase: "done", kind: "turn", text: "Project A transcript" });
+    const storageRoot = vi.spyOn(workBoardStorage, "workBoardStorageRoot").mockReturnValue(h.dir);
     try {
       await expect(handler(WORK_BOARD.runTranscript)(eventA, id, record.runId)).resolves.toMatchObject({ events: [{ text: "Project A transcript" }] });
       await expect(handler(WORK_BOARD.runTranscript)(eventB, id, record.runId)).resolves.toEqual({ events: [] });
-    } finally { feature.mockRestore(); }
+    } finally { storageRoot.mockRestore(); }
     await expect(handler(WORK_BOARD.generateReport)(eventA, "daily", { projectRoot: rootA })).resolves.toMatchObject({ markdown: "Project A report" });
     await expect(handler(WORK_BOARD.generateReport)(eventB, "daily", { projectRoot: rootA })).resolves.toMatchObject({ status: "error" });
     expect(generate).toHaveBeenCalledTimes(1);

@@ -9,6 +9,7 @@ import "../../../../../test/renderer/setup.js";
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { getOnboardingBlockerCount } from "../../../../components/ui/modal-presence.js";
 import { deferred } from "../../../../__tests__/support/deferred.js";
 import { WorkApprovalStack, type WorkApprovalActions } from "../work-approvals/WorkApprovalStack.js";
 import { splitPlanSections } from "../work-approvals/PlanDecisionControls.js";
@@ -251,6 +252,15 @@ describe("확인 필요 — the plan card", () => {
     const calls = list.mock.calls.length;
     fireEvent.click(clear);
     await waitFor(() => expect(list.mock.calls.length).toBe(calls + 1));
+  });
+
+  it("registers attention while a stored plan decision is actionable", async () => {
+    const before = getOnboardingBlockerCount();
+    renderStack(stubApi(okList([plan()])).api);
+    await screen.findByTestId("work-approval-plan-approve");
+    expect(getOnboardingBlockerCount()).toBe(before + 1);
+    cleanup();
+    expect(getOnboardingBlockerCount()).toBe(before);
   });
 
   it("puts a queued plan's decision behind expanding it", async () => {

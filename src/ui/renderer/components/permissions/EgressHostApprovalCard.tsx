@@ -1,4 +1,4 @@
-/** The approval dock card for an `egress-host` ask: a sandboxed shell call wants to connect to a host no grant covers. It draws the one decision row every approval card shares (owner 2026-10-25, unified approval card): Deny ▾ | Allow for session ▾ | Allow once. An allow left as it is answers `allow-once` with the grant of that lifetime (This session, This project, Always, from the scopes the host offered); Always deny, and an allow whose rule the person edited, first saves a `Network(...)` host rule and then answers once. The host refuses any scope it did not offer. */
+/** The approval dock card for an `egress-host` ask: a sandboxed shell call needs consent to connect to a host. It draws the one decision row every approval card shares (owner 2026-10-25, unified approval card): Deny ▾ | Allow for session ▾ | Allow once. An allow left as it is answers `allow-once` with the grant of that lifetime (This session, This project, Always, from the scopes the host offered); Always deny, and an allow whose rule the person edited, first saves a `Network(...)` host rule and then answers once. The host refuses any scope it did not offer. */
 import { useCallback, useEffect, useRef, useState, type ReactElement } from "react";
 import { useTranslation } from "../../../../i18n/react.js";
 import type { ApprovalChoice, ApprovalRequest } from "../../types.js";
@@ -184,7 +184,10 @@ export function EgressHostApprovalCard({
       <div className="min-w-0 space-y-1">
         <h3 className="text-body-sm font-semibold">{t("egressApprovalCard.title")}</h3>
         <p className="min-w-0 break-words text-micro text-muted-foreground">
-          {t("egressApprovalCard.body", { tool })}
+          {request.humanOnlyFloor ? t("approvalHelp.personOnly")
+            : request.manualRerunApproval ? t("approvalHelp.manualRerun")
+            : request.explicitAskRule ? t("approvalHelp.askRule")
+            : t("egressApprovalCard.body", { tool })}
         </p>
         <code className="block min-w-0 break-all font-mono text-micro font-semibold" data-testid="egress-approval-target">
           {target}

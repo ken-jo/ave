@@ -19,6 +19,7 @@ import { t } from "../i18n/index.js";
 import { guidanceDropNotice } from "../i18n/guidance-drop-notice.js";
 import type { ExecutionMode } from "../shared/permission-mode.js";
 import { parseResolvedModelPricing, type ModelUsageSegment } from "../shared/model-pricing.js";
+import { detectFromStream } from "./stream-markers.js";
 
 type TokenUsageSegment = ModelUsageSegment<LLMVendor>;
 
@@ -26,7 +27,7 @@ export type CheckpointTrigger = "auto-compact" | "manual";
 
 export const EMPTY_ASSISTANT_RESPONSE_TEXT = t("be_chatStreamState.emptyAssistantResponse");
 
-export type ChatStreamTextReplacement = { type: "text_replaced"; text: string };
+export type ChatStreamTextReplacement = { type: "text_replaced"; text: string; roundIndex?: number };
 
 export type ChatStreamEvent = {
   type: string;
@@ -42,6 +43,8 @@ export type ChatStreamEvent = {
   origin?: string;
   /** Bind durable history ids so row actions do not depend on mutable transcript positions. */
   messageId?: string;
+  /** Live owner receipt on done, keyed to the canonical answer row. */
+  answerSucceeded?: { conversationId: string; turnId: string; messageId: string };
   thought?: string;
   name?: string;
   error?: string;
@@ -64,6 +67,7 @@ export type ChatStreamEvent = {
   executionPlan?: HostShellExecutionPlanAuditProjection;
   verdictLevel?: RiskLevel;
   approvalPurpose?: ApprovalPurposeSuggestion;
+  /** Canonical round index, also carried by live frames following the first round boundary. */
   roundIndex?: number;
   stopReason?: "end_turn" | "tool_use" | "max_tokens";
   endedByEndTurn?: true;
@@ -226,6 +230,8 @@ export type ChatEntry =
       route?: "command";
       phase?: "status" | "work" | "final";
       messageId?: string;
+      /** Live host receipt. History loads do not carry it. */
+      answerSucceeded?: true;
       createdAt?: number;
       systemNotice?: "context-error" | "stream-error" | "operation-error";
       /** Renderer-local target for a refused operation; never persisted as model output. */
@@ -636,6 +642,15 @@ export function finalizeStreamingReasoning(
   return next;
 }
 
+export function markAnswerSucceeded(entries: ChatEntry[], messageId: string): ChatEntry[] {
+  const index = entries.findIndex((entry) => entry.kind === "assistant" && entry.messageId === messageId);
+  const entry = entries[index];
+  if (entry?.kind !== "assistant" || entry.answerSucceeded) return entries;
+  const next = entries.slice();
+  next[index] = { ...entry, answerSucceeded: true };
+  return next;
+}
+
 export function finalizeStreamingAssistant(
   entries: ChatEntry[],
   fallbackText: string,
@@ -733,9 +748,13 @@ export function setAssistantError(
   fallbackThought: string = "",
   systemNotice?: AssistantEntry["systemNotice"],
   noticePaneTabId?: string,
+  partialText = "",
 ): ChatEntry[] {
   // Stamp live host-error notices immediately so styling matches replay.
-  const next = finalizeStreamingReasoning(entries, fallbackThought);
+  const settled = finalizeStreamingReasoning(entries, fallbackThought);
+  const next = partialText
+    ? finalizeStreamingAssistant(settled, partialText, { overrideText: partialText, phase: "final" })
+    : settled;
   const assistantIdx = streamingEntryIdx(next, "assistant");
 
   const current = assistantIdx >= 0 ? (next[assistantIdx] as AssistantEntry) : undefined;
@@ -1186,6 +1205,104 @@ export function isTranscriptFrame(ev: ChatStreamEvent): boolean {
 
 export function isNewerChatStream(event: ChatStreamEvent, lastStreamId: number): boolean {
   return typeof event.streamId === "number" && event.streamId > lastStreamId;
+}
+
+export type AssistantRoundState = {
+  streamId: number | undefined;
+  highestCommittedRound: number;
+  openRound: number | null;
+};
+
+// Only presentation needs to remember the answer that is visible while Stop runs.
+export type AssistantRoundView = AssistantRoundState & {
+  pendingStop?: { messageId: string | undefined };
+};
+
+/** Advance the owned assistant stream. Legacy deltas omit the index of the first round. */
+export function advanceAssistantRound(
+  state: AssistantRoundState,
+  event: Pick<ChatStreamEvent, "type" | "streamId" | "roundIndex">,
+): AssistantRoundState | null {
+  const roundIndex = event.roundIndex ?? state.openRound ?? state.highestCommittedRound + 1;
+  if (event.streamId !== state.streamId || !Number.isSafeInteger(roundIndex)
+    || roundIndex <= state.highestCommittedRound || (state.openRound !== null && roundIndex !== state.openRound)) return null;
+  return event.type === "assistant_round"
+    ? { ...state, highestCommittedRound: roundIndex, openRound: null }
+    : { ...state, openRound: roundIndex };
+}
+
+/** Tool events have their own identities and can follow the assistant commit that requested them. */
+export function acceptAssistantRoundFrame(
+  event: ChatStreamEvent,
+  state: { current: AssistantRoundView | null },
+  boundaries: TranscriptBoundaries,
+  updateEntries: (update: (entries: ChatEntry[]) => ChatEntry[]) => void,
+  streamedThought: string,
+): boolean {
+  if (event.type !== "text_delta" && event.type !== "text_replaced" && event.type !== "reasoning_delta" && event.type !== "assistant_round") return boundaries.accept(event);
+  const round: AssistantRoundView = state.current ?? { streamId: event.streamId, highestCommittedRound: -1, openRound: null };
+  // A new round after Stop must identify itself. An unindexed late frame cannot revise a committed answer.
+  if (round.pendingStop && event.roundIndex === undefined) return false;
+  // A provider retry can replace the current draft only while its round is still open.
+  if (event.type === "text_replaced" && round.openRound === null) return false;
+  const next = advanceAssistantRound(round, event);
+  if (!next || !boundaries.accept(event)) return false;
+  const pendingStop = event.type === "assistant_round" && event.stopReason === "end_turn" && !event.hasToolCalls
+    && !event.continuesForGuidance && (visibleRoundText(event.text ?? "") || !(event.thought ?? streamedThought).trim())
+    ? { messageId: event.messageId }
+    : undefined;
+  state.current = { ...next, pendingStop };
+  const messageId = round.pendingStop?.messageId;
+  if (messageId !== undefined) {
+    updateEntries((entries) => entries.map((entry) => entry.kind === "assistant" && entry.messageId === messageId
+      ? { ...entry, phase: "work" }
+      : entry));
+  }
+  return true;
+}
+
+export function applyAssistantStatus(entries: ChatEntry[], message: string, round: AssistantRoundView | null): ChatEntry[] {
+  return round?.pendingStop ? entries : upsertStreamingAssistant(entries, message, "status");
+}
+
+type AssistantRoundSettlement =
+  | { type: "error"; message: string; systemNotice?: AssistantEntry["systemNotice"]; noticePaneTabId?: string }
+  | { type: "done"; route?: "command"; interrupted?: boolean };
+
+function visibleRoundText(rawText: string): string {
+  const { cleanedText } = detectFromStream(rawText);
+  return cleanedText.trim().length > 0 ? cleanedText : "";
+}
+
+export function commitAssistantRound(entries: ChatEntry[], event: ChatStreamEvent, thought: string): ChatEntry[] {
+  const text = visibleRoundText(event.text ?? "");
+  return finalizeStreamingAssistant(finalizeStreamingReasoning(entries, event.thought ?? thought), text, {
+    phase: text && event.stopReason === "end_turn" && !event.hasToolCalls ? "final" : "work",
+    overrideText: text,
+    messageId: event.messageId,
+    interrupted: false,
+  });
+}
+
+/** Settle the live draft and leave prior committed rounds and tool rows intact. */
+export function settleAssistantRound(
+  entries: ChatEntry[],
+  rawText: string,
+  thought: string,
+  outcome: AssistantRoundSettlement,
+): ChatEntry[] {
+  const text = visibleRoundText(rawText);
+  if (outcome.type === "error") {
+    return setAssistantError(entries, outcome.message, thought, outcome.systemNotice, outcome.noticePaneTabId, text);
+  }
+  const next = dropPendingLlmStatusAssistant(entries);
+  if (!rawText && !thought && !outcome.interrupted) return next;
+  return finalizeStreamingAssistant(finalizeStreamingReasoning(next, thought), text, {
+    overrideText: text,
+    route: outcome.route,
+    phase: text || !outcome.interrupted ? "final" : undefined,
+    interrupted: outcome.interrupted,
+  });
 }
 
 /** Record identities before scheduling renderer updates, including rounds that produce no visible row. */

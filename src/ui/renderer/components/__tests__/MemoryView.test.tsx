@@ -12,6 +12,10 @@ import type { AveApi } from '../../types.js';
 import type { MemoryGraphRenderer } from '../memory-graph-renderer.js';
 import { MemoryView } from '../MemoryView.js';
 import { MemoryViewWin32 } from '../MemoryViewWin32.js';
+import { autoTipControls } from '../../../../../test/renderer/helpers.js';
+import { GuideCue } from '../../onboarding/GuideCue.js';
+import { SurfaceGuideHost } from '../SurfaceGuide.js';
+import { DEFAULT_TOUR_STATE } from '../../../../shared/tour-contract.js';
 
 const renderer = vi.hoisted(() => ({ update: vi.fn<MemoryGraphRenderer['update']>(), zoom: vi.fn(), fit: vi.fn(), destroy: vi.fn(), callbacks: null as null | { onSelect: (id: string) => void; onError: () => void } }));
 vi.mock('../memory-graph-renderer.js', () => ({
@@ -578,5 +582,36 @@ describe("skill memory control room", () => {
     );
     expect(screen.queryByText("저장된 스킬 교훈이 없습니다.")).toBeNull();
     expect(screen.queryByText("자동 검토를 사용할 수 없습니다. 저장된 교훈은 계속 관리할 수 있습니다.")).toBeNull();
+  });
+});
+
+describe('memory guide on both layouts', () => {
+  async function openGuide(View: typeof MemoryView) {
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({ x: 0, y: 0, top: 0, left: 0, right: 80, bottom: 20, width: 80, height: 20, toJSON: () => ({}) } as DOMRect);
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const { props } = setup();
+    render(<>
+      <div>
+        <GuideCue lesson="memory-v1" shown surfaceKey="memory:main" />
+        <View {...props} />
+      </div>
+      <SurfaceGuideHost tourState={DEFAULT_TOUR_STATE} autoReady replay={null} autoTip={autoTipControls()} record={vi.fn()} onOpenDestination={vi.fn()} />
+    </>);
+    await screen.findByRole('tab', { name: ko['memoryMap.manage'] });
+    const guide = () => document.querySelector('[data-testid="surface-guide"]');
+    await waitFor(() => expect(guide()?.getAttribute('data-guide-target')).toBe('memory-views'));
+    fireEvent.click(screen.getByTestId('surface-guide:next'));
+    // The map is in front, so the search step points at the Search and manage tab rather than switching to it.
+    await waitFor(() => expect(guide()?.getAttribute('data-guide-target')).toBe('memory-manage'));
+    expect(screen.getByRole('tab', { name: ko['memoryMap.manage'] }).getAttribute('aria-selected')).toBe('false');
+    vi.restoreAllMocks();
+  }
+
+  it('points at the views and the Search and manage tab on the default layout', async () => {
+    await openGuide(MemoryView);
+  });
+
+  it('points at the same places on the Windows layout', async () => {
+    await openGuide(MemoryViewWin32);
   });
 });
