@@ -123,6 +123,7 @@ describe("what makes a directory the runtime root", () => {
     const root = privateFacts(ROOT, { dacl: withSystem });
     const homes = privateFacts(`${ROOT}\\homes`);
     expect(needsHomesReinherit(root, homes)).toBe(true);
+    expect(needsHomesReinherit(privateFacts(ROOT, { dacl: { ...withSystem, aces: [...withSystem.aces].reverse() } }), homes)).toBe(true);
     const adminsHomes = privateFacts(`${ROOT}\\homes`, { dacl: { ...dacl, owner: "S-1-5-32-544" } });
     expect(needsHomesReinherit({ ...root, elevated: true }, adminsHomes)).toBe(true);
     expect(needsHomesReinherit(root, adminsHomes)).toBe(false);
@@ -460,8 +461,8 @@ describe.runIf(windows)("Windows runtime root", () => {
       const homesBefore = daclOf(homesFacts);
       const host = nativeHost();
       if (trustees) {
-        expect(homesBefore.aces.map(({ sid }) => sid)).toEqual(
-          trustees.map((sid) => sid === "{user}" ? homesFacts.currentUserSid : sid),
+        expect(new Set(homesBefore.aces.map(({ sid }) => sid))).toEqual(
+          new Set(trustees.map((sid) => sid === "{user}" ? homesFacts.currentUserSid : sid)),
         );
         expect(establishMxcSandboxHomesParent(host)).toBe(homes);
       } else {

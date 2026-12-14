@@ -57,10 +57,12 @@ export function isLegacyPrivateRoot(facts: WindowsDaclFacts): boolean {
 /** A protected user-and-SYSTEM root whose existing `homes` needs the native `ReinheritChild` repair. */
 export function needsHomesReinherit(facts: WindowsDaclFacts, homes: WindowsDaclFacts | undefined): boolean {
   const dacl = facts.dacl;
-  const [user, system] = dacl?.aces ?? [];
+  const [first, second] = dacl?.aces ?? [];
   const child = homes?.dacl;
   return dacl?.protected === true && !dacl.nullDacl && ownedByThisAccount(facts) && dacl.aces.length === 2
-    && privateGrant(user, facts.currentUserSid) && privateGrant(system, WINDOWS_SYSTEM_SID) && child !== undefined && child !== null
+    && ((privateGrant(first, facts.currentUserSid) && privateGrant(second, WINDOWS_SYSTEM_SID))
+      || (privateGrant(first, WINDOWS_SYSTEM_SID) && privateGrant(second, facts.currentUserSid)))
+    && child !== undefined && child !== null
     && (child.protected
       ? isLegacyPrivateRoot({ ...facts, dacl: child })
       : !child.nullDacl && ownedByThisAccount({ ...facts, dacl: child }) && staleInheritance(child.aces, facts.currentUserSid));

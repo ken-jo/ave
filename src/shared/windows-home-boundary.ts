@@ -243,7 +243,10 @@ public static class HomeDirectoryDacl {
       var dacl = raw.DiscretionaryAcl;
       if ((raw.ControlFlags & ControlFlags.DiscretionaryAclProtected) == 0 || raw.Owner == null ||
         (raw.Owner.Value != user.Value && !(elevated && raw.Owner.Value == "${WINDOWS_ADMINISTRATORS_SID}")) ||
-        dacl == null || dacl.Count < 1 || dacl.Count > 2 || !PrivateGrant(dacl[0], user) || (dacl.Count == 2 && !PrivateGrant(dacl[1], SystemSid))) return "unchanged";
+        dacl == null || dacl.Count < 1 || dacl.Count > 2 || (dacl.Count == 1
+          ? !PrivateGrant(dacl[0], user)
+          : !((PrivateGrant(dacl[0], user) && PrivateGrant(dacl[1], SystemSid)) ||
+              (PrivateGrant(dacl[0], SystemSid) && PrivateGrant(dacl[1], user))))) return "unchanged";
       if (dacl.Count == 1) AddSystem(handle, user, elevated);
       var homes = ReinheritChild(handle, "homes", user, elevated);
       if (homes == "left" || homes == "unavailable") throw new InvalidOperationException("Sandbox HOME parent inheritance could not be reset: " + homes);
