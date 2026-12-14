@@ -131,7 +131,7 @@
     "@ai-sdk/azure": "^4.0.141",
     "@ai-sdk/google": "^4.0.138",
     "@ai-sdk/google-vertex": "^5.0.160",
-    "@ai-sdk/openai": "4.0.133",
+    "@ai-sdk/openai": "4.0.123",
     "@ai-sdk/openai-compatible": "~3.0.104",
     "@ai-sdk/otel": "^1.0.195",
     "@ave/shell-parser-runtime": "file:resources/shell-parser",

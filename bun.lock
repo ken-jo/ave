@@ -9,7 +9,7 @@
         "@ai-sdk/azure": "^4.0.141",
         "@ai-sdk/google": "^4.0.138",
         "@ai-sdk/google-vertex": "^5.0.160",
-        "@ai-sdk/openai": "4.0.133",
+        "@ai-sdk/openai": "4.0.123",
         "@ai-sdk/openai-compatible": "~3.0.104",
         "@ai-sdk/otel": "^1.0.195",
         "@ave/shell-parser-runtime": "file:resources/shell-parser",
@@ -155,7 +155,7 @@
 
     "@ai-sdk/google-vertex": ["@ai-sdk/google-vertex@5.0.160", "", { "dependencies": { "@ai-sdk/anthropic": "4.0.119", "@ai-sdk/google": "4.0.138", "@ai-sdk/openai-compatible": "3.0.104", "@ai-sdk/provider": "4.0.40", "@ai-sdk/provider-utils": "5.0.91", "google-auth-library": "^11.3.1" }, "peerDependencies": { "zod": "^3.25.76 || ^4.1.8" } }, "sha512-Dg9zrt3IGiKf+HiveK8RoWWLMu/cuq2XF9Rcvnhq461x5SLf/S/uyGHjoiMSNYK0tXHhw58iGF51V9OQygZ6jg=="],
 
-    "@ai-sdk/openai": ["@ai-sdk/openai@4.0.133", "", { "dependencies": { "@ai-sdk/provider": "4.0.40", "@ai-sdk/provider-utils": "5.0.91" }, "peerDependencies": { "zod": "^3.25.76 || ^4.1.8" } }, "sha512-6WSeyM5spF0W2cIFq6e5Yl0mVWxPBYvIxeLdDqPwiWNHaUEYZ5MGiHacNTNcNXpLxX1OybNfbd5Mo72je/17rw=="],
+    "@ai-sdk/openai": ["@ai-sdk/openai@4.0.123", "", { "dependencies": { "@ai-sdk/provider": "4.0.39", "@ai-sdk/provider-utils": "5.0.83" }, "peerDependencies": { "zod": "^3.25.76 || ^4.1.8" } }, "sha512-6BazIkzKXr48DtdYKIBfYnyg5ecW77fkIZGJNC/wvVBx7LsELMXgvvWW2C0/kAjh+441g6osdDANpKQ4LKZxaw=="],
 
     "@ai-sdk/openai-compatible": ["@ai-sdk/openai-compatible@3.0.104", "", { "dependencies": { "@ai-sdk/provider": "4.0.40", "@ai-sdk/provider-utils": "5.0.91" }, "peerDependencies": { "zod": "^3.25.76 || ^4.1.8" } }, "sha512-QWC3n/h5ESC//DI26bty71wAPajqTJSgj39eRLKNjteCSAizi5FL4/0O7ijIlSNroqMwuJ+RfLxdnhyyBOfNlg=="],
 
