@@ -85,6 +85,10 @@ beforeEach(async () => {
   readFeatures = vi.fn((_section: string) => ({ onboardingCompleted: false }));
   hasStoredSecret = vi.fn(async (_key: string) => false);
   activeChatRuntime = { kind: "api" };
+  await registerHandlers();
+});
+
+async function registerHandlers() {
   const { registerTourHandlers } = await import("../tour.js");
   registerTourHandlers({
     settingsService: {
@@ -98,7 +102,7 @@ beforeEach(async () => {
     getMainWindow: () => win,
     getAppWindows: () => [win, secondWin],
   } as never);
-});
+}
 
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -459,6 +463,48 @@ describe("tour IPC handlers", () => {
     });
     expect(await invokeFrom(secondWin, channels.release, { token: nextToken })).toMatchObject({ ok: false });
     expect(await invoke(channels.claimAutoTip, { scenarioId: "terminal-tab-v1" })).toMatchObject({ granted: false, reason: "budget-spent" });
+  });
+
+  it("keeps a second eligible approval card closed after the first visible acknowledgment", async () => {
+    const payload = { scenarioId: "approval-card-v1" };
+    const claim = await invoke(channels.claimAutoTip, payload) as { token: string };
+    expect(await invoke(channels.ackShown, { token: claim.token })).toMatchObject({ ok: true });
+    expect(await invokeFrom(secondWin, channels.claimAutoTip, payload)).toEqual({
+      ok: true, granted: false, reason: "already-seen",
+    });
+  });
+
+  it("reads the approval card acknowledgment from tour state after a fresh registration", async () => {
+    const payload = { scenarioId: "approval-card-v1" };
+    const claim = await invoke(channels.claimAutoTip, payload) as { token: string };
+    expect(await invoke(channels.ackShown, { token: claim.token })).toMatchObject({ ok: true });
+    const saved = JSON.parse(readFileSync(v2Path, "utf8"));
+    expect(saved.scenarios["approval-card-v1"].seenAt).toEqual(expect.any(String));
+
+    handlers.clear();
+    vi.resetModules();
+    win = makeFakeWindow();
+    secondWin = makeFakeWindow();
+    await registerHandlers();
+
+    expect(await invoke(channels.claimAutoTip, payload)).toEqual({
+      ok: true, granted: false, reason: "already-seen",
+    });
+  });
+
+  it("caps unacknowledged approval Help reservations across windows without writing seen state", async () => {
+    const payload = { scenarioId: "approval-card-v1" };
+    const first = await invoke(channels.claimAutoTip, payload) as { token: string };
+    expect(await invoke(channels.release, { token: first.token })).toEqual({ ok: true });
+    const retry = await invokeFrom(secondWin, channels.claimAutoTip, payload);
+    expect(retry).toMatchObject({ granted: true });
+    secondWin.webContents.emit("destroyed");
+
+    expect(await invoke(channels.claimAutoTip, payload)).toEqual({
+      ok: true, granted: false, reason: "budget-spent",
+    });
+    expect(existsSync(v2Path)).toBe(false);
+    expect(await invoke(channels.claimAutoTip, { scenarioId: "terminal-tab-v1" })).toMatchObject({ granted: true });
   });
 
   it("frees a reservation when its unacknowledged owner closes", async () => {

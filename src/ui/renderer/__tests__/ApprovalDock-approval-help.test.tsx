@@ -171,10 +171,24 @@ describe("approval help on docked and lane cards", () => {
     },
   );
 
-  it("holds the claim below long evidence and acknowledges once after scrolling into view", async () => {
+  it("scrolls a clipped reason into view and acknowledges only when both observers see it", async () => {
     const claim = vi.fn(async () => ({ token: "approval-help-token" }));
     const ack = vi.fn(async (_token: string) => {});
     const release = vi.fn(async (_token: string) => {});
+    const scrolledCard = () => screen.queryByTestId("approval-help")?.closest("section.overflow-y-auto");
+    const measure = HTMLElement.prototype.getBoundingClientRect;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const scrollSection = scrolledCard();
+      if (this === scrollSection) return new DOMRect(0, 328.11, 400, 200);
+      if (this.dataset.testid === "approval-help-why" && scrollSection) {
+        return new DOMRect(0, 566.74 - scrollSection.scrollTop, 400, 34);
+      }
+      return measure.call(this);
+    });
+    const clientHeight = Object.getOwnPropertyDescriptor(Element.prototype, "clientHeight")?.get;
+    vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(function (this: Element) {
+      return this === scrolledCard() ? 200 : clientHeight?.call(this) ?? 0;
+    });
     render(
       <ApprovalHelpContext.Provider value={{ claim, release, ackShown: ack, revision: 0 }}>
         <ApprovalDock conversationLabel="Long command" queue={[{
@@ -183,34 +197,49 @@ describe("approval help on docked and lane cards", () => {
         }]} onDecide={vi.fn()} />
       </ApprovalHelpContext.Provider>,
     );
+    const focus = document.activeElement;
+    const windowScrollY = window.scrollY;
     const help = await screen.findByTestId("approval-help");
     const scrollSection = help.closest("section.overflow-y-auto");
     const opening = within(help).getByTestId("approval-help-why");
     assert(scrollSection instanceof HTMLElement);
     assert(opening);
     expect(screen.getByTestId("approval-action-primary").textContent?.length).toBeGreaterThan(1000);
-    const focus = document.activeElement;
-    const intro = help.querySelector("p");
-    assert(intro);
-    act(() => { expect(triggerIntersection(intro)).toBe(0); });
-    act(() => { triggerIntersection(opening, false); });
-    await act(async () => {
-      await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
-    });
+    expect(566.74).toBeGreaterThan(scrollSection.getBoundingClientRect().bottom);
+    const reasonVisible = opening.getBoundingClientRect().bottom <= scrollSection.getBoundingClientRect().bottom;
+    act(() => { expect(triggerIntersection(opening, reasonVisible, scrollSection)).toBe(1); });
+    await act(async () => { await new Promise<void>((resolve) => requestAnimationFrame(() => resolve())); });
     expect(ack).not.toHaveBeenCalled();
-    expect(release).not.toHaveBeenCalled();
-    expect(scrollSection.scrollTop).toBe(0);
-    expect(document.activeElement).toBe(focus);
-
-    scrollSection.scrollTop = 1200;
-    fireEvent.scroll(scrollSection);
-    act(() => { expect(triggerIntersection(opening, true, scrollSection)).toBe(1); });
-    expect(ack).not.toHaveBeenCalled();
-    act(() => { expect(triggerIntersection(opening, true, null)).toBe(1); });
+    // The viewport observer includes the card's ancestor clip.
+    act(() => { expect(triggerIntersection(opening, reasonVisible, null)).toBe(1); });
     await waitFor(() => expect(ack).toHaveBeenCalledExactlyOnceWith("approval-help-token"));
     act(() => { triggerIntersection(opening); });
     expect(ack).toHaveBeenCalledOnce();
+    expect(release).not.toHaveBeenCalled();
+    expect(window.scrollY).toBe(windowScrollY);
     expect(document.activeElement).toBe(focus);
+  });
+
+  it("keeps the next eligible card closed after the first card acknowledges Help", async () => {
+    const ackShown = vi.fn();
+    const claim = vi.fn<() => Promise<AutoTipClaimOutcome>>(async () => (
+      ackShown.mock.calls.length ? "already-seen" : { token: "approval-help-token" }
+    ));
+    const guide = { claim, release: vi.fn(), ackShown, revision: 0 };
+    const card = (id: string) => (
+      <ApprovalHelpContext.Provider value={guide}>
+        <ApprovalLaneCard key={id} conversationLabel="Host request" queue={[request(id)]} onDecide={vi.fn()} />
+      </ApprovalHelpContext.Provider>
+    );
+    const { rerender } = render(card("first"));
+    const reason = await screen.findByTestId("approval-help-why");
+    act(() => { triggerIntersection(reason); });
+    await waitFor(() => expect(ackShown).toHaveBeenCalledExactlyOnceWith("approval-help-token"));
+
+    await act(async () => rerender(card("second")));
+    expect(claim).toHaveBeenCalledTimes(2);
+    expect(helpExpanded(screen.getByTestId(TEST_IDS.approvalLaneCard))).toBe("false");
+    expect(ackShown).toHaveBeenCalledOnce();
   });
 
   it.each(["before", "after"])("retries a mounted card when another reservation releases %s the refusal", async (order) => {

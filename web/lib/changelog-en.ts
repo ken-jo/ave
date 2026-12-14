@@ -252,6 +252,12 @@ const EN: Record<string, EnBlock[]> = {
       kind: "list",
       items: [
         {
+          title: "Approval card Help no longer opens repeatedly",
+          points: [
+            "When Help opens automatically, the card scrolls to show why approval is needed. Once the reason has been shown, Help stays closed by default on later cards in the same profile."
+          ]
+        },
+        {
           title: "Windows first launch is faster",
           points: [
             "During startup Ave no longer starts a fresh helper for every path check, which shortens the time before the first window is ready. A failed verification still blocks the launch. (#968)"

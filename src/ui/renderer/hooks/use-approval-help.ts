@@ -86,8 +86,21 @@ export function useApprovalHelp(requestId: string | null, blockerOwner: symbol |
   const observedRequestId = eligible && openFor === requestId && tip.reservation() !== undefined ? requestId : null;
   useLayoutEffect(() => {
     setReasonVisible(false);
-    if (observedRequestId === null || !scrollRef.current || !reasonRef.current) return;
+    const scrollport = scrollRef.current;
     const reason = reasonRef.current;
+    if (observedRequestId === null || !scrollport || !reason) return;
+
+    // Move only the card's scrollport. Scrolling the reason into view through
+    // its ancestors could also move the conversation or window.
+    const reasonBounds = reason.getBoundingClientRect();
+    const scrollTopEdge = scrollport.getBoundingClientRect().top + scrollport.clientTop;
+    const scrollBottomEdge = scrollTopEdge + scrollport.clientHeight;
+    if (reasonBounds.top < scrollTopEdge || reasonBounds.height > scrollport.clientHeight) {
+      scrollport.scrollTop += reasonBounds.top - scrollTopEdge;
+    } else if (reasonBounds.bottom > scrollBottomEdge) {
+      scrollport.scrollTop += reasonBounds.bottom - scrollBottomEdge;
+    }
+
     const threshold = 0.5;
     let insideScrollport = false;
     let insideWindow = false;
@@ -98,7 +111,7 @@ export function useApprovalHelp(requestId: string | null, blockerOwner: symbol |
     const scrollObserver = new IntersectionObserver((entries) => {
       insideScrollport = intersects(entries);
       setReasonVisible(insideScrollport && insideWindow);
-    }, { root: scrollRef.current, threshold });
+    }, { root: scrollport, threshold });
     const windowObserver = new IntersectionObserver((entries) => {
       insideWindow = intersects(entries);
       setReasonVisible(insideScrollport && insideWindow);
