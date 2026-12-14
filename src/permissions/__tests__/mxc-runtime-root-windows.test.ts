@@ -447,17 +447,22 @@ describe.runIf(windows)("Windows runtime root", () => {
     });
 
     it.each([
-      ["private grants", "", true],
-      ["a SYSTEM deny", "(D;OICI;FA;;;SY)", false],
-    ] as const)("upgrades a legacy root with protected homes containing %s", (_shape, deny, accepted) => {
+      ["user-first private grants", "D:P(A;OICI;FA;;;{user})(A;OICI;FA;;;SY)", ["{user}", SYSTEM]],
+      ["SYSTEM-first private grants", "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;{user})", [SYSTEM, "{user}"]],
+      ["a SYSTEM deny", "D:P(D;OICI;FA;;;SY)(A;OICI;FA;;;{user})(A;OICI;FA;;;SY)", undefined],
+    ] as const)("upgrades a legacy root with protected homes containing %s", (_shape, sddl, trustees) => {
       const root = rootPath();
       const homes = join(root, "homes");
       mkdirSync(homes, { recursive: true });
       setDacl(root, "D:P(A;OICI;FA;;;{user})");
-      setDacl(homes, `D:P${deny}(A;OICI;FA;;;{user})(A;OICI;FA;;;SY)`);
-      const homesBefore = WINDOWS_RUNTIME_HOST.readFacts(homes).dacl;
+      setDacl(homes, sddl);
+      const homesFacts = WINDOWS_RUNTIME_HOST.readFacts(homes);
+      const homesBefore = daclOf(homesFacts);
       const host = nativeHost();
-      if (accepted) {
+      if (trustees) {
+        expect(homesBefore.aces.map(({ sid }) => sid)).toEqual(
+          trustees.map((sid) => sid === "{user}" ? homesFacts.currentUserSid : sid),
+        );
         expect(establishMxcSandboxHomesParent(host)).toBe(homes);
       } else {
         expect(() => establishMxcSandboxHomesParent(host)).toThrow(expect.objectContaining({
