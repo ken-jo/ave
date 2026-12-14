@@ -9,7 +9,6 @@ import { PYTHON_VERSION } from "../../../.github/scripts/python-archive-cache.mj
 import { resolveUvTarget } from "../../../scripts/uv-targets.mjs";
 import { setFixtureOwner } from "../../__tests__/support/fixture-owner.js";
 import { requireMxcCapability } from "../../__tests__/support/mxc-capability.js";
-import { MXC_RELEASE_GATE_EVIDENCE } from "../../__tests__/support/mxc-supervisor.js";
 import { openMxcMachineFixture } from "../../__tests__/support/mxc-machine-fixture.js";
 import { traceMxcNativeSupervisor } from "../../__tests__/support/mxc-native-supervisor-trace.js";
 import { mxcFixtureBootstrapSha256 } from "../../__tests__/support/mxc-supervisor-install.js";
@@ -17,7 +16,6 @@ import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { planWindowsSandbox } from "../../boot/steps/windows-sandbox-plan.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { startEgressRelayService, stopEgressRelayService } from "../../permissions/egress-relay/relay.js";
-import { registerMxcReleaseGateEvidence } from "../../permissions/mxc-extension-admission.js";
 import { establishMxcRuntimeRoot } from "../../permissions/mxc-runtime-root.js";
 import { __resetWindowsSandboxSubstrateForTest, setWindowsSandboxSubstrate } from "../../permissions/sandbox-capability.js";
 import { _resetAveHomePrivacyForTest, ensureAveHomePrivate, readWindowsDirectoryDacls, setAveHomePrivacyAtBoot } from "../../shared/ave-home.js";
@@ -114,7 +112,6 @@ describe.runIf(process.platform === "win32")("runtime boundary read grants under
     const created = mkdtempSync(join(tmpdir(), "mxc-runtime-grant-"));
     const executable = process.execPath;
     let fixture: Awaited<ReturnType<typeof openMxcMachineFixture>> | undefined;
-    let unregister: (() => void) | undefined;
     let relayStarted = false;
     try {
       fixture = await openMxcMachineFixture("Ave-Runtime-", process.env.AVE_TEST_NODE_EXEC_PATH ?? executable);
@@ -157,7 +154,7 @@ describe.runIf(process.platform === "win32")("runtime boundary read grants under
       const node = fixture.executable;
       process.execPath = node;
       configureHostResources({ resourcePath: fixture.resources, isPackaged: true });
-      unregister = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE, helperSha256);
+      vi.stubGlobal("__AVE_WINDOWS_JOB_SHA256__", helperSha256);
       const { substrate } = planWindowsSandbox({ shellRequested: false, workerRequested: true, mxc, windowsBuild: null });
       setWindowsSandboxSubstrate(substrate);
       startEgressRelayService({ ask: async () => false });
@@ -202,7 +199,6 @@ describe.runIf(process.platform === "win32")("runtime boundary read grants under
       process.execPath = executable;
       configureHostResources(sourceResources);
       __resetWindowsSandboxSubstrateForTest();
-      unregister?.();
       vi.unstubAllEnvs();
       _resetAveHomePrivacyForTest();
       try {

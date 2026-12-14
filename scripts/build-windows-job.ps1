@@ -1,10 +1,10 @@
 # Builds the Windows job launcher and its optional failure fixtures.
-param([string]$Arch = "x64", [switch]$FailureFixture, [switch]$QueryFailureFixture, [switch]$PolicyReaderFixture, [switch]$ToolchainIdentity)
+param([string]$Arch = "x64", [switch]$FailureFixture, [switch]$QueryFailureFixture, [switch]$PolicyReaderFixture, [switch]$ToolchainIdentity, [string]$OutputDirectory)
 $ErrorActionPreference = "Stop"
 if ($Arch -notin @("x64", "arm64")) { throw "Unsupported job launcher architecture: $Arch" }
 if (@($FailureFixture, $QueryFailureFixture, $PolicyReaderFixture).Where({ $_ }).Count -gt 1) { throw "Build one fixture at a time" }
 $root = Split-Path $PSScriptRoot -Parent
-$out = Join-Path $root "resources/windows-job/$Arch"
+$out = if ($OutputDirectory) { $OutputDirectory } else { Join-Path $root "resources/windows-job/$Arch" }
 $vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
 if (!(Test-Path $vswhere)) { throw "Windows job launcher requires the C++ build tools" }
 $installation = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
@@ -40,6 +40,18 @@ if ($ToolchainIdentity) {
     @{ msvc = $env:VCToolsVersion; sdk = $env:WindowsSDKVersion; ucrt = $env:UCRTVersion } | ConvertTo-Json -Compress
     return
 }
+function Get-LauncherSourceHashes {
+    $paths = @($PSCommandPath)
+    $paths += @(Get-ChildItem -LiteralPath (Join-Path $root "native/windows-job") -Recurse -File | Sort-Object FullName | Select-Object -ExpandProperty FullName)
+    $hashes = [ordered]@{}
+    foreach ($path in $paths) {
+        $relative = $path.Substring($root.Length + 1).Replace('\', '/')
+        $hashes[$relative] = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+    return $hashes
+}
+$writesReceipt = $name -eq "ave-job.exe"
+if ($writesReceipt) { $sources = Get-LauncherSourceHashes }
 New-Item -ItemType Directory -Force $out | Out-Null
 $compilerArgs = @("/nologo", "/std:c++17", "/O2", "/MT", "/W4", "/WX", "/EHsc")
 if ($FailureFixture) { $compilerArgs += "/DAVE_TEST_INVALID_JOB" }
@@ -50,3 +62,11 @@ $compilerArgs += @($source, "/Fo:$out/$object", "/Fe:$out/$name", "/link", "adva
 & cl.exe @compilerArgs
 if ($LASTEXITCODE -ne 0) { throw "Windows job helper build failed ($LASTEXITCODE)" }
 Remove-Item -LiteralPath (Join-Path $out $object) -ErrorAction SilentlyContinue
+if ($writesReceipt) {
+    if (($sources | ConvertTo-Json -Compress) -cne ((Get-LauncherSourceHashes) | ConvertTo-Json -Compress)) {
+        throw "Windows job launcher sources changed during compilation"
+    }
+    $image = Join-Path $out $name
+    $receipt = @{ arch = $Arch; sha256 = (Get-FileHash -LiteralPath $image -Algorithm SHA256).Hash.ToLowerInvariant(); sources = $sources }
+    [IO.File]::WriteAllText("$image.build.json", ($receipt | ConvertTo-Json -Compress))
+}

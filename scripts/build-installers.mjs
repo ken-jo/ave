@@ -11,6 +11,7 @@ import { hostRuntimeAssetSummary } from "./packaged-runtime-assets.mjs";
 import { installerUvTargetFor } from "./uv-targets.mjs";
 import { assertMxcVerificationPublish } from "./lib/mxc-verification-build.mjs";
 import { assertPackagedDocumentInputs } from "./lib/document-consumer-guard.mjs";
+import { assertWindowsJobPackageBuild, WINDOWS_CONTAINED_JOB_LAUNCHER } from "./lib/windows-job-package.mjs";
 import { archSpec, crossNodeGypRebuildArgs, describeMachine, nodeGypHeadersDir, parseElfHeader } from "./lib/linux-package-arch.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -427,7 +428,12 @@ async function main() {
         if (!env.AVE_WINDOWS_PATH_KIND_BUNDLE_RECEIPT) {
           throw new Error("Windows --skip-build requires AVE_WINDOWS_PATH_KIND_BUNDLE_RECEIPT from the producing build");
         }
+        const pin = JSON.parse(readFileSync(env.AVE_WINDOWS_PATH_KIND_BUNDLE_RECEIPT, "utf8"));
+        assertWindowsJobPackageBuild(root, arch, { sha256: pin.jobSha256, sourceSha256: pin.jobSourceSha256 });
       } else {
+        if (env[WINDOWS_CONTAINED_JOB_LAUNCHER] !== undefined) {
+          throw new Error("Build Windows installers outside the contained development job to compile a fresh launcher");
+        }
         receiptDir = mkdtempSync(join(tmpdir(), "ave-windows-bundle-"));
         env.AVE_WINDOWS_PATH_KIND_BUNDLE_RECEIPT = join(receiptDir, "bundle.json");
       }

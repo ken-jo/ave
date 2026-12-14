@@ -2510,7 +2510,7 @@
     "test/scripts/mxc-builder-packaging.test.ts": 2284,
     "test/scripts/mxc-packaged-probe.test.ts": 29,
     "test/scripts/mxc-packaged-processes.test.ts": 4183,
-    "test/scripts/mxc-release-payload.test.ts": 210,
+    "test/scripts/mxc-packaged-payload.test.ts": 210,
     "test/scripts/mxc-verification-build.test.ts": 196,
     "test/scripts/native-focus-diagnostics.test.ts": 13,
     "test/scripts/nsis-uninstaller.test.ts": 11,

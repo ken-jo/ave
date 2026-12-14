@@ -1,4 +1,4 @@
-// The tested holder's attempts for the release-gate rows, run inside the container. Every attempt carries its own nonce
+// The tested holder's attempts for the holder-boundary rows, run inside the container. Every attempt carries its own nonce
 // so the host can attribute each arrival; every result records that the attempt was made.
 import { spawn } from "node:child_process";
 import dgram from "node:dgram";

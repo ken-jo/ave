@@ -12,7 +12,7 @@ import { renameDirectorySyncOnce } from "../lib/transient-fs-lock-retry.js";
 import { parseProcStat } from "../lib/proc-stat.js";
 import { aveHome } from "../shared/ave-home.js";
 import { AVE_HOME_ISOLATION_GUARD_ACTIVE } from "../shared/ave-home-test-guard.js";
-import type { WindowsDaclFacts } from "../shared/windows-path-facts.js";
+import { admitWindowsReparse, windowsObjectKey, windowsPathKey, type WindowsDaclFacts } from "../shared/windows-path-facts.js";
 import { MxcProcessContractError } from "./mxc-extension-errors.js";
 import {
   claimStaleInstanceRoots, createInstanceRoot, posixInstanceRootPlatform,
@@ -34,6 +34,13 @@ import {
   MxcRuntimeRootRemovedError, MxcRuntimeRootUnsupportedFilesystemError, rootUnder,
 } from "./mxc-runtime-floor.js";
 export { MxcRuntimeRootError, MxcRuntimeRootRemovedError, MxcRuntimeRootUnsupportedFilesystemError } from "./mxc-runtime-floor.js";
+
+export class WindowsMxcRuntimeRootAbsentError extends MxcRuntimeRootError {
+  constructor() {
+    super("Container runtime root is absent");
+    this.name = "WindowsMxcRuntimeRootAbsentError";
+  }
+}
 
 /** What the selector reads from the host. Production uses `currentMxcRuntimeHost()`; a test replaces single fields. */
 export interface MxcRuntimeHost {
@@ -229,7 +236,13 @@ function nearestExisting(path: string): string {
 /** `mark` is a file this process created inside the root when it established it. A filesystem may hand a new
  * directory the inode of one just removed, so device and inode alone do not tell a replaced root from the original;
  * a replacement does not contain the file. */
-interface EstablishedRoot { readonly root: string; readonly dev: number | bigint; readonly ino: number | bigint; readonly mark: string }
+interface EstablishedRoot {
+  readonly root: string;
+  readonly dev: number | bigint;
+  readonly ino: number | bigint;
+  readonly mark: string;
+  readonly windowsIdentity?: string;
+}
 
 /** The marks this process created. It removes them when it exits; a crash leaves an empty file. */
 const ownMarks = new Set<string>();
@@ -465,6 +478,19 @@ function existingHomesFacts(windows: MxcWindowsRuntimeHost, root: string): Windo
   const entry = lstatSync(homes, { throwIfNoEntry: false });
   return entry?.isDirectory() === true && !entry.isSymbolicLink() ? windows.readFacts(homes) : undefined;
 }
+
+/** The native walk resolves the leaf relative to the retained parent chain. */
+function absentWindowsRuntimeRootAncestors(windows: MxcWindowsRuntimeHost, root: string): [string, ...string[]] {
+  const facts = windows.readPathFacts(root);
+  const parent = facts.ancestors.at(-1);
+  if (facts.exists !== false || admitWindowsReparse(facts) !== true || parent?.canonical == null
+    || windowsPathKey(parent.canonical) !== windowsPathKey(winPath.dirname(root))
+    || !facts.ancestors.every(ancestor => ancestor.exists === true && ancestor.directory)) {
+    refuse("Container runtime root absence could not be verified");
+  }
+  return [windowsObjectKey(parent), ...facts.ancestors.slice(0, -1).map(windowsObjectKey)];
+}
+
 function createWindowsRuntimeRoot(host: MxcRuntimeHost): EstablishedRoot {
   const windows = windowsRuntimeHost(host);
   const planned = plannedWindowsRuntimeRoot(host);
@@ -482,17 +508,27 @@ function createWindowsRuntimeRoot(host: MxcRuntimeHost): EstablishedRoot {
   if (root !== planned) refuse("The account's local application data directory changed while the container runtime root was established");
   const existing = lstatSync(root, { throwIfNoEntry: false });
   if (existing === undefined) {
+    const ancestors = absentWindowsRuntimeRootAncestors(windows, root);
+    const [parentIdentity] = ancestors;
+    let creation: ReturnType<MxcWindowsRuntimeHost["createPrivateDirectory"]>;
     try {
       // The private descriptor is part of the creation, so the root is never open to the accounts its parent admits.
-      windows.createPrivateDirectory(root);
+      creation = windows.createPrivateDirectory(root, parentIdentity);
     } catch (error) {
       return refuse("Container runtime root could not be created", error);
+    }
+    if (creation === "target-absent") {
+      const current = absentWindowsRuntimeRootAncestors(windows, root);
+      if (current.length !== ancestors.length || current.some((identity, index) => identity !== ancestors[index])) {
+        refuse("Container runtime root parent chain changed during creation");
+      }
+      throw new WindowsMxcRuntimeRootAbsentError();
     }
   } else if (existing.isSymbolicLink() || !existing.isDirectory()) {
     refuse("Container runtime root is a link or not a directory");
   }
   // A root that was already there is proved as it is: it is never given a new descriptor, replaced or bypassed.
-  let failure: string | undefined;
+  let windowsIdentity: string;
   try {
     let facts = windows.readFacts(root);
     // The single exception to "never a new descriptor": the exact older user-only shape gains SYSTEM, then is proved again.
@@ -500,16 +536,18 @@ function createWindowsRuntimeRoot(host: MxcRuntimeHost): EstablishedRoot {
       windows.upgradeLegacyPrivateDirectory(root, facts.elevated);
       facts = windows.readFacts(root);
     }
-    failure = windowsRuntimeRootFailure(facts, root);
+    const failure = windowsRuntimeRootFailure(facts, root);
+    if (failure !== undefined) refuse(`Container runtime root ${root} cannot be used: ${failure}`);
+    windowsIdentity = windowsObjectKey(facts);
   } catch (error) {
+    if (error instanceof MxcRuntimeRootError) throw error;
     return refuse("Container runtime root could not be inspected", error);
   }
-  if (failure !== undefined) refuse(`Container runtime root ${root} cannot be used: ${failure}`);
   const mark = markEstablished(root, host, winPath);
   try {
     // The 64-bit file id carries the record's sequence number, so a directory created in a removed one's place differs.
     const identity = lstatSync(root, { bigint: true });
-    return { root, dev: identity.dev, ino: identity.ino, mark };
+    return { root, dev: identity.dev, ino: identity.ino, mark, windowsIdentity };
   } catch (error) {
     return refuse("Container runtime root could not be inspected", error);
   }
@@ -521,8 +559,7 @@ function assertWindowsRuntimeRootUnmoved(root: string): void {
   if (moved !== undefined) refuse(`Container runtime root is no longer reached as it was when the sandbox started: ${moved}`);
 }
 
-/** The Windows root that start-up established, still the same directory at the same real path. The descriptor proved
- * then is not read again: only this account or an administrator can rewrite it. */
+/** Check the identity, marker and real path of the Windows root established at boot. */
 function requireWindowsRuntimeRoot(host: MxcRuntimeHost): string {
   windowsRuntimeHost(host);
   const known = established.get(host.cacheHome);
@@ -728,6 +765,21 @@ export function requireMxcContainerStartRoot(host: MxcRuntimeHost = currentMxcRu
   if (host.platform === "win32") return rootOfThisTestRun(host) ?? requireMxcRuntimeRoot(host);
   return requireMxcRuntimeRoot(host);
 }
+
+/** Re-prove the same root and the boot ACL policy on a fresh descriptor at launch commit. */
+export function proveWindowsMxcRuntimeRoot(required: boolean, host: MxcRuntimeHost = currentMxcRuntimeHost()): void {
+  // A proved root stays recorded even after the directory disappears or is replaced.
+  if (!required && !established.get(host.cacheHome)) return;
+  const windows = windowsRuntimeHost(host);
+  const root = requireWindowsRuntimeRoot(host);
+  const facts = windows.readFacts(root);
+  const failure = windowsRuntimeRootFailure(facts, root);
+  if (failure !== undefined) refuse(`Container runtime root cannot be used: ${failure}`);
+  if (windowsObjectKey(facts) !== established.get(host.cacheHome)?.windowsIdentity || requireWindowsRuntimeRoot(host) !== root) {
+    refuse("Container runtime root changed during verification");
+  }
+}
+
 
 /**
  * Sandbox start-up only: establish the runtime root by its proof and create `<runtime root>\homes`, beside `staging`,

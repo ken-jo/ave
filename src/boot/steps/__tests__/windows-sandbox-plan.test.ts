@@ -129,7 +129,7 @@ describe("independent holder backend selection", () => {
     });
     expect(substrate.shells).toBe("mxc");
     expect(substrate.extensions).toBe("none");
-    expect(substrate.extensionPlan).toMatchObject({ selectedBackend: "none", reason: "native-validation-required" });
+    expect(substrate.extensionPlan).toMatchObject({ selectedBackend: "none", reason: "runtime-unavailable" });
   });
 
   it.each([
@@ -145,7 +145,7 @@ describe("independent holder backend selection", () => {
 
   it("does not derive extension readiness from a successful shell probe", () => {
     const plan = planWindowsSandbox({ shellRequested: true, workerRequested: true, mxc: AVAILABLE, windowsBuild: BUILD });
-    expect(plan.substrate.extensionPlan).toMatchObject({ selectedBackend: "none", readiness: "unavailable", reason: "native-validation-required" });
+    expect(plan.substrate.extensionPlan).toMatchObject({ selectedBackend: "none", readiness: "unavailable", reason: "runtime-unavailable" });
   });
 
   it("never publishes a boot extension plan in checking, which no boot settler could resolve", () => {
@@ -190,9 +190,9 @@ describe("boot warning for requested extension confinement", () => {
   });
 
   it.each([
-    [undefined, "native-validation-required"],
+    [undefined, "runtime-unavailable"],
     [{ state: "unavailable", reason: "container-unavailable" }, "container-unavailable"],
-    [{ state: "unavailable", reason: "endpoint-isolation-unverified" }, "endpoint-isolation-unverified"],
+    [{ state: "unavailable", reason: "probe-failed" }, "probe-failed"],
   ] as const)("names why extension containers are unavailable (%s) and promises no install that would not help", (extensionMxc, reason) => {
     const warning = windowsExtensionBootWarning(windowsSubstrateFor({ ...input, ...(extensionMxc ? { extensionMxc } : {}) }, "none"));
     expect(warning).toContain(`no extension backend is available (${reason})`);
@@ -202,7 +202,7 @@ describe("boot warning for requested extension confinement", () => {
   it("says NO OS isolation only for a settled no-backend plan", () => {
     const warning = windowsExtensionBootWarning(windowsSubstrateFor(input, "none"));
     expect(warning).toContain("NO OS isolation");
-    expect(warning).toContain("native-validation-required");
+    expect(warning).toContain("runtime-unavailable");
     expect(warning).not.toContain("REFUSED");
   });
 

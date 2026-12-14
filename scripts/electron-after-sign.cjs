@@ -10,7 +10,9 @@ module.exports = async function afterSign(context) {
     return;
   }
   if (context.electronPlatformName !== "win32") return;
+  const { assertPackagedWindowsJob } = await import("./lib/windows-job-package.mjs");
   const { assertSignedWindowsPathKind } = await import("./lib/windows-path-kind-package.mjs");
+  assertPackagedWindowsJob(context.appOutDir, { 1: "x64", 3: "arm64" }[context.arch]);
   assertSignedWindowsPathKind(context.appOutDir, { 1: "x64", 3: "arm64" }[context.arch]);
   const { assertPackagedMxcSdk, recordMxcSupervisorRuntime } = await import("./lib/mxc-sdk-packaging.mjs");
   recordMxcSupervisorRuntime(join(context.appOutDir, "resources"), { 1: "x64", 3: "arm64" }[context.arch], join(context.appOutDir, `${context.packager.appInfo.productFilename}.exe`));

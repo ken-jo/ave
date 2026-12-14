@@ -35,7 +35,7 @@ export type ProtectedNameScope = readonly {
 
 /** Issued only by the holder preflight before native admission begins. */
 export class MxcProtectedNameLimitationError extends MxcWritableDenyAncestorError {
-  constructor(conflict: MxcWritableDenyAncestorError, readonly scope: ProtectedNameScope, readonly backendLossEpoch: number) {
+  constructor(conflict: MxcWritableDenyAncestorError, readonly scope: ProtectedNameScope) {
     super(conflict.denied, conflict.grant);
     this.name = "MxcProtectedNameLimitationError";
   }
@@ -66,7 +66,7 @@ export class MxcImagePathUnverifiedError extends MxcProcessContractError {
 export class MxcExternalImageLimitationError extends MxcImagePathUnverifiedError {
   readonly scope: ProtectedNameScope = [];
 
-  constructor(readonly image: string, readonly backendLossEpoch: number) {
+  constructor(readonly image: string) {
     super();
     this.name = "MxcExternalImageLimitationError";
   }

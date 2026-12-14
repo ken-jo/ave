@@ -1,7 +1,7 @@
 import path from "node:path";
 import { lstat, readdir, rm, rmdir, unlink, writeFile } from "node:fs/promises";
 import { assertOrdinaryTree, withOrdinaryFilesystem } from "./packaged-filesystem.mjs";
-import { cleanDiagnosticExit, PACKAGED_OBSERVATIONS } from "./packaged-release-gate.mjs";
+import { cleanDiagnosticExit, PACKAGED_OBSERVATIONS } from "./packaged-holder-boundary.mjs";
 
 export function packagedProbeOptions(argv) {
   const external = argv.length === 4 && argv[2] === "--driver" && path.isAbsolute(argv[3]) && /\.mjs$/i.test(argv[3]);

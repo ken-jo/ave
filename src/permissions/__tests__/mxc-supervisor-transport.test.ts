@@ -6,6 +6,7 @@ import type { ChildProcess } from "node:child_process";
 import type { ContainerRequest, MxcProcess, ProbeOutput } from "@microsoft/mxc-sdk/v1";
 import type * as Ffi from "koffi";
 import { describe, expect, it, vi } from "vitest";
+import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import * as backendEvidence from "../windows-confinement-evidence.js";
 import { createMxcExtensionRequest, createMxcHolderRequest, createMxcNativeProcess, MXC_FIXTURE_IMAGE_CHAIN as IMAGE_CHAIN } from "../../__tests__/support/mxc-supervisor.js";
 import { _spawnMxcExtensionProcessForTest, assertMxcExtensionSupervisorArtifacts, assertMxcExtensionSupervisorPreflight, spawnMxcExtensionProcess, spawnMxcExtensionProcessForDiagnostics, type OwnedMxcExtensionProcess, type MxcProcessLifecycleEvent } from "../mxc-extension-process.js";
@@ -16,7 +17,7 @@ import { assertMxcSdkInventory, MxcIntegrityError } from "../../../scripts/lib/m
 import PINS from "../mxc-launcher-pins.json" with { type: "json" };
 import { MxcCapabilityUnavailableError, MxcInstallAclWeakError, MxcLaunchRejectedError, MxcProcessCleanupError, MxcProcessContractError, MxcSupervisorLostError, mxcLaunchRejection } from "../mxc-extension-errors.js";
 // @ts-expect-error standalone probe helpers intentionally have no declaration output
-import { substitutionOutcome } from "../../../tools/mxc-probes/packaged-release-gate.mjs";
+import { substitutionOutcome } from "../../../tools/mxc-probes/packaged-holder-boundary.mjs";
 import type { MxcSupervisorRuntime } from "../mxc-supervisor-bootstrap.js";
 import { createMxcImageDaclReader } from "../mxc-supervisor-image-dacl.js";
 import { holdMxcSupervisorImage } from "../mxc-supervisor-image-hold.js";
@@ -24,7 +25,7 @@ import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, win32 } from "node:path";
-import { createMxcReleaseGate } from "../mxc-release-gate.js";
+import { createMxcStartAuthorization } from "../mxc-start-authorization.js";
 import { holdWindowsDirectory, type HeldWindowsDirectory } from "../../shared/windows-path-facts.js";
 import { adoptMxcSupervisorDirectoryHold } from "../mxc-supervisor-cwd-hold.js";
 import { deferred } from "../../__tests__/support/deferred.js";
@@ -32,9 +33,12 @@ import { getHostResources } from "../../main/host-resources.js";
 import { spawnManaged } from "../../main/managed-child-processes.js";
 import * as obligations from "../admitted-obligation.js";
 import * as runtimeRoot from "../mxc-runtime-root.js";
-import * as releaseGate from "../mxc-release-gate.js";
+import * as releaseGate from "../mxc-start-authorization.js";
 
-vi.mock("../../main/host-resources.js", () => ({ getHostResources: vi.fn(() => ({ resourcePath: join(process.cwd(), "resources"), isPackaged: false })) }));
+vi.mock("../../main/host-resources.js", () => {
+  const getHostResources = vi.fn(() => ({ resourcePath: join(process.cwd(), "resources"), isPackaged: false }));
+  return { getHostResources, getConfiguredHostResources: getHostResources };
+});
 vi.mock("../../main/managed-child-processes.js", () => ({ spawnManaged: vi.fn() }));
 
 
@@ -68,7 +72,7 @@ function withPackagedSupervisor(run: (parent: string, nodeModules: string) => vo
     writeFileSync(runtimePins, "");
     run(parent, nodeModules);
   } finally {
-    vi.mocked(getHostResources).mockReset();
+    vi.mocked(getHostResources).mockReturnValue({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
     staging.mockRestore();
     try {
       rmSync(parent, { recursive: true, force: true });
@@ -355,7 +359,7 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
       let adopted: OwnedMxcExtensionProcess | undefined;
       try {
         if (hold?.source === undefined) throw new Error("Fixture cwd hold is unavailable");
-        const release = createMxcReleaseGate(root, [cwd], hold.source);
+        const release = createMxcStartAuthorization(root, [cwd], hold.source);
         if (scenario === "pre-start loss") await hold.release();
         launch = f.launch(controller.signal, undefined, undefined, (owned) => { adopted = owned; }, {
           release,
@@ -551,7 +555,7 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
     try {
       const granted = join(root, "grant");
       writeFileSync(granted, "granted");
-      const release = createMxcReleaseGate(root, [granted]);
+      const release = createMxcStartAuthorization(root, [granted]);
       const f = transportFixture();
       const child = await f.launch(undefined, event => {
         if (event.type !== "creating") return;
@@ -575,7 +579,7 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
     const root = mkdtempSync(join(tmpdir(), "mxc-release-"));
     const source = { pid: 52, creationTime: "53", handles: ["54"] };
     const close = vi.fn();
-    const release = createMxcReleaseGate(root, [root], undefined, source);
+    const release = createMxcStartAuthorization(root, [root], undefined, source);
     const f = transportFixture();
     f.runtime.holdDirectory = vi.fn(() => {
       if (!available) throw new MxcProcessContractError("Data hold was lost");
@@ -600,12 +604,18 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
     }
   });
 
-  it("requires the supported platform and a packaged installation on the public path", async () => {
-    await expect(spawnMxcExtensionProcess(createMxcHolderRequest(), {
-      beforeSpawn: () => {}, beforeSupervisor: () => {}, paths: [], watchRelease: () => () => {},
-      cwdHold: {} as Parameters<typeof spawnMxcExtensionProcess>[1]["cwdHold"],
-    })).rejects.toBeInstanceOf(MxcCapabilityUnavailableError);
-    await expect(spawnMxcExtensionProcessForDiagnostics(createMxcExtensionRequest())).rejects.toBeInstanceOf(MxcCapabilityUnavailableError);
+  it("requires Windows on the supervised process entries", async () => {
+    const platform = process.platform;
+    setProcessPlatform("linux");
+    try {
+      await expect(spawnMxcExtensionProcess(createMxcHolderRequest(), {
+        beforeSpawn: () => {}, beforeSupervisor: () => {}, paths: [], watchRelease: () => () => {},
+        cwdHold: {} as Parameters<typeof spawnMxcExtensionProcess>[1]["cwdHold"],
+      })).rejects.toBeInstanceOf(MxcCapabilityUnavailableError);
+      await expect(spawnMxcExtensionProcessForDiagnostics(createMxcExtensionRequest())).rejects.toBeInstanceOf(MxcCapabilityUnavailableError);
+    } finally {
+      setProcessPlatform(platform);
+    }
   });
 
   it("refuses a production native spawn that carries no row-2 admission at the spawn boundary", async () => {
@@ -697,7 +707,7 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
     const staging = vi.spyOn(runtimeRoot, "mxcStagingParent").mockReturnValue(parent);
     const lookup = vi.spyOn(obligations, "admitWindowsLookupPaths").mockImplementation((paths) =>
       new Map(paths.map(path => [path, { kind: "dir", target: path } as obligations.AdmittedObligation])));
-    const proof = vi.spyOn(releaseGate, "createMxcReleaseGate").mockReturnValue({
+    const proof = vi.spyOn(releaseGate, "createMxcStartAuthorization").mockReturnValue({
       path: join(parent, "release.json"),
       digest: "0".repeat(64),
       revoke: vi.fn(),
@@ -742,7 +752,7 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
       expect(supervisor).toHaveBeenCalledTimes(4);
     } finally {
       supervisor.mockReset();
-      vi.mocked(getHostResources).mockReset();
+      vi.mocked(getHostResources).mockReturnValue({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
       root.mockRestore(); staging.mockRestore(); lookup.mockRestore(); proof.mockRestore();
       rmSync(parent, { recursive: true, force: true });
     }

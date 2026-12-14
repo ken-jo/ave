@@ -6,7 +6,7 @@ import { assertManagedChildProcessAdmissionOpen, retainUnterminatedChildProcess,
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { decodeWindowsNativeReply } from "../shared/windows-native-host.js";
 import { commitUnderAdmission } from "../shared/admission-commit.js";
-import { createMxcReleaseGate } from "./mxc-release-gate.js";
+import { createMxcStartAuthorization } from "./mxc-start-authorization.js";
 
 const MAX_POLICY_BYTES = 4 * 1024 * 1024;
 const SYNCHRONIZE = 0x00100000;
@@ -134,7 +134,7 @@ export async function openMxcPolicyPipe(bytes: Buffer, pipe: string, options?: b
     admission?.assertBeforeSetup?.();
     admission?.signal.throwIfAborted();
   };
-  const gate = admission ? commitUnderAdmission(assertSetup, () => createMxcReleaseGate(admission.root)) : undefined;
+  const gate = admission ? commitUnderAdmission(assertSetup, () => createMxcStartAuthorization(admission.root)) : undefined;
   let server: childProcess.ChildProcessWithoutNullStreams;
   try {
     server = withWindowsPathKindHelper(helper => commitUnderAdmission(assertSetup, () => childProcess.spawn(helper,

@@ -8,6 +8,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, resolve, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { windowsJobLauncherPath } from "../../scripts/prepare-windows-job.mjs";
+import { WINDOWS_CONTAINED_JOB_LAUNCHER } from "../../scripts/lib/windows-job-package.mjs";
 
 export const JOB_RECEIPTS = "job-receipts";
 const REPOSITORY = fileURLToPath(new URL("../..", import.meta.url));
@@ -42,7 +43,7 @@ export function runInJob(command, args, {
   writeFileSync(receipt, `${step.id}\n${identity}\n`, { flag: "wx" });
   // The launcher treats EOF on this never-written pipe as owner exit and still empties the job.
   const child = spawn(launcher, ["--receipt", receipt, resolveCommand(command, path), ...args],
-    { stdio: ["pipe", "inherit", "inherit"], windowsHide: true });
+    { stdio: ["pipe", "inherit", "inherit"], windowsHide: true, env: { ...process.env, [WINDOWS_CONTAINED_JOB_LAUNCHER]: resolve(launcher) } });
   return new Promise((done, reject) => {
     child.once("error", reject);
     child.once("close", code => done(code ?? 1));

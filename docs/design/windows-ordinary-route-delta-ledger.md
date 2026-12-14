@@ -15,8 +15,8 @@ Ordinary route or adjacent launch integration.
 
 | Before | After | Disposition | Evidence or review location |
 | --- | --- | --- | --- |
-| 9 | 9 | Host-only | Registers refusal metadata for trusted-host classification. The ordinary release-gate reader still sees no admission record. |
-| 56 | 56,4 | Host-only | Registers refusal metadata for trusted-host classification. The ordinary release-gate reader still sees no admission record. |
+| 9 | 9 | Host-only | Registers refusal metadata for trusted-host classification. Ordinary extension admission uses current host proof. |
+| 56 | 56,4 | Host-only | Registers refusal metadata for trusted-host classification. Ordinary extension admission uses current host proof. |
 
 ## `src/engine/turn/run-turn.ts`
 

@@ -1,8 +1,5 @@
-import { getMxcReleaseGateGeneration, getWindowsNoRecordPolicy } from "../../permissions/mxc-extension-admission.js";
-import { getExtensionBackendPlan } from "../../permissions/sandbox-capability.js";
-import { windowsExtensionPlan } from "../../shared/sandbox-capability-info.js";
+import { getWindowsHolderBackendPlan } from "../../permissions/sandbox-capability.js";
 import {
-  isWindowsBackgroundFeatureReleaseEnabled,
   refreshWindowsBackgroundAdmission,
   type WindowsBackgroundAdmission,
 } from "../../permissions/windows-background-features.js";
@@ -14,16 +11,14 @@ import { MemoryMapHostError } from "./errors.js";
 export type LocalInferenceRoute = "mxc" | "unconfined";
 
 function confinedLocalInferenceRoute(): Exclude<LocalInferenceRoute, "unconfined"> | undefined {
-  const plan = windowsExtensionPlan(getExtensionBackendPlan());
-  if (isWindowsBackgroundFeatureReleaseEnabled() && plan?.selectedBackend === "mxc" && plan.readiness === "ready" && isAveHomePrivacyVerifiedAtBoot()) return "mxc";
+  if (getWindowsHolderBackendPlan() !== undefined && isAveHomePrivacyVerifiedAtBoot()) return "mxc";
   return undefined;
 }
 
 export function refreshLocalInferenceAdmission(scope?: "switches"): Promise<WindowsBackgroundAdmission> {
-  if (getWindowsNoRecordPolicy() === "developer-unconfined") return refreshWindowsBackgroundAdmission("developer-inference");
   if (scope === "switches") return refreshWindowsBackgroundAdmission("switches");
   const route = confinedLocalInferenceRoute();
-  return refreshWindowsBackgroundAdmission(route === "mxc" ? "extension" : "switches");
+  return refreshWindowsBackgroundAdmission(route === "mxc" ? "holder" : "switches");
 }
 
 /** Select the currently permitted route using the caller's exact admission. */
@@ -35,8 +30,6 @@ export function assertLocalEmbeddingRuntime(preference = DEFAULT_LOCAL_INFERENCE
     throw new MemoryMapHostError("local-runtime-unavailable");
   }
 
-  const noRecord = getWindowsNoRecordPolicy();
-  if (noRecord === "ask" || noRecord === "refused") throw new MemoryMapHostError("local-runtime-unavailable");
   if (admission.areSwitchesAvailable()) {
     if (!preference) throw new MemoryMapHostError("local-inference-disabled");
     return "unconfined";
@@ -47,7 +40,7 @@ export function assertLocalEmbeddingRuntime(preference = DEFAULT_LOCAL_INFERENCE
 export function bindLocalEmbeddingRuntime(readRoute: () => LocalInferenceRoute) {
   const route = readRoute();
   const readIdentity = (): readonly unknown[] => {
-    if (route === "mxc") return [windowsExtensionPlan(getExtensionBackendPlan()), getMxcReleaseGateGeneration(), getWindowsContainerBackendLossEpoch()];
+    if (route === "mxc") return [getWindowsHolderBackendPlan(), getWindowsContainerBackendLossEpoch()];
     return [];
   };
   const identity = readIdentity();

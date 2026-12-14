@@ -40,6 +40,8 @@ export async function stageMxcSupervisor(install: string, executable: string): P
     copyFileSync(source, target);
   };
   copy(builtBootstrap, join(resources, bootstrap));
+  const launcher = join("mxc", arch, "wxc-exec.exe");
+  copy(join(checkout, "resources", launcher), join(resources, launcher));
   icacls(resources, "/setowner", "*S-1-5-32-544");
   icacls(join(resources, "windows-job"), "/setowner", "*S-1-5-32-544", "/T");
   copy(executable, command);

@@ -6,6 +6,7 @@ import {
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { verifyWindowsPathKindReceipt, windowsPathKindCompiler } from "../../scripts/lib/windows-path-kind-build.mjs";
+import { windowsJobBuildReceiptPath } from "../../scripts/lib/windows-job-package.mjs";
 import {
   restoreWindowsPreparation, sealWindowsPreparation, verifyInstalledWindowsPreparation,
   verifySealedWindowsPreparation, windowsPreparationInputs, windowsPreparationKey,
@@ -15,6 +16,7 @@ function nativeFiles(arch) {
   // The Rust helper and its hold fixture come from the current preparation build.
   return [
     ...["ave-job", "ave-job-failure", "ave-job-query-failure", "ave-job-policy-reader-test"].map(name => `resources/windows-job/${arch}/${name}.exe`),
+    windowsJobBuildReceiptPath(arch).replaceAll("\\", "/"),
   ];
 }
 

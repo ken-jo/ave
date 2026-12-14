@@ -30,6 +30,7 @@ import { mxcVerificationBuild, mxcVerificationEntries } from "./lib/mxc-verifica
 import { buildSkillScripts } from "./build-skill-scripts.mjs";
 import { buildWindowsPathKind } from "./build-windows-path-kind.mjs";
 import { WINDOWS_PATH_KIND_BUNDLE_PIN, windowsPathKindBundlePinDeclaration } from "./lib/windows-path-kind-package.mjs";
+import { pinWindowsJob, WINDOWS_JOB_BUNDLE_PIN, windowsJobBundlePinDeclaration } from "./lib/windows-job-package.mjs";
 import { buildMacosHolderSweep } from "./build-macos-holder-sweep.mjs";
 import { MACOS_HOLDER_SWEEP_BUNDLE_PIN, macosHolderSweepBundlePinDeclaration } from "./lib/macos-holder-sweep-package.mjs";
 import { assertBundledDocumentInputs, assertPackagedDocumentInputs } from "./lib/document-consumer-guard.mjs";
@@ -42,15 +43,16 @@ const chunksDir = resolve(outdir, "chunks");
 const manifestPath = resolve(outdir, "bundle-manifest.json");
 const watchMode = process.argv.includes("--watch");
 let pathKindSha256 = null;
-if (process.platform === "win32") {
-  pathKindSha256 = buildWindowsPathKind({ root: repoRoot }).imageSha256;
-}
+if (process.platform === "win32") pathKindSha256 = buildWindowsPathKind({ root: repoRoot }).imageSha256;
+const windowsJob = process.platform === "win32" ? pinWindowsJob(repoRoot) : null;
+const jobSha256 = windowsJob?.sha256 ?? null;
 // The macOS holder label sweep helper: its signing-stable image digest is compiled in, as the Windows path helper's is.
 const holderSweepSha256 = process.platform === "darwin" ? buildMacosHolderSweep({ root: repoRoot, ifStale: true }).imageSha256 : null;
 // Every platform pin the main bundle can carry: the one list both the banner each output starts with and the
 // worst-host budget accounting are built from, so a pin cannot reach the banner without being counted.
 const MAIN_BUNDLE_PLATFORM_PINS = Object.freeze([
   { platform: "win32", sha256: pathKindSha256, declaration: windowsPathKindBundlePinDeclaration },
+  { platform: "win32", sha256: jobSha256, declaration: windowsJobBundlePinDeclaration },
   { platform: "darwin", sha256: holderSweepSha256, declaration: macosHolderSweepBundlePinDeclaration },
 ]);
 const platformPinBanner = mainBundlePlatformPinBanner(MAIN_BUNDLE_PLATFORM_PINS);
@@ -79,6 +81,7 @@ const buildOptions = {
   target: ["node22"],
   define: {
     __AVE_WINDOWS_PATH_KIND_SHA256__: pathKindSha256 === null ? "null" : WINDOWS_PATH_KIND_BUNDLE_PIN,
+    __AVE_WINDOWS_JOB_SHA256__: jobSha256 === null ? "null" : WINDOWS_JOB_BUNDLE_PIN,
     __AVE_MACOS_HOLDER_SWEEP_SHA256__: holderSweepSha256 === null ? "null" : MACOS_HOLDER_SWEEP_BUNDLE_PIN,
   },
   legalComments: "none",
@@ -191,7 +194,9 @@ if (watchMode) {
   writeFileSync(manifestPath, `${JSON.stringify(bundleManifest, null, 2)}\n`, "utf8");
   const receipt = process.env.AVE_WINDOWS_PATH_KIND_BUNDLE_RECEIPT;
   if (receipt && pathKindSha256 !== null) {
-    writeFileSync(receipt, JSON.stringify({ arch: process.arch, imageSha256: pathKindSha256, bundleSha256 }), { flag: "wx", mode: 0o600 });
+    writeFileSync(receipt, JSON.stringify({
+      arch: process.arch, imageSha256: pathKindSha256, jobSha256, jobSourceSha256: windowsJob.sourceSha256, bundleSha256,
+    }), { flag: "wx", mode: 0o600 });
   }
   process.stdout.write(`${formatMainBundleBudget(bundleMeasurement)}\n`);
 

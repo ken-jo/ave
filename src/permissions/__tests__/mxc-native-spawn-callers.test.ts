@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 // pinned here: a later change (or merge) that adds another caller fails this test instead of silently spawning.
 const SANCTIONED: Readonly<Record<string, readonly string[]>> = {
   spawnMxcExtensionProcess: ["src/permissions/confined-child.ts", "src/permissions/mxc-extension-process.ts"],
-  spawnMxcExtensionProcessForDiagnostics: ["tools/mxc-probes/packaged-main.ts", "tools/mxc-probes/packaged-release-gate-main.ts", "src/permissions/mxc-extension-process.ts"],
+  spawnMxcExtensionProcessForDiagnostics: ["tools/mxc-probes/packaged-main.ts", "tools/mxc-probes/packaged-holder-boundary-main.ts", "src/permissions/mxc-extension-process.ts"],
   _spawnMxcExtensionProcessForTest: ["src/permissions/mxc-extension-process.ts"],
 };
 
@@ -36,7 +36,10 @@ describe("native extension spawn callers", () => {
     const text = readFileSync("src/permissions/confined-child.ts", "utf8");
     const call = text.split("await spawnMxcExtensionProcess(request, {")[1];
     const boundary = call?.split("beforeSpawn: () => {")[1]?.split("watchRelease:")[0];
-    expect(boundary).toMatch(/assertNesting\(\);[\s\S]*consumeMxcExtensionAdmission\(admission,/u);
+    expect(boundary).toMatch(/consumeMxcExtensionAdmission\(admission, currentIdentity\(\), \(\) => \{\s*assertPreparation\("create"\);\s*assertNesting\(\);/u);
+    const spend = readFileSync("src/permissions/mxc-extension-admission.ts", "utf8")
+      .split("export function consumeMxcExtensionAdmission")[1]?.split("\n/**")[0];
+    expect(spend).toMatch(/commitWindowsExtensionStart\(\(\) => \{\s*assertPrepared\?\.\(\);[\s\S]*record\.spent = true/u);
     // The macOS arm asserts nesting at its launch gate through the shared recheck.
     const recheckAt = text.indexOf("const recheck = (when: string): void => {");
     expect(recheckAt).toBeGreaterThan(-1);

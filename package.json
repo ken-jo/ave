@@ -581,6 +581,7 @@
         "!node_modules/onnxruntime-node/bin/napi-v6/!(win32){,/**/*}"
       ],
       "signExts": [
+        "!ave-job.exe",
         "!ave-path-kind.exe",
         "!wxc-exec.exe",
         "!mxc_ffi.dll",
@@ -613,10 +614,6 @@
         {
           "from": "resources/mxc/${arch}/wxc-exec.exe",
           "to": "mxc/${arch}/wxc-exec.exe"
-        },
-        {
-          "from": "resources/mxc-release-gate/${arch}.json",
-          "to": "mxc-release-gate/${arch}.json"
         },
         {
           "from": "resources/licenses/mxc",

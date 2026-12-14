@@ -1,7 +1,7 @@
 import { win32 as winPath } from "node:path";
 import type * as Ffi from "koffi";
 import { MxcImagePathUnverifiedError, MxcInstallAclWeakError } from "./mxc-extension-errors.js";
-import { mxcReleaseGateWritableByOthers } from "./mxc-install-acl.js";
+import { hasUntrustedInstallWriters } from "./mxc-install-acl.js";
 import type { MxcImageDacl } from "./mxc-supervisor-image-dacl.js";
 
 export interface MxcHeldSupervisorImage {
@@ -149,7 +149,7 @@ export function holdMxcSupervisorImage(
     // Protect the install root's reachability through its own parents as well as the image below it.
     // An attribute-only writer can change reparse metadata even while another handle withholds write sharing.
     for (const held of [...handles].reverse()) {
-      if (mxcReleaseGateWritableByOthers(readDacl(held.handle), held.directory)) throw new MxcInstallAclWeakError();
+      if (hasUntrustedInstallWriters(readDacl(held.handle), held.directory)) throw new MxcInstallAclWeakError();
     }
     const heldImage = handles[handles.length - 1];
     for (const held of handles.slice(0, -1)) verifyOrdinary(held);

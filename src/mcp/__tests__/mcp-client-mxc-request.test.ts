@@ -176,14 +176,11 @@ const { unusedNetworkFetch } = await import("../../__tests__/support/network-fet
 const { governanceWithPolicy, buildPolicy, stdioApproval } = await import("./test-helpers.js");
 const { __resetWrappedMcpServersForTest } = await import("../../permissions/sandbox-capability.js");
 const { planWindowsExtensionHolder } = await import("../../permissions/mxc-extension-readiness.js");
-const { registerMxcReleaseGateEvidence } = await import("../../permissions/mxc-extension-admission.js");
-const { MXC_RELEASE_GATE_EVIDENCE } = await import("../../__tests__/support/mxc-supervisor.js");
 const { setProcessPlatform } = await import("../../__tests__/support/process-platform.js");
 
 const REAL_PLATFORM = process.platform;
 const RUNTIME_ENV = { SystemRoot: "C:\\Windows", APPDATA: "C:\\profile\\AppData\\Roaming", LOCALAPPDATA: "C:\\profile\\AppData\\Local", COMSPEC: "C:\\Windows\\System32\\cmd.exe", PATHEXT: ".COM;.EXE" };
 const savedEnv: Record<string, string | undefined> = {};
-let unregister: () => void;
 
 function client(overrides: Record<string, unknown> = {}) {
   const config = { id: "fs", transport: "stdio" as const, command: NODE, args: ["server.js"], sandboxRoot: SANDBOX,
@@ -199,11 +196,9 @@ beforeEach(() => {
   state.requests = [];
   state.nativeStarts = 0;
   __resetWrappedMcpServersForTest();
-  unregister = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE);
 });
 
 afterEach(() => {
-  unregister();
   for (const [name, value] of Object.entries(savedEnv)) { if (value === undefined) delete process.env[name]; else process.env[name] = value; }
   setProcessPlatform(REAL_PLATFORM);
   __resetWrappedMcpServersForTest();

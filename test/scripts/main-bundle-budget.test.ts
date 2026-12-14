@@ -20,6 +20,7 @@ import {
 import { MAIN_BUNDLE_EXTERNALS } from "../../scripts/lib/main-bundle-externals.mjs";
 import { macosHolderSweepBundlePinDeclaration } from "../../scripts/lib/macos-holder-sweep-package.mjs";
 import { windowsPathKindBundlePinDeclaration } from "../../scripts/lib/windows-path-kind-package.mjs";
+import { windowsJobBundlePinDeclaration } from "../../scripts/lib/windows-job-package.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -376,7 +377,7 @@ describe("main bundle budget", () => {
     const pin = "0".repeat(64);
     const banners = [
       "",
-      `${windowsPathKindBundlePinDeclaration(pin)}\n`,
+      `${windowsPathKindBundlePinDeclaration(pin)}\n${windowsJobBundlePinDeclaration(pin)}\n`,
       `${macosHolderSweepBundlePinDeclaration(pin)}\n`,
     ].map((banner) => Buffer.byteLength(banner));
     const worst = Math.max(...banners);

@@ -2,7 +2,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { existsSync, mkdtempSync, rmdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve, win32 } from "node:path";
-import { aveHome } from "../../shared/ave-home.js";
+import { _resetAveHomePrivacyForTest, aveHome, setAveHomePrivacyAtBoot } from "../../shared/ave-home.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { setProcessPlatform } from "../../__tests__/test-helpers.js";
 import { stubSimulatedWindowsStateEnvironment } from "../../__tests__/support/simulated-win32-drive.js";
@@ -64,6 +64,7 @@ const HOLDER_OWNERSHIP = { readRoots: [], writeRoots: ["C:\\holder\\data"], host
 beforeAll(() => configureHostResources({ resourcePath: resolve("resources"), isPackaged: false }));
 afterEach(() => {
   setProcessPlatform(HOST_PLATFORM);
+  _resetAveHomePrivacyForTest();
   __resetSandboxRequestedAtBootForTest();
   __resetWindowsSandboxSubstrateForTest();
   identity.valid = true;
@@ -166,6 +167,7 @@ describe("legacy adapter admission", () => {
 
   it("requires native streams for selected containers and preserves the worker refusal code", () => {
     setProcessPlatform("win32");
+    setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: "C:\\Users\\alice\\.ave", sid: "S-1-5-21-1" });
     const { substrate } = planWindowsSandbox({ shellRequested: false, workerRequested: true,
       mxc: { state: "available" }, extensionMxc: { state: "available" }, windowsBuild: null });
     setWindowsSandboxSubstrate(substrate);

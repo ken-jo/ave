@@ -3,6 +3,11 @@ vi.mock("../../shared/windows-configuration-handles.js", async original => (awai
 
 // Launch admission, direct worker streams and control handshakes use the ordinary adapter. Native lifetime belongs to the holder tests.
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from "vitest";
+
+vi.mock("../windows-extension-start-integrity.js", () => ({
+  assertWindowsExtensionStartIntegrity: () => {},
+  commitWindowsExtensionStart: (spend: () => unknown) => spend(),
+}));
 import { EventEmitter } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -152,7 +157,7 @@ afterEach(() => {
 describe("spawnWorker — selected container backend", () => {
   afterEach(() => __resetWindowsSandboxSubstrateForTest());
 
-  it("takes a worker to the container holder, which refuses while native readiness is not established", async () => {
+  it("takes a worker to the container holder, which refuses an inadmissible executable", async () => {
     setProcessPlatform("win32");
     const { substrate } = planWindowsSandbox({ shellRequested: false, workerRequested: true,
       mxc: { state: "available" }, extensionMxc: { state: "available" }, windowsBuild: null });
@@ -161,9 +166,9 @@ describe("spawnWorker — selected container backend", () => {
     await expect(start()).rejects.toThrow("refusing a container worker whose plugin has no live container process");
     const withdraw = registerMxcPluginChildHolder("sample", { confinement: "windows-mxc" } as MxcConfinedChildSpawn, () => true);
     try {
-      await expect(start()).rejects.toThrow("No release-gate evidence is registered for this installation");
+      await expect(start()).rejects.toThrow("executable-not-admissible");
       // The refusal frees the identity; a retry is refused for the same reason, never as a running worker.
-      await expect(start()).rejects.toThrow("No release-gate evidence is registered for this installation");
+      await expect(start()).rejects.toThrow("executable-not-admissible");
     } finally { withdraw(); }
     expect(spawnMock).not.toHaveBeenCalled();
   });

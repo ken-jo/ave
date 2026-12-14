@@ -4,21 +4,14 @@ import { MxcCapabilityUnavailableError, MxcProcessContractError } from "../mxc-e
 import { MXC_START_EVIDENCE_FIELDS, type MxcExtensionStartEvidence } from "../mxc-extension-protocol.js";
 import {
   classifyMxcExtensionReadiness,
-  classifyMxcReleaseGate,
   planWindowsExtensionHolder,
   settleWindowsExtensionReadiness,
-  type MxcExtensionReleaseGateEvidence,
 } from "../mxc-extension-readiness.js";
 
 // Contract fields 1-5: the holder's own start.
 const EVIDENCE: MxcExtensionStartEvidence = {
   installedPayloadVerified: true, baseContainerReady: true, exactRequestAccepted: true,
   uiEnabledRuntimeStarted: true, ancestorQueriesSupported: true,
-};
-// Contract fields 8-13: the release gate, once per release.
-const RELEASE_GATE: MxcExtensionReleaseGateEvidence = {
-  ownProxySucceeded: true, otherListenerRefused: true, directEgressRefused: true,
-  forgedLabelsAttributed: true, noWorkerPort: true, reparseSubstitutionRefused: true,
 };
 const provisionedAccount = { fallback: { version: "0.0.80", ready: true } };
 
@@ -43,21 +36,11 @@ describe("extension request readiness", () => {
   it.each([
     ["ancestorQueriesSupported", "ancestor-policy-unsupported"],
     ["uiEnabledRuntimeStarted", "runtime-start-failed"],
-    ["exactRequestAccepted", "native-validation-required"],
+    ["exactRequestAccepted", "request-rejected"],
   ] as const)("reports the observed %s failure", (key, reason) => {
     expect(classifyMxcExtensionReadiness({ ...EVIDENCE, [key]: false })).toEqual({ state: "unavailable", reason });
   });
 
-  it("requires every release-gate observation independently and rejects absent evidence", () => {
-    expect(classifyMxcReleaseGate(RELEASE_GATE)).toEqual({ state: "available" });
-    for (const key of Object.keys(RELEASE_GATE) as (keyof MxcExtensionReleaseGateEvidence)[]) {
-      const reason = key === "reparseSubstitutionRefused" ? "native-validation-required" : "endpoint-isolation-unverified";
-      expect(classifyMxcReleaseGate({ ...RELEASE_GATE, [key]: false }), key).toEqual({ state: "unavailable", reason });
-      const absent: Partial<MxcExtensionReleaseGateEvidence> = { ...RELEASE_GATE };
-      delete absent[key];
-      expect(classifyMxcReleaseGate(absent as MxcExtensionReleaseGateEvidence).state, key).toBe("unavailable");
-    }
-  });
 
   it("selects a compatible request without a fallback dependency", async () => {
     const probe = vi.fn(async () => EVIDENCE);
@@ -127,8 +110,4 @@ describe("extension request readiness", () => {
     if (readiness === "rejected") expect(plan.reason).toBe("ancestor-already-admitted");
   });
 
-  it("requires the reparse-substitution refusal observation in the release-gate record", () => {
-    expect(classifyMxcReleaseGate({ ...RELEASE_GATE, reparseSubstitutionRefused: false }))
-      .toEqual({ state: "unavailable", reason: "native-validation-required" });
-  });
 });

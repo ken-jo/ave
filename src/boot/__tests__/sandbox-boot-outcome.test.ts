@@ -45,8 +45,10 @@ vi.mock("../../lib/logger.js", () => ({
 }));
 
 // Use a Windows host with neither supported confinement substrate available.
-vi.mock("../../permissions/mxc-windows.js", () => ({
+vi.mock("../../permissions/mxc-windows.js", async original => ({
+  ...await original<typeof import("../../permissions/mxc-windows.js")>(),
   getHostWxcExecIdentity: () => "verified-launcher",
+  assertHostWxcExecPin: () => {},
   detectHostMxcPrerequisites: async () => ({ state: "unavailable", reason: "container-unavailable", windowsBuild: null, detail: "test host" }),
   probeHostMxcPowerShellStart: h.startProbe,
 }));

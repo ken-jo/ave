@@ -8,7 +8,6 @@ import {
   type SandboxWindowsSubstrateInfo,
 } from "../../shared/sandbox-capability-info.js";
 
-import { getMxcReleaseGateState, getWindowsNoRecordPolicy } from "../../permissions/windows-extension-release-gate.js";
 import {
   planWindowsExtensionHolder,
   type AdmittedAncestorBackend,
@@ -22,9 +21,7 @@ export interface WindowsSandboxPlanInputs {
   readonly workerRequested: boolean;
   /** While the post-boot shell probe is checking, prepare the proxy but do not use container shells yet. */
   readonly mxc: SandboxWindowsSubstrateInfo["mxc"];
-  /** Whether extension holders may select the container. A successful shell launcher probe cannot supply this, and
-   * neither can a holder's start evidence, which exists only after a start: it follows the install's release-gate record.
-   * `checking` while boot's container start check, which holders share, is pending. */
+  /** Live holder capability, independently verified from the shell route. */
   readonly extensionMxc?: WindowsExtensionMxcState;
   /** Backend of an already-admitted holder/ancestor, if any; boot itself has none. */
   readonly admittedAncestorBackend?: AdmittedAncestorBackend;
@@ -42,16 +39,6 @@ export function planWindowsSandbox(input: WindowsSandboxPlanInputs): WindowsSand
   return { start, substrate: windowsSubstrateFor(input, start) };
 }
 
-/** Extension selection follows the install-wide record independently of shell readiness. */
-function extensionMxcFor(input: WindowsSandboxPlanInputs): NonNullable<WindowsSandboxPlanInputs["extensionMxc"]> {
-  if (input.extensionMxc !== undefined) return input.extensionMxc;
-  const releaseGate = getMxcReleaseGateState();
-  if (releaseGate === undefined) return { state: "unavailable", reason: "native-validation-required" };
-  return releaseGate.state === "available" && input.mxc.state === "unavailable"
-    ? { state: "unavailable", reason: input.mxc.reason }
-    : releaseGate;
-}
-
 /** A failed probe on proxy-only boot keeps the proxy running; shells use the approved host route. */
 export function windowsSubstrateFor(input: WindowsSandboxPlanInputs, started: WindowsSandboxStart): SandboxWindowsSubstrateInfo {
   const shells: SandboxWindowsSubstrateInfo["shells"] =
@@ -59,7 +46,7 @@ export function windowsSubstrateFor(input: WindowsSandboxPlanInputs, started: Wi
       : input.mxc.state === "available" ? "mxc" : "approved-host";
   const extensionPlan = planWindowsExtensionHolder({
     requested: input.workerRequested,
-    mxc: extensionMxcFor(input),
+    mxc: input.extensionMxc ?? { state: "unavailable", reason: "runtime-unavailable" },
     ...(input.admittedAncestorBackend !== undefined ? { admittedAncestorBackend: input.admittedAncestorBackend } : {}),
   });
   const extensions = started === "none" ? "none" : extensionPlan.selectedBackend;
@@ -137,7 +124,7 @@ export function windowsProxyOnlyCapability(substrate?: SandboxWindowsSubstrateIn
 export function windowsExtensionBootWarning(substrate: SandboxWindowsSubstrateInfo): string | undefined {
   if (substrate.extensions !== "none") return undefined;
   const plan = substrate.extensionPlan;
-  if (plan?.readiness === "checking" || plan?.readiness === "rejected" || getWindowsNoRecordPolicy() === "refused") {
+  if (plan?.readiness === "checking" || plan?.readiness === "rejected") {
     return `boot: extension confinement is ON and no extension backend admitted this session (${plan?.readiness ?? "unavailable"}, ${plan?.reason ?? "runtime-unavailable"}) — ` +
       "plugin workers, plugin children, plugin hooks and MCP stdio servers are REFUSED until a backend is admitted; nothing runs unconfined.";
   }

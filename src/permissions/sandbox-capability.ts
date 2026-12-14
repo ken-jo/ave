@@ -1,3 +1,4 @@
+import { planWindowsExtensionHolder } from "./mxc-extension-readiness.js";
 // Reviewer relaxation requires live OS isolation; none forbids intent-only downgrades from MEDIUM/HIGH to LOW. Inactive gates publish verified none; audit stores the resulting verdict rather than the full capability (docs/architecture/permission-policy-design.md).
 
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
@@ -96,11 +97,13 @@ export function isDisposableSubstrateCapability(
 // Active capability cache. Set by setActiveSandboxCapability when the OS sandbox path is initialized at boot. Defaults to `undefined` (the SOT then reports `kind: "none"`).
 let _activeCapability: SandboxCapability | undefined;
 let _sandboxGeneration = 0;
+let windowsConfinementIntentEpoch = 0;
 let _shellSandboxRequestedAtBoot = false;
 let _pluginWorkerConfinementRequestedAtBoot = false;
 let _pluginWorkerConfinementForcedAtBoot = false;
 let _bootOutcome: SandboxBootOutcome | null = null;
 let _sandboxGatePendingAtBoot = false;
+let _windowsHolderPlan: SandboxWindowsExtensionPlan | undefined;
 let _windowsSubstrate: SandboxWindowsSubstrateInfo | null = null;
 let _mxcShellCapability: SandboxCapability | undefined;
 export interface WindowsMxcShellEgressMeasurement {
@@ -187,7 +190,10 @@ export function setActiveSandboxCapability(cap: SandboxCapability): void {
 // Publish the boot-time SHELL sandbox intent (`features.osToolSandbox` / `AVE_SANDBOX_ENABLED=1`). This is deliberately independent from the live active capability: requested-on-but-degraded and explicit-off both have kind="none", yet the host-shell plan must distinguish them without re-reading mutable renderer settings. It is also what scopes the published sandbox capability to shells: with it off, the sandbox runtime may still be active for plugin workers, and detectShellSandboxCapability reports `none`. @internal — only the boot-time sandbox init path and tests should call this.
 export function setShellSandboxRequestedAtBoot(requested: boolean): void {
   const changed = _shellSandboxRequestedAtBoot !== requested;
-  if (changed) _sandboxGeneration += 1;
+  if (changed) {
+    _sandboxGeneration += 1;
+    windowsConfinementIntentEpoch += 1;
+  }
   _shellSandboxRequestedAtBoot = requested;
   if (changed) notifySandboxStatusChanged();
 }
@@ -197,10 +203,18 @@ export function isShellSandboxRequestedAtBoot(): boolean {
   return _shellSandboxRequestedAtBoot;
 }
 
+/** A request can withdraw and restore a route without replacing its boot record. */
+export function getWindowsConfinementIntentEpoch(): number {
+  return windowsConfinementIntentEpoch;
+}
+
 // Publish the boot-time PLUGIN-WORKER confinement intent (`features.pluginWorkerConfinement` / `AVE_PLUGIN_WORKER_CONFINEMENT=1`). Sealed once per process like the shell intent, so a worker spawn never re-reads the mutable setting; `assertExtensionStartAllowed` in os-sandbox.ts reads it. @internal — only the boot-time sandbox init path and tests should call this.
 export function setPluginWorkerConfinementRequestedAtBoot(requested: boolean, forced = false): void {
   const changed = _pluginWorkerConfinementRequestedAtBoot !== requested;
-  if (changed) _sandboxGeneration += 1;
+  if (changed) {
+    _sandboxGeneration += 1;
+    windowsConfinementIntentEpoch += 1;
+  }
   _pluginWorkerConfinementRequestedAtBoot = requested;
   _pluginWorkerConfinementForcedAtBoot = forced;
   if (changed) notifySandboxStatusChanged();
@@ -255,6 +269,7 @@ export function setWindowsSandboxSubstrate(
   measurement?: WindowsMxcShellEgressMeasurement,
   /** Boot's bounded extension check is pending and settles the plan before boot completes. */
   extensionCheckPending?: true,
+  holderReady = info.extensionPlan?.selectedBackend === "mxc",
 ): void {
   if (info.shells === "mxc" && mxcShellCapability === undefined) {
     throw new Error("setWindowsSandboxSubstrate: shells run in MXC but no MXC shell capability was given");
@@ -295,6 +310,10 @@ export function setWindowsSandboxSubstrate(
   const extensionPlan = plan === undefined ? undefined
     : previousPlan !== undefined && sameExtensionPlan(previousPlan, plan) ? previousPlan
       : Object.freeze(plan);
+  const previousHolderPlan = _windowsHolderPlan;
+  _windowsHolderPlan = holderReady
+    ? _windowsHolderPlan ?? Object.freeze(planWindowsExtensionHolder({ requested: true, mxc: { state: "available" } }))
+    : undefined;
   const previous = _windowsSubstrate;
   const { shellEgressProtocolCoverage, ...substrate } = info;
   const coverage = measured ?? (process.platform === "win32" && info.shells === "mxc" && info.mxc.state === "available"
@@ -302,7 +321,7 @@ export function setWindowsSandboxSubstrate(
     ? egressProtocolCoverageFor("mxc") : undefined);
   const coverageOnly = coverage !== previous?.shellEgressProtocolCoverage && previous?.shells === "mxc"
     && info.shells === "mxc" && info.mxc.state === "available" && previous.mxc.state === "available"
-    && previous.extensions === info.extensions && previousPlan === extensionPlan
+    && previous.extensions === info.extensions && previousPlan === extensionPlan && previousHolderPlan === _windowsHolderPlan
     && previous.windowsBuild === info.windowsBuild
     && _mxcShellCapability !== undefined && mxcShellCapability !== undefined
     && sameShellCapability(_mxcShellCapability, mxcShellCapability);
@@ -336,11 +355,38 @@ export function getWindowsSandboxSubstrate(): SandboxWindowsSubstrateInfo | null
   return _windowsSubstrate;
 }
 
+export function getWindowsHolderBackendPlan(): SandboxWindowsExtensionPlan | undefined {
+  return _windowsHolderPlan;
+}
+
+/** A confirmed shared loss withdraws both container routes until the host is proved again. */
+export function withdrawWindowsContainerRoutes(reason: "probe-failed" | "runtime-root-unproved" | "launcher-mismatch" = "probe-failed"): void {
+  const current = _windowsSubstrate;
+  const integrityRefusal = reason !== "probe-failed";
+  const alreadyRejected = current?.mxc.state === "unavailable" && current.mxc.reason === reason
+    && (current.extensionPlan === undefined || current.extensionPlan.readiness === "rejected");
+  if (!current || (_windowsHolderPlan === undefined && current.shells !== "mxc"
+      && (!integrityRefusal || alreadyRejected))) return;
+  const { extensionPlan, ...substrate } = current;
+  const unavailable = { state: "unavailable", reason: integrityRefusal ? "request-rejected" : "runtime-unavailable" } as const;
+  setWindowsSandboxSubstrate({
+    ...substrate,
+    mxc: { state: "unavailable", reason },
+    shells: current.shells === "none" ? "none" : "approved-host",
+    extensions: "none",
+    shellEgressIdentity: "shared",
+    extensionEgressIdentity: "shared",
+    ...(extensionPlan === undefined ? {} : {
+      extensionPlan: planWindowsExtensionHolder({ requested: extensionPlan.requestedBackend === "mxc", mxc: unavailable }),
+    }),
+  }, undefined, undefined, undefined, false);
+}
+
 export function getWindowsMxcShellEgressMeasurement(): WindowsMxcShellEgressMeasurement | undefined {
   return _windowsMxcShellEgressMeasurement;
 }
 
-/** Selected extension plan of this platform; absent records confer no container authority. Per-process markers remain
+/** Selected extension plan of this platform, derived from current boot proof. Per-process markers remain
  * mandatory. Windows boot publishes its plan with the substrate; macOS boot publishes its own. Each boot publishes one. */
 export function getExtensionBackendPlan(): SandboxExtensionPlan | undefined {
   return _windowsSubstrate?.extensionPlan ?? _macExtensionPlan;
@@ -528,13 +574,17 @@ export function __resetSandboxHomesUnavailableForTest(): void {
 export function __resetWindowsSandboxSubstrateForTest(): void {
   if (_windowsSubstrate !== null || _mxcShellCapability !== undefined) _sandboxGeneration += 1;
   _windowsSubstrate = null;
+  _windowsHolderPlan = undefined;
   _mxcShellCapability = undefined;
   _windowsMxcShellEgressMeasurement = undefined;
 }
 
 // @internal — test teardown only.
 export function __resetSandboxRequestedAtBootForTest(): void {
-  if (_shellSandboxRequestedAtBoot || _pluginWorkerConfinementRequestedAtBoot) _sandboxGeneration += 1;
+  if (_shellSandboxRequestedAtBoot || _pluginWorkerConfinementRequestedAtBoot) {
+    _sandboxGeneration += 1;
+    windowsConfinementIntentEpoch += 1;
+  }
   _shellSandboxRequestedAtBoot = false;
   _pluginWorkerConfinementRequestedAtBoot = false;
   _pluginWorkerConfinementForcedAtBoot = false;

@@ -17,7 +17,7 @@ describe("serialized extension backend plan", () => {
 
   it("reports unknown protocol coverage for an unavailable backend", () => {
     const unavailable = planWindowsExtensionHolder({
-      requested: true, mxc: { state: "unavailable", reason: "native-validation-required" },
+      requested: true, mxc: { state: "unavailable", reason: "runtime-unavailable" },
     });
     expect(unavailable.selectedBackend).toBe("none");
     expect(unavailable.egressProtocolCoverage).toEqual({ dns: "unknown", rawIp: "unknown" });
@@ -29,7 +29,7 @@ describe("serialized extension backend plan", () => {
       ready(),
       planWindowsExtensionHolder({ ...input, requested: false, mxc: { state: "available" } }),
       planWindowsExtensionHolder({ ...input, mxc: { state: "checking" } }),
-      planWindowsExtensionHolder({ ...input, mxc: { state: "unavailable", reason: "native-validation-required" } }),
+      planWindowsExtensionHolder({ ...input, mxc: { state: "unavailable", reason: "runtime-unavailable" } }),
       planWindowsExtensionHolder({ ...input, mxc: { state: "unavailable", reason: "readiness-deadline" } }),
       planWindowsExtensionHolder({ ...input, mxc: { state: "unavailable", reason: "readiness-deadline" } }),
       planWindowsExtensionHolder({ ...input, mxc: { state: "unavailable", reason: "runtime-start-failed" } }),

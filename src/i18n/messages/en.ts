@@ -4777,13 +4777,11 @@ export const en = {
   "permissionsTab.osSandboxWindowsExtensionsRejected": "No extension backend was admitted this session ({reason}). Extension processes, extension hooks and MCP stdio servers are refused; none runs unconfined.",
   "permissionsTab.osSandboxWindowsExtensionsUnavailable": "Extensions are not confined ({reason}): Windows containers are unavailable for extensions this session.",
   "permissionsTab.osSandboxWindowsExtensionReasonNotRequested": "extension confinement was not requested",
-  "permissionsTab.osSandboxWindowsExtensionReasonNativeValidationRequired": "this build has no certified extension container record available at startup",
   "permissionsTab.osSandboxWindowsExtensionReasonChecking": "the container check is running",
   "permissionsTab.osSandboxWindowsExtensionReasonReady": "ready",
   "permissionsTab.osSandboxWindowsExtensionReasonReadinessDeadline": "the container check did not finish in time",
   "permissionsTab.osSandboxWindowsExtensionReasonAncestorPolicyUnsupported": "this Windows build cannot grant the folder-listing access a container needs to start",
   "permissionsTab.osSandboxWindowsExtensionReasonRuntimeStartFailed": "the extension runtime did not start inside a container",
-  "permissionsTab.osSandboxWindowsExtensionReasonEndpointIsolationUnverified": "the container's network isolation could not be verified",
   "permissionsTab.osSandboxWindowsExtensionReasonBashIncompatible": "Git Bash cannot start inside a container",
   "permissionsTab.osSandboxWindowsExtensionReasonAncestorAlreadyAdmitted": "its parent process already runs under a different backend",
   "permissionsTab.osSandboxWindowsExtensionReasonRuntimeUnavailable": "the Windows sandbox runtime did not start this session",
@@ -5520,8 +5518,6 @@ export const en = {
   "sandboxStatus.extensionsRejected": "Extension isolation could not start because no isolation backend was admitted. Review extension isolation setup in Permissions.",
   "sandboxStatus.extensionsUnavailable": "Extension isolation is unavailable. Review extension isolation setup in Permissions.",
   "sandboxStatus.extensionsRestart": "Restart to apply the saved extension isolation setting.",
-  "sandboxStatus.windowsDeveloperUnconfined": "Developer override active · extensions and local inference can run without OS isolation",
-  "sandboxStatus.windowsDeveloperUnconfinedLabel": "Developer override",
 
   // savedToast
   "savedToast.saved": "Saved",

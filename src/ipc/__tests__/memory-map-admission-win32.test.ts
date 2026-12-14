@@ -15,7 +15,6 @@ import { buildGraph } from '../../main/memory-map/graph.js';
 import type { BeginMemoryWorker } from '../../main/memory-map/build-registry-win32.js';
 import * as localRuntime from '../../main/memory-map/local-runtime-win32.js';
 import type { MemoryWorkerTask } from '../../main/memory-map/worker-client.js';
-import { registerMxcReleaseGateEvidence } from '../../permissions/mxc-extension-admission.js';
 import { __resetSandboxHomesUnavailableForTest, markSandboxHomesUnavailable } from '../../permissions/sandbox-capability.js';
 import { invalidateWindowsBackendEvidence } from '../../permissions/windows-confinement-evidence.js';
 import type { SandboxWindowsExtensionPlan, SandboxWindowsSubstrateInfo } from '../../shared/sandbox-capability-info.js';
@@ -43,6 +42,10 @@ vi.mock('electron', () => ({ dialog: {}, ipcMain: { handle: (channel: string, ha
   if (channel === CHANNELS.memoryMap.facets) state.facets = handler;
   if (channel === CHANNELS.memoryMap.cancel) state.cancel = handler;
 } } }));
+vi.mock('../../permissions/os-sandbox.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../../permissions/os-sandbox.js')>(),
+  isWindowsBackgroundConfinementRuntimeActive: () => state.substrate?.shells === 'mxc',
+}));
 vi.mock('../../permissions/mxc-windows.js', async importOriginal => ({
   ...await importOriginal<typeof import('../../permissions/mxc-windows.js')>(),
   detectHostMxcPrerequisites: async () => ({
@@ -52,6 +55,7 @@ vi.mock('../../permissions/mxc-windows.js', async importOriginal => ({
 vi.mock('../../permissions/sandbox-capability.js', async importOriginal => ({
   ...await importOriginal<typeof import('../../permissions/sandbox-capability.js')>(),
   getExtensionBackendPlan: () => state.plan,
+  getWindowsHolderBackendPlan: () => state.substrate !== null && state.plan?.selectedBackend === "mxc" ? state.plan : undefined,
   getWindowsSandboxSubstrate: () => state.substrate,
   isSandboxGateUndecidedAtBoot: () => false,
 }));
@@ -88,16 +92,9 @@ vi.mock('../../main/storage/feature-namespace.js', async importOriginal => {
   } };
 });
 
-const RELEASE_EVIDENCE = {
-  ownProxySucceeded: true, otherListenerRefused: true, directEgressRefused: true,
-  forgedLabelsAttributed: true, noWorkerPort: true, reparseSubstitutionRefused: true,
-};
 const HOST_PLATFORM = process.platform;
 const roots = createTmpDirTracker();
-let unregister: (() => void) | undefined;
 afterEach(async () => {
-  unregister?.();
-  unregister = undefined;
   invalidateWindowsBackendEvidence();
   __resetSandboxHomesUnavailableForTest();
   setProcessPlatform(HOST_PLATFORM);
@@ -116,7 +113,6 @@ describe.each(['container', 'unconfined', 'projection'] as const)('%s Cancel', r
       shells: 'approved-host',
       mxc: { state: 'unavailable', reason: 'container-unavailable', containerBackendAbsent: true },
     };
-    unregister = registerMxcReleaseGateEvidence(RELEASE_EVIDENCE);
 
     const started = deferred<AbortSignal>();
     const stopping = deferred<void>();
@@ -228,7 +224,6 @@ it.each(['catalog scan fails', 'scope options change before takeover'] as const)
   state.substrate = { shells: 'mxc', mxc: { state: 'available' } };
   state.beforeCommit = state.afterRead = undefined;
 
-  unregister = registerMxcReleaseGateEvidence(RELEASE_EVIDENCE);
 
   const projecting = deferred<AbortSignal>();
   const finishTeardown = deferred<void>();
@@ -298,7 +293,6 @@ it('keeps the replacement running while a superseded scope polls status and face
   state.beforeCommit = state.afterRead = undefined;
   state.plan = { selectedBackend: 'mxc', readiness: 'ready' };
   state.substrate = { shells: 'mxc', mxc: { state: 'available' } };
-  unregister = registerMxcReleaseGateEvidence(RELEASE_EVIDENCE);
 
   const a = { scope: { projectRoot: 'D:/example/a' }, buildId: randomUUID() };
   const b = { scope: { projectRoot: 'D:/example/b' }, buildId: randomUUID() };
@@ -367,7 +361,6 @@ it('returns the graph committed before resolved scope options change', async () 
   state.beforeCommit = state.afterRead = undefined;
   state.plan = { selectedBackend: 'mxc', readiness: 'ready' };
   state.substrate = { shells: 'mxc', mxc: { state: 'available' } };
-  unregister = registerMxcReleaseGateEvidence(RELEASE_EVIDENCE);
 
   state.runWorker.mockReset().mockImplementation(async (_folder, task) => {
     if (task.kind === 'embed-batch') return task.texts.map(() => [1, ...Array<number>(383).fill(0)]);
@@ -410,14 +403,14 @@ it('returns the graph committed before resolved scope options change', async () 
 });
 
 describe.each(['unconfined', 'container'] as const)('%s admission', route => {
-  describe.each(['release record', 'sandbox home', 'scope identity'] as const)('%s proof', proof => it.each(proof === 'scope identity'
+  describe.each(['runtime backend', 'sandbox home', 'scope identity'] as const)('%s proof', proof => it.each(proof === 'scope identity'
     ? ['before atomic commit'] as const : ['before projection', 'during projection', 'before atomic commit'] as const)(
     `refuses a cached IPC build on ${proof} proof loss %s`, async boundary => {
       let projectName = 'example';
       const loseProof = () => {
         if (proof === 'scope identity') projectName = 'example (additional)';
         else if (proof === 'sandbox home') markSandboxHomesUnavailable();
-        else unregister?.();
+        else { invalidateWindowsBackendEvidence(); state.substrate = null; }
       };
       state.root = roots.track(await mkdtemp(join(tmpdir(), 'memory-map-admission-')));
       setProcessPlatform('win32');
@@ -427,7 +420,6 @@ describe.each(['unconfined', 'container'] as const)('%s admission', route => {
       state.substrate = isContainer ? { shells: 'mxc', mxc: { state: 'available' } } : {
         shells: 'approved-host', mxc: { state: 'unavailable', reason: 'container-unavailable', containerBackendAbsent: true },
       };
-      unregister = registerMxcReleaseGateEvidence(RELEASE_EVIDENCE);
       const projected = deferred<void>();
       const release = deferred<void>();
       let hold = false;

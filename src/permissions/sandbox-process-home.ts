@@ -18,6 +18,7 @@ import { markSandboxHomesUnavailable } from "./sandbox-capability.js";
 import { forgetIssuedContainerHome, liveSandboxProcessHomes, recordIssuedContainerHome, SandboxHomeUnavailableError } from "./sandbox-home-registry.js";
 import { drainAgentObservationHome, registerAgentObservationHome } from "../tools/agent-observation-context.js";
 import { readWindowsProcessRunStates, type ProcessRunStateProbe } from "./windows-process-start-time.js";
+import { publishRuntimeRootLossAfterPreparationFailure } from "./windows-extension-start-integrity.js";
 
 const log = createLogger("sandbox-process-home");
 export const SANDBOX_HOME_PREFIX = "ave-sandbox-home-";
@@ -42,6 +43,7 @@ function sandboxHomeParent(platform: NodeJS.Platform): string {
     } catch (error) {
       if (error instanceof MxcRuntimeRootError) {
         markSandboxHomesUnavailable();
+        publishRuntimeRootLossAfterPreparationFailure(error);
         throw new SandboxHomeUnavailableError(error);
       }
       throw error;

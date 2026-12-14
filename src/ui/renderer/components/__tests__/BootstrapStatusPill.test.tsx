@@ -16,7 +16,7 @@ describe("BootstrapStatusPill", () => {
   });
 
   it("renders nothing for a clean completion — the launch most users get", () => {
-    renderPill({ phase: "complete", installed: ["meeting"], failed: [] });
+    renderPill({ phase: "complete", installed: ["meeting", "local-indexer"], failed: [] });
     expect(screen.queryByTestId("bootstrap-status-pill")).toBeNull();
   });
 

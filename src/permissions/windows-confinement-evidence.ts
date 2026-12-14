@@ -1,8 +1,9 @@
 import { windowsExtensionPlan, type SandboxWindowsSubstrateInfo } from "../shared/sandbox-capability-info.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { getWindowsConfinementRoute } from "./os-sandbox.js";
+import { onWindowsExtensionIntegrityLoss } from "./windows-extension-integrity-loss.js";
 import { detectHostMxcPrerequisites, getHostWxcExecIdentity, isSharedMxcStartLoss, probeHostMxcPowerShellStart, resolveHostWxcExecPath, type WindowsPlatformIncompatibilityCode } from "./mxc-windows.js";
-import { detectMxcShellCapability, getSandboxGeneration, getExtensionBackendPlan, getWindowsSandboxSubstrate } from "./sandbox-capability.js";
+import { detectMxcShellCapability, getExtensionBackendPlan, getWindowsConfinementIntentEpoch, getWindowsSandboxSubstrate, withdrawWindowsContainerRoutes } from "./sandbox-capability.js";
 
 export type WindowsBackendState = "operational" | "absent" | "unavailable";
 
@@ -27,6 +28,11 @@ export interface WindowsBackendEvidenceProvider {
 
 function sameRoute(left: readonly unknown[], right: readonly unknown[]): boolean {
   return left.length === right.length && left.every((identity, index) => Object.is(identity, right[index]));
+}
+
+interface WindowsBackendMeasurement {
+  readonly epoch: number;
+  readonly route: readonly unknown[] | undefined;
 }
 
 /** Owns the epoch and the exact receipt issued by its current probe. */
@@ -94,7 +100,7 @@ export class WindowsBackendEvidenceOwner {
   }
 
   /** The evidence generation and route a failure observer starts measuring against. */
-  observe(): { readonly epoch: number; readonly route: readonly unknown[] | undefined } {
+  observe(): WindowsBackendMeasurement {
     try {
       return { epoch: this.epoch, route: this.provider.route() };
     } catch {
@@ -103,10 +109,14 @@ export class WindowsBackendEvidenceOwner {
   }
 
   /** Whether nothing has replaced the evidence since `observe` returned this generation. */
-  isObserved(observed: { readonly epoch: number; readonly route: readonly unknown[] | undefined }): boolean {
-    if (observed.route === undefined || observed.epoch !== this.epoch) return false;
+  isObserved(observed: WindowsBackendMeasurement): boolean {
+    return observed.epoch === this.epoch && this.isSameRoute(observed.route);
+  }
+
+  private isSameRoute(route: readonly unknown[] | undefined): boolean {
+    if (route === undefined) return false;
     try {
-      return sameRoute(observed.route, this.provider.route());
+      return sameRoute(route, this.provider.route());
     } catch {
       return false;
     }
@@ -145,7 +155,7 @@ const containerBackend = new WindowsBackendEvidenceOwner({
     const capability = detectMxcShellCapability();
     const plan = windowsExtensionPlan(getExtensionBackendPlan());
     const substrate = getWindowsSandboxSubstrate();
-    return [getSandboxGeneration(), ...getWindowsConfinementRoute(), substrate, capability, plan,
+    return [getWindowsConfinementIntentEpoch(), ...getWindowsConfinementRoute(), substrate, capability, plan,
       capability?.confidence === "verified" || plan?.selectedBackend === "mxc"
         ? getHostWxcExecIdentity() : undefined];
   },
@@ -180,18 +190,25 @@ export function invalidateWindowsBackendEvidence(_backend?: WindowsBackend): voi
   containerBackend.invalidate();
 }
 
+onWindowsExtensionIntegrityLoss(invalidateWindowsBackendEvidence);
+
 declare const WINDOWS_BACKEND_OBSERVATION: unique symbol;
 /** What a failure observer measured against: one backend's evidence generation and route. */
 export interface WindowsBackendObservation { readonly [WINDOWS_BACKEND_OBSERVATION]: true; readonly backend: WindowsBackend }
 
 type ContainerObservationScope = "shell" | "extension" | "common";
-const observations = new WeakMap<WindowsBackendObservation, {
+interface ObservedWindowsBackend {
   scope: ContainerObservationScope;
-  measured: ReturnType<WindowsBackendEvidenceOwner["observe"]>;
+  measured: WindowsBackendMeasurement;
   extensionEpoch: number;
   extensionRoute: readonly unknown[];
-}>();
-const extensionRoute = () => [getSandboxGeneration(), ...getWindowsConfinementRoute(), windowsExtensionPlan(getExtensionBackendPlan())];
+}
+
+const observations = new WeakMap<WindowsBackendObservation, ObservedWindowsBackend>();
+const extensionRoute = () => [
+  getWindowsConfinementIntentEpoch(), ...getWindowsConfinementRoute(), getWindowsSandboxSubstrate(),
+  windowsExtensionPlan(getExtensionBackendPlan()),
+];
 
 /** Taken before a failure observer starts measuring, so its later report can only reach the evidence it measured. */
 export function observeWindowsBackend(backend: WindowsBackend, scope: ContainerObservationScope = "common"): WindowsBackendObservation {
@@ -204,13 +221,17 @@ export function observeWindowsBackend(backend: WindowsBackend, scope: ContainerO
 /** Revokes the evidence the observer measured. A report that outlived that evidence is dropped: it changes nothing. */
 export function reportWindowsBackendLoss(observation: WindowsBackendObservation): boolean {
   const observed = observations.get(observation);
-  if (!observed) return false;
+  return observed !== undefined && applyWindowsBackendLoss(observed);
+}
+
+function applyWindowsBackendLoss(observed: ObservedWindowsBackend): boolean {
   const shellLost = observed.scope !== "extension" && containerBackend.isObserved(observed.measured);
   const extensionLost = observed.scope !== "shell" && containerBackendLossEpoch === observed.extensionEpoch
     && sameRoute(observed.extensionRoute, extensionRoute());
   if (shellLost) containerBackend.invalidate();
   if (extensionLost) {
     containerBackendLossEpoch += 1;
+    if (observed.scope === "common") withdrawWindowsContainerRoutes();
     containerEvidenceChanged();
   }
   return shellLost || extensionLost;
@@ -232,15 +253,22 @@ export function recheckWindowsContainerBackendAfterShellFailure(dispatch?: Windo
   }
   if (confirmation !== undefined) return confirmation;
   if (performance.now() < confirmationNotBefore) return Promise.resolve();
-  const observation = observeWindowsBackend("container", "shell");
+  const route = extensionRoute();
   const flight: Promise<void> = (async () => {
-    let confirmedLoss = false;
+    let lossReason: "probe-failed" | "runtime-root-unproved" | undefined;
     try {
-      confirmedLoss = isSharedMxcStartLoss(await probeContainerPowerShellStart());
+      const result = await probeContainerPowerShellStart();
+      if (result.state === "unavailable" && isSharedMxcStartLoss(result)) {
+        lossReason = result.reason === "runtime-root-unproved" ? result.reason : "probe-failed";
+      }
     } catch { /* An inconclusive check cannot establish shared backend loss. */ }
-    if (confirmedLoss) reportWindowsBackendLoss(observation);
+    // Refreshes cannot republish a withdrawn route. A loss on another boot or relay must leave this route alone.
+    if (lossReason !== undefined && sameRoute(route, extensionRoute())) {
+      withdrawWindowsContainerRoutes(lossReason);
+      invalidateWindowsBackendEvidence("container");
+    }
     const { windowsContainerConfirmationMinIntervalMs: min, windowsContainerConfirmationMaxIntervalMs: max } = TOOL_TIMEOUT_POLICY;
-    confirmationIntervalMs = confirmedLoss ? min : Math.min(max, Math.max(min, confirmationIntervalMs * 2));
+    confirmationIntervalMs = lossReason !== undefined ? min : Math.min(max, Math.max(min, confirmationIntervalMs * 2));
     confirmationNotBefore = performance.now() + confirmationIntervalMs;
   })().finally(() => {
     if (confirmation === flight) confirmation = undefined;

@@ -257,7 +257,7 @@ import { mxcConfinementStatePaths } from "../../permissions/mxc-runtime-root.js"
 import { egressInvocationOwner, onEgressInvocationReleased, openEgressInvocation } from "../../permissions/egress-invocations.js";
 import * as invocationProxy from "../../permissions/egress-invocation-listener.js";
 import * as policyPipe from "../../permissions/mxc-policy-pipe.js";
-import * as releaseGate from "../../permissions/mxc-release-gate.js";
+import * as releaseGate from "../../permissions/mxc-start-authorization.js";
 import * as sandboxCapability from "../../permissions/sandbox-capability.js";
 import { forgetIssuedContainerHome, recordIssuedContainerHome } from "../../permissions/sandbox-home-registry.js";
 import { decisionMemo } from "../../shared/local-path-io.js";
@@ -1543,7 +1543,7 @@ describe("prepareMxcShellLaunch", () => {
     const root = mkdtempSync(join(tmpdir(), "shell-policy-root-"));
     const lifecycle = createContainedShellLifecycle();
     const refusal = new Error("Runtime root proof lost");
-    const marker = vi.spyOn(releaseGate, "createMxcReleaseGate");
+    const marker = vi.spyOn(releaseGate, "createMxcStartAuthorization");
     vi.spyOn(helperPath, "withWindowsPathKindHelper").mockImplementation(launch => launch("ave-path-kind.exe"));
     const spawn = vi.spyOn(childProcess, "spawn").mockImplementation(() => { throw new Error("Unexpected policy helper start"); });
     let proved = true;
