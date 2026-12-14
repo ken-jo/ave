@@ -1,4 +1,5 @@
 import { inline, type Inline, type Release } from "./changelog.js";
+import { extensionApproval, hostApproval } from "./permission-copy.js";
 
 /**
  * The English release notes the English pages show. The repository's
@@ -208,7 +209,8 @@ const EN: Record<string, EnBlock[]> = {
         {
           title: "Isolation requests and host execution follow separate approval rules",
           points: [
-            "Ave isolates shells with Seatbelt on macOS and bubblewrap on Linux. When requested isolation is unavailable, running a host shell requires a separate decision or a matching saved rule. On Windows, some extension starts with unavailable isolation require desktop consent or trust bound to the exact definition. (#664, #668, #674, #675, #727, #738, #761, #764, #798, #805, #815, #830)"
+            "Ave isolates shells with Seatbelt on macOS and bubblewrap on Linux. " + hostApproval.en,
+            extensionApproval.en + " (#664, #668, #674, #675, #727, #738, #761, #764, #798, #805, #815, #830)"
           ]
         },
         {

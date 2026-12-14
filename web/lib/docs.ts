@@ -1,4 +1,5 @@
 import type { Locale } from "./i18n";
+import { extensionApproval, hostApproval } from "./permission-copy";
 
 /**
  * The user guide. One template renders every page; each page is a list of
@@ -270,7 +271,8 @@ const ko: Record<DocSlug, DocPage> = {
             ["Linux", "격리 검사를 통과하면 bubblewrap을 사용합니다."],
             ["Windows", "시작 검사에서 MXC 컨테이너가 준비될 때까지 기다리세요. 이전 셸 로컬 네트워크 설정은 무시되고 다음 저장 때 삭제됩니다."],
           ] },
-          { p: "격리를 요청했지만 사용할 수 없다면 호스트 셸 실행에는 별도 승인이 필요합니다. 일치하는 저장 규칙이 있으면 다시 사용할 수 있습니다." },
+          { p: hostApproval.ko },
+          { p: "연결한 호스트 터미널에서는 이 확인을 통과한 뒤에도 대화에서 정한 승인 방식이 적용됩니다." },
           { p: "Windows와 macOS에서 자체 저장소가 없는 프로젝트를 열면 격리 셸이 상위 Git 작업 트리와 형제 폴더를 읽을 수 있습니다. 파일 쓰기는 프로젝트 안으로 제한되며 Git 작업에 필요한 일부 메타데이터는 수정할 수 있습니다. 권한 설정에서 기본으로 켜진 ‘상위 저장소 포함’을 끄면 이 접근을 막을 수 있습니다." },
           { p: "Windows MXC 셸의 프록시 연결은 Ave를 거치고, DNS는 Windows 호스트의 이름 확인 서비스를 사용합니다. 시작 검사에서 직접 IP 통신의 차단 여부를 확인하지 못할 수 있으며 컨테이너로 들어오는 연결의 차단도 확인되지 않았습니다." },
         ],
@@ -317,7 +319,7 @@ const ko: Record<DocSlug, DocPage> = {
         h: "격리와 네트워크",
         blocks: [
           { ul: [
-            "익스텐션 격리는 셸 격리와 별도로 켭니다. Windows에서는 격리를 요청하면 시작할 때마다 MXC를 확인합니다. 준비 상태를 확인할 수 없는 일부 익스텐션은 데스크톱에서 별도로 동의하거나 해당 정의를 신뢰해야 실행됩니다.",
+            "익스텐션 격리는 셸 격리와 별도로 켭니다. Windows에서는 격리를 요청하면 시작할 때마다 MXC를 확인합니다. " + extensionApproval.ko,
             "익스텐션과 MCP 도구 호출에는 호스트의 위험 분류가 항상 적용되며, 플러그인이 위험도를 낮출 수 없습니다.",
             "플러그인이 Ave를 통해 요청을 보낼 때는 선언한 도메인에만 접속할 수 있습니다. Ave는 리다이렉트도 검사합니다.",
             "하나가 시작에 실패해도 나머지 플러그인은 계속 일하고, 실패한 플러그인을 부르면 실제 이유를 돌려줍니다.",
@@ -792,7 +794,8 @@ const en: Record<DocSlug, DocPage> = {
             ["Linux", "Ave uses bubblewrap when the isolation checks pass."],
             ["Windows", "Wait for the startup check to confirm MXC is ready. Ave ignores the previous shell local network setting and removes it on the next save."],
           ] },
-          { p: "If requested isolation is unavailable, running on the host needs separate approval. A matching saved rule can apply." },
+          { p: hostApproval.en },
+          { p: "In a bound host terminal, the conversation’s shared approval choice still applies after this check." },
           { p: "On Windows and macOS, isolated shells in a project without its own repository can read the enclosing Git worktree and sibling folders. Writes stay inside the project except for specific Git metadata needed for Git operations. Turn off Include enclosing repository in Permissions to remove this access. It is on by default." },
           { p: "Proxied connections from Windows MXC shells go through Ave, and DNS uses the Windows host resolver. Startup measurements can leave direct IP blocking unknown. Inbound blocking is also unverified." },
         ],
@@ -839,7 +842,7 @@ const en: Record<DocSlug, DocPage> = {
         h: "Isolation and network",
         blocks: [
           { ul: [
-            "Enable extension isolation separately from shell isolation. When requested, Windows checks MXC at each startup. If readiness is unverified, some extensions need separate desktop consent or trust for that exact definition.",
+            "Enable extension isolation separately from shell isolation. When requested, Windows checks MXC at each startup. " + extensionApproval.en,
             "Host risk classification always applies to extension and MCP tool calls. Plugins cannot lower the resulting risk.",
             "For requests made through Ave, plugins can contact only their declared domains. Ave checks redirects.",
             "If one plugin fails to start, the others keep working, and calls to the failed one return the real reason.",

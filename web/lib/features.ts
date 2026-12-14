@@ -1,6 +1,7 @@
 import type { BentoBlock, Faq, Picture, Point, SplitBlock } from "./content";
 import type { Locale } from "./i18n";
 import type { Feature } from "./nav";
+import { hostApproval } from "./permission-copy";
 
 /**
  * Feature page copy. Facts come from the app's guide (lib/docs.ts), its UI
@@ -167,7 +168,7 @@ const ko: Pages = {
     second: {
       eyebrow: "실행 환경",
       title: "실행 위치와 결과를 한 블록에서",
-      body: "일반 대화의 명령 블록에서 실행 위치와 작업 폴더, 종료 상태를 확인하세요. 격리를 요청했는데 사용할 수 없으면 호스트 실행을 따로 승인해야 합니다. 일치하는 저장 규칙도 사용할 수 있습니다.",
+      body: "일반 대화의 명령 블록에서 실행 위치와 작업 폴더, 종료 상태를 확인하세요. " + hostApproval.ko,
       points: [
         ["Windows.", "설정 → 권한에서 MXC 준비 상태를 확인하세요. 시작 검사를 통과하면 격리 명령을 실행할 수 있습니다."],
         ["macOS와 Linux.", "격리된 Bash 명령을 백그라운드에서 실행하고 작업 패널에서 출력을 보거나 중지할 수 있습니다."],
@@ -402,7 +403,7 @@ const ko: Pages = {
       items: [
         { title: "Windows", body: "시작 검사에서 MXC가 준비된 뒤 격리 명령이 실행됩니다. 설정 → 권한에서 상태를 확인하세요." },
         { title: "macOS와 Linux", body: "macOS는 Seatbelt, Linux는 bubblewrap으로 셸을 격리합니다." },
-        { title: "호스트 실행", body: "요청한 격리를 사용할 수 없다면 호스트 실행에는 별도 승인이 필요합니다. 일치하는 저장 규칙을 다시 사용할 수 있습니다." },
+        { title: "호스트 실행", body: hostApproval.ko },
       ],
     },
     faqs: [
@@ -538,7 +539,7 @@ const en: Pages = {
     second: {
       eyebrow: "Shell environment",
       title: "Check the route and result together",
-      body: "Command blocks in chat show where a command ran, its working directory and exit status. If isolation was requested but is unavailable, host execution needs separate approval or a matching saved rule.",
+      body: "Command blocks in chat show where a command ran, its working directory and exit status. " + hostApproval.en,
       points: [
         ["Windows.", "Check MXC in Settings → Permissions. Isolated commands can run once the startup check confirms readiness."],
         ["macOS and Linux.", "Run isolated Bash commands in the background. Check their output or stop them in the task panel."],
@@ -773,7 +774,7 @@ const en: Pages = {
       items: [
         { title: "Windows", body: "Isolated commands run in MXC containers once the startup check confirms readiness. See Settings → Permissions for status." },
         { title: "macOS and Linux", body: "Ave uses Seatbelt on macOS and bubblewrap on Linux to isolate shells." },
-        { title: "Host execution", body: "If requested isolation is unavailable, running on the host requires separate approval or a matching saved rule." },
+        { title: "Host execution", body: hostApproval.en },
       ],
     },
     faqs: [

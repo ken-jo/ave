@@ -1,5 +1,6 @@
 import { releases, type ChangeBlock, type Inline, type ListItem, type Release } from "@/lib/changelog";
 import { englishRelease, staleEnglishNotes } from "@/lib/changelog-en";
+import { koreanBlocks } from "@/lib/changelog-ko";
 import type { Locale } from "@/lib/i18n";
 import { PATHS } from "@/lib/nav";
 import { pagesCopy } from "@/lib/pages";
@@ -83,7 +84,7 @@ function ReleaseEntry({ r, locale }: { r: Release; locale: Locale }) {
         <p className="cl-date">{r.date}</p>
       </div>
       <div className="cl-body">
-        {locale === "en" ? <EnglishBody r={r} /> : r.blocks.map((b, i) => <Block key={i} b={b} />)}
+        {locale === "en" ? <EnglishBody r={r} /> : koreanBlocks(r).map((b, i) => <Block key={i} b={b} />)}
       </div>
     </section>
   );
