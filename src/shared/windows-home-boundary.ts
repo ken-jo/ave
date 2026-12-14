@@ -803,7 +803,7 @@ public static class HomeDirectoryDacl {
       Check(NtSetSecurityObject(handle, 4u, bytes), "Inheritance reset failed: " + name);
       var current = new RawSecurityDescriptor(ReadDescriptor(handle), 0);
       if (current.DiscretionaryAcl == null || (protectedChild
-        ? current.DiscretionaryAcl.Count != 2 || StaleInheritance(current.DiscretionaryAcl, user, system) ||
+        ? current.DiscretionaryAcl.Count != 2 || StaleInheritance(current.DiscretionaryAcl, user, true) ||
           (current.ControlFlags & ControlFlags.DiscretionaryAclProtected) != 0
         : StaleInheritance(current.DiscretionaryAcl, user, system))) {
         throw new InvalidOperationException("Inheritance reset is unverified: " + name);
