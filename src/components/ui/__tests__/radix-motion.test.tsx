@@ -289,14 +289,18 @@ describe("HoldWhileClosing", () => {
     const view = render(<WithOutside open onPointerDownOutside={onPointerDownOutside} />);
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
     const outside = screen.getByRole("button", { name: "outside", hidden: true });
-    fireEvent.pointerDown(outside, { button: 0 });
-    fireEvent.click(outside);
+    await act(async () => {
+      fireEvent.pointerDown(outside, { button: 0 });
+      fireEvent.click(outside);
+    });
     expect(onPointerDownOutside).toHaveBeenCalledTimes(1);
     // A press that starts while the dialog exits is not an outside press of an open dialog: it is refused, and the caller
     // never hears of it.
     view.rerender(<WithOutside open={false} onPointerDownOutside={onPointerDownOutside} />);
-    fireEvent.pointerDown(outside, { button: 0 });
-    fireEvent.click(outside);
+    await act(async () => {
+      fireEvent.pointerDown(outside, { button: 0 });
+      fireEvent.click(outside);
+    });
     expect(onPointerDownOutside).toHaveBeenCalledTimes(1);
   });
 
