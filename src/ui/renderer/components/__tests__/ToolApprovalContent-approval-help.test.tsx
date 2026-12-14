@@ -450,6 +450,8 @@ describe("ToolApprovalContent approval help", () => {
     expect(helpScopes()).toEqual(["deny-always", "allow-everywhere", "allow-session"]);
     expect(scopeText("allow-everywhere")).toContain(t("toolApprovalDialog.decisionAllowFolder"));
     expect(scopeText("allow-everywhere")).toContain(t("toolApprovalDialog.folderAddsProject"));
+    expect(screen.getByTestId(TEST_IDS.approvalReviewDetails)).toHaveTextContent(t("toolApprovalDialog.folderAddsProject"));
+    expect(screen.queryByTestId("allow-always-exact-scope")).toBeNull();
     expect(scopeText("deny-always")).toContain(t("approvalHelp.scopeDenyAlways"));
     expect(scopeText("allow-session")).toContain(t("approvalHelp.scopeSessionFolder"));
   });
@@ -511,6 +513,16 @@ describe("ToolApprovalContent approval help", () => {
       expect.soft(scopeText(choice)).toContain("이 선택을 저장하지 않습니다.");
       expect(scopeText("allow-session")).toContain(t("approvalHelp.scopeSessionFolder"));
       selectDecision(choice);
+      const outcome = scopeText(choice).split(" · ").at(-1);
+      const details = screen.getByTestId(TEST_IDS.approvalReviewDetails);
+      fireEvent.click(screen.getByText(t("toolApprovalDialog.reviewDetails")));
+      expect.soft(details).toHaveTextContent(outcome ?? "");
+      expect.soft(screen.queryByTestId(deny ? "approval-refused-deny-scope" : "allow-always-exact-scope")).toHaveTextContent(outcome ?? "");
+      if (!deny) {
+        expect.soft(screen.getByTestId("approval-folder-project-hint")).toHaveTextContent(outcome ?? "");
+        fireEvent.focus(screen.getByTestId(TEST_IDS.allowSessionButton));
+        expect.soft(screen.getByTestId("approval-decision-target")).toHaveTextContent(t("dockedApprovalCard.ifAllowedOnce", { path }));
+      }
       fireEvent.click(screen.getByTestId(deny ? TEST_IDS.denyButton : TEST_IDS.allowSessionButton));
       if (deny) {
         await waitFor(() => expect(onDecide).toHaveBeenCalledExactlyOnceWith("deny-once"));
@@ -547,6 +559,13 @@ describe("ToolApprovalContent approval help", () => {
       expect(scopeText("allow-session")).toContain(t("approvalHelp.scopeSession"));
       if (variant === "exact") expect(scopeText("allow-run")).toContain(t("toolApprovalDialog.exactScopeRun"));
       selectDecision(choice);
+      const outcome = scopeText(choice).split(" · ").at(-1);
+      const details = screen.getByTestId(TEST_IDS.approvalReviewDetails);
+      fireEvent.click(screen.getByText(t("toolApprovalDialog.reviewDetails")));
+      expect.soft(details).toHaveTextContent(outcome ?? "");
+      expect.soft(screen.queryByTestId(deny ? "approval-refused-deny-scope" : "allow-always-exact-scope")).toHaveTextContent(outcome ?? "");
+      expect.soft(details.querySelector('[data-testid="approval-remember-folder"]')).toBeNull();
+      expect.soft(details.querySelector('[data-testid="approval-remember-tools"]')).toBeNull();
       fireEvent.click(screen.getByTestId(deny ? TEST_IDS.denyButton : TEST_IDS.allowSessionButton));
       expect(record).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
         decision: deny ? "deny" : "allow",

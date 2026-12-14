@@ -18,9 +18,27 @@ import {
  * waiver or an ordinary conversation answer. Host-derived scopes can supply their own wording. */
 export type ApprovalHelpSessionKind = "floor" | "conversation";
 
-function refusedScopeExplanationKey(choice: RememberingChoice, homeFolderRefused: boolean, readjudicateSelected: boolean): string | undefined {
-  if (!homeFolderRefused || choice === "allow-session" || choice === "allow-run") return undefined;
+type ApprovalScopeContext = {
+  homeFolderRefused?: boolean;
+  readjudicateSelected?: boolean;
+  egress?: "invocation" | "connection";
+};
+
+export function refusedScopeExplanationKey(
+  choice: RememberingChoice | "allow-once",
+  { homeFolderRefused, readjudicateSelected, egress }: ApprovalScopeContext,
+): string | undefined {
+  if (!homeFolderRefused || choice === "allow-run") return undefined;
+  if (choice === "allow-once") {
+    return egress === "invocation" ? "approvalHelp.egressAllowOnce"
+      : egress === "connection" ? "approvalHelp.egressOneConnection" : undefined;
+  }
+  if (choice === "allow-session") {
+    return egress === "connection" ? "approvalHelp.egressOneConnection"
+      : egress === "invocation" ? "approvalHelp.egressSession" : undefined;
+  }
   if (choice === "deny-always") return "approvalHelp.scopeDenyOnceRefused";
+  if (egress === "invocation") return "approvalHelp.egressScopeRefused";
   return readjudicateSelected ? "approvalHelp.scopeReadjudicationRefused" : "approvalHelp.scopeAllowOnceRefused";
 }
 
@@ -57,8 +75,7 @@ export function ApprovalHelp({
   personOnly,
   manualRerun = false,
   askRule,
-  homeFolderRefused,
-  readjudicateSelected = false,
+  scopeContext = {},
   showReviewDetails = true,
   scopeHints = {},
   open,
@@ -72,8 +89,7 @@ export function ApprovalHelp({
   manualRerun?: boolean;
   /** The user's own ask rule sent this request to a person. */
   askRule: boolean;
-  homeFolderRefused?: boolean;
-  readjudicateSelected?: boolean;
+  scopeContext?: ApprovalScopeContext;
   showReviewDetails?: boolean;
   /** The card's own words for what a remembered choice covers (host-derived), used in place of the general explanation. */
   scopeHints?: Partial<Record<RememberingChoice, string>>;
@@ -86,7 +102,7 @@ export function ApprovalHelp({
   const scopes = offeredScopes(model);
   const middle = defaultAllowChoice(model);
   const scopeText = (choice: RememberingChoice) => {
-    const refused = refusedScopeExplanationKey(choice, homeFolderRefused === true, readjudicateSelected);
+    const refused = refusedScopeExplanationKey(choice, scopeContext);
     return refused === undefined ? scopeHints[choice] ?? t(scopeExplanationKey(model, choice, session)) : t(refused);
   };
   const term = (labelKey: string, text: string) => (
@@ -120,12 +136,12 @@ export function ApprovalHelp({
             : askRule ? <p ref={reasonRef} data-testid="approval-help-ask-rule">{t("approvalHelp.askRule")}</p>
             : <p ref={reasonRef} data-testid="approval-help-why">{t("approvalHelp.why")}</p>}
           <ul className="space-y-1">
-            <li>{term(DECISION_LABEL_KEYS["allow-once"], t("approvalHelp.allowOnce"))}</li>
+            <li>{term(DECISION_LABEL_KEYS["allow-once"], t(refusedScopeExplanationKey("allow-once", scopeContext) ?? "approvalHelp.allowOnce"))}</li>
             <li>{term(DECISION_LABEL_KEYS["deny-once"], t("approvalHelp.deny"))}</li>
           </ul>
           {scopes.length > 0 ? (
             <>
-              {!homeFolderRefused ? <p>{t("approvalHelp.scopeIntro")}</p> : null}
+              {!scopeContext.homeFolderRefused ? <p>{t("approvalHelp.scopeIntro")}</p> : null}
               <ul className="space-y-1">
                 {scopes.map((choice) => (
                   <li key={choice} data-testid="approval-help-scope" data-choice={choice}>
@@ -140,7 +156,7 @@ export function ApprovalHelp({
               ) : null}
             </>
           ) : (
-            <p data-testid="approval-help-no-memory">{t("approvalHelp.noMemory")}</p>
+            scopeContext.egress === "invocation" ? null : <p data-testid="approval-help-no-memory">{t("approvalHelp.noMemory")}</p>
           )}
         </section>
       ) : null}

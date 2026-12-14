@@ -6,10 +6,18 @@ import { useApprovalSurfaceNotice, type ApprovalDecisionExtras } from "../../hoo
 import { canonicalStringify } from "../../../../shared/canonical-json.js";
 import { HOME_FOLDER_REFUSED, resolveUserApprovalVerdict } from "../../../../shared/permissions-events.js";
 import { ApprovalDecisionBar, decisionSlotsDisabled, useApprovalDecisionState } from "./ApprovalDecisionBar.js";
-import { ApprovalHelp } from "./ApprovalHelp.js";
+import { ApprovalHelp, refusedScopeExplanationKey } from "./ApprovalHelp.js";
 import { conversationAskDecisionModel, networkAnswer, networkDecisionModel, oneShotDecisionModel, ruleSaveErrorText, type ApprovalCardChoice } from "./approval-decision.js";
 
 type Decide = (choice: ApprovalChoice, pattern?: string, extras?: ApprovalDecisionExtras) => void;
+
+function egressScopeContext(request: ApprovalRequest) {
+  return {
+    homeFolderRefused: request.homeFolderRefused === true,
+    egress: request.humanOnlyFloor || request.explicitAskRule || request.manualRerunApproval
+      ? "connection" : "invocation",
+  } as const;
+}
 
 /** Answers a network ask from the decision row: saves the host rule a choice carries (through the same host-checked record as every card rule), then answers the gate. A refused save leaves the request pending and says why. */
 function useNetworkAnswer(request: ApprovalRequest, decide: Decide): {
@@ -45,7 +53,10 @@ function useNetworkAnswer(request: ApprovalRequest, decide: Decide): {
     // A refused home folder cannot keep a project or always grant: the card answers once and says why.
     const homeFolderRefused = request.homeFolderRefused === true && (asked.egressScope === "project" || asked.egressScope === "always");
     const plan = homeFolderRefused ? { ...asked, egressScope: "once" as const } : asked;
-    if (homeFolderRefused) notice?.(t("toolApprovalDialog.homeFolderRefusedOnce"));
+    if (homeFolderRefused) {
+      const scopeKey = refusedScopeExplanationKey("allow-project", egressScopeContext(request));
+      if (scopeKey !== undefined) notice?.(t(scopeKey));
+    }
     const respond = () => {
       if (activeRequestId.current !== request.id) return;
       if (plan.egressScope === undefined) decide(plan.choice);
@@ -76,8 +87,10 @@ function useNetworkAnswer(request: ApprovalRequest, decide: Decide): {
           approvalCacheKey: request.approvalCacheKey,
         });
         if (!result?.ok && result?.error === HOME_FOLDER_REFUSED) {
-          // The rule could not be saved because boot refused the home folder; the plan already answers once.
-          notice?.(t(plan.choice === "deny-once" ? "toolApprovalDialog.homeFolderRefusedDeniedOnce" : "toolApprovalDialog.homeFolderRefusedOnce"));
+          // A flagged durable allow already displayed the outcome for the invocation.
+          if (!homeFolderRefused) {
+            notice?.(t(plan.choice === "deny-once" ? "toolApprovalDialog.homeFolderRefusedDeniedOnce" : "toolApprovalDialog.homeFolderRefusedOnce"));
+          }
           respond();
           return;
         }
@@ -113,6 +126,7 @@ function NetworkDecisionRow({
   decide: Decide;
   compact?: boolean;
 }): ReactElement | null {
+  const { t } = useTranslation();
   const payload = request.egressHost;
   const { answer, recording, error, warning } = useNetworkAnswer(request, decide);
   const state = useApprovalDecisionState(request.id);
@@ -121,6 +135,10 @@ function NetworkDecisionRow({
   const model = request.explicitAskRule ? conversationAskDecisionModel(request.allowedChoices?.includes("allow-session") === true)
     : networkDecisionModel(payload, request.sessionId);
   const disabled = decisionSlotsDisabled(model, state, { locked: locked || recording });
+  const scopeContext = egressScopeContext(request);
+  const selectedScopeKey = state.selected === null ? undefined : refusedScopeExplanationKey(state.selected, scopeContext);
+  const durableAllows = (["allow-project", "allow-everywhere"] as const).filter(choice => model.options[choice].offered);
+  const durableScopeKey = durableAllows.length > 0 ? refusedScopeExplanationKey("allow-project", scopeContext) : undefined;
   return (
     <div className="min-w-0 space-y-1">
       {request.homeFolderRefused === true ? (
@@ -130,13 +148,22 @@ function NetworkDecisionRow({
           personOnly={request.humanOnlyFloor === true}
           manualRerun={request.manualRerunApproval === true}
           askRule={request.explicitAskRule === true}
-          homeFolderRefused={request.homeFolderRefused}
+          scopeContext={scopeContext}
           showReviewDetails={false}
           open={helpRequestId === request.id}
           onOpenChange={(open) => setHelpRequestId(open ? request.id : null)}
         />
       ) : null}
-      <ApprovalDecisionBar model={model} state={state} disabled={disabled} onCommit={answer} compact={compact} stackWhenNarrow={compact} />
+      <ApprovalDecisionBar model={model} state={state} disabled={disabled} onCommit={answer} compact={compact} stackWhenNarrow={compact}
+        scopeHint={selectedScopeKey === undefined || state.selected === "allow-session" ? undefined : t(selectedScopeKey)} />
+      {durableScopeKey !== undefined ? (
+        <p className="min-w-0 break-words text-micro text-muted-foreground" data-testid="egress-approval-scope-hint">
+          {durableAllows.map(choice => t(model.options[choice].labelKey)).join(" / ")}{" · "}{t(durableScopeKey)}
+        </p>
+      ) : null}
+      {state.selected === "deny-always" && selectedScopeKey !== undefined ? (
+        <p className="text-micro text-muted-foreground" data-testid="approval-refused-deny-scope">{t(selectedScopeKey)}</p>
+      ) : null}
       {error ? (
         <p className="text-dense text-destructive" role="alert" data-testid="egress-approval-save-error">{error}</p>
       ) : null}

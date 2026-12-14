@@ -12,13 +12,13 @@ import { HOME_FOLDER_REFUSED } from "../../../../shared/permissions-events.js";
 
 const RULE = "Network(downloads.example.com:443)";
 
-const request: ApprovalRequest = {
+const request = {
   id: "domain-ask", category: "tool", kind: "egress-host", toolName: "bash",
   toolCategory: "network", args: { host: "downloads.example.com", port: 443 },
   reason: "A sandboxed command requested a connection", createdAt: 0, sessionId: "conversation-1",
   requireExplicit: true, allowedChoices: ["allow-once", "deny-once"],
   egressHost: { host: "downloads.example.com", port: 443, rule: RULE, network: "public", scopes: ["once", "session", "project", "always"], projectCwd: "/workspace/project" },
-};
+} satisfies ApprovalRequest;
 
 function renderCard(ask: ApprovalRequest, onDecide = vi.fn(), interactionLocked = false) {
   render(<ToolApprovalContent open request={ask} conversationLabel="project session" interactionLocked={interactionLocked} onDecide={onDecide} />);
@@ -183,6 +183,7 @@ describe("network approval dock card while boot refuses the home folder", () => 
     );
     expectOneTimeHelp("deny-always", "이번 한 번만 거부합니다.");
     selectDecision("deny-always");
+    expect(screen.getByTestId("approval-refused-deny-scope")).toHaveTextContent(t("approvalHelp.scopeDenyOnceRefused"));
     fireEvent.click(screen.getByTestId(TEST_IDS.denyButton));
     await waitFor(() => expect(onDecide).toHaveBeenCalledWith("deny-once"));
     expect(notice).toHaveBeenCalledTimes(1);
@@ -198,11 +199,18 @@ describe("network approval dock card while boot refuses the home folder", () => 
     const record = vi.fn().mockResolvedValue({ ok: false, error: HOME_FOLDER_REFUSED });
     vi.stubGlobal("ave", { userApproval: { record } });
     const onDecide = renderCard({ ...request, homeFolderRefused: true });
-    expectOneTimeHelp(choice, "이번 한 번만 허용합니다.");
+    fireEvent.click(screen.getByTestId("approval-help-toggle"));
+    const scopeRow = screen.getAllByTestId("approval-help-scope").find((item) => item.dataset.choice === choice);
+    const outcome = "명령이 끝날 때까지 이 호스트를 허용하며 저장하지 않습니다.";
     selectDecision(choice);
+    expect.soft(scopeRow).toHaveTextContent(outcome);
+    expect.soft(screen.queryByTestId("egress-approval-scope-hint")).toHaveTextContent(outcome);
+    expect.soft(screen.getByTestId("approval-help")).toHaveTextContent("이 명령이 끝날 때까지 이 호스트와 포트에 연결할 수 있습니다.");
+    expect.soft(screen.getByTestId("egress-approval-card")).not.toHaveTextContent(t("egressApprovalCard.revokeHint"));
     if (edited) {
       fireEvent.click(screen.getByTestId("approval-edit-rule"));
       fireEvent.change(screen.getByTestId("approval-rule-input"), { target: { value: "Network(*.example.com)" } });
+      expect.soft(screen.getByTestId("approval-rule-wildcard-warning")).toHaveTextContent(outcome);
     }
     fireEvent.click(screen.getByTestId(TEST_IDS.allowSessionButton));
     await waitFor(() => expect(onDecide).toHaveBeenCalledExactlyOnceWith("allow-once", undefined, { egressScope: "once" }));
@@ -222,9 +230,21 @@ describe("network approval dock card while boot refuses the home folder", () => 
     const toggle = screen.queryByTestId("approval-help-toggle");
     if (toggle) fireEvent.click(toggle);
     const scope = screen.queryAllByTestId("approval-help-scope").find((item) => item.dataset.choice === "allow-session");
-    expect.soft(scope?.textContent ?? "").toContain(t("approvalHelp.scopeSession"));
+    expect.soft(scope?.textContent ?? "").toContain(t("approvalHelp.egressSession"));
     fireEvent.click(screen.getByTestId(TEST_IDS.allowSessionButton));
     expect(onDecide).toHaveBeenCalledExactlyOnceWith("allow-once", undefined, { egressScope: "session" });
     expect(record).not.toHaveBeenCalled();
+  });
+
+  it("explains a forced egress request as one connection", () => {
+    const onDecide = renderCard({
+      ...request, homeFolderRefused: true, humanOnlyFloor: true,
+      egressHost: { ...request.egressHost, scopes: ["once"] },
+    });
+    fireEvent.click(screen.getByTestId("approval-help-toggle"));
+    expect(screen.getByTestId("approval-help")).toHaveTextContent(t("approvalHelp.egressOneConnection"));
+    expect(screen.queryByTestId("egress-approval-scope-hint")).toBeNull();
+    fireEvent.click(screen.getByTestId(TEST_IDS.approveButton));
+    expect(onDecide).toHaveBeenCalledExactlyOnceWith("allow-once", undefined, { egressScope: "once" });
   });
 });

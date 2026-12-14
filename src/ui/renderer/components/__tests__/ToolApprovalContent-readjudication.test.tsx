@@ -139,6 +139,8 @@ describe("human evidence re-adjudication card", () => {
     const scope = screen.getAllByTestId("approval-help-scope").find((item) => item.dataset.choice === choice);
     expect.soft(scope?.textContent ?? "").toContain("이 요청은 응답 대기 상태로 남습니다.");
     selectDecision(choice);
+    expect.soft(screen.getByTestId("allow-always-exact-scope")).toHaveTextContent(t("approvalHelp.scopeReadjudicationRefused"));
+    expect.soft(screen.getByTestId(TEST_IDS.approvalReviewDetails)).toHaveTextContent(t("approvalHelp.scopeReadjudicationRefused"));
     fireEvent.click(screen.getByTestId(TEST_IDS.allowSessionButton));
     await waitFor(() => expect(screen.getByTestId("exact-decision-save-error")).toBeInTheDocument());
     expect(record).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({

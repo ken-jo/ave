@@ -67,7 +67,7 @@ import type { RiskLevel, ToolCategory } from "../../../shared/permission-review-
 import { commandRouteBackendDetail, commandRouteLabel, shellExecutionEnvironmentFacts, shellExecutionEnvironmentNotices } from "../../../shared/shell-execution-environment.js";
 import { terminalCommandLookalikes } from "../../../shared/terminal-command-lookalikes.js";
 import { ApprovalDecisionBar, committedAllowChoice, decisionSlotsDisabled, useApprovalDecisionState } from "./permissions/ApprovalDecisionBar.js";
-import { ApprovalHelp } from "./permissions/ApprovalHelp.js";
+import { ApprovalHelp, refusedScopeExplanationKey } from "./permissions/ApprovalHelp.js";
 import { useApprovalHelp } from "../hooks/use-approval-help.js";
 import {
   allowRefusalKey,
@@ -1164,7 +1164,22 @@ export function ToolApprovalContent({
     : readjudicateSelected
       ? tHook("toolApprovalDialog.exactPersistentScope", { path: folderName(displayHostPath(cwd)) })
       : rememberScopeText(tHook, request, cwd);
-  const liveScopeText = exactScopeText(committedAllowChoice(decisionModel, decision.selected), exactScopeCwd);
+  const scopeContext = { homeFolderRefused, readjudicateSelected };
+  const refusedScopeText = (choice: RememberingChoice | null): string | undefined => {
+    if (choice === null || !decisionModel.options[choice].offered) return undefined;
+    const key = refusedScopeExplanationKey(choice, scopeContext);
+    return key === undefined ? undefined : tHook(key);
+  };
+  const committedAllow = committedAllowChoice(decisionModel, decision.selected);
+  const refusedAllowText = refusedScopeText(committedAllow);
+  const liveScopeText = refusedAllowText ?? exactScopeText(committedAllow, exactScopeCwd);
+  const refusedSelectionText = refusedScopeText(decision.selected);
+  const refusedDenyText = decision.selected === "deny-always" ? refusedSelectionText : undefined;
+  const refusedProjectText = refusedScopeText("allow-project");
+  const refusedEverywhereText = refusedScopeText("allow-everywhere");
+  const refusedReviewText = refusedDenyText ?? (outOfDirScopes ? undefined : refusedAllowText);
+  const showRememberedDetails = rememberScopeFolder !== null
+    && refusedProjectText === undefined && refusedEverywhereText === undefined;
   const scopeHints: Partial<Record<RememberingChoice, string>> = {
     ...(siteScopeText === undefined ? {} : { "allow-session": siteScopeText }),
     ...(exactScopeCwd === null ? {} : {
@@ -1268,7 +1283,7 @@ export function ToolApprovalContent({
                       {/* Each line states a consequence of a choice the person has not made yet, never a verdict. */}
                       {decisionIndex === 0
                         ? tHook("dockedApprovalCard.ifDenied")
-                        : decisionIndex === 1 && selectedFolderScope
+                        : decisionIndex === 1 && selectedFolderScope && refusedAllowText === undefined
                           ? tHook("dockedApprovalCard.ifFolderAllowed", {
                               path: revealHiddenCharacters(displayHostPath(selectedFolderScope.path ?? ""), { lineBreaks: true }),
                             })
@@ -1344,8 +1359,7 @@ export function ToolApprovalContent({
               session={shellRule?.floorSessionOnly === true ? "floor" : "conversation"}
               personOnly={request.humanOnlyFloor === true}
               manualRerun={request.manualRerunApproval === true}
-              homeFolderRefused={homeFolderRefused}
-              readjudicateSelected={readjudicateSelected}
+              scopeContext={scopeContext}
               scopeHints={scopeHints}
               askRule={explicitAskRule || request.reasonCode === "destination-rule-ask"}
               open={help.open}
@@ -1387,13 +1401,16 @@ export function ToolApprovalContent({
                     {request.sessionId ?? tHook("approvalAttribution.unattributed")}
                   </code>
                 </p>
-                {rememberScopeFolder ? (
+                {refusedReviewText !== undefined ? (
+                  <p className="break-words text-tiny text-muted-foreground">{refusedReviewText}</p>
+                ) : null}
+                {showRememberedDetails ? (
                   <p className="break-all text-tiny text-muted-foreground" data-testid="approval-remember-folder">
                     {tHook("toolApprovalDialog.rowRememberFolder")}:{" "}
                     <code className="font-mono">{rememberScopeFolder}</code>
                   </p>
                 ) : null}
-                {rememberScopeFolder ? (
+                {showRememberedDetails ? (
                   <p className="break-all text-tiny text-muted-foreground" data-testid="approval-remember-tools">
                     {tHook("toolApprovalDialog.rowRememberTools")}:{" "}
                     <code className="font-mono">{revealHiddenCharacters(rememberScopeTools(request), { lineBreaks: true })}</code>
@@ -1436,17 +1453,21 @@ export function ToolApprovalContent({
                     {/* A folder grant the host does not offer for this request gets no row and no hint. */}
                     {outOfDirSuggestedParent && (outOfDirScopes?.session || outOfDirScopes?.always) ? (
                       <>
-                        <ReviewRow label={tHook(FOLDER_ALLOW_LABEL_KEY)}>
-                          <code className="break-all font-mono" data-testid="approval-path-grant-parent">{shownSuggestedParent}</code>
-                        </ReviewRow>
+                        {refusedEverywhereText === undefined || outOfDirScopes.session ? (
+                          <ReviewRow label={tHook(refusedEverywhereText === undefined ? FOLDER_ALLOW_LABEL_KEY : decisionModel.options["allow-session"].labelKey)}>
+                            <code className="break-all font-mono" data-testid="approval-path-grant-parent">{shownSuggestedParent}</code>
+                          </ReviewRow>
+                        ) : null}
                         {outOfDirScopes.always ? (
                           <p className="border-t px-3 py-2 text-micro text-muted-foreground" data-testid="approval-folder-project-hint">
-                            {tHook("toolApprovalDialog.folderAddsProject")}
+                            {refusedEverywhereText === undefined
+                              ? tHook("toolApprovalDialog.folderAddsProject")
+                              : <>{tHook(decisionModel.options["allow-everywhere"].labelKey)}{" · "}{refusedEverywhereText}</>}
                           </p>
                         ) : null}
                       </>
                     ) : null}
-                    {decisionIndex === 1 && (outOfDir?.adjacencyWarnings.length ?? 0) > 0 ? (
+                    {decisionIndex === 1 && refusedAllowText === undefined && (outOfDir?.adjacencyWarnings.length ?? 0) > 0 ? (
                       <p
                         className="border-t px-3 py-2 text-dense text-warning"
                         data-testid="approval-adjacency-warning"
@@ -1627,9 +1648,9 @@ export function ToolApprovalContent({
                 {showsHostExecution ? (
                   <p className="text-dense text-muted-foreground" data-testid="approval-shell-outside-sandbox">{tHook("toolApprovalDialog.shellOutsideSandbox")}</p>
                 ) : null}
-                <p className="break-all text-tiny text-muted-foreground" data-testid="approval-shell-rule-scope-target">
+                {refusedProjectText === undefined ? <p className="break-all text-tiny text-muted-foreground" data-testid="approval-shell-rule-scope-target">
                     {tHook("toolApprovalDialog.shellScopeProjectTarget", { root: folderName(displayHostPath(shellRule.projectRoot)) })}
-                  </p>
+                  </p> : null}
                 {/* An -EncodedCommand payload is shown as the script it runs; the host checked that text, and no rule covers it. */}
                 {shellRule.decodedCommands?.map((decoded, index) => (
                   <div key={index} className="min-w-0 space-y-0.5" data-testid="approval-shell-decoded-command">
@@ -1654,7 +1675,9 @@ export function ToolApprovalContent({
                     {tHook("toolApprovalDialog.readjudicationLabel")}
                   </Label>
                 </div>
-                <p id={`approval-readjudication-note-${request.id}`} className="text-tiny text-muted-foreground">{tHook("toolApprovalDialog.readjudicationNote")}</p>
+                <p id={`approval-readjudication-note-${request.id}`} className="text-tiny text-muted-foreground">
+                  {tHook(refusedScopeExplanationKey("allow-project", { ...scopeContext, readjudicateSelected: true }) ?? "toolApprovalDialog.readjudicationNote")}
+                </p>
                 <code className="block break-all text-tiny text-muted-foreground" data-testid="approval-readjudication-evidence">
                   {request.readjudication?.pluginId} · {request.readjudication?.signerKeyId} · {request.readjudication?.artifactSha256}
                 </code>
@@ -1671,6 +1694,7 @@ export function ToolApprovalContent({
                   }
                 : undefined}
               editInSettingsDisabled={recordingDecision}
+              scopeHint={refusedSelectionText}
               stackWhenNarrow={narrowLaneScroll}
               slotProps={(slot) => {
                 const slotDisabled = slotsDisabled[slot];
@@ -1742,6 +1766,9 @@ export function ToolApprovalContent({
               <p className="text-tiny text-muted-foreground" data-testid="allow-always-exact-scope">
                 {liveScopeText}
               </p>
+            ) : null}
+            {refusedDenyText !== undefined ? (
+              <p className="text-tiny text-muted-foreground" data-testid="approval-refused-deny-scope">{refusedDenyText}</p>
             ) : null}
             {interactionLocked ? (
               <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1">

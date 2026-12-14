@@ -13,7 +13,7 @@ beforeEach(() => { previousLocale = getLocale(); });
 afterEach(() => { setLocale(previousLocale); cleanup(); });
 
 describe("EgressHostApprovalCard while boot refuses the home folder", () => {
-  it("answers a lasting grant once and shows a localized notice", () => {
+  it("shows the invocation limit in Help, the hint, and the notice", () => {
     setLocale("en");
     const onDecide = vi.fn();
     const notice = vi.fn();
@@ -26,9 +26,13 @@ describe("EgressHostApprovalCard while boot refuses the home folder", () => {
           homeFolderRefused: true }} conversationLabel="Build fixes" onDecide={onDecide} />
       </ApprovalSurfaceProvider>,
     );
+    const outcome = "Allowed for this host until the command ends; not saved.";
+    fireEvent.click(screen.getByTestId("approval-help-toggle"));
+    expect(screen.getByTestId("approval-help")).toHaveTextContent(outcome);
+    expect(screen.getByTestId("egress-approval-scope-hint")).toHaveTextContent(outcome);
     selectDecision("allow-everywhere");
     fireEvent.click(screen.getByTestId(TEST_IDS.allowSessionButton));
     expect(onDecide).toHaveBeenCalledWith("allow-once", undefined, { egressScope: "once" });
-    expect(notice).toHaveBeenCalledWith(expect.stringContaining("Allowed once only"));
+    expect(notice).toHaveBeenCalledExactlyOnceWith(outcome);
   });
 });

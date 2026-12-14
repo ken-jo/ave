@@ -84,6 +84,7 @@ export function ApprovalDecisionBar({
   onCommit,
   onEditInSettings,
   editInSettingsDisabled = false,
+  scopeHint,
   slotProps,
   hideAllows = false,
   compact = false,
@@ -98,6 +99,7 @@ export function ApprovalDecisionBar({
    * already holding the draft) leaves it open as the way back; only `editInSettingsDisabled` closes it. */
   onEditInSettings?: () => void;
   editInSettingsDisabled?: boolean;
+  scopeHint?: string;
   /** Per-button attributes a card adds (focus order, shortcuts, descriptions). */
   slotProps?: (slot: 0 | 1 | 2) => SlotProps;
   /** Draw Deny only: a sealed display that cannot be read offers no allow at all. */
@@ -170,10 +172,10 @@ export function ApprovalDecisionBar({
             <p className="min-w-0 break-all text-dense text-muted-foreground">
               {selectedOption?.rule !== null && selectedOption?.rule !== undefined && !editorOpen ? (
                 <>
-                  {t("toolApprovalDialog.ruleToSave")}{" "}
+                  {scopeHint ?? t("toolApprovalDialog.ruleToSave")}{" "}
                   <code className="font-mono text-micro text-foreground" data-testid="approval-rule-pattern">{selectedOption.rule}</code>
                 </>
-              ) : editing === "settings" ? t("toolApprovalDialog.exactDenyInSettings") : null}
+              ) : editing === "settings" ? scopeHint ?? t("toolApprovalDialog.exactDenyInSettings") : null}
             </p>
             {editing === "inline" && !editorOpen ? (
               <Button type="button" size="sm" variant="outline" className="h-7 px-2 text-micro" disabled={lockAll}
@@ -208,7 +210,7 @@ export function ApprovalDecisionBar({
               ) : null}
               {warnWildcard ? (
                 <p role="note" className="text-tiny font-medium text-warning" data-testid="approval-rule-wildcard-warning">
-                  {t(wildcardWarningKey(model))}
+                  {scopeHint ?? t(wildcardWarningKey(model))}
                 </p>
               ) : null}
             </div>
