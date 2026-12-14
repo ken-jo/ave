@@ -40,7 +40,8 @@ function ownedByThisAccount(facts: WindowsDaclFacts): boolean {
   return owner === facts.currentUserSid || (facts.elevated && owner === "S-1-5-32-544");
 }
 
-/** The private shape before SYSTEM joined it: protected, owned by the user, the user's inheritable full control alone. */
+/** The legacy private shape shared by the root and its `homes` child (native `PrivateGrant`): protected, owned by the
+ * user or by Administrators on an elevated run, with exactly one explicit allow for the user's inheritable full control. */
 export function isLegacyPrivateRoot(facts: WindowsDaclFacts): boolean {
   const dacl = facts.dacl;
   const [only] = dacl?.aces ?? [];
@@ -48,11 +49,7 @@ export function isLegacyPrivateRoot(facts: WindowsDaclFacts): boolean {
     && only !== undefined && only.type === 0 && only.flags === 3 && only.mask === 0x1f01ff && only.sid === facts.currentUserSid;
 }
 
-/**
- * A root that is private to the user and SYSTEM, protected, whose existing `homes` child the re-inherit step would rewrite: an
- * upgrade that stopped after the root gained SYSTEM. Like that step, it takes only an inheriting `homes` owned as the root is,
- * and calls it stale unless its inherited allow entries are exactly the user's and SYSTEM's; any other `homes` is left.
- */
+/** A protected user-and-SYSTEM root whose existing `homes` needs the native `ReinheritChild` repair. */
 export function needsHomesReinherit(facts: WindowsDaclFacts, homes: WindowsDaclFacts | undefined): boolean {
   const dacl = facts.dacl;
   const [user, system] = dacl?.aces ?? [];
@@ -61,8 +58,9 @@ export function needsHomesReinherit(facts: WindowsDaclFacts, homes: WindowsDaclF
   const child = homes?.dacl;
   return dacl?.protected === true && !dacl.nullDacl && ownedByThisAccount(facts) && dacl.aces.length === 2
     && grant(user, facts.currentUserSid) && grant(system, "S-1-5-18") && child !== undefined && child !== null
-    && !child.protected && !child.nullDacl && ownedByThisAccount({ ...facts, dacl: child })
-    && staleInheritance(child.aces, facts.currentUserSid);
+    && (child.protected
+      ? isLegacyPrivateRoot({ ...facts, dacl: child })
+      : !child.nullDacl && ownedByThisAccount({ ...facts, dacl: child }) && staleInheritance(child.aces, facts.currentUserSid));
 }
 
 // The re-inherit step's own test: inherited allow entries other than exactly one each of the user's and SYSTEM's full control.

@@ -640,6 +640,14 @@ describe("ensureAveHomePrivate", () => {
     expect(script).toContain('ReinheritChild(home, "workspace", user, false)');
     expect(script).toContain("OpenRelative(home, name, user, 1, true, true, false, false, 7u, 0x00160080u)");
   });
+  it("re-inherits only the legacy protected sandbox HOME parent and verifies the descriptor", () => {
+    const script = (windowsDirectoryProtectionRequest([home()]).options as { input: string }).input;
+    expect(script).toContain('ReinheritChild(handle, "homes", user, elevated)');
+    expect(script).toContain('if (protectedChild && (name != "homes" || raw.DiscretionaryAcl.Count != 1 || !PrivateGrant(raw.DiscretionaryAcl[0], user))) return "left";');
+    expect(script).toContain("if (!protectedChild && !StaleInheritance(raw.DiscretionaryAcl, user, system))");
+    expect(script).toContain("StaleInheritance(current.DiscretionaryAcl, user, system)");
+    expect(script).toContain("!= ControlFlags.DiscretionaryAclAutoInherited");
+  });
   it("checks the workspace on every boot whose root passes RootSafe, not only after a root repair", () => {
     // A boot whose workspace rewrite failed leaves a D:P root that is never repairable again; this is what retries it.
     for (const repairRoot of [false, true]) {
