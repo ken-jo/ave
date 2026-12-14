@@ -181,7 +181,7 @@
   "devDependencies": {
     "@ai-sdk/devtools": "^1.0.98",
     "@asamuzakjp/css-color": "7.2.0",
-    "@biomejs/biome": "2.6.10",
+    "@biomejs/biome": "2.6.9",
     "@dnd-kit/core": "6.3.1",
     "@electron/asar": "4.3.4",
     "@electron/rebuild": "^4.2.1",
