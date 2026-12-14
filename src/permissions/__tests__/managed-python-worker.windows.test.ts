@@ -5,6 +5,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { configureHostResources } from "../../main/host-resources.js";
 import { createMxcHolderRequest } from "../../__tests__/support/mxc-supervisor.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { canCreateSymlinks } from "../../__tests__/support/symlink-capability.js";
 import { assertOrdinaryManagedPythonPath, managedPythonMarkerMatches, selectManagedPythonWorker } from "../managed-python-worker.js";
 import { parseMxcHolderCommand } from "../mxc-holder-command.js";
 import { holdMxcSupervisorImage } from "../mxc-supervisor-image-hold.js";
@@ -72,7 +73,8 @@ describe.runIf(process.platform === "win32")("managed Python worker on NTFS", ()
     const junction = join(dirname(dirname(image)), "junction");
     symlinkSync(dirname(image), junction, "junction");
     const leaf = join(dirname(image), "linked.exe");
-    symlinkSync(dirname(image), leaf, "junction");
+    if (canCreateSymlinks()) symlinkSync(image, leaf, "file");
+    else symlinkSync(dirname(image), leaf, "junction");
     const outside = join(root, "python.exe");
     writeFileSync(outside, "fixture");
     const install = join(root, "installed");
