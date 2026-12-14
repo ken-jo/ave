@@ -39,7 +39,7 @@ const EN: Record<string, EnBlock[]> = {
         {
           title: "Windows installers build from the release tag",
           points: [
-            "When extension confinement is requested, Windows uses the host’s verified MXC route."
+            "They are built in the same tag run as macOS and Linux. When extension confinement is requested, Windows checks the current MXC runtime at each start before running extensions. An old release-gate record file is ignored. (#963)"
           ]
         },
         {
@@ -128,6 +128,18 @@ const EN: Record<string, EnBlock[]> = {
     {
       kind: "list",
       items: [
+        {
+          title: "Guidance for first-time users",
+          points: [
+            "On first launch a welcome window helps you choose how to connect, and the checklist in Getting Started tracks progress such as your first reply. The first time you open the terminal, browser, marketplace, work board or memory, an unobtrusive guide appears at most once per launch; you can turn guides off or replay them from Getting Started. Help on approval cards explains why the card is asking and what each choice actually allows. The ✦ badge in the title bar shows what is new in this version. (#967)"
+          ]
+        },
+        {
+          title: "Suggested follow-up replies",
+          points: [
+            "When an answer finishes, a separate request generates suggested replies shown as chips. Models without structured output show none. (#965)"
+          ]
+        },
         {
           title: "Run repeatable work from templates on the Work Board",
           points: [
@@ -239,6 +251,24 @@ const EN: Record<string, EnBlock[]> = {
     {
       kind: "list",
       items: [
+        {
+          title: "Windows first launch is faster",
+          points: [
+            "During startup Ave no longer starts a fresh helper for every path check, which shortens the time before the first window is ready. A failed verification still blocks the launch. (#968)"
+          ]
+        },
+        {
+          title: "Browser work resumes from a fresh view after you hand it back",
+          points: [
+            "After you take over a tab and hand it back, the agent checks the page again before it continues. A waiting action is not replayed. (#966)"
+          ]
+        },
+        {
+          title: "Tour and site-access wording match what the app does",
+          points: [
+            "The tour follows your own shortcut bindings, and the site card explains the scope the middle button actually saves. (#962)"
+          ]
+        },
         {
           title: "Browser tabs and captures stay with the right chat",
           points: [
