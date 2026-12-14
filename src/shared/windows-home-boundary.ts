@@ -249,8 +249,8 @@ public static class HomeDirectoryDacl {
               (PrivateGrant(dacl[0], SystemSid) && PrivateGrant(dacl[1], user))))) return "unchanged";
       if (dacl.Count == 1) AddSystem(handle, user, elevated);
       var homes = ReinheritChild(handle, "homes", user, elevated);
-      if (homes == "left") return "homes-invalid";
-      if (homes == "unavailable") throw new InvalidOperationException("Sandbox HOME parent inheritance could not be reset: " + homes);
+      if (homes == "protected-invalid") return "homes-invalid";
+      if (homes == "left" || homes == "unavailable") throw new InvalidOperationException("Sandbox HOME parent inheritance could not be reset: " + homes);
       return "upgraded";
     }
   }
@@ -776,7 +776,7 @@ public static class HomeDirectoryDacl {
         if (protectedAcl.Count == 2 &&
           ((PrivateGrant(protectedAcl[0], user) && PrivateGrant(protectedAcl[1], SystemSid)) ||
            (PrivateGrant(protectedAcl[0], SystemSid) && PrivateGrant(protectedAcl[1], user)))) return "clean";
-        if (protectedAcl.Count != 1 || !PrivateGrant(protectedAcl[0], user)) return "left";
+        if (protectedAcl.Count != 1 || !PrivateGrant(protectedAcl[0], user)) return "protected-invalid";
       }
       bool system;
       try { system = GrantsSystem(new RawSecurityDescriptor(ReadDescriptor(home), 0).DiscretionaryAcl); }
