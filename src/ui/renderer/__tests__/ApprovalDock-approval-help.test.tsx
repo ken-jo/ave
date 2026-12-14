@@ -206,12 +206,19 @@ describe("approval help on docked and lane cards", () => {
     assert(opening);
     expect(screen.getByTestId("approval-action-primary").textContent?.length).toBeGreaterThan(1000);
     expect(566.74).toBeGreaterThan(scrollSection.getBoundingClientRect().bottom);
-    const reasonVisible = opening.getBoundingClientRect().bottom <= scrollSection.getBoundingClientRect().bottom;
-    act(() => { expect(triggerIntersection(opening, reasonVisible, scrollSection)).toBe(1); });
-    await act(async () => { await new Promise<void>((resolve) => requestAnimationFrame(() => resolve())); });
-    expect(ack).not.toHaveBeenCalled();
-    // The viewport observer includes the card's ancestor clip.
-    act(() => { expect(triggerIntersection(opening, reasonVisible, null)).toBe(1); });
+    expect(opening.getBoundingClientRect().bottom).toBeLessThanOrEqual(scrollSection.getBoundingClientRect().bottom);
+    const deliverRatios = (cardRatio: number, viewportRatio: number) => {
+      act(() => {
+        expect(triggerIntersection(opening, cardRatio, scrollSection)).toBe(1);
+        expect(triggerIntersection(opening, viewportRatio, null)).toBe(1);
+      });
+    };
+    for (const [cardRatio, viewportRatio] of [[0.49, 0.5], [0.5, 0.49]] as const) {
+      deliverRatios(cardRatio, viewportRatio);
+      await act(async () => { await new Promise<void>((resolve) => requestAnimationFrame(() => resolve())); });
+      expect(ack).not.toHaveBeenCalled();
+    }
+    deliverRatios(0.5, 0.5);
     await waitFor(() => expect(ack).toHaveBeenCalledExactlyOnceWith("approval-help-token"));
     act(() => { triggerIntersection(opening); });
     expect(ack).toHaveBeenCalledOnce();
