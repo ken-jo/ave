@@ -21,7 +21,7 @@ import { EventEmitter, getEventListeners } from "node:events";
 import * as backendEvidence from "../../permissions/windows-confinement-evidence.js";
 import { PassThrough } from "node:stream";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join, win32 } from "node:path";
 import { t } from "../../i18n/index.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
@@ -1447,6 +1447,32 @@ describe("builtin shell — Windows MXC containers", () => {
     expect(result.output).toBe("PowerShell spawn failed: container launcher error ENOENT");
     expect(confirmLoss).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ backend: "container" }));
     expect(mxcLaunchMock.release).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["", CONTAINER_OUTPUT])("warns only for a launcher refusal with no workload stdout (%j)", async (stdout) => {
+    const home = homedir();
+    bootMxcShells();
+    const warn = vi.spyOn(logger, "warn").mockImplementation(() => {});
+    const message = `CreateProcessSecurityEnvironment failed for ${home}/container (HRESULT = 0x80070005)`;
+    const stderr = JSON.stringify({ error: { code: "backend_error", message } });
+    const exitCode = 0xffffffff;
+    childProcessMock.spawn.mockImplementation((_file: string, args: readonly string[]) =>
+      args.includes(PARSER_REQUEST) ? fakeChild(PARSED, 0) : fakeChild(stdout, exitCode, stderr));
+
+    const result = await executePowerShell(context("ps-mxc-launcher-diagnostic"));
+    const warnings = warn.mock.calls.filter((call) => call[1] === "MXC shell launcher backend error");
+    const cause = mxcWindows.mxcLauncherBackendCause("0x80070005");
+    expect(result.isError).toBe(true);
+    if (stdout === "") {
+      expect(warnings).toEqual([[
+        { hresult: "0x80070005", backendMessage: message.replace(home, "[home]"), exitCode },
+        "MXC shell launcher backend error",
+      ]]);
+      expect(result.output.startsWith(`${cause}\n`)).toBe(true);
+    } else {
+      expect(warnings).toEqual([]);
+      expect(result.output).not.toContain(cause);
+    }
   });
 
   it.each([

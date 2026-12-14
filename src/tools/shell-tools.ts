@@ -103,7 +103,7 @@ import { absentGitMarkerNote, annotateWithSandboxViolations, getBuiltinShellRead
 import { canonicalizePathForMatch, createSensitivePathMatcher, protectedControlEntryFor } from "../permissions/sensitive-paths.js";
 import { createAveHomeBoundarySnapshot } from "../permissions/ave-home-boundary-snapshot.js";
 import { openEgressInvocation, type ShellEgressContext } from "../permissions/egress-invocations.js";
-import { isWindowsPathAtOrUnder, mayIndicateMxcShellStartupFailure, mxcLauncherBackendCause, mxcLauncherBackendHresult, MXC_BASH_UNAVAILABLE_MESSAGE, MxcProtectedReadCoverageError, type MxcProtectedReadScan, powerShellMxcCommandLine } from "../permissions/mxc-windows.js";
+import { isWindowsPathAtOrUnder, mayIndicateMxcShellStartupFailure, mxcLauncherBackendCause, MXC_BASH_UNAVAILABLE_MESSAGE, MxcProtectedReadCoverageError, type MxcProtectedReadScan, parseMxcLauncherBackendError, powerShellMxcCommandLine } from "../permissions/mxc-windows.js";
 import { recheckWindowsContainerBackendAfterShellFailure, type WindowsBackendObservation } from "../permissions/windows-confinement-evidence.js";
 import { prepareMxcPosixShellLaunch } from "./mxc-posix-shell-launch.js";
 import { MxcCwdChangedError } from "../permissions/mxc-shell-supervisor-client.js";
@@ -6180,8 +6180,13 @@ async function spawnPowerShellInMxc(
         const failures = await runReleaseSteps([
           async () => {
             const artifactMetadata = await output.finish(watch.timedOut || watch.aborted || exitSignal !== null);
-            const backendHresult = watch.aborted || watch.timedOut ? undefined : mxcLauncherBackendHresult(code, shellDiagnostics, stdoutBytes);
-            const backendCause = backendHresult === undefined ? "" : `${mxcLauncherBackendCause(backendHresult)}\n`;
+            const backendError = watch.aborted || watch.timedOut ? undefined : parseMxcLauncherBackendError(code, shellDiagnostics, stdoutBytes);
+            const backendCause = backendError === undefined ? "" : `${mxcLauncherBackendCause(backendError.hresult)}\n`;
+            if (backendError !== undefined) {
+              try {
+                logger.warn({ hresult: backendError.hresult, backendMessage: backendError.message, exitCode: code }, "MXC shell launcher backend error");
+              } catch { /* Preserve the shell result if the log sink fails. */ }
+            }
             if (parserResponse !== undefined) {
               completed = { output: backendCause + powerShellParserEnding(watch.aborted, watch.timedOut, timeoutSeconds, code),
                 isError: watch.aborted || watch.timedOut || code !== 0, metadata: { ...artifactMetadata, ...metadata } };
