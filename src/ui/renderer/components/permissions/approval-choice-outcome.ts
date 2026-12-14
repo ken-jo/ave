@@ -1,6 +1,7 @@
 import type { ApprovalMemoryScope } from "../../../../shared/permissions-events.js";
 import { displayHostPath, revealHiddenCharacters } from "../../../../shared/display-safe-text.js";
-import { matchesWebFetchHost, normalizeRuleSpecifierInput, parseRuleSpecifier } from "../../../../permissions/rules/rule-specifier.js";
+import { maskSensitiveData } from "../../../../shared/dlp.js";
+import { formatRuleSpecifier, isOfferedGitBashRule, isShellRuleForDialect, matchesWebFetchHost, normalizeRuleSpecifierInput, parseRuleSpecifier } from "../../../../permissions/rules/rule-specifier.js";
 import type { ApprovalRequest } from "../../types.js";
 import { networkAnswer, shellRuleSaveFor, type ApprovalCardChoice, type ApprovalDecisionModel } from "./approval-decision.js";
 
@@ -14,20 +15,23 @@ type Subject =
   | { readonly kind: "memory"; readonly scope: ApprovalMemoryScope; readonly tools: string; readonly site: boolean }
   | Destination
   | { readonly kind: "rule"; readonly pattern: string; readonly target: "command"; readonly gitBash?: "exact" | "prefix" }
-  | { readonly kind: "rule"; readonly pattern: string; readonly target: "network"; readonly destination: { readonly host: string; readonly port?: number; readonly subdomains: boolean } };
+  | { readonly kind: "rule"; readonly pattern: string; readonly target: "network"; readonly destination: { readonly host: string; readonly port?: number; readonly subdomains: boolean }; readonly requested: Destination };
 
 export interface ChoiceOutcome {
   readonly action: "allow" | "deny";
   readonly lifetime: Lifetime;
   readonly subject: Subject;
   readonly persisted: boolean;
-  readonly reason?: "one-time" | "in-memory" | "homeFolderRefused" | "hostValidation";
+  readonly reason?: "one-time" | "in-memory" | "homeFolderRefused" | "hostValidation" | "invalidDraft";
   readonly project?: string;
   readonly readjudicate?: true;
+  /** An edited allow can save a public rule and also grant the requested destination for this invocation. */
+  readonly invocationGrant?: Destination;
   /** A rule may be offered in the editor even when the current answer keeps only the exact target. */
   readonly rule?: {
     readonly pattern: string;
     readonly edited: boolean;
+    readonly requiresHostMatch?: true;
     readonly warningKey?: string;
   };
 }
@@ -94,30 +98,31 @@ export function describeChoiceOutcome(
   let warningKey: string | undefined;
   let invalidRule = false;
   if (ruleSave !== undefined && pattern !== undefined) {
-    if (egress !== undefined) {
-      try {
-        const spec = parseRuleSpecifier(normalizeRuleSpecifierInput(pattern));
-        if (spec.kind === "network" && matchesWebFetchHost(spec, egress.host, egress.port)) {
+    try {
+      const spec = parseRuleSpecifier(normalizeRuleSpecifierInput(pattern));
+      const canonical = formatRuleSpecifier(spec);
+      if (edited && maskSensitiveData(canonical).masked !== canonical) {
+        invalidRule = true;
+      } else if (current.kind === "destination") {
+        if (spec.kind === "network" && matchesWebFetchHost(spec, current.host, current.port)) {
           subject = { kind: "rule", pattern, target: "network", destination: {
             host: spec.host, ...(spec.port === undefined ? {} : { port: spec.port }), subdomains: spec.subdomains,
-          } };
+          }, requested: current };
           if (action === "allow" && spec.subdomains) warningKey = "toolApprovalDialog.wildcardHostAllowSandboxedOnly";
         } else invalidRule = true;
-      } catch {
-        invalidRule = true;
-      }
-    } else {
-      subject = { kind: "rule", pattern, target: "command" };
-      // The renderer may only have masked command text. A draft still needs the host's exact-match and launch checks.
-      try {
-        const spec = parseRuleSpecifier(normalizeRuleSpecifierInput(pattern));
-        if (spec.kind === "bash" && spec.gitBash !== undefined) subject = { ...subject, gitBash: spec.gitBash };
-        if (action === "allow" && model.warnsOnWildcardAllow && (spec.kind === "bash" || spec.kind === "powershell") && spec.wildcard) {
-          warningKey = "toolApprovalDialog.wildcardAllowBroaderScope";
+      } else if (request.shellRule !== undefined) {
+        const { dialect, gitBashPrefixRule, exactRule } = request.shellRule;
+        if (!isShellRuleForDialect(spec, dialect, gitBashPrefixRule !== undefined) ||
+            (gitBashPrefixRule !== undefined && !isOfferedGitBashRule(spec, canonical, exactRule, gitBashPrefixRule))) {
+          invalidRule = true;
+        } else {
+          subject = { kind: "rule", pattern, target: "command",
+            ...(spec.kind === "bash" && spec.gitBash !== undefined ? { gitBash: spec.gitBash } : {}) };
+          if (action === "allow" && model.warnsOnWildcardAllow && spec.wildcard) warningKey = "toolApprovalDialog.wildcardAllowBroaderScope";
         }
-      } catch {
-        invalidRule = edited;
       }
+    } catch {
+      invalidRule = true;
     }
   } else if (model.variant === "path-grant" && action === "allow" && option.rule !== null) {
     subject = { kind: "folder", path: option.rule };
@@ -136,22 +141,29 @@ export function describeChoiceOutcome(
     }
   }
 
+  // The renderer may only have masked command text. A compatible shell draft still needs the host's command and launch evidence.
   const rule = pattern !== undefined && (shell || egress !== undefined)
-    ? { pattern, edited, ...(warningKey === undefined ? {} : { warningKey }) } : undefined;
-  // An edited network rule must match before the host gets as far as a write refusal.
-  const result: ChoiceOutcome = invalidRule || (option.needsEdit && pattern === undefined)
-    ? { ...outcome("pending"), reason: "hostValidation" }
-    : homeFolderRefused && (lifetime === "project" || lifetime === "everywhere")
-      ? { ...outcome(hasEvidence ? "pending" : once), reason: "homeFolderRefused" }
-      : outcome(lifetime, subject, lifetime === "project" || (model.variant === "exact" && lifetime === "conversation") ? project : undefined);
-  return { ...result, ...(rule === undefined ? {} : { rule }), ...(hasEvidence ? { readjudicate: true } : {}) };
+    ? { pattern, edited, ...(shell && edited && !invalidRule ? { requiresHostMatch: true as const } : {}),
+      ...(warningKey === undefined ? {} : { warningKey }) } : undefined;
+  // The host checks rule compatibility before it tries to keep a durable answer.
+  const result: ChoiceOutcome = invalidRule
+    ? { ...outcome("pending"), reason: edited ? "invalidDraft" : "hostValidation" }
+    : option.needsEdit && pattern === undefined
+      ? { ...outcome("pending"), reason: "hostValidation" }
+      : homeFolderRefused && (lifetime === "project" || lifetime === "everywhere")
+        ? { ...outcome(hasEvidence ? "pending" : once), reason: "homeFolderRefused" }
+        : outcome(lifetime, subject, lifetime === "project" || (model.variant === "exact" && lifetime === "conversation") ? project : undefined);
+  const invocationGrant = result.subject.kind === "rule" && result.subject.target === "network" && network?.egressScope === "once"
+    ? result.subject.requested : undefined;
+  return { ...result, ...(rule === undefined ? {} : { rule }), ...(hasEvidence ? { readjudicate: true } : {}),
+    ...(invocationGrant === undefined ? {} : { invocationGrant }) };
 }
 
 type Translate = (key: string, params?: Record<string, string>) => string;
 
 const shown = (value: string) => revealHiddenCharacters(value, { lineBreaks: true });
 const shownApprovalPath = (value: string) => shown(displayHostPath(value));
-export function approvalFolderName(path: string): string {
+function approvalFolderName(path: string): string {
   const trimmed = path.replace(/[\\/]+$/u, "");
   return trimmed.slice(Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\")) + 1) || path;
 }
@@ -191,8 +203,41 @@ function siteHost(origin: string): string {
   }
 }
 
-export function choiceOutcomeText(t: Translate, outcome: ChoiceOutcome, surface: "help" | "hint" | "notice" = "help"): string {
+export function choiceOutcomeText(t: Translate, outcome: ChoiceOutcome, surface: "help" | "hint" | "notice" | "settings" = "help"): string {
+  const text = formatOutcomeText(t, outcome, surface);
+  return surface !== "notice" && outcome.rule?.requiresHostMatch ? t("approvalHelp.shellDraftOutcome", { outcome: text }) : text;
+}
+
+export function shellProjectTargetText(t: Translate, outcome: ChoiceOutcome | null): string | null {
+  if (outcome?.project === undefined) return null;
+  return t("toolApprovalDialog.shellScopeProjectTarget", { root: shown(approvalFolderName(displayHostPath(outcome.project))) });
+}
+
+export function outsideSandboxText(t: Translate, project: ChoiceOutcome | null, everywhere: ChoiceOutcome | null): string {
+  return t(project?.persisted || everywhere?.persisted ? "toolApprovalDialog.shellOutsideSandbox" : "toolApprovalDialog.shellOutsideSandboxCurrent");
+}
+
+export function evidenceScopeText(t: Translate, outcome: ChoiceOutcome | null, selected: boolean): string {
+  if (outcome?.reason === "homeFolderRefused" || (selected && outcome?.readjudicate)) return choiceOutcomeText(t, outcome, "hint");
+  return t(selected && outcome?.lifetime === "run" ? "approvalHelp.scopeEvidenceRun" : "toolApprovalDialog.readjudicationNote");
+}
+
+/** A destination warning explains the current choice using the same projection as the rule editor. */
+export function egressBannerText(t: Translate, outcome: ChoiceOutcome): string | null {
+  const { subject, action, lifetime } = outcome;
+  const destination = subject.kind === "destination" ? subject : subject.kind === "rule" && subject.target === "network" ? subject.requested : null;
+  if (destination === null || destination.network === "public") return null;
+  if (destination.network === "local" && subject.kind === "destination" && action === "allow" && lifetime !== "pending") {
+    return t(lifetime === "conversation" ? "egressApprovalCard.localWarningConversation"
+      : lifetime === "one-connection" ? "egressApprovalCard.localWarningConnection" : "egressApprovalCard.localWarning");
+  }
+  const warning = t(destination.network === "unverified" ? "egressApprovalCard.unverifiedWarning" : "egressApprovalCard.localDestination");
+  return `${warning} ${choiceOutcomeText(t, outcome)}`;
+}
+
+function formatOutcomeText(t: Translate, outcome: ChoiceOutcome, surface: "help" | "hint" | "notice" | "settings"): string {
   const { subject, lifetime, reason, action, project, readjudicate, rule } = outcome;
+  if (reason === "invalidDraft") return t("approvalHelp.scopeInvalidDraft");
   if (reason === "hostValidation") return t("approvalHelp.scopeHostValidation");
   if (reason === "homeFolderRefused") {
     if (lifetime === "pending") return t("approvalHelp.scopeReadjudicationRefused");
@@ -207,10 +252,17 @@ export function choiceOutcomeText(t: Translate, outcome: ChoiceOutcome, surface:
   if (subject.kind === "rule" && subject.target === "network" && rule?.edited) {
     const scope = t(lifetime === "conversation" ? "approvalHelp.editedRuleConversation" :
       lifetime === "project" ? "approvalHelp.editedRuleProject" : "approvalHelp.editedRuleEverywhere");
-    return t(action === "allow" ? "approvalHelp.editedNetworkAllow" : "approvalHelp.editedNetworkDeny",
+    const text = t(action === "allow" ? "approvalHelp.editedNetworkAllow" : "approvalHelp.editedNetworkDeny",
       { pattern: shown(subject.pattern), scope });
+    const grant = outcome.invocationGrant;
+    if (grant?.network === "local") return `${text} ${t("approvalHelp.editedLocalInvocation")}`;
+    if (grant?.network === "unverified") return `${text} ${t("approvalHelp.editedUnverifiedInvocation")}`;
+    return text;
   }
-  if (action === "deny") return t(reason === "one-time" ? "approvalHelp.deny" : "approvalHelp.scopeDenyAlways");
+  if (action === "deny") {
+    return t(reason === "one-time" ? "approvalHelp.deny"
+      : surface === "settings" ? "toolApprovalDialog.exactDenyInSettings" : "approvalHelp.scopeDenyAlways");
+  }
   if (subject.kind === "destination") {
     if (lifetime === "invocation") return t("approvalHelp.egressAllowOnce");
     if (lifetime === "one-connection") return t("approvalHelp.egressOneConnection");

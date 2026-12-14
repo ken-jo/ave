@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 import "../../../../../test/renderer/setup.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { ToolApprovalContent } from "../ToolApprovalContent.js";
 import { openDecisionMenu, selectDecision } from "./support/decision-bar.js";
 import type { ApprovalRequest } from "../../types.js";
 import { TEST_IDS } from "../../../../shared/test-ids.js";
-import { t } from "../../../../i18n/runtime.js";
+import { getLocale, setLocale, t } from "../../../../i18n/runtime.js";
 import { ApprovalSurfaceProvider, type ApprovalSurfaceContextValue } from "../../hooks/use-approval.js";
 import { HOME_FOLDER_REFUSED } from "../../../../shared/permissions-events.js";
 
@@ -35,7 +35,7 @@ describe("network approval dock card", () => {
     const onDecide = renderCard(request);
     expect(screen.getByTestId("approval-decision-bar")).toHaveAttribute("data-approval-variant", "network");
     expect(screen.getByTestId("egress-approval-target")).toHaveTextContent("downloads.example.com:443");
-    expect(screen.queryByTestId("approval-help-toggle")).toBeNull();
+    expect(screen.getByTestId("approval-help-toggle")).toBeInTheDocument();
     expect(screen.getByTestId("egress-approval-card")).toHaveTextContent(t("egressApprovalCard.revokeHint"));
     expect(screen.getByTestId(TEST_IDS.allowSessionButton)).toHaveTextContent(t("toolApprovalDialog.decisionAllowSession"));
     fireEvent.click(screen.getByTestId(TEST_IDS.approveButton));
@@ -149,6 +149,33 @@ describe("network approval dock card", () => {
     for (const choice of ["allow-project", "allow-everywhere"]) {
       expect(screen.getByTestId(`approval-choice-${choice}`)).toHaveAttribute("data-disabled");
       expect(screen.getByTestId(`approval-choice-${choice}-reason`)).toHaveTextContent(t("toolApprovalDialog.networkLocalScopeNotOffered"));
+    }
+  });
+
+  it("explains both effects of an edited conversation rule for a local destination", () => {
+    const previous = getLocale();
+    setLocale("en");
+    try {
+      renderCard({ ...request, egressHost: {
+        host: "nas.local", port: 445, rule: "Network(nas.local:445)", network: "local", scopes: ["once", "session"],
+      } });
+      const banner = screen.getByTestId("egress-approval-local-warning");
+      expect(banner).toHaveTextContent("You can allow it for this conversation.");
+      selectDecision("allow-session");
+      fireEvent.click(screen.getByTestId("approval-edit-rule"));
+      fireEvent.change(screen.getByTestId("approval-rule-input"), { target: { value: "Network(nas.local)" } });
+      expect.soft(banner).not.toHaveTextContent("You can allow it for this conversation.");
+      const editor = screen.getByTestId("approval-rule-scope");
+      expect.soft(editor).toHaveTextContent(/public connections.*this conversation/i);
+      expect.soft(editor).toHaveTextContent(/local.*current invocation.*new invocation.*ask/i);
+      expect.soft(banner).toHaveTextContent(editor.textContent ?? "");
+      fireEvent.click(screen.getByTestId("approval-help-toggle"));
+      const help = screen.getByTestId("approval-help");
+      const conversation = within(help).getAllByTestId("approval-help-scope").find(row => row.dataset.choice === "allow-session");
+      expect(conversation).toHaveTextContent(editor.textContent ?? "");
+    } finally {
+      cleanup();
+      setLocale(previous);
     }
   });
 

@@ -84,8 +84,8 @@ export function ApprovalHelp({
             : askRule ? <p ref={reasonRef} data-testid="approval-help-ask-rule">{t("approvalHelp.askRule")}</p>
             : <p ref={reasonRef} data-testid="approval-help-why">{t("approvalHelp.why")}</p>}
           <ul className="space-y-1">
-            <li>{term(DECISION_LABEL_KEYS["allow-once"], scopeText("allow-once"))}</li>
-            <li>{term(DECISION_LABEL_KEYS["deny-once"], scopeText("deny-once"))}</li>
+            <li data-testid="approval-help-once" data-choice="allow-once">{term(DECISION_LABEL_KEYS["allow-once"], scopeText("allow-once"))}</li>
+            <li data-testid="approval-help-once" data-choice="deny-once">{term(DECISION_LABEL_KEYS["deny-once"], scopeText("deny-once"))}</li>
           </ul>
           {scopes.length > 0 ? (
             <>

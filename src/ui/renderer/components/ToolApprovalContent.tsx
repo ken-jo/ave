@@ -68,7 +68,7 @@ import { commandRouteBackendDetail, commandRouteLabel, shellExecutionEnvironment
 import { terminalCommandLookalikes } from "../../../shared/terminal-command-lookalikes.js";
 import { ApprovalDecisionBar, committedAllowChoice, decisionSlotsDisabled, editedRuleFor, useApprovalDecisionState } from "./permissions/ApprovalDecisionBar.js";
 import { ApprovalHelp } from "./permissions/ApprovalHelp.js";
-import { approvalFolderName, choiceOutcomeText, describeChoiceOutcome } from "./permissions/approval-choice-outcome.js";
+import { choiceOutcomeText, describeChoiceOutcome, evidenceScopeText, outsideSandboxText, shellProjectTargetText } from "./permissions/approval-choice-outcome.js";
 import { useApprovalHelp } from "../hooks/use-approval-help.js";
 import {
   allowRefusalKey,
@@ -1076,6 +1076,7 @@ export function ToolApprovalContent({
   const selectedOutcome = decision.selected === null ? null : outcomeFor(decision.selected);
   const deniedOutcome = selectedOutcome?.action === "deny" && selectedOutcome.reason === "homeFolderRefused" ? selectedOutcome : null;
   const projectOutcome = outcomeFor("allow-project");
+  const shellProjectCaption = shellRule ? shellProjectTargetText(tHook, projectOutcome) : null;
   const everywhereOutcome = outcomeFor("allow-everywhere");
   const sessionOutcome = outcomeFor("allow-session");
   const folderProject = everywhereOutcome?.subject.kind === "folder" ? everywhereOutcome : null;
@@ -1319,10 +1320,10 @@ export function ToolApprovalContent({
                     <code className="font-mono">{revealHiddenCharacters(request.reason.trim(), { lineBreaks: true })}</code>
                   </p>
                 ) : null}
-                {request.shellRule ? (
+                {shellRule && projectOutcome?.project !== undefined ? (
                   <p className="break-all text-tiny text-muted-foreground" data-testid="approval-shell-project-root">
                     {tHook("toolApprovalDialog.rowProjectFolder")}:{" "}
-                    <code className="font-mono">{revealHiddenCharacters(displayHostPath(request.shellRule.projectRoot), { lineBreaks: true })}</code>
+                    <code className="font-mono">{revealHiddenCharacters(displayHostPath(projectOutcome.project), { lineBreaks: true })}</code>
                   </p>
                 ) : null}
                 {fullUrl ? (
@@ -1541,11 +1542,10 @@ export function ToolApprovalContent({
               <div className="space-y-1" data-testid="approval-shell-rule-context">
                 {/* Only unconfined runs display the outside-sandbox warning. */}
                 {showsHostExecution ? (
-                  <p className="text-dense text-muted-foreground" data-testid="approval-shell-outside-sandbox">{tHook(projectOutcome?.persisted || everywhereOutcome?.persisted
-                    ? "toolApprovalDialog.shellOutsideSandbox" : "toolApprovalDialog.shellOutsideSandboxCurrent")}</p>
+                  <p className="text-dense text-muted-foreground" data-testid="approval-shell-outside-sandbox">{outsideSandboxText(tHook, projectOutcome, everywhereOutcome)}</p>
                 ) : null}
-                {projectOutcome?.reason !== "homeFolderRefused" ? <p className="break-all text-tiny text-muted-foreground" data-testid="approval-shell-rule-scope-target">
-                    {tHook("toolApprovalDialog.shellScopeProjectTarget", { root: approvalFolderName(displayHostPath(shellRule.projectRoot)) })}
+                {shellProjectCaption !== null ? <p className="break-all text-tiny text-muted-foreground" data-testid="approval-shell-rule-scope-target">
+                    {shellProjectCaption}
                   </p> : null}
                 {/* An -EncodedCommand payload is shown as the script it runs; the host checked that text, and no rule covers it. */}
                 {shellRule.decodedCommands?.map((decoded, index) => (
@@ -1572,10 +1572,7 @@ export function ToolApprovalContent({
                   </Label>
                 </div>
                 <p id={`approval-readjudication-note-${request.id}`} className="text-tiny text-muted-foreground">
-                  {evidenceOutcome?.reason === "homeFolderRefused" || (readjudicateSelected && evidenceOutcome?.readjudicate)
-                    ? choiceOutcomeText(tHook, evidenceOutcome, "hint")
-                    : readjudicateSelected && evidenceOutcome?.lifetime === "run"
-                      ? tHook("approvalHelp.scopeEvidenceRun") : tHook("toolApprovalDialog.readjudicationNote")}
+                  {evidenceScopeText(tHook, evidenceOutcome, readjudicateSelected)}
                 </p>
                 <code className="block break-all text-tiny text-muted-foreground" data-testid="approval-readjudication-evidence">
                   {request.readjudication?.pluginId} · {request.readjudication?.signerKeyId} · {request.readjudication?.artifactSha256}

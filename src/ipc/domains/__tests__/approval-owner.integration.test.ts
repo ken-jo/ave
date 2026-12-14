@@ -1,5 +1,8 @@
-import { describeChoiceOutcome } from "../../../ui/renderer/components/permissions/approval-choice-outcome.js";
-import { conversationAskDecisionModel, exactDecisionModel, networkDecisionModel } from "../../../ui/renderer/components/permissions/approval-decision.js";
+import { choiceOutcomeText, describeChoiceOutcome } from "../../../ui/renderer/components/permissions/approval-choice-outcome.js";
+import { conversationAskDecisionModel, exactDecisionModel, networkAnswer, networkDecisionModel, shellDecisionModel } from "../../../ui/renderer/components/permissions/approval-decision.js";
+import { createEgressAskCallback } from "../../../permissions/egress-ask.js";
+import { EgressGrantStore } from "../../../permissions/egress-grants.js";
+import type { ShellEgressOwner } from "../../../permissions/egress-invocations.js";
 import * as approvalPersistence from "../../../permissions/approval-persistence-guard.js";
 import { captureInvocationCorrelations, collectPermissionEvents } from "../../../__tests__/support/permission-events.js";
 import { RULE_PROVENANCE } from "../../../permissions/decision-provenance.js";
@@ -15,6 +18,7 @@ import { bindPluginInstanceIntegrity, recordPluginFactoryIntegrity } from "../..
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { t } from "../../../i18n/runtime.js";
+import { translate } from "../../../i18n/translate.js";
 import { makeSubAgentApprovalAdapter } from "../../../engine/subagent-runner.js";
 import { terminalSessionFixture } from "../../../__tests__/support/terminal-session-fixtures.js";
 import { TERMINAL_TEST_NONCE, terminalMarker } from "../../../__tests__/support/terminal-markers.js";
@@ -23,7 +27,7 @@ import { __resetTerminalBlocksForTest, registerTerminalBlockTracker, TerminalBlo
 import { PermissionTestResources } from "../../../permissions/__tests__/test-resources.js";
 import { ApprovalGate, type ApprovalRequest, type ApprovalRequestInput, IPC_APPROVAL_REQUEST, IPC_APPROVAL_SETTLED } from "../../../permissions/approval-gate.js";
 import { buildPermissionEvaluationContext } from "../../../permissions/evaluation-context.js";
-import { createApprovalGateEgressRequester } from "../../../permissions/egress-approval.js";
+import { createApprovalGateEgressRequester, createShellNetworkPermissionEvaluator } from "../../../permissions/egress-approval.js";
 import { DEFAULT_JUDGE_SETTINGS } from "../../../permissions/judge/judge-settings.js";
 import * as terminalWriteAuthority from "../../../permissions/host-terminal-write-authority.js";
 import { PermissionManager, type PermissionCheckResult } from "../../../permissions/permission-manager.js";
@@ -1015,6 +1019,75 @@ describe("live native approval ownership", () => {
     expect((await f.manager.checkNetworkPermission(later, { ...context, sessionId: "other-conversation" })).rule).toBeUndefined();
   });
 
+  it("saves a public conversation rule while granting the named local destination for one invocation", async () => {
+    const f = await subject("strict");
+    vi.stubEnv("AVE_HOME", f.root);
+    const destination = { host: "nas.local", port: 445 };
+    const requester = createApprovalGateEgressRequester(f.gate, f.manager);
+    const requested = vi.fn(requester);
+    const grants = new EgressGrantStore(join(f.root, "egress-grants.json"));
+    const owners = new Map<string, ShellEgressOwner>(["first-invocation", "fresh-invocation"].map(token => [token, {
+      kind: "shell", toolName: "bash", toolUseId: token, context: {
+        sessionId: SESSION_ID, workspaceRoot: f.root, approvalSurface: "interactive",
+      },
+    }]));
+    const ask = createEgressAskCallback({
+      identityStrength: () => "kernel-channel",
+      ownerOf: token => owners.get(token),
+      abortSignalOf: () => undefined,
+      workerAllowedDomains: () => [],
+      grants,
+      evaluateShellPermission: createShellNetworkPermissionEvaluator(f.manager),
+      shellAskEnabled: () => true,
+      requester: () => requested,
+      audit: () => {},
+    });
+    const connect = (attributionKey: string) => ask(destination, {
+      phase: "resolved", identity: "listener", attributionKey, addresses: ["192.168.1.10"], resolution: "pinned",
+    });
+    const first = connect("first-invocation");
+    onTestFinished(async () => {
+      f.gate.disposeAll();
+      await first;
+    });
+    const card = await Promise.race([f.waitForCard(), first.then(result => {
+      throw new Error(`Connection settled before the approval card: ${JSON.stringify(result)}`);
+    })]);
+    const egress = card.egressHost;
+    if (egress === undefined) throw new Error("Missing egress card");
+    expect(egress).toMatchObject({ network: "local", scopes: ["once", "session"] });
+    const pattern = "Network(nas.local)";
+    const plan = networkAnswer(egress, "allow-session", pattern);
+    expect(plan.egressScope).toBe("once");
+    expect(await invoke(PERMISSIONS.userApprovalRecord, frameEvent(f.windowA), {
+      requestId: card.id, args: JSON.stringify(card.args), decision: "allow", scope: "session",
+      verdictAtApproval: f.gate.getRequestSnapshot(card.id)?.verdictAtApproval,
+      rule: plan.rule, intent: { inputOrigin: "user-keyboard", userActivation: true },
+    })).toEqual({ ok: true });
+    expect(f.manager.listSessionRules(SESSION_ID)).toEqual([]);
+    invoke(PERMISSIONS.approvalRespond, frameEvent(f.windowA), {
+      ...allowOnceCardAnswer(card), choice: plan.choice, egressScope: plan.egressScope,
+    });
+    await expect(first).resolves.toBe(true);
+    await expect(connect("first-invocation")).resolves.toBe(true);
+    expect(requested).toHaveBeenCalledTimes(1);
+
+    requested.mockResolvedValueOnce({ allow: false, reason: "Declined the fresh invocation" });
+    await expect(connect("fresh-invocation")).resolves.toMatchObject({ allow: false, reason: "Declined the fresh invocation" });
+    expect(requested).toHaveBeenCalledTimes(2);
+    const context = { sessionId: SESSION_ID, projectRulesCwd: f.root, approvalSurface: "interactive" } as const;
+    const publicSubject = { ...destination, port: 8443, source: "builtin", network: "public", ruleScopes: ["session"] } as const;
+    expect((await f.manager.checkNetworkPermission(publicSubject, context)).rule).toMatchObject({ decision: "allow", scope: "session" });
+    expect((await f.manager.checkNetworkPermission(publicSubject, { ...context, sessionId: "other" })).rule).toBeUndefined();
+
+    const outcome = describeChoiceOutcome({ model: networkDecisionModel(egress, card.sessionId), request: card }, "allow-session", { editedRule: pattern });
+    expect(outcome).toMatchObject({ lifetime: "conversation", invocationGrant: { kind: "destination", network: "local", ...destination } });
+    if (outcome === null) throw new Error("Missing edited outcome");
+    const copy = choiceOutcomeText((key, vars) => translate("en", key, vars), outcome);
+    expect(copy).toMatch(/public connections.*this conversation/i);
+    expect(copy).toMatch(/local.*current invocation.*new invocation.*ask/i);
+  });
+
   it("keeps a direct network ask answer only for the same destination and conversation", async () => {
     const f = await subject("strict");
     vi.stubEnv("AVE_HOME", f.root);
@@ -1244,6 +1317,33 @@ describe("live native approval ownership", () => {
       expect(await approvals.listApprovals()).toEqual([]);
     }
     expect(existsSync(approvals.userApprovalFilePath())).toBe(false);
+  });
+
+  it("rejects a different rule kind before the home-folder fallback", async () => {
+    const f = await subject("strict");
+    vi.stubEnv("AVE_HOME", f.root);
+    setAveHomeConfigurationRefusedAtBoot(f.root);
+    onTestFinished(_resetAveHomePrivacyForTest);
+    f.queueCard({ toolName: "bash", toolCategory: "shell", args: { command: "printf ready" } });
+    const card = await f.waitForCard();
+    expect(card.homeFolderRefused).toBe(true);
+    const shellRule = card.shellRule;
+    if (shellRule === undefined) throw new Error("Missing shell card");
+    const pattern = "Network(example.test:443)";
+    const persist = vi.spyOn(f.manager, "addRulePersist");
+    expect(await invoke(PERMISSIONS.userApprovalRecord, frameEvent(f.windowA), {
+      requestId: card.id, args: JSON.stringify(card.args), decision: "allow", scope: "persistent",
+      verdictAtApproval: "low", rule: { action: "allow", scope: "project", pattern },
+      intent: { inputOrigin: "user-keyboard", userActivation: true },
+    })).toMatchObject({ ok: false, error: "rule-does-not-match" });
+    expect(f.gate.pendingCount).toBe(1);
+    expect(persist).not.toHaveBeenCalled();
+    expect(f.execute).not.toHaveBeenCalled();
+
+    const outcome = describeChoiceOutcome({ model: shellDecisionModel(shellRule), request: card }, "allow-project", { editedRule: pattern });
+    expect(outcome).toMatchObject({ lifetime: "pending", persisted: false });
+    if (outcome === null) throw new Error("Missing edited outcome");
+    expect(choiceOutcomeText((key, vars) => translate("en", key, vars), outcome)).toMatch(/invalid draft.*not saved.*request stays pending/i);
   });
 
   it("lets only the current owner persist the host-derived exact shell rule", async () => {

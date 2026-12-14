@@ -8,7 +8,6 @@ import { TEST_IDS } from "../../../../shared/test-ids.js";
 import { ApprovalSurfaceProvider, type ApprovalSurfaceContextValue } from "../../hooks/use-approval.js";
 import type { ApprovalRequest } from "../../types.js";
 import { ToolApprovalContent } from "../ToolApprovalContent.js";
-import { ApprovalHelp } from "../permissions/ApprovalHelp.js";
 import { choiceOutcomeText, describeChoiceOutcome, type ChoiceOutcome } from "../permissions/approval-choice-outcome.js";
 import {
   conversationAskDecisionModel, exactDecisionModel, networkDecisionModel, pathGrantDecisionModel, shellDecisionModel,
@@ -103,7 +102,7 @@ function expectedOutcome(row: (typeof CASES)[number]): Partial<ChoiceOutcome> | 
     : !isRemembering(choice) ? once
     : choice === "allow-everywhere" && name === "folder" ? "project" : LIFETIMES[choice];
   const persisted = durable && !refused && !invalidDestination;
-  const reason = invalidDestination ? "hostValidation" : persisted ? undefined : fallback ? "homeFolderRefused" : isRemembering(choice) ? "in-memory" : "one-time";
+  const reason = invalidDestination ? "invalidDraft" : persisted ? undefined : fallback ? "homeFolderRefused" : isRemembering(choice) ? "in-memory" : "one-time";
   const exact = { kind: "exact", tool: card.request.toolName, ...(name === "folder" ? { target: TARGET } : {}) };
   const subject = egress
     ? name === "egress" && isRemembering(choice) && !fallback && !invalidDestination && (choice === "deny-always" || draft !== undefined)
@@ -149,8 +148,9 @@ it.each(VISIBLE_CASES)("renders $name · $choice · home refused=$refused · dra
   });
   const outcome = outcomeFor(row.choice);
   if (outcome === null) throw new Error("Expected an offered choice");
-  const record = vi.fn().mockResolvedValue(outcome.reason === "homeFolderRefused"
-    ? { ok: false, error: HOME_FOLDER_REFUSED } : outcome.reason === "hostValidation"
+  const expected = expectedOutcome(row);
+  const record = vi.fn().mockResolvedValue(expected?.reason === "homeFolderRefused"
+    ? { ok: false, error: HOME_FOLDER_REFUSED } : expected?.reason === "invalidDraft"
       ? { ok: false, error: "rule-does-not-match" } : { ok: true });
   const notice = vi.fn();
   const onDecide = vi.fn();
@@ -164,14 +164,11 @@ it.each(VISIBLE_CASES)("renders $name · $choice · home refused=$refused · dra
     fireEvent.click(screen.getByTestId("approval-edit-rule"));
     fireEvent.change(screen.getByTestId("approval-rule-input"), { target: { value: row.draft } });
   }
-  const toggle = screen.queryByTestId("approval-help-toggle");
-  if (toggle) fireEvent.click(toggle);
-  else render(<ApprovalHelp model={row.card.model} personOnly={false} askRule={row.name === "direct ask egress"}
-    open onOpenChange={vi.fn()} outcomeFor={outcomeFor} />);
+  fireEvent.click(screen.getByTestId("approval-help-toggle"));
   const help = screen.getByTestId("approval-help");
-  const helpRow = isRemembering(row.choice) ? within(help).getAllByTestId("approval-help-scope")
-    .find(item => item.dataset.choice === row.choice) : help;
-  expect(helpRow).toHaveTextContent(choiceOutcomeText(t, outcome));
+  const helpRow = within(help).getAllByTestId(isRemembering(row.choice) ? "approval-help-scope" : "approval-help-once")
+    .find(item => item.dataset.choice === row.choice);
+  expect(helpRow?.lastChild?.textContent).toBe(choiceOutcomeText(t, outcome));
 
   if (isRemembering(row.choice) && outcome.action === "deny" && outcome.reason === "homeFolderRefused") {
     expect(screen.getByTestId("approval-refused-deny-scope")).toHaveTextContent(choiceOutcomeText(t, outcome, "hint"));
@@ -217,7 +214,7 @@ it.each(VISIBLE_CASES)("renders $name · $choice · home refused=$refused · dra
   const button = outcome.action === "deny" ? TEST_IDS.denyButton : row.choice === "allow-once" ? TEST_IDS.approveButton : TEST_IDS.allowSessionButton;
   fireEvent.click(screen.getByTestId(button));
   if (outcome.lifetime === "pending") {
-    const error = outcome.reason === "hostValidation" ? "egress-approval-save-error" : "exact-decision-save-error";
+    const error = outcome.reason === "invalidDraft" ? "egress-approval-save-error" : "exact-decision-save-error";
     await waitFor(() => expect(screen.getByTestId(error)).toBeInTheDocument());
     expect(onDecide).not.toHaveBeenCalled();
     if (outcome.readjudicate) expect(screen.getByTestId("approval-readjudication")).toHaveTextContent(choiceOutcomeText(t, outcome));

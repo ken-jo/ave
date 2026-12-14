@@ -178,7 +178,7 @@ export function ApprovalDecisionBar({
                   {scopeHint ?? t(previewKey)}{" "}
                   {scopeHint === undefined ? <code className="font-mono text-micro text-foreground" data-testid="approval-rule-pattern">{preview}</code> : null}
                 </>
-              ) : editing === "settings" ? scopeHint ?? t("toolApprovalDialog.exactDenyInSettings") : null}
+              ) : editing === "settings" && outcome ? choiceOutcomeText(t, outcome, "settings") : null}
             </p>
             {editing === "inline" && !editorOpen ? (
               <Button type="button" size="sm" variant="outline" className="h-7 px-2 text-micro" disabled={lockAll}
@@ -214,8 +214,6 @@ export function ApprovalDecisionBar({
               {outcome && (rule?.edited || scopeHint !== undefined) && !(warnWildcard && scopeHint !== undefined) ? (
                 <p className="break-words text-tiny text-muted-foreground" data-testid="approval-rule-scope">
                   {choiceOutcomeText(t, outcome, "hint")}
-                  {rule?.edited && model.variant !== "network" && outcome.reason !== "hostValidation"
-                    ? <>{" "}{t("approvalHelp.scopeHostValidation")}</> : null}
                 </p>
               ) : null}
               {warnWildcard ? (

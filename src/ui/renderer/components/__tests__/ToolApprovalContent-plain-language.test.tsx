@@ -165,7 +165,7 @@ describe("approval card default view in plain words", () => {
       id: "plain-shell-project", category: "tool", kind: "tool", toolName: "bash", toolCategory: "shell", source: "builtin",
       trustOrigin: "llm-tool-arg", args: { command: "df -h" }, reason: "Review shell command", createdAt: 0, requireExplicit: false,
       persistentAllowAllowed: true, persistentApprovalCwd: root,
-      shellRule: { dialect: "bash", denyRule: "df -h", denyAllowed: true, exactRule: "df -h", projectCwd: root, projectRoot: root,
+      shellRule: { dialect: "bash", denyRule: "Bash(df -h)", denyAllowed: true, exactRule: "Bash(df -h)", projectCwd: root, projectRoot: root,
         sessionAllowed: true, persistentAllowed: true },
     } as ApprovalRequest);
     const shown = defaultViewText();

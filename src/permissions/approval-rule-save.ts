@@ -2,7 +2,7 @@
 import type { ApprovalGate } from "./approval-gate.js";
 import type { PermissionManager } from "./permission-manager.js";
 import { gitBashExecutableCurrent } from "./rules/git-bash-executable.js";
-import { RuleSpecifierError, canonicalRuleSpecifier, matchesWebFetchHost, normalizeRuleSpecifierInput, parseRuleSpecifier } from "./rules/rule-specifier.js";
+import { RuleSpecifierError, canonicalRuleSpecifier, isOfferedGitBashRule, matchesWebFetchHost, normalizeRuleSpecifierInput, parseRuleSpecifier } from "./rules/rule-specifier.js";
 import { isWildcardShellRule, shellRuleCoversCommand } from "./rules/shell-rule-approval.js";
 import { maskSensitiveData } from "../audit/dlp-filter.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
@@ -222,8 +222,7 @@ export function planApprovalCardRule(
   try {
     if (target.kind === "shell" && target.context.gitBashPrefixRule !== undefined) {
       const spec = parseRuleSpecifier(pattern);
-      if (pattern !== target.context.exactRule && (target.context.gitBashPrefixRule === null ||
-          spec.kind !== "bash" || spec.gitBash !== "prefix")) return fail("invalid-rule");
+      if (!isOfferedGitBashRule(spec, pattern, target.context.exactRule, target.context.gitBashPrefixRule)) return fail("invalid-rule");
     }
     if (!decidesRequest(target, pattern, action)) {
       return fail("rule-does-not-match", `${pattern} does not ${action === "allow" ? "allow" : "deny"} this request`);

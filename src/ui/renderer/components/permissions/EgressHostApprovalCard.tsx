@@ -9,7 +9,7 @@ import { ApprovalDecisionBar, committedAllowChoice, decisionSlotsDisabled, edite
 import { ApprovalHelp } from "./ApprovalHelp.js";
 import { conversationAskDecisionModel, networkAnswer, networkDecisionModel, oneShotDecisionModel, ruleSaveErrorText, type ApprovalCardChoice, type ApprovalDecisionModel } from "./approval-decision.js";
 
-import { choiceOutcomeText, describeChoiceOutcome, egressTargetLabel } from "./approval-choice-outcome.js";
+import { choiceOutcomeText, describeChoiceOutcome, egressBannerText, egressTargetLabel } from "./approval-choice-outcome.js";
 
 type Decide = (choice: ApprovalChoice, pattern?: string, extras?: ApprovalDecisionExtras) => void;
 
@@ -110,21 +110,24 @@ function useNetworkAnswer(request: ApprovalRequest, decide: Decide, model: Appro
   return { answer, recording, error, warning };
 }
 
-/** The shared decision row for a network ask, with its save error under it. */
-function NetworkDecisionRow({
+const TOOL_LABELS: Record<string, string> = { bash: "Bash", powershell: "PowerShell" };
+
+function NetworkApprovalCard({
   request,
+  payload,
+  conversationLabel,
   locked,
-  model,
   decide,
-  compact = false,
 }: {
   request: ApprovalRequest;
+  payload: NonNullable<ApprovalRequest["egressHost"]>;
+  conversationLabel: string;
   locked: boolean;
-  model: ApprovalDecisionModel;
   decide: Decide;
-  compact?: boolean;
-}): ReactElement | null {
+}): ReactElement {
   const { t } = useTranslation();
+  const model = request.explicitAskRule ? conversationAskDecisionModel(request.allowedChoices?.includes("allow-session") === true)
+    : networkDecisionModel(payload, request.sessionId);
   const { answer, recording, error, warning } = useNetworkAnswer(request, decide, model);
   const state = useApprovalDecisionState(request.id);
   const [helpRequestId, setHelpRequestId] = useState<string | null>(null);
@@ -135,6 +138,8 @@ function NetworkDecisionRow({
   const selection = state.selected === null ? null : outcomeFor(state.selected);
   const committed = committedAllowChoice(model, state.selected);
   const allowOutcome = committed === null ? null : outcomeFor(committed);
+  const bannerOutcome = selection ?? allowOutcome ?? outcomeFor("allow-once");
+  const banner = bannerOutcome === null ? null : egressBannerText(t, bannerOutcome);
   const durableAllows = (["allow-project", "allow-everywhere"] as const).flatMap(choice => {
     const outcome = outcomeFor(choice);
     return outcome === null ? [] : [{ outcome, label: t(model.options[choice].labelKey) }];
@@ -142,8 +147,34 @@ function NetworkDecisionRow({
   const refusedAllows = durableAllows.filter(({ outcome }) => outcome.reason === "homeFolderRefused");
   const sameRefusal = refusedAllows[0]?.outcome;
   return (
-    <div className="min-w-0 space-y-1">
-      {request.homeFolderRefused === true ? (
+    <section
+      className="flex min-w-0 flex-col gap-3 px-3 py-2 sm:px-4 sm:py-3"
+      data-testid="egress-approval-card"
+      data-approval-request-id={request.id}
+      data-egress-host={payload.host}
+      data-egress-port={payload.port}
+    >
+      <div className="min-w-0 space-y-1">
+        <h3 className="text-body-sm font-semibold">{t("egressApprovalCard.title")}</h3>
+        <p className="min-w-0 break-words text-micro text-muted-foreground">
+          {request.humanOnlyFloor ? t("approvalHelp.personOnly")
+            : request.manualRerunApproval ? t("approvalHelp.manualRerun")
+            : request.explicitAskRule ? t("approvalHelp.askRule")
+            : t("egressApprovalCard.body", { tool: TOOL_LABELS[request.toolName] ?? request.toolName })}
+        </p>
+        <code className="block min-w-0 break-all font-mono text-micro font-semibold" data-testid="egress-approval-target">
+          {egressTargetLabel(payload.host, payload.port)}
+        </code>
+        {banner !== null ? (
+          <p role="note" className="min-w-0 break-words text-micro font-medium text-warning" data-testid={`egress-approval-${payload.network}-warning`}>
+            {banner}
+          </p>
+        ) : null}
+        <p className="min-w-0 break-words text-micro text-muted-foreground">
+          {t("egressApprovalCard.conversation", { conversation: conversationLabel })}
+        </p>
+      </div>
+      <div className="min-w-0 space-y-1">
         <ApprovalHelp
           model={model}
           personOnly={request.humanOnlyFloor === true}
@@ -154,30 +185,29 @@ function NetworkDecisionRow({
           open={helpRequestId === request.id}
           onOpenChange={(open) => setHelpRequestId(open ? request.id : null)}
         />
-      ) : null}
-      <ApprovalDecisionBar model={model} state={state} disabled={disabled} onCommit={answer} compact={compact} stackWhenNarrow={compact}
-        outcome={selection} />
-      {sameRefusal !== undefined ? (
-        <p className="min-w-0 break-words text-micro text-muted-foreground" data-testid="egress-approval-scope-hint">
-          {refusedAllows.map(({ label }) => label).join(" / ")}{" · "}{choiceOutcomeText(t, sameRefusal, "hint")}
-        </p>
-      ) : null}
-      {allowOutcome?.subject.kind === "destination" && allowOutcome.subject.directAsk ? (
-        <p className="text-micro text-muted-foreground" data-testid="egress-approval-scope-hint">{choiceOutcomeText(t, allowOutcome, "hint")}</p>
-      ) : null}
-      {selection?.action === "deny" && selection.reason === "homeFolderRefused" ? (
-        <p className="text-micro text-muted-foreground" data-testid="approval-refused-deny-scope">{choiceOutcomeText(t, selection, "hint")}</p>
-      ) : null}
-      {error ? (
-        <p className="text-dense text-destructive" role="alert" data-testid="egress-approval-save-error">{error}</p>
-      ) : null}
-      {warning ? (
-        <p className="text-dense font-medium text-warning" role="note" data-testid="egress-approval-save-warning">{warning}</p>
-      ) : null}
-      {durableAllows.length > 0 && durableAllows.every(({ outcome }) => outcome.persisted && outcome.subject.kind === "destination") ? (
-        <p className="min-w-0 break-words text-micro text-muted-foreground">{t("egressApprovalCard.revokeHint")}</p>
-      ) : null}
-    </div>
+        <ApprovalDecisionBar model={model} state={state} disabled={disabled} onCommit={answer} outcome={selection} />
+        {sameRefusal !== undefined ? (
+          <p className="min-w-0 break-words text-micro text-muted-foreground" data-testid="egress-approval-scope-hint">
+            {refusedAllows.map(({ label }) => label).join(" / ")}{" · "}{choiceOutcomeText(t, sameRefusal, "hint")}
+          </p>
+        ) : null}
+        {allowOutcome?.subject.kind === "destination" && allowOutcome.subject.directAsk ? (
+          <p className="text-micro text-muted-foreground" data-testid="egress-approval-scope-hint">{choiceOutcomeText(t, allowOutcome, "hint")}</p>
+        ) : null}
+        {selection?.action === "deny" && selection.reason === "homeFolderRefused" ? (
+          <p className="text-micro text-muted-foreground" data-testid="approval-refused-deny-scope">{choiceOutcomeText(t, selection, "hint")}</p>
+        ) : null}
+        {error ? (
+          <p className="text-dense text-destructive" role="alert" data-testid="egress-approval-save-error">{error}</p>
+        ) : null}
+        {warning ? (
+          <p className="text-dense font-medium text-warning" role="note" data-testid="egress-approval-save-warning">{warning}</p>
+        ) : null}
+        {durableAllows.length > 0 && durableAllows.every(({ outcome }) => outcome.persisted && outcome.subject.kind === "destination") ? (
+          <p className="min-w-0 break-words text-micro text-muted-foreground">{t("egressApprovalCard.revokeHint")}</p>
+        ) : null}
+      </div>
+    </section>
   );
 }
 
@@ -196,8 +226,6 @@ function InvalidEgressRequest({ request, locked, onDecide }: { request: Approval
   );
 }
 
-const TOOL_LABELS: Record<string, string> = { bash: "Bash", powershell: "PowerShell" };
-
 export function EgressHostApprovalCard({
   request,
   conversationLabel,
@@ -209,54 +237,13 @@ export function EgressHostApprovalCard({
   interactionLocked?: boolean;
   onDecide: (choice: ApprovalChoice, pattern?: string, extras?: ApprovalDecisionExtras) => void;
 }): ReactElement {
-  const { t } = useTranslation();
   const payload = request.egressHost;
-  const tool = TOOL_LABELS[request.toolName] ?? request.toolName;
   if (payload === undefined) {
     // A request of this kind always carries its payload; one that does not can only be denied, from the same decision row with its allows hidden.
     return <InvalidEgressRequest request={request} locked={interactionLocked} onDecide={onDecide} />;
   }
-  const target = egressTargetLabel(payload.host, payload.port);
-  const model = request.explicitAskRule ? conversationAskDecisionModel(request.allowedChoices?.includes("allow-session") === true)
-    : networkDecisionModel(payload, request.sessionId);
-  const session = describeChoiceOutcome({ model, request }, "allow-session");
-  const once = describeChoiceOutcome({ model, request }, "allow-once");
-  const localNote = session?.lifetime === "conversation" ? "egressApprovalCard.localWarningConversation"
-    : once?.lifetime === "one-connection" ? "egressApprovalCard.localWarningConnection" : "egressApprovalCard.localWarning";
   return (
-    <section
-      className="flex min-w-0 flex-col gap-3 px-3 py-2 sm:px-4 sm:py-3"
-      data-testid="egress-approval-card"
-      data-approval-request-id={request.id}
-      data-egress-host={payload.host}
-      data-egress-port={payload.port}
-    >
-      <div className="min-w-0 space-y-1">
-        <h3 className="text-body-sm font-semibold">{t("egressApprovalCard.title")}</h3>
-        <p className="min-w-0 break-words text-micro text-muted-foreground">
-          {request.humanOnlyFloor ? t("approvalHelp.personOnly")
-            : request.manualRerunApproval ? t("approvalHelp.manualRerun")
-            : request.explicitAskRule ? t("approvalHelp.askRule")
-            : t("egressApprovalCard.body", { tool })}
-        </p>
-        <code className="block min-w-0 break-all font-mono text-micro font-semibold" data-testid="egress-approval-target">
-          {target}
-        </code>
-        {payload.network === "local" ? (
-          <p role="note" className="min-w-0 break-words text-micro font-medium text-warning" data-testid="egress-approval-local-warning">
-            {t(localNote)}
-          </p>
-        ) : null}
-        {payload.network === "unverified" ? (
-          <p role="note" className="min-w-0 break-words text-micro font-medium text-warning" data-testid="egress-approval-unverified-warning">
-            {t("egressApprovalCard.unverifiedWarning")}
-          </p>
-        ) : null}
-        <p className="min-w-0 break-words text-micro text-muted-foreground">
-          {t("egressApprovalCard.conversation", { conversation: conversationLabel })}
-        </p>
-      </div>
-      <NetworkDecisionRow request={request} model={model} locked={interactionLocked} decide={onDecide} />
-    </section>
+    <NetworkApprovalCard request={request} payload={payload} conversationLabel={conversationLabel}
+      locked={interactionLocked} decide={onDecide} />
   );
 }
