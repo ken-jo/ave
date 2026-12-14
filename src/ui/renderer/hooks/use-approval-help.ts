@@ -1,4 +1,4 @@
-import { useCallback, useContext, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useContext, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import {
   ownsOnlyOnboardingBlocker,
   subscribeOnboardingBlockers,
@@ -16,7 +16,11 @@ const INACTIVE_TIP: AutoTipControls = {
 };
 
 /** Each card keeps its own unopened reservation and only spends it when the reason can be read. */
-export function useApprovalHelp(requestId: string | null, blockerOwner: symbol | undefined) {
+export function useApprovalHelp(
+  requestId: string | null,
+  blockerOwner: symbol | undefined,
+  cardScrollRef?: RefObject<HTMLElement | null>,
+) {
   const controls = useContext(ApprovalHelpContext);
   const [, schedule] = useReducer((revision: number) => revision + 1, 0);
   const tip = useAutoTip(controls ?? INACTIVE_TIP, schedule);
@@ -86,9 +90,16 @@ export function useApprovalHelp(requestId: string | null, blockerOwner: symbol |
   const observedRequestId = eligible && openFor === requestId && tip.reservation() !== undefined ? requestId : null;
   useLayoutEffect(() => {
     setReasonVisible(false);
-    const scrollport = scrollRef.current;
+    const body = scrollRef.current;
     const reason = reasonRef.current;
-    if (observedRequestId === null || !scrollport || !reason) return;
+    if (observedRequestId === null || !body || !reason) return;
+
+    // A narrow floating card lets its evidence body grow to its full height.
+    // In that layout the outer card owns the overflow.
+    const card = cardScrollRef?.current;
+    const scrollport = card && card.scrollHeight > card.clientHeight && body.scrollHeight <= body.clientHeight
+      ? card
+      : body;
 
     // Move only the card's scrollport. Scrolling the reason into view through
     // its ancestors could also move the conversation or window.
@@ -122,7 +133,7 @@ export function useApprovalHelp(requestId: string | null, blockerOwner: symbol |
       scrollObserver.disconnect();
       windowObserver.disconnect();
     };
-  }, [observedRequestId]);
+  }, [observedRequestId, cardScrollRef]);
 
   useFirstVisibleFrame(observedRequestId !== null && reasonVisible ? 0 : null, reasonRef, () => {
     const current = candidate.current;

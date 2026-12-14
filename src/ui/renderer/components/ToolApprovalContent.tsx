@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
+  type RefObject,
 } from "react";
 import {
   isSessionOnlyApprovalMemoryScope,
@@ -475,6 +476,7 @@ export function ToolApprovalContent({
   conversationLabel,
   actionTitleVisible = true,
   narrowLaneScroll = false,
+  cardScrollRef,
   scrollWhenShort = false,
   keepEvidenceViewport = false,
   pendingCount = 1,
@@ -494,6 +496,8 @@ export function ToolApprovalContent({
   actionTitleVisible?: boolean;
   /** Let a very narrow floating approval scroll as one card when its footer cannot fit. */
   narrowLaneScroll?: boolean;
+  /** Outer scrollport available when the floating card scrolls as one unit. */
+  cardScrollRef?: RefObject<HTMLElement | null>;
   /** The body shrinks first with the footer pinned; once it is gone the footer overflows into the scrolling container (the dock
    * or lane card) instead of being clipped, so the decision buttons stay reachable at any height. */
   scrollWhenShort?: boolean;
@@ -530,6 +534,7 @@ export function ToolApprovalContent({
   const help = useApprovalHelp(
     open && request && dedicatedCardOf(request) === null ? request.id : null,
     interactionLocked || recordingDecision ? undefined : helpBlockerOwner,
+    cardScrollRef,
   );
   activeRequestIdRef.current = request?.id ?? null;
   const userProvidedPurpose =

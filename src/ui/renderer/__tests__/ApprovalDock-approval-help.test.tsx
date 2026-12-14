@@ -220,6 +220,61 @@ describe("approval help on docked and lane cards", () => {
     expect(document.activeElement).toBe(focus);
   });
 
+  it("reveals the reason through the outer scrollport of a narrow lane card", async () => {
+    const claim = vi.fn(async () => ({ token: "narrow-lane-help" }));
+    const ackShown = vi.fn();
+    const card = () => screen.queryByTestId(TEST_IDS.approvalLaneCard);
+    const body = () => card()?.querySelector("section.overflow-y-auto");
+    const measure = HTMLElement.prototype.getBoundingClientRect;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const outer = card();
+      if (this === outer) return new DOMRect(0, 300, 200, 200);
+      if (this === body()) return new DOMRect(0, 340 - (outer?.scrollTop ?? 0), 200, 400);
+      if (this.dataset.testid === "approval-help-why" && outer) {
+        return new DOMRect(0, 650 - outer.scrollTop, 200, 34);
+      }
+      return measure.call(this);
+    });
+    vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(function (this: Element) {
+      return this === card() ? 200 : this === body() ? 400 : 0;
+    });
+    vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(function (this: Element) {
+      return this === card() ? 480 : this === body() ? 400 : 0;
+    });
+    render(
+      <div data-testid="conversation-scrollport">
+        <button type="button">Composer</button>
+        <ApprovalHelpContext.Provider value={{ claim, release: vi.fn(), ackShown, revision: 0 }}>
+          <ApprovalLaneCard conversationLabel="Narrow lane" queue={[{
+            ...request("long-lane-evidence"), toolName: "bash", toolCategory: "shell",
+            args: { command: "echo line\n".repeat(150) },
+          }]} onDecide={vi.fn()} />
+        </ApprovalHelpContext.Provider>
+      </div>,
+    );
+    const conversation = screen.getByTestId("conversation-scrollport");
+    conversation.scrollTop = 42;
+    const composer = screen.getByRole("button", { name: "Composer" });
+    composer.focus();
+    const windowScrollY = window.scrollY;
+    const reason = await screen.findByTestId("approval-help-why");
+    const outer = card();
+    assert(outer);
+    const bounds = reason.getBoundingClientRect();
+    const reasonVisible = bounds.top >= outer.getBoundingClientRect().top &&
+      bounds.bottom <= outer.getBoundingClientRect().bottom;
+    act(() => {
+      triggerIntersection(reason, reasonVisible, outer);
+      triggerIntersection(reason, reasonVisible, null);
+    });
+    await waitFor(() => expect(ackShown).toHaveBeenCalledExactlyOnceWith("narrow-lane-help"));
+    expect(outer.scrollTop).toBe(184);
+    expect(body()?.scrollTop).toBe(0);
+    expect(conversation.scrollTop).toBe(42);
+    expect(window.scrollY).toBe(windowScrollY);
+    expect(document.activeElement).toBe(composer);
+  });
+
   it("keeps the next eligible card closed after the first card acknowledges Help", async () => {
     const ackShown = vi.fn();
     const claim = vi.fn<() => Promise<AutoTipClaimOutcome>>(async () => (
