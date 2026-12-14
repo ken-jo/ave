@@ -1,13 +1,8 @@
-import type { Metadata } from "next";
 import { Footer, Header } from "@/components/chrome";
 import { ChangelogPage } from "@/components/changelog";
-import { pagesCopy } from "@/lib/pages";
+import { pageMetadata } from "@/lib/metadata";
 
-export const metadata: Metadata = {
-  title: "Changelog",
-  description: pagesCopy("en").changelog.lead,
-  alternates: { canonical: "/en/changelog/", languages: { ko: "/changelog/", en: "/en/changelog/" } },
-};
+export const metadata = pageMetadata("en", "changelog");
 
 export default function Page() {
   return (

@@ -1,5 +1,5 @@
 import { docPages, type Block, type DocPage } from "@/lib/docs";
-import { href, type Locale } from "@/lib/i18n";
+import type { Locale } from "@/lib/i18n";
 import { doc, page, PATHS, type NavLink } from "@/lib/nav";
 import { pagesCopy } from "@/lib/pages";
 import { Command } from "./blocks";
@@ -10,9 +10,10 @@ function renderBlock(b: Block, i: number, locale: Locale) {
   if ("ul" in b) return <ul key={i}>{b.ul.map((x) => <li key={x}>{x}</li>)}</ul>;
   if ("code" in b) return <Command key={i} text={b.code} locale={locale} />;
   if ("link" in b) {
+    const link = b.link === "download" ? page(locale, b.link) : doc(locale, b.link);
     return (
       <p key={i}>
-        <a className="more" href={href(locale, b.link.to)}>{b.link.label}</a>
+        <a className="more" href={link.href}>{link.label}</a>
       </p>
     );
   }
@@ -31,7 +32,7 @@ function renderBlock(b: Block, i: number, locale: Locale) {
 /** The guide's sidebar: the index, then every page; the current one is text, not a link. */
 function Sidebar({ locale, path }: { locale: Locale; path: string }) {
   const c = pagesCopy(locale).docs;
-  const links = [page(locale, "docs"), ...docPages(locale).map((p) => doc(locale, p.slug as Parameters<typeof doc>[1]))];
+  const links = [page(locale, "docs"), ...docPages(locale).map((p) => doc(locale, p.slug))];
   return (
     <nav className="doc-side" aria-label={c.pages}>
       <ol>
@@ -62,7 +63,7 @@ export function DocsIndexView({ locale }: { locale: Locale }) {
           <div className="wrap">
             <ol className="doc-index">
               {docPages(locale).map((p) => {
-                const l = doc(locale, p.slug as Parameters<typeof doc>[1]);
+                const l = doc(locale, p.slug);
                 return (
                   <li key={p.slug}>
                     <a href={l.href}>
@@ -87,8 +88,8 @@ export function DocView({ locale, page: current }: { locale: Locale; page: DocPa
   const pages = docPages(locale);
   const at = pages.findIndex((p) => p.slug === current.slug);
   // The guide reads as one chain: Download comes before the first page, the changelog after the last.
-  const prev: NavLink = at > 0 ? doc(locale, pages[at - 1]!.slug as Parameters<typeof doc>[1]) : page(locale, "download");
-  const next: NavLink = at < pages.length - 1 ? doc(locale, pages[at + 1]!.slug as Parameters<typeof doc>[1]) : page(locale, "changelog");
+  const prev: NavLink = at > 0 ? doc(locale, pages[at - 1]!.slug) : page(locale, "download");
+  const next: NavLink = at < pages.length - 1 ? doc(locale, pages[at + 1]!.slug) : page(locale, "changelog");
   return (
     <>
       <Header locale={locale} path={path} />

@@ -5,7 +5,7 @@ import { Footer, Header } from "./chrome";
 
 /**
  * The not-found page. It is exported as 404.html at the root and under /en/
- * (scripts/finish-web-export.mjs), so it is served for a missing path at any
+ * (scripts/lib/web-export.mjs), so it is served for a missing path at any
  * URL; every link on it is therefore absolute, and it never counts as "the
  * current page" for the self-link rule.
  */

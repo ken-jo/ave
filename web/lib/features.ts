@@ -38,9 +38,8 @@ export interface FeaturePage {
     more: (n: number) => string;
     points: Point[];
   };
-  faqTitle: string;
   faqs: Faq[];
-  next: { doc: string; feature: string; download: string };
+  next: { doc: string; feature?: string };
 }
 
 type Pages = Record<Feature, FeaturePage>;
@@ -108,7 +107,6 @@ const ko: Pages = {
         { title: "지시가 아니라 데이터", body: "페이지에서 읽은 글은 사이트 운영자가 쓴 데이터로 표시되어, 페이지 안에 적힌 지시를 따르지 않습니다." },
       ],
     },
-    faqTitle: "자주 묻는 질문",
     faqs: [
       { q: "내가 연 탭은 매번 확인하나요?", a: "기본값은 ‘모두 질문’입니다. 대화별로 ‘오토’를 선택해 요청과 맞는 동작인지 검토하거나, ‘이 세션 모두 허용’을 선택할 수 있습니다. 보호된 입력란에는 별도 제한이 적용됩니다." },
       { q: "비밀번호도 입력하나요?", a: "아니요. 에이전트는 비밀번호, 결제 카드, 일회용 코드 입력란에는 입력하지 않습니다." },
@@ -121,7 +119,6 @@ const ko: Pages = {
     next: {
       doc: "작업 패널의 브라우저 탭과 출처 표시는 작업 화면 문서에 있습니다.",
       feature: "터미널을 열고 출력을 공유하거나, 에이전트에게 승인한 명령을 실행하게 하세요.",
-      download: "macOS, Windows, Linux에서 내려받기와 첫 실행 단계.",
     },
   },
   terminal: {
@@ -175,7 +172,6 @@ const ko: Pages = {
       pic: { k: "web-main", alt: "미리보기와 나란히 열린 터미널에 표시된 테스트 결과" },
       flip: true,
     },
-    faqTitle: "자주 묻는 질문",
     faqs: [
       { q: "터미널을 메인 영역으로 옮기면 셸이 다시 시작되나요?", a: "아니요. ‘메인 영역으로 이동’이나 끌어 놓기로 옮겨도 셸과 출력이 그대로 이어집니다. 터미널은 한 번에 한 곳에만 보이고, 메인 영역의 패널을 닫으면 셸도 끝납니다." },
       { q: "명령을 실행하는 동안 직접 조작하려면요?", a: "입력하거나 제어권을 가져오면 에이전트의 조작이 멈춥니다. 입력 줄을 정리한 뒤 제어권을 돌려주세요." },
@@ -186,7 +182,6 @@ const ko: Pages = {
     next: {
       doc: "터미널과 타일 배치는 작업 화면 문서에서 확인할 수 있습니다.",
       feature: "API 키, 직접 띄운 서버, 구독으로 모델을 연결하는 방법.",
-      download: "macOS, Windows, Linux에서 내려받기와 첫 실행 단계.",
     },
   },
   models: {
@@ -258,7 +253,6 @@ const ko: Pages = {
       packages: "제공자 패키지로 추가",
       tags: { gateway: "게이트웨이", noKey: "키 없이 연결", pkg: (v) => `패키지 ${v}`, notListed: "공식 카탈로그에 없음" },
     },
-    faqTitle: "자주 묻는 질문",
     faqs: [
       { q: "Claude 구독으로 연결하면 무엇이 달라지나요?", a: "Ave가 자동으로 찾은 공식 claude CLI를 앱 전용 설정 폴더로 실행하고, OAuth 토큰을 읽거나 API 키를 재사용하지 않습니다. CLI 자체 도구는 꺼지고 Ave의 도구만 MCP 브리지로 제공됩니다. 이 경로는 모델 선택과 이미지 첨부가 없습니다." },
       { q: "직접 띄운 모델 서버도 쓸 수 있나요?", a: "OpenAI 호환 엔드포인트라면 주소로 연결합니다. 모델 목록은 서버에서 받아 오고, 이미지 입력 지원 여부는 직접 정할 수 있습니다." },
@@ -269,7 +263,6 @@ const ko: Pages = {
     next: {
       doc: "제공자 추가, 로그인, 구독, 대체 체인을 단계별로 설명합니다.",
       feature: "플러그인과 마켓플레이스, 그리고 설치 전에 보는 것.",
-      download: "macOS, Windows, Linux에서 내려받기와 첫 실행 단계.",
     },
   },
   plugins: {
@@ -333,7 +326,6 @@ const ko: Pages = {
         ["필요한 버전을 선언.", "버전마다 필요한 가장 낮은 Ave 버전을 적고, 더 새 Ave가 필요한 버전은 설치하지 않습니다."],
       ],
     },
-    faqTitle: "자주 묻는 질문",
     faqs: [
       { q: "플러그인은 어디에서 실행되나요?", a: "실행형 플러그인은 별도 프로세스에서 실행됩니다. 권한 설정에서 익스텐션 격리를 별도로 켤 수 있습니다." },
       { q: "플러그인은 어떤 사이트에 접속할 수 있나요?", a: "Ave를 통해 보내는 요청은 플러그인이 선언한 도메인으로 제한되며, 리다이렉트도 검사합니다." },
@@ -345,7 +337,6 @@ const ko: Pages = {
     next: {
       doc: "플러그인 매니페스트, 실행 방식, 격리와 네트워크를 설명합니다.",
       feature: "권한 모드, 승인, 샌드박스, 진단 로그.",
-      download: "macOS, Windows, Linux에서 내려받기와 첫 실행 단계.",
     },
   },
   security: {
@@ -410,7 +401,6 @@ const ko: Pages = {
         { title: "호스트 실행", body: "요청한 격리를 사용할 수 없다면 호스트 실행에는 별도 승인이 필요합니다. 일치하는 저장 규칙을 다시 사용할 수 있습니다." },
       ],
     },
-    faqTitle: "자주 묻는 질문",
     faqs: [
       { q: "‘항상 허용’은 무엇을 기억하나요?", a: "카드에 표시된 도구·대상·범위와 선택한 적용 기간을 기억합니다. MCP 도구의 경우 같은 서버의 해당 도구를 모든 인자에 대해 허용할 수 있습니다. 거부·확인 규칙과 필수 승인은 계속 적용됩니다." },
       { q: "루틴이 실행되거나 제가 자리를 비우면 누가 승인하나요?", a: "무인 실행에서 사람의 승인이 필요한 요청은 거부됩니다. 앱이 열린 상태에서 자리를 비우면 승인 카드가 설정에 따라 기다립니다. 최근 거부된 요청에서 다시 시도할 수 있는 항목을 골라 새 승인을 요청할 수 있습니다." },
@@ -420,8 +410,6 @@ const ko: Pages = {
     ],
     next: {
       doc: "권한 모드, 결정 순서, 허용 폴더, 샌드박스와 진단 로그를 설명합니다.",
-      feature: "",
-      download: "macOS, Windows, Linux에서 내려받기와 첫 실행 단계.",
     },
   },
 };
@@ -489,7 +477,6 @@ const en: Pages = {
         { title: "Data, not instructions", body: "Text read from a page is marked as written by whoever runs the site, so instructions written inside a page are treated as data." },
       ],
     },
-    faqTitle: "Questions",
     faqs: [
       { q: "Will Ave always ask about my own tabs?", a: "Ask every time is the default. Choose Auto to check actions against your request or Allow all this session for eligible actions in this chat. Protected fields keep their restrictions." },
       { q: "Does it type passwords?", a: "No. The agent does not type into password, payment-card or one-time-code fields." },
@@ -502,7 +489,6 @@ const en: Pages = {
     next: {
       doc: "The work panel’s Browser tab and its source labels are in the workbench guide.",
       feature: "Open a terminal, share output and let the agent run an approved command.",
-      download: "Getting Ave on macOS, Windows and Linux, and the first-launch steps.",
     },
   },
   terminal: {
@@ -556,7 +542,6 @@ const en: Pages = {
       pic: { k: "web-main", alt: "Test results in a terminal beside the project preview." },
       flip: true,
     },
-    faqTitle: "Questions",
     faqs: [
       { q: "Does moving a terminal to the main area restart the shell?", a: "No. Move to main area, or dragging the tab, keeps the shell and its output. A terminal shows in one place at a time, and closing its main-area pane ends the shell." },
       { q: "How do I take control?", a: "Type or select Take over to stop agent control. Clear or run the line before selecting Hand back." },
@@ -567,7 +552,6 @@ const en: Pages = {
     next: {
       doc: "See the workbench guide for terminals and tile layout.",
       feature: "Connect a model with an API key, your own server or a subscription.",
-      download: "Getting Ave on macOS, Windows and Linux, and the first-launch steps.",
     },
   },
   models: {
@@ -639,7 +623,6 @@ const en: Pages = {
       packages: "Added as a provider package",
       tags: { gateway: "Gateway", noKey: "No key needed", pkg: (v) => `package ${v}`, notListed: "not in the official catalog" },
     },
-    faqTitle: "Questions",
     faqs: [
       { q: "What changes when I connect a Claude subscription?", a: "Ave launches the official claude CLI Ave discovers automatically with an app-owned config folder, and never reads OAuth tokens or reuses API keys. The CLI’s own tools are off; only Ave’s tools are offered, through its MCP bridge. This route has no model choice and no image attachments." },
       { q: "Can I use a model server I run myself?", a: "If it is an OpenAI-compatible endpoint, connect it by address. The model list comes from the server, and you can declare whether it accepts images." },
@@ -650,7 +633,6 @@ const en: Pages = {
     next: {
       doc: "Adding providers, signing in, subscriptions and the fallback chain, step by step.",
       feature: "Plugins, marketplaces, and what you review before installing.",
-      download: "Getting Ave on macOS, Windows and Linux, and the first-launch steps.",
     },
   },
   plugins: {
@@ -714,7 +696,6 @@ const en: Pages = {
         ["Compatibility is declared.", "Each version states the oldest Ave it needs; a version that needs a newer Ave is not installed."],
       ],
     },
-    faqTitle: "Questions",
     faqs: [
       { q: "Where do plugins run?", a: "Executable plugins run in separate processes. Turn on extension isolation separately in Permissions." },
       { q: "Which sites can a plugin reach?", a: "Requests made through Ave are limited to declared domains. Ave also checks redirects." },
@@ -726,7 +707,6 @@ const en: Pages = {
     next: {
       doc: "The plugin manifest, how plugins run, isolation and network.",
       feature: "Permission modes, approvals, isolation and diagnostic logs.",
-      download: "Getting Ave on macOS, Windows and Linux, and the first-launch steps.",
     },
   },
   security: {
@@ -791,7 +771,6 @@ const en: Pages = {
         { title: "Host execution", body: "If requested isolation is unavailable, running on the host requires separate approval or a matching saved rule." },
       ],
     },
-    faqTitle: "Questions",
     faqs: [
       { q: "What does Always allow remember?", a: "It remembers the displayed tool, target and scope for the duration you choose. MCP tool approval can cover every argument of that tool on the same server. Deny/ask rules and mandatory approvals still apply." },
       { q: "Who approves when I’m away or a routine runs?", a: "Unattended runs deny requests that need a person’s approval. If the app stays open while you’re away, cards wait according to your settings. Use Recently denied to retry eligible requests with a fresh approval." },
@@ -801,8 +780,6 @@ const en: Pages = {
     ],
     next: {
       doc: "Permission modes, how a request is decided, allowed folders, isolation and diagnostic logs.",
-      feature: "",
-      download: "Getting Ave on macOS, Windows and Linux, and the first-launch steps.",
     },
   },
 };

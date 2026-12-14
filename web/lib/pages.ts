@@ -1,4 +1,4 @@
-import type { Picture } from "./content";
+import type { Picture, Point } from "./content";
 import type { Locale } from "./i18n";
 
 /** Copy for the download, docs index, changelog and not-found pages, and shared UI words. */
@@ -10,10 +10,10 @@ export interface PagesCopy {
     pending: string;
     get: string;
     setup: string;
-    after: { eyebrow: string; title: string; body: string; points: [string, string][]; pic: Picture; start: string };
+    after: { eyebrow: string; title: string; body: string; points: Point[]; pic: Picture; start: string };
   };
   docs: { title: string; lead: string; pages: string };
-  changelog: { title: string; lead: string; versions: string };
+  changelog: { title: string; lead: string };
   notFound: { title: string; lead: string; home: string };
   ui: {
     copy: string;
@@ -21,6 +21,7 @@ export interface PagesCopy {
     prev: string;
     next: string;
     faq: string;
+    downloadStep: string;
     nextSteps: string;
   };
 }
@@ -53,7 +54,6 @@ const ko: PagesCopy = {
   changelog: {
     title: "변경 기록",
     lead: "버전별 변경 사항을 최신순으로 볼 수 있습니다.",
-    versions: "버전",
   },
   notFound: {
     title: "찾는 페이지가 없습니다",
@@ -66,7 +66,8 @@ const ko: PagesCopy = {
     prev: "이전",
     next: "다음",
     faq: "자주 묻는 질문",
-    nextSteps: "다음으로",
+    downloadStep: "운영체제별 설치와 첫 실행 안내",
+    nextSteps: "이어서 읽기",
   },
 };
 
@@ -98,7 +99,6 @@ const en: PagesCopy = {
   changelog: {
     title: "Changelog",
     lead: "Changes by version, newest first.",
-    versions: "Versions",
   },
   notFound: {
     title: "This page doesn’t exist",
@@ -111,7 +111,8 @@ const en: PagesCopy = {
     prev: "Previous",
     next: "Next",
     faq: "Questions",
-    nextSteps: "Next",
+    downloadStep: "Installation and first launch for each system",
+    nextSteps: "Read on",
   },
 };
 

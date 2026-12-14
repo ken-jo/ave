@@ -213,12 +213,10 @@
   :lang(ko) .h2 { line-height: 1.24; letter-spacing: -0.03em; }
   .h3 { font-size: 1.125rem; font-weight: 560; line-height: 1.35; letter-spacing: -0.015em; }
   .lead { font-size: clamp(1.05rem, 1rem + 0.3vw, 1.2rem); color: var(--muted); line-height: 1.55; margin: 0; }
-  .sec-foot { margin-top: clamp(20px, 2.5vw, 32px); }
 
   /* ── Hero ───────────────────────────────────────────────────────────── */
   .hero { padding-top: clamp(40px, 5vw, 72px); padding-bottom: var(--sec); }
   .hero-copy { display: grid; gap: 1rem; max-width: 820px; }
-  .hero-ctas { display: flex; flex-wrap: wrap; gap: 0.6rem; margin-top: 0.4rem; }
   .hero-note { font-size: 0.875rem; color: var(--muted); margin: 0; }
   .hero-media { margin-top: clamp(28px, 4vw, 48px); }
 
@@ -237,8 +235,6 @@
   [data-capture^="settings-"] img { aspect-ratio: 840 / 719; object-fit: cover; object-position: right; }
   [data-capture="settings-permissions"] img { aspect-ratio: 804 / 768; }
   [data-capture="approval-edit"] img { aspect-ratio: 812 / 260; object-fit: cover; object-position: top; }
-  .figure { margin: 0; display: grid; gap: 0.6rem; }
-  .figure figcaption { font-size: 0.875rem; color: var(--muted); }
 
   /* ── Split: one real shot beside a dense list ───────────────────────── */
   .split { display: grid; gap: clamp(24px, 3vw, 48px); align-items: start; }
@@ -387,10 +383,7 @@
   .nf-links { display: flex; flex-wrap: wrap; gap: 0.6rem; }
 
   /* ── Additions used by the page templates ───────────────────────────── */
-  @media (min-width: 860px) { .choices.choices-stack { grid-template-columns: minmax(0, 1fr); align-content: start; } }
   .choice p { margin: 0; color: var(--ink-2); font-size: 0.95rem; }
-  .plugins-shot { margin-top: clamp(24px, 3vw, 40px); max-width: 880px; }
-  .sec-foot.hero-ctas, .sec-foot .hero-ctas { gap: 1.25rem; }
   .dl-state { display: grid; gap: 0.35rem; }
   .dl-state p { margin: 0; }
   .dl-card .h3 { margin: 0.4rem 0 0; }

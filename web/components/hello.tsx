@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import type { HelloDemo, Said } from "@/lib/home";
+import type { HelloDemo } from "@/lib/home";
 
 /**
  * The home hero's built workspace.
@@ -11,8 +11,7 @@ import type { HelloDemo, Said } from "@/lib/home";
  * rewinds it and plays it while it is on screen: the trail-notes session from
  * hello to the tests passing. The work panel opens the way the app opens it,
  * from the panel button in the tile header, docked beside the transcript when
- * there is room and floating over it inside the tile when there is not (one
- * responsive shell; the app has no chat and work modes). Script touches the
+ * there is room and floating over it in a narrow tile. Script touches the
  * DOM only through refs and never re-renders, so React and the timeline never
  * fight over the same nodes.
  *
@@ -24,14 +23,14 @@ import type { HelloDemo, Said } from "@/lib/home";
 const STILL = "(prefers-reduced-motion: reduce)";
 
 /** Text between backticks becomes code. */
-function Text({ s }: { s: Said }) {
+function Text({ s }: { s: string }) {
   return (
     <>
       {s.split("`").map((part, i) => (i % 2 ? <code key={i}>{part}</code> : part))}
     </>
   );
 }
-const plain = (s: Said) => s.split("`").join("");
+const plain = (s: string) => s.split("`").join("");
 
 type Tab = "files" | "preview" | "browser" | "terminal";
 /** The work panel's tabs (chatPreviewRail.tab.*). */

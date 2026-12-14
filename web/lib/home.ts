@@ -11,19 +11,16 @@ import type { Locale } from "./i18n";
  * Ave is Latin for hello (avē).
  */
 
-/** A chat message; text between backticks is shown as code. */
-export type Said = string;
-
 export interface HelloDemo {
   /** What the built workspace shows, for assistive technology (it is one picture). */
   label: string;
   /** The opening greeting and Ave's answer. */
-  hello: Said;
-  answer: Said;
+  hello: string;
+  answer: string;
   /** The task the person types. */
-  ask: Said;
+  ask: string;
   /** Ave's closing report. */
-  done: Said;
+  done: string;
 }
 
 /**
@@ -44,7 +41,7 @@ export interface HomeCopy {
   sections: Section[];
   /** Section 5's names, from the catalog snapshot through pkg(): connectors, then plugins. */
   connectors: { mcp: string[]; plugins: string[]; label: string };
-  close: { before: string; hello: string; after: string; cta: string };
+  close: { before: string; hello: string; after: string };
   footer: { tagline: string; copy: string; menu: string; skip: string };
 }
 
@@ -95,7 +92,7 @@ const ko: HomeCopy = {
     {
       id: "models",
       title: "쓰던 AI를 그대로",
-      body: "API 키, 직접 운영하는 서버 또는 지원되는 구독으로 연결하세요. 모델 선택기에서 연결 상태를 보고, 공급자가 제공하는 경우 구독 사용량과 한도 갱신 시각도 확인할 수 있습니다.",
+      body: "API 키, 직접 운영하는 서버 또는 지원되는 구독으로 연결하세요. 모델 선택기에서 연결 상태를 보고, 공급자가 제공하는 경우 구독 사용량과 한도 갱신 시각을 확인할 수 있습니다.",
       pic: { k: "model-chooser", alt: "입력창의 모델 선택 팝오버. local-model 선택과 추론 수준 None, Low, Medium, High 슬라이더" },
     },
     {
@@ -110,7 +107,6 @@ const ko: HomeCopy = {
     before: "",
     hello: "hello",
     after: "로 시작하세요. Ave와 함께.",
-    cta: "Ave 내려받기",
   },
   footer: {
     tagline: "Ave는 라틴어로 hello. 당신의 에이전트와 모든 것을 탐색하는 데스크톱 앱.",
@@ -178,7 +174,6 @@ const en: HomeCopy = {
     before: "Start with ",
     hello: "hello",
     after: ". Start with Ave.",
-    cta: "Download Ave",
   },
   footer: {
     tagline: "Ave is Latin for hello. A desktop app to browse everything with your agent.",

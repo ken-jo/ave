@@ -1,7 +1,7 @@
-import type { Metadata } from "next";
 import { Home } from "@/components/home";
+import { pageMetadata } from "@/lib/metadata";
 
-export const metadata: Metadata = { alternates: { canonical: "/en/", languages: { ko: "/", en: "/en/" } } };
+export const metadata = pageMetadata("en", "home");
 
 export default function Page() {
   return <Home locale="en" />;

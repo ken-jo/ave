@@ -1,6 +1,7 @@
 import { featurePage } from "@/lib/features";
 import type { Locale } from "@/lib/i18n";
 import { doc, FEATURE_DOC, nextAfter, page, PATHS, type Feature, type NavLink } from "@/lib/nav";
+import { pagesCopy } from "@/lib/pages";
 import { Bento, Facts, Faqs, NextSteps, Split } from "./blocks";
 import { CatalogSection, ProviderList } from "./catalog";
 import { Footer, Header } from "./chrome";
@@ -13,18 +14,19 @@ import { Frame, PreloadShot } from "./media";
  */
 export function FeatureView({ locale, feature }: { locale: Locale; feature: Feature }) {
   const c = featurePage(locale, feature);
+  const ui = pagesCopy(locale).ui;
   const path = PATHS[feature];
   const following = nextAfter(feature);
   const nextItems: { link: NavLink; body: string }[] = [{ link: doc(locale, FEATURE_DOC[feature]), body: c.next.doc }];
-  if (following !== "download") nextItems.push({ link: page(locale, following), body: c.next.feature });
+  if (c.next.feature) nextItems.push({ link: page(locale, following), body: c.next.feature });
   if (feature === "terminal") {
     nextItems.push({ link: doc(locale, "permissions"), body: locale === "ko" ? "에이전트 셸 격리와 권한" : "Agent shell isolation and permissions" });
   }
   if (feature === "models") {
-    nextItems.push({ link: doc(locale, "data"), body: locale === "ko" ? "모델 카탈로그 갱신 설정" : "Model catalog refresh settings" });
+    nextItems.push({ link: doc(locale, "data"), body: locale === "ko" ? "모델 카탈로그 갱신 설정과 데이터 관리" : "Model catalog refresh and data settings" });
   }
   if (feature === "plugins") {
-    nextItems.push({ link: doc(locale, "marketplace"), body: locale === "ko" ? "조직의 설치 정책" : "Organization install policy" });
+    nextItems.push({ link: doc(locale, "marketplace"), body: locale === "ko" ? "패키지 출처와 업데이트 정책" : "Package sources and update policies" });
   }
   if (feature === "security") {
     nextItems.push(
@@ -32,7 +34,7 @@ export function FeatureView({ locale, feature }: { locale: Locale; feature: Feat
       { link: doc(locale, "plugins"), body: locale === "ko" ? "플러그인 격리와 네트워크 접근" : "Plugin isolation and network access" },
     );
   }
-  nextItems.push({ link: page(locale, "download"), body: c.next.download });
+  nextItems.push({ link: page(locale, "download"), body: ui.downloadStep });
   return (
     <>
       <PreloadShot k={c.hero.pic.k} />
@@ -121,13 +123,13 @@ export function FeatureView({ locale, feature }: { locale: Locale; feature: Feat
 
         <section className="sec" aria-labelledby="faq">
           <div className="wrap">
-            <Faqs id="faq" title={c.faqTitle} faqs={c.faqs} />
+            <Faqs id="faq" title={ui.faq} faqs={c.faqs} />
           </div>
         </section>
 
         <section className="sec band" aria-labelledby="next">
           <div className="wrap">
-            <NextSteps id="next" title={locale === "ko" ? "이어서 읽기" : "Read on"} items={nextItems} path={path} />
+            <NextSteps id="next" title={ui.nextSteps} items={nextItems} path={path} />
           </div>
         </section>
       </main>

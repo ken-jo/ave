@@ -13,8 +13,7 @@ export type Block =
   | { dl: [string, string][] }
   | { ul: string[] }
   | { code: string }
-  /** A link to another page of this site, by its canonical (Korean, slashed) path. */
-  | { link: { to: string; label: string } };
+  | { link: "download" | DocSlug };
 
 interface DocSection {
   id: string;
@@ -23,14 +22,14 @@ interface DocSection {
 }
 
 export interface DocPage {
-  slug: string;
+  slug: DocSlug;
   title: string;
   summary: string;
   sections: DocSection[];
 }
 
 export const DOC_SLUGS = ["start", "models", "workbench", "permissions", "plugins", "marketplace", "automation", "data"] as const;
-type DocSlug = (typeof DOC_SLUGS)[number];
+export type DocSlug = (typeof DOC_SLUGS)[number];
 
 const ko: Record<DocSlug, DocPage> = {
   start: {
@@ -47,7 +46,7 @@ const ko: Record<DocSlug, DocPage> = {
             ["Windows", "Windows 10 이상, x64 설치 파일."],
             ["Linux", "x86_64 AppImage."],
           ] },
-          { link: { to: "/download/", label: "운영체제별 설치 단계" } },
+          { link: "download" },
         ],
       },
       {
@@ -55,6 +54,7 @@ const ko: Record<DocSlug, DocPage> = {
         h: "처음 열면",
         blocks: [
           { p: "환영 창에서 연결 방법을 고르고 설정 → 모델에서 연결 상태를 확인하세요. 첫 메시지를 보내고 답장이 오면 시작하기 탭의 체크리스트에 표시됩니다." },
+          { link: "models" },
           { p: "터미널, 브라우저, 마켓플레이스, 작업 보드, 메모리에는 처음 열 때 간단한 안내가 표시됩니다. 안내는 실행할 때마다 각 화면에서 한 번만 나타납니다. 시작하기에서 끄거나 다시 볼 수 있으며, 투어에는 직접 지정한 단축키가 표시됩니다." },
           { p: "제목 표시줄의 ✦ 배지를 누르면 이번 버전의 새 기능을 볼 수 있습니다." },
         ],
@@ -63,7 +63,7 @@ const ko: Record<DocSlug, DocPage> = {
         id: "layout",
         h: "창 크기에 맞는 작업 화면",
         blocks: [
-          { link: { to: "/docs/workbench/", label: "작업 화면에서 타일 배치 보기" } },
+          { link: "workbench" },
         ],
       },
       {
@@ -137,6 +137,7 @@ const ko: Record<DocSlug, DocPage> = {
         h: "자리를 비운 동안의 작업 확인하기",
         blocks: [
           { p: "프로젝트 홈에서 최근 대화, 부재 중 활동, 다가오는 일정과 루틴 상태를 확인하세요. 예약 작업의 결과는 연결된 대화에 남습니다." },
+          { link: "automation" },
           { p: "밝은 테마와 어두운 테마에서 대화, 작업 보드, 사이드바의 대비와 여백이 조정됐습니다. 알림 배지와 응답이 필요한 카드 표시를 구분해 보세요." },
         ],
       },
@@ -216,6 +217,7 @@ const ko: Record<DocSlug, DocPage> = {
             ["허용", "일반 요청을 허용합니다. 거부 규칙, 호스트 자격증명 저장소 차단, 보호 경로 등 강제 일회 확인은 유지합니다."],
           ] },
           { p: "기존 ‘쓰기 허용’은 ‘기본’에 통합됩니다. 승인할 사람이 없는 루틴에서 기본 모드는 격리 셸의 검증된 읽기 전용 명령만 허용합니다. 프로젝트 내부 편집에는 저장된 프로젝트 허용 규칙이 필요합니다." },
+          { link: "automation" },
         ],
       },
       {
@@ -307,6 +309,7 @@ const ko: Record<DocSlug, DocPage> = {
           { p: "Windows에서는 확인 가능한 기존 MCP 설치를 한 번 이전합니다. 확인할 수 없는 설치나 자격 증명은 복구용으로 보존하고 실행에 사용하지 않습니다. 마켓플레이스에서 확인되지 않은 일부 공급자·메시징 패키지에 복구 항목이 표시되면 검토 후 다시 설치하거나 제거하세요." },
           { code: "ave://install/<kind>/<name>@<source>\nave://uninstall/<kind>/<name>@<source>\nave://marketplace/add?url=<repository>" },
           { p: "로컬 Agent Plugin에서 스킬과 지원되는 MCP 서버를 설정할 수 있습니다. 개발 중에는 로컬 스킬이나 빌드한 Ave 익스텐션을 연결해 확인하세요. 패키지 변경과 설치 상태에 맞춰 활성화 상태가 갱신됩니다." },
+          { link: "marketplace" },
         ],
       },
       {
@@ -429,6 +432,7 @@ const ko: Record<DocSlug, DocPage> = {
         h: "휴대전화에서 요청 검토하기",
         blocks: [
           { p: "Tailnet 연결 안내에 따라 휴대전화를 연결하세요. 공유된 작업 상태를 보고 지원되는 산출물과 앱 제어 요청의 승인 카드를 검토할 수 있습니다. 연결 권한이 유효한 동안에만 결정을 보낼 수 있습니다." },
+          { link: "permissions" },
         ],
       },
       {
@@ -512,7 +516,7 @@ const ko: Record<DocSlug, DocPage> = {
         blocks: [
           { p: "Ave는 새 버전을 확인합니다. 다운로드를 선택한 뒤 설치와 재시작을 확인하세요. 특정 버전은 건너뛸 수 있습니다. 플러그인 설치가 끝난 뒤 앱을 업데이트할 수 있습니다." },
           { p: "서명되지 않은 Mac 빌드는 수동으로 업데이트합니다. Ave가 웹사이트를 열면 새 DMG를 받아 응용 프로그램 폴더의 Ave를 교체하세요." },
-          { link: { to: "/download/", label: "운영체제별 설치 단계" } },
+          { link: "download" },
         ],
       },
       {
@@ -564,7 +568,7 @@ const en: Record<DocSlug, DocPage> = {
             ["Windows", "Windows 10 or later, x64 installer."],
             ["Linux", "x86_64 AppImage."],
           ] },
-          { link: { to: "/download/", label: "Install steps for each system" } },
+          { link: "download" },
         ],
       },
       {
@@ -572,6 +576,7 @@ const en: Record<DocSlug, DocPage> = {
         h: "On first launch",
         blocks: [
           { p: "Choose a connection in the welcome window and check its status in Settings → Model. Send a message. When the first reply arrives, Getting Started marks it on your checklist." },
+          { link: "models" },
           { p: "A short guide appears the first time you open Terminal, Browser, Marketplace, Work Board or Memory, once per surface per launch. Turn guides off or replay them in Getting Started. The tour uses your own shortcuts." },
           { p: "Select ✦ in the title bar to see what’s new in this version." },
         ],
@@ -580,7 +585,7 @@ const en: Record<DocSlug, DocPage> = {
         id: "layout",
         h: "A workspace that fits the window",
         blocks: [
-          { link: { to: "/docs/workbench/", label: "See tile layout in the workbench guide" } },
+          { link: "workbench" },
         ],
       },
       {
@@ -654,6 +659,7 @@ const en: Record<DocSlug, DocPage> = {
         h: "Catch up from project home",
         blocks: [
           { p: "Check recent chats, activity since you left, upcoming events and routine status. Open the linked conversation to read a scheduled run’s results." },
+          { link: "automation" },
           { p: "Chat, the Work Board and the sidebar have updated contrast and spacing in both themes. Look for the distinct marker on cards awaiting your response alongside notification badges." },
         ],
       },
@@ -733,6 +739,7 @@ const en: Record<DocSlug, DocPage> = {
             ["Allow", "Allows ordinary requests. Deny rules, host credential-store blocks and mandatory one-shot approvals remain in force."],
           ] },
           { p: "Allow writes merges into Default. In routines without a live approver, Default allows only verified read-only commands in isolated shells. Edits inside the project require a saved project grant." },
+          { link: "automation" },
         ],
       },
       {
@@ -824,6 +831,7 @@ const en: Record<DocSlug, DocPage> = {
           { p: "On Windows, verified legacy MCP installations migrate once. Ave keeps installations or credentials it cannot verify for recovery and withholds them from use. If Marketplace shows a recovery entry for an unverifiable provider or messaging package, review it and choose reinstall or remove." },
           { code: "ave://install/<kind>/<name>@<source>\nave://uninstall/<kind>/<name>@<source>\nave://marketplace/add?url=<repository>" },
           { p: "Configure skills and supported MCP servers from a local Agent Plugin. During development, link local skills or a built Ave extension. Activation follows package changes and installation status." },
+          { link: "marketplace" },
         ],
       },
       {
@@ -946,6 +954,7 @@ const en: Record<DocSlug, DocPage> = {
         h: "Review requests on your phone",
         blocks: [
           { p: "Follow the Tailnet instructions to pair your phone. Check shared work status and review approval cards for supported outputs and app control requests. You can send decisions while your device still has permission." },
+          { link: "permissions" },
         ],
       },
       {
@@ -1029,7 +1038,7 @@ const en: Record<DocSlug, DocPage> = {
         blocks: [
           { p: "Ave checks for newer versions. Choose Download, then confirm installation and restart. You can skip a version. Finish any plugin installation before installing an app update." },
           { p: "Unsigned Mac builds update manually. When Ave opens the website, download the new DMG and replace Ave in Applications." },
-          { link: { to: "/download/", label: "Install steps for each system" } },
+          { link: "download" },
         ],
       },
       {

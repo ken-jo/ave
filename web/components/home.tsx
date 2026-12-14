@@ -83,7 +83,7 @@ export function Home({ locale }: { locale: Locale }) {
             </h2>
             <a className="btn btn-lg btn-light" href={download.href}>
               <DownloadGlyph />
-              {c.close.cta}
+              {c.hero.download}
             </a>
           </div>
         </section>
@@ -98,9 +98,9 @@ function Connectors({ locale }: { locale: Locale }) {
   const c = homeCopy(locale).connectors;
   return (
     <ul className="chips" aria-label={c.label}>
-      {[...c.mcp, ...c.plugins].map((name) => (
-        <li key={name} data-kind={pkg(name).kind}>
-          {pkg(name).displayName}
+      {[...c.mcp, ...c.plugins].map(pkg).map(({ name, kind, displayName }) => (
+        <li key={name} data-kind={kind}>
+          {displayName}
         </li>
       ))}
     </ul>

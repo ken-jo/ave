@@ -6,21 +6,16 @@ import { CopyButton } from "./client";
 import { Item } from "./chrome";
 import { Frame, Shot } from "./media";
 
-/** The element a block wraps each of its parts in; the plain element by default. */
-export type ItemComponent = (props: { as?: "div" | "article" | "li"; className?: string; children: React.ReactNode }) => React.ReactNode;
-
-const Plain: ItemComponent = ({ as: Tag = "div", className, children }) => <Tag className={className}>{children}</Tag>;
-
 /** Section heading: eyebrow, title, optional lead. */
-export function SecHead({ id, eyebrow, title, body, Item = Plain }: { id: string; eyebrow?: string; title: string; body?: string; Item?: ItemComponent }) {
+export function SecHead({ id, eyebrow, title, body }: { id: string; eyebrow?: string; title: string; body?: string }) {
   return (
-    <Item className="sec-head">
+    <div className="sec-head">
       {eyebrow ? <p className="eyebrow">{eyebrow}</p> : null}
       <h2 id={id} className="h2">
         {title}
       </h2>
       {body ? <p className="lead">{body}</p> : null}
-    </Item>
+    </div>
   );
 }
 
@@ -41,7 +36,7 @@ export function Points({ points }: { points: Point[] }) {
 }
 
 /** One real shot beside a dense list of what it shows. */
-export function Split({ id, block, foot }: { id: string; block: SplitBlock; foot?: React.ReactNode }) {
+export function Split({ id, block }: { id: string; block: SplitBlock }) {
   return (
     <div className={block.flip ? "split flip" : "split"}>
       <Frame pic={block.pic} />
@@ -52,16 +47,15 @@ export function Split({ id, block, foot }: { id: string; block: SplitBlock; foot
         </h2>
         <p className="lead">{block.body}</p>
         <Points points={block.points} />
-        {foot}
       </div>
     </div>
   );
 }
 
-function BentoCard({ card, Item }: { card: Card; Item: ItemComponent }) {
+function BentoCard({ card }: { card: Card }) {
   const cls = ["card", card.w ? `w${card.w}` : ""].filter(Boolean).join(" ");
   return (
-    <Item as="article" className={cls}>
+    <article className={cls}>
       <div className={card.inset ? "card-media pad" : "card-media"}>
         <Shot pic={card.pic} />
       </div>
@@ -69,35 +63,34 @@ function BentoCard({ card, Item }: { card: Card; Item: ItemComponent }) {
         <h3 className="h3">{card.title}</h3>
         <p>{card.body}</p>
       </div>
-    </Item>
+    </article>
   );
 }
 
-export function Bento({ id, block, foot, Item = Plain }: { id: string; block: BentoBlock; foot?: React.ReactNode; Item?: ItemComponent }) {
+export function Bento({ id, block }: { id: string; block: BentoBlock }) {
   return (
     <>
-      <SecHead id={id} eyebrow={block.eyebrow} title={block.title} body={block.body} Item={Item} />
+      <SecHead id={id} eyebrow={block.eyebrow} title={block.title} body={block.body} />
       <div className="bento">
         {block.cards.map((c) => (
-          <BentoCard key={c.title} card={c} Item={Item} />
+          <BentoCard key={c.title} card={c} />
         ))}
       </div>
-      {foot ? <div className="sec-foot">{foot}</div> : null}
     </>
   );
 }
 
 /** A row of short facts, each with a rule above it. */
-export function Facts({ id, title, items, Item = Plain }: { id?: string; title?: string; items: { title: string; body: string }[]; Item?: ItemComponent }) {
+export function Facts({ id, title, items }: { id: string; title: string; items: { title: string; body: string }[] }) {
   return (
     <>
-      {title && id ? <SecHead id={id} title={title} Item={Item} /> : null}
+      <SecHead id={id} title={title} />
       <div className="facts">
         {items.map((f) => (
-          <Item key={f.title} className="fact">
+          <div key={f.title} className="fact">
             <h3 className="h3">{f.title}</h3>
             <p>{f.body}</p>
-          </Item>
+          </div>
         ))}
       </div>
     </>
