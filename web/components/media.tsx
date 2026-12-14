@@ -25,7 +25,7 @@ function DarkSources({ k, png = true }: { k: MediaKey; png?: boolean }) {
 export function Shot({ pic, priority = false, className }: { pic: Picture; priority?: boolean; className?: string }) {
   const { w, h, x } = mediaSize(pic.k);
   return (
-    <picture className={className}>
+    <picture className={className} data-capture={pic.k}>
       <DarkSources k={pic.k} />
       <source type="image/avif" srcSet={src(pic.k, "light", "avif")} />
       <source type="image/webp" srcSet={src(pic.k, "light", "webp")} />

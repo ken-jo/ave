@@ -224,8 +224,19 @@
 
   /* ── Media frames ───────────────────────────────────────────────────── */
   .shot { position: relative; margin: 0; border-radius: 14px; overflow: hidden; background: var(--raised); box-shadow: var(--shadow); }
-  .shot img, .shot video { display: block; width: 100%; height: auto; margin-inline: auto; }
+  .shot img { display: block; width: 100%; height: auto; margin-inline: auto; }
   .shot { width: fit-content; max-width: 100%; margin-inline: auto; }
+  /* Keep the task in view without older window controls, settings rails or local paths. */
+  [data-capture^="browser-live"] img,
+  [data-capture="terminal-live"] img,
+  [data-capture="web-main"] img { aspect-ratio: 1440 / 820; object-fit: cover; object-position: bottom; }
+  [data-capture="browser-side"] img,
+  [data-capture="terminal-side"] img,
+  [data-capture="terminal-main"] img,
+  [data-capture^="app-"] img { aspect-ratio: 1440 / 760; object-fit: cover; }
+  [data-capture^="settings-"] img { aspect-ratio: 840 / 719; object-fit: cover; object-position: right; }
+  [data-capture="settings-permissions"] img { aspect-ratio: 804 / 768; }
+  [data-capture="approval-edit"] img { aspect-ratio: 812 / 260; object-fit: cover; object-position: top; }
   .figure { margin: 0; display: grid; gap: 0.6rem; }
   .figure figcaption { font-size: 0.875rem; color: var(--muted); }
 
