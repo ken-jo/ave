@@ -3,7 +3,7 @@ import { win32 as winPath } from "node:path";
 import { t } from "../i18n/index.js";
 import { createWindowsPrivateDirectory, upgradeLegacyPrivateDirectory } from "../shared/ave-home.js";
 import {
-  admitWindowsReparse, isOwnerOnlyDacl, pinWindowsPaths, readWindowsDacls, windowsOwnerRules, windowsPathKey,
+  admitWindowsReparse, isOwnerOnlyDacl, isWindowsPrivateSystemRule, pinWindowsPaths, readWindowsDacls, windowsOwnerRules, windowsPathKey,
   type WindowsDaclFacts, type WindowsPathFacts,
 } from "../shared/windows-path-facts.js";
 
@@ -61,6 +61,19 @@ export function needsHomesReinherit(facts: WindowsDaclFacts, homes: WindowsDaclF
     && (child.protected
       ? isLegacyPrivateRoot({ ...facts, dacl: child })
       : !child.nullDacl && ownedByThisAccount({ ...facts, dacl: child }) && staleInheritance(child.aces, facts.currentUserSid));
+}
+
+/** A protected HOME parent can be used as it stands when it grants both private inheritable entries. */
+export function hasPrivateHomesGrants(facts: WindowsDaclFacts): boolean {
+  const dacl = facts.dacl;
+  if (dacl === null || dacl.nullDacl) return false;
+  try {
+    const rules = windowsOwnerRules(dacl);
+    return isOwnerOnlyDacl({ ownerSid: dacl.owner, elevated: facts.elevated, rules }, facts.currentUserSid)
+      && rules.some(isWindowsPrivateSystemRule);
+  } catch {
+    return false;
+  }
 }
 
 // The re-inherit step's own test: inherited allow entries other than exactly one each of the user's and SYSTEM's full control.

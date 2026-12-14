@@ -642,11 +642,19 @@ describe("ensureAveHomePrivate", () => {
   });
   it("re-inherits only the legacy protected sandbox HOME parent and verifies the descriptor", () => {
     const script = (windowsDirectoryProtectionRequest([home()]).options as { input: string }).input;
+    const reinherit = script.slice(script.indexOf("private static string ReinheritChild("), script.indexOf("private static bool InheritedDeny("));
     expect(script).toContain('ReinheritChild(handle, "homes", user, elevated)');
-    expect(script).toContain('if (protectedChild && (name != "homes" || raw.DiscretionaryAcl.Count != 1 || !PrivateGrant(raw.DiscretionaryAcl[0], user))) return "left";');
-    expect(script).toContain("if (!protectedChild && !StaleInheritance(raw.DiscretionaryAcl, user, system))");
-    expect(script).toContain("StaleInheritance(current.DiscretionaryAcl, user, system)");
-    expect(script).toContain("!= ControlFlags.DiscretionaryAclAutoInherited");
+    expect(reinherit).toContain('if (protectedChild && (name != "homes" || raw.DiscretionaryAcl.Count != 1 || !PrivateGrant(raw.DiscretionaryAcl[0], user))) return "left";');
+    expect(reinherit).toContain("if (!protectedChild && !StaleInheritance(raw.DiscretionaryAcl, user, system))");
+    expect(reinherit).toMatch(/current\.DiscretionaryAcl == null \|\| \(protectedChild\s*\? !SameAces\(acl, current\.DiscretionaryAcl\)/u);
+    expect(reinherit).toMatch(/\(current\.ControlFlags & \(ControlFlags\.DiscretionaryAclProtected \| ControlFlags\.DiscretionaryAclAutoInherited\)\)\s*!= ControlFlags\.DiscretionaryAclAutoInherited/u);
+    expect(reinherit).toContain(": StaleInheritance(current.DiscretionaryAcl, user, system)");
+  });
+  it("adds the inherited SYSTEM grant to the replacement DACL only when the root grants it", () => {
+    const script = (windowsDirectoryProtectionRequest([home()]).options as { input: string }).input;
+    const reinherit = script.slice(script.indexOf("private static string ReinheritChild("), script.indexOf("private static bool InheritedDeny("));
+    expect(reinherit).toContain("system = GrantsSystem(new RawSecurityDescriptor(ReadDescriptor(home), 0).DiscretionaryAcl);");
+    expect(reinherit).toMatch(/if \(system\) acl\.InsertAce\(index, new CommonAce\(AceFlags\.ObjectInherit \| AceFlags\.ContainerInherit \| AceFlags\.Inherited,\s*AceQualifier\.AccessAllowed, 0x1f01ff, SystemSid, false, null\)\);/u);
   });
   it("checks the workspace on every boot whose root passes RootSafe, not only after a root repair", () => {
     // A boot whose workspace rewrite failed leaves a D:P root that is never repairable again; this is what retries it.

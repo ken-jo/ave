@@ -21,7 +21,8 @@ import {
 import { flockInstanceLocks, sqliteInstanceLocks } from "./runtime-instance-locks.js";
 import { assertMxcHolderStaging } from "./mxc-filesystem-ownership.js";
 import {
-  isLegacyPrivateRoot, needsHomesReinherit, WINDOWS_RUNTIME_HOST, windowsRuntimeRootFailure, windowsRuntimeRootMoved, type MxcWindowsRuntimeHost,
+  hasPrivateHomesGrants, isLegacyPrivateRoot, needsHomesReinherit, WINDOWS_RUNTIME_HOST, windowsRuntimeRootFailure, windowsRuntimeRootMoved,
+  type MxcWindowsRuntimeHost,
 } from "./mxc-runtime-root-windows.js";
 
 const log = createLogger("mxc-runtime-root");
@@ -537,11 +538,14 @@ function createWindowsRuntimeRoot(host: MxcRuntimeHost): EstablishedRoot {
     if (legacyRoot || needsHomesReinherit(facts, homes)) {
       windows.upgradeLegacyPrivateDirectory(root, facts.elevated);
       facts = windows.readFacts(root);
-      homes = existingHomesFacts(windows, root);
+      // The legacy-root path relies on the native migration's own child verification.
+      if (!legacyRoot) homes = existingHomesFacts(windows, root);
     }
     const failure = windowsRuntimeRootFailure(facts, root);
     if (failure !== undefined) refuse(`Container runtime root ${root} cannot be used: ${failure}`);
-    if (homes?.dacl?.protected) refuse("Sandbox HOME parent inheritance could not be reset: left");
+    if (homes?.dacl?.protected && !hasPrivateHomesGrants(homes)) {
+      refuse("Sandbox HOME parent has an invalid protected access control list; restore inheritance from the runtime root");
+    }
     windowsIdentity = windowsObjectKey(facts);
   } catch (error) {
     if (error instanceof MxcRuntimeRootError) throw error;

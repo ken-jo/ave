@@ -20,7 +20,7 @@ import {
   mxcRuntimeRootFloorPath, mxcSandboxHomesParent, mxcStagingParent, requireMxcRuntimeRoot, type MxcRuntimeHost,
 } from "../mxc-runtime-root.js";
 import {
-  isLegacyPrivateRoot, needsHomesReinherit, WINDOWS_RUNTIME_HOST, windowsRuntimeRootFailure, type MxcWindowsRuntimeHost,
+  hasPrivateHomesGrants, isLegacyPrivateRoot, needsHomesReinherit, WINDOWS_RUNTIME_HOST, windowsRuntimeRootFailure, type MxcWindowsRuntimeHost,
 } from "../mxc-runtime-root-windows.js";
 import { isWindowsDrivePath, windowsLocalAppData } from "../mxc-runtime-floor.js";
 
@@ -130,14 +130,33 @@ describe("what makes a directory the runtime root", () => {
     expect(needsHomesReinherit(privateFacts(ROOT, { dacl: { ...withSystem, owner: SYSTEM } }), homes)).toBe(false);
   });
 
+  it.each([
+    ["the wrong SYSTEM mask", { type: 0, flags: 3, mask: 0x1200a9, sid: SYSTEM }],
+    ["the wrong SYSTEM trustee", { type: 0, flags: 3, mask: FULL_CONTROL, sid: "S-1-5-32-545" }],
+  ] as const)("leaves a legacy child under a root with %s", (_shape, ace) => {
+    const root = privateFacts(ROOT, { dacl: { ...dacl, aces: [...dacl.aces, ace] } });
+    expect(needsHomesReinherit(root, privateFacts(`${ROOT}\\homes`))).toBe(false);
+  });
+
   it.each<[string, Partial<typeof dacl>]>([
     ["an extra grant", { aces: withSystem.aces }],
     ["a foreign owner", { owner: SYSTEM }],
     ["a non-inheritable grant", { aces: [{ type: 0, flags: 0, mask: FULL_CONTROL, sid: ACCOUNT }] }],
+    ["a partial grant", { aces: [{ type: 0, flags: 3, mask: 0x1200a9, sid: ACCOUNT }] }],
+    ["a grant for a different account", { aces: [{ type: 0, flags: 3, mask: FULL_CONTROL, sid: "S-1-5-21-1-2-3-1002" }] }],
     ["a deny", { aces: [{ type: 1, flags: 3, mask: FULL_CONTROL, sid: ACCOUNT }] }],
   ])("leaves protected homes with %s", (_shape, overrides) => {
     const homes = privateFacts(`${ROOT}\\homes`, { dacl: { ...dacl, ...overrides } });
     expect(needsHomesReinherit(privateFacts(ROOT, { dacl: withSystem }), homes)).toBe(false);
+  });
+
+  it("requires both user and SYSTEM inheritable full control to keep protected homes", () => {
+    const homes = `${ROOT}\\homes`;
+    expect(hasPrivateHomesGrants(privateFacts(homes, { dacl: withSystem }))).toBe(true);
+    expect(hasPrivateHomesGrants(privateFacts(homes))).toBe(false);
+    expect(hasPrivateHomesGrants(privateFacts(homes, { dacl: { ...dacl, aces: [
+      ...dacl.aces, { type: 0, flags: 3, mask: 0x1200a9, sid: SYSTEM },
+    ] } }))).toBe(false);
   });
 
   it.each(["en", "ko"] as const)("names the folder and what to do about it when a normal run finds an elevated run's root (%s)", (locale) => {
@@ -377,6 +396,37 @@ describe.runIf(windows)("Windows runtime root", () => {
       _forgetMxcRuntimeRootForTest(base);
       expect(establishMxcRuntimeRoot(nativeHost())).toBe(rootPath());
       expect([rootPath(), homes].map((path) => WINDOWS_RUNTIME_HOST.readFacts(path).dacl)).toEqual(finished);
+    });
+
+    it.each([
+      ["legacy", "D:P(A;OICI;FA;;;{user})"],
+      ["user and SYSTEM", "D:P(A;OICI;FA;;;{user})(A;OICI;FA;;;SY)"],
+      ["non-inheritable SYSTEM", "D:P(A;OICI;FA;;;{user})(A;;FA;;;SY)"],
+    ] as const)("establishes the runtime according to the protected HOME parent grants (%s)", (shape, sddl) => {
+      const root = rootPath();
+      const homes = join(root, "homes");
+      mkdirSync(homes, { recursive: true });
+      setDacl(root, "D:P(A;OICI;FA;;;{user})(A;OICI;FA;;;SY)");
+      setDacl(homes, sddl);
+      const rootBefore = WINDOWS_RUNTIME_HOST.readFacts(root);
+      const homesBefore = WINDOWS_RUNTIME_HOST.readFacts(homes).dacl;
+      const upgradeLegacyPrivateDirectory = vi.fn(WINDOWS_RUNTIME_HOST.upgradeLegacyPrivateDirectory);
+      const host = nativeHost({ windows: { ...WINDOWS_RUNTIME_HOST, upgradeLegacyPrivateDirectory } });
+
+      if (shape === "legacy") {
+        expect(establishMxcSandboxHomesParent(host)).toBe(homes);
+        expect(upgradeLegacyPrivateDirectory).toHaveBeenCalledExactlyOnceWith(root, rootBefore.elevated);
+        expect(daclOf(WINDOWS_RUNTIME_HOST.readFacts(homes))).toMatchObject({
+          protected: false, nullDacl: false,
+          aces: [rootBefore.currentUserSid, SYSTEM].map((sid) => expect.objectContaining({ type: 0, flags: 0x13, mask: FULL_CONTROL, sid })),
+        });
+      } else {
+        if (shape === "user and SYSTEM") expect(establishMxcSandboxHomesParent(host)).toBe(homes);
+        else expect(() => establishMxcSandboxHomesParent(host)).toThrow(/invalid protected access control list/u);
+        expect(upgradeLegacyPrivateDirectory).not.toHaveBeenCalled();
+        expect(WINDOWS_RUNTIME_HOST.readFacts(homes).dacl).toEqual(homesBefore);
+      }
+      expect(WINDOWS_RUNTIME_HOST.readFacts(root).dacl).toEqual(rootBefore.dacl);
     });
 
     it.each([
@@ -657,25 +707,38 @@ describe.runIf(windows)("Windows runtime root", () => {
   });
 
   describe("the sandbox HOME parent", () => {
-    it.each([true, false])("repairs an existing protected HOME parent only in the legacy shape (%s)", (legacy) => {
+    it("re-reads both descriptors after a repair triggered by a legacy protected HOME parent", () => {
       const root = rootPath();
       const homes = join(root, "homes");
       mkdirSync(homes, { recursive: true });
       const withSystem = { ...PRIVATE_DACL, aces: [...PRIVATE_DACL.aces, { type: 0, flags: 3, mask: FULL_CONTROL, sid: SYSTEM }] };
-      let child = legacy ? PRIVATE_DACL : withSystem;
+      let child = PRIVATE_DACL;
       const readFacts = vi.fn((path: string) => privateFacts(path, { dacl: path === homes ? child : withSystem }));
       const upgradeLegacyPrivateDirectory = vi.fn(() => {
         child = { ...withSystem, protected: false, aces: withSystem.aces.map(ace => ({ ...ace, flags: 0x13 })) };
       });
       const host = hostOf({}, { readFacts, upgradeLegacyPrivateDirectory });
-      if (legacy) {
-        expect(establishMxcSandboxHomesParent(host)).toBe(homes);
-        expect(upgradeLegacyPrivateDirectory).toHaveBeenCalledExactlyOnceWith(root, false);
-        expect(readFacts.mock.calls).toEqual([[root], [homes], [root], [homes]]);
-      } else {
-        expect(() => establishMxcSandboxHomesParent(host)).toThrow("Sandbox HOME parent inheritance could not be reset: left");
-        expect(upgradeLegacyPrivateDirectory).not.toHaveBeenCalled();
-      }
+      expect(establishMxcSandboxHomesParent(host)).toBe(homes);
+      expect(upgradeLegacyPrivateDirectory).toHaveBeenCalledExactlyOnceWith(root, false);
+      expect(readFacts.mock.calls).toEqual([[root], [homes], [root], [homes]]);
+    });
+
+    it("relies on native HOME parent verification when the legacy root triggers the repair", () => {
+      const root = rootPath();
+      const homes = join(root, "homes");
+      mkdirSync(homes, { recursive: true });
+      let dacl = PRIVATE_DACL;
+      const readFacts = vi.fn((path: string) => {
+        if (path === homes) throw new Error("HOME parent ACL probe failed");
+        return privateFacts(path, { dacl });
+      });
+      const upgradeLegacyPrivateDirectory = vi.fn(() => {
+        dacl = { ...PRIVATE_DACL, aces: [...PRIVATE_DACL.aces, { type: 0, flags: 3, mask: FULL_CONTROL, sid: SYSTEM }] };
+      });
+      const host = hostOf({}, { readFacts, upgradeLegacyPrivateDirectory });
+      expect(establishMxcSandboxHomesParent(host)).toBe(homes);
+      expect(upgradeLegacyPrivateDirectory).toHaveBeenCalledExactlyOnceWith(root, false);
+      expect(readFacts.mock.calls).toEqual([[root], [root]]);
     });
 
     it("is <root>\\homes beside staging, created by start-up only", () => {
