@@ -2,7 +2,7 @@ use crate::pin::{Facts, pin, pin_local, verify};
 use crate::security::{self, Descriptor};
 use crate::windows::*;
 use std::fmt::Write;
-use std::io::Read;
+use std::io::{BufRead, Read};
 
 const MAX_FRAME: usize = 1024 * 1024;
 const MAX_PATHS: usize = 2048;
@@ -436,6 +436,56 @@ pub fn run(args: &[Vec<u16>], dacl: bool) -> u8 {
             }
         }
         Err(code) => code,
+    }
+}
+
+// A private stdio session for the desktop boot. Each request runs the same
+// handle walk and releases all observations before accepting another request.
+pub fn serve_boot() -> u8 {
+    const MAX_ARGV_BYTES: usize = 32767 * 2;
+    let mut input = std::io::stdin().lock();
+    loop {
+        match input.fill_buf() {
+            Ok([]) => return 0,
+            Ok(_) => {}
+            Err(_) => return 2,
+        }
+        let mut size = [0; 4];
+        if input.read_exact(&mut size).is_err() {
+            return 2;
+        }
+        let size = u32::from_le_bytes(size) as usize;
+        if size == 0 || size > MAX_ARGV_BYTES || size % 2 != 0 {
+            return 2;
+        }
+        let mut bytes = vec![0; size];
+        if input.read_exact(&mut bytes).is_err() {
+            return 2;
+        }
+        let units: Vec<_> = bytes
+            .chunks_exact(2)
+            .map(|unit| u16::from_le_bytes([unit[0], unit[1]]))
+            .collect();
+        let args: Vec<_> = units.split(|unit| *unit == 0).map(<[u16]>::to_vec).collect();
+        let result = match args.split_first() {
+            Some((verb, rest)) if eq(verb, "--pin") => batch(rest, false),
+            Some((verb, rest))
+                if eq(verb, "--dacl")
+                    && rest.iter().all(|arg| eq(arg, "--access") || !arg.starts_with(&[45, 45])) =>
+            {
+                batch(rest, true)
+            }
+            _ => Err(2),
+        };
+        // JSON escapes line endings inside strings. One digit carries the exit
+        // status the one-shot invocation would have returned.
+        let reply = match result {
+            Ok(output) => format!("0{output}"),
+            Err(code) => code.to_string(),
+        };
+        if emit(&reply).is_err() {
+            return 3;
+        }
     }
 }
 

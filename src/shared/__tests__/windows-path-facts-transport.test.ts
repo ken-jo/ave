@@ -3,16 +3,47 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { windowsCommandLineLength, WINDOWS_COMMAND_LINE_LIMIT } from "../windows-command-line.js";
 import * as nativeHost from "../windows-native-host.js";
 import { pinWindowsPaths, readWindowsDacls } from "../windows-path-facts.js";
+import { bootstrap } from "../../desktop-boot.js";
 import { isWindowsPathKindHelperUnavailable } from "../../main/windows-path-kind-launcher.js";
 import { sleepingHelper } from "../../__tests__/support/sleeping-helper.js";
 
 type OutputEncoding = BufferEncoding | "buffer" | null | undefined;
 
-const { execute, helper } = vi.hoisted(() => ({
+const { execute, helper, startBootWorker, startHost } = vi.hoisted(() => ({
   execute: vi.fn<(file: string, args: string[], options: { input?: Buffer; encoding?: OutputEncoding }) => string | Buffer>(),
   helper: "C:\\path kind\\helper.exe",
+  startBootWorker: vi.fn(),
+  startHost: vi.fn<() => Promise<void>>(),
 }));
+vi.mock("../../boot.js", () => ({ bootstrap: startHost }));
+vi.mock("../../boot/desktop-host-runtime.js", () => ({ createDesktopBootHost: () => ({}) }));
+vi.mock("../../main/app-state.js", () => ({ isAppQuitRequested: () => false }));
+vi.mock("../../main/host-instance-lock.js", () => ({ acquireHostInstanceLock: async () => {} }));
+vi.mock("../../main/host-resources.js", () => ({ getHostResources: () => ({ resourcePath: helper }) }));
 vi.mock("node:child_process", async original => ({ ...await original<typeof import("node:child_process")>(), execFileSync: execute }));
+vi.mock("node:worker_threads", async original => {
+  const actual = await original<typeof import("node:worker_threads")>();
+  return {
+    ...actual,
+    Worker: class extends actual.Worker {
+      constructor(_entry: string, options: import("node:worker_threads").WorkerOptions) {
+        startBootWorker();
+        super(`
+          const { workerData: { port } } = require("node:worker_threads");
+          const missing = ${JSON.stringify(MISSING)};
+          port.on("message", ({ frame, ready }) => {
+            const argv = Buffer.from(frame).subarray(4).toString("utf16le").split("\\0");
+            const [mode, ...args] = argv;
+            const paths = mode === "--dacl" ? args.slice(1) : args;
+            port.postMessage({ bytes: Buffer.from("0" + JSON.stringify(paths.map(() => missing)) + "\\r\\n") });
+            Atomics.store(ready, 0, 1);
+            Atomics.notify(ready, 0);
+          });
+        `, { ...options, eval: true });
+      }
+    },
+  };
+});
 vi.mock("../../main/windows-path-kind-launcher.js", async original => ({ ...await original<typeof import("../../main/windows-path-kind-launcher.js")>(), withWindowsPathKindHelper: <T>(launch: (path: string) => T) => launch(helper) }));
 vi.mock("../tool-timeout-policy.js", async original => {
   const actual = await original<typeof import("../tool-timeout-policy.js")>();
@@ -37,6 +68,26 @@ describe("Windows path facts transport", () => {
   beforeEach(() => {
     execute.mockReset();
     vi.spyOn(nativeHost, "runWindowsNative").mockImplementation(operation => operation());
+  });
+
+  it("uses one worker and no one-shot starts for repeated boot root and boundary observations", async () => {
+    const root = resolve("boot home");
+    const boundary = resolve(root, "config");
+    startHost.mockImplementationOnce(async () => {
+      for (let i = 0; i < 12; i++) {
+        expect(readWindowsDacls([root], { access: true })).toHaveLength(1);
+        expect(pinWindowsPaths([root, boundary])).toHaveLength(2);
+      }
+    });
+    vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
+    try {
+      await bootstrap(root, null, () => null, "interactive");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(startHost).toHaveBeenCalledOnce();
+    expect(startBootWorker).toHaveBeenCalledOnce();
+    expect(execute).not.toHaveBeenCalled();
   });
 
   it("delivers all ordered operands when the quoted argv would exceed the Windows limit", () => {

@@ -136,6 +136,7 @@ fn dispatch(args: &[Vec<u16>]) -> u8 {
         Ok("--documents-directory") if rest.is_empty() => print_documents(),
         Ok("--pin") => facts::run(rest, false),
         Ok("--dacl") => facts::run(rest, true),
+        Ok("--boot-path-facts") if rest.is_empty() => facts::serve_boot(),
         Ok("--hold") => hold::run(rest, hold::Options::default()),
         Ok("--hold-for-supervisor") => hold::run_for_supervisor(rest),
         Ok("--deny-acls") => facts::deny(rest),

@@ -6,6 +6,7 @@ import { toUSVString } from "node:util";
 import { resolveWindowsJobLauncher } from "../main/windows-job-launcher.js";
 import { isWindowsPathKindHelperTimeout, windowsPathKindHelperUnavailable, withWindowsPathKindHelper } from "../main/windows-path-kind-launcher.js";
 import { WINDOWS_COMMAND_LINE_LIMIT, windowsCommandLineLength } from "./windows-command-line.js";
+import { readWindowsBootPathFacts } from "./windows-boot-path-facts.js";
 import { decodeWindowsNativeReply, runWindowsNative } from "./windows-native-host.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
 
@@ -195,7 +196,7 @@ function requestNative(helper: string, mode: "--pin" | "--dacl", flags: readonly
   if (windowsCommandLineLength(helper, args) > WINDOWS_COMMAND_LINE_LIMIT) {
     throw Object.assign(new Error("Windows path facts command line exceeds the process limit"), { code: "E2BIG" });
   }
-  const output = execFileSync(helper, args, {
+  const output = (input === undefined ? readWindowsBootPathFacts(args, MAX_PATH_FACTS_OUTPUT_BYTES) : undefined) ?? execFileSync(helper, args, {
     windowsHide: true, timeout: TOOL_TIMEOUT_POLICY.windowsAclRequestMs,
     maxBuffer: MAX_PATH_FACTS_OUTPUT_BYTES, input,
   });
