@@ -191,16 +191,18 @@ function windowsPinBatches(helper: string, paths: readonly string[]): string[][]
   return batches;
 }
 
-function requestNative(helper: string, mode: "--pin" | "--dacl", flags: readonly string[], paths: readonly string[], input?: Buffer): string {
+function requestNative<T>(helper: string, mode: "--pin" | "--dacl", flags: readonly string[], paths: readonly string[],
+  decode: (output: string) => T, input?: Buffer): T {
   const args = [mode, ...flags, ...(input === undefined ? paths : ["--stdin"])];
   if (windowsCommandLineLength(helper, args) > WINDOWS_COMMAND_LINE_LIMIT) {
     throw Object.assign(new Error("Windows path facts command line exceeds the process limit"), { code: "E2BIG" });
   }
-  const output = (input === undefined ? readWindowsBootPathFacts(args, MAX_PATH_FACTS_OUTPUT_BYTES) : undefined) ?? execFileSync(helper, args, {
+  const parse = (output: Uint8Array) => decode(decodeWindowsNativeReply(output));
+  const boot = input === undefined ? readWindowsBootPathFacts(args, MAX_PATH_FACTS_OUTPUT_BYTES, parse) : undefined;
+  return boot ?? parse(execFileSync(helper, args, {
     windowsHide: true, timeout: TOOL_TIMEOUT_POLICY.windowsAclRequestMs,
     maxBuffer: MAX_PATH_FACTS_OUTPUT_BYTES, input,
-  });
-  return decodeWindowsNativeReply(output);
+  }));
 }
 
 function withPathFactsHelper<T>(flags: readonly string[], launch: (helper: string) => T): T {
@@ -230,10 +232,8 @@ function request(paths: readonly string[], mode: "--pin" | "--dacl", flags: read
   const input = framed ? encodeParentDaclFrame(paths) : undefined;
   return withPathFactsHelper(flags, helper => {
     const batches = batch ? windowsPinBatches(helper, paths) : [paths];
-    return batches.flatMap(operands => {
-      const output = requestNative(helper, mode, flags, operands, input);
-      return decodeWindowsPathFacts(output, operands.length, mode, flags, framed ? operands : undefined);
-    });
+    return batches.flatMap(operands => requestNative(helper, mode, flags, operands,
+      output => decodeWindowsPathFacts(output, operands.length, mode, flags, framed ? operands : undefined), input));
   });
 }
 
@@ -701,10 +701,11 @@ export function readWindowsFileDacls(paths: readonly string[]): readonly Windows
   if (paths.length === 0) return [];
   if (paths.some(path => !isAbsolute(path))) throw new Error("Windows path facts require absolute paths");
   const flags = ["--file-access"];
-  const output = withPathFactsHelper(flags, helper => requestNative(helper, "--dacl", flags, paths));
-  const rows: unknown = JSON.parse(output);
-  if (!Array.isArray(rows) || rows.length !== paths.length || !rows.every(isFileDacl)) throw new Error("Invalid Windows file DACL response");
-  return rows;
+  return withPathFactsHelper(flags, helper => requestNative(helper, "--dacl", flags, paths, output => {
+    const rows: unknown = JSON.parse(output);
+    if (!Array.isArray(rows) || rows.length !== paths.length || !rows.every(isFileDacl)) throw new Error("Invalid Windows file DACL response");
+    return rows;
+  }));
 }
 
 /** This is the sole admission rule for Windows path pins, including unfamiliar tags. */

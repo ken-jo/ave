@@ -439,25 +439,57 @@ pub fn run(args: &[Vec<u16>], dacl: bool) -> u8 {
     }
 }
 
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn OpenJobObjectW(access: u32, inherit: i32, name: *const u16) -> Raw;
+    fn AssignProcessToJobObject(job: Raw, process: Raw) -> i32;
+}
+
+fn join_boot_job(name: &[u16]) -> bool {
+    const PREFIX: &str = "Local\\AveBootPathFacts-";
+    let Ok(text) = String::from_utf16(name) else {
+        return false;
+    };
+    if !text.strip_prefix(PREFIX).is_some_and(|suffix| {
+        suffix.len() == 32 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
+    }) {
+        return false;
+    }
+    let name: Vec<_> = name.iter().copied().chain([0]).collect();
+    // The host retains the non-inherited job handle. Serve no request before
+    // joining it, and close our assign-only reference before reading stdin.
+    unsafe {
+        Handle::from_raw(OpenJobObjectW(1, 0, name.as_ptr())).is_ok_and(|job| {
+            AssignProcessToJobObject(job.raw(), GetCurrentProcess()) != 0
+        })
+    }
+}
+
 // A private stdio session for the desktop boot. Each request runs the same
 // handle walk and releases all observations before accepting another request.
-pub fn serve_boot() -> u8 {
+pub fn serve_boot(job_name: &[u16]) -> u8 {
     const MAX_ARGV_BYTES: usize = 32767 * 2;
+    if !join_boot_job(job_name) {
+        return 2;
+    }
     let mut input = std::io::stdin().lock();
+    let mut previous_id = 0;
     loop {
         match input.fill_buf() {
             Ok([]) => return 0,
             Ok(_) => {}
             Err(_) => return 2,
         }
-        let mut size = [0; 4];
-        if input.read_exact(&mut size).is_err() {
+        let mut header = [0; 8];
+        if input.read_exact(&mut header).is_err() {
             return 2;
         }
-        let size = u32::from_le_bytes(size) as usize;
-        if size == 0 || size > MAX_ARGV_BYTES || size % 2 != 0 {
+        let size = u32::from_le_bytes(header[..4].try_into().unwrap()) as usize;
+        let id = u32::from_le_bytes(header[4..].try_into().unwrap());
+        if id <= previous_id || size == 0 || size > MAX_ARGV_BYTES || size % 2 != 0 {
             return 2;
         }
+        previous_id = id;
         let mut bytes = vec![0; size];
         if input.read_exact(&mut bytes).is_err() {
             return 2;
@@ -477,11 +509,11 @@ pub fn serve_boot() -> u8 {
             }
             _ => Err(2),
         };
-        // JSON escapes line endings inside strings. One digit carries the exit
-        // status the one-shot invocation would have returned.
+        // JSON escapes line endings. The fixed-width ID binds the reply to the
+        // request, followed by the corresponding one-shot status digit.
         let reply = match result {
-            Ok(output) => format!("0{output}"),
-            Err(code) => code.to_string(),
+            Ok(output) => format!("{id:08x}0{output}"),
+            Err(code) => format!("{id:08x}{code}"),
         };
         if emit(&reply).is_err() {
             return 3;
