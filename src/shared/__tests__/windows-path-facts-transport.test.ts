@@ -51,6 +51,7 @@ vi.mock("node:worker_threads", async original => ({
 vi.mock("../windows-boot-path-facts-job.js", () => ({
   startWindowsBootPathFactsProcess: startProcess,
   windowsBootPathFactsPipe: ({ process }: { process: number }) => children.get(process),
+  takeWindowsBootPathFactsThread: () => 0n,
 }));
 vi.mock("../../main/windows-path-kind-launcher.js", async original => ({
   ...await original<typeof import("../../main/windows-path-kind-launcher.js")>(),
@@ -91,6 +92,7 @@ class BootChild {
     return true;
   });
   killed = false;
+  terminate = () => { this.killed = true; };
   exitStatus = () => 0;
 
   read(limit = 64 * 1024): Buffer {
@@ -121,7 +123,7 @@ function startChild(child: BootChild): void {
     children.set(id, child);
     return {
       handles: { input: id, output: id, process: id },
-      terminate: () => { child.killed = true; },
+      terminate: child.terminate,
       close: () => children.delete(id),
     };
   });
@@ -170,7 +172,7 @@ describe("Windows path facts transport", () => {
       }
       expect(child.killed).toBe(false);
     });
-    expect(startProcess).toHaveBeenCalledExactlyOnceWith(helper);
+    expect(startProcess).toHaveBeenCalledExactlyOnceWith(helper, expect.any(Function));
     expect(child.write).toHaveBeenCalledTimes(24);
     expect(child.killed).toBe(true);
     expect(workers[0]?.terminate).toHaveBeenCalledOnce();
@@ -194,12 +196,13 @@ describe("Windows path facts transport", () => {
     });
   });
 
-  it("kills a timed-out child before a late response can satisfy a fresh connection", async () => {
+  it.each([true, false])("isolates late replies after timeout with teardown confirmation %s", async confirmed => {
     const late = new BootChild();
     const current = new BootChild();
     const target = resolve("timed out");
     let delayed: Buffer | undefined;
     late.respond = frame => { delayed = frame; };
+    if (!confirmed) late.terminate = () => { throw new Error("Job termination failed"); };
     current.respond = frame => {
       if (!delayed) throw new Error("Missing delayed request");
       late.send(delayed);
@@ -213,9 +216,16 @@ describe("Windows path facts transport", () => {
         const error = thrown(() => pinWindowsPaths([target]));
         expect(error.code).toBe("ETIMEDOUT");
         expect(isWindowsPathKindHelperUnavailable(error)).toBe(true);
-        expect(late.killed).toBe(true);
+        expect(late.killed).toBe(confirmed);
         expect(workers[0]?.terminate).toHaveBeenCalledOnce();
-        expect(pinWindowsPaths([target, resolve("fresh")])).toHaveLength(2);
+        if (confirmed) {
+          expect(pinWindowsPaths([target, resolve("fresh")])).toHaveLength(2);
+        } else {
+          const refused = thrown(() => pinWindowsPaths([target, resolve("fresh")]));
+          expect(isWindowsPathKindHelperUnavailable(refused)).toBe(true);
+          expect(refused.message).toBe("Windows path facts helper teardown could not be confirmed");
+          expect(startProcess).toHaveBeenCalledOnce();
+        }
       });
     } finally {
       wait.mockRestore();
@@ -259,7 +269,11 @@ describe("Windows path facts transport", () => {
     framing.respond = () => { framing.chunks.push(Buffer.from("garbled\r\n")); };
     const overrun = new BootChild();
     overrun.respond = () => { overrun.chunks.push(Buffer.alloc(8 * 1024 * 1024 + 10)); };
-    for (const child of [startup, exit, framing, overrun]) startChild(child);
+    const crashed = new BootChild();
+    crashed.respond = () => {};
+    crashed.exitStatus = () => 0xc0000005;
+    crashed.terminate = () => { throw new Error("Job termination failed after helper exit"); };
+    for (const child of [startup, exit, framing, overrun, crashed]) startChild(child);
     vi.stubEnv("SystemRoot", "C:\\Windows");
     try {
       await runBoot(() => {
@@ -279,6 +293,7 @@ describe("Windows path facts transport", () => {
         const overflow = thrown(read);
         expect(overflow.code).toBe("ENOBUFS");
         expect([broken, overflow].map(isWindowsPathKindHelperUnavailable)).toEqual([false, false]);
+        expect(thrown(read)).toMatchObject({ message: "Windows path facts helper failed (exit 3221225477)", status: 0xc0000005 });
       });
     } finally {
       vi.unstubAllEnvs();

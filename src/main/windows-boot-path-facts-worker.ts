@@ -7,7 +7,7 @@ const REPLY_ID_BYTES = 8;
 const REPLY_PREFIX_BYTES = REPLY_ID_BYTES + 1;
 const STARTUP_FRAME = Buffer.from("AVBF1\r\n");
 
-export function serveWindowsBootPathFacts({ port, handles, state }: WindowsBootPathFactsWorkerData): void {
+export function serveWindowsBootPathFacts({ port, handles, state, ioThread }: WindowsBootPathFactsWorkerData): void {
   const { waiting, replied, closed } = WindowsBootPathFactsState;
   let pipe: ReturnType<typeof windowsBootPathFactsPipe> | undefined;
   let pending: WindowsBootPathFactsRequest | undefined;
@@ -64,7 +64,7 @@ export function serveWindowsBootPathFacts({ port, handles, state }: WindowsBootP
   }
 
   function connect() {
-    const channel = windowsBootPathFactsPipe(handles);
+    const channel = windowsBootPathFactsPipe(handles, state, closed, ioThread);
     let offset = 0;
     while (offset < STARTUP_FRAME.length) {
       const bytes = channel.read(STARTUP_FRAME.length - offset);

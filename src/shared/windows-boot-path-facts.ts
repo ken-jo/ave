@@ -3,7 +3,10 @@ import { MessageChannel, receiveMessageOnPort, Worker, type MessagePort } from "
 import { toUSVString } from "node:util";
 import { isWindowsPathKindHelperUnavailable, windowsPathKindHelperUnavailable } from "../main/windows-path-kind-launcher.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
-import { startWindowsBootPathFactsProcess, type WindowsBootPathFactsHandles } from "./windows-boot-path-facts-job.js";
+import {
+  cancelWindowsBootPathFactsIo, closeWindowsBootPathFactsThread, startWindowsBootPathFactsProcess,
+  takeWindowsBootPathFactsThread, type WindowsBootPathFactsHandles,
+} from "./windows-boot-path-facts-job.js";
 
 export interface WindowsBootPathFactsRequest {
   readonly id: number;
@@ -25,6 +28,7 @@ export interface WindowsBootPathFactsWorkerData {
   readonly port: MessagePort;
   readonly handles: WindowsBootPathFactsHandles;
   readonly state: Int32Array;
+  readonly ioThread: BigInt64Array;
 }
 
 function requestFailure(result: WindowsBootPathFactsFailure): Error {
@@ -42,23 +46,30 @@ interface WindowsBootPathFactsConnection {
   readonly worker: Worker;
   readonly child: ReturnType<typeof startWindowsBootPathFactsProcess>;
   readonly state: Int32Array;
+  readonly ioThread: BigInt64Array;
 }
 
 class WindowsBootPathFactsSession {
   private connection: WindowsBootPathFactsConnection | undefined;
-  private stopFailure: unknown;
+  private cleanupFailed = false;
   private nextId = 0;
   active = true;
 
   constructor(private readonly entry: string) {}
 
+  private recordCleanupFailure(error: unknown): void {
+    this.cleanupFailed = true;
+    console.warn("Windows boot path facts cleanup failed", error);
+  }
+
   private start(executable: string): WindowsBootPathFactsConnection {
     // requestNative holds the verified helper path across this synchronous creation.
     const state = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+    const ioThread = new BigInt64Array(new SharedArrayBuffer(BigInt64Array.BYTES_PER_ELEMENT));
     const { port1, port2 } = new MessageChannel();
     let child: WindowsBootPathFactsConnection["child"];
     try {
-      child = startWindowsBootPathFactsProcess(executable);
+      child = startWindowsBootPathFactsProcess(executable, error => this.recordCleanupFailure(error));
     } catch (error) {
       port1.close();
       port2.close();
@@ -66,13 +77,11 @@ class WindowsBootPathFactsSession {
       throw requestFailure({ kind: "startup" });
     }
     try {
-      const workerData: WindowsBootPathFactsWorkerData = { port: port2, handles: child.handles, state };
+      const workerData: WindowsBootPathFactsWorkerData = { port: port2, handles: child.handles, state, ioThread };
       const worker = new Worker(this.entry, { workerData, transferList: [port2] });
-      const connection = { port: port1, worker, child, state };
+      const connection = { port: port1, worker, child, state, ioThread };
       const stopped = () => {
-        if (this.connection === connection) {
-          try { this.stop(); } catch (error) { this.stopFailure = error; }
-        }
+        if (this.connection === connection) this.stop();
       };
       worker.on("error", stopped);
       worker.on("exit", stopped);
@@ -84,6 +93,8 @@ class WindowsBootPathFactsSession {
     } catch {
       try {
         child.terminate();
+      } catch (error) {
+        this.recordCleanupFailure(error);
       } finally {
         child.close();
         port1.close();
@@ -94,7 +105,7 @@ class WindowsBootPathFactsSession {
   }
 
   read<T>(executable: string, args: readonly string[], maxBytes: number, decode: (bytes: Uint8Array) => T): T {
-    if (this.stopFailure) throw this.stopFailure;
+    if (this.cleanupFailed) throw windowsPathKindHelperUnavailable("Windows path facts helper teardown could not be confirmed");
     const deadline = performance.now() + TOOL_TIMEOUT_POLICY.windowsAclRequestMs;
     const argv = Buffer.from(args.join("\0"), "utf16le");
     const frame = Buffer.allocUnsafe(8 + argv.length);
@@ -127,20 +138,54 @@ class WindowsBootPathFactsSession {
     const connection = this.connection;
     if (!connection) return;
     this.connection = undefined;
+    try {
+      this.stopConnection(connection);
+    } catch (error) {
+      this.recordCleanupFailure(error);
+    }
+  }
+
+  private stopConnection(connection: WindowsBootPathFactsConnection): void {
     Atomics.store(connection.state, 0, WindowsBootPathFactsState.closed);
+    Atomics.notify(connection.state, 0);
+    const thread = takeWindowsBootPathFactsThread(connection.ioThread);
     try {
       connection.child.terminate();
-    } finally {
-      connection.port.close();
-      // Do not release borrowed handles while the worker can still enter a pipe call.
-      void connection.worker.terminate().then(() => connection.child.close(), () => {});
+    } catch (error) {
+      this.recordCleanupFailure(error);
     }
+    connection.port.close();
+    let retry: ReturnType<typeof setImmediate> | undefined;
+    const cancelIo = () => {
+      if (thread <= 0n) return;
+      try {
+        // The worker might have checked the closed flag just before entering
+        // ReadFile or WriteFile. Retry until that call is canceled or it exits.
+        if (!cancelWindowsBootPathFactsIo(thread)) retry = setImmediate(cancelIo).unref();
+      } catch (error) {
+        this.recordCleanupFailure(error);
+      }
+    };
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      clearImmediate(retry);
+      try {
+        if (thread > 0n) closeWindowsBootPathFactsThread(thread);
+      } finally {
+        connection.child.close();
+      }
+    };
+    connection.worker.once("exit", release);
+    cancelIo();
+    // Keep the borrowed handles alive until the worker has actually stopped.
+    void connection.worker.terminate().then(release, error => this.recordCleanupFailure(error));
   }
 
   close(): void {
     this.active = false;
     this.stop();
-    if (this.stopFailure) throw this.stopFailure;
   }
 }
 
