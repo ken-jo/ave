@@ -572,7 +572,12 @@ describe("WelcomeDialog focus return", () => {
     const { props, update } = setup({ providerReady: true });
     update({ request: replay(1, invoker) });
     fireEvent.click(await screen.findByTestId("welcome-dialog:continue"));
-    fireEvent.click(screen.getByTestId("welcome-dialog:open-getting-started"));
+    // Let a frame run before React commits the close, while the dialog still holds focus.
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("welcome-dialog:open-getting-started"));
+      await Promise.resolve();
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    });
     await waitFor(() => expect(props.onOpenGettingStarted).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(document.activeElement).toBe(invoker));
   });
