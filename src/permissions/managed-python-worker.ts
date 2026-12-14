@@ -63,8 +63,9 @@ export function managedPythonMarkerMatches(path: string, expected: Readonly<Reco
   try {
     assertOrdinaryManagedPythonPath(path, false);
     const marker: unknown = JSON.parse(readFileSync(path, "utf8"));
-    return marker !== null && typeof marker === "object" && !Array.isArray(marker)
-      && Object.entries(expected).every(([field, value]) => Reflect.get(marker, field) === value);
+    if (marker === null || typeof marker !== "object" || Array.isArray(marker)) return false;
+    const fields = marker as Record<string, unknown>;
+    return Object.entries(expected).every(([field, value]) => Object.hasOwn(fields, field) && fields[field] === value);
   } catch {
     return false;
   }
