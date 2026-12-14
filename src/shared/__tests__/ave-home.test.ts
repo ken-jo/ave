@@ -647,8 +647,8 @@ describe("ensureAveHomePrivate", () => {
     expect(reinherit).toContain('if (name != "homes") return "left";');
     expect(reinherit).toContain('if (protectedAcl.Count != 1 || !PrivateGrant(protectedAcl[0], user)) return "left";');
     expect(reinherit).toContain("if (!protectedChild && !StaleInheritance(raw.DiscretionaryAcl, user, system))");
-    expect(reinherit).toMatch(/current\.DiscretionaryAcl == null \|\| \(protectedChild\s*\? !SameAces\(acl, current\.DiscretionaryAcl\)/u);
-    expect(reinherit).toMatch(/\(current\.ControlFlags & \(ControlFlags\.DiscretionaryAclProtected \| ControlFlags\.DiscretionaryAclAutoInherited\)\)\s*!= ControlFlags\.DiscretionaryAclAutoInherited/u);
+    expect(reinherit).toMatch(/current\.DiscretionaryAcl == null \|\| \(protectedChild\s*\? current\.DiscretionaryAcl\.Count != 2 \|\| StaleInheritance\(current\.DiscretionaryAcl, user, system\)/u);
+    expect(reinherit).toContain("(current.ControlFlags & ControlFlags.DiscretionaryAclProtected) != 0");
     expect(reinherit).toContain(": StaleInheritance(current.DiscretionaryAcl, user, system)");
   });
   it("keeps a protected sandbox HOME parent with the two private grants as is", () => {
