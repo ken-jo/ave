@@ -4,7 +4,7 @@ import { join } from "node:path";
 const out = join(import.meta.dir, "../out");
 const files = new Map();
 for (const name of new Bun.Glob("**/*").scanSync({ cwd: out, dot: true, onlyFiles: true })) {
-  const path = "/" + name.replaceAll("\\", "/");
+  const path = "/" + name.split(/[\\/]/u).map(encodeURIComponent).join("/");
   const file = Bun.file(join(out, name));
   files.set(path, file);
   if (path.endsWith("/index.html")) files.set(path.slice(0, path.lastIndexOf("/") + 1), file);
