@@ -329,6 +329,64 @@ describe("Windows path facts transport", () => {
     }
   });
 
+  it.each(["read", "write"] as const)("retains native storage until a pending %s is canceled and drained", async direction => {
+    const { windowsBootPathFactsPipe } = await vi.importActual<typeof import("../windows-boot-path-facts-job.js")>("../windows-boot-path-facts-job.js");
+    const handles = { input: 1, output: 2, process: 3, stopEvent: 4, ioEvent: 5 };
+    const handle = direction === "read" ? handles.output : handles.input;
+    const frame = Buffer.from([0x12, 0x34]);
+    const heap = new Map<unknown, Buffer>();
+    const alloc = vi.fn((_type, length: number) => {
+      const pointer = Symbol();
+      heap.set(pointer, Buffer.alloc(length));
+      return pointer;
+    });
+    const free = vi.fn((pointer: unknown) => { expect(heap.delete(pointer)).toBe(true); });
+    let data: unknown;
+    let record: unknown;
+    const transfer = vi.fn((file, buffer, length, count, overlapped) => {
+      expect([file, length, count]).toEqual([handle, frame.length, null]);
+      expect(heap.get(overlapped)?.readBigInt64LE(24)).toBe(BigInt(handles.ioEvent));
+      expect(heap.get(buffer)).toEqual(direction === "write" ? frame : Buffer.alloc(frame.length));
+      data = buffer;
+      record = overlapped;
+      return 0;
+    });
+    const cancel = vi.fn(() => 1);
+    const result = vi.fn((file, overlapped) => {
+      expect([file, overlapped]).toEqual([handle, record]);
+      expect(heap.has(record) && heap.has(data)).toBe(true);
+      return 0;
+    });
+    const lastError = vi.fn().mockReturnValueOnce(997).mockReturnValueOnce(996).mockReturnValueOnce(995);
+    const pipe = windowsBootPathFactsPipe(handles, {
+      ffi: {
+        alloc, free,
+        encode: (pointer, _type, bytes) => { heap.get(pointer)?.set(bytes); },
+        decode: vi.fn(),
+      },
+      read: transfer, write: transfer, cancel, result, lastError,
+      wait: () => 258, waitAny: () => 0, exitCode: vi.fn(),
+    });
+    vi.useFakeTimers({ toFake: ["setImmediate", "clearImmediate"] });
+    try {
+      expect(() => direction === "read" ? pipe.read(frame.length) : pipe.write(frame)).toThrow("Windows path facts pipe interrupted");
+      expect(transfer).toHaveBeenCalledOnce();
+      expect(cancel).toHaveBeenCalledExactlyOnceWith(handle, record);
+      expect(result).toHaveBeenCalledOnce();
+      expect(free).not.toHaveBeenCalled();
+      expect(heap.size).toBe(2);
+      const drained = pipe.drained();
+      expect(drained).toBeDefined();
+      await vi.advanceTimersToNextTimerAsync();
+      await drained;
+      expect(result).toHaveBeenCalledTimes(2);
+      expect(free.mock.calls).toEqual([[data], [record]]);
+      expect(heap.size).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each(["launch", "handshake"])("uses only the remaining budget for a confirmed pre-dispatch %s failure", async stage => {
     const child = new BootChild();
     const spendBudget = () => {

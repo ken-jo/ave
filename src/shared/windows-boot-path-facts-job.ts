@@ -243,60 +243,94 @@ export function startWindowsBootPathFactsProcess(executable: string, deadline: n
   }
 }
 
+type PipeTransfer = (handle: Handle, buffer: unknown, limit: number, count: null, overlapped: unknown) => number;
+
+interface WindowsBootPathFactsPipeApi {
+  readonly ffi: {
+    alloc(type: "uint8_t", length: number): unknown;
+    free(pointer: unknown): void;
+    encode(pointer: unknown, type: "uint8_t", bytes: Uint8Array, length: number): void;
+    decode(pointer: unknown, type: "uint8_t", length: number): Uint8Array;
+  };
+  readonly read: PipeTransfer;
+  readonly write: PipeTransfer;
+  wait(handle: Handle, timeout: number): number;
+  waitAny(count: number, handles: Buffer, waitAll: number, timeout: number): number;
+  cancel(handle: Handle, overlapped: unknown): number;
+  result(handle: Handle, overlapped: unknown, count: Buffer, wait: number): number;
+  exitCode(handle: Handle, count: Buffer): number;
+  lastError(): number;
+}
+
 /** The worker borrows every native handle from the host. */
-export function windowsBootPathFactsPipe(handles: WindowsBootPathFactsHandles) {
-  const api = getNative();
+export function windowsBootPathFactsPipe(handles: WindowsBootPathFactsHandles, _apiForTest: WindowsBootPathFactsPipeApi = getNative()) {
+  const api = _apiForTest;
   const count = Buffer.alloc(4);
-  const readBuffer = Buffer.alloc(PIPE_CHUNK_BYTES);
-  const overlapped = Buffer.alloc(32);
+  const overlappedHeader = Buffer.alloc(32);
+  overlappedHeader.writeBigInt64LE(BigInt(handles.ioEvent), 24);
   const ioWait = handleBuffer([handles.stopEvent, handles.ioEvent]);
   const exitWait = handleBuffer([handles.stopEvent, handles.process]);
-  let drain: Promise<readonly Buffer[]> | undefined;
+  let drain: Promise<void> | undefined;
   const pipeResult = (ok: number, error: number) => {
     if (ok) return count.readUInt32LE();
     if (BROKEN_PIPE_ERRORS.includes(error)) return 0;
     throw new Error("Windows path facts pipe failed");
   };
-  const interrupt = (handle: Handle, buffer: Buffer): never => {
+  const cancelAndDrain = (handle: Handle, overlapped: unknown, release: () => void): Promise<void> => {
     api.cancel(handle, overlapped);
-    // CancelIoEx only requests cancellation. Keep the buffers reachable and
-    // observe completion without blocking the worker's message loop.
-    drain = new Promise(resolve => {
+    // CancelIoEx only requests cancellation. Release the native storage after
+    // observing completion without blocking the worker's message loop.
+    return new Promise(resolve => {
       const complete = () => {
         if (!api.result(handle, overlapped, count, 0) && api.lastError() === ERROR_IO_INCOMPLETE) {
           setImmediate(complete);
         } else {
-          resolve([buffer, overlapped, count]);
+          release();
+          resolve();
         }
       };
       complete();
     });
-    throw new Error("Windows path facts pipe interrupted");
   };
-  const transfer = (io: typeof api.read | typeof api.write, handle: Handle, buffer: Buffer, limit: number): number => {
-    if (api.wait(handles.stopEvent, 0) !== WAIT_TIMEOUT) throw new Error("Windows path facts session closed");
-    overlapped.fill(0);
-    overlapped.writeBigInt64LE(BigInt(handles.ioEvent), 24);
-    if (!io(handle, buffer, limit, null, overlapped)) {
-      const error = api.lastError();
-      if (error !== ERROR_IO_PENDING) return pipeResult(0, error);
-      if (api.waitAny(2, ioWait, 0, INFINITE) !== WAIT_OBJECT_0 + 1) {
-        return interrupt(handle, buffer);
+  const transfer = <T>(io: PipeTransfer, handle: Handle, limit: number,
+    finish: (bytes: unknown, size: number) => T, frame?: Uint8Array): T => {
+    if (drain || api.wait(handles.stopEvent, 0) !== WAIT_TIMEOUT) throw new Error("Windows path facts session closed");
+    const { ffi } = api;
+    const overlapped = ffi.alloc("uint8_t", overlappedHeader.length);
+    let buffer: unknown;
+    let pending = false;
+    const release = () => {
+      if (buffer !== undefined) ffi.free(buffer);
+      ffi.free(overlapped);
+    };
+    try {
+      buffer = ffi.alloc("uint8_t", Math.max(1, limit));
+      ffi.encode(overlapped, "uint8_t", overlappedHeader, overlappedHeader.length);
+      if (frame?.length) ffi.encode(buffer, "uint8_t", frame, frame.length);
+      if (!io(handle, buffer, limit, null, overlapped)) {
+        const error = api.lastError();
+        if (error !== ERROR_IO_PENDING) return finish(buffer, pipeResult(0, error));
+        pending = true;
+        if (api.waitAny(2, ioWait, 0, INFINITE) !== WAIT_OBJECT_0 + 1) throw new Error("Windows path facts pipe interrupted");
       }
+      const ok = api.result(handle, overlapped, count, 0);
+      const error = ok ? 0 : api.lastError();
+      pending = error === ERROR_IO_INCOMPLETE;
+      if (pending) throw new Error("Windows path facts pipe interrupted");
+      return finish(buffer, pipeResult(ok, error));
+    } finally {
+      if (pending) drain = cancelAndDrain(handle, overlapped, release);
+      else release();
     }
-    const ok = api.result(handle, overlapped, count, 0);
-    const error = ok ? 0 : api.lastError();
-    if (error === ERROR_IO_INCOMPLETE) return interrupt(handle, buffer);
-    return pipeResult(ok, error);
   };
   return {
     drained: () => drain,
     read(limit = PIPE_CHUNK_BYTES): Buffer {
-      const size = transfer(api.read, handles.output, readBuffer, limit);
-      return Buffer.from(readBuffer.subarray(0, size));
+      return transfer(api.read, handles.output, limit,
+        (buffer, size) => size ? Buffer.from(api.ffi.decode(buffer, "uint8_t", size)) : Buffer.alloc(0));
     },
     write(frame: Uint8Array): boolean {
-      return transfer(api.write, handles.input, Buffer.from(frame), frame.length) === frame.length;
+      return transfer(api.write, handles.input, frame.length, (_buffer, size) => size === frame.length, frame);
     },
     exitStatus(deadline: number): number {
       const status = api.waitAny(2, exitWait, 0, timeoutUntil(deadline));
