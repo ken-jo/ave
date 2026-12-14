@@ -44,11 +44,14 @@ export interface FeaturePage {
 
 type Pages = Record<Feature, FeaturePage>;
 
+const koSharedChoice = "직접 연 탭과 대화에 연결한 호스트 터미널은 승인 방식을 하나만 공유합니다. ‘모두 질문’이 기본입니다. ‘오토’나 ‘이 세션 모두 허용’을 고르면 해당 대화에서 두 곳에 모두 적용됩니다. 명시적 확인 규칙과 필수 검사는 그대로 적용됩니다.";
+const enSharedChoice = "Ask every time is the default. Your own browser tabs and the bound host terminal share one choice. Selecting Auto or Allow all this session applies to both in this conversation only. Explicit ask rules and mandatory checks still apply.";
+
 const ko: Pages = {
   browser: {
     meta: {
       title: "브라우저",
-      description: "Ave의 에이전트는 웹페이지를 열고 링크와 양식을 다룹니다. 직접 연 탭에서는 대화마다 승인 방식을 선택할 수 있습니다.",
+      description: "Ave의 에이전트는 웹페이지를 열고 링크와 양식을 다룹니다. 직접 연 탭과 연결된 호스트 터미널은 대화별 승인 방식을 공유합니다.",
     },
     hero: {
       eyebrow: "브라우저",
@@ -108,7 +111,7 @@ const ko: Pages = {
       ],
     },
     faqs: [
-      { q: "내가 연 탭은 매번 확인하나요?", a: "기본값은 ‘모두 질문’입니다. 대화별로 ‘오토’를 선택해 요청과 맞는 동작인지 검토하거나, ‘이 세션 모두 허용’을 선택할 수 있습니다. 보호된 입력란에는 별도 제한이 적용됩니다." },
+      { q: "내가 연 탭은 매번 확인하나요?", a: koSharedChoice + " 보호된 입력란에는 별도 제한이 적용됩니다." },
       { q: "비밀번호도 입력하나요?", a: "아니요. 에이전트는 비밀번호, 결제 카드, 일회용 코드 입력란에는 입력하지 않습니다." },
       { q: "승인 창이 떠 있는 동안 페이지가 바뀌면요?", a: "그 동작은 아무것도 하지 않습니다. 에이전트가 다시 시도하면 바뀐 페이지를 기준으로 다시 묻습니다." },
       { q: "직접 페이지를 조작한 뒤 돌려주면 어떻게 되나요?", a: "에이전트가 바뀐 페이지를 다시 읽습니다. 넘겨받기 전에 대기 중이던 동작은 다시 실행하지 않습니다." },
@@ -173,6 +176,7 @@ const ko: Pages = {
       flip: true,
     },
     faqs: [
+      { q: "연결한 터미널에서 명령을 맡기면 매번 확인하나요?", a: koSharedChoice },
       { q: "터미널을 메인 영역으로 옮기면 셸이 다시 시작되나요?", a: "아니요. ‘메인 영역으로 이동’이나 끌어 놓기로 옮겨도 셸과 출력이 그대로 이어집니다. 터미널은 한 번에 한 곳에만 보이고, 메인 영역의 패널을 닫으면 셸도 끝납니다." },
       { q: "명령을 실행하는 동안 직접 조작하려면요?", a: "입력하거나 제어권을 가져오면 에이전트의 조작이 멈춥니다. 입력 줄을 정리한 뒤 제어권을 돌려주세요." },
       { q: "PowerShell 7이 없으면요?", a: "Windows PowerShell 터미널을 열 수 있습니다. PowerShell 출력에는 UTF-8을 사용합니다. 에이전트는 pwsh 터미널에 직접 입력할 수 없습니다." },
@@ -368,7 +372,7 @@ const ko: Pages = {
       cards: [
         {
           title: "호스트 터미널",
-          body: "작업 공간 터미널에 연결된 대화에서 승인 방식을 정합니다. 일반 대화의 셸 명령과 별도로 적용됩니다.",
+          body: "연결한 호스트 터미널과 직접 연 브라우저 탭은 대화별 승인 방식을 공유합니다. 일반 대화의 셸 명령에는 별도 규칙이 적용됩니다.",
           pic: { k: "terminal-live", alt: "터미널에 연결된 채팅에서 실패한 테스트를 다시 실행한 결과" },
           w: 3,
           inset: true,
@@ -418,7 +422,7 @@ const en: Pages = {
   browser: {
     meta: {
       title: "Browser",
-      description: "Ave’s agent opens pages, follows links and fills in forms. In tabs you opened, choose how Ave asks during the conversation.",
+      description: "Ave’s agent opens pages, follows links and fills in forms. Your own tabs and the bound host terminal share one approval choice per conversation.",
     },
     hero: {
       eyebrow: "Browser",
@@ -478,7 +482,7 @@ const en: Pages = {
       ],
     },
     faqs: [
-      { q: "Will Ave always ask about my own tabs?", a: "Ask every time is the default. Choose Auto to check actions against your request or Allow all this session for eligible actions in this chat. Protected fields keep their restrictions." },
+      { q: "Will Ave always ask about my own tabs?", a: enSharedChoice + " Protected fields keep their restrictions." },
       { q: "Does it type passwords?", a: "No. The agent does not type into password, payment-card or one-time-code fields." },
       { q: "What if the page changes while the approval card is open?", a: "The action does nothing. If the agent tries again, it asks about the page as it is now." },
       { q: "What happens when I hand a page back?", a: "The agent takes a fresh look at the page. It discards any action that was waiting when you took over." },
@@ -543,6 +547,7 @@ const en: Pages = {
       flip: true,
     },
     faqs: [
+      { q: "Will Ave ask before each command in my bound terminal?", a: enSharedChoice },
       { q: "Does moving a terminal to the main area restart the shell?", a: "No. Move to main area, or dragging the tab, keeps the shell and its output. A terminal shows in one place at a time, and closing its main-area pane ends the shell." },
       { q: "How do I take control?", a: "Type or select Take over to stop agent control. Clear or run the line before selecting Hand back." },
       { q: "What if PowerShell 7 is missing?", a: "You can open Windows PowerShell. PowerShell output uses UTF-8. Agents cannot type into a pwsh terminal." },
@@ -738,7 +743,7 @@ const en: Pages = {
       cards: [
         {
           title: "Host terminal",
-          body: "Choose how Ave asks in the chat bound to your workspace terminal. This choice is separate from the rules for shell commands in ordinary chat.",
+          body: "Your bound host terminal shares the conversation’s approval choice with tabs you opened. Shell commands in ordinary chat follow separate rules.",
           pic: { k: "terminal-live", alt: "A test rerun from the conversation bound to the terminal." },
           w: 3,
           inset: true,

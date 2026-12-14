@@ -236,9 +236,9 @@ const ko: Record<DocSlug, DocPage> = {
         id: "user-owned",
         h: "내 브라우저와 호스트 터미널",
         blocks: [
-          { p: "처음 맡기는 동작에서 ‘이 세션 모두 허용’, ‘오토’, ‘모두 질문’을 고릅니다. 모두 질문이 기본이고, 카드를 닫으면 실행하지 않습니다. 모두 질문으로 현재 동작을 확인해도 다음 동작은 다시 묻습니다." },
+          { p: "직접 연 브라우저 탭과 대화에 연결한 호스트 터미널은 대화마다 하나의 승인 방식을 공유합니다. 처음 동작을 맡길 때 ‘모두 질문’(기본값), ‘오토’, ‘이 세션 모두 허용’ 중 하나를 고릅니다. 모두 허용을 선택해도 명시적 확인 규칙과 필수 검사는 그대로 적용됩니다." },
           { p: "오토는 사용자 요청과 현재 작업 단계에 맞는 동작인지, 대상 탭·페이지나 명령이 맞고 요청하지 않은 일이 섞이지 않았는지만 확인합니다. 일반 위험도 검증이 아니며, 오류·의도 부족·불확실성은 일반 카드로 확인합니다." },
-          { p: "대화마다 직접 연 브라우저 탭의 승인 방식과 연결한 호스트 터미널의 승인 방식을 따로 정합니다. 무인 실행에서는 둘 다 사용할 수 없습니다. 직접 입력한 명령은 호스트 셸에서 실행됩니다." },
+          { p: "카드를 닫으면 실행하지 않습니다. ‘모두 질문’으로 현재 동작을 승인해도 다음 동작은 다시 묻습니다. 무인 실행에서는 두 대상 모두 사용할 수 없습니다. 직접 입력한 명령은 호스트 셸에서 실행됩니다." },
         ],
       },
       {
@@ -758,9 +758,9 @@ const en: Record<DocSlug, DocPage> = {
         id: "user-owned",
         h: "Your browser and host terminal",
         blocks: [
-          { p: "The first eligible action offers Allow all this session, Auto, or Ask every time. Ask every time is the default; closing the card does not execute. Confirming the current action with Ask every time keeps later actions on individual cards." },
+          { p: "Tabs you opened and the host terminal bound to the conversation share one choice for that conversation only. The first eligible action offers Ask every time (the default), Auto or Allow all this session. Even with Allow all, explicit ask rules and mandatory checks still apply." },
           { p: "Auto checks only whether the action follows your request and current task step, targets the intended tab/page or command, and adds no unrequested steps. It is not general risk review. Errors, missing intent or uncertainty fall back to a normal card." },
-          { p: "Each conversation remembers separate choices for tabs you opened and its bound host terminal. Unattended runs cannot use either. Commands you type run in the host shell." },
+          { p: "Closing the card cancels the action. With Ask every time, confirming one action leaves the next one up to you. Unattended runs cannot use either surface. Commands you type run in the host shell." },
         ],
       },
       {
