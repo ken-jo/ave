@@ -1349,13 +1349,14 @@ export class ApprovalGate {
   }
 
   /** Spend the standing answer's rule-save use to write the card's held allow and record its mutation. */
-  async commitStagedAllowSaves(decision: ApprovalDecision, answer: StandingAnswer, action: string): Promise<
+  async commitStagedAllowSaves(decision: ApprovalDecision, answer: StandingAnswer, action: string, assertSaveCurrent?: () => void): Promise<
     | { readonly saved: boolean; readonly refusal?: string; readonly routeChanged?: never }
     | { readonly saved: false; readonly refusal?: never; readonly routeChanged: true }
   > {
     const staged = this.stagedAllowSaves.get(decision);
     if (!staged) return { saved: false };
     this.stagedAllowSaves.delete(decision);
+    assertSaveCurrent?.();
     if (spendStandingAnswer(answer, "rule-save", action)?.decision !== decision) return { saved: false, refusal: POLICY_CHANGED_WHILE_PENDING };
     const { entry } = staged;
     let routeWithheld = false;
@@ -1365,6 +1366,7 @@ export class ApprovalGate {
       refresh: () => refreshRemoteControllerBoundToSession(entry.remoteControllerAuthority, entry.sessionId),
       isCurrent: () => {
         if (!isLive()) return false;
+        assertSaveCurrent?.();
         routeWithheld = !isIssuedConversationShellRouteCurrent(entry.hostShellExecutionPlan);
         return !routeWithheld;
       },

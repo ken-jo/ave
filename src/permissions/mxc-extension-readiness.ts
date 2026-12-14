@@ -33,7 +33,10 @@ export function planWindowsExtensionHolder(input: WindowsExtensionHolderInputs):
     ancestorAccess: "none" as const,
     ancestorNameExposure: false as const,
   };
-  if (!input.requested) return { ...base, readiness: "off", reason: "not-requested" };
+  const integrityRefused = input.mxc.state === "unavailable" && input.mxc.reason === "request-rejected";
+  if (!input.requested) return integrityRefused
+    ? { ...base, readiness: "rejected", reason: "request-rejected" }
+    : { ...base, readiness: "off", reason: "not-requested" };
   if (input.mxc.state === "checking") return { ...base, readiness: "checking", reason: "checking" };
   const ancestor = input.admittedAncestorBackend;
   // One backend per holder tree: MXC is selectable only at the root or beneath an MXC ancestor.
@@ -44,39 +47,17 @@ export function planWindowsExtensionHolder(input: WindowsExtensionHolderInputs):
       : { ...base, readiness: "rejected", reason: "ancestor-already-admitted" };
   }
   if (ancestor !== undefined) return { ...base, readiness: "rejected", reason: "ancestor-already-admitted" };
+  if (integrityRefused) return { ...base, readiness: "rejected", reason: "request-rejected" };
   // An expired readiness deadline is a start with no backend (per-start ask), not a refusal; the reason says which it was.
   return { ...base, readiness: "unavailable", reason: input.mxc.reason };
-}
-
-/** Contract fields 8-13. Install-wide: the native release gate gathers them once per release on the packaged build. A
- * holder start checks the registered record and never gathers them. Fields 1-5 are `MxcExtensionStartEvidence` (this
- * holder's own start); field 6 (stream round trip) is the MCP marker rule; field 7 (clean termination) is teardown evidence. */
-export interface MxcExtensionReleaseGateEvidence {
-  readonly ownProxySucceeded: boolean;
-  readonly otherListenerRefused: boolean;
-  readonly directEgressRefused: boolean;
-  readonly forgedLabelsAttributed: boolean;
-  readonly noWorkerPort: boolean;
-  /** A reparse point substituted for an admitted grant path between admission and native open is refused. */
-  readonly reparseSubstitutionRefused: boolean;
 }
 
 /** Per-start readiness: every one of fields 1-5, observed by the holder's own start. Absent counts as not observed. */
 export function classifyMxcExtensionReadiness(evidence: MxcExtensionStartEvidence): WindowsExtensionMxcState {
   if (evidence.ancestorQueriesSupported !== true) return { state: "unavailable", reason: "ancestor-policy-unsupported" };
   if (evidence.uiEnabledRuntimeStarted !== true) return { state: "unavailable", reason: "runtime-start-failed" };
-  return [evidence.installedPayloadVerified, evidence.baseContainerReady, evidence.exactRequestAccepted].every(value => value === true)
-    ? { state: "available" }
-    : { state: "unavailable", reason: "native-validation-required" };
-}
-
-/** Install-wide readiness: every one of fields 8-13 in the release-gate record. */
-export function classifyMxcReleaseGate(evidence: MxcExtensionReleaseGateEvidence): Exclude<WindowsExtensionMxcState, { state: "checking" }> {
-  if (![evidence.ownProxySucceeded, evidence.otherListenerRefused, evidence.directEgressRefused,
-    evidence.forgedLabelsAttributed, evidence.noWorkerPort].every(value => value === true)) {
-    return { state: "unavailable", reason: "endpoint-isolation-unverified" };
-  }
-  return evidence.reparseSubstitutionRefused === true ? { state: "available" } : { state: "unavailable", reason: "native-validation-required" };
+  if (!evidence.installedPayloadVerified || !evidence.baseContainerReady) return { state: "unavailable", reason: "runtime-unavailable" };
+  return evidence.exactRequestAccepted ? { state: "available" } : { state: "unavailable", reason: "request-rejected" };
 }
 
 /** Bounds one readiness wait; `probe` is the holder's own start, which its lifetime owner cleans up. A deadline settles with

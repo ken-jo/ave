@@ -3590,7 +3590,7 @@ The [decision tree](permission-decision-tree.md) states the policy: what is priv
 
 **Windows container runtime root.** Sandbox start-up establishes the private root at `<local application data>\<app id>\mxc-runtime` before the first wrap. If start-up cannot prove the root is private, every container start is refused until the next sandbox start-up. The Windows shell policy's sole read and write exception inside the root is the invocation's own live `HOME`, a direct child of `<root>\homes`. It refuses a working directory inside the root. A container holder gets only its own `<root>\staging\<opaque-id>` staging tree. The former Ave-home child `mxc-staging` has no read re-allow and is denied like any unlisted child. The [runtime root contract](../design/windows-extension-policy-contract.md#runtime-root) specifies how Windows proves the root's ownership, privacy and identity.
 
-**Windows release-gate record trust.** A packaged Windows build may ship `<resources>/mxc-release-gate/<arch>.json`, the native release gate's record of contract fields 8-13. Boot reads it on the native helper's held local-volume handle and refuses it when any component is a reparse point or when the record, its folder, the resources folder or the install root is owned or writable by a principal other than SYSTEM, Administrators and TrustedInstaller, the writers of the per-machine Program Files install. LEAD decision 2026-11-28, pending owner correction: the record is trusted exactly as far as the install directory, and its ACL may be no weaker than the app payload's. Its payload manifest binds it to the build it was measured on but does not authenticate it against those writers, who can equally replace `app.asar` or the launcher; a per-user install mode would use the user and SYSTEM under the same rule and is not implemented; record signing is an owner option for later. The [extension contract](../design/windows-extension-policy-contract.md) ("Current delivery status") specifies the checks.
+**Windows native install trust.** The supervisor requires protected images under the per-machine Program Files installation. Boot verifies the executable, resources directory and install parent through native path and ACL checks. Only SYSTEM, Administrators and TrustedInstaller may own or write the checked payload paths. The supervisor retains its native image and ancestor holds at process creation.
 
 **Root deny.** Windows containers declare the full Ave home read boundary
 at the roots of their filesystem policy. Linux masks the root with tmpfs and
@@ -4273,11 +4273,10 @@ in its directory.
   the signed-in user cannot swap it after the check. A source checkout's
   `resources/` is user-writable; that is a developer setup. For extension
   holders, the owner approved one exact read-only file grant for the
-  certified-digest `ave-job.exe` on 2026-12-05. The host checks the SHA-256
-  against the release-gate record entry `windows-job/<arch>/ave-job.exe`
+  byte-pinned `ave-job.exe`. The host checks its raw SHA-256 against the architecture-specific helper built into the main bundle
   before admission and rechecks before native creation, which requires the
   same protected-install image hold as the workload.
-- **Boot plan** (`windows-sandbox-plan.ts`). When Windows shell or worker confinement is requested, Ave starts the relay. Shell containment requires live MXC readiness. Extension containment additionally requires the packaged release record and per-start proof.
+- **Boot plan** (`windows-sandbox-plan.ts`). When Windows shell or worker confinement is requested, Ave starts the relay. Shell containment requires live MXC readiness. Extension containment requires the live holder capability and per-start proof. The worker setting is independent of shell-governed hooks and host-owned offline inference.
   The relay supplies network mediation. Eligible host shells require approval
   when MXC is unavailable. Windows isolated agent terminals are unavailable.
   An MXC shell, its proxy listener and its process tree are scoped to one

@@ -41,12 +41,12 @@ checking out the immutable GitHub event SHA. It fails unless the tag is exactly
 is `unsigned`.
 
 - Tag builds verify the exact `github.sha` and use the unsigned profile.
-  Windows promotes an already accepted unsigned candidate at that SHA.
+  Windows, macOS and Linux build and upload installers from that same SHA.
 - Before a public tag is pushed, an active `v*` tag ruleset must restrict tag
   creation, updates, and deletions to designated release operators. The workflow
-  requires `github.ref_protected` to be true. Both publishers verify that the ref
-  still names the exact annotated tag object that accepted the Windows
-  candidate and that the object still targets `github.sha`.
+  requires `github.ref_protected` to be true. The release profile verifies
+  that the annotated tag directly targets `github.sha`. Both publishers recheck
+  the tag object ID and target before publication.
 - `workflow_dispatch` remains an unsigned candidate and never creates a
   GitHub Release.
 - The draft uses the tracked unsigned disclosure template. Publishing stays a
@@ -55,9 +55,9 @@ is `unsigned`.
 
 ### Release asset set
 
-The `publish-release` job attaches the macOS and Linux files from the
-`installers` matrix and the Windows files from the accepted candidate
-artifact, named by the `artifactName` patterns in `package.json#build`. A complete draft has 13
+The `publish-release` job attaches the Windows, macOS and Linux artifacts
+from the same tag run. The `artifactName` patterns in `package.json#build`
+name the assets. A complete draft has 13
 assets: ten versioned installers and blockmaps, plus the three
 electron-updater metadata files:
 
@@ -82,62 +82,18 @@ A future signed/notarized release requires a separate reviewed workflow and
 positive platform signature/notarization evidence. It must not be enabled by
 adding secrets to this unsigned workflow.
 
-## Windows release gates
+## Windows release checks
 
-### Windows MXC architecture status
+The Windows matrix job prepares the native helpers, builds NSIS and ZIP
+installers, and runs the ordinary packaged checks. Both publishers consume
+the Windows artifact from that tag run. Disposable Windows validation
+remains available through manual dispatch.
 
-| Architecture | Status | Producer |
-| --- | --- | --- |
-| x64 | Unverified until a producer run records a measured pass | Dispatch Windows native MXC verification from a protected branch at the release SHA |
-| arm64 | Unverified packaging target | No native evidence producer |
-
-1. Dispatch `mxc-native-verify.yml` at the exact release SHA. It retains the
-   ordinary x64 payload and emits the raw receipt and architecture summary.
-   The hosted Windows verifier requires a matching native architecture, a
-   non-elevated interactive desktop, a protected install tree, and an
-   exact-request MXC preflight. A qualification refusal reports `unavailable`.
-   A failed verification reports `failed`. Only a measured pass uploads
-   `mxc-release-gate-x64-<payload digest>`, containing exactly `x64.json`.
-   Keep release records out of Git.
-2. Dispatch Build Installers at the same SHA with `mxc_release_gate_run_id`
-   and `mxc_release_gate_payload_sha256` from the producer. The job downloads
-   the retained app and adds its validated record. It checks the full
-   measured resource manifest, the record bytes and the separate `Ave.exe`
-   hash in the retained app, extracted installer and zip. Download
-   `mxc-windows-candidate-x64` from the successful installer dispatch. An
-   inputless dispatch is available for ungated validation.
-3. On an isolated owner-operated Windows x64 desktop, hash the setup file
-   before installing it. Boot normally from the protected installation and
-   measure the installed `Ave.exe` separately. Observe record registration and
-   production admission for plugin entry, workers, local stdio MCP, eligible
-   user and plugin command hooks, and offline inference. Exercise missing
-   and invalid record controls. Run N1 and N2 on the final candidate and
-   retain the observed evidence with the release.
-4. The release operator records acceptance in the protected annotated tag
-   message as one line beginning with `MXC-Windows-Acceptance: ` followed by
-   the JSON receipt. The receipt contains `schema` (1), `arch` (`x64`),
-   `sourceSha`, `runId` (the installer dispatch ID as a string),
-   `payloadSha256`, `installerSha256`, `installedExeSha256`, `artifactId` (a
-   string), `artifactDigest` (the artifact service's `sha256:<hex>` digest),
-   and `assets` (a map from every filename in the downloaded `assets/`
-   directory to its independently computed SHA-256 hex digest). Include the
-   setup, zip, update feed, every blockmap and any other executables in that
-   directory. Include the four observation groups below. Set an item to true only for an
-   observed pass. Both public publishers wait for validation of the
-   accepted candidate and promote its exact Windows assets.
-
-| Group | Required observations |
-| --- | --- |
-| `install` | `protectedInstall`, `normalBoot`, `registeredRecord`, `missingRecordRefused`, `invalidRecordRefused` |
-| `holders` | `pluginEntry`, `worker`, `stdioMcp`, `userHook`, `pluginHook`, `offlineInference` |
-| `n1` | `pluginHandshake`, `mcpInitializeCallStop`, `trustedHookEvent`, `physicalCwd`, `effectiveToken`, `treeTeardown` |
-| `n2` | `firstDecision`, `exactTrustReuse`, `revocation`, `definitionOrGenerationChange`, `denial`, `staleApproval`, `cancellation`, `replacement`, `noUnauthorizedOrDuplicateStarts`, `eligibleCasesChooseMxc` |
-
-Use the [Row 13 filesystem evidence rule](../design/windows-extension-policy-contract.md#row-13-filesystem-evidence)
-to assess the mapped-image match and verify cleanup.
-A hosted runner that cannot qualify supplies an unavailable receipt. Native
-acceptance would then need an owner-approved isolated desktop with authorized
-runner policy. The workflow uses hosted runners.
+Extension holders use current host checks on a protected installation,
+followed by exact-request checks on each start. The
+[packaged holder diagnostics](../../tools/mxc-probes/README.md) and N1/N2
+desktop exercises provide separate engineering evidence for isolation and
+lifecycle behavior.
 
 - **Toast cleanup.** Withhold any all-profile cleanup claim until the release
   candidate passes three checks on a two-user VM. First, a packaged start exits

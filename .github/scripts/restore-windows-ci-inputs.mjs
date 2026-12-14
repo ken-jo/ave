@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { assertWindowsPathKindArtifactDigests, verifyWindowsPathKindReceipt, windowsPathKindHoldFixturePath, windowsPathKindPath, windowsPathKindReceiptPath } from "../../scripts/lib/windows-path-kind-build.mjs";
 import { windowsJobLauncherPath } from "../../scripts/prepare-windows-job.mjs";
+import { windowsJobBuildReceiptPath } from "../../scripts/lib/windows-job-package.mjs";
 
 const { RUNNER_TEMP: temp, GITHUB_ENV: env } = process.env;
 if (!temp || !env) throw new Error("Windows artifact restore requires runner paths");
@@ -14,6 +15,7 @@ const launcher = windowsJobLauncherPath();
 const policyReaderFixture = windowsJobLauncherPath(process.arch, true);
 const helpers = [
   launcher,
+  windowsJobBuildReceiptPath(),
   join(dirname(launcher), "ave-job-query-failure.exe"),
   policyReaderFixture,
   windowsPathKindPath(process.arch),

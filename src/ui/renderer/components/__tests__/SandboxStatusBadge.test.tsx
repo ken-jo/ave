@@ -74,26 +74,6 @@ describe("SandboxStatusBadge", () => {
     expect(badge).toHaveFocus();
   });
 
-  it.each(["en", "ko"] as const)("keeps one short developer warning visible in %s after a failed refresh", (locale) => {
-    const snapshot = { ...capability({ platform: "win32" }), shellExecutionPlan: undefined, windowsDeveloperUnconfined: true as const };
-    const row = (failed: boolean) => (
-      <I18nProvider locale={locale} setLocale={() => undefined}>
-        <SandboxStatusBadge capability={snapshot} statusQueryFailed={failed} />
-      </I18nProvider>
-    );
-    const { rerender } = render(row(false));
-    const warning = locale === "en" ? /Developer override active.*without OS isolation/u : /개발자 옵션 활성화.*OS 격리 없이/u;
-    const label = locale === "en" ? "Developer override" : "개발자 옵션 활성화";
-    const badge = screen.getByRole("status");
-    expect(badge).toBeVisible();
-    expect(badge.textContent).toBe(label);
-    expect(badge).toHaveAccessibleDescription(warning);
-    rerender(row(true));
-    expect(screen.getByRole("status")).toBe(badge);
-    expect(badge.textContent).toBe(label);
-    expect(badge).toHaveAccessibleDescription(warning);
-    expect(badge).toHaveAccessibleDescription(locale === "en" ? /could not be retrieved/u : /가져오지 못했습니다/u);
-  });
 
   it("shows settings-off even though the platform can support isolation", () => {
     render(<SandboxStatusBadge capability={capability({ requestedSandbox: false })} />);
@@ -177,7 +157,7 @@ describe("SandboxStatusBadge — extension backend", () => {
     const extensionPlan: SandboxWindowsExtensionPlan = {
       requestedBackend: requested ? "mxc" : "none", selectedBackend, readiness,
       reason: readiness === "off" ? "not-requested" : readiness === "ready" ? "ready" : readiness === "checking" ? "checking"
-        : readiness === "rejected" ? "ancestor-already-admitted" : "native-validation-required",
+        : readiness === "rejected" ? "ancestor-already-admitted" : "runtime-unavailable",
       uiPolicy: "ui-enabled",
       egressIdentity: selectedBackend === "mxc" ? "kernel-channel" : "shared", proxyOwnerVerified: false,
       hostLoopback: "bidirectional", inboundProtection: "host-firewall",
@@ -269,6 +249,8 @@ describe("SandboxStatusBadge — extension backend", () => {
   it("shows nothing for a ready container selection or unrequested extension confinement", () => {
     const { rerender, container } = render(<SandboxStatusBadge capability={withExtensionPlan("ready")} />);
     expect(container.firstChild).toBeNull();
+    rerender(<SandboxStatusBadge capability={withExtensionPlan("ready")} showAllStates />);
+    expect(screen.getByRole("status")).toHaveTextContent(t("sandboxStatus.on"));
     rerender(<SandboxStatusBadge capability={withExtensionPlan("off", false)} />);
     expect(container.firstChild).toBeNull();
   });

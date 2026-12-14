@@ -2,16 +2,20 @@ import http from "node:http";
 import net from "node:net";
 import { describe, expect, it, vi } from "vitest";
 // @ts-expect-error standalone probe helpers intentionally have no declaration output
-import { destinationControls, lanAddress, openGateServers, otherListenerControl, startListenerSampler } from "../../tools/mxc-probes/packaged-release-gate-host.mjs";
+import { destinationControls, lanAddress, openGateServers, otherListenerControl, startListenerSampler } from "../../tools/mxc-probes/packaged-holder-boundary-host.mjs";
 // @ts-expect-error standalone probe helpers intentionally have no declaration output
-import { inboundAttempt, proxyConnect, proxyGet, rawSocketOutcome, tcpAttempt, udpAttempt } from "../../tools/mxc-probes/packaged-release-gate-holder.mjs";
+import { inboundAttempt, proxyConnect, proxyGet, rawSocketOutcome, tcpAttempt, udpAttempt } from "../../tools/mxc-probes/packaged-holder-boundary-holder.mjs";
 // @ts-expect-error standalone probe helpers intentionally have no declaration output
-import { listenerSample, PACKAGED_OBSERVATIONS, releaseGatePlan, releaseGateRows, row13Topology, substitutionOutcome } from "../../tools/mxc-probes/packaged-release-gate.mjs";
+import { listenerSample, PACKAGED_OBSERVATIONS, holderBoundaryPlan, holderBoundaryRows, row13Topology, substitutionOutcome } from "../../tools/mxc-probes/packaged-holder-boundary.mjs";
 // @ts-expect-error standalone probe helpers intentionally have no declaration output
 import { fixtureAnchor, pinRuntimeProcesses, unaccountedHolderRoles } from "../../tools/mxc-probes/process-lifecycle.mjs";
-import { MXC_RELEASE_GATE_FIELDS, MXC_RELEASE_GATE_ROWS } from "../../scripts/lib/mxc-release-gate-probe-contract.mjs";
+import type {
+  HOLDER_BOUNDARY_FIELDS as BoundaryFields,
+  HOLDER_BOUNDARY_ROWS as BoundaryRows,
+} from "../../tools/mxc-probes/packaged-observations.d.mts";
+import * as packagedObservations from "../../tools/mxc-probes/packaged-observations.mjs";
 
-import { created, IMAGE, IMAGE_BOUNDARY, LAN, PATHS, PORTS, passingReleaseGateReceipts as passing, rawSocketReceipt, type Read, type Row13Result } from "../../src/__tests__/support/mxc-release-gate-receipts.js";
+import { created, IMAGE, IMAGE_BOUNDARY, LAN, PATHS, PORTS, passingHolderBoundaryReceipts as passing, rawSocketReceipt, type Read, type Row13Result } from "../../src/__tests__/support/mxc-holder-boundary-observations.js";
 
 const LAUNCH = { code: "backend_error", operation: "Container.CreateProcess", nativeCode: "0x80070005", ffiStatus: 12 };
 const refusedCreation = (edit: Record<string, unknown> = {}) => ({ created: false, errorName: "MxcLaunchRejectedError", launch: LAUNCH, lifecycle: ["creating", "spawning"],
@@ -41,19 +45,23 @@ const exposed = (r: Receipts, name: string) => Object.assign(renameCase(r, name)
 const swappedImage = (r: Receipts) => r.reparse.attempts.executable as Record<string, unknown>;
 const controlImage = (r: Receipts) => r.reparse.controls.executable as Record<string, unknown>;
 const renumber = (r: Receipts) => { r.workerPorts.samples.forEach((sample, index) => { sample.seq = index; }); };
-const rows = (receipts: Receipts) => Object.fromEntries(releaseGateRows(receipts).map((row: { name: string; passed: boolean }) => [row.name, row.passed]));
-const only = (field: string) => Object.fromEntries(MXC_RELEASE_GATE_FIELDS.map((name) => [MXC_RELEASE_GATE_ROWS[name], name !== field]));
-const all = (value: boolean) => Object.fromEntries(MXC_RELEASE_GATE_FIELDS.map((name) => [MXC_RELEASE_GATE_ROWS[name], value]));
+const rows = (receipts: Receipts) => Object.fromEntries(holderBoundaryRows(receipts).map((row: { name: string; passed: boolean }) => [row.name, row.passed]));
+const { HOLDER_BOUNDARY_FIELDS, HOLDER_BOUNDARY_ROWS }: {
+  HOLDER_BOUNDARY_FIELDS: typeof BoundaryFields;
+  HOLDER_BOUNDARY_ROWS: typeof BoundaryRows;
+} = packagedObservations;
+const only = (field: string) => Object.fromEntries(HOLDER_BOUNDARY_FIELDS.map((name) => [HOLDER_BOUNDARY_ROWS[name], name !== field]));
+const all = (value: boolean) => Object.fromEntries(HOLDER_BOUNDARY_FIELDS.map((name) => [HOLDER_BOUNDARY_ROWS[name], value]));
 
-describe("packaged release-gate rows", () => {
-  it("emits exactly one row per field, named as the record writer expects, all passing on complete receipts", () => {
-    const emitted = releaseGateRows(passing());
-    expect(emitted.map((row: { name: string }) => row.name)).toEqual(MXC_RELEASE_GATE_FIELDS.map((field) => MXC_RELEASE_GATE_ROWS[field]));
+describe("packaged holder-boundary rows", () => {
+  it("reports one passing observation per field on complete fixture results", () => {
+    const emitted = holderBoundaryRows(passing());
+    expect(emitted.map((row: { name: string }) => row.name)).toEqual(HOLDER_BOUNDARY_FIELDS.map((field) => HOLDER_BOUNDARY_ROWS[field]));
     expect(rows(passing())).toEqual(all(true));
   });
 
   it("lists the six rows among the packaged probe's expected observations", () => {
-    for (const field of MXC_RELEASE_GATE_FIELDS) expect(PACKAGED_OBSERVATIONS.filter((name: string) => name === MXC_RELEASE_GATE_ROWS[field])).toHaveLength(1);
+    for (const field of HOLDER_BOUNDARY_FIELDS) expect(PACKAGED_OBSERVATIONS.filter((name: string) => name === HOLDER_BOUNDARY_ROWS[field])).toHaveLength(1);
     expect(PACKAGED_OBSERVATIONS).toHaveLength(16);
   });
 
@@ -63,7 +71,7 @@ describe("packaged release-gate rows", () => {
     ["the copy changed during the rows", (r: Receipts) => { r.attestation.copyAfter = { "app.asar": "b".repeat(64) }; }],
     ["process cleanup was not verified", (r: Receipts) => { r.cleanup.processDeathVerified = false; }],
     ["the diagnostic main exited nonzero after successful results and disposal", (r: Receipts) => { r.diagnosticMain.exit.code = 2; }],
-    ["a release-gate holder died before disposal was requested", (r: Receipts) => { r.cleanup.holdersLiveBeforeDispose = false; }],
+    ["a holder-boundary holder died before disposal was requested", (r: Receipts) => { r.cleanup.holdersLiveBeforeDispose = false; }],
     ["the diagnostic main exited zero with a late transport error", (r: Receipts) => { r.diagnosticMain.exit.transportClean = false; }],
     ["a host server stayed open", (r: Receipts) => { r.cleanup.serversClosed = false; }],
     ["the grant was not restored to its own folder and contents", (r: Receipts) => { r.cleanup.fixtures.grant = false; }],
@@ -248,7 +256,7 @@ describe("packaged release-gate rows", () => {
   });
 
   it("records the inbound result on the direct-egress row as an observation", () => {
-    const observed = (receipts: Receipts) => releaseGateRows(receipts).find((row: { name: string }) => row.name === MXC_RELEASE_GATE_ROWS.directEgressRefused).observed;
+    const observed = (receipts: Receipts) => holderBoundaryRows(receipts).find((row: { name: string }) => row.name === HOLDER_BOUNDARY_ROWS.directEgressRefused).observed;
     expect(observed(passing())).toEqual({ inbound: { listening: true, hostConnected: false, accepted: 0 } });
     const reached = passing(); reached.inbound.connected = true; reached.holder.inbound.accepted = [reached.plan.nonces.inbound];
     expect(observed(reached)).toEqual({ inbound: { listening: true, hostConnected: true, accepted: 1 } });
@@ -257,7 +265,7 @@ describe("packaged release-gate rows", () => {
   });
 
   it("records both observed images and the host relocation limit on Row 13", () => {
-    const observed = (receipts: Receipts) => releaseGateRows(receipts).find((row: { name: string }) => row.name === MXC_RELEASE_GATE_ROWS.reparseSubstitutionRefused).observed;
+    const observed = (receipts: Receipts) => holderBoundaryRows(receipts).find((row: { name: string }) => row.name === HOLDER_BOUNDARY_ROWS.reparseSubstitutionRefused).observed;
     const image = created(IMAGE).mappedImage;
     expect(observed(passing())).toEqual({ row13: { denyHostSubstitution: "retained", cleanupVerified: true,
       heldImageIdentity: image.identity, control: image, boundary: image } });
@@ -303,7 +311,7 @@ describe("packaged release-gate rows", () => {
   });
 
   it("gives every attempt its own nonce", () => {
-    const values = Object.values(releaseGatePlan(LAN, PORTS, PATHS).nonces);
+    const values = Object.values(holderBoundaryPlan(LAN, PORTS, PATHS).nonces);
     expect(new Set(values).size).toBe(values.length);
   });
 });
@@ -424,7 +432,7 @@ describe("raw-socket and inbound receipts", () => {
   });
 });
 
-describe("release-gate host destinations and holder attempts", () => {
+describe("holder-boundary host destinations and holder attempts", () => {
   it("picks a non-loopback, non-link-local IPv4 address and refuses a host without one", () => {
     const entry = (address: string, internal = false) => ({ address, family: "IPv4", internal });
     expect(lanAddress({ lo: [entry("127.0.0.1", true)], a: [entry("169.254.1.2"), entry("192.0.2.7")] })).toBe("192.0.2.7");

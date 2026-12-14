@@ -46,7 +46,8 @@ const ALLOWED_REFERENCES: Readonly<Record<string, readonly (readonly [string, st
   ],
   [RUNTIME_ROOT]: [
     [SHELL, "assertShellRuntimeRoot", 1], [SHELL, "prepareMxcPosixShellLaunch", 2],
-    [CHILD, "spawnMxcConfinedChild", 2], [HOLDER, "createLinuxHolderStaging", 1],
+    ["permissions/windows-extension-start-integrity.ts", "requireExtensionRuntimeRoot", 1],
+    [HOLDER, "createLinuxHolderStaging", 1],
     [LINUX, "detectHostMxcLinuxShellSupport", 1], [LINUX, "detectHostMxcLinuxHolderSupport", 1],
     [ROOT, "mxcSandboxHomesParent", 1], [ROOT, "mxcInstanceRootsOf", 1],
     // The journal and holder markers every instance shares, in the parent of the per-process roots.
@@ -81,7 +82,7 @@ const ALLOWED_REFERENCES: Readonly<Record<string, readonly (readonly [string, st
 const LAUNCH_ENTRIES = [
   [SHELL, "prepareMxcPosixShellLaunch", "requireLinuxShellLaunchReadiness", "openShellEgressAdmission"],
   [CHILD, "spawnMxcConfinedChild", "requireLinuxOnlineHolderLaunchReadiness", "captureLinuxHolderRows"],
-  [BUNDLED, "createHolderStaging", "requireLinuxOnlineHolderLaunchReadiness", "mxcStagingParent"],
+  [BUNDLED, "createHolderStaging", "requireLinuxOnlineHolderLaunchReadiness", "requireExtensionStagingParent"],
   [BUNDLED, "spawnLinuxOfflineHolder", "requireLinuxOfflineHolderLaunchReadiness", "createMxcRunStaging"],
 ] as const;
 

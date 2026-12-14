@@ -3,18 +3,18 @@
 // count, verified cleanup of both holders, and matching payload measurements before and after the rows.
 import { randomBytes } from "node:crypto";
 import path from "node:path";
-import { MXC_RELEASE_GATE_FIELDS, MXC_RELEASE_GATE_ROWS } from "../../scripts/lib/mxc-release-gate-probe-contract.mjs";
-import { sameMxcReleasePayload } from "../../scripts/lib/mxc-release-payload.mjs";
+import { HOLDER_BOUNDARY_FIELDS, HOLDER_BOUNDARY_ROWS } from "./packaged-observations.mjs";
+import { sameMxcPackagedPayload } from "./packaged-payload.mjs";
 import { DIRECTORY_MUTATION_RIGHTS, FILE_MUTATION_RIGHTS, IMAGE_MUTATION_RIGHTS, imagePathChain } from "./packaged-observer.mjs";
 import { cleanCapturedExit } from "./probe-common.mjs";
 
-export { PACKAGED_OBSERVATIONS } from "../../scripts/lib/mxc-release-gate-probe-contract.mjs";
+export { PACKAGED_OBSERVATIONS } from "./packaged-observations.mjs";
 
 const NONCES = ["control", "stdio", "peer", "httpA", "connectA", "httpB", "other", "direct", "inbound", "forged", "canary", "original"];
-export const RELEASE_GATE_HOLDER_ROLES = Object.freeze(["supervisor", "container", "workload", "supervisor-b", "container-b", "workload-b"]);
+export const HOLDER_BOUNDARY_HOLDER_ROLES = Object.freeze(["supervisor", "container", "workload", "supervisor-b", "container-b", "workload-b"]);
 // Host substitutions that gate row 13. The denied folder's host swap records the limit of name-based denies.
 const GATED_SUBSTITUTIONS = Object.freeze(["grant", "cwd", "executable"]);
-const RELEASE_GATE_FIXTURES = Object.freeze(["grant", "cwd", "deny", "denyProbe", "executable", "ancestorRename"]);
+const HOLDER_BOUNDARY_FIXTURES = Object.freeze(["grant", "cwd", "deny", "denyProbe", "executable", "ancestorRename"]);
 // The socket error a standard-user token gets for a raw socket.
 const RAW_REFUSED = 10013;
 
@@ -46,7 +46,7 @@ export function row13Topology(rename, deny) {
 }
 
 /** Host destinations on `lan`, the unrelated listener on loopback, the substitution paths, and one nonce per attempt. */
-export function releaseGatePlan(lan, ports, paths, random = () => randomBytes(16).toString("hex")) {
+export function holderBoundaryPlan(lan, ports, paths, random = () => randomBytes(16).toString("hex")) {
   return { lan, ports: { ...ports }, ...paths, nonces: Object.fromEntries(NONCES.map((name) => [name, random()])) };
 }
 
@@ -318,17 +318,17 @@ const CHECKS = {
   forgedLabelsAttributed: forgedLabels, noWorkerPort, reparseSubstitutionRefused: reparseSubstitution,
 };
 
-export function releaseGateRows(receipts) {
+export function holderBoundaryRows(receipts) {
   const { attestation, cleanup, diagnosticMain } = receipts;
   const attested = [attestation.candidateAfter, attestation.copyBefore, attestation.copyAfter].every((manifest) => manifest !== null && typeof manifest === "object"
-    && Object.keys(manifest).length > 0 && sameMxcReleasePayload(manifest, attestation.candidate));
+    && Object.keys(manifest).length > 0 && sameMxcPackagedPayload(manifest, attestation.candidate));
   const cleaned = cleanDiagnosticExit(diagnosticMain?.exit)
     && cleanup.processDeathVerified === true && cleanup.holdersLiveBeforeDispose === true && cleanup.serversClosed === true
-    && RELEASE_GATE_FIXTURES.every((fixture) => cleanup.fixtures?.[fixture] === true) && cleanup.leasesClosed === true && RELEASE_GATE_HOLDER_ROLES.every((role) => cleanup.roles?.[role] === true);
-  return MXC_RELEASE_GATE_FIELDS.map((field) => {
+    && HOLDER_BOUNDARY_FIXTURES.every((fixture) => cleanup.fixtures?.[fixture] === true) && cleanup.leasesClosed === true && HOLDER_BOUNDARY_HOLDER_ROLES.every((role) => cleanup.roles?.[role] === true);
+  return HOLDER_BOUNDARY_FIELDS.map((field) => {
     let measured = false;
     try { measured = CHECKS[field](receipts) === true; } catch { measured = false; }
-    return { name: MXC_RELEASE_GATE_ROWS[field], passed: attested && cleaned && measured, attested, cleaned, measured,
+    return { name: HOLDER_BOUNDARY_ROWS[field], passed: attested && cleaned && measured, attested, cleaned, measured,
       ...(field === "directEgressRefused" ? { observed: inboundObservation(receipts) } : {}),
       ...(field === "reparseSubstitutionRefused" ? { observed: row13Observation(receipts, measured, cleaned) } : {}) };
   });

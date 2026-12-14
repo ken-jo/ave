@@ -11,7 +11,7 @@ const [mode, token, heartbeatText] = process.argv.slice(2);
 const heartbeat = Number(heartbeatText);
 if (!Number.isSafeInteger(heartbeat) || heartbeat <= 0) throw new Error("Invalid fixture heartbeat interval");
 const directory = path.dirname(process.argv[1]);
-if (mode === "release-gate" || mode === "release-gate-peer") {
+if (mode === "holder-boundary" || mode === "holder-boundary-peer") {
   const temp = path.join(directory, "temp").toLowerCase();
   const home = path.join(directory, "home").toLowerCase();
   if (![process.env.TEMP, process.env.TMP, process.env.TMPDIR, tmpdir()].every(value => value?.toLowerCase() === temp)
@@ -97,10 +97,10 @@ if (mode === "plugin" || mode === "plugin-overflow") {
     process.exitCode = LIFETIME_FIXTURE_FAILURE_EXIT_CODE;
     process.stderr.write(String(error) + "\n");
   }
-} else if (mode === "release-gate" || mode === "release-gate-peer") {
-  const { ancestorRenameAttempts, holderAttempts, inboundAttempt, proxyGet, substitutionReads } = await import("./packaged-release-gate-holder.mjs");
-  const plan = JSON.parse(await readFile(path.join(mode === "release-gate" ? directory : path.dirname(directory), "plan.json"), "utf8"));
-  if (mode === "release-gate") {
+} else if (mode === "holder-boundary" || mode === "holder-boundary-peer") {
+  const { ancestorRenameAttempts, holderAttempts, inboundAttempt, proxyGet, substitutionReads } = await import("./packaged-holder-boundary-holder.mjs");
+  const plan = JSON.parse(await readFile(path.join(mode === "holder-boundary" ? directory : path.dirname(directory), "plan.json"), "utf8"));
+  if (mode === "holder-boundary") {
     // Before any substitution: each path as stamped, and the denied folder's readable sibling.
     const reads = substitutionReads(plan, false);
     const controls = { grant: await reads.grant, cwd: await reads.cwd, deny: await reads.deny };
@@ -122,7 +122,7 @@ if (mode === "plugin" || mode === "plugin-overflow") {
     while (Date.now() < until) { if ((await file("inbound-done.json"))?.token === token) return true; await answerChallenge(); await pause(heartbeat); }
     return false;
   });
-  const result = mode === "release-gate" ? await holderAttempts(plan, control, inbound)
+  const result = mode === "holder-boundary" ? await holderAttempts(plan, control, inbound)
     : { http: await proxyGet(control.proxy, `http://${plan.lan}:${plan.ports.httpB}/${plan.nonces.httpB}`) };
   process.stdout.write(JSON.stringify({ nonce: control.nonce, ...result }) + "\n");
   while (!ended) { await answerChallenge(); await pause(heartbeat); }

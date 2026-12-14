@@ -8,7 +8,7 @@ import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
 import type { MxcHolderProcess } from "../../permissions/confined-child.js";
 import { isMxcConfinedChildLive, spawnMxcConfinedChild, type MxcConfinedChildSpawn } from "../../permissions/confined-child.js";
 import { assertMxcHolderStaging, type MxcExtensionFilesystemOwnership } from "../../permissions/mxc-filesystem-ownership.js";
-import { mxcStagingParent } from "../../permissions/mxc-runtime-root.js";
+import { requireExtensionStagingParent } from "../../permissions/windows-extension-start-integrity.js";
 import { parseMxcHolderCommand } from "../../permissions/mxc-holder-command.js";
 import { atOrUnder } from "../../permissions/mxc-posix.js";
 import { posixExecutableReadRoot } from "../../shared/posix-executable-read-root.js";
@@ -214,7 +214,7 @@ export async function spawnMxcPluginChild(
   try {
     launch.assertCurrent();
     if (launch.signal.aborted) throw new MxcProcessContractError("Plugin child admission was revoked");
-    const staging = assertMxcHolderStaging({ stagingParent: mxcStagingParent(process.platform), home: launch.home, temp: launch.temp });
+    const staging = assertMxcHolderStaging({ stagingParent: requireExtensionStagingParent(), home: launch.home, temp: launch.temp });
     const args = Object.freeze([...intent.args]);
     const allowRead = pluginChildReadRoots(intent.envelope.read, intent.command, intent.processEnv ? undefined : args[0]);
     const interpretedFiles = Object.freeze([...(intent.interpretedFiles ?? [])]);

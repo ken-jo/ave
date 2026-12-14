@@ -3,8 +3,8 @@
 import { win32 as winPath } from "node:path";
 import { t } from "../i18n/index.js";
 import type { ChildProcess } from "node:child_process";
-import { randomBytes } from "node:crypto";
-import { lstatSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { lstatSync, readFileSync } from "node:fs";
 import { BlockList, isIPv4, isIPv6 } from "node:net";
 import { gzipSync } from "node:zlib";
 import type { ProbeOutput } from "@microsoft/mxc-sdk/v1";
@@ -540,7 +540,7 @@ export function classifyMxcStartProbe(
 /** A normalized start-probe failure of the container substrate itself, which shells and extension holders share, rather
  * than of PowerShell. Boot settlement and the post-shell-failure recheck both judge loss by it. */
 export function isSharedMxcStartLoss(result: { readonly state: string; readonly reason?: string; readonly detail?: string }): boolean {
-  return result.state === "unavailable" && (result.reason === "unverified-session"
+  return result.state === "unavailable" && (result.reason === "unverified-session" || result.reason === "runtime-root-unproved"
     || (result.reason === "powershell-start-failed" && result.detail === "base-container-start-failed"));
 }
 
@@ -583,6 +583,7 @@ export async function detectMxcPrerequisites(deps: DetectMxcSupportDeps): Promis
   try {
     probe = await deps.run(wxcExec, ["--probe", ...mxcRequestArgs(request, wxcExec, ["--probe"])], MXC_PROBE_TIMEOUT_MS);
   } catch (error) {
+    if (error instanceof MxcLauncherIntegrityError) throw error;
     return unavailable("probe-failed", errorMessage(error));
   }
   const report = parseMxcProbeOutput(probe.stdout);
@@ -617,6 +618,7 @@ export async function detectMxcPrerequisites(deps: DetectMxcSupportDeps): Promis
   try {
     dryRun = await deps.run(wxcExec, ["--dry-run", ...mxcRequestArgs(request, wxcExec, ["--dry-run"])], MXC_PROBE_TIMEOUT_MS);
   } catch (error) {
+    if (error instanceof MxcLauncherIntegrityError) throw error;
     return unavailable("probe-failed", errorMessage(error));
   }
   const verdict = parseMxcDryRunOutput(dryRun.code, dryRun.stdout, dryRun.stderr, report.tier);
@@ -2050,6 +2052,16 @@ export function getHostWxcExecIdentity(): string {
   return getHostWxcExecFile().identity;
 }
 
+/** The launch commit reads the installed bytes even when the async verifier already cached this identity. */
+export function assertHostWxcExecPin(expectedIdentity: string): void {
+  const { path, identity } = getHostWxcExecFile();
+  if (identity !== expectedIdentity) throw new MxcLauncherIntegrityError("Contained launcher identity changed");
+  const digest = createHash("sha256").update(readFileSync(path)).digest("hex");
+  if (digest !== pinnedWxcExecSha256(process.arch) || getHostWxcExecIdentity() !== identity) {
+    throw new MxcLauncherIntegrityError("Contained launcher no longer matches the pinned build");
+  }
+}
+
 // The protected installation permits reusing the digest for the same file identity.
 export async function resolveHostWxcExecPath(expectedIdentity?: string): Promise<string> {
   const { path, identity } = getHostWxcExecFile();
@@ -2089,7 +2101,7 @@ async function withHostMxcDeps<T extends MxcSupport>(
   const assertLaunch = () => {
     assertRoot?.();
     if (expectedLauncherIdentity === undefined || getHostWxcExecIdentity() !== expectedLauncherIdentity) {
-      throw new Error("Contained shell launcher changed before spawn");
+      throw new MxcLauncherIntegrityError("Contained shell launcher changed before spawn");
     }
   };
   let result: T;

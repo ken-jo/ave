@@ -1,25 +1,24 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("../windows-extension-start-integrity.js", () => ({
+  commitWindowsExtensionStart: (spend: () => unknown) => spend(),
+}));
 import { buildMxcConfinedChildRequest } from "../mxc-confined-child-request.js";
 import { MXC_FIXTURE_BOOTSTRAP } from "../../__tests__/support/mxc-supervisor.js";
 import {
-  admitMxcExtensionStart, assertMxcReleaseGateEvidence, consumeMxcExtensionAdmission, createMxcExtensionAdmission,
-  registerMxcReleaseGateEvidence, type MxcExtensionAdmission,
+  admitMxcExtensionStart, consumeMxcExtensionAdmission, createMxcExtensionAdmission,
+  type MxcExtensionAdmission,
 } from "../mxc-extension-admission.js";
 import { invalidateWindowsBackendEvidence } from "../windows-confinement-evidence.js";
 import { MxcCapabilityUnavailableError } from "../mxc-extension-errors.js";
 import { mxcRequestDigest, type MxcExtensionStartEvidence, type MxcExtensionStartRecord } from "../mxc-extension-protocol.js";
-import { planWindowsExtensionHolder, type MxcExtensionReleaseGateEvidence } from "../mxc-extension-readiness.js";
+import { planWindowsExtensionHolder } from "../mxc-extension-readiness.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 
 // Fields 1-5: what the holder's own start reports on its ready frame.
 const START: MxcExtensionStartEvidence = {
   installedPayloadVerified: true, baseContainerReady: true, exactRequestAccepted: true,
   uiEnabledRuntimeStarted: true, ancestorQueriesSupported: true,
-};
-// Fields 8-13: the install-wide release-gate record.
-const RELEASE_GATE: MxcExtensionReleaseGateEvidence = {
-  ownProxySucceeded: true, otherListenerRefused: true, directEgressRefused: true,
-  forgedLabelsAttributed: true, noWorkerPort: true, reparseSubstitutionRefused: true,
 };
 function identity(proxyPort = 43210) {
   return {
@@ -42,40 +41,28 @@ function ownStart(receipt: MxcExtensionAdmission, captured: Identity, record?: (
   };
 }
 
-let unregister: (() => void) | undefined;
-function withReleaseGate(evidence: MxcExtensionReleaseGateEvidence = RELEASE_GATE): void {
-  unregister = registerMxcReleaseGateEvidence(evidence);
-}
-afterEach(() => { unregister?.(); unregister = undefined; vi.useRealTimers(); });
+afterEach(() => vi.useRealTimers());
 
 describe("native request admission receipt", () => {
   it("authorizes one exact request once", () => {
-    withReleaseGate();
     const captured = identity();
     const receipt = createMxcExtensionAdmission(captured);
     consumeMxcExtensionAdmission(receipt, captured);
     expect(() => consumeMxcExtensionAdmission(receipt, captured)).toThrow(/does not match/);
   });
 
-  it.each(["shared backend loss", "release evidence replacement"] as const)("revokes an unspent holder receipt after %s", failure => {
-    withReleaseGate();
+  it("revokes an unspent holder receipt after shared backend loss", () => {
     const captured = identity();
     const receipt = createMxcExtensionAdmission(captured);
-    if (failure === "shared backend loss") invalidateWindowsBackendEvidence("container");
-    else {
-      unregister?.();
-      withReleaseGate();
-    }
+    invalidateWindowsBackendEvidence("container");
     expect(() => consumeMxcExtensionAdmission(receipt, captured)).toThrow(/does not match/);
   });
 
   it("rejects a structurally forged receipt even with a globally ready plan", () => {
-    withReleaseGate();
     expect(() => consumeMxcExtensionAdmission({} as MxcExtensionAdmission, identity())).toThrow(/does not match/);
   });
 
   it.each(["holder", "executable", "boot", "proxy", "command", "filesystem"] as const)("binds receipt to its %s and burns mismatches", field => {
-    withReleaseGate();
     const captured = identity();
     const receipt = createMxcExtensionAdmission(captured);
     const changed = { ...captured, request: structuredClone(captured.request) };
@@ -90,12 +77,10 @@ describe("native request admission receipt", () => {
   });
 
   it("refuses a caller-labelled executable", () => {
-    withReleaseGate();
     expect(() => createMxcExtensionAdmission({ ...identity(), executableIdentity: "runtime.exe" })).toThrow(/measured executable/);
   });
 
   it("rejects mutation of the sealed plan after the receipt", () => {
-    withReleaseGate();
     const captured = identity();
     const receipt = createMxcExtensionAdmission(captured);
     captured.bootPlan = Object.assign(captured.bootPlan, { reason: "runtime-unavailable" });
@@ -103,36 +88,18 @@ describe("native request admission receipt", () => {
   });
 });
 
-describe("release-gate evidence (fields 8-13) is an install record, checked and never gathered per start", () => {
-  it("refuses every receipt while no record is registered", () => {
-    expect(() => assertMxcReleaseGateEvidence()).toThrow(/No release-gate evidence is registered/);
-    expect(() => createMxcExtensionAdmission(identity())).toThrow(/No release-gate evidence is registered/);
-  });
-
-  it.each(Object.keys(RELEASE_GATE) as (keyof MxcExtensionReleaseGateEvidence)[])("refuses a record whose %s is not observed", field => {
-    withReleaseGate({ ...RELEASE_GATE, [field]: false });
-    expect(() => createMxcExtensionAdmission(identity())).toThrow(/Release-gate evidence is incomplete/);
-  });
-
-  it("holds one record per installation", () => {
-    withReleaseGate();
-    expect(() => registerMxcReleaseGateEvidence(RELEASE_GATE)).toThrow(/already registered/);
-  });
-});
 
 describe("per-start admission (fields 1-5) on the holder's own start", () => {
   it("admits a start whose ready frame carries all five fields for this request", async () => {
-    withReleaseGate();
     const captured = identity();
     const receipt = createMxcExtensionAdmission(captured);
     const start = vi.fn(ownStart(receipt, captured));
     await expect(admitMxcExtensionStart(receipt, { ...captured, start })).resolves.toBeUndefined();
-    // One start, the holder's own: no separate probe start supplies fields 8-13.
+    // One start, with its own evidence.
     expect(start).toHaveBeenCalledOnce();
   });
 
   it("refuses a start that carried no ready-frame evidence", async () => {
-    withReleaseGate();
     const captured = identity();
     const receipt = createMxcExtensionAdmission(captured);
     await expect(admitMxcExtensionStart(receipt, { ...captured, start: ownStart(receipt, captured, () => undefined) }))
@@ -140,7 +107,6 @@ describe("per-start admission (fields 1-5) on the holder's own start", () => {
   });
 
   it("refuses another holder's start evidence", async () => {
-    withReleaseGate();
     const captured = identity();
     const other = identity(43211);
     const receipt = createMxcExtensionAdmission(captured);
@@ -150,13 +116,12 @@ describe("per-start admission (fields 1-5) on the holder's own start", () => {
   });
 
   it.each([
-    ["installedPayloadVerified", "native-validation-required"],
-    ["baseContainerReady", "native-validation-required"],
-    ["exactRequestAccepted", "native-validation-required"],
+    ["installedPayloadVerified", "runtime-unavailable"],
+    ["baseContainerReady", "runtime-unavailable"],
+    ["exactRequestAccepted", "request-rejected"],
     ["uiEnabledRuntimeStarted", "runtime-start-failed"],
     ["ancestorQueriesSupported", "ancestor-policy-unsupported"],
   ] as const)("refuses a start whose %s was not observed", async (field, reason) => {
-    withReleaseGate();
     const captured = identity();
     const receipt = createMxcExtensionAdmission(captured);
     await expect(admitMxcExtensionStart(receipt, { ...captured,
@@ -165,7 +130,6 @@ describe("per-start admission (fields 1-5) on the holder's own start", () => {
   });
 
   it("refuses at the readiness deadline, cancels the start and never selects another backend", async () => {
-    withReleaseGate();
     vi.useFakeTimers();
     const captured = identity();
     const receipt = createMxcExtensionAdmission(captured);
@@ -181,7 +145,6 @@ describe("per-start admission (fields 1-5) on the holder's own start", () => {
   });
 
   it("refuses with the start's own capability failure, not an ancestor or deadline reason", async () => {
-    withReleaseGate();
     const captured = identity();
     const receipt = createMxcExtensionAdmission(captured);
     const failure = new MxcCapabilityUnavailableError("Required native containment is unavailable");
@@ -190,7 +153,6 @@ describe("per-start admission (fields 1-5) on the holder's own start", () => {
   });
 
   it("refuses a cancelled start", async () => {
-    withReleaseGate();
     const captured = identity();
     const receipt = createMxcExtensionAdmission(captured);
     const controller = new AbortController();
@@ -201,7 +163,6 @@ describe("per-start admission (fields 1-5) on the holder's own start", () => {
   });
 
   it("refuses evidence from a start that never passed admission at the native boundary", async () => {
-    withReleaseGate();
     const captured = identity();
     const receipt = createMxcExtensionAdmission(captured);
     await expect(admitMxcExtensionStart(receipt, { ...captured,
@@ -210,7 +171,6 @@ describe("per-start admission (fields 1-5) on the holder's own start", () => {
   });
 
   it("refuses a request or plan changed while the start was pending", async () => {
-    withReleaseGate();
     const captured = identity();
     const receipt = createMxcExtensionAdmission(captured);
     await expect(admitMxcExtensionStart(receipt, { ...captured, start: async () => {
@@ -221,7 +181,6 @@ describe("per-start admission (fields 1-5) on the holder's own start", () => {
   });
 
   it("is single use: a second start cannot borrow the first start's admission", async () => {
-    withReleaseGate();
     const captured = identity();
     const receipt = createMxcExtensionAdmission(captured);
     await admitMxcExtensionStart(receipt, { ...captured, start: ownStart(receipt, captured) });

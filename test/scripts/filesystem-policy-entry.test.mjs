@@ -22,9 +22,9 @@ const CONTAINER_ENTRIES = {
   spawnMxcExtensionProcess: [[`src/${CONFINED_CHILD}`, "spawnMxcConfinedChild"]],
   spawnMxcExtensionProcessForDiagnostics: [
     ["tools/mxc-probes/packaged-main.ts", "run"],
-    ["tools/mxc-probes/packaged-release-gate-main.ts", "overlapAttempt"],
-    ["tools/mxc-probes/packaged-release-gate-main.ts", "runReleaseGateHolders"],
-    ["tools/mxc-probes/packaged-release-gate-main.ts", "runExecutableSubstitution"],
+    ["tools/mxc-probes/packaged-holder-boundary-main.ts", "overlapAttempt"],
+    ["tools/mxc-probes/packaged-holder-boundary-main.ts", "runHolderBoundaryHolders"],
+    ["tools/mxc-probes/packaged-holder-boundary-main.ts", "runExecutableSubstitution"],
   ],
 };
 const NATIVE_REFERENCE = /\b(?:spawnMxcExtensionProcess|spawnMxcExtensionProcessForDiagnostics|_spawnMxcExtensionProcessForTest)\b/u;

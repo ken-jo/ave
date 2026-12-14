@@ -23,6 +23,7 @@ it.runIf(process.platform === "win32").each(["current", "revoked"] as const)("sp
   let saved: unknown;
   const trust = new WindowsExtensionTrust({ read: () => saved, write: value => { saved = value; } });
   const identity = "a".repeat(64);
+  if (state === "revoked") trust.remember(identity, () => true);
   setExtensionStartAsker({ ask: async rows => new Map(rows.map(row => [row.key, "trust-definition"])), notify: () => {} });
   const authorization = await authorizeTrustedWindowsStart({
     start: {
@@ -65,6 +66,7 @@ it.runIf(process.platform === "win32").each(["current", "revoked"] as const)("sp
       signal: new AbortController().signal, assertCreate, attempt,
       beforeCreate: async () => {
         expect(authorization.isCurrent()).toBe(true);
+        expect(trust.revision(identity) !== undefined).toBe(state === "revoked");
         expect(events).toEqual([]);
         events.push("ready");
         if (state === "revoked") expect(trust.revoke(identity)).toBe(true);
@@ -79,6 +81,7 @@ it.runIf(process.platform === "win32").each(["current", "revoked"] as const)("sp
     } else {
       expect(launched).toBe(true);
       expect(events).toEqual(["ready", "spend", "AVJC"]);
+      expect(trust.revision(identity)).toBeDefined();
       expect(authorization.spend()).toBe(false);
     }
   } finally {

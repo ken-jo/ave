@@ -412,7 +412,9 @@ async function main() {
   }
 
   assertPackagedFootprint(target, executable);
-  if (target === "win") {
+  const installerSmokeEnabled = process.env.GITHUB_ACTIONS !== "true"
+    || process.env.AVE_ALLOW_DISPOSABLE_WINDOWS_INSTALLER_SMOKE === "1";
+  if (target === "win" && installerSmokeEnabled) {
     await runWindowsInstallerSmoke(releaseDir, timeoutMs);
   }
   await launchSmoke(executable, timeoutMs);

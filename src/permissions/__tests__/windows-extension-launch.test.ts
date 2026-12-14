@@ -53,14 +53,19 @@ import { localExtensionPrincipal } from "../../shared/local-extension-principal.
 import type { ApprovalRequestInput } from "../approval-gate.js";
 import { createExtensionStartAsker } from "../extension-start-asker.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("../windows-extension-start-integrity.js", async original => ({
+  ...await original<typeof import("../windows-extension-start-integrity.js")>(),
+  assertWindowsExtensionStartIntegrity: () => {},
+  commitWindowsExtensionStart: (spend: () => unknown) => spend(),
+}));
 import { __resetExtensionStartsForTest, listPendingExtensionStarts, setExtensionStartAsker, settlePendingExtensionStarts } from "../extension-start-consent.js";
 import { probeExtensionStart } from "../os-sandbox.js";
 import { MxcExtensionReadinessRefusedError, MxcExternalImageLimitationError, MxcImagePathUnverifiedError, MxcProcessCleanupError, MxcProcessContractError, MxcProtectedNameLimitationError, MxcWritableDenyAncestorError } from "../mxc-extension-errors.js";
 import * as mxcExtensionProcess from "../mxc-extension-process.js";
 import { isMcpServerWrapped, setPluginWorkerConfinementRequestedAtBoot } from "../sandbox-capability.js";
 import { planWindowsExtensionHolder } from "../mxc-extension-readiness.js";
-import { getWindowsContainerBackendLossEpoch, WINDOWS_BACKEND_EVIDENCE, type WindowsBackendEvidence } from "../windows-confinement-evidence.js";
-import { configureWindowsNoRecordPolicy, registerMxcReleaseGateRefusal } from "../windows-extension-release-gate.js";
+import { WINDOWS_BACKEND_EVIDENCE, type WindowsBackendEvidence } from "../windows-confinement-evidence.js";
 import { openWindowsExtensionAttempt, windowsExtensionKey } from "../windows-extension-lifecycle.js";
 import type { MxcBundledHolderInput } from "../../sandbox/wrap-bundled-command.js";
 import { startWindowsExtensionJob } from "../windows-extension-job.js";
@@ -86,11 +91,12 @@ const runtime = vi.hoisted(() => {
     rejectedPlan: { selectedBackend: "none", readiness: "rejected" },
     unavailableMxc: { mxc: { state: "unavailable", reason: "container-unavailable", containerBackendAbsent: true },
       accountBackendAbsent: true },
+    availableMxc: { mxc: { state: "available" } },
     ready: false, spawn: vi.fn(), spawnHolder: vi.fn(), spawnPluginChild: vi.fn(),
     mxcPlan: { selectedBackend: "mxc", readiness: "ready" },
     extensionPlan: undefined as ReturnType<typeof planWindowsExtensionHolder> | undefined,
     readiness: "unavailable" as "unavailable" | "off" | "checking" | "rejected",
-    releaseRefused: false, releaseRegistered: true, typedPlatformAbsence: true,
+    typedPlatformAbsence: true,
     legacyTarget: undefined as string | undefined, legacySpawn: vi.fn(),
     bootstrap: undefined as { path: string; contents: string } | undefined,
     projectIdentity: undefined as { root: string; fileId: string } | undefined,
@@ -158,8 +164,13 @@ vi.mock("../../shared/windows-path-facts.js", async (original) => {
 vi.mock("../../main/windows-job-launcher.js", () => ({ resolveWindowsJobLauncher: () => process.execPath }));
 vi.mock("../../main/host-resources.js", async original => {
   const actual = await original<typeof import("../../main/host-resources.js")>();
-  return { ...actual, getHostResources: () => runtime.resourcePath === undefined ? actual.getHostResources()
-    : { resourcePath: runtime.resourcePath, isPackaged: true } };
+  return {
+    ...actual,
+    getHostResources: () => runtime.resourcePath === undefined ? actual.getHostResources()
+      : { resourcePath: runtime.resourcePath, isPackaged: true },
+    getConfiguredHostResources: () => runtime.resourcePath === undefined ? actual.getConfiguredHostResources()
+      : { resourcePath: runtime.resourcePath, isPackaged: true },
+  };
 });
 vi.mock("../sandbox-capability.js", async (original) => ({
   ...await original<typeof import("../sandbox-capability.js")>(),
@@ -167,7 +178,7 @@ vi.mock("../sandbox-capability.js", async (original) => ({
     : runtime.extensionPlan ?? (runtime.realEvidence ? runtime.unavailablePlan : {
       unavailable: runtime.unavailablePlan, off: runtime.offPlan, checking: runtime.checkingPlan, rejected: runtime.rejectedPlan,
     }[runtime.readiness]),
-  getWindowsSandboxSubstrate: () => runtime.realEvidence ? runtime.unavailableMxc : ({ mxc: {
+  getWindowsSandboxSubstrate: () => runtime.ready ? runtime.availableMxc : runtime.realEvidence ? runtime.unavailableMxc : ({ mxc: {
     state: "unavailable", reason: "container-unavailable",
     ...(runtime.typedPlatformAbsence ? { containerBackendAbsent: true } : {}),
   } }),
@@ -177,11 +188,6 @@ vi.mock("../os-sandbox.js", async (original) => ({
   checkSandboxDependencies: () => runtime.probeAccount(),
   getUserReadDenies: () => runtime.deniedPaths,
   getUserWriteDenies: () => runtime.deniedWritePaths,
-}));
-vi.mock("../windows-extension-release-gate.js", async (original) => ({
-  ...await original<typeof import("../windows-extension-release-gate.js")>(),
-  getMxcExtensionReleaseGateState: () => runtime.releaseRefused ? { state: "unavailable", reason: "request-rejected" }
-    : runtime.releaseRegistered ? { state: "available" } : undefined,
 }));
 vi.mock("../mxc-windows.js", async original => ({
   ...await original<typeof import("../mxc-windows.js")>(),
@@ -346,6 +352,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
       surface: () => owner, policyEpoch: () => policyEpoch });
     signal = new AbortController();
     runtime.ready = false;
+    runtime.typedPlatformAbsence = true;
     runtime.manualBeforeCreate = false;
     runtime.accountSelected = false;
     runtime.accountSpawn.mockReset();
@@ -359,8 +366,6 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
       ...runtime.unavailableMxc.mxc, baseContainerApiPresent: false, platformIncompatibility: "mxc-base-container-unavailable",
     });
     runtime.readiness = "unavailable";
-    runtime.releaseRefused = false;
-    runtime.releaseRegistered = true;
     runtime.bootstrap = undefined;
     runtime.projectIdentity = undefined;
     runtime.imageAlias = undefined;
@@ -378,6 +383,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
   afterEach(async () => {
     runtime.realDacls = false;
     runtime.launchAccount = undefined;
+    setPluginWorkerConfinementRequestedAtBoot(false);
     setExtensionStartAsker(undefined);
     vi.unstubAllEnvs();
     await rm(cwd, { recursive: true, force: true, maxRetries: 3 });
@@ -1945,7 +1951,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     const deny = join(cwd, ".ave", "commands");
     const limitation = new MxcProtectedNameLimitationError(new MxcWritableDenyAncestorError(deny, cwd), [
       { denied: deny, grant: cwd, kind: "required-protected-name", denyRows: [], identities: [] },
-    ], getWindowsContainerBackendLossEpoch());
+    ]);
     startMxc.mockRejectedValue(limitation);
     return limitation;
   }
@@ -1972,7 +1978,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
       resolved.push(image);
       if (cause === "protected-name") throw limitation;
       if (!holder.allowExternalImageLimitation) throw new MxcImagePathUnverifiedError();
-      throw new MxcExternalImageLimitationError(image, getWindowsContainerBackendLossEpoch());
+      throw new MxcExternalImageLimitationError(image);
     });
     const descriptions: string[] = [];
     setExtensionStartAsker({
@@ -2014,7 +2020,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     writeFileSync(image, "fixture image");
     vi.stubEnv("PATH", cwd);
     runtime.spawnHolder.mockImplementationOnce(async (holder: { allowExternalImageLimitation?: boolean }) => {
-      if (holder.allowExternalImageLimitation) throw new MxcExternalImageLimitationError(image, getWindowsContainerBackendLossEpoch());
+      if (holder.allowExternalImageLimitation) throw new MxcExternalImageLimitationError(image);
       throw new MxcImagePathUnverifiedError();
     });
     const ask = vi.fn(async () => new Map<string, "no">());
@@ -2046,7 +2052,10 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     const env = kind === "headless" || kind === "remote" ? { PATH: "C:\\approved-tools" } : undefined;
     runtime.spawnHolder.mockImplementationOnce(async (input: { holderEnv: Record<string, string> }) => {
       if (env) expect(input.holderEnv).toMatchObject(env);
-      if (kind === "backend ineligible") runtime.releaseRefused = true;
+      if (kind === "backend ineligible") {
+        runtime.ready = false;
+        runtime.readiness = "rejected";
+      }
       throw limitation;
     });
     if (kind === "no desktop surface") {
@@ -2091,6 +2100,26 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     expect(runtime.spawnHolder).toHaveBeenCalledOnce();
     expect(runtime.spawn).not.toHaveBeenCalled();
     expect(ask).not.toHaveBeenCalled();
+  });
+
+  it("refuses to spend a limitation approval after the published route is withdrawn", async () => {
+    const limitation = setupProtectedNameLimitation();
+    const ask = vi.fn<NonNullable<Parameters<typeof setExtensionStartAsker>[0]>["ask"]>()
+      .mockImplementation(async ([request]) => new Map([[approvalKey(request), "yes"]]));
+    setExtensionStartAsker({ ask, notify: () => {} });
+    const create = vi.fn();
+    runtime.spawn.mockImplementation(async ({ assertCreate }: { assertCreate(): void }) => {
+      runtime.ready = false;
+      runtime.readiness = "rejected";
+      assertCreate();
+      create();
+      throw new Error("Fixture reached create");
+    });
+
+    await expect(begin({ ...input(), limitation })).rejects.toMatchObject({ code: limitation.code });
+    expect(ask).toHaveBeenCalledOnce();
+    expect(runtime.spawn).toHaveBeenCalledOnce();
+    expect(create).not.toHaveBeenCalled();
   });
 
   it("refuses saved host trust after a configured write deny overlaps the protected name", async () => {
@@ -2148,9 +2177,8 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     }
   });
 
-  it.each(["checking", "rejected", "refused record"] as const)("keeps a separate %s refusal ahead of platform absence", async blocker => {
-    if (blocker === "refused record") runtime.releaseRefused = true;
-    else runtime.readiness = blocker;
+  it.each(["checking", "rejected"] as const)("keeps a separate %s refusal ahead of platform absence", async blocker => {
+    runtime.readiness = blocker;
     const ask = vi.fn(async () => new Map<string, "no">());
     setExtensionStartAsker({ ask, notify: () => {} });
     const candidate = windowsExtensionPlatformCandidate();
@@ -2160,7 +2188,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
   });
 
   it.each([
-    "all prerequisites", "missing release record", "required isolation", "confined ancestor",
+    "all prerequisites", "required isolation", "confined ancestor",
     "incomplete probe", "undocumented absence", "missing helper", "residual account state",
   ] as const)("offers only with a completed typed platform probe and eligible confinement (%s)", async prerequisite => {
     runtime.realEvidence = true;
@@ -2169,7 +2197,6 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
       isolation: prerequisite === "required isolation" ? "required" as const : "optional" as const,
       confinedAncestor: prerequisite === "confined ancestor",
     };
-    if (prerequisite === "missing release record") runtime.releaseRegistered = false;
     if (prerequisite === "incomplete probe") runtime.probeContainer.mockRejectedValueOnce(new Error("Probe was interrupted"));
     if (prerequisite === "undocumented absence") runtime.probeContainer.mockResolvedValueOnce({
       ...runtime.unavailableMxc.mxc, baseContainerApiPresent: false,
@@ -2205,21 +2232,15 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     expect(runtime.spawn).not.toHaveBeenCalled();
   });
 
-  it.each([
-    { record: "missing", typed: true }, { record: "invalid", typed: true },
-    { record: "missing", typed: false }, { record: "invalid", typed: false },
-  ])("routes stdio MCP with a $record release record (typed incompatibility $typed)", async ({ record, typed }) => {
-    runtime.releaseRegistered = record !== "missing";
-    runtime.releaseRefused = record === "invalid";
-    runtime.typedPlatformAbsence = typed;
-    configureWindowsNoRecordPolicy(true, {});
-    const unregister = runtime.releaseRefused ? registerMxcReleaseGateRefusal() : undefined;
+  it("routes stdio MCP through ordinary consent when typed incompatibility is unavailable", async () => {
+    runtime.typedPlatformAbsence = false;
+    setPluginWorkerConfinementRequestedAtBoot(true);
     setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: cwd, sid: "S-1-5-21-1000" });
     runtime.legacyTarget = command;
     runtime.legacySpawn.mockReset().mockImplementation(() => { throw new Error("Fixture reached plain spawn"); });
     const policyPath = join(cwd, "policy.json");
     writeFileSync(policyPath, JSON.stringify(buildPolicy([])));
-    const config = { id: "release-record", transport: "stdio", command, cwd } as const;
+    const config = { id: "runtime-unavailable", transport: "stdio", command, cwd } as const;
     const manager = new McpManager(new McpGovernance(policyPath), new ToolRegistry(), unusedNetworkFetch,
       join(cwd, "servers.json"), undefined, undefined, {
         getSecret: async () => userServerFingerprint(config), setSecret: async () => {}, deleteSecret: async () => {},
@@ -2242,7 +2263,6 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
       runtime.typedPlatformAbsence = true;
       __resetExtensionStartsForTest();
       _resetAveHomePrivacyForTest();
-      unregister?.();
     }
   });
 
@@ -2275,11 +2295,11 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     expect(runtime.account.refresh).not.toHaveBeenCalled();
   });
 
-  it("withdraws a host start when release availability changes before creation", async () => {
+  it("withdraws a host start when platform absence changes before creation", async () => {
     const createTarget = vi.fn();
     answer("yes");
     runtime.spawn.mockImplementation(async (admission: { assertCreate(): void }) => {
-      runtime.releaseRegistered = false;
+      runtime.typedPlatformAbsence = false;
       admission.assertCreate();
       createTarget();
       throw new Error("Fixture received create instruction");

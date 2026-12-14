@@ -29,7 +29,11 @@ import { captureTerminalCommands } from "../../__tests__/support/terminal-observ
 import { getHostShellExecutionPlanAuditProjection } from "../../permissions/host-shell-execution-plan.js";
 import { logger } from "../../lib/logger.js";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
-import { consumeMxcExtensionAdmission, createMxcExtensionAdmission, registerMxcReleaseGateEvidence } from "../../permissions/mxc-extension-admission.js";
+
+vi.mock("../../permissions/windows-extension-start-integrity.js", () => ({
+  commitWindowsExtensionStart: (spend: () => unknown) => spend(),
+}));
+import { consumeMxcExtensionAdmission, createMxcExtensionAdmission } from "../../permissions/mxc-extension-admission.js";
 import { planWindowsExtensionHolder } from "../../permissions/mxc-extension-readiness.js";
 import { createMxcHolderRequest } from "../../__tests__/support/mxc-supervisor.js";
 
@@ -1467,7 +1471,7 @@ describe("builtin shell — Windows MXC containers", () => {
       command === WXC_EXEC ? fakeChild("", code, diagnostics) : fakeChild(PARSED, 0));
     expect((await executePowerShell(context("ps-mxc-exit"))).isError).toBe(true);
     expect.soft(checkStart).toHaveBeenCalledTimes(rechecks ? 1 : 0);
-    expect.soft(backendEvidence.getWindowsContainerBackendLossEpoch()).toBe(lossEpoch);
+    expect.soft(backendEvidence.getWindowsContainerBackendLossEpoch()).toBe(lossEpoch + Number(revokes));
     expect(owner.isCurrent(earlier)).toBe(!revokes);
   });
 
@@ -1486,12 +1490,8 @@ describe("builtin shell — Windows MXC containers", () => {
     checkStart.mockClear();
     return { checkStart, owner, receipt, lossEpoch: backendEvidence.getWindowsContainerBackendLossEpoch() };
   }
-  it.each([false, true])("preserves the extension receipt when a shell failure is confirmed=%s", async (confirmed) => {
+  it.each([false, true])("revokes the extension receipt only for confirmed shared loss (confirmed=%s)", async (confirmed) => {
     const { checkStart, owner, receipt, lossEpoch } = await issuedContainerEvidence();
-    const unregister = registerMxcReleaseGateEvidence({
-      ownProxySucceeded: true, otherListenerRefused: true, directEgressRefused: true,
-      forgedLabelsAttributed: true, noWorkerPort: true, reparseSubstitutionRefused: true,
-    });
     try {
       const issued = {
         request: createMxcHolderRequest(), holder: {}, executableIdentity: "a".repeat(64),
@@ -1507,32 +1507,18 @@ describe("builtin shell — Windows MXC containers", () => {
       expect((await executePowerShell(context("ps-mxc-classified-start-failure"))).isError).toBe(true);
       if (confirmed) await vi.waitFor(() => expect(checkStart).toHaveBeenCalledOnce());
       else expect(checkStart).not.toHaveBeenCalled();
-      expect.soft(backendEvidence.getWindowsContainerBackendLossEpoch()).toBe(lossEpoch);
+      expect.soft(backendEvidence.getWindowsContainerBackendLossEpoch()).toBe(lossEpoch + Number(confirmed));
       expect.soft(owner.isCurrent(receipt)).toBe(!confirmed);
-      expect(() => consumeMxcExtensionAdmission(holder, issued)).not.toThrow();
-    } finally { unregister(); }
+      const consume = () => consumeMxcExtensionAdmission(holder, issued);
+      if (confirmed) expect(consume).toThrow(/does not match/u);
+      else expect(consume).not.toThrow();
+    } finally { /* The start owns its token. */ }
   });
 
   const ambiguousCompletion = (): void => {
     childProcessMock.spawn.mockImplementation((command: string) =>
       command === WXC_EXEC ? fakeChild("", 1, STARTUP_DIAGNOSTIC) : fakeChild(PARSED, 0));
   };
-
-  it("drops a failed confirmation that a newer receipt for the same route has outlived", async () => {
-    const { checkStart, owner, lossEpoch } = await issuedContainerEvidence();
-    let settleConfirmation!: (support: typeof START_FAILED) => void;
-    checkStart.mockImplementationOnce(() => new Promise((resolve) => { settleConfirmation = resolve; }));
-    ambiguousCompletion();
-    const completed = executePowerShell(context("ps-mxc-stale-confirmation"));
-    await vi.waitFor(() => expect(checkStart).toHaveBeenCalledOnce());
-    const newer = await owner.refresh();
-    if (newer === undefined) throw new Error("Container evidence was not reissued");
-    expect(newer.state).toBe("operational");
-    settleConfirmation(START_FAILED);
-    expect((await completed).isError).toBe(true);
-    expect.soft(backendEvidence.getWindowsContainerBackendLossEpoch()).toBe(lossEpoch);
-    expect(owner.isCurrent(newer)).toBe(true);
-  });
 
   it("drops a launcher start failure that newer evidence has outlived", async () => {
     const { owner, lossEpoch } = await issuedContainerEvidence();
@@ -1584,7 +1570,7 @@ describe("builtin shell — Windows MXC containers", () => {
     checkStart.mockResolvedValue(START_FAILED);
     expect((await executePowerShell(context("ps-mxc-after-interval"))).isError).toBe(true);
     expect(checkStart).toHaveBeenCalledTimes(2);
-    expect(backendEvidence.getWindowsContainerBackendLossEpoch()).toBe(lossEpoch);
+    expect(backendEvidence.getWindowsContainerBackendLossEpoch()).toBe(lossEpoch + 1);
     expect(owner.isCurrent(receipt)).toBe(false);
   });
 

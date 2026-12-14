@@ -5,9 +5,8 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdir
 import { tmpdir } from "node:os";
 import { dirname, join, win32 as winPath } from "node:path";
 import { PassThrough } from "node:stream";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { requireMxcCapability } from "../../__tests__/support/mxc-capability.js";
-import { MXC_RELEASE_GATE_EVIDENCE } from "../../__tests__/support/mxc-supervisor.js";
 import { openMxcMachineFixture } from "../../__tests__/support/mxc-machine-fixture.js";
 import { traceMxcNativeSupervisor } from "../../__tests__/support/mxc-native-supervisor-trace.js";
 import { mxcFixtureBootstrapSha256 } from "../../__tests__/support/mxc-supervisor-install.js";
@@ -26,14 +25,22 @@ import { openMxcEgressLease } from "../egress-host-listener.js";
 import { admitMxcExtensionFilesystem } from "../os-sandbox.js";
 import { startEgressRelayService, stopEgressRelayService } from "../egress-relay/relay.js";
 import { buildMxcConfinedChildRequest, buildMxcDiagnosticChildRequest } from "../mxc-confined-child-request.js";
-import { registerMxcReleaseGateEvidence } from "../mxc-extension-admission.js";
-import { mxcSupervisorEnvironment, spawnMxcExtensionProcess, type OwnedMxcExtensionProcess } from "../mxc-extension-process.js";
+import { assertMxcHolderRuntime, mxcSupervisorEnvironment, spawnMxcExtensionProcess, type OwnedMxcExtensionProcess } from "../mxc-extension-process.js";
 import { mxcRequestDigest } from "../mxc-extension-protocol.js";
 import { planWindowsExtensionHolder } from "../mxc-extension-readiness.js";
 import { establishMxcRuntimeRoot } from "../mxc-runtime-root.js";
-import { rankMxcRowsBySpelling } from "../mxc-windows.js";
+import { assertHostWxcExecPin, getHostWxcExecIdentity, rankMxcRowsBySpelling } from "../mxc-windows.js";
 import { parseMxcHolderCommand } from "../mxc-holder-command.js";
 import * as sandboxCapability from "../sandbox-capability.js";
+import { publishWindowsExtensionBootLauncher } from "../windows-extension-start-integrity.js";
+
+function publishVerifiedLauncher(): void {
+  const identity = getHostWxcExecIdentity();
+  assertHostWxcExecPin(identity);
+  publishWindowsExtensionBootLauncher(identity);
+}
+
+afterEach(() => { publishWindowsExtensionBootLauncher(undefined); });
 
 vi.mock("../egress-host-listener.js", async (original) => ({
   ...await original<typeof import("../egress-host-listener.js")>(),
@@ -333,6 +340,7 @@ describe.runIf(process.platform === "win32")("native extension container filesys
       configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
       await requireMxcCapability(context.skip);
       establishMxcRuntimeRoot();
+      publishVerifiedLauncher();
       const root = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-holder-native-")));
       const cwd = join(root, "generation");
       mkdirSync(cwd);
@@ -432,7 +440,6 @@ for (const leaf of [".vscode", ".git", ".agents", ".ave", ".ave/commands", ".ave
       const baseEnv = { SYSTEMROOT: systemRoot, PATH: join(systemRoot, "System32") };
       const plan = planWindowsExtensionHolder({ requested: true, mxc: { state: "available" } });
       const getPlan = vi.spyOn(sandboxCapability, "getExtensionBackendPlan").mockReturnValue(plan);
-      const unregister = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE);
       let release: (() => Promise<void>) | undefined;
       let observedStaging: string | undefined;
       const start = vi.mocked(spawnMxcExtensionProcess);
@@ -508,7 +515,6 @@ for (const leaf of [".vscode", ".git", ".agents", ".ave", ".ave/commands", ".ave
         start.mockReset();
         fixtureBootstrap.path = "";
         getPlan.mockRestore();
-        unregister();
         rmSync(root, { recursive: true, force: true });
       }
       if (observedStaging === undefined) throw new Error("Expected an observed staging directory");
@@ -528,7 +534,6 @@ for (const leaf of [".vscode", ".git", ".agents", ".ave", ".ave/commands", ".ave
     const lease = vi.mocked(openMxcEgressLease);
     let root: string | undefined;
     let client: McpClient | undefined;
-    let unregister: (() => void) | undefined;
     let relayStarted = false;
     try {
       const helperSha256 = mxcFixtureBootstrapSha256(fixture.resources);
@@ -548,9 +553,14 @@ for (const leaf of [".vscode", ".git", ".agents", ".ave", ".ave/commands", ".ave
       const command = fixture.executable;
       process.execPath = command;
       configureHostResources({ resourcePath: fixture.resources, isPackaged: true });
+      publishVerifiedLauncher();
       fixtureBootstrap.verifiedInstall = true;
-      unregister = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE, helperSha256);
-      const { substrate } = planWindowsSandbox({ shellRequested: false, workerRequested: true, mxc, windowsBuild: null });
+      vi.stubGlobal("__AVE_WINDOWS_JOB_SHA256__", helperSha256);
+      assertMxcHolderRuntime();
+      const { substrate } = planWindowsSandbox({
+        shellRequested: false, workerRequested: true, mxc, extensionMxc: { state: "available" }, windowsBuild: null,
+      });
+      expect(substrate.extensionPlan).toMatchObject({ selectedBackend: "mxc", readiness: "ready" });
       sandboxCapability.setWindowsSandboxSubstrate(substrate);
       startEgressRelayService({ ask: async () => false });
       relayStarted = true;
@@ -616,7 +626,6 @@ for (const leaf of [".vscode", ".git", ".agents", ".ave", ".ave/commands", ".ave
         process.execPath = executable;
         configureHostResources(sourceResources);
         sandboxCapability.__resetWindowsSandboxSubstrateForTest();
-        unregister?.();
         start.mockReset();
         fixtureBootstrap.verifiedInstall = false;
         lease.mockClear();
@@ -632,6 +641,7 @@ for (const leaf of [".vscode", ".git", ".agents", ".ave", ".ave/commands", ".ave
       configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
       await requireMxcCapability(context.skip);
       establishMxcRuntimeRoot();
+      publishVerifiedLauncher();
       const root = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-data-boundary-")));
       const parent = join(root, "mcp-data");
       const own = join(parent, "own");
@@ -644,7 +654,6 @@ for (const leaf of [".vscode", ".git", ".agents", ".ave", ".ave/commands", ".ave
       const getPlan = vi.spyOn(sandboxCapability, "getExtensionBackendPlan").mockReturnValue(
         planWindowsExtensionHolder({ requested: true, mxc: { state: "available" } }),
       );
-      const unregister = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE);
       const start = vi.mocked(spawnMxcExtensionProcess);
       const lease = vi.mocked(openMxcEgressLease);
       start.mockClear();
@@ -687,7 +696,6 @@ for (const leaf of [".vscode", ".git", ".agents", ".ave", ".ave/commands", ".ave
       } finally {
         start.mockReset();
         getPlan.mockRestore();
-        unregister();
         rmSync(root, { recursive: true, force: true });
       }
     },

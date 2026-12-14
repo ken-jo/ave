@@ -1,3 +1,7 @@
+import { createRequire } from "node:module";
+import type * as Ffi from "koffi";
+import { assertMxcInstallAcl, findMachineInstallRoot } from "./mxc-install-acl.js";
+import { resolveMxcHolderBootstrap, resolveMxcNativeResources } from "./mxc-holder-bootstrap.js";
 import { randomBytes } from "node:crypto";
 import { PassThrough, Writable, type Duplex } from "node:stream";
 import type { ChildProcess } from "node:child_process";
@@ -8,6 +12,7 @@ import { getHostResources } from "../main/host-resources.js";
 import { spawnManaged } from "../main/managed-child-processes.js";
 import { buildSafeChildEnv } from "../tools/safe-env.js";
 import { mxcStagingParent, requireMxcContainerStartRoot } from "./mxc-runtime-root.js";
+import { requireExtensionRuntimeRoot } from "./windows-extension-start-integrity.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { observeWindowsBackend, reportWindowsBackendLoss } from "./windows-confinement-evidence.js";
 import { assertMxcExtensionRequest, requireMxcHolderRequest } from "./mxc-extension-request.js";
@@ -18,7 +23,7 @@ import { assertMxcStartFrameEncodable, MXC_STREAM_CHUNK_BYTES, type MxcExtension
 import { MxcIntegrityError, verifyMxcSdk, verifyMxcSupervisorRuntime } from "../../scripts/lib/mxc-sdk-integrity.mjs";
 import PINS from "./mxc-launcher-pins.json" with { type: "json" };
 import { MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcInstallAclWeakError, MxcLaunchRejectedError, MxcProcessCleanupError, MxcProcessContractError, WindowsExtensionDefinitionChangedError, MxcSupervisorLostError } from "./mxc-extension-errors.js";
-import { assertMxcReleasePathsMeasurable, createMxcReleaseGate, type MxcReleaseProof } from "./mxc-release-gate.js";
+import { assertMxcStartPathsMeasurable, createMxcStartAuthorization, type MxcStartAuthorization } from "./mxc-start-authorization.js";
 import { commitUnderAdmission } from "../shared/admission-commit.js";
 import type { HeldWindowsDirectory } from "../shared/windows-path-facts.js";
 import { stripExtendedPathPrefix } from "./sandbox-path-spelling.js";
@@ -281,7 +286,7 @@ class SupervisedMxcProcess implements OwnedMxcExtensionProcess {
 interface SupervisorPreparation {
   beforeSupervisor?: () => void;
   beforeReady?: () => void;
-  release?: MxcReleaseProof & { revoke(): void };
+  release?: MxcStartAuthorization & { revoke(): void };
   watchRelease?: (revoke: () => void) => () => void;
 }
 
@@ -377,10 +382,12 @@ export function mxcSupervisorEnvironment(base: Readonly<Record<string, string>> 
 
 function resolveMxcExtensionSupervisor() {
   if (process.platform !== "win32") throw new MxcCapabilityUnavailableError("Native extension processes require Windows");
-  const { isPackaged, resourcePath } = getHostResources();
-  if (!isPackaged) throw new MxcCapabilityUnavailableError("Native extension processes require a verified packaged installation");
+  const { isPackaged, resourcePath: hostResources } = getHostResources();
+  const resourcePath = resolveMxcNativeResources();
   const nodeModules = join(resourcePath, "app.asar.unpacked", "node_modules");
-  const entry = join(resourcePath, "app.asar", "dist", "src", "main", "mxc-extension-supervisor.js");
+  const entry = isPackaged
+    ? join(resourcePath, "app.asar", "dist", "src", "main", "mxc-extension-supervisor.js")
+    : join(hostResources, "..", "dist", "src", "main", "mxc-extension-supervisor.js");
   return { resourcePath, nodeModules, entry };
 }
 
@@ -407,6 +414,19 @@ function assertMxcSupervisorPayloadStatic(deps: StaticPayloadVerifiers = STATIC_
   deps.verifyMxcSupervisorRuntime(process.execPath, resourcePath, arch);
 }
 
+/** Verify the fixed native layout before boot publishes the holder route. */
+export function assertMxcHolderRuntime(): void {
+  const ffi = createRequire(import.meta.url)("koffi") as typeof Ffi;
+  const installRoot = findMachineInstallRoot(ffi, process.execPath);
+  if (installRoot === undefined) throw new MxcCapabilityUnavailableError("Protected extension host is unavailable");
+  assertMxcExtensionSupervisorArtifacts();
+  const { resourcePath } = resolveMxcExtensionSupervisor();
+  if (winPath.relative(winPath.join(installRoot, "resources"), resourcePath) !== "") throw new MxcImagePathUnverifiedError();
+  assertMxcInstallAcl(process.execPath, resourcePath);
+  resolveMxcHolderBootstrap();
+  assertMxcSupervisorPayloadStatic();
+}
+
 /** Check inputs that the native launch can measure without a lease, a directory hold or a release marker. */
 export function assertMxcExtensionSupervisorPreflight(request: ContainerRequest, root: string, holderPaths: readonly string[],
   deps: StaticPayloadVerifiers = STATIC_PAYLOAD_VERIFIERS): void {
@@ -418,7 +438,7 @@ export function assertMxcExtensionSupervisorPreflight(request: ContainerRequest,
   if (state !== undefined && !state.isDirectory()) {
     throw Object.assign(new Error(`EEXIST: file already exists, mkdir '${stateDirectory}'`), { code: "EEXIST" });
   }
-  assertMxcReleasePathsMeasurable(root, supervisorReleasePaths(request, holderPaths));
+  assertMxcStartPathsMeasurable(root, supervisorReleasePaths(request, holderPaths));
 }
 
 function supervisorReleasePaths(request: ContainerRequest, holderPaths: readonly string[]): string[] {
@@ -442,7 +462,8 @@ async function spawnPackaged(request: ContainerRequest, options: MxcNativeSpawnO
   const filesystem = request.filesystem;
   // Check the exact emitted ranks at the shared launch boundary, before either entry can start a supervisor.
   assertMxcNoWritableDenyAncestorExposure({ readwrite: filesystem.readwritePaths, denied: filesystem.deniedPaths });
-  const root = requireMxcContainerStartRoot();
+  const readRoot = holder === undefined ? requireMxcContainerStartRoot : requireExtensionRuntimeRoot;
+  const root = readRoot();
   const cwdSource = holder?.cwdHold?.source;
   const dataHold = holder?.dataHold;
   const dataSource = dataHold?.source;
@@ -459,12 +480,12 @@ async function spawnPackaged(request: ContainerRequest, options: MxcNativeSpawnO
   };
   const beforeSupervisor = () => {
     options.signal?.throwIfAborted();
-    if (requireMxcContainerStartRoot() !== root) throw new MxcProcessContractError("Container runtime root changed before supervisor start");
+    if (readRoot() !== root) throw new MxcProcessContractError("Container runtime root changed before supervisor start");
     assertDirectoryHold();
     holder?.beforeSupervisor();
   };
   const paths = supervisorReleasePaths(request, holder?.paths ?? []);
-  const release = commitUnderAdmission(beforeSupervisor, () => createMxcReleaseGate(root, paths, cwdSource, dataSource));
+  const release = commitUnderAdmission(beforeSupervisor, () => createMxcStartAuthorization(root, paths, cwdSource, dataSource));
   try {
     const env = commitUnderAdmission(beforeSupervisor, () => mxcSupervisorEnvironment());
     return await spawnWith(request, nodeModules, entry, (file, modules, generation) => spawnManaged(process.execPath, [file, modules, generation], {

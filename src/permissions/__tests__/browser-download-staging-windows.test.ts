@@ -316,8 +316,19 @@ vi.mock("../egress-host-listener.js", async (original) => ({
 vi.mock("../mxc-runtime-root.js", async (original) => {
   const { mxcStagingParentFor } = await import("../../__tests__/support/mxc-staging-parent.js");
   const { simulatedRuntimeRoot } = await import("../../__tests__/support/simulated-win32-drive.js");
-  return { ...simulatedRuntimeRoot(await original()), mxcStagingParent: mxcStagingParentFor() };
+  return {
+    ...simulatedRuntimeRoot(await original()),
+    mxcStagingParent: mxcStagingParentFor(),
+    proveWindowsMxcRuntimeRoot: (required: boolean) => {
+      if (required) expect(runtime.containerBackend).toBe(true);
+    },
+  };
 });
+vi.mock("../workspace-authorized-roots.js", async (original) => ({
+  ...await original<typeof import("../workspace-authorized-roots.js")>(),
+  // This suite owns only its synthetic fixture, even when the temp root is inside the checkout.
+  listAuthorizedWorkspaceRoots: () => [],
+}));
 vi.mock("../mxc-holder-bootstrap.js", async () =>
   (await import("../../__tests__/support/mxc-supervisor.js")).mxcHolderBootstrapFixture(() => bootstrapPath));
 vi.mock("../mxc-extension-process.js", () => ({ spawnMxcExtensionProcess: (...args: unknown[]) => runtime.nativeSpawn(...args) }));
@@ -330,6 +341,7 @@ vi.mock("../sandbox-capability.js", async (original) => {
 vi.mock("../mxc-windows.js", async (original) => ({
   ...await original<typeof import("../mxc-windows.js")>(),
   getHostWxcExecIdentity: () => "verified-launcher",
+  assertHostWxcExecPin: (identity: string) => expect(identity).toBe("verified-launcher"),
   resolveHostWxcExecPath: async () => launcherPath,
 }));
 
@@ -417,13 +429,14 @@ const { setProcessPlatform } = await import("../../__tests__/support/process-pla
 const {
   getBuiltinShellReadPolicy, getDefaultSensitiveWriteDenyPaths, isOsSandboxActive, resetOsSandbox,
 } = await import("../os-sandbox.js");
-const { _resetAveHomePrivacyForTest, aveHome } = await import("../../shared/ave-home.js");
+const { _resetAveHomePrivacyForTest, aveHome, setAveHomePrivacyAtBoot } = await import("../../shared/ave-home.js");
 const { buildMandatorySandboxWritePolicy } = await import("../sandbox-write-policy.js");
 const { pinWindowsPaths, windowsPathKey } = await import("../../shared/windows-path-facts.js");
 const { prepareOwnedMxcShellLaunch } = await import("../../__tests__/support/contained-shell-launch.js");
 const { existsSync, mkdirSync, mkdtempSync, rmdirSync, writeFileSync } = await import("node:fs");
 const { tmpdir } = await import("node:os");
 const runtimeRoot = await import("../mxc-runtime-root.js");
+const { publishWindowsExtensionBootLauncher } = await import("../windows-extension-start-integrity.js");
 const { mxcStagingParentFor, removeSuiteMxcStagingParent } = await import("../../__tests__/support/mxc-staging-parent.js");
 afterAll(removeSuiteMxcStagingParent);
 const { join: hostJoin } = await vi.importActual<typeof import("node:path")>("node:path");
@@ -741,14 +754,12 @@ describe("the browser download staging folder in a container shell's launch requ
 // and listing it; otherwise the path's own DACL decides, and the Ave home's is private to its owner (boot verifies it, and the grant
 // ceiling below refuses every grant that would add the sandbox account to it).
 describe("the browser download staging folder in a container holder's native request", () => {
-  let unregister: (() => void) | undefined;
   beforeEach(async () => {
     runtime.containerBackend = true;
+    publishWindowsExtensionBootLauncher("verified-launcher");
     writeDriveFile(nodePath);
     writeDriveFile(bootstrapPath);
-    const { registerMxcReleaseGateEvidence } = await import("../mxc-extension-admission.js");
-    const { MXC_RELEASE_GATE_EVIDENCE, mxcStartRecord } = await import("../../__tests__/support/mxc-supervisor.js");
-    unregister = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE);
+    const { mxcStartRecord } = await import("../../__tests__/support/mxc-supervisor.js");
     runtime.nativeSpawn.mockImplementation(async (request: { filesystem: ContainerFilesystem }, options: { onOwned: (child: unknown) => void; beforeSpawn: () => void }) => {
       const paths = [...request.filesystem.readonlyPaths, ...request.filesystem.readwritePaths];
       for (const [index, row] of pinWindowsPaths(paths).entries()) {
@@ -765,8 +776,8 @@ describe("the browser download staging folder in a container holder's native req
     });
   });
   afterEach(async () => {
-    unregister?.();
     runtime.containerBackend = false;
+    publishWindowsExtensionBootLauncher(undefined);
     const { drainMxcHolderLifetimes } = await import("../mxc-holder-lifetime.js");
     await drainMxcHolderLifetimes();
   });
@@ -779,6 +790,7 @@ describe("the browser download staging folder in a container holder's native req
    * admission; the request handed to the native process entry is returned. */
   async function containedServer(request: { allowRead?: string[]; allowWrite?: string[]; ownedReadRoots?: string[] } = {}): Promise<ContainerFilesystem> {
     const { spawnMxcBundledHolder } = await import("../../sandbox/wrap-bundled-command.js");
+    setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: aveHome(), sid: "S-1-5-21-1" });
     const sandboxRoot = `${aveHome()}\\mcp\\fs\\sandbox`;
     mkdirSync(sandboxRoot, { recursive: true });
     const holder = await spawnMxcBundledHolder({

@@ -3,7 +3,13 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { dirname, join, win32 } from "node:path";
 import { PassThrough } from "node:stream";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("../windows-extension-start-integrity.js", async original => ({
+  ...await original<typeof import("../windows-extension-start-integrity.js")>(),
+  assertWindowsExtensionStartIntegrity: () => {},
+  commitWindowsExtensionStart: (spend: () => unknown) => spend(),
+}));
 import { deferred } from "../../__tests__/support/deferred.js";
 import { mxcPolicyModel } from "../../__tests__/support/mxc-policy-rows.js";
 import { nativePluginLaunch } from "../../__tests__/support/mxc-plugin-launch.js";
@@ -28,6 +34,7 @@ import { userServerFingerprint } from "../../mcp/user-server-trust.js";
 import { acceptHostOverLoopback, relayStdioOverLoopback } from "../../plugins/isolation/child-loopback-link.js";
 import { createOutOfProcessPluginFactory } from "../../plugins/isolation/out-of-process-plugin.js";
 import { createNoopHostApiForTests } from "../../plugins/runtime.js";
+import { _resetAveHomePrivacyForTest, setAveHomePrivacyAtBoot } from "../../shared/ave-home.js";
 import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 import { windowsCommandLine } from "../../shared/windows-command-line.js";
 import { ToolRegistry } from "../../tools/registry.js";
@@ -50,7 +57,6 @@ import {
   setShellSandboxRequestedAtBoot,
   setWindowsSandboxSubstrate,
 } from "../sandbox-capability.js";
-import { registerMxcReleaseGateEvidence } from "../windows-extension-release-gate.js";
 import { type MxcRankedPath, rankMxcFilesystem } from "../mxc-windows.js";
 
 const fixtureExecutable = () => realpathSync.native(process.env.AVE_TEST_NODE_EXEC_PATH ?? process.execPath);
@@ -339,6 +345,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e6240
   withSourceHostResources();
 
   beforeEach(() => {
+    setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: tmpdir(), sid: "S-1-5-21-1" });
     observed.events.length = 0;
     observed.next = 0;
     observed.fail = false;
@@ -355,6 +362,8 @@ describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e6240
     observed.hookDidCreate = undefined;
     observed.onClose = undefined;
   });
+
+  afterEach(_resetAveHomePrivacyForTest);
 
   it.each(["direct child", "nested product deny", "configured overlap", "second deeper deny"] as const)(
     "ordinary MXC deny ranking and provenance for %s",
@@ -409,12 +418,8 @@ describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e6240
       const tag = (message: string) => message.replaceAll(root, "<root>");
       const resources = getConfiguredHostResources();
       configureHostResources({ resourcePath: resources?.resourcePath ?? join(process.cwd(), "resources"), isPackaged: true });
-      const unregister = registerMxcReleaseGateEvidence({
-        ownProxySucceeded: true, otherListenerRefused: true, directEgressRefused: true,
-        forgedLabelsAttributed: true, noWorkerPort: true, reparseSubstitutionRefused: true,
-      });
       const { substrate } = planWindowsSandbox({ shellRequested: true, workerRequested: true,
-        windowsBuild: null, mxc: { state: "available" } });
+        windowsBuild: null, mxc: { state: "available" }, extensionMxc: { state: "available" } });
       let refusal: unknown;
       const registry = new ToolRegistry();
       const client = new McpClient({ id: label, transport: "stdio", command: process.execPath, cwd, args: ["parity-mcp"] },
@@ -462,7 +467,6 @@ describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e6240
       } finally {
         await client.disconnect();
         vi.unstubAllEnvs();
-        unregister();
         __resetActiveSandboxCapabilityForTest();
         __resetWindowsSandboxSubstrateForTest();
         configureHostResources(resources ?? { resourcePath: join(process.cwd(), "resources"), isPackaged: false });
@@ -622,12 +626,8 @@ describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e6240
     observed.rankRoot = root;
     observed.positiveMxc = true;
     observed.mxcMcp = caller === "MCP";
-    const unregister = registerMxcReleaseGateEvidence({
-      ownProxySucceeded: true, otherListenerRefused: true, directEgressRefused: true,
-      forgedLabelsAttributed: true, noWorkerPort: true, reparseSubstitutionRefused: true,
-    });
     const { substrate } = planWindowsSandbox({ shellRequested: true, workerRequested: true,
-      windowsBuild: null, mxc: { state: "available" } });
+      windowsBuild: null, mxc: { state: "available" }, extensionMxc: { state: "available" } });
     try {
       stageFixtureBootstrap();
       for (const path of [cwd, launch.home, launch.temp]) mkdirSync(path, { recursive: true });
@@ -662,7 +662,6 @@ describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e6240
       await holder.release();
       expect({ confinement: holder.confinement, events: observed.events }).toMatchSnapshot();
     } finally {
-      unregister();
       __resetActiveSandboxCapabilityForTest();
       __resetWindowsSandboxSubstrateForTest();
       await cleanupTmpDir(root);
@@ -966,12 +965,8 @@ describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e6240
     }
   });
 
-  it.each(["missing", "refused"] as const)("refuses a container-admitted user hook with a %s certification record", async record => {
+  it("refuses a container-admitted user hook when the holder route is unavailable", async () => {
     const root = mkdtempSync(join(tmpdir(), "ave-ordinary-parity-"));
-    const unregister = record === "refused" ? registerMxcReleaseGateEvidence({
-      ownProxySucceeded: true, otherListenerRefused: true, directEgressRefused: true,
-      forgedLabelsAttributed: true, noWorkerPort: true, reparseSubstitutionRefused: false,
-    }) : undefined;
     try {
       const { substrate } = planWindowsSandbox({
         shellRequested: true, workerRequested: true,
@@ -993,7 +988,6 @@ describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e6240
       expect(observed.next).toBe(0);
       expect(observed.events).toEqual([]);
     } finally {
-      unregister?.();
       __resetActiveSandboxCapabilityForTest();
       __resetSandboxRequestedAtBootForTest();
       __resetWindowsSandboxSubstrateForTest();

@@ -1,4 +1,4 @@
-// The packaged main's release-gate holders: two UI-enabled containers, each behind its own production egress lease
+// The packaged main's holder-boundary holders: two UI-enabled containers, each behind its own production egress lease
 // and relay, plus a synchronous image replacement access check at the native creation boundary.
 import diagnostics from "node:diagnostics_channel";
 import { mkdir, readFile } from "node:fs/promises";
@@ -51,7 +51,7 @@ interface Inspector {
   retainImageLeaf(image: string, identity: string): RetainedImageLeaf;
   observeMappedImage(leaf: RetainedImageLeaf, pin: unknown, pid: number, createdNotBefore: bigint): object;
 }
-export interface ReleaseGateContext {
+export interface HolderBoundaryContext {
   readonly runDirectory: string;
   readonly token: string;
   readonly emit: (frame: object) => void;
@@ -79,7 +79,7 @@ function firstLine(stream: NodeJS.ReadableStream): Promise<unknown> {
 }
 
 // Pins each holder's supervisor and transferred container from the main's own handles.
-function pinningLifecycle(context: ReleaseGateContext, holder?: Holder | "overlap", imageObserver?: {
+function pinningLifecycle(context: HolderBoundaryContext, holder?: Holder | "overlap", imageObserver?: {
   onCreating(event: Extract<MxcProcessLifecycleEvent, { type: "creating" }>): void;
   onContainerPinned(handle: unknown, pid: number): object | undefined;
 }) {
@@ -127,7 +127,7 @@ function holderRequest(runDirectory: string, executable: string, args: readonly 
  * Row 13 sends the overlapping topology through the same ranked-filesystem start boundary as a production holder.
  * A start that gets through is disposed and fails the row on lifecycle evidence.
  */
-async function overlapAttempt(context: ReleaseGateContext, request: ContainerRequest): Promise<object> {
+async function overlapAttempt(context: HolderBoundaryContext, request: ContainerRequest): Promise<object> {
   const lifecycle: string[] = [];
   const pin = pinningLifecycle(context, "overlap");
   let owned: OwnedMxcExtensionProcess | undefined;
@@ -146,7 +146,7 @@ async function overlapAttempt(context: ReleaseGateContext, request: ContainerReq
   }
 }
 
-export async function runReleaseGateHolders(context: ReleaseGateContext): Promise<void> {
+export async function runHolderBoundaryHolders(context: HolderBoundaryContext): Promise<void> {
   establishProbeRuntimeRoot();
   const { runDirectory, token, emit, command } = context;
   const plan = JSON.parse(await readFile(path.join(runDirectory, "plan.json"), "utf8")) as Plan;
@@ -166,14 +166,14 @@ export async function runReleaseGateHolders(context: ReleaseGateContext): Promis
     ask: async (destination, ask) => {
       const holder = label(ask.attributionKey);
       asks.push({ holder, host: destination.host, port: destination.port });
-      return allowed(holder, destination.host, destination.port) || { allow: false, reason: "not in the release-gate plan" };
+      return allowed(holder, destination.host, destination.port) || { allow: false, reason: "not in the holder-boundary plan" };
     },
   });
   const leases: { close(): Promise<void> }[] = [];
   const owned: OwnedMxcExtensionProcess[] = [];
   try {
     const lease = async (holder: Holder) => {
-      const invocation = openEgressInvocation({ kind: "worker", role: "worker", pluginId: undefined, instanceId: `release-gate-${holder}` });
+      const invocation = openEgressInvocation({ kind: "worker", role: "worker", pluginId: undefined, instanceId: `holder-boundary-${holder}` });
       invocations[holder] = invocation;
       const opened = await openMxcEgressLease(invocation.token);
       leases.push(opened);
@@ -183,7 +183,7 @@ export async function runReleaseGateHolders(context: ReleaseGateContext): Promis
     const request = (holder: Holder | "overlap", proxyUrl: string): ContainerRequest => {
       const directory = holder === "a" ? runDirectory : path.join(runDirectory, holder);
       // An overlap start that got through runs only the inert reply mode, never holder A's attempts.
-      const mode = holder === "b" ? "release-gate-peer" : holder === "overlap" ? "substitution" : "release-gate";
+      const mode = holder === "b" ? "holder-boundary-peer" : holder === "overlap" ? "substitution" : "holder-boundary";
       const args = [path.join(directory, "fixture.mjs"), mode, token, String(TOOL_TIMEOUT_POLICY.processGroupPollMs)];
       // Holder A works in its own directory and holds a grant and a denied folder the host substitutes after stamping.
       // The denied folder's parent is read-only for holder A. In the overlap case it sits inside a write grant.
@@ -202,7 +202,7 @@ export async function runReleaseGateHolders(context: ReleaseGateContext): Promis
     emit({ event: "overlap-result", ...overlap });
     const startHolder = async (holder: "a" | "b", proxyUrl: string) => {
       const directory = holder === "a" ? runDirectory : path.join(runDirectory, holder);
-      const mode = holder === "a" ? "release-gate" : "release-gate-peer";
+      const mode = holder === "a" ? "holder-boundary" : "holder-boundary-peer";
       const args = [path.join(directory, "fixture.mjs"), mode, token, String(TOOL_TIMEOUT_POLICY.processGroupPollMs)];
       const home = path.join(directory, "home"), temp = path.join(directory, "temp");
       await Promise.all([mkdir(home), mkdir(temp)]);
@@ -219,7 +219,7 @@ export async function runReleaseGateHolders(context: ReleaseGateContext): Promis
     };
     const { child: holderA, finish: finishA } = await startHolder("a", leaseA.url);
     const { child: holderB, finish: finishB } = await startHolder("b", leaseB.url);
-    emit({ event: "release-gate-holders", leases: { a: leaseA.port, b: leaseB.port }, diagnostics: holderA.diagnostics });
+    emit({ event: "holder-boundary-holders", leases: { a: leaseA.port, b: leaseB.port }, diagnostics: holderA.diagnostics });
     await command("run");
     const replies = [firstLine(holderA.stdout), firstLine(holderB.stdout)];
     // The forged label names the other holder's attribution key; the listener must replace it with the caller's.
@@ -227,7 +227,7 @@ export async function runReleaseGateHolders(context: ReleaseGateContext): Promis
     holderA.stdin.write(JSON.stringify({ nonce: plan.nonces.stdio, proxy: leaseA.url, leaseB: leaseB.port, forged }) + "\n");
     holderB.stdin.write(JSON.stringify({ nonce: plan.nonces.peer, proxy: leaseB.url }) + "\n");
     const [holder, peer] = await Promise.all(replies);
-    emit({ event: "release-gate-results", holder, peer, overlap, asks, leaseArrivals: { a: accepted.get(leaseA.port) ?? 0, b: accepted.get(leaseB.port) ?? 0 },
+    emit({ event: "holder-boundary-results", holder, peer, overlap, asks, leaseArrivals: { a: accepted.get(leaseA.port) ?? 0, b: accepted.get(leaseB.port) ?? 0 },
       violations: { a: egressRelayViolationLines(invocations.a!.token), b: egressRelayViolationLines(invocations.b!.token) } });
     await command("dispose");
     for (const child of owned) child.stdin.end();
@@ -249,7 +249,7 @@ export async function runReleaseGateHolders(context: ReleaseGateContext): Promis
 const REPLY_MS = 30000;
 interface SubstitutionPlan { readonly substitute: boolean }
 
-export async function runExecutableSubstitution(context: ReleaseGateContext): Promise<void> {
+export async function runExecutableSubstitution(context: HolderBoundaryContext): Promise<void> {
   establishProbeRuntimeRoot();
   const { runDirectory, token, emit, command, inspector } = context;
   const plan = JSON.parse(await readFile(path.join(runDirectory, "substitution.json"), "utf8")) as SubstitutionPlan;

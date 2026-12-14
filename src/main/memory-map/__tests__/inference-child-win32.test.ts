@@ -18,7 +18,19 @@ import type { WindowsBackgroundAdmission } from '../../../permissions/windows-ba
 import { runInferenceChild } from '../inference-child-win32.js';
 import { MAX_INFERENCE_TASK_BYTES } from '../inference-request.js';
 import { MODEL_FILES } from '../model-manifest.js';
+import { windowsSubstrateFor } from '../../../boot/steps/windows-sandbox-plan.js';
+import { __resetWindowsSandboxSubstrateForTest, getExtensionBackendPlan, setWindowsSandboxSubstrate } from '../../../permissions/sandbox-capability.js';
+import { publishWindowsExtensionBootLauncher } from '../../../permissions/windows-extension-start-integrity.js';
 
+const proof = vi.hoisted(() => ({ root: vi.fn(), launcher: vi.fn() }));
+vi.mock('../../../permissions/mxc-runtime-root.js', async original => ({
+  ...await original<typeof import('../../../permissions/mxc-runtime-root.js')>(),
+  proveWindowsMxcRuntimeRoot: proof.root,
+}));
+vi.mock('../../../permissions/mxc-windows.js', async original => ({
+  ...await original<typeof import('../../../permissions/mxc-windows.js')>(),
+  assertHostWxcExecPin: proof.launcher,
+}));
 const { spawn, spawnMxc, spawnHost, route, refreshAdmission, createHome } = vi.hoisted(() => ({
   spawn: vi.fn<(spec: ConfinedChildSpec) => unknown>(), createHome: vi.fn(),
   spawnMxc: vi.fn(), spawnHost: vi.fn(),
@@ -67,11 +79,15 @@ beforeEach(async () => {
   spawnHost.mockReset();
   route.mockReset();
   refreshAdmission.mockReset();
+  proof.root.mockReset();
+  proof.launcher.mockReset();
   folder = await mkdtemp(join(tmpdir(), 'inference-stream-'));
   for (const file of MODEL_FILES) writeFileSync(join(folder, file.name), Buffer.alloc(file.bytes));
 });
 
 afterEach(async () => {
+  publishWindowsExtensionBootLauncher(undefined);
+  __resetWindowsSandboxSubstrateForTest();
   vi.useRealTimers();
   setProcessPlatform(HOST_PLATFORM);
   vi.unstubAllEnvs();
@@ -107,6 +123,30 @@ function serveReply(beforeWrite?: (received: number) => void | Promise<void>) {
 }
 
 describe('inference model stream', () => {
+  it.each(['intact', 'root lost', 'launcher lost'])('checks %s MXC evidence before starting host inference', async evidence => {
+    setWindowsSandboxSubstrate(windowsSubstrateFor({
+      shellRequested: false, workerRequested: false, windowsBuild: null,
+      mxc: { state: 'unavailable', reason: 'container-unavailable', containerBackendAbsent: true },
+    }, 'none'));
+    refreshAdmission.mockResolvedValue({ areSwitchesAvailable: () => true, searchIndexPolicy: () => 'enabled-with-recovery', isBackendOperational: () => false });
+    publishWindowsExtensionBootLauncher('boot fixture');
+    if (evidence === 'root lost') proof.root.mockImplementation(() => { throw new Error('root removed'); });
+    if (evidence === 'launcher lost') proof.launcher.mockImplementation(() => { throw new Error('launcher changed'); });
+    serveReply();
+
+    const inference = runInferenceChild(folder, TASK, new AbortController().signal);
+    if (evidence === 'intact') {
+      await expect(inference).resolves.toBe('embedded');
+      expect(proof.launcher).toHaveBeenCalledWith('boot fixture');
+      expect(spawnHost).toHaveBeenCalledOnce();
+    } else {
+      await expect(inference).rejects.toMatchObject({ code: 'extension-readiness-refused' });
+      expect(getExtensionBackendPlan()).toMatchObject({ readiness: 'rejected' });
+      expect(spawnHost).not.toHaveBeenCalled();
+    }
+    expect(spawnMxc).not.toHaveBeenCalled();
+  });
+
   it('refuses an oversized UTF-8 task before allocating its wire buffer or launching the child', async () => {
     const batch = { kind: 'embed-batch' as const, texts: ['한글'], jobId: 'job' };
     const taskJson = JSON.stringify(batch);

@@ -1,15 +1,17 @@
 import { lstatSync, realpathSync } from "node:fs";
 import { win32 as winPath } from "node:path";
 import { t } from "../i18n/index.js";
-import { createAveHomeIfAbsent, upgradeLegacyPrivateDirectory } from "../shared/ave-home.js";
+import { createWindowsPrivateDirectory, upgradeLegacyPrivateDirectory } from "../shared/ave-home.js";
 import {
-  admitWindowsReparse, isOwnerOnlyDacl, readWindowsDacls, windowsOwnerRules, windowsPathKey, type WindowsDaclFacts,
+  admitWindowsReparse, isOwnerOnlyDacl, pinWindowsPaths, readWindowsDacls, windowsOwnerRules, windowsPathKey,
+  type WindowsDaclFacts, type WindowsPathFacts,
 } from "../shared/windows-path-facts.js";
 
 /** How the Windows runtime root is created and proved. Production uses `WINDOWS_RUNTIME_HOST`; a test replaces either. */
 export interface MxcWindowsRuntimeHost {
-  /** Create `path` with a protected descriptor that names this account and the system account. A directory already there is left as it is. */
-  createPrivateDirectory(path: string): void;
+  /** Create with a protected descriptor while using the verified parent. An existing directory is left as it is. */
+  createPrivateDirectory(path: string, parentIdentity: string): "verified" | "target-absent";
+  readPathFacts(path: string): WindowsPathFacts;
   /** Give a root of the exact older user-only shape SYSTEM's entry and re-inherit its "homes" child (only the latter when the
    * root already has both entries); any other shape is left. */
   upgradeLegacyPrivateDirectory(path: string, elevated: boolean): void;
@@ -18,8 +20,12 @@ export interface MxcWindowsRuntimeHost {
 }
 
 export const WINDOWS_RUNTIME_HOST: MxcWindowsRuntimeHost = Object.freeze({
-  // The Ave home's create-only step: the owner-only protected descriptor is part of the creation, and it is read back.
-  createPrivateDirectory: (path: string): void => { createAveHomeIfAbsent(path); },
+  createPrivateDirectory: createWindowsPrivateDirectory,
+  readPathFacts: (path: string): WindowsPathFacts => {
+    const [facts] = pinWindowsPaths([path]);
+    if (facts === undefined) throw new Error("The OS reported nothing for the path");
+    return facts;
+  },
   upgradeLegacyPrivateDirectory: (path: string, elevated: boolean): void => { upgradeLegacyPrivateDirectory(path, elevated); },
   readFacts: (path: string): WindowsDaclFacts => {
     const [facts] = readWindowsDacls([path]);

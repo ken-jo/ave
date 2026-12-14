@@ -1,4 +1,4 @@
-import { getWindowsNoRecordPolicy } from "./windows-extension-release-gate.js";
+import { commitWindowsExtensionStart } from "./windows-extension-start-integrity.js";
 
 import { provenLinuxHolderRoute } from "./linux-holder-route.js";
 import { MxcExtensionReadinessRefusedError, MxcNativeEntryRequiredError, MxcProcessContractError, WorkerTransportUnsupportedError } from "./mxc-extension-errors.js";
@@ -59,6 +59,7 @@ import {
   getExtensionHolderReadiness,
   getLinuxHolderSupport,
   getMacHolderCapability,
+  getWindowsHolderBackendPlan,
   isPluginWorkerConfinementRequestedAtBoot,
   isPosixExtensionConfinementForcedAtBoot,
   isShellSandboxRequestedAtBoot,
@@ -668,9 +669,10 @@ export function assertForcedPosixExtensionStartAllowed(): void {
 // Refuse an extension start that nothing would confine unless a person consented to this one start.
 // `backend: "mxc"` is the native entry. A legacy adapter may declare `holder: "worker"` so a selected container backend refuses it with the worker transport code (D1); every other legacy holder gets the holder-neutral native-entry refusal.
 // `start` carries the per-start consent. `hostOwned` is a host process (the inference child): outside this floor, so it has no consent route and keeps its own gate.
-export function assertExtensionStartAllowed(options?: { readonly backend: "mxc"; readonly userHook?: true } | {
+export function assertExtensionStartAllowed(options?: { readonly backend: "mxc"; readonly userHook?: true; readonly hostOwned?: true } | {
   readonly holder?: "worker";
   readonly start?: ExtensionStartPresentation;
+  readonly commit?: true;
   readonly hostOwned?: true;
 }): void {
   // The platforms whose extensions run in containers: Windows, and macOS and Linux once their holder route is on.
@@ -681,6 +683,13 @@ export function assertExtensionStartAllowed(options?: { readonly backend: "mxc";
   const legacy = nativeEntry ? undefined : options;
   if (legacy?.hostOwned !== true && (!nativeEntry || options.userHook !== true)) {
     assertForcedPosixExtensionStartAllowed();
+  }
+  if (nativeEntry && process.platform === "win32" && (options.userHook || options.hostOwned)) {
+    if (!active || getWindowsHolderBackendPlan() === undefined) {
+      throw new MxcProcessContractError("Native extension backend is not ready for this start");
+    }
+    assertAveHomePrivacyForConfinement();
+    return;
   }
   // A macOS user hook follows the shell setting: its native entry needs this run's holder route, not the extension plan.
   if (nativeEntry && options.userHook === true && process.platform === "darwin") {
@@ -713,13 +722,17 @@ export function assertExtensionStartAllowed(options?: { readonly backend: "mxc";
     throw new MxcProcessContractError("Native extension backend is not ready for this start");
   }
   const waivable = !nativeEntry && legacy?.hostOwned !== true;
-  const windowsPolicy = waivable ? getWindowsNoRecordPolicy() : undefined;
-  if (windowsPolicy === "refused") throw new MxcExtensionReadinessRefusedError();
-  if (!containerPlatform || (windowsPolicy === undefined && !isPluginWorkerConfinementRequestedAtBoot())) return;
   const failure = getAveHomePrivacyFailure();
+  if (process.platform === "win32" && failure !== undefined && !isAveHomePrivacyApprovable(failure.category)) {
+    assertAveHomePrivacyForConfinement();
+  }
+  if (!containerPlatform || (!nativeEntry && !isPluginWorkerConfinementRequestedAtBoot())) {
+    if (legacy?.commit || legacy?.start?.spend) commitWindowsExtensionStart(() => {}, "ordinary-host");
+    return;
+  }
   // An unpublished home, a helper that gave no answer, and every start with no consent route are refused here.
   if (failure === undefined || !isAveHomePrivacyApprovable(failure.category) || !waivable) assertAveHomePrivacyForConfinement();
-  if (!waivable || (windowsPolicy === "developer-unconfined" && failure === undefined)) return;
+  if (!waivable) return;
   // An expired readiness deadline is this same no-backend ask; it keeps its reason for the card and the notice.
   // A Linux start with its holder route unproven asks: the existing sandbox never stands in for the holder.
   const cause = failure !== undefined ? "home-privacy-unverified"

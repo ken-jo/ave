@@ -6,6 +6,7 @@ import { createInterface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
 import { MxcProcessCleanupError, MxcProcessContractError } from '../../permissions/mxc-extension-errors.js';
 import { isSandboxHomeUnavailable } from '../../permissions/sandbox-process-home.js';
+import { commitWindowsExtensionStart } from '../../permissions/windows-extension-start-integrity.js';
 import { prepareManagedWindowsProcessHome, spawnMxcBundledHolder } from '../../sandbox/wrap-bundled-command.js';
 import { commitUnderAdmission } from '../../shared/admission-commit.js';
 import type { MemoryMapProgress } from '../../shared/memory-map.js';
@@ -148,9 +149,9 @@ async function spawnInferenceChild(readRoute: () => LocalInferenceRoute, signal:
     const cwd = win32SystemBinary('');
     if (!isAbsolute(entry)) throw new Error('Inference child entry must be absolute');
     assertStillValid();
-    const running = spawnManaged(process.execPath, [entry], {
+    const running = commitWindowsExtensionStart(() => spawnManaged(process.execPath, [entry], {
       cwd, env: { ...baseEnv, ...home.env, ...TELEMETRY_OPT_OUT }, shell: false, stdio: ['pipe', 'pipe', 'pipe'],
-    }, { label: INFERENCE_CHILD_LABEL }, home.onSpawn);
+    }, { label: INFERENCE_CHILD_LABEL }, home.onSpawn), 'ordinary-host');
     running.stderr?.resume();
     const { stdout, stdin } = running;
     if (!stdout || !stdin) throw new Error('[memory-map-inference] the child has no pipes');

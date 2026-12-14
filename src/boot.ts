@@ -69,7 +69,6 @@ import { registerBootMcpDisconnect, registerShutdownHook, configureAppShutdownHo
 import { type AppServices, emitEvent as emitHostEvent, onEvent } from "./boot/types.js";
 import { startWatcherTelemetryCollector } from "./boot/steps/watcher-telemetry-collector.js";
 import { bootstrapCoreServices, selectBootSessionRepositoryFactory, verifySessionSearchIndex } from "./boot/services.js";
-import { isWindowsBackgroundFeatureReleaseEnabled } from "./permissions/windows-background-features.js";
 import { RoutinesStore } from "./main/routines-store.js";
 import { RoutinesScheduler } from "./main/routines-scheduler.js";
 import {
@@ -814,7 +813,7 @@ export async function bootstrap(
   recordBootPhase("conversation-wiring");
   await initSandboxGate(ctx, startupSignal);
   recordBootPhase("sandbox-gate");
-  if (process.platform === "win32" && isWindowsBackgroundFeatureReleaseEnabled()) {
+  if (process.platform === "win32") {
     // Started together so the stores share one evidence refresh. Boot does not wait for the native answer: searches queue behind it.
     void Promise.all(workspaceSessionStores.map((manager) => verifySessionSearchIndex(manager)));
   }
