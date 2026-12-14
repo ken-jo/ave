@@ -35,8 +35,16 @@ export function Points({ points }: { points: Point[] }) {
   );
 }
 
-/** One real shot beside a dense list of what it shows. */
+/** Pair the introduction with a capture or the list of details. */
 export function Split({ id, block }: { id: string; block: SplitBlock }) {
+  if (!block.pic) {
+    return (
+      <div className="split">
+        <SecHead id={id} eyebrow={block.eyebrow} title={block.title} body={block.body} />
+        <Points points={block.points} />
+      </div>
+    );
+  }
   return (
     <div className={block.flip ? "split flip" : "split"}>
       <Frame pic={block.pic} />

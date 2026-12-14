@@ -364,7 +364,6 @@ const ko: Pages = {
         ["자동 검토.", "검토 대상 중 저위험과 중위험은 허용합니다. 고위험 요청을 거부하면 에이전트는 한 번 더 검토를 요청하거나 사용자에게 물을 수 있습니다."],
         ["허용.", "일반 작업은 진행할 수 있습니다. 일부 보호 작업에는 일회성 승인이 필요할 수 있습니다."],
       ],
-      pic: { k: "settings-permissions", alt: "auto와 허용 모드가 보이는 권한 설정. 부재 중 자동 스킵 0분(무제한)과 민감값이 가려진 최근 거부 내역" },
     },
     grid: {
       eyebrow: "실제 화면",
@@ -735,7 +734,6 @@ const en: Pages = {
         ["Auto review.", "Low and medium risk requests pass review. After a high-risk denial the agent can request one more review or ask you."],
         ["Allow.", "Ordinary actions can proceed. Some protected actions may still need one-time approval."],
       ],
-      pic: { k: "settings-permissions", alt: "Permissions settings showing auto and Allow, owner-away auto-skip at 0 (unlimited), and a redacted Recently denied entry" },
     },
     grid: {
       eyebrow: "In the app",

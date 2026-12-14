@@ -233,10 +233,10 @@
   [data-capture="terminal-main"] img,
   [data-capture^="app-"] img { aspect-ratio: 1440 / 760; object-fit: cover; }
   [data-capture^="settings-"] img { aspect-ratio: 840 / 719; object-fit: cover; object-position: right; }
-  [data-capture="settings-permissions"] img { aspect-ratio: 804 / 768; }
 
   /* ── Split: one real shot beside a dense list ───────────────────────── */
   .split { display: grid; gap: clamp(24px, 3vw, 48px); align-items: start; }
+  .split > .sec-head { margin-bottom: 0; }
   @media (min-width: 900px) {
     .split { grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); }
     .split.flip { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); }
