@@ -1,5 +1,5 @@
 import { inline, type Inline, type Release } from "./changelog.js";
-import { extensionApproval, hostApproval } from "./permission-copy.js";
+import { enclosingRepository, extensionApproval, hostApproval } from "./permission-copy.js";
 
 /**
  * The English release notes the English pages show. The repository's
@@ -59,7 +59,7 @@ const EN: Record<string, EnBlock[]> = {
         {
           title: "Include enclosing repository is enabled by default",
           points: [
-            "When a project has no repository of its own, isolated shells on Windows and macOS can read the enclosing Git worktree, including sibling folders. File writes stay inside the project, with specific Git metadata writable for Git operations. Turn off Include enclosing repository in Permissions to remove this access. (#960)"
+            enclosingRepository.en + " (#960)"
           ]
         },
         {

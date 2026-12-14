@@ -1,5 +1,5 @@
 import type { Locale } from "./i18n";
-import { extensionApproval, hostApproval } from "./permission-copy";
+import { enclosingRepository, extensionApproval, hostApproval } from "./permission-copy";
 
 /**
  * The user guide. One template renders every page; each page is a list of
@@ -273,7 +273,7 @@ const ko: Record<DocSlug, DocPage> = {
           ] },
           { p: hostApproval.ko },
           { p: "연결한 호스트 터미널에서는 이 확인을 통과한 뒤에도 대화에서 정한 승인 방식이 적용됩니다." },
-          { p: "Windows와 macOS에서 자체 저장소가 없는 프로젝트를 열면 격리 셸이 상위 Git 작업 트리와 형제 폴더를 읽을 수 있습니다. 파일 쓰기는 프로젝트 안으로 제한되며 Git 작업에 필요한 일부 메타데이터는 수정할 수 있습니다. 권한 설정에서 기본으로 켜진 ‘상위 저장소 포함’을 끄면 이 접근을 막을 수 있습니다." },
+          { p: enclosingRepository.ko },
           { p: "Windows MXC 셸의 프록시 연결은 Ave를 거치고, DNS는 Windows 호스트의 이름 확인 서비스를 사용합니다. 시작 검사에서 직접 IP 통신의 차단 여부를 확인하지 못할 수 있으며 컨테이너로 들어오는 연결의 차단도 확인되지 않았습니다." },
         ],
       },
@@ -796,7 +796,7 @@ const en: Record<DocSlug, DocPage> = {
           ] },
           { p: hostApproval.en },
           { p: "In a bound host terminal, the conversation’s shared approval choice still applies after this check." },
-          { p: "On Windows and macOS, isolated shells in a project without its own repository can read the enclosing Git worktree and sibling folders. Writes stay inside the project except for specific Git metadata needed for Git operations. Turn off Include enclosing repository in Permissions to remove this access. It is on by default." },
+          { p: enclosingRepository.en },
           { p: "Proxied connections from Windows MXC shells go through Ave, and DNS uses the Windows host resolver. Startup measurements can leave direct IP blocking unknown. Inbound blocking is also unverified." },
         ],
       },

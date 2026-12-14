@@ -1,8 +1,9 @@
 import type { ChangeBlock, Release } from "./changelog.js";
-import { extensionApproval, hostApproval } from "./permission-copy.js";
+import { enclosingRepository, extensionApproval, hostApproval } from "./permission-copy.js";
 
 // Keep the original headings and references when a release needs more detail on the site.
 const summaries = new Map([
+  ["‘상위 저장소 포함’은 기본으로 켜집니다.", enclosingRepository.ko],
   ["격리 요청과 호스트 실행에 별도 승인 규칙을 적용합니다.", "macOS는 Seatbelt, Linux는 bubblewrap으로 셸을 격리합니다. " + hostApproval.ko + " " + extensionApproval.ko],
 ]);
 
