@@ -4,6 +4,7 @@ import { Minimize2 } from "lucide-react";
 import { McpAppView } from "./McpAppView.js";
 import { useWebSurfaceOccluder } from "../preview/use-web-surface-occluder.js";
 import { useTranslation } from "../../../i18n/react.js";
+import { useOnboardingBlocker } from "../../../components/ui/modal-presence.js";
 import {
   getSlotOccupant,
   reviveCardIfAt,
@@ -18,6 +19,7 @@ export function McpAppFullscreenPanel() {
   );
   const getSnapshot = useCallback(() => getSlotOccupant("fullscreen"), []);
   const occupant = useSyncExternalStore(subscribe, getSnapshot);
+  useOnboardingBlocker(occupant != null);
   // The app takes over the window; no web page may paint over it.
   const occluderRef = useWebSurfaceOccluder();
 

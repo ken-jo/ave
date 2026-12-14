@@ -99,13 +99,15 @@ export function panelTabsOf(paneIds: readonly string[]): { panels: Record<string
 
 /** Validate before restore/save and wait for restoration before writing defaults; invalid snapshots are reported without
  * persistence. */
-export function useMainLayout(api: AveApi, chatGroups: ChatGroupsForLayout, mainSurfaces: MainSurfacesForLayout): void {
+export function useMainLayout(api: AveApi, chatGroups: ChatGroupsForLayout, mainSurfaces: MainSurfacesForLayout): { hydrated: boolean } {
   // The saved layout is the primary window's (`shared/main-window-role.ts`):
   // two windows restoring one layout would both claim its terminal ids, and
   // both saving it would overwrite each other. A secondary window starts in
   // the default layout and keeps its own unsaved.
   const [ownsLayout] = useState(() => !isSecondaryMainWindow());
   const [settled, setSettled] = useState(false);
+  // The restore attempt is over, whether it restored, fell back to the default or kept an unrestorable layout unsaved.
+  const [restoreDone, setRestoreDone] = useState(false);
   const chatGroupsRef = useRef(chatGroups);
   chatGroupsRef.current = chatGroups;
   const mainSurfacesRef = useRef(mainSurfaces);
@@ -145,7 +147,9 @@ export function useMainLayout(api: AveApi, chatGroups: ChatGroupsForLayout, main
         return true;
       })
       .then((settle) => {
-        if (!cancelled && settle) setSettled(true);
+        if (cancelled) return;
+        if (settle) setSettled(true);
+        setRestoreDone(true);
       });
     return () => {
       cancelled = true;
@@ -236,4 +240,7 @@ export function useMainLayout(api: AveApi, chatGroups: ChatGroupsForLayout, main
   useEffect(() => {
     if (settled) emitMainLayoutChange();
   }, [settled, chatGroups.tree, chatGroups.focusedId, chatGroups.panelOpenIds, chatGroups.thumbnailOpenIds, chatGroups.contentById, mainSurfaces.surfaces]);
+
+  // A secondary window restores nothing, so it is hydrated from the start.
+  return { hydrated: !ownsLayout || restoreDone };
 }

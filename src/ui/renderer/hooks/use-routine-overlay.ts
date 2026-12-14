@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from "react";
+import { flushSync } from "react-dom";
 import type { getApi } from "../api-client.js";
 import type { RoutineFiredPayload } from "../../../shared/routines-types.js";
 import type { AlertCardClosedReason } from "../../../shared/alerts-types.js";
@@ -18,6 +19,7 @@ import { isSuggestionsSession } from "../../../shared/suggestions-session.js";
 import { parseSettingsPath, type SettingsPath } from "../../../shared/settings-tabs.js";
 import { parseStagedEnvelopePayload } from "../../../shared/staged-origins.js";
 import type { OnboardingProposalDisposition } from "../../../main/onboarding-proposal-store.js";
+import { getOnboardingBlockerCount, subscribeOnboardingUnblocked } from "../../../components/ui/modal-presence.js";
 
 type Api = ReturnType<typeof getApi>;
 
@@ -169,6 +171,16 @@ export function useRoutineOverlay({
   // Overlay IPC subscriptions: main pushes plugin OverlayItems via OVERLAY_V1.show.
   useEffect(() => {
     if (typeof api.onOverlayShow !== "function") return;
+    const deferredProposals = new Map<string, OverlayItem>();
+    const stageCard = (incoming: OverlayItem) => {
+      const item = stage(incoming);
+      overlayItemsRef.current.set(item.id, item);
+    };
+    const stageDeferredProposals = () => {
+      if (getOnboardingBlockerCount() !== 0) return;
+      for (const item of deferredProposals.values()) stageCard(item);
+      deferredProposals.clear();
+    };
     const show = (incoming: OverlayItem): void => {
       if (incoming.source.kind === "app" && incoming.composerDraft === true) {
         const groupId = focusedGroupReaderRef.current?.();
@@ -190,10 +202,15 @@ export function useRoutineOverlay({
       }
       // The lookup handlePluginPrimaryAction reads by id; the queue takes the same (routed) object, so the confirm resolves the
       // same conversation the card is drawn in.
-      const item = stage(incoming);
-      overlayItemsRef.current.set(item.id, item);
+      if (incoming.source.kind === "proposal") {
+        deferredProposals.set(incoming.id, incoming);
+        stageDeferredProposals();
+      } else {
+        stageCard(incoming);
+      }
     };
     const changedDuringPull = new Set<string>();
+    const stopObserving = subscribeOnboardingUnblocked(stageDeferredProposals);
     alertSnapshotChangesRef.current = changedDuringPull;
     const finishPull = () => {
       if (alertSnapshotChangesRef.current === changedDuringPull) alertSnapshotChangesRef.current = null;
@@ -210,6 +227,7 @@ export function useRoutineOverlay({
           // Main withdrew the card: it leaves the queue as well as the lookup, so no one can confirm a card whose prompt main no
           // longer stands by.
           alertSnapshotChangesRef.current?.add(id);
+          deferredProposals.delete(id);
           overlayItemsRef.current.delete(id);
           dismissRef.current?.(id);
         })
@@ -225,7 +243,7 @@ export function useRoutineOverlay({
     } else {
       finishPull();
     }
-    return () => { pulled = false; finishPull(); unsubShow(); unsubDismiss(); };
+    return () => { pulled = false; finishPull(); unsubShow(); unsubDismiss(); stopObserving(); };
   }, [api, stage, registry]);
 
   // User confirmation gates staged plugin and app prompts; preserve envelope provenance and retain the item lookup after
@@ -362,7 +380,8 @@ export function useRoutineOverlay({
           // null here means the declared destination is gone, and sending the
           // user somewhere else would answer their "yes" with the wrong page.
           const path = parseSettingsPath(action.path);
-          if (path) onNavigateToSettings(path);
+          // Commit the Settings pane before answering, since main can push the next card during the invoke.
+          if (path) flushSync(() => onNavigateToSettings(path));
         }
       }
 

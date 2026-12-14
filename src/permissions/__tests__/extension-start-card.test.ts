@@ -69,6 +69,7 @@ describe("the shared extension-start card", () => {
         reason: "mxc-base-container-unavailable", argv: ["[redacted]"] },
     }], SESSION);
     const card = await cardSent(wc);
+    expect(card.humanOnlyFloor).toBeUndefined();
     expect(gate.hasConversationInputHold(wc as never, id => id === SESSION.sessionId)).toBe(true);
     expect(rowsOf(card)[0]?.trustedWindows).toMatchObject({ reason: "mxc-base-container-unavailable", argv: ["[redacted]"] });
     const response = { requestId: card.id, choice: "allow-once" as const, extensionStartChoices: answers(card, ["trust-definition"]),
@@ -86,7 +87,7 @@ describe("the shared extension-start card", () => {
     const { wc, gate, spawned, notify } = waitingStarts();
     const settling = settlePendingExtensionStarts(SESSION);
     const card = await cardSent(wc);
-    expect(card).toMatchObject({ kind: "extension-start", toolName: "extension_start", sessionId: "session-1", requireExplicit: true, allowedChoices: ["allow-once", "deny-once"] });
+    expect(card).toMatchObject({ kind: "extension-start", toolName: "extension_start", sessionId: "session-1", requireExplicit: true, humanOnlyFloor: true, allowedChoices: ["allow-once", "deny-once"] });
     expect(rowsOf(card).map((row) => row.label)).toEqual(KEYS);
     gate.resolveFromDesktopRenderer(card.id, {
       requestId: card.id, choice: "allow-once", extensionStartChoices: answers(card, ["yes", "no", "yes"]), nonce: card.nonce, hmac: card.hmac,

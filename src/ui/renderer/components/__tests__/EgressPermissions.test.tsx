@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "../../../../../test/renderer/setup.ts";
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { getLocale, setLocale } from "../../../../i18n/runtime.js";
 import { EgressHostApprovalCard } from "../permissions/EgressHostApprovalCard.js";
 import { EgressGrantsList } from "../permissions/EgressGrantsList.js";
@@ -77,15 +77,19 @@ describe("EgressHostApprovalCard", () => {
     expect(openDecisionMenu("allow-project")).toHaveAttribute("data-disabled");
   });
 
-  it("says when the upstream proxy resolves the name and Ave could not check it", () => {
+  it.each([
+    [["once"], "until the command ends"],
+    [["once", "session"], "for this conversation"],
+  ] as const)("explains the offered allow for an upstream-resolved destination with %j", (scopes, lifetime) => {
     render(
       <EgressHostApprovalCard
-        request={egressRequest({ egressHost: { host: "intranet.corp.test", port: 443, rule: "Network(intranet.corp.test:443)", network: "unverified", scopes: ["once", "session"] } })}
+        request={egressRequest({ egressHost: { host: "intranet.corp.test", port: 443, rule: "Network(intranet.corp.test:443)", network: "unverified", scopes } })}
         conversationLabel="x"
         onDecide={vi.fn()}
       />,
     );
     expect(screen.getByTestId("egress-approval-unverified-warning").textContent).toContain("proxy server");
+    expect(screen.getByTestId("egress-approval-unverified-warning")).toHaveTextContent(lifetime);
     expect(screen.queryByTestId("egress-approval-local-warning")).toBeNull();
     expect(openDecisionMenu("allow-everywhere")).toHaveAttribute("data-disabled");
   });
@@ -105,7 +109,8 @@ describe("EgressHostApprovalCard", () => {
 
   it("disables every answer while interaction is locked", () => {
     render(<EgressHostApprovalCard request={egressRequest()} conversationLabel="x" interactionLocked onDecide={vi.fn()} />);
-    for (const button of screen.getAllByRole("button")) expect((button as HTMLButtonElement).disabled).toBe(true);
+    const row = screen.getByTestId("approval-decision-bar");
+    for (const button of within(row).getAllByRole("button")) expect(button).toBeDisabled();
   });
 });
 

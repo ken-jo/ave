@@ -73,4 +73,16 @@ describe("application menu accelerators", () => {
     expect(shortcuts.bindings).toEqual({ "menu.newWindow": "CommandOrControl+Alt+N" });
     expect(createSettingsMenuItem().accelerator).toBe("CommandOrControl+,");
   });
+
+  it("Help opens Getting Started in the inline settings, even after the user hid it from the sidebar", async () => {
+    const { refreshApplicationMenu } = await import("../app-menu.js");
+    const { requestShowOrCreateMainWindow } = await import("../native-window-coordinator.js");
+    const { normalizeSettingsTab } = await import("../../shared/settings-tabs.js");
+    refreshApplicationMenu();
+    const help = menuItems().find((item) => item.label === "be_main.menuGettingStarted") as { click?: () => void } | undefined;
+    expect(help?.click).toBeTypeOf("function");
+    help?.click?.();
+    expect(requestShowOrCreateMainWindow).toHaveBeenCalledWith("settings-open");
+    expect(normalizeSettingsTab("getting-started")).toBe("getting-started");
+  });
 });

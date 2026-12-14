@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { ConversationInputBinding, createConversationInputSteerer } from "../../ipc/handlers/conversation-input.js";
+import { runStreamedTurn } from "../../ipc/handlers/chat-stream.js";
 import { createConversationActivityCoordinator } from "../conversation-activity-coordinator.js";
 import { ConversationLoop } from "../conversation-loop.js";
 import type { GenericMessage, LLMProvider, StreamEvent } from "../llm/types.js";
@@ -96,6 +97,26 @@ class DeferredGate<T> {
 }
 
 describe("ConversationLoop guidance queue + boundary inject", () => {
+  it("withholds an answer receipt when guidance extends an answer into a failing request", async () => {
+    const provider = new FakeProvider([
+      ...endTurnScript("Answer before guidance"),
+      [{ type: "error", error: "Follow-up request failed" }],
+    ]);
+    const loop = makeLoop(provider);
+    provider.beforeNextTurn = () => {
+      expect(loop.queueGuidanceWithDisposition("Revise the answer", {})).toBe("queued");
+    };
+    const sink = vi.fn();
+    await expect(runStreamedTurn(loop, "Question", sink, userKeyboardTurn()))
+      .resolves.toMatchObject({ stopReason: "stream-error" });
+    expect(sink).toHaveBeenCalledWith(expect.objectContaining({
+      kind: "assistant.round.completed",
+      round: expect.objectContaining({ text: "Answer before guidance", continuesForGuidance: true }),
+    }));
+    expect(sink).toHaveBeenCalledWith(expect.objectContaining({ kind: "turn.error" }));
+    expect(sink).toHaveBeenLastCalledWith({ kind: "turn.completed" });
+  });
+
   it.each(["queue", "steer"] as const)("delivers busy %s input at its selected boundary", async mode => {
     const provider = new FakeProvider([
       ...endTurnScript("Initial response completed."),

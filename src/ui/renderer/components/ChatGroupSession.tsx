@@ -67,6 +67,7 @@ import type { ProcessingDisplayLevel } from "../../../shared/processing-display-
 import type { MemoryFixTarget } from "./MemoryFixCard.js";
 import { ScheduleChatChip } from "./schedule/ScheduleChatChip.js";
 import { getAccessibilitySignalEngine, TurnSignalTracker } from "../accessibility-signal-engine.js";
+import { GuideReplyShownContext } from "../onboarding/GuideShownMark.js";
 import { notifyWorkspaceFilesChanged, notifyWorkspaceFilesChangedByStream } from "../utils/workspace-files-signal.js";
 
 /**
@@ -1141,6 +1142,7 @@ export function ChatGroupSession({
       else setQuestion(text);
     },
     offerComposerText,
+    focusComposer: () => setComposerFocusRequest({}),
     stageAppMessage: (text, source) => {
       if (resetInputRef.current) stagedAppDraftRef.current = { text, source };
       else stageAppMessage(text, source);
@@ -1264,6 +1266,9 @@ export function ChatGroupSession({
   const pendingAppDraft = composerDraft.pendingAppDrafts?.[0];
   const content = (
     <ChatContextProvider value={chatContextValue}>
+      {/* Getting Started's first reply counts an answer this transcript draws only while the view draws this tile (not
+          Settings or another view routed over it, nor a tile the tree hides). */}
+      <GuideReplyShownContext.Provider value={!hidden}>
       <ChatView
         api={api}
         onOpenRoutine={env.onOpenRoutine}
@@ -1352,6 +1357,7 @@ export function ChatGroupSession({
           onDismiss: dismissPendingAppDraft,
         } : undefined}
       />
+      </GuideReplyShownContext.Provider>
       {/* The arguments form belongs to the tile that asked for the prompt:
           a window-level dialog would send the result to whichever tile
           happened to be focused when the user finished typing. */}

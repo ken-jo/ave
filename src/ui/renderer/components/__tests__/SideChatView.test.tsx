@@ -22,6 +22,8 @@ import { CONVERSATION_INPUT_MAX_CHARS } from "../../../../shared/conversation-in
 import { t } from "../../../../i18n/runtime.js";
 import type { ApprovalRequest, AskUserQuestionRequest } from "../../types.js";
 import { clearComposerDrafts } from "../../state/composer-draft-store.js";
+import { onReplyShown } from "../../onboarding/guide-signals.js";
+import { deferStopHookRevision } from "../../../../__tests__/support/stop-hook-revision.js";
 
 beforeEach(() => { vi.stubGlobal("ave", makeMockAveNamespace().ns); });
 afterEach(() => { cleanup(); clearComposerDrafts(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
@@ -47,6 +49,7 @@ function makeApi() {
   const fallbackHandlers = new Set<(event: { from: string; to: string; streamId?: number }) => void>();
   const spies = {
     send: vi.fn<SideChatApi["send"]>(async () => ({ ok: true, result: {} })),
+    load: vi.fn<SideChatApi["load"]>(),
     new: vi.fn(async () => ({ ok: true as const, sessionId: "side-2" })),
     abort: vi.fn(async () => {
       publishRunning(false);
@@ -69,7 +72,6 @@ function makeApi() {
         queueListeners.add(listener);
         return () => { queueListeners.delete(listener); };
       },
-      load: vi.fn(),
       list: vi.fn(),
       onStream: (h: (e: ChatStreamEvent) => void) => {
         handlers.add(h);
@@ -85,6 +87,7 @@ function makeApi() {
   } as unknown as AveApi;
   return {
     api,
+    publishRunning,
     emitFallback: (event: { from: string; to: string; streamId?: number }) => act(() => { for (const handler of fallbackHandlers) handler(event); }),
     dispatch: (e: ChatStreamEvent) => { for (const h of handlers) h(e); },
     emit: (e: ChatStreamEvent) => act(() => {
@@ -1344,5 +1347,244 @@ describe("SideChatView — attachment refusals are shown, not logged", () => {
     expect(prepareFileDrop).toHaveBeenCalledTimes(1);
     expect(warn).not.toHaveBeenCalled();
     warn.mockRestore();
+  });
+});
+
+describe("SideChatView — Getting Started's first reply", () => {
+  function renderPresented(api: AveApi) {
+    const tree = (shown: boolean) => (
+      <TooltipProvider>
+        <ApprovalSurfaceProvider value={approvalSurfaceStub()}>
+          <SideChatView api={api} shown={shown} />
+        </ApprovalSurfaceProvider>
+      </TooltipProvider>
+    );
+    const result = render(tree(true));
+    return { present: (shown: boolean) => act(() => { result.rerender(tree(shown)); }) };
+  }
+
+  it("renders a Stop-hook revision in side chat and credits its first reply", async () => {
+    const credited = vi.fn();
+    const stop = onReplyShown(credited);
+    try {
+      const { api, emit, spies } = makeApi();
+      renderPresented(api);
+      const hook = deferStopHookRevision();
+      spies.send.mockImplementationOnce(async (_input, _attachments, _originSessionId, sendRequestId) => ({
+        ok: true,
+        result: await hook.run(emit, { streamId: 1, sessionId: "side-1", answerConversationId: "side-1", sendRequestId }),
+      }));
+      try {
+        await startTurn("Question");
+        await act(async () => { await hook.entered; });
+        expect(screen.getByText("Draft answer")).toBeInTheDocument();
+        expect(credited).not.toHaveBeenCalled();
+      } finally {
+        await act(async () => { hook.release(); await spies.send.mock.results[0]?.value; });
+      }
+      expect(screen.getByText("Revised answer")).toBeVisible();
+      const work = within(sideComposer().view.getByTestId("work-group"));
+      fireEvent.click(work.getByRole("button", { expanded: false }));
+      expect(work.getByText("Draft answer")).toBeVisible();
+      expect(credited).toHaveBeenCalledOnce();
+    } finally {
+      stop();
+    }
+  });
+
+  it.each([
+    ["rail", "pending Stop hook", "full"],
+    ["rail", "streaming revision", "full"],
+    ["pane", "streaming revision", "full"],
+    ["rail", "revision after reasoning", "tools"],
+    ["rail", "revision after reasoning", "reasoning"],
+    ["rail", "revision after reasoning", "full"],
+    ["pane", "revision after reasoning", "tools"],
+    ["pane", "revision after reasoning", "reasoning"],
+    ["pane", "revision after reasoning", "full"],
+  ] as const)("%s settles the transcript when Escape cancels a %s in %s", async (surface, stage, processingDisplayLevel) => {
+    const { api, emit, spies, publishRunning } = makeApi();
+    const boundSurface = surface === "pane"
+      ? { kind: "terminal" as const, tabId: "terminal:fixture", name: "Shell", detail: null, detailTitle: null }
+      : undefined;
+    if (boundSurface) {
+      const sideChat = api.sideChat;
+      if (!sideChat) throw new Error("Missing side chat API");
+      sideChat.paneHistory = vi.fn(async () => ({ ok: true as const, sessionId: null, messages: [] }));
+    }
+    renderView(api, { processingDisplayLevel }, { boundSurface });
+    await act(async () => {});
+    const revising = stage !== "pending Stop hook";
+    const afterReasoning = stage === "revision after reasoning";
+    const hook = deferStopHookRevision(revising ? "interrupted" : undefined, afterReasoning ? 1 : 0);
+    const abort = new AbortController();
+    spies.abort.mockImplementationOnce(async () => {
+      abort.abort();
+      publishRunning(false);
+      return { ok: true };
+    });
+    spies.send.mockImplementationOnce(async (_input, _attachments, _originSessionId, sendRequestId) => {
+      publishRunning(true);
+      const result = await hook.run((frame) => {
+        emit(frame);
+        if (afterReasoning && frame.type === "assistant_round" && frame.roundIndex === 1) {
+          emit({ type: "text_delta", streamId: 1, roundIndex: 1, text: "Late completed text" });
+        }
+      }, { streamId: 1, sessionId: "side-1", answerConversationId: "side-1", sendRequestId }, abort.signal);
+      return { ok: true, result };
+    });
+    try {
+      await startTurn("Question");
+      await act(async () => { await hook.entered; });
+      expect(screen.getByText("Draft answer")).toBeVisible();
+      if (revising) await act(async () => { hook.release(); await hook.revisionStarted; });
+      fireEvent.keyDown(sideComposer().textarea, { key: "Escape" });
+      await waitFor(() => expect(spies.abort).toHaveBeenCalledOnce());
+      if (!revising) expect(screen.getByText("Draft answer")).toBeVisible();
+    } finally {
+      await act(async () => { hook.release(); hook.finishRevision(); await spies.send.mock.results[0]?.value; });
+    }
+    if (revising) {
+      if (afterReasoning) expect(screen.getByText("Revised answer")).toBeVisible();
+      for (const group of screen.queryAllByTestId("work-group")) {
+        const toggle = within(group).queryByRole("button", { expanded: false });
+        if (toggle) fireEvent.click(toggle);
+      }
+      expect(screen.getByText("Revised answer")).toBeVisible();
+      expect(screen.getByTestId("assistant-interrupted-badge")).toBeVisible();
+    } else {
+      expect(screen.queryByTestId("assistant-interrupted-badge")).not.toBeInTheDocument();
+    }
+    if (processingDisplayLevel === "full") expect(screen.getByText("Draft answer")).toBeVisible();
+    else expect(screen.queryByText("Draft answer")).toBeNull();
+  });
+
+  it("holds the credit while the side chat is not shown and gives it when the reply comes into view", async () => {
+    const credited = vi.fn();
+    const stop = onReplyShown(credited);
+    try {
+      const { api, emit, acceptTurn } = makeApi();
+      const { present } = renderPresented(api);
+      await startTurn();
+      await acceptTurn(1);
+      present(false);
+      emit({ type: "assistant_round", text: "Side answer", stopReason: "end_turn", hasToolCalls: false, streamId: 1, messageId: "side-answer" });
+      emit({ type: "done", streamId: 1, answerSucceeded: { conversationId: "side-1", turnId: "local-stream/1", messageId: "side-answer" } });
+      expect(credited).not.toHaveBeenCalled();
+
+      present(true);
+      expect(screen.getByTestId("side-chat-view").textContent).toContain("Side answer");
+      expect(credited).toHaveBeenCalledOnce();
+    } finally {
+      stop();
+    }
+  });
+
+  it("credits a succeeded answer once the side chat comes into view, even after a later turn failed while it was hidden", async () => {
+    const credited = vi.fn();
+    const stop = onReplyShown(credited);
+    try {
+      const { api, emit, acceptTurn } = makeApi();
+      const { present } = renderPresented(api);
+      await startTurn();
+      await acceptTurn(1);
+      present(false);
+      emit({ type: "assistant_round", text: "Side answer", stopReason: "end_turn", hasToolCalls: false, streamId: 1, messageId: "side-answer" });
+      emit({ type: "done", streamId: 1, answerSucceeded: { conversationId: "side-1", turnId: "local-stream/1", messageId: "side-answer" } });
+      // A follow-up goes out while the side chat is out of view, and its turn fails there.
+      await startTurn("A follow-up");
+      await acceptTurn(2);
+      emit({ type: "text_delta", streamId: 2, text: "partial" });
+      emit({ type: "error", streamId: 2, error: "boom" });
+      expect(credited).not.toHaveBeenCalled();
+
+      present(true);
+      const transcript = screen.getByTestId("side-chat-view").textContent ?? "";
+      expect(transcript).toContain("Side answer");
+      expect(transcript).toContain("A follow-up");
+      expect(credited).toHaveBeenCalled();
+    } finally {
+      stop();
+    }
+  });
+
+  it("gives no credit for a failed side-chat turn", async () => {
+    const credited = vi.fn();
+    const stop = onReplyShown(credited);
+    try {
+      const { api, emit, acceptTurn } = makeApi();
+      renderPresented(api);
+      await startTurn();
+      await acceptTurn(1);
+      emit({ type: "text_delta", streamId: 1, text: "partial" });
+      emit({ type: "error", streamId: 1, error: "boom" });
+      expect(credited).not.toHaveBeenCalled();
+    } finally {
+      stop();
+    }
+  });
+
+  it.each([
+    { label: "slash output", input: "/help", text: "Available commands", completion: { route: "command" } },
+    { label: "a prompt-hook refusal", input: "Question", text: "Prompt blocked by policy", completion: {} },
+    { label: "an interrupted reply", input: "Question", text: "Stopped answer", completion: { interrupted: true } },
+    { label: "a reply with no text", input: "Question", text: "", completion: {} },
+  ] as const)("gives no credit for $label in visible side chat", async ({ input, text, completion }) => {
+    const { api, emit, acceptTurn } = makeApi();
+    const credited = vi.fn();
+    const stop = onReplyShown(credited);
+    try {
+      renderPresented(api);
+      await startTurn(input);
+      await acceptTurn(1);
+      if ("interrupted" in completion) {
+        emit({ type: "assistant_round", text, stopReason: "end_turn", hasToolCalls: false, streamId: 1 });
+      } else {
+        emit({ type: "text_delta", streamId: 1, text });
+      }
+      emit({ type: "done", streamId: 1, ...completion });
+      if (text) expect(screen.getByTestId("side-chat-view").textContent).toContain(text);
+      expect(credited).not.toHaveBeenCalled();
+    } finally {
+      stop();
+    }
+  });
+
+  it("gives no credit when a side-chat answer is followed by a failed guidance continuation", async () => {
+    const { api, emit, acceptTurn } = makeApi();
+    const credited = vi.fn();
+    const stop = onReplyShown(credited);
+    try {
+      renderPresented(api);
+      await startTurn();
+      await acceptTurn(1);
+      emit({ type: "assistant_round", text: "Before guidance", stopReason: "end_turn", hasToolCalls: false, streamId: 1, continuesForGuidance: true });
+      emit({ type: "guidance_injected", streamId: 1, text: "Revise this", roundBoundary: true, messageId: "guidance-row" });
+      emit({ type: "error", streamId: 1, error: "Follow-up failed" });
+      expect(screen.getByTestId("side-chat-view").textContent).toContain("Follow-up failed");
+      expect(credited).not.toHaveBeenCalled();
+    } finally {
+      stop();
+    }
+  });
+
+  it("draws recalled side-chat answers without awarding credit", async () => {
+    const { api, spies } = makeApi();
+    spies.load.mockResolvedValue({
+      ok: true, sessionId: "past-side-chat",
+      messages: [
+        { index: 0, messageId: "past-question", role: "user", content: "Past question" },
+        { index: 1, messageId: "past-answer", role: "assistant", content: "Past side-chat answer" },
+      ],
+    });
+    const credited = vi.fn();
+    const stop = onReplyShown(credited);
+    try {
+      renderView(api, undefined, { shown: true, chatGroupId: "main", openRequest: { chatGroupId: "main", sessionId: "past-side-chat", nonce: 1 } });
+      expect(await screen.findByText("Past side-chat answer")).toBeVisible();
+      expect(credited).not.toHaveBeenCalled();
+    } finally {
+      stop();
+    }
   });
 });

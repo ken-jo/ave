@@ -85,7 +85,7 @@ export function setAccessibilitySignalEngineForTest(engine: AccessibilitySignalE
   windowEngine = engine;
 }
 
-interface TurnStreamFrame {
+export interface TurnStreamFrame {
   type: string;
   streamId?: number;
   route?: "command";

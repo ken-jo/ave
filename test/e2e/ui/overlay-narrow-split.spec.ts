@@ -39,8 +39,6 @@ test("a narrowed split keeps alert and approval actions reachable", async ({}, t
       await page.screenshot({ path: testInfo.outputPath(name + ".png") });
     };
     await setWindowSize(app, 1440, 860, page);
-    const skipTour = page.getByTestId("spotlight-tour:skip");
-    if (await skipTour.isVisible()) await skipTour.click();
     const sidebarToggle = liveByTestId(page, "sidebar-collapse-toggle");
     if (await sidebarToggle.count() === 1 && await sidebarToggle.getAttribute("aria-label") === "Collapse sidebar") {
       await sidebarToggle.click();

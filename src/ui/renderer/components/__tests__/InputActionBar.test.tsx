@@ -183,11 +183,9 @@ describe("InputActionBar (unified bar)", () => {
     updateSettings.mockResolvedValue({ ok: true });
   });
 
-  it("renders with data-testid=input-action-bar and carries the tour anchor", () => {
+  it("renders with data-testid=input-action-bar", () => {
     const { getByTestId } = renderBar();
-    const root = getByTestId("input-action-bar");
-    expect(root).toBeTruthy();
-    expect(root.getAttribute("data-tour-anchor")).toBe("input-action-bar");
+    expect(getByTestId("input-action-bar")).toBeTruthy();
   });
 
   it("has leading + trailing clusters", () => {

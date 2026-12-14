@@ -1,4 +1,6 @@
 import { nativeSurfaceFixture } from "../../../../__tests__/support/native-browser-surface.js";
+import { GuideReplyShownContext } from "../../onboarding/GuideShownMark.js";
+import { onReplyShown } from "../../onboarding/guide-signals.js";
 import { ThemeWrapper } from "./mcp-app-test-helpers.js";
 // @vitest-environment jsdom
 import "../../../../../test/renderer/setup.js";
@@ -1763,6 +1765,22 @@ describe("ChatSidePanel", () => {
     expect(completedDetail.textContent).toContain("completed prompt");
     expect(completedDetail.textContent).toContain("did work");
     expect(completedDetail.textContent).not.toContain("Completed agent");
+  });
+
+  it("subagent tab: a sub-agent's finished answer, drawn inside a shown conversation, is not the user's first reply", () => {
+    const credited = vi.fn();
+    onTestFinished(onReplyShown(credited));
+    const subAgentSpawns: SubAgentSpawn[] = [
+      { spawnId: "done-1", title: "Completed agent", status: "done", instructions: "completed prompt", entries: [{ kind: "assistant", text: "did work", streaming: false }], summary: "all done", toolCallCount: 2 },
+    ];
+    renderPanel(
+      <GuideReplyShownContext.Provider value>
+        <HarnessPanel api={api()} sessionId="s" targets={[]} files={[]} initialSelectedId={null} subAgentSpawns={subAgentSpawns} />
+      </GuideReplyShownContext.Provider>,
+    );
+    fireEvent.click(screen.getByTestId(chatSidePanelLauncherTestId("subagent")));
+    expect(screen.getByTestId("chat-side-panel-subagent-detail").textContent).toContain("did work");
+    expect(credited).not.toHaveBeenCalled();
   });
 
   it("subagent tab: list is a role=listbox and each row is a role=option (valid aria-selected)", () => {

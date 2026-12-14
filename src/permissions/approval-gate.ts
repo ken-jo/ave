@@ -27,8 +27,8 @@ import {
 import type { PermissionEvaluationContext } from "./evaluation-context.js";
 import { matchesReviewerApprovalBasis, type ReviewerApprovalBasis, type ReviewerDispatchOutcome } from "./permission-manager.js";
 import { matchesApprovalRuleBasis, type ApprovalRuleBasis } from "./approval-rule-evidence.js";
-import { pendingAnswerDefersAllowSaves, pendingRuleAsk, spendStandingAnswer, type PermissionQuestion, type StaleAnswerOutcome, type StandingAnswer } from "./pending-answer-policy.js";
-import { NO_APPROVER_MESSAGE, SANDBOX_UNAVAILABLE_REASON, type PermissionDecisionRequest } from "./decision-pipeline.js";
+import { pendingAnswerDefersAllowSaves, pendingApprovalReasonCode, pendingRuleAsk, spendStandingAnswer, type PermissionQuestion, type StaleAnswerOutcome, type StandingAnswer } from "./pending-answer-policy.js";
+import { NO_APPROVER_MESSAGE, permissionFloorCode, SANDBOX_UNAVAILABLE_REASON, type PermissionDecisionRequest } from "./decision-pipeline.js";
 import { isIssuedToolApprovalWait, withToolApprovalWait, type ToolApprovalWait } from "../tools/executor-ceiling.js";
 import { maskSensitiveData } from "../audit/dlp-filter.js";
 import { formatApprovalArgs, isExactApprovalText, maskArgsForDisplay, requestedOutputArgsError } from "../shared/approval-args-display.js";
@@ -151,8 +151,10 @@ export function approvalReasonFields(
     readonly surfaceReviewFallback?: boolean;
   },
 ): Pick<ApprovalRequest, "reasonCode" | "reasonDetail" | "shellAnalysisLimited"> {
-  const analysis = result.pipelineRequest?.shellAnalysisLimited ? { shellAnalysisLimited: true as const } : {};
-  if (result.reasonCode === "shell-analysis-limit") return { ...analysis, reasonCode: result.reasonCode };
+  const displayFacts = {
+    ...(result.pipelineRequest?.shellAnalysisLimited ? { shellAnalysisLimited: true as const } : {}),
+  };
+  if (result.reasonCode === "shell-analysis-limit") return { ...displayFacts, reasonCode: result.reasonCode };
   // The other-principal floor's host reason is an English audit literal; the code lets the card word it on any card kind.
   const otherPrincipal = result.reasonCode === "other-principal" && card.externalContentNote !== true ? "other-principal" as const : undefined;
   // A specific no-sandbox cause is already a localized sentence; only the generic English fallback is worded.
@@ -162,7 +164,7 @@ export function approvalReasonFields(
     ? WORDED_ASK_REASON_CODES.find((code) => code === result.reasonCode) : undefined;
   if (!card.fileTarget) {
     const code = worded ?? otherPrincipal;
-    return code === undefined ? analysis : { ...analysis, reasonCode: code, ...deletedRootDetail(code, result) };
+    return code === undefined ? displayFacts : { ...displayFacts, reasonCode: code, ...deletedRootDetail(code, result) };
   }
   const reasonCode = APPROVAL_REASON_CODES.find((code) => code === result.reasonCode
     && (card.folderCard === undefined || code === "protected-path" || code === "project-escape")) ?? worded ?? otherPrincipal;
@@ -171,7 +173,7 @@ export function approvalReasonFields(
   const secretPattern = facts?.secretPattern;
   const deletedRoot = deletedRootDetail(reasonCode, result).reasonDetail?.deletedRoot;
   return {
-    ...analysis,
+    ...displayFacts,
     ...(reasonCode === undefined ? {} : { reasonCode }),
     ...(protectedEntry === undefined && secretPattern === undefined && deletedRoot === undefined ? {} : { reasonDetail: {
       ...(protectedEntry === undefined ? {} : { protectedEntry }),
@@ -259,6 +261,10 @@ export interface ApprovalRequest {
   id: string;
   // Display-only code for localizing the permission reason. The gate never reads it from an answer.
   reasonCode?: string;
+  /** Display only: the host decision that raised this card is a human-only floor. */
+  humanOnlyFloor?: true;
+  /** Display only: the bound host decision requires a fresh answer for a manual rerun. */
+  manualRerunApproval?: true;
   // Display-only evidence that the shell analysis budget ran out.
   shellAnalysisLimited?: true;
   // Display fact: a built-in write_file target was not there when the card was built, so the card asks to create a file, not change one.
@@ -380,7 +386,7 @@ export function signApprovalRequest(
 // Input accepted by ApprovalGate.requestAndWait before the host seals nonce/HMAC and derives the renderer-facing `requireExplicit` field. `forceExplicit` is deliberately one-way: callers can only make a prompt stricter than the current policy, never relax it. It is used by execution routes whose substrate requires per-invocation, affirmative consent.
 export type ApprovalRequestInput = Omit<
   ApprovalRequest,
-  "requireExplicit" | "explicitAskRule" | "executionPlan" | "persistentAllowAllowed" | "exactRecordAllowed" | "persistentApprovalCwd" | "shellRule" | "hostTerminalAfterExternalContent" | "homeFolderRefused" | "requestingAgentTitle" | "runStage" | "workBoardProjectApproval" | "readjudication" | "requestedOutputCard"
+  "requireExplicit" | "humanOnlyFloor" | "manualRerunApproval" | "explicitAskRule" | "executionPlan" | "persistentAllowAllowed" | "exactRecordAllowed" | "persistentApprovalCwd" | "shellRule" | "hostTerminalAfterExternalContent" | "homeFolderRefused" | "requestingAgentTitle" | "runStage" | "workBoardProjectApproval" | "readjudication" | "requestedOutputCard"
 > & {
   // Host-only: the tool call this card asks about. Its accepted answer is bound to it and never sent to the renderer.
   readonly invocationToolUseId?: string;
@@ -471,6 +477,13 @@ export interface ApprovalDecision {
   nonce?: string;
   // HMAC originally issued with the ApprovalRequest. Echoed back by the renderer. The main process re-computes the expected HMAC from the pending entry and compares using timingSafeEqual.
   hmac?: string;
+}
+
+const destinationRuleDisplays = new WeakMap<ApprovalRequestInput, { gate: ApprovalGate; requestId: string }>();
+
+/** The browser route binds its destination-rule explanation to the gate and exact live request. */
+export function bindDestinationRuleAskDisplay(request: ApprovalRequestInput, gate: ApprovalGate): void {
+  destinationRuleDisplays.set(request, { gate, requestId: request.id });
 }
 
 export { APPROVAL_REQUEST_CHANNEL as IPC_APPROVAL_REQUEST } from "../contract/app-contract.js";
@@ -1766,6 +1779,8 @@ export class ApprovalGate {
       userOwnedSurface: requestedUserOwnedSurface,
       userOwnedSurfaceReviewFallback: requestedSurfaceReviewFallback,
       reasonCode: requestedReasonCode,
+      humanOnlyFloor: _requestedHumanOnlyFloor,
+      manualRerunApproval: _requestedManualRerunApproval,
       executionPlan: requestedExecutionPlan,
       executionCwd: _requestedExecutionCwd,
       sandboxCapability: requestedSandboxCapability,
@@ -1789,7 +1804,7 @@ export class ApprovalGate {
       gitBashRuleEnvironment,
       invocationToolUseId,
       ...request
-    } = req as ApprovalRequestInput & { hostTerminalAfterExternalContent?: unknown; homeFolderRefused?: unknown; requestingAgentTitle?: unknown; runStage?: unknown; workBoardProjectApproval?: unknown; readjudication?: unknown; requestedOutputCard?: unknown };
+    } = req as ApprovalRequestInput & { humanOnlyFloor?: unknown; manualRerunApproval?: unknown; hostTerminalAfterExternalContent?: unknown; homeFolderRefused?: unknown; requestingAgentTitle?: unknown; runStage?: unknown; workBoardProjectApproval?: unknown; readjudication?: unknown; requestedOutputCard?: unknown };
     if (toolApprovalWait !== undefined && !isIssuedToolApprovalWait(toolApprovalWait)) {
       return rejectBeforeAnswer("Approval execution budget was not issued by the host");
     }
@@ -2085,8 +2100,17 @@ export class ApprovalGate {
       runAllowOffered: runMember.lane === "attended" && userOwnedSurface === undefined && hostTerminal === undefined &&
         (shellRule !== undefined ? shellRule.sessionAllowed && shellRule.floorSessionOnly !== true : persistentAllowAllowed && !sessionOnlyMemory),
     });
+    // Dedicated no-confinement starts carry their evidence in the validated rows. Exact trust consent uses its own branch.
+    const extensionFloor = req.kind === "extension-start" &&
+      extensionStartApprovalRows(req.args)?.some((row) => row.trustedWindows === undefined) ? "sandbox-unavailable" : undefined;
+    const boundReason = pendingApprovalReasonCode(req, this);
+    const humanOnlyFloor = permissionFloorCode(boundReason ?? extensionFloor) !== undefined || appControlCard;
+    const destinationRuleDisplay = destinationRuleDisplays.get(req);
+    const destinationRuleAsk = destinationRuleDisplay?.gate === this && destinationRuleDisplay.requestId === req.id;
     const fullReq: ApprovalRequest = {
       ...request,
+      ...(humanOnlyFloor ? { humanOnlyFloor: true as const } : {}),
+      ...(!humanOnlyFloor && boundReason === "manual-rerun" ? { manualRerunApproval: true as const } : {}),
       ...(ruleAsk === undefined ? {} : { explicitAskRule: true as const }),
       ...(runStage === undefined ? {} : { runStage }),
       ...(readjudication === undefined ? {} : { args: JSON.parse(exactCanonicalStringify(req.args)) }),
@@ -2098,7 +2122,8 @@ export class ApprovalGate {
       // Only the card a code belongs to is sent it. A surface card shows its own sentence for the decision that asked; a card that stopped being one here
       // (forced, a child's, not a tool card), or a review fallback the ordinary card draws, shows the host's reason and gets no surface code. Any other
       // card gets only a code the ordinary card words itself (a file reason, the analysis limit, the other-principal floor or a worded ask).
-      ...(requestedReasonCode !== undefined && (userOwnedSurface !== undefined
+      ...(destinationRuleAsk ? { reasonCode: "destination-rule-ask" } :
+        requestedReasonCode !== undefined && requestedReasonCode !== "destination-rule-ask" && (userOwnedSurface !== undefined
         ? requestedSurfaceReviewFallback !== true
         : [...APPROVAL_REASON_CODES, ...WORDED_ASK_REASON_CODES].some((code) => code === requestedReasonCode))
         ? { reasonCode: requestedReasonCode } : {}),

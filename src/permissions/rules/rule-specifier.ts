@@ -46,6 +46,19 @@ export type RuleSpecifier =
 
 export type RuleSpecifierKind = RuleSpecifier["kind"];
 
+/** Whether a parsed rule can be matched in this shell dialect and launch route. */
+export function isShellRuleForDialect(
+  spec: RuleSpecifier,
+  dialect: "bash" | "powershell",
+  gitBashHost: boolean,
+): spec is Extract<RuleSpecifier, { kind: "bash" | "powershell" }> {
+  return spec.kind === dialect && (spec.kind !== "bash" || spec.gitBash === undefined || gitBashHost);
+}
+
+export function isOfferedGitBashRule(spec: RuleSpecifier, pattern: string, exactRule: string | null, prefixRule: string | null): boolean {
+  return pattern === exactRule || (prefixRule !== null && spec.kind === "bash" && spec.gitBash === "prefix");
+}
+
 export class RuleSpecifierError extends Error {
   constructor(readonly specifier: string, detail: string) {
     super(`Invalid permission rule "${specifier}": ${detail}`);

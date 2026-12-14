@@ -109,6 +109,8 @@ export interface ChatGroupSessionHandle {
   /** Offer text to this tile's composer, unsent: it lands only when the composer is empty, and the caret goes there either way.
    * Resolves whether the text landed (false: the user's own draft was kept). */
   offerComposerText: (text: string) => boolean;
+  /** Put the caret in this tile's composer, leaving its draft as it is. */
+  focusComposer: () => void;
   /** Stage untrusted app text for the user to send from this composer. */
   stageAppMessage: (text: string, source: string) => void;
   /** Write a system row into this tile's transcript. */
@@ -164,6 +166,7 @@ const EMPTY_CHAT_GROUP_SESSION: ChatGroupSessionHandle = Object.freeze({
   loadSession: async () => false,
   prefillComposer: () => {},
   offerComposerText: () => false,
+  focusComposer: () => {},
   stageAppMessage: () => {},
   appendSystemEntry: () => {},
   startNewChat: async () => false,
@@ -594,6 +597,7 @@ export class ChatGroupSessionRegistry {
       loadSession: async (sessionId: string) => await live()?.loadSession(sessionId) ?? false,
       prefillComposer: (text: string) => live()?.prefillComposer(text),
       offerComposerText: (text: string) => live()?.offerComposerText(text) ?? false,
+      focusComposer: () => live()?.focusComposer(),
       stageAppMessage: (text: string, source: string) => live()?.stageAppMessage(text, source),
       appendSystemEntry: (message: string) => live()?.appendSystemEntry(message),
       hasUnsentInput: () => live()?.hasUnsentInput?.() ?? true,

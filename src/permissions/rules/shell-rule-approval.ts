@@ -6,7 +6,7 @@ import { withCurrentShellRuleVersion } from "../../shared/shell-rule-version.js"
 import { maskSensitiveData } from "../../audit/dlp-filter.js";
 import type { ShellExactRuleUnavailable, ShellRuleApproval, ShellRuleDialect } from "../../shared/permissions-events.js";
 import { analyzeShellForRules, evaluateShellRules, proveLiteralShell } from "./shell-rule-matcher.js";
-import { canonicalRuleSpecifier, formatRuleSpecifier, parseRuleSpecifier } from "./rule-specifier.js";
+import { canonicalRuleSpecifier, formatRuleSpecifier, isShellRuleForDialect, parseRuleSpecifier } from "./rule-specifier.js";
 import { inspectPowerShellCommand, parsePowerShellCommand, powerShellRuleShape, proveLiteralPowerShell, type ParsedPowerShellCommand } from "./powershell-exfiltration.js";
 import { evaluatePowerShellSubject } from "./rule-scopes.js";
 import { parseShellCommand, type ParsedShellCommand } from "./shell-prefix-policy.js";
@@ -193,13 +193,12 @@ function shellRuleCoversParsedCommand(dialect: ShellRuleDialect, pattern: string
   if (maskSensitiveData(pattern).masked !== pattern) return false;
   const rule = validatePermissionRule(withCurrentShellRuleVersion({ pattern, action }));
   const spec = parseRuleSpecifier(pattern);
-  if (dialect === "bash") {
-    if (spec.kind !== "bash" || (spec.gitBash !== undefined && !isGitBashHostPlan(plan))) return false;
+  if (!isShellRuleForDialect(spec, dialect, isGitBashHostPlan(plan))) return false;
+  if (spec.kind === "bash") {
     const input = { pattern, spec };
     const result = evaluateShellRules(syntax.bash ?? command, { allow: action === "allow" ? [input] : [], deny: action === "deny" ? [input] : [], ask: [] }, cwd);
     return result.decision === action;
   }
-  if (spec.kind !== "powershell") return false;
   const parsed = syntax.powershell ?? parsePowerShellCommand(command);
   const result = evaluatePowerShellSubject({
     command: parsed,

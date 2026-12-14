@@ -15,6 +15,7 @@ import { TEST_IDS, testIdSelector } from "../../../shared/test-ids.js";
 import { HOME_FOLDER_REFUSED } from "../../../shared/permissions-events.js";
 import { ApprovalSurfaceProvider, type ApprovalSurfaceContextValue } from "../hooks/use-approval.js";
 import { openDecisionMenu } from "../components/__tests__/support/decision-bar.js";
+import { getOnboardingBlockerCount } from "../../../components/ui/modal-presence.js";
 
 const waitForApprovalArming = () => new Promise<void>((resolve) => setTimeout(resolve, 500));
 
@@ -716,6 +717,7 @@ describe("ApprovalDock", () => {
         await waitFor(() => expect(board).toHaveAttribute("inert"));
         expect(board).toHaveAttribute("aria-hidden", "true");
         expect(chat).not.toHaveAttribute("inert");
+        expect(getOnboardingBlockerCount()).toBe(2);
         // Focus sits in the visible card; the covered card's buttons are out of the tab order and do not decide.
         await waitFor(() => expect(chat.contains(document.activeElement)).toBe(true));
         // jsdom's Tab ignores `inert`; a browser skips every control under it, so each of the covered card's buttons must sit there.

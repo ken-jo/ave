@@ -5,8 +5,7 @@ import { migrateLegacyPluginBoardToWorkBoard } from "./work-board-migration.js";
 import { seedSampleWorkBoard } from "../../work-board/sample-data.js";
 import { scanAndRaiseDueSoon, startDueSoonScans } from "../../work-board/due-soon.js";
 import { ALERT_HOST_PLUGIN_ID } from "../../shared/alerts-types.js";
-import { createDirStorage, type WorkBoardStorage } from "../../work-board/storage.js";
-import { openFeatureNamespace } from "../../main/storage/feature-namespace.js";
+import { createDirStorage, workBoardStorageRoot, type WorkBoardStorage } from "../../work-board/storage.js";
 import { createLogger } from "../../lib/logger.js";
 import { t } from "../../i18n/index.js";
 import type { BootContext } from "../context.js";
@@ -33,7 +32,7 @@ export async function noticeLegacyBoardKept(
 }
 
 export async function setupWorkBoard(ctx: BootContext): Promise<void> {
-  const workBoardStorage = createDirStorage(openFeatureNamespace("work-board", undefined, { role: "ordinary" }).dir);
+  const workBoardStorage = createDirStorage(workBoardStorageRoot());
   let keptBoards: readonly string[] = [];
   const workBoardMigrated = await migrateLegacyPluginBoardToWorkBoard((paths) => { keptBoards = paths; });
   if (keptBoards.length > 0) {

@@ -83,6 +83,7 @@ export const SETTINGS_SECTION_ARRIVAL_CLASS = "ave-settings-section-arrival";
 export function useSettingsSectionArrival(
   section: string | null,
   onApplied: () => void,
+  { root = null, requireVisibility = false }: { root?: HTMLElement | null; requireVisibility?: boolean } = {},
 ): void {
   const [ringed, setRinged] = useState<HTMLElement | null>(null);
   const reducedMotion = usePrefersReducedMotion();
@@ -94,10 +95,11 @@ export function useSettingsSectionArrival(
 
   useEffect(() => {
     if (section === null) return;
+    let observer: IntersectionObserver | undefined;
     // A frame late: the tab body mounts in the same commit that set the target, so the anchor does not exist yet when this
     // effect first runs.
     const frame = requestAnimationFrame(() => {
-      const node = document.querySelector<HTMLElement>(
+      const node = (root ?? document).querySelector<HTMLElement>(
         `[data-settings-section="${section}"]`,
       );
       if (node) {
@@ -110,12 +112,26 @@ export function useSettingsSectionArrival(
         node.focus({ preventScroll: true });
         setRinged(node);
       }
-      // Consumed either way. An anchor this build cannot find is still an arrival that happened — leaving the target set would
-      // retry it on every later render of the panel.
+      if (requireVisibility && node) {
+        observer = new IntersectionObserver((entries) => {
+          if (!observer || !node.isConnected || !entries.some((entry) => entry.isIntersecting && entry.intersectionRatio > 0)) return;
+          observer.disconnect();
+          observer = undefined;
+          onApplied();
+        }, { threshold: 0.001 });
+        observer.observe(node);
+        return;
+      }
+      // An unavailable destination consumes the ordinary deep link.
+      if (requireVisibility) return;
       onApplied();
     });
-    return () => cancelAnimationFrame(frame);
-  }, [section, onApplied]);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer?.disconnect();
+      observer = undefined;
+    };
+  }, [section, onApplied, root, requireVisibility]);
 
   useEffect(() => {
     if (ringed === null) return;

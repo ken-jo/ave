@@ -168,7 +168,7 @@ describe.each(SURFACES)("Composer [%s]", (surface) => {
     expect(ta.className).toContain("placeholder:text-input-bar-placeholder");
     // One line at rest on both surfaces — the shared field, not a per-surface copy.
     expect(ta.getAttribute("rows")).toBe("1");
-    expect(ta.getAttribute("data-tour-anchor")).toBe(surface === "main" ? "composer-input" : null);
+    expect(ta.hasAttribute("data-tour-anchor")).toBe(false);
   });
 
   it("renders empty composer with placeholder", () => {

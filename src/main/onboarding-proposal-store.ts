@@ -5,7 +5,7 @@ import type {
   PluginOnboardingSpec,
 } from "../plugins/public-contract.js";
 
-// `~/.ave/onboarding/` namespace — shares the directory with `tour-state.json`.
+// `~/.ave/onboarding/` namespace — shares the directory with tour state.
 const ns = openFeatureNamespace("onboarding", undefined, { role: "ordinary" });
 const PROPOSALS_FILE = "proposals.json";
 

@@ -2,6 +2,7 @@
 import { CHANNELS } from "../contract/app-contract.js";
 import type { ChatStreamTextReplacement } from "../lib/chat-stream-state.js";
 import { createStreamBroadcaster } from "./stream-broadcaster.js";
+import { createPlatformTurnId } from "../engine/conversation-platform-protocol.js";
 import type {
   LegacyChatStreamSink,
   PlatformConversationEvent,
@@ -22,6 +23,8 @@ export interface LegacyChatStreamProjectionOptions {
   readonly sendRequestId?: string;
   readonly streamChannel?: string;
   readonly fallbackChannel?: string;
+  /** Live renderer delivery may carry the owner-only answer identity. */
+  readonly answerConversationId?: string;
 }
 
 interface LegacyChatStreamFrame {
@@ -29,10 +32,39 @@ interface LegacyChatStreamFrame {
   readonly payload: Record<string, unknown>;
 }
 
+type CompletedRound = Extract<PlatformConversationEvent, { kind: "assistant.round.completed" }>["round"];
+
+// The ordered host stream commits a round before running its tools or starting the next provider round.
+function createLegacyRoundProjection() {
+  let completed: CompletedRound | undefined;
+  const toolRounds = new Map<string, number>();
+  return (event: PlatformConversationEvent, options: LegacyChatStreamProjectionOptions) => {
+    if (event.kind === "turn.started") {
+      completed = undefined;
+      toolRounds.clear();
+    }
+    if (event.kind === "assistant.round.completed") completed = event.round;
+    const nextRoundIndex = completed === undefined ? undefined : completed.roundIndex + 1;
+    let toolRoundIndex: number | undefined;
+    const tool = "tool" in event ? event.tool : event.kind === "permission.reviewed" ? event.review.tool : undefined;
+    if (tool) {
+      const key = JSON.stringify([tool.groupId, tool.toolUseId]);
+      toolRoundIndex = toolRounds.get(key);
+      if (toolRoundIndex === undefined && (event.kind === "tool.started" || event.kind === "permission.reviewed")) {
+        toolRoundIndex = completed?.hasToolCalls ? completed.roundIndex : nextRoundIndex ?? 0;
+        toolRounds.set(key, toolRoundIndex);
+      }
+    }
+    return projectPlatformConversationEventToLegacyChatFrame(event, options, nextRoundIndex, toolRoundIndex);
+  };
+}
+
 // Keep legacy event names and numeric stream ids confined to this adapter.
 function projectPlatformConversationEventToLegacyChatFrame(
   event: PlatformConversationEvent,
-  options: LegacyChatStreamProjectionOptions = {},
+  options: LegacyChatStreamProjectionOptions,
+  nextRoundIndex?: number,
+  toolRoundIndex?: number,
 ): LegacyChatStreamFrame | undefined {
   const streamChannel = options.streamChannel ?? CHANNELS.chat.stream;
   const fallbackChannel = options.fallbackChannel ?? CHANNELS.chat.fallback;
@@ -61,13 +93,19 @@ function projectPlatformConversationEventToLegacyChatFrame(
       return streamFrame(streamChannel, withStreamId({
         type: "reasoning_delta",
         text: event.ownerDetail.text,
+        ...(nextRoundIndex === undefined ? {} : { roundIndex: nextRoundIndex }),
       }));
     case "assistant.text.delta":
-      return streamFrame(streamChannel, withStreamId({ type: "text_delta", text: event.text }));
+      return streamFrame(streamChannel, withStreamId({
+        type: "text_delta",
+        text: event.text,
+        ...(nextRoundIndex === undefined ? {} : { roundIndex: nextRoundIndex }),
+      }));
     case "assistant.text.replaced":
       return streamFrame(streamChannel, withStreamId({
         type: "text_replaced",
         text: event.ownerDetail.text,
+        ...(nextRoundIndex === undefined ? {} : { roundIndex: nextRoundIndex }),
       } satisfies ChatStreamTextReplacement));
     case "assistant.round.completed":
       return streamFrame(streamChannel, withStreamId({
@@ -83,12 +121,14 @@ function projectPlatformConversationEventToLegacyChatFrame(
     case "tool.started":
       return streamFrame(streamChannel, withStreamId({
         type: "tool_start",
+        ...(toolRoundIndex === undefined ? {} : { roundIndex: toolRoundIndex }),
         ...legacyToolReference(event.tool),
         input: event.ownerDetail.input,
       }));
     case "tool.completed":
       return streamFrame(streamChannel, withStreamId({
         type: "tool_end",
+        ...(toolRoundIndex === undefined ? {} : { roundIndex: toolRoundIndex }),
         ...legacyToolReference(event.tool),
         result: event.ownerDetail.result,
         isError: event.isError,
@@ -103,6 +143,7 @@ function projectPlatformConversationEventToLegacyChatFrame(
     case "tool.output.delta":
       return streamFrame(streamChannel, withStreamId({
         type: "tool_output",
+        ...(toolRoundIndex === undefined ? {} : { roundIndex: toolRoundIndex }),
         ...legacyToolReference(event.tool),
         text: event.ownerDetail.text,
         ...(event.ownerDetail.note === true ? { note: true } : {}),
@@ -110,6 +151,7 @@ function projectPlatformConversationEventToLegacyChatFrame(
     case "permission.reviewed":
       return streamFrame(streamChannel, withStreamId({
         type: "permission_review",
+        ...(toolRoundIndex === undefined ? {} : { roundIndex: toolRoundIndex }),
         reviewStatus: event.review.status,
         ...legacyToolReference(event.review.tool),
         ...(event.review.verdictLevel === undefined ? {} : { verdictLevel: event.review.verdictLevel }),
@@ -173,13 +215,22 @@ function projectPlatformConversationEventToLegacyChatFrame(
       return undefined;
     case "suggestions.updated":
       return streamFrame(streamChannel, withStreamId({ type: "suggested_replies", reply: event.reply }));
-    case "turn.completed":
+    case "turn.completed": {
+      const answerSucceeded = event.ownerDetail && options.answerConversationId && options.streamId !== undefined
+        ? {
+          conversationId: options.answerConversationId,
+          turnId: createPlatformTurnId(options.streamId),
+          messageId: event.ownerDetail.answerMessageId,
+        }
+        : undefined;
       return streamFrame(streamChannel, withStreamId({
         type: "done",
+        ...(answerSucceeded === undefined ? {} : { answerSucceeded }),
         ...(event.interrupted ? { interrupted: true as const } : {}),
         ...(event.projectWorkRevoked ? { projectWorkRevoked: true } : {}),
         ...(event.route === "command" ? { route: "command" } : {}),
       }));
+    }
     case "privacy.redacted":
       return streamFrame(streamChannel, {
         type: "redact_notice",
@@ -193,8 +244,9 @@ export function createLegacyChatStreamEventSink(
   sink: LegacyChatStreamSink,
   options: LegacyChatStreamProjectionOptions,
 ): PlatformConversationEventSink {
+  const project = createLegacyRoundProjection();
   return (event) => {
-    const frame = projectPlatformConversationEventToLegacyChatFrame(event, options);
+    const frame = project(event, options);
     if (!frame) return;
     try {
       sink(frame.channel, frame.payload);
@@ -206,8 +258,10 @@ export function createLegacyChatStreamEventSink(
 // Display adapters may subscribe to the semantic timeline but cannot publish to it.
 export function createPlatformConversationLegacyStreamAdapter(
   timeline: PlatformConversationTimeline,
+  { includeAnswerSucceeded = false } = {},
 ): LegacyChatStreamEventSource {
   const broadcaster = createStreamBroadcaster();
+  const turns = new Map<string, { turnId: string; project: ReturnType<typeof createLegacyRoundProjection> }>();
   let unsubscribeTimeline: (() => void) | undefined;
 
   const attach = () => {
@@ -218,11 +272,24 @@ export function createPlatformConversationLegacyStreamAdapter(
     if (broadcaster.subscriberCount() !== 0 || !unsubscribeTimeline) return;
     unsubscribeTimeline();
     unsubscribeTimeline = undefined;
+    turns.clear();
   };
   const deliver = (envelope: PlatformConversationEventEnvelope) => {
-    const frame = projectPlatformConversationEventToLegacyChatFrame(envelope.event, {
-      streamId: readStreamIdFromTurnId(envelope.turnId),
-    });
+    const { conversationId, event, turnId } = envelope;
+    const streamId = readStreamIdFromTurnId(turnId);
+    // Each conversation runs one turn at a time. Keep round state only for the turn that announced its start.
+    if (event.kind === "turn.started" && turnId !== undefined && streamId !== undefined) {
+      turns.set(conversationId, { turnId, project: createLegacyRoundProjection() });
+    }
+    const turn = turns.get(conversationId);
+    const options = {
+      streamId,
+      ...(includeAnswerSucceeded ? { answerConversationId: envelope.conversationId } : {}),
+    };
+    const frame = turn && turn.turnId === turnId
+      ? turn.project(event, options)
+      : projectPlatformConversationEventToLegacyChatFrame(event, options);
+    if (turn && turn.turnId === turnId && event.kind === "turn.completed") turns.delete(conversationId);
     if (!frame) return;
     broadcaster.sink(frame.channel, frame.payload);
   };

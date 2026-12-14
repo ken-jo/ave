@@ -2,7 +2,7 @@ import * as React from "react";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "../../lib/utils.js";
-import { registerOpenModal } from "./modal-presence.js";
+import { OnboardingDialogKindContext, registerOpenModal } from "./modal-presence.js";
 
 /**
  * Modal v1 — solid card surface
@@ -153,6 +153,8 @@ const DialogContent = React.forwardRef<
   // after the exit animation), so the node's attach and detach are what count as the modal opening and closing.
   const attach = React.useContext(HoldContext)?.attach;
   const open = React.useContext(DialogOpenContext);
+  // What this open dialog counts as for onboarding: a decision, unless its owner (Welcome) says it is its own.
+  const onboardingKind = React.useContext(OnboardingDialogKindContext);
   // Radix defers a left press outside to the click that ends it, and an exiting content still listens. A press that
   // starts while the dialog exits (say, on the control that opens it again) would then dismiss the dialog its own click
   // just reopened, so each press keeps the state it started in and only a press begun while open may dismiss.
@@ -179,7 +181,7 @@ const DialogContent = React.forwardRef<
   const contentRef = React.useCallback((node: HTMLDivElement | null) => {
     releaseRef.current?.();
     if (node) {
-      const releaseModal = registerOpenModal();
+      const releaseModal = registerOpenModal(onboardingKind);
       const releaseHold = attach?.();
       const doc = node.ownerDocument;
       doc.addEventListener("pointerdown", notePress, true);
@@ -191,7 +193,7 @@ const DialogContent = React.forwardRef<
     } else releaseRef.current = null;
     if (typeof ref === "function") ref(node);
     else if (ref) ref.current = node;
-  }, [ref, attach, notePress]);
+  }, [ref, attach, notePress, onboardingKind]);
   return (
     <DialogPortal>
       <DialogOverlay />

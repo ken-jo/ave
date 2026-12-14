@@ -42,6 +42,7 @@ const BUNDLE_WORDING: Record<string, Partial<Record<"en" | "ko", string>>> = {
   "pluginStudio.name": { en: "Plugin name", ko: "플러그인 이름" },
   "pluginStudio.import": { en: "plugin folder", ko: "플러그인 폴더" },
   "pluginStudio.routineNotScheduled": { en: "this plugin", ko: "플러그인을 설치해도" },
+  "surfaceGuides.marketplaceFindTitle": { en: "agent plugins", ko: "에이전트 플러그인" },
 };
 
 const OLD_PACKAGE_WORD = /\bplugins?\b|플러그인/iu;

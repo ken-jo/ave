@@ -5,6 +5,7 @@
 import { useState } from "react";
 import { Button } from "../../../components/ui/button.js";
 import { Input } from "../../../components/ui/input.js";
+import { useOnboardingBlocker } from "../../../components/ui/modal-presence.js";
 import { useTranslation } from "../../../i18n/react.js";
 import { BROWSER_CREDENTIAL_LIMIT, type BrowserPagePrompt } from "../../../shared/browser-workspace.js";
 import { answerBrowserPagePrompt, useBrowserPageStatus } from "../preview/browser-page-status.js";
@@ -159,9 +160,10 @@ const PROMPT_TITLES = {
   downloadBlocked: "browserPagePrompt.downloadBlocked.title",
 } as const;
 
-export function BrowserPagePrompts({ tabId }: { tabId: string }) {
+export function BrowserPagePrompts({ tabId, visible }: { tabId: string; visible: boolean }) {
   const { t } = useTranslation();
   const prompt = useBrowserPageStatus(tabId)?.prompts[0];
+  useOnboardingBlocker(visible && prompt !== undefined);
   if (!prompt) return null;
   return (
     <section role="alertdialog" aria-label={t(PROMPT_TITLES[prompt.kind])} data-native-page-chrome="background"

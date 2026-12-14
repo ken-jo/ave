@@ -1,3 +1,4 @@
+import { DEFAULT_TOUR_STATE, isReleaseScenarioId, type ReleaseScenarioId, type TourState } from "../../src/shared/tour-contract.js";
 import type { AgentsMdGetResult, AgentsMdSaveResult } from "../../src/shared/agents-md-contract.js";
 import { createMemoryMapApi } from "../../src/__tests__/support/memory-map-api.js";
 import { DEFAULT_SETTINGS } from "../../src/data/settings-defaults.js";
@@ -129,6 +130,12 @@ type ApiOverrides = {
   history?: ({ sessionId: string } & HistoryMock) | Promise<{ sessionId: string } & HistoryMock>;
   historyBySession?: Record<string, HistoryMock | Promise<HistoryMock>>;
   hasApiKey?: boolean;
+  /**
+   * A host onboarding store that outlives one render, so a test can reload the window over it. Every tour write lands in it,
+   * every read answers from it, and `start` sends the start event to this window as the host does for its caller.
+   */
+  /** `firstRun` makes the host decide this is a first launch: Welcome starts on its own and proposals wait for it. */
+  tourStore?: { state: TourState; firstRun?: boolean };
   turnReview?: TurnReviewResult | ((sessionId: string) => TurnReviewResult);
   subscriptionRuntimeStatus?: unknown;
 
@@ -176,6 +183,97 @@ export const MOCK_DEFAULT_SETTINGS = {
   // Every stored snapshot carries the browsing flow; the web tab reads it as soon as it mounts from the editor's copy.
   webView: DEFAULT_SETTINGS.webView,
 };
+
+type ReleaseSeenListener = (id: ReleaseScenarioId) => void;
+const releaseSeenListeners = new WeakMap<object, Set<ReleaseSeenListener>>();
+
+function storedTour(store: { state: TourState; firstRun?: boolean }, startHandlers: Set<(payload: { scenarioId: string }) => void>) {
+  const releases = releaseSeenListeners.get(store) ?? new Set<ReleaseSeenListener>();
+  releaseSeenListeners.set(store, releases);
+  const write = (change: (state: TourState) => TourState) => async () => {
+    store.state = change(store.state);
+    return { ok: true, state: store.state };
+  };
+  const now = () => new Date().toISOString();
+  let reservation: { id: keyof TourState["scenarios"]; token: string } | null = null;
+  let autoTipSpent = false;
+  let nextToken = 0;
+  const preferenceListeners = new Set<(enabled: boolean) => void>();
+  const availabilityListeners = new Set<() => void>();
+  const scenario = (id: keyof TourState["scenarios"], patch: Record<string, string>) => (state: TourState): TourState => ({
+    ...state, scenarios: { ...state.scenarios, [id]: { ...state.scenarios[id], ...patch } },
+  });
+  // A first-run fixture requests Welcome until the first recorded presentation or outcome.
+  const decisionOf = (state: TourState) => {
+    const welcome = state.scenarios["welcome-v1"];
+    const welcomeOutcome = welcome?.completedAt ? "completed" : welcome?.dismissedAt ? "dismissed" : null;
+    if (store.firstRun && !welcome?.seenAt && welcomeOutcome === null) {
+      return { welcomeOutcome, returning: false, autoWelcome: true, releaseProposals: false };
+    }
+    return { welcomeOutcome, returning: welcomeOutcome !== null, autoWelcome: false, releaseProposals: welcomeOutcome !== null };
+  };
+  return {
+    getState: vi.fn(async () => ({ ok: true, state: store.state, decision: decisionOf(store.state) })),
+    markSeen: vi.fn(async (id: keyof TourState["scenarios"]) => {
+      const saved = await write(scenario(id, { seenAt: now() }))();
+      if (isReleaseScenarioId(id)) for (const listener of releases) listener(id);
+      return saved;
+    }),
+    markComplete: vi.fn((id: keyof TourState["scenarios"]) => write(scenario(id, { completedAt: now() }))()),
+    dismiss: vi.fn((id: keyof TourState["scenarios"]) => write(scenario(id, { dismissedAt: now() }))()),
+    setGuideHidden: vi.fn((hidden: boolean) => write((state) => ({ ...state, guideHidden: hidden }))()),
+    setTipsEnabled: vi.fn(async (enabled: boolean) => {
+      const result = await write((state) => ({ ...state, tipsEnabled: enabled }))();
+      for (const listener of preferenceListeners) listener(enabled);
+      return result;
+    }),
+    claimAutoTip: vi.fn(async (id: keyof TourState["scenarios"]) => {
+      const scenario = store.state.scenarios[id];
+      if (id !== "welcome-v1" && !store.state.tipsEnabled) return { ok: true, granted: false, reason: "tips-disabled" };
+      if (scenario?.seenAt || scenario?.completedAt || scenario?.dismissedAt) return { ok: true, granted: false, reason: "already-seen" };
+      if (autoTipSpent) return { ok: true, granted: false, reason: "budget-spent" };
+      if (reservation) return { ok: true, granted: false, reason: "budget-reserved" };
+      reservation = { id, token: String(++nextToken) };
+      return { ok: true, granted: true, token: reservation.token };
+    }),
+    ackShown: vi.fn(async (token: string) => {
+      if (reservation?.token !== token) return { ok: false };
+      const { id } = reservation;
+      reservation = null;
+      autoTipSpent = true;
+      return write(scenario(id, { seenAt: now() }))();
+    }),
+    release: vi.fn(async (token: string) => {
+      if (reservation?.token !== token) return { ok: false };
+      reservation = null;
+      for (const listener of availabilityListeners) listener();
+      return { ok: true };
+    }),
+    onAutoTipAvailable: (listener: () => void) => {
+      availabilityListeners.add(listener);
+      return () => availabilityListeners.delete(listener);
+    },
+    onReleaseSeen: (listener: ReleaseSeenListener) => {
+      releases.add(listener);
+      return () => releases.delete(listener);
+    },
+    onTipsEnabledChanged: (listener: (enabled: boolean) => void) => {
+      preferenceListeners.add(listener);
+      return () => preferenceListeners.delete(listener);
+    },
+    completeMilestone: vi.fn((id: string) => write((state) => ({
+      ...state, guideMilestones: { ...state.guideMilestones, [id]: { completedAt: now() } },
+    }))()),
+    start: vi.fn(async (scenarioId: string) => {
+      for (const handler of [...startHandlers]) handler({ scenarioId });
+      return { ok: true, scenarioId };
+    }),
+    onStart: vi.fn((handler: (payload: { scenarioId: string }) => void) => {
+      startHandlers.add(handler);
+      return () => startHandlers.delete(handler);
+    }),
+  } as unknown as Mock;
+}
 
 function seedSettings(override: unknown): unknown {
   const settings = override ?? MOCK_DEFAULT_SETTINGS;
@@ -311,6 +409,8 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
   /** Which groups' loops were released; one spy per group, see the body. */
   releasedGroupIds: () => string[];
   emitChatStream: (ev: ChatStreamEvent, chatGroupId?: string) => void;
+  /** One secondary pane's stream only, as the host sends a turn of that pane. */
+  emitGroupChatStream: (chatGroupId: string, ev: ChatStreamEvent) => void;
   emitChatQueueRunning: (chatGroupId: string, running: boolean, sessionId?: string) => void;
   emitChatQueueHeld: (chatGroupId: string, held: boolean) => void;
   /** `ave:chat:fallback` addressed to one tile, as preload's per-group filter delivers it. */
@@ -516,17 +616,25 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
       cancel: vi.fn(async () => ({ ok: true })),
       uninstall: vi.fn(async () => ({ ok: true })),
     } as unknown as Mock,
-    tour: {
+    tour: overrides.tourStore ? storedTour(overrides.tourStore, tourStartHandlers) : {
       getState: vi.fn(async () => ({
         ok: true,
-        state: {
-          lastSeenScenario: null,
-          completedScenarios: [],
-          dismissedAt: null,
-        },
+        state: DEFAULT_TOUR_STATE,
+        decision: { welcomeOutcome: null, returning: true, autoWelcome: false, releaseProposals: true },
       })),
-      markComplete: vi.fn(async () => ({ ok: true })),
-      dismiss: vi.fn(async () => ({ ok: true })),
+      markSeen: vi.fn(async () => ({ ok: true, state: DEFAULT_TOUR_STATE })),
+      markComplete: vi.fn(async () => ({ ok: true, state: DEFAULT_TOUR_STATE })),
+      dismiss: vi.fn(async () => ({ ok: true, state: DEFAULT_TOUR_STATE })),
+      setGuideHidden: vi.fn(async () => ({ ok: true, state: DEFAULT_TOUR_STATE })),
+      setTipsEnabled: vi.fn(async () => ({ ok: true, state: DEFAULT_TOUR_STATE })),
+      // This launch's automatic lesson is already spent, so suites that are not about lessons never see one open on its own.
+      claimAutoTip: vi.fn(async () => ({ ok: true, granted: false, reason: "budget-spent" })),
+      ackShown: vi.fn(async () => ({ ok: true, state: DEFAULT_TOUR_STATE })),
+      release: vi.fn(async () => ({ ok: true })),
+      onAutoTipAvailable: () => () => undefined,
+      onReleaseSeen: () => () => undefined,
+      onTipsEnabledChanged: () => () => undefined,
+      completeMilestone: vi.fn(async () => ({ ok: true, state: DEFAULT_TOUR_STATE })),
       start: vi.fn(async (scenarioId: string) => ({ ok: true, scenarioId })),
       onStart: vi.fn((handler: (payload: { scenarioId: string }) => void) => {
         tourStartHandlers.add(handler);
@@ -1045,6 +1153,15 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
     },
   };
 
+  Object.assign(api, {
+    telegramConnection: {
+      snapshot: vi.fn(async () => ({ ok: false, error: "connection-unavailable" })),
+      onChanged: vi.fn(() => () => undefined),
+    },
+    tailnetObserver: { snapshot: vi.fn(async () => ({ ok: false, error: "observer-unavailable" })) },
+    tailnetSharing: { snapshot: vi.fn(async () => ({ ok: false, error: "tailnet-sharing-unavailable" })) },
+    getUsageRange: vi.fn(async () => { throw new Error("Usage fixture unavailable"); }),
+  });
   api.starredAdd = api.addStarred;
   api.starredRemove = api.removeStarred;
 
@@ -1062,6 +1179,9 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
       if (chatGroupId === undefined || chatGroupId === MAIN_CHAT_GROUP_ID) chatStreamHandlers.forEach((h) => h(ev));
       if (chatGroupId === undefined) groupStreamHandlers.forEach((handlers) => { handlers.forEach((h) => h(ev)); });
       else groupStreamHandlers.get(chatGroupId)?.forEach((h) => h(ev));
+    },
+    emitGroupChatStream: (chatGroupId, ev) => {
+      for (const h of groupStreamHandlers.get(chatGroupId) ?? []) h(ev);
     },
     emitChatQueueRunning: (chatGroupId, running, sessionId) => inputFixture(chatGroupId).setRunning(running, sessionId),
     emitChatQueueHeld: (chatGroupId, held) => inputFixture(chatGroupId).setHeld(held),

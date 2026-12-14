@@ -11,6 +11,7 @@ import type { AttachTextResult } from "../preview/composer-targets.js";
 import { useTerminalFileReviewState } from "../preview/terminal-file-review.js";
 import { PtyTerminalView } from "./PtyTerminalView.js";
 import { TerminalChangesView } from "./TerminalChangesView.js";
+import { GuideShownMark } from "../onboarding/GuideShownMark.js";
 
 export function SidePanelTerminal({ api, tabId, tabLabel, visible, showChanges, onShowChanges, onAttachText, onCloseTab, onOpenLink }: {
   api: AveApi;
@@ -45,5 +46,10 @@ export function SidePanelTerminal({ api, tabId, tabLabel, visible, showChanges, 
       </div>
     );
   }
-  return <PtyTerminalView api={api} location="side-panel" tabId={tabId} tabLabel={tabLabel} {...(onAttachText ? { onAttachText } : {})} {...(onCloseTab ? { onCloseTab } : {})} {...(onOpenLink ? { onOpenLink } : {})} />;
+  return (
+    <>
+      <GuideShownMark milestone="tool-tab" shown={visible} />
+      <PtyTerminalView api={api} location="side-panel" tabId={tabId} tabLabel={tabLabel} {...(onAttachText ? { onAttachText } : {})} {...(onCloseTab ? { onCloseTab } : {})} {...(onOpenLink ? { onOpenLink } : {})} />
+    </>
+  );
 }

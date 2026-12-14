@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import { ToolApprovalContent } from "../ToolApprovalContent.js";
+import { selectDecision } from "./support/decision-bar.js";
 import type { ApprovalRequest } from "../../types.js";
 import { TEST_IDS } from "../../../../shared/test-ids.js";
 import { setLocale } from "../../../../i18n/runtime.js";
@@ -101,6 +102,7 @@ describe("approval card default view in plain words", () => {
       ruleVerdict: { level: "low", reason: "routine schedule" },
       approvalMemory: { kind: "args" },
     } as ApprovalRequest);
+    selectDecision("allow-project");
     const shown = defaultViewText();
     expect(shown).not.toContain("/private/tmp/w1/cx5/ptmeasure");
     expect(shown).toContain("scratch-project");
@@ -163,7 +165,7 @@ describe("approval card default view in plain words", () => {
       id: "plain-shell-project", category: "tool", kind: "tool", toolName: "bash", toolCategory: "shell", source: "builtin",
       trustOrigin: "llm-tool-arg", args: { command: "df -h" }, reason: "Review shell command", createdAt: 0, requireExplicit: false,
       persistentAllowAllowed: true, persistentApprovalCwd: root,
-      shellRule: { dialect: "bash", denyRule: "df -h", denyAllowed: true, exactRule: "df -h", projectCwd: root, projectRoot: root,
+      shellRule: { dialect: "bash", denyRule: "Bash(df -h)", denyAllowed: true, exactRule: "Bash(df -h)", projectCwd: root, projectRoot: root,
         sessionAllowed: true, persistentAllowed: true },
     } as ApprovalRequest);
     const shown = defaultViewText();

@@ -20,6 +20,7 @@ import {
   formatBlockForCopy,
 } from "../utils/terminal-block-text.js";
 import type { AttachTextResult } from "../preview/composer-targets.js";
+import { guideAnchor } from "../onboarding/surface-guides.js";
 
 type TerminalApi = NonNullable<AveApi["terminal"]>;
 
@@ -216,7 +217,7 @@ export function TerminalBlocksBar({
   );
 
   return (
-    <span className="flex shrink-0 items-center gap-(--chrome-gap-tight)" data-testid="terminal-blocks-bar">
+    <span className="flex shrink-0 items-center gap-(--chrome-gap-tight)" data-testid="terminal-blocks-bar" {...guideAnchor("terminal-blocks")}>
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger asChild>
           <Button type="button" variant="ghost" size="icon" className={`${HEADER_BUTTON_CLASS} w-auto gap-1 px-1`}

@@ -34,8 +34,7 @@ import { errorMessage } from "../../shared/error-message.js";
 import { createLogger } from "../../lib/logger.js";
 import { WorkBoardWriteRefusal } from "../../main/storage/rewrite-keeping-bytes.js";
 import { WORK_APPROVALS, WORK_BOARD } from "../../shared/ipc-channels.js";
-import { createDirStorage } from "../../work-board/storage.js";
-import { openFeatureNamespace } from "../../main/storage/feature-namespace.js";
+import { createDirStorage, workBoardStorageRoot } from "../../work-board/storage.js";
 import { readRunTranscript } from "../../work-board/run-transcript.js";
 import type {
   WorkItemCreateInput,
@@ -815,7 +814,7 @@ export function registerWorkBoardHandlers(deps: IpcDeps): void {
     if (!workBoardStore) return { events: [] };
     const existing = await loadAuthorizedItem(itemId);
     if (existing.status !== "found" || !canReadItem(e, existing.item)) return { events: [] };
-    const storage = createDirStorage(openFeatureNamespace("work-board", undefined, { role: "ordinary" }).dir);
+    const storage = createDirStorage(workBoardStorageRoot());
     const events = await readRunTranscript(storage, itemId, runId);
     return { events: canReadItem(e, existing.item) ? events : [] };
   });

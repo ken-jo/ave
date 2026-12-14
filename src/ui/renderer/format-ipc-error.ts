@@ -33,6 +33,7 @@ export const COMMON_IPC_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   "home-trust-pending": "inputActionBar.conversationIsolationHomeTrustPending",
   "session-authority-withheld": "inputActionBar.conversationIsolationWithheld",
   "invalid-shell-action": "formatIpcError.invalidRequest",
+  "invalid-token": "formatIpcError.invalidRequest",
   "session-changed": "shellTasks.sessionChanged",
   "shell-not-found": "shellTasks.unavailable",
   "background-unavailable": "shellTasks.unavailable",
@@ -473,8 +474,10 @@ export const COMMON_IPC_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   "judge-rollback-failed": "permissionJudge.rollbackFailed",
   // The preset change is saved; the provider refresh that applies it failed.
   "provider-preset-refresh-failed": "formatIpcError.providerPresetRefreshFailed",
-  // ── Tutorial-C — tour:{start,mark-complete,dismiss} validation ──
+  // ── Onboarding ──
   "invalid-scenario-id": "formatIpcError.invalidScenarioId",
+  "invalid-auto-tip-token": "formatIpcError.invalidAutoTipToken",
+  "start-failed": "formatIpcError.tourStartFailed",
   "write-failed": "formatIpcError.writeFailed",
   // ── Audit sample throttle (pre-existing in audit.ts) ──
   "rate-limited": "formatIpcError.rateLimited",

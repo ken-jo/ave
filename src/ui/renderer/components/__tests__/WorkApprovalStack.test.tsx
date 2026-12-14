@@ -8,6 +8,8 @@ import type { ApprovalRequest } from "../../types.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { WorkBoardPanel } from "../WorkBoardPanel.js";
+import { getOnboardingBlockerCount, subscribeOnboardingUnblocked } from "../../../../components/ui/modal-presence.js";
+import { TEST_IDS } from "../../../../shared/test-ids.js";
 import { WorkApprovalStack } from "../work-approvals/WorkApprovalStack.js";
 import { workApprovalActions } from "../work-approvals/approval-actions.js";
 import type { AveApi } from "../../types.js";
@@ -349,6 +351,53 @@ describe("Work Board — narrow width", () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
+  });
+
+  it("releases the proposal hold on Overview and restores it on Approvals at 760px", async () => {
+    const callbacks: ResizeObserverCallback[] = [];
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(cb: ResizeObserverCallback) { callbacks.push(cb); }
+      observe() {}
+      disconnect() {}
+    });
+    const parked = approvalRequest({
+      id: "parked", sessionId: "stage", toolName: "read_file",
+      runStage: { stageId: "gather", stageName: "Gather", runAllowOffered: false },
+      workBoardProjectApproval: { projectRoot: PROJECT.projectRoot, itemId: 11, parked: true },
+    }) as unknown as ApprovalRequest;
+    const surface = { ...approvalSurfaceStub(), queue: [parked] };
+    const { api } = stubApi([], {
+      getWorkBoardItem: vi.fn(async () => ({ status: "found", item: { id: 11, title: "Quarterly report" } })) as unknown as AveApi["getWorkBoardItem"],
+    });
+    const board = render(withApprovalSurface(<WorkBoardPanel api={api} project={PROJECT} />, surface));
+    await act(async () => {
+      for (const callback of callbacks) callback([{ contentRect: { width: 760 } } as ResizeObserverEntry], {} as ResizeObserver);
+    });
+    const approvals = screen.getByTestId("work-board-tab-approvals");
+    const region = screen.getByTestId("work-board-approvals-region");
+    const lane = await within(region).findByTestId(TEST_IDS.approvalLaneCard);
+    expect(approvals).toHaveAttribute("aria-selected", "true");
+    expect(getOnboardingBlockerCount()).toBe(1);
+
+    const released = vi.fn();
+    const unsubscribe = subscribeOnboardingUnblocked(released);
+    try {
+      await act(async () => { fireEvent.click(screen.getByTestId("work-board-tab-overview")); });
+      expect(region).toHaveAttribute("hidden");
+      expect(region).toContainElement(lane);
+      expect(getOnboardingBlockerCount()).toBe(0);
+      expect(released).toHaveBeenCalledOnce();
+
+      await act(async () => { fireEvent.click(approvals); });
+      expect(region).not.toHaveAttribute("hidden");
+      expect(region).toContainElement(lane);
+      expect(getOnboardingBlockerCount()).toBe(1);
+      expect(released).toHaveBeenCalledOnce();
+    } finally {
+      unsubscribe();
+      board.unmount();
+    }
+    expect(getOnboardingBlockerCount()).toBe(0);
   });
 
   it("switches to tabs below 900px and opens 확인 필요 first while it has items", async () => {

@@ -8,6 +8,7 @@ import { MOCK_DEFAULT_SESSION_ID, MOCK_DEFAULT_SETTINGS, MOCK_SIDE_CHAT_SESSION_
 import { chatSidePanelLauncherTestId, TEST_IDS, testIdSelector } from "../../../shared/test-ids.js";
 
 import { deferred } from "../../../__tests__/support/deferred.js";
+import { deferStopHookRevision } from "../../../__tests__/support/stop-hook-revision.js";
 import { discardDeletedSessionDrafts } from "../state/refused-conversation-drafts.js";
 import type { AveApi } from "../types.js";
 import { t } from "../../../i18n/runtime.js";
@@ -313,6 +314,59 @@ describe("main chat busy Enter mode", () => {
     expect(app.api.chatQueueInput.mock.calls.slice(beforeCancel).map(([command]) => command.kind)).toEqual([]);
     expect(byTestId(app.container, "message-queue-row-text").textContent).toBe("send after the turn");
     expect(app.api.chatSend).toHaveBeenCalledOnce();
+  });
+
+  it.each(["tools", "reasoning", "full"] as const)("keeps an interrupted Stop-hook revision after reasoning when the composer receives Escape in %s", async (processingDisplayLevel) => {
+    const app = await renderApp({
+      hasApiKey: true,
+      sideChat: true,
+      settings: { ...MOCK_DEFAULT_SETTINGS, chat: { ...MOCK_DEFAULT_SETTINGS.chat, processingDisplayLevel } },
+    });
+    const pane = await waitFor(() => within(byTestId(app.container, "chat-main-column")));
+    const textarea = await pane.findByTestId(TEST_IDS.composerTextarea);
+    const hook = deferStopHookRevision("interrupted", 1);
+    const abort = new AbortController();
+    const chatAbort = vi.fn(async () => {
+      abort.abort();
+      return { ok: true };
+    });
+    Object.assign(app.api, { chatAbort });
+    app.api.chatSend.mockImplementationOnce(async () => ({
+      ok: true,
+      result: await hook.run((frame) => {
+        app.emitChatStream(frame);
+        if (frame.type === "assistant_round" && frame.roundIndex === 1) {
+          app.emitChatStream({ type: "text_delta", streamId: 1, roundIndex: 1, text: "Late completed text" });
+        }
+      }, { streamId: 1, sessionId: MOCK_DEFAULT_SESSION_ID }, abort.signal),
+    }));
+    try {
+      fireEvent.change(textarea, { target: { value: "Question" } });
+      await act(async () => { fireEvent.click(pane.getByTestId("composer-send-button")); });
+      expect(await pane.findByText("Draft answer")).toBeVisible();
+      await act(async () => {
+        app.emitChatQueueRunning(MAIN_CHAT_GROUP_ID, true, MOCK_DEFAULT_SESSION_ID);
+        hook.release();
+        await hook.revisionStarted;
+      });
+      fireEvent.keyDown(textarea, { key: "Escape" });
+      expect(chatAbort).toHaveBeenCalledOnce();
+    } finally {
+      await act(async () => {
+        hook.release();
+        hook.finishRevision();
+        await app.api.chatSend.mock.results[0]?.value;
+        app.emitChatQueueRunning(MAIN_CHAT_GROUP_ID, false, MOCK_DEFAULT_SESSION_ID);
+      });
+    }
+    expect(pane.getByText("Revised answer")).toBeVisible();
+    expect(pane.getByTestId("assistant-interrupted-badge")).toBeVisible();
+    for (const group of pane.queryAllByTestId("work-group")) {
+      const toggle = within(group).queryByRole("button", { expanded: false });
+      if (toggle) fireEvent.click(toggle);
+    }
+    if (processingDisplayLevel === "full") expect(pane.getByText("Draft answer")).toBeVisible();
+    else expect(pane.queryByText("Draft answer")).toBeNull();
   });
 
   it("shows only the paused notice after shortening an oversized main draft and pressing Stop", async () => {

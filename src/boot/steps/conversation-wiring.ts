@@ -14,6 +14,7 @@ import {
   type CommonConversationServices,
 } from "../conversation.js";
 import { MemoryManager, type MemoryManagerOptions } from "../../memory/memory-manager.js";
+import { SIDE_CHAT_SESSION_NAMESPACE, SUBAGENT_SESSION_NAMESPACE } from "../../shared/session-store-path.js";
 import { openFeatureNamespace } from "../../main/storage/feature-namespace.js";
 import { readPermissionSettings } from "../../permissions/permission-settings-store.js";
 import { updateApprovalSurface } from "../../permissions/approval-surface-registry.js";
@@ -169,12 +170,12 @@ export function createLoopRationaleBindings(input: {
 
 export function createIsolatedConversationMemoryManagers(createSessionRepository?: MemoryManagerOptions["createSessionRepository"]): IsolatedConversationMemoryManagers {
   const sideChatMemoryManager = new MemoryManager({
-    aveDir: openFeatureNamespace("side-chat", undefined, { role: "ordinary" }).dir,
+    aveDir: openFeatureNamespace(SIDE_CHAT_SESSION_NAMESPACE, undefined, { role: "ordinary" }).dir,
     ...(createSessionRepository === undefined ? {} : { createSessionRepository }),
   });
   sideChatMemoryManager.load();
   const subAgentMemoryManager = new MemoryManager({
-    aveDir: openFeatureNamespace("subagent", undefined, { role: "ordinary" }).dir,
+    aveDir: openFeatureNamespace(SUBAGENT_SESSION_NAMESPACE, undefined, { role: "ordinary" }).dir,
     ...(createSessionRepository === undefined ? {} : { createSessionRepository }),
   });
   subAgentMemoryManager.load();

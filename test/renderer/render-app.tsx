@@ -33,6 +33,7 @@ export type RenderAppReturn = {
   api: MockAveApi;
   releasedGroupIds: () => string[];
   emitChatStream: (ev: unknown, chatGroupId?: string) => void;
+  emitGroupChatStream: ReturnType<typeof makeMockAveApi>["emitGroupChatStream"];
   emitChatQueueRunning: ReturnType<typeof makeMockAveApi>["emitChatQueueRunning"];
   emitChatQueueHeld: ReturnType<typeof makeMockAveApi>["emitChatQueueHeld"];
   emitChatFallback: ReturnType<typeof makeMockAveApi>["emitChatFallback"];
@@ -52,6 +53,7 @@ export type RenderAppReturn = {
   emitPluginRuntimeUpdated: (payload: { pluginId: string }) => void;
   emitNotificationToast: (payload: unknown) => void;
   emitNotificationClicked: (payload: unknown) => void;
+  emitTourStart: (scenarioId: string) => void;
 };
 
 export async function renderApp(opts: RenderAppOpts = {}): Promise<RenderAppReturn> {
@@ -61,6 +63,7 @@ export async function renderApp(opts: RenderAppOpts = {}): Promise<RenderAppRetu
     api,
     releasedGroupIds,
     emitChatStream,
+    emitGroupChatStream,
     emitChatQueueRunning,
     emitChatQueueHeld,
     emitChatFallback,
@@ -76,6 +79,7 @@ export async function renderApp(opts: RenderAppOpts = {}): Promise<RenderAppRetu
     emitPluginRuntimeUpdated,
     emitNotificationToast,
     emitNotificationClicked,
+    emitTourStart,
   } = makeMockAveApi(apiOpts);
   const { ns, emitApproval, emitApprovalSettled, chooseNativeMenuCommand, chooseDynamicMenuItem } = makeMockAveNamespace({
     env: aveEnv, pendingApprovals, workspaceRoots, workspaceListRootsResult, workspaceRemovalCounts, nativeContextMenu,
@@ -97,6 +101,7 @@ export async function renderApp(opts: RenderAppOpts = {}): Promise<RenderAppRetu
     api,
     releasedGroupIds,
     emitChatStream,
+    emitGroupChatStream,
     emitChatQueueRunning,
     emitChatQueueHeld,
     emitChatFallback,
@@ -116,6 +121,7 @@ export async function renderApp(opts: RenderAppOpts = {}): Promise<RenderAppRetu
     emitPluginRuntimeUpdated,
     emitNotificationToast,
     emitNotificationClicked,
+    emitTourStart,
   };
 }
 

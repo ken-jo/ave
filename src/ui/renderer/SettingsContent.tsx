@@ -22,6 +22,7 @@ import {
   Rocket,
   Keyboard,
   Network,
+  ListChecks,
   ChevronLeft,
   ChevronRight,
   type LucideIcon,
@@ -47,6 +48,7 @@ import { GitMarketplaceTab } from "./tabs/git-marketplace/GitMarketplaceTab.js";
 import { AboutTab, useAppInfo } from "./tabs/AboutTab.js";
 import { StartupTab } from "./tabs/StartupTab.js";
 import { ShortcutsTab } from "./tabs/ShortcutsTab.js";
+import { GettingStartedTab } from "./tabs/GettingStartedTab.js";
 import { useSettingsOrchestration } from "./hooks/use-settings-orchestration.js";
 import { useSettingsSectionArrival } from "./hooks/use-settings-tab.js";
 import { useDebouncedSave } from "./hooks/use-debounced-save.js";
@@ -57,6 +59,7 @@ import { clearSettingsFilter, filterRenderedSettings, highlightSettingsMatches }
 import { SettingsEditorFieldset, SettingsEditorProvider } from "./context/SettingsEditorContext.js";
 import { TEST_IDS } from "../../shared/test-ids.js";
 import { MODEL_CHOOSER_SECTION } from "./utils/app-shell-requests.js";
+import { GuideCue, useGuideHostingBlocker } from "./onboarding/GuideCue.js";
 
 type SettingsNavItem = { value: SettingsTab; icon: LucideIcon; labelKey: string };
 
@@ -120,6 +123,7 @@ const SETTINGS_NAV: { group: string; items: SettingsNavItem[] }[] = [
   {
     group: "",
     items: [
+      { value: "getting-started", icon: ListChecks, labelKey: SETTINGS_TAB_LABEL_KEYS["getting-started"] },
       { value: "about", icon: Info, labelKey: SETTINGS_TAB_LABEL_KEYS["about"] },
     ],
   },
@@ -133,11 +137,13 @@ export function SettingsContent({
   onSaved,
   initialTab = "llm",
   sectionTarget = null,
+  requireSectionVisibility = false,
   onSectionApplied,
   onTabChange,
   exactDenyDraft = null,
   onExactDenySaved,
   onDiscardExactDeny,
+  presenceKey,
 }: {
   api: AveApi;
   onSaved: () => void;
@@ -151,6 +157,8 @@ export function SettingsContent({
    * once the panel has consumed it.
    */
   sectionTarget?: string | null;
+  /** Clear transient filters and report arrival once the destination intersects the viewport. */
+  requireSectionVisibility?: boolean;
   onSectionApplied?: () => void;
   /** Keep tab state local for coupled depth/filter transitions; notify embedders of normalized changes instead of controlling
    * the tab externally. */
@@ -158,12 +166,14 @@ export function SettingsContent({
   exactDenyDraft?: ExactDenyDraft | null;
   onExactDenySaved?: (requestId: string) => void;
   onDiscardExactDeny?: () => void;
+  presenceKey?: string | undefined;
 }) {
   const { t } = useTranslation();
   const appInfo = useAppInfo(api);
   const [searchQuery, setSearchQuery] = useState("");
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [modifiedOnly, setModifiedOnly] = useState(false);
+  const [rootElement, setRootElement] = useState<HTMLDivElement | null>(null);
   const [filterCount, setFilterCount] = useState(0);
   const [editorActionFailed, setEditorActionFailed] = useState(false);
   const [editorReloadEpoch, setEditorReloadEpoch] = useState(0);
@@ -238,11 +248,21 @@ export function SettingsContent({
     clearLastSaveError();
   }, [initialTab, clearLastSaveError]);
 
-  // Deep-link arrival. Ordered after the tab reset above so the anchor it looks for belongs to the tab the link named: Radix
-  // mounts only the active pane, so a lookup run before that commit would find nothing.
+  useEffect(() => {
+    if (sectionTarget === null || !requireSectionVisibility || !onSectionApplied) return;
+    setSearchQuery("");
+    setModifiedOnly(false);
+  }, [sectionTarget, requireSectionVisibility, onSectionApplied]);
+
+  // Wait for the destination tab and the unfiltered layout before scrolling to a visibility-confirmed arrival.
   const activeSectionTarget = sectionTarget;
   const noteSectionApplied = useCallback(() => onSectionApplied?.(), [onSectionApplied]);
-  useSettingsSectionArrival(activeSectionTarget, noteSectionApplied);
+  const arrivalReady = rootElement !== null && (!requireSectionVisibility ||
+    (tab === normalizeSettingsTab(initialTab) && searchQuery === "" && !modifiedOnly));
+  useSettingsSectionArrival(arrivalReady ? activeSectionTarget : null, noteSectionApplied, {
+    root: rootElement,
+    requireVisibility: requireSectionVisibility,
+  });
 
   useEffect(() => {
     let alive = true;
@@ -275,7 +295,7 @@ export function SettingsContent({
 
   // Measure panel width rather than viewport width; split panes can be narrow on wide displays. The dead band prevents
   // resize oscillation.
-  const [rootElement, setRootElement] = useState<HTMLDivElement | null>(null);
+  useGuideHostingBlocker(presenceKey);
   const { isNarrow } = useContainerNarrow(rootElement, { enter: SETTINGS_NARROW_ENTER_WIDTH, exit: SETTINGS_NARROW_EXIT_WIDTH });
 
   // Retain narrow navigation depth across resize; a category selected while wide should remain the detail page when
@@ -669,6 +689,7 @@ export function SettingsContent({
 
           <TabsContent data-settings-panel="startup" forceMount={filterActive ? true : undefined} value="startup" className={tabContentCls}><StartupTab /></TabsContent>
           <TabsContent data-settings-panel="shortcuts" forceMount={filterActive ? true : undefined} value="shortcuts" className={tabContentCls}><ShortcutsTab /></TabsContent>
+          <TabsContent data-settings-panel="getting-started" forceMount={filterActive ? true : undefined} value="getting-started" className={tabContentCls}><GettingStartedTab /></TabsContent>
           <TabsContent data-settings-panel="permissions" forceMount={filterActive ? true : undefined} value="permissions" className={tabContentCls}>
             <PermissionsTab
               exactDenyDraft={exactDenyDraft}
@@ -691,6 +712,7 @@ export function SettingsContent({
           <TabsContent data-settings-panel="mcp" forceMount={filterActive ? true : undefined} value="mcp" className={tabContentCls}><McpTab active={tab === "mcp"} onNavigate={handleTabValueChange} /></TabsContent>
           <TabsContent data-settings-panel="plugin-config" forceMount={filterActive ? true : undefined} value="plugin-config" className={tabContentCls}><PluginConfigTab api={api} initialPluginId={pluginSettingsTarget} onNavigate={handleTabValueChange} /></TabsContent>
           <TabsContent data-settings-panel="marketplace" forceMount={filterActive ? true : undefined} value="marketplace" className={tabContentCls}>
+            <GuideCue lesson="marketplace-v1" shown={tab === "marketplace" && !filterActive} surfaceKey="marketplace" insideBlocker />
             <GitMarketplaceTab
               api={api}
               initialKind={marketplaceKind}

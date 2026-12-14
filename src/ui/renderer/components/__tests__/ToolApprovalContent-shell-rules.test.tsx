@@ -86,6 +86,29 @@ describe("shell approval card: the shared decision row", () => {
     expect(screen.getByTestId("approval-shell-rule-scope-target")).toHaveTextContent(t("toolApprovalDialog.shellScopeProjectTarget", { root: "project" }));
   });
 
+  it("keeps a rejected shell draft pending even when home is refused", async () => {
+    setLocale("en");
+    const record = vi.fn().mockResolvedValue({ ok: false, error: "rule-does-not-match" });
+    vi.stubGlobal("ave", { userApproval: { record } });
+    const onDecide = vi.fn();
+    renderApproval(shellRequest({ homeFolderRefused: true }), onDecide);
+    selectDecision("allow-project");
+    fireEvent.click(screen.getByTestId("approval-edit-rule"));
+    fireEvent.change(screen.getByTestId("approval-rule-input"), { target: { value: "Network(example.test:443)" } });
+    fireEvent.click(screen.getByTestId("approval-help-toggle"));
+    const project = screen.getAllByTestId("approval-help-scope").find(row => row.dataset.choice === "allow-project");
+    const pending = /invalid draft.*not saved.*request stays pending/i;
+    expect.soft(project).toHaveTextContent(pending);
+    expect.soft(screen.getByTestId("approval-rule-scope")).toHaveTextContent(pending);
+    fireEvent.click(screen.getByTestId(TEST_IDS.allowSessionButton));
+    expect(await screen.findByTestId("exact-decision-save-error")).toHaveTextContent(t("formatIpcError.ruleDoesNotMatch"));
+    expect(onDecide).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByTestId("approval-rule-input"), { target: { value: "Bash(printf %s *)" } });
+    expect(project).toHaveTextContent(/if the host confirms.*allows this request once/i);
+    expect(screen.getByTestId("approval-rule-wildcard-warning")).toHaveTextContent(/if the host confirms.*allows this request once/i);
+  });
+
   // An -EncodedCommand payload is shown as the script it runs; no allow rule covers it, so the host sends no exact rule.
   it("shows each decoded -EncodedCommand script, and offers no lasting allow for it", () => {
     renderApproval(shellRequest({}, { exactRule: null, decodedCommands: ["Remove-Item -Recurse C:\\data"] }), vi.fn());
@@ -94,6 +117,7 @@ describe("shell approval card: the shared decision row", () => {
     expect(decoded[0]).toHaveTextContent("Remove-Item -Recurse C:\\data");
     expect(decoded[0]).toHaveTextContent(t("toolApprovalDialog.shellDecodedCommand"));
     expect(screen.getByTestId(TEST_IDS.allowSessionButton)).toBeDisabled();
+    expect(screen.queryByTestId("approval-shell-rule-scope-target")).toBeNull();
   });
 
   it("draws no decoded script for a plain command", () => {

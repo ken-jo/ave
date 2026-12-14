@@ -146,6 +146,8 @@ export async function runStreamedTurn(
   let suggestionRoute: SuggestionModelRoute | undefined;
   let suggestionInput = options.suggestionInput;
   let hasFinalAnswer = false;
+  let answerMessageId: string | undefined;
+  let turnFailed = false;
   send({ kind: "turn.started" });
   // Announce input once after turn.started with host-resolved origin for every surface.
   send({
@@ -174,7 +176,9 @@ export async function runStreamedTurn(
         onModelAttempt: (route: SuggestionModelRoute) => { suggestionRoute = route; },
       }),
       onAssistantRound: ({ roundIndex, text, thought, stopReason, hasToolCalls, messageId, continuesForGuidance }) => {
-        hasFinalAnswer = stopReason === "end_turn" && !hasToolCalls && !continuesForGuidance;
+        hasFinalAnswer = stopReason === "end_turn" && !hasToolCalls && !continuesForGuidance
+          && detectFromStream(text).cleanedText.trim() !== "";
+        answerMessageId = hasFinalAnswer ? messageId : undefined;
         send({
           kind: "assistant.round.completed",
           round: {
@@ -271,6 +275,7 @@ export async function runStreamedTurn(
           send({ kind: "compaction.failed" });
           return;
         }
+        turnFailed = true;
         hasFinalAnswer = false;
         send({
           kind: "turn.error",
@@ -389,8 +394,15 @@ export async function runStreamedTurn(
   const authorizationRequired = authorizationRequiredStateForOutput(
     result.authorizationRequired,
   );
+  const userInitiated = (inputOrigin === "user-keyboard" && options.userKeyboardIntent !== undefined)
+    || (inputOrigin === "queue-auto" && options.queueDelivery !== undefined);
+  const answerSucceeded = userInitiated && result.stopReason === "end_turn" && result.route !== "command"
+    && !turnFailed && !options.abortSignal?.aborted && !result.projectWorkRevoked && !authorizationRequired
+    && hasFinalAnswer ? answerMessageId
+    : undefined;
   send({
     kind: "turn.completed",
+    ...(answerSucceeded === undefined ? {} : { ownerDetail: { answerMessageId: answerSucceeded } }),
     ...(result.stopReason === "interrupted" ? { interrupted: true as const } : {}),
     ...(result.projectWorkRevoked ? { projectWorkRevoked: true as const } : {}),
     ...(result.route === "command" ? { route: "command" } : {}),
@@ -398,7 +410,7 @@ export async function runStreamedTurn(
       ? { authorizationRequired }
       : {}),
   });
-  if (suggestionRoute && hasFinalAnswer && suggestionInput?.trim()
+  if (suggestionRoute && hasFinalAnswer && !turnFailed && !authorizationRequired && suggestionInput?.trim()
     && result.stopReason === "end_turn" && !result.projectWorkRevoked) {
     const answer = detectFromStream(result.text).cleanedText;
     if (answer.trim() && result.route !== "command") {

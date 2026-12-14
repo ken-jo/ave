@@ -6,6 +6,7 @@ import { useTranslation } from "../../../i18n/react.js";
 import { formatCostBadge, formatCostRange, type EstimateBreakdown } from "../../../lib/cost-estimator.js";
 import { formatTokensExact } from "../../../lib/cost-format.js";
 import { PRICING_REASON_LABELS } from "../utils/usage-cost.js";
+import { ProgressRingGlyph } from "./ProgressRingGlyph.js";
 
 /** Who set the output limit the estimate assumes, as the tooltip names it. */
 const OUTPUT_LIMIT_SOURCE_KEYS = {
@@ -56,14 +57,6 @@ export function TokenProgressRing({
       : undefined;
   const isTpmBound = typeof tpmLimit === "number" && tpmLimit > 0 && tpmLimit < (contextBudget ?? Number.POSITIVE_INFINITY);
 
-  // In the 26-unit view box drawn at icon size (h-3.5): about the stroke weight of the lucide icons beside it.
-  const radius = 10;
-  const strokeWidth = 2.5;
-  const size = 26;
-  const cx = size / 2;
-  const circumference = 2 * Math.PI * radius;
-  const fillOffset = circumference * (1 - pct / 100);
-
   const strokeColor =
     pct < 50
       ? "hsl(var(--success))"
@@ -83,36 +76,7 @@ export function TokenProgressRing({
       role="img"
       tabIndex={0}
     >
-      <svg
-        className="h-3.5 w-3.5"
-        viewBox={`0 0 ${size} ${size}`}
-        style={{ transform: "rotate(-90deg)" }}
-        aria-hidden
-      >
-        {/* Background track */}
-        <circle
-          cx={cx}
-          cy={cx}
-          r={radius}
-          fill="none"
-          stroke="currentColor"
-          strokeWidth={strokeWidth}
-          className="text-muted-foreground/(--opacity-muted)"
-        />
-        {/* Foreground fill */}
-        <circle
-          cx={cx}
-          cy={cx}
-          r={radius}
-          fill="none"
-          stroke={strokeColor}
-          strokeWidth={strokeWidth}
-          strokeDasharray={circumference}
-          strokeDashoffset={fillOffset}
-          strokeLinecap="round"
-          style={{ transition: "stroke-dashoffset var(--motion-slow) var(--motion-ease-standard)" }}
-        />
-      </svg>
+      <ProgressRingGlyph pct={pct} stroke={strokeColor} />
     </Button>
   );
 

@@ -163,6 +163,52 @@ afterEach(() => {
 });
 
 describe("egress ask callback — refused home folder", () => {
+  it("retains the ordinary allow-once answer for the same host and port until the invocation ends", async () => {
+    vi.stubEnv("AVE_HOME", dir);
+    const manager = new PermissionManager(join(dir, "permissions.json"));
+    manager.setMode("strict");
+    setAveHomeConfigurationRefusedAtBoot(dir);
+    const opened = deferred<ApprovalRequest>();
+    const surface = { isDestroyed: () => false, send(channel: string, card: ApprovalRequest) {
+      if (channel === IPC_APPROVAL_REQUEST) opened.resolve(card);
+    } };
+    const gate = new ApprovalGate(surface as never);
+    answer = createApprovalGateEgressRequester(gate, manager);
+    const ask = bothPhases(rawCallback(undefined, createShellNetworkPermissionEvaluator(manager)));
+    const destination = { host: "packages.example", port: 443 };
+    const connection = listener(SHELL_TOKEN, ["140.82.112.3"]);
+    const pending = ask(destination, connection);
+    try {
+      const card = await Promise.race([opened.promise, pending.then(result => {
+        throw new Error(`Expected an egress card, received ${JSON.stringify(result)}`);
+      })]);
+      expect(card.homeFolderRefused).toBe(true);
+      expect(card.egressHost?.scopes).toEqual(expect.arrayContaining(["project", "always"]));
+      // This is the answer sent by Allow once and by either durable allow when the renderer sees the flag.
+      gate.resolveFromDesktopRenderer(card.id, {
+        requestId: card.id, choice: "allow-once", egressScope: "once", nonce: card.nonce, hmac: card.hmac,
+      }, surface as never);
+      await expect(pending).resolves.toBe(true);
+      expect(audit.at(-1)).toMatchObject({ decision: "allow", basis: "prompt", scope: "once" });
+
+      await expect(ask(destination, connection)).resolves.toBe(true);
+      expect(audit.at(-1)).toMatchObject({ decision: "allow", basis: "grant", scope: "once" });
+      expect(asked).toHaveLength(1);
+
+      answer = async () => ({ allow: false, reason: "denied by the user" });
+      await expect(ask({ ...destination, port: 8443 }, connection)).resolves.toMatchObject({ allow: false });
+      owners.delete(SHELL_TOKEN);
+      await expect(ask(destination, listener(OTHER_SHELL_TOKEN, ["140.82.112.3"]))).resolves.toMatchObject({ allow: false });
+      expect(asked).toHaveLength(3);
+      expect(await grants.listPersistent()).toEqual([]);
+    } finally {
+      gate.disposeAll();
+      await pending;
+      _resetAveHomePrivacyForTest();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("allows a persistent answer once when boot refused the home folder, and asks again next time", async () => {
     setAveHomeConfigurationRefusedAtBoot(dir);
     try {

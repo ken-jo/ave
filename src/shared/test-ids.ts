@@ -3,6 +3,7 @@ export const TEST_IDS = {
   allowSessionButton: "allow-session-button",
   approvalDock: "approval-dock",
   approvalDockQueueDepth: "approval-dock-queue-depth",
+  approvalLaneCard: "approval-lane-card",
   approvalReviewDetails: "approval-review-details",
   approveButton: "approve-button",
   panePanelToggle: "pane-panel-toggle",
@@ -14,6 +15,7 @@ export const TEST_IDS = {
   composerTextarea: "composer-textarea",
   denyButton: "deny-button",
   llmModelSelect: "llm-model-select",
+  mainPaneShell: "main-pane-shell",
   openPermanentDenySettings: "open-permanent-deny-settings",
   pluginInstallNetworkAccess: "plugin-install-network-access",
   questionOverlay: "question-overlay",
@@ -22,9 +24,9 @@ export const TEST_IDS = {
   settingsMobileBack: "settings-mobile-back",
   settingsPageTitle: "settings-page-title",
   slashPickerTrigger: "slash-picker-trigger",
-  spotlightTourCard: "spotlight-tour:card",
   tokenCostBadge: "token-cost-badge",
   viewPathBack: "view-path-back",
+  welcomeDialog: "welcome-dialog",
 } as const;
 
 export type TestId = (typeof TEST_IDS)[keyof typeof TEST_IDS];
@@ -50,10 +52,7 @@ export const MODAL_DIALOG_SELECTOR = MODAL_DIALOG_SELECTORS.join(", ");
 
 /** Blocking dialogs, approvals, and questions pause queueing and tours; composer-local checks must use blockingSurfaceCovers rather than the whole document. */
 export const BLOCKING_SURFACE_SELECTOR = [
-  // Exclude the tour dialog from the blocking set or it would queue behind itself.
-  ...MODAL_DIALOG_SELECTORS.map(
-    (selector) => `${selector}:not(${testIdSelector(TEST_IDS.spotlightTourCard)})`,
-  ),
+  ...MODAL_DIALOG_SELECTORS,
   testIdSelector(TEST_IDS.approvalDock),
   testIdSelector(TEST_IDS.questionOverlay),
 ].join(", ");

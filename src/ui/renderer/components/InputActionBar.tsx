@@ -150,8 +150,6 @@ export function InputActionBar({
   return (
     <div
       data-testid="input-action-bar"
-      // SpotlightTour anchor. Step 2 of `first-boot-essentials` pins to this action-bar root, see `default-tour-scenarios.ts`.
-      data-tour-anchor="input-action-bar"
       className="flex min-w-0 flex-nowrap items-center gap-1.5 px-3 py-2"
     >
       {/* The command menu includes the persona selector. */}
@@ -447,7 +445,6 @@ export function ComposerStatusRow({
         <button
           type="button"
           data-testid="iab-status-model-setup"
-          data-tour-anchor="model-picker"
           // A section link lands on the provider list even in a narrow pane, which opens Settings at its category list.
           onClick={() => { if (!requestSettingsSection({ tab: "llm", section: MODEL_PROVIDERS_SECTION })) onOpenModelSettings(); }}
           className="inline-flex min-w-4 shrink items-center gap-1 text-left text-input-bar-action transition-opacity duration-(--motion-fast) ease-standard hover:opacity-80 focus:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none"
@@ -933,8 +930,6 @@ function ModelQuickPicker({
         <button
           type="button"
           data-testid="iab-status-model"
-          // SpotlightTour anchor. Step 6 of `first-boot-essentials` points at the model in use, and this button is the control that changes it.
-          data-tour-anchor="model-picker"
           // The visible text is the model alone, so the vendor would be lost to anyone who cannot hover for the tooltip. The accessible name
           // carries the whole route; it still contains the visible text, so name-in-label holds and voice control can still say the model.
           aria-label={vendorModel}
