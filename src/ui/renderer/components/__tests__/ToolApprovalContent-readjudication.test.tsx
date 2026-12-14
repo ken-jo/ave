@@ -131,6 +131,22 @@ describe("human evidence re-adjudication card", () => {
     expect(onDecide).not.toHaveBeenCalled();
   });
 
+  it.each(["allow-project", "allow-everywhere"] as const)("refused-home Help explains why re-adjudication at %s leaves the card pending", async (choice) => {
+    const record = vi.fn().mockResolvedValue({ ok: false, error: HOME_FOLDER_REFUSED });
+    const { onDecide } = show(request({ homeFolderRefused: true }), record);
+    fireEvent.click(screen.getByTestId("approval-readjudication-opt-in"));
+    fireEvent.click(screen.getByTestId("approval-help-toggle"));
+    const scope = screen.getAllByTestId("approval-help-scope").find((item) => item.dataset.choice === choice);
+    expect.soft(scope?.textContent ?? "").toContain("이 요청은 응답 대기 상태로 남습니다.");
+    selectDecision(choice);
+    fireEvent.click(screen.getByTestId(TEST_IDS.allowSessionButton));
+    await waitFor(() => expect(screen.getByTestId("exact-decision-save-error")).toBeInTheDocument());
+    expect(record).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      readjudicate: true, scope: choice === "allow-project" ? "persistent" : "global",
+    }));
+    expect(onDecide).not.toHaveBeenCalled();
+  });
+
   it("locks opt-in and decisions until the exact save completes", async () => {
     let finish: ((result: { ok: true }) => void) | undefined;
     const pending = new Promise<{ ok: true }>((resolve) => { finish = resolve; });

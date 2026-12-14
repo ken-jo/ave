@@ -6,6 +6,7 @@ import { useApprovalSurfaceNotice, type ApprovalDecisionExtras } from "../../hoo
 import { canonicalStringify } from "../../../../shared/canonical-json.js";
 import { HOME_FOLDER_REFUSED, resolveUserApprovalVerdict } from "../../../../shared/permissions-events.js";
 import { ApprovalDecisionBar, decisionSlotsDisabled, useApprovalDecisionState } from "./ApprovalDecisionBar.js";
+import { ApprovalHelp } from "./ApprovalHelp.js";
 import { conversationAskDecisionModel, networkAnswer, networkDecisionModel, oneShotDecisionModel, ruleSaveErrorText, type ApprovalCardChoice } from "./approval-decision.js";
 
 type Decide = (choice: ApprovalChoice, pattern?: string, extras?: ApprovalDecisionExtras) => void;
@@ -115,12 +116,26 @@ function NetworkDecisionRow({
   const payload = request.egressHost;
   const { answer, recording, error, warning } = useNetworkAnswer(request, decide);
   const state = useApprovalDecisionState(request.id);
+  const [helpRequestId, setHelpRequestId] = useState<string | null>(null);
   if (payload === undefined) return null;
   const model = request.explicitAskRule ? conversationAskDecisionModel(request.allowedChoices?.includes("allow-session") === true)
     : networkDecisionModel(payload, request.sessionId);
   const disabled = decisionSlotsDisabled(model, state, { locked: locked || recording });
   return (
     <div className="min-w-0 space-y-1">
+      {request.homeFolderRefused === true ? (
+        <ApprovalHelp
+          model={model}
+          session="conversation"
+          personOnly={request.humanOnlyFloor === true}
+          manualRerun={request.manualRerunApproval === true}
+          askRule={request.explicitAskRule === true}
+          homeFolderRefused={request.homeFolderRefused}
+          showReviewDetails={false}
+          open={helpRequestId === request.id}
+          onOpenChange={(open) => setHelpRequestId(open ? request.id : null)}
+        />
+      ) : null}
       <ApprovalDecisionBar model={model} state={state} disabled={disabled} onCommit={answer} compact={compact} stackWhenNarrow={compact} />
       {error ? (
         <p className="text-dense text-destructive" role="alert" data-testid="egress-approval-save-error">{error}</p>
@@ -207,7 +222,7 @@ export function EgressHostApprovalCard({
         </p>
       </div>
       <NetworkDecisionRow request={request} locked={interactionLocked} decide={onDecide} />
-      {payload.scopes.includes("project") || payload.scopes.includes("always") ? (
+      {!request.homeFolderRefused && (payload.scopes.includes("project") || payload.scopes.includes("always")) ? (
         <p className="min-w-0 break-words text-micro text-muted-foreground">
           {t("egressApprovalCard.revokeHint")}
         </p>

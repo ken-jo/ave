@@ -19,7 +19,7 @@ import { ApprovalHelpContext } from "../../onboarding/approval-help-context.js";
 import type { AutoTipControls } from "../../onboarding/auto-tip.js";
 import { useOnboardingBlocker } from "../../../../components/ui/modal-presence.js";
 import type { ApprovalRequest } from "../../types.js";
-import type { ShellRuleApproval } from "../../../../shared/permissions-events.js";
+import { HOME_FOLDER_REFUSED, type ShellRuleApproval } from "../../../../shared/permissions-events.js";
 import { TEST_IDS } from "../../../../shared/test-ids.js";
 import { t } from "../../../../i18n/runtime.js";
 import { en } from "../../../../i18n/messages/en.js";
@@ -450,10 +450,22 @@ describe("ToolApprovalContent approval help", () => {
     expect(helpScopes()).toEqual(["deny-always", "allow-everywhere", "allow-session"]);
     expect(scopeText("allow-everywhere")).toContain(t("toolApprovalDialog.decisionAllowFolder"));
     expect(scopeText("allow-everywhere")).toContain(t("toolApprovalDialog.folderAddsProject"));
+    expect(scopeText("deny-always")).toContain(t("approvalHelp.scopeDenyAlways"));
     expect(scopeText("allow-session")).toContain(t("approvalHelp.scopeSessionFolder"));
   });
 
-  it("explains the exact one-time write sent to the executor when the home folder is refused", async () => {
+  it("describes the saved rules on an unflagged shell card", () => {
+    renderCard(shellRequest());
+    openHelp();
+    expect(scopeText("allow-project")).toContain(t("approvalHelp.scopeShellProject"));
+    expect(scopeText("allow-everywhere")).toContain(t("approvalHelp.scopeShellEverywhere"));
+    expect(scopeText("deny-always")).toContain(t("approvalHelp.scopeDenyAlways"));
+  });
+
+  it.each(["allow-everywhere", "deny-always"] as const)("explains and executes the one-time folder answer for %s when home is refused", async (choice) => {
+    const deny = choice === "deny-always";
+    const record = vi.fn().mockResolvedValue({ ok: false, error: HOME_FOLDER_REFUSED });
+    vi.stubGlobal("ave", { userApproval: { record } });
     const root = mkdtempSync(join(tmpdir(), "ave-approval-help-folder-"));
     const home = join(root, "home");
     const outside = join(root, "outside");
@@ -495,13 +507,23 @@ describe("ToolApprovalContent approval help", () => {
       }));
       render(<ToolApprovalContent conversationLabel="conversation" open request={card} onDecide={onDecide} />);
       openHelp();
-      expect.soft(scopeText("allow-everywhere")).toContain("이번 쓰기만 허용합니다.");
-      selectDecision("allow-everywhere");
-      fireEvent.click(screen.getByTestId(TEST_IDS.allowSessionButton));
-      expect(onDecide).toHaveBeenCalledExactlyOnceWith("allow-once", undefined);
-      expect((await pending)[0]?.is_error).toBeUndefined();
-      expect(write).toHaveBeenCalledOnce();
-      expect(readFileSync(path, "utf8")).toBe("Approved write");
+      expect.soft(scopeText(choice)).toContain(deny ? "이번 한 번만 거부합니다." : "이번 한 번만 허용합니다.");
+      expect.soft(scopeText(choice)).toContain("이 선택을 저장하지 않습니다.");
+      expect(scopeText("allow-session")).toContain(t("approvalHelp.scopeSessionFolder"));
+      selectDecision(choice);
+      fireEvent.click(screen.getByTestId(deny ? TEST_IDS.denyButton : TEST_IDS.allowSessionButton));
+      if (deny) {
+        await waitFor(() => expect(onDecide).toHaveBeenCalledExactlyOnceWith("deny-once"));
+        expect(record).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ decision: "deny", scope: "persistent" }));
+        expect((await pending)[0]?.is_error).toBe(true);
+        expect(write).not.toHaveBeenCalled();
+      } else {
+        expect(onDecide).toHaveBeenCalledExactlyOnceWith("allow-once", undefined);
+        expect(record).not.toHaveBeenCalled();
+        expect((await pending)[0]?.is_error).toBeUndefined();
+        expect(write).toHaveBeenCalledOnce();
+        expect(readFileSync(path, "utf8")).toBe("Approved write");
+      }
       expect(allowDirectory).not.toHaveBeenCalled();
     } finally {
       gate.disposeAll();
@@ -510,6 +532,29 @@ describe("ToolApprovalContent approval help", () => {
       vi.unstubAllEnvs();
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  describe.each(["exact", "shell"] as const)("refused-home %s Help", (variant) => {
+    it.each(["allow-project", "allow-everywhere", "deny-always"] as const)("explains and answers %s once", async (choice) => {
+      const overrides = { homeFolderRefused: true, runStage: { stageId: "stage", stageName: "Stage", runAllowOffered: true } } as const;
+      const record = vi.fn().mockResolvedValue({ ok: false, error: HOME_FOLDER_REFUSED });
+      vi.stubGlobal("ave", { userApproval: { record } });
+      const { onDecide } = renderCard(variant === "exact" ? exactRequest(overrides) : shellRequest({}, overrides));
+      const deny = choice === "deny-always";
+      openHelp();
+      expect.soft(scopeText(choice)).toContain(deny ? "이번 한 번만 거부합니다." : "이번 한 번만 허용합니다.");
+      expect.soft(scopeText(choice)).toContain("이 선택을 저장하지 않습니다.");
+      expect(scopeText("allow-session")).toContain(t("approvalHelp.scopeSession"));
+      if (variant === "exact") expect(scopeText("allow-run")).toContain(t("toolApprovalDialog.exactScopeRun"));
+      selectDecision(choice);
+      fireEvent.click(screen.getByTestId(deny ? TEST_IDS.denyButton : TEST_IDS.allowSessionButton));
+      expect(record).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        decision: deny ? "deny" : "allow",
+        scope: variant === "exact" && choice === "allow-everywhere" ? "global" : "persistent",
+        ...(variant === "shell" ? { rule: expect.objectContaining({ scope: choice === "allow-project" ? "project" : "always" }) } : {}),
+      }));
+      await waitFor(() => expect(onDecide).toHaveBeenCalledExactlyOnceWith(...(deny ? ["deny-once"] as const : ["allow-once", undefined] as const)));
+    });
   });
 
   it("explains the Git Bash card's exact and prefix rules as project rules", () => {

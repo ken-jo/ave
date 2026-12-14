@@ -1173,7 +1173,7 @@ export function ToolApprovalContent({
       "allow-everywhere": exactScopeText("allow-everywhere", exactScopeCwd) ?? undefined,
     }),
     ...(outOfDirScopes?.always ? {
-      "allow-everywhere": tHook(homeFolderRefused ? "approvalHelp.scopeFolderRefused" : "toolApprovalDialog.folderAddsProject"),
+      "allow-everywhere": tHook("toolApprovalDialog.folderAddsProject"),
     } : {}),
   };
   const impactSummary = revealHiddenCharacters((showsHighRiskReason
@@ -1344,6 +1344,8 @@ export function ToolApprovalContent({
               session={shellRule?.floorSessionOnly === true ? "floor" : "conversation"}
               personOnly={request.humanOnlyFloor === true}
               manualRerun={request.manualRerunApproval === true}
+              homeFolderRefused={homeFolderRefused}
+              readjudicateSelected={readjudicateSelected}
               scopeHints={scopeHints}
               askRule={explicitAskRule || request.reasonCode === "destination-rule-ask"}
               open={help.open}

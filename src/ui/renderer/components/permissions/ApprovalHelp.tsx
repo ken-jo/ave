@@ -18,6 +18,12 @@ import {
  * waiver or an ordinary conversation answer. Host-derived scopes can supply their own wording. */
 export type ApprovalHelpSessionKind = "floor" | "conversation";
 
+function refusedScopeExplanationKey(choice: RememberingChoice, homeFolderRefused: boolean, readjudicateSelected: boolean): string | undefined {
+  if (!homeFolderRefused || choice === "allow-session" || choice === "allow-run") return undefined;
+  if (choice === "deny-always") return "approvalHelp.scopeDenyOnceRefused";
+  return readjudicateSelected ? "approvalHelp.scopeReadjudicationRefused" : "approvalHelp.scopeAllowOnceRefused";
+}
+
 /** What each remembered choice does on this card. One choice id means different things per card type, so the variant decides. */
 function scopeExplanationKey(model: ApprovalDecisionModel, choice: RememberingChoice, session: ApprovalHelpSessionKind): string {
   switch (choice) {
@@ -51,6 +57,9 @@ export function ApprovalHelp({
   personOnly,
   manualRerun = false,
   askRule,
+  homeFolderRefused,
+  readjudicateSelected = false,
+  showReviewDetails = true,
   scopeHints = {},
   open,
   onOpenChange,
@@ -63,6 +72,9 @@ export function ApprovalHelp({
   manualRerun?: boolean;
   /** The user's own ask rule sent this request to a person. */
   askRule: boolean;
+  homeFolderRefused?: boolean;
+  readjudicateSelected?: boolean;
+  showReviewDetails?: boolean;
   /** The card's own words for what a remembered choice covers (host-derived), used in place of the general explanation. */
   scopeHints?: Partial<Record<RememberingChoice, string>>;
   open: boolean;
@@ -73,6 +85,10 @@ export function ApprovalHelp({
   const bodyId = useId();
   const scopes = offeredScopes(model);
   const middle = defaultAllowChoice(model);
+  const scopeText = (choice: RememberingChoice) => {
+    const refused = refusedScopeExplanationKey(choice, homeFolderRefused === true, readjudicateSelected);
+    return refused === undefined ? scopeHints[choice] ?? t(scopeExplanationKey(model, choice, session)) : t(refused);
+  };
   const term = (labelKey: string, text: string) => (
     <>
       <span className="font-semibold text-foreground">{t(labelKey)}</span>
@@ -98,7 +114,7 @@ export function ApprovalHelp({
       </Button>
       {open ? (
         <section id={bodyId} aria-label={t("approvalHelp.toggle")} className="min-w-0 space-y-1.5 border-t px-3 py-2 text-micro leading-relaxed text-muted-foreground" data-testid="approval-help">
-          <p>{t("approvalHelp.request", { details: t("toolApprovalDialog.reviewDetails") })}</p>
+          {showReviewDetails ? <p>{t("approvalHelp.request", { details: t("toolApprovalDialog.reviewDetails") })}</p> : null}
           {personOnly ? <p ref={reasonRef} data-testid="approval-help-person-only">{t("approvalHelp.personOnly")}</p>
             : manualRerun ? <p ref={reasonRef} data-testid="approval-help-manual-rerun">{t("approvalHelp.manualRerun")}</p>
             : askRule ? <p ref={reasonRef} data-testid="approval-help-ask-rule">{t("approvalHelp.askRule")}</p>
@@ -109,11 +125,11 @@ export function ApprovalHelp({
           </ul>
           {scopes.length > 0 ? (
             <>
-              <p>{t("approvalHelp.scopeIntro")}</p>
+              {!homeFolderRefused ? <p>{t("approvalHelp.scopeIntro")}</p> : null}
               <ul className="space-y-1">
                 {scopes.map((choice) => (
                   <li key={choice} data-testid="approval-help-scope" data-choice={choice}>
-                    {term(model.options[choice].labelKey, scopeHints[choice] ?? t(scopeExplanationKey(model, choice, session)))}
+                    {term(model.options[choice].labelKey, scopeText(choice))}
                   </li>
                 ))}
               </ul>
