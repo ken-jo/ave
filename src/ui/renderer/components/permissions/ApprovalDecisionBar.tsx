@@ -10,12 +10,11 @@ import {
   allowMenuChoices,
   DECISION_LABEL_KEYS,
   defaultAllowChoice,
-  isWildcardRuleText,
-  wildcardWarningKey,
   type ApprovalCardChoice,
   type ApprovalDecisionModel,
   type RememberingChoice,
 } from "./approval-decision.js";
+import { choiceOutcomeText, type ChoiceOutcome } from "./approval-choice-outcome.js";
 
 /** The row's selection: the remembering choice a dropdown selected (null: none), and the rule text being edited for it (null: not editing). */
 export interface ApprovalDecisionState {
@@ -51,7 +50,7 @@ function slotChoices(model: ApprovalDecisionModel, selected: RememberingChoice |
 }
 
 /** The rule text a commit carries: the edited text when the person changed the rule, else none (the host saves the rule it derived). Null when the selected choice needs a written rule and has none yet. */
-function editedRuleFor(model: ApprovalDecisionModel, state: Pick<ApprovalDecisionState, "selected" | "draft">, choice: ApprovalCardChoice): string | undefined | null {
+export function editedRuleFor(model: ApprovalDecisionModel, state: Pick<ApprovalDecisionState, "selected" | "draft">, choice: ApprovalCardChoice): string | undefined | null {
   if (choice === "deny-once" || choice === "allow-once") return undefined;
   const option = model.options[choice];
   const missing = option.needsEdit ? null : undefined;
@@ -84,7 +83,7 @@ export function ApprovalDecisionBar({
   onCommit,
   onEditInSettings,
   editInSettingsDisabled = false,
-  scopeHint,
+  outcome,
   slotProps,
   hideAllows = false,
   compact = false,
@@ -99,7 +98,7 @@ export function ApprovalDecisionBar({
    * already holding the draft) leaves it open as the way back; only `editInSettingsDisabled` closes it. */
   onEditInSettings?: () => void;
   editInSettingsDisabled?: boolean;
-  scopeHint?: string;
+  outcome?: ChoiceOutcome | null;
   /** Per-button attributes a card adds (focus order, shortcuts, descriptions). */
   slotProps?: (slot: 0 | 1 | 2) => SlotProps;
   /** Draw Deny only: a sealed display that cannot be read offers no allow at all. */
@@ -118,8 +117,12 @@ export function ApprovalDecisionBar({
   const showEdit = selectedOption !== null && (editing !== null || selectedOption.rule !== null);
   const editorOpen = editing === "inline" && (state.draft !== null || selectedOption?.needsEdit === true);
   const draftText = state.draft ?? selectedOption?.rule ?? "";
-  const warnWildcard = model.warnsOnWildcardAllow && state.selected !== null && state.selected !== "deny-always" &&
-    editorOpen && isWildcardRuleText(draftText);
+  const scopeHint = outcome?.reason === "homeFolderRefused" ? choiceOutcomeText(t, outcome, "hint") : undefined;
+  const rule = outcome?.rule;
+  const warnWildcard = editorOpen && rule?.warningKey;
+  const preview = outcome?.subject.kind === "folder" ? outcome.subject.path : rule?.pattern;
+  const previewKey = outcome?.subject.kind === "folder" ? "approvalHelp.folderGrantPreview"
+    : outcome?.subject.kind === "destination" ? "approvalHelp.egressGrantPreview" : "toolApprovalDialog.ruleToSave";
   const commit = (choice: ApprovalCardChoice | null) => {
     if (choice === null) return;
     const edited = editedRuleFor(model, state, choice);
@@ -170,10 +173,10 @@ export function ApprovalDecisionBar({
         <div className="min-w-0 space-y-1" data-testid="approval-rule-row">
           <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1">
             <p className="min-w-0 break-all text-dense text-muted-foreground">
-              {selectedOption?.rule !== null && selectedOption?.rule !== undefined && !editorOpen ? (
+              {preview !== undefined && !editorOpen ? (
                 <>
-                  {scopeHint ?? t("toolApprovalDialog.ruleToSave")}{" "}
-                  <code className="font-mono text-micro text-foreground" data-testid="approval-rule-pattern">{selectedOption.rule}</code>
+                  {scopeHint ?? t(previewKey)}{" "}
+                  {scopeHint === undefined ? <code className="font-mono text-micro text-foreground" data-testid="approval-rule-pattern">{preview}</code> : null}
                 </>
               ) : editing === "settings" ? scopeHint ?? t("toolApprovalDialog.exactDenyInSettings") : null}
             </p>
@@ -208,9 +211,16 @@ export function ApprovalDecisionBar({
               {selectedOption?.needsEdit && draftText.trim().length === 0 ? (
                 <p className="text-tiny text-muted-foreground" data-testid="approval-rule-required">{t("toolApprovalDialog.ruleEditRequired")}</p>
               ) : null}
+              {outcome && (rule?.edited || scopeHint !== undefined) && !(warnWildcard && scopeHint !== undefined) ? (
+                <p className="break-words text-tiny text-muted-foreground" data-testid="approval-rule-scope">
+                  {choiceOutcomeText(t, outcome, "hint")}
+                  {rule?.edited && model.variant !== "network" && outcome.reason !== "hostValidation"
+                    ? <>{" "}{t("approvalHelp.scopeHostValidation")}</> : null}
+                </p>
+              ) : null}
               {warnWildcard ? (
                 <p role="note" className="text-tiny font-medium text-warning" data-testid="approval-rule-wildcard-warning">
-                  {scopeHint ?? t(wildcardWarningKey(model))}
+                  {scopeHint ?? t(warnWildcard)}
                 </p>
               ) : null}
             </div>

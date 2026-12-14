@@ -5,22 +5,16 @@ import type { ApprovalChoice, ApprovalRequest } from "../../types.js";
 import { useApprovalSurfaceNotice, type ApprovalDecisionExtras } from "../../hooks/use-approval.js";
 import { canonicalStringify } from "../../../../shared/canonical-json.js";
 import { HOME_FOLDER_REFUSED, resolveUserApprovalVerdict } from "../../../../shared/permissions-events.js";
-import { ApprovalDecisionBar, decisionSlotsDisabled, useApprovalDecisionState } from "./ApprovalDecisionBar.js";
-import { ApprovalHelp, refusedScopeExplanationKey } from "./ApprovalHelp.js";
-import { conversationAskDecisionModel, networkAnswer, networkDecisionModel, oneShotDecisionModel, ruleSaveErrorText, type ApprovalCardChoice } from "./approval-decision.js";
+import { ApprovalDecisionBar, committedAllowChoice, decisionSlotsDisabled, editedRuleFor, useApprovalDecisionState } from "./ApprovalDecisionBar.js";
+import { ApprovalHelp } from "./ApprovalHelp.js";
+import { conversationAskDecisionModel, networkAnswer, networkDecisionModel, oneShotDecisionModel, ruleSaveErrorText, type ApprovalCardChoice, type ApprovalDecisionModel } from "./approval-decision.js";
+
+import { choiceOutcomeText, describeChoiceOutcome, egressTargetLabel } from "./approval-choice-outcome.js";
 
 type Decide = (choice: ApprovalChoice, pattern?: string, extras?: ApprovalDecisionExtras) => void;
 
-function egressScopeContext(request: ApprovalRequest) {
-  return {
-    homeFolderRefused: request.homeFolderRefused === true,
-    egress: request.humanOnlyFloor || request.explicitAskRule || request.manualRerunApproval
-      ? "connection" : "invocation",
-  } as const;
-}
-
 /** Answers a network ask from the decision row: saves the host rule a choice carries (through the same host-checked record as every card rule), then answers the gate. A refused save leaves the request pending and says why. */
-function useNetworkAnswer(request: ApprovalRequest, decide: Decide): {
+function useNetworkAnswer(request: ApprovalRequest, decide: Decide, model: ApprovalDecisionModel): {
   readonly answer: (choice: ApprovalCardChoice, editedRule?: string) => void;
   readonly recording: boolean;
   readonly error: string | null;
@@ -53,10 +47,11 @@ function useNetworkAnswer(request: ApprovalRequest, decide: Decide): {
     // A refused home folder cannot keep a project or always grant: the card answers once and says why.
     const homeFolderRefused = request.homeFolderRefused === true && (asked.egressScope === "project" || asked.egressScope === "always");
     const plan = homeFolderRefused ? { ...asked, egressScope: "once" as const } : asked;
-    if (homeFolderRefused) {
-      const scopeKey = refusedScopeExplanationKey("allow-project", egressScopeContext(request));
-      if (scopeKey !== undefined) notice?.(t(scopeKey));
-    }
+    const notifyHomeRefusal = () => {
+      const outcome = describeChoiceOutcome({ model, request }, choice, { editedRule, homeFolderRefused: true });
+      if (outcome !== null) notice?.(choiceOutcomeText(t, outcome, "notice"));
+    };
+    if (homeFolderRefused) notifyHomeRefusal();
     const respond = () => {
       if (activeRequestId.current !== request.id) return;
       if (plan.egressScope === undefined) decide(plan.choice);
@@ -89,7 +84,7 @@ function useNetworkAnswer(request: ApprovalRequest, decide: Decide): {
         if (!result?.ok && result?.error === HOME_FOLDER_REFUSED) {
           // A flagged durable allow already displayed the outcome for the invocation.
           if (!homeFolderRefused) {
-            notice?.(t(plan.choice === "deny-once" ? "toolApprovalDialog.homeFolderRefusedDeniedOnce" : "toolApprovalDialog.homeFolderRefusedOnce"));
+            notifyHomeRefusal();
           }
           respond();
           return;
@@ -100,7 +95,8 @@ function useNetworkAnswer(request: ApprovalRequest, decide: Decide): {
         }
         // The rule is saved; the host's warning is shown with the row (the card said the same while the rule was edited).
         if (result.warning === "wildcard-allow-sandboxed-only" && activeRequestId.current === request.id) {
-          setWarning(t("toolApprovalDialog.wildcardHostAllowSandboxedOnly"));
+          const outcome = describeChoiceOutcome({ model, request }, choice, { editedRule });
+          if (outcome?.rule?.warningKey !== undefined) setWarning(t(outcome.rule.warningKey));
         }
         respond();
       } catch {
@@ -110,7 +106,7 @@ function useNetworkAnswer(request: ApprovalRequest, decide: Decide): {
         if (activeRequestId.current === request.id) setRecording(false);
       }
     })();
-  }, [request, decide, t, notice]);
+  }, [request, decide, model, t, notice]);
   return { answer, recording, error, warning };
 }
 
@@ -118,57 +114,68 @@ function useNetworkAnswer(request: ApprovalRequest, decide: Decide): {
 function NetworkDecisionRow({
   request,
   locked,
+  model,
   decide,
   compact = false,
 }: {
   request: ApprovalRequest;
   locked: boolean;
+  model: ApprovalDecisionModel;
   decide: Decide;
   compact?: boolean;
 }): ReactElement | null {
   const { t } = useTranslation();
-  const payload = request.egressHost;
-  const { answer, recording, error, warning } = useNetworkAnswer(request, decide);
+  const { answer, recording, error, warning } = useNetworkAnswer(request, decide, model);
   const state = useApprovalDecisionState(request.id);
   const [helpRequestId, setHelpRequestId] = useState<string | null>(null);
-  if (payload === undefined) return null;
-  const model = request.explicitAskRule ? conversationAskDecisionModel(request.allowedChoices?.includes("allow-session") === true)
-    : networkDecisionModel(payload, request.sessionId);
   const disabled = decisionSlotsDisabled(model, state, { locked: locked || recording });
-  const scopeContext = egressScopeContext(request);
-  const selectedScopeKey = state.selected === null ? undefined : refusedScopeExplanationKey(state.selected, scopeContext);
-  const durableAllows = (["allow-project", "allow-everywhere"] as const).filter(choice => model.options[choice].offered);
-  const durableScopeKey = durableAllows.length > 0 ? refusedScopeExplanationKey("allow-project", scopeContext) : undefined;
+  const outcomeFor = (choice: ApprovalCardChoice) => describeChoiceOutcome({ model, request }, choice, {
+    editedRule: editedRuleFor(model, state, choice) ?? undefined,
+  });
+  const selection = state.selected === null ? null : outcomeFor(state.selected);
+  const committed = committedAllowChoice(model, state.selected);
+  const allowOutcome = committed === null ? null : outcomeFor(committed);
+  const durableAllows = (["allow-project", "allow-everywhere"] as const).flatMap(choice => {
+    const outcome = outcomeFor(choice);
+    return outcome === null ? [] : [{ outcome, label: t(model.options[choice].labelKey) }];
+  });
+  const refusedAllows = durableAllows.filter(({ outcome }) => outcome.reason === "homeFolderRefused");
+  const sameRefusal = refusedAllows[0]?.outcome;
   return (
     <div className="min-w-0 space-y-1">
       {request.homeFolderRefused === true ? (
         <ApprovalHelp
           model={model}
-          session="conversation"
           personOnly={request.humanOnlyFloor === true}
           manualRerun={request.manualRerunApproval === true}
           askRule={request.explicitAskRule === true}
-          scopeContext={scopeContext}
+          outcomeFor={outcomeFor}
           showReviewDetails={false}
           open={helpRequestId === request.id}
           onOpenChange={(open) => setHelpRequestId(open ? request.id : null)}
         />
       ) : null}
       <ApprovalDecisionBar model={model} state={state} disabled={disabled} onCommit={answer} compact={compact} stackWhenNarrow={compact}
-        scopeHint={selectedScopeKey === undefined || state.selected === "allow-session" ? undefined : t(selectedScopeKey)} />
-      {durableScopeKey !== undefined ? (
+        outcome={selection} />
+      {sameRefusal !== undefined ? (
         <p className="min-w-0 break-words text-micro text-muted-foreground" data-testid="egress-approval-scope-hint">
-          {durableAllows.map(choice => t(model.options[choice].labelKey)).join(" / ")}{" · "}{t(durableScopeKey)}
+          {refusedAllows.map(({ label }) => label).join(" / ")}{" · "}{choiceOutcomeText(t, sameRefusal, "hint")}
         </p>
       ) : null}
-      {state.selected === "deny-always" && selectedScopeKey !== undefined ? (
-        <p className="text-micro text-muted-foreground" data-testid="approval-refused-deny-scope">{t(selectedScopeKey)}</p>
+      {allowOutcome?.subject.kind === "destination" && allowOutcome.subject.directAsk ? (
+        <p className="text-micro text-muted-foreground" data-testid="egress-approval-scope-hint">{choiceOutcomeText(t, allowOutcome, "hint")}</p>
+      ) : null}
+      {selection?.action === "deny" && selection.reason === "homeFolderRefused" ? (
+        <p className="text-micro text-muted-foreground" data-testid="approval-refused-deny-scope">{choiceOutcomeText(t, selection, "hint")}</p>
       ) : null}
       {error ? (
         <p className="text-dense text-destructive" role="alert" data-testid="egress-approval-save-error">{error}</p>
       ) : null}
       {warning ? (
         <p className="text-dense font-medium text-warning" role="note" data-testid="egress-approval-save-warning">{warning}</p>
+      ) : null}
+      {durableAllows.length > 0 && durableAllows.every(({ outcome }) => outcome.persisted && outcome.subject.kind === "destination") ? (
+        <p className="min-w-0 break-words text-micro text-muted-foreground">{t("egressApprovalCard.revokeHint")}</p>
       ) : null}
     </div>
   );
@@ -187,11 +194,6 @@ function InvalidEgressRequest({ request, locked, onDecide }: { request: Approval
         onCommit={(choice) => { if (choice === "deny-once") onDecide("deny-once"); }} />
     </div>
   );
-}
-
-/** `host:port`, an IPv6 host bracketed. */
-function egressTargetLabel(host: string, port: number): string {
-  return host.includes(":") ? `[${host}]:${port}` : `${host}:${port}`;
 }
 
 const TOOL_LABELS: Record<string, string> = { bash: "Bash", powershell: "PowerShell" };
@@ -215,6 +217,12 @@ export function EgressHostApprovalCard({
     return <InvalidEgressRequest request={request} locked={interactionLocked} onDecide={onDecide} />;
   }
   const target = egressTargetLabel(payload.host, payload.port);
+  const model = request.explicitAskRule ? conversationAskDecisionModel(request.allowedChoices?.includes("allow-session") === true)
+    : networkDecisionModel(payload, request.sessionId);
+  const session = describeChoiceOutcome({ model, request }, "allow-session");
+  const once = describeChoiceOutcome({ model, request }, "allow-once");
+  const localNote = session?.lifetime === "conversation" ? "egressApprovalCard.localWarningConversation"
+    : once?.lifetime === "one-connection" ? "egressApprovalCard.localWarningConnection" : "egressApprovalCard.localWarning";
   return (
     <section
       className="flex min-w-0 flex-col gap-3 px-3 py-2 sm:px-4 sm:py-3"
@@ -236,7 +244,7 @@ export function EgressHostApprovalCard({
         </code>
         {payload.network === "local" ? (
           <p role="note" className="min-w-0 break-words text-micro font-medium text-warning" data-testid="egress-approval-local-warning">
-            {t("egressApprovalCard.localWarning")}
+            {t(localNote)}
           </p>
         ) : null}
         {payload.network === "unverified" ? (
@@ -248,12 +256,7 @@ export function EgressHostApprovalCard({
           {t("egressApprovalCard.conversation", { conversation: conversationLabel })}
         </p>
       </div>
-      <NetworkDecisionRow request={request} locked={interactionLocked} decide={onDecide} />
-      {!request.homeFolderRefused && (payload.scopes.includes("project") || payload.scopes.includes("always")) ? (
-        <p className="min-w-0 break-words text-micro text-muted-foreground">
-          {t("egressApprovalCard.revokeHint")}
-        </p>
-      ) : null}
+      <NetworkDecisionRow request={request} model={model} locked={interactionLocked} decide={onDecide} />
     </section>
   );
 }

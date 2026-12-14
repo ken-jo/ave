@@ -4,6 +4,7 @@ import { useMemo, useState, type ReactElement } from "react";
 import { useTranslation } from "../../../../i18n/react.js";
 import { ApprovalDecisionBar, useApprovalDecisionState } from "./ApprovalDecisionBar.js";
 import { ApprovalHelp } from "./ApprovalHelp.js";
+import { describeChoiceOutcome } from "./approval-choice-outcome.js";
 import { exactDecisionModel } from "./approval-decision.js";
 
 const SAMPLE_REQUEST_ID = "approval-help-sample";
@@ -28,12 +29,11 @@ export function ApprovalHelpSample(): ReactElement {
       <p className="text-body-sm font-semibold">{t("approvalHelp.sampleTitle")}</p>
       <pre className="whitespace-pre-wrap break-all text-micro">{target}</pre>
       <p className="rounded-md border-l-2 border-warning bg-warning/(--opacity-subtle) px-3 py-2 text-micro">{t("approvalHelp.sampleImpact")}</p>
-      <ApprovalHelp model={model} session="conversation" personOnly={false} askRule={false} open={helpOpen} onOpenChange={setHelpOpen}
-        scopeHints={{
-          "allow-session": t("toolApprovalDialog.siteAllowScope", { site: "example.com" }),
-          "allow-project": t("toolApprovalDialog.rememberScopeOrigin", { origin: "https://example.com", path: "sample-project" }),
-          "allow-everywhere": t("toolApprovalDialog.rememberScopeOriginGlobal", { origin: "https://example.com" }),
-        }} />
+      <ApprovalHelp model={model} personOnly={false} askRule={false} open={helpOpen} onOpenChange={setHelpOpen}
+        outcomeFor={(choice) => describeChoiceOutcome({ model, request: {
+          toolName: "web_fetch", source: "builtin", persistentApprovalCwd: "sample-project",
+          approvalMemory: { kind: "key", key: "https://example.com", scope: { kind: "origin", origin: "https://example.com" } },
+        } }, choice)} />
       <details>
         <summary className="text-micro">{t("toolApprovalDialog.reviewDetails")}</summary>
         <pre className="whitespace-pre-wrap break-all text-micro">{JSON.stringify({ url: target }, null, 2)}</pre>

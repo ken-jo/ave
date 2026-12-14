@@ -190,6 +190,8 @@ describe("human evidence re-adjudication card", () => {
   it("describes exact input even when ordinary memory covers an entire tool", () => {
     show(request({ approvalMemory: { kind: "key", key: "whole-tool", scope: { kind: "mcp-tool", serverId: "fixture-server", toolName: "fixture_write" } } }));
     fireEvent.click(screen.getByTestId("approval-readjudication-opt-in"));
+    expect(screen.getByTestId("allow-always-exact-scope")).toHaveTextContent(t("approvalHelp.scopeEvidenceConversation"));
+    selectDecision("allow-project");
     expect(screen.getByTestId("allow-always-exact-scope")).toHaveTextContent(t("toolApprovalDialog.exactPersistentScope", { path: "project" }));
     selectDecision("allow-everywhere");
     expect(screen.getByTestId("allow-always-exact-scope")).toHaveTextContent(t("toolApprovalDialog.exactScopeEverywhere"));
@@ -204,4 +206,14 @@ describe("human evidence re-adjudication card", () => {
       expect(screen.getByTestId("approval-readjudication")).toHaveTextContent(t("toolApprovalDialog.readjudicationNote"));
     } finally { setLocale(previous); }
   });
+});
+
+it("explains that conversation re-adjudication can settle with a refused home", async () => {
+  const { onDecide, record } = show(request({ homeFolderRefused: true }));
+  fireEvent.click(screen.getByTestId("approval-readjudication-opt-in"));
+  selectDecision("allow-session");
+  expect.soft(screen.getByTestId("approval-readjudication")).not.toHaveTextContent(t("approvalHelp.scopeReadjudicationRefused"));
+  fireEvent.click(screen.getByTestId(TEST_IDS.allowSessionButton));
+  expect(record).toHaveBeenCalledWith(expect.objectContaining({ scope: "session", readjudicate: true }));
+  await waitFor(() => expect(onDecide).toHaveBeenCalledExactlyOnceWith("allow-session", undefined));
 });

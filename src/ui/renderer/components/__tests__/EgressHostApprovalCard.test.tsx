@@ -2,7 +2,7 @@
 import "../../../../../test/renderer/setup.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { getLocale, setLocale } from "../../../../i18n/runtime.js";
+import { getLocale, setLocale, t } from "../../../../i18n/runtime.js";
 import { EgressHostApprovalCard } from "../permissions/EgressHostApprovalCard.js";
 import { TEST_IDS } from "../../../../shared/test-ids.js";
 import { ApprovalSurfaceProvider, type ApprovalSurfaceContextValue } from "../../hooks/use-approval.js";
@@ -26,7 +26,7 @@ describe("EgressHostApprovalCard while boot refuses the home folder", () => {
           homeFolderRefused: true }} conversationLabel="Build fixes" onDecide={onDecide} />
       </ApprovalSurfaceProvider>,
     );
-    const outcome = "Allowed for this host until the command ends; not saved.";
+    const outcome = t("approvalHelp.egressScopeRefused", { target: "example.com:443" });
     fireEvent.click(screen.getByTestId("approval-help-toggle"));
     expect(screen.getByTestId("approval-help")).toHaveTextContent(outcome);
     expect(screen.getByTestId("egress-approval-scope-hint")).toHaveTextContent(outcome);

@@ -283,21 +283,25 @@ export function allowRefusalKey(model: ApprovalDecisionModel): string | null {
   return model.options[model.variant === "path-grant" ? "allow-everywhere" : allowMenuChoices(model)[0] ?? "allow-session"].reasonKey;
 }
 
-/** True for a rule text whose matching scope needs a warning before saving: a shell rule ending in the ` *` wildcard (`Bash(git *)`, `PowerShell(Get-Item *)`) or a host rule naming subdomains (`Network(*.example.com)`). */
-export function isWildcardRuleText(text: string): boolean {
-  return /^\s*(?:bash|powershell)\s*\((?:.*\s)?\*\s*\)\s*$/i.test(text) || /^\s*network\s*\(\s*\*\./i.test(text);
-}
-
-/** The i18n key of the wildcard-allow warning for a card's rule kind. */
-export function wildcardWarningKey(model: ApprovalDecisionModel): string {
-  return model.variant === "network" ? "toolApprovalDialog.wildcardHostAllowSandboxedOnly" : "toolApprovalDialog.wildcardAllowBroaderScope";
-}
-
 /** The card rule a remembering choice stores: Always deny is user-global; allows are saved for the conversation, the run, the project or everywhere. */
 export function ruleSaveFor(choice: RememberingChoice, editedRule: string | undefined): ApprovalRuleSave {
   const scope: ShellRuleSaveScope = choice === "allow-session" ? "session" : choice === "allow-run" ? "run" : choice === "allow-project" ? "project" : "always";
   const action = choice === "deny-always" ? "deny" : "allow";
   return editedRule === undefined ? { action, scope } : { action, scope, pattern: editedRule };
+}
+
+/** The shell submission and its preview use the same rule scope and draft. */
+export function shellRuleSaveFor(
+  model: ApprovalDecisionModel,
+  shellRule: ApprovalRequest["shellRule"],
+  choice: RememberingChoice,
+  editedRule: string | undefined,
+): ApprovalRuleSave {
+  if (choice === "allow-session" && shellRule?.conversationAllowed === true) return ruleSaveFor("allow-session", undefined);
+  if (model.variant === "git-bash") {
+    return ruleSaveFor("allow-project", choice === "allow-everywhere" ? editedRule ?? model.options[choice].rule ?? undefined : undefined);
+  }
+  return ruleSaveFor(choice, editedRule);
 }
 
 /** How a network card answers a choice: the host rule to save first (Always deny, or an edited allow), then the gate answer. An allow left as it is answers with the grant of the same lifetime. */

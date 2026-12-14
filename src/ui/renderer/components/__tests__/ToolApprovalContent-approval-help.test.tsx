@@ -577,7 +577,7 @@ describe("ToolApprovalContent approval help", () => {
   });
 
   it("explains the Git Bash card's exact and prefix rules as project rules", () => {
-    renderCard(shellRequest({ gitBashPrefixRule: "Bash(npm *)", denyAllowed: false }, { reasonCode: "sandbox-unavailable" }));
+    renderCard(shellRequest({ exactRule: "GitBash(npm test)", gitBashPrefixRule: "GitBashPrefix(npm)", denyAllowed: false }, { reasonCode: "sandbox-unavailable" }));
     openHelp();
     expect(helpScopes()).toEqual(["allow-project", "allow-everywhere"]);
     expect(scopeText("allow-project")).toContain(t("approvalHelp.scopeGitBashExact"));

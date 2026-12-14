@@ -10,59 +10,11 @@ import {
   allowMenuChoices,
   DECISION_LABEL_KEYS,
   defaultAllowChoice,
+  type ApprovalCardChoice,
   type ApprovalDecisionModel,
   type RememberingChoice,
 } from "./approval-decision.js";
-
-/** What "Allow for this conversation" holds on this card, as the card's own request says: the no-confinement floor's session
- * waiver or an ordinary conversation answer. Host-derived scopes can supply their own wording. */
-export type ApprovalHelpSessionKind = "floor" | "conversation";
-
-type ApprovalScopeContext = {
-  homeFolderRefused?: boolean;
-  readjudicateSelected?: boolean;
-  egress?: "invocation" | "connection";
-};
-
-export function refusedScopeExplanationKey(
-  choice: RememberingChoice | "allow-once",
-  { homeFolderRefused, readjudicateSelected, egress }: ApprovalScopeContext,
-): string | undefined {
-  if (!homeFolderRefused || choice === "allow-run") return undefined;
-  if (choice === "allow-once") {
-    return egress === "invocation" ? "approvalHelp.egressAllowOnce"
-      : egress === "connection" ? "approvalHelp.egressOneConnection" : undefined;
-  }
-  if (choice === "allow-session") {
-    return egress === "connection" ? "approvalHelp.egressOneConnection"
-      : egress === "invocation" ? "approvalHelp.egressSession" : undefined;
-  }
-  if (choice === "deny-always") return "approvalHelp.scopeDenyOnceRefused";
-  if (egress === "invocation") return "approvalHelp.egressScopeRefused";
-  return readjudicateSelected ? "approvalHelp.scopeReadjudicationRefused" : "approvalHelp.scopeAllowOnceRefused";
-}
-
-/** What each remembered choice does on this card. One choice id means different things per card type, so the variant decides. */
-function scopeExplanationKey(model: ApprovalDecisionModel, choice: RememberingChoice, session: ApprovalHelpSessionKind): string {
-  switch (choice) {
-    case "deny-always":
-      return "approvalHelp.scopeDenyAlways";
-    case "allow-session":
-      if (model.variant === "path-grant") return "approvalHelp.scopeSessionFolder";
-      return session === "floor" ? "approvalHelp.scopeSessionFloor" : "approvalHelp.scopeSession";
-    case "allow-run":
-      return "approvalHelp.scopeRun";
-    case "allow-project":
-      // The Git Bash card saves its exact command as a project rule.
-      return model.variant === "git-bash" ? "approvalHelp.scopeGitBashExact"
-        : model.variant === "shell" ? "approvalHelp.scopeShellProject" : "approvalHelp.scopeProject";
-    case "allow-everywhere":
-      // A folder card's lasting allow keeps the folder; the Git Bash card's saves its prefix as a project rule.
-      return model.variant === "path-grant" ? "approvalHelp.scopeFolder"
-        : model.variant === "git-bash" ? "approvalHelp.scopeGitBashPrefix"
-        : model.variant === "shell" ? "approvalHelp.scopeShellEverywhere" : "toolApprovalDialog.exactScopeEverywhere";
-  }
-}
+import { choiceOutcomeText, type ChoiceOutcome } from "./approval-choice-outcome.js";
 
 /** The remembered choices this card offers, in the order its row lists them: Always deny first, then the allow menu's. */
 function offeredScopes(model: ApprovalDecisionModel): readonly RememberingChoice[] {
@@ -71,28 +23,23 @@ function offeredScopes(model: ApprovalDecisionModel): readonly RememberingChoice
 
 export function ApprovalHelp({
   model,
-  session,
   personOnly,
   manualRerun = false,
   askRule,
-  scopeContext = {},
   showReviewDetails = true,
-  scopeHints = {},
+  outcomeFor,
   open,
   onOpenChange,
   reasonRef,
 }: {
   model: ApprovalDecisionModel;
-  session: ApprovalHelpSessionKind;
   /** The host's reason for this card is one only a present person answers (a 질문† floor). */
   personOnly: boolean;
   manualRerun?: boolean;
   /** The user's own ask rule sent this request to a person. */
   askRule: boolean;
-  scopeContext?: ApprovalScopeContext;
   showReviewDetails?: boolean;
-  /** The card's own words for what a remembered choice covers (host-derived), used in place of the general explanation. */
-  scopeHints?: Partial<Record<RememberingChoice, string>>;
+  outcomeFor: (choice: ApprovalCardChoice) => ChoiceOutcome | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   reasonRef?: Ref<HTMLParagraphElement>;
@@ -101,9 +48,10 @@ export function ApprovalHelp({
   const bodyId = useId();
   const scopes = offeredScopes(model);
   const middle = defaultAllowChoice(model);
-  const scopeText = (choice: RememberingChoice) => {
-    const refused = refusedScopeExplanationKey(choice, scopeContext);
-    return refused === undefined ? scopeHints[choice] ?? t(scopeExplanationKey(model, choice, session)) : t(refused);
+  const once = outcomeFor("allow-once");
+  const scopeText = (choice: ApprovalCardChoice) => {
+    const outcome = outcomeFor(choice);
+    return outcome === null ? "" : choiceOutcomeText(t, outcome);
   };
   const term = (labelKey: string, text: string) => (
     <>
@@ -136,12 +84,12 @@ export function ApprovalHelp({
             : askRule ? <p ref={reasonRef} data-testid="approval-help-ask-rule">{t("approvalHelp.askRule")}</p>
             : <p ref={reasonRef} data-testid="approval-help-why">{t("approvalHelp.why")}</p>}
           <ul className="space-y-1">
-            <li>{term(DECISION_LABEL_KEYS["allow-once"], t(refusedScopeExplanationKey("allow-once", scopeContext) ?? "approvalHelp.allowOnce"))}</li>
-            <li>{term(DECISION_LABEL_KEYS["deny-once"], t("approvalHelp.deny"))}</li>
+            <li>{term(DECISION_LABEL_KEYS["allow-once"], scopeText("allow-once"))}</li>
+            <li>{term(DECISION_LABEL_KEYS["deny-once"], scopeText("deny-once"))}</li>
           </ul>
           {scopes.length > 0 ? (
             <>
-              {!scopeContext.homeFolderRefused ? <p>{t("approvalHelp.scopeIntro")}</p> : null}
+              {!scopes.some(choice => outcomeFor(choice)?.reason === "homeFolderRefused") ? <p>{t("approvalHelp.scopeIntro")}</p> : null}
               <ul className="space-y-1">
                 {scopes.map((choice) => (
                   <li key={choice} data-testid="approval-help-scope" data-choice={choice}>
@@ -156,7 +104,7 @@ export function ApprovalHelp({
               ) : null}
             </>
           ) : (
-            scopeContext.egress === "invocation" ? null : <p data-testid="approval-help-no-memory">{t("approvalHelp.noMemory")}</p>
+            once?.subject.kind === "destination" && once.lifetime === "invocation" ? null : <p data-testid="approval-help-no-memory">{t("approvalHelp.noMemory")}</p>
           )}
         </section>
       ) : null}

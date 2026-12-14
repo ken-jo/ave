@@ -4,8 +4,6 @@ import {
   allowRefusalKey,
   defaultAllowChoice,
   exactDecisionModel,
-  isWildcardRuleText,
-  wildcardWarningKey,
   networkAnswer,
   networkDecisionModel,
   oneShotDecisionModel,
@@ -41,7 +39,6 @@ describe("approval decision models", () => {
     expect(Object.entries(model.options).filter(([choice]) => choice !== "allow-run").every(([, option]) => option.rule === "Bash(npm test)" && option.editing === "inline")).toBe(true);
     expect(model.options["allow-run"]).toMatchObject({ offered: false, reasonKey: "toolApprovalDialog.runAllowUnavailable" });
     expect(model.warnsOnWildcardAllow).toBe(true);
-    expect(wildcardWarningKey(model)).toBe("toolApprovalDialog.wildcardAllowBroaderScope");
     expect(defaultAllowChoice(model)).toBe("allow-session");
   });
 
@@ -141,7 +138,6 @@ describe("approval decision models", () => {
   it("a network card warns on an edited wildcard host allow, with the host-rule wording", () => {
     const model = networkDecisionModel(egress(), "conversation-1");
     expect(model.warnsOnWildcardAllow).toBe(true);
-    expect(wildcardWarningKey(model)).toBe("toolApprovalDialog.wildcardHostAllowSandboxedOnly");
   });
 
   it("a local destination refuses the lasting allows with its own reason", () => {
@@ -222,20 +218,6 @@ describe("approval decision answers", () => {
     });
   });
 
-  it.each([
-    ["Bash(git *)", true],
-    ["bash(git status *)", true],
-    ["PowerShell(get-childitem *)", true],
-    ["Bash(*)", true],
-    ["Bash(git status)", false],
-    ["Bash(git status*)", false],
-    ["Network(*.example.com)", true],
-    ["network( *.example.com:443)", true],
-    ["Network(api.example.com)", false],
-    ["Network(api.example.com:443)", false],
-  ])("treats %s as a wildcard rule the host warns about: %s", (text, wildcard) => {
-    expect(isWildcardRuleText(text)).toBe(wildcard);
-  });
 });
 
 // Owner decision 2026-11-16 (per-stage approval lane, run-scoped grant): a card a template run's stage session raised lists "Allow for

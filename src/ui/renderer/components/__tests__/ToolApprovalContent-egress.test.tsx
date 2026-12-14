@@ -143,6 +143,7 @@ describe("network approval dock card", () => {
   it("refuses the lasting allows a local destination is not offered", () => {
     vi.stubGlobal("ave", { userApproval: { record: vi.fn() } });
     renderCard({ ...request, egressHost: { ...request.egressHost!, network: "local", scopes: ["once", "session"], projectCwd: undefined } });
+    expect(screen.getByTestId("egress-approval-local-warning")).toHaveTextContent(t("egressApprovalCard.localWarningConversation"));
     openDecisionMenu("allow-project");
     expect(screen.getByTestId("approval-choice-allow-session")).not.toHaveAttribute("data-disabled");
     for (const choice of ["allow-project", "allow-everywhere"]) {
@@ -201,7 +202,7 @@ describe("network approval dock card while boot refuses the home folder", () => 
     const onDecide = renderCard({ ...request, homeFolderRefused: true });
     fireEvent.click(screen.getByTestId("approval-help-toggle"));
     const scopeRow = screen.getAllByTestId("approval-help-scope").find((item) => item.dataset.choice === choice);
-    const outcome = "명령이 끝날 때까지 이 호스트를 허용하며 저장하지 않습니다.";
+    const outcome = t("approvalHelp.egressScopeRefused", { target: "downloads.example.com:443" });
     selectDecision(choice);
     expect.soft(scopeRow).toHaveTextContent(outcome);
     expect.soft(screen.queryByTestId("egress-approval-scope-hint")).toHaveTextContent(outcome);
@@ -246,5 +247,47 @@ describe("network approval dock card while boot refuses the home folder", () => 
     expect(screen.queryByTestId("egress-approval-scope-hint")).toBeNull();
     fireEvent.click(screen.getByTestId(TEST_IDS.approveButton));
     expect(onDecide).toHaveBeenCalledExactlyOnceWith("allow-once", undefined, { egressScope: "once" });
+  });
+});
+
+describe("egress choice outcomes", () => {
+  it("describes the edited conversation rule's matching destinations", () => {
+    renderCard({ ...request, homeFolderRefused: true });
+    fireEvent.click(screen.getByTestId("approval-help-toggle"));
+    selectDecision("allow-session");
+    fireEvent.click(screen.getByTestId("approval-edit-rule"));
+    fireEvent.change(screen.getByTestId("approval-rule-input"), { target: { value: "Network(*.example.com)" } });
+    const row = screen.getAllByTestId("approval-help-scope").find((item) => item.dataset.choice === "allow-session");
+    expect(row).toHaveTextContent("Network(*.example.com)");
+  });
+
+  it("describes a direct-ask conversation answer independently of one connection", () => {
+    const onDecide = renderCard({
+      ...request, explicitAskRule: true, homeFolderRefused: true, allowedChoices: ["allow-once", "allow-session", "deny-once"],
+      egressHost: { ...request.egressHost, rule: null, scopes: ["once"] },
+    });
+    fireEvent.click(screen.getByTestId("approval-help-toggle"));
+    const row = screen.getAllByTestId("approval-help-scope").find((item) => item.dataset.choice === "allow-session");
+    expect.soft(row).toHaveTextContent("downloads.example.com:443");
+    expect.soft(row).not.toHaveTextContent(t("approvalHelp.egressOneConnection"));
+    fireEvent.click(screen.getByTestId(TEST_IDS.allowSessionButton));
+    expect(onDecide).toHaveBeenCalledExactlyOnceWith("allow-session", undefined, { egressScope: "once" });
+  });
+
+  it("reports invocation reuse and the port after refusal of an edited durable rule", async () => {
+    const notice = vi.fn();
+    const onDecide = vi.fn();
+    vi.stubGlobal("ave", { userApproval: { record: vi.fn().mockResolvedValue({ ok: false, error: HOME_FOLDER_REFUSED }) } });
+    render(
+      <ApprovalSurfaceProvider value={{ notice } as unknown as ApprovalSurfaceContextValue}>
+        <ToolApprovalContent open request={{ ...request, homeFolderRefused: true }} conversationLabel="test" onDecide={onDecide} />
+      </ApprovalSurfaceProvider>,
+    );
+    selectDecision("allow-project");
+    fireEvent.click(screen.getByTestId("approval-edit-rule"));
+    fireEvent.change(screen.getByTestId("approval-rule-input"), { target: { value: "Network(*.example.com:443)" } });
+    fireEvent.click(screen.getByTestId(TEST_IDS.allowSessionButton));
+    await waitFor(() => expect(onDecide).toHaveBeenCalledExactlyOnceWith("allow-once", undefined, { egressScope: "once" }));
+    expect(notice).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("downloads.example.com:443"));
   });
 });

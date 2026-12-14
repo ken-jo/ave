@@ -1,3 +1,5 @@
+import { describeChoiceOutcome } from "../../../ui/renderer/components/permissions/approval-choice-outcome.js";
+import { conversationAskDecisionModel, exactDecisionModel, networkDecisionModel } from "../../../ui/renderer/components/permissions/approval-decision.js";
 import * as approvalPersistence from "../../../permissions/approval-persistence-guard.js";
 import { captureInvocationCorrelations, collectPermissionEvents } from "../../../__tests__/support/permission-events.js";
 import { RULE_PROVENANCE } from "../../../permissions/decision-provenance.js";
@@ -8,6 +10,8 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { IpcMainInvokeEvent, WebContents } from "electron";
+import { createPluginReadjudicationBasis } from "../../../permissions/plugin-readjudication-evidence.js";
+import { bindPluginInstanceIntegrity, recordPluginFactoryIntegrity } from "../../../plugins/runtime-integrity-evidence.js";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { t } from "../../../i18n/runtime.js";
@@ -26,7 +30,7 @@ import { PermissionManager, type PermissionCheckResult } from "../../../permissi
 import { matchesProjectRuleRootBinding, projectRulesLocation } from "../../../permissions/rules/project-rule-files.js";
 import { captureShellWorkingDirectoryIdentity } from "../../../permissions/shell-working-directory-identity.js";
 import { makeRecentlyDeniedStore } from "../../../__tests__/support/recently-denied.js";
-import { LlmRiskClassifier, type LlmReviewerProvider, type RiskVerdict } from "../../../permissions/reviewer/risk-classifier.js";
+import { LlmRiskClassifier, RuleBasedRiskClassifier, type LlmReviewerProvider, type RiskVerdict } from "../../../permissions/reviewer/risk-classifier.js";
 import { LlmApprovalSentenceSelector } from "../../../permissions/reviewer/approval-sentence-selector.js";
 import * as approvals from "../../../permissions/user-approval-store.js";
 import { PERMISSIONS } from "../../../shared/ipc-channels.js";
@@ -975,6 +979,72 @@ describe("live native approval ownership", () => {
     }
   });
 
+
+  it("applies an edited conversation network rule to another matching destination", async () => {
+    const f = await subject("strict");
+    vi.stubEnv("AVE_HOME", f.root);
+    setAveHomeConfigurationRefusedAtBoot(f.root);
+    onTestFinished(_resetAveHomePrivacyForTest);
+    const destination = { host: "downloads.example.com", port: 443, source: "builtin", network: "public", ruleScopes: ["session"] } as const;
+    const answer = createApprovalGateEgressRequester(f.gate, f.manager)({
+      origin: "shell", sessionId: SESSION_ID, toolName: "bash", toolUseId: "network-call", destination,
+      network: "public", scopes: ["once", "session"], workspaceRoot: f.root, abortSignal: undefined,
+    });
+    const card = await f.waitForCard();
+    const egress = card.egressHost;
+    if (egress === undefined) throw new Error("Missing egress card");
+    const pattern = "Network(*.example.com)";
+    const outcome = describeChoiceOutcome({ model: networkDecisionModel(egress, card.sessionId), request: card }, "allow-session", { editedRule: pattern });
+    expect(outcome).toMatchObject({ lifetime: "conversation", persisted: false, subject: {
+      kind: "rule", destination: { host: "example.com", subdomains: true },
+    } });
+    expect(await invoke(PERMISSIONS.userApprovalRecord, frameEvent(f.windowA), {
+      requestId: card.id, args: JSON.stringify(card.args), decision: "allow", scope: "session",
+      verdictAtApproval: f.gate.getRequestSnapshot(card.id)?.verdictAtApproval,
+      rule: { action: "allow", scope: "session", pattern },
+      intent: { inputOrigin: "user-keyboard", userActivation: true },
+    })).toEqual({ ok: true, warning: "wildcard-allow-sandboxed-only" });
+    expect(f.manager.listSessionRules(SESSION_ID)).toEqual([]);
+    invoke(PERMISSIONS.approvalRespond, frameEvent(f.windowA), { ...allowOnceCardAnswer(card), egressScope: "once" });
+    await expect(answer).resolves.toMatchObject({ allow: true, scope: "once" });
+
+    const context = { sessionId: SESSION_ID, projectRulesCwd: f.root, approvalSurface: "interactive" } as const;
+    const later = { ...destination, host: "mirror.example.com", port: 8443 };
+    expect((await f.manager.checkNetworkPermission(later, context)).rule).toMatchObject({ decision: "allow", scope: "session" });
+    expect((await f.manager.checkNetworkPermission({ ...later, host: "example.com" }, context)).rule).toBeUndefined();
+    expect((await f.manager.checkNetworkPermission(later, { ...context, sessionId: "other-conversation" })).rule).toBeUndefined();
+  });
+
+  it("keeps a direct network ask answer only for the same destination and conversation", async () => {
+    const f = await subject("strict");
+    vi.stubEnv("AVE_HOME", f.root);
+    await f.manager.addRulePersist({ pattern: "Network(*.example.com)", action: "ask" }, { kind: "user" });
+    const destination = { host: "downloads.example.com", port: 443, source: "builtin", network: "public" } as const;
+    const answer = createApprovalGateEgressRequester(f.gate, f.manager)({
+      origin: "shell", sessionId: SESSION_ID, toolName: "bash", toolUseId: "network-call", destination,
+      network: "public", scopes: ["once", "session"], workspaceRoot: f.root, abortSignal: undefined,
+    });
+    const card = await f.waitForCard();
+    expect(card.allowedChoices).toContain("allow-session");
+    expect(card.explicitAskRule).toBe(true);
+    const outcome = describeChoiceOutcome({ model: conversationAskDecisionModel(true), request: card }, "allow-session");
+    expect(outcome).toMatchObject({ lifetime: "conversation", persisted: false, subject: {
+      kind: "destination", host: destination.host, port: destination.port, directAsk: true,
+    } });
+    invoke(PERMISSIONS.approvalRespond, frameEvent(f.windowA), {
+      ...allowOnceCardAnswer(card), choice: "allow-session", egressScope: "once",
+    });
+    await expect(answer).resolves.toEqual({ allow: true, scope: "once", oneConnection: true });
+
+    const context = { sessionId: SESSION_ID, projectRulesCwd: f.root, approvalSurface: "interactive" } as const;
+    expect((await f.manager.checkNetworkPermission(destination, context)).permission).toMatchObject({
+      decision: "allow", reasonCode: "ask-rule-conversation-allow",
+    });
+    expect((await f.manager.checkNetworkPermission({ ...destination, port: 8443 }, context)).permission.decision).toBe("ask");
+    expect((await f.manager.checkNetworkPermission(destination, { ...context, sessionId: "other-conversation" })).permission.decision).toBe("ask");
+    expect(f.manager.listSessionRules(SESSION_ID)).toEqual([]);
+  });
+
   it.each(["stands", "stale", "denied", "declined"] as const)("holds a child card's remembered allow when the answer %s", async (outcome) => {
     const f = await subject("strict");
     vi.stubEnv("AVE_HOME", f.root);
@@ -1116,6 +1186,64 @@ describe("live native approval ownership", () => {
     }
     expect(existsSync(approvals.userApprovalFilePath())).toBe(false);
     invoke(PERMISSIONS.approvalRespond, frameEvent(f.windowA), allowOnceCardAnswer(card));
+  });
+
+  it.each(["session", "persistent", "global"] as const)("applies evidence choice %s when the home folder is refused", async scope => {
+    const f = await subject("strict");
+    vi.stubEnv("AVE_HOME", f.root);
+    setAveHomeConfigurationRefusedAtBoot(f.root);
+    onTestFinished(_resetAveHomePrivacyForTest);
+
+    const pluginId = "fixture-writer";
+    const instance = { handlers: {} };
+    const factory = () => instance;
+    recordPluginFactoryIntegrity(factory, pluginId, {
+      installSource: "marketplace", artifactSha256: "a".repeat(64), signerKeyId: "fixture-signer", rung: null, sourceOrigin: null,
+    });
+    bindPluginInstanceIntegrity(instance, factory);
+    const input = {
+      toolName: "artifact_publish", source: "plugin" as const, category: "write" as const, pluginId, runtimeInstance: instance,
+      finalInput: { operation: "publish" }, pathFields: ["path"], trustOrigin: "llm-tool-arg" as const, executionCwd: f.root,
+      allowedDirectories: [f.root], sensitivePathsAdjacent: [], ownerPluginSandboxRoot: join(f.root, "plugin-state"),
+      sandboxCapability: { kind: "none" as const, confidence: "verified" as const, platform: process.platform, reason: "unconfined" },
+    };
+    const ruleVerdict = new RuleBasedRiskClassifier().classify(input);
+    const basis = createPluginReadjudicationBasis({ ...input, ruleVerdict });
+    expect(basis).toBeDefined();
+    const { result } = f.queueCard({
+      toolName: input.toolName, source: input.source, toolCategory: input.category, sourcePluginId: pluginId,
+      args: input.finalInput, trustOrigin: input.trustOrigin, ruleVerdict, reviewerVerdict: undefined, readjudicationBasis: basis,
+      evaluationContext: buildPermissionEvaluationContext({
+        policyMode: "strict", headless: false, source: input.source, category: input.category, trustOrigin: input.trustOrigin,
+        executionCwd: f.root, allowedDirectories: [f.root], pathFields: ["path"], targetFilePaths: [], sensitivePathsAdjacent: [],
+      }),
+    });
+    const card = await f.waitForCard();
+    expect(card.readjudication).toEqual(basis?.evidence);
+    expect(card.homeFolderRefused).toBe(true);
+    const model = exactDecisionModel({
+      sessionOnly: false, hasSession: true, allowRefusalKey: null, denyRefusalKey: null, settingsEditing: false,
+    });
+    const choice = scope === "session" ? "allow-session" : scope === "persistent" ? "allow-project" : "allow-everywhere";
+    const outcome = describeChoiceOutcome({ model, request: card }, choice, { readjudicate: true });
+    expect(outcome).toMatchObject({ lifetime: scope === "session" ? "conversation" : "pending", persisted: false, readjudicate: true });
+    const recorded = await invoke(PERMISSIONS.userApprovalRecord, frameEvent(f.windowA), {
+      requestId: card.id, args: JSON.stringify(card.args), decision: "allow", scope, readjudicate: true,
+      verdictAtApproval: "high", intent: { inputOrigin: "user-keyboard", userActivation: true },
+    });
+    if (scope === "session") {
+      expect(recorded).toEqual({ ok: true });
+      invoke(PERMISSIONS.approvalRespond, frameEvent(f.windowA), { ...allowOnceCardAnswer(card), choice: "allow-session" });
+      await expect(result).resolves.toMatchObject({ choice: "allow-session" });
+      expect(f.gate.pendingCount).toBe(0);
+      expect(await approvals.lookupReadjudicationApproval(input.toolName, JSON.stringify(card.args), input.source,
+        pluginId, input.trustOrigin, f.root, SESSION_ID)).toMatchObject({ scope: "session", verdictAtApproval: "medium" });
+    } else {
+      expect(recorded).toMatchObject({ ok: false, error: HOME_FOLDER_REFUSED });
+      expect(f.gate.pendingCount).toBe(1);
+      expect(await approvals.listApprovals()).toEqual([]);
+    }
+    expect(existsSync(approvals.userApprovalFilePath())).toBe(false);
   });
 
   it("lets only the current owner persist the host-derived exact shell rule", async () => {
