@@ -1,36 +1,15 @@
-import { spawn } from "node:child_process";
+import { windowsBootPathFactsPipe } from "../shared/windows-boot-path-facts-job.js";
 import {
   WindowsBootPathFactsState, type WindowsBootPathFactsFailure, type WindowsBootPathFactsRequest,
   type WindowsBootPathFactsResult, type WindowsBootPathFactsWorkerData,
 } from "../shared/windows-boot-path-facts.js";
-import {
-  isWindowsPathKindHelperUnavailable, WindowsPathKindHelperMissingError, withWindowsPathKindHelper,
-} from "./windows-path-kind-launcher.js";
-
 const REPLY_ID_BYTES = 8;
 const REPLY_PREFIX_BYTES = REPLY_ID_BYTES + 1;
+const STARTUP_FRAME = Buffer.from("AVBF1\r\n");
 
-function errno(error: unknown): string | undefined {
-  const code = (error as NodeJS.ErrnoException | null)?.code;
-  return typeof code === "string" && /^E[A-Z0-9]{1,31}$/u.test(code) ? code : undefined;
-}
-
-function verifierFailure(error: unknown): WindowsBootPathFactsFailure {
-  if (error instanceof WindowsPathKindHelperMissingError) return { kind: "missing" };
-  // The verifier marks only errors whose messages are already safe to surface.
-  if (error instanceof Error && isWindowsPathKindHelperUnavailable(error)) return { kind: "verifier", message: error.message, code: errno(error) };
-  return { kind: "verifier" };
-}
-
-function launchFailure(error: unknown): WindowsBootPathFactsFailure {
-  const code = errno(error);
-  if (code === "ENOBUFS") return { kind: "overflow" };
-  return code === undefined ? { kind: "framing" } : { kind: "launch", code };
-}
-
-export function serveWindowsBootPathFacts({ port, resourcePath, jobName, state }: WindowsBootPathFactsWorkerData): void {
+export function serveWindowsBootPathFacts({ port, handles, state }: WindowsBootPathFactsWorkerData): void {
   const { waiting, replied, closed } = WindowsBootPathFactsState;
-  let child: ReturnType<typeof start>;
+  let pipe: ReturnType<typeof windowsBootPathFactsPipe> | undefined;
   let pending: WindowsBootPathFactsRequest | undefined;
   let chunks: Buffer[] = [];
   let size = 0;
@@ -53,7 +32,6 @@ export function serveWindowsBootPathFacts({ port, resourcePath, jobName, state }
     finish(failure);
     Atomics.store(state, 0, closed);
     Atomics.notify(state, 0);
-    child?.stdin.destroy();
     port.close();
   }
 
@@ -85,26 +63,17 @@ export function serveWindowsBootPathFacts({ port, resourcePath, jobName, state }
     finish(status === 0 ? { kind: "facts", bytes: bytes.subarray(REPLY_PREFIX_BYTES) } : { kind: "exit", status });
   }
 
-  function start() {
-    // Repeat verification here so a delayed spawn still runs under the image lock.
-    const running = withWindowsPathKindHelper(helper => {
-      if (Atomics.load(state, 0) === closed) return undefined;
-      try {
-        return spawn(helper, ["--boot-path-facts", jobName], { windowsHide: true, stdio: ["pipe", "pipe", "ignore"] });
-      } catch (error) {
-        stop(launchFailure(error));
-        return undefined;
+  function connect() {
+    const channel = windowsBootPathFactsPipe(handles);
+    let offset = 0;
+    while (offset < STARTUP_FRAME.length) {
+      const bytes = channel.read(STARTUP_FRAME.length - offset);
+      if (!bytes.length || !bytes.equals(STARTUP_FRAME.subarray(offset, offset + bytes.length))) {
+        throw new Error("Invalid Windows path facts startup frame");
       }
-    }, resourcePath);
-    if (!running) return undefined;
-    running.on("error", error => stop(running.pid === undefined ? launchFailure(error) : { kind: "framing" }));
-    running.on("close", (status, signal) => stop(status === 0 && signal === null ? { kind: "framing" } : { kind: "exit", status, signal }));
-    // A broken pipe may precede the process exit. Keep the actual exit status
-    // if the process has exited, otherwise the caller's current deadline applies.
-    running.stdin.on("error", () => {});
-    running.stdout.on("error", () => {});
-    running.stdout.on("data", receive);
-    return running;
+      offset += bytes.length;
+    }
+    return channel;
   }
 
   port.on("close", () => stop({ kind: "framing" }));
@@ -116,10 +85,20 @@ export function serveWindowsBootPathFacts({ port, resourcePath, jobName, state }
     }
     pending = request;
     try {
-      child ??= start();
+      pipe ??= connect();
+      if (pipe.write(request.frame)) {
+        while (pending) {
+          const bytes = pipe.read();
+          if (!bytes.length) break;
+          receive(bytes);
+        }
+        if (!pending) return;
+      }
+      const status = pipe.exitStatus();
+      stop(status === 0 ? { kind: "framing" } : { kind: "exit", status });
     } catch (error) {
-      stop(verifierFailure(error));
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      stop({ kind: !pipe ? "startup" : code === "ETIMEDOUT" ? "timeout" : "framing" });
     }
-    child?.stdin.write(request.frame);
   });
 }

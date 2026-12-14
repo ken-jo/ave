@@ -1,7 +1,6 @@
 import type { MainWindow } from "./main/main-window-host.js";
 import { acquireHostInstanceLock } from "./main/host-instance-lock.js";
 import { isAppQuitRequested } from "./main/app-state.js";
-import { getHostResources } from "./main/host-resources.js";
 import { mainDir } from "./main/main-paths.js";
 import { withWindowsBootPathFacts } from "./shared/windows-boot-path-facts.js";
 import { join } from "node:path";
@@ -24,5 +23,5 @@ export async function bootstrap(
   const host = createDesktopBootHost(projectRoot);
   const start = () => bootstrapHost(projectRoot, mainWindow, getMainWindow, launch, host, startupSignal);
   if (process.platform !== "win32") return start();
-  return withWindowsBootPathFacts(join(mainDir, "windows-boot-path-facts-worker.js"), getHostResources().resourcePath, start);
+  return withWindowsBootPathFacts(join(mainDir, "windows-boot-path-facts-worker.js"), start);
 }
