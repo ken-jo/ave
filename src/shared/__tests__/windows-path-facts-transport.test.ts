@@ -1,19 +1,57 @@
+import { EventEmitter } from "node:events";
 import { resolve, sep } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { windowsCommandLineLength, WINDOWS_COMMAND_LINE_LIMIT } from "../windows-command-line.js";
 import * as nativeHost from "../windows-native-host.js";
 import { pinWindowsPaths, readWindowsDacls } from "../windows-path-facts.js";
-import { isWindowsPathKindHelperUnavailable } from "../../main/windows-path-kind-launcher.js";
+import { bootstrap } from "../../desktop-boot.js";
+import { isWindowsPathKindHelperUnavailable, windowsPathKindHelperUnavailable } from "../../main/windows-path-kind-launcher.js";
+import { serveWindowsBootPathFacts } from "../../main/windows-boot-path-facts-worker.js";
+import type { WindowsBootPathFactsWorkerData } from "../windows-boot-path-facts.js";
+import { deferred } from "../../__tests__/support/deferred.js";
 import { sleepingHelper } from "../../__tests__/support/sleeping-helper.js";
+import { isAveHomePrivacyApprovable, readWindowsDirectoryDacls } from "../ave-home.js";
 
 type OutputEncoding = BufferEncoding | "buffer" | null | undefined;
 
-const { execute, helper } = vi.hoisted(() => ({
-  execute: vi.fn<(file: string, args: string[], options: { input?: Buffer; encoding?: OutputEncoding }) => string | Buffer>(),
+const { execute, helper, startHost, verifyHelper, startProcess } = vi.hoisted(() => ({
+  execute: vi.fn<(file: string, args: string[], options: { input?: Buffer; encoding?: OutputEncoding; timeout: number }) => string | Buffer>(),
   helper: "C:\\path kind\\helper.exe",
+  startHost: vi.fn<() => Promise<void>>(),
+  verifyHelper: vi.fn(),
+  startProcess: vi.fn(),
 }));
-vi.mock("node:child_process", async original => ({ ...await original<typeof import("node:child_process")>(), execFileSync: execute }));
-vi.mock("../../main/windows-path-kind-launcher.js", async original => ({ ...await original<typeof import("../../main/windows-path-kind-launcher.js")>(), withWindowsPathKindHelper: <T>(launch: (path: string) => T) => launch(helper) }));
+vi.mock("../../boot.js", () => ({ bootstrap: startHost }));
+vi.mock("../../boot/desktop-host-runtime.js", () => ({ createDesktopBootHost: () => ({}) }));
+vi.mock("../../main/app-state.js", () => ({ isAppQuitRequested: () => false }));
+vi.mock("../../main/host-instance-lock.js", () => ({ acquireHostInstanceLock: async () => {} }));
+vi.mock("node:child_process", async original => ({
+  ...await original<typeof import("node:child_process")>(), execFileSync: execute,
+}));
+vi.mock("node:worker_threads", async original => ({
+  ...await original<typeof import("node:worker_threads")>(),
+  get Worker() { return BootWorker; },
+  MessageChannel: class {
+    port1 = new BootPort();
+    port2 = new BootPort();
+    constructor() {
+      this.port1.peer = this.port2;
+      this.port2.peer = this.port1;
+    }
+  },
+  receiveMessageOnPort: (port: BootPort) => port.messages.shift(),
+}));
+vi.mock("../windows-boot-path-facts-job.js", () => ({
+  startWindowsBootPathFactsProcess: startProcess,
+  windowsBootPathFactsPipe: ({ process }: { process: number }) => children.get(process),
+}));
+vi.mock("../../main/windows-path-kind-launcher.js", async original => ({
+  ...await original<typeof import("../../main/windows-path-kind-launcher.js")>(),
+  withWindowsPathKindHelper: <T>(launch: (path: string) => T) => {
+    verifyHelper();
+    return launch(helper);
+  },
+}));
 vi.mock("../tool-timeout-policy.js", async original => {
   const actual = await original<typeof import("../tool-timeout-policy.js")>();
   return { ...actual, TOOL_TIMEOUT_POLICY: { ...actual.TOOL_TIMEOUT_POLICY, windowsAclRequestMs: 300 } };
@@ -24,6 +62,112 @@ const MISSING = {
   changeTime: null, attributes: 0, reparseTag: 0, reparseTarget: null, directory: false, ancestors: [],
   currentUserSid: "S-1-5-21-1-2-3-1001", elevated: false, identity: null, parent: null,
 };
+
+class BootPort extends EventEmitter {
+  peer?: BootPort;
+  messages: Array<{ message: unknown }> = [];
+  closed = false;
+  unref() {}
+  close() {
+    if (this.closed) return;
+    this.closed = true;
+    this.emit("close");
+  }
+  postMessage(message: unknown) {
+    const peer = this.peer;
+    if (this.closed || !peer || peer.closed) return;
+    if (peer.listenerCount("message") > 0) peer.emit("message", message);
+    else peer.messages.push({ message });
+  }
+}
+
+class BootWorker extends EventEmitter {
+  readonly start: () => void;
+  retired = false;
+
+  constructor(_entry: string, { workerData }: { workerData: WindowsBootPathFactsWorkerData }) {
+    super();
+    workers.push(this);
+    const port = workerData.port as unknown as BootPort;
+    port.on("close", () => {
+      this.retired = true;
+      this.emit("exit", 0);
+    });
+    this.start = () => {
+      serveWindowsBootPathFacts(workerData);
+      for (const { message } of port.messages.splice(0)) port.emit("message", message);
+    };
+    if (!delayWorkerStart) this.start();
+  }
+
+  unref() {}
+}
+
+class BootChild {
+  chunks = [Buffer.from("AVBF1\r\n")];
+  write = vi.fn((frame: Uint8Array) => {
+    this.respond(Buffer.from(frame));
+    return true;
+  });
+  killed = false;
+  closed = false;
+  signalStop = vi.fn();
+  terminate = () => { this.killed = true; };
+  exited = () => this.killed;
+  exitStatus = () => 0;
+  drained = (): Promise<readonly Buffer[]> | undefined => undefined;
+
+  read(limit = 64 * 1024): Buffer {
+    const next = this.chunks.shift();
+    if (!next) return Buffer.alloc(0);
+    if (next.length > limit) this.chunks.unshift(next.subarray(limit));
+    return next.subarray(0, limit);
+  }
+
+  respond = (frame: Buffer): void => this.send(frame);
+
+  send(frame: Buffer, split = false): void {
+    const id = frame.readUInt32LE(4).toString(16).padStart(8, "0");
+    const [mode, ...args] = frame.subarray(8).toString("utf16le").split("\0");
+    const paths = mode === "--dacl" ? args.slice(1) : args;
+    const reply = Buffer.from(`${id}0${JSON.stringify(paths.map(() => MISSING))}\r\n`);
+    if (split) this.chunks.push(reply.subarray(0, 5));
+    this.chunks.push(split ? reply.subarray(5) : reply);
+  }
+}
+
+const children = new Map<number, BootChild>();
+const workers: BootWorker[] = [];
+let delayWorkerStart = false;
+
+function startChild(child: BootChild): void {
+  startProcess.mockImplementationOnce(() => {
+    const id = startProcess.mock.calls.length;
+    children.set(id, child);
+    return {
+      handles: { input: id, output: id, process: id },
+      terminate: child.terminate,
+      signalStop: child.signalStop,
+      exited: child.exited,
+      close: () => {
+        child.closed = true;
+        children.delete(id);
+      },
+    };
+  });
+}
+
+async function runBoot(check: () => void): Promise<void> {
+  startHost.mockImplementationOnce(async () => check());
+  vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
+  const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+  try {
+    await bootstrap(resolve("boot home"), null, () => null, "interactive");
+  } finally {
+    clock.mockRestore();
+    vi.unstubAllGlobals();
+  }
+}
 
 function stdoutWithEncoding(bytes: Buffer, encoding: OutputEncoding): string | Buffer {
   return encoding && encoding !== "buffer" ? bytes.toString(encoding) : bytes;
@@ -36,7 +180,314 @@ function replyOnce(bytes: Buffer): void {
 describe("Windows path facts transport", () => {
   beforeEach(() => {
     execute.mockReset();
+    verifyHelper.mockReset();
+    startProcess.mockReset();
+    startHost.mockReset();
+    children.clear();
+    workers.length = 0;
+    delayWorkerStart = false;
     vi.spyOn(nativeHost, "runWindowsNative").mockImplementation(operation => operation());
+  });
+
+  it("serves all 24 desktop boot observations through one child and stops it when boot closes", async () => {
+    const root = resolve("boot home");
+    const boundary = resolve(root, "config");
+    const child = new BootChild();
+    startChild(child);
+    await runBoot(() => {
+      for (let i = 0; i < 12; i++) {
+        expect(readWindowsDacls([root], { access: true })).toHaveLength(1);
+        expect(pinWindowsPaths([root, boundary])).toHaveLength(2);
+      }
+      expect(child.killed).toBe(false);
+    });
+    expect(startProcess).toHaveBeenCalledExactlyOnceWith(helper, 300, expect.any(Function));
+    expect(child.write).toHaveBeenCalledTimes(24);
+    expect(child.killed).toBe(true);
+    expect(workers[0]?.retired).toBe(true);
+    expect(child.closed).toBe(true);
+  });
+
+  it("rejects a split duplicate response delivered while a later request is pending", async () => {
+    const child = new BootChild();
+    startChild(child);
+    let first: Buffer | undefined;
+    child.respond = frame => {
+      if (first) child.send(first, true);
+      else {
+        first = frame;
+        child.send(frame);
+      }
+    };
+    await runBoot(() => {
+      expect(pinWindowsPaths([resolve("first")])).toHaveLength(1);
+      expect(() => pinWindowsPaths([resolve("second")])).toThrow("Invalid Windows path facts response");
+      expect(child.killed).toBe(true);
+    });
+  });
+
+  it.each([true, false])("isolates late replies after timeout with teardown confirmation %s", async confirmed => {
+    const late = new BootChild();
+    const current = new BootChild();
+    const target = resolve("timed out");
+    let delayed: Buffer | undefined;
+    late.respond = frame => { delayed = frame; };
+    if (!confirmed) {
+      late.terminate = () => { throw new Error("Job termination failed"); };
+      late.exited = () => true;
+    }
+    current.respond = frame => {
+      if (!delayed) throw new Error("Missing delayed request");
+      late.send(delayed);
+      current.send(frame);
+    };
+    startChild(late);
+    startChild(current);
+    const wait = vi.spyOn(Atomics, "wait").mockReturnValueOnce("timed-out");
+    try {
+      await runBoot(() => {
+        const error = thrown(() => pinWindowsPaths([target]));
+        expect(error.code).toBe("ETIMEDOUT");
+        expect(isWindowsPathKindHelperUnavailable(error)).toBe(true);
+        expect(late.killed).toBe(confirmed);
+        expect(late.signalStop).toHaveBeenCalledOnce();
+        if (confirmed) {
+          expect(pinWindowsPaths([target, resolve("fresh")])).toHaveLength(2);
+        } else {
+          const refused = thrown(() => pinWindowsPaths([target, resolve("fresh")]));
+          expect(isWindowsPathKindHelperUnavailable(refused)).toBe(true);
+          expect(refused.message).toBe("Windows path facts helper teardown could not be confirmed");
+          expect(startProcess).toHaveBeenCalledOnce();
+        }
+      });
+    } finally {
+      wait.mockRestore();
+    }
+  });
+
+  it("owns child teardown even when the worker fails before handling close", async () => {
+    const child = new BootChild();
+    startChild(child);
+    await runBoot(() => {
+      pinWindowsPaths([resolve("first")]);
+      workers[0]?.emit("error", new Error("worker failed"));
+      expect(child.killed).toBe(true);
+      expect(workers[0]?.retired).toBe(true);
+    });
+  });
+
+  it("closes during worker startup without dispatching or releasing handles before the worker exits", async () => {
+    delayWorkerStart = true;
+    const child = new BootChild();
+    startChild(child);
+    const wait = vi.spyOn(Atomics, "wait").mockReturnValueOnce("timed-out");
+    try {
+      await runBoot(() => {
+        expect(thrown(() => pinWindowsPaths([resolve("startup")])).code).toBe("ETIMEDOUT");
+        expect(child.signalStop).toHaveBeenCalledOnce();
+        expect(child.killed).toBe(true);
+        expect(child.closed).toBe(false);
+      });
+      workers[0]?.start();
+      expect(workers[0]?.retired).toBe(true);
+      expect(child.closed).toBe(true);
+      expect(child.write).not.toHaveBeenCalled();
+      expect(execute).not.toHaveBeenCalled();
+    } finally {
+      wait.mockRestore();
+    }
+  });
+
+  it("signals pending I/O and waits for child exit and I/O drain before releasing handles", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const child = new BootChild();
+    let confirmed = false;
+    const drain = deferred<readonly Buffer[]>();
+    child.exited = () => confirmed;
+    child.respond = () => { child.drained = () => drain.promise; };
+    startChild(child);
+    const wait = vi.spyOn(Atomics, "wait").mockReturnValueOnce("timed-out");
+    try {
+      await runBoot(() => {
+        expect(thrown(() => pinWindowsPaths([resolve("pending")])).code).toBe("ETIMEDOUT");
+        expect(child.write).toHaveBeenCalledOnce();
+        expect(child.signalStop).toHaveBeenCalledOnce();
+        expect(child.killed).toBe(true);
+      });
+      expect(workers[0]?.retired).toBe(false);
+      confirmed = true;
+      await vi.advanceTimersToNextTimerAsync();
+      expect(child.closed).toBe(false);
+      drain.resolve([]);
+      await drain.promise;
+      expect(workers[0]?.retired).toBe(true);
+      expect(child.closed).toBe(true);
+      expect(execute).not.toHaveBeenCalled();
+    } finally {
+      wait.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([["read", false], ["write", false], ["read", true]] as const)("drains a pending %s when cancellation throws %s", async (direction, throwOnCancel) => {
+    const { windowsBootPathFactsPipe } = await vi.importActual<typeof import("../windows-boot-path-facts-job.js")>("../windows-boot-path-facts-job.js");
+    const handles = { input: 1, output: 2, process: 3, stopEvent: 4, ioEvent: 5 };
+    const handle = direction === "read" ? handles.output : handles.input;
+    const frame = Buffer.from([0x12, 0x34]);
+    const heap = new Map<unknown, Buffer>();
+    const alloc = vi.fn((_type, length: number) => {
+      const pointer = Symbol();
+      heap.set(pointer, Buffer.alloc(length));
+      return pointer;
+    });
+    const free = vi.fn((pointer: unknown) => { expect(heap.delete(pointer)).toBe(true); });
+    let data: unknown;
+    let record: unknown;
+    const transfer = vi.fn((file, buffer, length, count, overlapped) => {
+      expect([file, length, count]).toEqual([handle, frame.length, null]);
+      expect(heap.get(overlapped)?.readBigInt64LE(24)).toBe(BigInt(handles.ioEvent));
+      expect(heap.get(buffer)).toEqual(direction === "write" ? frame : Buffer.alloc(frame.length));
+      data = buffer;
+      record = overlapped;
+      return 0;
+    });
+    let drainInstalled = false;
+    const cancel = vi.fn(() => {
+      drainInstalled = pipe.drained() !== undefined;
+      if (throwOnCancel) throw new Error("CancelIoEx binding failed");
+      return 1;
+    });
+    const result = vi.fn((file, overlapped) => {
+      expect([file, overlapped]).toEqual([handle, record]);
+      expect(heap.has(record) && heap.has(data)).toBe(true);
+      return 0;
+    });
+    const lastError = vi.fn().mockReturnValueOnce(997).mockReturnValueOnce(996).mockReturnValueOnce(throwOnCancel ? 109 : 995);
+    const pipe = windowsBootPathFactsPipe(handles, {
+      ffi: {
+        alloc, free,
+        encode: (pointer, _type, bytes) => { heap.get(pointer)?.set(bytes); },
+        decode: vi.fn(),
+      },
+      read: transfer, write: transfer, cancel, result, lastError,
+      wait: () => 258, waitAny: () => 0, exitCode: vi.fn(),
+    });
+    vi.useFakeTimers({ toFake: ["setImmediate", "clearImmediate"] });
+    try {
+      expect(() => direction === "read" ? pipe.read(frame.length) : pipe.write(frame)).toThrow("Windows path facts pipe interrupted");
+      expect(transfer).toHaveBeenCalledOnce();
+      expect(cancel).toHaveBeenCalledExactlyOnceWith(handle, record);
+      expect(drainInstalled).toBe(true);
+      await Promise.resolve();
+      expect(result).toHaveBeenCalledOnce();
+      expect(free).not.toHaveBeenCalled();
+      expect(heap.size).toBe(2);
+      const drained = pipe.drained();
+      expect(drained).toBeDefined();
+      await vi.advanceTimersToNextTimerAsync();
+      await drained;
+      expect(result).toHaveBeenCalledTimes(2);
+      expect(free.mock.calls).toEqual([[data], [record]]);
+      expect(heap.size).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["launch", "handshake"])("uses only the remaining budget for a confirmed pre-dispatch %s failure", async stage => {
+    const child = new BootChild();
+    const spendBudget = () => {
+      vi.mocked(performance.now).mockReturnValue(110);
+    };
+    if (stage === "launch") {
+      startProcess.mockImplementationOnce(() => { spendBudget(); return undefined; });
+    } else {
+      child.read = () => { spendBudget(); return Buffer.alloc(0); };
+      startChild(child);
+    }
+    replyOnce(Buffer.from(JSON.stringify([MISSING])));
+    await runBoot(() => expect(pinWindowsPaths([resolve("fallback")])).toHaveLength(1));
+    if (stage === "handshake") expect(child.closed).toBe(true);
+    expect(child.write).not.toHaveBeenCalled();
+    expect(execute).toHaveBeenCalledExactlyOnceWith(helper, expect.any(Array), expect.objectContaining({ timeout: 190 }));
+  });
+
+  it("closes the session when the current reply has an invalid facts payload", async () => {
+    const child = new BootChild();
+    startChild(child);
+    child.respond = frame => {
+      const id = frame.readUInt32LE(4).toString(16).padStart(8, "0");
+      child.chunks.push(Buffer.from(`${id}0[]\r\n`));
+    };
+    await runBoot(() => {
+      expect(() => pinWindowsPaths([resolve("missing row")])).toThrow("Invalid Windows path facts response");
+      expect(child.killed).toBe(true);
+    });
+  });
+
+  it("refuses privacy approval for verifier and startup failures while preserving path-request errors", async () => {
+    const verifierMessage = "Windows folder classifier does not match this build of Ave.";
+    verifyHelper.mockImplementationOnce(() => { throw windowsPathKindHelperUnavailable(verifierMessage); });
+    startProcess.mockImplementationOnce(() => { throw new Error("private job setup detail"); });
+    const startup = new BootChild();
+    startup.chunks = [];
+    startup.exitStatus = () => 2;
+    execute.mockImplementationOnce(() => { throw Object.assign(new Error("private launch details"), { code: "EACCES", syscall: "spawn" }); });
+    const exit = new BootChild();
+    exit.respond = frame => { exit.chunks.push(Buffer.from(`${frame.readUInt32LE(4).toString(16).padStart(8, "0")}4\r\n`)); };
+    const framing = new BootChild();
+    framing.respond = () => { framing.chunks.push(Buffer.from("garbled\r\n")); };
+    const overrun = new BootChild();
+    overrun.respond = () => { overrun.chunks.push(Buffer.alloc(8 * 1024 * 1024 + 10)); };
+    const crashed = new BootChild();
+    crashed.respond = () => {};
+    crashed.exitStatus = () => 0xc0000005;
+    crashed.terminate = () => { throw new Error("Job termination failed after helper exit"); };
+    crashed.exited = () => true;
+    for (const child of [startup, exit, framing, overrun, crashed]) startChild(child);
+    vi.stubEnv("SystemRoot", "C:\\Windows");
+    try {
+      await runBoot(() => {
+        const root = resolve("boot home");
+        const readHome = () => readWindowsDirectoryDacls([root])[0];
+        expect(readHome()).toMatchObject({ category: "helper-unavailable", error: verifierMessage });
+        for (const error of ["Windows path facts helper did not complete startup", "Windows path facts helper could not start (EACCES)"]) {
+          const row = readHome();
+          expect(row).toMatchObject({ category: "helper-unavailable", error });
+          if (!row?.category) throw new Error("Missing home privacy category");
+          expect(isAveHomePrivacyApprovable(row.category)).toBe(false);
+        }
+        expect(startup.killed).toBe(true);
+        expect(readHome()).toMatchObject({ category: "read-back-failed", error: "Windows path facts helper failed (exit 4)" });
+        const read = () => pinWindowsPaths([root]);
+        const broken = thrown(read);
+        expect(broken.message).toBe("Invalid Windows path facts response");
+        const overflow = thrown(read);
+        expect(overflow.code).toBe("ENOBUFS");
+        expect([broken, overflow].map(isWindowsPathKindHelperUnavailable)).toEqual([false, false]);
+        expect(thrown(read)).toMatchObject({ message: "Windows path facts helper failed (exit 3221225477)", status: 0xc0000005 });
+        expect(execute).toHaveBeenCalledOnce();
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("preserves valid surrogate pairs and gives ill-formed argv to the one-shot transport", async () => {
+    const child = new BootChild();
+    startChild(child);
+    const pair = resolve("paired-\ud83d\ude80");
+    const lone = resolve("unpaired-\ud83d");
+    const replaced = lone.replace("\ud83d", "\ufffd");
+    replyOnce(Buffer.from(JSON.stringify([{ ...MISSING, exists: false }])));
+    await runBoot(() => {
+      expect(pinWindowsPaths([pair])).toHaveLength(1);
+      expect(pinWindowsPaths([lone])).toHaveLength(1);
+    });
+    expect(Buffer.from(child.write.mock.calls[0]?.[0] ?? []).subarray(8).toString("utf16le")).toBe(`--pin\0${pair}`);
+    const argv = execute.mock.calls[0]?.[1];
+    expect(argv).toEqual(["--pin", lone]);
+    expect(Buffer.from(argv?.[1] ?? "", "utf8").toString()).toBe(replaced);
   });
 
   it("delivers all ordered operands when the quoted argv would exceed the Windows limit", () => {

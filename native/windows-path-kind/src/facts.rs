@@ -2,7 +2,7 @@ use crate::pin::{Facts, pin, pin_local, verify};
 use crate::security::{self, Descriptor};
 use crate::windows::*;
 use std::fmt::Write;
-use std::io::Read;
+use std::io::{BufRead, Read};
 
 const MAX_FRAME: usize = 1024 * 1024;
 const MAX_PATHS: usize = 2048;
@@ -436,6 +436,62 @@ pub fn run(args: &[Vec<u16>], dacl: bool) -> u8 {
             }
         }
         Err(code) => code,
+    }
+}
+
+// A private stdio session for the desktop boot. Each request runs the same
+// handle walk and releases all observations before accepting another request.
+pub fn serve_boot() -> u8 {
+    const MAX_ARGV_BYTES: usize = 32767 * 2;
+    if emit("AVBF1").is_err() {
+        return 3;
+    }
+    let mut input = std::io::stdin().lock();
+    let mut previous_id = 0;
+    loop {
+        match input.fill_buf() {
+            Ok([]) => return 0,
+            Ok(_) => {}
+            Err(_) => return 2,
+        }
+        let mut header = [0; 8];
+        if input.read_exact(&mut header).is_err() {
+            return 2;
+        }
+        let size = u32::from_le_bytes(header[..4].try_into().unwrap()) as usize;
+        let id = u32::from_le_bytes(header[4..].try_into().unwrap());
+        if id <= previous_id || size == 0 || size > MAX_ARGV_BYTES || size % 2 != 0 {
+            return 2;
+        }
+        previous_id = id;
+        let mut bytes = vec![0; size];
+        if input.read_exact(&mut bytes).is_err() {
+            return 2;
+        }
+        let units: Vec<_> = bytes
+            .chunks_exact(2)
+            .map(|unit| u16::from_le_bytes([unit[0], unit[1]]))
+            .collect();
+        let args: Vec<_> = units.split(|unit| *unit == 0).map(<[u16]>::to_vec).collect();
+        let result = match args.split_first() {
+            Some((verb, rest)) if eq(verb, "--pin") => batch(rest, false),
+            Some((verb, rest))
+                if eq(verb, "--dacl")
+                    && rest.iter().all(|arg| eq(arg, "--access") || !arg.starts_with(&[45, 45])) =>
+            {
+                batch(rest, true)
+            }
+            _ => Err(2),
+        };
+        // JSON escapes line endings. The fixed-width ID binds the reply to the
+        // request, followed by the corresponding one-shot status digit.
+        let reply = match result {
+            Ok(output) => format!("{id:08x}0{output}"),
+            Err(code) => format!("{id:08x}{code}"),
+        };
+        if emit(&reply).is_err() {
+            return 3;
+        }
     }
 }
 
