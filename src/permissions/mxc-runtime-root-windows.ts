@@ -12,7 +12,8 @@ export interface MxcWindowsRuntimeHost {
   /** Create with a protected descriptor while using the verified parent. An existing directory is left as it is. */
   createPrivateDirectory(path: string, parentIdentity: string): "verified" | "target-absent";
   readPathFacts(path: string): WindowsPathFacts;
-  /** "upgraded" includes native verification of the HOME parent or its absence. "unchanged" means the root failed the migration guard. */
+  /** "upgraded" includes native verification of the HOME parent or its absence. "unchanged" means the root failed the migration guard;
+   * "homes-invalid" means the protected HOME parent was left unchanged because it does not have a migratable private descriptor. */
   upgradeLegacyPrivateDirectory: typeof upgradeLegacyPrivateDirectory;
   /** What the OS reports for `path` on a retained handle: identity, filesystem, every component's link state, descriptor. */
   readFacts(path: string): WindowsDaclFacts;

@@ -249,7 +249,8 @@ public static class HomeDirectoryDacl {
               (PrivateGrant(dacl[0], SystemSid) && PrivateGrant(dacl[1], user))))) return "unchanged";
       if (dacl.Count == 1) AddSystem(handle, user, elevated);
       var homes = ReinheritChild(handle, "homes", user, elevated);
-      if (homes == "left" || homes == "unavailable") throw new InvalidOperationException("Sandbox HOME parent inheritance could not be reset: " + homes);
+      if (homes == "left") return "homes-invalid";
+      if (homes == "unavailable") throw new InvalidOperationException("Sandbox HOME parent inheritance could not be reset: " + homes);
       return "upgraded";
     }
   }

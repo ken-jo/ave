@@ -537,6 +537,9 @@ function createWindowsRuntimeRoot(host: MxcRuntimeHost): EstablishedRoot {
     // The existing migration adds SYSTEM to the legacy root and restores inheritance to its sandbox HOME parent.
     if (legacyRoot || needsHomesReinherit(facts, homes)) {
       const outcome = windows.upgradeLegacyPrivateDirectory(root, facts.elevated);
+      if (outcome === "homes-invalid") {
+        refuse("Sandbox HOME parent has an invalid protected access control list; restore inheritance from the runtime root");
+      }
       facts = windows.readFacts(root);
       if (!legacyRoot || outcome !== "upgraded") homes = existingHomesFacts(windows, root);
     }

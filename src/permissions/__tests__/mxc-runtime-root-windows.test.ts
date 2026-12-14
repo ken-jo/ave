@@ -466,14 +466,15 @@ describe.runIf(windows)("Windows runtime root", () => {
         );
         expect(establishMxcSandboxHomesParent(host)).toBe(homes);
       } else {
-        expect(() => establishMxcSandboxHomesParent(host)).toThrow(expect.objectContaining({
-          cause: expect.objectContaining({ message: expect.stringMatching(/HOME\s+parent\s+inheritance\s+could\s+not\s+be\s+reset:\s+left/u) }),
-        }));
+        expect(() => establishMxcSandboxHomesParent(host)).toThrow(
+          /Sandbox HOME parent has an invalid protected access control list; restore inheritance from the runtime root/u,
+        );
       }
       const rootAfter = WINDOWS_RUNTIME_HOST.readFacts(root);
-      expect(daclOf(rootAfter).aces).toEqual(
+      expect(daclOf(rootAfter).aces).toHaveLength(2);
+      expect(daclOf(rootAfter).aces).toEqual(expect.arrayContaining(
         [rootAfter.currentUserSid, SYSTEM].map((sid) => expect.objectContaining({ type: 0, flags: 3, mask: FULL_CONTROL, sid })),
-      );
+      ));
       expect(WINDOWS_RUNTIME_HOST.readFacts(homes).dacl).toEqual(homesBefore);
     });
 
