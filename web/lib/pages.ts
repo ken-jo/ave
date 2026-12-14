@@ -53,7 +53,7 @@ const ko: PagesCopy = {
   },
   changelog: {
     title: "변경 기록",
-    lead: "버전별 변경 사항을 최신순으로 볼 수 있습니다.",
+    lead: "업데이트 전 확인할 설정과 승인 규칙부터 새 기능과 수정 사항까지, 최신 버전부터 살펴보세요.",
   },
   notFound: {
     title: "찾는 페이지가 없습니다",
@@ -98,7 +98,7 @@ const en: PagesCopy = {
   },
   changelog: {
     title: "Changelog",
-    lead: "Changes by version, newest first.",
+    lead: "Check which settings and approvals need attention before you update, then explore new features and fixes.",
   },
   notFound: {
     title: "This page doesn’t exist",
