@@ -1,6 +1,7 @@
 // Dispatch reverse calls through the complete effect-instrumented host table; unknown, local-only, and non-JSON calls fail explicitly.
 // Bind caller and generation identity to the connection, never request fields.
 // Host error classification stays here; children import only the wire contract.
+import { t } from "../../i18n/index.js";
 import { workerOutputFlowOf } from "../../permissions/worker-flow.js";
 import { isDeviceCodeAuthorizationErrorCode, PluginDeviceAuthError } from "../../auth/plugin-device-auth-error.js";
 import { errorMessage } from "../../shared/error-message.js";
@@ -43,7 +44,7 @@ import {
 } from "../public-contract.js";
 import { withLocalityDecision } from "../../shared/local-path-io.js";
 import { isGrantPathWithin, outermostContainingRoots } from "../../permissions/os-sandbox.js";
-import { WorkerTransportUnsupportedError } from "../../permissions/mxc-extension-errors.js";
+import { ManagedPythonUnverifiedError, WorkerTransportUnsupportedError } from "../../permissions/mxc-extension-errors.js";
 import { WorkerControlFailedError } from "../../permissions/worker-stdio-control.js";
 import { WorkerAlreadyRunningError } from "../../permissions/worker-spawn.js";
 import {
@@ -1283,6 +1284,9 @@ export function classifyHostApiError(error: unknown): HostApiWireError {
         attemptedMethod: error.attemptedMethod,
       },
     };
+  }
+  if (error instanceof ManagedPythonUnverifiedError) {
+    return { code: error.code, name: error.name, message: t("be_mxcExtensionErrors.managedPythonUnverified") };
   }
   if (error instanceof WorkerTransportUnsupportedError || error instanceof WorkerControlFailedError || error instanceof WorkerAlreadyRunningError) {
     return { code: error.code, name: error.name, message: error.message };

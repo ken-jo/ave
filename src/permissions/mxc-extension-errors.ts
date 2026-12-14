@@ -63,6 +63,14 @@ export class MxcImagePathUnverifiedError extends MxcProcessContractError {
   }
 }
 
+export class ManagedPythonUnverifiedError extends MxcProcessContractError {
+  readonly code = "managed-python-unverified";
+  constructor() {
+    super("Managed Python verification failed");
+    this.name = "ManagedPythonUnverifiedError";
+  }
+}
+
 export class MxcExternalImageLimitationError extends MxcImagePathUnverifiedError {
   readonly scope: ProtectedNameScope = [];
 

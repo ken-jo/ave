@@ -633,6 +633,7 @@ function sweepHolderStaging(parent: string, probe: ProcessRunStateProbe = readWi
 }
 
 export interface MxcBundledHolderInput {
+  readonly managedPython?: import("../permissions/managed-python-worker.js").ManagedPythonBinding;
   readonly label: string;
   /** As configured; resolved to a canonical `.exe` through the caller's PATH. */
   readonly command: string;
@@ -714,7 +715,8 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
   if (windowsHost()) assertMxcHolderNotBashForm(input.command);
   assertHolderEnvironmentAdmissible(input.baseEnv, input.holderEnv);
   const posixLaunch = windowsHost() ? undefined : resolvePosixHolderLaunch(input.command, input.baseEnv);
-  const executable = posixLaunch?.command ?? resolveHolderExecutable(input.command, input.baseEnv);
+  input.managedPython?.assertCurrent();
+  const executable = input.managedPython?.image ?? posixLaunch?.command ?? resolveHolderExecutable(input.command, input.baseEnv);
   if (windowsHost()) assertMxcHolderNotBashForm(executable);
   const workspaceRoots = input.workspaceRoots ?? [];
   for (const file of posixLaunch?.files ?? [executable]) assertExecutableAdmissible(file, input.allowWrite, workspaceRoots);
@@ -722,7 +724,8 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
   assertWriteGrantsOutsideConfinementState(input.allowWrite, declaredConfinementStatePaths());
   const staging = createHolderStaging();
   const allowWrite = [...new Set([...input.allowWrite, staging.root])];
-  const allowRead = [...new Set([...input.allowRead, ...(posixLaunch?.files.map(file => posixExecutableReadRoot(file)) ?? [hostPath().dirname(executable)])])];
+  const runtimeReads = input.managedPython === undefined ? [] : hostRuntimeReads(executable);
+  const allowRead = [...new Set([...input.allowRead, ...runtimeReads, ...(posixLaunch?.files.map(file => posixExecutableReadRoot(file)) ?? [hostPath().dirname(executable)])])];
   const cwd = input.cwd ?? staging.home;
   let spawned: Awaited<ReturnType<typeof spawnMxcConfinedChild>>;
   try {
@@ -742,7 +745,8 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
       home: staging.home,
       temp: staging.temp,
       stagingRoot: staging.root,
-      filesystemOwnership: { readRoots: [...input.ownedReadRoots], writeRoots: allowWrite, hostStorageRoots: [] },
+      filesystemOwnership: { readRoots: [...input.ownedReadRoots, ...runtimeReads], writeRoots: allowWrite, hostStorageRoots: [] },
+      ...(input.managedPython !== undefined ? { managedPython: input.managedPython } : {}),
       holder: Object.freeze({ label: input.label }),
       ...(input.dataOnlyDirectory === undefined ? {} : { dataOnlyDirectory: input.dataOnlyDirectory }),
       ...(input.replacementScope === undefined ? {} : {

@@ -301,6 +301,63 @@ describe("PythonRuntimeBootstrapper", () => {
     );
   });
 
+  it.runIf(process.platform === "win32" && process.arch === "x64")("rebuilds an unverified Python runtime and shares the verified setup", async () => {
+    const realFs = await vi.importActual<typeof fsMock>("node:fs/promises");
+    mockedAccess.mockImplementation(realFs.access);
+    mockedReadFile.mockImplementation(realFs.readFile);
+    vi.mocked(fsMock.mkdir).mockImplementation(realFs.mkdir);
+    vi.mocked(fsMock.writeFile).mockImplementation(realFs.writeFile);
+    vi.mocked(fsMock.rename).mockImplementation(realFs.rename);
+
+    const pin = resolveUvTarget("win32", "x64").managedPython;
+    if (!pin) throw new Error("Expected the Windows managed Python pin");
+    const pluginDir = mkdtempSync(path.join(tmpdir(), "managed python plugin "));
+    registryTempRoots.push(pluginDir);
+    const manifestPath = path.join(pluginDir, "plugin.json");
+    const lock = "fixture==1.0\n";
+    writeFileSync(path.join(pluginDir, "python-requirements.lock"), lock);
+    const digest = createHash("sha256").update(lock).digest("hex");
+    const environment = path.join(aveHome(), "runtime", "python-envs", `win32-x64-py312-${digest.slice(0, 24)}`);
+    const expectedImage = path.join(environment, "python", pin.key, "python.exe");
+    const venv = path.join(environment, "venv");
+    const ready = path.join(venv, ".ready");
+    mkdirSync(venv, { recursive: true });
+    writeFileSync(ready, "{}");
+
+    mockedSpawn
+      .mockImplementationOnce((_command, args, options) => {
+        expect(args).toEqual(["python", "install", pin.key, "--no-bin", "--no-registry", "--no-config", "--no-cache"]);
+        const install = (options as SpawnOptionsWithoutStdio).env?.UV_PYTHON_INSTALL_DIR;
+        if (!install) throw new Error("Expected a fresh download directory");
+        expect(existsSync(install)).toBe(false);
+        expect(existsSync(ready)).toBe(false);
+        const build = path.join(install, pin.key);
+        mkdirSync(build, { recursive: true });
+        writeFileSync(path.join(build, "python.exe"), "base image fixture");
+        return makeSpawnMock();
+      })
+      .mockImplementationOnce((_command, args) => {
+        expect(args).toEqual(["venv", venv, "--python", expectedImage, "--no-config", "--no-python-downloads"]);
+        return makeSpawnMock();
+      })
+      .mockReturnValueOnce(makeSpawnMock())
+      .mockImplementationOnce((command, args) => {
+        expect(command).toBe(expectedImage);
+        expect((args as string[]).slice(0, 4)).toEqual(["-I", "-S", "-B", "-c"]);
+        expect(existsSync(ready)).toBe(false);
+        return makeSpawnMock(pin.key.split("-")[1]);
+      });
+
+    const prepare = () => new PythonRuntimeBootstrapper().ensureReadyForPluginManifest(manifestPath, null, undefined, true);
+    const [first, joined] = await Promise.all([prepare(), prepare()]);
+    expect(first?.managedPython?.image).toBe(expectedImage);
+    expect(joined?.managedPython?.image).toBe(expectedImage);
+    expect(JSON.parse(readFileSync(ready, "utf8"))).toMatchObject({ lockDigest: digest, target: "win32-x64",
+      build: pin.key, archiveSha256: pin.sha256, uvSha256: pin.uvBinarySha256 });
+    expect((await prepare())?.managedPython?.image).toBe(expectedImage);
+    expect(mockedSpawn).toHaveBeenCalledTimes(4);
+  });
+
   it("gives uv the machine's proxy and trust store, and gives the verifier neither", async () => {
     // `uv` is the only child here that touches the network: it downloads a CPython build and the locked wheels. The import verifier runs entirely offline,
     // so it gets no egress environment at all — the asymmetry is the point, and asserting it keeps a later edit from widening the grant.

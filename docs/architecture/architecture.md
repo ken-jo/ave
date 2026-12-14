@@ -3590,7 +3590,7 @@ The [decision tree](permission-decision-tree.md) states the policy: what is priv
 
 **Windows container runtime root.** Sandbox start-up establishes the private root at `<local application data>\<app id>\mxc-runtime` before the first wrap. If start-up cannot prove the root is private, every container start is refused until the next sandbox start-up. The Windows shell policy's sole read and write exception inside the root is the invocation's own live `HOME`, a direct child of `<root>\homes`. It refuses a working directory inside the root. A container holder gets only its own `<root>\staging\<opaque-id>` staging tree. The former Ave-home child `mxc-staging` has no read re-allow and is denied like any unlisted child. The [runtime root contract](../design/windows-extension-policy-contract.md#runtime-root) specifies how Windows proves the root's ownership, privacy and identity.
 
-**Windows native install trust.** The supervisor requires protected images under the per-machine Program Files installation. Boot verifies the executable, resources directory and install parent through native path and ACL checks. Only SYSTEM, Administrators and TrustedInstaller may own or write the checked payload paths. The supervisor retains its native image and ancestor holds at process creation.
+**Windows native install trust.** The supervisor requires protected images under the per-machine Program Files installation. Boot verifies the executable, resources directory and install parent through native path and ACL checks. Only SYSTEM, Administrators and TrustedInstaller may own or write the checked payload paths. The supervisor retains its native image and ancestor holds at process creation. The [permission decision tree](permission-decision-tree.md) defines the managed Python exception for the inner worker image.
 
 **Root deny.** Windows containers declare the full Ave home read boundary
 at the roots of their filesystem policy. Linux masks the root with tmpfs and
@@ -4275,7 +4275,8 @@ in its directory.
   holders, the owner approved one exact read-only file grant for the
   byte-pinned `ave-job.exe`. The host checks its raw SHA-256 against the architecture-specific helper built into the main bundle
   before admission and rechecks before native creation, which requires the
-  same protected-install image hold as the workload.
+  protected-install image hold. The workload can use the managed Python exception defined in the
+  [permission decision tree](permission-decision-tree.md).
 - **Boot plan** (`windows-sandbox-plan.ts`). When Windows shell or worker confinement is requested, Ave starts the relay. Shell containment requires live MXC readiness. Extension containment requires the live holder capability and per-start proof. The worker setting is independent of shell-governed hooks and host-owned offline inference.
   The relay supplies network mediation. Eligible host shells require approval
   when MXC is unavailable. Windows isolated agent terminals are unavailable.

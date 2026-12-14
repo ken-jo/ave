@@ -33,7 +33,8 @@ import { buildSafeChildEnv } from "../tools/safe-env.js";
 import { assertHostProgramNotRelative, resolveHostProgram } from "../shared/host-program-path.js";
 import { assertMxcDescendantOutsideParent, type MxcConfinedChildSpawn } from "./confined-child.js";
 import { assertConfiguredLauncherEnvironment } from "./launcher-environment.js";
-import { MxcProcessCleanupError, MxcProcessContractError } from "./mxc-extension-errors.js";
+import { ManagedPythonUnverifiedError, MxcProcessCleanupError, MxcProcessContractError } from "./mxc-extension-errors.js";
+import type { ManagedPythonBinding } from "./managed-python-worker.js";
 import { isMxcExtensionBackendSelected, spawnMxcBundledHolder, type MxcBundledHolder } from "../sandbox/wrap-bundled-command.js";
 import { liveMxcPluginChildHolder } from "./mxc-holder-lifetime.js";
 import {
@@ -215,11 +216,11 @@ function definedEnv(env: NodeJS.ProcessEnv | undefined): Record<string, string> 
 }
 
 // Spawn a plugin worker through its admitted host or holder route. A stdio-control worker resolves only after it answered the host's hello; otherwise it is stopped, its exit awaited, and the call rejects with WorkerControlFailedError.
-const windowsWorkerParent = new AsyncLocalStorage<{ readonly holder: MxcConfinedChildSpawn | undefined }>();
+const windowsWorkerParent = new AsyncLocalStorage<{ readonly holder: MxcConfinedChildSpawn | undefined; readonly managedPython?: ManagedPythonBinding }>();
 
 /** Keep delegated starts bound to the calling incarnation across consent and preparation. */
-export function runWithWindowsMxcWorkerParent<T>(holder: MxcConfinedChildSpawn | undefined, start: () => T): T {
-  return windowsWorkerParent.run({ holder }, start);
+export function runWithWindowsMxcWorkerParent<T>(holder: MxcConfinedChildSpawn | undefined, start: () => T, managedPython?: ManagedPythonBinding): T {
+  return windowsWorkerParent.run({ holder, ...(managedPython !== undefined ? { managedPython } : {}) }, start);
 }
 
 export function spawnWorker(spec: SpawnWorkerSpec & { readonly control: "output-only-v1" }): Promise<OutputOnlyWorker>;
@@ -234,6 +235,10 @@ export async function spawnWorker(spec: SpawnWorkerSpec): Promise<SpawnedWorker>
   const { extensionStart, ...facts } = spec;
   const start = { key: workerStartKey(spec.pluginId, spec.workerId), identity: extensionStartIdentity(facts), authority: extensionStart };
   const boundParent = process.platform === "win32" ? windowsWorkerParent.getStore() : undefined;
+  const managedPython = boundParent?.managedPython;
+  if (managedPython && (!contained || !boundParent?.holder || spec.command !== managedPython.image)) {
+    throw new ManagedPythonUnverifiedError();
+  }
   if (process.platform === "win32" && !contained && (boundParent || liveMxcPluginChildHolder(spec.pluginId) !== undefined)) {
     throw new MxcProcessContractError("A container worker requires its container entry");
   }
@@ -264,6 +269,7 @@ export async function spawnWorker(spec: SpawnWorkerSpec): Promise<SpawnedWorker>
     // once this parent is gone and ends the worker with it.
     parent = liveMxcPluginChildHolder(spec.pluginId);
     if (parent === undefined || (boundParent !== undefined && boundParent.holder !== parent)) {
+      if (managedPython) throw new ManagedPythonUnverifiedError();
       throw new Error(`[worker-spawn] ${label}: refusing a container worker whose plugin has no live container process`);
     }
     // The holder's ownership roots repeat the worker's declared grants, so, before anything is created, the host holds the declaration to the
@@ -336,8 +342,10 @@ async function spawnContainedWorker(
   const holderEnv = { ...definedEnv(spec.env), ...(stateDir !== undefined ? { [WORKER_STATE_DIR_ENV]: stateDir } : {}) };
   const stateGrant = stateDir !== undefined ? [stateDir] : [];
   let holder: MxcBundledHolder;
+  const managedPython = process.platform === "win32" ? windowsWorkerParent.getStore()?.managedPython : undefined;
   try {
     holder = await spawnMxcBundledHolder({
+      ...(managedPython !== undefined ? { managedPython } : {}),
       label,
       command: spec.command,
       args,

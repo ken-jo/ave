@@ -55,6 +55,7 @@ export function holdMxcSupervisorImage(
   installRoot: string,
   readDacl: (handle: number | bigint) => MxcImageDacl | undefined,
   bootDrive: string,
+  managedPythonImage?: string,
 ): MxcHeldSupervisorImage {
   const match = /^(?:"([^"]+)"|([^" \t]+))(?=[ \t]|$)/u.exec(command);
   const image = match?.[1] ?? match?.[2];
@@ -62,7 +63,9 @@ export function holdMxcSupervisorImage(
     throw new MxcImagePathUnverifiedError();
   }
   const relative = winPath.relative(installRoot, image);
-  if (!/^[a-z]:\\/iu.test(installRoot) || !relative || relative === ".." || relative.startsWith("..\\") || winPath.isAbsolute(relative)) {
+  if (!/^[a-z]:\\/iu.test(installRoot) || (managedPythonImage === undefined
+    ? !relative || relative === ".." || relative.startsWith("..\\") || winPath.isAbsolute(relative)
+    : image !== managedPythonImage)) {
     throw new MxcImagePathUnverifiedError();
   }
   const root = image.slice(0, 3);
@@ -144,6 +147,14 @@ export function holdMxcSupervisorImage(
         || (entry.toLowerCase() === installRoot.toLowerCase() && !identity.equals(verifiedRootId))) {
         throw new MxcImagePathUnverifiedError();
       }
+    }
+    if (managedPythonImage !== undefined) {
+      for (const held of handles) verifyOrdinary(held);
+      return {
+        command,
+        chain: handles.map(held => ({ path: held.entry, identity: held.identity.toString("hex") })),
+        release,
+      };
     }
     if (!handles.some(held => held.entry.toLowerCase() === installRoot.toLowerCase())) throw new MxcImagePathUnverifiedError();
     // Protect the install root's reachability through its own parents as well as the image below it.

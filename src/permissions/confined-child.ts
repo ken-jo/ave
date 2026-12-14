@@ -45,6 +45,7 @@ import {
   MxcProcessCleanupError,
   MxcProcessContractError,
   MxcWritableDenyAncestorError,
+  ManagedPythonUnverifiedError,
   WorkerTransportUnsupportedError,
 } from "./mxc-extension-errors.js";
 import { admitMxcExtensionStart, assertMxcExtensionAdmission, createMxcExtensionAdmission, consumeMxcExtensionAdmission } from "./mxc-extension-admission.js";
@@ -116,6 +117,7 @@ export interface ConfinedChildSpawn {
 /** Native holders use owned streams and completion, never a fabricated ChildProcess. */
 export interface MxcConfinedChildSpec extends Pick<ConfinedChildSpec,
   "command" | "args" | "label" | "egressOwner" | "assertStillValid" | "baseEnv"> {
+  readonly managedPython?: import("./managed-python-worker.js").ManagedPythonBinding;
   readonly allowRead?: readonly string[];
   readonly allowWrite?: readonly string[];
   readonly floorPierces?: readonly string[];
@@ -306,6 +308,9 @@ function assertWritesInsideEnvelope(grants: Pick<MxcFilesystemGrants, "readwrite
 
 /** Preparation is per holder, with no session ACL union or fallback after selection. */
 export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise<MxcConfinedChildSpawn> {
+  const managedPython = spec.managedPython;
+  if (managedPython && (process.platform !== "win32" || spec.egressOwner.role !== "worker" || !spec.parent
+    || spec.command !== managedPython.image)) throw new ManagedPythonUnverifiedError();
   if (spec.replacementScope !== undefined) assertMxcHolderReplacementScopeAvailable(spec.replacementScope);
   const userHookOwner = spec.egressOwner.role === "hook" && spec.egressOwner.pluginId === undefined;
   const linux = process.platform === "linux";
@@ -347,10 +352,21 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
   const measureWindowsImages = () => {
     if (bootstrap === undefined) throw new MxcProcessContractError("Missing extension holder bootstrap");
     assertMxcBootstrapDigest(bootstrap.path, bootstrap.sha256);
-    const images = [measureExecutableIdentity(bootstrap.path), measureExecutableIdentity(spec.command)];
+    const outer = measureExecutableIdentity(bootstrap.path);
+    const inner = (() => {
+      if (!managedPython) return measureExecutableIdentity(spec.command);
+      try {
+        managedPython.assertCurrent();
+        return measureExecutableIdentity(spec.command);
+      } catch {
+        throw new ManagedPythonUnverifiedError();
+      }
+    })();
+    const images = [outer, inner];
     return {
       executableIdentity: createHash("sha256").update(images.map(image => image.digest).join("\0")).digest("hex"),
       images: images.map(image => image.held),
+      innerDigest: inner.digest,
     };
   };
   // A runtime root that was not proved private refuses every container start.
@@ -804,7 +820,11 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
       }
     } else {
       const { request, admissionInput, admission, images } = admitWindowsRequest(windowsLaunch, proxyUrl, signal);
-      const currentIdentity = () => ({ ...admissionInput, executableIdentity: measureWindowsImages().executableIdentity });
+      const currentIdentity = () => {
+        const measured = measureWindowsImages();
+        if (managedPython && measured.innerDigest !== windowsLaunch?.innerDigest) throw new ManagedPythonUnverifiedError();
+        return { ...admissionInput, executableIdentity: measured.executableIdentity };
+      };
       const assertPreparation = (phase?: "create") => {
         assertHolder(phase);
         assertManagedChildProcessAdmissionOpen(spec.label);
@@ -832,16 +852,20 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
         startSignal.throwIfAborted();
         owned = await spawnMxcExtensionProcess(request, {
           cwdHold: hold,
+          ...(managedPython !== undefined ? { managedPythonImage: managedPython.image } : {}),
           ...(dataHold === undefined ? {} : { dataHold }),
           signal: startSignal,
           onOwned: (process) => { native = process; },
           onLifecycle: (event) => {
             if (event.type !== "creating") return;
             const leaves = [event.imageChain.at(-1), event.originalImageChain?.at(-1)];
-            if (images.some((expected, index) => {
+            for (const [index, expected] of images.entries()) {
               const actual = leaves[index];
-              return !actual || winPath.relative(actual.path, expected.path) !== "" || actual.identity !== expected.identity;
-            })) throw new MxcImagePathUnverifiedError();
+              if (!actual || winPath.relative(actual.path, expected.path) !== "" || actual.identity !== expected.identity) {
+                if (index === 1 && managedPython) throw new ManagedPythonUnverifiedError();
+                throw new MxcImagePathUnverifiedError();
+              }
+            }
           },
           paths: windowsFootprint(),
           beforeSupervisor: () => withLocalityDecision(() => {

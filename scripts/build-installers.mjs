@@ -2,7 +2,7 @@
 // Native signing, dependency rebuilds and tooling require the CI platform matrix.
 import { runCommand } from "./hooks/spawn-command.mjs";
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -201,7 +201,16 @@ function prepareUvRuntime(target, arch) {
   cleanUvRuntime();
   const targetDir = resolve(uvRuntimeDir, uvTarget.dir);
   mkdirSync(targetDir, { recursive: true });
-  cpSync(resolve(sourceDir, "uv.meta.json"), resolve(targetDir, "uv.meta.json"));
+  const metadata = JSON.parse(readFileSync(resolve(sourceDir, "uv.meta.json"), "utf8"));
+  if (uvTarget.platform === "win32") {
+    const selection = uvTarget.managedPython;
+    if (!selection || !/^[0-9a-f]{64}$/.test(selection.sha256)
+      || metadata.version !== selection.uvVersion || metadata.binarySha256 !== selection.uvBinarySha256) {
+      throw new Error("Windows uv does not match the verified managed Python download");
+    }
+    metadata.managedPython = selection;
+  }
+  writeFileSync(resolve(targetDir, "uv.meta.json"), JSON.stringify(metadata));
   writeFileSync(resolve(targetDir, `${uvTarget.bin}.gz`), gzipSync(readFileSync(sourceBin), { level: 9 }));
   assertUvRuntimePayload(target, arch);
   process.stdout.write(`[installer] staged compressed uv runtime: ${uvTarget.dir}\n`);

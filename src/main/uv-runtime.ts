@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { gunzipSync } from "node:zlib";
 
-import { resolveUvTarget, type UvTarget } from "../../scripts/uv-targets.mjs";
+import { resolveUvTarget, type ManagedPythonDownload, type UvTarget } from "../../scripts/uv-targets.mjs";
 import { assertAveHomeRuntimeBoundary, AVE_HOME_RUNTIME_DIRECTORY, AVE_RUNTIME_LAYOUT, aveHome } from "../shared/ave-home.js";
 import { isResolvedPathWithin } from "../plugins/plugin-storage-containment.js";
 import { projectRoot } from "./main-paths.js";
@@ -18,6 +18,7 @@ export interface BundledUvRuntimeOptions {
   projectRoot?: string;
   uvRuntimeDir?: string;
   requireDevBinary?: boolean;
+  requireManagedPython?: boolean;
   platform?: NodeJS.Platform;
   arch?: string;
 }
@@ -74,7 +75,15 @@ function materializePackagedUvBinary(uvTarget: UvTarget, options: BundledUvRunti
   const packagedDir = path.join(resourcesPath, "uv", uvTarget.dir);
   const compressedBin = path.join(packagedDir, `${uvTarget.bin}.gz`);
   const metaPath = path.join(packagedDir, "uv.meta.json");
-  const { binarySha256 } = readPackagedUvMetadata(metaPath);
+  const { binarySha256, managedPython } = readPackagedUvMetadata(metaPath);
+  if (options.requireManagedPython === true && (!uvTarget.managedPython
+    || uvTarget.managedPython.uvBinarySha256 !== binarySha256
+    || managedPython?.key !== uvTarget.managedPython.key
+    || managedPython?.sha256 !== uvTarget.managedPython.sha256
+    || managedPython?.uvVersion !== uvTarget.managedPython.uvVersion
+    || managedPython?.uvBinarySha256 !== binarySha256)) {
+    throw new Error("Managed Python download metadata is unverified");
+  }
   const runtimeUvDir = options.uvRuntimeDir ?? defaultRuntimeUvDir();
   const targetDir = path.join(runtimeUvDir, uvTarget.dir, binarySha256);
   const targetBin = path.join(targetDir, uvTarget.bin);
@@ -111,7 +120,7 @@ function materializePackagedUvBinary(uvTarget: UvTarget, options: BundledUvRunti
   return targetBin;
 }
 
-function readPackagedUvMetadata(metaPath: string): { binarySha256: string } {
+function readPackagedUvMetadata(metaPath: string): { binarySha256: string; managedPython?: ManagedPythonDownload } {
   let parsed: unknown;
   try {
     parsed = JSON.parse(fs.readFileSync(metaPath, "utf8"));
@@ -123,5 +132,6 @@ function readPackagedUvMetadata(metaPath: string): { binarySha256: string } {
   if (typeof binarySha256 !== "string" || !/^[0-9a-f]{64}$/.test(binarySha256)) {
     throw new Error(`packaged uv metadata has invalid binarySha256: ${metaPath}`);
   }
-  return { binarySha256 };
+  const { managedPython } = parsed as { managedPython?: ManagedPythonDownload };
+  return { binarySha256, ...(managedPython !== undefined ? { managedPython } : {}) };
 }

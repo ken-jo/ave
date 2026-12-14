@@ -4,6 +4,7 @@ import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
 import { canonicalStringify } from "../shared/canonical-json.js";
 import { MxcProcessContractError, type MxcLaunchRejection } from "./mxc-extension-errors.js";
 import { assertMxcExtensionRequest } from "./mxc-extension-request.js";
+import { parseMxcHolderCommand } from "./mxc-holder-command.js";
 import type { MxcHeldImageEntry } from "./mxc-supervisor-image-hold.js";
 
 export const MXC_FRAME_MAX_BYTES = 64 * 1024;
@@ -40,7 +41,7 @@ type WindowsExtensionReleaseFrame = { type: "spawn-authorized"; releasePath?: st
 type StoppedFrame = { type: "stopped"; spawnPendingAtCancellation: boolean };
 type NativeCreatedFrame = { type: "native-created"; id: number; processHandle: string };
 type NativeObservedFrame = { type: "native-observed"; id: number };
-type StartFrame = { type: "start"; request: ContainerRequest };
+type StartFrame = { type: "start"; request: ContainerRequest; managedPythonImage?: string };
 /** The staged cwd's realpath and its stat dev and inode, as decimal strings: the bigints a JSON frame can carry. */
 type MxcShellCwdIdentity = { realpath: string; dev: string; ino: string };
 type ShellStartFrame = { type: "shell-start"; requestPath: string; requestSha256: string; cwdIdentity: MxcShellCwdIdentity };
@@ -54,6 +55,7 @@ type FailureFrame = { type: "error"; message: string } & (
   { code: "contract" | "integrity" | "capability-unavailable" | "cleanup-unverified" | "supervisor-lost" | "cwd-changed"; backendLoss?: "extension" | "common" }
   | { code: "image-path-unverified" }
   | { code: "install-acl-weak" }
+  | { code: "managed-python-unverified" }
   | { code: "start-refused"; sdkCode?: string }
   | { code: "launch-rejected"; launch: MxcLaunchRejection }
 );
@@ -114,7 +116,15 @@ function validateFrame(value: unknown, generation: string, sequence: number, pro
       if (typeof frame.spawnPendingAtCancellation !== "boolean") fail();
       fields = ["spawnPendingAtCancellation"];
       break;
-    case "start": assertMxcExtensionRequest(frame.request); fields = ["request"]; break;
+    case "start":
+      assertMxcExtensionRequest(frame.request);
+      fields = ["request"];
+      if (Object.hasOwn(frame, "managedPythonImage")) {
+        const inner = parseMxcHolderCommand(frame.request.command)?.originalImage;
+        if (protocol !== "windows-extension" || inner === undefined || frame.managedPythonImage !== inner) fail();
+        fields.push("managedPythonImage");
+      }
+      break;
     case "shell-start":
       if (typeof frame.requestPath !== "string" || frame.requestPath.length > 32768
         || !isAbsolute(frame.requestPath) || frame.requestPath.includes("\0")
@@ -147,13 +157,13 @@ function validateFrame(value: unknown, generation: string, sequence: number, pro
       fields = ["exitCode", "timedOut"];
       break;
     case "error":
-      if (!["contract", "integrity", "capability-unavailable", "cleanup-unverified", "supervisor-lost", "start-refused", "cwd-changed", "launch-rejected", "image-path-unverified", "install-acl-weak"].includes(String(frame.code))
+      if (!["contract", "integrity", "capability-unavailable", "cleanup-unverified", "supervisor-lost", "start-refused", "cwd-changed", "launch-rejected", "image-path-unverified", "install-acl-weak", "managed-python-unverified"].includes(String(frame.code))
         || typeof frame.message !== "string" || frame.message.length > 1024) fail();
       fields = ["code", "message"];
       if (frame.code === "launch-rejected") {
         if (protocol !== "windows-extension" || !isMxcLaunchRejection(frame.launch)) fail();
         fields.push("launch");
-      } else if (frame.code === "image-path-unverified" || frame.code === "install-acl-weak") {
+      } else if (frame.code === "image-path-unverified" || frame.code === "install-acl-weak" || frame.code === "managed-python-unverified") {
         if (protocol !== "windows-extension") fail();
       } else if (frame.code === "start-refused") {
         if (Object.hasOwn(frame, "sdkCode") && (typeof frame.sdkCode !== "string" || !/^[a-z_]{1,64}$/.test(frame.sdkCode))) fail();
