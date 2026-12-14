@@ -33,6 +33,7 @@
         "src/headless.ts",
         // The app's main entry (package.json main names its built file) and the bundled `ave` command it hands off to.
         "src/app-entry.ts",
+        "src/main/windows-boot-path-facts-worker-main.ts",
         "src/cli/ave-cli-main.ts",
         // Bundled by the native capture fixture and loaded by its host page.
         "test/e2e/ui/browser-capture-native/renderer.tsx",

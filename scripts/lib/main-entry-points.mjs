@@ -17,6 +17,7 @@ export const MAIN_ENTRY_POINTS = Object.freeze({
   // A confined plugin child process runs this file directly, so it is its own entry and no module inside main.js.
   "plugin-child-main": "src/plugins/isolation/plugin-child-main.ts",
   "memory-map-worker": "src/main/memory-map/worker-main.ts",
+  "windows-boot-path-facts-worker": "src/main/windows-boot-path-facts-worker-main.ts",
   // Verified shell commands inspect repository evidence in this resident worker thread.
   "git-repository-inspection-worker": "src/permissions/rules/git-repository-inspection-worker-main.ts",
   // Windows verified Git proves its installation DACLs in this worker thread, off the main thread.

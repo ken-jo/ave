@@ -20,6 +20,7 @@ export const MAIN_BUNDLE_ROOT_FILES = Object.freeze([
   "preview-document-child-main.js",
   "memory-map-child.js",
   "memory-map-worker.js",
+  "windows-boot-path-facts-worker.js",
   // Per-capture tile composition child (browser-capture-stitch-process.ts).
   "browser-capture-stitch-child.js",
   // Resident worker thread for verified-shell repository evidence (git-repository-inspection-client.ts).
