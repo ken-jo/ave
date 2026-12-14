@@ -27,6 +27,7 @@ import { ApprovalGate, approvalReasonFields, bindDestinationRuleAskDisplay } fro
 import { bindPendingAnswerRequest, openPendingAnswerCard } from "../../../../permissions/pending-answer-policy.js";
 import { decidePermission, SANDBOX_UNAVAILABLE_REASON, type PermissionFloorCode } from "../../../../permissions/decision-pipeline.js";
 import { makeMockWebContents, sentApprovalCards } from "../../../../__tests__/test-helpers.js";
+import { withSourceHostResources } from "../../../../__tests__/support/source-host-resources.js";
 import { _resetAveHomePrivacyForTest, setAveHomeConfigurationRefusedAtBoot } from "../../../../shared/ave-home.js";
 import { createDynamicTool } from "../../../../tools/base.js";
 import { ToolExecutor } from "../../../../tools/executor.js";
@@ -37,6 +38,8 @@ import { buildAppCommandCardApprover } from "../../../../main/local-api-server.j
 import { buildSingleFlightAgentActionApprover } from "../../../../permissions/agent-action-approver.js";
 
 const EXACT_RULE = "Bash(npm test)";
+
+withSourceHostResources();
 
 function exactRequest(overrides: Partial<ApprovalRequest> = {}): ApprovalRequest {
   return {
