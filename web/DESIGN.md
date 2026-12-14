@@ -224,8 +224,9 @@ applies.
     - a half-width 256-colour PNG fallback.
 
     The path is `public/media/<key>-<light|dark>.<avif|webp|png>`. The
-    browser picks the theme with the colour-scheme media query. CSS frames the relevant task in older captures,
-    leaving window controls, version labels and local paths out of view.
+    browser picks the theme with the colour-scheme media query. CSS keeps older
+    window controls and version labels out of view. The edit approval capture
+    uses a relative filename and a project name in every encoded image.
 18. **No layout shift.**
     - Every `<img>` has width and height.
     - A feature page's first picture is eager, with high fetch priority and a
