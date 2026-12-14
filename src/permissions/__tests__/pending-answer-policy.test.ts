@@ -276,14 +276,18 @@ describe("a person's answer across a policy change", () => {
     const answer = allowOnce("standing");
     expect(personAnswerStands(standing, answer)).toBe(true);
     expect(await saveStandingAnswerRule(standing, answer)).toEqual({ saved: true });
-    expect(commitStagedAllowSaves.mock.calls).toEqual([[answer, proofOf(standing), action]]);
+    expect(commitStagedAllowSaves.mock.calls).toEqual([[answer, proofOf(standing), action, undefined]]);
     expect(spendStandingAnswer(proofOf(standing), "shell-permit", action)).toBeDefined();
 
     commitStagedAllowSaves.mockResolvedValueOnce({ saved: false, refusal: "rule-save-failed" });
     const refused = open("refused");
-    expect(personAnswerStands(refused, allowOnce("refused"))).toBe(true);
-    expect(await saveStandingAnswerRule(refused, allowOnce("refused"))).toEqual({ saved: false, refusal: "rule-save-failed" });
-    expect(spendStandingAnswer(proofOf(refused), "shell-permit", action)).toBeUndefined();
+    const refusedAnswer = allowOnce("refused");
+    expect(personAnswerStands(refused, refusedAnswer)).toBe(true);
+    const proof = proofOf(refused);
+    const assertSaveCurrent = vi.fn();
+    expect(await saveStandingAnswerRule(refused, refusedAnswer, assertSaveCurrent)).toEqual({ saved: false, refusal: "rule-save-failed" });
+    expect(commitStagedAllowSaves.mock.lastCall).toEqual([refusedAnswer, proof, action, assertSaveCurrent]);
+    expect(spendStandingAnswer(proof, "shell-permit", action)).toBeUndefined();
   });
 
   it("gives a card one judgement: a second answer mints nothing", () => {

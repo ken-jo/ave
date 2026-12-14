@@ -777,6 +777,7 @@ describe("hook command permission admission", () => {
         if (request.nonce) opened.resolve(request);
       } };
       const gate = new ApprovalGate(wc as never);
+      const commitStagedAllowSaves = vi.spyOn(gate, "commitStagedAllowSaves");
       const authorizeCommand = createHookCommandAuthorizer({ permissionManager: p.permissionManager, approvalGate: gate });
       const running = authorizeCommand({ ...hook, command: ["printf", "ready"] }, payload, p.root);
       const request = await opened.promise;
@@ -799,6 +800,8 @@ describe("hook command permission admission", () => {
       }, wc as never)).toMatchObject({ choice: "allow-always" });
       const result = await running;
       expect(result.decision, result.reason).toBe(evidence === "intact" ? "allow" : "deny");
+      expect(commitStagedAllowSaves).toHaveBeenCalledTimes(evidence === "lost while open" ? 0 : 1);
+      if (evidence !== "lost while open") expect(commitStagedAllowSaves.mock.calls[0]?.[3]).toBeTypeOf("function");
       expect(adds).toHaveBeenCalledTimes(evidence === "intact" ? 1 : 0);
       const rules = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")).rules : [];
       expect(rules).toHaveLength(evidence === "intact" ? 1 : 0);
