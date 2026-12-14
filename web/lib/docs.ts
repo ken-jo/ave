@@ -413,7 +413,9 @@ const ko: Record<DocSlug, DocPage> = {
         blocks: [
           { p: "대화에서 ‘매주 회의록을 모아 결정 사항과 다음 할 일을 정리하는 템플릿을 제안해 줘’라고 요청해 보세요. 작업 보드에서 단계별 작업 공간, 하위 에이전트, 검토 조건과 승인 시점을 확인하세요." },
           { p: "승인한 버전을 예약하세요. 무인 실행 요건을 충족하면 예산과 중단 조건을 적용할 수 있습니다. 중간 산출물은 다음 단계로 넘어가기 전에 따로 승인을 요청할 수 있습니다." },
-          { p: "각 단계는 지정한 프로젝트 폴더에서 실행되며 무시된 파일과 Git LFS 작업도 처리합니다. 루틴이나 단계가 막히면 실패 사유를 확인하고 해당 카드로 이동하세요. 실패한 단계는 다시 시도할 수 있습니다." },
+          { p: "선택한 프로젝트는 각 단계에 필요한 파일의 원본입니다. 각 단계는 별도로 준비한 작업 공간에서 실행됩니다. Git 프로젝트는 작업 트리를 만들고, 그 외에는 새 폴더에 지정한 입력 파일을 복사합니다." },
+          { p: "기본적으로 무시된 파일과 폴더는 제외됩니다. Git 작업 트리에서는 조건에 맞는 무시된 파일을 복사하거나 폴더를 연결하도록 직접 지정할 수 있습니다. Git LFS 작업도 지원합니다." },
+          { p: "루틴이나 단계가 막히면 실패 사유를 확인하고 해당 카드로 이동하세요. 실패한 단계는 다시 시도할 수 있습니다." },
         ],
       },
       {
@@ -936,7 +938,9 @@ const en: Record<DocSlug, DocPage> = {
         blocks: [
           { p: "Try asking “Suggest a weekly template that turns meeting notes into decisions and next steps.” In the Work Board, check each stage’s workspace, subagents, review criteria and approvals." },
           { p: "Schedule the version you approve. For eligible unattended runs, set a budget and stop conditions. You can require separate approval of an intermediate output before the next stage." },
-          { p: "Stages run in the selected project folder and handle ignored files and Git LFS operations. If a routine or stage is blocked, check the reason and open the linked card. You can retry a failed stage." },
+          { p: "The selected project is the source. Each stage runs in its own prepared workspace. For Git projects, Ave creates a worktree. Otherwise, it seeds a new folder with the stage’s declared inputs." },
+          { p: "Ignored files and folders are excluded by default. For Git worktrees, you can opt in to copying eligible ignored files or linking eligible ignored folders. Ave also handles Git LFS operations." },
+          { p: "If a routine or stage is blocked, check the reason and open the linked card. You can retry a failed stage." },
         ],
       },
       {

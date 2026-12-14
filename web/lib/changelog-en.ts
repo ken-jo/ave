@@ -292,9 +292,9 @@ const EN: Record<string, EnBlock[]> = {
           ]
         },
         {
-          title: "Stages run in the right folder and explain why they stop",
+          title: "Each stage gets its own workspace and explains why it stops",
           points: [
-            "Stages use the appropriate project folder, with handling for ignored files and Git LFS. Blocked routines and stages report why they stopped and let you find the relevant card. (#740, #874, #878, #888, #889, #890, #891, #893, #910, #914)"
+            "The selected project is the source. Each stage runs in its own prepared workspace, a Git worktree or a folder seeded with declared inputs. Eligible ignored inputs are opt-in for Git worktrees. Ave also handles Git LFS operations. Blocked routines and stages report why they stopped and let you find the relevant card. (#740, #874, #878, #888, #889, #890, #891, #893, #910, #914)"
           ]
         },
         {
