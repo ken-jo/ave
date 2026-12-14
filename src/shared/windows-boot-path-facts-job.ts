@@ -276,11 +276,10 @@ export function windowsBootPathFactsPipe(handles: WindowsBootPathFactsHandles, _
     if (BROKEN_PIPE_ERRORS.includes(error)) return 0;
     throw new Error("Windows path facts pipe failed");
   };
-  const cancelAndDrain = (handle: Handle, overlapped: unknown, release: () => void): Promise<void> => {
-    api.cancel(handle, overlapped);
+  const cancelAndDrain = (handle: Handle, overlapped: unknown, release: () => void): void => {
     // CancelIoEx only requests cancellation. Release the native storage after
     // observing completion without blocking the worker's message loop.
-    return new Promise(resolve => {
+    drain = new Promise(resolve => {
       const complete = () => {
         if (!api.result(handle, overlapped, count, 0) && api.lastError() === ERROR_IO_INCOMPLETE) {
           setImmediate(complete);
@@ -289,8 +288,13 @@ export function windowsBootPathFactsPipe(handles: WindowsBootPathFactsHandles, _
           resolve();
         }
       };
-      complete();
+      queueMicrotask(complete);
     });
+    try {
+      api.cancel(handle, overlapped);
+    } catch {
+      // The host stops the helper independently. Keep polling for completion.
+    }
   };
   const transfer = <T>(io: PipeTransfer, handle: Handle, limit: number,
     finish: (bytes: unknown, size: number) => T, frame?: Uint8Array): T => {
@@ -319,7 +323,7 @@ export function windowsBootPathFactsPipe(handles: WindowsBootPathFactsHandles, _
       if (pending) throw new Error("Windows path facts pipe interrupted");
       return finish(buffer, pipeResult(ok, error));
     } finally {
-      if (pending) drain = cancelAndDrain(handle, overlapped, release);
+      if (pending) cancelAndDrain(handle, overlapped, release);
       else release();
     }
   };

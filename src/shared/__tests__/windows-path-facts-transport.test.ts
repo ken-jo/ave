@@ -329,7 +329,7 @@ describe("Windows path facts transport", () => {
     }
   });
 
-  it.each(["read", "write"] as const)("retains native storage until a pending %s is canceled and drained", async direction => {
+  it.each([["read", false], ["write", false], ["read", true]] as const)("drains a pending %s when cancellation throws %s", async (direction, throwOnCancel) => {
     const { windowsBootPathFactsPipe } = await vi.importActual<typeof import("../windows-boot-path-facts-job.js")>("../windows-boot-path-facts-job.js");
     const handles = { input: 1, output: 2, process: 3, stopEvent: 4, ioEvent: 5 };
     const handle = direction === "read" ? handles.output : handles.input;
@@ -351,13 +351,18 @@ describe("Windows path facts transport", () => {
       record = overlapped;
       return 0;
     });
-    const cancel = vi.fn(() => 1);
+    let drainInstalled = false;
+    const cancel = vi.fn(() => {
+      drainInstalled = pipe.drained() !== undefined;
+      if (throwOnCancel) throw new Error("CancelIoEx binding failed");
+      return 1;
+    });
     const result = vi.fn((file, overlapped) => {
       expect([file, overlapped]).toEqual([handle, record]);
       expect(heap.has(record) && heap.has(data)).toBe(true);
       return 0;
     });
-    const lastError = vi.fn().mockReturnValueOnce(997).mockReturnValueOnce(996).mockReturnValueOnce(995);
+    const lastError = vi.fn().mockReturnValueOnce(997).mockReturnValueOnce(996).mockReturnValueOnce(throwOnCancel ? 109 : 995);
     const pipe = windowsBootPathFactsPipe(handles, {
       ffi: {
         alloc, free,
@@ -372,6 +377,8 @@ describe("Windows path facts transport", () => {
       expect(() => direction === "read" ? pipe.read(frame.length) : pipe.write(frame)).toThrow("Windows path facts pipe interrupted");
       expect(transfer).toHaveBeenCalledOnce();
       expect(cancel).toHaveBeenCalledExactlyOnceWith(handle, record);
+      expect(drainInstalled).toBe(true);
+      await Promise.resolve();
       expect(result).toHaveBeenCalledOnce();
       expect(free).not.toHaveBeenCalled();
       expect(heap.size).toBe(2);
