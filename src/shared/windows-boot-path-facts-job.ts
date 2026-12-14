@@ -1,7 +1,7 @@
 import { createRequire } from "node:module";
+import { randomUUID } from "node:crypto";
 import type * as Ffi from "koffi";
 import { windowsPathKindHelperUnavailable } from "../main/windows-path-kind-launcher.js";
-import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
 import { windowsCommandLine } from "./windows-command-line.js";
 
 type Handle = number | bigint;
@@ -10,13 +10,20 @@ export interface WindowsBootPathFactsHandles {
   readonly input: Handle;
   readonly output: Handle;
   readonly process: Handle;
+  readonly stopEvent: Handle;
+  readonly ioEvent: Handle;
 }
 
 const PIPE_CHUNK_BYTES = 64 * 1024;
 const WAIT_OBJECT_0 = 0;
 const WAIT_TIMEOUT = 258;
 const BROKEN_PIPE_ERRORS = [109, 232];
-const ERROR_NOT_FOUND = 1168;
+const ERROR_IO_INCOMPLETE = 996;
+const ERROR_IO_PENDING = 997;
+const INFINITE = 0xffffffff;
+const FILE_FLAG_OVERLAPPED = 0x40000000;
+const FILE_FLAG_FIRST_PIPE_INSTANCE = 0x80000;
+const PIPE_REJECT_REMOTE_CLIENTS = 8;
 const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000;
 const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9;
 const PROC_THREAD_ATTRIBUTE_PARENT_PROCESS = 0x20000;
@@ -27,7 +34,6 @@ const CREATE_NO_WINDOW = 0x08000000;
 const CREATE_SUSPENDED = 0x4;
 const STARTF_USESTDHANDLES = 0x100;
 const DUPLICATE_SAME_ACCESS = 2;
-const CLOSED_THREAD = -1n;
 
 let native: ReturnType<typeof bindWindowsPathFactsProcess> | undefined;
 
@@ -53,12 +59,15 @@ function bindWindowsPathFactsProcess() {
     terminate: kernel.func("int __stdcall TerminateJobObject(intptr_t, uint32_t)"),
     terminateProcess: kernel.func("int __stdcall TerminateProcess(intptr_t, uint32_t)"),
     close: kernel.func("int __stdcall CloseHandle(intptr_t)"),
-    createPipe: kernel.func("int __stdcall CreatePipe(_Out_ intptr_t *, _Out_ intptr_t *, void *, uint32_t)"),
+    createPipe: kernel.func("intptr_t __stdcall CreateNamedPipeW(str16, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, void *)"),
+    clientPid: kernel.func("int __stdcall GetNamedPipeClientProcessId(intptr_t, void *)"),
     openFile: kernel.func("intptr_t __stdcall CreateFileW(str16, uint32_t, uint32_t, void *, uint32_t, uint32_t, intptr_t)"),
     currentProcess: kernel.func("intptr_t __stdcall GetCurrentProcess()"),
-    currentThread: kernel.func("intptr_t __stdcall GetCurrentThread()"),
     duplicate: kernel.func("int __stdcall DuplicateHandle(intptr_t, intptr_t, intptr_t, _Out_ intptr_t *, uint32_t, int, uint32_t)"),
-    cancel: kernel.func("int __stdcall CancelSynchronousIo(intptr_t)"),
+    createEvent: kernel.func("intptr_t __stdcall CreateEventW(void *, int, int, void *)"),
+    signal: kernel.func("int __stdcall SetEvent(intptr_t)"),
+    cancel: kernel.func("int __stdcall CancelIoEx(intptr_t, void *)"),
+    result: kernel.func("int __stdcall GetOverlappedResult(intptr_t, void *, void *, int)"),
     init: kernel.func("int __stdcall InitializeProcThreadAttributeList(void *, uint32_t, uint32_t, void *)"),
     attribute: kernel.func("int __stdcall UpdateProcThreadAttribute(void *, uint32_t, uintptr_t, void *, size_t, void *, void *)"),
     free: kernel.func("void __stdcall DeleteProcThreadAttributeList(void *)"),
@@ -66,6 +75,7 @@ function bindWindowsPathFactsProcess() {
     read: kernel.func("int __stdcall ReadFile(intptr_t, void *, uint32_t, void *, void *)"),
     write: kernel.func("int __stdcall WriteFile(intptr_t, const void *, uint32_t, void *, void *)"),
     wait: kernel.func("uint32_t __stdcall WaitForSingleObject(intptr_t, uint32_t)"),
+    waitAny: kernel.func("uint32_t __stdcall WaitForMultipleObjects(uint32_t, const void *, int, uint32_t)"),
     exitCode: kernel.func("int __stdcall GetExitCodeProcess(intptr_t, void *)"),
     lastError: kernel.func("uint32_t __stdcall GetLastError()"),
   };
@@ -76,26 +86,66 @@ function getNative() {
   return native;
 }
 
+function handleBuffer(handles: readonly Handle[]): Buffer {
+  const buffer = Buffer.alloc(handles.length * 8);
+  for (const [index, handle] of handles.entries()) buffer.writeBigInt64LE(BigInt(handle), index * 8);
+  return buffer;
+}
+
+function timeoutUntil(deadline: number): number {
+  return Math.max(0, Math.floor(deadline - performance.now()));
+}
+
+function invalidFile(handle: Handle): boolean {
+  return handle === -1 || handle === -1n;
+}
+
+export interface WindowsBootPathFactsProcess {
+  handles: WindowsBootPathFactsHandles;
+  signalStop(): void;
+  terminate(): void;
+  exited(deadline: number): boolean;
+  close(): void;
+}
+
 /** The host creates the verified helper inside its unnamed job and retains all parent handles. */
-export function startWindowsBootPathFactsProcess(executable: string, onCleanupFailure: (error: Error) => void): {
-  handles: WindowsBootPathFactsHandles; terminate(): void; close(): void;
-} {
-  const api = getNative();
+export function startWindowsBootPathFactsProcess(executable: string, deadline: number,
+  onCleanupFailure: (error: Error) => void): WindowsBootPathFactsProcess | undefined {
+  let api: ReturnType<typeof getNative>;
+  try {
+    api = getNative();
+  } catch {
+    return undefined;
+  }
   const fail = (step: string) => windowsPathKindHelperUnavailable(`Windows path facts helper startup failed (${step}, Windows error ${api.lastError()})`);
   const job = api.createJob(null, null) as Handle;
-  if (!job) throw fail("job creation");
+  if (!job) return undefined;
   const parents: Handle[] = [];
   const children: Handle[] = [];
-  let stagingProcess: Handle | undefined;
+  const processes: Handle[] = [];
   let started = false;
-  const pipe = (childIndex: 0 | 1): Handle => {
-    const read: [Handle] = [0];
-    const write: [Handle] = [0];
-    if (!api.createPipe(read, write, null, PIPE_CHUNK_BYTES)) throw fail("pipe creation");
-    const [child, parent] = childIndex === 0 ? [read[0], write[0]] : [write[0], read[0]];
-    children.push(child);
+  const exited = (until: number) => processes.every(process => api.wait(process, timeoutUntil(until)) === WAIT_OBJECT_0);
+  const pipe = (hostWrites: boolean): Handle => {
+    // Only the host opens the local, single-instance pipe. The helper receives
+    // an already connected handle, and the name never crosses its boundary.
+    const name = `\\\\.\\pipe\\ave-boot-${randomUUID()}`;
+    const mode = hostWrites ? 2 : 1;
+    const parent = api.createPipe(name, mode | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+      PIPE_REJECT_REMOTE_CLIENTS, 1, PIPE_CHUNK_BYTES, PIPE_CHUNK_BYTES, 0, null) as Handle;
+    if (invalidFile(parent)) throw fail("pipe creation");
     parents.push(parent);
+    const child = api.openFile(name, hostWrites ? 0x80000000 : 0x40000000, 0, null, 3, 0x100000, 0) as Handle;
+    if (invalidFile(child)) throw fail("pipe connection");
+    children.push(child);
+    const pid = Buffer.alloc(4);
+    if (!api.clientPid(parent, pid) || pid.readUInt32LE() !== process.pid) throw fail("pipe peer verification");
     return parent;
+  };
+  const event = (): Handle => {
+    const handle = api.createEvent(null, 1, 0, null) as Handle;
+    if (!handle) throw fail("event creation");
+    parents.push(handle);
+    return handle;
   };
   const command = () => Buffer.from(`${windowsCommandLine(executable, ["--boot-path-facts"])}\0`, "utf16le");
   const launch = (parent?: Handle, streams?: readonly Handle[]): Handle => {
@@ -108,13 +158,9 @@ export function startWindowsBootPathFactsProcess(executable: string, onCleanupFa
     const length = Number(bytes.readBigUInt64LE());
     if (length === 0) throw fail("attribute sizing");
     const storage = Buffer.alloc(length);
-    if (!api.init(storage, entries.length, 0, bytes)) throw fail("attribute initialization");
-    const values = entries.map(([attribute, handles]) => {
-      const buffer = Buffer.alloc(handles.length * 8);
-      for (const [index, handle] of handles.entries()) buffer.writeBigInt64LE(BigInt(handle), index * 8);
-      return { attribute, buffer };
-    });
+    const values = entries.map(([attribute, handles]) => ({ attribute, buffer: handleBuffer(handles) }));
     const info = Buffer.alloc(24);
+    if (!api.init(storage, entries.length, 0, bytes)) throw fail("attribute initialization");
     try {
       for (const { attribute, buffer } of values) {
         if (!api.attribute(storage, 0, attribute, buffer, buffer.length, null, null)) throw fail("process attributes");
@@ -140,15 +186,17 @@ export function startWindowsBootPathFactsProcess(executable: string, onCleanupFa
     const limits = Buffer.alloc(api.ffi.sizeof(api.jobLimits));
     limits.writeUInt32LE(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, api.ffi.offsetof(api.jobLimits, "flags"));
     if (!api.setJob(job, JOB_OBJECT_EXTENDED_LIMIT_INFORMATION, limits, limits.length)) throw fail("job configuration");
-    const input = pipe(0);
-    const output = pipe(1);
+    const input = pipe(true);
+    const output = pipe(false);
+    const stopEvent = event();
+    const ioEvent = event();
     const error = api.openFile("NUL", 0x40000000, 3, null, 3, 0, 0) as Handle;
-    if (error === -1 || error === -1n) throw fail("diagnostic handle");
+    if (invalidFile(error)) throw fail("diagnostic handle");
     children.push(error);
     // Only the suspended copy has inheritable handles. Both copies are created
     // from the same locked image and the staging copy never executes.
     const staging = launch();
-    stagingProcess = staging;
+    processes.push(staging);
     const self = api.currentProcess();
     const inherited = children.map(handle => {
       const duplicate: [Handle] = [0];
@@ -156,17 +204,20 @@ export function startWindowsBootPathFactsProcess(executable: string, onCleanupFa
       return duplicate[0];
     });
     const process = launch(staging, inherited);
-    parents.push(process);
+    processes.push(process);
     if (!api.terminateProcess(staging, 1) && api.wait(staging, 0) !== WAIT_OBJECT_0) throw fail("pipe staging teardown");
     started = true;
     return {
-      handles: { input, output, process },
+      handles: { input, output, process, stopEvent, ioEvent },
+      signalStop() {
+        if (!api.signal(stopEvent)) throw fail("stop event");
+      },
       terminate() {
         let failure: Error | undefined;
         try {
           if (!api.terminate(job, 1)) {
             const status = api.lastError();
-            if (api.wait(process, 0) !== WAIT_OBJECT_0) {
+            if (!exited(0)) {
               failure = windowsPathKindHelperUnavailable(`Windows path facts helper could not be stopped (Windows error ${status})`);
             }
           }
@@ -175,77 +226,82 @@ export function startWindowsBootPathFactsProcess(executable: string, onCleanupFa
         }
         if (failure) throw failure;
       },
-      close() { for (const handle of parents) api.close(handle); },
+      exited,
+      close() { for (const handle of [...parents, ...processes]) api.close(handle); },
     };
-  } finally {
-    if (stagingProcess !== undefined) api.close(stagingProcess);
-    for (const handle of children) api.close(handle);
-    if (!started) {
-      if (!api.close(job)) onCleanupFailure(windowsPathKindHelperUnavailable(`Windows path facts helper job could not be closed (Windows error ${api.lastError()})`));
-      for (const handle of parents) api.close(handle);
+  } catch {
+    const closed = api.close(job);
+    if (!closed || !exited(deadline)) {
+      const failure = windowsPathKindHelperUnavailable("Windows path facts helper startup teardown could not be confirmed");
+      onCleanupFailure(failure);
+      throw failure;
     }
+    return undefined;
+  } finally {
+    for (const handle of children) api.close(handle);
+    if (!started) for (const handle of [...parents, ...processes]) api.close(handle);
   }
 }
 
-/** Stops publication and takes ownership of the worker's native thread handle. */
-export function takeWindowsBootPathFactsThread(slot: BigInt64Array): bigint {
-  return Atomics.exchange(slot, 0, CLOSED_THREAD);
-}
-
-export function cancelWindowsBootPathFactsIo(thread: bigint): boolean {
+/** The worker borrows every native handle from the host. */
+export function windowsBootPathFactsPipe(handles: WindowsBootPathFactsHandles) {
   const api = getNative();
-  if (api.cancel(thread)) return true;
-  const error = api.lastError();
-  if (error === ERROR_NOT_FOUND) return false;
-  throw windowsPathKindHelperUnavailable(`Windows path facts worker I/O could not be canceled (Windows error ${error})`);
-}
-
-export function closeWindowsBootPathFactsThread(thread: bigint): void {
-  getNative().close(thread);
-}
-
-/** The worker borrows pipes and the process handle. It never owns the job. */
-export function windowsBootPathFactsPipe(handles: WindowsBootPathFactsHandles, state: Int32Array, closed: number, slot: BigInt64Array) {
-  const api = getNative();
-  const self = api.currentProcess();
-  const thread: [Handle] = [0];
-  if (!api.duplicate(self, api.currentThread(), self, thread, 0, 0, DUPLICATE_SAME_ACCESS)) {
-    throw new Error("Could not register the Windows path facts worker thread");
-  }
-  if (Atomics.compareExchange(slot, 0, 0n, BigInt(thread[0])) !== 0n) {
-    api.close(thread[0]);
-    throw new Error("Windows path facts session closed");
-  }
-  const checkOpen = () => {
-    if (Atomics.load(state, 0) === closed) throw new Error("Windows path facts session closed");
-  };
   const count = Buffer.alloc(4);
   const readBuffer = Buffer.alloc(PIPE_CHUNK_BYTES);
-  const pipeResult = (ok: number) => {
+  const overlapped = Buffer.alloc(32);
+  const ioWait = handleBuffer([handles.stopEvent, handles.ioEvent]);
+  const exitWait = handleBuffer([handles.stopEvent, handles.process]);
+  let drain: Promise<readonly Buffer[]> | undefined;
+  const pipeResult = (ok: number, error: number) => {
     if (ok) return count.readUInt32LE();
-    if (BROKEN_PIPE_ERRORS.includes(api.lastError())) return 0;
+    if (BROKEN_PIPE_ERRORS.includes(error)) return 0;
     throw new Error("Windows path facts pipe failed");
   };
+  const interrupt = (handle: Handle, buffer: Buffer): never => {
+    api.cancel(handle, overlapped);
+    // CancelIoEx only requests cancellation. Keep the buffers reachable and
+    // observe completion without blocking the worker's message loop.
+    drain = new Promise(resolve => {
+      const complete = () => {
+        if (!api.result(handle, overlapped, count, 0) && api.lastError() === ERROR_IO_INCOMPLETE) {
+          setImmediate(complete);
+        } else {
+          resolve([buffer, overlapped, count]);
+        }
+      };
+      complete();
+    });
+    throw new Error("Windows path facts pipe interrupted");
+  };
+  const transfer = (io: typeof api.read | typeof api.write, handle: Handle, buffer: Buffer, limit: number): number => {
+    if (api.wait(handles.stopEvent, 0) !== WAIT_TIMEOUT) throw new Error("Windows path facts session closed");
+    overlapped.fill(0);
+    overlapped.writeBigInt64LE(BigInt(handles.ioEvent), 24);
+    if (!io(handle, buffer, limit, null, overlapped)) {
+      const error = api.lastError();
+      if (error !== ERROR_IO_PENDING) return pipeResult(0, error);
+      if (api.waitAny(2, ioWait, 0, INFINITE) !== WAIT_OBJECT_0 + 1) {
+        return interrupt(handle, buffer);
+      }
+    }
+    const ok = api.result(handle, overlapped, count, 0);
+    const error = ok ? 0 : api.lastError();
+    if (error === ERROR_IO_INCOMPLETE) return interrupt(handle, buffer);
+    return pipeResult(ok, error);
+  };
   return {
+    drained: () => drain,
     read(limit = PIPE_CHUNK_BYTES): Buffer {
-      checkOpen();
-      const size = pipeResult(api.read(handles.output, readBuffer, limit, count, null));
+      const size = transfer(api.read, handles.output, readBuffer, limit);
       return Buffer.from(readBuffer.subarray(0, size));
     },
     write(frame: Uint8Array): boolean {
-      checkOpen();
-      return pipeResult(api.write(handles.input, frame, frame.length, count, null)) === frame.length;
+      return transfer(api.write, handles.input, Buffer.from(frame), frame.length) === frame.length;
     },
-    exitStatus(): number {
-      const deadline = performance.now() + TOOL_TIMEOUT_POLICY.windowsAclRequestMs;
-      let status = api.wait(handles.process, 0);
-      while (status === WAIT_TIMEOUT) {
-        checkOpen();
-        if (performance.now() >= deadline) throw Object.assign(new Error("Windows path facts helper did not exit"), { code: "ETIMEDOUT" });
-        Atomics.wait(state, 0, Atomics.load(state, 0), 1);
-        status = api.wait(handles.process, 0);
-      }
-      if (status !== WAIT_OBJECT_0 || !api.exitCode(handles.process, count)) throw new Error("Could not inspect the Windows path facts helper exit");
+    exitStatus(deadline: number): number {
+      const status = api.waitAny(2, exitWait, 0, timeoutUntil(deadline));
+      if (status === WAIT_TIMEOUT) throw Object.assign(new Error("Windows path facts helper did not exit"), { code: "ETIMEDOUT" });
+      if (status !== WAIT_OBJECT_0 + 1 || !api.exitCode(handles.process, count)) throw new Error("Could not inspect the Windows path facts helper exit");
       return count.readUInt32LE();
     },
   };

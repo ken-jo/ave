@@ -198,11 +198,13 @@ function requestNative<T>(helper: string, mode: "--pin" | "--dacl", flags: reado
     throw Object.assign(new Error("Windows path facts command line exceeds the process limit"), { code: "E2BIG" });
   }
   const parse = (output: Uint8Array) => decode(decodeWindowsNativeReply(output));
-  const boot = input === undefined ? readWindowsBootPathFacts(helper, args, MAX_PATH_FACTS_OUTPUT_BYTES, parse) : undefined;
-  return boot ?? parse(execFileSync(helper, args, {
-    windowsHide: true, timeout: TOOL_TIMEOUT_POLICY.windowsAclRequestMs,
-    maxBuffer: MAX_PATH_FACTS_OUTPUT_BYTES, input,
-  }));
+  const oneShot = (deadline?: number): T => {
+    const timeout = deadline === undefined ? TOOL_TIMEOUT_POLICY.windowsAclRequestMs : Math.floor(deadline - performance.now());
+    if (timeout <= 0) throw Object.assign(new Error("Windows path facts request timed out before launch"), { code: "ETIMEDOUT" });
+    return parse(execFileSync(helper, args, { windowsHide: true, timeout, maxBuffer: MAX_PATH_FACTS_OUTPUT_BYTES, input }));
+  };
+  const boot = input === undefined ? readWindowsBootPathFacts(helper, args, MAX_PATH_FACTS_OUTPUT_BYTES, parse, oneShot) : undefined;
+  return boot ?? oneShot();
 }
 
 function withPathFactsHelper<T>(flags: readonly string[], launch: (helper: string) => T): T {

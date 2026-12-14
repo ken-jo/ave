@@ -1,15 +1,16 @@
 import { windowsBootPathFactsPipe } from "../shared/windows-boot-path-facts-job.js";
 import {
   WindowsBootPathFactsState, type WindowsBootPathFactsFailure, type WindowsBootPathFactsRequest,
-  type WindowsBootPathFactsResult, type WindowsBootPathFactsWorkerData,
+  type WindowsBootPathFactsResult, type WindowsBootPathFactsWorkerData, type WindowsBootPathFactsCommand,
 } from "../shared/windows-boot-path-facts.js";
 const REPLY_ID_BYTES = 8;
 const REPLY_PREFIX_BYTES = REPLY_ID_BYTES + 1;
 const STARTUP_FRAME = Buffer.from("AVBF1\r\n");
 
-export function serveWindowsBootPathFacts({ port, handles, state, ioThread }: WindowsBootPathFactsWorkerData): void {
+export function serveWindowsBootPathFacts({ port, handles, state }: WindowsBootPathFactsWorkerData): void {
   const { waiting, replied, closed } = WindowsBootPathFactsState;
   let pipe: ReturnType<typeof windowsBootPathFactsPipe> | undefined;
+  let ready = false;
   let pending: WindowsBootPathFactsRequest | undefined;
   let chunks: Buffer[] = [];
   let size = 0;
@@ -32,7 +33,6 @@ export function serveWindowsBootPathFacts({ port, handles, state, ioThread }: Wi
     finish(failure);
     Atomics.store(state, 0, closed);
     Atomics.notify(state, 0);
-    port.close();
   }
 
   function receive(chunk: Buffer): void {
@@ -63,8 +63,7 @@ export function serveWindowsBootPathFacts({ port, handles, state, ioThread }: Wi
     finish(status === 0 ? { kind: "facts", bytes: bytes.subarray(REPLY_PREFIX_BYTES) } : { kind: "exit", status });
   }
 
-  function connect() {
-    const channel = windowsBootPathFactsPipe(handles, state, closed, ioThread);
+  function handshake(channel: ReturnType<typeof windowsBootPathFactsPipe>): void {
     let offset = 0;
     while (offset < STARTUP_FRAME.length) {
       const bytes = channel.read(STARTUP_FRAME.length - offset);
@@ -73,11 +72,15 @@ export function serveWindowsBootPathFacts({ port, handles, state, ioThread }: Wi
       }
       offset += bytes.length;
     }
-    return channel;
   }
 
-  port.on("close", () => stop({ kind: "framing" }));
-  port.on("message", (request: WindowsBootPathFactsRequest) => {
+  port.on("message", (request: WindowsBootPathFactsCommand) => {
+    if (request === "retire") {
+      const drain = pipe?.drained();
+      if (drain) void drain.then(() => port.close());
+      else port.close();
+      return;
+    }
     if (stopped || Atomics.load(state, 0) === closed) return;
     if (pending) {
       stop({ kind: "framing" });
@@ -85,7 +88,15 @@ export function serveWindowsBootPathFacts({ port, handles, state, ioThread }: Wi
     }
     pending = request;
     try {
-      pipe ??= connect();
+      pipe ??= windowsBootPathFactsPipe(handles);
+      if (!ready) {
+        handshake(pipe);
+        ready = true;
+      }
+      if (Atomics.load(state, 0) === closed || performance.now() >= request.deadline) {
+        stop({ kind: "timeout" });
+        return;
+      }
       if (pipe.write(request.frame)) {
         while (pending) {
           const bytes = pipe.read();
@@ -94,11 +105,11 @@ export function serveWindowsBootPathFacts({ port, handles, state, ioThread }: Wi
         }
         if (!pending) return;
       }
-      const status = pipe.exitStatus();
+      const status = pipe.exitStatus(request.deadline);
       stop(status === 0 ? { kind: "framing" } : { kind: "exit", status });
     } catch (error) {
       const code = (error as NodeJS.ErrnoException | null)?.code;
-      stop({ kind: !pipe ? "startup" : code === "ETIMEDOUT" ? "timeout" : "framing" });
+      stop({ kind: !ready ? "startup" : code === "ETIMEDOUT" ? "timeout" : "framing" });
     }
   });
 }
