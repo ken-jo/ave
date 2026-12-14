@@ -645,9 +645,9 @@ describe("ensureAveHomePrivate", () => {
     const reinherit = script.slice(script.indexOf("private static string ReinheritChild("), script.indexOf("private static bool InheritedDeny("));
     expect(script).toContain('ReinheritChild(handle, "homes", user, elevated)');
     expect(reinherit).toContain('if (name != "homes") return "left";');
-    expect(reinherit).toContain('if (protectedAcl.Count != 1 || !PrivateGrant(protectedAcl[0], user)) return "left";');
+    expect(reinherit).toContain('if (protectedAcl.Count != 1 || !PrivateGrant(protectedAcl[0], user)) return "protected-invalid";');
     expect(reinherit).toContain("if (!protectedChild && !StaleInheritance(raw.DiscretionaryAcl, user, system))");
-    expect(reinherit).toMatch(/current\.DiscretionaryAcl == null \|\| \(protectedChild\s*\? current\.DiscretionaryAcl\.Count != 2 \|\| StaleInheritance\(current\.DiscretionaryAcl, user, system\)/u);
+    expect(reinherit).toMatch(/current\.DiscretionaryAcl == null \|\| \(protectedChild\s*\? current\.DiscretionaryAcl\.Count != 2 \|\| StaleInheritance\(current\.DiscretionaryAcl, user, true\)/u);
     expect(reinherit).toContain("(current.ControlFlags & ControlFlags.DiscretionaryAclProtected) != 0");
     expect(reinherit).toContain(": StaleInheritance(current.DiscretionaryAcl, user, system)");
   });

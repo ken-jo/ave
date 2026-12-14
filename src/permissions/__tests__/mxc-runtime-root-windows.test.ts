@@ -139,6 +139,14 @@ describe("what makes a directory the runtime root", () => {
     expect(needsHomesReinherit(root, privateFacts(`${ROOT}\\homes`))).toBe(false);
   });
 
+  it.each([
+    ["an extra allow", [...withSystem.aces, { type: 0, flags: 0, mask: 0x1200a9, sid: "S-1-5-32-545" }]],
+    ["a deny", [{ type: 1, flags: 3, mask: FULL_CONTROL, sid: SYSTEM }, ...withSystem.aces]],
+  ] as const)("does not use the either-order migration gate for a root with %s", (_shape, aces) => {
+    const root = privateFacts(ROOT, { dacl: { ...withSystem, aces: [...aces] } });
+    expect(needsHomesReinherit(root, privateFacts(`${ROOT}\\homes`))).toBe(false);
+  });
+
   it.each<[string, Partial<typeof dacl>]>([
     ["an extra grant", { aces: withSystem.aces }],
     ["a foreign owner", { owner: SYSTEM }],
@@ -415,6 +423,19 @@ describe.runIf(windows)("Windows runtime root", () => {
       expect([rootPath(), homes].map((path) => WINDOWS_RUNTIME_HOST.readFacts(path).dacl)).toEqual(finished);
     });
 
+    it("migrates legacy homes under the SYSTEM-first root order reported by NTFS", () => {
+      const homes = join(rootPath(), "homes");
+      mkdirSync(homes, { recursive: true });
+      setDacl(rootPath(), "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;{user})");
+      setDacl(homes, "D:P(A;OICI;FA;;;{user})");
+      const user = WINDOWS_RUNTIME_HOST.readFacts(rootPath()).currentUserSid;
+      expect(granting(rootPath())).toEqual([[SYSTEM, false], [user, false]]);
+      expect(granting(homes)).toEqual([[user, false]]);
+      expect(establishMxcRuntimeRoot(nativeHost())).toBe(rootPath());
+      expect(granting(rootPath())).toEqual([[SYSTEM, false], [user, false]]);
+      expect(granting(homes)).toEqual([[user, true], [SYSTEM, true]]);
+    });
+
     it.each([
       ["legacy", "D:P(A;OICI;FA;;;{user})"],
       ["user and SYSTEM", "D:P(A;OICI;FA;;;{user})(A;OICI;FA;;;SY)"],
@@ -450,6 +471,7 @@ describe.runIf(windows)("Windows runtime root", () => {
     it.each([
       ["user-first private grants", "D:P(A;OICI;FA;;;{user})(A;OICI;FA;;;SY)", ["{user}", SYSTEM]],
       ["SYSTEM-first private grants", "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;{user})", [SYSTEM, "{user}"]],
+      ["an extra allow", "D:P(A;OICI;FA;;;{user})(A;OICI;FA;;;SY)(A;;FR;;;WD)", undefined],
       ["a SYSTEM deny", "D:P(D;OICI;FA;;;SY)(A;OICI;FA;;;{user})(A;OICI;FA;;;SY)", undefined],
     ] as const)("upgrades a legacy root with protected homes containing %s", (_shape, sddl, trustees) => {
       const root = rootPath();
@@ -476,6 +498,27 @@ describe.runIf(windows)("Windows runtime root", () => {
         [rootAfter.currentUserSid, SYSTEM].map((sid) => expect.objectContaining({ type: 0, flags: 3, mask: FULL_CONTROL, sid })),
       ));
       expect(WINDOWS_RUNTIME_HOST.readFacts(homes).dacl).toEqual(homesBefore);
+    });
+
+    it("does not describe a junction HOME parent as an invalid protected access control list", () => {
+      mkdirSync(rootPath(), { recursive: true });
+      setDacl(rootPath(), "D:P(A;OICI;FA;;;{user})");
+      const target = join(scratch, "junction-target");
+      mkdirSync(target);
+      const targetBefore = WINDOWS_RUNTIME_HOST.readFacts(target).dacl;
+      junction(target, join(rootPath(), "homes"));
+
+      let failure: unknown;
+      try {
+        establishMxcSandboxHomesParent(nativeHost());
+      } catch (error) {
+        failure = error;
+      }
+      expect(failure).toBeInstanceOf(MxcRuntimeRootError);
+      expect((failure as Error).message).toMatch(/could not be inspected/u);
+      expect((failure as Error).message).not.toMatch(/invalid protected access control list/u);
+      expect(WINDOWS_RUNTIME_HOST.readFacts(target).dacl).toEqual(targetBefore);
+      expect(readdirSync(target)).toEqual([]);
     });
 
     it.each([
