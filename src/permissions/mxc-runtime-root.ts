@@ -536,10 +536,9 @@ function createWindowsRuntimeRoot(host: MxcRuntimeHost): EstablishedRoot {
     let homes = existing === undefined || legacyRoot ? undefined : existingHomesFacts(windows, root);
     // The existing migration adds SYSTEM to the legacy root and restores inheritance to its sandbox HOME parent.
     if (legacyRoot || needsHomesReinherit(facts, homes)) {
-      windows.upgradeLegacyPrivateDirectory(root, facts.elevated);
+      const outcome = windows.upgradeLegacyPrivateDirectory(root, facts.elevated);
       facts = windows.readFacts(root);
-      // The legacy-root path relies on the native migration's own child verification.
-      if (!legacyRoot) homes = existingHomesFacts(windows, root);
+      if (!legacyRoot || outcome !== "upgraded") homes = existingHomesFacts(windows, root);
     }
     const failure = windowsRuntimeRootFailure(facts, root);
     if (failure !== undefined) refuse(`Container runtime root ${root} cannot be used: ${failure}`);

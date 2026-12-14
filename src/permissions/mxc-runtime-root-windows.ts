@@ -3,7 +3,7 @@ import { win32 as winPath } from "node:path";
 import { t } from "../i18n/index.js";
 import { createWindowsPrivateDirectory, upgradeLegacyPrivateDirectory } from "../shared/ave-home.js";
 import {
-  admitWindowsReparse, isOwnerOnlyDacl, isWindowsPrivateSystemRule, pinWindowsPaths, readWindowsDacls, windowsOwnerRules, windowsPathKey,
+  admitWindowsReparse, isOwnerOnlyDacl, pinWindowsPaths, readWindowsDacls, WINDOWS_FILE_ALL_ACCESS, WINDOWS_SYSTEM_SID, windowsOwnerRules, windowsPathKey,
   type WindowsDaclFacts, type WindowsPathFacts,
 } from "../shared/windows-path-facts.js";
 
@@ -12,9 +12,8 @@ export interface MxcWindowsRuntimeHost {
   /** Create with a protected descriptor while using the verified parent. An existing directory is left as it is. */
   createPrivateDirectory(path: string, parentIdentity: string): "verified" | "target-absent";
   readPathFacts(path: string): WindowsPathFacts;
-  /** Give a root of the exact older user-only shape SYSTEM's entry and re-inherit its "homes" child (only the latter when the
-   * root already has both entries); any other shape is left. */
-  upgradeLegacyPrivateDirectory(path: string, elevated: boolean): void;
+  /** "upgraded" includes native verification of the HOME parent or its absence. "unchanged" means the root failed the migration guard. */
+  upgradeLegacyPrivateDirectory: typeof upgradeLegacyPrivateDirectory;
   /** What the OS reports for `path` on a retained handle: identity, filesystem, every component's link state, descriptor. */
   readFacts(path: string): WindowsDaclFacts;
 }
@@ -26,7 +25,7 @@ export const WINDOWS_RUNTIME_HOST: MxcWindowsRuntimeHost = Object.freeze({
     if (facts === undefined) throw new Error("The OS reported nothing for the path");
     return facts;
   },
-  upgradeLegacyPrivateDirectory: (path: string, elevated: boolean): void => { upgradeLegacyPrivateDirectory(path, elevated); },
+  upgradeLegacyPrivateDirectory,
   readFacts: (path: string): WindowsDaclFacts => {
     const [facts] = readWindowsDacls([path]);
     if (facts === undefined) throw new Error("The OS reported nothing for the path");
@@ -40,40 +39,46 @@ function ownedByThisAccount(facts: WindowsDaclFacts): boolean {
   return owner === facts.currentUserSid || (facts.elevated && owner === "S-1-5-32-544");
 }
 
+type WindowsDaclAce = NonNullable<WindowsDaclFacts["dacl"]>["aces"][number];
+
+function privateGrant(ace: WindowsDaclAce | undefined, sid: string): boolean {
+  return ace !== undefined && ace.type === 0 && ace.flags === 3 && ace.mask === WINDOWS_FILE_ALL_ACCESS && ace.sid === sid;
+}
+
 /** The legacy private shape shared by the root and its `homes` child (native `PrivateGrant`): protected, owned by the
  * user or by Administrators on an elevated run, with exactly one explicit allow for the user's inheritable full control. */
 export function isLegacyPrivateRoot(facts: WindowsDaclFacts): boolean {
   const dacl = facts.dacl;
   const [only] = dacl?.aces ?? [];
   return dacl?.protected === true && !dacl.nullDacl && ownedByThisAccount(facts) && dacl.aces.length === 1
-    && only !== undefined && only.type === 0 && only.flags === 3 && only.mask === 0x1f01ff && only.sid === facts.currentUserSid;
+    && privateGrant(only, facts.currentUserSid);
 }
 
 /** A protected user-and-SYSTEM root whose existing `homes` needs the native `ReinheritChild` repair. */
 export function needsHomesReinherit(facts: WindowsDaclFacts, homes: WindowsDaclFacts | undefined): boolean {
   const dacl = facts.dacl;
   const [user, system] = dacl?.aces ?? [];
-  const grant = (ace: typeof user, sid: string): boolean =>
-    ace !== undefined && ace.type === 0 && ace.flags === 3 && ace.mask === 0x1f01ff && ace.sid === sid;
   const child = homes?.dacl;
   return dacl?.protected === true && !dacl.nullDacl && ownedByThisAccount(facts) && dacl.aces.length === 2
-    && grant(user, facts.currentUserSid) && grant(system, "S-1-5-18") && child !== undefined && child !== null
+    && privateGrant(user, facts.currentUserSid) && privateGrant(system, WINDOWS_SYSTEM_SID) && child !== undefined && child !== null
     && (child.protected
       ? isLegacyPrivateRoot({ ...facts, dacl: child })
       : !child.nullDacl && ownedByThisAccount({ ...facts, dacl: child }) && staleInheritance(child.aces, facts.currentUserSid));
 }
 
-/** A protected HOME parent can be used as it stands when it grants both private inheritable entries. */
+/**
+ * A protected HOME parent can be kept as is when it is owned by the user (or Administrators on an elevated run)
+ * and its DACL contains exactly two explicit object- and container-inheritable full-control allow ACEs, one for
+ * the user and one for SYSTEM, in either order. The private descriptor needs only these grants, so any extra
+ * ACE, including a deny for any SID, is refused. Native `ReinheritChild` uses this same shape.
+ */
 export function hasPrivateHomesGrants(facts: WindowsDaclFacts): boolean {
   const dacl = facts.dacl;
-  if (dacl === null || dacl.nullDacl) return false;
-  try {
-    const rules = windowsOwnerRules(dacl);
-    return isOwnerOnlyDacl({ ownerSid: dacl.owner, elevated: facts.elevated, rules }, facts.currentUserSid)
-      && rules.some(isWindowsPrivateSystemRule);
-  } catch {
-    return false;
-  }
+  if (dacl?.protected !== true || dacl.nullDacl || !ownedByThisAccount(facts) || dacl.aces.length !== 2) return false;
+  const [first, second] = dacl.aces;
+  const user = facts.currentUserSid;
+  return (privateGrant(first, user) && privateGrant(second, WINDOWS_SYSTEM_SID))
+    || (privateGrant(first, WINDOWS_SYSTEM_SID) && privateGrant(second, user));
 }
 
 // The re-inherit step's own test: inherited allow entries other than exactly one each of the user's and SYSTEM's full control.

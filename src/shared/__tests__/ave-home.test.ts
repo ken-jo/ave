@@ -644,11 +644,19 @@ describe("ensureAveHomePrivate", () => {
     const script = (windowsDirectoryProtectionRequest([home()]).options as { input: string }).input;
     const reinherit = script.slice(script.indexOf("private static string ReinheritChild("), script.indexOf("private static bool InheritedDeny("));
     expect(script).toContain('ReinheritChild(handle, "homes", user, elevated)');
-    expect(reinherit).toContain('if (protectedChild && (name != "homes" || raw.DiscretionaryAcl.Count != 1 || !PrivateGrant(raw.DiscretionaryAcl[0], user))) return "left";');
+    expect(reinherit).toContain('if (name != "homes") return "left";');
+    expect(reinherit).toContain('if (protectedAcl.Count != 1 || !PrivateGrant(protectedAcl[0], user)) return "left";');
     expect(reinherit).toContain("if (!protectedChild && !StaleInheritance(raw.DiscretionaryAcl, user, system))");
     expect(reinherit).toMatch(/current\.DiscretionaryAcl == null \|\| \(protectedChild\s*\? !SameAces\(acl, current\.DiscretionaryAcl\)/u);
     expect(reinherit).toMatch(/\(current\.ControlFlags & \(ControlFlags\.DiscretionaryAclProtected \| ControlFlags\.DiscretionaryAclAutoInherited\)\)\s*!= ControlFlags\.DiscretionaryAclAutoInherited/u);
     expect(reinherit).toContain(": StaleInheritance(current.DiscretionaryAcl, user, system)");
+  });
+  it("keeps a protected sandbox HOME parent with the two private grants as is", () => {
+    const script = (windowsDirectoryProtectionRequest([home()]).options as { input: string }).input;
+    const reinherit = script.slice(script.indexOf("private static string ReinheritChild("), script.indexOf("private static bool InheritedDeny("));
+    expect(reinherit).toMatch(/if \(protectedAcl\.Count == 2 &&\s*\(\(PrivateGrant\(protectedAcl\[0\], user\) && PrivateGrant\(protectedAcl\[1\], SystemSid\)\) \|\|\s*\(PrivateGrant\(protectedAcl\[0\], SystemSid\) && PrivateGrant\(protectedAcl\[1\], user\)\)\)\) return "clean";/u);
+    const privateGrant = script.slice(script.indexOf("private static bool PrivateGrant("), script.indexOf("private static byte[] Descriptor("));
+    expect(privateGrant).toContain("common.AceQualifier == AceQualifier.AccessAllowed && !common.IsCallback");
   });
   it("adds the inherited SYSTEM grant to the replacement DACL only when the root grants it", () => {
     const script = (windowsDirectoryProtectionRequest([home()]).options as { input: string }).input;

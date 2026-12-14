@@ -765,7 +765,15 @@ public static class HomeDirectoryDacl {
       if (raw.DiscretionaryAcl == null) return "left";
       if (raw.Owner == null || (raw.Owner.Value != user.Value && !(elevated && raw.Owner.Value == "${WINDOWS_ADMINISTRATORS_SID}"))) return "left";
       bool protectedChild = (raw.ControlFlags & ControlFlags.DiscretionaryAclProtected) != 0;
-      if (protectedChild && (name != "homes" || raw.DiscretionaryAcl.Count != 1 || !PrivateGrant(raw.DiscretionaryAcl[0], user))) return "left";
+      if (protectedChild) {
+        if (name != "homes") return "left";
+        var protectedAcl = raw.DiscretionaryAcl;
+        // See hasPrivateHomesGrants.
+        if (protectedAcl.Count == 2 &&
+          ((PrivateGrant(protectedAcl[0], user) && PrivateGrant(protectedAcl[1], SystemSid)) ||
+           (PrivateGrant(protectedAcl[0], SystemSid) && PrivateGrant(protectedAcl[1], user)))) return "clean";
+        if (protectedAcl.Count != 1 || !PrivateGrant(protectedAcl[0], user)) return "left";
+      }
       bool system;
       try { system = GrantsSystem(new RawSecurityDescriptor(ReadDescriptor(home), 0).DiscretionaryAcl); }
       catch (Win32Exception) { return "unavailable"; }
