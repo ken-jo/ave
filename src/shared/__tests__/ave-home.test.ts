@@ -640,6 +640,30 @@ describe("ensureAveHomePrivate", () => {
     expect(script).toContain('ReinheritChild(home, "workspace", user, false)');
     expect(script).toContain("OpenRelative(home, name, user, 1, true, true, false, false, 7u, 0x00160080u)");
   });
+  it("re-inherits only the legacy protected sandbox HOME parent and verifies the descriptor", () => {
+    const script = (windowsDirectoryProtectionRequest([home()]).options as { input: string }).input;
+    const reinherit = script.slice(script.indexOf("private static string ReinheritChild("), script.indexOf("private static bool InheritedDeny("));
+    expect(script).toContain('ReinheritChild(handle, "homes", user, elevated)');
+    expect(reinherit).toContain('if (name != "homes") return "left";');
+    expect(reinherit).toContain('if (protectedAcl.Count != 1 || !PrivateGrant(protectedAcl[0], user)) return "protected-invalid";');
+    expect(reinherit).toContain("if (!protectedChild && !StaleInheritance(raw.DiscretionaryAcl, user, system))");
+    expect(reinherit).toMatch(/current\.DiscretionaryAcl == null \|\| \(protectedChild\s*\? current\.DiscretionaryAcl\.Count != 2 \|\| StaleInheritance\(current\.DiscretionaryAcl, user, true\)/u);
+    expect(reinherit).toContain("(current.ControlFlags & ControlFlags.DiscretionaryAclProtected) != 0");
+    expect(reinherit).toContain(": StaleInheritance(current.DiscretionaryAcl, user, system)");
+  });
+  it("keeps a protected sandbox HOME parent with the two private grants as is", () => {
+    const script = (windowsDirectoryProtectionRequest([home()]).options as { input: string }).input;
+    const reinherit = script.slice(script.indexOf("private static string ReinheritChild("), script.indexOf("private static bool InheritedDeny("));
+    expect(reinherit).toMatch(/if \(protectedAcl\.Count == 2 &&\s*\(\(PrivateGrant\(protectedAcl\[0\], user\) && PrivateGrant\(protectedAcl\[1\], SystemSid\)\) \|\|\s*\(PrivateGrant\(protectedAcl\[0\], SystemSid\) && PrivateGrant\(protectedAcl\[1\], user\)\)\)\) return "clean";/u);
+    const privateGrant = script.slice(script.indexOf("private static bool PrivateGrant("), script.indexOf("private static byte[] Descriptor("));
+    expect(privateGrant).toContain("common.AceQualifier == AceQualifier.AccessAllowed && !common.IsCallback");
+  });
+  it("adds the inherited SYSTEM grant to the replacement DACL only when the root grants it", () => {
+    const script = (windowsDirectoryProtectionRequest([home()]).options as { input: string }).input;
+    const reinherit = script.slice(script.indexOf("private static string ReinheritChild("), script.indexOf("private static bool InheritedDeny("));
+    expect(reinherit).toContain("system = GrantsSystem(new RawSecurityDescriptor(ReadDescriptor(home), 0).DiscretionaryAcl);");
+    expect(reinherit).toMatch(/if \(system\) acl\.InsertAce\(index, new CommonAce\(AceFlags\.ObjectInherit \| AceFlags\.ContainerInherit \| AceFlags\.Inherited,\s*AceQualifier\.AccessAllowed, 0x1f01ff, SystemSid, false, null\)\);/u);
+  });
   it("checks the workspace on every boot whose root passes RootSafe, not only after a root repair", () => {
     // A boot whose workspace rewrite failed leaves a D:P root that is never repairable again; this is what retries it.
     for (const repairRoot of [false, true]) {

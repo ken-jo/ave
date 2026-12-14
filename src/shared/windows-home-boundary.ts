@@ -235,19 +235,21 @@ public static class HomeDirectoryDacl {
     if (!OwnerOnly(Read(handle), user, elevated) || !GrantsSystem(new RawSecurityDescriptor(ReadDescriptor(handle), 0).DiscretionaryAcl))
       throw new InvalidOperationException("Private directory SYSTEM entry protection is unverified");
   }
-  // The one exception to proving the container runtime root as it is: a root of the exact older private shape (protected,
-  // owned by the user or, on an elevated run, Administrators; the user's inheritable full control alone) gains SYSTEM's entry, and its sandbox HOME parent
-  // re-inherits it. A root that already has both entries only re-inherits "homes", so an upgrade stopped between the two
-  // steps is finished on the next start. Any other shape is left for the caller's proof to refuse.
+  // The legacy private root (see isLegacyPrivateRoot) gains SYSTEM's entry, and its sandbox HOME parent re-inherits it.
+  // A root that already has both entries only re-inherits "homes", so an interrupted upgrade can finish on the next start.
   public static string UpgradeLegacyRoot(string path, SecurityIdentifier user, bool elevated) {
     using (var handle = OpenHome(path, user, false)) {
       var raw = new RawSecurityDescriptor(ReadDescriptor(handle), 0);
       var dacl = raw.DiscretionaryAcl;
       if ((raw.ControlFlags & ControlFlags.DiscretionaryAclProtected) == 0 || raw.Owner == null ||
         (raw.Owner.Value != user.Value && !(elevated && raw.Owner.Value == "${WINDOWS_ADMINISTRATORS_SID}")) ||
-        dacl == null || dacl.Count < 1 || dacl.Count > 2 || !PrivateGrant(dacl[0], user) || (dacl.Count == 2 && !PrivateGrant(dacl[1], SystemSid))) return "unchanged";
+        dacl == null || dacl.Count < 1 || dacl.Count > 2 || (dacl.Count == 1
+          ? !PrivateGrant(dacl[0], user)
+          : !((PrivateGrant(dacl[0], user) && PrivateGrant(dacl[1], SystemSid)) ||
+              (PrivateGrant(dacl[0], SystemSid) && PrivateGrant(dacl[1], user))))) return "unchanged";
       if (dacl.Count == 1) AddSystem(handle, user, elevated);
       var homes = ReinheritChild(handle, "homes", user, elevated);
+      if (homes == "protected-invalid") return "homes-invalid";
       if (homes == "left" || homes == "unavailable") throw new InvalidOperationException("Sandbox HOME parent inheritance could not be reset: " + homes);
       return "upgraded";
     }
@@ -764,18 +766,31 @@ public static class HomeDirectoryDacl {
       RawSecurityDescriptor raw;
       try { raw = new RawSecurityDescriptor(ReadDescriptor(handle), 0); }
       catch (Win32Exception) { return "unavailable"; }
-      if ((raw.ControlFlags & ControlFlags.DiscretionaryAclProtected) != 0 || raw.DiscretionaryAcl == null) return "left";
+      if (raw.DiscretionaryAcl == null) return "left";
       if (raw.Owner == null || (raw.Owner.Value != user.Value && !(elevated && raw.Owner.Value == "${WINDOWS_ADMINISTRATORS_SID}"))) return "left";
+      bool protectedChild = (raw.ControlFlags & ControlFlags.DiscretionaryAclProtected) != 0;
+      if (protectedChild) {
+        if (name != "homes") return "left";
+        var protectedAcl = raw.DiscretionaryAcl;
+        // See hasPrivateHomesGrants.
+        if (protectedAcl.Count == 2 &&
+          ((PrivateGrant(protectedAcl[0], user) && PrivateGrant(protectedAcl[1], SystemSid)) ||
+           (PrivateGrant(protectedAcl[0], SystemSid) && PrivateGrant(protectedAcl[1], user)))) return "clean";
+        if (protectedAcl.Count != 1 || !PrivateGrant(protectedAcl[0], user)) return "protected-invalid";
+      }
       bool system;
       try { system = GrantsSystem(new RawSecurityDescriptor(ReadDescriptor(home), 0).DiscretionaryAcl); }
       catch (Win32Exception) { return "unavailable"; }
-      if (!StaleInheritance(raw.DiscretionaryAcl, user, system)) return "clean";
+      if (!protectedChild && !StaleInheritance(raw.DiscretionaryAcl, user, system)) return "clean";
       var acl = new RawAcl(GenericAcl.AclRevision, raw.DiscretionaryAcl.Count + 1);
       int index = 0;
       // Explicit entries are kept in order, and so is an inherited deny (a sandbox deny on the root flows here): a deny is
       // never stale, and dropping it would only widen what the sandbox account can do in the workspace.
-      foreach (GenericAce ace in raw.DiscretionaryAcl) {
-        if ((ace.AceFlags & AceFlags.Inherited) == 0 || InheritedDeny(ace)) acl.InsertAce(index++, ace.Copy());
+      // A legacy protected homes replaces its sole explicit grant with the inherited grant below.
+      if (!protectedChild) {
+        foreach (GenericAce ace in raw.DiscretionaryAcl) {
+          if ((ace.AceFlags & AceFlags.Inherited) == 0 || InheritedDeny(ace)) acl.InsertAce(index++, ace.Copy());
+        }
       }
       acl.InsertAce(index++, new CommonAce(AceFlags.ObjectInherit | AceFlags.ContainerInherit | AceFlags.Inherited,
         AceQualifier.AccessAllowed, 0x1f01ff, user, false, null));
@@ -786,7 +801,11 @@ public static class HomeDirectoryDacl {
       byte[] bytes = new byte[descriptor.BinaryLength];
       descriptor.GetBinaryForm(bytes, 0);
       Check(NtSetSecurityObject(handle, 4u, bytes), "Inheritance reset failed: " + name);
-      if (StaleInheritance(new RawSecurityDescriptor(ReadDescriptor(handle), 0).DiscretionaryAcl, user, system)) {
+      var current = new RawSecurityDescriptor(ReadDescriptor(handle), 0);
+      if (current.DiscretionaryAcl == null || (protectedChild
+        ? current.DiscretionaryAcl.Count != 2 || StaleInheritance(current.DiscretionaryAcl, user, true) ||
+          (current.ControlFlags & ControlFlags.DiscretionaryAclProtected) != 0
+        : StaleInheritance(current.DiscretionaryAcl, user, system))) {
         throw new InvalidOperationException("Inheritance reset is unverified: " + name);
       }
       return "rewritten";

@@ -21,7 +21,8 @@ import {
 import { flockInstanceLocks, sqliteInstanceLocks } from "./runtime-instance-locks.js";
 import { assertMxcHolderStaging } from "./mxc-filesystem-ownership.js";
 import {
-  isLegacyPrivateRoot, needsHomesReinherit, WINDOWS_RUNTIME_HOST, windowsRuntimeRootFailure, windowsRuntimeRootMoved, type MxcWindowsRuntimeHost,
+  hasPrivateHomesGrants, isLegacyPrivateRoot, needsHomesReinherit, WINDOWS_RUNTIME_HOST, windowsRuntimeRootFailure, windowsRuntimeRootMoved,
+  type MxcWindowsRuntimeHost,
 } from "./mxc-runtime-root-windows.js";
 
 const log = createLogger("mxc-runtime-root");
@@ -531,13 +532,22 @@ function createWindowsRuntimeRoot(host: MxcRuntimeHost): EstablishedRoot {
   let windowsIdentity: string;
   try {
     let facts = windows.readFacts(root);
-    // The single exception to "never a new descriptor": the exact older user-only shape gains SYSTEM, then is proved again.
-    if (existing !== undefined && (isLegacyPrivateRoot(facts) || needsHomesReinherit(facts, existingHomesFacts(windows, root)))) {
-      windows.upgradeLegacyPrivateDirectory(root, facts.elevated);
+    const legacyRoot = existing !== undefined && isLegacyPrivateRoot(facts);
+    let homes = existing === undefined || legacyRoot ? undefined : existingHomesFacts(windows, root);
+    // The existing migration adds SYSTEM to the legacy root and restores inheritance to its sandbox HOME parent.
+    if (legacyRoot || needsHomesReinherit(facts, homes)) {
+      const outcome = windows.upgradeLegacyPrivateDirectory(root, facts.elevated);
+      if (outcome === "homes-invalid") {
+        refuse("Sandbox HOME parent has an invalid protected access control list; restore inheritance from the runtime root");
+      }
       facts = windows.readFacts(root);
+      if (!legacyRoot || outcome !== "upgraded") homes = existingHomesFacts(windows, root);
     }
     const failure = windowsRuntimeRootFailure(facts, root);
     if (failure !== undefined) refuse(`Container runtime root ${root} cannot be used: ${failure}`);
+    if (homes?.dacl?.protected && !hasPrivateHomesGrants(homes)) {
+      refuse("Sandbox HOME parent has an invalid protected access control list; restore inheritance from the runtime root");
+    }
     windowsIdentity = windowsObjectKey(facts);
   } catch (error) {
     if (error instanceof MxcRuntimeRootError) throw error;
