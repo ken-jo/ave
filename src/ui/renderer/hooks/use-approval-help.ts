@@ -42,6 +42,7 @@ export function useApprovalHelp(
   const shown = useRef<string | null>(null);
   const [openFor, setOpenFor] = useState<string | null>(null);
   const scrollRef = useRef<HTMLElement>(null);
+  const commandRef = useRef<HTMLPreElement>(null);
   const reasonRef = useRef<HTMLParagraphElement>(null);
   const [reasonVisible, setReasonVisible] = useState(false);
   const visibilityConfirmed = useRef(false);
@@ -102,6 +103,7 @@ export function useApprovalHelp(
     visibilityConfirmed.current = false;
     setReasonVisible(false);
     const body = scrollRef.current;
+    const command = commandRef.current;
     const reason = reasonRef.current;
     if (observedRequestId === null || !body || !reason) return;
 
@@ -111,7 +113,16 @@ export function useApprovalHelp(
       const entry = entries.at(-1);
       return entry?.isIntersecting === true && entry.intersectionRatio >= threshold;
     };
-    let previous: { scrollport: HTMLElement; top: number; bottom: number; height: number } | undefined;
+    let previous: {
+      scrollport: HTMLElement;
+      top: number;
+      bottom: number;
+      reasonTop: number;
+      reasonHeight: number;
+      commandTop: number | undefined;
+      commandBottom: number | undefined;
+      maxScrollTop: number;
+    } | undefined;
     let disconnectVisibility: (() => void) | undefined;
     const refreshReveal = () => {
       // The evidence body grows to full height in narrow lanes, so overflow can move to the outer card.
@@ -128,20 +139,33 @@ export function useApprovalHelp(
         bottom = Math.min(bottom, clip.bottom);
       }
       const reasonBounds = reason.getBoundingClientRect();
+      const commandBounds = command?.getBoundingClientRect();
+      const { scrollTop } = scrollport;
+      const maxScrollTop = Math.max(0, scrollport.scrollHeight - scrollport.clientHeight);
+      // Measure in scroll coordinates so a resize notification after our own reveal does not restart it.
+      const reasonTop = reasonBounds.top + scrollTop;
+      const commandTop = commandBounds && commandBounds.top + scrollTop;
+      const commandBottom = commandBounds && commandBounds.bottom + scrollTop;
       if (previous?.scrollport === scrollport && previous.top === top && previous.bottom === bottom &&
-        previous.height === reasonBounds.height) return;
-      previous = { scrollport, top, bottom, height: reasonBounds.height };
+        previous.reasonTop === reasonTop && previous.reasonHeight === reasonBounds.height &&
+        previous.commandTop === commandTop && previous.commandBottom === commandBottom &&
+        previous.maxScrollTop === maxScrollTop) return;
+      previous = { scrollport, top, bottom, reasonTop, reasonHeight: reasonBounds.height, commandTop, commandBottom, maxScrollTop };
 
       disconnectVisibility?.();
       visibilityConfirmed.current = false;
       setReasonVisible(false);
-      // Reveal within the visible part of the scrollport without moving any ancestor or changing focus.
-      if (bottom > top) {
-        if (reasonBounds.top < top || reasonBounds.height > bottom - top) {
-          scrollport.scrollTop += reasonBounds.top - top;
-        } else if (reasonBounds.bottom > bottom) {
-          scrollport.scrollTop += reasonBounds.bottom - bottom;
-        }
+      // Limit the reveal to scroll positions that keep the full command in view.
+      const minOffset = Math.max(-scrollTop, commandBounds ? commandBounds.bottom - bottom : -Infinity);
+      const maxOffset = Math.min(maxScrollTop - scrollTop,
+        commandBounds ? commandBounds.top - top : Infinity);
+      if (bottom > top && maxOffset >= minOffset) {
+        const preferredOffset = reasonBounds.top < top || reasonBounds.height > bottom - top
+          ? reasonBounds.top - top
+          : Math.max(0, reasonBounds.bottom - bottom);
+        const offset = Math.max(minOffset, Math.min(preferredOffset, maxOffset));
+        const visibleHeight = Math.min(bottom, reasonBounds.bottom - offset) - Math.max(top, reasonBounds.top - offset);
+        if (offset !== 0 && visibleHeight >= reasonBounds.height * threshold) scrollport.scrollTop = scrollTop + offset;
       }
 
       let insideScrollport = false;
@@ -172,6 +196,7 @@ export function useApprovalHelp(
     refreshReveal();
     const resizeObserver = new ResizeObserver(refreshReveal);
     resizeObserver.observe(body);
+    if (command) resizeObserver.observe(command);
     resizeObserver.observe(reason);
     for (let ancestor = body.parentElement; ancestor && ancestor !== document.documentElement; ancestor = ancestor.parentElement) {
       if (ancestor === card || clipsVertically(ancestor)) resizeObserver.observe(ancestor);
@@ -204,6 +229,7 @@ export function useApprovalHelp(
       setOpenFor(open ? requestId : null);
     },
     scrollRef,
+    commandRef,
     reasonRef,
   };
 }

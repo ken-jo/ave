@@ -181,6 +181,9 @@ describe("approval help on docked and lane cards", () => {
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
       const scrollSection = scrolledCard();
       if (this === scrollSection) return new DOMRect(0, 328.11, 400, 200);
+      if (this.dataset.testid === "approval-action-primary" && scrollSection) {
+        return new DOMRect(0, 420 - scrollSection.scrollTop, 400, 48);
+      }
       if (this.dataset.testid === "approval-help-why" && scrollSection) {
         return new DOMRect(0, 566.74 - scrollSection.scrollTop, 400, 34);
       }
@@ -189,6 +192,9 @@ describe("approval help on docked and lane cards", () => {
     const clientHeight = Object.getOwnPropertyDescriptor(Element.prototype, "clientHeight")?.get;
     vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(function (this: Element) {
       return this === scrolledCard() ? 200 : clientHeight?.call(this) ?? 0;
+    });
+    vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(function (this: Element) {
+      return this === scrolledCard() ? 300 : 0;
     });
     render(
       <ApprovalHelpContext.Provider value={{ claim, release, ackShown: ack, revision: 0 }}>
@@ -228,6 +234,79 @@ describe("approval help on docked and lane cards", () => {
     expect(document.activeElement).toBe(focus);
   });
 
+  it.each([
+    { reasonTop: 428, expectedScroll: 0, expectedRatio: 0 },
+    { reasonTop: 400, expectedScroll: 8, expectedRatio: 0.5 },
+  ])("keeps the command visible when Help starts at $reasonTop in a short dock", async ({
+    reasonTop, expectedScroll, expectedRatio,
+  }) => {
+    const claim = vi.fn(async () => ({ token: "short-dock-help" }));
+    const ackShown = vi.fn();
+    const dock = () => screen.queryByTestId(TEST_IDS.approvalDock);
+    const body = () => dock()?.querySelector<HTMLElement>('[data-testid="tool-approval-card"] > section');
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const offset = body()?.scrollTop ?? 0;
+      if (this === dock()) return new DOMRect(0, 310, 400, 98);
+      if (this === body()) return new DOMRect(0, 328, 400, 82);
+      if (this.dataset.testid === "approval-action-primary") return new DOMRect(0, 336 - offset, 400, 16);
+      if (this.dataset.testid === "approval-help-why") return new DOMRect(0, reasonTop - offset, 400, 32);
+      return new DOMRect();
+    });
+    vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(function (this: Element) {
+      return this === body() ? 82 : this === dock() ? 98 : 0;
+    });
+    vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(function (this: Element) {
+      return this === body() ? 160 : this === dock() ? 150 : 0;
+    });
+    render(
+      <div data-testid="conversation-scrollport">
+        <button type="button">Composer</button>
+        <ApprovalHelpContext.Provider value={{ claim, release: vi.fn(), ackShown, revision: 0 }}>
+          <ApprovalDock conversationLabel="Short split pane" queue={[{
+            ...request("short-dock"), toolName: "bash", toolCategory: "shell",
+            args: { command: "echo line" },
+          }]} onDecide={vi.fn()} />
+        </ApprovalHelpContext.Provider>
+      </div>,
+    );
+    const outer = dock();
+    const evidence = body();
+    assert(outer && evidence);
+    outer.style.overflowY = "auto";
+    const conversation = screen.getByTestId("conversation-scrollport");
+    conversation.scrollTop = 42;
+    const composer = screen.getByRole("button", { name: "Composer" });
+    composer.focus();
+    const windowScrollY = window.scrollY;
+    const reason = await screen.findByTestId("approval-help-why");
+    const command = within(evidence).getByTestId("approval-action-primary").getBoundingClientRect();
+    const visibleTop = Math.max(evidence.getBoundingClientRect().top, outer.getBoundingClientRect().top);
+    const visibleBottom = Math.min(evidence.getBoundingClientRect().bottom, outer.getBoundingClientRect().bottom);
+    expect(command.top).toBeGreaterThanOrEqual(visibleTop);
+    expect(command.bottom).toBeLessThanOrEqual(visibleBottom);
+    expect(evidence.scrollTop).toBe(expectedScroll);
+    expect(outer.scrollTop).toBe(0);
+    expect(conversation.scrollTop).toBe(42);
+    expect(window.scrollY).toBe(windowScrollY);
+    expect(document.activeElement).toBe(composer);
+
+    const { top, bottom, height } = reason.getBoundingClientRect();
+    const visibleRatio = (clipBottom: number) => Math.max(0, Math.min(bottom, clipBottom) - Math.max(top, visibleTop)) / height;
+    const windowRatio = visibleRatio(visibleBottom);
+    expect(windowRatio).toBe(expectedRatio);
+    act(() => {
+      expect(triggerIntersection(reason, visibleRatio(evidence.getBoundingClientRect().bottom), evidence)).toBe(1);
+      expect(triggerIntersection(reason, windowRatio, null)).toBe(1);
+    });
+    await act(async () => { await new Promise<void>((resolve) => requestAnimationFrame(() => resolve())); });
+    if (expectedRatio === 0) {
+      expect(ackShown).not.toHaveBeenCalled();
+    } else {
+      expect(ackShown).toHaveBeenCalledExactlyOnceWith("short-dock-help");
+    }
+    expect(claim).toHaveBeenCalledOnce();
+  });
+
   it.each(["lane clip", "pane clip", "resize"] as const)("reveals provisional Help after accounting for the %s", async (scenario) => {
     const claim = vi.fn(async () => ({ token: "narrow-lane-help" }));
     const ackShown = vi.fn();
@@ -241,17 +320,21 @@ describe("approval help on docked and lane cards", () => {
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
       const outer = card();
       if (paneClips && this === pane()) return new DOMRect(0, 290, 200, 155);
-      if (this === lane()) return new DOMRect(0, 290, narrow ? 200 : 260, narrow ? 175 : 60);
+      if (this === lane()) return new DOMRect(0, 290, narrow ? 200 : 260, narrow ? 175 : 110);
       if (this === outer) return new DOMRect(0, 300, narrow ? 200 : 260, 200);
       if (this === body()) return new DOMRect(0, 340 - (outer?.scrollTop ?? 0), narrow ? 200 : 260, narrow ? 400 : 160);
-      if (this.dataset.testid === "approval-help-why" && outer) {
-        return new DOMRect(0, (narrow ? 650 : 570) - outer.scrollTop - (body()?.scrollTop ?? 0), narrow ? 200 : 260, 34);
+      const offset = (outer?.scrollTop ?? 0) + (body()?.scrollTop ?? 0);
+      if (this.dataset.testid === "approval-action-primary") {
+        return new DOMRect(0, (narrow ? 352 : 384) - offset, narrow ? 200 : 260, 16);
+      }
+      if (this.dataset.testid === "approval-help-why") {
+        return new DOMRect(0, (narrow ? 448 : 408) - offset, narrow ? 200 : 260, 34);
       }
       return measure.call(this);
     });
     vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(function (this: Element) {
       if (paneClips && this === pane()) return 155;
-      return this === lane() ? (narrow ? 175 : 60) : this === card() ? 200 : this === body() ? (narrow ? 400 : 160) : 0;
+      return this === lane() ? (narrow ? 175 : 110) : this === card() ? 200 : this === body() ? (narrow ? 400 : 160) : 0;
     });
     vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(function (this: Element) {
       return this === card() ? (narrow ? 480 : 200) : this === body() ? 400 : 0;
@@ -310,7 +393,7 @@ describe("approval help on docked and lane cards", () => {
     deliver(outer);
     await waitFor(() => expect(ackShown).toHaveBeenCalledExactlyOnceWith("narrow-lane-help"));
     expect(claim).toHaveBeenCalledOnce();
-    expect(outer.scrollTop).toBe(paneClips ? 239 : 219);
+    expect(outer.scrollTop).toBe(paneClips ? 37 : 17);
     expect(body()?.scrollTop).toBe(0);
     expect(laneRoot.scrollTop).toBe(0);
     expect(conversation.scrollTop).toBe(42);
