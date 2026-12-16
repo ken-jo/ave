@@ -237,6 +237,7 @@ describe("approval help on docked and lane cards", () => {
   it.each([
     "clipped reason", "ack", "ancestor moves", "wheel then ancestor moves", "scrollTop changes then ancestor moves", "close",
     "dock wheel then ancestor moves", "dock scroll then ancestor moves", "composer keydown then ancestor moves", "attention loss",
+    "dock scroll pending at attention loss",
   ])("preserves short-dock Help behavior when the scenario is %s", async (scenario) => {
     const claim = vi.fn(async () => ({ token: "short-dock-help" }));
     const ackShown = vi.fn();
@@ -298,11 +299,15 @@ describe("approval help on docked and lane cards", () => {
     expect(window.scrollY).toBe(windowScrollY);
     expect(document.activeElement).toBe(composer);
 
-    if (scenario === "attention loss") {
-      release.mockImplementation(() => expect(evidence.scrollTop).toBe(0));
+    const losesAttention = scenario.endsWith("attention loss");
+    if (losesAttention) {
+      const dockScrollPending = scenario === "dock scroll pending at attention loss";
+      const expectedOffset = dockScrollPending ? 8 : 0;
+      if (dockScrollPending) outer.scrollTop = 1;
+      release.mockImplementation(() => expect(evidence.scrollTop).toBe(expectedOffset));
       vi.mocked(document.hasFocus).mockReturnValue(false);
       fireEvent.blur(window);
-      expect(evidence.scrollTop).toBe(0);
+      expect(evidence.scrollTop).toBe(expectedOffset);
       expect(helpExpanded(outer)).toBe("false");
       expect(release).toHaveBeenCalledExactlyOnceWith("short-dock-help");
       expect(ackShown).not.toHaveBeenCalled();
@@ -360,7 +365,7 @@ describe("approval help on docked and lane cards", () => {
       expect(ackShown).toHaveBeenCalledExactlyOnceWith("short-dock-help");
     }
     expect(claim).toHaveBeenCalledOnce();
-    if (scenario === "ack" || scenario === "close" || scenario === "attention loss") {
+    if (scenario === "ack" || scenario === "close" || losesAttention) {
       const resizeIndex = observeResize.mock.calls.findIndex(([target]) => target === reason);
       expect(resizeIndex).toBeGreaterThanOrEqual(0);
       expect(disconnectResize.mock.contexts).toContain(observeResize.mock.contexts[resizeIndex]);

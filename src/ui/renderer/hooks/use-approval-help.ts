@@ -163,9 +163,12 @@ export function useApprovalHelp(
     const clearRevealScroll = (restore: boolean) => {
       if (!revealScroll) return;
       const { scrollport, before, written } = revealScroll;
+      const canRestore = restore && scrollport.scrollTop === written &&
+        [...scrollPositions].every(([element, top]) => element.scrollTop === top);
+      if (restore && !canRestore) userScrolledFor.current = observedRequestId;
       revealScroll = undefined;
       for (const element of scrollPositions.keys()) removeScrollListeners(element);
-      if (restore && scrollport.scrollTop === written) scrollport.scrollTop = before;
+      if (canRestore) scrollport.scrollTop = before;
     };
     finishReveal.current = clearRevealScroll;
     const syncScrollListeners = (chain: Set<HTMLElement>) => {
@@ -187,7 +190,6 @@ export function useApprovalHelp(
         ? card
         : body;
       if (revealScroll && revealScroll.scrollport.scrollTop !== revealScroll.written) giveUpRevealScroll();
-      const userScrolled = userScrolledFor.current === observedRequestId;
       if (revealScroll && revealScroll.scrollport !== scrollport) clearRevealScroll(true);
       const bounds = verticalScrollBounds(scrollport);
       let top = Math.max(0, bounds.top);
@@ -216,6 +218,7 @@ export function useApprovalHelp(
         revealInvalidated = true;
       }
       if (revealScroll) syncScrollListeners(chain);
+      const userScrolled = userScrolledFor.current === observedRequestId;
       canAcknowledge = !revealInvalidated && invariantHolds;
       if (!canAcknowledge) {
         visibilityConfirmed.current = false;
