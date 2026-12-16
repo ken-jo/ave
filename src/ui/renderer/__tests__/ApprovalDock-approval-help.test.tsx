@@ -1,7 +1,8 @@
-import { triggerIntersection } from "../../../../test/renderer/setup.js";
+import { setContainerWidths, triggerIntersection } from "../../../../test/renderer/setup.js";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { ApprovalDock, ApprovalLaneCard } from "../components/permissions/ApprovalDock.js";
+import { FloatingRightLane } from "../components/FloatingRightLane.js";
 import { ApprovalHelpContext } from "../onboarding/approval-help-context.js";
 import { OnboardingSurfaceVisibilityContext, registerOpenModal } from "../../../components/ui/modal-presence.js";
 import type { ApprovalRequest } from "../types.js";
@@ -21,7 +22,7 @@ function request(id: string): ApprovalRequest {
 const helpExpanded = (scope: HTMLElement) => within(scope).getByTestId("approval-help-toggle").getAttribute("aria-expanded");
 
 beforeEach(() => { vi.spyOn(document, "hasFocus").mockReturnValue(true); });
-afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+afterEach(() => { cleanup(); setContainerWidths({ canvasWidth: Infinity }); vi.restoreAllMocks(); });
 
 describe("approval help on docked and lane cards", () => {
   it("opens by itself on a visible side-chat dock, and not on a hidden one", async () => {
@@ -227,56 +228,91 @@ describe("approval help on docked and lane cards", () => {
     expect(document.activeElement).toBe(focus);
   });
 
-  it("reveals the reason through the outer scrollport of a narrow lane card", async () => {
+  it.each(["lane clip", "pane clip", "resize"] as const)("reveals provisional Help after accounting for the %s", async (scenario) => {
     const claim = vi.fn(async () => ({ token: "narrow-lane-help" }));
     const ackShown = vi.fn();
+    const lane = () => screen.queryByTestId("floating-right-lane");
     const card = () => screen.queryByTestId(TEST_IDS.approvalLaneCard);
-    const body = () => card()?.querySelector("section.overflow-y-auto");
+    const body = () => card()?.querySelector<HTMLElement>("section.overflow-y-auto");
+    const pane = () => screen.queryByTestId("conversation-scrollport");
+    const paneClips = scenario === "pane clip";
+    let narrow = scenario !== "resize";
     const measure = HTMLElement.prototype.getBoundingClientRect;
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
       const outer = card();
-      if (this === outer) return new DOMRect(0, 300, 200, 200);
-      if (this === body()) return new DOMRect(0, 340 - (outer?.scrollTop ?? 0), 200, 400);
+      if (paneClips && this === pane()) return new DOMRect(0, 290, 200, 155);
+      if (this === lane()) return new DOMRect(0, 290, narrow ? 200 : 260, narrow ? 175 : 60);
+      if (this === outer) return new DOMRect(0, 300, narrow ? 200 : 260, 200);
+      if (this === body()) return new DOMRect(0, 340 - (outer?.scrollTop ?? 0), narrow ? 200 : 260, narrow ? 400 : 160);
       if (this.dataset.testid === "approval-help-why" && outer) {
-        return new DOMRect(0, 650 - outer.scrollTop, 200, 34);
+        return new DOMRect(0, (narrow ? 650 : 570) - outer.scrollTop - (body()?.scrollTop ?? 0), narrow ? 200 : 260, 34);
       }
       return measure.call(this);
     });
     vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(function (this: Element) {
-      return this === card() ? 200 : this === body() ? 400 : 0;
+      if (paneClips && this === pane()) return 155;
+      return this === lane() ? (narrow ? 175 : 60) : this === card() ? 200 : this === body() ? (narrow ? 400 : 160) : 0;
     });
     vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(function (this: Element) {
-      return this === card() ? 480 : this === body() ? 400 : 0;
+      return this === card() ? (narrow ? 480 : 200) : this === body() ? 400 : 0;
     });
     render(
-      <div data-testid="conversation-scrollport">
+      <div data-testid="conversation-scrollport" style={paneClips ? { overflowY: "hidden" } : undefined}>
         <button type="button">Composer</button>
         <ApprovalHelpContext.Provider value={{ claim, release: vi.fn(), ackShown, revision: 0 }}>
-          <ApprovalLaneCard conversationLabel="Narrow lane" queue={[{
-            ...request("long-lane-evidence"), toolName: "bash", toolCategory: "shell",
-            args: { command: "echo line\n".repeat(150) },
-          }]} onDecide={vi.fn()} />
+          <FloatingRightLane>
+            <ApprovalLaneCard conversationLabel="Narrow lane" queue={[{
+              ...request("long-lane-evidence"), toolName: "bash", toolCategory: "shell",
+              args: { command: "echo line\n".repeat(150) },
+            }]} onDecide={vi.fn()} />
+          </FloatingRightLane>
         </ApprovalHelpContext.Provider>
       </div>,
     );
     const conversation = screen.getByTestId("conversation-scrollport");
+    const laneRoot = screen.getByTestId("floating-right-lane");
+    // The unit DOM has no generated stylesheet or container-query layout.
+    laneRoot.style.overflowY = "auto";
+    laneRoot.scrollTop = 0;
     conversation.scrollTop = 42;
     const composer = screen.getByRole("button", { name: "Composer" });
     composer.focus();
     const windowScrollY = window.scrollY;
     const reason = await screen.findByTestId("approval-help-why");
     const outer = card();
-    assert(outer);
-    const bounds = reason.getBoundingClientRect();
-    const reasonVisible = bounds.top >= outer.getBoundingClientRect().top &&
-      bounds.bottom <= outer.getBoundingClientRect().bottom;
-    act(() => {
-      triggerIntersection(reason, reasonVisible, outer);
-      triggerIntersection(reason, reasonVisible, null);
+    const evidence = body();
+    assert(outer && evidence);
+    const ratio = (...clips: DOMRect[]) => {
+      const { top, bottom, height } = reason.getBoundingClientRect();
+      return Math.max(0, Math.min(bottom, ...clips.map((clip) => clip.bottom)) -
+        Math.max(top, ...clips.map((clip) => clip.top))) / height;
+    };
+    const deliver = (root: HTMLElement) => act(() => {
+      const cardRatio = ratio(evidence.getBoundingClientRect(), root.getBoundingClientRect());
+      const windowClips = [evidence.getBoundingClientRect(), outer.getBoundingClientRect(),
+        laneRoot.getBoundingClientRect(), new DOMRect(0, 0, window.innerWidth, window.innerHeight)];
+      if (paneClips) windowClips.push(conversation.getBoundingClientRect());
+      expect(triggerIntersection(reason, cardRatio, root)).toBe(1);
+      expect(triggerIntersection(reason, ratio(...windowClips), null)).toBe(1);
     });
+    if (scenario === "resize") {
+      deliver(evidence);
+      expect(ackShown).not.toHaveBeenCalled();
+      const previousBodyOffset = evidence.scrollTop;
+      narrow = true;
+      // The old body scroll range disappears at the narrow container breakpoint.
+      evidence.scrollTop = 0;
+      await act(async () => { setContainerWidths({ canvasWidth: 200 }); });
+      expect(previousBodyOffset).toBeGreaterThan(0);
+      expect(triggerIntersection(reason, 0, evidence)).toBe(0);
+      expect(screen.getByTestId("approval-help-why")).toBe(reason);
+    }
+    deliver(outer);
     await waitFor(() => expect(ackShown).toHaveBeenCalledExactlyOnceWith("narrow-lane-help"));
-    expect(outer.scrollTop).toBe(184);
+    expect(claim).toHaveBeenCalledOnce();
+    expect(outer.scrollTop).toBe(paneClips ? 239 : 219);
     expect(body()?.scrollTop).toBe(0);
+    expect(laneRoot.scrollTop).toBe(0);
     expect(conversation.scrollTop).toBe(42);
     expect(window.scrollY).toBe(windowScrollY);
     expect(document.activeElement).toBe(composer);

@@ -15,6 +15,15 @@ const INACTIVE_TIP: AutoTipControls = {
   revision: 0,
 };
 
+function clipsVertically(element: HTMLElement): boolean {
+  return /^(auto|scroll|hidden|clip|overlay)$/.test(getComputedStyle(element).overflowY);
+}
+
+function verticalScrollBounds(element: HTMLElement) {
+  const top = element.getBoundingClientRect().top + element.clientTop;
+  return { top, bottom: top + element.clientHeight };
+}
+
 /** Each card keeps its own unopened reservation and only spends it when the reason can be read. */
 export function useApprovalHelp(
   requestId: string | null,
@@ -35,6 +44,7 @@ export function useApprovalHelp(
   const scrollRef = useRef<HTMLElement>(null);
   const reasonRef = useRef<HTMLParagraphElement>(null);
   const [reasonVisible, setReasonVisible] = useState(false);
+  const visibilityConfirmed = useRef(false);
 
   const withdraw = useCallback(() => {
     const current = candidate.current;
@@ -89,55 +99,95 @@ export function useApprovalHelp(
 
   const observedRequestId = eligible && openFor === requestId && tip.reservation() !== undefined ? requestId : null;
   useLayoutEffect(() => {
+    visibilityConfirmed.current = false;
     setReasonVisible(false);
     const body = scrollRef.current;
     const reason = reasonRef.current;
     if (observedRequestId === null || !body || !reason) return;
 
-    // A narrow floating card lets its evidence body grow to its full height.
-    // In that layout the outer card owns the overflow.
     const card = cardScrollRef?.current;
-    const scrollport = card && card.scrollHeight > card.clientHeight && body.scrollHeight <= body.clientHeight
-      ? card
-      : body;
-
-    // Move only the card's scrollport. Scrolling the reason into view through
-    // its ancestors could also move the conversation or window.
-    const reasonBounds = reason.getBoundingClientRect();
-    const scrollTopEdge = scrollport.getBoundingClientRect().top + scrollport.clientTop;
-    const scrollBottomEdge = scrollTopEdge + scrollport.clientHeight;
-    if (reasonBounds.top < scrollTopEdge || reasonBounds.height > scrollport.clientHeight) {
-      scrollport.scrollTop += reasonBounds.top - scrollTopEdge;
-    } else if (reasonBounds.bottom > scrollBottomEdge) {
-      scrollport.scrollTop += reasonBounds.bottom - scrollBottomEdge;
-    }
-
     const threshold = 0.5;
-    let insideScrollport = false;
-    let insideWindow = false;
     const intersects = (entries: IntersectionObserverEntry[]) => {
       const entry = entries.at(-1);
       return entry?.isIntersecting === true && entry.intersectionRatio >= threshold;
     };
-    const scrollObserver = new IntersectionObserver((entries) => {
-      insideScrollport = intersects(entries);
-      setReasonVisible(insideScrollport && insideWindow);
-    }, { root: scrollport, threshold });
-    const windowObserver = new IntersectionObserver((entries) => {
-      insideWindow = intersects(entries);
-      setReasonVisible(insideScrollport && insideWindow);
-    }, { threshold });
-    scrollObserver.observe(reason);
-    windowObserver.observe(reason);
+    let previous: { scrollport: HTMLElement; top: number; bottom: number; height: number } | undefined;
+    let disconnectVisibility: (() => void) | undefined;
+    const refreshReveal = () => {
+      // The evidence body grows to full height in narrow lanes, so overflow can move to the outer card.
+      const scrollport = card && card.scrollHeight > card.clientHeight && body.scrollHeight <= body.clientHeight
+        ? card
+        : body;
+      const bounds = verticalScrollBounds(scrollport);
+      let top = Math.max(0, bounds.top);
+      let bottom = Math.min(window.innerHeight, bounds.bottom);
+      for (let ancestor = scrollport.parentElement; ancestor && ancestor !== document.documentElement; ancestor = ancestor.parentElement) {
+        if (!clipsVertically(ancestor)) continue;
+        const clip = verticalScrollBounds(ancestor);
+        top = Math.max(top, clip.top);
+        bottom = Math.min(bottom, clip.bottom);
+      }
+      const reasonBounds = reason.getBoundingClientRect();
+      if (previous?.scrollport === scrollport && previous.top === top && previous.bottom === bottom &&
+        previous.height === reasonBounds.height) return;
+      previous = { scrollport, top, bottom, height: reasonBounds.height };
+
+      disconnectVisibility?.();
+      visibilityConfirmed.current = false;
+      setReasonVisible(false);
+      // Reveal within the visible part of the scrollport without moving any ancestor or changing focus.
+      if (bottom > top) {
+        if (reasonBounds.top < top || reasonBounds.height > bottom - top) {
+          scrollport.scrollTop += reasonBounds.top - top;
+        } else if (reasonBounds.bottom > bottom) {
+          scrollport.scrollTop += reasonBounds.bottom - bottom;
+        }
+      }
+
+      let insideScrollport = false;
+      let insideWindow = false;
+      let observing = true;
+      const updateVisibility = () => {
+        if (!observing) return;
+        visibilityConfirmed.current = insideScrollport && insideWindow;
+        setReasonVisible(visibilityConfirmed.current);
+      };
+      const scrollObserver = new IntersectionObserver((entries) => {
+        insideScrollport = intersects(entries);
+        updateVisibility();
+      }, { root: scrollport, threshold });
+      const windowObserver = new IntersectionObserver((entries) => {
+        insideWindow = intersects(entries);
+        updateVisibility();
+      }, { threshold });
+      scrollObserver.observe(reason);
+      windowObserver.observe(reason);
+      disconnectVisibility = () => {
+        observing = false;
+        scrollObserver.disconnect();
+        windowObserver.disconnect();
+      };
+    };
+
+    refreshReveal();
+    const resizeObserver = new ResizeObserver(refreshReveal);
+    resizeObserver.observe(body);
+    resizeObserver.observe(reason);
+    for (let ancestor = body.parentElement; ancestor && ancestor !== document.documentElement; ancestor = ancestor.parentElement) {
+      if (ancestor === card || clipsVertically(ancestor)) resizeObserver.observe(ancestor);
+    }
+    window.addEventListener("resize", refreshReveal);
     return () => {
-      scrollObserver.disconnect();
-      windowObserver.disconnect();
+      resizeObserver.disconnect();
+      window.removeEventListener("resize", refreshReveal);
+      disconnectVisibility?.();
+      visibilityConfirmed.current = false;
     };
   }, [observedRequestId, cardScrollRef]);
 
   useFirstVisibleFrame(observedRequestId !== null && reasonVisible ? 0 : null, reasonRef, () => {
     const current = candidate.current;
-    if (!eligible || !reasonVisible || !current || current.requestId !== requestId || current.owner !== blockerOwner ||
+    if (!eligible || !visibilityConfirmed.current || !current || current.requestId !== requestId || current.owner !== blockerOwner ||
       !onlyOwnBlocker() || !pageActive.current || !windowAttended()) return;
     candidate.current = null;
     shown.current = requestId;
