@@ -7,7 +7,7 @@ vi.mock("node:fs", async original => (await import("../../../__tests__/support/s
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { setProvenLinuxHolderRoute } from "../../../permissions/linux-holder-route.js";
 import { isMxcExtensionBackendSelected } from "../../../sandbox/wrap-bundled-command.js";
 import { __resetMacExtensionPlanForTest, setMacExtensionPlan } from "../../../permissions/sandbox-capability.js";
@@ -50,7 +50,7 @@ import { emptyUpdateHistory, type UpdateHistory } from "../../updates/history.js
 import type { SyncProgressView } from "../../../shared/git-marketplace.js";
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 import { cleanupAfterClosing } from "../../../__tests__/support/fixture-cleanup.js";
-import { nodeFolders } from "../../__tests__/fixtures/folder-fs.js";
+import { nodeFolders, writeFolderFiles } from "../../__tests__/fixtures/folder-fs.js";
 import { UNREACHABLE_OFFICIAL } from "../../__tests__/fixtures/official.js";
 import mixedHostProtocols from "../../__tests__/fixtures/mixed-host-protocols.json" with { type: "json" };
 import { setProcessPlatform } from "../../../__tests__/support/process-platform.js";
@@ -564,18 +564,32 @@ describe("MarketplaceService", () => {
   });
 
   it("installs and updates nothing while boot refuses the home folder", async () => {
-    await build(policyLoad({}), undefined, git.runner);
-    const { url } = market();
-    await addMarket(url);
-    const key = { sourceId: "acme-tools", kind: "skill" as const, name: "review" };
+    const run = vi.spyOn(fixtureGit, "run").mockRejectedValue(new Error("Fixture Git unavailable"));
+    const preflight = vi.spyOn(fixtureGit, "preflight");
+    onTestFinished(() => {
+      run.mockRestore();
+      preflight.mockRestore();
+    });
+    const folder = join(root, "review");
+    writeFolderFiles(folder, {
+      "ave-package.json": descriptor("skill", "review", "1.0.0", { entry: "SKILL.md" }),
+      "SKILL.md": skill("review", "Review the change."),
+    });
+    const preview = await service.previewSource({ input: folder, auth: "none" });
+    const source = await service.addSource({ previewId: previewIdOf(preview) });
+    const key = { sourceId: source.id, kind: "skill" as const, name: "review" };
     const plan = await service.planInstall(key);
     setAveHomeConfigurationRefusedAtBoot(aveHome());
+    await expect(service.executeInstall("unknown-plan")).rejects.toBeInstanceOf(AveHomeConfigurationRefusedWriteError);
     await expect(service.executeInstall(plan.planId)).rejects.toBeInstanceOf(AveHomeConfigurationRefusedWriteError);
     await expect(service.applyUpdate({ key, from: "1.0.0", to: "1.1.0", switchSource: false }, () => true)).rejects.toBeInstanceOf(AveHomeConfigurationRefusedWriteError);
     const applied = await AppliedDefaults.open(join(root, "packages", "default-installs.json"));
     await expect(service.applyBootInstalls([], applied)).rejects.toBeInstanceOf(AveHomeConfigurationRefusedWriteError);
     expect(store.list()).toEqual([]);
     expect(hasMarketplaceInstallInFlight()).toBe(false);
+    expect(emitted.installProgress).toBe(0);
+    expect(run).not.toHaveBeenCalled();
+    expect(preflight).not.toHaveBeenCalled();
   });
 
   it("returns an install plan while home privacy refuses extension starts", async () => {
