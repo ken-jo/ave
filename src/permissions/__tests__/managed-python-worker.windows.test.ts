@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, parse, resolve } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -96,12 +96,32 @@ describe.runIf(process.platform === "win32")("managed Python worker on NTFS", ()
     const { default: ffi } = await import("koffi");
     const kernel = ffi.load("kernel32.dll");
     const drive = parse(root).root;
-    const otherDrive = drive.toUpperCase() === "C:\\" ? "D:\\" : "C:\\";
     const command = `"${image}" -I -S -B`;
     const dacl = vi.fn(() => undefined);
-    const otherInstallRoot = join(otherDrive, "Ave Fixture Install");
-    expect(() => holdMxcSupervisorImage(kernel, command, otherInstallRoot, dacl, otherDrive, image))
+    const driveType = kernel.func("uint32_t __stdcall GetDriveTypeW(str16)");
+    const imageDevice = statSync(image).dev;
+    const otherVolume = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"].map(letter => `${letter}:\\`).find(candidate => {
+      if (candidate === drive.toUpperCase() || driveType(candidate) !== 3) return false;
+      try { return statSync(candidate).dev !== imageDevice; } catch { return false; }
+    });
+    const otherDrive = otherVolume ?? (drive.toUpperCase() === "C:\\" ? "D:\\" : "C:\\");
+    const otherInstallRoot = otherVolume ?? otherDrive + installRoot.slice(drive.length);
+    const systemDeviceMap = "\\\\?\\GLOBALROOT\\GLOBAL??\\";
+    const volumeProbe = vi.fn((signature: string) => {
+      const call = kernel.func(signature);
+      if (otherVolume || !signature.includes("CreateFileW")) return call;
+      // On one volume, give the other drive spelling the existing install directory's identity.
+      return (file: string, ...args: unknown[]) => call(
+        file === systemDeviceMap + otherInstallRoot ? systemDeviceMap + installRoot : file,
+        ...args,
+      );
+    });
+    const volumeKernel = { func: volumeProbe } as unknown as typeof kernel;
+    expect(() => holdMxcSupervisorImage(volumeKernel, command, installRoot, dacl, otherDrive, image).release())
       .toThrow(expect.objectContaining({ code: "image-path-unverified" }));
+    expect(() => holdMxcSupervisorImage(volumeKernel, command, otherInstallRoot, dacl, drive, image).release())
+      .toThrow(expect.objectContaining({ code: "image-path-unverified" }));
+    expect(volumeProbe).not.toHaveBeenCalled();
     expect(() => holdMxcSupervisorImage(kernel, `"${launcher}"`, installRoot, dacl, drive, image))
       .toThrow(expect.objectContaining({ code: "image-path-unverified" }));
     const held = holdMxcSupervisorImage(kernel, command, installRoot, dacl, drive, image);
