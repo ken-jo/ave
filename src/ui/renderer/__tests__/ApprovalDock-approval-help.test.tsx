@@ -236,9 +236,11 @@ describe("approval help on docked and lane cards", () => {
 
   it.each([
     "clipped reason", "ack", "ancestor moves", "wheel then ancestor moves", "scrollTop changes then ancestor moves", "close",
+    "dock wheel then ancestor moves", "dock scroll then ancestor moves", "composer keydown then ancestor moves", "attention loss",
   ])("preserves short-dock Help behavior when the scenario is %s", async (scenario) => {
     const claim = vi.fn(async () => ({ token: "short-dock-help" }));
     const ackShown = vi.fn();
+    const release = vi.fn();
     const observeResize = vi.spyOn(ResizeObserver.prototype, "observe");
     const disconnectResize = vi.spyOn(ResizeObserver.prototype, "disconnect");
     const addListener = vi.spyOn(HTMLElement.prototype, "addEventListener");
@@ -248,24 +250,26 @@ describe("approval help on docked and lane cards", () => {
     const dockBottom = 408;
     const dock = () => screen.queryByTestId(TEST_IDS.approvalDock);
     const body = () => dock()?.querySelector<HTMLElement>('[data-testid="tool-approval-card"] > section');
+    const pane = () => screen.queryByTestId("conversation-scrollport");
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
       const offset = body()?.scrollTop ?? 0;
       if (this === dock()) return new DOMRect(0, dockTop, 400, dockBottom - dockTop);
       if (this === body()) return new DOMRect(0, 328, 400, 82);
+      if (this === pane()) return new DOMRect(0, 300, 400, 200);
       if (this.dataset.testid === "approval-action-primary") return new DOMRect(0, 336 - offset, 400, 16);
       if (this.dataset.testid === "approval-help-why") return new DOMRect(0, reasonTop - offset, 400, 32);
       return new DOMRect();
     });
     vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(function (this: Element) {
-      return this === body() ? 82 : this === dock() ? dockBottom - dockTop : 0;
+      return this === body() ? 82 : this === dock() ? dockBottom - dockTop : this === pane() ? 200 : 0;
     });
     vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(function (this: Element) {
       return this === body() ? 160 : this === dock() ? 150 : 0;
     });
     render(
-      <div data-testid="conversation-scrollport">
-        <button type="button">Composer</button>
-        <ApprovalHelpContext.Provider value={{ claim, release: vi.fn(), ackShown, revision: 0 }}>
+      <div data-testid="conversation-scrollport" style={{ overflowY: "hidden" }}>
+        <textarea aria-label="Composer" />
+        <ApprovalHelpContext.Provider value={{ claim, release, ackShown, revision: 0 }}>
           <ApprovalDock conversationLabel="Short split pane" queue={[{
             ...request("short-dock"), toolName: "bash", toolCategory: "shell",
             args: { command: "echo line" },
@@ -279,7 +283,7 @@ describe("approval help on docked and lane cards", () => {
     outer.style.overflowY = "auto";
     const conversation = screen.getByTestId("conversation-scrollport");
     conversation.scrollTop = 42;
-    const composer = screen.getByRole("button", { name: "Composer" });
+    const composer = screen.getByRole("textbox", { name: "Composer" });
     composer.focus();
     const windowScrollY = window.scrollY;
     const reason = await screen.findByTestId("approval-help-why");
@@ -294,17 +298,32 @@ describe("approval help on docked and lane cards", () => {
     expect(window.scrollY).toBe(windowScrollY);
     expect(document.activeElement).toBe(composer);
 
-    if (scenario === "ancestor moves" || scenario === "wheel then ancestor moves" || scenario === "scrollTop changes then ancestor moves") {
+    if (scenario === "attention loss") {
+      release.mockImplementation(() => expect(evidence.scrollTop).toBe(0));
+      vi.mocked(document.hasFocus).mockReturnValue(false);
+      fireEvent.blur(window);
+      expect(evidence.scrollTop).toBe(0);
+      expect(helpExpanded(outer)).toBe("false");
+      expect(release).toHaveBeenCalledExactlyOnceWith("short-dock-help");
+      expect(ackShown).not.toHaveBeenCalled();
+    } else if (scenario.endsWith("ancestor moves")) {
       if (scenario === "wheel then ancestor moves") fireEvent.wheel(evidence, { deltaY: 1 });
       if (scenario === "scrollTop changes then ancestor moves") evidence.scrollTop = 9;
+      if (scenario === "dock wheel then ancestor moves") fireEvent.wheel(outer, { deltaY: 1 });
+      if (scenario === "dock scroll then ancestor moves") {
+        outer.scrollTop = 1;
+        fireEvent.scroll(outer);
+      }
+      if (scenario === "composer keydown then ancestor moves") fireEvent.keyDown(composer, { key: "a" });
+      const shouldRestore = scenario === "ancestor moves" || scenario === "composer keydown then ancestor moves";
+      const userOffset = scenario === "scrollTop changes then ancestor moves" ? 9 : 8;
       dockTop = 332;
       act(() => { triggerIntersection(command, (command.getBoundingClientRect().bottom - dockTop) / 16, null); });
-      if (scenario === "ancestor moves") {
+      if (shouldRestore) {
         expect(evidence.scrollTop).toBe(0);
         expect(command.getBoundingClientRect().top).toBeGreaterThanOrEqual(dockTop);
         expect(command.getBoundingClientRect().bottom).toBeLessThanOrEqual(dockBottom);
       } else {
-        const userOffset = scenario === "wheel then ancestor moves" ? 8 : 9;
         expect(evidence.scrollTop).toBe(userOffset);
       }
       act(() => {
@@ -314,17 +333,16 @@ describe("approval help on docked and lane cards", () => {
       });
       await act(async () => { await new Promise<void>((resolve) => requestAnimationFrame(() => resolve())); });
       expect(ackShown).not.toHaveBeenCalled();
-      if (scenario !== "ancestor moves") {
+      if (!shouldRestore) {
         // The next layout would let Help reveal half the reason by scrolling back to 4.
         reasonTop = 396;
         fireEvent(window, new Event("resize"));
-        expect(evidence.scrollTop).toBe(scenario === "wheel then ancestor moves" ? 8 : 9);
+        expect(evidence.scrollTop).toBe(userOffset);
       }
       return;
-    }
-
-    if (scenario === "close") {
+    } else if (scenario === "close") {
       fireEvent.click(within(outer).getByTestId("approval-help-toggle"));
+      expect(evidence.scrollTop).toBe(0);
     } else {
       const { top, bottom, height } = reason.getBoundingClientRect();
       const visibleRatio = (clipBottom: number) => Math.max(0, Math.min(bottom, clipBottom) - Math.max(top, visibleTop)) / height;
@@ -342,19 +360,21 @@ describe("approval help on docked and lane cards", () => {
       expect(ackShown).toHaveBeenCalledExactlyOnceWith("short-dock-help");
     }
     expect(claim).toHaveBeenCalledOnce();
-    if (scenario === "ack" || scenario === "close") {
+    if (scenario === "ack" || scenario === "close" || scenario === "attention loss") {
       const resizeIndex = observeResize.mock.calls.findIndex(([target]) => target === reason);
       expect(resizeIndex).toBeGreaterThanOrEqual(0);
       expect(disconnectResize.mock.contexts).toContain(observeResize.mock.contexts[resizeIndex]);
       expect(triggerIntersection(reason, 1, evidence)).toBe(0);
       expect(triggerIntersection(reason, 1, null)).toBe(0);
       expect(triggerIntersection(command, 1, null)).toBe(0);
-      for (const event of ["wheel", "keydown", "pointerdown"]) {
-        const index = addListener.mock.calls.findIndex(([type], i) => type === event && addListener.mock.contexts[i] === evidence);
-        expect(index).toBeGreaterThanOrEqual(0);
-        const listener = addListener.mock.calls[index]?.[1];
-        expect(removeListener.mock.calls.some(([type, callback, capture], i) => type === event && callback === listener &&
-          capture === true && removeListener.mock.contexts[i] === evidence)).toBe(true);
+      for (const element of [evidence, outer, conversation]) {
+        for (const event of ["wheel", "keydown", "pointerdown", "scroll"]) {
+          const index = addListener.mock.calls.findIndex(([type], i) => type === event && addListener.mock.contexts[i] === element);
+          expect(index).toBeGreaterThanOrEqual(0);
+          const listener = addListener.mock.calls[index]?.[1];
+          expect(removeListener.mock.calls.some(([type, callback, capture], i) => type === event && callback === listener &&
+            Boolean(capture) === (event !== "scroll") && removeListener.mock.contexts[i] === element)).toBe(true);
+        }
       }
     }
   });

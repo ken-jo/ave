@@ -33,6 +33,9 @@ export function useApprovalHelp(
 ) {
   const controls = useContext(ApprovalHelpContext);
   const [, schedule] = useReducer((revision: number) => revision + 1, 0);
+  const finishReveal = useRef<((restore: boolean) => void) | undefined>(undefined);
+  // Restore the provisional offset before the reservation's unmount cleanup releases it.
+  useLayoutEffect(() => () => finishReveal.current?.(true), []);
   const tip = useAutoTip(controls ?? INACTIVE_TIP, schedule);
   const onlyOwnBlocker = () => blockerOwner !== undefined && ownsOnlyOnboardingBlocker(blockerOwner);
   const clear = useSyncExternalStore(subscribeOnboardingBlockers, onlyOwnBlocker, () => false);
@@ -53,6 +56,7 @@ export function useApprovalHelp(
   const withdraw = useCallback(() => {
     const current = candidate.current;
     candidate.current = null;
+    finishReveal.current?.(true);
     tip.abandon();
     if (current && manuallyHandled.current !== current.requestId && shown.current !== current.requestId) {
       setOpenFor((open) => open === current.requestId ? null : open);
@@ -111,6 +115,7 @@ export function useApprovalHelp(
     if (observedRequestId === null || !body || !reason) return;
 
     const card = cardScrollRef?.current;
+    const approvalSurface = card ?? body.closest("[data-approval-dock-placement]") ?? body;
     const threshold = 0.5;
     const intersects = (entries: IntersectionObserverEntry[]) => {
       const entry = entries.at(-1);
@@ -131,27 +136,72 @@ export function useApprovalHelp(
     let revealInvalidated = false;
     let canAcknowledge = true;
     let disconnectVisibility: (() => void) | undefined;
-    const handleScrollGesture = () => { userScrolledFor.current = observedRequestId; };
+    const scrollPositions = new Map<HTMLElement, number>();
+    const giveUpRevealScroll = () => {
+      userScrolledFor.current = observedRequestId;
+      clearRevealScroll(false);
+    };
+    const handleScrollGesture = (event: Event) => {
+      const target = event.target;
+      // A shared clipping ancestor can also receive events from the composer.
+      if ((target instanceof HTMLElement && scrollPositions.has(target)) ||
+        (target instanceof Node && approvalSurface.contains(target))) {
+        giveUpRevealScroll();
+      }
+    };
+    const handleScroll = (event: Event) => {
+      const element = event.currentTarget;
+      if (element instanceof HTMLElement && event.target === element && element.scrollTop !== scrollPositions.get(element)) {
+        giveUpRevealScroll();
+      }
+    };
+    const removeScrollListeners = (element: HTMLElement) => {
+      for (const event of SCROLL_GESTURES) element.removeEventListener(event, handleScrollGesture, true);
+      element.removeEventListener("scroll", handleScroll);
+      scrollPositions.delete(element);
+    };
     const clearRevealScroll = (restore: boolean) => {
       if (!revealScroll) return;
-      const { scrollport, before } = revealScroll;
-      for (const event of SCROLL_GESTURES) scrollport.removeEventListener(event, handleScrollGesture, true);
+      const { scrollport, before, written } = revealScroll;
       revealScroll = undefined;
-      if (restore) scrollport.scrollTop = before;
+      for (const element of scrollPositions.keys()) removeScrollListeners(element);
+      if (restore && scrollport.scrollTop === written) scrollport.scrollTop = before;
+    };
+    finishReveal.current = clearRevealScroll;
+    const syncScrollListeners = (chain: Set<HTMLElement>) => {
+      for (const element of scrollPositions.keys()) {
+        if (!chain.has(element)) removeScrollListeners(element);
+      }
+      for (const element of chain) {
+        if (scrollPositions.has(element)) continue;
+        scrollPositions.set(element, element.scrollTop);
+        for (const event of SCROLL_GESTURES) {
+          element.addEventListener(event, handleScrollGesture, { capture: true, passive: true });
+        }
+        element.addEventListener("scroll", handleScroll, { passive: true });
+      }
     };
     const refreshReveal = () => {
       // The evidence body grows to full height in narrow lanes, so overflow can move to the outer card.
       const scrollport = card && card.scrollHeight > card.clientHeight && body.scrollHeight <= body.clientHeight
         ? card
         : body;
-      if (revealScroll && revealScroll.scrollport.scrollTop !== revealScroll.written) handleScrollGesture();
+      if (revealScroll && revealScroll.scrollport.scrollTop !== revealScroll.written) giveUpRevealScroll();
       const userScrolled = userScrolledFor.current === observedRequestId;
-      if (revealScroll && revealScroll.scrollport !== scrollport) clearRevealScroll(!userScrolled);
+      if (revealScroll && revealScroll.scrollport !== scrollport) clearRevealScroll(true);
       const bounds = verticalScrollBounds(scrollport);
       let top = Math.max(0, bounds.top);
       let bottom = Math.min(window.innerHeight, bounds.bottom);
-      for (let ancestor = scrollport.parentElement; ancestor && ancestor !== document.documentElement; ancestor = ancestor.parentElement) {
-        if (!clipsVertically(ancestor)) continue;
+      const chain = new Set([body]);
+      let aboveScrollport = body === scrollport;
+      for (let ancestor = body.parentElement; ancestor && ancestor !== document.documentElement; ancestor = ancestor.parentElement) {
+        const clips = clipsVertically(ancestor);
+        if (clips || ancestor === approvalSurface || ancestor === scrollport) chain.add(ancestor);
+        if (ancestor === scrollport) {
+          aboveScrollport = true;
+          continue;
+        }
+        if (!aboveScrollport || !clips) continue;
         const clip = verticalScrollBounds(ancestor);
         top = Math.max(top, clip.top);
         bottom = Math.min(bottom, clip.bottom);
@@ -161,10 +211,11 @@ export function useApprovalHelp(
       const { scrollTop } = scrollport;
       const invariantHolds = (!commandBounds || (commandBounds.top >= top && commandBounds.bottom <= bottom)) &&
         Math.min(bottom, reasonBounds.bottom) - Math.max(top, reasonBounds.top) >= reasonBounds.height * threshold;
-      if (revealScroll && !userScrolled && !invariantHolds) {
+      if (revealScroll && !invariantHolds) {
         clearRevealScroll(true);
         revealInvalidated = true;
       }
+      if (revealScroll) syncScrollListeners(chain);
       canAcknowledge = !revealInvalidated && invariantHolds;
       if (!canAcknowledge) {
         visibilityConfirmed.current = false;
@@ -198,9 +249,7 @@ export function useApprovalHelp(
         if (offset !== 0 && visibleHeight >= reasonBounds.height * threshold) {
           scrollport.scrollTop = scrollTop + offset;
           revealScroll = { scrollport, before: scrollTop, written: scrollport.scrollTop };
-          for (const event of SCROLL_GESTURES) {
-            scrollport.addEventListener(event, handleScrollGesture, { capture: true, passive: true });
-          }
+          syncScrollListeners(chain);
         }
       }
 
@@ -249,7 +298,8 @@ export function useApprovalHelp(
       resizeObserver.disconnect();
       window.removeEventListener("resize", refreshReveal);
       disconnectVisibility?.();
-      clearRevealScroll(false);
+      clearRevealScroll(shown.current !== observedRequestId);
+      finishReveal.current = undefined;
       visibilityConfirmed.current = false;
     };
   }, [observedRequestId, cardScrollRef]);
@@ -261,6 +311,7 @@ export function useApprovalHelp(
       !onlyOwnBlocker() || !pageActive.current || !windowAttended()) return;
     candidate.current = null;
     shown.current = requestId;
+    finishReveal.current?.(false);
     tip.acknowledge();
     schedule();
   });
@@ -270,6 +321,7 @@ export function useApprovalHelp(
     setOpen(open: boolean) {
       manuallyHandled.current = requestId;
       candidate.current = null;
+      finishReveal.current?.(true);
       tip.abandon();
       setOpenFor(open ? requestId : null);
     },
