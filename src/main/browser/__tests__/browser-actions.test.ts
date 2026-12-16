@@ -1606,12 +1606,15 @@ function adapterFixture(options: {
       const x = Math.fround((params?.x as number) * Math.fround(echo.factor));
       const y = Math.fround((params?.y as number) * Math.fround(echo.factor));
       if (method === "Input.dispatchMouseEvent" && (params?.type === "mousePressed" || params?.type === "mouseReleased")) {
+        const cdpMod = typeof params.modifiers === "number" ? params.modifiers : 0;
+        const nativeMod = ((cdpMod & 8) ? 1 : 0) | ((cdpMod & 2) ? 2 : 0) | ((cdpMod & 1) ? 4 : 0) | ((cdpMod & 4) ? 8 : 0);
         registry.userInput(guest.id, {
           type: params.type === "mousePressed" ? "mouseDown" : "mouseUp",
           x,
           y,
           button: (params.button as string | undefined) ?? "left",
           clickCount: (params.clickCount as number | undefined) ?? 1,
+          ...(cdpMod > 0 ? { _modifiers: nativeMod } : {}),
         });
       }
       // The native echo of a pointer move: the page point and its screen point.
@@ -3422,7 +3425,7 @@ describe("Stage 2 batch helpers, guarded coordinate clicks, modifiers, SoM annot
   it("computes platform-aware CDP modifier bitmasks", () => {
     expect(modifierMask(undefined)).toBe(0);
     expect(modifierMask(["Alt", "Control", "Shift", "Meta"])).toBe(15);
-    expect(modifierMask(["Primary", "Shift"], "darwin")).toBe(8 | 4);
+    expect(modifierMask(["Primary", "Shift"], "darwin")).toBe(4 | 8);
     expect(modifierMask(["Primary", "Alt"], "linux")).toBe(2 | 1);
     expect(modifierMask(["Primary"], "win32")).toBe(2);
   });
@@ -3436,16 +3439,16 @@ describe("Stage 2 batch helpers, guarded coordinate clicks, modifiers, SoM annot
     const refs = new BrowserRefTable();
     await snapshot(target(cdp), {}, refs);
     await click(target(cdp), "e1", refs, undefined, ["Primary", "Shift"]);
-    const expectedPrimary = process.platform === "darwin" ? 8 : 2;
+    const expectedPrimary = process.platform === "darwin" ? 4 : 2;
     expect(cdp.calls).toContainEqual({
       method: "Input.dispatchTouchEvent",
-      params: { type: "touchStart", touchPoints: [{ x: 20, y: 15, id: 1 }], modifiers: expectedPrimary | 4 },
+      params: { type: "touchStart", touchPoints: [{ x: 20, y: 15, id: 1 }], modifiers: expectedPrimary | 8 },
     });
     cdp.focusPage();
     await pressKey(target(cdp), "Tab", undefined, refs, ["Shift"]);
     expect(cdp.calls).toContainEqual({
       method: "Input.dispatchKeyEvent",
-      params: expect.objectContaining({ type: "rawKeyDown", key: "Tab", modifiers: 4 }),
+      params: expect.objectContaining({ type: "rawKeyDown", key: "Tab", modifiers: 8 }),
     });
   });
 
@@ -4329,5 +4332,23 @@ describe("Stage 2 batch helpers, guarded coordinate clicks, modifiers, SoM annot
     await expect(click(target(cdp), "e2", refs, undefined, { button: "right", clickCount: 2 })).rejects.toMatchObject({
       code: "manual-submit-required",
     });
+  });
+
+  it("translates CDP modifiers to Blink native flags during full targetFor desktop mouse click attribution", async () => {
+    const { cdp, tab, actions, approve } = adapterFixture({ agent: true, independent: true, guestId: 222, tabId: "agent-mod" });
+    cdp.nodes = page([ax("btn", "button", "Context", { backendDOMNodeId: 15 })]);
+    cdp.hit = { backendNodeId: 15, frameId: "main" };
+    const snapLive = await approve("browser_snapshot");
+    const snapped = await actions.snapshot(snapLive, {});
+    const btnMatch = /button "Context" \[ref=(e\d+)\]/.exec(snapped.text);
+    if (!btnMatch?.[1]) throw new Error(`Missing Context ref in snapshot: ${snapped.text}`);
+    const btnRef = btnMatch[1];
+    const clickLive1 = await approve("browser_click");
+    await expect(actions.click(clickLive1, btnRef, { button: "right", modifiers: ["Shift", "Primary"] })).resolves.toBeUndefined();
+    expect(tab.controlMode).toBe("agent-active");
+
+    const clickLive2 = await approve("browser_click");
+    await expect(actions.click(clickLive2, btnRef, { button: "middle", clickCount: 2, modifiers: ["Alt"] })).resolves.toBeUndefined();
+    expect(tab.controlMode).toBe("agent-active");
   });
 });

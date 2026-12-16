@@ -155,6 +155,7 @@ export function collectSameOriginChildFrames(tree: FrameTree, origin: string): M
   const visit = (children: readonly FrameTree[] | undefined): void => {
     for (const child of children ?? []) {
       if (browserOrigin(child.frame.url) !== origin) continue;
+      if (child.frame.securityOrigin !== undefined && browserOrigin(child.frame.securityOrigin) !== origin) continue;
       if (!child.frame.id || !child.frame.loaderId) continue;
       collected.set(child.frame.id, child.frame.loaderId);
       visit(child.childFrames);

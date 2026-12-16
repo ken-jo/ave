@@ -49,14 +49,15 @@ import {
 } from "./browser-action-scripts.js";
 export { BrowserActionError, DialogOpenError, sensitiveFieldReason, type ActionTarget, type CdpSession } from "./browser-action-guard.js";
 
+// Chrome DevTools Protocol modifier bitmask: Alt=1, Ctrl=2, Meta=4, Shift=8.
 const MODIFIER_BITS: Readonly<Record<Exclude<BrowserModifierKey, "Primary">, number>> = {
   Alt: 1,
   Control: 2,
-  Shift: 4,
-  Meta: 8,
+  Meta: 4,
+  Shift: 8,
 };
 
-/** Converts symbolic modifier keys to CDP input bitmask (Primary -> Meta on macOS, Control elsewhere). */
+/** Converts symbolic modifier keys to CDP input bitmask (Primary -> Meta(4) on macOS, Control(2) elsewhere). */
 export function modifierMask(
   modifiers: readonly BrowserModifierKey[] | undefined,
   platform: NodeJS.Platform = process.platform,
@@ -64,7 +65,7 @@ export function modifierMask(
   if (!modifiers || modifiers.length === 0) return 0;
   let mask = 0;
   for (const key of modifiers) {
-    if (key === "Primary") mask |= platform === "darwin" ? 8 : 2;
+    if (key === "Primary") mask |= platform === "darwin" ? 4 : 2;
     else mask |= MODIFIER_BITS[key] ?? 0;
   }
   return mask;
@@ -662,10 +663,10 @@ async function centerOf(cdp: CdpSession, backendNodeId: number, frameId?: string
   return point;
 }
 
-async function describeObscuringHit(target: ActionTarget, x: number, y: number, frameId?: string): Promise<string | undefined> {
+async function describeObscuringHit(target: ActionTarget, x: number, y: number): Promise<string | undefined> {
   try {
     target.assertCurrent?.(false);
-    const contextId = await resolveActionContextId(target.cdp, frameId ?? target.initialFrameId);
+    const contextId = await resolveActionContextId(target.cdp, target.initialFrameId);
     const result = await target.cdp.send("Runtime.callFunctionOn", shadowHitTestParameters(contextId, x, y)) as {
       result?: { value?: unknown };
       exceptionDetails?: unknown;
@@ -890,7 +891,7 @@ export async function click(target: ActionTarget, ref: string, refs: BrowserRefT
         return await desktopMouseClick(target, x, y, clickOptions, target.finishWithInput);
       } catch (err) {
         if (err instanceof BrowserActionError && err.code === "wrong-input-target") {
-          const hitDetail = await describeObscuringHit(target, x, y, targetFrameId);
+          const hitDetail = await describeObscuringHit(target, x, y);
           if (hitDetail) throw new BrowserActionError("wrong-input-target", `${err.message} (${hitDetail})`);
         }
         throw err;
@@ -973,7 +974,7 @@ export async function clickAt(
         return await desktopMouseClick(target, vx, vy, clickOptions, target.finishWithInput);
       } catch (err) {
         if (err instanceof BrowserActionError && err.code === "wrong-input-target") {
-          const hitDetail = await describeObscuringHit(target, vx, vy, childFrameId);
+          const hitDetail = await describeObscuringHit(target, vx, vy);
           if (hitDetail) throw new BrowserActionError("wrong-input-target", `${err.message} (${hitDetail})`);
         }
         throw err;
@@ -1050,12 +1051,13 @@ const MOUSE_BUTTON_BITS: Readonly<Record<BrowserMouseButton, number>> = {
   middle: 4,
 };
 
+// Convert CDP modifier bits (Alt=1, Ctrl=2, Meta=4, Shift=8) to Blink WebInputEvent::Modifiers (Shift=1, Ctrl=2, Alt=4, Meta=8).
 function cdpModifiersToNativeMask(cdpMask: number): number {
   let native = 0;
-  if ((cdpMask & 4) !== 0) native |= 1; // Shift
+  if ((cdpMask & 8) !== 0) native |= 1; // Shift
   if ((cdpMask & 2) !== 0) native |= 2; // Control
   if ((cdpMask & 1) !== 0) native |= 4; // Alt
-  if ((cdpMask & 8) !== 0) native |= 8; // Meta
+  if ((cdpMask & 4) !== 0) native |= 8; // Meta
   return native;
 }
 

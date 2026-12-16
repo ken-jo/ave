@@ -167,10 +167,14 @@ describe("browser-action-guard", () => {
       frame: { id: "main", loaderId: "loader-main", url: "https://app.example/page" },
       childFrames: [
         {
-          frame: { id: "child-same", loaderId: "loader-same", url: "https://app.example/embed" },
+          frame: { id: "child-same", loaderId: "loader-same", url: "https://app.example/embed", securityOrigin: "https://app.example" },
           childFrames: [
             { frame: { id: "grandchild-same", loaderId: "loader-gc", url: "https://app.example/deep" } },
             { frame: { id: "grandchild-blank", loaderId: "loader-blank", url: "about:blank" } },
+            {
+              frame: { id: "grandchild-sandbox-opaque", loaderId: "loader-sb", url: "https://app.example/sandboxed", securityOrigin: "null" },
+              childFrames: [{ frame: { id: "nested-inside-opaque", loaderId: "loader-nested", url: "https://app.example/nested" } }],
+            },
           ],
         },
         {
