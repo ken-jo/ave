@@ -33,6 +33,14 @@ export class BrowserActionError extends Error {
   }
 }
 
+/** Thrown when a page modal dialog interrupts a running browser_batch sequence. */
+export class DialogOpenError extends BrowserActionError {
+  constructor(readonly dialogType: string, readonly dialogMessage: string) {
+    super("dialog-open", `batch aborted: a ${dialogType} dialog opened (${dialogMessage.slice(0, 120)})`, true);
+    this.name = "DialogOpenError";
+  }
+}
+
 export interface ActionTarget {
   readonly tabId: string;
   url(): string;

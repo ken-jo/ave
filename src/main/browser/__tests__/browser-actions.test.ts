@@ -12,9 +12,12 @@ import { tmpdir } from "node:os";
 import {
   BrowserActionError,
   click,
+  clickAt,
+  DialogOpenError,
   hover,
   upload,
   drag,
+  modifierMask,
   scroll,
   select,
   createBrowserPageActions,
@@ -3282,5 +3285,158 @@ describe("Stage 1 performance and accuracy refinements", () => {
     expect(input.value).toBe("expected-value");
     expect(input._valueTracker.setValue).toHaveBeenCalledWith("old");
     expect(input.dispatched).toEqual(["input", "change"]);
+  });
+});
+
+describe("Stage 2 batch helpers, guarded coordinate clicks, modifiers, SoM annotations, and shadow DOM", () => {
+  it("computes platform-aware CDP modifier bitmasks", () => {
+    expect(modifierMask(undefined)).toBe(0);
+    expect(modifierMask(["Alt", "Control", "Shift", "Meta"])).toBe(15);
+    expect(modifierMask(["Primary", "Shift"], "darwin")).toBe(8 | 4);
+    expect(modifierMask(["Primary", "Alt"], "linux")).toBe(2 | 1);
+    expect(modifierMask(["Primary"], "win32")).toBe(2);
+  });
+
+  it("forwards modifiers on click and pressKey", async () => {
+    const cdp = new FakeCdp();
+    cdp.nodes = page([
+      ax("b", "button", "Open", { backendDOMNodeId: 5 }),
+      ax("in", "textbox", "Search", { backendDOMNodeId: 6 }),
+    ]);
+    const refs = new BrowserRefTable();
+    await snapshot(target(cdp), {}, refs);
+    await click(target(cdp), "e1", refs, undefined, ["Primary", "Shift"]);
+    const expectedPrimary = process.platform === "darwin" ? 8 : 2;
+    expect(cdp.calls).toContainEqual({
+      method: "Input.dispatchTouchEvent",
+      params: { type: "touchStart", touchPoints: [{ x: 20, y: 15, id: 1 }], modifiers: expectedPrimary | 4 },
+    });
+    cdp.focusPage();
+    await pressKey(target(cdp), "Tab", undefined, refs, ["Shift"]);
+    expect(cdp.calls).toContainEqual({
+      method: "Input.dispatchKeyEvent",
+      params: expect.objectContaining({ type: "rawKeyDown", key: "Tab", modifiers: 4 }),
+    });
+  });
+
+  it("permits guarded main-document coordinate clicks and refuses foreign frames or irreversible submits", async () => {
+    const cdp = new FakeCdp();
+    cdp.nodes = page([
+      ax("ok", "button", "Save", { backendDOMNodeId: 5 }),
+      ax("pay", "button", "Pay now", { backendDOMNodeId: 6 }),
+    ]);
+    cdp.hit = { backendNodeId: 5, frameId: "main" };
+    await expect(clickAt(target(cdp), 25.4, 30.8, ["Alt"])).resolves.toBeUndefined();
+    expect(cdp.calls).toContainEqual({
+      method: "Input.dispatchTouchEvent",
+      params: { type: "touchStart", touchPoints: [{ x: 25, y: 30, id: 1 }], modifiers: 1 },
+    });
+
+    cdp.calls.length = 0;
+    cdp.hit = { backendNodeId: 5, frameId: "child-frame" };
+    await expect(clickAt(target(cdp), 25, 30)).rejects.toMatchObject({ code: "wrong-input-target" });
+    expect(cdp.calls.some((call) => call.method.startsWith("Input."))).toBe(false);
+
+    cdp.hit = { backendNodeId: 6, frameId: "main" };
+    await expect(clickAt(target(cdp), 25, 30)).rejects.toMatchObject({ code: "manual-submit-required" });
+    expect(cdp.calls.some((call) => call.method.startsWith("Input."))).toBe(false);
+
+    await expect(clickAt(target(cdp), 2000, 10)).rejects.toMatchObject({ code: "out-of-viewport" });
+  });
+
+  it("draws Set-of-Mark annotations during screenshot capture and always cleans up overlays", async () => {
+    const cdp = new FakeCdp();
+    cdp.nodes = page([ax("btn", "button", "Continue", { backendDOMNodeId: 5 })]);
+    const refs = new BrowserRefTable();
+    await snapshot(target(cdp), {}, refs);
+    const { default: sharp } = await import("sharp");
+    const png = (await sharp({ create: { width: 1024, height: 768, channels: 3, background: "#fff" } }).png().toBuffer()).toString("base64");
+    const send = cdp.send.bind(cdp);
+    let failCapture = false;
+    vi.spyOn(cdp, "send").mockImplementation(async (method, params) => {
+      if (method === "DOM.getBoxModel") {
+        return { model: { border: [10, 10, 80, 10, 80, 40, 10, 40] } };
+      }
+      if (method === "Runtime.callFunctionOn" && String(params?.functionDeclaration).includes("itemsJson")) {
+        await send(method, params);
+        return { result: { value: 1 } };
+      }
+      if (method === "Page.captureScreenshot") {
+        if (failCapture) throw new Error("capture fault");
+        return { data: png };
+      }
+      return send(method, params);
+    });
+    const shot = await screenshot(target(cdp), 1000, { annotate: true }, refs, 1);
+    expect(shot.annotatedRefs).toBe(1);
+    const runtimeCalls = cdp.calls.filter((c) => c.method === "Runtime.callFunctionOn");
+    expect(runtimeCalls.length).toBeGreaterThanOrEqual(2);
+    expect(String(runtimeCalls.at(-1)?.params?.functionDeclaration)).toContain("existing.remove()");
+
+    cdp.calls.length = 0;
+    failCapture = true;
+    await expect(screenshot(target(cdp), 1000, { annotate: true }, refs, 1)).rejects.toThrow("capture fault");
+    const cleanupCalls = cdp.calls.filter((c) => c.method === "Runtime.callFunctionOn");
+    expect(String(cleanupCalls.at(-1)?.params?.functionDeclaration)).toContain("existing.remove()");
+  });
+
+  it("allows open shadow DOM refs in the main document while blocking iframe shadow DOM targets", async () => {
+    const cdp = new FakeCdp();
+    cdp.nodes = page([
+      ax("shadowBtn", "button", "Shadow Save", { backendDOMNodeId: 77 }),
+      ax("iframeBtn", "button", "Embedded Button", { backendDOMNodeId: 88 }),
+    ]);
+    const refs = new BrowserRefTable();
+    await snapshot(target(cdp), {}, refs);
+    const send = cdp.send.bind(cdp);
+    vi.spyOn(cdp, "send").mockImplementation(async (method, params) => {
+      if (method === "DOM.getDocument") {
+        return {
+          root: {
+            nodeName: "#document",
+            children: [
+              {
+                nodeName: "DIV",
+                backendNodeId: 50,
+                shadowRoots: [{
+                  nodeName: "#shadow-root",
+                  children: [{ nodeName: "BUTTON", backendNodeId: 77 }],
+                }],
+              },
+              {
+                nodeName: "IFRAME",
+                backendNodeId: 60,
+                shadowRoots: [{
+                  nodeName: "#shadow-root",
+                  children: [{ nodeName: "BUTTON", backendNodeId: 88 }],
+                }],
+              },
+            ],
+          },
+        };
+      }
+      if (method === "DOM.describeNode" && params?.backendNodeId === 77) {
+        return { node: { nodeName: "BUTTON", backendNodeId: 77, attributes: [] } };
+      }
+      if (method === "DOM.describeNode" && params?.backendNodeId === 88) {
+        return { node: { nodeName: "IFRAME", backendNodeId: 60, shadowRoots: [{ nodeName: "#shadow-root", children: [{ nodeName: "BUTTON", backendNodeId: 88 }] }] } };
+      }
+      if (method === "DOM.getNodeForLocation") {
+        return { backendNodeId: cdp.hit.backendNodeId, frameId: "main" };
+      }
+      return send(method, params);
+    });
+    cdp.hit = { backendNodeId: 77, frameId: "main" };
+    await expect(click(target(cdp), "e1", refs)).resolves.toBeUndefined();
+
+    cdp.hit = { backendNodeId: 88, frameId: "main" };
+    await expect(click(target(cdp), "e2", refs)).rejects.toMatchObject({ code: "wrong-input-target" });
+  });
+
+  it("constructs DialogOpenError with effectCommitted=true", () => {
+    const err = new DialogOpenError("confirm", "Delete item?");
+    expect(err.code).toBe("dialog-open");
+    expect(err.effectCommitted).toBe(true);
+    expect(err.message).toContain("confirm");
   });
 });

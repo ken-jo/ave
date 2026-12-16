@@ -5,7 +5,18 @@ import { createDynamicTool, type Tool, type ToolPolicyContext } from "./base.js"
 import type { ToolExecutionContext, ToolExecutionResult } from "./types.js";
 import { resolveSessionWindow, type SessionWindowScopeDeps } from "./session-window-scope.js";
 import type { BrowserScreenshotOptions, BrowserScreenshot } from "../shared/browser-capture.js";
-import { BROWSER_TOOL, BROWSER_OUTPUT_MAX_CHARS, browserOrigin, type BrowserToolName, type BrowserPageReadiness, type BrowserPageSnapshot, type BrowserPageText } from "../shared/browser-tools.js";
+import {
+  BROWSER_BATCH_ACTIONS,
+  BROWSER_MODIFIER_KEYS,
+  BROWSER_OUTPUT_MAX_CHARS,
+  BROWSER_TOOL,
+  browserOrigin,
+  type BrowserModifierKey,
+  type BrowserPageReadiness,
+  type BrowserPageSnapshot,
+  type BrowserPageText,
+  type BrowserToolName,
+} from "../shared/browser-tools.js";
 export { browserOrigin } from "../shared/browser-tools.js";
 import { validateExternalUrl } from "../shared/external-url.js";
 import type { ApprovalMemoryScope, BrowserTabOpener } from "../shared/permissions-events.js";
@@ -81,7 +92,8 @@ export interface BrowserPageActions<G extends BrowserGuest = BrowserGuest> {
   capturePreview?(target: BrowserActionTab<G>, png?: string): Promise<BrowserPreviewImage | undefined>;
   /** With `download`, ends when a download of the page ends that no result has reported yet. */
   waitFor(target: BrowserActionTab<G>, options: { text?: string; timeMs?: number; download?: boolean }): Promise<{ found: boolean; waitedMs: number }>;
-  click(target: BrowserActionTab<G>, ref: string): Promise<void>;
+  click(target: BrowserActionTab<G>, ref: string, modifiers?: readonly BrowserModifierKey[]): Promise<void>;
+  clickAt(target: BrowserActionTab<G>, x: number, y: number, modifiers?: readonly BrowserModifierKey[]): Promise<void>;
   hover(target: BrowserActionTab<G>, ref: string): Promise<void>;
   drag(target: BrowserActionTab<G>, sourceRef: string, targetRef: string): Promise<void>;
   select(target: BrowserActionTab<G>, ref: string, value: string): Promise<void>;
@@ -91,7 +103,7 @@ export interface BrowserPageActions<G extends BrowserGuest = BrowserGuest> {
     pickFiles: (request: BrowserUploadPickerRequest) => Promise<readonly string[] | null>;
   }): Promise<BrowserUploadResult>;
   type(target: BrowserActionTab<G>, ref: string, text: string, options: { submit?: boolean }): Promise<void>;
-  pressKey(target: BrowserActionTab<G>, key: string, ref?: string): Promise<void>;
+  pressKey(target: BrowserActionTab<G>, key: string, ref?: string, modifiers?: readonly BrowserModifierKey[]): Promise<void>;
   navigate(target: BrowserActionTab<G>, url: string, approvedOrigin: string): Promise<BrowserPageReadiness>;
   /** Wait for a committed main document; subresources may still be loading. */
   settle(target: BrowserActionTab<G>): Promise<BrowserPageReadiness>;
@@ -266,6 +278,13 @@ export function createBrowserTools<G extends BrowserGuest>(deps: BrowserToolDeps
 
   const tabIdProperty = { type: "string", description: t("be_browserTools.tabIdDescription") };
   const refProperty = { ref: { type: "string", description: t("be_browserTools.refDescription") } };
+  const modifiersProperty = {
+    type: "array",
+    items: { type: "string", enum: [...BROWSER_MODIFIER_KEYS] },
+    maxItems: 4,
+    uniqueItems: true,
+    description: t("be_browserTools.modifiersDescription"),
+  };
   const common = { source: "builtin" as const, arbitraryEgress: true } as const;
   const pageAction = {
     category: "write" as const,
@@ -336,6 +355,7 @@ export function createBrowserTools<G extends BrowserGuest>(deps: BrowserToolDeps
       jsonSchema: object({
         tabId: tabIdProperty,
         fullPage: { type: "boolean", description: t("be_browserTools.fullPageDescription") },
+        annotate: { type: "boolean", description: t("be_browserTools.screenshotAnnotateDescription") },
         ref: { ...refProperty.ref, pattern: "^e\\d+$", maxLength: 100 },
         clip: { type: "object", additionalProperties: false, required: ["x", "y", "width", "height"], properties: {
           x: { type: "number", minimum: 0 }, y: { type: "number", minimum: 0 },
@@ -385,7 +405,13 @@ export function createBrowserTools<G extends BrowserGuest>(deps: BrowserToolDeps
       ...pageAction,
       name: BROWSER_TOOL.click,
       description: t("be_browserTools.clickDescription"),
-      jsonSchema: object({ tabId: tabIdProperty, ...refProperty }, ["ref"]),
+      jsonSchema: object({
+        tabId: tabIdProperty,
+        ...refProperty,
+        x: { type: "number", minimum: 0, description: t("be_browserTools.clickXDescription") },
+        y: { type: "number", minimum: 0, description: t("be_browserTools.clickYDescription") },
+        modifiers: modifiersProperty,
+      }),
       execute: execute(BROWSER_TOOL.click),
     }),
     ...([
@@ -428,8 +454,41 @@ export function createBrowserTools<G extends BrowserGuest>(deps: BrowserToolDeps
           enum: [...BROWSER_PRESSABLE_KEYS],
           description: t("be_browserTools.keyDescription", { keys: BROWSER_PRESSABLE_KEYS.join(", ") }),
         },
+        modifiers: modifiersProperty,
       }, ["key"]),
       execute: execute(BROWSER_TOOL.pressKey),
+    }),
+    createDynamicTool({
+      ...common,
+      ...pageAction,
+      name: BROWSER_TOOL.batch,
+      description: t("be_browserTools.batchDescription"),
+      resolveHostCeilingMs: () => TOOL_TIMEOUT_POLICY.browserBatchMaxMs + 15_000,
+      jsonSchema: object({
+        tabId: tabIdProperty,
+        steps: {
+          type: "array",
+          minItems: 1,
+          maxItems: 20,
+          description: t("be_browserTools.batchStepsDescription"),
+          items: object({
+            action: { type: "string", enum: [...BROWSER_BATCH_ACTIONS] },
+            ...refProperty,
+            x: { type: "number", minimum: 0 },
+            y: { type: "number", minimum: 0 },
+            modifiers: modifiersProperty,
+            text: { type: "string" },
+            submit: { type: "boolean" },
+            key: { type: "string", enum: [...BROWSER_PRESSABLE_KEYS] },
+            value: { type: "string", maxLength: 1000 },
+            direction: { type: "string", enum: ["up", "down", "left", "right"] },
+            pixels: { type: "integer", minimum: 1, maximum: 2000 },
+            timeMs: { type: "integer", minimum: 1, maximum: MAX_WAIT_MS },
+          }, ["action"]),
+        },
+        returnDelta: { type: "boolean", description: t("be_browserTools.batchReturnDeltaDescription") },
+      }, ["steps"]),
+      execute: execute(BROWSER_TOOL.batch),
     }),
     createDynamicTool({
       ...common,

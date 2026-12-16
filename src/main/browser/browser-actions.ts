@@ -2,8 +2,8 @@
 // and OTP fields as defense in depth; page-supplied labels are not a security boundary.
 import { assertCaptureViewport, captureBrowserPage, captureBrowserViewport, type CaptureViewport } from "./browser-capture.js";
 import { runBrowserCapture, type BrowserCaptureOperation } from "./browser-capture-operation.js";
-import { parseBrowserScreenshotOptions, type BrowserScreenshotOptions } from "../../shared/browser-capture.js";
-import { captureContextGone, captureScrollParameters } from "./browser-capture-scroll.js";
+import { parseBrowserScreenshotOptions, type BrowserScreenshot, type BrowserScreenshotOptions } from "../../shared/browser-capture.js";
+import { captureContextGone, captureScrollContext, captureScrollParameters, clearCaptureSomOverlay, renderCaptureSomOverlay, type SomBox } from "./browser-capture-scroll.js";
 import { detectBrowserChallenge } from "./browser-challenge.js";
 import type { BrowserChallenge } from "../../shared/browser-challenge.js";
 import { browserControlLifecycle } from "./browser-control-lifecycle.js";
@@ -17,7 +17,7 @@ import type { WebContents } from "electron";
 import type { BrowserActionTab, BrowserPageActions, BrowserSnapshotOptions } from "../../tools/browser-tools.js";
 import { OBSERVATION_LIMITS, type BrowserObservationElement } from "../../shared/agent-observation.js";
 import { validateExternalUrl } from "../../shared/external-url.js";
-import { browserOrigin, type BrowserPageReadiness, type BrowserPageSnapshot } from "../../shared/browser-tools.js";
+import { browserOrigin, type BrowserModifierKey, type BrowserPageReadiness, type BrowserPageSnapshot } from "../../shared/browser-tools.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { runWithCeiling } from "../../tools/executor-ceiling.js";
 import type { TouchDeliveryReport } from "./browser-tab-registry.js";
@@ -29,7 +29,28 @@ import { browserDragData, type BrowserDragData } from "./browser-drag-data.js";
 import { readablePageText } from "./browser-page-text.js";
 import { SELECT_NATIVE_OPTION } from "./browser-select-script.js";
 import { BROWSER_ACTION_WORLD, syncControlledInputParameters } from "./browser-action-scripts.js";
-export { BrowserActionError, type ActionTarget, type CdpSession } from "./browser-action-guard.js";
+export { BrowserActionError, DialogOpenError, type ActionTarget, type CdpSession } from "./browser-action-guard.js";
+
+const MODIFIER_BITS: Readonly<Record<Exclude<BrowserModifierKey, "Primary">, number>> = {
+  Alt: 1,
+  Control: 2,
+  Shift: 4,
+  Meta: 8,
+};
+
+/** Converts symbolic modifier keys to CDP input bitmask (Primary -> Meta on macOS, Control elsewhere). */
+export function modifierMask(
+  modifiers: readonly BrowserModifierKey[] | undefined,
+  platform: NodeJS.Platform = process.platform,
+): number {
+  if (!modifiers || modifiers.length === 0) return 0;
+  let mask = 0;
+  for (const key of modifiers) {
+    if (key === "Primary") mask |= platform === "darwin" ? 8 : 2;
+    else mask |= MODIFIER_BITS[key] ?? 0;
+  }
+  return mask;
+}
 import { dismissedPageDialogs } from "./browser-page-dialogs.js";
 import {
   browserRefs,
@@ -220,10 +241,49 @@ export async function screenshot(
   return runBrowserCapture(initialTarget.signal, maxMs, (operation) => captureScreenshot(initialTarget, operation, options, refs, pixelRatio));
 }
 
+const MAX_SOM_BOXES = 80;
+const SOM_QUERY_BATCH = 16;
+
+async function collectSomBoxes(
+  cdp: CdpSession,
+  target: Pick<ActionTarget, "tabId" | "url" | "documentId">,
+  viewport: CaptureViewport,
+  refs: BrowserRefTable,
+): Promise<SomBox[]> {
+  const candidates = refs.listForTab(target.tabId, target.url(), target.documentId?.()).slice(0, MAX_SOM_BOXES);
+  const boxes: SomBox[] = [];
+  for (let offset = 0; offset < candidates.length; offset += SOM_QUERY_BATCH) {
+    const chunk = candidates.slice(offset, offset + SOM_QUERY_BATCH);
+    const settled = await Promise.all(chunk.map(async (entry) => {
+      try {
+        const described = await cdp.send("DOM.getBoxModel", { backendNodeId: entry.backendNodeId }) as { model?: { border?: number[] } };
+        const border = described.model?.border;
+        if (border?.length !== 8 || !border.every(Number.isFinite)) return null;
+        const xs = [border[0] ?? 0, border[2] ?? 0, border[4] ?? 0, border[6] ?? 0];
+        const ys = [border[1] ?? 0, border[3] ?? 0, border[5] ?? 0, border[7] ?? 0];
+        const minX = Math.min(...xs);
+        const maxX = Math.max(...xs);
+        const minY = Math.min(...ys);
+        const maxY = Math.max(...ys);
+        if (maxX <= 0 || maxY <= 0 || minX >= viewport.clientWidth || minY >= viewport.clientHeight) return null;
+        const left = Math.max(0, Math.round(minX));
+        const top = Math.max(0, Math.round(minY));
+        const width = Math.max(0, Math.min(viewport.clientWidth, Math.round(maxX)) - left);
+        const height = Math.max(0, Math.min(viewport.clientHeight, Math.round(maxY)) - top);
+        return width > 0 && height > 0 ? { ref: entry.ref, x: left, y: top, width, height } satisfies SomBox : null;
+      } catch {
+        return null;
+      }
+    }));
+    for (const box of settled) if (box) boxes.push(box);
+  }
+  return boxes;
+}
+
 async function captureScreenshot(
   initialTarget: ActionTarget, operation: BrowserCaptureOperation, options: BrowserScreenshotOptions,
   refs: BrowserRefTable, pixelRatio: number,
-) {
+): Promise<BrowserScreenshot> {
   const target: ActionTarget = { ...initialTarget, signal: operation.signal, cdp: {
     ...initialTarget.cdp,
     send: async (method, params) => {
@@ -258,7 +318,41 @@ async function captureScreenshot(
       width: Math.max(...xs) - Math.min(...xs), height: Math.max(...ys) - Math.min(...ys) };
     if (await resolveRef(target, parsed.ref, refs) !== backendNodeId) throw new BrowserActionError("stale-ref", "the element changed during capture; take a new browser_snapshot");
   }
-  return captureBrowserPage(initialTarget.cdp, operation.signal, { ...(parsed.fullPage !== undefined ? { fullPage: parsed.fullPage } : {}), ...(clip ? { clip } : {}) }, pixelRatio, undefined, initialTarget.captureViewport, operation, expectedViewport);
+  let overlayContextId: number | undefined;
+  let annotatedRefs: number | undefined;
+  if (parsed.annotate === true) {
+    const viewportMetrics = expectedViewport
+      ? { cssVisualViewport: expectedViewport }
+      : await target.cdp.send("Page.getLayoutMetrics") as { cssVisualViewport?: CaptureViewport };
+    assertCaptureViewport(viewportMetrics.cssVisualViewport, expectedViewport);
+    expectedViewport ??= { ...viewportMetrics.cssVisualViewport };
+    const boxes = await collectSomBoxes(target.cdp, target, expectedViewport, refs);
+    if (boxes.length > 0) {
+      const contextId = await captureScrollContext(target.cdp);
+      const rendered = await renderCaptureSomOverlay(target.cdp, contextId, boxes);
+      overlayContextId = contextId;
+      annotatedRefs = rendered;
+    } else {
+      annotatedRefs = 0;
+    }
+  }
+  try {
+    const shot = await captureBrowserPage(
+      initialTarget.cdp,
+      operation.signal,
+      { ...(parsed.fullPage !== undefined ? { fullPage: parsed.fullPage } : {}), ...(clip ? { clip } : {}) },
+      pixelRatio,
+      undefined,
+      initialTarget.captureViewport,
+      operation,
+      expectedViewport,
+    );
+    return annotatedRefs === undefined ? shot : { ...shot, annotatedRefs };
+  } finally {
+    if (overlayContextId !== undefined) {
+      await clearCaptureSomOverlay(initialTarget.cdp, overlayContextId).catch(() => {});
+    }
+  }
 }
 
 const WAIT_POLL_MS = 250;
@@ -412,7 +506,8 @@ async function assertOrdinaryActivation(cdp: CdpSession, backendNodeId?: number,
 }
 
 export async function click(target: ActionTarget, ref: string, refs: BrowserRefTable = browserRefs,
-  onObservationTarget?: (element: BrowserObservationElement, downloadUrl?: string) => void): Promise<void> {
+  onObservationTarget?: (element: BrowserObservationElement, downloadUrl?: string) => void,
+  modifiers?: readonly BrowserModifierKey[]): Promise<void> {
   return withGuardedAction(target, async (target) => {
     throwIfAborted(target.signal);
     const backendNodeId = await resolveRef(target, ref, refs);
@@ -428,7 +523,64 @@ export async function click(target: ActionTarget, ref: string, refs: BrowserRefT
     throwIfAborted(target.signal);
     await target.injectInput(() => withPageFocus(target, async (initialNodes) => {
       await assertOrdinaryActivation(target.cdp, backendNodeId, false, initialNodes);
-      return pressAt(target, x, y, target.finishWithInput);
+      return pressAt(target, x, y, target.finishWithInput, modifiers);
+    }));
+  });
+}
+
+/** Guarded viewport-coordinate click: resolves DOM target at (x, y) inside the main frame and verifies activation before dispatch. */
+export async function clickAt(
+  target: ActionTarget,
+  x: number,
+  y: number,
+  modifiers?: readonly BrowserModifierKey[],
+): Promise<void> {
+  if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0) {
+    throw new BrowserActionError("bad-coordinates", "coordinates x and y must be finite non-negative numbers");
+  }
+  return withGuardedAction(target, async (target) => {
+    throwIfAborted(target.signal);
+    const metrics = await target.cdp.send("Page.getLayoutMetrics") as {
+      cssVisualViewport?: { pageX?: number; pageY?: number; clientWidth?: number; clientHeight?: number };
+    };
+    const viewport = metrics.cssVisualViewport;
+    if (viewport?.clientWidth === 0 || viewport?.clientHeight === 0) {
+      throw new BrowserActionError("tab-not-laid-out", "the tab is not laid out; show the tab and retry");
+    }
+    const scrollX = viewport?.pageX;
+    const scrollY = viewport?.pageY;
+    const clientWidth = viewport?.clientWidth;
+    const clientHeight = viewport?.clientHeight;
+    if (typeof scrollX !== "number" || typeof scrollY !== "number"
+      || typeof clientWidth !== "number" || typeof clientHeight !== "number"
+      || !Number.isFinite(clientWidth) || !Number.isFinite(clientHeight) || clientWidth <= 0 || clientHeight <= 0) {
+      throw new BrowserActionError("wrong-input-target", "the page viewport is unavailable");
+    }
+    if (x >= clientWidth || y >= clientHeight) {
+      throw new BrowserActionError("out-of-viewport", "the requested coordinates are outside the visible viewport");
+    }
+    const vx = Math.floor(x);
+    const vy = Math.floor(y);
+    const hit = await target.cdp.send("DOM.getNodeForLocation", {
+      x: Math.floor(x + scrollX),
+      y: Math.floor(y + scrollY),
+      includeUserAgentShadowDOM: true,
+      ignorePointerEventsNone: false,
+    }) as { backendNodeId?: number; frameId?: string };
+    if (hit.frameId !== target.initialFrameId || typeof hit.backendNodeId !== "number") {
+      throw new BrowserActionError("wrong-input-target", "the target coordinates fall in another frame or have no element; take a new snapshot");
+    }
+    const document = await target.cdp.send("DOM.getDocument", { depth: -1, pierce: true }) as {
+      root?: Parameters<typeof mainDocumentContainsNode>[0];
+    };
+    if (!mainDocumentContainsNode(document.root, hit.backendNodeId)) {
+      throw new BrowserActionError("wrong-input-target", "the target coordinates fall outside the main document");
+    }
+    target.expectNode(hit.backendNodeId);
+    throwIfAborted(target.signal);
+    await target.injectInput(() => withPageFocus(target, async (initialNodes) => {
+      await assertOrdinaryActivation(target.cdp, hit.backendNodeId, false, initialNodes);
+      return pressAt(target, vx, vy, target.finishWithInput, modifiers);
     }));
   });
 }
@@ -482,11 +634,19 @@ async function withPageFocus<T>(
   }
 }
 
-async function pressAt(target: ActionTarget, x: number, y: number, finish = (dispatch: () => Promise<unknown>) => dispatch()): Promise<void> {
+async function pressAt(
+  target: ActionTarget,
+  x: number,
+  y: number,
+  finish = (dispatch: () => Promise<unknown>) => dispatch(),
+  modifiers?: readonly BrowserModifierKey[],
+): Promise<void> {
+  const mask = modifierMask(modifiers);
+  const modifierParam = mask > 0 ? { modifiers: mask } : {};
   await target.press(async () => {
-    await target.cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
-    await target.cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y, id: 1 }] });
-    await finish(() => target.cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] }));
+    await target.cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, ...modifierParam });
+    await target.cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y, id: 1 }], ...modifierParam });
+    await finish(() => target.cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [], ...modifierParam }));
   });
 }
 
@@ -624,9 +784,11 @@ const PRESSABLE_KEYS: Readonly<Record<string, { code: string; keyCode: number; t
   PageDown: { code: "PageDown", keyCode: 34 },
 };
 
-async function dispatchKey(cdp: CdpSession, key: string): Promise<void> {
+async function dispatchKey(cdp: CdpSession, key: string, modifiers?: readonly BrowserModifierKey[]): Promise<void> {
   const spec = PRESSABLE_KEYS[key];
   if (!spec) throw new BrowserActionError("bad-key", `cannot press ${JSON.stringify(key)}`);
+  const mask = modifierMask(modifiers);
+  const modifierParam = mask > 0 ? { modifiers: mask } : {};
   const domKey = key === "Space" ? " " : key;
   await cdp.send("Input.dispatchKeyEvent", {
     type: spec.text ? "keyDown" : "rawKeyDown",
@@ -634,8 +796,9 @@ async function dispatchKey(cdp: CdpSession, key: string): Promise<void> {
     code: spec.code,
     windowsVirtualKeyCode: spec.keyCode,
     ...(spec.text ? { text: spec.text } : {}),
+    ...modifierParam,
   });
-  await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: domKey, code: spec.code, windowsVirtualKeyCode: spec.keyCode });
+  await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: domKey, code: spec.code, windowsVirtualKeyCode: spec.keyCode, ...modifierParam });
 }
 
 // Roles a click activates: pressing Enter or Space into them after the click would activate them again.
@@ -656,7 +819,13 @@ async function pageHasFocus(cdp: CdpSession): Promise<boolean> {
 
 // Press `key`. With `ref`, click into that element first (as `type` does); without one, the key goes to what the page has focused, and fails clearly
 // when the page holds no focus (a synthesized key would be dropped silently).
-export async function pressKey(target: ActionTarget, key: string, ref: string | undefined, refs: BrowserRefTable = browserRefs): Promise<void> {
+export async function pressKey(
+  target: ActionTarget,
+  key: string,
+  ref: string | undefined,
+  refs: BrowserRefTable = browserRefs,
+  modifiers?: readonly BrowserModifierKey[],
+): Promise<void> {
   return withGuardedAction(target, async (target) => {
     throwIfAborted(target.signal);
     let point: { x: number; y: number; backendNodeId: number } | undefined;
@@ -698,7 +867,7 @@ export async function pressKey(target: ActionTarget, key: string, ref: string | 
         await target.cdp.send("DOM.focus", { backendNodeId: point.backendNodeId });
       }
       if (key === "Enter" || key === "Space") await assertOrdinaryActivation(target.cdp, point?.backendNodeId, key === "Enter", point ? undefined : focusNodes);
-      await target.finishWithInput(() => dispatchKey(target.cdp, key));
+      await target.finishWithInput(() => dispatchKey(target.cdp, key, modifiers));
     }, initialTree));
   });
 }
@@ -1904,12 +2073,14 @@ export function createBrowserPageActions(
         const guestId = guest.id;
         return waitFor(target, options, (settled) => dismissedPageDialogs.onceDownloadSettled(guestId, settled));
       }),
-    click: async (live: LiveTab, ref: string) =>
-      tracked(live, async (session) => click(await targetFor(live, attribution, hostContentOrigin, true, session), ref, browserRefs, live.onObservationTarget)),
+    click: async (live: LiveTab, ref: string, modifiers?: readonly BrowserModifierKey[]) =>
+      tracked(live, async (session) => click(await targetFor(live, attribution, hostContentOrigin, true, session), ref, browserRefs, live.onObservationTarget, modifiers)),
+    clickAt: async (live: LiveTab, x: number, y: number, modifiers?: readonly BrowserModifierKey[]) =>
+      tracked(live, async (session) => clickAt(await targetFor(live, attribution, hostContentOrigin, true, session), x, y, modifiers)),
     type: async (live: LiveTab, ref: string, text: string, options: { submit?: boolean }) =>
       tracked(live, async (session) => type(await targetFor(live, attribution, hostContentOrigin, true, session), ref, text, options, browserRefs, live.onObservationTarget)),
-    pressKey: async (live: LiveTab, key: string, ref?: string) =>
-      tracked(live, async (session) => pressKey(await targetFor(live, attribution, hostContentOrigin, true, session), key, ref)),
+    pressKey: async (live: LiveTab, key: string, ref?: string, modifiers?: readonly BrowserModifierKey[]) =>
+      tracked(live, async (session) => pressKey(await targetFor(live, attribution, hostContentOrigin, true, session), key, ref, browserRefs, modifiers)),
     navigate: async (live: LiveTab, url: string, approvedOrigin: string) => awake(live, async () => {
       const guest = live.tab.guest;
       if (!guest || guest.isDestroyed()) throw new BrowserActionError("tab-gone", "the tab was closed");

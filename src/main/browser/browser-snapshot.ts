@@ -231,6 +231,18 @@ export class BrowserRefTable {
     return this.refs.get(ref);
   }
 
+  /** Lists live refs currently bound to `tabId` and the matching document. */
+  listForTab(tabId: string, pageUrl: string, documentId?: number): readonly RefTarget[] {
+    const key = pageKey(pageUrl);
+    const entries: RefTarget[] = [];
+    for (const target of this.refs.values()) {
+      if (target.tabId !== tabId || target.pageUrl !== key) continue;
+      if (documentId !== undefined && target.documentId !== undefined && target.documentId !== documentId) continue;
+      entries.push(target);
+    }
+    return entries;
+  }
+
   // The page re-rendered the ref's element as a new node: point the ref at it.
   rebind(ref: string, backendNodeId: number): void {
     const target = this.refs.get(ref);

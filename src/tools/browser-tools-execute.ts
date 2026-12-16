@@ -9,9 +9,20 @@ import { toolSessionId } from "./base.js";
 import { neutralizeFenceClose, neutralizeFenceOpen } from "../shared/fence-sanitizer.js";
 import { validateExternalUrl } from "../shared/external-url.js";
 import { BROWSER_HUMAN_VERIFICATION_GUIDANCE } from "../shared/browser-challenge.js";
-import { BROWSER_CONTENT_FENCE_OPEN, BROWSER_OUTPUT_MAX_CHARS, BROWSER_PAGE_STRING_MAX_CHARS, BROWSER_TOOL, type BrowserToolName } from "../shared/browser-tools.js";
+import {
+  BROWSER_BATCH_ACTIONS,
+  BROWSER_CONTENT_FENCE_OPEN,
+  BROWSER_MODIFIER_KEYS,
+  BROWSER_OUTPUT_MAX_CHARS,
+  BROWSER_PAGE_STRING_MAX_CHARS,
+  BROWSER_TOOL,
+  type BrowserModifierKey,
+  type BrowserToolName,
+} from "../shared/browser-tools.js";
+import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
+import { BrowserActionError, DialogOpenError } from "../main/browser/browser-action-guard.js";
 import { browserControlLifecycle } from "../main/browser/browser-control-lifecycle.js";
-import { withDismissedDialogs } from "../main/browser/browser-page-dialogs.js";
+import { dismissedPageDialogs, withDismissedDialogs } from "../main/browser/browser-page-dialogs.js";
 import { awaitBrowserPopupNavigation } from "../main/browser/browser-popup-navigation.js";
 import type { BrowserGuest, BrowserTabRecord } from "../main/browser/browser-tab-registry.js";
 import {
@@ -33,12 +44,13 @@ import { estimateTokens } from "../shared/token-estimate.js";
 import { MAX_TOOL_RESULT_TOKENS } from "../shared/tool-result-trim.js";
 
 const MAX_TYPED_CHARS = 10_000;
-const MAX_WAIT_MS = 30_000;
+const MAX_WAIT_MS = TOOL_TIMEOUT_POLICY.browserWaitMaxMs;
+const MAX_BATCH_STEPS = 20;
 const REF_PATTERN = /^e\d+$/;
 const PAGE_OBSERVATION_ACTIONS = Object.freeze({
   [BROWSER_TOOL.click]: "click", [BROWSER_TOOL.type]: "type", [BROWSER_TOOL.pressKey]: "press-key",
   [BROWSER_TOOL.hover]: "hover", [BROWSER_TOOL.drag]: "drag", [BROWSER_TOOL.select]: "select",
-  [BROWSER_TOOL.scroll]: "scroll",
+  [BROWSER_TOOL.scroll]: "scroll", [BROWSER_TOOL.batch]: "batch",
 } as const);
 
 const NO_WINDOW = "the browser tools are available only to a conversation in an app window (or its sub-agents); this session has no browser";
@@ -292,7 +304,9 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
     } catch (err) {
       if (browserApprovalErrorOf(err)) throw err;
       const error = err as { name?: string; message?: string };
-      if (error?.name === "BrowserActionError") return failure(error.message ?? "the browser action failed");
+      if (err instanceof BrowserActionError || error?.name === "BrowserActionError" || error?.name === "DialogOpenError") {
+        return failure(error.message ?? "the browser action failed");
+      }
       return failure(`the browser action failed: ${error?.message ?? String(err)}`);
     }
   };
@@ -400,6 +414,105 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
 
   const validRef = (input: BrowserToolInput): string | null =>
     typeof input.ref === "string" && REF_PATTERN.test(input.ref) ? null : "ref must be an element ref from browser_snapshot, like \"e12\"";
+
+  const validModifiers = (input: BrowserToolInput): string | null => {
+    if (input.modifiers === undefined) return null;
+    if (!Array.isArray(input.modifiers) || input.modifiers.length > 4) {
+      return `modifiers must be an array of at most 4 of: ${BROWSER_MODIFIER_KEYS.join(", ")}`;
+    }
+    const seen = new Set<string>();
+    for (const key of input.modifiers) {
+      if (typeof key !== "string" || !(BROWSER_MODIFIER_KEYS as readonly string[]).includes(key) || seen.has(key)) {
+        return `modifiers must contain unique values from: ${BROWSER_MODIFIER_KEYS.join(", ")}`;
+      }
+      seen.add(key);
+    }
+    return null;
+  };
+
+  const validClickInput = (input: BrowserToolInput): string | null => {
+    const modError = validModifiers(input);
+    if (modError) return modError;
+    const hasRef = input.ref !== undefined;
+    const hasX = input.x !== undefined;
+    const hasY = input.y !== undefined;
+    if (hasRef && (hasX || hasY)) return "provide either ref or coordinates x and y, not both";
+    if (!hasRef && !hasX && !hasY) return "provide ref or both coordinates x and y";
+    if (hasRef) return validRef(input);
+    if (typeof input.x !== "number" || !Number.isFinite(input.x) || input.x < 0
+      || typeof input.y !== "number" || !Number.isFinite(input.y) || input.y < 0) {
+      return "x and y must be finite non-negative numbers";
+    }
+    return null;
+  };
+
+  const BATCH_ALLOWED_FIELDS: Readonly<Record<string, readonly string[]>> = {
+    click: ["action", "ref", "x", "y", "modifiers"],
+    type: ["action", "ref", "text", "submit"],
+    press_key: ["action", "ref", "key", "modifiers"],
+    select: ["action", "ref", "value"],
+    hover: ["action", "ref"],
+    scroll: ["action", "ref", "direction", "pixels"],
+    wait: ["action", "text", "timeMs"],
+  };
+
+  const validateBatchStep = (rawStep: unknown, index: number): string | null => {
+    if (rawStep === null || typeof rawStep !== "object" || Array.isArray(rawStep)) {
+      return `steps[${index}] must be an object`;
+    }
+    const step = rawStep as BrowserToolInput;
+    const action = step.action;
+    if (typeof action !== "string" || !(BROWSER_BATCH_ACTIONS as readonly string[]).includes(action)) {
+      return `steps[${index}].action must be one of ${BROWSER_BATCH_ACTIONS.join(", ")}`;
+    }
+    const allowedKeys = BATCH_ALLOWED_FIELDS[action] ?? [];
+    if (Object.keys(step).some((key) => !allowedKeys.includes(key))) {
+      return `steps[${index}] contains unexpected field for ${action}`;
+    }
+    switch (action) {
+      case "click": return validClickInput(step) ? `steps[${index}]: ${validClickInput(step)}` : null;
+      case "hover": return validRef(step) ? `steps[${index}]: ${validRef(step)}` : null;
+      case "type": {
+        const refErr = validRef(step);
+        if (refErr) return `steps[${index}]: ${refErr}`;
+        if (typeof step.text !== "string" || step.text.length > MAX_TYPED_CHARS) return `steps[${index}]: text must be a string of at most ${MAX_TYPED_CHARS} characters`;
+        if (step.submit !== undefined && typeof step.submit !== "boolean") return `steps[${index}]: submit must be a boolean`;
+        return null;
+      }
+      case "press_key": {
+        const modErr = validModifiers(step);
+        if (modErr) return `steps[${index}]: ${modErr}`;
+        if (typeof step.key !== "string" || !(BROWSER_PRESSABLE_KEYS as readonly string[]).includes(step.key)) {
+          return `steps[${index}]: key must be one of ${BROWSER_PRESSABLE_KEYS.join(", ")}`;
+        }
+        return step.ref === undefined ? null : validRef(step) ? `steps[${index}]: ${validRef(step)}` : null;
+      }
+      case "select": {
+        const refErr = validRef(step);
+        if (refErr) return `steps[${index}]: ${refErr}`;
+        return typeof step.value === "string" && step.value.length <= 1000 ? null : `steps[${index}]: value must be a string of at most 1000 characters`;
+      }
+      case "scroll": {
+        const refErr = validRef(step);
+        if (refErr) return `steps[${index}]: ${refErr}`;
+        return ["up", "down", "left", "right"].includes(step.direction as string)
+          && Number.isInteger(step.pixels) && (step.pixels as number) >= 1 && (step.pixels as number) <= 2000
+          ? null : `steps[${index}]: scroll needs a direction and 1 to 2000 pixels`;
+      }
+      case "wait": {
+        if (step.text !== undefined && (typeof step.text !== "string" || step.text.length === 0 || step.text.length > 500)) {
+          return `steps[${index}]: text must be a non-empty string of at most 500 characters`;
+        }
+        if (step.timeMs !== undefined && (!Number.isInteger(step.timeMs) || (step.timeMs as number) < 1 || (step.timeMs as number) > MAX_WAIT_MS)) {
+          return `steps[${index}]: timeMs must be an integer from 1 to ${MAX_WAIT_MS}`;
+        }
+        if (step.text === undefined && step.timeMs === undefined) return `steps[${index}]: wait requires text, timeMs, or both`;
+        return null;
+      }
+      default:
+        return `steps[${index}].action is unsupported`;
+    }
+  };
 
   const pageAction = (
     name: keyof typeof PAGE_OBSERVATION_ACTIONS,
@@ -526,10 +639,11 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
     [BROWSER_TOOL.screenshot]: async (input, ctx) => {
       const options = parseBrowserScreenshotOptions({
         ...(input.fullPage !== undefined ? { fullPage: input.fullPage } : {}),
+        ...(input.annotate !== undefined ? { annotate: input.annotate } : {}),
         ...(input.ref !== undefined ? { ref: input.ref } : {}),
         ...(input.clip !== undefined ? { clip: input.clip } : {}),
       });
-      if (!options) return failure("use one capture mode: fullPage, a snapshot ref, or a clip with finite non-negative x/y and positive width/height");
+      if (!options) return failure("use one capture mode: fullPage, annotate, a snapshot ref, or a clip with finite non-negative x/y and positive width/height");
       const target = live(input, ctx);
       if (!target.ok) return target.result;
       const changed = unchangedSinceApproval(ctx, target.resolved);
@@ -544,6 +658,7 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
         return withPreview({
           output: fenceBrowserContent({ tabId: target.resolved.tab.handle, url: target.resolved.tab.guest?.getURL() ?? "", fullPage: input.fullPage === true, width: image.width, height: image.height, originalWidth: image.originalWidth, originalHeight: image.originalHeight, scale: image.scale, truncated: image.truncated,
             ...(image.captureMethod ? { captureMethod: image.captureMethod, stickyHeadersDeduplicated: image.stickyHeadersDeduplicated } : {}),
+            ...(image.annotatedRefs !== undefined ? { annotatedRefs: image.annotatedRefs } : {}),
           }),
           isError: false,
           image: { data: image.data, mimeType: image.mimeType, bytes: image.bytes },
@@ -643,8 +758,16 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
     },
     [BROWSER_TOOL.click]: pageAction(
       BROWSER_TOOL.click,
-      validRef,
-      (actions, target, input) => actions.click(target, input.ref as string),
+      validClickInput,
+      (actions, target, input) => {
+        const modifiers = input.modifiers as readonly BrowserModifierKey[] | undefined;
+        if (typeof input.ref === "string") {
+          return modifiers ? actions.click(target, input.ref, modifiers) : actions.click(target, input.ref);
+        }
+        return modifiers
+          ? actions.clickAt(target, input.x as number, input.y as number, modifiers)
+          : actions.clickAt(target, input.x as number, input.y as number);
+      },
     ),
 
     [BROWSER_TOOL.type]: pageAction(
@@ -658,11 +781,169 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
 
     [BROWSER_TOOL.pressKey]: pageAction(
       BROWSER_TOOL.pressKey,
-      (input) => typeof input.key !== "string" || !(BROWSER_PRESSABLE_KEYS as readonly string[]).includes(input.key)
-        ? `key must be one of ${BROWSER_PRESSABLE_KEYS.join(", ")}`
-        : input.ref === undefined ? null : validRef(input),
-      (actions, target, input) => actions.pressKey(target, input.key as string, input.ref as string | undefined),
+      (input) => validModifiers(input)
+        ?? (typeof input.key !== "string" || !(BROWSER_PRESSABLE_KEYS as readonly string[]).includes(input.key)
+          ? `key must be one of ${BROWSER_PRESSABLE_KEYS.join(", ")}`
+          : input.ref === undefined ? null : validRef(input)),
+      (actions, target, input) => {
+        const modifiers = input.modifiers as readonly BrowserModifierKey[] | undefined;
+        return modifiers
+          ? actions.pressKey(target, input.key as string, input.ref as string | undefined, modifiers)
+          : actions.pressKey(target, input.key as string, input.ref as string | undefined);
+      },
     ),
+
+    [BROWSER_TOOL.batch]: async (input, ctx) => {
+      if (!Array.isArray(input.steps) || input.steps.length === 0 || input.steps.length > MAX_BATCH_STEPS) {
+        return failure(`steps must be an array of 1 to ${MAX_BATCH_STEPS} page actions`);
+      }
+      if (input.returnDelta !== undefined && typeof input.returnDelta !== "boolean") {
+        return failure("returnDelta must be a boolean");
+      }
+      for (const [index, step] of input.steps.entries()) {
+        const err = validateBatchStep(step, index);
+        if (err) return failure(err);
+      }
+      const target = await mutationTarget(input, ctx);
+      if (!target.ok) return target.result;
+      const changed = unchangedSinceApproval(ctx, target.resolved);
+      if (changed) return changed;
+      const steps = input.steps as readonly BrowserToolInput[];
+      const sessionId = actorOf(ctx, deps).sessionId;
+      return runMutation(ctx, target, "batch", async (actions, onTarget, leaseSignal) => {
+        const guest = target.resolved.tab.guest;
+        const guestId = guest?.id;
+        const batchAbort = new AbortController();
+        let completedSteps = 0;
+        const budgetTimer = setTimeout(() => {
+          batchAbort.abort(new BrowserActionError("batch-timeout", `browser_batch exceeded its ${TOOL_TIMEOUT_POLICY.browserBatchMaxMs}ms execution budget`, completedSteps > 0));
+        }, TOOL_TIMEOUT_POLICY.browserBatchMaxMs);
+        const stopDialogWatch = guestId === undefined
+          ? () => {}
+          : dismissedPageDialogs.onDialogNoted(guestId, (dialog) => {
+              batchAbort.abort(new DialogOpenError(dialog.type, dialog.message));
+            });
+        const combinedSignal = AbortSignal.any([leaseSignal, batchAbort.signal]);
+        try {
+          for (let index = 0; index < steps.length; index++) {
+            const step = steps[index] as BrowserToolInput;
+            if (batchAbort.signal.aborted) {
+              const reason = batchAbort.signal.reason;
+              throw reason instanceof Error ? reason : new BrowserActionError("cancelled", "batch aborted", completedSteps > 0);
+            }
+            const fresh = recheck(input, ctx, target);
+            if (!fresh.ok) return fresh.result;
+            const stepChanged = unchangedSinceApproval(ctx, fresh.resolved);
+            if (stepChanged) {
+              return {
+                output: fenceBrowserContent(withDismissedDialogs(guestId, {
+                  tabId: target.resolved.tab.handle,
+                  completedSteps,
+                  failedStepIndex: index,
+                  error: `the tab changed after step ${completedSteps}; stopping batch cleanly`,
+                })),
+                isError: true,
+              };
+            }
+            const stepTarget: BrowserActionTab<G> = {
+              ...pageTarget(ctx, fresh, leaseSignal),
+              signal: combinedSignal,
+              onObservationTarget: onTarget,
+            };
+            try {
+              switch (step.action) {
+                case "click": {
+                  const modifiers = step.modifiers as readonly BrowserModifierKey[] | undefined;
+                  if (typeof step.ref === "string") {
+                    await (modifiers ? actions.click(stepTarget, step.ref, modifiers) : actions.click(stepTarget, step.ref));
+                  } else {
+                    await (modifiers
+                      ? actions.clickAt(stepTarget, step.x as number, step.y as number, modifiers)
+                      : actions.clickAt(stepTarget, step.x as number, step.y as number));
+                  }
+                  break;
+                }
+                case "type":
+                  await actions.type(stepTarget, step.ref as string, step.text as string, { submit: step.submit === true });
+                  break;
+                case "press_key": {
+                  const modifiers = step.modifiers as readonly BrowserModifierKey[] | undefined;
+                  await (modifiers
+                    ? actions.pressKey(stepTarget, step.key as string, step.ref as string | undefined, modifiers)
+                    : actions.pressKey(stepTarget, step.key as string, step.ref as string | undefined));
+                  break;
+                }
+                case "select":
+                  await actions.select(stepTarget, step.ref as string, step.value as string);
+                  break;
+                case "hover":
+                  await actions.hover(stepTarget, step.ref as string);
+                  break;
+                case "scroll":
+                  await actions.scroll(stepTarget, step.ref as string, step.direction as "up" | "down" | "left" | "right", step.pixels as number);
+                  break;
+                case "wait":
+                  await actions.waitFor(stepTarget, {
+                    ...(typeof step.text === "string" ? { text: step.text } : {}),
+                    ...(typeof step.timeMs === "number" ? { timeMs: step.timeMs } : {}),
+                  });
+                  break;
+              }
+              if (batchAbort.signal.aborted) {
+                const reason = batchAbort.signal.reason;
+                throw reason instanceof Error ? reason : new BrowserActionError("cancelled", "batch aborted", true);
+              }
+              completedSteps++;
+              if (step.action !== "wait") {
+                await actions.settle({ tab: fresh.resolved.tab, signal: combinedSignal });
+              }
+            } catch (err) {
+              if (browserApprovalErrorOf(err)) throw err;
+              const message = err instanceof Error ? err.message : String(err);
+              return {
+                output: fenceBrowserContent(withDismissedDialogs(guestId, {
+                  tabId: target.resolved.tab.handle,
+                  completedSteps,
+                  failedStepIndex: index,
+                  failedAction: step.action,
+                  error: message,
+                })),
+                isError: true,
+              };
+            }
+          }
+          const finalRecheck = recheck(input, ctx, target);
+          if (!finalRecheck.ok) return finalRecheck.result;
+          const outcome = await actions.settle({ tab: finalRecheck.resolved.tab, signal: combinedSignal });
+          let deltaBody: string | undefined;
+          let deltaMeta: { delta?: boolean; refs?: number; truncated?: boolean } = {};
+          if (input.returnDelta === true && unchangedSinceApproval(ctx, finalRecheck.resolved) === null) {
+            const shot = await actions.snapshot(pageTarget(ctx, finalRecheck), {
+              interactive: false,
+              delta: true,
+              conversationId: sessionId,
+            });
+            deltaBody = shot.text;
+            deltaMeta = { delta: shot.delta, refs: shot.refCount, ...(shot.truncated ? { truncated: true } : {}) };
+          }
+          const header = withDismissedDialogs(guestId, {
+            tabId: target.resolved.tab.handle,
+            done: BROWSER_TOOL.batch,
+            completedSteps,
+            url: outcome.url,
+            origin: browserOrigin(outcome.url),
+            title: guest?.getTitle() ?? "",
+            ...deltaMeta,
+          });
+          return deltaBody !== undefined
+            ? { output: fenceBrowserReadContent(header, deltaBody), isError: false }
+            : fenced(header);
+        } finally {
+          clearTimeout(budgetTimer);
+          stopDialogWatch();
+        }
+      });
+    },
 
     [BROWSER_TOOL.tabNew]: async (input, ctx) => {
       const url = validUrl(input.url);
@@ -696,17 +977,18 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
     [BROWSER_TOOL.tabs]: ["select", "scope", "includeDirectChildren"],
     [BROWSER_TOOL.snapshot]: ["tabId", "interactive", "delta", "maxChars"],
     [BROWSER_TOOL.readText]: ["tabId"],
-    [BROWSER_TOOL.screenshot]: ["tabId", "fullPage", "ref", "clip"],
+    [BROWSER_TOOL.screenshot]: ["tabId", "fullPage", "annotate", "ref", "clip"],
     [BROWSER_TOOL.wait]: ["tabId", "text", "timeMs", "download"],
     [BROWSER_TOOL.navigate]: ["tabId", "url"],
-    [BROWSER_TOOL.click]: ["tabId", "ref"],
+    [BROWSER_TOOL.click]: ["tabId", "ref", "x", "y", "modifiers"],
     [BROWSER_TOOL.hover]: ["tabId", "ref"],
     [BROWSER_TOOL.drag]: ["tabId", "sourceRef", "targetRef"],
     [BROWSER_TOOL.select]: ["tabId", "ref", "value"],
     [BROWSER_TOOL.scroll]: ["tabId", "ref", "direction", "pixels"],
     [BROWSER_TOOL.upload]: ["tabId", "ref"],
     [BROWSER_TOOL.type]: ["tabId", "ref", "text", "submit"],
-    [BROWSER_TOOL.pressKey]: ["tabId", "ref", "key"],
+    [BROWSER_TOOL.pressKey]: ["tabId", "ref", "key", "modifiers"],
+    [BROWSER_TOOL.batch]: ["tabId", "steps", "returnDelta"],
     [BROWSER_TOOL.tabNew]: ["url"],
     [BROWSER_TOOL.tabClose]: ["tabId"],
   };

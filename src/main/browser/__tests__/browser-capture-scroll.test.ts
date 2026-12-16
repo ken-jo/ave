@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { runInNewContext } from "node:vm";
-import { captureScrollParameters, hideCaptureStickyElements, restoreCaptureStickyElements } from "../browser-capture-scroll.js";
+import { captureScrollParameters, clearCaptureSomOverlay, hideCaptureStickyElements, renderCaptureSomOverlay, restoreCaptureStickyElements } from "../browser-capture-scroll.js";
 import type { CdpSession } from "../browser-action-guard.js";
 
 function scrollWorld(x = 0, y = 0) {
@@ -63,5 +63,49 @@ describe("capture scroll completion", () => {
     await restoreCaptureStickyElements(session, 9);
     expect(fixed.style.visibility).toBe("visible");
     expect(sticky.style.visibility).toBe("");
+  });
+
+  it("renders Set-of-Mark boxes via textContent only and removes them cleanly", async () => {
+    const created: Array<{ id?: string; textContent?: string; style: Record<string, string>; children: unknown[]; attrs: Record<string, string> }> = [];
+    const removed = new Set<string>();
+    const makeEl = () => {
+      const el: { id?: string; textContent?: string; style: Record<string, string>; children: unknown[]; attrs: Record<string, string>; setAttribute(k: string, v: string): void; appendChild(c: unknown): void; remove(): void } = {
+        style: { cssText: "" },
+        children: [],
+        attrs: {},
+        setAttribute(k: string, v: string) { this.attrs[k] = v; },
+        appendChild(c: unknown) { this.children.push(c); },
+        remove() { if (this.id) removed.add(this.id); },
+      };
+      created.push(el);
+      return el;
+    };
+    const rootChildren: unknown[] = [];
+    const existing = { id: "__ave_som_overlay__", remove() { removed.add("__ave_som_overlay__"); } };
+    let mounted: unknown = existing;
+    const sandbox = {
+      document: {
+        getElementById: (id: string) => id === "__ave_som_overlay__" ? mounted : null,
+        createElement: () => makeEl(),
+        body: { appendChild: (el: unknown) => { mounted = el; rootChildren.push(el); } },
+        documentElement: null,
+      },
+    };
+    const send = vi.fn(async (_method: string, params?: Record<string, unknown>) => {
+      const fn = String(params?.functionDeclaration);
+      const args = ((params?.arguments as Array<{ value: unknown }>) ?? []).map((a) => a.value);
+      const value = runInNewContext(`(${fn})(...args)`, { ...sandbox, args });
+      return { result: { value } };
+    });
+    const session: CdpSession = { send, onEvent: () => () => {} };
+    const count = await renderCaptureSomOverlay(session, 9, [
+      { ref: "<img onerror=alert(1)>", x: 10, y: 20, width: 40, height: 18 },
+      { ref: "e2", x: 0, y: 0, width: 0, height: 10 },
+    ]);
+    expect(count).toBe(1);
+    expect(removed.has("__ave_som_overlay__")).toBe(true);
+    expect(created.some((el) => el.textContent === "<img onerror=alert(1)>")).toBe(true);
+    await clearCaptureSomOverlay(session, 9);
+    expect(mounted).toBeTruthy();
   });
 });

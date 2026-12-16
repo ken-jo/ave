@@ -32,6 +32,7 @@ import {
 } from "../../permissions/user-approval-store.js";
 import { BrowserTabRegistry, browserTabRegistry, type BrowserGuest } from "../../main/browser/browser-tab-registry.js";
 import { BROWSER_TOOL } from "../../shared/browser-tools.js";
+import { dismissedPageDialogs } from "../../main/browser/browser-page-dialogs.js";
 import { BROWSER_HUMAN_VERIFICATION_GUIDANCE } from "../../shared/browser-challenge.js";
 import { isSessionOnlyApprovalMemoryScope, type ApprovalMemoryScope } from "../../shared/permissions-events.js";
 import { ToolExecutor } from "../executor.js";
@@ -119,6 +120,7 @@ function fakeActions() {
     scroll: record("scroll"),
     upload: async (target) => { calls.push({ action: "upload", tab: target.tab.handle, args: [] }); return { status: "selected", count: 1, bytes: 12, files: [{ name: "chosen.txt", bytes: 12 }] }; },
     click: record("click") as BrowserPageActions<FakeGuest>["click"],
+    clickAt: record("clickAt") as BrowserPageActions<FakeGuest>["clickAt"],
     type: record("type") as BrowserPageActions<FakeGuest>["type"],
     pressKey: record("pressKey") as BrowserPageActions<FakeGuest>["pressKey"],
     settle: async (target) => ({ url: target.tab.guest!.url }),
@@ -2452,5 +2454,87 @@ describe("browser tools", () => {
     expect(result.output).toContain(kind === "user" ? "browser target is invalid or changed" : "since approval");
     expect(h.ops.slice(before)).toEqual([]);
     expect(h.tabs.liveTab(tab.handle)).toBeDefined();
+  });
+
+  it("executes valid browser_batch steps and attaches delta snapshot when returnDelta=true", async () => {
+    const { run, page, agentTab } = harness();
+    const tab = await agentTab("https://a.example/");
+    const result = await run(BROWSER_TOOL.batch, {
+      tabId: tab.handle,
+      returnDelta: true,
+      steps: [
+        { action: "type", ref: "e1", text: "alice" },
+        { action: "click", x: 40, y: 60, modifiers: ["Primary"] },
+        { action: "press_key", key: "Enter", modifiers: ["Shift"] },
+      ],
+    });
+    expect(result.isError).toBe(false);
+    expectBrowserFence(result.output);
+    expect(browserHeader(result.output)).toMatchObject({ tabId: tab.handle, done: BROWSER_TOOL.batch, completedSteps: 3 });
+    expect(page.calls.map((c) => c.action)).toEqual(["type", "clickAt", "pressKey", "snapshot"]);
+  });
+
+  it("aborts browser_batch immediately when a page dialog opens or a step fails", async () => {
+    const { run, page, agentTab } = harness();
+    const tab = await agentTab("https://a.example/");
+    page.actions.click = async (target) => {
+      if (target.tab.guest) dismissedPageDialogs.note(target.tab.guest.id, "confirm", "Submit transfer?");
+    };
+    const dialogAbort = await run(BROWSER_TOOL.batch, {
+      tabId: tab.handle,
+      steps: [
+        { action: "click", ref: "e1" },
+        { action: "type", ref: "e2", text: "never-runs" },
+      ],
+    });
+    expect(dialogAbort.isError).toBe(true);
+    expectBrowserFence(dialogAbort.output);
+    expect(dialogAbort.output).toContain("Submit transfer?");
+    expect(page.calls.some((c) => c.action === "type")).toBe(false);
+
+    page.actions.hover = async () => {
+      const err = new Error("stale hover");
+      err.name = "BrowserActionError";
+      throw err;
+    };
+    const stepFailure = await run(BROWSER_TOOL.batch, {
+      tabId: tab.handle,
+      steps: [
+        { action: "hover", ref: "e1" },
+        { action: "type", ref: "e2", text: "never-runs" },
+      ],
+    });
+    expect(stepFailure.isError).toBe(true);
+    expect(browserHeader(stepFailure.output)).toMatchObject({ completedSteps: 0, failedStepIndex: 0, failedAction: "hover" });
+    expect(page.calls.some((c) => c.action === "type")).toBe(false);
+  });
+
+  it("rejects invalid click coordinates, forbidden batch actions, and incompatible screenshot annotate options", async () => {
+    const { run, page, agentTab } = harness();
+    const tab = await agentTab("https://a.example/");
+    for (const [name, input] of [
+      [BROWSER_TOOL.click, { ref: "e1", x: 10, y: 20 }],
+      [BROWSER_TOOL.click, { x: 10 }],
+      [BROWSER_TOOL.click, { x: 10, y: 20, modifiers: ["Bogus"] }],
+      [BROWSER_TOOL.screenshot, { fullPage: true, annotate: true }],
+      [BROWSER_TOOL.batch, { steps: [] }],
+      [BROWSER_TOOL.batch, { steps: [{ action: "navigate", url: "https://evil.example" }] }],
+      [BROWSER_TOOL.batch, { steps: [{ action: "upload", ref: "e1" }] }],
+    ] as const) {
+      expect((await run(name, { tabId: tab.handle, ...input })).isError).toBe(true);
+    }
+    expect(page.calls).toEqual([]);
+
+    const coordClick = await run(BROWSER_TOOL.click, { tabId: tab.handle, x: 15, y: 25, modifiers: ["Shift"] });
+    expect(coordClick.isError).toBe(false);
+    expect(page.calls).toContainEqual({ action: "clickAt", tab: tab.handle, args: [15, 25, ["Shift"]] });
+
+    page.actions.screenshot = async (_target, opts) => ({
+      data: "iVBORw0KGgo=", mimeType: "image/png", bytes: 8, width: 800, height: 600,
+      originalWidth: 800, originalHeight: 600, scale: 1, truncated: false, annotatedRefs: opts?.annotate ? 3 : undefined,
+    });
+    const somShot = await run(BROWSER_TOOL.screenshot, { tabId: tab.handle, annotate: true });
+    expect(somShot.isError).toBe(false);
+    expect(browserHeader(somShot.output)).toMatchObject({ annotatedRefs: 3 });
   });
 });
