@@ -98,7 +98,7 @@ test.describe("fresh workspace", () => {
     await expect(mainWindow.getByTestId("welcome-dialog")).toHaveCount(0);
   });
 
-  test("after a failed save, Close for now leaves no outcome and Welcome can still be finished after a reload", async ({ app, mainWindow, aveHome }) => {
+  test("a failed outcome save preserves seenAt and allows manual Welcome replay after reload", async ({ app, mainWindow, aveHome }) => {
     await setWindowSize(app, 1280, 800);
     await expect(mainWindow.getByTestId("welcome-dialog")).toBeVisible();
     // The shown record is written first; the failure must hit the outcome write, not race the seen write.
@@ -126,7 +126,14 @@ test.describe("fresh workspace", () => {
 
     await mainWindow.reload();
     await mainWindow.getByTestId("main-toolbar").first().waitFor({ state: "visible", timeout: 60_000 });
-    await expect(mainWindow.getByTestId("welcome-dialog")).toBeVisible({ timeout: 15_000 });
+    expect(await startupDecision(mainWindow)).toMatchObject({ welcomeOutcome: null, autoWelcome: false, rendererWelcomeStarts: 0 });
+    const dialog = mainWindow.getByTestId("welcome-dialog");
+    await expect(dialog).toHaveCount(0);
+
+    await mainWindow.getByTestId("sidebar-getting-started").click();
+    await expect(mainWindow.getByTestId("getting-started-tab")).toBeVisible();
+    await mainWindow.getByTestId("getting-started:replay-welcome").click();
+    await expect(dialog).toBeVisible({ timeout: 15_000 });
     await mainWindow.getByTestId("welcome-dialog:skip").click();
     await expect.poll(() => typeof readTourState(aveHome)?.scenarios[FIRST_BOOT_SCENARIO_ID]?.dismissedAt === "string").toBe(true);
   });
