@@ -14,6 +14,7 @@ const INACTIVE_TIP: AutoTipControls = {
   release: () => {},
   revision: 0,
 };
+const SCROLL_GESTURES = ["wheel", "keydown", "pointerdown"] as const;
 
 function clipsVertically(element: HTMLElement): boolean {
   return /^(auto|scroll|hidden|clip|overlay)$/.test(getComputedStyle(element).overflowY);
@@ -46,6 +47,8 @@ export function useApprovalHelp(
   const reasonRef = useRef<HTMLParagraphElement>(null);
   const [reasonVisible, setReasonVisible] = useState(false);
   const visibilityConfirmed = useRef(false);
+  const userScrolledFor = useRef<string | null>(null);
+  const remeasureBeforeAck = useRef<(() => void) | undefined>(undefined);
 
   const withdraw = useCallback(() => {
     const current = candidate.current;
@@ -122,13 +125,28 @@ export function useApprovalHelp(
       commandTop: number | undefined;
       commandBottom: number | undefined;
       maxScrollTop: number;
+      userScrollTop: number | undefined;
     } | undefined;
+    let revealScroll: { scrollport: HTMLElement; before: number; written: number } | undefined;
+    let revealInvalidated = false;
+    let canAcknowledge = true;
     let disconnectVisibility: (() => void) | undefined;
+    const handleScrollGesture = () => { userScrolledFor.current = observedRequestId; };
+    const clearRevealScroll = (restore: boolean) => {
+      if (!revealScroll) return;
+      const { scrollport, before } = revealScroll;
+      for (const event of SCROLL_GESTURES) scrollport.removeEventListener(event, handleScrollGesture, true);
+      revealScroll = undefined;
+      if (restore) scrollport.scrollTop = before;
+    };
     const refreshReveal = () => {
       // The evidence body grows to full height in narrow lanes, so overflow can move to the outer card.
       const scrollport = card && card.scrollHeight > card.clientHeight && body.scrollHeight <= body.clientHeight
         ? card
         : body;
+      if (revealScroll && revealScroll.scrollport.scrollTop !== revealScroll.written) handleScrollGesture();
+      const userScrolled = userScrolledFor.current === observedRequestId;
+      if (revealScroll && revealScroll.scrollport !== scrollport) clearRevealScroll(!userScrolled);
       const bounds = verticalScrollBounds(scrollport);
       let top = Math.max(0, bounds.top);
       let bottom = Math.min(window.innerHeight, bounds.bottom);
@@ -141,16 +159,28 @@ export function useApprovalHelp(
       const reasonBounds = reason.getBoundingClientRect();
       const commandBounds = command?.getBoundingClientRect();
       const { scrollTop } = scrollport;
+      const invariantHolds = (!commandBounds || (commandBounds.top >= top && commandBounds.bottom <= bottom)) &&
+        Math.min(bottom, reasonBounds.bottom) - Math.max(top, reasonBounds.top) >= reasonBounds.height * threshold;
+      if (revealScroll && !userScrolled && !invariantHolds) {
+        clearRevealScroll(true);
+        revealInvalidated = true;
+      }
+      canAcknowledge = !revealInvalidated && invariantHolds;
+      if (!canAcknowledge) {
+        visibilityConfirmed.current = false;
+        setReasonVisible(false);
+      }
       const maxScrollTop = Math.max(0, scrollport.scrollHeight - scrollport.clientHeight);
       // Measure in scroll coordinates so a resize notification after our own reveal does not restart it.
       const reasonTop = reasonBounds.top + scrollTop;
       const commandTop = commandBounds && commandBounds.top + scrollTop;
       const commandBottom = commandBounds && commandBounds.bottom + scrollTop;
+      const userScrollTop = userScrolled ? scrollTop : undefined;
       if (previous?.scrollport === scrollport && previous.top === top && previous.bottom === bottom &&
         previous.reasonTop === reasonTop && previous.reasonHeight === reasonBounds.height &&
         previous.commandTop === commandTop && previous.commandBottom === commandBottom &&
-        previous.maxScrollTop === maxScrollTop) return;
-      previous = { scrollport, top, bottom, reasonTop, reasonHeight: reasonBounds.height, commandTop, commandBottom, maxScrollTop };
+        previous.maxScrollTop === maxScrollTop && previous.userScrollTop === userScrollTop) return;
+      previous = { scrollport, top, bottom, reasonTop, reasonHeight: reasonBounds.height, commandTop, commandBottom, maxScrollTop, userScrollTop };
 
       disconnectVisibility?.();
       visibilityConfirmed.current = false;
@@ -159,21 +189,28 @@ export function useApprovalHelp(
       const minOffset = Math.max(-scrollTop, commandBounds ? commandBounds.bottom - bottom : -Infinity);
       const maxOffset = Math.min(maxScrollTop - scrollTop,
         commandBounds ? commandBounds.top - top : Infinity);
-      if (bottom > top && maxOffset >= minOffset) {
+      if (!revealScroll && !revealInvalidated && !userScrolled && bottom > top && maxOffset >= minOffset) {
         const preferredOffset = reasonBounds.top < top || reasonBounds.height > bottom - top
           ? reasonBounds.top - top
           : Math.max(0, reasonBounds.bottom - bottom);
         const offset = Math.max(minOffset, Math.min(preferredOffset, maxOffset));
         const visibleHeight = Math.min(bottom, reasonBounds.bottom - offset) - Math.max(top, reasonBounds.top - offset);
-        if (offset !== 0 && visibleHeight >= reasonBounds.height * threshold) scrollport.scrollTop = scrollTop + offset;
+        if (offset !== 0 && visibleHeight >= reasonBounds.height * threshold) {
+          scrollport.scrollTop = scrollTop + offset;
+          revealScroll = { scrollport, before: scrollTop, written: scrollport.scrollTop };
+          for (const event of SCROLL_GESTURES) {
+            scrollport.addEventListener(event, handleScrollGesture, { capture: true, passive: true });
+          }
+        }
       }
 
       let insideScrollport = false;
       let insideWindow = false;
       let observing = true;
       const updateVisibility = () => {
+        if (observing) refreshReveal();
         if (!observing) return;
-        visibilityConfirmed.current = insideScrollport && insideWindow;
+        visibilityConfirmed.current = canAcknowledge && insideScrollport && insideWindow;
         setReasonVisible(visibilityConfirmed.current);
       };
       const scrollObserver = new IntersectionObserver((entries) => {
@@ -184,16 +221,21 @@ export function useApprovalHelp(
         insideWindow = intersects(entries);
         updateVisibility();
       }, { threshold });
+      // A clip can move without resizing. Remeasure when it crosses a visibility boundary.
+      const commandObserver = command && new IntersectionObserver(updateVisibility, { threshold: 1 });
+      if (command) commandObserver?.observe(command);
       scrollObserver.observe(reason);
       windowObserver.observe(reason);
       disconnectVisibility = () => {
         observing = false;
         scrollObserver.disconnect();
         windowObserver.disconnect();
+        commandObserver?.disconnect();
       };
     };
 
     refreshReveal();
+    remeasureBeforeAck.current = refreshReveal;
     const resizeObserver = new ResizeObserver(refreshReveal);
     resizeObserver.observe(body);
     if (command) resizeObserver.observe(command);
@@ -203,14 +245,17 @@ export function useApprovalHelp(
     }
     window.addEventListener("resize", refreshReveal);
     return () => {
+      remeasureBeforeAck.current = undefined;
       resizeObserver.disconnect();
       window.removeEventListener("resize", refreshReveal);
       disconnectVisibility?.();
+      clearRevealScroll(false);
       visibilityConfirmed.current = false;
     };
   }, [observedRequestId, cardScrollRef]);
 
   useFirstVisibleFrame(observedRequestId !== null && reasonVisible ? 0 : null, reasonRef, () => {
+    remeasureBeforeAck.current?.();
     const current = candidate.current;
     if (!eligible || !visibilityConfirmed.current || !current || current.requestId !== requestId || current.owner !== blockerOwner ||
       !onlyOwnBlocker() || !pageActive.current || !windowAttended()) return;

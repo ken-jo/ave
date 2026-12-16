@@ -235,25 +235,29 @@ describe("approval help on docked and lane cards", () => {
   });
 
   it.each([
-    { reasonTop: 428, expectedScroll: 0, expectedRatio: 0 },
-    { reasonTop: 400, expectedScroll: 8, expectedRatio: 0.5 },
-  ])("keeps the command visible when Help starts at $reasonTop in a short dock", async ({
-    reasonTop, expectedScroll, expectedRatio,
-  }) => {
+    "clipped reason", "ack", "ancestor moves", "wheel then ancestor moves", "scrollTop changes then ancestor moves", "close",
+  ])("preserves short-dock Help behavior when the scenario is %s", async (scenario) => {
     const claim = vi.fn(async () => ({ token: "short-dock-help" }));
     const ackShown = vi.fn();
+    const observeResize = vi.spyOn(ResizeObserver.prototype, "observe");
+    const disconnectResize = vi.spyOn(ResizeObserver.prototype, "disconnect");
+    const addListener = vi.spyOn(HTMLElement.prototype, "addEventListener");
+    const removeListener = vi.spyOn(HTMLElement.prototype, "removeEventListener");
+    let reasonTop = scenario === "clipped reason" ? 428 : 400;
+    let dockTop = 328;
+    const dockBottom = 408;
     const dock = () => screen.queryByTestId(TEST_IDS.approvalDock);
     const body = () => dock()?.querySelector<HTMLElement>('[data-testid="tool-approval-card"] > section');
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
       const offset = body()?.scrollTop ?? 0;
-      if (this === dock()) return new DOMRect(0, 310, 400, 98);
+      if (this === dock()) return new DOMRect(0, dockTop, 400, dockBottom - dockTop);
       if (this === body()) return new DOMRect(0, 328, 400, 82);
       if (this.dataset.testid === "approval-action-primary") return new DOMRect(0, 336 - offset, 400, 16);
       if (this.dataset.testid === "approval-help-why") return new DOMRect(0, reasonTop - offset, 400, 32);
       return new DOMRect();
     });
     vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(function (this: Element) {
-      return this === body() ? 82 : this === dock() ? 98 : 0;
+      return this === body() ? 82 : this === dock() ? dockBottom - dockTop : 0;
     });
     vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(function (this: Element) {
       return this === body() ? 160 : this === dock() ? 150 : 0;
@@ -279,32 +283,80 @@ describe("approval help on docked and lane cards", () => {
     composer.focus();
     const windowScrollY = window.scrollY;
     const reason = await screen.findByTestId("approval-help-why");
-    const command = within(evidence).getByTestId("approval-action-primary").getBoundingClientRect();
+    const command = within(evidence).getByTestId("approval-action-primary");
     const visibleTop = Math.max(evidence.getBoundingClientRect().top, outer.getBoundingClientRect().top);
     const visibleBottom = Math.min(evidence.getBoundingClientRect().bottom, outer.getBoundingClientRect().bottom);
-    expect(command.top).toBeGreaterThanOrEqual(visibleTop);
-    expect(command.bottom).toBeLessThanOrEqual(visibleBottom);
-    expect(evidence.scrollTop).toBe(expectedScroll);
+    expect(command.getBoundingClientRect().top).toBeGreaterThanOrEqual(visibleTop);
+    expect(command.getBoundingClientRect().bottom).toBeLessThanOrEqual(visibleBottom);
+    expect(evidence.scrollTop).toBe(scenario === "clipped reason" ? 0 : 8);
     expect(outer.scrollTop).toBe(0);
     expect(conversation.scrollTop).toBe(42);
     expect(window.scrollY).toBe(windowScrollY);
     expect(document.activeElement).toBe(composer);
 
-    const { top, bottom, height } = reason.getBoundingClientRect();
-    const visibleRatio = (clipBottom: number) => Math.max(0, Math.min(bottom, clipBottom) - Math.max(top, visibleTop)) / height;
-    const windowRatio = visibleRatio(visibleBottom);
-    expect(windowRatio).toBe(expectedRatio);
-    act(() => {
-      expect(triggerIntersection(reason, visibleRatio(evidence.getBoundingClientRect().bottom), evidence)).toBe(1);
-      expect(triggerIntersection(reason, windowRatio, null)).toBe(1);
-    });
-    await act(async () => { await new Promise<void>((resolve) => requestAnimationFrame(() => resolve())); });
-    if (expectedRatio === 0) {
+    if (scenario === "ancestor moves" || scenario === "wheel then ancestor moves" || scenario === "scrollTop changes then ancestor moves") {
+      if (scenario === "wheel then ancestor moves") fireEvent.wheel(evidence, { deltaY: 1 });
+      if (scenario === "scrollTop changes then ancestor moves") evidence.scrollTop = 9;
+      dockTop = 332;
+      act(() => { triggerIntersection(command, (command.getBoundingClientRect().bottom - dockTop) / 16, null); });
+      if (scenario === "ancestor moves") {
+        expect(evidence.scrollTop).toBe(0);
+        expect(command.getBoundingClientRect().top).toBeGreaterThanOrEqual(dockTop);
+        expect(command.getBoundingClientRect().bottom).toBeLessThanOrEqual(dockBottom);
+      } else {
+        const userOffset = scenario === "wheel then ancestor moves" ? 8 : 9;
+        expect(evidence.scrollTop).toBe(userOffset);
+      }
+      act(() => {
+        const { top, bottom, height } = reason.getBoundingClientRect();
+        triggerIntersection(reason, (Math.min(bottom, 410) - Math.max(top, 328)) / height, evidence);
+        triggerIntersection(reason, (Math.min(bottom, dockBottom) - Math.max(top, dockTop)) / height, null);
+      });
+      await act(async () => { await new Promise<void>((resolve) => requestAnimationFrame(() => resolve())); });
+      expect(ackShown).not.toHaveBeenCalled();
+      if (scenario !== "ancestor moves") {
+        // The next layout would let Help reveal half the reason by scrolling back to 4.
+        reasonTop = 396;
+        fireEvent(window, new Event("resize"));
+        expect(evidence.scrollTop).toBe(scenario === "wheel then ancestor moves" ? 8 : 9);
+      }
+      return;
+    }
+
+    if (scenario === "close") {
+      fireEvent.click(within(outer).getByTestId("approval-help-toggle"));
+    } else {
+      const { top, bottom, height } = reason.getBoundingClientRect();
+      const visibleRatio = (clipBottom: number) => Math.max(0, Math.min(bottom, clipBottom) - Math.max(top, visibleTop)) / height;
+      const windowRatio = visibleRatio(visibleBottom);
+      expect(windowRatio).toBe(scenario === "clipped reason" ? 0 : 0.5);
+      act(() => {
+        expect(triggerIntersection(reason, visibleRatio(evidence.getBoundingClientRect().bottom), evidence)).toBe(1);
+        expect(triggerIntersection(reason, windowRatio, null)).toBe(1);
+      });
+      await act(async () => { await new Promise<void>((resolve) => requestAnimationFrame(() => resolve())); });
+    }
+    if (scenario !== "ack") {
       expect(ackShown).not.toHaveBeenCalled();
     } else {
       expect(ackShown).toHaveBeenCalledExactlyOnceWith("short-dock-help");
     }
     expect(claim).toHaveBeenCalledOnce();
+    if (scenario === "ack" || scenario === "close") {
+      const resizeIndex = observeResize.mock.calls.findIndex(([target]) => target === reason);
+      expect(resizeIndex).toBeGreaterThanOrEqual(0);
+      expect(disconnectResize.mock.contexts).toContain(observeResize.mock.contexts[resizeIndex]);
+      expect(triggerIntersection(reason, 1, evidence)).toBe(0);
+      expect(triggerIntersection(reason, 1, null)).toBe(0);
+      expect(triggerIntersection(command, 1, null)).toBe(0);
+      for (const event of ["wheel", "keydown", "pointerdown"]) {
+        const index = addListener.mock.calls.findIndex(([type], i) => type === event && addListener.mock.contexts[i] === evidence);
+        expect(index).toBeGreaterThanOrEqual(0);
+        const listener = addListener.mock.calls[index]?.[1];
+        expect(removeListener.mock.calls.some(([type, callback, capture], i) => type === event && callback === listener &&
+          capture === true && removeListener.mock.contexts[i] === evidence)).toBe(true);
+      }
+    }
   });
 
   it.each(["lane clip", "pane clip", "resize"] as const)("reveals provisional Help after accounting for the %s", async (scenario) => {
@@ -383,8 +435,6 @@ describe("approval help on docked and lane cards", () => {
       expect(ackShown).not.toHaveBeenCalled();
       const previousBodyOffset = evidence.scrollTop;
       narrow = true;
-      // The old body scroll range disappears at the narrow container breakpoint.
-      evidence.scrollTop = 0;
       await act(async () => { setContainerWidths({ canvasWidth: 200 }); });
       expect(previousBodyOffset).toBeGreaterThan(0);
       expect(triggerIntersection(reason, 0, evidence)).toBe(0);
