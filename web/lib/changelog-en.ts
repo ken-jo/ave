@@ -258,13 +258,19 @@ const EN: Record<string, EnBlock[]> = {
         {
           title: "The managed Python worker runs in a container on Windows",
           points: [
-            "Ave uses the verified base interpreter and refuses to start the worker if verification fails."
+            "Ave uses the verified base interpreter and refuses to start the worker if verification fails. (#975)"
           ]
         },
         {
           title: "Approval card Help no longer opens repeatedly",
           points: [
-            "When Help opens automatically, the card scrolls to show why approval is needed. Once the reason has been shown, Help stays closed by default on later cards in the same profile."
+            "When Help opens automatically, the card scrolls to show why approval is needed. Once the reason has been shown, Help stays closed by default on later cards in the same profile. If a later layout change would hide the command, the card undoes the scroll Help made. (#974)"
+          ]
+        },
+        {
+          title: "The browser guide no longer covers Browser Tools",
+          points: [
+            "The browser guide card sits below the Browser Tools area, inside the browser pane. When space runs out it becomes a compact strip at the bottom of the pane, and Next, Close and Esc keep working. (#978)"
           ]
         },
         {
