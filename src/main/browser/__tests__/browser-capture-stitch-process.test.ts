@@ -215,9 +215,12 @@ function tiledSession(captureTile: (pageY: number) => Promise<Buffer> = tile) {
       if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "main" } } };
       if (method === "Page.createIsolatedWorld") return { executionContextId: 73 };
       if (method === "Runtime.callFunctionOn") {
-        const values = (params as { arguments: Array<{ value: unknown }> }).arguments;
-        pageY = Math.min(Number(values[1]?.value), CONTENT_HEIGHT - VIEWPORT_HEIGHT);
-        return {};
+        const values = (params as { arguments?: Array<{ value: unknown }> }).arguments;
+        if (Array.isArray(values) && values.length === 2) {
+          pageY = Math.min(Number(values[1]?.value), CONTENT_HEIGHT - VIEWPORT_HEIGHT);
+          return {};
+        }
+        return { result: { value: true } };
       }
       if (method === "Page.captureScreenshot") return { data: (await captureTile(pageY)).toString("base64") };
       throw new Error(`unexpected protocol call: ${method}`);

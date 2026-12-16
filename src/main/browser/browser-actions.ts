@@ -27,7 +27,8 @@ import {
 } from "./browser-action-guard.js";
 import { browserDragData, type BrowserDragData } from "./browser-drag-data.js";
 import { readablePageText } from "./browser-page-text.js";
-import { BROWSER_ACTION_WORLD, SELECT_NATIVE_OPTION } from "./browser-select-script.js";
+import { SELECT_NATIVE_OPTION } from "./browser-select-script.js";
+import { BROWSER_ACTION_WORLD, syncControlledInputParameters } from "./browser-action-scripts.js";
 export { BrowserActionError, type ActionTarget, type CdpSession } from "./browser-action-guard.js";
 import { dismissedPageDialogs } from "./browser-page-dialogs.js";
 import {
@@ -136,11 +137,11 @@ async function attachCdp(guest: WebContents, signal: AbortSignal, onTrackingStar
       return unsubscribe;
     },
   };
-  await session.send("DOM.enable");
-  throwIfAborted(signal);
-  await session.send("Accessibility.enable");
-  throwIfAborted(signal);
-  await session.send("Page.enable");
+  await Promise.all([
+    session.send("DOM.enable"),
+    session.send("Accessibility.enable"),
+    session.send("Page.enable"),
+  ]);
   throwIfAborted(signal);
   assertCurrent();
   // Establish this epoch before approval seals its document identity.
@@ -178,19 +179,22 @@ export async function snapshot(
   refs: BrowserRefTable = browserRefs,
 ): Promise<BrowserPageSnapshot> {
   throwIfAborted(target.signal);
-  const nodes = await fullTree(target.cdp);
+  const [nodes, frames] = await Promise.all([fullTree(target.cdp), frameTree(target.cdp)]);
+  throwIfAborted(target.signal);
+  const selectNodes = nodes.filter((entry) => entry.role?.value === "combobox" && entry.backendDOMNodeId !== undefined).slice(0, 12);
+  const describedSelects = await Promise.all(
+    selectNodes.map((node) => target.cdp.send("DOM.describeNode", { backendNodeId: node.backendDOMNodeId, depth: -1 }) as Promise<{ node?: SelectNode }>),
+  );
   throwIfAborted(target.signal);
   const nativeSelectOptions = new Map<number, { value: string; label: string; disabled: boolean }[]>();
-  for (const node of nodes.filter((entry) => entry.role?.value === "combobox" && entry.backendDOMNodeId !== undefined).slice(0, 12)) {
-    const described = await target.cdp.send("DOM.describeNode", { backendNodeId: node.backendDOMNodeId, depth: -1 }) as { node?: SelectNode };
-    throwIfAborted(target.signal);
-    if (described.node?.nodeName === "SELECT") {
-      try { nativeSelectOptions.set(node.backendDOMNodeId!, nativeOptions(described.node).map(({ value, label, disabled }) => ({ value, label: label.slice(0, 200), disabled }))); }
+  for (const [index, node] of selectNodes.entries()) {
+    const described = describedSelects[index];
+    const selectId = node.backendDOMNodeId;
+    if (selectId !== undefined && described?.node?.nodeName === "SELECT") {
+      try { nativeSelectOptions.set(selectId, nativeOptions(described.node).map(({ value, label, disabled }) => ({ value, label: label.slice(0, 200), disabled }))); }
       catch (err) { if (!(err instanceof BrowserActionError) || !["not-native-select", "ambiguous-select"].includes(err.code)) throw err; }
     }
   }
-  const frames = await frameTree(target.cdp);
-  throwIfAborted(target.signal);
   const iframeOrigins: string[] = [];
   const visitFrames = (tree: typeof frames): void => {
     for (const child of tree.childFrames ?? []) {
@@ -258,7 +262,7 @@ async function captureScreenshot(
 }
 
 const WAIT_POLL_MS = 250;
-const WAIT_MAX_MS = 30_000;
+const WAIT_MAX_MS = TOOL_TIMEOUT_POLICY.browserWaitMaxMs;
 
 // Ends at `ms`, or at once when `signal` is aborted, including one aborted before the call.
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
@@ -322,8 +326,11 @@ export async function resolveRef(target: ActionTarget, ref: string, refs: Browse
   if (entry.pageUrl !== pageKey(target.url())) {
     throw new BrowserActionError("stale-ref", `ref ${ref} is stale: the tab has navigated since the snapshot; take a new browser_snapshot`);
   }
-  if (entry.loaderId !== undefined && entry.loaderId !== (await frameTree(target.cdp)).frame.loaderId) {
-    throw new BrowserActionError("stale-ref", `ref ${ref} belongs to a previous document; take a new browser_snapshot`);
+  if (entry.loaderId !== undefined) {
+    const currentLoaderId = target.initialLoaderId ?? (await frameTree(target.cdp)).frame.loaderId;
+    if (entry.loaderId !== currentLoaderId) {
+      throw new BrowserActionError("stale-ref", `ref ${ref} belongs to a previous document; take a new browser_snapshot`);
+    }
   }
   if (entry.documentId !== undefined && entry.documentId !== target.documentId?.()) {
     throw new BrowserActionError("stale-ref", `ref ${ref} belongs to a previous document; take a new browser_snapshot`);
@@ -361,8 +368,8 @@ const MANUAL_ACTIVATION = /\b(?:pay(?:\s+now)?|buy\s+now|purchase|place\s+(?:an?
 const MANUAL_FORM = /\b(?:checkout|payment|purchase|money\s+transfer)\b|결제|구매|송금|영구\s*삭제|계정\s*삭제|회원\s*탈퇴/iu;
 const ACTIVATION_ROLES: ReadonlySet<string> = new Set(["button", "link", "menuitem"]);
 
-async function assertOrdinaryActivation(cdp: CdpSession, backendNodeId?: number, submitsForm = false): Promise<void> {
-  const nodes = await fullTree(cdp);
+async function assertOrdinaryActivation(cdp: CdpSession, backendNodeId?: number, submitsForm = false, cachedNodes?: readonly AXNode[]): Promise<void> {
+  const nodes = cachedNodes ?? await fullTree(cdp);
   const node = backendNodeId === undefined
     ? nodes.find((entry) => entry.role?.value !== "RootWebArea" && (entry.properties ?? []).some((property) => property.name === "focused" && property.value?.value === true))
     : nodes.find((entry) => entry.backendDOMNodeId === backendNodeId);
@@ -419,17 +426,17 @@ export async function click(target: ActionTarget, ref: string, refs: BrowserRefT
     }
     const { x, y } = await centerOf(target.cdp, backendNodeId);
     throwIfAborted(target.signal);
-    await target.injectInput(() => withPageFocus(target, async () => {
-      await assertOrdinaryActivation(target.cdp, backendNodeId);
+    await target.injectInput(() => withPageFocus(target, async (initialNodes) => {
+      await assertOrdinaryActivation(target.cdp, backendNodeId, false, initialNodes);
       return pressAt(target, x, y, target.finishWithInput);
     }));
   });
 }
 
-const FOCUS_POLL_MS = 50;
+const FOCUS_POLL_MS = 25;
 // How long one press waits for focus before pressing again.
 const FOCUS_PRESS_WAIT_MS = 500;
-const FOCUS_MAX_MS = 3_000;
+const FOCUS_MAX_MS = TOOL_TIMEOUT_POLICY.browserFocusMaxMs;
 
 async function pollUntil<T>(signal: AbortSignal, maxMs: number, probe: () => Promise<T | undefined>): Promise<T | undefined> {
   const started = Date.now();
@@ -452,14 +459,19 @@ async function pressForFocus(target: ActionTarget, x: number, y: number): Promis
   throw new BrowserActionError("no-focus", "the page did not take keyboard focus, so nothing was typed; try again");
 }
 
-const RELEASE_MAX_MS = 1_000;
+const RELEASE_MAX_MS = TOOL_TIMEOUT_POLICY.browserFocusReleaseMs;
 
 // Restore focus after success or failure when the page did not initially own it; bounded restoration must still honor genuine user intervention.
-async function withPageFocus<T>(target: ActionTarget, act: () => Promise<T>): Promise<T> {
-  const hadFocus = await pageHasFocus(target.cdp);
+async function withPageFocus<T>(
+  target: ActionTarget,
+  act: (initialNodes: readonly AXNode[]) => Promise<T>,
+  initialTree?: { readonly hasFocus: boolean; readonly nodes: readonly AXNode[] },
+): Promise<T> {
+  const initialNodes = initialTree ? initialTree.nodes : await fullTree(target.cdp);
+  const hadFocus = initialTree ? initialTree.hasFocus : rootWebAreaHasFocus(initialNodes);
   try {
     await target.preparePageFocus?.();
-    return await act();
+    return await act(initialNodes);
   } finally {
     await target.releaseFocus(!hadFocus);
     if (!hadFocus) {
@@ -507,6 +519,18 @@ function observationElement(ref: string, refs: BrowserRefTable, attributes: Read
     name: redacted ? "" : entry.name.slice(0, OBSERVATION_LIMITS.browserTextChars), redacted };
 }
 
+async function syncControlledInput(target: ActionTarget, backendNodeId: number, value: string): Promise<boolean> {
+  const frameId = target.initialFrameId ?? (await frameTree(target.cdp)).frame.id;
+  const context = await target.cdp.send("Page.createIsolatedWorld", { frameId, worldName: BROWSER_ACTION_WORLD }) as { executionContextId: number };
+  const resolved = await target.cdp.send("DOM.resolveNode", { backendNodeId, executionContextId: context.executionContextId }) as { object: { objectId: string } };
+  try {
+    const result = await target.cdp.send("Runtime.callFunctionOn", syncControlledInputParameters(resolved.object.objectId, value)) as { result?: { value?: unknown }; exceptionDetails?: unknown };
+    return !result.exceptionDetails && result.result?.value === true;
+  } finally {
+    await target.cdp.send("Runtime.releaseObject", { objectId: resolved.object.objectId }).catch(() => {});
+  }
+}
+
 export async function type(
   target: ActionTarget,
   ref: string,
@@ -524,7 +548,12 @@ export async function type(
     if (sensitive) {
       throw new BrowserActionError("sensitive-field", `refused: ${ref} is ${sensitive}; the user types those themselves`);
     }
-    if (options.submit) await assertOrdinaryActivation(target.cdp, backendNodeId, true);
+    let precheckedTree: { hasFocus: boolean; nodes: AXNode[] } | undefined;
+    if (options.submit) {
+      const nodes = await fullTree(target.cdp);
+      precheckedTree = { hasFocus: rootWebAreaHasFocus(nodes), nodes };
+      await assertOrdinaryActivation(target.cdp, backendNodeId, true, nodes);
+    }
     onObservationTarget?.(observationElement(ref, refs, attributes, true));
     const { x, y } = await centerOf(target.cdp, backendNodeId);
     throwIfAborted(target.signal);
@@ -537,11 +566,17 @@ export async function type(
         await target.cdp.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "a", code: "KeyA", windowsVirtualKeyCode: 65, commands: ["selectAll"] });
         await target.cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "a", code: "KeyA", windowsVirtualKeyCode: 65 });
         await target.finishWithInput(() => target.cdp.send("Input.insertText", { text: value }));
+        let lastObserved: string | null = null;
         const landed = await pollUntil(target.signal, TYPE_CHECK_MS, async () => {
           const now = await fieldValue(target.cdp, backendNodeId);
+          lastObserved = now;
           return now === null || now === collapse(value) ? true : undefined;
         });
         if (landed) break;
+        if (lastObserved !== null && lastObserved !== "" && lastObserved !== collapse(value)) {
+          const synced = await syncControlledInput(target, backendNodeId, value);
+          if (synced && (await fieldValue(target.cdp, backendNodeId)) === collapse(value)) break;
+        }
         if (attempt >= TYPE_ATTEMPTS) {
           throw new BrowserActionError("not-typed", `the text did not reach ${ref} (the page kept losing focus); check the field and try again`);
         }
@@ -550,7 +585,7 @@ export async function type(
         await assertOrdinaryActivation(target.cdp, backendNodeId, true);
         await target.finishWithInput(() => dispatchKey(target.cdp, "Enter"));
       }
-    }));
+    }, precheckedTree));
   });
 }
 
@@ -609,11 +644,14 @@ const ACTIVATED_BY_CLICK: ReadonlySet<string> = new Set([
   "menuitem", "menuitemcheckbox", "menuitemradio", "treeitem",
 ]);
 
-// Whether the page holds keyboard focus: the accessibility tree marks its root focused.
-async function pageHasFocus(cdp: CdpSession): Promise<boolean> {
-  const nodes = await fullTree(cdp);
+function rootWebAreaHasFocus(nodes: readonly AXNode[]): boolean {
   return nodes.some((node) => node.role?.value === "RootWebArea"
     && (node.properties ?? []).some((property) => property.name === "focused" && property.value?.value === true));
+}
+
+// Whether the page holds keyboard focus: the accessibility tree marks its root focused.
+async function pageHasFocus(cdp: CdpSession): Promise<boolean> {
+  return rootWebAreaHasFocus(await fullTree(cdp));
 }
 
 // Press `key`. With `ref`, click into that element first (as `type` does); without one, the key goes to what the page has focused, and fails clearly
@@ -622,6 +660,7 @@ export async function pressKey(target: ActionTarget, key: string, ref: string | 
   return withGuardedAction(target, async (target) => {
     throwIfAborted(target.signal);
     let point: { x: number; y: number; backendNodeId: number } | undefined;
+    let initialTree: { hasFocus: boolean; nodes: AXNode[] } | undefined;
     if (ref !== undefined) {
       const role = refs.get(ref)?.role;
       if ((key === "Enter" || key === "Space") && role !== undefined && ACTIVATED_BY_CLICK.has(role)) {
@@ -634,22 +673,33 @@ export async function pressKey(target: ActionTarget, key: string, ref: string | 
       const backendNodeId = await resolveRef(target, ref, refs);
       target.expectNode(backendNodeId);
       point = { ...(await centerOf(target.cdp, backendNodeId)), backendNodeId };
-    } else if (!(await pageHasFocus(target.cdp))) {
-      throw new BrowserActionError(
-        "no-focus",
-        "the page does not have keyboard focus, so the key would go nowhere; pass ref to press it in an element",
-      );
+    } else {
+      const nodes = await fullTree(target.cdp);
+      const hasFocus = rootWebAreaHasFocus(nodes);
+      if (!hasFocus) {
+        throw new BrowserActionError(
+          "no-focus",
+          "the page does not have keyboard focus, so the key would go nowhere; pass ref to press it in an element",
+        );
+      }
+      initialTree = { hasFocus, nodes };
     }
     throwIfAborted(target.signal);
-    if (key === "Enter" || key === "Space") await assertOrdinaryActivation(target.cdp, point?.backendNodeId, key === "Enter");
-    await target.injectInput(() => withPageFocus(target, async () => {
+    if (key === "Enter" || key === "Space") {
+      if (!initialTree) {
+        const nodes = await fullTree(target.cdp);
+        initialTree = { hasFocus: rootWebAreaHasFocus(nodes), nodes };
+      }
+      await assertOrdinaryActivation(target.cdp, point?.backendNodeId, key === "Enter", initialTree.nodes);
+    }
+    await target.injectInput(() => withPageFocus(target, async (focusNodes) => {
       if (point) {
         await pressForFocus(target, point.x, point.y);
         await target.cdp.send("DOM.focus", { backendNodeId: point.backendNodeId });
       }
-      if (key === "Enter" || key === "Space") await assertOrdinaryActivation(target.cdp, point?.backendNodeId, key === "Enter");
+      if (key === "Enter" || key === "Space") await assertOrdinaryActivation(target.cdp, point?.backendNodeId, key === "Enter", point ? undefined : focusNodes);
       await target.finishWithInput(() => dispatchKey(target.cdp, key));
-    }));
+    }, initialTree));
   });
 }
 
@@ -709,11 +759,80 @@ export async function drag(target: ActionTarget, sourceRef: string, targetRef: s
   });
 }
 
-async function visibleCenter(cdp: CdpSession, backendNodeId: number): Promise<{ x: number; y: number }> {
+interface QuadPoint { readonly x: number; readonly y: number }
+
+function clipPolygonHalfPlane(points: readonly QuadPoint[], inside: (point: QuadPoint) => boolean, intersect: (a: QuadPoint, b: QuadPoint) => QuadPoint): QuadPoint[] {
+  const result: QuadPoint[] = [];
+  for (let index = 0; index < points.length; index++) {
+    const current = points[index];
+    const previous = points[(index + points.length - 1) % points.length];
+    if (!current || !previous) continue;
+    const currentIn = inside(current), previousIn = inside(previous);
+    if (currentIn) {
+      if (!previousIn) result.push(intersect(previous, current));
+      result.push(current);
+    } else if (previousIn) {
+      result.push(intersect(previous, current));
+    }
+  }
+  return result;
+}
+
+/** Projects a 4-vertex CDP quad (optionally clipped to the visible viewport) to a rounded interior point. */
+export function projectPointIntoQuad(quad: readonly number[], viewport?: { readonly width: number; readonly height: number }): { x: number; y: number } | null {
+  if (quad.length !== 8 || !quad.every(Number.isFinite)) return null;
+  const [x0, y0, x1, y1, x2, y2, x3, y3] = quad;
+  if (x0 === undefined || y0 === undefined || x1 === undefined || y1 === undefined
+    || x2 === undefined || y2 === undefined || x3 === undefined || y3 === undefined) return null;
+  let points: QuadPoint[] = [
+    { x: x0, y: y0 },
+    { x: x1, y: y1 },
+    { x: x2, y: y2 },
+    { x: x3, y: y3 },
+  ];
+  if (viewport && viewport.width > 0 && viewport.height > 0) {
+    const intersectX = (edgeX: number) => (a: QuadPoint, b: QuadPoint): QuadPoint => {
+      const dx = b.x - a.x;
+      const t = dx === 0 ? 0 : (edgeX - a.x) / dx;
+      return { x: edgeX, y: a.y + (b.y - a.y) * t };
+    };
+    const intersectY = (edgeY: number) => (a: QuadPoint, b: QuadPoint): QuadPoint => {
+      const dy = b.y - a.y;
+      const t = dy === 0 ? 0 : (edgeY - a.y) / dy;
+      return { x: a.x + (b.x - a.x) * t, y: edgeY };
+    };
+    points = clipPolygonHalfPlane(points, (p) => p.x >= 0, intersectX(0));
+    points = clipPolygonHalfPlane(points, (p) => p.x <= viewport.width, intersectX(viewport.width));
+    points = clipPolygonHalfPlane(points, (p) => p.y >= 0, intersectY(0));
+    points = clipPolygonHalfPlane(points, (p) => p.y <= viewport.height, intersectY(viewport.height));
+    if (points.length === 0) return null;
+  }
+  let signedArea2 = 0, centroidX = 0, centroidY = 0;
+  for (let index = 0; index < points.length; index++) {
+    const current = points[index], next = points[(index + 1) % points.length];
+    if (!current || !next) continue;
+    const cross = current.x * next.y - next.x * current.y;
+    signedArea2 += cross;
+    centroidX += (current.x + next.x) * cross;
+    centroidY += (current.y + next.y) * cross;
+  }
+  const rawX = Math.abs(signedArea2) > 1e-6
+    ? centroidX / (3 * signedArea2)
+    : points.reduce((sum, point) => sum + point.x, 0) / points.length;
+  const rawY = Math.abs(signedArea2) > 1e-6
+    ? centroidY / (3 * signedArea2)
+    : points.reduce((sum, point) => sum + point.y, 0) / points.length;
+  const clamp = (value: number, max?: number) => max === undefined || max <= 0 ? Math.round(value) : Math.max(0, Math.min(Math.floor(max - 1e-6), Math.round(value)));
+  return { x: clamp(rawX, viewport?.width), y: clamp(rawY, viewport?.height) };
+}
+
+async function visibleCenter(cdp: CdpSession, backendNodeId: number, viewport?: { readonly width: number; readonly height: number }): Promise<{ x: number; y: number }> {
   const result = await cdp.send("DOM.getContentQuads", { backendNodeId }) as { quads?: number[][] };
-  const quad = result.quads?.find((candidate) => candidate.length === 8 && candidate.every(Number.isFinite));
-  if (!quad) throw new BrowserActionError("not-visible", "the element has no visible box");
-  return { x: Math.round((quad[0]! + quad[2]! + quad[4]! + quad[6]!) / 4), y: Math.round((quad[1]! + quad[3]! + quad[5]! + quad[7]!) / 4) };
+  for (const candidate of result.quads ?? []) {
+    const projected = projectPointIntoQuad(candidate, viewport);
+    if (projected) return projected;
+  }
+  throw new BrowserActionError("not-visible", "the element has no visible box");
 }
 
 export async function scroll(target: ActionTarget, ref: string, direction: "up" | "down" | "left" | "right", pixels: number, refs: BrowserRefTable = browserRefs): Promise<void> {
@@ -783,8 +902,8 @@ export async function select(target: ActionTarget, ref: string, value: string, r
     const desired = enabled[index]!;
     await centerOf(target.cdp, id);
     await target.injectInput(async () => {
-      const main = await frameTree(target.cdp);
-      const context = await target.cdp.send("Page.createIsolatedWorld", { frameId: main.frame.id, worldName: BROWSER_ACTION_WORLD }) as { executionContextId: number };
+      const frameId = target.initialFrameId ?? (await frameTree(target.cdp)).frame.id;
+      const context = await target.cdp.send("Page.createIsolatedWorld", { frameId, worldName: BROWSER_ACTION_WORLD }) as { executionContextId: number };
       const resolved = await target.cdp.send("DOM.resolveNode", { backendNodeId: id, executionContextId: context.executionContextId }) as { object: { objectId: string } };
       try {
         const result = await target.cdp.send("Runtime.callFunctionOn", { objectId: resolved.object.objectId,
@@ -795,8 +914,8 @@ export async function select(target: ActionTarget, ref: string, value: string, r
       }
       const current = await readOptions();
       if (JSON.stringify(current) !== JSON.stringify(options)) throw new BrowserActionError("select-changed", "the options changed while selecting; take a new snapshot");
-      const tree = await fullTree(target.cdp);
-      const option = tree.find((node) => node.backendDOMNodeId === desired.id);
+      const partial = await target.cdp.send("Accessibility.getPartialAXTree", { backendNodeId: desired.id, fetchRelatives: false }) as { nodes?: AXNode[] };
+      const option = partial.nodes?.find((node) => node.backendDOMNodeId === desired.id) ?? partial.nodes?.[0];
       const selected = option?.properties?.some((property) => property.name === "selected" && property.value.value === true);
       const currentValue = await fieldValue(target.cdp, id);
       if (!selected || currentValue !== desired.label) throw new BrowserActionError("select-unverified", "the requested option did not become the final selected value");

@@ -20,6 +20,7 @@ import {
   createBrowserPageActions,
   navigate,
   pressKey,
+  projectPointIntoQuad,
   resolveRef,
   screenshot,
   sensitiveFieldReason,
@@ -46,6 +47,8 @@ import { userPermissionContext } from "../../../tools/__tests__/tool-context-fix
 import { fenceBrowserContent } from "../../../tools/browser-tools-execute.js";
 import { BrowserTabRegistry } from "../browser-tab-registry.js";
 import { BROWSER_ACTION_WORLD, SELECT_NATIVE_OPTION } from "../browser-select-script.js";
+import { SYNC_CONTROLLED_INPUT_VALUE } from "../browser-action-scripts.js";
+import { runInNewContext } from "node:vm";
 
 const captureRuntime = vi.hoisted(() => ({ mainDir: undefined as string | undefined }));
 vi.mock("../../main-paths.js", async (importOriginal) => {
@@ -3167,4 +3170,117 @@ it("does not demand a native handoff after the user switches away from the host 
     guest.hostWebContents.focusedFrame = guest.mainFrame;
   });
   await expect(onFakeClock(() => actions.click(live, ref))).resolves.toBeUndefined();
+});
+
+describe("Stage 1 performance and accuracy refinements", () => {
+  it("projects transformed quads and clips partially offscreen boxes into the visible viewport", () => {
+    expect(projectPointIntoQuad([10, 10, 30, 10, 30, 20, 10, 20])).toEqual({ x: 20, y: 15 });
+    expect(projectPointIntoQuad([20, 10, 40, 20, 30, 40, 10, 30])).toEqual({ x: 25, y: 25 });
+    expect(projectPointIntoQuad([-100, 10, 20, 10, 20, 30, -100, 30], { width: 100, height: 100 })).toEqual({ x: 10, y: 20 });
+    expect(projectPointIntoQuad([-200, 10, -10, 10, -10, 30, -200, 30], { width: 100, height: 100 })).toBeNull();
+  });
+
+  it("avoids duplicate full-AX-tree walks on click and verifies select via partial AX tree", async () => {
+    const cdp = new FakeCdp();
+    cdp.nodes = page([
+      ax("btn", "button", "Continue", { backendDOMNodeId: 5 }),
+      ax("sel", "combobox", "Choice", { backendDOMNodeId: 11, value: { type: "string", value: "Alpha" } }),
+      ax("a", "option", "Alpha", { backendDOMNodeId: 21, properties: [{ name: "selected", value: { value: true } }] }),
+      ax("b", "option", "Beta", { backendDOMNodeId: 22, properties: [{ name: "selected", value: { value: false } }] }),
+    ]);
+    const refs = new BrowserRefTable();
+    await snapshot(target(cdp), {}, refs);
+    const clickCallStart = cdp.calls.length;
+    await click(target(cdp), "e1", refs);
+    expect(cdp.calls.slice(clickCallStart).filter((call) => call.method === "Accessibility.getFullAXTree")).toHaveLength(2);
+
+    cdp.focusPage();
+    const focusedClickStart = cdp.calls.length;
+    await click(target(cdp), "e1", refs);
+    expect(cdp.calls.slice(focusedClickStart).filter((call) => call.method === "Accessibility.getFullAXTree")).toHaveLength(1);
+
+    const send = cdp.send.bind(cdp);
+    vi.spyOn(cdp, "send").mockImplementation(async (method, params) => {
+      if (method === "DOM.describeNode") return { node: { nodeName: "SELECT", backendNodeId: 11, children: [
+        { nodeName: "OPTION", backendNodeId: 21, attributes: ["value", "a"], children: [{ nodeName: "#text", nodeValue: "Alpha" }] },
+        { nodeName: "OPTION", backendNodeId: 22, attributes: ["value", "b"], children: [{ nodeName: "#text", nodeValue: "Beta" }] },
+      ] } };
+      const result = await send(method, params);
+      if (method === "Runtime.callFunctionOn") {
+        cdp.nodes = page([
+          ax("btn", "button", "Continue", { backendDOMNodeId: 5 }),
+          ax("sel", "combobox", "Choice", { backendDOMNodeId: 11, value: { type: "string", value: "Beta" } }),
+          ax("a", "option", "Alpha", { backendDOMNodeId: 21, properties: [{ name: "selected", value: { value: false } }] }),
+          ax("b", "option", "Beta", { backendDOMNodeId: 22, properties: [{ name: "selected", value: { value: true } }] }),
+        ]);
+      }
+      return result;
+    });
+    const selectCallStart = cdp.calls.length;
+    await expect(select(target(cdp), "e2", "b", refs)).resolves.toBeUndefined();
+    expect(cdp.calls.slice(selectCallStart).filter((call) => call.method === "Accessibility.getFullAXTree")).toEqual([]);
+  });
+
+  it("tracks duplicate sibling lines accurately in multiset snapshot deltas", async () => {
+    const cdp = new FakeCdp();
+    cdp.nodes = page([
+      ax("b1", "button", "Remove", { backendDOMNodeId: 5 }),
+      ax("b2", "button", "Remove", { backendDOMNodeId: 6 }),
+    ]);
+    const refs = new BrowserRefTable();
+    const first = await snapshot(target(cdp), { interactive: true, delta: true }, refs);
+    expect(first.delta).toBe(false);
+    cdp.nodes = page([ax("b1", "button", "Remove", { backendDOMNodeId: 5 })]);
+    const second = await snapshot(target(cdp), { interactive: true, delta: true }, refs);
+    expect(second.delta).toBe(true);
+    expect(second.text).toContain('- - button "Remove" [ref=e2]');
+  });
+
+  it("synchronizes controlled or masked inputs via native setter and value tracker on non-empty mismatch", async () => {
+    const cdp = new FakeCdp();
+    cdp.nodes = page([ax("f", "textbox", "Code", { backendDOMNodeId: 5, value: { type: "string", value: "stale" } })]);
+    const refs = new BrowserRefTable();
+    const ref = /\[ref=(e\d+)\]/.exec((await snapshot(target(cdp), {}, refs)).text)?.[1];
+    if (!ref) throw new Error("Missing field ref");
+    let currentValue = "partial";
+    const send = cdp.send.bind(cdp);
+    vi.spyOn(cdp, "send").mockImplementation(async (method, params) => {
+      if (method === "Input.insertText") {
+        currentValue = "partial";
+        cdp.nodes = page([ax("f", "textbox", "Code", { backendDOMNodeId: 5, value: { type: "string", value: currentValue } })]);
+        return {};
+      }
+      if (method === "Runtime.callFunctionOn" && params?.functionDeclaration === SYNC_CONTROLLED_INPUT_VALUE) {
+        currentValue = "12345";
+        cdp.nodes = page([ax("f", "textbox", "Code", { backendDOMNodeId: 5, value: { type: "string", value: currentValue } })]);
+        return send(method, params);
+      }
+      return send(method, params);
+    });
+    await onFakeClock(() => typeInto(target(cdp), ref, "12345", {}, refs));
+    expect(cdp.calls.some((call) => call.method === "Runtime.callFunctionOn" && call.params?.functionDeclaration === SYNC_CONTROLLED_INPUT_VALUE)).toBe(true);
+
+    class FakeHTMLInputElement {
+      disabled = false;
+      readOnly = false;
+      private internalValue = "old";
+      dispatched: string[] = [];
+      _valueTracker = { setValue: vi.fn() };
+      get value() { return this.internalValue; }
+      set value(v: string) { this.internalValue = v; }
+      dispatchEvent(event: Event) { this.dispatched.push(event.type); return true; }
+    }
+    class FakeHTMLTextAreaElement {}
+    const input = new FakeHTMLInputElement();
+    const synced = runInNewContext(`(${SYNC_CONTROLLED_INPUT_VALUE}).call(input, "expected-value")`, {
+      input,
+      HTMLInputElement: FakeHTMLInputElement,
+      HTMLTextAreaElement: FakeHTMLTextAreaElement,
+      Event,
+    });
+    expect(synced).toBe(true);
+    expect(input.value).toBe("expected-value");
+    expect(input._valueTracker.setValue).toHaveBeenCalledWith("old");
+    expect(input.dispatched).toEqual(["input", "change"]);
+  });
 });

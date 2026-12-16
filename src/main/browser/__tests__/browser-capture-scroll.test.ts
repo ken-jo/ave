@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { runInNewContext } from "node:vm";
-import { captureScrollParameters } from "../browser-capture-scroll.js";
+import { captureScrollParameters, hideCaptureStickyElements, restoreCaptureStickyElements } from "../browser-capture-scroll.js";
+import type { CdpSession } from "../browser-action-guard.js";
 
 function scrollWorld(x = 0, y = 0) {
   const events = new EventTarget();
@@ -40,4 +41,27 @@ describe("capture scroll completion", () => {
       expect(window.removeEventListener).toHaveBeenCalledOnce();
     },
   );
+
+  it("hides fixed and sticky elements and restores their prior inline visibility", async () => {
+    const fixed = { style: { visibility: "visible" }, pos: "fixed" };
+    const sticky = { style: { visibility: "" }, pos: "sticky" };
+    const flow = { style: { visibility: "visible" }, pos: "static" };
+    const sandbox = {
+      document: { querySelectorAll: () => [fixed, sticky, flow] },
+      getComputedStyle: (el: { pos: string }) => ({ position: el.pos }),
+      globalThis: {} as Record<string, unknown>,
+    };
+    const send = vi.fn(async (_method: string, params?: Record<string, unknown>) => {
+      const value = runInNewContext(`(${String(params?.functionDeclaration)})()`, sandbox);
+      return { result: { value } };
+    });
+    const session: CdpSession = { send, onEvent: () => () => {} };
+    await expect(hideCaptureStickyElements(session, 9)).resolves.toBe(true);
+    expect(fixed.style.visibility).toBe("hidden");
+    expect(sticky.style.visibility).toBe("hidden");
+    expect(flow.style.visibility).toBe("visible");
+    await restoreCaptureStickyElements(session, 9);
+    expect(fixed.style.visibility).toBe("visible");
+    expect(sticky.style.visibility).toBe("");
+  });
 });

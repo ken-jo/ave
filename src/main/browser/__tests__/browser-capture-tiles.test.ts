@@ -51,9 +51,12 @@ function tiledSession(pixelRatio = 1, zoom = 1, captureTile?: (pageY: number) =>
     if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "main" } } };
     if (method === "Page.createIsolatedWorld") return { executionContextId: 73 };
     if (method === "Runtime.callFunctionOn") {
-      const values = params?.arguments as Array<{ value: unknown }>;
-      pageY = Math.min(Number(values[1]?.value), contentHeight - viewportHeight);
-      return {};
+      const values = params?.arguments as Array<{ value: unknown }> | undefined;
+      if (Array.isArray(values) && values.length === 2) {
+        pageY = Math.min(Number(values[1]?.value), contentHeight - viewportHeight);
+        return {};
+      }
+      return { result: { value: true } };
     }
     if (method === "Page.captureScreenshot") {
       const png = captureTile ? await captureTile(pageY) : await sharp(Buffer.from(await tile(pageY), "base64"))
@@ -92,7 +95,7 @@ describe("browser capture tiles", () => {
   it.each([{ pixelRatio: 1, zoom: 1 }, { pixelRatio: 2, zoom: 1 }, { pixelRatio: 3, zoom: 1 }, { pixelRatio: 2, zoom: 1.25 }])("stitches every document row and clips the overlap at density $pixelRatio and zoom $zoom", async ({ pixelRatio, zoom }) => {
     const { cdp, send, restore, captureViewport } = tiledSession(pixelRatio, zoom);
     const result = await captureBrowserPage(cdp, new AbortController().signal, { fullPage: true }, 1, 10_000, captureViewport);
-    expect(result).toMatchObject({ width: WIDTH, height: CONTENT_HEIGHT, originalHeight: CONTENT_HEIGHT, truncated: false, captureMethod: "scroll-and-stitch" });
+    expect(result).toMatchObject({ width: WIDTH, height: CONTENT_HEIGHT, originalHeight: CONTENT_HEIGHT, truncated: false, captureMethod: "scroll-and-stitch", stickyHeadersDeduplicated: true });
     const decoded = await sharp(Buffer.from(result.data, "base64")).raw().toBuffer({ resolveWithObject: true });
     expect(decoded.info).toMatchObject({ width: WIDTH, height: CONTENT_HEIGHT, channels: 4 });
     const pixel = (row: number) => [...decoded.data.subarray(row * WIDTH * 4, row * WIDTH * 4 + 3)];
@@ -105,9 +108,15 @@ describe("browser capture tiles", () => {
     expect(pixel(7)).toEqual(COLORS[2]);
     expect(pixel(8)).toEqual(COLORS[3]);
     expect(pixel(9)).toEqual(COLORS[3]);
-    expect(send.mock.calls.filter(([method]) => method === "Runtime.callFunctionOn").map(([, params]) =>
+    expect(send.mock.calls.filter(([method, params]) =>
+      method === "Runtime.callFunctionOn" && Array.isArray((params as { arguments?: unknown[] }).arguments) && (params as { arguments: unknown[] }).arguments.length === 2,
+    ).map(([, params]) =>
       (params as { arguments: Array<{ value: unknown }> }).arguments.slice(0, 2).map((argument) => argument.value),
     )).toEqual([[0, 0], [0, 4], [0, 8]]);
+    const stickyCalls = send.mock.calls.filter(([method, params]) =>
+      method === "Runtime.callFunctionOn" && (!Array.isArray((params as { arguments?: unknown[] }).arguments) || (params as { arguments: unknown[] }).arguments.length === 0),
+    );
+    expect(stickyCalls).toHaveLength(2);
     expect(restore).toHaveBeenCalledWith({ executionContextId: 73, x: 0, y: 0 });
     expect(send.mock.calls.filter(([method]) => method === "Page.captureScreenshot")).toEqual(Array.from({ length: 3 }, () => [
       "Page.captureScreenshot", { format: "png", captureBeyondViewport: false, fromSurface: true },

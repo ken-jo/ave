@@ -111,7 +111,7 @@ async function capturePage(
       await scrollBrowserCapture(cdp, { executionContextId, x: 0, y: 0 });
       throwIfAborted(captureSignal);
     }
-    let result: { data?: string; cssScale?: number };
+    let result: { data?: string; cssScale?: number; stickyHeadersDeduplicated?: boolean };
     if (tiled) {
       if (!captureViewport) throw new BrowserActionError("screenshot-unavailable", "the tab has no native viewport readback");
       const decoder = new AbortController();
@@ -199,7 +199,7 @@ async function capturePage(
     }
     if (bytes > BROWSER_CAPTURE_LIMITS.bytes) throw new BrowserActionError("screenshot-limit", "the image exceeds the capture byte limit; capture a smaller region");
     return { data, mimeType: "image/png", bytes, width, height, originalWidth, originalHeight, scale, truncated: captureHeight < originalHeight,
-      ...(tiled ? { captureMethod: "scroll-and-stitch" as const, stickyHeadersDeduplicated: false as const } : {}) };
+      ...(tiled ? { captureMethod: "scroll-and-stitch" as const, stickyHeadersDeduplicated: result.stickyHeadersDeduplicated ?? false } : {}) };
   };
   return operation.wait(capture()).finally(async () => {
     // The deadline and cancellation end the capture while a decode may still be owed; ending the child reclaims it.

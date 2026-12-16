@@ -22,6 +22,7 @@ import type { BrowserSessionActor, BrowserControlLease } from "../shared/browser
 import type { BrowserObservationElement } from "../shared/agent-observation.js";
 import type { BrowserPreviewImage } from "../shared/browser-workspace.js";
 import type { BrowserUploadPickerRequest, BrowserUploadResult } from "../main/browser/browser-upload.js";
+import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { t } from "../i18n/index.js";
 import { issueUserOwnedBrowserScope } from "../permissions/user-owned-browser-scope.js";
 import type { ApprovalRequestInput } from "../permissions/approval-gate.js";
@@ -110,7 +111,7 @@ export const BROWSER_PRESSABLE_KEYS = [
   "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown",
 ] as const;
 
-const MAX_WAIT_MS = 30_000;
+const MAX_WAIT_MS = TOOL_TIMEOUT_POLICY.browserWaitMaxMs;
 const canonicalBrowserNavigationTools = new WeakSet<object>();
 const canonicalBrowserTools = new WeakSet<object>();
 

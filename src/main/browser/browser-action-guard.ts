@@ -2,6 +2,9 @@ import { BrowserDocumentChangedError } from "./browser-tab-registry.js";
 import { browserOrigin } from "../../shared/browser-tools.js";
 import { browserDragData, type BrowserDragData } from "./browser-drag-data.js";
 import { BROWSER_ACTION_WORLD, SELECT_NATIVE_OPTION } from "./browser-select-script.js";
+import { SYNC_CONTROLLED_INPUT_VALUE } from "./browser-action-scripts.js";
+
+const HOST_NODE_SCRIPTS: ReadonlySet<string> = new Set([SELECT_NATIVE_OPTION, SYNC_CONTROLLED_INPUT_VALUE]);
 import type { BrowserCaptureScroll, BrowserViewportImage } from "../../shared/browser-capture.js";
 
 interface NativeDragReceipt { intercepted(): BrowserDragData | undefined }
@@ -51,6 +54,8 @@ export interface ActionTarget {
   iframeOrigins?(): readonly string[];
   documentId?(): number;
   readonly handbackGeneration?: number | undefined;
+  readonly initialFrameId?: string;
+  readonly initialLoaderId?: string;
   captureViewport?(): Promise<BrowserViewportImage>;
   // Revalidate host identity in the same turn that dispatches the command.
   assertCurrent?(keyboard: boolean): void;
@@ -100,6 +105,8 @@ export function mainDocumentContainsNode(node: DomNode | undefined, id: number):
 export async function withGuardedAction(
   target: ActionTarget,
   work: (target: ActionTarget & {
+    readonly initialFrameId: string;
+    readonly initialLoaderId: string;
     expectNode(id: number): void;
     finishWithInput<T>(dispatch: () => Promise<T>): Promise<T>;
   }) => Promise<void>,
@@ -137,6 +144,8 @@ export async function withGuardedAction(
     assertCurrent();
     const guarded: Parameters<typeof work>[0] = {
       ...target,
+      initialFrameId: frameId,
+      initialLoaderId: loaderId,
       assertCurrent,
       expectNode: (id) => { inputNode = id; },
       // A navigation after this dispatch is a completed effect. Unwind the sequence without sending releases, verification or submit to a new page.
@@ -161,7 +170,8 @@ export async function withGuardedAction(
             if (!mainDocumentContainsNode(document.root, inputNode)) wrongTarget();
           }
           if (method === "Runtime.callFunctionOn" && (selectionObjectId === undefined || params?.objectId !== selectionObjectId
-            || params.functionDeclaration !== SELECT_NATIVE_OPTION || params.returnByValue !== true
+            || typeof params.functionDeclaration !== "string" || !HOST_NODE_SCRIPTS.has(params.functionDeclaration)
+            || params.returnByValue !== true
             || !Array.isArray(params.arguments) || params.arguments.length !== 1 || typeof params.arguments[0]?.value !== "string"
             || Object.keys(params.arguments[0]).length !== 1
             || Object.keys(params).some(key => !["objectId", "functionDeclaration", "arguments", "returnByValue"].includes(key)))) wrongTarget();

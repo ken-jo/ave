@@ -267,4 +267,16 @@ describe("agent browser screencast", () => {
     expect(session.count("Page.stopScreencast")).toBe(2);
     expect(session.closing).toBe(0);
   });
+
+  it("drops identical consecutive frames until navigation commits", async () => {
+    screencast.start();
+    session.frame(1, "identical-frame");
+    session.frame(2, "identical-frame");
+    expect(callbacks.frame).toHaveBeenCalledTimes(1);
+    screencast.rendered(1);
+    await vi.advanceTimersByTimeAsync(OBSERVATION_LIMITS.previewMinFrameIntervalMs);
+    screencast.navigationCommitted();
+    session.frame(3, "identical-frame");
+    expect(callbacks.frame).toHaveBeenCalledTimes(2);
+  });
 });

@@ -9,7 +9,7 @@ export interface BrowserScreenshot {
   readonly originalWidth: number; readonly originalHeight: number;
   readonly scale: number; readonly truncated: boolean;
   readonly captureMethod?: "scroll-and-stitch";
-  readonly stickyHeadersDeduplicated?: false;
+  readonly stickyHeadersDeduplicated?: boolean;
 }
 export const BROWSER_CAPTURE_LIMITS = { pixels: 32_000_000, bytes: 10 * 1024 * 1024 } as const;
 

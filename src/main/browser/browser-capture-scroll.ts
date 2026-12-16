@@ -14,6 +14,28 @@ const CAPTURE_SCROLL = `function(x, y) {
   });
 }`;
 
+const CAPTURE_HIDE_STICKY = `function() {
+  const saved = [];
+  for (const element of document.querySelectorAll("*")) {
+    const position = getComputedStyle(element).position;
+    if (position !== "fixed" && position !== "sticky") continue;
+    saved.push({ element, visibility: element.style.visibility });
+    element.style.visibility = "hidden";
+  }
+  globalThis.__aveCaptureHiddenSticky = saved;
+  return saved.length;
+}`;
+
+const CAPTURE_RESTORE_STICKY = `function() {
+  const saved = globalThis.__aveCaptureHiddenSticky;
+  if (!Array.isArray(saved)) return false;
+  for (const entry of saved) {
+    if (entry && entry.element && entry.element.style) entry.element.style.visibility = entry.visibility ?? "";
+  }
+  delete globalThis.__aveCaptureHiddenSticky;
+  return true;
+}`;
+
 export function captureContextGone(error: unknown): boolean {
   return error instanceof Error && /Cannot find context|Execution context was destroyed/iu.test(error.message);
 }
@@ -35,4 +57,22 @@ export async function captureScrollContext(cdp: CdpSession): Promise<number> {
 export async function scrollBrowserCapture(cdp: CdpSession, position: BrowserCaptureScroll): Promise<void> {
   const result = await cdp.send("Runtime.callFunctionOn", captureScrollParameters(position)) as { exceptionDetails?: unknown };
   if (result.exceptionDetails) throw new BrowserActionError("screenshot-unavailable", "the page could not scroll for capture");
+}
+
+export async function hideCaptureStickyElements(cdp: CdpSession, executionContextId: number): Promise<boolean> {
+  try {
+    const result = await cdp.send("Runtime.callFunctionOn", {
+      executionContextId, functionDeclaration: CAPTURE_HIDE_STICKY, returnByValue: true, arguments: [],
+    }) as { exceptionDetails?: unknown };
+    return !result?.exceptionDetails;
+  } catch (error) {
+    if (captureContextGone(error)) throw error;
+    return false;
+  }
+}
+
+export async function restoreCaptureStickyElements(cdp: CdpSession, executionContextId: number): Promise<void> {
+  await cdp.send("Runtime.callFunctionOn", {
+    executionContextId, functionDeclaration: CAPTURE_RESTORE_STICKY, returnByValue: true, arguments: [],
+  });
 }
