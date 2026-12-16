@@ -13,6 +13,7 @@ const GUIDE_ANCHORS = [
   "terminal-blocks",
   "browser-address",
   "browser-tools",
+  "browser-chrome-end",
   "marketplace-search",
   "marketplace-installed",
   "work-board-statuses",
@@ -42,6 +43,8 @@ export interface SurfaceGuide {
   titleKey: string;
   /** Where a replay takes the user so the guide has its surface to point at. */
   destination: GuideDestination;
+  /** The chrome to place the card below when one step's own target sits above other controls. */
+  placementAnchor?: GuideAnchorName;
   steps: readonly SurfaceGuideStep[];
 }
 
@@ -67,6 +70,7 @@ const GUIDES = {
   "browser-tab-v1": {
     titleKey: "surfaceGuides.browserTitle",
     destination: "browser",
+    placementAnchor: "browser-chrome-end",
     steps: [
       {
         anchors: ["browser-address"],

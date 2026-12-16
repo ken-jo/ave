@@ -126,7 +126,9 @@ describe("SurfaceGuideHost", () => {
     if (!content) throw new Error("the guide did not open");
     expect(screen.getByTestId("pane-term-1").contains(content)).toBe(false);
     const portal = content.closest("[data-radix-popper-content-wrapper]") ?? content;
-    expect(portal.parentElement).toBe(document.body);
+    expect(portal.parentElement?.parentElement).toBe(document.body);
+    expect(portal.parentElement?.classList.contains("pointer-events-none")).toBe(true);
+    expect(content.classList.contains("pointer-events-auto")).toBe(true);
     expect(content.className).toMatch(/\bz-50\b/);
     expect(WEB_SURFACE_LAYER_Z).toBeLessThan(50);
   });
