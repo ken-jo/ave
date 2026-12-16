@@ -19,7 +19,7 @@ import {
   assertManagedChildProcessAdmissionOpen,
   trackManagedChildProcess,
 } from "./managed-child-processes.js";
-import { resolveBundledUvBinaryPath } from "./uv-runtime.js";
+import { assertPackagedManagedPythonEvidence, resolveBundledUvBinaryPath } from "./uv-runtime.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { ManagedPythonUnverifiedError } from "../permissions/mxc-extension-errors.js";
 import { assertOrdinaryManagedPythonPath, managedPythonMarkerMatches, type ManagedPythonBinding } from "../permissions/managed-python-worker.js";
@@ -287,7 +287,11 @@ export class PythonRuntimeBootstrapper {
   }
 
   private async checkSentinel(): Promise<boolean> {
-    if (this.confinedPython) return managedPythonMarkerMatches(this.readySentinelPath(), this.confinedPython.marker);
+    if (this.confinedPython) {
+      if (!managedPythonMarkerMatches(this.readySentinelPath(), this.confinedPython.marker)) return false;
+      assertPackagedManagedPythonEvidence(this.getCurrentUvTarget());
+      return true;
+    }
     try {
       await fs.access(this.readySentinelPath());
       return true;

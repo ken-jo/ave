@@ -1,6 +1,13 @@
 vi.mock("../../shared/windows-path-facts.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedWindowsPathFacts(await original()));
 vi.mock("../../shared/windows-configuration-handles.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationHandles(await original()));
 vi.mock("node:fs", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationFs(await original()));
+// Fixture host resources hold only uv metadata; the path-facts helper still runs from the source tree.
+vi.mock("../windows-path-kind-launcher.js", async (original) => {
+  const actual = await original<typeof import("../windows-path-kind-launcher.js")>();
+  const path = await vi.importActual<typeof import("node:path")>("node:path");
+  const helper = actual.windowsPathKindHelperIn(path.resolve("resources"));
+  return { ...actual, withWindowsPathKindHelper: <T>(launch: (path: string) => T) => launch(helper) };
+});
 
 // Filesystem and child processes are mocked; no Python installation is used.
 
@@ -356,6 +363,48 @@ describe("PythonRuntimeBootstrapper", () => {
       build: pin.key, archiveSha256: pin.sha256, uvSha256: pin.uvBinarySha256 });
     expect((await prepare())?.managedPython?.image).toBe(expectedImage);
     expect(mockedSpawn).toHaveBeenCalledTimes(4);
+  });
+
+  it.runIf(process.platform === "win32" && process.arch === "x64")("requires current packaged digest evidence to reuse managed Python", async () => {
+    const realFs = await vi.importActual<typeof fsMock>("node:fs/promises");
+    mockedAccess.mockImplementation(realFs.access);
+    mockedReadFile.mockImplementation(realFs.readFile);
+
+    const target = resolveUvTarget("win32", "x64");
+    const pin = target.managedPython;
+    if (!pin) throw new Error("Expected the Windows managed Python pin");
+    const fixture = mkdtempSync(path.join(tmpdir(), "managed python warm "));
+    registryTempRoots.push(fixture);
+    const resourcesPath = path.join(fixture, "resources");
+    const uvDir = path.join(resourcesPath, "uv", target.dir);
+    const metadata = path.join(uvDir, "uv.meta.json");
+    mkdirSync(uvDir, { recursive: true });
+    configureHostResources({ resourcePath: resourcesPath, isPackaged: true });
+
+    const lock = "warm-fixture==1.0\n";
+    writeFileSync(path.join(fixture, "python-requirements.lock"), lock);
+    const lockDigest = createHash("sha256").update(lock).digest("hex");
+    const environment = path.join(aveHome(), "runtime", "python-envs", `${target.dir}-py312-${lockDigest.slice(0, 24)}`);
+    const image = path.join(environment, "python", pin.key, "python.exe");
+    const venv = path.join(environment, "venv");
+    mkdirSync(path.dirname(image), { recursive: true });
+    mkdirSync(venv, { recursive: true });
+    writeFileSync(image, "base image fixture");
+    writeFileSync(path.join(venv, ".ready"), JSON.stringify({
+      lockDigest, target: target.dir, build: pin.key, archiveSha256: pin.sha256, uvSha256: pin.uvBinarySha256,
+    }));
+
+    const prepare = () => new PythonRuntimeBootstrapper().ensureReadyForPluginManifest(path.join(fixture, "plugin.json"), null, undefined, true);
+    writeFileSync(metadata, JSON.stringify({ binarySha256: pin.uvBinarySha256, managedPython: pin }));
+    await expect(prepare()).resolves.toMatchObject({ managedPython: { image } });
+
+    const { sha256: _digest, ...withoutDigest } = pin;
+    writeFileSync(metadata, JSON.stringify({ binarySha256: pin.uvBinarySha256, managedPython: withoutDigest }));
+    await expect(prepare()).rejects.toMatchObject({ code: "managed-python-unverified" });
+
+    writeFileSync(metadata, JSON.stringify({ binarySha256: "0".repeat(64), managedPython: pin }));
+    await expect(prepare()).rejects.toMatchObject({ code: "managed-python-unverified" });
+    expect(mockedSpawn).not.toHaveBeenCalled();
   });
 
   it("gives uv the machine's proxy and trust store, and gives the verifier neither", async () => {
