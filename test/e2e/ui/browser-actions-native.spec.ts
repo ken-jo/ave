@@ -8,6 +8,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createSharedElectronTest, sharedElectronTest as isolatedTest } from "./shared-electron.js";
 import { closeNativeFixture, launchNativeFixture, nativeFixturePaths } from "./native-fixture-runtime.js";
+import { buildBrowserCaptureStitchChild } from "../../../src/__tests__/support/browser-capture-stitch-bundle.js";
 import { buildIsolatedElectronEnv, launchElectron, setWindowSize, withNativeFocusDiagnostics } from "./seeded-electron.js";
 import type { NativeAction, NativeActionResult, NativeBrowserFixture } from "./browser-actions-native/contract.js";
 
@@ -23,7 +24,11 @@ const test = createSharedElectronTest<ElectronApplication>({
     await setWindowSize(app, 1180, 820);
   },
   assertClean: async (app) => {
-    await app.evaluate(() => (globalThis as unknown as { nativeBrowserFixture: NativeBrowserFixture }).nativeBrowserFixture.assertClean());
+    const sessionId = await app.evaluate(async () => {
+      const fixture = (globalThis as unknown as { nativeBrowserFixture: NativeBrowserFixture }).nativeBrowserFixture;
+      await fixture.assertClean();
+      return fixture.sessionId;
+    });
     expect(await app.evaluate(async ({ BrowserWindow, webContents }) => {
       const owner = BrowserWindow.getAllWindows()[0];
       const guests = webContents.getAllWebContents().filter(contents => contents.getType() === "window" && contents !== owner?.webContents);
@@ -33,7 +38,7 @@ const test = createSharedElectronTest<ElectronApplication>({
         cookies: (await guest?.session.cookies.get({}))?.length };
     })).toEqual({ windows: 1, guests: 1, independent: true, page: { storage: 0, session: 0, focused: true }, cookies: 0 });
     const state = await read(app);
-    expect(state).toMatchObject({ ok: true, mode: "agent-active", owner: "native-fixture-conversation", received: null,
+    expect(state).toMatchObject({ ok: true, mode: "agent-active", owner: sessionId, received: null,
       oracle: { hover: 0, dragStarted: 0, dropped: "", dropCount: 0, humanClicks: 0, selected: "a", slider: "0", upload: null, uploadResponse: null, scrollTop: 0, pageY: 0 } });
     expect(state.oracle.url).toMatch(/\/page$/);
     expect(state.focus.window).toBe(false);
@@ -71,6 +76,7 @@ async function launch(testInfo: TestInfo | undefined, mode: FixtureMode, outputD
       bundle: true, format: "esm", platform: "node", target: "es2022", external: ["electron", "@napi-rs/canvas"],
       banner: { js: "import{createRequire as __cr}from'node:module';const require=__cr(import.meta.url);" }, logLevel: "silent",
     });
+    await buildBrowserCaptureStitchChild(dirname(mainOut));
     return launchElectron({
       args: [mainOut, `--user-data-dir=${join(runtime, "profile")}`], timeout: 30_000,
       env: buildIsolatedElectronEnv({ HOME: home, USERPROFILE: home, AVE_HOME: join(runtime, "ave-home"), AVE_NATIVE_FIXTURE_DIR: FIXTURE_DIR, AVE_NATIVE_FIXTURE_PRELOAD: preloadOut, AVE_NATIVE_FIXTURE_RUNTIME: runtime, AVE_NATIVE_FIXTURE_MODE: mode }),

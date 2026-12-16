@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { createServer, type ServerResponse } from "node:http";
+import { BROWSER_HUMAN_VERIFICATION_GUIDANCE } from "../../../src/shared/browser-challenge.js";
 import { TEST_IDS } from "../../../src/shared/test-ids.js";
 import { buildLlmSettings, launchSeededElectron, teardownSeededElectron } from "./seeded-electron.js";
 
@@ -106,7 +107,7 @@ for (const fixture of DOCUMENT_FIXTURES) test(`returns main-document readiness a
     for (const row of measurements) {
       expect(row.output).toMatch(/^<browser-content trust="untrusted-web-data">/);
       expect(row.output).toMatch(/<\/browser-content>$/);
-      if (fixture.vendor) expect(row.header.challenge).toEqual({ vendor: fixture.vendor, hint: "The user can solve it in the web panel." });
+      if (fixture.vendor) expect(row.header.challenge).toEqual({ vendor: fixture.vendor, hint: BROWSER_HUMAN_VERIFICATION_GUIDANCE });
       else expect(row.header).not.toHaveProperty("challenge");
     }
     expect(guest).toMatchObject({ url: `${baseUrl}/document?navigated`, loading: true, title: fixture.title, type: "window", embedded: false });
