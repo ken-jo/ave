@@ -25,3 +25,8 @@ keeps it. The full documentation map is in the [documentation index](../README.m
 - [Selective borrow record](./openharness-selective-borrow-plan.md): what was
   ported from an MIT-licensed agent harness and the license obligations;
   `LICENSE` points here.
+- [Browser automation speed, accuracy, and scoped execution](./webuse-speed-accuracy-design.md):
+  in progress; Stages 1–2 optimize CDP round-trips, input/settle accuracy,
+  captures, batching, cross-frame/shadow resolution, and coordinate grounding,
+  while Stage 3 (`browser_eval` and same-origin `browser_fetch`) awaits owner
+  permission-tree approval.
