@@ -1,3 +1,4 @@
+import { reserveTailnetFixturePort } from "../../__tests__/support/tailnet-fixture-port.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { collectPermissionEvents } from "../../__tests__/support/permission-events.js";
 async function runGuardedOwnerOperation<T>(guard: () => void, operation: () => Promise<T>): Promise<T> { guard(); const result = await operation(); guard(); return result; }
@@ -468,10 +469,7 @@ describe("Tailnet observer lifecycle", () => {
   });
 
   it("loads and starts the real HTTP surface through the default startServer import", async () => {
-    const probe = createServer();
-    await new Promise<void>(resolve => probe.listen(0, "127.0.0.1", resolve));
-    const port = (probe.address() as { port: number }).port;
-    await new Promise<void>(resolve => probe.close(() => resolve()));
+    const { port, release } = await reserveTailnetFixturePort();
     const f = options({
       AVE_TAILNET_OBSERVER: "1",
       AVE_TAILNET_OBSERVER_AUTHORIZATION: CAPABILITY_ENV,
@@ -481,6 +479,7 @@ describe("Tailnet observer lifecycle", () => {
     const sharedProjection = createSharedConversationProjectionStore(createPlatformConversationTimeline());
 
     try {
+      await release();
       await expect(maybeStartTailnetObserverServer({
         ...f.input,
         conversationSurfaceRuntime: { sharedProjection } as ConversationSurfaceRuntime,
