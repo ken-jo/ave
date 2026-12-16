@@ -13,6 +13,7 @@ import { trackBrowserGuest } from "../../../../src/main/browser/browser-guest-tr
 import { disposeBrowserWorkspaceService, getBrowserWorkspaceService, refreshBrowserPopupControl } from "../../../../src/main/browser/browser-workspace-desktop.js";
 import { attachSideBrowserWebview, configureSideBrowserWebviewAttach, installSideBrowserPartitionPolicy } from "../../../../src/main/side-browser-webview.js";
 import { AVE_SIDE_BROWSER_PARTITION } from "../../../../src/shared/side-browser.js";
+import { createDlpSafeUuid } from "../../../../src/shared/dlp-safe-id.js";
 import type { BrowserPreview } from "../../../../src/shared/browser-workspace.js";
 
 const runtime = process.env.AVE_WORKSPACE_FIXTURE_RUNTIME;
@@ -21,7 +22,7 @@ if (!runtime || !aveHome) throw new Error("Isolated workspace fixture paths are 
 const workspacePath = join(aveHome, "browser-workspace", "workspace.json");
 app.setPath("userData", join(runtime, "profile"));
 const rendererTabId = "workspace-native-page";
-const actor = { sessionId: "workspace-native-conversation" };
+const actor = { sessionId: createDlpSafeUuid() };
 let owner: BrowserWindow;
 let guest: WebContents;
 let mainHandle = "";

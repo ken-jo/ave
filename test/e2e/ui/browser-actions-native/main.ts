@@ -12,6 +12,7 @@ import { browserTabRegistry } from "../../../../src/main/browser/browser-tab-reg
 import { trackBrowserGuest } from "../../../../src/main/browser/browser-guest-tracking.js";
 import { disposeBrowserUploads } from "../../../../src/main/browser/browser-upload.js";
 import { browserOrigin } from "../../../../src/shared/browser-tools.js";
+import { createDlpSafeUuid } from "../../../../src/shared/dlp-safe-id.js";
 import type { BrowserActionTab } from "../../../../src/tools/browser-tools.js";
 import type { NativeAction, NativeActionResult, NativeBrowserFixture, NativeOracle } from "./contract.js";
 
@@ -30,7 +31,7 @@ configureE2eWindowPolicy();
 // Window replacement between tests keeps this worker-owned process alive.
 app.on("window-all-closed", () => {});
 if (fixtureMode === "foreground" && process.platform === "darwin") app.setActivationPolicy("regular");
-const actor = { sessionId: "native-fixture-conversation" };
+const actor = { sessionId: createDlpSafeUuid() };
 const rendererTabId = "native-fixture-browser";
 const NATIVE_BROWSER_PARTITION = "native-browser-actions-fixture";
 const originalBytes = "immutable fixture bytes\n";
@@ -296,7 +297,7 @@ void app.whenReady().then(async () => {
   await fs.mkdir(runtimeDir, { recursive: true });
   origin = await listenOnLoopback(server, "Native fixture server did not start");
   await reset();
-  const fixture: NativeBrowserFixture = { ready: true, get targetId() { return guest.id; }, get pendingWindowStartup() { return pendingWindowStartup; }, run, reset, assertClean: async () => assertNativeBrowserState(win, guest, rendererTabId), read: () => read(), close: async () => {
+  const fixture: NativeBrowserFixture = { ready: true, sessionId: actor.sessionId, get targetId() { return guest.id; }, get pendingWindowStartup() { return pendingWindowStartup; }, run, reset, assertClean: async () => assertNativeBrowserState(win, guest, rendererTabId), read: () => read(), close: async () => {
     const destroyed = guest.isDestroyed() ? undefined : once(guest, "destroyed");
     guest.stop(); await disposeBrowserUploads(); win.destroy(); await destroyed;
     server.closeAllConnections();

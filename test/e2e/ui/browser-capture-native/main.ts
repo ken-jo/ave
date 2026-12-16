@@ -22,6 +22,7 @@ import { parseBrowserNativeSurfaceRequest } from "../../../../src/shared/browser
 import { parseBrowserNativeInput } from "../../../../src/shared/browser-native-input.js";
 import { DEFAULT_APPEARANCE } from "../../../../src/shared/appearance-settings.js";
 import type { InitialAppearanceResult } from "../../../../src/shared/initial-appearance.js";
+import { createDlpSafeUuid } from "../../../../src/shared/dlp-safe-id.js";
 import type { BrowserActionTab } from "../../../../src/tools/browser-tools.js";
 import type { CaptureNativeFixture, CaptureNativeResult } from "./contract.js";
 import { isUniformJpeg, startBrowserPreview, type BrowserPreviewHandle } from "../../../../src/main/browser-observation-preview.js";
@@ -39,7 +40,7 @@ function requiredPath(name: string): string {
 const assets = requiredPath("AVE_CAPTURE_FIXTURE_ASSETS");
 const runtime = requiredPath("AVE_CAPTURE_FIXTURE_RUNTIME");
 const pagePath = requiredPath("AVE_CAPTURE_FIXTURE_PAGE");
-const actor = { sessionId: "capture-native-conversation" };
+const actor = { sessionId: createDlpSafeUuid() };
 const rendererTabId = "capture-native-tab";
 let win: MainWindow;
 let guest: WebContents;
