@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { deferred } from "../../__tests__/support/deferred.js";
 import { AlertsService } from "../service.js";
 import { inheritedConfig } from "../migration.js";
 import type { AlertKindDeclaration, PluginManifest } from "../../plugins/public-contract.js";
@@ -88,6 +89,44 @@ async function harness() {
   };
 }
 
+describe("retirement registration replacement", () => {
+  let h: Awaited<ReturnType<typeof harness>>;
+
+  beforeEach(async () => {
+    h = await harness();
+    await h.service.register(PLUGIN, manifest([kind({ inherits: undefined })]));
+    h.put();
+  });
+
+  it("drops an unpublished generation after its predecessor lookup resumes", async () => {
+    const suspended = deferred<void>();
+    const lookup = deferred<void>();
+    h.predecessorBlocks.mockImplementationOnce(async () => {
+      lookup.resolve();
+      await suspended.promise;
+      return false;
+    });
+    const old = h.service.prepareRegistration(PLUGIN, manifest(undefined, [{ pluginId: PREDECESSOR, from: "senders", to: "allowed" }]));
+    const oldPublish = old.publish();
+    try {
+      await Promise.race([
+        lookup.promise,
+        oldPublish.then(() => { throw new Error("Registration finished before looking up its predecessor"); }),
+      ]);
+      old.unpublish();
+      const replacement = h.service.register(PLUGIN, manifest([kind({ inherits: undefined })]));
+      suspended.resolve();
+      await Promise.all([oldPublish, replacement]);
+    } finally {
+      suspended.resolve();
+    }
+    expect(h.settings.kinds[KEY]!.enabled).toBe(false);
+    expect(h.configs[PLUGIN]).toBeUndefined();
+    expect(h.records[PREDECESSOR]!.consumedBy).toEqual([]);
+    expect(h.restart).not.toHaveBeenCalled();
+  }, 2_000);
+});
+
 describe("retirement inheritance and binding", () => {
   it("inherits the declared host deadline once, preserves consent, and binds the successor's consuming declaration", async () => {
     const h = await harness();
@@ -135,28 +174,6 @@ describe("retirement inheritance and binding", () => {
     expect(h.records["sampleassistant"]!.consumedBy).toEqual([PLUGIN]);
     expect(h.settings.kinds["@host:due-soon"]!.enabled).toBe(false);
   });
-
-  it("drops an unpublished generation after its predecessor lookup resumes", async () => {
-    const h = await harness();
-    await h.service.register(PLUGIN, manifest([kind({ inherits: undefined })]));
-    h.put();
-    let resume!: () => void;
-    let entered!: () => void;
-    const suspended = new Promise<void>((resolve) => { resume = resolve; });
-    const lookup = new Promise<void>((resolve) => { entered = resolve; });
-    h.predecessorBlocks.mockImplementationOnce(async () => { entered(); await suspended; return false; });
-    const old = h.service.prepareRegistration(PLUGIN, manifest(undefined, [{ pluginId: PREDECESSOR, from: "senders", to: "allowed" }]));
-    const oldPublish = old.publish();
-    await lookup;
-    old.unpublish();
-    const replacement = h.service.register(PLUGIN, manifest([kind({ inherits: undefined })]));
-    resume();
-    await Promise.all([oldPublish, replacement]);
-    expect(h.settings.kinds[KEY]!.enabled).toBe(false);
-    expect(h.configs[PLUGIN]).toBeUndefined();
-    expect(h.records[PREDECESSOR]!.consumedBy).toEqual([]);
-    expect(h.restart).not.toHaveBeenCalled();
-  }, 2_000);
 
   it("keeps an old non-inheriting version pending and inherits when a later version declares the mapping", async () => {
     const h = await harness();
