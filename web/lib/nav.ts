@@ -1,11 +1,11 @@
-import { DOC_SLUGS, docPage } from "./docs";
+import { DOC_SLUGS, docPage, type DocSlug } from "./docs";
 import { href, type Locale } from "./i18n";
 
 /**
  * The site's one navigation model. The header, the footer, the home sections'
  * "more" links, the feature pages' next steps and the 404 page all read their
  * destinations and labels from here, so one label always leads to one place.
- * The build's link-graph check (scripts/check-web-link-graph.mjs) enforces it
+ * The build's link-graph check (scripts/lib/web-export.mjs) enforces it
  * on the exported pages.
  */
 
@@ -25,7 +25,7 @@ export const PATHS = {
   security: "/security/",
 } as const;
 
-export type PageKey = keyof typeof PATHS;
+type PageKey = keyof typeof PATHS;
 
 export interface NavLink {
   label: string;
@@ -88,7 +88,7 @@ export function more(locale: Locale, feature: Feature): NavLink {
   return { label: MORE[locale][feature], href: href(locale, canonical), canonical };
 }
 
-export function doc(locale: Locale, slug: (typeof DOC_SLUGS)[number]): NavLink {
+export function doc(locale: Locale, slug: DocSlug): NavLink {
   const canonical = `/docs/${slug}/`;
   const found = docPage(locale, slug);
   if (!found) throw new Error(`unknown doc slug ${slug}`);
@@ -96,7 +96,7 @@ export function doc(locale: Locale, slug: (typeof DOC_SLUGS)[number]): NavLink {
 }
 
 /** Which guide carries the details of each feature page. */
-export const FEATURE_DOC: Record<Feature, (typeof DOC_SLUGS)[number]> = {
+export const FEATURE_DOC: Record<Feature, DocSlug> = {
   browser: "workbench",
   terminal: "workbench",
   models: "models",
@@ -112,7 +112,7 @@ export function nextAfter(feature: Feature): PageKey {
 
 /** Header: the features, then Docs and Changelog; Download is the primary button. */
 export function headerNav(locale: Locale): NavLink[] {
-  return [...FEATURES, "docs", "changelog"].map((k) => page(locale, k as PageKey));
+  return ([...FEATURES, "docs", "changelog"] as const).map((k) => page(locale, k));
 }
 
 type OsKey = "mac" | "windows" | "linux";
@@ -146,7 +146,7 @@ export function footerColumns(locale: Locale): FooterColumn[] {
 
 /**
  * Where the not-found page is built before the export step copies it to
- * 404.html (scripts/finish-web-export.mjs removes the route itself).
+ * 404.html (scripts/lib/web-export.mjs removes the route itself).
  */
 export const NOT_FOUND_PATH = "/not-found/";
 

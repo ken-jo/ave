@@ -1,14 +1,7 @@
-import type { Metadata } from "next";
 import { FeatureView } from "@/components/feature";
-import { featurePage } from "@/lib/features";
+import { pageMetadata } from "@/lib/metadata";
 
-const meta = featurePage("en", "terminal").meta;
-
-export const metadata: Metadata = {
-  title: meta.title,
-  description: meta.description,
-  alternates: { canonical: "/en/terminal/", languages: { ko: "/terminal/", en: "/en/terminal/" } },
-};
+export const metadata = pageMetadata("en", "terminal");
 
 export default function Page() {
   return <FeatureView locale="en" feature="terminal" />;

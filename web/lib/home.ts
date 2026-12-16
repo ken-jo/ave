@@ -2,8 +2,7 @@ import type { Picture } from "./content";
 import type { Locale } from "./i18n";
 
 /**
- * Home page copy and the site-wide notices, from the product copy deck v2
- * (2026-10-27, owner-approved). Every product claim is taken from the app's
+ * Home page and site-wide copy. Every product claim is taken from the app's
  * guide (lib/docs.ts), the feature pages, the marketplace catalog snapshot, or
  * what the captures show; the main line, the hello line and AWE are
  * positioning. The hero's built workspace replays the captures' trail-notes
@@ -12,19 +11,16 @@ import type { Locale } from "./i18n";
  * Ave is Latin for hello (avē).
  */
 
-/** A chat message; text between backticks is shown as code. */
-export type Said = string;
-
 export interface HelloDemo {
   /** What the built workspace shows, for assistive technology (it is one picture). */
   label: string;
   /** The opening greeting and Ave's answer. */
-  hello: Said;
-  answer: Said;
+  hello: string;
+  answer: string;
   /** The task the person types. */
-  ask: Said;
+  ask: string;
   /** Ave's closing report. */
-  done: Said;
+  done: string;
 }
 
 /**
@@ -45,7 +41,7 @@ export interface HomeCopy {
   sections: Section[];
   /** Section 5's names, from the catalog snapshot through pkg(): connectors, then plugins. */
   connectors: { mcp: string[]; plugins: string[]; label: string };
-  close: { before: string; hello: string; after: string; cta: string };
+  close: { before: string; hello: string; after: string };
   footer: { tagline: string; copy: string; menu: string; skip: string };
 }
 
@@ -57,11 +53,11 @@ const ko: HomeCopy = {
   meta: {
     title: "Ave — 당신의 에이전트와 모든 것을 탐색하세요",
     description:
-      "선택한 모델의 에이전트로 웹과 파일, 터미널을 다루세요. 승인이 필요한 작업은 권한 설정에 따라 정해집니다.",
+      "웹에서 찾은 자료와 내 문서로 초안을 만들고, 작업 보드에서 반복할 일을 예약하세요. 승인 카드에서 실행 위치와 허용 범위를 확인할 수 있습니다.",
   },
   hero: {
     title: "Ave — 당신의 에이전트와 모든 것을 탐색하세요.",
-    sub: "Ave는 라틴어로 '안녕하세요'라는 뜻입니다. 인사하듯 가볍게, 에이전트와 함께 일하기를 Ave에서 시작해 보세요.",
+    sub: "Ave는 라틴어로 ‘안녕하세요’라는 뜻입니다. 모델을 연결하고 첫인사를 건네 보세요.",
     download: "Ave 내려받기",
     docs: "문서 읽기",
     note: "Apple Silicon Mac, Windows 10 이상(x64), x86_64 Linux.",
@@ -77,32 +73,32 @@ const ko: HomeCopy = {
   sections: [
     {
       id: "web",
-      title: "웹 조사는 에이전트에게",
-      body: "에이전트가 페이지를 읽고 링크를 따라가거나 양식을 채울 수 있습니다.",
+      title: "자료를 찾는 동안에도 내 탭은 그대로",
+      body: "에이전트가 새 페이지를 열어도 보고 있던 탭은 그대로입니다. 직접 페이지를 조작한 뒤 돌려주면 에이전트가 바뀐 화면을 다시 읽습니다.",
       pic: { k: "browser-live-nav", alt: "메인 영역의 브라우저가 Ridge Loop 상세 페이지로 이동해 있고, 옆 사이드 채팅에 browser snapshot과 browser navigate 단계, 그리고 페이지의 고도 값에 단위가 없다는 답이 보이는 화면" },
     },
     {
       id: "terminal",
-      title: "명령어 한 줄도 맡기세요",
-      body: "터미널 출력을 채팅에 첨부하세요. 지원되는 터미널의 자체 채팅에서는 에이전트가 권한 확인 뒤 다음 명령을 실행할 수 있습니다.",
+      title: "명령을 어디서 실행할지 확인하세요",
+      body: "Windows에서는 시작 검사를 통과한 MXC 컨테이너에서 격리 명령을 실행합니다. 내 터미널에서 실행할 때는 대화별로 승인 방식을 정하세요.",
       pic: { k: "terminal-side", alt: "터미널에 표시된 명령 블록과 마지막 출력을 첨부하는 버튼." },
     },
     {
       id: "files",
-      title: "대화에 사용된 파일 보기",
-      body: "파일 탭에는 Ave가 읽거나 변경하거나 첨부했다고 기록한 파일이 표시됩니다.",
+      title: "초안부터 검토까지 한 작업 공간에서",
+      body: "에이전트와 함께 일하는 공간(AWE)에서 파일 탭을 열어 어떤 자료를 읽고 어떤 문서를 바꿨는지 살펴보세요. 반복할 일은 작업 보드에서 템플릿을 검토하고 승인한 버전으로 예약하세요.",
       pic: "files",
     },
     {
       id: "models",
       title: "쓰던 AI를 그대로",
-      body: "API 키, 직접 띄운 OpenAI 호환 서버, 이미 구독 중인 ChatGPT나 Claude 요금제로 연결합니다. 대화하다가도 모델을 바꿀 수 있습니다.",
+      body: "API 키, 직접 운영하는 서버 또는 지원되는 구독으로 연결하세요. 모델 선택기에서 연결 상태를 보고, 공급자가 제공하는 경우 구독 사용량과 한도 갱신 시각을 확인할 수 있습니다.",
       pic: { k: "model-chooser", alt: "입력창의 모델 선택 팝오버. local-model 선택과 추론 수준 None, Low, Medium, High 슬라이더" },
     },
     {
       id: "connect",
-      title: "메일, 일정, 회의록까지 이어서",
-      body: "Gmail과 캘린더, Docs와 Sheets, Microsoft 365, Slack, Notion, Todoist를 연결하면 에이전트가 그 내용을 읽고 일을 돕습니다. 회의를 녹음해 요약하는 플러그인, 내 문서를 찾아 주는 익스텐션도 더할 수 있습니다.",
+      title: "다음 회의를 준비하세요",
+      body: "마켓플레이스에서 메일과 일정을 연결하거나 회의 요약 플러그인을 설치하세요. Local Indexer로 색인한 문서에서 관련 자료를 찾아 다음 회의 안건을 준비할 수 있습니다.",
       pic: { k: "marketplace-add", alt: "마켓플레이스 탭의 추가 메뉴. 마켓플레이스 추가, Git URL이나 폴더에서 설치, MCP 서버 추가, 플러그인 만들기, 파일에서 설치" },
     },
   ],
@@ -111,7 +107,6 @@ const ko: HomeCopy = {
     before: "",
     hello: "hello",
     after: "로 시작하세요. Ave와 함께.",
-    cta: "Ave 내려받기",
   },
   footer: {
     tagline: "Ave는 라틴어로 hello. 당신의 에이전트와 모든 것을 탐색하는 데스크톱 앱.",
@@ -125,11 +120,11 @@ const en: HomeCopy = {
   meta: {
     title: "Ave — browse everything with your agent",
     description:
-      "Choose a model and use its agent on the web, in your files and in a terminal. Your permission settings control what needs approval.",
+      "Draft from web sources and your documents, schedule recurring work on the Work Board and review where a command will run before approving it.",
   },
   hero: {
     title: "Ave — browse everything with your agent.",
-    sub: "Ave is Latin for hello. Start naturally: say hello, and begin your agent experience with Ave.",
+    sub: "Ave is Latin for hello. Connect a model and say hello to your agent.",
     download: "Download Ave",
     docs: "Read the docs",
     note: "Apple Silicon Macs, Windows 10 or later (x64), x86_64 Linux.",
@@ -145,32 +140,32 @@ const en: HomeCopy = {
   sections: [
     {
       id: "web",
-      title: "Research the web together",
-      body: "Your agent can read pages, follow links and fill in forms.",
+      title: "Keep reading while your agent researches",
+      body: "New pages open in the background. Take over a page at any time and your agent will read it again when you hand it back.",
       pic: { k: "browser-live-nav", alt: "The browser in the main area has moved to the Ridge Loop detail page; the side chat beside it shows the browser snapshot and browser navigate steps and reports that the page’s elevation has no unit" },
     },
     {
       id: "terminal",
-      title: "Hand over the command line",
-      body: "Attach terminal output to the chat. In a supported terminal’s own chat, the agent can run the next command with your permission.",
+      title: "See where a command will run",
+      body: "On Windows, isolated commands run in MXC containers after a startup check. For commands in your own terminal, choose how Ave asks in each conversation.",
       pic: { k: "terminal-side", alt: "Terminal command blocks with a button to attach the latest output." },
     },
     {
       id: "files",
-      title: "See files used in the conversation",
-      body: "The Files tab lists the files Ave recorded reading, changing or attaching.",
+      title: "From source files to a reviewed draft",
+      body: "In your agentic work environment (AWE), open Files to check what your agent read and changed. For recurring work, review a template on the Work Board and schedule the version you approve.",
       pic: "files",
     },
     {
       id: "models",
       title: "Bring the AI you already use",
-      body: "Connect with an API key, an OpenAI-compatible server you run, or your ChatGPT or Claude plan. Switch models mid-conversation.",
+      body: "Connect with an API key, your own server or a supported subscription. Check connection status in the model picker and see usage and reset times when your provider reports them.",
       pic: { k: "model-chooser", alt: "The composer’s model chooser with local-model selected and a reasoning slider from None to High" },
     },
     {
       id: "connect",
-      title: "Bring in mail, calendars and meetings",
-      body: "Connect Gmail, Calendar, Docs and Sheets, Microsoft 365, Slack, Notion or Todoist, and your agent can read them. Plugins add more, like recording and summarizing meetings, or finding your own documents.",
+      title: "Prepare for your next meeting",
+      body: "Use Marketplace to connect mail and calendars or add meeting summaries. Ask Local Indexer to find related material in your indexed documents for the agenda.",
       pic: { k: "marketplace-add", alt: "The Marketplace tab’s Add menu: Add marketplace, Install from Git URL or folder, Add MCP server, Create a plugin, Install from file" },
     },
   ],
@@ -179,7 +174,6 @@ const en: HomeCopy = {
     before: "Start with ",
     hello: "hello",
     after: ". Start with Ave.",
-    cta: "Download Ave",
   },
   footer: {
     tagline: "Ave is Latin for hello. A desktop app to browse everything with your agent.",

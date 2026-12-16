@@ -1,12 +1,7 @@
-import type { Metadata } from "next";
 import { DownloadView } from "@/components/download";
-import { pagesCopy } from "@/lib/pages";
+import { pageMetadata } from "@/lib/metadata";
 
-export const metadata: Metadata = {
-  title: "Download",
-  description: pagesCopy("en").download.lead,
-  alternates: { canonical: "/en/download/", languages: { ko: "/download/", en: "/en/download/" } },
-};
+export const metadata = pageMetadata("en", "download");
 
 export default function Page() {
   return <DownloadView locale="en" />;

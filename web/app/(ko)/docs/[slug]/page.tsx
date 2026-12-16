@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { DocView } from "@/components/docs";
+import { guideMetadata } from "@/lib/metadata";
 import { DOC_SLUGS, docPage } from "@/lib/docs";
 
 export const dynamicParams = false;
@@ -12,12 +13,7 @@ export function generateStaticParams() {
 export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }): Promise<Metadata> {
   const { slug } = await params;
   const page = docPage("ko", slug);
-  if (!page) return {};
-  return {
-    title: page.title,
-    description: page.summary,
-    alternates: { canonical: `/docs/${slug}/`, languages: { ko: `/docs/${slug}/`, en: `/en/docs/${slug}/` } },
-  };
+  return page ? guideMetadata("ko", page) : {};
 }
 
 export default async function Page({ params }: { params: Promise<{ slug: string }> }) {

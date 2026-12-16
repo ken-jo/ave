@@ -17,15 +17,14 @@ invitation is to start naturally: say hello, and begin with Ave.
 
 Ave is a desktop app where your agent researches the web, works in a terminal,
 reads and writes your files, uses the model you already have, and connects to
-your mail, calendars, documents and meetings. Anything that changes something
-asks first.
+your mail, calendars, documents and meetings. Permission rules determine which changes need approval.
 
 The home page speaks to people who are not developers too: research, notes
 and drafts, mail, calendars, documents, meetings and to-dos come first, and
 development appears only as an example. AWE (agentic work environment, the
 agents' counterpart of an IDE) appears as one idea in the files section.
 
-The words come from the product copy deck v2 (2026-10-27, owner-approved).
+The greeting and page structure follow the original product copy deck.
 The page says this once and then shows it. A built Ave workspace performs the
 same trail-notes session the captures show, from "hello" to the tests
 passing. Details live on the feature pages and in the guide. The home page
@@ -34,7 +33,7 @@ only points at them.
 | Page | What it covers |
 | --- | --- |
 | `/` | The hello card (main line, the Latin-hello line, CTAs, the built workspace). Then five sections, each one headline, one or two sentences, one visual and its link: the web, the terminal, files (with the AWE idea), models, and connectors and plugins (names from the catalog through `pkg()`). Then the closing card: "Start with hello. Start with Ave." |
-| `/browser/`, `/terminal/`, `/models/`, `/plugins/`, `/security/` | One feature each, with its content unchanged: hero shot, a split, a bento of crops, facts or a second split, 5–8 questions, next steps. Models adds every provider the app knows (read from `src/shared/llm-vendor-defaults.ts` at build time). Plugins adds the official catalog by kind (`lib/marketplace.json`). |
+| `/browser/`, `/terminal/`, `/models/`, `/plugins/`, `/security/` | One feature each: hero shot, a split, a bento of crops, facts or a second split, 5–8 questions, next steps. Models adds every provider the app knows (read from `src/shared/llm-vendor-defaults.ts` at build time). Plugins adds the official catalog by kind (`lib/marketplace.json`). |
 | `/download/` | A dawn card holding one card per system: what it needs, the installer, the first-launch steps. Then connecting a model, leading on to the start guide. |
 | `/docs/**` | The guide (`lib/docs.ts`), one template. |
 | `/changelog/` | `CHANGELOG.md` at build time: Ave's releases (v0.14.0 and later), each with an anchor. The `## Unreleased` section at the top is checked but not shown. The English page shows each release as a headline and bullet points from `lib/changelog-en.ts`, which the build holds to the same releases and item counts. |
@@ -120,9 +119,7 @@ rather than an inversion:
 Captures switch to their dark (Tokyo Night) versions. The built workspace's
 `--a-*` tokens take the Tokyo Night colours the dark captures show. The
 previewed sample site stays light in both themes, as it does in the dark
-captures. The permissions-settings image is one actual 1243 x 768 (1x)
-light-theme app capture reused in both site themes. The isolated capture
-profile had no installed dark theme.
+captures.
 
 Pastel gradients appear only behind captures and fragments.
 
@@ -197,8 +194,7 @@ applies.
     Capture sizes:
     - `browser-live`, `browser-live-nav` and `terminal-live` were captured from
       app main 135a26642 on 2026-10-21 at 2880×1800 (2×).
-    - `browser-side`, `browser-done`, `terminal-side`, `terminal-main`,
-      `terminal-ask` and `web-main` use the same build. They keep their
+    - `browser-side`, `terminal-side`, `terminal-main` and `web-main` use the same build. They keep their
       existing 1440×900 (1×) dimensions because the 2× source is reduced
       before encoding.
     - The app uses `--force-device-scale-factor=2`, no emulated scale, and a
@@ -212,8 +208,7 @@ applies.
       then runs that command in the same visible shell.
     - The rerun still shows five passing tests and one failure, and a real
       source-file read grounds the diagnosis.
-    - The approval picture precedes execution. The final picture follows the
-      command block and the source result.
+    - The terminal capture shows the command block and source result.
 
     Safeguards:
     - The scripted model checks each outcome against the preceding real tool
@@ -227,11 +222,11 @@ applies.
     - a half-width 256-colour PNG fallback.
 
     The path is `public/media/<key>-<light|dark>.<avif|webp|png>`. The
-    browser picks the theme with the colour-scheme media query. The earlier
-    hero loop (H.264 MP4 and VP9 WebM, 1440×900) stays in `public/media` but
-    is not shown.
+    browser picks the theme with the colour-scheme media query. CSS keeps older
+    window controls and version labels out of view. The edit approval capture
+    uses a relative filename and a project name in every encoded image.
 18. **No layout shift.**
-    - Every `<img>` and `<video>` has width and height.
+    - Every `<img>` has width and height.
     - A feature page's first picture is eager, with high fetch priority and a
       preload link per colour scheme.
     - Everything else loads lazily.
@@ -247,7 +242,7 @@ soon as one exists.
 | Fragment | Where | Replaced by |
 | --- | --- | --- |
 | The hello workspace (sidebar, one tile with its header and side panel button, conversation, the Files, Browser and Terminal tabs of the work panel) | Home hero, `components/hello.tsx` | Not replaced: it is the performed demo. A Korean-UI capture set would let the Korean page show Korean labels. |
-| The Files tab: the session's file `src/export.js` marked Read and Written (`chatPreviewRail.fileOperation`), opened below | Home files section ("See every file it touched"), `components/home.tsx` | A capture of the work panel's Files tab |
+| The Files tab: the session's file `src/export.js` marked Read and Written (`chatPreviewRail.fileOperation`), opened below | Home files section, `components/home.tsx` | A capture of the work panel's Files tab |
 
 ## Motion
 
