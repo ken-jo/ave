@@ -2,9 +2,17 @@ import { BrowserDocumentChangedError } from "./browser-tab-registry.js";
 import { browserOrigin } from "../../shared/browser-tools.js";
 import { browserDragData, type BrowserDragData } from "./browser-drag-data.js";
 import { BROWSER_ACTION_WORLD, SELECT_NATIVE_OPTION } from "./browser-select-script.js";
-import { SYNC_CONTROLLED_INPUT_VALUE } from "./browser-action-scripts.js";
+import {
+  PAGE_HAS_FOCUS,
+  READ_EDITABLE_TEXT,
+  SHADOW_HIT_TEST,
+  SYNC_CONTROLLED_INPUT_VALUE,
+  WAIT_FOR_DOM_SETTLE,
+} from "./browser-action-scripts.js";
 
-const HOST_NODE_SCRIPTS: ReadonlySet<string> = new Set([SELECT_NATIVE_OPTION, SYNC_CONTROLLED_INPUT_VALUE]);
+const HOST_NODE_STRING_SCRIPTS: ReadonlySet<string> = new Set([SELECT_NATIVE_OPTION, SYNC_CONTROLLED_INPUT_VALUE]);
+const HOST_NODE_ZERO_ARG_SCRIPTS: ReadonlySet<string> = new Set([READ_EDITABLE_TEXT]);
+const HOST_WORLD_SCRIPTS: ReadonlySet<string> = new Set([PAGE_HAS_FOCUS, SHADOW_HIT_TEST, WAIT_FOR_DOM_SETTLE]);
 import type { BrowserCaptureScroll, BrowserViewportImage } from "../../shared/browser-capture.js";
 
 interface NativeDragReceipt { intercepted(): BrowserDragData | undefined }
@@ -201,7 +209,11 @@ export async function withGuardedAction(
           const upload = method === "DOM.setFileInputFiles";
           const runtimeEval = method === "Runtime.evaluate";
           const runtimeToggle = method === "Runtime.enable" || method === "Runtime.disable";
-          const effect = input || upload || runtimeEval || method === "DOM.focus" || method === "DOM.scrollIntoViewIfNeeded" || method === "Runtime.callFunctionOn";
+          const isWorldProbeCall = method === "Runtime.callFunctionOn"
+            && typeof params?.functionDeclaration === "string"
+            && HOST_WORLD_SCRIPTS.has(params.functionDeclaration);
+          const effect = input || upload || runtimeEval || method === "DOM.focus" || method === "DOM.scrollIntoViewIfNeeded"
+            || (method === "Runtime.callFunctionOn" && !isWorldProbeCall);
           if (runtimeToggle && params !== undefined && Object.keys(params).length > 0) wrongTarget();
           if (runtimeEval) {
             const hasUniqueContextId = typeof params?.uniqueContextId === "string" && params.uniqueContextId.length > 0;
@@ -216,12 +228,32 @@ export async function withGuardedAction(
             const document = await read("DOM.getDocument", { depth: -1, pierce: true }) as { root?: DomNode };
             if (!mainDocumentContainsNode(document.root, inputNode)) wrongTarget();
           }
-          if (method === "Runtime.callFunctionOn" && (selectionObjectId === undefined || params?.objectId !== selectionObjectId
-            || typeof params.functionDeclaration !== "string" || !HOST_NODE_SCRIPTS.has(params.functionDeclaration)
-            || params.returnByValue !== true
-            || !Array.isArray(params.arguments) || params.arguments.length !== 1 || typeof params.arguments[0]?.value !== "string"
-            || Object.keys(params.arguments[0]).length !== 1
-            || Object.keys(params).some(key => !["objectId", "functionDeclaration", "arguments", "returnByValue"].includes(key)))) wrongTarget();
+          if (method === "Runtime.callFunctionOn") {
+            if (isWorldProbeCall) {
+              const fn = params?.functionDeclaration;
+              const args = params?.arguments;
+              const validKeys = fn === WAIT_FOR_DOM_SETTLE
+                ? ["executionContextId", "functionDeclaration", "arguments", "returnByValue", "awaitPromise"]
+                : ["executionContextId", "functionDeclaration", "arguments", "returnByValue"];
+              if (selectionContextId === undefined || params?.executionContextId !== selectionContextId
+                || params.returnByValue !== true || !Array.isArray(args)
+                || (fn === WAIT_FOR_DOM_SETTLE && (params.awaitPromise !== true || args.length !== 1 || typeof args[0]?.value !== "number"))
+                || (fn === PAGE_HAS_FOCUS && args.length !== 0)
+                || (fn === SHADOW_HIT_TEST && (args.length !== 2 || typeof args[0]?.value !== "number" || typeof args[1]?.value !== "number"))
+                || args.some((entry) => entry === null || typeof entry !== "object" || Object.keys(entry).length !== 1)
+                || Object.keys(params).some((key) => !validKeys.includes(key))) wrongTarget();
+            } else {
+              const fn = typeof params?.functionDeclaration === "string" ? params.functionDeclaration : "";
+              const isStringNodeScript = HOST_NODE_STRING_SCRIPTS.has(fn)
+                && Array.isArray(params?.arguments) && params.arguments.length === 1
+                && typeof params.arguments[0]?.value === "string" && Object.keys(params.arguments[0]).length === 1;
+              const isZeroArgNodeScript = HOST_NODE_ZERO_ARG_SCRIPTS.has(fn)
+                && Array.isArray(params?.arguments) && params.arguments.length === 0;
+              if (selectionObjectId === undefined || params?.objectId !== selectionObjectId
+                || (!isStringNodeScript && !isZeroArgNodeScript) || params.returnByValue !== true
+                || Object.keys(params).some(key => !["objectId", "functionDeclaration", "arguments", "returnByValue"].includes(key))) wrongTarget();
+            }
+          }
           if (method === "Runtime.releaseObject" && (selectionObjectId === undefined || params?.objectId !== selectionObjectId
             || Object.keys(params).length !== 1)) wrongTarget();
           if (effect) {

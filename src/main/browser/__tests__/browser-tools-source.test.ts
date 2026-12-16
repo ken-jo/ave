@@ -124,7 +124,7 @@ describe("browser tool CDP surface", () => {
     // An action's navigation watch reads its own document request's response headers to tell a saved response from a shown one. It enables
     // the domain with no body buffers at all and names nothing else in it: no body, cookie, header-override or interception method.
     const navigationWatch = path === "src/main/browser/browser-actions.ts";
-    const navigationMethods = new Set(["Network.enable", "Network.responseReceived", "Network.loadingFailed"]);
+    const navigationMethods = new Set(["Network.enable", "Network.disable", "Network.responseReceived", "Network.loadingFailed"]);
     if (navigationWatch) {
       expect(source.match(/["']Network\.enable["']/g)).toHaveLength(1);
       expect(source).toContain('cdp.send("Network.enable", { maxTotalBufferSize: 0, maxResourceBufferSize: 0 })');
@@ -163,7 +163,7 @@ describe("browser tool CDP surface", () => {
       if (pageFetchModule && forbidden.source === "\\.cookies\\b") {
         checked = checked.replace("await session.cookies.get({ url })", "");
       }
-      if (navigationWatch) checked = checked.replace(/(["'])Network\.(?:enable|responseReceived|loadingFailed)\1/g, '""');
+      if (navigationWatch) checked = checked.replace(/(["'])Network\.(?:enable|disable|responseReceived|loadingFailed)\1/g, '""');
       if (captureScroll.has(path)) {
         expect(source).toContain("captureScrollParameters(");
         checked = checked.replace(/(["'])Runtime\.callFunctionOn\1/g, '""');
@@ -225,6 +225,8 @@ describe("browser tool CDP surface", () => {
       expect(source).not.toMatch(/Runtime\.callFunctionOn[^\n]*functionDeclaration:/);
       expect(source).not.toMatch(/Runtime\.callFunctionOn[^\n]*expression:/);
     }
+    const scripts = readFileSync(join(REPO, "src/main/browser/browser-action-scripts.ts"), "utf8");
+    expect(scripts).not.toMatch(/(?:SYNC_CONTROLLED_INPUT_VALUE|READ_EDITABLE_TEXT|PAGE_HAS_FOCUS|WAIT_FOR_DOM_SETTLE|WAIT_FOR_TEXT_MUTATION|SHADOW_HIT_TEST)\s*=\s*(?:async\s*)?`[^`]*\$\{/);
   });
 
   it("keeps browser_fetch confined to pinned sockets with same-origin redirects, direct proxy routes, safe headers, and host cookie pinning", () => {

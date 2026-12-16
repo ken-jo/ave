@@ -36,7 +36,17 @@ import {
 import { browserDragData, type BrowserDragData } from "./browser-drag-data.js";
 import { readablePageText } from "./browser-page-text.js";
 import { SELECT_NATIVE_OPTION } from "./browser-select-script.js";
-import { BROWSER_ACTION_WORLD, clearSomOverlayParameters, SYNC_CONTROLLED_INPUT_VALUE, syncControlledInputParameters } from "./browser-action-scripts.js";
+import {
+  BROWSER_ACTION_WORLD,
+  clearSomOverlayParameters,
+  SYNC_CONTROLLED_INPUT_VALUE,
+  pageHasFocusParameters,
+  readEditableTextParameters,
+  shadowHitTestParameters,
+  syncControlledInputParameters,
+  waitForDomSettleParameters,
+  waitForTextMutationParameters,
+} from "./browser-action-scripts.js";
 export { BrowserActionError, DialogOpenError, sensitiveFieldReason, type ActionTarget, type CdpSession } from "./browser-action-guard.js";
 
 const MODIFIER_BITS: Readonly<Record<Exclude<BrowserModifierKey, "Primary">, number>> = {
@@ -181,6 +191,39 @@ async function attachCdp(guest: WebContents, signal: AbortSignal, onTrackingStar
 async function fullTree(cdp: CdpSession): Promise<AXNode[]> {
   const result = await cdp.send("Accessibility.getFullAXTree") as { nodes?: AXNode[] };
   return result.nodes ?? [];
+}
+
+function isProbeRecord(value: unknown, marker: string): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    && (value as Record<string, unknown>)[marker] === true;
+}
+
+async function resolveActionContextId(cdp: CdpSession, frameId?: string): Promise<number> {
+  const targetFrameId = frameId ?? (await frameTree(cdp)).frame.id;
+  const ctx = await cdp.send("Page.createIsolatedWorld", {
+    frameId: targetFrameId,
+    worldName: BROWSER_ACTION_WORLD,
+  }) as { executionContextId?: number };
+  if (typeof ctx.executionContextId !== "number" || !Number.isInteger(ctx.executionContextId)) {
+    throw new BrowserActionError("wrong-input-target", "isolated browser action context is unavailable");
+  }
+  return ctx.executionContextId;
+}
+
+async function tryDomSettle(cdp: CdpSession, frameId?: string, maxMs = 500): Promise<boolean> {
+  try {
+    const contextId = await resolveActionContextId(cdp, frameId);
+    const result = await cdp.send("Runtime.callFunctionOn", waitForDomSettleParameters(contextId, maxMs)) as {
+      result?: { value?: unknown };
+      exceptionDetails?: unknown;
+    };
+    return !result.exceptionDetails && isProbeRecord(result.result?.value, "__aveSettleProbe");
+  } catch (err) {
+    if (err instanceof BrowserActionError && ["document-changed", "cancelled", "tab-gone", "debugger-unavailable"].includes(err.code)) {
+      throw err;
+    }
+    return false;
+  }
 }
 
 /** A named content node is sufficient; a document title or empty layout is not. */
@@ -405,6 +448,11 @@ async function waitFor(
     throwIfAborted(target.signal);
     return { found: false, waitedMs: Date.now() - started };
   }
+  const mutated = await tryWaitForTextMutation(target, options.text, limit);
+  if (mutated !== undefined) {
+    throwIfAborted(target.signal);
+    return { found: mutated, waitedMs: Date.now() - started };
+  }
   for (;;) {
     throwIfAborted(target.signal);
     await target.cdp.send("DOM.getDocument", { depth: 0 });
@@ -413,6 +461,25 @@ async function waitFor(
     if (search.resultCount > 0) return { found: true, waitedMs: Date.now() - started };
     if (Date.now() - started >= limit) return { found: false, waitedMs: Date.now() - started };
     await sleep(WAIT_POLL_MS, target.signal);
+  }
+}
+
+async function tryWaitForTextMutation(target: ActionTarget, query: string, limitMs: number): Promise<boolean | undefined> {
+  try {
+    const contextId = await resolveActionContextId(target.cdp, target.initialFrameId);
+    const result = await target.cdp.send("Runtime.callFunctionOn", waitForTextMutationParameters(contextId, query, limitMs)) as {
+      result?: { value?: unknown };
+      exceptionDetails?: unknown;
+    };
+    if (!result.exceptionDetails && isProbeRecord(result.result?.value, "__aveWaitProbe")) {
+      return Boolean(result.result.value.found);
+    }
+    return undefined;
+  } catch (err) {
+    if (err instanceof BrowserActionError && ["document-changed", "cancelled", "tab-gone", "debugger-unavailable"].includes(err.code)) {
+      throw err;
+    }
+    return undefined;
   }
 }
 
@@ -461,15 +528,110 @@ async function nodeRoleAndName(cdp: CdpSession, backendNodeId: number): Promise<
   }
 }
 
-async function centerOf(cdp: CdpSession, backendNodeId: number): Promise<{ x: number; y: number }> {
-  await cdp.send("DOM.scrollIntoViewIfNeeded", { backendNodeId });
-  return visibleCenter(cdp, backendNodeId);
+function firstProjectedQuad(quads: readonly number[][] | undefined, viewport?: { readonly width: number; readonly height: number }): { x: number; y: number } | undefined {
+  for (const candidate of quads ?? []) {
+    const projected = projectPointIntoQuad(candidate, viewport);
+    if (projected) return projected;
+  }
+  return undefined;
+}
+
+function pointWithinViewport(point: { readonly x: number; readonly y: number }, viewport?: { readonly width: number; readonly height: number }): boolean {
+  return viewport !== undefined && point.x >= 0 && point.y >= 0 && point.x < viewport.width && point.y < viewport.height;
+}
+
+async function centerOf(cdp: CdpSession, backendNodeId: number, frameId?: string, checkStability = false): Promise<{ x: number; y: number }> {
+  const [metrics, quads] = await Promise.all([
+    cdp.send("Page.getLayoutMetrics") as Promise<{ cssVisualViewport?: { clientWidth?: number; clientHeight?: number } }>,
+    cdp.send("DOM.getContentQuads", { backendNodeId }) as Promise<{ quads?: number[][] }>,
+  ]);
+  const vw = metrics.cssVisualViewport?.clientWidth;
+  const vh = metrics.cssVisualViewport?.clientHeight;
+  const viewport = typeof vw === "number" && typeof vh === "number" && vw > 0 && vh > 0
+    ? { width: vw, height: vh } : undefined;
+  let point = firstProjectedQuad(quads.quads);
+  if (!point || (viewport && !pointWithinViewport(point, viewport))) {
+    await cdp.send("DOM.scrollIntoViewIfNeeded", { backendNodeId });
+    point = await visibleCenter(cdp, backendNodeId);
+  }
+  if (checkStability) {
+    const settled = await tryDomSettle(cdp, frameId, 120);
+    if (settled) {
+      const second = await visibleCenter(cdp, backendNodeId);
+      if (Math.abs(second.x - point.x) > 1 || Math.abs(second.y - point.y) > 1) {
+        await tryDomSettle(cdp, frameId, 120);
+        point = await visibleCenter(cdp, backendNodeId);
+      } else {
+        point = second;
+      }
+    }
+  }
+  return point;
+}
+
+async function describeObscuringHit(target: ActionTarget, x: number, y: number): Promise<string | undefined> {
+  try {
+    target.assertCurrent?.(false);
+    const contextId = await resolveActionContextId(target.cdp, target.initialFrameId);
+    const result = await target.cdp.send("Runtime.callFunctionOn", shadowHitTestParameters(contextId, x, y)) as {
+      result?: { value?: unknown };
+      exceptionDetails?: unknown;
+    };
+    if (result.exceptionDetails || !isProbeRecord(result.result?.value, "__aveHitProbe")) return undefined;
+    const tag = typeof result.result.value.tag === "string" ? result.result.value.tag : "";
+    if (!tag) return undefined;
+    const id = typeof result.result.value.id === "string" && result.result.value.id ? `#${result.result.value.id}` : "";
+    const role = typeof result.result.value.role === "string" && result.result.value.role ? ` role=${result.result.value.role}` : "";
+    const name = typeof result.result.value.name === "string" && result.result.value.name ? ` ${JSON.stringify(result.result.value.name.slice(0, 60))}` : "";
+    const shadow = result.result.value.inShadow === true ? " [shadow]" : "";
+    return `hit at (${x}, ${y}): <${tag}${id}>${role}${name}${shadow}`.slice(0, 160);
+  } catch {
+    return undefined;
+  }
 }
 
 // Page-supplied semantics catch recognizable final actions; they cannot prove an arbitrary page's effects.
 const MANUAL_ACTIVATION = /\b(?:pay(?:\s+now)?|buy\s+now|purchase|place\s+(?:an?\s+)?order|confirm\s+(?:payment|purchase|order|transfer)|(?:send|transfer)\s+(?:money|funds)|delete\s+permanently|permanently\s+delete|(?:delete|close|deactivate)\s+(?:(?:my|the|your)\s+)?account)\b|결제|구매|주문\s*확정|송금|영구\s*삭제|계정\s*삭제|회원\s*탈퇴/iu;
 const MANUAL_FORM = /\b(?:checkout|payment|purchase|money\s+transfer)\b|결제|구매|송금|영구\s*삭제|계정\s*삭제|회원\s*탈퇴/iu;
 const ACTIVATION_ROLES: ReadonlySet<string> = new Set(["button", "link", "menuitem"]);
+
+function partialActivationTree(partialNodes: readonly AXNode[], backendNodeId: number): { nodes: readonly AXNode[]; target: AXNode } | undefined {
+  const target = partialNodes.find((entry) => entry.backendDOMNodeId === backendNodeId);
+  if (!target) return undefined;
+  const byId = new Map(partialNodes.map((entry) => [entry.nodeId, entry]));
+  const visited = new Set<string>();
+  let cur: AXNode | undefined = target;
+  let reachedRoot = false;
+  let form: AXNode | undefined;
+  while (cur && !visited.has(cur.nodeId)) {
+    visited.add(cur.nodeId);
+    if (!form && (cur.role?.value === "form" || cur.role?.value === "dialog")) form = cur;
+    if (cur.parentId === undefined) {
+      reachedRoot = true;
+      break;
+    }
+    const parent = byId.get(cur.parentId);
+    if (!parent) return undefined;
+    cur = parent;
+  }
+  if (!reachedRoot) return undefined;
+  if (form) {
+    const queue = [form];
+    const seen = new Set<string>();
+    while (queue.length > 0) {
+      const node = queue.pop();
+      if (!node) continue;
+      if (seen.has(node.nodeId)) continue;
+      seen.add(node.nodeId);
+      for (const childId of node.childIds ?? []) {
+        const child = byId.get(childId);
+        if (!child) return undefined;
+        queue.push(child);
+      }
+    }
+  }
+  return { nodes: partialNodes, target };
+}
 
 const DOM_BUTTON_INPUT_TYPES: ReadonlySet<string> = new Set(["submit", "button", "image", "reset"]);
 
@@ -515,8 +677,18 @@ async function assertOrdinaryActivation(
   cachedNodes?: readonly AXNode[],
   extraAncestorBackendIds: readonly number[] = [],
 ): Promise<number> {
-  const nodes = cachedNodes ?? await fullTree(cdp);
-  const node = backendNodeId === undefined
+  let nodes = cachedNodes;
+  let node: AXNode | undefined;
+  if (!nodes && backendNodeId !== undefined) {
+    const partial = await cdp.send("Accessibility.getPartialAXTree", { backendNodeId, fetchRelatives: true }) as { nodes?: AXNode[] };
+    const resolved = partialActivationTree(partial.nodes ?? [], backendNodeId);
+    if (resolved) {
+      nodes = resolved.nodes;
+      node = resolved.target;
+    }
+  }
+  nodes ??= await fullTree(cdp);
+  node ??= backendNodeId === undefined
     ? nodes.find((entry) => entry.role?.value !== "RootWebArea" && (entry.properties ?? []).some((property) => property.name === "focused" && property.value?.value === true))
     : nodes.find((entry) => entry.backendDOMNodeId === backendNodeId);
   if (!node || node.backendDOMNodeId === undefined) {
@@ -603,11 +775,19 @@ export async function click(target: ActionTarget, ref: string, refs: BrowserRefT
       const download = candidate === undefined ? undefined : validateExternalUrl(candidate);
       onObservationTarget(observationElement(ref, refs, attributes, false), download?.ok ? download.url : undefined);
     }
-    const { x, y } = await centerOf(target.cdp, backendNodeId);
+    const { x, y } = await centerOf(target.cdp, backendNodeId, target.initialFrameId, true);
     throwIfAborted(target.signal);
     await target.injectInput(() => withPageFocus(target, async (initialNodes) => {
       await assertOrdinaryActivation(target.cdp, backendNodeId, false, initialNodes);
-      return pressAt(target, x, y, target.finishWithInput, modifiers);
+      try {
+        return await pressAt(target, x, y, target.finishWithInput, modifiers);
+      } catch (err) {
+        if (err instanceof BrowserActionError && err.code === "wrong-input-target") {
+          const hitDetail = await describeObscuringHit(target, x, y);
+          if (hitDetail) throw new BrowserActionError("wrong-input-target", `${err.message} (${hitDetail})`);
+        }
+        throw err;
+      }
     }));
   });
 }
@@ -652,13 +832,21 @@ export async function clickAt(
       ignorePointerEventsNone: false,
     }) as { backendNodeId?: number; frameId?: string };
     if (hit.frameId !== target.initialFrameId || typeof hit.backendNodeId !== "number") {
-      throw new BrowserActionError("wrong-input-target", "the target coordinates fall in another frame or have no element; take a new snapshot");
+      const hitDetail = await describeObscuringHit(target, vx, vy);
+      throw new BrowserActionError(
+        "wrong-input-target",
+        `the target coordinates fall in another frame or have no element; take a new snapshot${hitDetail ? ` (${hitDetail})` : ""}`,
+      );
     }
     const document = await target.cdp.send("DOM.getDocument", { depth: -1, pierce: true }) as {
       root?: ActivationDomNode;
     };
     if (!mainDocumentContainsNode(document.root, hit.backendNodeId)) {
-      throw new BrowserActionError("wrong-input-target", "the target coordinates fall outside the main document");
+      const hitDetail = await describeObscuringHit(target, vx, vy);
+      throw new BrowserActionError(
+        "wrong-input-target",
+        `the target coordinates fall outside the main document${hitDetail ? ` (${hitDetail})` : ""}`,
+      );
     }
     const hitBackendNodeId = hit.backendNodeId;
     const enclosingActivationIds = findEnclosingActivationBackendIds(document.root, hitBackendNodeId);
@@ -666,7 +854,15 @@ export async function clickAt(
     throwIfAborted(target.signal);
     await target.injectInput(() => withPageFocus(target, async () => {
       await assertOrdinaryActivation(target.cdp, hitBackendNodeId, false, undefined, enclosingActivationIds);
-      return pressAt(target, vx, vy, target.finishWithInput, modifiers);
+      try {
+        return await pressAt(target, vx, vy, target.finishWithInput, modifiers);
+      } catch (err) {
+        if (err instanceof BrowserActionError && err.code === "wrong-input-target") {
+          const hitDetail = await describeObscuringHit(target, vx, vy);
+          if (hitDetail) throw new BrowserActionError("wrong-input-target", `${err.message} (${hitDetail})`);
+        }
+        throw err;
+      }
     }));
   });
 }
@@ -702,11 +898,24 @@ const RELEASE_MAX_MS = TOOL_TIMEOUT_POLICY.browserFocusReleaseMs;
 // Restore focus after success or failure when the page did not initially own it; bounded restoration must still honor genuine user intervention.
 async function withPageFocus<T>(
   target: ActionTarget,
-  act: (initialNodes: readonly AXNode[]) => Promise<T>,
+  act: (initialNodes: readonly AXNode[] | undefined) => Promise<T>,
   initialTree?: { readonly hasFocus: boolean; readonly nodes: readonly AXNode[] },
 ): Promise<T> {
-  const initialNodes = initialTree ? initialTree.nodes : await fullTree(target.cdp);
-  const hadFocus = initialTree ? initialTree.hasFocus : rootWebAreaHasFocus(initialNodes);
+  let initialNodes: readonly AXNode[] | undefined;
+  let hadFocus: boolean;
+  if (initialTree) {
+    initialNodes = initialTree.nodes;
+    hadFocus = initialTree.hasFocus;
+  } else {
+    const probed = await tryPageFocusProbe(target.cdp, target.initialFrameId);
+    if (probed !== undefined) {
+      hadFocus = probed;
+      initialNodes = undefined;
+    } else {
+      initialNodes = await fullTree(target.cdp);
+      hadFocus = rootWebAreaHasFocus(initialNodes);
+    }
+  }
   try {
     await target.preparePageFocus?.();
     return await act(initialNodes);
@@ -715,7 +924,7 @@ async function withPageFocus<T>(
     if (!hadFocus) {
       // Not the action's signal: a cancelled action still hands focus back.
       await pollUntil(new AbortController().signal, RELEASE_MAX_MS, async () =>
-        (await pageHasFocus(target.cdp)) ? undefined : true).catch(() => undefined);
+        (await pageHasFocus(target.cdp, target.initialFrameId)) ? undefined : true).catch(() => undefined);
     }
   }
 }
@@ -756,15 +965,64 @@ function observationElement(ref: string, refs: BrowserRefTable, attributes: Read
 }
 
 async function syncControlledInput(target: ActionTarget, backendNodeId: number, value: string): Promise<boolean> {
-  const frameId = target.initialFrameId ?? (await frameTree(target.cdp)).frame.id;
-  const context = await target.cdp.send("Page.createIsolatedWorld", { frameId, worldName: BROWSER_ACTION_WORLD }) as { executionContextId: number };
-  const resolved = await target.cdp.send("DOM.resolveNode", { backendNodeId, executionContextId: context.executionContextId }) as { object: { objectId: string } };
+  const contextId = await resolveActionContextId(target.cdp, target.initialFrameId);
+  const resolved = await target.cdp.send("DOM.resolveNode", { backendNodeId, executionContextId: contextId }) as { object: { objectId: string } };
   try {
     const result = await target.cdp.send("Runtime.callFunctionOn", syncControlledInputParameters(resolved.object.objectId, value)) as { result?: { value?: unknown }; exceptionDetails?: unknown };
     return !result.exceptionDetails && result.result?.value === true;
   } finally {
     await target.cdp.send("Runtime.releaseObject", { objectId: resolved.object.objectId }).catch(() => {});
   }
+}
+
+async function readEditableText(target: ActionTarget, backendNodeId: number): Promise<string | null> {
+  try {
+    const contextId = await resolveActionContextId(target.cdp, target.initialFrameId);
+    const resolved = await target.cdp.send("DOM.resolveNode", { backendNodeId, executionContextId: contextId }) as { object: { objectId: string } };
+    try {
+      const result = await target.cdp.send("Runtime.callFunctionOn", readEditableTextParameters(resolved.object.objectId)) as {
+        result?: { value?: unknown };
+        exceptionDetails?: unknown;
+      };
+      if (!result.exceptionDetails && isProbeRecord(result.result?.value, "__aveEditableProbe") && result.result.value.editable === true) {
+        return typeof result.result.value.value === "string" ? collapse(result.result.value.value) : null;
+      }
+      return null;
+    } finally {
+      await target.cdp.send("Runtime.releaseObject", { objectId: resolved.object.objectId }).catch(() => {});
+    }
+  } catch (err) {
+    if (err instanceof BrowserActionError && ["document-changed", "cancelled", "tab-gone", "debugger-unavailable"].includes(err.code)) {
+      throw err;
+    }
+    return null;
+  }
+}
+
+/** Whether a masked/formatted field kept all alphanumeric content from `typed`. */
+export function inputMaskKeepsValue(typed: string, observed: string): boolean {
+  if (!typed || !observed) return false;
+  const strip = (raw: string) => raw.replace(/[\s\-/.,():$€£¥₩_]+/gu, "");
+  const a = strip(typed);
+  const b = strip(observed);
+  return a.length > 0 && a === b;
+}
+
+function canHybridTypeLastChar(value: string): boolean {
+  if (value.length < 2) return false;
+  const code = value.charCodeAt(value.length - 1);
+  return code >= 0x20 && code !== 0x7f && (code < 0xd800 || code > 0xdfff);
+}
+
+function matchesExpectedFieldValue(typed: string, observed: string | null): boolean {
+  if (observed === null) return true;
+  return observed === collapse(typed) || inputMaskKeepsValue(typed, observed);
+}
+
+async function readFieldForVerification(target: ActionTarget, backendNodeId: number, isContentEditable: boolean): Promise<string | null> {
+  const axVal = await fieldValue(target.cdp, backendNodeId);
+  if (axVal !== null) return axVal;
+  return isContentEditable ? readEditableText(target, backendNodeId) : null;
 }
 
 export async function type(
@@ -784,6 +1042,7 @@ export async function type(
     if (sensitive) {
       throw new BrowserActionError("sensitive-field", `refused: ${ref} is ${sensitive}; the user types those themselves`);
     }
+    const isContentEditable = attributes.contenteditable === "" || attributes.contenteditable?.toLowerCase() === "true";
     let precheckedTree: { hasFocus: boolean; nodes: AXNode[] } | undefined;
     if (options.submit) {
       const nodes = await fullTree(target.cdp);
@@ -791,32 +1050,45 @@ export async function type(
       await assertOrdinaryActivation(target.cdp, backendNodeId, true, nodes);
     }
     onObservationTarget?.(observationElement(ref, refs, attributes, true));
-    const { x, y } = await centerOf(target.cdp, backendNodeId);
+    const { x, y } = await centerOf(target.cdp, backendNodeId, target.initialFrameId, true);
     throwIfAborted(target.signal);
     await target.injectInput(() => withPageFocus(target, async () => {
       // Press to acquire real guest focus, then verify the field value and retry typing if focus moved; focus emulation cannot replace the press.
+      let previousObserved: string | undefined;
       for (let attempt = 1; ; attempt++) {
         await pressForFocus(target, x, y);
         await target.cdp.send("DOM.focus", { backendNodeId });
         // Replace what the field holds: select all of it, then insert.
         await target.cdp.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "a", code: "KeyA", windowsVirtualKeyCode: 65, commands: ["selectAll"] });
         await target.cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "a", code: "KeyA", windowsVirtualKeyCode: 65 });
-        await target.finishWithInput(() => target.cdp.send("Input.insertText", { text: value }));
+        const useHybrid = attempt >= 2 && previousObserved !== undefined && previousObserved !== "" && canHybridTypeLastChar(value);
+        if (useHybrid) {
+          const prefix = value.slice(0, -1);
+          const lastChar = value.slice(-1);
+          await target.cdp.send("Input.insertText", { text: prefix });
+          await target.finishWithInput(async () => {
+            await target.cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: lastChar, text: lastChar });
+            await target.cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: lastChar });
+          });
+        } else {
+          await target.finishWithInput(() => target.cdp.send("Input.insertText", { text: value }));
+        }
         let lastObserved: string | null = null;
         const landed = await pollUntil(target.signal, TYPE_CHECK_MS, async () => {
-          const now = await fieldValue(target.cdp, backendNodeId);
+          const now = await readFieldForVerification(target, backendNodeId, isContentEditable);
           lastObserved = now;
-          return now === null || now === collapse(value) ? true : undefined;
+          return matchesExpectedFieldValue(value, now) ? true : undefined;
         });
         if (landed) break;
-        if (lastObserved !== null && lastObserved !== "" && lastObserved !== collapse(value)) {
+        previousObserved = lastObserved ?? undefined;
+        if (lastObserved !== null && (lastObserved !== "" || isContentEditable) && !matchesExpectedFieldValue(value, lastObserved)) {
           const liveAttributes = await attributesOf(target.cdp, backendNodeId);
           const liveSensitive = sensitiveFieldReason(liveAttributes);
           if (liveSensitive) {
             throw new BrowserActionError("sensitive-field", `refused: ${ref} is ${liveSensitive}; the user types those themselves`);
           }
           const synced = await syncControlledInput(target, backendNodeId, value);
-          if (synced && (await fieldValue(target.cdp, backendNodeId)) === collapse(value)) break;
+          if (synced && matchesExpectedFieldValue(value, await readFieldForVerification(target, backendNodeId, isContentEditable))) break;
         }
         if (attempt >= TYPE_ATTEMPTS) {
           throw new BrowserActionError("not-typed", `the text did not reach ${ref} (the page kept losing focus); check the field and try again`);
@@ -893,8 +1165,29 @@ function rootWebAreaHasFocus(nodes: readonly AXNode[]): boolean {
     && (node.properties ?? []).some((property) => property.name === "focused" && property.value?.value === true));
 }
 
-// Whether the page holds keyboard focus: the accessibility tree marks its root focused.
-async function pageHasFocus(cdp: CdpSession): Promise<boolean> {
+async function tryPageFocusProbe(cdp: CdpSession, frameId?: string): Promise<boolean | undefined> {
+  try {
+    const contextId = await resolveActionContextId(cdp, frameId);
+    const result = await cdp.send("Runtime.callFunctionOn", pageHasFocusParameters(contextId)) as {
+      result?: { value?: unknown };
+      exceptionDetails?: unknown;
+    };
+    if (!result.exceptionDetails && isProbeRecord(result.result?.value, "__aveFocusProbe")) {
+      return Boolean(result.result.value.hasFocus);
+    }
+    return undefined;
+  } catch (err) {
+    if (err instanceof BrowserActionError && ["document-changed", "cancelled", "tab-gone", "debugger-unavailable"].includes(err.code)) {
+      throw err;
+    }
+    return undefined;
+  }
+}
+
+// Whether the page holds keyboard focus: checks isolated document focus first, falling back to the accessibility root.
+async function pageHasFocus(cdp: CdpSession, frameId?: string): Promise<boolean> {
+  const probed = await tryPageFocusProbe(cdp, frameId);
+  if (probed !== undefined) return probed;
   return rootWebAreaHasFocus(await fullTree(cdp));
 }
 
@@ -924,23 +1217,30 @@ export async function pressKey(
       target.expectNode(backendNodeId);
       point = { ...(await centerOf(target.cdp, backendNodeId)), backendNodeId };
     } else {
-      const nodes = await fullTree(target.cdp);
-      const hasFocus = rootWebAreaHasFocus(nodes);
+      const probed = await tryPageFocusProbe(target.cdp, target.initialFrameId);
+      let hasFocus: boolean;
+      let nodes: AXNode[] | undefined;
+      if (probed !== undefined) {
+        hasFocus = probed;
+      } else {
+        nodes = await fullTree(target.cdp);
+        hasFocus = rootWebAreaHasFocus(nodes);
+      }
       if (!hasFocus) {
         throw new BrowserActionError(
           "no-focus",
           "the page does not have keyboard focus, so the key would go nowhere; pass ref to press it in an element",
         );
       }
-      initialTree = { hasFocus, nodes };
+      if (nodes) initialTree = { hasFocus, nodes };
     }
     throwIfAborted(target.signal);
     if (key === "Enter" || key === "Space") {
-      if (!initialTree) {
+      if (!initialTree && point === undefined) {
         const nodes = await fullTree(target.cdp);
         initialTree = { hasFocus: rootWebAreaHasFocus(nodes), nodes };
       }
-      await assertOrdinaryActivation(target.cdp, point?.backendNodeId, key === "Enter", initialTree.nodes);
+      await assertOrdinaryActivation(target.cdp, point?.backendNodeId, key === "Enter", initialTree?.nodes);
     }
     await target.injectInput(() => withPageFocus(target, async () => {
       if (point) {
@@ -1445,11 +1745,20 @@ export async function watchActionNavigation(guest: NavigationGuest, cdp: CdpSess
   ];
   for (const [event, listener] of listeners) guest.on(event, listener);
   const unsubscribe = subscribeBrowserGuestDestroyed(guest, () => end({ kind: "failed", error: new BrowserActionError("tab-gone", "the tab was closed while its page was loading", true) }));
+  let networkDisabled = false;
   const stop = () => {
     unsubscribe();
     stopCdp();
     stopDownloads();
     for (const [event, listener] of listeners) guest.removeListener(event, listener);
+    if (!networkDisabled) {
+      networkDisabled = true;
+      void Promise.resolve().then(() => cdp.send("Network.disable")).catch((err: unknown) => {
+        if (!(err instanceof BrowserActionError && err.code === "debugger-unavailable")) {
+          console.warn("[browser-actions] failed to disable network monitor", err);
+        }
+      });
+    }
   };
   return {
     get requested() { return requested; },
@@ -2113,10 +2422,14 @@ export function createBrowserPageActions(
     snapshot: async (live: LiveTab, options: BrowserSnapshotOptions) => awake(live, async () => {
       const guest = live.tab.guest;
       if (!guest || guest.isDestroyed()) throw new BrowserActionError("tab-gone", "the tab was closed");
-      const target = await targetFor(live, attribution, hostContentOrigin);
-      const shot = await snapshot(target, options);
-      const session = await cdpFor(guest, live.signal, () => attribution.documentChanged(guest.id));
-      const challenge = await observeChallenge(live, guest, session, live.signal);
+      const [target, session] = await Promise.all([
+        targetFor(live, attribution, hostContentOrigin),
+        cdpFor(guest, live.signal, () => attribution.documentChanged(guest.id)),
+      ]);
+      const [shot, challenge] = await Promise.all([
+        snapshot(target, options),
+        observeChallenge(live, guest, session, live.signal),
+      ]);
       target.assertCurrent?.(false);
       return { ...shot, ...(challenge ? { challenge } : {}) };
     }),
@@ -2203,6 +2516,12 @@ export function createBrowserPageActions(
         session.assertCurrent();
         const loaded = await navigate(guest as unknown as NavigableGuest, url, approvedOrigin, lifecycle.signal, originOf, live.authorizeSite !== undefined, siteGates.get(guest));
         await settlePageContent(session, lifecycle.signal, () => siteGates.get(guest)?.assertAllowed());
+        await tryDomSettle(session, undefined, 500).catch((err: unknown) => {
+          throwIfAborted(lifecycle.signal);
+          siteGates.get(guest)?.assertAllowed();
+          if (err instanceof BrowserActionError && err.code === "debugger-unavailable") throw err;
+          return false;
+        });
         const documentId = live.tab.documentId;
         const challenge = await observeChallenge(live, guest, session, lifecycle.signal);
         const gate = siteGates.get(guest);
@@ -2219,6 +2538,13 @@ export function createBrowserPageActions(
       if (!guest || guest.isDestroyed()) throw new BrowserActionError("tab-gone", "the tab was closed");
       const navigation = actionNavigations.get(guest);
       actionNavigations.delete(guest);
+      if (navigation && !navigation.requested && !guest.isLoading()) {
+        const currentUrl = guest.getURL();
+        if (browserOrigin(currentUrl) !== null) {
+          navigation.stop();
+          return { url: currentUrl };
+        }
+      }
       const started = Date.now();
       const gate = siteGates.get(guest);
       const pausedBefore = gate?.pausedMs() ?? 0;

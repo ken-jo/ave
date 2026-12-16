@@ -15,6 +15,7 @@ import {
   clickAt,
   DialogOpenError,
   hover,
+  inputMaskKeepsValue,
   upload,
   drag,
   modifierMask,
@@ -50,7 +51,14 @@ import { userPermissionContext } from "../../../tools/__tests__/tool-context-fix
 import { fenceBrowserContent } from "../../../tools/browser-tools-execute.js";
 import { BrowserTabRegistry } from "../browser-tab-registry.js";
 import { BROWSER_ACTION_WORLD, SELECT_NATIVE_OPTION } from "../browser-select-script.js";
-import { SYNC_CONTROLLED_INPUT_VALUE } from "../browser-action-scripts.js";
+import {
+  PAGE_HAS_FOCUS,
+  READ_EDITABLE_TEXT,
+  SHADOW_HIT_TEST,
+  SYNC_CONTROLLED_INPUT_VALUE,
+  WAIT_FOR_DOM_SETTLE,
+  WAIT_FOR_TEXT_MUTATION,
+} from "../browser-action-scripts.js";
 import { runInNewContext } from "node:vm";
 
 const captureRuntime = vi.hoisted(() => ({ mainDir: undefined as string | undefined }));
@@ -3845,5 +3853,204 @@ describe("Stage 2 batch helpers, guarded coordinate clicks, modifiers, SoM annot
         ).toBe(true);
       });
     }
+  });
+
+  it("uses isolated focus probes and partial AX relatives to avoid full-tree reads on click and pressKey", async () => {
+    const cdp = new FakeCdp();
+    cdp.nodes = page([ax("btn", "button", "Continue", { backendDOMNodeId: 5 })]);
+    const refs = new BrowserRefTable();
+    await snapshot(target(cdp), {}, refs);
+
+    const send = cdp.send.bind(cdp);
+    vi.spyOn(cdp, "send").mockImplementation(async (method, params) => {
+      const result = await send(method, params);
+      if (method === "Runtime.callFunctionOn" && params?.functionDeclaration === PAGE_HAS_FOCUS) {
+        return { result: { value: { __aveFocusProbe: true, hasFocus: true } } };
+      }
+      if (method === "Runtime.callFunctionOn" && params?.functionDeclaration === WAIT_FOR_DOM_SETTLE) {
+        return { result: { value: { __aveSettleProbe: true, settled: true } } };
+      }
+      if (method === "Accessibility.getPartialAXTree" && params?.fetchRelatives === true && params?.backendNodeId === 5) {
+        return {
+          nodes: [
+            { nodeId: "root", role: { value: "RootWebArea" }, childIds: ["btn"] },
+            { nodeId: "btn", parentId: "root", role: { value: "button" }, name: { value: "Continue" }, backendDOMNodeId: 5 },
+          ],
+        };
+      }
+      return result;
+    });
+
+    const clickStart = cdp.calls.length;
+    await click(target(cdp), "e1", refs);
+    expect(cdp.calls.slice(clickStart).filter((c) => c.method === "Accessibility.getFullAXTree")).toEqual([]);
+    // Viewport already contains the target quad, so scrollIntoViewIfNeeded is skipped.
+    expect(cdp.calls.slice(clickStart).filter((c) => c.method === "DOM.scrollIntoViewIfNeeded")).toEqual([]);
+
+    const keyStart = cdp.calls.length;
+    await pressKey(target(cdp), "Escape", undefined, refs);
+    expect(cdp.calls.slice(keyStart).filter((c) => c.method === "Accessibility.getFullAXTree")).toEqual([]);
+    expect(cdp.calls.slice(keyStart).some((c) => c.method === "Runtime.callFunctionOn" && c.params?.functionDeclaration === PAGE_HAS_FOCUS)).toBe(true);
+  });
+
+  it("blocks irreversible form submission discovered through partial AX relatives without walking the full tree", async () => {
+    const cdp = new FakeCdp();
+    cdp.nodes = page([ax("btn", "button", "Continue", { backendDOMNodeId: 5 })]);
+    const refs = new BrowserRefTable();
+    await snapshot(target(cdp), {}, refs);
+    const send = cdp.send.bind(cdp);
+    vi.spyOn(cdp, "send").mockImplementation(async (method, params) => {
+      const result = await send(method, params);
+      if (method === "Runtime.callFunctionOn" && params?.functionDeclaration === PAGE_HAS_FOCUS) {
+        return { result: { value: { __aveFocusProbe: true, hasFocus: true } } };
+      }
+      if (method === "Accessibility.getPartialAXTree" && params?.fetchRelatives === true) {
+        return {
+          nodes: [
+            { nodeId: "root", role: { value: "RootWebArea" }, childIds: ["frm"] },
+            { nodeId: "frm", parentId: "root", role: { value: "form" }, name: { value: "Checkout" }, childIds: ["btn"] },
+            { nodeId: "btn", parentId: "frm", role: { value: "button" }, name: { value: "Continue" }, backendDOMNodeId: 5 },
+          ],
+        };
+      }
+      return result;
+    });
+    await expect(click(target(cdp), "e1", refs)).rejects.toMatchObject({ code: "manual-submit-required" });
+    expect(cdp.calls.filter((c) => c.method === "Accessibility.getFullAXTree")).toHaveLength(1); // Only initial snapshot
+  });
+
+  it("checks masked inputs, hybrid-types on mismatch, supports contenteditable targets, and disables Network on stop", async () => {
+    expect(inputMaskKeepsValue("4155550199", "(415) 555-0199")).toBe(true);
+    expect(inputMaskKeepsValue("1234.50", "$1,234.50")).toBe(true);
+    expect(inputMaskKeepsValue("1234", "9999")).toBe(false);
+
+    // Hybrid typing retry sends insertText(prefix) + keyDown/keyUp(lastChar) when non-empty controlled sync did not finish it.
+    const cdp = new FakeCdp();
+    cdp.nodes = page([ax("f", "textbox", "Code", { backendDOMNodeId: 5, value: { type: "string", value: "stale" } })]);
+    cdp.attributes.set(5, { type: "text" });
+    const refs = new BrowserRefTable();
+    const ref = /\[ref=(e\d+)\]/.exec((await snapshot(target(cdp), {}, refs)).text)?.[1];
+    if (!ref) throw new Error("Missing ref");
+    let inserted = "";
+    const send = cdp.send.bind(cdp);
+    vi.spyOn(cdp, "send").mockImplementation(async (method, params) => {
+      const result = await send(method, params);
+      if (method === "Runtime.callFunctionOn" && params?.functionDeclaration === PAGE_HAS_FOCUS) {
+        return { result: { value: { __aveFocusProbe: true, hasFocus: true } } };
+      }
+      if (method === "Runtime.callFunctionOn" && params?.functionDeclaration === SYNC_CONTROLLED_INPUT_VALUE) {
+        return { result: { value: false } };
+      }
+      if (method === "Input.insertText") {
+        inserted = String(params?.text ?? "");
+        cdp.nodes = page([ax("f", "textbox", "Code", { backendDOMNodeId: 5, value: { type: "string", value: inserted === "ABCD" ? "partial" : inserted } })]);
+        return {};
+      }
+      if (method === "Input.dispatchKeyEvent" && params?.type === "keyDown" && params?.text === "D") {
+        cdp.nodes = page([ax("f", "textbox", "Code", { backendDOMNodeId: 5, value: { type: "string", value: `${inserted}D` } })]);
+        return {};
+      }
+      return result;
+    });
+    await onFakeClock(() => typeInto(target(cdp), ref, "ABCD", {}, refs));
+    expect(cdp.calls.some((c) => c.method === "Input.insertText" && c.params?.text === "ABC")).toBe(true);
+    expect(cdp.calls.some((c) => c.method === "Input.dispatchKeyEvent" && c.params?.type === "keyDown" && c.params?.text === "D")).toBe(true);
+
+    // Contenteditable probe and sync in VM
+    const editableTarget = {
+      textContent: "old",
+      innerText: "old",
+      isContentEditable: true,
+      focus: vi.fn(),
+      dispatched: [] as string[],
+      dispatchEvent(ev: Event) { this.dispatched.push(ev.type); return true; },
+    };
+    const fakeHtmlElement = function FakeHtmlElement() {};
+    Object.setPrototypeOf(editableTarget, fakeHtmlElement.prototype);
+    class FakeHTMLInputElement {}
+    class FakeHTMLTextAreaElement {}
+    const readRes = runInNewContext(`(${READ_EDITABLE_TEXT}).call(el)`, {
+      el: editableTarget,
+      HTMLInputElement: FakeHTMLInputElement,
+      HTMLTextAreaElement: FakeHTMLTextAreaElement,
+      HTMLElement: fakeHtmlElement,
+    }) as { __aveEditableProbe: boolean; editable: boolean; value: string };
+    expect(readRes).toEqual({ __aveEditableProbe: true, editable: true, value: "old" });
+    const syncEditable = runInNewContext(`(${SYNC_CONTROLLED_INPUT_VALUE}).call(el, "hello world")`, {
+      el: editableTarget,
+      HTMLInputElement: FakeHTMLInputElement,
+      HTMLTextAreaElement: FakeHTMLTextAreaElement,
+      HTMLElement: fakeHtmlElement,
+      Event,
+    });
+    expect(syncEditable).toBe(true);
+    expect(editableTarget.textContent).toBe("hello world");
+    expect(editableTarget.dispatched).toEqual(["input", "change"]);
+
+    // Network.disable on navigation watch stop
+    const navGuest = new EventEmitter() as unknown as NavigableGuest;
+    Object.assign(navGuest, { id: 77, isDestroyed: () => false, getURL: () => "https://a.example/" });
+    const nav = await watchActionNavigation(navGuest, cdp);
+    nav.stop();
+    await Promise.resolve();
+    expect(cdp.calls.some((c) => c.method === "Network.disable")).toBe(true);
+  });
+
+  it("observes DOM text mutations via isolated world and surfaces obscuring elements on wrong-input-target", async () => {
+    const { actions, approve, cdp } = adapterFixture();
+    const waitLive = await approve("browser_wait");
+    const send = cdp.send.bind(cdp);
+    vi.spyOn(cdp, "send").mockImplementation(async (method, params) => {
+      const result = await send(method, params);
+      if (method === "Runtime.callFunctionOn" && params?.functionDeclaration === WAIT_FOR_TEXT_MUTATION) {
+        return { result: { value: { __aveWaitProbe: true, found: true } } };
+      }
+      if (method === "Runtime.callFunctionOn" && params?.functionDeclaration === WAIT_FOR_DOM_SETTLE) {
+        return { result: { value: { __aveSettleProbe: true, settled: true } } };
+      }
+      if (method === "Runtime.callFunctionOn" && params?.functionDeclaration === SHADOW_HIT_TEST) {
+        return { result: { value: { __aveHitProbe: true, tag: "div", role: "dialog", id: "modal-mask", name: "Cookie banner", inShadow: true } } };
+      }
+      return result;
+    });
+    const waited = await actions.waitFor(waitLive, { text: "Order complete", timeMs: 1_000 });
+    expect(waited.found).toBe(true);
+    expect(cdp.calls.filter((c) => c.method === "DOM.performSearch")).toEqual([]);
+
+    cdp.hit = { frameId: "other-frame", backendNodeId: 999 };
+    await expect(clickAt(target(cdp), 10, 10)).rejects.toMatchObject({
+      code: "wrong-input-target",
+      message: expect.stringContaining("<div#modal-mask> role=dialog \"Cookie banner\" [shadow]"),
+    });
+  });
+
+  it("scrolls off-viewport targets into view and re-measures moving coordinates after settle", async () => {
+    const cdp = new FakeCdp();
+    cdp.nodes = page([ax("btn", "button", "Far", { backendDOMNodeId: 5 })]);
+    const refs = new BrowserRefTable();
+    await snapshot(target(cdp), {}, refs);
+    let quadStep = 0;
+    const send = cdp.send.bind(cdp);
+    vi.spyOn(cdp, "send").mockImplementation(async (method, params) => {
+      const result = await send(method, params);
+      if (method === "DOM.getContentQuads") {
+        quadStep += 1;
+        if (quadStep === 1) return { quads: [[10, 1200, 50, 1200, 50, 1240, 10, 1240]] };
+        if (quadStep === 2) return { quads: [[10, 10, 30, 10, 30, 20, 10, 20]] };
+        return { quads: [[40, 40, 60, 40, 60, 50, 40, 50]] };
+      }
+      if (method === "Runtime.callFunctionOn" && params?.functionDeclaration === WAIT_FOR_DOM_SETTLE) {
+        return { result: { value: { __aveSettleProbe: true, settled: true } } };
+      }
+      if (method === "Runtime.callFunctionOn" && params?.functionDeclaration === PAGE_HAS_FOCUS) {
+        return { result: { value: { __aveFocusProbe: true, hasFocus: true } } };
+      }
+      return result;
+    });
+    await click(target(cdp), "e1", refs);
+    expect(cdp.calls.some((c) => c.method === "DOM.scrollIntoViewIfNeeded")).toBe(true);
+    expect(cdp.calls.some((c) => c.method === "Runtime.callFunctionOn" && c.params?.functionDeclaration === WAIT_FOR_DOM_SETTLE)).toBe(true);
+    const move = cdp.calls.find((c) => c.method === "Input.dispatchMouseEvent")?.params;
+    expect([move?.x, move?.y]).toEqual([50, 45]);
   });
 });

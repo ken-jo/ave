@@ -623,13 +623,15 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
         const { tab } = fresh.resolved;
         const sessionId = actorOf(ctx, deps).sessionId;
         const needsSnapshot = needsHandbackSnapshot(tab, sessionId);
-        const shot = await actions.snapshot(pageTarget(ctx, fresh), {
-          interactive: input.interactive === true,
-          delta: !needsSnapshot && input.delta === true,
-          conversationId: sessionId,
-          ...(typeof input.maxChars === "number" ? { maxChars: input.maxChars } : {}),
-        });
-        const browserPreview = await previewOf(actions, pageTarget(ctx, fresh));
+        const [shot, browserPreview] = await Promise.all([
+          actions.snapshot(pageTarget(ctx, fresh), {
+            interactive: input.interactive === true,
+            delta: !needsSnapshot && input.delta === true,
+            conversationId: sessionId,
+            ...(typeof input.maxChars === "number" ? { maxChars: input.maxChars } : {}),
+          }),
+          previewOf(actions, pageTarget(ctx, fresh)),
+        ]);
         const completed = recheck(input, ctx, fresh);
         if (!completed.ok) return completed.result;
         const changedAfterSnapshot = unchangedSinceApproval(ctx, completed.resolved);
