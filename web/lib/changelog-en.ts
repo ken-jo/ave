@@ -252,6 +252,12 @@ const EN: Record<string, EnBlock[]> = {
       kind: "list",
       items: [
         {
+          title: "The managed Python worker runs in a container on Windows",
+          points: [
+            "Ave uses the verified base interpreter and refuses to start the worker if verification fails."
+          ]
+        },
+        {
           title: "Windows first launch is faster",
           points: [
             "During startup Ave no longer starts a fresh helper for every path check, which shortens the time before the first window is ready. A failed verification still blocks the launch. (#968)"
