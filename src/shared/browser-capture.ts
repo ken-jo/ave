@@ -40,7 +40,7 @@ export function parseBrowserScreenshotOptions(value: unknown): BrowserScreenshot
     || options.annotate !== undefined && typeof options.annotate !== "boolean"
     || options.format !== undefined && options.format !== "png" && options.format !== "jpeg"
     || options.quality !== undefined && (!Number.isInteger(options.quality) || (options.quality as number) < 50 || (options.quality as number) > 95)
-    || options.ref !== undefined && (typeof options.ref !== "string" || options.ref.length > 100 || !/^e\d+$/.test(options.ref))) return null;
+    || options.ref !== undefined && (typeof options.ref !== "string" || options.ref.length > 100 || !/^(?:f\d+)?e\d+$/.test(options.ref))) return null;
   const clip = options.clip === undefined ? undefined : parseBrowserCaptureClip(options.clip);
   if (clip === null || options.ref !== undefined && clip !== undefined
     || options.fullPage === true && (options.ref !== undefined || clip !== undefined || options.annotate === true)) return null;

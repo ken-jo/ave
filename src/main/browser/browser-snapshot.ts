@@ -1,7 +1,7 @@
 // Refs persist for the same DOM node within a control interval. The fingerprint allows re-render recovery while
 // detecting stale or repurposed nodes.
 
-import { BROWSER_OUTPUT_MAX_CHARS, BROWSER_PAGE_STRING_MAX_CHARS } from "../../shared/browser-tools.js";
+import { BROWSER_OUTPUT_MAX_CHARS, BROWSER_PAGE_STRING_MAX_CHARS, browserOrigin } from "../../shared/browser-tools.js";
 
 interface AXValue {
   readonly type?: string;
@@ -81,6 +81,8 @@ export interface RefTarget {
   readonly loaderId?: string;
   readonly documentId?: number;
   readonly handbackGeneration?: number;
+  readonly frameId?: string;
+  readonly frameLoaderId?: string;
   backendNodeId: number;
   readonly role: string;
   readonly name: string;
@@ -90,14 +92,26 @@ export interface RefTarget {
 
 export interface BrowserSelectOption { readonly value: string; readonly label: string; readonly disabled: boolean }
 
+export interface SameOriginFrameSnapshot {
+  readonly frameId: string;
+  readonly loaderId: string;
+  readonly url: string;
+  readonly nodes: readonly AXNode[];
+  readonly nativeSelectOptions?: ReadonlyMap<number, readonly BrowserSelectOption[]>;
+}
+
 interface TabRefState {
   pageUrl: string;
   loaderId?: string;
   documentId?: number;
   handbackGeneration?: number;
-  readonly byNode: Map<number, string>;
+  readonly byNode: Map<string, string>;
   // The last snapshot's lines per conversation and mode, for `delta`.
   readonly lastLines: Map<string, readonly string[]>;
+}
+
+function nodeKey(backendNodeId: number, frameId?: string): string {
+  return `${frameId ?? ""}\0${backendNodeId}`;
 }
 
 export function pageKey(url: string): string {
@@ -163,19 +177,35 @@ export class BrowserRefTable {
     return state;
   }
 
-  private refFor(state: TabRefState, tabId: string, node: AXNode, role: string, name: string, nth: number): RefTarget | undefined {
+  private refFor(
+    state: TabRefState,
+    tabId: string,
+    node: AXNode,
+    role: string,
+    name: string,
+    nth: number,
+    framePrefix?: string,
+    frameId?: string,
+    frameLoaderId?: string,
+  ): RefTarget | undefined {
     const backendNodeId = node.backendDOMNodeId;
     if (backendNodeId === undefined) return undefined;
-    const existing = state.byNode.get(backendNodeId);
+    const key = nodeKey(backendNodeId, frameId);
+    const existing = state.byNode.get(key);
     if (existing) {
       const target = this.refs.get(existing);
-      if (target && target.role === role && target.name === name && target.nth === nth) return target;
+      if (target && target.role === role && target.name === name && target.nth === nth
+        && target.frameId === frameId && target.frameLoaderId === frameLoaderId) {
+        return target;
+      }
     }
-    const ref = `e${this.nextRef++}`;
-    state.byNode.set(backendNodeId, ref);
+    const ref = framePrefix ? `${framePrefix}e${this.nextRef++}` : `e${this.nextRef++}`;
+    state.byNode.set(key, ref);
     const created: RefTarget = {
       ref, tabId, pageUrl: state.pageUrl, loaderId: state.loaderId, documentId: state.documentId,
-      handbackGeneration: state.handbackGeneration, backendNodeId, role, name, nth, siblingCount: 1,
+      handbackGeneration: state.handbackGeneration,
+      ...(frameId !== undefined ? { frameId, frameLoaderId } : {}),
+      backendNodeId, role, name, nth, siblingCount: 1,
     };
     this.refs.set(ref, created);
     return created;
@@ -187,66 +217,99 @@ export class BrowserRefTable {
     tabId: string,
     pageUrl: string,
     nodes: readonly AXNode[],
-    options: { interactive?: boolean; delta?: boolean; maxChars?: number; conversationId?: string; iframeOrigins?: readonly string[]; loaderId?: string; documentId?: number; handbackGeneration?: number; nativeSelectOptions?: ReadonlyMap<number, readonly BrowserSelectOption[]> } = {},
+    options: {
+      interactive?: boolean;
+      delta?: boolean;
+      maxChars?: number;
+      conversationId?: string;
+      iframeOrigins?: readonly string[];
+      sameOriginFrames?: readonly SameOriginFrameSnapshot[];
+      loaderId?: string;
+      documentId?: number;
+      handbackGeneration?: number;
+      nativeSelectOptions?: ReadonlyMap<number, readonly BrowserSelectOption[]>;
+    } = {},
   ): { text: string; truncated: boolean; refCount: number; delta: boolean } {
     const state = this.tabState(tabId, pageKey(pageUrl), options.loaderId, options.documentId, options.handbackGeneration);
-    const byId = new Map(nodes.map((node) => [node.nodeId, node]));
-    const root = nodes.find((node) => node.parentId === undefined || !byId.has(node.parentId));
     const lines: string[] = [];
     const seenRefs = new Set<string>();
-    const createdTargets: RefTarget[] = [];
-    const roleNameCounts = new Map<string, number>();
     const interactive = options.interactive === true;
-    const visit = (node: AXNode, depth: number, visited: Set<string>, parentRole: string, parentName: string): void => {
-      if (visited.has(node.nodeId)) return;
-      visited.add(node.nodeId);
-      const role = text(node.role);
-      if (role.toLowerCase() === "iframe" || (role === "RootWebArea" && node !== root)) return;
-      const name = text(node.name);
-      const value = text(node.value);
-      const acts = INTERACTIVE_ROLES.has(role);
-      // AST Pass 1: promote pure structural wrappers that carry no name, value, properties, or interactive role.
-      const pureWrapper = !acts && name === "" && value === "" && !hasVisibleProperties(node)
-        && UNWRAPPABLE_CONTAINERS.has(role) && (node.childIds?.length ?? 0) > 0;
-      // AST Pass 2: collapse redundant leaf StaticText repeating its labelled interactive/heading parent's exact text.
-      const redundantLeafText = role === "StaticText" && !acts && !hasVisibleProperties(node)
-        && LABEL_CARRYING_ROLES.has(parentRole) && name !== "" && name === parentName
-        && (node.childIds?.length ?? 0) === 0;
-      // InlineTextBox only repeats its StaticText parent's text, line by line.
-      const shown = !node.ignored && role !== "" && role !== "InlineTextBox" && !pureWrapper && !redundantLeafText
-        && !(TRANSPARENT_ROLES.has(role) && name === "")
-        && !(role === "StaticText" && name === "");
-      let childDepth = depth;
-      let nextParentRole = parentRole;
-      let nextParentName = parentName;
-      if (shown) {
-        nextParentRole = role;
-        nextParentName = name;
-        if (!interactive || acts) {
-          let ref: string | undefined;
-          if (acts) {
-            const key = `${role}\0${name}`;
-            const nth = roleNameCounts.get(key) ?? 0;
-            roleNameCounts.set(key, nth + 1);
-            const target = this.refFor(state, tabId, node, role, name, nth);
-            if (target) {
-              ref = target.ref;
-              seenRefs.add(ref);
-              createdTargets.push(target);
+
+    const renderTree = (
+      treeNodes: readonly AXNode[],
+      startDepth: number,
+      frame?: { readonly prefix: string; readonly frameId: string; readonly loaderId: string; readonly selectOptions?: ReadonlyMap<number, readonly BrowserSelectOption[]> },
+    ): void => {
+      const byId = new Map(treeNodes.map((node) => [node.nodeId, node]));
+      const root = treeNodes.find((node) => node.parentId === undefined || !byId.has(node.parentId));
+      const createdTargets: RefTarget[] = [];
+      const roleNameCounts = new Map<string, number>();
+      const selectOptions = frame ? frame.selectOptions : options.nativeSelectOptions;
+
+      const visit = (node: AXNode, depth: number, visited: Set<string>, parentRole: string, parentName: string): void => {
+        if (visited.has(node.nodeId)) return;
+        visited.add(node.nodeId);
+        const role = text(node.role);
+        if (role.toLowerCase() === "iframe" || (role === "RootWebArea" && node !== root)) return;
+        const name = text(node.name);
+        const value = text(node.value);
+        const acts = INTERACTIVE_ROLES.has(role);
+        // AST Pass 1: promote pure structural wrappers that carry no name, value, properties, or interactive role.
+        const pureWrapper = !acts && name === "" && value === "" && !hasVisibleProperties(node)
+          && UNWRAPPABLE_CONTAINERS.has(role) && (node.childIds?.length ?? 0) > 0;
+        // AST Pass 2: collapse redundant leaf StaticText repeating its labelled interactive/heading parent's exact text.
+        const redundantLeafText = role === "StaticText" && !acts && !hasVisibleProperties(node)
+          && LABEL_CARRYING_ROLES.has(parentRole) && name !== "" && name === parentName
+          && (node.childIds?.length ?? 0) === 0;
+        // InlineTextBox only repeats its StaticText parent's text, line by line.
+        const shown = !node.ignored && role !== "" && role !== "InlineTextBox" && !pureWrapper && !redundantLeafText
+          && !(TRANSPARENT_ROLES.has(role) && name === "")
+          && !(role === "StaticText" && name === "");
+        let childDepth = depth;
+        let nextParentRole = parentRole;
+        let nextParentName = parentName;
+        if (shown) {
+          nextParentRole = role;
+          nextParentName = name;
+          if (!interactive || acts) {
+            let ref: string | undefined;
+            if (acts) {
+              const key = `${role}\0${name}`;
+              const nth = roleNameCounts.get(key) ?? 0;
+              roleNameCounts.set(key, nth + 1);
+              const target = this.refFor(state, tabId, node, role, name, nth, frame?.prefix, frame?.frameId, frame?.loaderId);
+              if (target) {
+                ref = target.ref;
+                seenRefs.add(ref);
+                createdTargets.push(target);
+              }
             }
+            lines.push(formatLine(interactive ? 0 : depth, role, name, node, ref, node.backendDOMNodeId === undefined ? undefined : selectOptions?.get(node.backendDOMNodeId)));
+            childDepth = interactive ? depth : depth + 1;
           }
-          lines.push(formatLine(interactive ? 0 : depth, role, name, node, ref, node.backendDOMNodeId === undefined ? undefined : options.nativeSelectOptions?.get(node.backendDOMNodeId)));
-          childDepth = interactive ? depth : depth + 1;
         }
-      }
-      for (const childId of node.childIds ?? []) {
-        const child = byId.get(childId);
-        if (child) visit(child, childDepth, visited, nextParentRole, nextParentName);
+        for (const childId of node.childIds ?? []) {
+          const child = byId.get(childId);
+          if (child) visit(child, childDepth, visited, nextParentRole, nextParentName);
+        }
+      };
+
+      if (root) visit(root, startDepth, new Set(), "", "");
+      for (const target of createdTargets) {
+        target.siblingCount = roleNameCounts.get(`${target.role}\0${target.name}`) ?? 1;
       }
     };
-    if (root) visit(root, 0, new Set(), "", "");
-    for (const target of createdTargets) {
-      target.siblingCount = roleNameCounts.get(`${target.role}\0${target.name}`) ?? 1;
+
+    renderTree(nodes, 0);
+    for (const [index, frame] of (options.sameOriginFrames ?? []).entries()) {
+      const prefix = `f${index + 1}`;
+      if (!interactive) lines.push(`- iframe ${quote(browserOrigin(frame.url) ?? frame.url)} [frame=${prefix}]`);
+      renderTree(frame.nodes, interactive ? 0 : 1, {
+        prefix,
+        frameId: frame.frameId,
+        loaderId: frame.loaderId,
+        selectOptions: frame.nativeSelectOptions,
+      });
     }
     for (const origin of options.iframeOrigins ?? []) lines.push(`- iframe ${quote(origin)} [contents omitted; no refs]`);
 
@@ -286,8 +349,8 @@ export class BrowserRefTable {
     if (!target) return;
     const state = this.tabs.get(target.tabId);
     if (state && state.pageUrl === target.pageUrl && state.handbackGeneration === target.handbackGeneration) {
-      state.byNode.delete(target.backendNodeId);
-      state.byNode.set(backendNodeId, ref);
+      state.byNode.delete(nodeKey(target.backendNodeId, target.frameId));
+      state.byNode.set(nodeKey(backendNodeId, target.frameId), ref);
     }
     target.backendNodeId = backendNodeId;
   }

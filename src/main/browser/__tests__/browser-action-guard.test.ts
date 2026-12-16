@@ -3,10 +3,13 @@ import { describe, expect, it } from "vitest";
 import {
   BrowserActionError,
   DialogOpenError,
+  collectSameOriginChildFrames,
   mainDocumentContainsNode,
+  sameOriginFrameContainsNode,
   withGuardedAction,
   type ActionTarget,
   type CdpSession,
+  type FrameTree,
 } from "../browser-action-guard.js";
 import {
   BROWSER_ACTION_WORLD,
@@ -157,5 +160,116 @@ describe("browser-action-guard", () => {
     const dialogErr = new DialogOpenError("beforeunload", "Leave page?");
     expect(dialogErr.code).toBe("dialog-open");
     expect(dialogErr.effectCommitted).toBe(true);
+  });
+
+  it("collects only contiguous same-origin child frames, checks their open shadow DOM, and keeps uploads main-document only", async () => {
+    const tree: FrameTree = {
+      frame: { id: "main", loaderId: "loader-main", url: "https://app.example/page" },
+      childFrames: [
+        {
+          frame: { id: "child-same", loaderId: "loader-same", url: "https://app.example/embed" },
+          childFrames: [
+            { frame: { id: "grandchild-same", loaderId: "loader-gc", url: "https://app.example/deep" } },
+            { frame: { id: "grandchild-blank", loaderId: "loader-blank", url: "about:blank" } },
+          ],
+        },
+        {
+          frame: { id: "child-cross", loaderId: "loader-cross", url: "https://other.example/ad" },
+          childFrames: [
+            { frame: { id: "sandwich-same", loaderId: "loader-sandwich", url: "https://app.example/sneaky" } },
+          ],
+        },
+      ],
+    };
+
+    const collected = collectSameOriginChildFrames(tree, "https://app.example:443");
+    expect([...collected.entries()]).toEqual([
+      ["child-same", "loader-same"],
+      ["grandchild-same", "loader-gc"],
+    ]);
+    expect(collected.has("sandwich-same")).toBe(false);
+
+    const domRoot = {
+      nodeName: "#document",
+      children: [
+        {
+          nodeName: "IFRAME",
+          frameId: "child-same",
+          contentDocument: {
+            nodeName: "#document",
+            documentURL: "https://app.example/embed",
+            children: [
+              {
+                nodeName: "DIV",
+                backendNodeId: 100,
+                shadowRoots: [{ nodeName: "#shadow-root", children: [{ nodeName: "BUTTON", backendNodeId: 101 }] }],
+              },
+            ],
+          },
+        },
+        {
+          nodeName: "IFRAME",
+          frameId: "child-cross",
+          contentDocument: {
+            nodeName: "#document",
+            documentURL: "https://other.example/ad",
+            children: [{ nodeName: "BUTTON", backendNodeId: 201 }],
+          },
+        },
+      ],
+    };
+
+    const allowedIds = new Set(collected.keys());
+    expect(sameOriginFrameContainsNode(domRoot, "child-same", 101, allowedIds)).toBe(true);
+    expect(sameOriginFrameContainsNode(domRoot, "child-cross", 201, allowedIds)).toBe(false);
+
+    let childLoader = "loader-same";
+    const base = fakeGuardTarget();
+    const childTarget: ActionTarget = {
+      ...base.target,
+      cdp: {
+        onEvent: base.target.cdp.onEvent,
+        send: async (method, params) => {
+          if (method === "Page.getFrameTree") {
+            return {
+              frameTree: {
+                frame: { id: "main", loaderId: "loader-1", url: "https://app.example/page" },
+                childFrames: [{ frame: { id: "child-same", loaderId: childLoader, url: "https://app.example/embed" } }],
+              },
+            };
+          }
+          if (method === "DOM.getDocument") return { root: domRoot };
+          if (method === "DOM.getNodeForLocation") return { frameId: "child-same", backendNodeId: 101 };
+          if (method === "DOM.describeNode") {
+            return {
+              node: params?.backendNodeId === 101
+                ? { nodeName: "BUTTON", backendNodeId: 101 }
+                : { nodeName: "INPUT", backendNodeId: 102, attributes: ["type", "file"] },
+            };
+          }
+          return base.target.cdp.send(method, params);
+        },
+      },
+    };
+
+    await expect(withGuardedAction(childTarget, async (guarded) => {
+      guarded.expectNode(101, "child-same");
+      await guarded.cdp.send("Page.createIsolatedWorld", { frameId: "child-same", worldName: BROWSER_ACTION_WORLD });
+      await guarded.cdp.send("DOM.resolveNode", { backendNodeId: 101, executionContextId: 31 });
+      await guarded.cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x: 10, y: 10, button: "right", buttons: 2, clickCount: 1 });
+    })).resolves.toBeUndefined();
+
+    // Child-frame file upload remains forbidden even in same-origin child frames.
+    await expect(withGuardedAction(childTarget, async (guarded) => {
+      guarded.expectNode(102, "child-same");
+      await guarded.cdp.send("DOM.setFileInputFiles", { backendNodeId: 102, files: ["/tmp/a.txt"] });
+    })).rejects.toMatchObject({ code: "wrong-input-target" });
+
+    // Mutating child frame loaderId between expectNode and effect invalidates the lease.
+    await expect(withGuardedAction(childTarget, async (guarded) => {
+      guarded.expectNode(101, "child-same");
+      childLoader = "loader-same-reloaded";
+      await guarded.cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x: 10, y: 10, button: "left", buttons: 1, clickCount: 1 });
+    })).rejects.toMatchObject({ code: "document-changed" });
   });
 });

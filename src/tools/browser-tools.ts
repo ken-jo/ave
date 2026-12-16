@@ -9,11 +9,13 @@ import {
   BROWSER_BATCH_ACTIONS,
   BROWSER_FETCH_ALLOWED_REQUEST_HEADERS,
   BROWSER_MODIFIER_KEYS,
+  BROWSER_MOUSE_BUTTONS,
   BROWSER_OUTPUT_MAX_CHARS,
   BROWSER_EVAL_MAX_EXPRESSION_CHARS,
   BROWSER_TOOL,
   browserOrigin,
   isAllowedBrowserFetchRequestHeader,
+  type BrowserClickOptions,
   type BrowserModifierKey,
   type BrowserPageReadiness,
   type BrowserPageSnapshot,
@@ -97,8 +99,8 @@ export interface BrowserPageActions<G extends BrowserGuest = BrowserGuest> {
   capturePreview?(target: BrowserActionTab<G>, png?: string): Promise<BrowserPreviewImage | undefined>;
   /** With `download`, ends when a download of the page ends that no result has reported yet. */
   waitFor(target: BrowserActionTab<G>, options: { text?: string; timeMs?: number; download?: boolean }): Promise<{ found: boolean; waitedMs: number }>;
-  click(target: BrowserActionTab<G>, ref: string, modifiers?: readonly BrowserModifierKey[]): Promise<void>;
-  clickAt(target: BrowserActionTab<G>, x: number, y: number, modifiers?: readonly BrowserModifierKey[]): Promise<void>;
+  click(target: BrowserActionTab<G>, ref: string, clickOptions?: readonly BrowserModifierKey[] | BrowserClickOptions): Promise<void>;
+  clickAt(target: BrowserActionTab<G>, x: number, y: number, clickOptions?: readonly BrowserModifierKey[] | BrowserClickOptions): Promise<void>;
   hover(target: BrowserActionTab<G>, ref: string): Promise<void>;
   drag(target: BrowserActionTab<G>, sourceRef: string, targetRef: string): Promise<void>;
   select(target: BrowserActionTab<G>, ref: string, value: string): Promise<void>;
@@ -468,7 +470,7 @@ export function createBrowserTools<G extends BrowserGuest>(deps: BrowserToolDeps
         tabId: tabIdProperty,
         fullPage: { type: "boolean", description: t("be_browserTools.fullPageDescription") },
         annotate: { type: "boolean", description: t("be_browserTools.screenshotAnnotateDescription") },
-        ref: { ...refProperty.ref, pattern: "^e\\d+$", maxLength: 100 },
+        ref: { ...refProperty.ref, pattern: "^(?:f\\d+)?e\\d+$", maxLength: 100 },
         clip: { type: "object", additionalProperties: false, required: ["x", "y", "width", "height"], properties: {
           x: { type: "number", minimum: 0 }, y: { type: "number", minimum: 0 },
           width: { type: "number", exclusiveMinimum: 0 }, height: { type: "number", exclusiveMinimum: 0 },
@@ -524,6 +526,8 @@ export function createBrowserTools<G extends BrowserGuest>(deps: BrowserToolDeps
         ...refProperty,
         x: { type: "number", minimum: 0, description: t("be_browserTools.clickXDescription") },
         y: { type: "number", minimum: 0, description: t("be_browserTools.clickYDescription") },
+        button: { type: "string", enum: [...BROWSER_MOUSE_BUTTONS], description: t("be_browserTools.clickButtonDescription") },
+        clickCount: { type: "integer", enum: [1, 2], description: t("be_browserTools.clickCountDescription") },
         modifiers: modifiersProperty,
       }),
       execute: execute(BROWSER_TOOL.click),
@@ -590,6 +594,8 @@ export function createBrowserTools<G extends BrowserGuest>(deps: BrowserToolDeps
             ...refProperty,
             x: { type: "number", minimum: 0 },
             y: { type: "number", minimum: 0 },
+            button: { type: "string", enum: [...BROWSER_MOUSE_BUTTONS] },
+            clickCount: { type: "integer", enum: [1, 2] },
             modifiers: modifiersProperty,
             text: { type: "string" },
             submit: { type: "boolean" },

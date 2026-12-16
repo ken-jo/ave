@@ -839,6 +839,8 @@ export const ko: Record<MessageCatalogKey, string> = {
   "be_browserTools.modifiersDescription": "동작 중 누를 보조 키 배열(Alt, Control, Meta, Shift 또는 macOS Cmd / 그 외 Ctrl에 해당하는 Primary).",
   "be_browserTools.clickXDescription": "클릭할 뷰포트 CSS X 좌표(ref 대신 x와 y를 함께 지정).",
   "be_browserTools.clickYDescription": "클릭할 뷰포트 CSS Y 좌표(ref 대신 x와 y를 함께 지정).",
+  "be_browserTools.clickButtonDescription": "클릭할 마우스 버튼: left(기본값), right(우클릭), middle(가운데 버튼).",
+  "be_browserTools.clickCountDescription": "클릭 횟수: 1(기본값) 또는 2(더블클릭).",
   "be_browserTools.batchDescription": "최대 20개의 비이동 페이지 동작(click, type, press_key, select, hover, scroll, wait)을 한 번에 순차 실행합니다. 실패하거나 대화상자가 열리면 즉시 중단합니다.",
   "be_browserTools.batchStepsDescription": "같은 승인 문서에서 실행할 1~20개 동작 단계 목록.",
   "be_browserTools.batchReturnDeltaDescription": "true이면 배치 완료 뒤 같은 문서에서 변경분(delta) 스냅샷을 함께 반환합니다.",

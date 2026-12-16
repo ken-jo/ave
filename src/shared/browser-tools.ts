@@ -27,6 +27,15 @@ export const BROWSER_TOOL = {
 export const BROWSER_MODIFIER_KEYS = ["Alt", "Control", "Meta", "Shift", "Primary"] as const;
 export type BrowserModifierKey = (typeof BROWSER_MODIFIER_KEYS)[number];
 
+export const BROWSER_MOUSE_BUTTONS = ["left", "right", "middle"] as const;
+export type BrowserMouseButton = (typeof BROWSER_MOUSE_BUTTONS)[number];
+
+export interface BrowserClickOptions {
+  readonly modifiers?: readonly BrowserModifierKey[];
+  readonly button?: BrowserMouseButton;
+  readonly clickCount?: 1 | 2;
+}
+
 export const BROWSER_BATCH_ACTIONS = ["click", "type", "press_key", "select", "hover", "scroll", "wait"] as const;
 export type BrowserBatchAction = (typeof BROWSER_BATCH_ACTIONS)[number];
 

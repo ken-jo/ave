@@ -65,6 +65,7 @@ export interface ActionTarget {
   focusPage(): Promise<void>;
   preparePageFocus?(): Promise<void>;
   mouseDrag?<T>(run: (receipt: NativeDragReceipt) => Promise<T>): Promise<T>;
+  mouseClick?<T>(run: () => Promise<T>): Promise<T>;
   navigationOutcome?(): boolean;
   onDestroyed?(listener: () => void): () => void;
   readonly signal: AbortSignal;
@@ -89,6 +90,9 @@ interface DomNode {
   backendNodeId?: number;
   nodeName?: string;
   attributes?: string[];
+  frameId?: string;
+  documentURL?: string;
+  contentDocument?: DomNode;
   children?: DomNode[];
   shadowRoots?: DomNode[];
 }
@@ -145,13 +149,58 @@ export function mainDocumentContainsNode(node: DomNode | undefined, id: number):
   return [...(node.children ?? []), ...(node.shadowRoots ?? [])].some((child) => mainDocumentContainsNode(child, id));
 }
 
+/** Collects nested child frames whose URLs match `origin`, stopping whenever a cross-origin or opaque frame is reached. */
+export function collectSameOriginChildFrames(tree: FrameTree, origin: string): Map<string, string> {
+  const collected = new Map<string, string>();
+  const visit = (children: readonly FrameTree[] | undefined): void => {
+    for (const child of children ?? []) {
+      if (browserOrigin(child.frame.url) !== origin) continue;
+      if (!child.frame.id || !child.frame.loaderId) continue;
+      collected.set(child.frame.id, child.frame.loaderId);
+      visit(child.childFrames);
+    }
+  };
+  visit(tree.childFrames);
+  return collected;
+}
+
+/** Verifies `id` resides inside the allowed same-origin child frame `targetFrameId` (including its open shadow roots). */
+export function sameOriginFrameContainsNode(
+  node: DomNode | undefined,
+  targetFrameId: string,
+  id: number,
+  allowedFrameIds: ReadonlySet<string>,
+): boolean {
+  if (!node || !allowedFrameIds.has(targetFrameId)) return false;
+  if (node.nodeName && /^(?:IFRAME|FRAME)$/i.test(node.nodeName)) {
+    if (!node.frameId || !allowedFrameIds.has(node.frameId)) return false;
+    if (node.frameId === targetFrameId) return mainDocumentContainsNode(node.contentDocument, id);
+    return sameOriginFrameContainsNode(node.contentDocument, targetFrameId, id, allowedFrameIds);
+  }
+  return [...(node.children ?? []), ...(node.shadowRoots ?? [])].some((child) =>
+    sameOriginFrameContainsNode(child, targetFrameId, id, allowedFrameIds));
+}
+
+/** Verifies `id` resides inside a same-origin iframe contentDocument whose documentURL matches `origin`. */
+export function sameOriginSubframeDocumentContainsNode(node: DomNode | undefined, id: number, origin: string | undefined): boolean {
+  if (!node || !origin) return false;
+  if (node.nodeName && /^(?:IFRAME|FRAME)$/i.test(node.nodeName)) {
+    const doc = node.contentDocument;
+    if (!doc?.documentURL || browserOrigin(doc.documentURL) !== origin) return false;
+    return mainDocumentContainsNode(doc, id) || sameOriginSubframeDocumentContainsNode(doc, id, origin);
+  }
+  return [...(node.children ?? []), ...(node.shadowRoots ?? [])].some((child) =>
+    sameOriginSubframeDocumentContainsNode(child, id, origin));
+}
+
 // One document lease, invalidated by navigation, checked at every CDP boundary.
 export async function withGuardedAction(
   target: ActionTarget,
   work: (target: ActionTarget & {
     readonly initialFrameId: string;
     readonly initialLoaderId: string;
-    expectNode(id: number): void;
+    readonly sameOriginFrames: ReadonlyMap<string, string>;
+    expectNode(id: number, frameId?: string): void;
     finishWithInput<T>(dispatch: () => Promise<T>): Promise<T>;
   }) => Promise<void>,
 ): Promise<void> {
@@ -164,6 +213,7 @@ export async function withGuardedAction(
   let inputNode: number | undefined;
   let touchPoint: { x: number; y: number } | undefined;
   let selectionContextId: number | undefined;
+  let selectionContextFrameId: string | undefined;
   let selectionObjectId: string | undefined;
   const stop = target.cdp.onEvent((method) => {
     if (method === "Page.frameNavigated" || method === "Page.frameDetached" || method === "DOM.documentUpdated") invalidated = true;
@@ -186,13 +236,25 @@ export async function withGuardedAction(
     if (browserOrigin(initial.frame.url) !== origin) changed();
     const frameId = initial.frame.id;
     const loaderId = initial.frame.loaderId;
+    const sameOriginFrames = collectSameOriginChildFrames(initial, origin);
+    const sameOriginFrameIds = new Set(sameOriginFrames.keys());
+    let expectedFrameId = frameId;
     assertCurrent();
     const guarded: Parameters<typeof work>[0] = {
       ...target,
       initialFrameId: frameId,
       initialLoaderId: loaderId,
+      sameOriginFrames,
       assertCurrent,
-      expectNode: (id) => { inputNode = id; },
+      expectNode: (id, targetFrameId) => {
+        inputNode = id;
+        if (targetFrameId !== undefined && targetFrameId !== frameId) {
+          if (!sameOriginFrames.has(targetFrameId)) wrongTarget();
+          expectedFrameId = targetFrameId;
+        } else {
+          expectedFrameId = frameId;
+        }
+      },
       // A navigation after this dispatch is a completed effect. Unwind the sequence without sending releases, verification or submit to a new page.
       finishWithInput: async (dispatch) => {
         finishingInput = true;
@@ -220,13 +282,20 @@ export async function withGuardedAction(
             const hasContextId = typeof params?.contextId === "number" && Number.isInteger(params.contextId);
             if (hasUniqueContextId === hasContextId) wrongTarget();
           }
-          if (method === "Page.createIsolatedWorld" && (params?.frameId !== frameId || params.worldName !== BROWSER_ACTION_WORLD
+          if (method === "Page.createIsolatedWorld" && ((params?.frameId !== frameId && params?.frameId !== expectedFrameId)
+            || params.worldName !== BROWSER_ACTION_WORLD
             || Object.keys(params).some(key => key !== "frameId" && key !== "worldName"))) wrongTarget();
           if (method === "DOM.resolveNode") {
-            if (inputNode === undefined || selectionContextId === undefined || params?.backendNodeId !== inputNode
-              || params.executionContextId !== selectionContextId || Object.keys(params).some(key => key !== "backendNodeId" && key !== "executionContextId")) wrongTarget();
+            if (inputNode === undefined || selectionContextId === undefined
+              || (selectionContextFrameId !== undefined && selectionContextFrameId !== expectedFrameId)
+              || params?.backendNodeId !== inputNode
+              || params.executionContextId !== selectionContextId
+              || Object.keys(params).some(key => key !== "backendNodeId" && key !== "executionContextId")) wrongTarget();
             const document = await read("DOM.getDocument", { depth: -1, pierce: true }) as { root?: DomNode };
-            if (!mainDocumentContainsNode(document.root, inputNode)) wrongTarget();
+            const allowed = expectedFrameId === frameId
+              ? mainDocumentContainsNode(document.root, inputNode)
+              : sameOriginFrameContainsNode(document.root, expectedFrameId, inputNode, sameOriginFrameIds);
+            if (!allowed) wrongTarget();
           }
           if (method === "Runtime.callFunctionOn") {
             if (isWorldProbeCall) {
@@ -260,6 +329,9 @@ export async function withGuardedAction(
             const current = await frameTree({ ...target.cdp, send: read });
             if (current.frame.id !== frameId || current.frame.loaderId !== loaderId
               || browserOrigin(current.frame.url) !== origin) changed();
+            if (expectedFrameId !== frameId && collectSameOriginChildFrames(current, origin).get(expectedFrameId) !== sameOriginFrames.get(expectedFrameId)) {
+              changed();
+            }
             if (controlledInput) {
               if (inputNode === undefined) wrongTarget();
               const described = await read("DOM.describeNode", { backendNodeId: inputNode }) as { node?: DomNode };
@@ -298,13 +370,13 @@ export async function withGuardedAction(
                 x: Math.floor(position.x + scrollX), y: Math.floor(position.y + scrollY),
                 includeUserAgentShadowDOM: true, ignorePointerEventsNone: false,
               }) as { backendNodeId?: number; frameId?: string };
-              // A child frame is represented by a placeholder, never a ref. Unknown or out-of-process recipients therefore fail closed.
-              if (point.frameId !== frameId || !point.backendNodeId) wrongTarget();
+              // Cross-origin or unregistered child frames stay outside expectedFrameId and therefore fail closed.
+              if (point.frameId !== expectedFrameId || !point.backendNodeId) wrongTarget();
               const subtree = await read("DOM.describeNode", { backendNodeId: inputNode, depth: -1, pierce: true }) as { node?: DomNode };
               if (!mainDocumentContainsNode(subtree.node, point.backendNodeId)) wrongTarget();
             }
             if (upload) {
-              if (inputNode === undefined || params?.backendNodeId !== inputNode || !Array.isArray(params.files)
+              if (expectedFrameId !== frameId || inputNode === undefined || params?.backendNodeId !== inputNode || !Array.isArray(params.files)
                 || params.files.length === 0 || !params.files.every((path) => typeof path === "string")
                 || Object.keys(params).some((key) => key !== "backendNodeId" && key !== "files")) wrongTarget();
               const document = await read("DOM.getDocument", { depth: -1, pierce: true }) as { root?: DomNode };
@@ -332,6 +404,7 @@ export async function withGuardedAction(
             const context = result as { executionContextId?: number };
             if (!Number.isInteger(context.executionContextId)) wrongTarget();
             selectionContextId = context.executionContextId;
+            selectionContextFrameId = typeof params?.frameId === "string" ? params.frameId : undefined;
           }
           if (method === "DOM.resolveNode") {
             const resolved = result as { object?: { objectId?: string } };

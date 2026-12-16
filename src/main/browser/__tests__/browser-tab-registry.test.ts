@@ -1683,6 +1683,32 @@ describe("native injected mouse attribution", () => {
     watch.stop(); otherWindow.stop();
     expect(() => registry.watchMouse(404)).toThrow("no live native pointer recipient");
   });
+
+  it("attributes right/middle buttons, double-click clickCount, and exact native modifiers via armMouse", () => {
+    const { registry } = setup();
+    attachTab(registry, { tabId: "page", webContentsId: 71 });
+    const tab = registry.liveTab("tab-1");
+    if (!tab) throw new Error("Missing tab");
+    registry.acquireControl(tab, ACTOR);
+
+    const rightWatch = registry.watchMouse(71);
+    registry.armMouse(71, { type: "mouseDown", x: 40, y: 50, button: "right", clickCount: 1, modifiers: 2 });
+    registry.userInput(71, { type: "mouseDown", x: 40, y: 50, button: "right", clickCount: 1, _modifiers: 2 | (1 << 23) });
+    registry.armMouse(71, { type: "mouseUp", x: 40, y: 50, button: "right", clickCount: 1, modifiers: 2 });
+    registry.userInput(71, { type: "mouseUp", x: 40, y: 50, button: "right", clickCount: 1, _modifiers: 2 | (1 << 23) });
+    expect(rightWatch.delivery()).toEqual({ pressed: true, released: true, elsewhere: 0 });
+    expect(tab.controlMode).toBe("agent-active");
+    rightWatch.stop();
+
+    const dblWatch = registry.watchMouse(71);
+    registry.armMouse(71, { type: "mouseDown", x: 60, y: 70, button: "middle", clickCount: 2 });
+    registry.userInput(71, { type: "mouseDown", x: 60, y: 70, button: "middle", clickCount: 2 });
+    registry.armMouse(71, { type: "mouseUp", x: 60, y: 70, button: "middle", clickCount: 2 });
+    registry.userInput(71, { type: "mouseUp", x: 60, y: 70, button: "middle", clickCount: 2 });
+    expect(dblWatch.delivery()).toEqual({ pressed: true, released: true, elsewhere: 0 });
+    expect(tab.controlMode).toBe("agent-active");
+    dblWatch.stop();
+  });
 });
 
 describe("native injected wheel attribution", () => {

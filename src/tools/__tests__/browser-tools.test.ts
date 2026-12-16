@@ -3232,4 +3232,33 @@ describe("browser tools", () => {
       expect(() => capturedAssertAuthorized?.(), scenario).toThrow();
     }
   });
+
+  it("validates child-frame f1e* refs and desktop click button/clickCount options across browser_click, screenshot, and browser_batch", async () => {
+    const h = harness({ mode: "allow" });
+    const tab = await h.agentTab("https://app.example/app");
+
+    expect((await h.run(BROWSER_TOOL.click, { tabId: tab.handle, ref: "f1e2", button: "right", clickCount: 2 })).isError).toBe(false);
+    expect((await h.run(BROWSER_TOOL.screenshot, { tabId: tab.handle, ref: "f1e2" })).isError).toBe(false);
+    expect((await h.run(BROWSER_TOOL.batch, {
+      tabId: tab.handle,
+      steps: [{ action: "click", ref: "f1e2", button: "middle", clickCount: 2 }],
+    })).isError).toBe(false);
+
+    expect(h.page.calls.map((call) => [call.action, ...call.args])).toEqual([
+      ["click", "f1e2", { button: "right", clickCount: 2 }],
+      ["screenshot", { ref: "f1e2" }],
+      ["click", "f1e2", { button: "middle", clickCount: 2 }],
+    ]);
+
+    for (const [toolName, badInput] of [
+      [BROWSER_TOOL.click, { tabId: tab.handle, ref: "f1" }],
+      [BROWSER_TOOL.click, { tabId: tab.handle, ref: "e1", button: "back" }],
+      [BROWSER_TOOL.click, { tabId: tab.handle, ref: "e1", clickCount: 3 }],
+      [BROWSER_TOOL.screenshot, { tabId: tab.handle, ref: "f0" }],
+      [BROWSER_TOOL.batch, { tabId: tab.handle, steps: [{ action: "click", ref: "e1", button: "forward" }] }],
+    ] as const) {
+      const bad = await h.run(toolName, badInput);
+      expect(bad.isError, `${toolName}:${JSON.stringify(badInput)}`).toBe(true);
+    }
+  });
 });

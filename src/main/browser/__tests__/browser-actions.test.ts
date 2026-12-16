@@ -1606,7 +1606,13 @@ function adapterFixture(options: {
       const x = Math.fround((params?.x as number) * Math.fround(echo.factor));
       const y = Math.fround((params?.y as number) * Math.fround(echo.factor));
       if (method === "Input.dispatchMouseEvent" && (params?.type === "mousePressed" || params?.type === "mouseReleased")) {
-        registry.userInput(guest.id, { type: params.type === "mousePressed" ? "mouseDown" : "mouseUp", x, y, button: "left", clickCount: 1 });
+        registry.userInput(guest.id, {
+          type: params.type === "mousePressed" ? "mouseDown" : "mouseUp",
+          x,
+          y,
+          button: (params.button as string | undefined) ?? "left",
+          clickCount: (params.clickCount as number | undefined) ?? 1,
+        });
       }
       // The native echo of a pointer move: the page point and its screen point.
       if (echo.on && method === "Input.dispatchMouseEvent" && params?.type === "mouseMoved") {
@@ -4147,5 +4153,181 @@ describe("Stage 2 batch helpers, guarded coordinate clicks, modifiers, SoM annot
     });
     const recovered = await snapshot(target(cdp), {}, new BrowserRefTable());
     expect(recovered.text).toContain('- button "Fallback Action"');
+  });
+
+  it("snapshots, resolves, acts on, and self-heals same-origin child frame (f1e*) and shadow DOM refs while blocking cross-origin, sandwich, and child uploads", async () => {
+    const cdp = new FakeCdp();
+    cdp.nodes = page([
+      ax("mainBtn", "button", "Main Action", { backendDOMNodeId: 10 }),
+    ]);
+    cdp.frameTree = {
+      frame: { id: "main", loaderId: "loader-1", url: "https://a.example/form", securityOrigin: "https://a.example" },
+      childFrames: [
+        { frame: { id: "child-same", loaderId: "child-loader-1", url: "https://a.example/embed" } },
+        {
+          frame: { id: "child-cross", loaderId: "cross-loader-1", url: "https://b.example/other" },
+          childFrames: [{ frame: { id: "sandwich", loaderId: "sandwich-loader-1", url: "https://a.example/sneaky" } }],
+        },
+      ],
+    };
+    let childNodes: AXNode[] = [
+      ax("c-root", "RootWebArea", "Child", { childIds: ["c-btn", "c-shadow", "c-input", "c-file"] }),
+      ax("c-btn", "button", "Frame Save", { parentId: "c-root", backendDOMNodeId: 301 }),
+      ax("c-shadow", "button", "Frame Shadow", { parentId: "c-root", backendDOMNodeId: 302 }),
+      ax("c-input", "textbox", "Frame Input", { parentId: "c-root", backendDOMNodeId: 303 }),
+      ax("c-file", "textbox", "Frame Upload", { parentId: "c-root", backendDOMNodeId: 304 }),
+    ];
+    let hitFrame = "child-same";
+    let hitNode = 301;
+    let typedValue = "";
+    const send = cdp.send.bind(cdp);
+    vi.spyOn(cdp, "send").mockImplementation(async (method, params) => {
+      if (method === "Accessibility.getFullAXTree" && params?.frameId === "sandwich") {
+        throw new Error("sandwich cross-origin descendant must never be queried");
+      }
+      if (method === "Accessibility.getFullAXTree" && params?.frameId === "child-same") {
+        cdp.calls.push({ method, ...(params ? { params } : {}) });
+        return { nodes: childNodes };
+      }
+      if (method === "Accessibility.getPartialAXTree" && typeof params?.backendNodeId === "number" && params.backendNodeId >= 300) {
+        cdp.calls.push({ method, ...(params ? { params } : {}) });
+        const id = params.backendNodeId;
+        const found = childNodes.find((n) => n.backendDOMNodeId === id);
+        if (!found) return { nodes: [] };
+        return {
+          nodes: [{
+            ...found,
+            properties: [...(found.properties ?? []), { name: "focused", value: { value: cdp.focusedNode === id } }],
+            ...(id === 303 && typedValue ? { value: { type: "string", value: typedValue } } : {}),
+          }],
+        };
+      }
+      if (method === "DOM.getDocument") {
+        cdp.calls.push({ method, ...(params ? { params } : {}) });
+        return {
+          root: {
+            nodeName: "#document",
+            documentURL: "https://a.example/form",
+            children: [
+              { nodeName: "BUTTON", backendNodeId: 10 },
+              {
+                nodeName: "IFRAME",
+                frameId: "child-same",
+                contentDocument: {
+                  nodeName: "#document",
+                  documentURL: "https://a.example/embed",
+                  children: [
+                    { nodeName: "BUTTON", backendNodeId: 301 },
+                    { nodeName: "DIV", shadowRoots: [{ nodeName: "#shadow-root", children: [{ nodeName: "BUTTON", backendNodeId: 302 }] }] },
+                    { nodeName: "INPUT", backendNodeId: 303 },
+                    { nodeName: "INPUT", backendNodeId: 304 },
+                  ],
+                },
+              },
+            ],
+          },
+        };
+      }
+      if (method === "DOM.describeNode" && typeof params?.backendNodeId === "number" && params.backendNodeId >= 300) {
+        cdp.calls.push({ method, ...(params ? { params } : {}) });
+        const id = params.backendNodeId;
+        if (id === 303) return { node: { nodeName: "INPUT", backendNodeId: 303, attributes: ["type", "text"] } };
+        if (id === 304) return { node: { nodeName: "INPUT", backendNodeId: 304, attributes: ["type", "file"] } };
+        return { node: { nodeName: "BUTTON", backendNodeId: id, attributes: [] } };
+      }
+      const base = await send(method, params);
+      if (method === "DOM.getNodeForLocation") {
+        return { backendNodeId: hitNode, frameId: hitFrame };
+      }
+      if (method === "Input.insertText" && typeof params?.text === "string") {
+        typedValue = params.text;
+        return {};
+      }
+      return base;
+    });
+
+    const refs = new BrowserRefTable();
+    const out = await snapshot(target(cdp), {}, refs);
+    expect(out.text).toContain('- button "Main Action" [ref=e1]');
+    expect(out.text).toContain('- iframe "https://a.example:443" [frame=f1]');
+    expect(out.text).toContain('- button "Frame Save" [ref=f1e2]');
+    expect(out.text).toContain('- button "Frame Shadow" [ref=f1e3]');
+    expect(out.text).toContain('- textbox "Frame Input" [ref=f1e4]');
+    expect(out.text).toContain('- iframe "https://b.example:443" [contents omitted; no refs]');
+    expect(out.text).not.toContain("sandwich");
+    expect(refs.get("f1e2")).toMatchObject({ frameId: "child-same", frameLoaderId: "child-loader-1", backendNodeId: 301 });
+
+    hitFrame = "child-same";
+    hitNode = 301;
+    await expect(click(target(cdp), "f1e2", refs)).resolves.toBeUndefined();
+    expect(cdp.calls.find((c) => c.method === "DOM.getNodeForLocation")).toBeDefined();
+
+    hitNode = 302;
+    await expect(click(target(cdp), "f1e3", refs)).resolves.toBeUndefined();
+
+    hitNode = 303;
+    await expect(typeInto(target(cdp), "f1e4", "hello", {}, refs)).resolves.toBeUndefined();
+    expect(typedValue).toBe("hello");
+
+    // Child-frame file upload is always refused at the main-document boundary.
+    await expect(upload(target(cdp), "f1e5", {
+      windowId: 1,
+      sessionId: "s",
+      tabId: "tab-1",
+      origin: "https://a.example:443",
+      documentId: 1,
+      ref: "f1e5",
+      title: "Upload",
+      accept: [],
+      multiple: false,
+      pickFiles: async () => ["/tmp/test.txt"],
+    }, refs)).rejects.toMatchObject({ code: "wrong-input-target" });
+
+    // Self-heal inside the child frame via frame-scoped Accessibility.getFullAXTree.
+    childNodes = [
+      ax("c-root", "RootWebArea", "Child", { childIds: ["c-btn-new"] }),
+      ax("c-btn-new", "button", "Frame Save", { parentId: "c-root", backendDOMNodeId: 311 }),
+    ];
+    await expect(resolveRef(target(cdp), "f1e2", refs)).resolves.toBe(311);
+
+    // Child frame navigation (loaderId mismatch) turns the ref stale cleanly.
+    cdp.frameTree.childFrames = [{ frame: { id: "child-same", loaderId: "child-loader-2", url: "https://a.example/embed" } }];
+    await expect(resolveRef(target(cdp), "f1e2", refs)).rejects.toMatchObject({ code: "stale-ref" });
+  });
+
+  it("dispatches desktop mouse button and double-click events while enforcing irreversible-submit guards", async () => {
+    const cdp = new FakeCdp();
+    cdp.nodes = page([
+      ax("item", "button", "Context Item", { backendDOMNodeId: 12 }),
+      ax("pay", "button", "Pay now", { backendDOMNodeId: 13 }),
+    ]);
+    const refs = new BrowserRefTable();
+    await snapshot(target(cdp), {}, refs);
+
+    cdp.hit = { backendNodeId: 12, frameId: "main" };
+    await click(target(cdp), "e1", refs, undefined, { button: "right" });
+    const rightMouse = cdp.calls.filter((c) => c.method === "Input.dispatchMouseEvent").map((c) => c.params);
+    expect(rightMouse).toEqual([
+      { type: "mouseMoved", x: 20, y: 15 },
+      { type: "mousePressed", x: 20, y: 15, button: "right", buttons: 2, clickCount: 1 },
+      { type: "mouseReleased", x: 20, y: 15, button: "right", buttons: 0, clickCount: 1 },
+    ]);
+    expect(cdp.calls.some((c) => c.method === "Input.dispatchTouchEvent")).toBe(false);
+
+    cdp.calls.length = 0;
+    await clickAt(target(cdp), 20, 15, { button: "middle", clickCount: 2, modifiers: ["Control"] });
+    const dblMiddle = cdp.calls.filter((c) => c.method === "Input.dispatchMouseEvent").map((c) => c.params);
+    expect(dblMiddle).toEqual([
+      { type: "mouseMoved", x: 20, y: 15, modifiers: 2 },
+      { type: "mousePressed", x: 20, y: 15, button: "middle", buttons: 4, clickCount: 1, modifiers: 2 },
+      { type: "mouseReleased", x: 20, y: 15, button: "middle", buttons: 0, clickCount: 1, modifiers: 2 },
+      { type: "mousePressed", x: 20, y: 15, button: "middle", buttons: 4, clickCount: 2, modifiers: 2 },
+      { type: "mouseReleased", x: 20, y: 15, button: "middle", buttons: 0, clickCount: 2, modifiers: 2 },
+    ]);
+
+    cdp.hit = { backendNodeId: 13, frameId: "main" };
+    await expect(click(target(cdp), "e2", refs, undefined, { button: "right", clickCount: 2 })).rejects.toMatchObject({
+      code: "manual-submit-required",
+    });
   });
 });
