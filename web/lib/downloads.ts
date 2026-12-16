@@ -21,7 +21,7 @@ export interface DownloadTarget {
 /**
  * Download buttons link straight to the installer on the R2 release channel.
  *
- * Installers are published under their version (`releases/Ave-0.14.0-mac-arm64.dmg`),
+ * Installers are published under their version,
  * which a static site cannot name ahead of time. The release workflow therefore
  * also writes a stable alias per installer under `latest/`
  * (`scripts/lib/release-channel.mjs`): a copy of the newest versioned file
@@ -71,6 +71,9 @@ export function getDownloads(locale: Locale): DownloadTarget[] {
     },
     {
       os: "windows",
+      extraNote: en
+        ? "The installer creates no sandbox account. If you use shell isolation, check MXC readiness in Settings → Permissions after launch."
+        : "설치 프로그램은 샌드박스 계정을 만들지 않습니다. 셸 격리를 사용한다면 실행 후 설정 → 권한에서 MXC 준비 상태를 확인하세요.",
       osLabel: "Windows",
       title: en ? "Windows 10 or later" : "Windows 10 이상",
       format: "Installer, x64",

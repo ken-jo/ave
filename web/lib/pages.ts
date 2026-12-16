@@ -1,4 +1,4 @@
-import type { Picture } from "./content";
+import type { Picture, Point } from "./content";
 import type { Locale } from "./i18n";
 
 /** Copy for the download, docs index, changelog and not-found pages, and shared UI words. */
@@ -10,10 +10,10 @@ export interface PagesCopy {
     pending: string;
     get: string;
     setup: string;
-    after: { eyebrow: string; title: string; body: string; points: [string, string][]; pic: Picture; start: string };
+    after: { eyebrow: string; title: string; body: string; points: Point[]; pic: Picture; start: string };
   };
   docs: { title: string; lead: string; pages: string };
-  changelog: { title: string; lead: string; versions: string };
+  changelog: { title: string; lead: string };
   notFound: { title: string; lead: string; home: string };
   ui: {
     copy: string;
@@ -21,6 +21,7 @@ export interface PagesCopy {
     prev: string;
     next: string;
     faq: string;
+    downloadStep: string;
     nextSteps: string;
   };
 }
@@ -28,14 +29,14 @@ export interface PagesCopy {
 const ko: PagesCopy = {
   download: {
     title: "Ave 내려받기",
-    lead: "Ave 설치와 첫 실행 방법을 확인하세요.",
+    lead: "운영체제에 맞는 설치 파일을 받고 첫 대화를 시작하세요.",
     pending: "다운로드할 수 없음",
     get: "설치 파일 받기",
     setup: "설치 단계",
     after: {
       eyebrow: "설치한 다음",
-      title: "모델을 하나 연결하면 시작할 수 있습니다",
-      body: "설정 → 모델에서 제공자를 추가하고 저장한 다음 모델을 선택해 대화를 시작하세요.",
+      title: "환영 창에서 연결 방법을 고르세요",
+      body: "설정 → 모델에서 연결을 추가하거나 바꿀 수 있습니다. 첫 답장을 받으면 시작하기 탭의 체크리스트에 표시됩니다.",
       points: [
         ["API 키.", "OpenAI, Claude, Gemini, OpenRouter는 키를 넣고 저장합니다."],
         ["직접 띄운 서버.", "OpenAI 호환 엔드포인트의 주소를 넣으면 모델 목록을 받아 옵니다."],
@@ -47,17 +48,16 @@ const ko: PagesCopy = {
   },
   docs: {
     title: "Ave 문서",
-    lead: "설치부터 모델 연결, 작업 화면, 권한, 플러그인, 마켓플레이스, 루틴, 데이터까지. 앱에 보이는 이름 그대로 설명합니다.",
+    lead: "첫 대화를 시작하고, 문서를 검색하고, 작업 보드에 반복할 일을 등록해 보세요. 명령을 실행하기 전에는 권한과 격리 설정을 확인하세요.",
     pages: "문서 목록",
   },
   changelog: {
     title: "변경 기록",
-    lead: "버전별 변경 사항을 최신순으로 볼 수 있습니다.",
-    versions: "버전",
+    lead: "업데이트 전 확인할 설정과 승인 규칙부터 새 기능과 수정 사항까지, 최신 버전부터 살펴보세요.",
   },
   notFound: {
     title: "찾는 페이지가 없습니다",
-    lead: "주소가 바뀌었거나 없는 페이지입니다. 아래에서 다시 시작하세요.",
+    lead: "주소를 확인하거나 문서에서 필요한 기능을 찾아보세요.",
     home: "홈으로",
   },
   ui: {
@@ -66,21 +66,22 @@ const ko: PagesCopy = {
     prev: "이전",
     next: "다음",
     faq: "자주 묻는 질문",
-    nextSteps: "다음으로",
+    downloadStep: "운영체제별 설치와 첫 실행 안내",
+    nextSteps: "이어서 읽기",
   },
 };
 
 const en: PagesCopy = {
   download: {
     title: "Download Ave",
-    lead: "Install Ave and open it for the first time.",
+    lead: "Choose the installer for your computer and start your first conversation.",
     pending: "Download unavailable",
     get: "Get the installer",
     setup: "Setup steps",
     after: {
       eyebrow: "After installing",
-      title: "Connect one model and you can start",
-      body: "In Settings → Model, add and save a provider, then choose a model to start chatting.",
+      title: "Choose a connection in the welcome window",
+      body: "Add or change a connection in Settings → Model. Getting Started checks off your first reply when it arrives.",
       points: [
         ["API key.", "For OpenAI, Claude, Gemini and OpenRouter, enter a key and save."],
         ["Your own server.", "Enter an OpenAI-compatible endpoint’s address and the model list is fetched."],
@@ -92,17 +93,16 @@ const en: PagesCopy = {
   },
   docs: {
     title: "Ave docs",
-    lead: "From installing and connecting a model to the workbench, permissions, plugins, marketplaces, routines and data, named the way the app names them.",
+    lead: "Start a conversation, find a document or schedule work on the Work Board. Check how permissions and isolation apply before running commands.",
     pages: "Pages",
   },
   changelog: {
     title: "Changelog",
-    lead: "Changes by version, newest first.",
-    versions: "Versions",
+    lead: "Check which settings and approvals need attention before you update, then explore new features and fixes.",
   },
   notFound: {
     title: "This page doesn’t exist",
-    lead: "The address may have changed, or the page was never here. Start again from one of these.",
+    lead: "Check the address or find the feature you need in the guide.",
     home: "Go to the home page",
   },
   ui: {
@@ -111,7 +111,8 @@ const en: PagesCopy = {
     prev: "Previous",
     next: "Next",
     faq: "Questions",
-    nextSteps: "Next",
+    downloadStep: "Installation and first launch for each system",
+    nextSteps: "Read on",
   },
 };
 

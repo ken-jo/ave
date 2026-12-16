@@ -342,8 +342,12 @@ describe("main chat busy Enter mode", () => {
     }));
     try {
       fireEvent.change(textarea, { target: { value: "Question" } });
-      await act(async () => { fireEvent.click(pane.getByTestId("composer-send-button")); });
-      expect(await pane.findByText("Draft answer")).toBeVisible();
+      await act(async () => {
+        fireEvent.click(pane.getByTestId("composer-send-button"));
+        // The first round has committed when the Stop hook starts.
+        await hook.entered;
+      });
+      expect(pane.getByText("Draft answer")).toBeVisible();
       await act(async () => {
         app.emitChatQueueRunning(MAIN_CHAT_GROUP_ID, true, MOCK_DEFAULT_SESSION_ID);
         hook.release();

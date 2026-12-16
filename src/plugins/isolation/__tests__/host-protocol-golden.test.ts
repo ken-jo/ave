@@ -11,7 +11,7 @@ import { flattenAgentPluginsManifest } from "../../public-contract.js";
 import { resolveProcessLaunch } from "../../process-entry.js";
 import { StdioFrameDecoder } from "../../../mcp/stdio-framing.js";
 import { EffectBoundaryDeniedError } from "../../../permissions/effect-enforcement.js";
-import { WorkerTransportUnsupportedError } from "../../../permissions/mxc-extension-errors.js";
+import { ManagedPythonUnverifiedError, WorkerTransportUnsupportedError } from "../../../permissions/mxc-extension-errors.js";
 import { PluginDeviceAuthError } from "../../../auth/plugin-device-auth-error.js";
 import { WorkerControlFailedError } from "../../../permissions/worker-stdio-control.js";
 import { WorkerAlreadyRunningError } from "../../../permissions/worker-spawn.js";
@@ -439,6 +439,11 @@ const ERROR_TRIGGERS: Readonly<Record<Exclude<HostApiWireErrorCode, "protocol-ve
       ),
     },
     provoke: throughStub("openExternalUrl"),
+  },
+  "managed-python-unverified": {
+    trigger: "a confined worker whose managed Python verification failed",
+    overrides: { spawnWorker: throwing(() => new ManagedPythonUnverifiedError()) },
+    provoke: throughStub("spawnWorker"),
   },
   "worker-transport-unsupported": {
     trigger: "a container backend that cannot carry the worker",

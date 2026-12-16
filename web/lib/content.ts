@@ -37,7 +37,7 @@ export interface SplitBlock {
   title: string;
   body: string;
   points: Point[];
-  pic: Picture;
+  pic?: Picture;
   flip?: boolean;
 }
 

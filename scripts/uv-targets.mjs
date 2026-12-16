@@ -16,6 +16,12 @@ export const UV_TARGETS = Object.freeze([
     archive: "uv-x86_64-pc-windows-msvc.zip",
     archiveSha256: "edd61f7f5728a56cc62455386661860bdfc7bab65872f39b0c25bdcc1d8e1beb",
     type: "zip",
+    managedPython: Object.freeze({
+      uvVersion: "0.13.9",
+      uvBinarySha256: "7e6349bc24cfc7249f892c41298e4371826a19008c3cbcfe13eacd08ac398470",
+      key: "cpython-3.12.16-windows-x86_64-none",
+      sha256: "355ee61b8207b91574491b1c6dc9b0ebb4408fc56bfafe498f3ef439314b52dc",
+    }),
   }),
   Object.freeze({
     dir: "linux-x64",

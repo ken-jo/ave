@@ -1,7 +1,10 @@
 import { releases, type ChangeBlock, type Inline, type ListItem, type Release } from "@/lib/changelog";
 import { englishRelease, staleEnglishNotes } from "@/lib/changelog-en";
+import { koreanBlocks } from "@/lib/changelog-ko";
 import type { Locale } from "@/lib/i18n";
+import { PATHS } from "@/lib/nav";
 import { pagesCopy } from "@/lib/pages";
+import { Footer, Header } from "./chrome";
 
 function Text({ parts }: { parts: Inline[] }) {
   return (
@@ -81,7 +84,7 @@ function ReleaseEntry({ r, locale }: { r: Release; locale: Locale }) {
         <p className="cl-date">{r.date}</p>
       </div>
       <div className="cl-body">
-        {locale === "en" ? <EnglishBody r={r} /> : r.blocks.map((b, i) => <Block key={i} b={b} />)}
+        {locale === "en" ? <EnglishBody r={r} /> : koreanBlocks(r).map((b, i) => <Block key={i} b={b} />)}
       </div>
     </section>
   );
@@ -93,18 +96,22 @@ export function ChangelogPage({ locale }: { locale: Locale }) {
   const stale = staleEnglishNotes(all.map((r) => r.name));
   if (stale.length) throw new Error(`lib/changelog-en.ts has notes for releases CHANGELOG.md does not list: ${stale.join(", ")}`);
   return (
-    <main id="main">
-      <section className="hero" aria-labelledby="title">
-        <div className="wrap hero-copy">
-          <h1 id="title" className="h1">{c.title}</h1>
-          <p className="lead">{c.lead}</p>
+    <>
+      <Header locale={locale} path={PATHS.changelog} />
+      <main id="main">
+        <section className="hero" aria-labelledby="title">
+          <div className="wrap hero-copy">
+            <h1 id="title" className="h1">{c.title}</h1>
+            <p className="lead">{c.lead}</p>
+          </div>
+        </section>
+        <div className="wrap">
+          {all.map((r) => (
+            <ReleaseEntry key={r.id} r={r} locale={locale} />
+          ))}
         </div>
-      </section>
-      <div className="wrap">
-        {all.map((r) => (
-          <ReleaseEntry key={r.id} r={r} locale={locale} />
-        ))}
-      </div>
-    </main>
+      </main>
+      <Footer locale={locale} path={PATHS.changelog} />
+    </>
   );
 }

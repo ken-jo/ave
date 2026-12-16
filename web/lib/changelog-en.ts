@@ -1,4 +1,5 @@
 import { inline, type Inline, type Release } from "./changelog.js";
+import { enclosingRepository, extensionApproval, hostApproval } from "./permission-copy.js";
 
 /**
  * The English release notes the English pages show. The repository's
@@ -37,15 +38,15 @@ const EN: Record<string, EnBlock[]> = {
           ]
         },
         {
-          title: "Windows installers build from the release tag",
+          title: "Windows installers now build alongside the other desktop installers",
           points: [
-            "They are built in the same tag run as macOS and Linux. When extension confinement is requested, Windows checks the current MXC runtime at each start before running extensions. An old release-gate record file is ignored. (#963)"
+            "The same release tag now builds the Windows, macOS and Linux installers. When you request extension isolation, Windows checks the current MXC runtime at each startup before running extensions. Ave ignores the previous release check file. (#963)"
           ]
         },
         {
           title: "Two permission settings have been removed",
           points: [
-            "The old Windows shell local-network setting (`features.windowsShellLocalNetworkAccess`) is ignored and dropped on the next settings save. Proxied connections from Windows MXC shells go through Ave, and DNS uses the Windows host resolver. Startup measurements can leave direct IP blocking unknown. Inbound blocking is also unverified.",
+            "The old Windows shell local-network setting (`features.windowsShellLocalNetworkAccess`) is ignored and dropped on the next settings save. Proxied connections from Windows MXC shells go through Ave, and DNS uses the Windows host resolver. The startup check may be unable to confirm whether direct IP traffic is blocked. Blocking of inbound connections is also unverified.",
             "Host risk classification always applies to extension and MCP tool calls, and the old `features.hostClassifiesRisk` value is silently dropped. (#570, #614, #676, #734)"
           ]
         },
@@ -58,13 +59,13 @@ const EN: Record<string, EnBlock[]> = {
         {
           title: "Include enclosing repository is enabled by default",
           points: [
-            "When a project has no repository of its own, isolated shells on Windows and macOS can read the enclosing Git worktree, including sibling folders. File writes stay inside the project, with specific Git metadata writable for Git operations. Turn off Include enclosing repository in Permissions to remove this access. (#960)"
+            enclosingRepository.en + " (#960)"
           ]
         },
         {
           title: "Allow writes is now part of Default",
           points: [
-            "There are three permission modes: Default, Auto and Allow. In user-sent chat turns, Default can run checkpoint-backed in-project edits and isolated shell commands without a card. Explicit ask and deny rules and protected-operation checks still apply.",
+            "The three modes are Default, Auto review and Allow. When you send a message, Default can run isolated shell commands and make reversible project edits backed by checkpoints without an approval card. Explicit ask and deny rules and protected-operation checks still apply.",
             "Routine turns follow separate approval rules. Without a live approver, Default allows only verified read-only commands in isolated shells and requires a saved project grant for in-project edits. (#664, #675, #865, #873, #934)"
           ]
         },
@@ -75,7 +76,7 @@ const EN: Record<string, EnBlock[]> = {
           ]
         },
         {
-          title: "Home instructions now live in AGENTS.md",
+          title: "Keep home instructions in one AGENTS.md file",
           points: [
             "When the build changes, Ave refreshes its managed block in your home `AGENTS.md`. Automatic loading of `agents.custom.md` and the merge prompt have been removed. To keep instructions from the old file, copy them outside the managed block in your Ave home `AGENTS.md`. (#956)"
           ]
@@ -131,7 +132,9 @@ const EN: Record<string, EnBlock[]> = {
         {
           title: "Guidance for first-time users",
           points: [
-            "On first launch a welcome window helps you choose how to connect, and the checklist in Getting Started tracks progress such as your first reply. The first time you open the terminal, browser, marketplace, work board or memory, an unobtrusive guide appears at most once per launch; you can turn guides off or replay them from Getting Started. Help on approval cards explains why the card is asking and what each choice actually allows. The ✦ badge in the title bar shows what is new in this version. (#967)"
+            "The welcome window helps you choose a connection. Getting Started tracks milestones such as your first reply.",
+            "Short guides appear when you first open Terminal, Browser, Marketplace, Work Board or Memory, at most once each per launch. Turn them off or replay them in Getting Started.",
+            "Approval help explains why Ave asks and what each option allows. Select ✦ in the title bar to see what’s new. (#967)"
           ]
         },
         {
@@ -143,7 +146,7 @@ const EN: Record<string, EnBlock[]> = {
         {
           title: "Run repeatable work from templates on the Work Board",
           points: [
-            "Propose templates in chat and review stage workspaces, subagents, gates and approvals on the board. Schedule an approved version and apply budgets and breakers to eligible unattended runs. Request separate approval for outputs and retry failed stages. (#583, #588, #601, #653, #686, #687, #689, #707, #708, #719, #729, #732, #742, #762)"
+            "Ask for a template in chat, then review each stage’s workspace, subagents, review criteria and approvals on the board. Schedule an approved version and set budgets and stop conditions for eligible unattended runs. You can request separate approval for intermediate results and retry failed stages. (#583, #588, #601, #653, #686, #687, #689, #707, #708, #719, #729, #732, #742, #762)"
           ]
         },
         {
@@ -167,7 +170,7 @@ const EN: Record<string, EnBlock[]> = {
         {
           title: "See subscription usage and model connection status",
           points: [
-            "See usage, reset times, observation times and burn-rate warnings reported by supported providers. The model picker follows connection status, and request costs reflect the route that served the request. (#569, #711, #757)"
+            "For supported subscriptions, see usage, when it was measured and when limits reset. Ave warns you if you are using your allowance quickly. The model picker follows connection status, and request costs reflect the route that served the request. (#569, #711, #757)"
           ]
         },
         {
@@ -206,7 +209,8 @@ const EN: Record<string, EnBlock[]> = {
         {
           title: "Isolation requests and host execution follow separate approval rules",
           points: [
-            "macOS uses Seatbelt containers and Linux uses bubblewrap containers. When requested isolation is unavailable, running a host shell requires a separate decision or a matching saved rule. On Windows, some extension starts with unavailable isolation require desktop consent or trust bound to the exact definition. (#664, #668, #674, #675, #727, #738, #761, #764, #798, #805, #815, #830)"
+            "Ave isolates shells with Seatbelt on macOS and bubblewrap on Linux. " + hostApproval.en,
+            extensionApproval.en + " (#664, #668, #674, #675, #727, #738, #761, #764, #798, #805, #815, #830)"
           ]
         },
         {
@@ -252,6 +256,12 @@ const EN: Record<string, EnBlock[]> = {
       kind: "list",
       items: [
         {
+          title: "The managed Python worker runs in a container on Windows",
+          points: [
+            "Ave uses the verified base interpreter and refuses to start the worker if verification fails."
+          ]
+        },
+        {
           title: "Approval card Help no longer opens repeatedly",
           points: [
             "When Help opens automatically, the card scrolls to show why approval is needed. Once the reason has been shown, Help stays closed by default on later cards in the same profile."
@@ -260,7 +270,7 @@ const EN: Record<string, EnBlock[]> = {
         {
           title: "Windows first launch is faster",
           points: [
-            "During startup Ave no longer starts a fresh helper for every path check, which shortens the time before the first window is ready. A failed verification still blocks the launch. (#968)"
+            "Ave opens the first window sooner because it no longer starts a new helper for every path check. Failed verification still blocks execution. (#968)"
           ]
         },
         {
@@ -294,9 +304,9 @@ const EN: Record<string, EnBlock[]> = {
           ]
         },
         {
-          title: "Workflow workspaces and routine failure reports have improved",
+          title: "Each stage gets its own workspace and explains why it stops",
           points: [
-            "Stages use the appropriate project folder, with handling for ignored files and Git LFS. Blocked routines and stages report why they stopped and let you find the relevant card. (#740, #874, #878, #888, #889, #890, #891, #893, #910, #914)"
+            "The selected project is the source. Each stage runs in its own prepared workspace, a Git worktree or a folder seeded with declared inputs. Eligible ignored inputs are opt-in for Git worktrees. Ave also handles Git LFS operations. Blocked routines and stages report why they stopped and let you find the relevant card. (#740, #874, #878, #888, #889, #890, #891, #893, #910, #914)"
           ]
         },
         {

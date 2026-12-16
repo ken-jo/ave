@@ -1,6 +1,6 @@
 import type { MetadataRoute } from "next";
 import { DOC_SLUGS } from "@/lib/docs";
-import { SITE_ORIGIN } from "@/lib/i18n";
+import { href, SITE_ORIGIN } from "@/lib/i18n";
 import { FEATURES, PATHS } from "@/lib/nav";
 
 export const dynamic = "force-static";
@@ -17,6 +17,6 @@ export default function sitemap(): MetadataRoute.Sitemap {
   ];
   return paths.flatMap((path) => [
     { url: `${SITE_ORIGIN}${path}`, changeFrequency: "weekly" as const, priority: path === "/" ? 1 : 0.7 },
-    { url: `${SITE_ORIGIN}${path === "/" ? "/en/" : `/en${path}`}`, changeFrequency: "weekly" as const, priority: path === "/" ? 0.9 : 0.6 },
+    { url: `${SITE_ORIGIN}${href("en", path)}`, changeFrequency: "weekly" as const, priority: path === "/" ? 0.9 : 0.6 },
   ]);
 }

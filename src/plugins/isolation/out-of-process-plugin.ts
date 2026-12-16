@@ -27,6 +27,8 @@ import {
 } from "../../permissions/confined-child.js";
 import { liveMxcPluginChildHolder } from "../../permissions/mxc-holder-lifetime.js";
 import { runWithWindowsMxcWorkerParent } from "../../permissions/worker-spawn.js";
+import { selectManagedPythonWorker, type ManagedPythonBinding } from "../../permissions/managed-python-worker.js";
+import { ManagedPythonUnverifiedError } from "../../permissions/mxc-extension-errors.js";
 import { createSandboxProcessHome } from "../../permissions/sandbox-process-home.js";
 import {
   assertExtensionStartAllowed,
@@ -593,6 +595,7 @@ export async function spawnConfinedPluginChild(
 }
 
 export interface OutOfProcessPluginSpec {
+  readonly managedPython?: ManagedPythonBinding;
   readonly manifest: PluginManifest;
   readonly auditLog?: (level: "info" | "warn" | "error", message: string, data?: unknown) => void;
   /** How the plugin's process is produced, and so what construct's `entryPath` says (decision 33): the resolved, real path of the plugin's JS module (not
@@ -909,10 +912,13 @@ export function createOutOfProcessPluginFactory(
     // The SAME envelope value the spawn received, so the boundary checks delegated workers against the jail the child actually runs in.
     const workerParent = "containerConfinement" in spawned && spawned.containerConfinement === "windows-mxc" ? { holder: liveMxcPluginChildHolder(pluginId) } : undefined;
     const delegateWorker = hostApi.spawnWorker;
-    const boundHostApi = workerParent && delegateWorker ? {
+    const boundHostApi = (workerParent || spec.managedPython) && delegateWorker ? {
       ...hostApi,
-      spawnWorker: (worker: Parameters<typeof delegateWorker>[0]) =>
-        runWithWindowsMxcWorkerParent(workerParent.holder, () => delegateWorker.call(hostApi, worker)),
+      spawnWorker: (worker: Parameters<typeof delegateWorker>[0]) => {
+        if (spec.managedPython && !workerParent?.holder) throw new ManagedPythonUnverifiedError();
+        const effective = selectManagedPythonWorker(worker, spec.managedPython);
+        return runWithWindowsMxcWorkerParent(workerParent?.holder, () => delegateWorker.call(hostApi, effective), spec.managedPython);
+      },
     } : hostApi;
     const table = createBoundHostApiDispatchTable(
       boundHostApi,

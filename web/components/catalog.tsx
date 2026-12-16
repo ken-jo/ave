@@ -1,6 +1,6 @@
 import type { FeaturePage } from "@/lib/features";
 import type { Locale } from "@/lib/i18n";
-import { CATALOG, countOf, KINDS, packagesOf, TOTAL } from "@/lib/marketplace";
+import { CATALOG, KINDS, packagesOf, TOTAL } from "@/lib/marketplace";
 import { providers, type Provider } from "@/lib/providers";
 import { Points, SecHead } from "./blocks";
 
@@ -52,14 +52,16 @@ export function CatalogSection({ copy }: { copy: NonNullable<FeaturePage["catalo
       <SecHead id="catalog" eyebrow={copy.eyebrow} title={copy.title} body={copy.body} />
       <p className="cat-meta">{copy.meta(TOTAL, CATALOG.commit.slice(0, 12))}</p>
       <ul className="cat-kinds">
-        {KIND_ORDER.filter((k) => countOf(k) > 0).map((k) => {
+        {KIND_ORDER.map((k) => {
+          const packages = packagesOf(k);
+          if (!packages.length) return null;
           const label = copy.kinds[k];
           if (!label) throw new Error(`no label for catalog kind ${k}`);
-          const names = packagesOf(k).slice(0, 4).map((p) => p.displayName);
-          const rest = countOf(k) - names.length;
+          const names = packages.slice(0, 4).map((p) => p.displayName);
+          const rest = packages.length - names.length;
           return (
             <li key={k} className="cat-kind">
-              <p className="cat-count">{countOf(k)}</p>
+              <p className="cat-count">{packages.length}</p>
               <h3 className="h3">{label}</h3>
               <p className="cat-names">
                 {names.join(" · ")}

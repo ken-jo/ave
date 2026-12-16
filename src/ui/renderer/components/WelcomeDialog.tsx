@@ -102,6 +102,7 @@ export function WelcomeDialog({
   const currentRef = useRef({ request, phase, workspaceReady, onShown, onGateEvaluated });
   const returnFocusRef = useRef<HTMLElement | null>(null);
   const contentRef = useRef<HTMLDivElement>(null);
+  const pendingFocusReturnRef = useRef<{ content: HTMLDivElement; restore: () => void } | null>(null);
   const compositionUntilRef = useRef(Number.NEGATIVE_INFINITY);
   const lastEditAtRef = useRef(Number.NEGATIVE_INFINITY);
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -212,18 +213,28 @@ export function WelcomeDialog({
     evaluate(openSeq === request?.seq ? contentRef.current : null);
   }, [evaluate, onGateEvaluated, onShown, openSeq, phase, request, workspaceReady]);
 
-  const open = phase === "active" && request !== null && openSeq === request.seq;
+  const activeOpenSeq = phase === "active" && openSeq === request?.seq ? openSeq : null;
+  const open = activeOpenSeq !== null;
+
+  useLayoutEffect(() => {
+    // A new opening supersedes the previous close, even when the content survives its exit.
+    if (activeOpenSeq !== null) pendingFocusReturnRef.current = null;
+  }, [activeOpenSeq]);
 
   const returnFocus = useCallback((fallbackToComposer: boolean) => {
     const target = returnFocusRef.current;
     returnFocusRef.current = null;
-    requestAnimationFrame(() => {
+    const restore = () => {
       if (target?.isConnected) {
         target.focus();
         if (document.activeElement === target) return;
       }
       if (fallbackToComposer) onFocusComposer();
-    });
+    };
+    // Restore focus after the closing dialog releases its focus scope.
+    const content = contentRef.current;
+    if (content) pendingFocusReturnRef.current = { content, restore };
+    else restore();
   }, [onFocusComposer]);
 
   // A failed save moves focus to the way out, so a keyboard user does not have to find it.
@@ -266,11 +277,11 @@ export function WelcomeDialog({
       returnFocusRef.current = null;
       onGoToChat();
     } else if (then === "getting-started") {
-      onOpenGettingStarted();
       // The replay control lives in Getting Started, so it is still there to take focus back; an editor the guide now covers
       // is not.
       if (currentRef.current.request?.kind === "replay") returnFocus(false);
       else returnFocusRef.current = null;
+      onOpenGettingStarted();
     } else {
       returnFocus(true);
     }
@@ -280,8 +291,8 @@ export function WelcomeDialog({
     if (saving) return;
     setSaveFailed(false);
     setPhase("idle");
-    onCloseForNow();
     returnFocus(true);
+    onCloseForNow();
   }, [saving, onCloseForNow, returnFocus]);
 
   const openProviderSettings = useCallback(() => {
@@ -329,7 +340,7 @@ export function WelcomeDialog({
         ref={contentRef}
         size="sm"
         data-testid={TEST_IDS.welcomeDialog}
-        data-welcome-request={open ? openSeq : undefined}
+        data-welcome-request={activeOpenSeq ?? undefined}
         data-step={step}
         // A stray press outside must not skip Welcome; Skip and Escape do.
         onPointerDownOutside={(event) => event.preventDefault()}
@@ -338,7 +349,16 @@ export function WelcomeDialog({
         onOpenAutoFocus={(event) => {
           if (!evaluate(contentRef.current)) event.preventDefault();
         }}
-        onCloseAutoFocus={(event) => event.preventDefault()}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          const pending = pendingFocusReturnRef.current;
+          if (!pending || pending.content !== event.target) return;
+          pendingFocusReturnRef.current = null;
+          if (contentRef.current) return;
+          const { activeElement, body } = pending.content.ownerDocument;
+          // The trap's own focus stays inside the closing content. Respect a newer destination outside it.
+          if (!activeElement || activeElement === body || pending.content.contains(activeElement)) pending.restore();
+        }}
         onKeyDown={handleGuideShortcut}
       >
         <DialogHeader>

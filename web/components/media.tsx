@@ -12,20 +12,20 @@ const DARK = "(prefers-color-scheme: dark)";
 const src = (k: MediaKey, theme: "light" | "dark", ext: string) => `/media/${k}-${theme}.${ext}`;
 
 /** The dark sources, listed before the light ones so a dark scheme matches first. */
-function DarkSources({ k, png = true }: { k: MediaKey; png?: boolean }) {
+function DarkSources({ k }: { k: MediaKey }) {
   return (
     <>
       <source media={DARK} type="image/avif" srcSet={src(k, "dark", "avif")} />
       <source media={DARK} type="image/webp" srcSet={src(k, "dark", "webp")} />
-      {png ? <source media={DARK} srcSet={src(k, "dark", "png")} /> : null}
+      <source media={DARK} srcSet={src(k, "dark", "png")} />
     </>
   );
 }
 
-export function Shot({ pic, priority = false, className }: { pic: Picture; priority?: boolean; className?: string }) {
+export function Shot({ pic, priority = false }: { pic: Picture; priority?: boolean }) {
   const { w, h, x } = mediaSize(pic.k);
   return (
-    <picture className={className}>
+    <picture data-capture={pic.k}>
       <DarkSources k={pic.k} />
       <source type="image/avif" srcSet={src(pic.k, "light", "avif")} />
       <source type="image/webp" srcSet={src(pic.k, "light", "webp")} />

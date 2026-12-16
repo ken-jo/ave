@@ -72,6 +72,7 @@ function pressGuideChordIn(target: HTMLElement): { reachedWindow: boolean } {
 afterEach(() => {
   vi.useRealTimers();
   cleanup();
+  vi.restoreAllMocks();
   __resetShortcutsForTest();
   document.body.innerHTML = "";
 });
@@ -552,6 +553,99 @@ describe("WelcomeDialog focus return", () => {
     return button;
   };
 
+  function holdWelcomeExit() {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const getComputedStyle = window.getComputedStyle;
+    // The DOM emulator returns a style snapshot. Presence needs the live animation name.
+    vi.spyOn(window, "getComputedStyle").mockImplementation((element, pseudo) => {
+      const style = getComputedStyle(element, pseudo);
+      if (element.getAttribute("data-testid") === "welcome-dialog") {
+        Object.defineProperty(style, "animationName", {
+          get: () => element.getAttribute("data-state") === "closed" ? "welcome-exit" : "none",
+        });
+      }
+      return style;
+    });
+  }
+
+  async function beginWelcomeExit(content: HTMLElement) {
+    await act(async () => { fireEvent.keyDown(content, { key: "Escape" }); });
+    expect(dialog()).toBe(content);
+    expect(content.getAttribute("data-state")).toBe("closed");
+  }
+
+  async function finishWelcomeExit(content: HTMLElement) {
+    const event = new Event("animationend", { bubbles: true });
+    Object.defineProperty(event, "animationName", { value: "welcome-exit" });
+    fireEvent(content, event);
+    expect(dialog()).toBeNull();
+    await act(async () => { vi.runOnlyPendingTimers(); });
+  }
+
+  it.each(["another control", "another modal"])("leaves focus with %s selected during the exit", async (destination) => {
+    holdWelcomeExit();
+    const invoker = replayButton();
+    const composer = document.createElement("textarea");
+    document.body.append(composer);
+    const { update } = setup({ onFocusComposer: () => composer.focus() });
+    update({ request: replay(1, invoker) });
+    act(() => { vi.runOnlyPendingTimers(); });
+    const content = screen.getByTestId("welcome-dialog");
+    await beginWelcomeExit(content);
+
+    const focusIn = vi.fn();
+    // The second modal's trap would reclaim focus after each attempted restoration.
+    const other = destination === "another modal"
+      ? render(<Dialog open><DialogContent>
+          <DialogTitle>Decision</DialogTitle>
+          <DialogDescription>Another decision.</DialogDescription>
+          <button type="button" onFocus={focusIn}>Other action</button>
+        </DialogContent></Dialog>)
+      : render(<button type="button" onFocus={focusIn}>Other action</button>);
+    act(() => { vi.runOnlyPendingTimers(); });
+    const action = other.getByText("Other action");
+    act(() => action.focus());
+    expect(document.activeElement).toBe(action);
+    expect(focusIn).toHaveBeenCalledTimes(1);
+
+    await finishWelcomeExit(content);
+    expect(document.activeElement).toBe(action);
+    expect(focusIn).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["composer", "body"])("leaves focus on the %s after reopening during the exit and going to chat", async (destination) => {
+    holdWelcomeExit();
+    const invoker = replayButton();
+    const composer = document.createElement("textarea");
+    document.body.append(composer);
+    const { update } = setup({
+      providerReady: true,
+      onGoToChat: () => { setTimeout(() => composer.focus(), 0); },
+    });
+    update({ request: replay(1, invoker) });
+    act(() => { vi.runOnlyPendingTimers(); });
+    const content = screen.getByTestId("welcome-dialog");
+    await beginWelcomeExit(content);
+
+    act(() => invoker.focus());
+    update({ request: replay(2, invoker) });
+    expect(dialog()).toBe(content);
+    expect(content.getAttribute("data-welcome-request")).toBe("2");
+    fireEvent.click(screen.getByTestId("welcome-dialog:continue"));
+    await act(async () => { fireEvent.click(screen.getByTestId("welcome-dialog:go-to-chat")); });
+    expect(content.getAttribute("data-state")).toBe("closed");
+    act(() => { vi.runOnlyPendingTimers(); });
+    expect(document.activeElement).toBe(composer);
+    if (destination === "body") {
+      // Even if the composer loses focus, the previous opening has no return left to perform.
+      act(() => composer.blur());
+      expect(document.activeElement).toBe(document.body);
+    }
+
+    await finishWelcomeExit(content);
+    expect(document.activeElement).toBe(destination === "composer" ? composer : document.body);
+  });
+
   it.each([
     ["Skip", () => fireEvent.click(screen.getByTestId("welcome-dialog:skip"))],
     ["Escape", () => fireEvent.keyDown(screen.getByTestId("welcome-dialog"), { key: "Escape" })],
@@ -572,7 +666,12 @@ describe("WelcomeDialog focus return", () => {
     const { props, update } = setup({ providerReady: true });
     update({ request: replay(1, invoker) });
     fireEvent.click(await screen.findByTestId("welcome-dialog:continue"));
-    fireEvent.click(screen.getByTestId("welcome-dialog:open-getting-started"));
+    // Let a frame run before React commits the close, while the dialog still holds focus.
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("welcome-dialog:open-getting-started"));
+      await Promise.resolve();
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    });
     await waitFor(() => expect(props.onOpenGettingStarted).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(document.activeElement).toBe(invoker));
   });

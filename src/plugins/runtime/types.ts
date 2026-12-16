@@ -72,7 +72,7 @@ export type ManifestSnapshot = {
 export type SinglePluginStartResult = "started" | "deferred" | "failed" | "cancelled";
 
 export type PluginStartPreparationOutcome =
-  | { configOverride?: Record<string, unknown> }
+  | { configOverride?: Record<string, unknown>; managedPython?: import("../../permissions/managed-python-worker.js").ManagedPythonBinding }
   | void
   | null
   | undefined;

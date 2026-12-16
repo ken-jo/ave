@@ -531,6 +531,7 @@ export const HOST_API_WIRE_ERROR_CODES = [
   "lease-audience-denied",
   "credential-conflict",
   "worker-transport-unsupported",
+  "managed-python-unverified",
   "worker-control-failed",
   "worker-already-running",
   "oauth-device-human-required",
@@ -1058,7 +1059,7 @@ export const HOSTAPI_PATH_CONTRACTS = {
     arguments: "plain-json",
     result: "handle",
     lifetime: "child-disposable",
-    errors: ["effect-boundary-denied", "worker-transport-unsupported", "worker-control-failed", "worker-already-running"],
+    errors: ["effect-boundary-denied", "worker-transport-unsupported", "managed-python-unverified", "worker-control-failed", "worker-already-running"],
   },
   openExternalUrl: {
     params: ["url"],

@@ -5,8 +5,8 @@
   "scripts": {
     "dev": "next dev",
     "build": "node ../scripts/run-web-build.mjs",
-    "start": "next start",
-    "preview": "npx serve@latest out"
+    "start": "bun run preview",
+    "preview": "bun scripts/preview.mjs"
   },
   "dependencies": {
     "next": "16.5.1",

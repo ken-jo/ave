@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { parseChangelog, type Release } from "../../web/lib/changelog.js";
 import { englishRelease, staleEnglishNotes } from "../../web/lib/changelog-en.js";
+import { koreanBlocks } from "../../web/lib/changelog-ko.js";
 
 // The site's changelog page renders released versions only; the
 // `## Unreleased` section that release commits rename stays off the page.
@@ -104,5 +105,17 @@ describe("English release notes", () => {
 
   it("rejects a release without English notes", () => {
     expect(() => englishRelease({ ...currentRelease(), name: "v9.9.9" })).toThrow("no English notes for v9.9.9");
+  });
+});
+
+describe("Korean release note overrides", () => {
+  it("rejects a repeated Korean summary heading across lists", () => {
+    const heading = "‘상위 저장소 포함’은 기본으로 켜집니다.";
+    const bullet = `- **${heading}**`;
+    const source = readFileSync("CHANGELOG.md", "utf8");
+    const duplicated = source.replace(bullet, `${bullet} 추가 설명입니다. (#1)\n\n### 기타\n\n${bullet}`);
+    const current = parseChangelog(duplicated).find((r) => r.name === "v0.16.0");
+    if (!current) throw new Error("Missing v0.16.0 release");
+    expect(() => koreanBlocks(current)).toThrow(`Duplicate release note for ${heading}`);
   });
 });

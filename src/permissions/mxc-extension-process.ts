@@ -22,7 +22,7 @@ import { assertMxcSupervisorRuntimeSupported, isMxcSupervisorLoaderOverride } fr
 import { assertMxcStartFrameEncodable, MXC_STREAM_CHUNK_BYTES, type MxcExtensionStartRecord } from "./mxc-extension-protocol.js";
 import { MxcIntegrityError, verifyMxcSdk, verifyMxcSupervisorRuntime } from "../../scripts/lib/mxc-sdk-integrity.mjs";
 import PINS from "./mxc-launcher-pins.json" with { type: "json" };
-import { MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcInstallAclWeakError, MxcLaunchRejectedError, MxcProcessCleanupError, MxcProcessContractError, WindowsExtensionDefinitionChangedError, MxcSupervisorLostError } from "./mxc-extension-errors.js";
+import { ManagedPythonUnverifiedError, MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcInstallAclWeakError, MxcLaunchRejectedError, MxcProcessCleanupError, MxcProcessContractError, WindowsExtensionDefinitionChangedError, MxcSupervisorLostError } from "./mxc-extension-errors.js";
 import { assertMxcStartPathsMeasurable, createMxcStartAuthorization, type MxcStartAuthorization } from "./mxc-start-authorization.js";
 import { commitUnderAdmission } from "../shared/admission-commit.js";
 import type { HeldWindowsDirectory } from "../shared/windows-path-facts.js";
@@ -38,6 +38,7 @@ type LifecycleObserver = (event: MxcProcessLifecycleEvent) => void;
 
 function notifyLifecycle(observer: LifecycleObserver | undefined, event: MxcProcessLifecycleEvent): void {
   try { observer?.(event); } catch (cause) {
+    if (cause instanceof ManagedPythonUnverifiedError) throw cause;
     throw new MxcProcessContractError("Extension lifecycle observer failed", { cause });
   }
 }
@@ -141,7 +142,9 @@ class SupervisedMxcProcess implements OwnedMxcExtensionProcess {
     this.liveness.write(key, (error) => { if (error) fail(error); });
   }
 
-  async start(request: ContainerRequest): Promise<void> { await this.channel.send({ type: "start", request }); }
+  async start(request: ContainerRequest, managedPythonImage?: string): Promise<void> {
+    await this.channel.send({ type: "start", request, ...(managedPythonImage !== undefined ? { managedPythonImage } : {}) });
+  }
 
   private async read(): Promise<void> {
     for await (const frame of this.channel.frames()) {
@@ -163,7 +166,7 @@ class SupervisedMxcProcess implements OwnedMxcExtensionProcess {
                 throw new MxcProcessContractError("Extension admission check must be synchronous");
               }
             } catch (cause) {
-              if (cause instanceof WindowsExtensionDefinitionChangedError) throw cause;
+              if (cause instanceof WindowsExtensionDefinitionChangedError || cause instanceof ManagedPythonUnverifiedError) throw cause;
               throw new MxcProcessContractError("Extension admission revalidation failed", { cause });
             }
             if (this.stopping || this.failure) throw new MxcProcessContractError("Extension start was cancelled");
@@ -208,6 +211,7 @@ class SupervisedMxcProcess implements OwnedMxcExtensionProcess {
         this.failureReceipt = true;
         if (frame.code === "image-path-unverified") throw new MxcImagePathUnverifiedError();
         if (frame.code === "install-acl-weak") throw new MxcInstallAclWeakError();
+        if (frame.code === "managed-python-unverified") throw new ManagedPythonUnverifiedError();
         if (frame.code !== "start-refused" && frame.code !== "launch-rejected" && frame.backendLoss) reportWindowsBackendLoss(this.backendObservations[frame.backendLoss]);
         if (frame.code === "launch-rejected") throw new MxcLaunchRejectedError(frame.message, frame.launch);
         if (frame.code === "cleanup-unverified") throw new MxcProcessCleanupError(frame.message);
@@ -284,6 +288,7 @@ class SupervisedMxcProcess implements OwnedMxcExtensionProcess {
 }
 
 interface SupervisorPreparation {
+  managedPythonImage?: string;
   beforeSupervisor?: () => void;
   beforeReady?: () => void;
   release?: MxcStartAuthorization & { revoke(): void };
@@ -317,7 +322,7 @@ async function spawnWith(request: ContainerRequest, nodeModules: string, entry: 
     if (child.pid !== undefined) notifyLifecycle(onLifecycle, { type: "supervisor-started", pid: child.pid });
     if (signal?.aborted) throw new MxcProcessContractError("Extension start was cancelled");
     await Promise.race([
-      owned.start(request).then(() => owned.ready),
+      owned.start(request, preparation?.managedPythonImage).then(() => owned.ready),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new MxcSupervisorLostError("Extension supervisor startup deadline exceeded")), TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs);
         if (signal) {
@@ -452,6 +457,7 @@ function supervisorReleasePaths(request: ContainerRequest, holderPaths: readonly
 
 async function spawnPackaged(request: ContainerRequest, options: MxcNativeSpawnOptions, holder?: {
   cwdHold: HeldWindowsDirectory;
+  managedPythonImage?: string;
   dataHold?: HeldWindowsDirectory;
   beforeSpawn: () => void; beforeSupervisor: () => void; paths: readonly string[]; watchRelease: (revoke: () => void) => () => void;
 }): Promise<OwnedMxcExtensionProcess> {
@@ -491,7 +497,8 @@ async function spawnPackaged(request: ContainerRequest, options: MxcNativeSpawnO
     return await spawnWith(request, nodeModules, entry, (file, modules, generation) => spawnManaged(process.execPath, [file, modules, generation], {
       env, cwd: resourcePath, stdio: ["pipe", "pipe", "pipe", "pipe"],
     }, { label: "extension-native-supervisor" }), options.signal, options.onLifecycle, holder?.beforeSpawn, options.onOwned,
-    { beforeSupervisor, beforeReady: assertDirectoryHold, release, watchRelease: holder?.watchRelease });
+    { beforeSupervisor, beforeReady: assertDirectoryHold, release, watchRelease: holder?.watchRelease,
+      ...(holder?.managedPythonImage !== undefined ? { managedPythonImage: holder.managedPythonImage } : {}) });
   } finally { release.revoke(); }
 }
 
@@ -506,7 +513,10 @@ export async function spawnMxcExtensionProcess(request: ContainerRequest, option
   if (typeof options?.beforeSpawn !== "function" || typeof options.beforeSupervisor !== "function") {
     throw new MxcProcessContractError("Native extension spawn requires row-2 admission at the spawn boundary; use spawnMxcConfinedChild");
   }
-  requireMxcHolderRequest(request);
+  const holder = requireMxcHolderRequest(request);
+  if (options.managedPythonImage !== undefined && options.managedPythonImage !== holder.originalImage) {
+    throw new ManagedPythonUnverifiedError();
+  }
   return spawnPackaged(request, options, options);
 }
 

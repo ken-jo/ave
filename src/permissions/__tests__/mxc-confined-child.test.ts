@@ -45,6 +45,8 @@ import { ToolRegistry } from "../../tools/registry.js";
 import type { spawnMxcBundledHolder } from "../../sandbox/wrap-bundled-command.js";
 import { runOneHookScript } from "../../hooks/script-hook-runner.js";
 
+import { mxcHeldImageIdentity } from "../mxc-held-image-identity.js";
+
 const FIXTURE_RESOURCES = join(process.cwd(), "fixture-ave", "resources");
 const BOOTSTRAP = "C:\\host\\resources\\windows-job\\x64\\ave-job.exe";
 
@@ -1711,6 +1713,32 @@ describe("co-holder nesting and executable identity", () => {
     await expect(spawnMxcConfinedChild({ ...siblingChild(parent), command: "D:\\work\\tool.exe" }))
       .rejects.toThrow(/executable lies inside a holder's writable root/);
     await parent.release();
+  });
+
+  it.each(["creating", "spend"] as const)("refuses changed managed Python evidence at %s", async (boundary) => {
+    const parent = await spawnMxcConfinedChild(spec());
+    admitWrites("D:\\child");
+    const child = siblingChild(parent);
+    const managedPython = { image: child.command, launcher: "C:\\runtime\\venv\\Scripts\\python.exe",
+      sitePackages: "C:\\runtime\\venv\\Lib\\site-packages", assertCurrent: vi.fn() };
+    const identity = (path: string) => mxcHeldImageIdentity("0x0000000000000007",
+      `0x${createHash("md5").update(path.toLowerCase()).digest("hex")}`);
+    const nativeCreate = vi.fn();
+    state.spawn.mockImplementationOnce(async (_request, options) => {
+      expect(options.managedPythonImage).toBe(managedPython.image);
+      options.onLifecycle({
+        type: "creating",
+        imageChain: [{ path: BOOTSTRAP, identity: identity(BOOTSTRAP) }],
+        originalImageChain: [{ path: managedPython.image, identity: boundary === "creating" ? "0".repeat(48) : identity(managedPython.image) }],
+      });
+      if (boundary === "spend") state.executableMtime = 2n;
+      options.beforeSpawn();
+      nativeCreate();
+    });
+    try {
+      await expect(spawnMxcConfinedChild({ ...child, managedPython })).rejects.toMatchObject({ code: "managed-python-unverified" });
+      expect(nativeCreate).not.toHaveBeenCalled();
+    } finally { await parent.release(); }
   });
 
   it.each(["native change time", "mtime only"] as const)("refuses a same-path executable rewrite changing %s", async (changed) => {

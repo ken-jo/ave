@@ -213,24 +213,30 @@
   :lang(ko) .h2 { line-height: 1.24; letter-spacing: -0.03em; }
   .h3 { font-size: 1.125rem; font-weight: 560; line-height: 1.35; letter-spacing: -0.015em; }
   .lead { font-size: clamp(1.05rem, 1rem + 0.3vw, 1.2rem); color: var(--muted); line-height: 1.55; margin: 0; }
-  .sec-foot { margin-top: clamp(20px, 2.5vw, 32px); }
 
   /* ── Hero ───────────────────────────────────────────────────────────── */
   .hero { padding-top: clamp(40px, 5vw, 72px); padding-bottom: var(--sec); }
   .hero-copy { display: grid; gap: 1rem; max-width: 820px; }
-  .hero-ctas { display: flex; flex-wrap: wrap; gap: 0.6rem; margin-top: 0.4rem; }
   .hero-note { font-size: 0.875rem; color: var(--muted); margin: 0; }
   .hero-media { margin-top: clamp(28px, 4vw, 48px); }
 
   /* ── Media frames ───────────────────────────────────────────────────── */
   .shot { position: relative; margin: 0; border-radius: 14px; overflow: hidden; background: var(--raised); box-shadow: var(--shadow); }
-  .shot img, .shot video { display: block; width: 100%; height: auto; margin-inline: auto; }
+  .shot img { display: block; width: 100%; height: auto; margin-inline: auto; }
   .shot { width: fit-content; max-width: 100%; margin-inline: auto; }
-  .figure { margin: 0; display: grid; gap: 0.6rem; }
-  .figure figcaption { font-size: 0.875rem; color: var(--muted); }
+  /* Keep the task in view without older window controls or settings rails. */
+  [data-capture^="browser-live"] img,
+  [data-capture="terminal-live"] img,
+  [data-capture="web-main"] img { aspect-ratio: 1440 / 820; object-fit: cover; object-position: bottom; }
+  [data-capture="browser-side"] img,
+  [data-capture="terminal-side"] img,
+  [data-capture="terminal-main"] img,
+  [data-capture^="app-"] img { aspect-ratio: 1440 / 760; object-fit: cover; }
+  [data-capture^="settings-"] img { aspect-ratio: 840 / 719; object-fit: cover; object-position: right; }
 
   /* ── Split: one real shot beside a dense list ───────────────────────── */
   .split { display: grid; gap: clamp(24px, 3vw, 48px); align-items: start; }
+  .split > .sec-head { margin-bottom: 0; }
   @media (min-width: 900px) {
     .split { grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); }
     .split.flip { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); }
@@ -376,10 +382,7 @@
   .nf-links { display: flex; flex-wrap: wrap; gap: 0.6rem; }
 
   /* ── Additions used by the page templates ───────────────────────────── */
-  @media (min-width: 860px) { .choices.choices-stack { grid-template-columns: minmax(0, 1fr); align-content: start; } }
   .choice p { margin: 0; color: var(--ink-2); font-size: 0.95rem; }
-  .plugins-shot { margin-top: clamp(24px, 3vw, 40px); max-width: 880px; }
-  .sec-foot.hero-ctas, .sec-foot .hero-ctas { gap: 1.25rem; }
   .dl-state { display: grid; gap: 0.35rem; }
   .dl-state p { margin: 0; }
   .dl-card .h3 { margin: 0.4rem 0 0; }

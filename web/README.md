@@ -20,8 +20,8 @@ the canonical host. Korean lives at `/`, English under `/en/`.
 
 Copy is data: home in `lib/home.ts`, feature pages in `lib/features.ts`,
 download, docs index, changelog and not-found in `lib/pages.ts`, the guide in
-`lib/docs.ts`; `lib/nav.ts` owns every destination and label. The changelog
-page parses the repository's `CHANGELOG.md` at build time (`lib/changelog.ts`).
+`lib/docs.ts`; `lib/nav.ts` owns every destination and label. Both locales use `lib/metadata.ts` for canonical paths and language alternates.
+The changelog page parses the repository's `CHANGELOG.md` at build time (`lib/changelog.ts`).
 Screenshots are in `public/media/` with their sizes in `lib/media.json`
 (`DESIGN.md`, "Media"). Pages that existed before this structure are
 redirected by `public/_redirects`.
@@ -48,6 +48,7 @@ the page map.
 bun install --frozen-lockfile
 bun run dev      # http://localhost:3000
 bun run build    # static export → out/
+bun run preview  # http://127.0.0.1:3000 (override with PORT)
 ```
 
 ## Downloads
