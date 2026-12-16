@@ -10,21 +10,22 @@ const summaries = new Map([
 
 export function koreanBlocks(release: Release): ChangeBlock[] {
   if (release.name !== "v0.16.0") return release.blocks;
-  const pending = new Map(summaries);
+  const pending = new Set(summaries.keys());
   const blocks = release.blocks.map((block): ChangeBlock => {
     if (block.kind !== "list") return block;
     const items = block.items.map((item) => {
       const [heading, body] = item.text;
       const title = heading?.t === "strong" ? heading.c[0] : undefined;
-      if (title?.t !== "text" || !pending.has(title.v)) return item;
+      if (title?.t !== "text") return item;
+      const summary = summaries.get(title.v);
+      if (summary === undefined) return item;
+      if (!pending.delete(title.v)) throw new Error("Duplicate release note for " + title.v);
       const refs = body?.t === "text" && body.v.match(/ \(#\d+(?:, #\d+)*\)$/u);
       if (!heading || !refs || item.text.length !== 2) throw new Error("Unexpected release note format for " + title.v);
-      const summary = pending.get(title.v);
-      pending.delete(title.v);
       return { ...item, text: [heading, { t: "text" as const, v: " " + summary + refs[0] }] };
     });
     return { ...block, items };
   });
-  if (pending.size) throw new Error("Missing release notes for " + [...pending.keys()].join(", "));
+  if (pending.size) throw new Error("Missing release notes for " + [...pending].join(", "));
   return blocks;
 }
