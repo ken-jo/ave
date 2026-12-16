@@ -213,7 +213,13 @@ export function WelcomeDialog({
     evaluate(openSeq === request?.seq ? contentRef.current : null);
   }, [evaluate, onGateEvaluated, onShown, openSeq, phase, request, workspaceReady]);
 
-  const open = phase === "active" && request !== null && openSeq === request.seq;
+  const activeOpenSeq = phase === "active" && openSeq === request?.seq ? openSeq : null;
+  const open = activeOpenSeq !== null;
+
+  useLayoutEffect(() => {
+    // A new opening supersedes the previous close, even when the content survives its exit.
+    if (activeOpenSeq !== null) pendingFocusReturnRef.current = null;
+  }, [activeOpenSeq]);
 
   const returnFocus = useCallback((fallbackToComposer: boolean) => {
     const target = returnFocusRef.current;
@@ -334,7 +340,7 @@ export function WelcomeDialog({
         ref={contentRef}
         size="sm"
         data-testid={TEST_IDS.welcomeDialog}
-        data-welcome-request={open ? openSeq : undefined}
+        data-welcome-request={activeOpenSeq ?? undefined}
         data-step={step}
         // A stray press outside must not skip Welcome; Skip and Escape do.
         onPointerDownOutside={(event) => event.preventDefault()}
@@ -348,7 +354,10 @@ export function WelcomeDialog({
           const pending = pendingFocusReturnRef.current;
           if (!pending || pending.content !== event.target) return;
           pendingFocusReturnRef.current = null;
-          if (!contentRef.current) pending.restore();
+          if (contentRef.current) return;
+          const { activeElement, body } = pending.content.ownerDocument;
+          // The trap's own focus stays inside the closing content. Respect a newer destination outside it.
+          if (!activeElement || activeElement === body || pending.content.contains(activeElement)) pending.restore();
         }}
         onKeyDown={handleGuideShortcut}
       >
