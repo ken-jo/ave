@@ -8,6 +8,7 @@ import { isResolvedPathWithin } from "../plugins/plugin-storage-containment.js";
 
 import { t } from "../i18n/index.js";
 import { createLogger } from "../lib/logger.js";
+import { renameDirectoryOnce } from "../lib/transient-fs-lock-retry.js";
 import { resolvePluginPaths } from "../plugins/plugin-paths.js";
 import { readPluginRegistry, resolveManifestPathsFromRegistry } from "../plugins/registry.js";
 import type { PluginManifest } from "../plugins/types.js";
@@ -425,11 +426,11 @@ export class PythonRuntimeBootstrapper {
       ], { UV_PYTHON_INSTALL_DIR: fresh });
       assertOrdinaryManagedPythonPath(path.join(fresh, download.key, "python.exe"), false);
       assertOrdinaryManagedPythonPath(install, true);
-      await fs.rename(install, previous);
+      await renameDirectoryOnce(install, previous);
       try {
-        await fs.rename(fresh, install);
+        await renameDirectoryOnce(fresh, install);
       } catch (error) {
-        await fs.rename(previous, install);
+        await renameDirectoryOnce(previous, install);
         throw error;
       }
       return result;
