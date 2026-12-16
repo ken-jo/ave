@@ -63,6 +63,21 @@ describe("materializing the packaged uv binary into the runtime boundary", () =>
     } finally { rmSync(resourcesPath, { recursive: true, force: true }); }
   });
 
+  it.runIf(process.platform === "win32")("refuses managed Python when packaged metadata omits the download digest", () => {
+    const { resourcesPath, target } = packagedResources();
+    try {
+      const pin = target.managedPython;
+      if (!pin) throw new Error("Expected the Windows x64 managed Python pin");
+      const { sha256: _digest, ...withoutDigest } = pin;
+      writeFileSync(join(resourcesPath, "uv", target.dir, "uv.meta.json"), JSON.stringify({
+        binarySha256: pin.uvBinarySha256, managedPython: withoutDigest,
+      }));
+      expect(() => resolveBundledUvBinaryPath({ resourcesPath, requireManagedPython: true }))
+        .toThrow("Managed Python download metadata is unverified");
+      expect(existsSync(join(aveHome(), "runtime", "uv", target.dir, pin.uvBinarySha256))).toBe(false);
+    } finally { rmSync(resourcesPath, { recursive: true, force: true }); }
+  });
+
   it("materializes uv inside the runtime boundary boot created", () => {
     const { resourcesPath, target } = packagedResources();
     try {

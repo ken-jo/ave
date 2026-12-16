@@ -8,18 +8,21 @@ import { isResolvedPathWithin } from "../plugins/plugin-storage-containment.js";
 
 import { t } from "../i18n/index.js";
 import { createLogger } from "../lib/logger.js";
+import { renameDirectoryOnce } from "../lib/transient-fs-lock-retry.js";
 import { resolvePluginPaths } from "../plugins/plugin-paths.js";
 import { readPluginRegistry, resolveManifestPathsFromRegistry } from "../plugins/registry.js";
 import type { PluginManifest } from "../plugins/types.js";
-import { resolveUvTarget, type UvTarget } from "../../scripts/uv-targets.mjs";
+import { resolveUvTarget, type ManagedPythonDownload, type UvTarget } from "../../scripts/uv-targets.mjs";
 import { AVE_HOME_RUNTIME_DIRECTORY, AVE_RUNTIME_LAYOUT, aveHome, assertAveHomeRuntimeBoundary } from "../shared/ave-home.js";
 import { proxyUrlFromPacEntry } from "../shared/pac-proxy.js";
 import {
   assertManagedChildProcessAdmissionOpen,
   trackManagedChildProcess,
 } from "./managed-child-processes.js";
-import { resolveBundledUvBinaryPath } from "./uv-runtime.js";
+import { assertPackagedManagedPythonEvidence, resolveBundledUvBinaryPath } from "./uv-runtime.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
+import { ManagedPythonUnverifiedError } from "../permissions/mxc-extension-errors.js";
+import { assertOrdinaryManagedPythonPath, managedPythonMarkerMatches, type ManagedPythonBinding } from "../permissions/managed-python-worker.js";
 const log = createLogger("python-runtime");
 
 type BootstrapPhase =
@@ -39,6 +42,7 @@ export interface PythonRuntimeBootstrapStatus {
 export interface RuntimeResult {
   pythonPath: string;
   venvPath: string;
+  managedPython?: ManagedPythonBinding;
 }
 
 interface ReadySentinel {
@@ -151,6 +155,7 @@ export class PythonRuntimeBootstrapper {
   private uvEgressEnvOnce: Promise<Record<string, string>> | null = null;
   private mainWindow: MainWindow | null = null;
   private pluginRuntimeDir: string | undefined;
+  private confinedPython?: { download: ManagedPythonDownload; marker: Readonly<Record<string, string>>; image: string };
 
   constructor(private readonly options: PythonRuntimeBootstrapperOptions = {}) {}
 
@@ -200,6 +205,7 @@ export class PythonRuntimeBootstrapper {
     manifestPath: string,
     mainWindow: MainWindow | null,
     onStatus?: (status: PythonRuntimeBootstrapStatus) => void,
+    confined = false,
   ): Promise<RuntimeResult | null> {
     const lockFileName = this.options.lockFileName ?? LOCK_FILE_RESOURCE_NAME;
     const candidates = await this.lockCandidatesFromManifest(manifestPath, lockFileName);
@@ -218,7 +224,9 @@ export class PythonRuntimeBootstrapper {
       return null;
     }
 
-    const runtimeDir = await this.runtimeDirForLockFile(selectedLockFile);
+    const lockDigest = sha256Hex(await fs.readFile(selectedLockFile));
+    const target = this.getCurrentUvTarget();
+    const runtimeDir = path.join(aveRuntimeDir(), AVE_RUNTIME_LAYOUT.pythonEnvs, `${target.dir}-py312-${lockDigest.slice(0, 24)}`);
     const bootstrapper = new PythonRuntimeBootstrapper({
       ...this.options,
       pluginManifestPaths: [
@@ -231,7 +239,24 @@ export class PythonRuntimeBootstrapper {
       onStatus: onStatus ?? this.options.onStatus,
     });
     bootstrapper.pluginRuntimeDir = runtimeDir;
-    return bootstrapper.ensureReady(mainWindow);
+    if (!confined) return bootstrapper.ensureReady(mainWindow);
+    try {
+      const download = target.managedPython;
+      if (!download || !/^[0-9a-f]{64}$/.test(download.sha256)) throw new ManagedPythonUnverifiedError();
+      const marker = Object.freeze({ lockDigest, target: target.dir, build: download.key, archiveSha256: download.sha256, uvSha256: download.uvBinarySha256 });
+      const image = path.join(bootstrapper.pythonInstallDir(), download.key, "python.exe");
+      bootstrapper.confinedPython = { download, marker, image };
+      const result = await bootstrapper.ensureReady(mainWindow);
+      const assertCurrent = () => {
+        assertOrdinaryManagedPythonPath(image, false);
+        if (!managedPythonMarkerMatches(bootstrapper.readySentinelPath(), marker)) throw new ManagedPythonUnverifiedError();
+      };
+      assertCurrent();
+      return { ...result, managedPython: Object.freeze({ image, launcher: result.pythonPath,
+        sitePackages: path.join(result.venvPath, "Lib", "site-packages"), assertCurrent }) };
+    } catch {
+      throw new ManagedPythonUnverifiedError();
+    }
   }
 
   private async hasExistingVenv(venvDir: string): Promise<boolean> {
@@ -262,6 +287,11 @@ export class PythonRuntimeBootstrapper {
   }
 
   private async checkSentinel(): Promise<boolean> {
+    if (this.confinedPython) {
+      if (!managedPythonMarkerMatches(this.readySentinelPath(), this.confinedPython.marker)) return false;
+      assertPackagedManagedPythonEvidence(this.getCurrentUvTarget());
+      return true;
+    }
     try {
       await fs.access(this.readySentinelPath());
       return true;
@@ -272,6 +302,7 @@ export class PythonRuntimeBootstrapper {
 
   private async writeSentinel(uvVersion: string, pythonVersion: string): Promise<void> {
     const data: ReadySentinel = {
+      ...this.confinedPython?.marker,
       at: new Date().toISOString(),
       uvVersion,
       pythonVersion,
@@ -282,7 +313,11 @@ export class PythonRuntimeBootstrapper {
   private async ensureSetupOnce(result: RuntimeResult): Promise<RuntimeResult> {
     const lockKey = path.resolve(this.runtimeDir());
     const existing = runtimeSetupLocks.get(lockKey);
-    if (existing) return await existing;
+    if (existing) {
+      await existing;
+      if (!this.confinedPython || await this.checkSentinel()) return result;
+      return this.ensureSetupOnce(result);
+    }
 
     const setupTask = this.setupIfStillNeeded(result);
     runtimeSetupLocks.set(lockKey, setupTask);
@@ -308,10 +343,22 @@ export class PythonRuntimeBootstrapper {
 
   private async setup(): Promise<void> {
     const venvDir = this.venvDir();
+    const confined = this.confinedPython;
+    if (confined) {
+      await this.ensureDirs();
+      if (await fs.lstat(venvDir).then(() => true, (error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT") throw error;
+        return false;
+      })) assertOrdinaryManagedPythonPath(venvDir, true);
+    }
     const venvToClear = await this.resolveVenvToClear(venvDir);
-    await this.ensureDirs();
+    if (!confined) await this.ensureDirs();
 
     const uvBin = this.getUvBinaryPath();
+    if (confined) {
+      if (sha256Hex(await fs.readFile(uvBin)) !== confined.download.uvBinarySha256) throw new ManagedPythonUnverifiedError();
+      await fs.rm(this.readySentinelPath(), { force: true });
+    }
     await this.log(`[python-runtime] uv binary: ${uvBin}`);
 
     try {
@@ -322,15 +369,17 @@ export class PythonRuntimeBootstrapper {
 
     this.sendStatus({ phase: "installing-python", msg: t("be_pythonRuntime.statusInstallingPython"), pct: 10 });
     await this.log("[python-runtime] Step 1: uv python install 3.12");
-    const uvVersion = await this.rebuildStep(() => this.runUv(uvBin, [
-      "python", "install", "3.12", "--no-bin", "--no-registry",
-    ], {
-      UV_PYTHON_INSTALL_DIR: this.pythonInstallDir(),
-    }));
+    const uvVersion = confined
+      ? await this.installConfinedPython(uvBin, confined.download)
+      : await this.rebuildStep(() => this.runUv(uvBin, [
+        "python", "install", "3.12", "--no-bin", "--no-registry",
+      ], { UV_PYTHON_INSTALL_DIR: this.pythonInstallDir() }));
 
     this.sendStatus({ phase: "installing-python", msg: t("be_pythonRuntime.statusCreatingVenv"), pct: 30 });
     await this.log("[python-runtime] Step 2: uv venv");
-    const venvArgs = ["venv", venvToClear ?? venvDir, "--python", "3.12"];
+    if (confined) assertOrdinaryManagedPythonPath(confined.image, false);
+    const venvArgs = ["venv", venvToClear ?? venvDir, "--python", confined?.image ?? "3.12"];
+    if (confined) venvArgs.push("--no-config", "--no-python-downloads");
     if (venvToClear !== undefined) venvArgs.push("--clear");
     await this.runUv(uvBin, venvArgs, {
       UV_PYTHON_INSTALL_DIR: this.pythonInstallDir(),
@@ -359,13 +408,40 @@ export class PythonRuntimeBootstrapper {
 
     this.sendStatus({ phase: "verifying", msg: t("be_pythonRuntime.statusVerifying"), pct: 85 });
     await this.log("[python-runtime] Step 4: import verification");
-    const pythonVersion = await this.verifyImports();
+    const pythonVersion = await this.verifyImports(confined?.image);
+    if (confined && (pythonVersion !== confined.download.key.split("-")[1]
+      || sha256Hex(await fs.readFile(lockFile)) !== confined.marker.lockDigest)) throw new ManagedPythonUnverifiedError();
 
     const uvVersionStr = uvVersion.trim().split("\n")[0] ?? "unknown";
     await this.writeSentinel(uvVersionStr, pythonVersion);
     await this.log(`[python-runtime] .ready sentinel written — python: ${pythonVersion}`);
 
     this.sendStatus({ phase: "ready", msg: t("be_pythonRuntime.statusReady"), pct: 100 });
+  }
+
+  private async installConfinedPython(uvBin: string, download: ManagedPythonDownload): Promise<string> {
+    const stage = await fs.mkdtemp(path.join(this.runtimeDir(), ".python-"));
+    const fresh = path.join(stage, "fresh");
+    const previous = path.join(stage, "previous");
+    const install = this.pythonInstallDir();
+    try {
+      const result = await this.runUv(uvBin, [
+        "python", "install", download.key, "--no-bin", "--no-registry", "--no-config", "--no-cache",
+      ], { UV_PYTHON_INSTALL_DIR: fresh });
+      assertOrdinaryManagedPythonPath(path.join(fresh, download.key, "python.exe"), false);
+      assertOrdinaryManagedPythonPath(install, true);
+      await renameDirectoryOnce(install, previous);
+      try {
+        await renameDirectoryOnce(fresh, install);
+      } catch (error) {
+        await renameDirectoryOnce(previous, install);
+        throw error;
+      }
+      return result;
+    } finally {
+      // If rollback failed, preserve the previous installation under the runtime.
+      if (await fs.lstat(install).then(() => true, () => false)) await fs.rm(stage, { force: true, recursive: true });
+    }
   }
 
   // The two steps that download (the interpreter and the locked packages) are what a reset runtime folder needs the network for.
@@ -389,6 +465,7 @@ export class PythonRuntimeBootstrapper {
   private getUvBinaryPath(): string {
     return resolveBundledUvBinaryPath({
       requireDevBinary: false,
+      requireManagedPython: this.confinedPython !== undefined,
       uvRuntimeDir: this.options.uvRuntimeDir,
     });
   }
@@ -469,14 +546,6 @@ export class PythonRuntimeBootstrapper {
         paths: candidates.length > 0 ? candidates.map((candidate) => `- ${candidate}`).join("\n") : t("be_pythonRuntime.errLockFileNone"),
       })
     );
-  }
-
-  private async runtimeDirForLockFile(lockFilePath: string): Promise<string> {
-    const lockFile = await fs.readFile(lockFilePath);
-    const lockBytes = Buffer.isBuffer(lockFile) ? lockFile : Buffer.from(lockFile);
-    const lockHash = sha256Hex(lockBytes).slice(0, 24);
-    const uvTarget = this.getCurrentUvTarget();
-    return path.join(aveRuntimeDir(), AVE_RUNTIME_LAYOUT.pythonEnvs, `${uvTarget.dir}-py312-${lockHash}`);
   }
 
   // Provision dependencies before worker confinement; persistent workers use the governed spawn path.
@@ -647,14 +716,14 @@ export class PythonRuntimeBootstrapper {
     });
   }
 
-  private async verifyImports(): Promise<string> {
-    const pythonBin = this.getPythonPath();
+  private async verifyImports(pythonBin = this.getPythonPath()): Promise<string> {
     const verifyScript = [
       "import sys",
       "print(sys.version.split()[0])",
     ].join("; ");
 
-    const version = await this.runPython(pythonBin, ["-c", verifyScript]).catch((err: Error) => {
+    const args = this.confinedPython ? ["-I", "-S", "-B", "-c", verifyScript] : ["-c", verifyScript];
+    const version = await this.runPython(pythonBin, args).catch((err: Error) => {
       throw new Error(t("be_pythonRuntime.errRuntimeVerifyFailed", { message: err.message }));
     });
 
@@ -677,6 +746,23 @@ export class PythonRuntimeBootstrapper {
   private async ensureDirs(): Promise<void> {
     // The runtime folder is a protected boundary only boot creates; recreating a moved one here would leave it unprotected.
     if (isResolvedPathWithin(aveRuntimeDir(), this.runtimeDir())) assertAveHomeRuntimeBoundary();
+    if (this.confinedPython) {
+      const root = aveRuntimeDir();
+      const relative = path.relative(root, this.runtimeDir());
+      const ensure = async (directory: string) => {
+        try { await fs.mkdir(directory); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
+        assertOrdinaryManagedPythonPath(directory, true);
+      };
+      let current = root;
+      assertOrdinaryManagedPythonPath(current, true);
+      for (const part of relative.split(path.sep)) {
+        current = path.join(current, part);
+        await ensure(current);
+      }
+      for (const directory of [this.logsDir(), this.pythonInstallDir(), this.uvCacheDir()]) await ensure(directory);
+      return;
+    }
     // ~/.ave/<feature>/ namespace rule: directories owner-only (0o700).
     await fs.mkdir(this.runtimeDir(), { recursive: true, mode: 0o700 });
     await fs.mkdir(this.logsDir(), { recursive: true, mode: 0o700 });

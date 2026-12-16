@@ -5,10 +5,12 @@ import { CHANNELS } from "../../../contract/app-contract.js";
 import { t } from "../../../i18n/index.js";
 import { createLogger } from "../../../lib/logger.js";
 import { fanOutToAllWindows } from "../../../ipc/window-fanout.js";
+import { isMxcExtensionBackendSelected } from "../../../sandbox/wrap-bundled-command.js";
+import { ManagedPythonUnverifiedError } from "../../../permissions/mxc-extension-errors.js";
 import { declaresHostManagedPythonRuntime } from "./manifest.js";
 import type { PluginRuntimeOptions,
 } from "../../../plugins/runtime.js";
-import type { PythonRuntimeBootstrapper } from "../../../main/python-runtime.js";
+import type { PythonRuntimeBootstrapper, RuntimeResult } from "../../../main/python-runtime.js";
 import type { LateBindingRefs } from "../plugin-runtime.js";
 import type { PluginBundleLifecycleHandler } from "../../../plugins/plugin-bundle-lifecycle.js";
 
@@ -51,15 +53,22 @@ export function createLifecycleCallbacks(
           message: t("be_pluginRuntime.pluginRuntimePreparationStarting"),
           progressPct: 5,
         });
-        const runtime = await pythonRuntime.ensureReadyForPluginManifest(manifestPath, win, (status) => {
-          reportProgress?.({
-            phase: status.phase,
-            message: status.msg,
-            progressPct: status.pct,
-          });
-        },
-        );
+        const confined = process.platform === "win32" && isMxcExtensionBackendSelected();
+        let runtime: RuntimeResult | null;
+        try {
+          runtime = await pythonRuntime.ensureReadyForPluginManifest(manifestPath, win, (status) => {
+            reportProgress?.({
+              phase: status.phase,
+              message: status.msg,
+              progressPct: status.pct,
+            });
+          }, confined);
+        } catch (error) {
+          if (confined) throw new ManagedPythonUnverifiedError();
+          throw error;
+        }
         if (!runtime) {
+          if (confined) throw new ManagedPythonUnverifiedError();
           throw new Error(`plugin '${pluginId}' declares host-managed Python but no accessible lockfile was found`,
           );
         }
@@ -70,7 +79,8 @@ export function createLifecycleCallbacks(
         });
         log.info("plugin dependency runtime ready: %s -> %s", pluginId, runtime.pythonPath,
         );
-        return { configOverride: { pythonExecutable: runtime.pythonPath } };
+        return { configOverride: { pythonExecutable: runtime.pythonPath },
+          ...(runtime.managedPython !== undefined ? { managedPython: runtime.managedPython } : {}) };
       })();
     },
     onDisable: (pluginId) => {

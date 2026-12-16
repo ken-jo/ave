@@ -511,13 +511,11 @@ Hard requirements for holder adapters (rows 3–5):
 
 ## Runtime root
 
-Owner decision 2026-11-25: nothing a container needs lives under the Ave home.
-The Ave home is a denied directory. The macOS sandbox lets a deny override
-every allow, so a HOME or temp nested inside the Ave home cannot be written
-there, and this contract already refuses an admitted root under a denied path.
-Staging, HOME, temp and socket directories therefore go under one per-account
-runtime root outside the Ave home. The Ave home is then never granted to a
-container, and no container grant is re-allowed inside it.
+Staging, HOME, temp and socket directories live under the private per-account
+container runtime root outside the Ave home. The Ave home is denied by
+default. The [permission decision tree](../architecture/permission-decision-tree.md)
+defines the permitted read grants beneath it, including the host runtime
+layout, and the exception for the selected managed Python worker image.
 
 `src/permissions/mxc-runtime-root.ts` is the only place that decides the
 location (`mxcStagingParent`). Every producer and the shared staging-shape

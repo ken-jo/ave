@@ -1,6 +1,13 @@
 // Type declarations for scripts/uv-targets.mjs.
 // Hand-written because source scripts consume the module before TS compile.
 
+export interface ManagedPythonDownload {
+  readonly uvVersion: string;
+  readonly uvBinarySha256: string;
+  readonly key: string;
+  readonly sha256: string;
+}
+
 export interface UvTarget {
   readonly dir: string;
   readonly platform: NodeJS.Platform;
@@ -9,6 +16,7 @@ export interface UvTarget {
   readonly archive: string;
   readonly archiveSha256: string;
   readonly type: "tar.gz" | "zip";
+  readonly managedPython?: ManagedPythonDownload;
 }
 
 export interface InstallerUvTarget extends UvTarget {

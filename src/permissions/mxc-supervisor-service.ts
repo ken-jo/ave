@@ -4,7 +4,7 @@ import { MxcExtensionChannel } from "./mxc-extension-channel.js";
 import { isMxcLaunchRejection, MXC_STREAM_CHUNK_BYTES, mxcModuleDiagnostics, mxcRequestDigest } from "./mxc-extension-protocol.js";
 import { MxcNativeProcess } from "./mxc-native-process.js";
 import { MxcIntegrityError } from "../../scripts/lib/mxc-sdk-integrity.mjs";
-import { MxcBaseContainmentUnavailableError, MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcInstallAclWeakError, MxcLaunchRejectedError, MxcProcessContractError, MxcProcessCleanupError, MxcSupervisorLostError, type MxcLaunchRejection } from "./mxc-extension-errors.js";
+import { ManagedPythonUnverifiedError, MxcBaseContainmentUnavailableError, MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcInstallAclWeakError, MxcLaunchRejectedError, MxcProcessContractError, MxcProcessCleanupError, MxcSupervisorLostError, type MxcLaunchRejection } from "./mxc-extension-errors.js";
 import type { MxcSupervisorRuntime } from "./mxc-supervisor-bootstrap.js";
 import { assertMxcExtensionRequest, requireMxcHolderRequest } from "./mxc-extension-request.js";
 import { mxcImageToken } from "./mxc-holder-command.js";
@@ -135,12 +135,16 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
             let original: ReturnType<MxcSupervisorRuntime["holdExecutable"]> | undefined;
             releaseImage = () => { original?.release(); image.release(); };
             if (wrapped !== undefined) {
-              try { original = runtime.holdExecutable(wrapped.originalLine); }
-              catch (cause) {
+              try {
+                original = frame.managedPythonImage === undefined
+                  ? runtime.holdExecutable(wrapped.originalLine)
+                  : runtime.holdExecutable(wrapped.originalLine, frame.managedPythonImage);
+                if (!original) throw new MxcImagePathUnverifiedError();
+              } catch (cause) {
+                if (frame.managedPythonImage !== undefined) throw new ManagedPythonUnverifiedError();
                 if (cause instanceof MxcImagePathUnverifiedError || cause instanceof MxcInstallAclWeakError) throw cause;
                 throw new MxcImagePathUnverifiedError({ cause });
               }
-              if (!original) throw new MxcImagePathUnverifiedError();
             }
             const sdkRequest = { ...frame.request, command: image.command };
             const probe = (() => {
@@ -330,7 +334,8 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
       failure = error;
     } finally { clearTimeout(timer); }
     const code = failure instanceof MxcLaunchRejectedError ? "launch-rejected"
-      : failure instanceof MxcImagePathUnverifiedError || failure instanceof MxcInstallAclWeakError ? failure.code
+      : failure instanceof MxcImagePathUnverifiedError || failure instanceof MxcInstallAclWeakError
+        || failure instanceof ManagedPythonUnverifiedError ? failure.code
       : failure instanceof MxcProcessCleanupError ? "cleanup-unverified"
       : failure instanceof MxcIntegrityError ? "integrity"
       : failure instanceof MxcCapabilityUnavailableError ? "capability-unavailable"

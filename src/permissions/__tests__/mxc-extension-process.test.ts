@@ -1,7 +1,7 @@
 import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { createMxcNativeProcess, MXC_FIXTURE_IMAGE_CHAIN } from "../../__tests__/support/mxc-supervisor.js";
+import { createMxcExtensionRequest, createMxcHolderRequest, createMxcNativeProcess, MXC_FIXTURE_IMAGE_CHAIN } from "../../__tests__/support/mxc-supervisor.js";
 import { describe, expect, it, vi } from "vitest";
 import { MxcNativeProcess, SEATBELT_CLEANUP_WARNINGS } from "../mxc-native-process.js";
 import { MxcCapabilityUnavailableError, MxcNativeCallStackError, MxcProcessCleanupError, MxcProcessContractError, MxcSupervisorLostError } from "../mxc-extension-errors.js";
@@ -170,6 +170,18 @@ describe("owned native process state machine", () => {
 });
 
 describe("bounded supervisor frames", () => {
+  it("authenticates the managed image only for the exact inner holder token", () => {
+    const image = "C:\\Ave Runtime\\python\\cpython-3.12.16-windows-x86_64-none\\python.exe";
+    const request = createMxcHolderRequest(image, ["-I", "-S", "-B"]);
+    const frame = { version: 1, generation: GENERATION, sequence: 0, type: "start", request, managedPythonImage: image } as const;
+    const encodeStart = (value: MxcStreamFrame) => encodeMxcFrame(value, KEY, "host", "windows-extension");
+    const decoder = new MxcFrameDecoder(GENERATION, KEY, "host", "windows-extension");
+    expect([...decoder.read(encodeStart(frame))]).toEqual([frame]);
+    expect(() => encodeStart({ ...frame, managedPythonImage: image.toLowerCase() })).toThrow(MxcProcessContractError);
+    expect(() => encodeStart({ ...frame, request: createMxcExtensionRequest() })).toThrow(MxcProcessContractError);
+    expect(() => encodeMxcFrame(frame, KEY, "host")).toThrow(MxcProcessContractError);
+  });
+
   it.each(["integrity", "capability-unavailable", "contract", "supervisor-lost", "cleanup-unverified"] as const)("round trips the typed failure code %s", (code) => {
     const frame: MxcStreamFrame = { version: 1, generation: GENERATION, sequence: 0, type: "error", code, message: "Rejected" };
     expect([...new MxcFrameDecoder(GENERATION, KEY, "supervisor").read(encode(frame))]).toEqual([frame]);

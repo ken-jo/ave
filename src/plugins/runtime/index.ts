@@ -54,6 +54,7 @@ import { withPluginInstallLock, hasExclusivePluginLifecycleMutation, isPluginIns
 import type { SpawnConfinement } from "../../permissions/confined-child.js";
 import { prepareMxcPluginChildLaunch } from "../isolation/mxc-plugin-child-launch.js";
 import { isMxcExtensionBackendSelected } from "../../sandbox/wrap-bundled-command.js";
+import { declaresHostManagedPythonRuntime } from "../../boot/steps/plugin-runtime/manifest.js";
 import {
   deferExtensionStart, dropPluginExtensionStarts, isExtensionStartConsentRequired, pluginChildStartKey, pluginStartLabel, takeExtensionStartGrant,
 } from "../../permissions/extension-start-consent.js";
@@ -540,6 +541,8 @@ interface PendingPreparedStart {
   rejectReady: (err: Error) => void;
 }
 
+type ManagedPythonBinding = import("../../permissions/managed-python-worker.js").ManagedPythonBinding;
+
 interface PreparationTrackerDeps {
   preparePluginStart?: (
     context: PluginStartPreparationContext,
@@ -552,7 +555,7 @@ interface PreparationTrackerDeps {
     plan: ManifestLoadPlan,
     manifest: PluginManifest,
     approvedPluginAccess: PluginAccessSpec | undefined,
-    opts: { skipPreparation?: boolean; shouldCommit?: () => boolean },
+    opts: { skipPreparation?: boolean; shouldCommit?: () => boolean; managedPython?: ManagedPythonBinding },
   ) => Promise<SinglePluginStartResult>;
   markFailed: (pluginId: string, stub?: { name: string; description: string }) => void;
   onDisable?: (pluginId: string) => void;
@@ -627,6 +630,7 @@ class PreparationTracker {
         this.applyPreparationResult(manifest.id, preparationResult);
         const startResult = await this.deps.instantiateAndStartSinglePlugin(plan, manifest, approvedPluginAccess, {
           skipPreparation: true,
+          ...(preparationResult?.managedPython !== undefined ? { managedPython: preparationResult.managedPython } : {}),
           shouldCommit: () =>
             this.preparationGenerations.get(manifest.id) === generation
             && (startOpts.shouldCommit?.() ?? true),
@@ -682,7 +686,8 @@ class PreparationTracker {
   }
 
   private markPreparationFailed(manifest: PluginManifest, err: unknown): void {
-    const message = errorMessage(err);
+    const message = (err as { code?: unknown } | null)?.code === "managed-python-unverified"
+      ? t("be_mxcExtensionErrors.managedPythonUnverified") : errorMessage(err);
     this.preparingPluginIds.delete(manifest.id);
     this.preparationStatuses.delete(manifest.id);
     this.preparationFailures.set(manifest.id, message);
@@ -1632,7 +1637,7 @@ abstract class PluginRuntimeState {
     plan: ManifestLoadPlan,
     manifest: PluginManifest,
     approvedPluginAccess: PluginAccessSpec | undefined,
-    opts?: { skipPreparation?: boolean; shouldCommit?: () => boolean },
+    opts?: { skipPreparation?: boolean; shouldCommit?: () => boolean; managedPython?: ManagedPythonBinding },
   ): Promise<SinglePluginStartResult>;
 
   protected hasTrackedPluginState(pluginId: string): boolean {
@@ -3396,6 +3401,7 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
     verified: PluginIntegrityEvidence | undefined,
     localCapture?: LocalExtensionStartBinding,
     principal?: string,
+    managedPython?: ManagedPythonBinding,
   ): Promise<RoutedPluginFactory>;
 
   protected abstract startLoadedPluginAtBoot(
@@ -3761,7 +3767,7 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
     plan: ManifestLoadPlan,
     manifest: PluginManifest,
     approvedPluginAccess: PluginAccessSpec | undefined,
-    opts: { skipPreparation?: boolean; shouldCommit?: () => boolean } = {},
+    opts: { skipPreparation?: boolean; shouldCommit?: () => boolean; managedPython?: ManagedPythonBinding } = {},
   ): Promise<SinglePluginStartResult> {
     const attempt: PluginLoadAttemptResources = { pluginId: manifest.id };
     this.clearFailureDiagnostics(manifest.id);
@@ -3775,7 +3781,7 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
     plan: ManifestLoadPlan,
     manifest: PluginManifest,
     approvedPluginAccess: PluginAccessSpec | undefined,
-    opts: { skipPreparation?: boolean; shouldCommit?: () => boolean },
+    opts: { skipPreparation?: boolean; shouldCommit?: () => boolean; managedPython?: ManagedPythonBinding },
     attempt: PluginLoadAttemptResources,
   ): Promise<SinglePluginStartResult> {
     try {
@@ -3890,7 +3896,7 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
     plan: ManifestLoadPlan,
     manifest: PluginManifest,
     approvedPluginAccess: PluginAccessSpec | undefined,
-    opts: { skipPreparation?: boolean; shouldCommit?: () => boolean },
+    opts: { skipPreparation?: boolean; shouldCommit?: () => boolean; managedPython?: ManagedPythonBinding },
     attempt: PluginLoadAttemptResources,
   ): Promise<SinglePluginStartResult> {
     const generationLifecycle = this.requireCapabilityCommitLifecycle("plugin add");
@@ -4020,6 +4026,9 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
         source,
         manifest,
         verified,
+        undefined,
+        undefined,
+        opts.managedPython,
       );
     } catch (err) {
       if (!canCommit()) {
@@ -4859,6 +4868,7 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
         verified,
         local?.localCapture,
         principal,
+        preparationResult?.managedPython,
       );
     } catch (error) {
       await releasePreparedConstruction();
@@ -5204,6 +5214,7 @@ class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
     verified: PluginIntegrityEvidence | undefined,
     localCapture?: LocalExtensionStartBinding,
     principal = pluginId,
+    managedPython?: ManagedPythonBinding,
   ): Promise<RoutedPluginFactory> {
     this.assertPluginLifecycleAvailable(pluginId);
     // Verify process-entry provenance before factory routing, using this caller’s own receipt evidence.
@@ -5215,6 +5226,7 @@ class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
     const outOfProcess = {
       manifest,
       ...(localCapture ? { localCapture, principal } : {}),
+      ...(managedPython !== undefined ? { managedPython } : {}),
       auditLog: this.auditLog,
       childEntryPath: this.childEntryPath,
       registerSandboxEnvelope: (grants: readonly ChosenSandboxGrant[], pluginRoot: string, pluginDataDir: string) =>
@@ -6294,7 +6306,9 @@ class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
     };
 
     let preparationResult: PluginStartPreparationOutcome = undefined;
-    if (!opts.skipPreparation && this.preparePluginStart) {
+    const requiresManagedPython = process.platform === "win32" && isMxcExtensionBackendSelected()
+      && declaresHostManagedPythonRuntime(manifest);
+    if ((!opts.skipPreparation || requiresManagedPython) && this.preparePluginStart) {
       const pluginRootForPreparation = dirname(restartPlan.manifestPath);
       let result: PluginStartPreparationReturn;
       let preparation = this.pendingRestartPreparations.get(pluginId);
@@ -6369,6 +6383,9 @@ class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
         source,
         manifest,
         integrityResult.verified,
+        undefined,
+        undefined,
+        preparationResult?.managedPython,
       );
       logPluginLifecycle("debug", { pluginId, phase: PluginPhase.RESTART_RELOAD_OK }, "factory routed");
     } catch (err) {
@@ -6713,6 +6730,9 @@ function withoutRefusalCode(reason: string): string {
 
 function containerRefusalDetail(err: unknown): { installFailureMessage: string } | undefined {
   const code = (err as { code?: unknown } | null)?.code;
+  if (code === "managed-python-unverified") {
+    return { installFailureMessage: t("be_mxcExtensionErrors.managedPythonUnverified") };
+  }
   return err instanceof Error && typeof code === "string" && CONTAINER_REFUSAL_CODES.has(code) && err.message.endsWith(`(${code})`)
     ? { installFailureMessage: err.message }
     : undefined;
