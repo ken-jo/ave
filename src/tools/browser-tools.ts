@@ -473,6 +473,8 @@ export function createBrowserTools<G extends BrowserGuest>(deps: BrowserToolDeps
           x: { type: "number", minimum: 0 }, y: { type: "number", minimum: 0 },
           width: { type: "number", exclusiveMinimum: 0 }, height: { type: "number", exclusiveMinimum: 0 },
         } },
+        format: { type: "string", enum: ["jpeg", "png"] },
+        quality: { type: "integer", minimum: 50, maximum: 95 },
       }),
       execute: execute(BROWSER_TOOL.screenshot),
     }),

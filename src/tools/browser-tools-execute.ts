@@ -676,6 +676,8 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
         ...(input.annotate !== undefined ? { annotate: input.annotate } : {}),
         ...(input.ref !== undefined ? { ref: input.ref } : {}),
         ...(input.clip !== undefined ? { clip: input.clip } : {}),
+        ...(input.format !== undefined ? { format: input.format } : {}),
+        ...(input.quality !== undefined ? { quality: input.quality } : {}),
       });
       if (!options) return failure("use one capture mode: fullPage, annotate, a snapshot ref, or a clip with finite non-negative x/y and positive width/height");
       const target = live(input, ctx);
@@ -688,11 +690,12 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
         const changed = unchangedSinceApproval(ctx, fresh.resolved);
         if (changed) return changed;
         const image = await actions.screenshot(pageTarget(ctx, fresh), options);
-        const browserPreview = await previewOf(actions, pageTarget(ctx, fresh), image.data);
+        const browserPreview = await previewOf(actions, pageTarget(ctx, fresh), image.mimeType === "image/png" ? image.data : undefined);
         return withPreview({
-          output: fenceBrowserContent({ tabId: target.resolved.tab.handle, url: target.resolved.tab.guest?.getURL() ?? "", fullPage: input.fullPage === true, width: image.width, height: image.height, originalWidth: image.originalWidth, originalHeight: image.originalHeight, scale: image.scale, truncated: image.truncated,
+          output: fenceBrowserContent({ tabId: target.resolved.tab.handle, url: target.resolved.tab.guest?.getURL() ?? "", fullPage: input.fullPage === true, mimeType: image.mimeType, width: image.width, height: image.height, originalWidth: image.originalWidth, originalHeight: image.originalHeight, scale: image.scale, truncated: image.truncated,
             ...(image.captureMethod ? { captureMethod: image.captureMethod, stickyHeadersDeduplicated: image.stickyHeadersDeduplicated } : {}),
             ...(image.annotatedRefs !== undefined ? { annotatedRefs: image.annotatedRefs } : {}),
+            ...(image.imageScaleNote ? { imageScaleNote: image.imageScaleNote } : {}),
           }),
           isError: false,
           image: { data: image.data, mimeType: image.mimeType, bytes: image.bytes },
@@ -1246,7 +1249,7 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
     [BROWSER_TOOL.tabs]: ["select", "scope", "includeDirectChildren"],
     [BROWSER_TOOL.snapshot]: ["tabId", "interactive", "delta", "maxChars"],
     [BROWSER_TOOL.readText]: ["tabId"],
-    [BROWSER_TOOL.screenshot]: ["tabId", "fullPage", "annotate", "ref", "clip"],
+    [BROWSER_TOOL.screenshot]: ["tabId", "fullPage", "annotate", "ref", "clip", "format", "quality"],
     [BROWSER_TOOL.wait]: ["tabId", "text", "timeMs", "download"],
     [BROWSER_TOOL.navigate]: ["tabId", "url"],
     [BROWSER_TOOL.click]: ["tabId", "ref", "x", "y", "modifiers"],

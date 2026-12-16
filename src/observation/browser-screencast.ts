@@ -6,6 +6,8 @@ export interface ScreencastTransport {
   onEvent(listener: (method: string, params: Record<string, unknown>) => void): () => void;
   /** Debugger detach or target destruction. A transient empty URL during a commit is not a close. */
   onClose(listener: (reason: string) => void): () => void;
+  /** Optional bounded fallback capture used only when screencast frames wedge across repeated re-arms. */
+  captureFallbackFrame?(): Promise<{ data: string; width: number; height: number } | null>;
 }
 
 export interface ScreencastFrame { frame: number; data: string; width: number; height: number }
@@ -36,6 +38,8 @@ const START_PARAMS = Object.freeze({
   everyNthFrame: 1,
 });
 
+const WEDGE_REARM_THRESHOLD = 2;
+
 /**
  * One screencast bound to one exact page session. Chromium frames are acknowledged on receipt; forwarding is bounded
  * separately by frame interval, frame size and one unrendered frame in flight.
@@ -54,6 +58,9 @@ export class BrowserScreencast {
   private rearmAgain = false;
   private watchdog: ReturnType<typeof setTimeout> | undefined;
   private flushTimer: ReturnType<typeof setTimeout> | undefined;
+  private fallbackTimer: ReturnType<typeof setTimeout> | undefined;
+  private consecutiveRearms = 0;
+  private fallbackInFlight = false;
   private queued: Omit<ScreencastFrame, "frame"> | undefined;
   private inFlight: number | null = null;
   private inFlightAt = -Infinity;
@@ -135,6 +142,8 @@ export class BrowserScreencast {
     // Acknowledge first, independently of renderer delivery, or Chromium throttles and then stops.
     this.track(this.command("Page.screencastFrameAck", { sessionId }));
     if (!this.armed) return;
+    this.consecutiveRearms = 0;
+    this.stopFallbackPolling();
     this.watch();
     const data = params.data;
     const metadata = params.metadata as { deviceWidth?: unknown; deviceHeight?: unknown } | undefined;
@@ -182,8 +191,61 @@ export class BrowserScreencast {
       this.watchdog = undefined;
       if (!this.armed || this.pageHidden) return;
       this.rearm();
+      this.consecutiveRearms += 1;
+      if (this.consecutiveRearms >= WEDGE_REARM_THRESHOLD) {
+        this.scheduleFallbackCapture(true);
+      }
       this.watch();
     }, OBSERVATION_LIMITS.previewSilenceMs);
+  }
+
+  private scheduleFallbackCapture(immediate: boolean): void {
+    if (!this.armed || this.pageHidden || typeof this.transport.captureFallbackFrame !== "function") return;
+    if (immediate) {
+      this.stopFallbackPolling();
+      void this.runFallbackCapture();
+      return;
+    }
+    if (this.fallbackTimer) return;
+    this.fallbackTimer = setTimeout(() => {
+      this.fallbackTimer = undefined;
+      void this.runFallbackCapture();
+    }, OBSERVATION_LIMITS.previewMinFrameIntervalMs);
+  }
+
+  private async runFallbackCapture(): Promise<void> {
+    if (!this.armed || this.pageHidden || this.fallbackInFlight || typeof this.transport.captureFallbackFrame !== "function") return;
+    this.fallbackInFlight = true;
+    try {
+      const captured = await this.transport.captureFallbackFrame();
+      if (!captured || !this.armed || this.pageHidden || this.consecutiveRearms < WEDGE_REARM_THRESHOLD) return;
+      if (!captured.data || captured.data.length > OBSERVATION_LIMITS.previewMaxFrameChars) return;
+      this.hasShownFrame = true;
+      const next = {
+        data: captured.data,
+        width: Math.min(Math.max(1, Math.round(captured.width)), 100_000),
+        height: Math.min(Math.max(1, Math.round(captured.height)), 100_000),
+      };
+      const prev = this.queued ?? this.lastDelivered;
+      if (!prev || prev.data !== next.data || prev.width !== next.width || prev.height !== next.height) {
+        this.queued = next;
+        this.flush();
+      }
+    } catch (error) {
+      if (!(error instanceof ScreencastClosedError)) {
+        console.warn("[browser-screencast] wedge fallback capture failed", error);
+      }
+    } finally {
+      this.fallbackInFlight = false;
+      if (this.armed && !this.pageHidden && this.consecutiveRearms >= WEDGE_REARM_THRESHOLD) {
+        this.scheduleFallbackCapture(false);
+      }
+    }
+  }
+
+  private stopFallbackPolling(): void {
+    if (this.fallbackTimer) clearTimeout(this.fallbackTimer);
+    this.fallbackTimer = undefined;
   }
 
   private rearm(): void {
@@ -248,6 +310,7 @@ export class BrowserScreencast {
     this.lastDelivered = undefined;
     if (this.watchdog) clearTimeout(this.watchdog);
     if (this.flushTimer) clearTimeout(this.flushTimer);
+    this.stopFallbackPolling();
     this.watchdog = undefined;
     this.flushTimer = undefined;
     this.stopEvents?.();

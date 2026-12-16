@@ -2349,6 +2349,9 @@ describe("browser tools", () => {
       [BROWSER_TOOL.screenshot, { clip: { x: 0, y: 0, width: 0, height: 50 } }],
       [BROWSER_TOOL.screenshot, { clip: { x: 0, y: 0, width: 100, height: Infinity } }],
       [BROWSER_TOOL.screenshot, { clip: { x: 0, y: 0, width: 100, height: 50, scale: 1 } }],
+      [BROWSER_TOOL.screenshot, { format: "webp" }],
+      [BROWSER_TOOL.screenshot, { quality: 10 }],
+      [BROWSER_TOOL.screenshot, { quality: 99 }],
     ] as const) expect((await run(name, { tabId: user.handle, ...input })).isError).toBe(true);
     expect(page.calls).toEqual([]);
   });
@@ -2367,6 +2370,11 @@ describe("browser tools", () => {
     expect(browserHeader(result.output)).not.toHaveProperty("captureMethod");
     expect(browserHeader(result.output)).not.toHaveProperty("stickyHeadersDeduplicated");
     expect(page.calls).toEqual([{ action: "screenshot", tab: user.handle, args: [{ fullPage: true }] }]);
+    expect(schema).toMatchObject({ properties: { format: { enum: ["jpeg", "png"] }, quality: { type: "integer", minimum: 50, maximum: 95 } } });
+
+    const jpegReq = await run(BROWSER_TOOL.screenshot, { tabId: user.handle, format: "jpeg", quality: 75 });
+    expect(jpegReq.isError).toBe(false);
+    expect(page.calls.at(-1)).toEqual({ action: "screenshot", tab: user.handle, args: [{ format: "jpeg", quality: 75 }] });
   });
 
   it("reports scroll-and-stitch limits and preserved sticky headers in the page envelope", async () => {

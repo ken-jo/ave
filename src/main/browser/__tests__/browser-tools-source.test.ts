@@ -115,6 +115,13 @@ describe("browser tool CDP surface", () => {
     ]);
     const guardRuntimeMethods = new Set(["Runtime.evaluate", "Runtime.enable", "Runtime.disable"]);
     const selection = path === "src/main/browser/browser-actions.ts" || guardModule;
+    const domSnapshot = path === "src/main/browser/browser-dom-snapshot.ts";
+    if (domSnapshot) {
+      expect(source).toContain("export const DOM_SNAPSHOT_SCRIPT = `function(");
+      expect(source).not.toMatch(/DOM_SNAPSHOT_SCRIPT\s*=\s*`[^`]*\$\{/);
+      expect(source).not.toMatch(/Runtime\.callFunctionOn[^\n]*functionDeclaration:/);
+      expect(source).not.toMatch(/Runtime\.callFunctionOn[^\n]*expression:/);
+    }
     const captureScroll = new Set([
       "src/main/browser/browser-capture-scroll.ts",
       "src/main/browser/browser-capture.ts",
@@ -134,6 +141,7 @@ describe("browser tool CDP surface", () => {
       && !(layoutProbe && method === "Runtime.evaluate")
       && !(guardModule && guardRuntimeMethods.has(method))
       && !(evalModule && evalMethods.has(method))
+      && !(domSnapshot && (method === "Page.createIsolatedWorld" || method === "Runtime.callFunctionOn"))
       && !(captureScroll.has(path) && ["Page.createIsolatedWorld", "Runtime.callFunctionOn"].includes(method)))).toEqual([]);
     for (const forbidden of [
       /\bRuntime\./,
@@ -163,6 +171,7 @@ describe("browser tool CDP surface", () => {
       if (pageFetchModule && forbidden.source === "\\.cookies\\b") {
         checked = checked.replace("await session.cookies.get({ url })", "");
       }
+      if (domSnapshot) checked = checked.replace(/(["'])Runtime\.callFunctionOn\1/g, '""');
       if (navigationWatch) checked = checked.replace(/(["'])Network\.(?:enable|disable|responseReceived|loadingFailed)\1/g, '""');
       if (captureScroll.has(path)) {
         expect(source).toContain("captureScrollParameters(");

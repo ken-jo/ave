@@ -73,11 +73,13 @@ import { dismissedPageDialogs } from "./browser-page-dialogs.js";
 import {
   browserRefs,
   findByFingerprint,
+  otherMatchesInfo,
   pageKey,
   roleAndName,
   type AXNode,
   type BrowserRefTable,
 } from "./browser-snapshot.js";
+import { captureDomSnapshot, domSnapshotToAXNodes } from "./browser-dom-snapshot.js";
 
 interface PageSession extends CdpSession {
   assertCurrent(): void;
@@ -251,8 +253,25 @@ export async function snapshot(
   refs: BrowserRefTable = browserRefs,
 ): Promise<BrowserPageSnapshot> {
   throwIfAborted(target.signal);
-  const [nodes, frames] = await Promise.all([fullTree(target.cdp), frameTree(target.cdp)]);
+  let nodes: AXNode[] = [];
+  let axError: unknown;
+  const [axOutcome, frames] = await Promise.all([
+    fullTree(target.cdp).catch((err: unknown) => { axError = err; return undefined; }),
+    frameTree(target.cdp),
+  ]);
   throwIfAborted(target.signal);
+  if (axOutcome?.some((entry) => !entry.ignored)) {
+    nodes = axOutcome;
+  } else {
+    const fallback = await captureDomSnapshot(target.cdp, frames.frame.id).catch(() => undefined);
+    if (fallback && fallback.nodes.length > 0) {
+      nodes = domSnapshotToAXNodes(fallback, target.title());
+    } else if (axError !== undefined) {
+      throw axError;
+    } else {
+      nodes = axOutcome ?? [];
+    }
+  }
   const selectNodes = nodes.filter((entry) => entry.role?.value === "combobox" && entry.backendDOMNodeId !== undefined).slice(0, 12);
   const describedSelects = await Promise.all(
     selectNodes.map((node) => target.cdp.send("DOM.describeNode", { backendNodeId: node.backendDOMNodeId, depth: -1 }) as Promise<{ node?: SelectNode }>),
@@ -392,7 +411,12 @@ async function captureScreenshot(
     const shot = await captureBrowserPage(
       initialTarget.cdp,
       operation.signal,
-      { ...(parsed.fullPage !== undefined ? { fullPage: parsed.fullPage } : {}), ...(clip ? { clip } : {}) },
+      {
+        ...(parsed.fullPage !== undefined ? { fullPage: parsed.fullPage } : {}),
+        ...(clip ? { clip } : {}),
+        ...(parsed.format !== undefined ? { format: parsed.format } : {}),
+        ...(parsed.quality !== undefined ? { quality: parsed.quality } : {}),
+      },
       pixelRatio,
       undefined,
       initialTarget.captureViewport,
@@ -507,14 +531,16 @@ export async function resolveRef(target: ActionTarget, ref: string, refs: Browse
   }
   const current = await nodeRoleAndName(target.cdp, entry.backendNodeId);
   if (current && current.role === entry.role && current.name === entry.name) return entry.backendNodeId;
-  const moved = findByFingerprint(await fullTree(target.cdp), entry.role, entry.name);
+  const full = await fullTree(target.cdp);
+  const moved = findByFingerprint(full, entry.role, entry.name, entry.nth, entry.siblingCount);
   if (moved !== undefined) {
     refs.rebind(ref, moved);
     return moved;
   }
+  const hint = otherMatchesInfo(full, entry.role, entry.name);
   throw new BrowserActionError(
     "stale-ref",
-    `ref ${ref} is stale: the ${entry.role.slice(0, 200)}${entry.name ? ` "${entry.name.slice(0, 200)}"` : ""} it named is no longer on the page; take a new browser_snapshot`,
+    `ref ${ref} is stale: the ${entry.role.slice(0, 200)}${entry.name ? ` "${entry.name.slice(0, 200)}"` : ""} it named is no longer on the page; take a new browser_snapshot${hint ? ` (${hint})` : ""}`,
   );
 }
 
@@ -2456,7 +2482,13 @@ export function createBrowserPageActions(
             target.assertCurrent?.(false);
             if (capturePixelRatioForGuest(guest) !== pixelRatio) throw new BrowserActionError("screenshot-unavailable", "the viewport changed during capture");
           };
-          return captureScreenshot({ ...target, captureViewport: () => captureBrowserViewport(guest, assertCaptureCurrent, pixelRatio, target.cdp) }, operation, options ?? {}, browserRefs, pixelRatio);
+          const effectiveFormat = options?.format ?? "jpeg";
+          const normalizedOptions: BrowserScreenshotOptions = {
+            ...options,
+            format: effectiveFormat,
+            ...(effectiveFormat === "jpeg" ? { quality: options?.quality ?? 80 } : {}),
+          };
+          return captureScreenshot({ ...target, captureViewport: () => captureBrowserViewport(guest, assertCaptureCurrent, pixelRatio, target.cdp) }, operation, normalizedOptions, browserRefs, pixelRatio);
         });
       });
     },

@@ -59,6 +59,7 @@ import {
   WAIT_FOR_DOM_SETTLE,
   WAIT_FOR_TEXT_MUTATION,
 } from "../browser-action-scripts.js";
+import { DOM_SNAPSHOT_SCRIPT, DOM_STYLE_BITS } from "../browser-dom-snapshot.js";
 import { runInNewContext } from "node:vm";
 
 const captureRuntime = vi.hoisted(() => ({ mainDir: undefined as string | undefined }));
@@ -4052,5 +4053,99 @@ describe("Stage 2 batch helpers, guarded coordinate clicks, modifiers, SoM annot
     expect(cdp.calls.some((c) => c.method === "Runtime.callFunctionOn" && c.params?.functionDeclaration === WAIT_FOR_DOM_SETTLE)).toBe(true);
     const move = cdp.calls.find((c) => c.method === "Input.dispatchMouseEvent")?.params;
     expect([move?.x, move?.y]).toEqual([50, 45]);
+  });
+
+  it("self-heals duplicate refs by (role, name, nth, count), reports otherMatchesInfo on stale refs, compresses AST noise, and builds multi-hunk unified diffs", async () => {
+    const cdp = new FakeCdp();
+    cdp.nodes = page([
+      ax("sec", "section", "", { childIds: ["b1", "b2", "h1", "t1"] }),
+      ax("b1", "button", "Delete", { parentId: "sec", backendDOMNodeId: 10 }),
+      ax("b2", "button", "Delete", { parentId: "sec", backendDOMNodeId: 11 }),
+      ax("h1", "heading", "Summary", { parentId: "sec", childIds: ["h1txt"] }),
+      ax("h1txt", "StaticText", "Summary", { parentId: "h1" }),
+      ax("t1", "StaticText", "Footer note", { parentId: "sec" }),
+    ]);
+    const refs = new BrowserRefTable();
+    const first = await snapshot(target(cdp), {}, refs);
+    expect(first.text).not.toContain("- section");
+    expect(first.text).not.toContain('- StaticText "Summary"');
+    expect(first.text).toContain('- StaticText "Footer note"');
+    const secondDeleteRef = /button "Delete" \[ref=(e\d+)\]/g;
+    secondDeleteRef.exec(first.text);
+    const twinRef = secondDeleteRef.exec(first.text)?.[1];
+    expect(twinRef).toBe("e2");
+
+    // Both "Delete" buttons re-rendered with new backendNodeIds while keeping count=2: e2 heals to backendNodeId=21.
+    cdp.nodes = page([
+      ax("b1", "button", "Delete", { backendDOMNodeId: 20 }),
+      ax("b2", "button", "Delete", { backendDOMNodeId: 21 }),
+    ]);
+    const send = cdp.send.bind(cdp);
+    vi.spyOn(cdp, "send").mockImplementation(async (method, params) => {
+      if (method === "Accessibility.getPartialAXTree" && params?.backendNodeId === 11) {
+        return { nodes: [] };
+      }
+      return send(method, params);
+    });
+    await expect(resolveRef(target(cdp), "e2", refs)).resolves.toBe(21);
+
+    // If count diverges (1 left), stale-ref fails cleanly with otherMatchesInfo hint.
+    cdp.nodes = page([
+      ax("b1", "button", "Save", { backendDOMNodeId: 30 }),
+      ax("b2", "button", "Cancel", { backendDOMNodeId: 31 }),
+    ]);
+    await expect(resolveRef(target(cdp), "e2", refs)).rejects.toMatchObject({
+      code: "stale-ref",
+      message: expect.stringContaining('found 2 button element(s): "Save", "Cancel"'),
+    });
+
+    // Multi-hunk LCS unified diff with @@ headers
+    const uRefs = new BrowserRefTable();
+    cdp.nodes = page([
+      ax("a", "button", "First", { backendDOMNodeId: 1 }),
+      ax("b", "StaticText", "Mid 1"),
+      ax("c", "StaticText", "Mid 2"),
+      ax("d", "StaticText", "Mid 3"),
+      ax("e", "button", "Last", { backendDOMNodeId: 2 }),
+    ]);
+    await snapshot(target(cdp), {}, uRefs);
+    cdp.nodes = page([
+      ax("a", "button", "First Updated", { backendDOMNodeId: 1 }),
+      ax("b", "StaticText", "Mid 1"),
+      ax("c", "StaticText", "Mid 2"),
+      ax("d", "StaticText", "Mid 3"),
+      ax("e", "button", "Last Updated", { backendDOMNodeId: 2 }),
+    ]);
+    const unified = await snapshot(target(cdp), { delta: true }, uRefs);
+    expect(unified.text).toContain("@@ -");
+    expect(unified.text).toContain("  - StaticText");
+    expect(unified.text).toContain('+ - button "Last Updated"');
+  });
+
+  it("recovers snapshot readability from isolated DOM snapshot when AX full tree is empty or fails", async () => {
+    const cdp = new FakeCdp();
+    const send = cdp.send.bind(cdp);
+    vi.spyOn(cdp, "send").mockImplementation(async (method, params) => {
+      if (method === "Accessibility.getFullAXTree") return { nodes: [] };
+      if (method === "Runtime.callFunctionOn" && params?.functionDeclaration === DOM_SNAPSHOT_SCRIPT) {
+        return {
+          result: {
+            value: {
+              __aveDomSnapshot: true,
+              hasFocus: true,
+              shadowRootsVisited: 1,
+              sameOriginFramesVisited: 0,
+              truncated: false,
+              nodes: [
+                { id: 1, parentId: null, tag: "button", role: "button", name: "Fallback Action", bits: DOM_STYLE_BITS.INTERACTIVE, depth: 0, inShadow: true },
+              ],
+            },
+          },
+        };
+      }
+      return send(method, params);
+    });
+    const recovered = await snapshot(target(cdp), {}, new BrowserRefTable());
+    expect(recovered.text).toContain('- button "Fallback Action"');
   });
 });
