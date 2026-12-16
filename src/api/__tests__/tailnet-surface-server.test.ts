@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Agent as HttpAgent, request as httpRequest } from "node:http";
-import { createServer as createNetServer } from "node:net";
+import { reserveTailnetFixturePort } from "../../__tests__/support/tailnet-fixture-port.js";
 import { createRequire } from "node:module";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -49,7 +49,7 @@ import { _resetAveHomePrivacyForTest, aveHome } from "../../shared/ave-home.js";
 import { RoutinesStore } from "../../main/routines-store.js";
 import { createTailnetObserverConfigService } from "../../main/tailnet-observer-config-service.js";
 import { createTailnetOwnerIdentityPolicy } from "../../main/tailnet-owner-policy.js";
-import { chooseObserverPort, maybeStartTailnetObserverServer, resetTailnetObserverServerForTests, stopTailnetObserverServer, type TailnetObserverConfigFile } from "../../main/tailnet-surface-server.js";
+import { maybeStartTailnetObserverServer, resetTailnetObserverServerForTests, stopTailnetObserverServer, type TailnetObserverConfigFile } from "../../main/tailnet-surface-server.js";
 import type { TailnetPairedSharingRuntime } from "../../main/tailnet-paired-sharing-runtime.js";
 import type { ConversationSurfaceRuntime } from "../../engine/conversation-surface-runtime.js";
 import { createTailnetWorkDecisions } from "../../main/tailnet-work-decisions.js";
@@ -113,10 +113,16 @@ async function fixture(options: FixtureOptions = {}) {
       : { replayLimitPerConversation: options.replayLimitPerConversation }),
   });
   stores.push(store);
+  let port = options.port;
+  if (port === undefined) {
+    const reservation = await reserveTailnetFixturePort();
+    port = reservation.port;
+    await reservation.release();
+  }
   const server = await startTailnetSurfaceServer({
     probeOwnerIdentity: options.probeOwnerIdentity ?? (async () => ({ revision: 1, ownerLogin: "owner@example.com" })),
     ownerIdentityError: options.ownerIdentityError ?? (() => null),
-    port: options.port ?? await selectFixturePort(),
+    port,
     authorization: options.authorization ?? APP_CAPABILITY,
     projectionStore: store,
     getCurrentConversationId: options.conversationId ?? (() => CONVERSATION_ID),
@@ -331,20 +337,6 @@ async function openWebSession(
 }
 
 
-async function selectFixturePort(): Promise<number> {
-  const probe = createNetServer();
-  const port = await fetchLoopback.listenFetchLoopback(probe);
-  await new Promise<void>((resolve, reject) => probe.close((error) => error ? reject(error) : resolve()));
-  const isAllowed = await tailnetListenerPolicy.readTailnetListenerPortPolicy();
-  if (isAllowed(port)) return port;
-
-  const selected = await chooseObserverPort(port, { explicit: false, listeningPort: null });
-  if (selected === null || fetchLoopback.FETCH_BAD_PORTS.includes(selected)) {
-    throw new Error("No eligible Tailnet fixture port available for Fetch");
-  }
-  return selected;
-}
-
 async function readUntil(
   reader: ReadableStreamDefaultReader<Uint8Array>,
   includes: string,
@@ -402,20 +394,41 @@ describe("Tailnet observer authorization", () => {
 });
 
 describe("Tailnet observer HTTP boundary", () => {
-  it("selects an eligible fixture port when the ephemeral probe lands in the confined-worker range", async () => {
+  it("holds distinct eligible fixture ports when both ephemeral probes report a confined-worker port", async () => {
     const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
-    const range = vi.spyOn(sandbox, "getWindowsProxyPortRange");
+    const [reservedPort] = sandbox.DEFAULT_WINDOWS_PROXY_PORT_RANGE;
+    const range = vi.spyOn(sandbox, "getWindowsProxyPortRange").mockReturnValue(sandbox.DEFAULT_WINDOWS_PROXY_PORT_RANGE);
     const listen = fetchLoopback.listenFetchLoopback;
-    const ephemeral = vi.spyOn(fetchLoopback, "listenFetchLoopback").mockImplementationOnce(async probe => {
+    const listeners = new Map<number, Parameters<typeof listen>[0]>();
+    let rejected: Parameters<typeof listen>[0] | undefined;
+    const ephemeral = vi.spyOn(fetchLoopback, "listenFetchLoopback").mockImplementation(async probe => {
+      if (rejected) expect(rejected.listening).toBe(true);
+      rejected = undefined;
       const port = await listen(probe);
-      range.mockReturnValue([port, port]);
+      listeners.set(port, probe);
       return port;
     });
+    const reportReservedPort = async (probe: Parameters<typeof listen>[0]) => {
+      await listen(probe);
+      rejected = probe;
+      return reservedPort;
+    };
     try {
-      const { server } = await fixture();
-      expect(ephemeral).toHaveBeenCalledOnce();
-      expect(server.port).not.toBe(await ephemeral.mock.results[0]?.value);
-      expect((await fetch(url(server, "/tailnet/v1/status"), { headers: observerHeaders() })).status).toBe(200);
+      ephemeral.mockImplementationOnce(reportReservedPort);
+      const first = await reserveTailnetFixturePort();
+      ephemeral.mockImplementationOnce(reportReservedPort);
+      const second = await reserveTailnetFixturePort();
+
+      expect(first.port).not.toBe(second.port);
+      const isAllowed = await tailnetListenerPolicy.readTailnetListenerPortPolicy();
+      expect(listeners.get(first.port)?.listening).toBe(true);
+      expect(listeners.get(second.port)?.listening).toBe(true);
+      for (const reservation of [first, second]) {
+        expect(isAllowed(reservation.port)).toBe(true);
+        await reservation.release();
+        const { server } = await fixture({ port: reservation.port });
+        expect((await fetch(url(server, "/tailnet/v1/status"), { headers: observerHeaders() })).status).toBe(200);
+      }
     } finally {
       ephemeral.mockRestore();
       range.mockRestore();
@@ -450,7 +463,7 @@ describe("Tailnet observer HTTP boundary", () => {
     stores.push(store);
     const options = {
       probeOwnerIdentity: async () => ({ revision: 1, ownerLogin: "owner@example.com" }), ownerIdentityError: () => null,
-      port: await selectFixturePort(),
+      port: (await reserveTailnetFixturePort()).port,
       authorization: APP_CAPABILITY,
       projectionStore: store,
       getCurrentConversationId: () => CONVERSATION_ID,
@@ -1968,7 +1981,7 @@ describe("local owner identity boundary", () => {
     const timeline = createPlatformConversationTimeline();
     const store = createSharedConversationProjectionStore(timeline);
     stores.push(store);
-    const options = { port: await selectFixturePort(), authorization: APP_CAPABILITY, projectionStore: store, getCurrentConversationId: () => CONVERSATION_ID, isConversationBusy: () => false, probeOwnerIdentity: async () => ({ revision: 1, ownerLogin: "owner@example.com" }), ownerIdentityError: () => null };
+    const options = { port: (await reserveTailnetFixturePort()).port, authorization: APP_CAPABILITY, projectionStore: store, getCurrentConversationId: () => CONVERSATION_ID, isConversationBusy: () => false, probeOwnerIdentity: async () => ({ revision: 1, ownerLogin: "owner@example.com" }), ownerIdentityError: () => null };
     await expect(startTailnetSurfaceServer({ ...options, controller: { commandPort: { submit: vi.fn(), execute: vi.fn() } as unknown as ConversationCommandPort, receiptStore: createReceiptStore() } })).rejects.toThrow("tailnet-controller-owner-pairing-required");
     await expect(startTailnetSurfaceServer({ ...options, ownerIdentityError: undefined as never })).rejects.toThrow("tailnet-owner-identity-policy-unavailable");
     await expect(startTailnetSurfaceServer({ ...options, pairedSharing: { ...pairedSharing({ observe: true, control: true }).authorizer, ownerIdentityError: undefined as never } })).rejects.toThrow("tailnet-owner-identity-policy-unavailable");
@@ -2766,7 +2779,7 @@ it("retracts an unaccepted item after restart during workspace opening", async (
 
 it("reports the port as applied when manual enable binds a fileless observer", async () => {
   const env = {};
-  const port = await selectFixturePort();
+  const { port, release } = await reserveTailnetFixturePort();
   let file: TailnetObserverConfigFile | null = null;
   const readConfigFile = async () => file;
   const projection = createSharedConversationProjectionStore(createPlatformConversationTimeline());
@@ -2791,6 +2804,7 @@ it("reports the port as applied when manual enable binds a fileless observer", a
       dependencies: { readConfigFile },
     })).resolves.toBeNull();
     const { saved } = await service.snapshot();
+    await release();
     await expect.soft(service.apply({
       ...saved, enabled: true, authorization: APP_CAPABILITY, port,
     })).resolves.toEqual({ outcome: "applied", restartNeeded: false });
@@ -2809,7 +2823,7 @@ it.each([
 ])("replaces the live authorization key for $row (pin matches save: $pinMatchesSave)", async ({
   enableOverride, pinMatchesSave,
 }) => {
-  const port = await selectFixturePort();
+  const { port, release } = await reserveTailnetFixturePort();
   const savedPort = pinMatchesSave ? port : port === 28_173 ? 28_174 : 28_173;
   const env = { AVE_TAILNET_OBSERVER: enableOverride, AVE_TAILNET_OBSERVER_PORT: String(port) };
   const nextCapability = `${CAPABILITY}-next`;
@@ -2820,7 +2834,10 @@ it.each([
   const projection = createSharedConversationProjectionStore(createPlatformConversationTimeline());
   stores.push(projection);
   const sharing = pairedSharing({ observe: true, control: false });
-  const startServer = vi.fn(startTailnetSurfaceServer);
+  const startServer = vi.fn(async (options: Parameters<typeof startTailnetSurfaceServer>[0]) => {
+    await release();
+    return startTailnetSurfaceServer(options);
+  });
   const settings = createTailnetObserverConfigService({
     env, readConfigFile,
     writeConfigFile: async saved => { file = saved; },
@@ -2872,7 +2889,7 @@ it.each([
   { row: "A06", changesPort: false, outcome: "saved" },
   { row: "A07", changesPort: true, outcome: "restart-needed" },
 ])("keeps the running observer grant requirement for $row", async ({ changesPort, outcome }) => {
-  const port = await selectFixturePort();
+  const { port, release } = await reserveTailnetFixturePort();
   const proposedPort = changesPort ? (port === 28_173 ? 28_174 : 28_173) : port;
   const env = { AVE_TAILNET_OBSERVER: "1" };
   let file: TailnetObserverConfigFile = { enabled: true, port, authorization: APP_CAPABILITY };
@@ -2882,9 +2899,10 @@ it.each([
   const grantedHeaders = observerHeaders();
   const identityOnlyHeaders = { "Tailscale-User-Login": grantedHeaders["Tailscale-User-Login"] };
   const ownerPolicy = createTailnetOwnerIdentityPolicy({ getOwnerLogin: () => identityOnlyHeaders["Tailscale-User-Login"] });
-  const startServer = vi.fn((options: Parameters<typeof startTailnetSurfaceServer>[0]) =>
-    startTailnetSurfaceServer({ ...options, ...ownerPolicy }),
-  );
+  const startServer = vi.fn(async (options: Parameters<typeof startTailnetSurfaceServer>[0]) => {
+    await release();
+    return startTailnetSurfaceServer({ ...options, ...ownerPolicy });
+  });
   const settings = createTailnetObserverConfigService({
     env, readConfigFile,
     writeConfigFile: async saved => { file = saved; },
@@ -2929,7 +2947,7 @@ it.each([
 
 it.each(["controller", "pairing", "web"] as const)("applies a saved %s reduction to the paired forced-on listener", async reduction => {
   const env = { AVE_TAILNET_OBSERVER: "1" };
-  const port = await selectFixturePort();
+  const { port, release } = await reserveTailnetFixturePort();
   let saved: TailnetObserverConfigFile = {
     enabled: true, authorization: APP_CAPABILITY, port, controllerEnabled: true, pairedSharingEnabled: true, webEnabled: true, webOrigin: WEB_ORIGIN,
   };
@@ -2941,7 +2959,10 @@ it.each(["controller", "pairing", "web"] as const)("applies a saved %s reduction
   const submit = vi.fn<NonNullable<ConversationCommandPort["submit"]>>(() => ({ completion: Promise.resolve({
     text: "done", toolCalls: [], route: "default", stopReason: "end_turn",
   }) }));
-  const startServer = vi.fn(startTailnetSurfaceServer);
+  const startServer = vi.fn(async (options: Parameters<typeof startTailnetSurfaceServer>[0]) => {
+    await release();
+    return startTailnetSurfaceServer(options);
+  });
   const admission = vi.spyOn(tailnetListenerPolicy, "assertTailnetListenerPortAllowed");
   try {
     await maybeStartTailnetObserverServer({

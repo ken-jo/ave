@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, sep, win32 } from "node:path";
@@ -171,6 +171,43 @@ function runInjectedQuery(injection, transform = script => script) {
     return runFixtureQuery(windowsPowerShellPath(), args, { ...options, env }, done);
   };
 }
+async function diagnoseFixtureJobRoot(root, diagnostic, run) {
+  let waitForClose;
+  try {
+    await diagnoseJobRoot(root, diagnostic, (...args) => {
+      const child = run(...args);
+      const closed = new Promise(resolve => child.once("close", resolve));
+      waitForClose = async () => {
+        child.ref?.();
+        await closed;
+      };
+      return child;
+    });
+  } finally {
+    // The query deadline requests termination before Windows releases the child's handles.
+    await waitForClose?.();
+  }
+}
+
+it("waits for a timed-out fixture query to release its filesystem handles", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const child = new EventEmitter();
+  child.kill = mock.fn();
+  let finished = false;
+  const diagnosis = assert.rejects(diagnoseFixtureJobRoot("C:\\fixture", () => {}, () => child), /Cleanup query was incomplete/)
+    .finally(() => { finished = true; });
+
+  t.mock.timers.tick(5_000);
+  await nextTurn();
+  try {
+    assert.equal(child.kill.mock.callCount(), 1);
+    assert.equal(finished, false);
+  } finally {
+    child.emit("close", null, "SIGTERM");
+    await diagnosis;
+  }
+});
+
 // Replace the native process rows the query scans with the given PowerShell statements.
 const PROCESS_ROWS_CALL = "  ReadProcessRows | ForEach-Object {";
 function processRows(rows) {
@@ -1695,6 +1732,9 @@ describe("Windows job root cleanup diagnostics", () => {
         const probe = join(fixture, "probe.txt");
         if (stage === "during the query") writeFileSync(join(root, "bob.log"), "other candidate");
         const run = runInjectedQuery("", script => {
+          const processScan = "  FindJobProcesses | ForEach-Object {";
+          assert.ok(script.includes(processScan));
+          script = script.replace(processScan, "  & {} | ForEach-Object {");
           if (stage === "during the query") {
             const marker = "    $rows = @(ReadFileHolders $pin $file.path)";
             assert.ok(script.includes(marker));
@@ -1704,7 +1744,7 @@ describe("Windows job root cleanup diagnostics", () => {
               `      try { [IO.File]::Move(${powerShellLiteral(file)}, ${powerShellLiteral(join(fixture, "saved.log"))}) }`,
               "      catch [IO.IOException] {}",
               "    }",
-              marker,
+              "    $rows = @()",
             ].join("\n"));
           }
           const marker = "  $pin = OpenRelative $file.parent $file.name ($readData -bor $readAttributes) $shareWithoutDelete";
@@ -1718,7 +1758,7 @@ describe("Windows job root cleanup diagnostics", () => {
           return script.replace(marker, swap + (stage === "when pinning is unavailable" ? "  $pin = $null" : marker));
         });
         const diagnostic = mock.fn();
-        await diagnoseJobRoot(root, diagnostic, run);
+        await diagnoseFixtureJobRoot(root, diagnostic, run);
         if (stage === "during the query") {
           assert.equal(readFileSync(probe, "utf8"), "query entered");
           assert.equal(existsSync(join(fixture, "saved.log")), false);
