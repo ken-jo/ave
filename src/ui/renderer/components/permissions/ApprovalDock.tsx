@@ -645,6 +645,7 @@ export function ApprovalLaneCard({
 }: ApprovalDockProps) {
   const { t } = useTranslation();
   const titleId = useId();
+  const cardScrollRef = useRef<HTMLElement>(null);
   const request = queue[0];
   const approvalKeyboard = useApprovalKeyboard(request?.id ?? null);
   const requestId = request?.id;
@@ -655,6 +656,7 @@ export function ApprovalLaneCard({
   const remaining = Math.max(0, queue.length - 1);
   return (
     <section
+      ref={cardScrollRef}
       className={`${chatSurface({ elevation: "signal" })} pointer-events-auto flex ${FLOATING_LANE_ITEM_WIDTH} max-h-[min(100%,60dvh,28rem)] min-w-0 flex-col overflow-x-hidden overflow-y-auto overscroll-contain @max-[14rem]:max-h-[min(60dvh,28rem)] text-input-bar-foreground`}
       {...approvalKeyboard}
       data-testid={TEST_IDS.approvalLaneCard}
@@ -684,6 +686,7 @@ export function ApprovalLaneCard({
         key={request.id}
         actionTitleVisible={false}
         narrowLaneScroll
+        cardScrollRef={cardScrollRef}
         scrollWhenShort
         open
         request={request}

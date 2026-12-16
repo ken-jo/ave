@@ -1,7 +1,8 @@
-import { triggerIntersection } from "../../../../test/renderer/setup.js";
+import { setContainerWidths, triggerIntersection } from "../../../../test/renderer/setup.js";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { ApprovalDock, ApprovalLaneCard } from "../components/permissions/ApprovalDock.js";
+import { FloatingRightLane } from "../components/FloatingRightLane.js";
 import { ApprovalHelpContext } from "../onboarding/approval-help-context.js";
 import { OnboardingSurfaceVisibilityContext, registerOpenModal } from "../../../components/ui/modal-presence.js";
 import type { ApprovalRequest } from "../types.js";
@@ -21,7 +22,7 @@ function request(id: string): ApprovalRequest {
 const helpExpanded = (scope: HTMLElement) => within(scope).getByTestId("approval-help-toggle").getAttribute("aria-expanded");
 
 beforeEach(() => { vi.spyOn(document, "hasFocus").mockReturnValue(true); });
-afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+afterEach(() => { cleanup(); setContainerWidths({ canvasWidth: Infinity }); vi.restoreAllMocks(); });
 
 describe("approval help on docked and lane cards", () => {
   it("opens by itself on a visible side-chat dock, and not on a hidden one", async () => {
@@ -171,10 +172,30 @@ describe("approval help on docked and lane cards", () => {
     },
   );
 
-  it("holds the claim below long evidence and acknowledges once after scrolling into view", async () => {
+  it("scrolls a clipped reason into view and acknowledges only when both observers see it", async () => {
     const claim = vi.fn(async () => ({ token: "approval-help-token" }));
     const ack = vi.fn(async (_token: string) => {});
     const release = vi.fn(async (_token: string) => {});
+    const scrolledCard = () => screen.queryByTestId("approval-help")?.closest("section.overflow-y-auto");
+    const measure = HTMLElement.prototype.getBoundingClientRect;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const scrollSection = scrolledCard();
+      if (this === scrollSection) return new DOMRect(0, 328.11, 400, 200);
+      if (this.dataset.testid === "approval-action-primary" && scrollSection) {
+        return new DOMRect(0, 420 - scrollSection.scrollTop, 400, 48);
+      }
+      if (this.dataset.testid === "approval-help-why" && scrollSection) {
+        return new DOMRect(0, 566.74 - scrollSection.scrollTop, 400, 34);
+      }
+      return measure.call(this);
+    });
+    const clientHeight = Object.getOwnPropertyDescriptor(Element.prototype, "clientHeight")?.get;
+    vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(function (this: Element) {
+      return this === scrolledCard() ? 200 : clientHeight?.call(this) ?? 0;
+    });
+    vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(function (this: Element) {
+      return this === scrolledCard() ? 300 : 0;
+    });
     render(
       <ApprovalHelpContext.Provider value={{ claim, release, ackShown: ack, revision: 0 }}>
         <ApprovalDock conversationLabel="Long command" queue={[{
@@ -183,34 +204,298 @@ describe("approval help on docked and lane cards", () => {
         }]} onDecide={vi.fn()} />
       </ApprovalHelpContext.Provider>,
     );
+    const focus = document.activeElement;
+    const windowScrollY = window.scrollY;
     const help = await screen.findByTestId("approval-help");
     const scrollSection = help.closest("section.overflow-y-auto");
     const opening = within(help).getByTestId("approval-help-why");
     assert(scrollSection instanceof HTMLElement);
     assert(opening);
     expect(screen.getByTestId("approval-action-primary").textContent?.length).toBeGreaterThan(1000);
-    const focus = document.activeElement;
-    const intro = help.querySelector("p");
-    assert(intro);
-    act(() => { expect(triggerIntersection(intro)).toBe(0); });
-    act(() => { triggerIntersection(opening, false); });
-    await act(async () => {
-      await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
-    });
-    expect(ack).not.toHaveBeenCalled();
-    expect(release).not.toHaveBeenCalled();
-    expect(scrollSection.scrollTop).toBe(0);
-    expect(document.activeElement).toBe(focus);
-
-    scrollSection.scrollTop = 1200;
-    fireEvent.scroll(scrollSection);
-    act(() => { expect(triggerIntersection(opening, true, scrollSection)).toBe(1); });
-    expect(ack).not.toHaveBeenCalled();
-    act(() => { expect(triggerIntersection(opening, true, null)).toBe(1); });
+    expect(566.74).toBeGreaterThan(scrollSection.getBoundingClientRect().bottom);
+    expect(opening.getBoundingClientRect().bottom).toBeLessThanOrEqual(scrollSection.getBoundingClientRect().bottom);
+    const deliverRatios = (cardRatio: number, viewportRatio: number) => {
+      act(() => {
+        expect(triggerIntersection(opening, cardRatio, scrollSection)).toBe(1);
+        expect(triggerIntersection(opening, viewportRatio, null)).toBe(1);
+      });
+    };
+    for (const [cardRatio, viewportRatio] of [[0.49, 0.5], [0.5, 0.49]] as const) {
+      deliverRatios(cardRatio, viewportRatio);
+      await act(async () => { await new Promise<void>((resolve) => requestAnimationFrame(() => resolve())); });
+      expect(ack).not.toHaveBeenCalled();
+    }
+    deliverRatios(0.5, 0.5);
     await waitFor(() => expect(ack).toHaveBeenCalledExactlyOnceWith("approval-help-token"));
     act(() => { triggerIntersection(opening); });
     expect(ack).toHaveBeenCalledOnce();
+    expect(release).not.toHaveBeenCalled();
+    expect(window.scrollY).toBe(windowScrollY);
     expect(document.activeElement).toBe(focus);
+  });
+
+  it.each([
+    "clipped reason", "ack", "ancestor moves", "wheel then ancestor moves", "scrollTop changes then ancestor moves", "close",
+    "dock wheel then ancestor moves", "dock scroll then ancestor moves", "composer keydown then ancestor moves", "attention loss",
+    "dock scroll pending at attention loss",
+  ])("preserves short-dock Help behavior when the scenario is %s", async (scenario) => {
+    const claim = vi.fn(async () => ({ token: "short-dock-help" }));
+    const ackShown = vi.fn();
+    const release = vi.fn();
+    const observeResize = vi.spyOn(ResizeObserver.prototype, "observe");
+    const disconnectResize = vi.spyOn(ResizeObserver.prototype, "disconnect");
+    const addListener = vi.spyOn(HTMLElement.prototype, "addEventListener");
+    const removeListener = vi.spyOn(HTMLElement.prototype, "removeEventListener");
+    let reasonTop = scenario === "clipped reason" ? 428 : 400;
+    let dockTop = 328;
+    const dockBottom = 408;
+    const dock = () => screen.queryByTestId(TEST_IDS.approvalDock);
+    const body = () => dock()?.querySelector<HTMLElement>('[data-testid="tool-approval-card"] > section');
+    const pane = () => screen.queryByTestId("conversation-scrollport");
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const offset = body()?.scrollTop ?? 0;
+      if (this === dock()) return new DOMRect(0, dockTop, 400, dockBottom - dockTop);
+      if (this === body()) return new DOMRect(0, 328, 400, 82);
+      if (this === pane()) return new DOMRect(0, 300, 400, 200);
+      if (this.dataset.testid === "approval-action-primary") return new DOMRect(0, 336 - offset, 400, 16);
+      if (this.dataset.testid === "approval-help-why") return new DOMRect(0, reasonTop - offset, 400, 32);
+      return new DOMRect();
+    });
+    vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(function (this: Element) {
+      return this === body() ? 82 : this === dock() ? dockBottom - dockTop : this === pane() ? 200 : 0;
+    });
+    vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(function (this: Element) {
+      return this === body() ? 160 : this === dock() ? 150 : 0;
+    });
+    render(
+      <div data-testid="conversation-scrollport" style={{ overflowY: "hidden" }}>
+        <textarea aria-label="Composer" />
+        <ApprovalHelpContext.Provider value={{ claim, release, ackShown, revision: 0 }}>
+          <ApprovalDock conversationLabel="Short split pane" queue={[{
+            ...request("short-dock"), toolName: "bash", toolCategory: "shell",
+            args: { command: "echo line" },
+          }]} onDecide={vi.fn()} />
+        </ApprovalHelpContext.Provider>
+      </div>,
+    );
+    const outer = dock();
+    const evidence = body();
+    assert(outer && evidence);
+    outer.style.overflowY = "auto";
+    const conversation = screen.getByTestId("conversation-scrollport");
+    conversation.scrollTop = 42;
+    const composer = screen.getByRole("textbox", { name: "Composer" });
+    composer.focus();
+    const windowScrollY = window.scrollY;
+    const reason = await screen.findByTestId("approval-help-why");
+    const command = within(evidence).getByTestId("approval-action-primary");
+    const visibleTop = Math.max(evidence.getBoundingClientRect().top, outer.getBoundingClientRect().top);
+    const visibleBottom = Math.min(evidence.getBoundingClientRect().bottom, outer.getBoundingClientRect().bottom);
+    expect(command.getBoundingClientRect().top).toBeGreaterThanOrEqual(visibleTop);
+    expect(command.getBoundingClientRect().bottom).toBeLessThanOrEqual(visibleBottom);
+    expect(evidence.scrollTop).toBe(scenario === "clipped reason" ? 0 : 8);
+    expect(outer.scrollTop).toBe(0);
+    expect(conversation.scrollTop).toBe(42);
+    expect(window.scrollY).toBe(windowScrollY);
+    expect(document.activeElement).toBe(composer);
+
+    const losesAttention = scenario.endsWith("attention loss");
+    if (losesAttention) {
+      const dockScrollPending = scenario === "dock scroll pending at attention loss";
+      const expectedOffset = dockScrollPending ? 8 : 0;
+      if (dockScrollPending) outer.scrollTop = 1;
+      release.mockImplementation(() => expect(evidence.scrollTop).toBe(expectedOffset));
+      vi.mocked(document.hasFocus).mockReturnValue(false);
+      fireEvent.blur(window);
+      expect(evidence.scrollTop).toBe(expectedOffset);
+      expect(helpExpanded(outer)).toBe("false");
+      expect(release).toHaveBeenCalledExactlyOnceWith("short-dock-help");
+      expect(ackShown).not.toHaveBeenCalled();
+    } else if (scenario.endsWith("ancestor moves")) {
+      if (scenario === "wheel then ancestor moves") fireEvent.wheel(evidence, { deltaY: 1 });
+      if (scenario === "scrollTop changes then ancestor moves") evidence.scrollTop = 9;
+      if (scenario === "dock wheel then ancestor moves") fireEvent.wheel(outer, { deltaY: 1 });
+      if (scenario === "dock scroll then ancestor moves") {
+        outer.scrollTop = 1;
+        fireEvent.scroll(outer);
+      }
+      if (scenario === "composer keydown then ancestor moves") fireEvent.keyDown(composer, { key: "a" });
+      const shouldRestore = scenario === "ancestor moves" || scenario === "composer keydown then ancestor moves";
+      const userOffset = scenario === "scrollTop changes then ancestor moves" ? 9 : 8;
+      dockTop = 332;
+      act(() => { triggerIntersection(command, (command.getBoundingClientRect().bottom - dockTop) / 16, null); });
+      if (shouldRestore) {
+        expect(evidence.scrollTop).toBe(0);
+        expect(command.getBoundingClientRect().top).toBeGreaterThanOrEqual(dockTop);
+        expect(command.getBoundingClientRect().bottom).toBeLessThanOrEqual(dockBottom);
+      } else {
+        expect(evidence.scrollTop).toBe(userOffset);
+      }
+      act(() => {
+        const { top, bottom, height } = reason.getBoundingClientRect();
+        triggerIntersection(reason, (Math.min(bottom, 410) - Math.max(top, 328)) / height, evidence);
+        triggerIntersection(reason, (Math.min(bottom, dockBottom) - Math.max(top, dockTop)) / height, null);
+      });
+      await act(async () => { await new Promise<void>((resolve) => requestAnimationFrame(() => resolve())); });
+      expect(ackShown).not.toHaveBeenCalled();
+      if (!shouldRestore) {
+        // The next layout would let Help reveal half the reason by scrolling back to 4.
+        reasonTop = 396;
+        fireEvent(window, new Event("resize"));
+        expect(evidence.scrollTop).toBe(userOffset);
+      }
+      return;
+    } else if (scenario === "close") {
+      fireEvent.click(within(outer).getByTestId("approval-help-toggle"));
+      expect(evidence.scrollTop).toBe(0);
+    } else {
+      const { top, bottom, height } = reason.getBoundingClientRect();
+      const visibleRatio = (clipBottom: number) => Math.max(0, Math.min(bottom, clipBottom) - Math.max(top, visibleTop)) / height;
+      const windowRatio = visibleRatio(visibleBottom);
+      expect(windowRatio).toBe(scenario === "clipped reason" ? 0 : 0.5);
+      act(() => {
+        expect(triggerIntersection(reason, visibleRatio(evidence.getBoundingClientRect().bottom), evidence)).toBe(1);
+        expect(triggerIntersection(reason, windowRatio, null)).toBe(1);
+      });
+      await act(async () => { await new Promise<void>((resolve) => requestAnimationFrame(() => resolve())); });
+    }
+    if (scenario !== "ack") {
+      expect(ackShown).not.toHaveBeenCalled();
+    } else {
+      expect(ackShown).toHaveBeenCalledExactlyOnceWith("short-dock-help");
+    }
+    expect(claim).toHaveBeenCalledOnce();
+    if (scenario === "ack" || scenario === "close" || losesAttention) {
+      const resizeIndex = observeResize.mock.calls.findIndex(([target]) => target === reason);
+      expect(resizeIndex).toBeGreaterThanOrEqual(0);
+      expect(disconnectResize.mock.contexts).toContain(observeResize.mock.contexts[resizeIndex]);
+      expect(triggerIntersection(reason, 1, evidence)).toBe(0);
+      expect(triggerIntersection(reason, 1, null)).toBe(0);
+      expect(triggerIntersection(command, 1, null)).toBe(0);
+      for (const element of [evidence, outer, conversation]) {
+        for (const event of ["wheel", "keydown", "pointerdown", "scroll"]) {
+          const index = addListener.mock.calls.findIndex(([type], i) => type === event && addListener.mock.contexts[i] === element);
+          expect(index).toBeGreaterThanOrEqual(0);
+          const listener = addListener.mock.calls[index]?.[1];
+          expect(removeListener.mock.calls.some(([type, callback, capture], i) => type === event && callback === listener &&
+            Boolean(capture) === (event !== "scroll") && removeListener.mock.contexts[i] === element)).toBe(true);
+        }
+      }
+    }
+  });
+
+  it.each(["lane clip", "pane clip", "resize"] as const)("reveals provisional Help after accounting for the %s", async (scenario) => {
+    const claim = vi.fn(async () => ({ token: "narrow-lane-help" }));
+    const ackShown = vi.fn();
+    const lane = () => screen.queryByTestId("floating-right-lane");
+    const card = () => screen.queryByTestId(TEST_IDS.approvalLaneCard);
+    const body = () => card()?.querySelector<HTMLElement>("section.overflow-y-auto");
+    const pane = () => screen.queryByTestId("conversation-scrollport");
+    const paneClips = scenario === "pane clip";
+    let narrow = scenario !== "resize";
+    const measure = HTMLElement.prototype.getBoundingClientRect;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const outer = card();
+      if (paneClips && this === pane()) return new DOMRect(0, 290, 200, 155);
+      if (this === lane()) return new DOMRect(0, 290, narrow ? 200 : 260, narrow ? 175 : 110);
+      if (this === outer) return new DOMRect(0, 300, narrow ? 200 : 260, 200);
+      if (this === body()) return new DOMRect(0, 340 - (outer?.scrollTop ?? 0), narrow ? 200 : 260, narrow ? 400 : 160);
+      const offset = (outer?.scrollTop ?? 0) + (body()?.scrollTop ?? 0);
+      if (this.dataset.testid === "approval-action-primary") {
+        return new DOMRect(0, (narrow ? 352 : 384) - offset, narrow ? 200 : 260, 16);
+      }
+      if (this.dataset.testid === "approval-help-why") {
+        return new DOMRect(0, (narrow ? 448 : 408) - offset, narrow ? 200 : 260, 34);
+      }
+      return measure.call(this);
+    });
+    vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(function (this: Element) {
+      if (paneClips && this === pane()) return 155;
+      return this === lane() ? (narrow ? 175 : 110) : this === card() ? 200 : this === body() ? (narrow ? 400 : 160) : 0;
+    });
+    vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(function (this: Element) {
+      return this === card() ? (narrow ? 480 : 200) : this === body() ? 400 : 0;
+    });
+    render(
+      <div data-testid="conversation-scrollport" style={paneClips ? { overflowY: "hidden" } : undefined}>
+        <button type="button">Composer</button>
+        <ApprovalHelpContext.Provider value={{ claim, release: vi.fn(), ackShown, revision: 0 }}>
+          <FloatingRightLane>
+            <ApprovalLaneCard conversationLabel="Narrow lane" queue={[{
+              ...request("long-lane-evidence"), toolName: "bash", toolCategory: "shell",
+              args: { command: "echo line\n".repeat(150) },
+            }]} onDecide={vi.fn()} />
+          </FloatingRightLane>
+        </ApprovalHelpContext.Provider>
+      </div>,
+    );
+    const conversation = screen.getByTestId("conversation-scrollport");
+    const laneRoot = screen.getByTestId("floating-right-lane");
+    // The unit DOM has no generated stylesheet or container-query layout.
+    laneRoot.style.overflowY = "auto";
+    laneRoot.scrollTop = 0;
+    conversation.scrollTop = 42;
+    const composer = screen.getByRole("button", { name: "Composer" });
+    composer.focus();
+    const windowScrollY = window.scrollY;
+    const reason = await screen.findByTestId("approval-help-why");
+    const outer = card();
+    const evidence = body();
+    assert(outer && evidence);
+    const ratio = (...clips: DOMRect[]) => {
+      const { top, bottom, height } = reason.getBoundingClientRect();
+      return Math.max(0, Math.min(bottom, ...clips.map((clip) => clip.bottom)) -
+        Math.max(top, ...clips.map((clip) => clip.top))) / height;
+    };
+    const deliver = (root: HTMLElement) => act(() => {
+      const cardRatio = ratio(evidence.getBoundingClientRect(), root.getBoundingClientRect());
+      const windowClips = [evidence.getBoundingClientRect(), outer.getBoundingClientRect(),
+        laneRoot.getBoundingClientRect(), new DOMRect(0, 0, window.innerWidth, window.innerHeight)];
+      if (paneClips) windowClips.push(conversation.getBoundingClientRect());
+      expect(triggerIntersection(reason, cardRatio, root)).toBe(1);
+      expect(triggerIntersection(reason, ratio(...windowClips), null)).toBe(1);
+    });
+    if (scenario === "resize") {
+      deliver(evidence);
+      expect(ackShown).not.toHaveBeenCalled();
+      const previousBodyOffset = evidence.scrollTop;
+      narrow = true;
+      await act(async () => { setContainerWidths({ canvasWidth: 200 }); });
+      expect(previousBodyOffset).toBeGreaterThan(0);
+      expect(triggerIntersection(reason, 0, evidence)).toBe(0);
+      expect(screen.getByTestId("approval-help-why")).toBe(reason);
+    }
+    deliver(outer);
+    await waitFor(() => expect(ackShown).toHaveBeenCalledExactlyOnceWith("narrow-lane-help"));
+    expect(claim).toHaveBeenCalledOnce();
+    expect(outer.scrollTop).toBe(paneClips ? 37 : 17);
+    expect(body()?.scrollTop).toBe(0);
+    expect(laneRoot.scrollTop).toBe(0);
+    expect(conversation.scrollTop).toBe(42);
+    expect(window.scrollY).toBe(windowScrollY);
+    expect(document.activeElement).toBe(composer);
+  });
+
+  it("keeps the next eligible card closed after the first card acknowledges Help", async () => {
+    const ackShown = vi.fn();
+    const claim = vi.fn<() => Promise<AutoTipClaimOutcome>>(async () => (
+      ackShown.mock.calls.length ? "already-seen" : { token: "approval-help-token" }
+    ));
+    const guide = { claim, release: vi.fn(), ackShown, revision: 0 };
+    const card = (id: string) => (
+      <ApprovalHelpContext.Provider value={guide}>
+        <ApprovalLaneCard key={id} conversationLabel="Host request" queue={[request(id)]} onDecide={vi.fn()} />
+      </ApprovalHelpContext.Provider>
+    );
+    const { rerender } = render(card("first"));
+    const reason = await screen.findByTestId("approval-help-why");
+    act(() => { triggerIntersection(reason); });
+    await waitFor(() => expect(ackShown).toHaveBeenCalledExactlyOnceWith("approval-help-token"));
+
+    await act(async () => rerender(card("second")));
+    expect(claim).toHaveBeenCalledTimes(2);
+    expect(helpExpanded(screen.getByTestId(TEST_IDS.approvalLaneCard))).toBe("false");
+    expect(ackShown).toHaveBeenCalledOnce();
   });
 
   it.each(["before", "after"])("retries a mounted card when another reservation releases %s the refusal", async (order) => {

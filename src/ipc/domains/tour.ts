@@ -8,6 +8,7 @@ import { UNAUTHORIZED_FRAME, admitHostRendererSender, auditUnauthorized } from "
 import { validateAppWindowMainFrameSender } from "../app-window-sender.js";
 import { CHANNELS } from "../../contract/app-contract.js";
 import {
+  APPROVAL_HELP_SCENARIO_ID,
   isAutomaticScenarioId,
   isGuideMilestoneId,
   isReleaseScenarioId,
@@ -66,6 +67,7 @@ const PROPOSAL_KEY_PATTERN = /^[a-zA-Z0-9._-]+:[a-zA-Z0-9._-]+$/;
 const PROPOSAL_KEY_MAX_LENGTH = 200;
 
 const LOCALE_TAG_MAX_LENGTH = 35;
+const MAX_APPROVAL_HELP_RESERVATIONS = 2;
 
 function readLocale(value: unknown): string {
   return typeof value === "string" && value.length > 0 && value.length <= LOCALE_TAG_MAX_LENGTH
@@ -360,6 +362,7 @@ export function registerTourHandlers(deps: IpcDeps): void {
   }
   let autoTipGrant: AutoTipGrant | null = null;
   let autoTipSpent = false;
+  let approvalHelpReservations = 0;
   const clearGrant = (grant: AutoTipGrant) => {
     autoTipGrant = null;
     grant.stopWatching();
@@ -417,10 +420,16 @@ export function registerTourHandlers(deps: IpcDeps): void {
         }
         // The eligibility read is asynchronous. Checking and taking the slot happen in the same turn.
         if (autoTipSpent) return { ok: true, granted: false, reason: "budget-spent" };
+        if (scenarioId === APPROVAL_HELP_SCENARIO_ID && approvalHelpReservations >= MAX_APPROVAL_HELP_RESERVATIONS) {
+          return { ok: true, granted: false, reason: "budget-spent" };
+        }
         if (autoTipGrant) return { ok: true, granted: false, reason: "budget-reserved" };
         const token = randomUUID();
         grant = { owner, scenarioId, token, stopWatching };
         autoTipGrant = grant;
+        // Allow a retry after an interrupted opening. Reservations also cover
+        // renderer loss before a release arrives, and only a visible ack writes history.
+        if (scenarioId === APPROVAL_HELP_SCENARIO_ID) approvalHelpReservations++;
         return { ok: true, granted: true, token };
       } finally {
         if (!grant) stopWatching();

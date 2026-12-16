@@ -42,7 +42,7 @@ if (typeof (vi as { unstubAllGlobals?: unknown }).unstubAllGlobals !== "function
 
 const liveIntersectionObservers = new Set<TestIntersectionObserver>();
 // New observers receive each target's retained intersection state, not only future trigger events.
-const intersectionStates = new Map<Element, boolean>();
+const intersectionStates = new Map<Element, number>();
 
 afterEach(() => {
   cleanup();
@@ -80,7 +80,7 @@ class TestIntersectionObserver implements IntersectionObserver {
     this.targets.add(target);
     // Queue current-state delivery to match asynchronous browser observer behavior.
     queueMicrotask(() => {
-      this.deliver(target, intersectionStates.get(target) ?? false);
+      this.deliver(target, intersectionStates.get(target) ?? 0);
     });
   }
 
@@ -97,14 +97,14 @@ class TestIntersectionObserver implements IntersectionObserver {
     return [];
   }
 
-  deliver(target: Element, isIntersecting: boolean): boolean {
+  deliver(target: Element, intersectionRatio: number): boolean {
     if (!this.targets.has(target)) return false;
     const rect = target.getBoundingClientRect();
     this.callback(
       [{
         target,
-        isIntersecting,
-        intersectionRatio: isIntersecting ? 1 : 0,
+        isIntersecting: intersectionRatio > 0,
+        intersectionRatio,
         boundingClientRect: rect,
         intersectionRect: rect,
         rootBounds: null,
@@ -117,12 +117,13 @@ class TestIntersectionObserver implements IntersectionObserver {
 }
 
 // Retain intersection state for new observers and return the number of actual watchers.
-export function triggerIntersection(target: Element, isIntersecting = true, root?: Element | null): number {
-  if (root === undefined) intersectionStates.set(target, isIntersecting);
+export function triggerIntersection(target: Element, intersection: boolean | number = true, root?: Element | null): number {
+  const ratio = typeof intersection === "number" ? intersection : Number(intersection);
+  if (root === undefined) intersectionStates.set(target, ratio);
   let delivered = 0;
   for (const observer of [...liveIntersectionObservers]) {
     if (root !== undefined && observer.root !== root) continue;
-    if (observer.deliver(target, isIntersecting)) delivered += 1;
+    if (observer.deliver(target, ratio)) delivered += 1;
   }
   return delivered;
 }
