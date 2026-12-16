@@ -118,6 +118,9 @@ export interface BrowserGuest {
   isFocused?(): boolean;
   focus?(): void;
   blur?(): void;
+  readonly session?: {
+    fetch(input: string, init?: RequestInit): Promise<Response>;
+  };
 }
 
 /** Every tab a layout keeps: shown in a pane, hidden but still open (`openSurfaces`), or in a side panel — each once. A hidden tab

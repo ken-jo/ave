@@ -24,6 +24,13 @@ export class BrowserSitePermissions {
     return validateExternalUrl(url).ok && origin !== null && this.sessions.get(sessionId)?.has(origin) === true;
   }
 
+  /** Any conversation grant that names this exact origin (either the site card's "this site" answer or a remembered web_fetch origin allow); any-site grants never count. */
+  hasExactOriginGrant(sessionId: string, url: string): boolean {
+    const origin = browserOrigin(url);
+    return validateExternalUrl(url).ok && origin !== null
+      && (this.sessions.get(sessionId)?.has(origin) === true || sessionSiteOriginAllowed(sessionId, origin));
+  }
+
   allow(sessionId: string, url: string, choice: BrowserSiteChoice): void {
     const origin = browserOrigin(url);
     if (!sessionId || origin === null || !validateExternalUrl(url).ok) throw new Error("Invalid browser site grant");

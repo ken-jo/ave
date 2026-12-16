@@ -64,11 +64,21 @@ describe("browser tool CDP surface", () => {
   it.each(MODULES)("%s names only allow-listed DevTools methods", (path) => {
     const source = readFileSync(join(REPO, path), "utf8");
     const layoutProbe = path === "src/main/browser/browser-layout-probe.ts";
+    const evalModule = path === "src/main/browser/browser-eval.ts";
     if (layoutProbe) {
       expect(source.match(/session\.send\(/g)).toHaveLength(1);
       expect(source).toContain(`expression: "({ width: innerWidth, height: innerHeight, visible: document.visibilityState !== 'hidden' })", returnByValue: true`);
       expect(source.match(/expression:/g)).toHaveLength(1);
       expect(source).toContain('browserLayoutReady(session: CdpSession)');
+    }
+    if (evalModule) {
+      expect(source.match(/(["'])Runtime\.evaluate\1/g)).toHaveLength(1);
+      expect(source).toContain("withGuardedAction(");
+      expect(source).toContain('tab.targetKind === "popup"');
+      expect(source).toContain("tab.openerTabId !== null");
+      expect(source).toContain("userGesture: false");
+      expect(source).toContain("awaitPromise: true");
+      expect(source).toContain("returnByValue: true");
     }
     const named = [...source.matchAll(CDP_LITERAL)].flatMap((match) => match[1] === undefined ? [] : [match[1]]);
     const siteNavigation = path === "src/main/browser/browser-site-navigation.ts";
@@ -90,7 +100,7 @@ describe("browser tool CDP surface", () => {
     }
     expect(named.filter((method) => !ALLOWED_CDP_METHODS.has(method) && !(siteNavigation && siteMethods.has(method))
       && !(selection && selectionMethods.has(method)) && !(navigationWatch && navigationMethods.has(method)) && !(path === "src/main/browser/browser-actions.ts" && method === "Emulation.setFocusEmulationEnabled")
-      && !(layoutProbe && method === "Runtime.evaluate")
+      && !((layoutProbe || evalModule) && method === "Runtime.evaluate")
       && !(captureScroll.has(path) && ["Page.createIsolatedWorld", "Runtime.callFunctionOn"].includes(method)))).toEqual([]);
     for (const forbidden of [
       /\bRuntime\./,
@@ -105,6 +115,7 @@ describe("browser tool CDP surface", () => {
       if (layoutProbe && forbidden.source === "\\bRuntime\\.") continue;
       if (siteNavigation && forbidden.source === "\\bFetch\\.") continue;
       let checked = selection ? source.replace(/(["'])Runtime\.(?:callFunctionOn|releaseObject)\1/g, '""') : source;
+      if (evalModule) checked = checked.replace(/(["'])Runtime\.evaluate\1/g, '""');
       if (navigationWatch) checked = checked.replace(/(["'])Network\.(?:enable|responseReceived|loadingFailed)\1/g, '""');
       if (captureScroll.has(path)) {
         expect(source).toContain("captureScrollParameters(");
@@ -167,5 +178,21 @@ describe("browser tool CDP surface", () => {
       expect(source).not.toMatch(/Runtime\.callFunctionOn[^\n]*functionDeclaration:/);
       expect(source).not.toMatch(/Runtime\.callFunctionOn[^\n]*expression:/);
     }
+  });
+
+  it("keeps browser_fetch confined to session fetch with same-origin redirect and private-network pins", () => {
+    const fetchSource = readFileSync(join(REPO, "src/main/browser/browser-page-fetch.ts"), "utf8");
+    expect(fetchSource).toContain("fetchPublicHttpResponse(");
+    expect(fetchSource).toContain("allowPrivateNetworks: false");
+    expect(fetchSource).toContain("allowLoopback: false");
+    expect(fetchSource).toContain("allowCarrierGradeNat: false");
+    expect(fetchSource).toContain('credentials: "include"');
+    expect(fetchSource).toContain('"set-cookie"');
+    expect(fetchSource).toContain('"cookie"');
+    expect(fetchSource).toContain('"authorization"');
+    expect(fetchSource).toContain('tab.targetKind === "popup"');
+    expect(fetchSource).toContain("tab.openerTabId !== null");
+    expect(fetchSource).toContain("options.approvedOrigin");
+    expect(fetchSource).toContain("screenEgressRequest(");
   });
 });

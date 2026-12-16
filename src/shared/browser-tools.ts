@@ -18,6 +18,8 @@ export const BROWSER_TOOL = {
   upload: "browser_upload",
   pressKey: "browser_press_key",
   batch: "browser_batch",
+  eval: "browser_eval",
+  fetch: "browser_fetch",
   tabNew: "browser_tab_new",
   tabClose: "browser_tab_close",
 } as const;

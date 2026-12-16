@@ -52,7 +52,8 @@ const REF_PATTERN = /^e\d+$/;
 const PAGE_OBSERVATION_ACTIONS = Object.freeze({
   [BROWSER_TOOL.click]: "click", [BROWSER_TOOL.type]: "type", [BROWSER_TOOL.pressKey]: "press-key",
   [BROWSER_TOOL.hover]: "hover", [BROWSER_TOOL.drag]: "drag", [BROWSER_TOOL.select]: "select",
-  [BROWSER_TOOL.scroll]: "scroll", [BROWSER_TOOL.batch]: "batch",
+  [BROWSER_TOOL.scroll]: "scroll", [BROWSER_TOOL.batch]: "batch", [BROWSER_TOOL.eval]: "eval",
+  [BROWSER_TOOL.fetch]: "fetch",
 } as const);
 
 const BATCH_STEP_TOOL_NAMES: Readonly<Record<BrowserBatchAction, BrowserToolName>> = {
@@ -998,6 +999,133 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
       });
     },
 
+    [BROWSER_TOOL.eval]: async (input, ctx) => {
+      if (typeof input.expression !== "string" || input.expression.trim().length === 0 || input.expression.length > 32_768) {
+        return failure("expression must be a non-empty string of at most 32768 characters");
+      }
+      if (input.args !== undefined && (!Array.isArray(input.args) || input.args.length > 16)) {
+        return failure("args must be an array of at most 16 items");
+      }
+      const target = await mutationTarget(input, ctx);
+      if (!target.ok) return target.result;
+      const changed = unchangedSinceApproval(ctx, target.resolved);
+      if (changed) return changed;
+      if (target.resolved.tab.targetKind === "popup" || target.resolved.tab.openerTabId !== null) {
+        return failure("browser_eval is not allowed in popup tabs with an opener");
+      }
+      if (!target.resolved.origin) {
+        return failure("browser_eval requires a tab on an http:// or https:// origin");
+      }
+      if (target.resolved.opener === "agent" && !ctx.hasExactBrowserSiteGrant?.(target.resolved.origin)) {
+        return failure("browser_eval requires an exact-origin this-site grant; any-site grants do not cover it");
+      }
+      return runMutation(ctx, target, "eval", async (actions, _onTarget, leaseSignal) => {
+        const fresh = recheck(input, ctx, target);
+        if (!fresh.ok) return fresh.result;
+        const stepChanged = unchangedSinceApproval(ctx, fresh.resolved);
+        if (stepChanged) return stepChanged;
+        if (fresh.resolved.tab.targetKind === "popup" || fresh.resolved.tab.openerTabId !== null) {
+          return failure("browser_eval is not allowed in popup tabs with an opener");
+        }
+        if (!fresh.resolved.origin) {
+          return failure("browser_eval requires a tab on an http:// or https:// origin");
+        }
+        if (fresh.resolved.opener === "agent" && !ctx.hasExactBrowserSiteGrant?.(fresh.resolved.origin)) {
+          return failure("browser_eval requires an exact-origin this-site grant; any-site grants do not cover it");
+        }
+        const evalResult = await actions.evalPage(
+          pageTarget(ctx, fresh, leaseSignal),
+          input.expression as string,
+          input.args as readonly unknown[] | undefined,
+          TOOL_TIMEOUT_POLICY.browserEvalMs,
+        );
+        const outcome = await actions.settle({ tab: fresh.resolved.tab, signal: ctx.abortSignal ?? new AbortController().signal });
+        const header = withDismissedDialogs(fresh.resolved.tab.guest?.id, {
+          tabId: target.resolved.tab.handle,
+          done: BROWSER_TOOL.eval,
+          url: outcome.url,
+          origin: browserOrigin(outcome.url),
+          title: fresh.resolved.tab.guest?.getTitle() ?? evalResult.title,
+          ...(evalResult.truncated ? { truncated: true } : {}),
+        });
+        return {
+          output: fenceBrowserReadContent(header, JSON.stringify(evalResult.value) ?? "null"),
+          isError: false,
+        };
+      });
+    },
+
+    [BROWSER_TOOL.fetch]: async (input, ctx) => {
+      if (input.method !== undefined && (typeof input.method !== "string" || !/^(?:GET|HEAD)$/i.test(input.method.trim()))) {
+        return failure("browser_fetch only supports read-only GET and HEAD requests");
+      }
+      const method = input.method === undefined ? "GET" : (input.method.trim().toUpperCase() as "GET" | "HEAD");
+      const url = validUrl(input.url);
+      if (!url.ok) return url.result;
+      let headers: Record<string, string> | undefined;
+      if (input.headers !== undefined) {
+        if (input.headers === null || typeof input.headers !== "object" || Array.isArray(input.headers)) {
+          return failure("headers must be a plain object mapping header names to strings");
+        }
+        const entries: Record<string, string> = {};
+        for (const [k, v] of Object.entries(input.headers as Record<string, unknown>)) {
+          if (typeof v !== "string") return failure(`header ${k} must have a string value`);
+          entries[k] = v;
+        }
+        headers = entries;
+      }
+      const target = live(input, ctx);
+      if (!target.ok) return target.result;
+      const changed = unchangedSinceApproval(ctx, target.resolved);
+      if (changed) return changed;
+      if (target.resolved.tab.targetKind === "popup" || target.resolved.tab.openerTabId !== null) {
+        return failure("browser_fetch is not allowed in popup tabs with an opener");
+      }
+      if (!target.resolved.origin) {
+        return failure("browser_fetch requires a tab on an http:// or https:// origin");
+      }
+      if (url.origin !== target.resolved.origin) {
+        return failure(`browser_fetch URL must match the tab's exact origin (${target.resolved.origin})`);
+      }
+      if (target.resolved.opener === "agent" && !ctx.hasExactBrowserSiteGrant?.(target.resolved.origin)) {
+        return failure("browser_fetch requires an exact-origin this-site grant; any-site grants do not cover it");
+      }
+      return observeAgentBrowserCommand(target.resolved.tab, "fetch", () => run(async (actions) => {
+        const fresh = recheck(input, ctx, target);
+        if (!fresh.ok) return fresh.result;
+        const stepChanged = unchangedSinceApproval(ctx, fresh.resolved);
+        if (stepChanged) return stepChanged;
+        if (fresh.resolved.tab.targetKind === "popup" || fresh.resolved.tab.openerTabId !== null) {
+          return failure("browser_fetch is not allowed in popup tabs with an opener");
+        }
+        if (!fresh.resolved.origin || url.origin !== fresh.resolved.origin) {
+          return failure(`browser_fetch URL must match the tab's exact origin (${fresh.resolved.origin ?? "unknown"})`);
+        }
+        if (fresh.resolved.opener === "agent" && !ctx.hasExactBrowserSiteGrant?.(fresh.resolved.origin)) {
+          return failure("browser_fetch requires an exact-origin this-site grant; any-site grants do not cover it");
+        }
+        const fetched = await actions.fetchPage(pageTarget(ctx, fresh), {
+          url: url.url,
+          method,
+          ...(headers ? { headers } : {}),
+          approvedOrigin: fresh.resolved.origin,
+          timeoutMs: TOOL_TIMEOUT_POLICY.browserFetchMs,
+          ...(ctx.checkBrowserFetchTarget ? { authorizeHop: ctx.checkBrowserFetchTarget } : {}),
+        });
+        const header = withDismissedDialogs(fresh.resolved.tab.guest?.id, {
+          tabId: target.resolved.tab.handle,
+          done: BROWSER_TOOL.fetch,
+          url: fetched.url,
+          finalUrl: fetched.finalUrl,
+          status: fetched.status,
+          statusText: fetched.statusText,
+          headers: fetched.headers,
+          ...(fetched.truncated ? { truncated: true } : {}),
+        });
+        return { output: fenceBrowserReadContent(header, fetched.body), isError: false };
+      }), ctx.abortSignal);
+    },
+
     [BROWSER_TOOL.tabNew]: async (input, ctx) => {
       const url = validUrl(input.url);
       if (!url.ok) return url.result;
@@ -1042,6 +1170,8 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
     [BROWSER_TOOL.type]: ["tabId", "ref", "text", "submit"],
     [BROWSER_TOOL.pressKey]: ["tabId", "ref", "key", "modifiers"],
     [BROWSER_TOOL.batch]: ["tabId", "steps", "returnDelta"],
+    [BROWSER_TOOL.eval]: ["tabId", "expression", "args"],
+    [BROWSER_TOOL.fetch]: ["tabId", "url", "method", "headers"],
     [BROWSER_TOOL.tabNew]: ["url"],
     [BROWSER_TOOL.tabClose]: ["tabId"],
   };

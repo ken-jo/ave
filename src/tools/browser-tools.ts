@@ -19,7 +19,8 @@ import {
 } from "../shared/browser-tools.js";
 export { browserOrigin } from "../shared/browser-tools.js";
 import { validateExternalUrl } from "../shared/external-url.js";
-import type { ApprovalMemoryScope, BrowserTabOpener } from "../shared/permissions-events.js";
+import type { ApprovalMemory, ApprovalMemoryScope, BrowserTabOpener } from "../shared/permissions-events.js";
+import type { BrowserSitePermissions } from "../permissions/browser-site-permissions.js";
 import type { ToolCategory } from "../shared/permission-review-status.js";
 import type {
   BrowserGuest,
@@ -107,6 +108,34 @@ export interface BrowserPageActions<G extends BrowserGuest = BrowserGuest> {
   navigate(target: BrowserActionTab<G>, url: string, approvedOrigin: string): Promise<BrowserPageReadiness>;
   /** Wait for a committed main document; subresources may still be loading. */
   settle(target: BrowserActionTab<G>): Promise<BrowserPageReadiness>;
+  evalPage(target: BrowserActionTab<G>, expression: string, args: readonly unknown[] | undefined, timeoutMs: number): Promise<BrowserEvalResult>;
+  fetchPage(target: BrowserActionTab<G>, options: BrowserPageFetchOptions): Promise<BrowserPageFetchResult>;
+}
+
+export interface BrowserEvalResult {
+  readonly url: string;
+  readonly title: string;
+  readonly value: unknown;
+  readonly truncated: boolean;
+}
+
+export interface BrowserPageFetchOptions {
+  readonly url: string;
+  readonly method?: "GET" | "HEAD";
+  readonly headers?: Readonly<Record<string, string>>;
+  readonly approvedOrigin: string;
+  readonly timeoutMs: number;
+  readonly authorizeHop?: (url: URL, signal?: AbortSignal) => Promise<void>;
+}
+
+export interface BrowserPageFetchResult {
+  readonly url: string;
+  readonly finalUrl: string;
+  readonly status: number;
+  readonly statusText: string;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly body: string;
+  readonly truncated: boolean;
 }
 
 export interface BrowserToolDeps<G extends BrowserGuest = BrowserGuest> extends SessionWindowScopeDeps {
@@ -125,7 +154,9 @@ export const BROWSER_PRESSABLE_KEYS = [
 
 const MAX_WAIT_MS = TOOL_TIMEOUT_POLICY.browserWaitMaxMs;
 const canonicalBrowserNavigationTools = new WeakSet<object>();
+const canonicalBrowserFetchTools = new WeakSet<object>();
 const canonicalBrowserTools = new WeakSet<object>();
+const browserTabResolvers = new WeakMap<object, (raw: unknown, sessionId: string | undefined) => ResolvedBrowserTab<BrowserGuest> | undefined>();
 
 
 export function userOwnedBrowserScopeOf(tool: Tool, memory: import("../shared/permissions-events.js").ApprovalMemory | undefined): Extract<ApprovalMemoryScope, { kind: "browser-origin" }> | undefined {
@@ -149,6 +180,66 @@ export function agentBrowserScopeOf(tool: Tool, memory: import("../shared/permis
 
 export function isCanonicalBrowserNavigationTool(tool: unknown): boolean {
   return typeof tool === "object" && tool !== null && canonicalBrowserNavigationTools.has(tool);
+}
+
+export function isCanonicalBrowserFetchTool(tool: unknown): boolean {
+  return typeof tool === "object" && tool !== null && canonicalBrowserFetchTools.has(tool);
+}
+
+export function browserExactOriginAdmissionDenial(
+  tool: Tool,
+  input: BrowserToolInput,
+  approvalMemory: ApprovalMemory | undefined,
+  sessionId: string | undefined,
+  browserSites: Pick<BrowserSitePermissions, "hasExactOriginGrant"> | undefined,
+): { code: string; reason: string } | undefined {
+  if (!canonicalBrowserTools.has(tool)) return undefined;
+  if (tool.name !== BROWSER_TOOL.eval && tool.name !== BROWSER_TOOL.fetch) return undefined;
+  if (tool.name === BROWSER_TOOL.fetch && input.method !== undefined) {
+    if (typeof input.method !== "string" || !/^(?:GET|HEAD)$/i.test(input.method.trim())) {
+      return {
+        code: "browser-fetch-method-not-allowed",
+        reason: "browser_fetch only supports read-only GET and HEAD requests; mutating methods are not allowed.",
+      };
+    }
+  }
+  const resolved = browserTabResolvers.get(tool)?.(input, sessionId);
+  if (resolved) {
+    if (resolved.tab.targetKind === "popup" || resolved.tab.openerTabId !== null) {
+      return {
+        code: "browser-popup-disallowed",
+        reason: `${tool.name} is not allowed in popup tabs with an opener.`,
+      };
+    }
+    if (resolved.origin === null) {
+      return {
+        code: "browser-origin-required",
+        reason: `${tool.name} requires a tab on an http:// or https:// origin.`,
+      };
+    }
+    if (tool.name === BROWSER_TOOL.fetch && typeof input.url === "string") {
+      const checked = validateExternalUrl(input.url);
+      if (!checked.ok || browserOrigin(checked.url) !== resolved.origin) {
+        return {
+          code: "browser-fetch-cross-origin",
+          reason: `browser_fetch URL must match the tab's exact origin (${resolved.origin}).`,
+        };
+      }
+    }
+  }
+  const memoryScope = approvalMemory?.kind === "key" ? approvalMemory.scope : undefined;
+  const memoryOrigin = memoryScope?.kind === "browser-origin" ? memoryScope : undefined;
+  const isAgentOpened = memoryOrigin ? memoryOrigin.tabOpener === "agent" : resolved?.opener === "agent";
+  if (isAgentOpened) {
+    const origin = resolved?.origin ?? memoryOrigin?.origin ?? null;
+    if (!origin || !sessionId || !browserSites?.hasExactOriginGrant(sessionId, origin)) {
+      return {
+        code: "browser-exact-origin-grant-required",
+        reason: `${tool.name} requires an exact-origin this-site grant; any-site grants do not cover it.`,
+      };
+    }
+  }
+  return undefined;
 }
 
 /** A tab handle from browser_tabs (minted by the main-side registry). */
@@ -492,6 +583,39 @@ export function createBrowserTools<G extends BrowserGuest>(deps: BrowserToolDeps
     }),
     createDynamicTool({
       ...common,
+      ...pageAction,
+      name: BROWSER_TOOL.eval,
+      description: t("be_browserTools.evalDescription"),
+      resolveHostCeilingMs: () => TOOL_TIMEOUT_POLICY.browserEvalMs + 15_000,
+      jsonSchema: object({
+        tabId: tabIdProperty,
+        expression: { type: "string", minLength: 1, maxLength: 32_768, description: t("be_browserTools.evalExpressionDescription") },
+        args: { type: "array", maxItems: 16, description: t("be_browserTools.evalArgsDescription") },
+      }, ["expression"]),
+      execute: execute(BROWSER_TOOL.eval),
+    }),
+    createDynamicTool({
+      ...common,
+      name: BROWSER_TOOL.fetch,
+      description: t("be_browserTools.fetchDescription"),
+      category: "network",
+      isReadOnly: () => true,
+      approvalMemoryScope: pageScope,
+      resolveHostCeilingMs: () => TOOL_TIMEOUT_POLICY.browserFetchMs + 15_000,
+      jsonSchema: object({
+        tabId: tabIdProperty,
+        url: { type: "string", minLength: 1, description: t("be_browserTools.fetchUrlDescription") },
+        method: { type: "string", enum: ["GET", "HEAD"], description: t("be_browserTools.fetchMethodDescription") },
+        headers: {
+          type: "object",
+          additionalProperties: { type: "string" },
+          description: t("be_browserTools.fetchHeadersDescription"),
+        },
+      }, ["url"]),
+      execute: execute(BROWSER_TOOL.fetch),
+    }),
+    createDynamicTool({
+      ...common,
       name: BROWSER_TOOL.tabNew,
       description: t("be_browserTools.tabNewDescription"),
       category: "network",
@@ -538,6 +662,8 @@ export function createBrowserTools<G extends BrowserGuest>(deps: BrowserToolDeps
       });
     };
     if (tool.name === BROWSER_TOOL.navigate || tool.name === BROWSER_TOOL.tabNew) canonicalBrowserNavigationTools.add(tool);
+    if (tool.name === BROWSER_TOOL.fetch) canonicalBrowserFetchTools.add(tool);
+    browserTabResolvers.set(tool, (raw, sessionId) => policy.resolveTab(asInput(raw), sessionId));
     return tool;
   });
 }

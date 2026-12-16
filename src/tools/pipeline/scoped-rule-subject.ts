@@ -1,7 +1,7 @@
 import type { Tool } from "../base.js";
 import { isCanonicalFileTool } from "../file-tools.js";
 import { isCanonicalWebFetchTool } from "../web-fetch.js";
-import { isCanonicalBrowserNavigationTool } from "../browser-tools.js";
+import { isCanonicalBrowserFetchTool, isCanonicalBrowserNavigationTool } from "../browser-tools.js";
 import { selectDeclaredPathValues } from "../../shared/dotted-field-value.js";
 import { resolveToolPathForPermission } from "../../shared/tool-path-resolution.js";
 import { caseFoldForMatch } from "../../permissions/sensitive-paths.js";
@@ -26,8 +26,8 @@ export function scopedRuleSubjectFor(tool: Tool, input: Record<string, unknown>,
       .filter((value): value is string => typeof value === "string" && value.length > 0);
     return { kind: "edit", paths, pathEffects: paths.map(path => canonicalFilePathEffect(tool, input, path, cwd)), cwd, ...(targets === undefined ? {} : { targets }) };
   }
-  if (isCanonicalWebFetchTool(tool) && typeof input.url === "string") {
-    return { kind: "webfetch", url: input.url, privateNetwork: input.allowPrivateNetwork === true };
+  if ((isCanonicalWebFetchTool(tool) || isCanonicalBrowserFetchTool(tool)) && typeof input.url === "string") {
+    return { kind: "webfetch", url: input.url, privateNetwork: isCanonicalWebFetchTool(tool) && input.allowPrivateNetwork === true };
   }
   if (isCanonicalBrowserNavigationTool(tool) && typeof input.url === "string") {
     return { kind: "webfetch", url: input.url, requiresSiteApproval: true };
