@@ -20,11 +20,11 @@ export function syncControlledInputParameters(objectId: string, value: string): 
   return { objectId, functionDeclaration: SYNC_CONTROLLED_INPUT_VALUE, arguments: [{ value }], returnByValue: true };
 }
 
-export const SOM_OVERLAY_ROOT_ID = "__ave_som_overlay__";
+const SOM_OVERLAY_ROOT_ID = "__ave_som_overlay__";
 
 /** Draws numbered ref markers inside a pointer-events-none overlay using textContent only (no innerHTML). */
-export const RENDER_SOM_OVERLAY = `function(itemsJson) {
-  const existing = document.getElementById("__ave_som_overlay__");
+const RENDER_SOM_OVERLAY = `function(itemsJson) {
+  const existing = document.getElementById("${SOM_OVERLAY_ROOT_ID}");
   if (existing) existing.remove();
   let items;
   try { items = JSON.parse(itemsJson); } catch { return 0; }
@@ -32,7 +32,7 @@ export const RENDER_SOM_OVERLAY = `function(itemsJson) {
   const host = document.body || document.documentElement;
   if (!host) return 0;
   const root = document.createElement("div");
-  root.id = "__ave_som_overlay__";
+  root.id = "${SOM_OVERLAY_ROOT_ID}";
   root.setAttribute("aria-hidden", "true");
   root.style.cssText = "position:fixed;inset:0;pointer-events:none;z-index:2147483647;margin:0;padding:0;overflow:hidden;";
   let count = 0;
@@ -60,8 +60,8 @@ export const RENDER_SOM_OVERLAY = `function(itemsJson) {
 }`;
 
 /** Removes any transient ref marker overlay rendered by the host. */
-export const CLEAR_SOM_OVERLAY = `function() {
-  const existing = document.getElementById("__ave_som_overlay__");
+const CLEAR_SOM_OVERLAY = `function() {
+  const existing = document.getElementById("${SOM_OVERLAY_ROOT_ID}");
   if (existing) existing.remove();
   return true;
 }`;

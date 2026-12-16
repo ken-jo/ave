@@ -2537,4 +2537,92 @@ describe("browser tools", () => {
     expect(somShot.isError).toBe(false);
     expect(browserHeader(somShot.output)).toMatchObject({ annotatedRefs: 3 });
   });
+
+  it("authorizes each browser_batch step individually against deny rules, ask rules, and user-owned logical review", async () => {
+    // 1. Standalone deny rule on browser_click stops batch at that step without running later steps.
+    {
+      const h = harness();
+      const tab = await h.agentTab("https://a.example/");
+      h.manager.setRules([{ pattern: BROWSER_TOOL.click, action: "deny" }]);
+      const denied = await h.run(BROWSER_TOOL.batch, {
+        tabId: tab.handle,
+        steps: [
+          { action: "hover", ref: "e1" },
+          { action: "click", ref: "e2" },
+          { action: "type", ref: "e3", text: "after-deny" },
+        ],
+      });
+      expect(denied.isError).toBe(true);
+      expect(h.page.calls.map((c) => c.action)).toEqual(["hover"]);
+      expect(denied.output).toContain("failedStepIndex");
+    }
+
+    // 2. Explicit ask rule on browser_type prompts per step and aborts remaining steps when denied.
+    {
+      let denyType = false;
+      const h = harness({
+        onCard: (card) => {
+          if (card.toolName === BROWSER_TOOL.type) denyType = true;
+        },
+        denyAction: false,
+      });
+      const tab = await h.agentTab("https://a.example/");
+      h.manager.setRules([{ pattern: BROWSER_TOOL.type, action: "ask" }]);
+      const asked = await h.run(BROWSER_TOOL.batch, {
+        tabId: tab.handle,
+        steps: [
+          { action: "hover", ref: "e1" },
+          { action: "type", ref: "e2", text: "hello" },
+        ],
+      });
+      expect(asked.isError).toBe(false);
+      expect(denyType).toBe(true);
+      expect(h.cards.some((card) => card.toolName === BROWSER_TOOL.type)).toBe(true);
+      expect(h.page.calls.map((c) => c.action)).toEqual(["hover", "type"]);
+
+      const hDeny = harness({ denyAction: true });
+      const tabDeny = await hDeny.agentTab("https://a.example/");
+      hDeny.manager.setRules([{ pattern: BROWSER_TOOL.type, action: "ask" }]);
+      const refused = await hDeny.run(BROWSER_TOOL.batch, {
+        tabId: tabDeny.handle,
+        steps: [
+          { action: "hover", ref: "e1" },
+          { action: "type", ref: "e2", text: "blocked" },
+          { action: "click", ref: "e3" },
+        ],
+      });
+      expect(refused.isError).toBe(true);
+      expect(hDeny.page.calls.map((c) => c.action)).toEqual(["hover"]);
+    }
+
+    // 3. User-owned surface in auto mode reviews every sub-action individually.
+    {
+      const seenTools: string[] = [];
+      const h = harness({
+        surfaceChoice: "auto",
+        denyAction: true,
+        logicalReview: async (input) => {
+          seenTools.push(input.toolName);
+          if (input.toolName === BROWSER_TOOL.click) {
+            return { consistent: false, reason: "Click not aligned with step" };
+          }
+          return { consistent: true, reason: "Step matches request" };
+        },
+      });
+      h.manager.setUserOwnedSurfaceChoice(HOST_SESSION, "browser", "auto");
+      const user = h.userTab("https://a.example/");
+      const result = await h.run(BROWSER_TOOL.batch, {
+        tabId: user.handle,
+        steps: [
+          { action: "hover", ref: "e1" },
+          { action: "click", ref: "e2" },
+          { action: "type", ref: "e3", text: "never" },
+        ],
+      });
+      expect(result.isError).toBe(true);
+      expect(seenTools).toEqual([BROWSER_TOOL.batch, BROWSER_TOOL.hover, BROWSER_TOOL.click]);
+      expect(h.cards.some((card) => card.toolName === BROWSER_TOOL.click && card.userOwnedSurfaceReviewFallback)).toBe(true);
+      expect(h.page.calls.map((c) => c.action)).toEqual(["hover"]);
+    }
+  });
 });

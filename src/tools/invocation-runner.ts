@@ -3326,6 +3326,7 @@ async function runToolInvocationAttempt(
       approvalCacheKey,
       approvalPurpose,
       approvalReasonPrefix,
+      overlayTriggerOrigin,
       targetFilePaths,
       sensitivePathPattern,
       invocationAllowedScope,

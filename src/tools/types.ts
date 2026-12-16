@@ -67,6 +67,13 @@ export interface ToolExecutionContext {
   headless?: boolean;
   /** Host-built per-hop permission gate for mediated network requests. */
   authorizeBrowserSite?: (url: string, signal?: AbortSignal) => Promise<void>;
+  /** Host-built per-step permission & logical-review gate for browser_batch sub-actions. */
+  authorizeBrowserBatchStep?: (
+    stepToolName: import("../shared/browser-tools.js").BrowserToolName,
+    stepCategory: ToolCategory,
+    stepInput: Record<string, unknown>,
+    signal?: AbortSignal,
+  ) => Promise<void>;
   authorizeNetworkTarget?: (url: URL, signal?: AbortSignal) => Promise<void>;
   /** User-authorized filesystem roots beyond `cwd` for this invocation. The executor derives this once from `permissions.additionalDirectories` and
    * every native file/shell tool reuses the same extra scope for its internal sandbox check. The full allow-list is `cwd ∪ extraAllowedDirectories`. */

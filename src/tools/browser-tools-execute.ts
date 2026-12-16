@@ -16,6 +16,7 @@ import {
   BROWSER_OUTPUT_MAX_CHARS,
   BROWSER_PAGE_STRING_MAX_CHARS,
   BROWSER_TOOL,
+  type BrowserBatchAction,
   type BrowserModifierKey,
   type BrowserToolName,
 } from "../shared/browser-tools.js";
@@ -52,6 +53,16 @@ const PAGE_OBSERVATION_ACTIONS = Object.freeze({
   [BROWSER_TOOL.hover]: "hover", [BROWSER_TOOL.drag]: "drag", [BROWSER_TOOL.select]: "select",
   [BROWSER_TOOL.scroll]: "scroll", [BROWSER_TOOL.batch]: "batch",
 } as const);
+
+const BATCH_STEP_TOOL_META: Readonly<Record<BrowserBatchAction, { name: BrowserToolName; category: "read" | "write" }>> = {
+  click: { name: BROWSER_TOOL.click, category: "write" },
+  type: { name: BROWSER_TOOL.type, category: "write" },
+  press_key: { name: BROWSER_TOOL.pressKey, category: "write" },
+  select: { name: BROWSER_TOOL.select, category: "write" },
+  hover: { name: BROWSER_TOOL.hover, category: "write" },
+  scroll: { name: BROWSER_TOOL.scroll, category: "write" },
+  wait: { name: BROWSER_TOOL.wait, category: "read" },
+};
 
 const NO_WINDOW = "the browser tools are available only to a conversation in an app window (or its sub-agents); this session has no browser";
 
@@ -851,6 +862,12 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
               onObservationTarget: onTarget,
             };
             try {
+              if (!ctx.authorizeBrowserBatchStep) {
+                throw new BrowserActionError("step-authorization-missing", "Missing browser batch step authorization", completedSteps > 0);
+              }
+              const stepMeta = BATCH_STEP_TOOL_META[step.action as BrowserBatchAction];
+              const { action: _omittedAction, ...stepArgs } = step;
+              await ctx.authorizeBrowserBatchStep(stepMeta.name, stepMeta.category, { tabId: target.resolved.tab.handle, ...stepArgs }, combinedSignal);
               switch (step.action) {
                 case "click": {
                   const modifiers = step.modifiers as readonly BrowserModifierKey[] | undefined;
