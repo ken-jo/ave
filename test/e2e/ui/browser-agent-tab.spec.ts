@@ -1,8 +1,9 @@
 import { test, expect } from "@playwright/test";
 import { createServer } from "node:http";
 import { TEST_IDS } from "../../../src/shared/test-ids.js";
-import { buildLlmSettings, launchSeededElectron, teardownSeededElectron } from "./seeded-electron.js";
+import { buildLlmSettings, launchSeededElectron, setWindowSize, teardownSeededElectron } from "./seeded-electron.js";
 import { browserHostIdentity, browserTargetId, inspectBrowserTarget } from "./browser-native-target.js";
+import { openUserBrowserTab } from "./browser-review-fixture.js";
 
 // Main names the owning conversation on every agent tab it opens; the renderer refuses an unowned one.
 const SESSION_ID = "e2000000-bb11-4cc2-8dd3-eeeeeeeeeeee";
@@ -109,9 +110,21 @@ test("keeps an agent page mounted through blank bootstrap and first navigation",
     await expect(addressRow.getByTestId("chat-side-panel-browser-go")).toBeVisible();
     expect(await browserTargetId(ctx.app, url)).toBe(guestId);
     // The shipping preload/IPC/native guest must agree with the visible chrome.
-    await ctx.page.getByTestId("browser-workspace-toggle").click();
+    const guide = ctx.page.getByTestId("surface-guide").and(ctx.page.locator('[data-guide-lesson="browser-tab-v1"]'));
+    await expect(guide).toBeVisible();
+    await expect(guide).toHaveAttribute("data-guide-target", "browser-address");
+    const toolsToggle = ctx.page.getByTestId("browser-workspace-toggle");
+    await toolsToggle.click();
     const workspace = ctx.page.getByTestId("browser-workspace-panel");
     await expect(workspace).toBeVisible();
+    await expect(guide).toHaveAttribute("data-guide-target", "browser-address");
+    await guide.getByTestId("surface-guide:next").click();
+    await expect(guide).toHaveAttribute("data-guide-target", "browser-tools");
+    await addressRow.getByTestId("chat-side-panel-browser-address").click();
+    await expect(guide).toBeVisible();
+    const guideScreenshot = test.info().outputPath("browser-surface-guide.png");
+    await ctx.page.screenshot({ path: guideScreenshot });
+    await test.info().attach("browser-surface-guide.png", { path: guideScreenshot, contentType: "image/png" });
     await workspace.getByRole("button", { name: /^(Bookmark|북마크)$/ }).click();
     await expect.poll(() => ctx!.page.evaluate(async () => {
       const state = await window.aveApi.browserWorkspace!.getState();
@@ -124,7 +137,7 @@ test("keeps an agent page mounted through blank bootstrap and first navigation",
     await expect(workspace.getByRole("alert")).toHaveCount(0);
     await workspace.getByRole("button", { name: /^(Library|라이브러리)$/ }).click();
     await expect(workspace.locator("img")).toHaveCount(1, { timeout: 15_000 });
-    await ctx.page.getByTestId("browser-workspace-toggle").click();
+    await toolsToggle.click();
     await expect(workspace).toHaveCount(0);
     // Opening the host terminal retains the browser's actual guest instance.
     await ctx.page.getByTestId("chat-side-panel-add-tab").click();
@@ -163,7 +176,84 @@ test("keeps an agent page mounted through blank bootstrap and first navigation",
     expect(pageRequests).toBe(1);
     await test.info().attach("browser-agent-tab.png", { path: screenshot, contentType: "image/png" });
   } finally {
-    if (ctx) await teardownSeededElectron(ctx);
+    if (ctx) await teardownSeededElectron(ctx, { terminate: true });
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
+});
+
+test("keeps the Browser guide reachable when the Library fills the pane", async () => {
+  const ctx = await launchSeededElectron({
+    settings: buildLlmSettings(),
+    sessionTitle: "Browser guide fixture",
+    historyRows: [{ role: "user", content: "Browser guide fixture", createdAt: Date.now() }],
+  });
+  try {
+    const { app, page } = ctx;
+    await setWindowSize(app, 360, 600, page);
+    await page.evaluate(async () => {
+      await window.aveApi.updateSettings({ appearance: { font: { sizeScale: 1.125 } } });
+      const workspace = window.aveApi.browserWorkspace;
+      if (!workspace) throw new Error("Browser workspace unavailable");
+      for (let index = 0; index < 60; index++) {
+        const result = await workspace.setBookmark({
+          url: `https://example.test/bookmark/${index}`, title: `Fixture bookmark ${index}`, bookmarked: true,
+        });
+        if (!result.ok) throw new Error("Fixture bookmark could not be saved");
+      }
+    });
+    await openUserBrowserTab(page);
+    const guide = page.getByTestId("surface-guide").and(page.locator('[data-guide-lesson="browser-tab-v1"]'));
+    await expect(guide).toHaveAttribute("data-guide-step", "0");
+    const toolsToggle = page.getByTestId("browser-workspace-toggle");
+    await toolsToggle.click();
+    await page.getByRole("button", { name: /^(Library|라이브러리)$/ }).click();
+    const bookmarks = page.getByTestId("browser-library-bookmarks");
+    await bookmarks.click();
+    const list = page.getByTestId("browser-library").getByRole("list");
+    await expect(list.getByRole("listitem")).toHaveCount(60);
+    await expect.poll(() => toolsToggle.evaluate((toggle) => {
+      const chrome = toggle.closest('[data-guide-anchor="browser-chrome-end"]');
+      return chrome?.parentElement
+        ? chrome.getBoundingClientRect().bottom - chrome.parentElement.getBoundingClientRect().bottom
+        : 0;
+    })).toBeGreaterThan(0);
+    await expect(guide).toBeVisible({ timeout: 3_000 });
+
+    const controls = [
+      "chat-side-panel-browser-address", "browser-workspace-toggle", "browser-back",
+      "browser-forward", "browser-reload", "chat-side-panel-browser-go",
+    ];
+    const expectClearOfControls = async () => {
+      const card = await guide.boundingBox();
+      if (!card || card.height <= 0) throw new Error("Browser guide has no visible area");
+      for (const id of controls) {
+        const control = await page.getByTestId(id).boundingBox();
+        if (!control) throw new Error(`Browser control ${id} is missing`);
+        expect(control.y).toBeGreaterThanOrEqual(0);
+        expect(card.y).toBeGreaterThanOrEqual(control.y + control.height);
+      }
+    };
+    await expectClearOfControls();
+    const close = guide.getByTestId("surface-guide:close");
+    const next = guide.getByTestId("surface-guide:next");
+    await list.getByRole("button").last().evaluate((button) => button.focus({ preventScroll: true }));
+    for (let tab = 0; tab < 25 && !await close.evaluate((button) => button === document.activeElement); tab++) {
+      await page.keyboard.press("Tab");
+    }
+    await expect(close).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(next).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(guide).toHaveAttribute("data-guide-step", "1");
+    await expectClearOfControls();
+    await page.screenshot({ path: test.info().outputPath("browser-guide-populated-library.png") });
+
+    await bookmarks.focus();
+    await page.keyboard.press("Escape");
+    await expect(guide).toHaveCount(0);
+    await expect(bookmarks).toBeFocused();
+    await expect(list.getByRole("listitem")).toHaveCount(60);
+  } finally {
+    await teardownSeededElectron(ctx, { terminate: true });
   }
 });
