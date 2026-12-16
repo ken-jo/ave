@@ -54,14 +54,14 @@ const PAGE_OBSERVATION_ACTIONS = Object.freeze({
   [BROWSER_TOOL.scroll]: "scroll", [BROWSER_TOOL.batch]: "batch",
 } as const);
 
-const BATCH_STEP_TOOL_META: Readonly<Record<BrowserBatchAction, { name: BrowserToolName; category: "read" | "write" }>> = {
-  click: { name: BROWSER_TOOL.click, category: "write" },
-  type: { name: BROWSER_TOOL.type, category: "write" },
-  press_key: { name: BROWSER_TOOL.pressKey, category: "write" },
-  select: { name: BROWSER_TOOL.select, category: "write" },
-  hover: { name: BROWSER_TOOL.hover, category: "write" },
-  scroll: { name: BROWSER_TOOL.scroll, category: "write" },
-  wait: { name: BROWSER_TOOL.wait, category: "read" },
+const BATCH_STEP_TOOL_NAMES: Readonly<Record<BrowserBatchAction, BrowserToolName>> = {
+  click: BROWSER_TOOL.click,
+  type: BROWSER_TOOL.type,
+  press_key: BROWSER_TOOL.pressKey,
+  select: BROWSER_TOOL.select,
+  hover: BROWSER_TOOL.hover,
+  scroll: BROWSER_TOOL.scroll,
+  wait: BROWSER_TOOL.wait,
 };
 
 const NO_WINDOW = "the browser tools are available only to a conversation in an app window (or its sub-agents); this session has no browser";
@@ -819,123 +819,115 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
       if (!target.ok) return target.result;
       const changed = unchangedSinceApproval(ctx, target.resolved);
       if (changed) return changed;
+      const actor = actorOf(ctx, deps);
+      if (needsHandbackSnapshot(target.resolved.tab, actor.sessionId)) {
+        return failure("The user changed this page; take a snapshot first. Call browser_snapshot and use its refs.");
+      }
       const steps = input.steps as readonly BrowserToolInput[];
-      const sessionId = actorOf(ctx, deps).sessionId;
-      return runMutation(ctx, target, "batch", async (actions, onTarget, leaseSignal) => {
-        const guest = target.resolved.tab.guest;
-        const guestId = guest?.id;
+      const sessionId = actor.sessionId;
+      const tabHandle = target.resolved.tab.handle;
+      const initialGuest = target.resolved.tab.guest;
+      const initialDocumentId = target.resolved.tab.documentId;
+      const initialControlGeneration = target.resolved.tab.controlGeneration;
+      const initialOrigin = target.resolved.origin;
+      const guestId = initialGuest?.id;
+      return safely(async () => {
         const batchAbort = new AbortController();
         let completedSteps = 0;
+        const dialogState: { opened?: { type: string; message: string } } = {};
         const budgetTimer = setTimeout(() => {
           batchAbort.abort(new BrowserActionError("batch-timeout", `browser_batch exceeded its ${TOOL_TIMEOUT_POLICY.browserBatchMaxMs}ms execution budget`, completedSteps > 0));
         }, TOOL_TIMEOUT_POLICY.browserBatchMaxMs);
         const stopDialogWatch = guestId === undefined
           ? () => {}
           : dismissedPageDialogs.onDialogNoted(guestId, (dialog) => {
+              dialogState.opened = dialog;
               batchAbort.abort(new DialogOpenError(dialog.type, dialog.message));
             });
-        const combinedSignal = AbortSignal.any([leaseSignal, batchAbort.signal]);
+        const combinedSignal = AbortSignal.any([...(ctx.abortSignal ? [ctx.abortSignal] : []), batchAbort.signal]);
+        const failStep = (index: number, action: string, error: string, extra?: Record<string, unknown>, hostRefused?: true): ToolExecutionResult => ({
+          output: fenceBrowserContent(withDismissedDialogs(guestId, {
+            tabId: tabHandle,
+            completedSteps,
+            failedStepIndex: index,
+            failedAction: action,
+            ...(extra ?? {}),
+            error,
+          })),
+          isError: true,
+          ...(hostRefused ? { hostRefused: true as const } : {}),
+        });
+        const failIfDialogOpened = (index: number, action: string): ToolExecutionResult | undefined => {
+          const dialog = dialogState.opened;
+          if (!dialog) return undefined;
+          return failStep(
+            index,
+            action,
+            `page opened a ${dialog.type} dialog (${JSON.stringify(dialog.message)}); stopping batch cleanly after step ${completedSteps}. Use browser_read_text or browser_snapshot to inspect the page before continuing.`,
+            { dialog },
+          );
+        };
         try {
           for (let index = 0; index < steps.length; index++) {
             const step = steps[index] as BrowserToolInput;
+            const actionName = step.action as string;
+            const earlyDialog = failIfDialogOpened(index, actionName);
+            if (earlyDialog) return earlyDialog;
             if (batchAbort.signal.aborted) {
               const reason = batchAbort.signal.reason;
-              throw reason instanceof Error ? reason : new BrowserActionError("cancelled", "batch aborted", completedSteps > 0);
+              return failStep(index, actionName, reason instanceof Error ? reason.message : "batch aborted");
             }
-            const fresh = recheck(input, ctx, target);
-            if (!fresh.ok) return fresh.result;
-            const stepChanged = unchangedSinceApproval(ctx, fresh.resolved);
-            if (stepChanged) {
-              return {
-                output: fenceBrowserContent(withDismissedDialogs(guestId, {
-                  tabId: target.resolved.tab.handle,
-                  completedSteps,
-                  failedStepIndex: index,
-                  error: `the tab changed after step ${completedSteps}; stopping batch cleanly`,
-                })),
-                isError: true,
-              };
+            if (ctx.abortSignal?.aborted) {
+              return failStep(index, actionName, "the browser action was cancelled; nothing was done. Call again.");
             }
-            const stepTarget: BrowserActionTab<G> = {
-              ...pageTarget(ctx, fresh, leaseSignal),
-              signal: combinedSignal,
-              onObservationTarget: onTarget,
-            };
+            const fresh = live({ tabId: tabHandle }, ctx);
+            if (!fresh.ok
+              || fresh.resolved.tab.guest !== initialGuest
+              || fresh.resolved.tab.documentId !== initialDocumentId
+              || fresh.resolved.tab.controlGeneration !== initialControlGeneration
+              || fresh.resolved.origin !== initialOrigin) {
+              return failStep(
+                index,
+                actionName,
+                !fresh.ok ? "the tab is no longer available; stopping batch cleanly" : `the tab changed after step ${completedSteps}; stopping batch cleanly`,
+              );
+            }
             try {
-              if (!ctx.authorizeBrowserBatchStep) {
-                throw new BrowserActionError("step-authorization-missing", "Missing browser batch step authorization", completedSteps > 0);
+              if (!ctx.runBrowserBatchStep) {
+                throw new BrowserActionError("step-runner-missing", "Missing browser batch step runner", completedSteps > 0);
               }
-              const stepMeta = BATCH_STEP_TOOL_META[step.action as BrowserBatchAction];
+              const stepToolName = BATCH_STEP_TOOL_NAMES[step.action as BrowserBatchAction];
               const { action: _omittedAction, ...stepArgs } = step;
-              await ctx.authorizeBrowserBatchStep(stepMeta.name, stepMeta.category, { tabId: target.resolved.tab.handle, ...stepArgs }, combinedSignal);
-              switch (step.action) {
-                case "click": {
-                  const modifiers = step.modifiers as readonly BrowserModifierKey[] | undefined;
-                  if (typeof step.ref === "string") {
-                    await (modifiers ? actions.click(stepTarget, step.ref, modifiers) : actions.click(stepTarget, step.ref));
-                  } else {
-                    await (modifiers
-                      ? actions.clickAt(stepTarget, step.x as number, step.y as number, modifiers)
-                      : actions.clickAt(stepTarget, step.x as number, step.y as number));
-                  }
-                  break;
-                }
-                case "type":
-                  await actions.type(stepTarget, step.ref as string, step.text as string, { submit: step.submit === true });
-                  break;
-                case "press_key": {
-                  const modifiers = step.modifiers as readonly BrowserModifierKey[] | undefined;
-                  await (modifiers
-                    ? actions.pressKey(stepTarget, step.key as string, step.ref as string | undefined, modifiers)
-                    : actions.pressKey(stepTarget, step.key as string, step.ref as string | undefined));
-                  break;
-                }
-                case "select":
-                  await actions.select(stepTarget, step.ref as string, step.value as string);
-                  break;
-                case "hover":
-                  await actions.hover(stepTarget, step.ref as string);
-                  break;
-                case "scroll":
-                  await actions.scroll(stepTarget, step.ref as string, step.direction as "up" | "down" | "left" | "right", step.pixels as number);
-                  break;
-                case "wait":
-                  await actions.waitFor(stepTarget, {
-                    ...(typeof step.text === "string" ? { text: step.text } : {}),
-                    ...(typeof step.timeMs === "number" ? { timeMs: step.timeMs } : {}),
-                  });
-                  break;
-              }
+              const stepResult = await ctx.runBrowserBatchStep(stepToolName, { tabId: tabHandle, ...stepArgs }, combinedSignal);
+              const stepDialog = failIfDialogOpened(index, actionName);
+              if (stepDialog) return stepDialog;
               if (batchAbort.signal.aborted) {
                 const reason = batchAbort.signal.reason;
-                throw reason instanceof Error ? reason : new BrowserActionError("cancelled", "batch aborted", true);
+                return failStep(index, actionName, reason instanceof Error ? reason.message : "batch aborted");
+              }
+              if (stepResult.isError) {
+                return failStep(index, actionName, stepResult.content, undefined, stepResult.hostRefused);
               }
               completedSteps++;
-              if (step.action !== "wait") {
-                await actions.settle({ tab: fresh.resolved.tab, signal: combinedSignal });
-              }
             } catch (err) {
               if (browserApprovalErrorOf(err)) throw err;
               const message = err instanceof Error ? err.message : String(err);
-              return {
-                output: fenceBrowserContent(withDismissedDialogs(guestId, {
-                  tabId: target.resolved.tab.handle,
-                  completedSteps,
-                  failedStepIndex: index,
-                  failedAction: step.action,
-                  error: message,
-                })),
-                isError: true,
-              };
+              return failStep(index, actionName, message);
             }
           }
-          const finalRecheck = recheck(input, ctx, target);
-          if (!finalRecheck.ok) return finalRecheck.result;
-          const outcome = await actions.settle({ tab: finalRecheck.resolved.tab, signal: combinedSignal });
+          const finalLive = live({ tabId: tabHandle }, ctx);
+          if (!finalLive.ok) return finalLive.result;
+          const actions = await deps.loadActions();
+          const outcome = await actions.settle({ tab: finalLive.resolved.tab, signal: combinedSignal });
           let deltaBody: string | undefined;
           let deltaMeta: { delta?: boolean; refs?: number; truncated?: boolean } = {};
-          if (input.returnDelta === true && unchangedSinceApproval(ctx, finalRecheck.resolved) === null) {
-            const shot = await actions.snapshot(pageTarget(ctx, finalRecheck), {
+          if (input.returnDelta === true
+            && finalLive.resolved.tab.guest === initialGuest
+            && finalLive.resolved.tab.documentId === initialDocumentId
+            && finalLive.resolved.tab.controlGeneration === initialControlGeneration
+            && finalLive.resolved.origin === initialOrigin
+            && unchangedSinceApproval(ctx, finalLive.resolved) === null) {
+            const shot = await actions.snapshot(pageTarget(ctx, finalLive), {
               interactive: false,
               delta: true,
               conversationId: sessionId,
@@ -944,12 +936,12 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
             deltaMeta = { delta: shot.delta, refs: shot.refCount, ...(shot.truncated ? { truncated: true } : {}) };
           }
           const header = withDismissedDialogs(guestId, {
-            tabId: target.resolved.tab.handle,
+            tabId: tabHandle,
             done: BROWSER_TOOL.batch,
             completedSteps,
             url: outcome.url,
             origin: browserOrigin(outcome.url),
-            title: guest?.getTitle() ?? "",
+            title: finalLive.resolved.tab.guest?.getTitle() ?? "",
             ...deltaMeta,
           });
           return deltaBody !== undefined

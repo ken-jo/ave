@@ -34,8 +34,18 @@ import { runWithToolExecutionCwd } from "./execution-context.js";
 import { runWithAgentObservationInvocation } from "./agent-observation-context.js";
 import { preparedShellCommand } from "./prepared-shell-invocation.js";
 import { screenEgressRequest } from "../permissions/reviewer/risk-classifier.js";
-import { agentBrowserScopeOf, browserApprovalCardFacts, isCanonicalBrowserTool, userOwnedBrowserScopeOf } from "./browser-tools.js";
+import { browserApprovalCardFacts, isCanonicalBrowserTool } from "./browser-tools.js";
 import { BROWSER_TOOL, browserOrigin, type BrowserToolName } from "../shared/browser-tools.js";
+
+const BROWSER_BATCH_STEP_TOOLS: ReadonlySet<BrowserToolName> = new Set([
+  BROWSER_TOOL.click,
+  BROWSER_TOOL.type,
+  BROWSER_TOOL.pressKey,
+  BROWSER_TOOL.select,
+  BROWSER_TOOL.hover,
+  BROWSER_TOOL.scroll,
+  BROWSER_TOOL.wait,
+]);
 import { trimOversizedToolResult } from "../shared/tool-result-trim.js";
 import { validateExternalUrl } from "../shared/external-url.js";
 import { isCanonicalWebFetchTool } from "./web-fetch.js";
@@ -259,6 +269,7 @@ export interface ExecutionStageContext {
   hostShellExecutionPlanAudit: HostShellExecutionPlanAuditProjection | undefined;
   approvalReasonPrefix: string | undefined;
   overlayTriggerOrigin?: string | null;
+  stepBasePermissionContext?: ToolPermissionContext;
   parentEffectLedger: EffectLedger | undefined;
   effectLedger: EffectLedger;
   targetFilePath: string | undefined;
@@ -329,6 +340,7 @@ export async function executeAuthorizedToolInvocation(
     commandRoute,
     approvalReasonPrefix,
     overlayTriggerOrigin,
+    stepBasePermissionContext,
     parentEffectLedger,
     effectLedger,
     targetFilePath,
@@ -864,199 +876,57 @@ export async function executeAuthorizedToolInvocation(
         manager.browserSites.allow(sessionId, url, choice);
       },
       ...(tool.name === BROWSER_TOOL.batch ? {
-        authorizeBrowserBatchStep: (() => {
+        runBrowserBatchStep: (() => {
           let batchStepIndex = 0;
+          const stepCallbacks = callbacks
+            ? {
+                ...(callbacks.onPermissionReview ? { onPermissionReview: callbacks.onPermissionReview } : {}),
+                ...(callbacks.onToolOutput ? { onToolOutput: callbacks.onToolOutput } : {}),
+              }
+            : undefined;
           return async (
             stepToolName: BrowserToolName,
-            stepCategory: ToolCategory,
             stepInput: Record<string, unknown>,
             stepLifecycleSignal?: AbortSignal,
-          ): Promise<void> => {
-            const unattended = unattendedApprovalDenial();
-            if (unattended) throw markHostRefusal(new Error(unattended));
-            const stepSignal = AbortSignal.any([...(abortSignal ? [abortSignal] : []), ...(stepLifecycleSignal ? [stepLifecycleSignal] : [])]);
-            stepSignal.throwIfAborted();
-            const manager = services.permissionManager;
-            const gate = services.approvalGate;
-            if (!manager) throw new Error(NO_APPROVER_MESSAGE);
-            if (!await refreshRemoteControllerBoundToSession(invocationPermissionContext.remoteControllerAuthority, sessionId)) {
-              throw new Error("remote-controller-revoked");
+          ): Promise<{ content: string; isError: boolean; hostRefused?: true }> => {
+            if (!BROWSER_BATCH_STEP_TOOLS.has(stepToolName)) {
+              throw new Error(`Tool ${stepToolName} is not allowed inside browser_batch`);
             }
             const stepIndex = batchStepIndex++;
-            const checkStep = () => manager.checkDetailed(
-              stepToolName,
-              "builtin",
-              stepCategory,
-              overlayTriggerOrigin,
+            const stepSignal = AbortSignal.any([
+              ...(abortSignal ? [abortSignal] : []),
+              ...(stepLifecycleSignal ? [stepLifecycleSignal] : []),
+            ]);
+            const stepResult = await services.executeReplay(
               {
-                ...invocationPermissionContext,
-                approvalCacheKey: undefined,
-                ruleSubject: undefined,
-                sessionId,
-                projectRulesCwd: executionCwd,
-                unattendedInvokedEffect: tool.unattendedEffect ?? "unknown",
-                unattendedCallInput: stepInput,
-                invocationSubject: stepInput,
-                invocationCwd: executionCwd,
-                userOwnedBrowser: userOwnedBrowserScopeOf(tool, invocationPermissionContext.approvalMemory),
-                agentBrowser: agentBrowserScopeOf(tool, invocationPermissionContext.approvalMemory),
+                id: `${toolUse.id}:step:${stepIndex}`,
+                name: stepToolName,
+                input: stepInput,
+              },
+              {
+                ...(stepCallbacks ? { callbacks: stepCallbacks } : {}),
+                ...(sessionId === undefined ? {} : { sessionId }),
+                ...(overlayTriggerOrigin === undefined ? {} : { overlayTriggerOrigin }),
+                ...(spawnDepth === undefined ? {} : { spawnDepth }),
+                ...(stageSubAgents === undefined ? {} : { stageSubAgents }),
+                ...(memoryIncludeUnscoped === undefined ? {} : { memoryIncludeUnscoped }),
+                ...(turnMessageId === undefined ? {} : { turnMessageId }),
+                ...(memoryWriteTainted === undefined ? {} : { memoryWriteTainted }),
+                ...(supportsA2AParentDelivery === undefined ? {} : { supportsA2AParentDelivery }),
+                ...(approvalReasonPrefix === undefined ? {} : { approvalReasonPrefix }),
+                abortSignal: stepSignal,
+                ...(a2aCausalContext === undefined ? {} : { a2aCausalContext }),
+                ...(toolResultChunkReader === undefined ? {} : { toolResultChunkReader }),
+                ...(toolOutputCaptureFactory === undefined ? {} : { toolOutputCaptureFactory }),
+                executionCwd,
+                ...(stepBasePermissionContext === undefined ? {} : { permissionContext: stepBasePermissionContext }),
               },
             );
-            let stepPermission = checkStep();
-            if (stepPermission.decision === "deny") {
-              const denial = new Error(stepPermission.reason || "Browser step denied by permission policy");
-              denial.name = "BrowserActionError";
-              throw denial;
-            }
-            const stepMeta = { ...meta, toolUseId: `${meta.toolUseId}:step:${stepIndex}` };
-            if (stepPermission.decision === "ask" && stepPermission.reviewer?.route === "foreground-auto") {
-              const reviewed = await dispatchReviewerForInteractiveAuto(
-                manager,
-                stepToolName,
-                "builtin",
-                stepCategory,
-                [],
-                stepInput,
-                invocationAllowedScope.directories,
-                sensitivePathPattern ? [sensitivePathPattern] : [],
-                { ...invocationPermissionContext, approvalCacheKey: undefined },
-                evaluationContext,
-                {},
-                callbacks,
-                stepMeta,
-                approvalPurpose,
-                hostShellExecutionPlan,
-                stepSignal,
-                stepInput,
-                sessionId,
-                stepPermission,
-              );
-              stepSignal.throwIfAborted();
-              if (reviewed) stepPermission = reviewed;
-            }
-            if (stepPermission.decision === "deny") {
-              const denial = new Error(stepPermission.reason || "Browser step denied by permission policy");
-              denial.name = "BrowserActionError";
-              throw denial;
-            }
-            if (stepPermission.decision === "ask") {
-              if (!gate || invocationPermissionContext.headless || invocationPermissionContext.approvalSurface === "unavailable") {
-                throw new BrowserApprovalError(NO_APPROVER_MESSAGE, refusal(NO_APPROVER_MESSAGE, HOST_PROVENANCE));
-              }
-              const stepRequestId = randomUUID();
-              const surfaceFacts = userOwnedSurfaceCardFacts(stepPermission);
-              const stepRequest: ApprovalRequestInput = {
-                id: stepRequestId,
-                category: "tool",
-                toolName: stepToolName,
-                source: "builtin",
-                toolCategory: stepCategory,
-                args: stepInput,
-                reason: stepPermission.reason,
-                ...(stepPermission.reasonCode === undefined ? {} : { reasonCode: stepPermission.reasonCode }),
-                createdAt: Date.now(),
-                ...(sessionId === undefined ? {} : { sessionId }),
-                abortSignal: stepSignal,
-                ...(invocationPermissionContext.remoteControllerAuthority === undefined ? {} : { remoteControllerAuthority: invocationPermissionContext.remoteControllerAuthority }),
-                ...(stepPermission.forceModal === true ? { forceExplicit: true, allowedChoices: ["allow-once", "deny-once"] as const, durableApprovalRecordAllowed: false as const } : {}),
-                ...browserApprovalCardFacts(tool, invocationPermissionContext.approvalMemory),
-                ...surfaceFacts,
-                ...(invocationPermissionContext.approvalMemory ? { approvalMemory: invocationPermissionContext.approvalMemory } : {}),
-                invocationToolUseId: toolUse.id,
-              };
-              const isSurfaceCard = surfaceFacts.userOwnedSurface !== undefined && surfaceFacts.userOwnedSurfaceReviewFallback !== true;
-              if (isSurfaceCard) {
-                const stepDecision = await gate.requestAndWait(stepRequest);
-                const resolved = await resolveUserOwnedSurfaceApproval({
-                  manager,
-                  gate,
-                  permission: stepPermission,
-                  decision: stepDecision,
-                  answer: undefined,
-                  action: `Tool ${stepToolName}`,
-                  uses: [],
-                  request: stepRequest,
-                  sessionId,
-                  review: async (perm) => (await dispatchReviewerForInteractiveAuto(
-                    manager,
-                    stepToolName,
-                    "builtin",
-                    stepCategory,
-                    [],
-                    stepInput,
-                    invocationAllowedScope.directories,
-                    sensitivePathPattern ? [sensitivePathPattern] : [],
-                    { ...invocationPermissionContext, approvalCacheKey: undefined },
-                    evaluationContext,
-                    {},
-                    callbacks,
-                    stepMeta,
-                    approvalPurpose,
-                    hostShellExecutionPlan,
-                    stepSignal,
-                    stepInput,
-                    sessionId,
-                    perm,
-                  )) ?? perm,
-                });
-                stepSignal.throwIfAborted();
-                if (!await refreshRemoteControllerBoundToSession(invocationPermissionContext.remoteControllerAuthority, sessionId)) {
-                  throw new Error("remote-controller-revoked");
-                }
-                if (resolved.permission.decision === "deny" || resolved.decision.choice.startsWith("deny")) {
-                  if (isHostApprovalCancelledDecision(resolved.decision)) {
-                    throw new BrowserApprovalError(
-                      resolved.permission.reason || t("be_executor.approvalDeniedByUser", { name: stepToolName }),
-                      refusal("approval cancelled", HOST_PROVENANCE),
-                      true,
-                    );
-                  }
-                  const denial = new Error(resolved.permission.reason || t("be_executor.approvalDeniedByUser", { name: stepToolName }));
-                  denial.name = "BrowserActionError";
-                  throw denial;
-                }
-              } else {
-                const stepCard = openPendingAnswerCard(
-                  manager,
-                  stepPermission,
-                  () => checkStep(),
-                  "stale-refused",
-                  { gate, requestId: stepRequestId, action: `Tool ${stepToolName}`, uses: [] },
-                );
-                const stepDecision = await gate.requestAndWait(bindPendingAnswerRequest(stepRequest, stepCard));
-                admitApprovalAnswer(stepDecision, { requestId: stepRequest.id, toolName: stepRequest.toolName, toolUseId: stepRequest.invocationToolUseId });
-                const failureOutcome = approvalFailureOutcome(stepDecision, stepToolName);
-                if (failureOutcome !== null) {
-                  if (isHostApprovalCancelledDecision(stepDecision)) {
-                    throw new BrowserApprovalError(failureOutcome.content, refusal(failureOutcome.permission.reason, HOST_PROVENANCE), true);
-                  }
-                  const denial = new Error(failureOutcome.content);
-                  denial.name = "BrowserActionError";
-                  throw denial;
-                }
-                if (stepDecision.choice.startsWith("deny")) {
-                  const denial = new Error(t("be_executor.approvalDeniedByUser", { name: stepToolName }));
-                  denial.name = "BrowserActionError";
-                  throw denial;
-                }
-                if (stepDecision.choice !== "allow-once" || isHostApprovalRejectedDecision(stepDecision)) {
-                  const denial = new Error(t("be_executor.approvalRejectedByHost", { name: stepToolName, reason: t("be_executor.approvalHostRejectedReason") }));
-                  denial.name = "BrowserActionError";
-                  throw denial;
-                }
-                personAnswerStands(stepCard, stepDecision);
-                const verdict = stepCard.verdict;
-                if (verdict?.kind !== "stands") {
-                  const denial = new Error(verdict?.kind === "stale" ? t("be_executor.answerQuestionChanged") : "Permission policy changed while step approval was pending.");
-                  denial.name = "BrowserActionError";
-                  throw denial;
-                }
-                stepSignal.throwIfAborted();
-                if (!await refreshRemoteControllerBoundToSession(invocationPermissionContext.remoteControllerAuthority, sessionId)) {
-                  throw new Error("remote-controller-revoked");
-                }
-              }
-            }
+            return {
+              content: stepResult.content,
+              isError: stepResult.is_error === true,
+              ...(stepResult.hostRefused ? { hostRefused: true as const } : {}),
+            };
           };
         })(),
       } : {}),

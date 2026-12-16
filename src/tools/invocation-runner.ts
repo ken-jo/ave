@@ -3335,6 +3335,7 @@ async function runToolInvocationAttempt(
       finalInput,
       sessionId,
       invocationPermissionContext,
+      stepBasePermissionContext: providedPermissionContext,
       rationaleResumeContext,
       returnRationaleResumeBlock,
       startTime,
