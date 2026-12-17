@@ -22,7 +22,8 @@ import {
 import { assertPackagedManagedPythonEvidence, resolveBundledUvBinaryPath } from "./uv-runtime.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { ManagedPythonUnverifiedError } from "../permissions/mxc-extension-errors.js";
-import { assertManagedPythonBootstrap, assertOrdinaryManagedPythonPath, managedPythonMarkerMatches, prepareManagedPythonBootstrap, type ManagedPythonBinding } from "../permissions/managed-python-worker.js";
+import { assertManagedPythonBootstrap, assertOrdinaryManagedPythonPath, managedPythonMarkerMatches, type ManagedPythonBinding } from "../permissions/managed-python-worker.js";
+import { prepareManagedPythonBootstrap } from "../permissions/managed-python-bootstrap-publish.js";
 const log = createLogger("python-runtime");
 
 type BootstrapPhase =

@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { cp } from "node:fs/promises";
 import { dirname, join, parse, resolve } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, type TestContext, vi } from "vitest";
@@ -10,8 +10,13 @@ import { createMxcHolderRequest } from "../../__tests__/support/mxc-supervisor.j
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { canCreateSymlinks } from "../../__tests__/support/symlink-capability.js";
 import { protectAveHomeFixture, testRunHome } from "../../__tests__/support/ave-home-privacy.js";
+import * as aveHomeAuthority from "../../shared/ave-home-authority.js";
+import { win32SystemBinary } from "../../shared/ave-home.js";
+import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { windowsCommandLine } from "../../shared/windows-command-line.js";
-import { assertManagedPythonBootstrap, assertOrdinaryManagedPythonPath, managedPythonMarkerMatches, prepareManagedPythonBootstrap, selectManagedPythonWorker } from "../managed-python-worker.js";
+import { windowsPowerShellEnv } from "../../shared/windows-powershell-env.js";
+import { assertManagedPythonBootstrap, assertOrdinaryManagedPythonPath, managedPythonBootstrapPath, managedPythonMarkerMatches, selectManagedPythonWorker } from "../managed-python-worker.js";
+import { prepareManagedPythonBootstrap } from "../managed-python-bootstrap-publish.js";
 import { parseMxcHolderCommand } from "../mxc-holder-command.js";
 import { holdMxcSupervisorImage } from "../mxc-supervisor-image-hold.js";
 import { SHELL_FLOOR_INPUT_LIMIT, shellFloorInputExceeded } from "../rules/shell-floor-policy.js";
@@ -435,6 +440,65 @@ finally:
       expect(refused.status, refused.stderr).toBe(78);
       expect(refused.stdout).toBe("");
       expect(refused.stderr).toContain("ManagedPythonSelfPipeUnavailable stage=compatibility");
+    }
+  });
+
+  it("allows an AppContainer read ACE and refuses an extra writer even with matching bytes", () => {
+    const path = prepareManagedPythonBootstrap(image);
+    const contents = readFileSync(path);
+    const addGrant = (sid: string, rights: string) => {
+      const script = "$ErrorActionPreference='Stop'; "
+        + "$acl=[System.IO.File]::GetAccessControl($env:AVE_TEST_TARGET); "
+        + `$acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new([System.Security.Principal.SecurityIdentifier]::new('${sid}'), '${rights}', 'Allow')); `
+        + "[System.IO.File]::SetAccessControl($env:AVE_TEST_TARGET, $acl)";
+      const result = spawnSync(win32SystemBinary("WindowsPowerShell/v1.0/powershell"), ["-NoProfile", "-NonInteractive", "-Command", script], {
+        windowsHide: true, encoding: "utf8", timeout: TOOL_TIMEOUT_POLICY.windowsAclRequestMs,
+        env: windowsPowerShellEnv({ ...process.env, AVE_TEST_TARGET: path }),
+      });
+      expect(result.status, result.error?.message ?? result.stderr).toBe(0);
+    };
+    addGrant("S-1-15-2-1", "ReadAndExecute"); // All Application Packages
+    expect(() => assertManagedPythonBootstrap(image)).not.toThrow();
+    expect(prepareManagedPythonBootstrap(image)).toBe(path);
+
+    addGrant("S-1-1-0", "WriteData"); // Everyone
+    const unverified = expect.objectContaining({ code: "managed-python-unverified", reason: expect.stringContaining("untrusted writer") });
+    expect(() => assertManagedPythonBootstrap(image)).toThrow(unverified);
+    expect(() => prepareManagedPythonBootstrap(image)).toThrow(unverified);
+    expect(readFileSync(path)).toEqual(contents);
+  });
+
+  it.each([true, false])("verifies a competing publisher after a create-only collision (valid=%s)", (valid) => {
+    const path = managedPythonBootstrapPath(image);
+    expect(existsSync(path)).toBe(false);
+    const create = aveHomeAuthority.createAveHomeAuthorityFileIf;
+    let winner: { contents: string; ino: bigint; mtimeNs: bigint } | undefined;
+    const publisher = vi.spyOn(aveHomeAuthority, "createAveHomeAuthorityFileIf")
+      .mockImplementationOnce((destination, source, precondition) => {
+        const result = create(destination, source, () => {
+          const allowed = precondition();
+          expect(allowed).toBe(true);
+          expect(existsSync(path)).toBe(false);
+          const contents = valid ? source : `#${source.slice(1)}`;
+          writeFileSync(path, contents, { flag: "wx" });
+          const { ino, mtimeNs } = statSync(path, { bigint: true });
+          winner = { contents, ino, mtimeNs };
+          return allowed;
+        });
+        expect(result).toBe("skipped");
+        return result;
+      });
+    try {
+      if (valid) expect(prepareManagedPythonBootstrap(image)).toBe(path);
+      else expect(() => prepareManagedPythonBootstrap(image)).toThrow(expect.objectContaining({
+        code: "managed-python-unverified", reason: "self-pipe bootstrap digest mismatch",
+      }));
+      expect(publisher).toHaveBeenCalledTimes(1);
+      if (!winner) throw new Error("Expected the competing publisher to create the bootstrap");
+      expect(readFileSync(path, "utf8")).toBe(winner.contents);
+      expect(statSync(path, { bigint: true })).toMatchObject({ ino: winner.ino, mtimeNs: winner.mtimeNs });
+    } finally {
+      publisher.mockRestore();
     }
   });
 

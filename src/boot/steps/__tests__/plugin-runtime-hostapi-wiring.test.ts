@@ -29,7 +29,8 @@ import { turnExtensionPolicyContext } from "../../../shared/turn-extension-polic
 import { backgroundEffectSubject, PluginBackgroundEffectApprovals } from "../../../plugins/plugin-background-effects.js";
 import { SettingsService } from "../../../data/settings-store.js";
 import { PermissionManager } from "../../../permissions/permission-manager.js";
-import { assertManagedPythonBootstrap, prepareManagedPythonBootstrap, selectManagedPythonWorker } from "../../../permissions/managed-python-worker.js";
+import { assertManagedPythonBootstrap, selectManagedPythonWorker } from "../../../permissions/managed-python-worker.js";
+import { prepareManagedPythonBootstrap } from "../../../permissions/managed-python-bootstrap-publish.js";
 import { SHELL_FLOOR_INPUT_LIMIT } from "../../../permissions/rules/shell-floor-policy.js";
 import type { CredentialIssuanceStage } from "../../../main/host-api/resolve-api-key.js";
 
