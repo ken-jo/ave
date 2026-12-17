@@ -1,4 +1,5 @@
 import { ok } from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { PassThrough, Writable } from "node:stream";
@@ -15,7 +16,7 @@ import { encodeMxcFrame, MXC_FRAME_MAX_BYTES, MXC_STREAM_CHUNK_BYTES, mxcRequest
 import { serveMxcSupervisor } from "../mxc-supervisor-service.js";
 import { assertMxcSdkInventory, MxcIntegrityError } from "../../../scripts/lib/mxc-sdk-integrity.mjs";
 import PINS from "../mxc-launcher-pins.json" with { type: "json" };
-import { MxcCapabilityUnavailableError, MxcInstallAclWeakError, MxcLaunchRejectedError, MxcProcessCleanupError, MxcProcessContractError, MxcSupervisorLostError, mxcLaunchRejection } from "../mxc-extension-errors.js";
+import { MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcInstallAclWeakError, MxcLaunchRejectedError, MxcProcessCleanupError, MxcProcessContractError, MxcSupervisorLostError, mxcLaunchRejection } from "../mxc-extension-errors.js";
 // @ts-expect-error standalone probe helpers intentionally have no declaration output
 import { substitutionOutcome } from "../../../tools/mxc-probes/packaged-holder-boundary.mjs";
 import type { MxcSupervisorRuntime } from "../mxc-supervisor-bootstrap.js";
@@ -124,7 +125,7 @@ async function collect(stream: PassThrough): Promise<Buffer> {
 
 describe("supervisor transport and lifecycle with an injected SDK (unit only)", () => {
   it.runIf(process.platform === "win32").each([
-    "protected spelling", "remapped drive", "substituted directory", "different install identity", "unverified drive",
+    "protected spelling", "remapped drive", "substituted directory", "different install identity", "unverified drive", "off boot drive",
     "missing native name", "different native volume", "different native suffix", "different native image identity",
   ])(
     "binds SDK creation to the native image path (%s)", async (scenario) => {
@@ -178,9 +179,12 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
           }
           return call;
         } } as unknown as Ffi.LibraryHandle;
+        const imageDrive = win32.parse(root).root;
+        let bootDrive = imageDrive;
+        if (scenario === "unverified drive") bootDrive = "";
+        if (scenario === "off boot drive") bootDrive = imageDrive.toLowerCase() === "c:\\" ? "D:\\" : "C:\\";
         f.runtime.holdExecutable = command => holdMxcSupervisorImage(binding, command, root,
-          () => ({ owner: "S-1-5-18", nullDacl: false, aces: [] }),
-          scenario === "unverified drive" ? "" : win32.parse(root).root);
+          () => ({ owner: "S-1-5-18", nullDacl: false, aces: [] }), bootDrive);
         if (scenario !== "protected spelling") {
           await expect(f.launch()).rejects.toMatchObject({ code: "image-path-unverified" });
           await expect(f.service).rejects.toMatchObject({ code: "image-path-unverified" });
@@ -197,6 +201,99 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
           } finally { await child.dispose(); }
         }
       } finally { rmSync(root, { recursive: true, force: true }); }
+    },
+  );
+  it.each([
+    ["verifies the matching managed Python digest through the held image handle", "fixed drive"],
+    ["refuses a managed Python byte swap after host verification before SDK spawn", "swapped bytes"],
+    ...["non-fixed drive", "different native volume", "substituted GUID path", "different volume serial"]
+      .map(scenario => [`binds the managed Python image to its own fixed volume (${scenario})`, scenario]),
+  ])(
+    "%s", async (_name, scenario) => {
+      const root = "D:\\";
+      const paths = [`${root}runtime`, `${root}runtime\\python.exe`];
+      const identities = [Buffer.alloc(24), Buffer.alloc(24), Buffer.alloc(24)];
+      for (const [index, identity] of identities.entries()) {
+        identity.writeUInt32LE(17, 0);
+        identity.writeUInt32LE(index + 1, 8);
+      }
+      const image = paths[1];
+      let pathBytes = Buffer.from("verified interpreter");
+      const digest = createHash("sha256").update(pathBytes).digest("hex");
+      if (scenario === "swapped bytes") pathBytes = Buffer.from("replaced interpreter");
+      let imageBytes = Buffer.alloc(0);
+      let offset = 0;
+      const open = vi.fn((path: string) => {
+        if (path === image) {
+          imageBytes = pathBytes;
+          offset = 0;
+        }
+        return [`\\\\?\\GLOBALROOT\\GLOBAL??\\${root}`, ...paths].indexOf(path) + 1;
+      });
+      const read = vi.fn((handle: number, buffer: Buffer, _size: number, count: Buffer, _overlapped: null) => {
+        if (handle !== 3) return 0;
+        const copied = imageBytes.copy(buffer, 0, offset, offset + 8);
+        offset += copied;
+        count.writeUInt32LE(copied);
+        return 1;
+      });
+      const driveType = vi.fn(() => scenario === "non-fixed drive" ? 2 : 3);
+      const guid = "\\\\?\\Volume{01234567-89ab-cdef-0123-456789abcdef}\\";
+      const bindings: Record<string, (...args: never[]) => unknown> = {
+        CreateFileW: open,
+        ReadFile: read,
+        GetDriveTypeW: driveType,
+        CloseHandle: vi.fn(() => 1),
+        GetFileInformationByHandleEx(handle: number, kind: number, bytes: Buffer) {
+          if (kind === 9) bytes.writeUInt32LE(handle === 3 ? 0x80 : 0x10);
+          else if (kind === 18) {
+            identities[handle - 1].copy(bytes);
+            if (handle === 3 && scenario === "different volume serial") bytes[0] ^= 1;
+          } else return 0;
+          return 1;
+        },
+        GetFinalPathNameByHandleW(handle: number, bytes: Buffer, _size: number, flags: number) {
+          const suffix = handle === 1 ? "" : paths[handle - 2].slice(root.length);
+          let path = flags === 1 ? guid + suffix : `\\Device\\HarddiskVolume17\\${suffix}`;
+          if (handle === 3 && flags === 2 && scenario === "different native volume") path = path.replace("HarddiskVolume17", "HarddiskVolume18");
+          if (handle === 3 && flags === 1 && scenario === "substituted GUID path") path = path.replace("01234567", "11234567");
+          return bytes.write(path, 0, "utf16le") / 2;
+        },
+      };
+      const binding = { func: (signature: string) => {
+        const name = /__stdcall (\w+)/u.exec(signature)?.[1];
+        if (!name || !Object.hasOwn(bindings, name)) throw new Error("Missing image test binding");
+        return bindings[name];
+      } } as unknown as Ffi.LibraryHandle;
+      const readDacl = vi.fn(() => undefined);
+      const hold = () => holdMxcSupervisorImage(binding, `"${image}" -I`, "C:\\Ave", readDacl, "C:\\", image, digest);
+      if (scenario === "fixed drive") {
+        const held = hold();
+        expect(held.chain).toEqual(paths.map((path, index) => ({ path, identity: identities[index + 1].toString("hex") })));
+        expect(open).toHaveBeenNthCalledWith(1, `\\\\?\\GLOBALROOT\\GLOBAL??\\${root}`, 0x20001, 1, null, 3, 0x02200000, null);
+        expect(readDacl).not.toHaveBeenCalled();
+        expect(open.mock.calls.filter(([path]) => path === image)).toHaveLength(1);
+        expect(open).toHaveBeenNthCalledWith(3, image, 0x80000000, 1, null, 3, 0x02200000, null);
+        expect(read.mock.calls.map(([handle]) => handle)).toEqual([3, 3, 3, 3]);
+        held.release();
+      } else {
+        expect(hold).toThrow(MxcImagePathUnverifiedError);
+      }
+      expect(driveType).toHaveBeenCalledExactlyOnceWith(root);
+      if (scenario === "swapped bytes") {
+        const request = createMxcHolderRequest(image, ["-I"]);
+        const fixture = transportFixture({ ...request, filesystem: { ...request.filesystem,
+          readonlyPaths: [...request.filesystem?.readonlyPaths ?? [], image] } });
+        const holdExecutable = fixture.runtime.holdExecutable;
+        fixture.runtime.holdExecutable = (command, managedImage, sha256) => managedImage === undefined
+          ? holdExecutable(command)
+          : holdMxcSupervisorImage(binding, command, "C:\\Ave", readDacl, "C:\\", managedImage, sha256);
+        await expect(fixture.launch(undefined, undefined, undefined, undefined, {
+          managedPythonImage: image, managedPythonImageSha256: digest,
+        })).rejects.toMatchObject({ code: "managed-python-unverified" });
+        expect(fixture.probe).not.toHaveBeenCalled();
+        expect(fixture.spawn).not.toHaveBeenCalled();
+      }
     },
   );
   it.runIf(process.platform === "win32").each(["inconsistent ACE size", "truncated SID", "decoder failure"])(
@@ -448,6 +545,32 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
     }
     expect(close).toHaveBeenCalledOnce();
     expect(f.runtime.holdExecutable).toHaveBeenCalledWith(createMxcExtensionRequest().command);
+  });
+
+  it.each([
+    ["bootstrap image", "image-path-unverified"],
+    ["managed image", "managed-python-unverified"],
+  ])("refuses a holder token that differs from the held %s before SDK probe or spawn", async (kind, code) => {
+    const image = kind === "managed image" ? "C:\\Ave\\python.exe" : "C:\\Ave\\runtime.exe";
+    const preparation = kind === "managed image"
+      ? { managedPythonImage: image, managedPythonImageSha256: "a".repeat(64) }
+      : undefined;
+    const f = transportFixture(createMxcHolderRequest(image));
+    const release = vi.fn();
+    const heldIdentity = "b".repeat(48);
+    f.runtime.holdExecutable = vi.fn(command => ({
+      command, chain: [{ path: image, identity: heldIdentity }], release,
+    }));
+
+    f.fixture.stderr.end(Buffer.concat([Buffer.from("AVEMXC01"), Buffer.alloc(4)]));
+    f.fixture.stdout.end();
+    f.fixture.resolve({ exitCode: 0, timedOut: false });
+    await expect(f.launch(undefined, undefined, undefined, undefined, preparation)).rejects.toMatchObject({ code });
+    await expect(f.service).rejects.toMatchObject({ code });
+    expect(f.runtime.holdExecutable).toHaveBeenCalledTimes(2);
+    expect(f.probe).not.toHaveBeenCalled();
+    expect(f.spawn).not.toHaveBeenCalled();
+    expect(release).toHaveBeenCalledTimes(2);
   });
 
   it("holds both images until a split bootstrap record and preserves the following binary stderr", async () => {

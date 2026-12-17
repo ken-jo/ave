@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { win32 as winPath } from "node:path";
 import type * as Ffi from "koffi";
 import { MxcImagePathUnverifiedError, MxcInstallAclWeakError } from "./mxc-extension-errors.js";
@@ -48,6 +49,21 @@ export function mxcBootDrive(kernel: Ffi.LibraryHandle): string {
   return directory.slice(0, 3);
 }
 
+function assertHeldImageDigest(kernel: Ffi.LibraryHandle, handle: number | bigint, expected: string): void {
+  const read = kernel.func("int __stdcall ReadFile(intptr_t, void *, uint32_t, void *, void *)");
+  const hash = createHash("sha256");
+  const bytes = Buffer.alloc(64 * 1024);
+  const bytesRead = Buffer.alloc(4);
+  for (;;) {
+    if (!read(handle, bytes, bytes.length, bytesRead, null)) throw new MxcImagePathUnverifiedError();
+    const count = bytesRead.readUInt32LE();
+    if (count === 0) break;
+    if (count > bytes.length) throw new MxcImagePathUnverifiedError();
+    hash.update(bytes.subarray(0, count));
+  }
+  if (hash.digest("hex") !== expected) throw new MxcImagePathUnverifiedError();
+}
+
 /** Hold the exact image name passed to the native launcher and each ancestor below the volume root. */
 export function holdMxcSupervisorImage(
   kernel: Ffi.LibraryHandle,
@@ -56,6 +72,7 @@ export function holdMxcSupervisorImage(
   readDacl: (handle: number | bigint) => MxcImageDacl | undefined,
   bootDrive: string,
   managedPythonImage?: string,
+  managedPythonImageSha256?: string,
 ): MxcHeldSupervisorImage {
   const match = /^(?:"([^"]+)"|([^" \t]+))(?=[ \t]|$)/u.exec(command);
   const image = match?.[1] ?? match?.[2];
@@ -69,7 +86,8 @@ export function holdMxcSupervisorImage(
     throw new MxcImagePathUnverifiedError();
   }
   const root = image.slice(0, 3);
-  if (root.toLowerCase() !== bootDrive.toLowerCase() || root.toLowerCase() !== installRoot.slice(0, 3).toLowerCase()) {
+  if (managedPythonImage === undefined
+    && (root.toLowerCase() !== bootDrive.toLowerCase() || root.toLowerCase() !== installRoot.slice(0, 3).toLowerCase())) {
     throw new MxcImagePathUnverifiedError();
   }
   const components = image.slice(root.length).split("\\");
@@ -113,16 +131,17 @@ export function holdMxcSupervisorImage(
       if (units === 0 || units >= name.length / 2) throw new MxcImagePathUnverifiedError();
       return name.toString("utf16le", 0, units * 2);
     };
-    // The install spelling comes from the per-machine known folder. Open it
-    // through the system's DOS device map independently of the caller's map.
-    const verifiedRoot = retain(SYSTEM_DEVICE_MAP + installRoot, true);
+    // Anchor the install directory or managed image drive through the system's
+    // DOS device map independently of the caller's map.
+    const anchor = managedPythonImage === undefined ? installRoot : root;
+    const verifiedRoot = retain(SYSTEM_DEVICE_MAP + anchor, true);
     const verifiedRootPath = ordinaryPath(verifiedRoot, true);
     const volume = VOLUME_PATH.exec(verifiedRootPath)?.[0];
     const nativeRootPath = ordinaryPath(verifiedRoot, true, VOLUME_NAME_NT);
     const nativeVolume = NATIVE_VOLUME_PATH.exec(nativeRootPath)?.[0];
-    const installSuffix = installRoot.slice(3).toLowerCase();
-    if (!volume || verifiedRootPath.slice(volume.length).toLowerCase() !== installSuffix
-      || !nativeVolume || nativeRootPath.slice(nativeVolume.length).toLowerCase() !== installSuffix) {
+    const anchorSuffix = anchor.slice(3).toLowerCase();
+    if (!volume || verifiedRootPath.slice(volume.length).toLowerCase() !== anchorSuffix
+      || !nativeVolume || nativeRootPath.slice(nativeVolume.length).toLowerCase() !== anchorSuffix) {
       throw new MxcImagePathUnverifiedError();
     }
     const verifiedRootId = fileIdentity(verifiedRoot);
@@ -144,12 +163,15 @@ export function holdMxcSupervisorImage(
       handles.push(held);
       verifyOrdinary(held);
       if (!identity.subarray(0, 8).equals(verifiedRootId.subarray(0, 8))
-        || (entry.toLowerCase() === installRoot.toLowerCase() && !identity.equals(verifiedRootId))) {
+        || (managedPythonImage === undefined && entry.toLowerCase() === installRoot.toLowerCase()
+          && !identity.equals(verifiedRootId))) {
         throw new MxcImagePathUnverifiedError();
       }
     }
     if (managedPythonImage !== undefined) {
       for (const held of handles) verifyOrdinary(held);
+      if (managedPythonImageSha256 === undefined) throw new MxcImagePathUnverifiedError();
+      assertHeldImageDigest(kernel, handles[handles.length - 1].handle, managedPythonImageSha256);
       return {
         command,
         chain: handles.map(held => ({ path: held.entry, identity: held.identity.toString("hex") })),

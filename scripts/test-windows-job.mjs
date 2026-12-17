@@ -12,6 +12,8 @@ if (process.platform !== "win32") throw new Error("This test requires Windows");
 const helper = resolve(`resources/windows-job/${process.arch}/ave-job.exe`);
 const failureHelper = resolve(`resources/windows-job/${process.arch}/ave-job-failure.exe`);
 const queryFailureHelper = resolve(`resources/windows-job/${process.arch}/ave-job-query-failure.exe`);
+const policyReaderHelper = resolve(`resources/windows-job/${process.arch}/ave-job-policy-reader-test.exe`);
+const pathKindHelper = resolve(`resources/windows-path-kind/${process.arch}/ave-path-kind.exe`);
 const directory = mkdtempSync(join(tmpdir(), "ave job test "));
 const fixture = join(directory, "child fixture.cjs");
 writeFileSync(fixture, `const {spawn}=require('node:child_process');
@@ -101,6 +103,102 @@ try {
   assert.equal(report.readUInt32LE(24), report.readUInt32LE(8));
   assert.equal(report.readUInt32LE(28), 130);
   console.log('PASS extension target stdio and verified owner-exit teardown');
+
+  // The outer launcher owns the fixture job. Its Node child gives the holder
+  // three pipes and transports the binary startup record without decoding it.
+  mkdirSync(join(directory, 'home'));
+  mkdirSync(join(directory, 'temp'));
+  const holderFixture = join(directory, 'holder fixture.cjs');
+  writeFileSync(holderFixture, `
+const { spawnSync } = require('node:child_process');
+const [binary, ...args] = process.argv.slice(2);
+const result = spawnSync(binary, ['--mxc-holder', ...args], { windowsHide: true, timeout: 5000 });
+if (result.error) throw result.error;
+process.stdout.write(JSON.stringify({ code: result.status, record: result.stderr.toString('hex') }));
+`);
+  const holderEnv = {
+    ...process.env, HOME: join(directory, 'home'), TMPDIR: join(directory, 'temp'),
+    AVE_TEST_POLICY_FAULT: '',
+  };
+  async function runHolder(binary, args, env = holderEnv) {
+    const result = await deadline(launch(process.execPath, [holderFixture, binary, ...args], helper, undefined, env).done);
+    assert.equal(result.code, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  }
+  function startupRecord(code, error) {
+    const record = Buffer.alloc(12);
+    record.write('AVEMXC01');
+    record.writeUInt32LE(error, 8);
+    return { code, record: record.toString('hex') };
+  }
+
+  const cmd = join(directory, 'command shell.exe');
+  copyFileSync(join(process.env.SystemRoot, 'System32', 'cmd.exe'), cmd);
+  const node = process.execPath;
+  assert.ok(existsSync(pathKindHelper), "Build the Windows path helper before running this suite");
+  const [cmdIdentity, nodeIdentity] = JSON.parse(execFileSync(pathKindHelper, ['--pin', cmd, node], {
+    encoding: 'utf8', windowsHide: true, timeout: 10_000,
+  })).map(({ volumeSerial, fileId }) => {
+    assert.ok(volumeSerial && fileId, 'Expected the native fixture file identity');
+    const volume = Buffer.alloc(8);
+    volume.writeBigUInt64LE(BigInt(volumeSerial));
+    return volume.toString('hex') + Buffer.from(fileId.replace(/^0x/iu, '').padStart(32, '0'), 'hex').reverse().toString('hex');
+  });
+  assert.notEqual(cmdIdentity, nodeIdentity);
+
+  const cmdMarker = 'cmd-holder-marker.txt';
+  const nodeMarker = 'node-holder-marker.txt';
+  const cmdWorkload = [cmd, '/d', '/c', 'echo', `started>${cmdMarker}`, '&', 'exit', '/b', '37'];
+  const nodeWorkload = [node, '-e',
+    'require("node:fs").writeFileSync(process.argv[1], "started");process.exit(37)', nodeMarker];
+  const ERROR_FILE_INVALID = 1006;
+  const ERROR_INVALID_PARAMETER = 87;
+  const ERROR_FILE_NOT_FOUND = 2;
+  assert.ok(existsSync(policyReaderHelper), 'Build -PolicyReaderFixture before running this suite');
+  for (const [name, identity, otherIdentity, workload, marker, decoy] of [
+    ['cmd.exe', cmdIdentity, nodeIdentity, cmdWorkload, cmdMarker, node],
+    ['Node executable', nodeIdentity, cmdIdentity, nodeWorkload, nodeMarker, cmd],
+  ]) {
+    assert.deepEqual(await runHolder(helper, ['--image-id', identity, ...workload]), startupRecord(37, 0));
+    assert.equal(readFileSync(join(directory, marker), 'utf8').trim(), 'started');
+    rmSync(join(directory, marker));
+    console.log(`PASS MXC holder resumes ${name} with a matching image identity`);
+
+    assert.deepEqual(await runHolder(helper, ['--image-id', otherIdentity, ...workload]), startupRecord(125, ERROR_FILE_INVALID));
+    assert.equal(existsSync(join(directory, marker)), false);
+    console.log(`PASS MXC holder terminates ${name} with a mismatching image identity before it runs`);
+
+    const matchingArgs = ['--image-id', identity, ...workload];
+    assert.deepEqual(await runHolder(policyReaderHelper, matchingArgs, {
+      ...holderEnv, AVE_TEST_POLICY_FAULT: 'mapped image query',
+    }), startupRecord(125, ERROR_FILE_INVALID));
+    assert.equal(existsSync(join(directory, marker)), false);
+    console.log(`PASS MXC holder terminates ${name} on an identity query failure before it runs`);
+
+    // A same-file substitution confirms the fixture can open the supplied path and bind its handle.
+    const bindingEnv = { ...holderEnv, AVE_TEST_POLICY_FAULT: 'mapped image binding' };
+    assert.deepEqual(await runHolder(policyReaderHelper, matchingArgs, {
+      ...bindingEnv, AVE_TEST_MAPPED_IMAGE_DECOY: workload[0],
+    }), startupRecord(37, 0));
+    assert.equal(readFileSync(join(directory, marker), 'utf8').trim(), 'started');
+    rmSync(join(directory, marker));
+
+    assert.deepEqual(await runHolder(policyReaderHelper, matchingArgs, {
+      ...bindingEnv, AVE_TEST_MAPPED_IMAGE_DECOY: decoy,
+    }), startupRecord(125, ERROR_FILE_INVALID));
+    assert.equal(existsSync(join(directory, marker)), false);
+    console.log(`PASS MXC holder terminates ${name} on an image section mismatch before it runs`);
+  }
+
+  // A valid token reaches CreateProcessW for this absent path. Every malformed
+  // variant must instead report ERROR_INVALID_PARAMETER before that lookup.
+  const missingImage = join(directory, 'missing-workload.exe');
+  assert.deepEqual(await runHolder(helper, ['--image-id', cmdIdentity, missingImage]), startupRecord(125, ERROR_FILE_NOT_FOUND));
+  for (const args of [[], ['--image-id'], ...['a'.repeat(47), 'a'.repeat(49), 'A'.repeat(48), 'g'.repeat(48)]
+    .map(identity => ['--image-id', identity])]) {
+    assert.deepEqual(await runHolder(helper, [...args, missingImage]), startupRecord(125, ERROR_INVALID_PARAMETER));
+  }
+  console.log('PASS MXC holder rejects malformed or missing image identity before process creation');
 
   const buildRoot = join(directory, '검증 %TEST% path');
   mkdirSync(join(buildRoot, 'scripts'), { recursive: true });

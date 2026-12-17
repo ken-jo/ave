@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { requireMxcCapability } from "../../__tests__/support/mxc-capability.js";
 import { openMxcMachineFixture } from "../../__tests__/support/mxc-machine-fixture.js";
 import { traceMxcNativeSupervisor } from "../../__tests__/support/mxc-native-supervisor-trace.js";
+import { mxcFixtureImageIdentity } from "../../__tests__/support/mxc-supervisor.js";
 import { mxcFixtureBootstrapSha256 } from "../../__tests__/support/mxc-supervisor-install.js";
 import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
 import { planWindowsSandbox } from "../../boot/steps/windows-sandbox-plan.js";
@@ -302,8 +303,9 @@ describe.runIf(process.platform === "win32")("native extension container filesys
         '[Console]::OpenStandardError().WriteByte(255)',
       ];
       const baseEnv = { SYSTEMROOT: systemRoot, PATH: join(systemRoot, "System32") };
+      const imageIdentity = mxcFixtureImageIdentity(command);
       const request = (commands: string[]) => buildMxcConfinedChildRequest({
-        command, bootstrap,
+        command, bootstrap, imageIdentity,
         args: ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(commands.join("; "), "utf16le").toString("base64")],
         cwd: home, home, temp, baseEnv, grants: { readonly: [shellDirectory, bootstrap], readwrite: [stage], denied: [] },
         proxyUrl: "http://127.0.0.1:9",
@@ -354,6 +356,8 @@ describe.runIf(process.platform === "win32")("native extension container filesys
       const command = realpathSync.native(process.env.AVE_TEST_NODE_EXEC_PATH ?? resolveHostProgram("node"));
       const ungrantedImage = join(root, "ungranted.exe");
       copyFileSync(command, ungrantedImage);
+      const imageIdentity = mxcFixtureImageIdentity(command);
+      const ungrantedIdentity = mxcFixtureImageIdentity(ungrantedImage);
       const exitArgs = ["-e", "process.exit(42)"];
       const control = spawnSync(ungrantedImage, exitArgs, { windowsHide: true, timeout: 5_000 });
       expect(control.error).toBeUndefined();
@@ -402,12 +406,14 @@ for (const [mode, args] of [
 }
 assert.equal(readFileSync(receipt, "utf8"), "unchanged");
 
-const allowed = spawnSync(helper, ["--mxc-holder", ...workload], { windowsHide: true, timeout: 5_000 });
+const allowed = spawnSync(helper, ["--mxc-holder", "--image-id", ${JSON.stringify(imageIdentity)}, ...workload], {
+  windowsHide: true, timeout: 5_000,
+});
 assert.ifError(allowed.error);
 assert.equal(allowed.status, 42);
 assert.equal(allowed.stderr.subarray(0, 8).toString(), "AVEMXC01");
 assert.equal(allowed.stderr.readUInt32LE(8), 0);
-const denied = spawnSync(helper, ["--mxc-holder", ${JSON.stringify(ungrantedImage)}, ...exitArgs], {
+const denied = spawnSync(helper, ["--mxc-holder", "--image-id", ${JSON.stringify(ungrantedIdentity)}, ${JSON.stringify(ungrantedImage)}, ...exitArgs], {
   windowsHide: true, timeout: 5_000,
 });
 assert.ifError(denied.error);
@@ -450,7 +456,7 @@ for (const leaf of [".vscode", ".git", ".agents", ".ave", ".ave/commands", ".ave
         const staging = dirname(home);
         observedStaging = staging;
         expect(request.containment).toStrictEqual({ type: "processcontainer", config: { filesystem: { enumeratePaths: [] } } });
-        expect(parseMxcHolderCommand(request.command)?.originalImage).toBe(command);
+        expect(parseMxcHolderCommand(request.command)).toMatchObject({ originalImage: command, imageIdentity });
         expect(request.filesystem?.readonlyPaths?.filter(path => path.startsWith(helperDirectory))).toEqual([fixtureBootstrap.path]);
         // No .ave carrier on Windows: its absent name is denied, so every emitted deny is a vacant name directly under the root.
         const carrier = join(staging, ".ave");

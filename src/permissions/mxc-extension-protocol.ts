@@ -41,7 +41,11 @@ type WindowsExtensionReleaseFrame = { type: "spawn-authorized"; releasePath?: st
 type StoppedFrame = { type: "stopped"; spawnPendingAtCancellation: boolean };
 type NativeCreatedFrame = { type: "native-created"; id: number; processHandle: string };
 type NativeObservedFrame = { type: "native-observed"; id: number };
-type StartFrame = { type: "start"; request: ContainerRequest; managedPythonImage?: string };
+export interface MxcManagedPythonImagePin {
+  managedPythonImage?: string;
+  managedPythonImageSha256?: string;
+}
+type StartFrame = { type: "start"; request: ContainerRequest } & MxcManagedPythonImagePin;
 /** The staged cwd's realpath and its stat dev and inode, as decimal strings: the bigints a JSON frame can carry. */
 type MxcShellCwdIdentity = { realpath: string; dev: string; ino: string };
 type ShellStartFrame = { type: "shell-start"; requestPath: string; requestSha256: string; cwdIdentity: MxcShellCwdIdentity };
@@ -121,8 +125,9 @@ function validateFrame(value: unknown, generation: string, sequence: number, pro
       fields = ["request"];
       if (Object.hasOwn(frame, "managedPythonImage")) {
         const inner = parseMxcHolderCommand(frame.request.command)?.originalImage;
-        if (protocol !== "windows-extension" || inner === undefined || frame.managedPythonImage !== inner) fail();
-        fields.push("managedPythonImage");
+        if (protocol !== "windows-extension" || inner === undefined || frame.managedPythonImage !== inner
+          || typeof frame.managedPythonImageSha256 !== "string" || !/^[a-f0-9]{64}$/u.test(frame.managedPythonImageSha256)) fail();
+        fields.push("managedPythonImage", "managedPythonImageSha256");
       }
       break;
     case "shell-start":

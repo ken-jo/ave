@@ -9,7 +9,7 @@ import { once } from "node:events";
 import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
 import { configureHostResources } from "../../src/main/host-resources.js";
 import { assertMxcExtensionSupervisorPreflight, spawnMxcExtensionProcessForDiagnostics, type MxcProcessLifecycleEvent } from "../../src/permissions/mxc-extension-process.js";
-import { MxcCapabilityUnavailableError, MxcProcessCleanupError, MxcSupervisorLostError } from "../../src/permissions/mxc-extension-errors.js";
+import { MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcProcessCleanupError, MxcSupervisorLostError } from "../../src/permissions/mxc-extension-errors.js";
 import { TOOL_TIMEOUT_POLICY } from "../../src/shared/tool-timeout-policy.js";
 import { probePluginStreams } from "./plugin-stream-session.js";
 import { assertLaunchMatchesIntent } from "../../src/plugins/isolation/mxc-plugin-child.js";
@@ -151,7 +151,11 @@ async function run(): Promise<void> {
     const wrapped = plugin || lifetime;
     const bootstrap = path.join(resources, "windows-job", process.arch, "ave-job.exe");
     const environment = safeEnvironment(runDirectory);
+    let commandLine = [process.execPath, ...args].map(windowsQuote).join(" ");
     if (wrapped) {
+      const leaf = inspector.measureImageChain(process.execPath).at(-1);
+      if (!leaf) throw new MxcImagePathUnverifiedError();
+      commandLine = mxcHolderCommand(bootstrap, leaf.identity, windowsCommandLine(process.execPath, args));
       const home = path.join(runDirectory, "home");
       const temp = path.join(runDirectory, "temp");
       await Promise.all([mkdir(home), mkdir(temp)]);
@@ -159,7 +163,7 @@ async function run(): Promise<void> {
       policy.filesystem.readonlyPaths.push(bootstrap);
     }
     const request: ContainerRequest = {
-      command: wrapped ? mxcHolderCommand(bootstrap, windowsCommandLine(process.execPath, args)) : [process.execPath, ...args].map(windowsQuote).join(" "),
+      command: commandLine,
       containment: { type: "processcontainer", config: { filesystem: { enumeratePaths: [] } } },
       workingDirectory: runDirectory, environment, inheritDefaultEnvironment: false,
       filesystem: policy.filesystem,

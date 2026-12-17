@@ -208,7 +208,9 @@ export async function runHolderBoundaryHolders(context: HolderBoundaryContext): 
       await Promise.all([mkdir(home), mkdir(temp)]);
       const bootstrap = path.join(path.dirname(process.execPath), "resources", "windows-job", process.arch, "ave-job.exe");
       const wrapped = request(holder, proxyUrl);
-      wrapped.command = mxcHolderCommand(bootstrap, windowsCommandLine(process.execPath, args));
+      const leaf = context.inspector.measureImageChain(process.execPath).at(-1);
+      if (!leaf) throw new MxcImagePathUnverifiedError();
+      wrapped.command = mxcHolderCommand(bootstrap, leaf.identity, windowsCommandLine(process.execPath, args));
       wrapped.filesystem!.readonlyPaths!.push(bootstrap);
       Object.assign(wrapped.environment!, { HOME: home, USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home, TEMP: temp, TMP: temp, TMPDIR: temp });
       const child = await spawnMxcExtensionProcessForDiagnostics(wrapped, { onLifecycle: pinningLifecycle(context, holder) });

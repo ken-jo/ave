@@ -276,6 +276,88 @@ static bool reportExtensionJob(HANDLE pipe, DWORD kind, DWORD pid, DWORD code) {
   return WriteFile(pipe, &report, sizeof(report), &written, nullptr) && written == sizeof(report);
 }
 
+// FILE_ID_INFO is encoded as the little-endian volume serial followed by the FileId bytes.
+static int imageIdentityNibble(wchar_t digit) {
+  if (digit >= L'0' && digit <= L'9') return digit - L'0';
+  if (digit >= L'a' && digit <= L'f') return digit - L'a' + 10;
+  return -1;
+}
+
+struct MxcImageIdentity {
+  BYTE bytes[24];
+};
+
+static const wchar_t* decodeImageIdentity(const wchar_t* token, MxcImageIdentity& identity) {
+  if (wcscspn(token, L" ") != 2 * sizeof(identity.bytes)) return nullptr;
+  for (BYTE& byte : identity.bytes) {
+    const int high = imageIdentityNibble(*token++);
+    const int low = imageIdentityNibble(*token++);
+    if (high < 0 || low < 0) return nullptr;
+    byte = static_cast<BYTE>((high << 4) | low);
+  }
+  return *token == L' ' ? token + 1 : nullptr;
+}
+
+static HANDLE openImageForIdentity(const wchar_t* path) {
+  return CreateFileW(path, FILE_READ_ATTRIBUTES | FILE_EXECUTE | SYNCHRONIZE, FILE_SHARE_READ, nullptr,
+    OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+}
+
+static bool imageSectionMatches(HANDLE process, HANDLE image) {
+  const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+  if (!ntdll) return false;
+  const FARPROC entry = GetProcAddress(ntdll, "NtQueryInformationProcess");
+  if (!entry) return false;
+  // Use the native 32-bit class value because the SDK enum omits ProcessImageFileMapping.
+  using QueryInformationProcess = LONG (NTAPI*)(HANDLE, ULONG, PVOID, ULONG, PULONG);
+  QueryInformationProcess query;
+  static_assert(sizeof(query) == sizeof(entry));
+  memcpy(&query, &entry, sizeof(query));
+
+  constexpr ULONG PROCESS_IMAGE_FILE_MAPPING = 44;
+  return query(process, PROCESS_IMAGE_FILE_MAPPING, &image, sizeof(image), nullptr) == 0;
+}
+
+static bool mappedImageMatches(HANDLE process, const MxcImageIdentity& expected) {
+#ifdef AVE_TEST_POLICY_READER
+  if (policyFixtureFault(L"mapped image query")) return false;
+#endif
+  constexpr wchar_t globalRoot[] = L"\\\\?\\GLOBALROOT";
+  constexpr DWORD prefixLength = _countof(globalRoot) - 1;
+  wchar_t path[32768];
+  wmemcpy(path, globalRoot, prefixLength);
+  DWORD length = _countof(path) - prefixLength;
+  wchar_t* nativePath = path + prefixLength;
+  if (!QueryFullProcessImageNameW(process, PROCESS_NAME_NATIVE, nativePath, &length) ||
+      length <= 8 || _wcsnicmp(nativePath, L"\\Device\\", 8) != 0) return false;
+
+  HANDLE image = openImageForIdentity(path);
+  if (image == INVALID_HANDLE_VALUE) return false;
+  FILE_ID_INFO actual{};
+  const BOOL obtained = GetFileInformationByHandleEx(image, FileIdInfo, &actual, sizeof(actual));
+  constexpr size_t volumeBytes = sizeof(actual.VolumeSerialNumber);
+  static_assert(volumeBytes + sizeof(actual.FileId.Identifier) == sizeof(expected.bytes));
+  if (!obtained || memcmp(expected.bytes, &actual.VolumeSerialNumber, volumeBytes) != 0 ||
+      memcmp(expected.bytes + volumeBytes, actual.FileId.Identifier, sizeof(actual.FileId.Identifier)) != 0) {
+    CloseHandle(image);
+    return false;
+  }
+
+#ifdef AVE_TEST_POLICY_READER
+  if (policyFixtureFault(L"mapped image binding")) {
+    // Substitute only the handle passed to the section check after verifying the real image identity.
+    CloseHandle(image);
+    const DWORD decoyLength = GetEnvironmentVariableW(L"AVE_TEST_MAPPED_IMAGE_DECOY", path, _countof(path));
+    if (decoyLength == 0 || decoyLength >= _countof(path)) return false;
+    image = openImageForIdentity(path);
+    if (image == INVALID_HANDLE_VALUE) return false;
+  }
+#endif
+  const bool matches = imageSectionMatches(process, image);
+  CloseHandle(image);
+  return matches;
+}
+
 // The MXC holder already owns the job. This mode inherits it and retains only
 // the workload streams, leaving the supervisor's control handles isolated.
 static DWORD runMxcHolder() {
@@ -305,13 +387,15 @@ static DWORD runMxcHolder() {
     return end == start || (*end && *end != L' ') ? nullptr : end;
   };
   const wchar_t* command = GetCommandLineW();
-  constexpr wchar_t mode[] = L" --mxc-holder ";
+  constexpr wchar_t mode[] = L" --mxc-holder --image-id ";
   const wchar_t* prefix = tokenEnd(command);
   if (prefix == nullptr || wcsncmp(prefix, mode, _countof(mode) - 1) != 0 ||
       wcslen(command) >= 32767 || wcspbrk(command, L"\r\n") != nullptr) {
     return failStart(ERROR_INVALID_PARAMETER);
   }
-  const wchar_t* original = prefix + _countof(mode) - 1;
+  MxcImageIdentity expected{};
+  const wchar_t* original = decodeImageIdentity(prefix + _countof(mode) - 1, expected);
+  if (original == nullptr) return failStart(ERROR_INVALID_PARAMETER);
   const wchar_t* end = tokenEnd(original);
   if (end == nullptr) return failStart(ERROR_INVALID_PARAMETER);
   const bool quoted = *original == L'"';
@@ -405,6 +489,12 @@ static DWORD runMxcHolder() {
     CloseHandle(child.hThread);
     CloseHandle(child.hProcess);
     return failStart(jobError);
+  }
+  if (!mappedImageMatches(child.hProcess, expected)) {
+    TerminateProcess(child.hProcess, 125);
+    CloseHandle(child.hThread);
+    CloseHandle(child.hProcess);
+    return failStart(ERROR_FILE_INVALID);
   }
   const bool reported = report(ERROR_SUCCESS);
   for (size_t index = 0; index < _countof(streams); ++index) {

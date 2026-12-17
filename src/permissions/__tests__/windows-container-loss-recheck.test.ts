@@ -39,7 +39,7 @@ describe("container loss recheck after a shell failure", () => {
     h.probe.mockReturnValueOnce(confirmation.promise);
     const { mxcShellCapability, windowsSubstrateFor } = await import("../../boot/steps/windows-sandbox-plan.js");
     const { buildMxcConfinedChildRequest } = await import("../mxc-confined-child-request.js");
-    const { MXC_FIXTURE_BOOTSTRAP } = await import("../../__tests__/support/mxc-supervisor.js");
+    const { MXC_FIXTURE_BOOTSTRAP, MXC_FIXTURE_IMAGE_IDENTITY } = await import("../../__tests__/support/mxc-supervisor.js");
     const { createMxcExtensionAdmission, consumeMxcExtensionAdmission } = await import("../mxc-extension-admission.js");
     const { getExtensionBackendPlan, getWindowsHolderBackendPlan, setWindowsSandboxSubstrate } = await import("../sandbox-capability.js");
     const evidence = await import("../windows-confinement-evidence.js");
@@ -52,7 +52,7 @@ describe("container loss recheck after a shell failure", () => {
     const captured = {
       bootPlan, holder: {}, executableIdentity: "a".repeat(64),
       request: buildMxcConfinedChildRequest({
-        bootstrap: MXC_FIXTURE_BOOTSTRAP, command: "C:\\example\\bin\\runtime.exe", args: [],
+        bootstrap: MXC_FIXTURE_BOOTSTRAP, imageIdentity: MXC_FIXTURE_IMAGE_IDENTITY, command: "C:\\example\\bin\\runtime.exe", args: [],
         cwd: "C:\\example\\work", home: "C:\\example\\work\\home", temp: "C:\\example\\work\\temp",
         grants: { readwrite: ["C:\\example\\work"], readonly: ["C:\\example\\bin", MXC_FIXTURE_BOOTSTRAP], denied: [] },
         baseEnv: { SYSTEMROOT: "C:\\Windows", LOCALAPPDATA: "C:\\example\\AppData\\Local" }, proxyUrl: "http://127.0.0.1:43210",

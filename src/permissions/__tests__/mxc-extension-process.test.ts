@@ -170,14 +170,18 @@ describe("owned native process state machine", () => {
 });
 
 describe("bounded supervisor frames", () => {
-  it("authenticates the managed image only for the exact inner holder token", () => {
+  it("authenticates the managed image and digest only for the exact inner holder token", () => {
     const image = "C:\\Ave Runtime\\python\\cpython-3.12.16-windows-x86_64-none\\python.exe";
     const request = createMxcHolderRequest(image, ["-I", "-S", "-B"]);
-    const frame = { version: 1, generation: GENERATION, sequence: 0, type: "start", request, managedPythonImage: image } as const;
+    const start = { version: 1, generation: GENERATION, sequence: 0, type: "start", request } as const;
+    const frame = { ...start, managedPythonImage: image, managedPythonImageSha256: "a".repeat(64) };
     const encodeStart = (value: MxcStreamFrame) => encodeMxcFrame(value, KEY, "host", "windows-extension");
     const decoder = new MxcFrameDecoder(GENERATION, KEY, "host", "windows-extension");
     expect([...decoder.read(encodeStart(frame))]).toEqual([frame]);
     expect(() => encodeStart({ ...frame, managedPythonImage: image.toLowerCase() })).toThrow(MxcProcessContractError);
+    expect(() => encodeStart({ ...start, managedPythonImage: image })).toThrow(MxcProcessContractError);
+    expect(() => encodeStart({ ...start, managedPythonImageSha256: frame.managedPythonImageSha256 })).toThrow(MxcProcessContractError);
+    expect(() => encodeStart({ ...frame, managedPythonImageSha256: "bad" })).toThrow(MxcProcessContractError);
     expect(() => encodeStart({ ...frame, request: createMxcExtensionRequest() })).toThrow(MxcProcessContractError);
     expect(() => encodeMxcFrame(frame, KEY, "host")).toThrow(MxcProcessContractError);
   });

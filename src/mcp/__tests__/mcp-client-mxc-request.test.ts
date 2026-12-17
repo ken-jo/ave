@@ -6,7 +6,7 @@ import { PassThrough } from "node:stream";
 import { win32 as winPath } from "node:path";
 import { windowsCommandLine } from "../../shared/windows-command-line.js";
 import { mxcHolderCommand } from "../../permissions/mxc-holder-command.js";
-import { MXC_FIXTURE_BOOTSTRAP } from "../../__tests__/support/mxc-supervisor.js";
+import { MXC_FIXTURE_BOOTSTRAP, MXC_FIXTURE_IMAGE_IDENTITY } from "../../__tests__/support/mxc-supervisor.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
 import { SYNTHETIC_MXC_STAGING_PARENT } from "../../__tests__/support/mxc-staging-parent.js";
@@ -65,14 +65,14 @@ vi.mock("../../permissions/sandbox-home-registry.js", async (original) => ({
 vi.mock("../../permissions/confined-child.js", async (original) => {
   const actual = await original<typeof import("../../permissions/confined-child.js")>();
   const { buildMxcConfinedChildRequest } = await import("../../permissions/mxc-confined-child-request.js");
-  const { MXC_FIXTURE_BOOTSTRAP } = await import("../../__tests__/support/mxc-supervisor.js");
+  const { MXC_FIXTURE_BOOTSTRAP, MXC_FIXTURE_IMAGE_IDENTITY } = await import("../../__tests__/support/mxc-supervisor.js");
   return {
     ...actual,
     liveMxcHolderWritableRoots: () => [],
     // The native entry's own admission is row 2's; this stand-in builds and validates the exact request it would send.
     spawnMxcConfinedChild: async (spec: Record<string, never>) => {
       state.nativeStarts += 1;
-      state.requests.push(buildMxcConfinedChildRequest({ bootstrap: MXC_FIXTURE_BOOTSTRAP, command: spec.command, args: spec.args, cwd: spec.cwd,
+      state.requests.push(buildMxcConfinedChildRequest({ bootstrap: MXC_FIXTURE_BOOTSTRAP, imageIdentity: MXC_FIXTURE_IMAGE_IDENTITY, command: spec.command, args: spec.args, cwd: spec.cwd,
         home: spec.home, temp: spec.temp, grants: { readwrite: spec.allowWrite, readonly: [...spec.allowRead, MXC_FIXTURE_BOOTSTRAP], denied: [] },
         baseEnv: spec.baseEnv, holderEnv: spec.holderEnv, proxyUrl: "http://127.0.0.1:43210" }));
       const server = containedServer();
@@ -228,7 +228,7 @@ describe("contained MCP request", () => {
       expect(mcp.getState().status).toBe("connected");
       expect(state.nativeStarts).toBe(1);
       expect(state.requests).toMatchObject([{
-        command: mxcHolderCommand(MXC_FIXTURE_BOOTSTRAP, windowsCommandLine(NODE, args)), workingDirectory: payload,
+        command: mxcHolderCommand(MXC_FIXTURE_BOOTSTRAP, MXC_FIXTURE_IMAGE_IDENTITY, windowsCommandLine(NODE, args)), workingDirectory: payload,
         environment: { PLUGIN_ROOT: payload, PLUGIN_DATA: data, PYTHONUNBUFFERED: "configured", FS_TOKEN: "fixture-key" },
       }]);
       expect(state.requests[0]?.environment).not.toHaveProperty("fs_token");

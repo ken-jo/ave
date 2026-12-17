@@ -11,6 +11,7 @@ import { isWindowsPathAtOrUnder, type MxcFilesystemGrants } from "./mxc-windows.
 export interface MxcConfinedChildRequestInput {
   readonly command: string;
   readonly bootstrap: string;
+  readonly imageIdentity: string;
   readonly args: readonly string[];
   readonly cwd: string;
   readonly home: string;
@@ -27,17 +28,20 @@ export interface MxcConfinedChildRequestInput {
 
 /** Build only the SDK public contract; no shell, account mutation or compatibility retry. */
 export function buildMxcConfinedChildRequest(input: MxcConfinedChildRequestInput): ContainerRequest {
-  const request = buildMxcRequest(input, input.bootstrap);
+  const request = buildMxcRequest(input, { bootstrap: input.bootstrap, imageIdentity: input.imageIdentity });
   requireMxcHolderRequest(request);
   return request;
 }
 
+type MxcHolderImage = Pick<MxcConfinedChildRequestInput, "bootstrap" | "imageIdentity">;
+type MxcChildRequestInput = Omit<MxcConfinedChildRequestInput, keyof MxcHolderImage>;
+
 /** Direct control for native verification of the underlying primitive. */
-export function buildMxcDiagnosticChildRequest(input: Omit<MxcConfinedChildRequestInput, "bootstrap">): ContainerRequest {
+export function buildMxcDiagnosticChildRequest(input: MxcChildRequestInput): ContainerRequest {
   return buildMxcRequest(input);
 }
 
-function buildMxcRequest(input: Omit<MxcConfinedChildRequestInput, "bootstrap">, bootstrap?: string): ContainerRequest {
+function buildMxcRequest(input: MxcChildRequestInput, holderImage?: MxcHolderImage): ContainerRequest {
   if (!/^[a-z]:\\.*\.exe$/i.test(input.command) || /[\0\r\n]/.test(input.command)) {
     throw new Error("Container executable must be an admitted absolute executable path");
   }
@@ -49,7 +53,8 @@ function buildMxcRequest(input: Omit<MxcConfinedChildRequestInput, "bootstrap">,
   }
   if (input.args.some((arg) => /[\0\r\n]/.test(arg))) throw new Error("Container arguments contain a forbidden control character");
   const originalLine = windowsCommandLine(input.command, input.args);
-  const command = bootstrap === undefined ? originalLine : mxcHolderCommand(bootstrap, originalLine);
+  const command = holderImage === undefined ? originalLine :
+    mxcHolderCommand(holderImage.bootstrap, holderImage.imageIdentity, originalLine);
   if (command.length + 1 > WINDOWS_COMMAND_LINE_LIMIT) throw new Error("Container command line exceeds the process limit");
   const safeKeys = new Set<string>(FORWARD_ENV_KEYS.map((key) => key.toUpperCase()));
   const environment: Record<string, string> = {};

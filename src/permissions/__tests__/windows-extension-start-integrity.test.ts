@@ -3,7 +3,7 @@ import { cpSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } fro
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { MXC_FIXTURE_BOOTSTRAP } from "../../__tests__/support/mxc-supervisor.js";
+import { MXC_FIXTURE_BOOTSTRAP, MXC_FIXTURE_IMAGE_IDENTITY } from "../../__tests__/support/mxc-supervisor.js";
 import { windowsSubstrateFor } from "../../boot/steps/windows-sandbox-plan.js";
 import { _resetAveHomePrivacyForTest, setAveHomePrivacyAtBoot } from "../../shared/ave-home.js";
 import { windowsExtensionPlan } from "../../shared/sandbox-capability-info.js";
@@ -273,7 +273,7 @@ describe.runIf(process.platform === "win32" && wxcExecPathFor("C:\\example", pro
         if (plan?.selectedBackend !== "mxc") throw new Error("Holder fixture needs a ready plan");
         const identity = {
           request: buildMxcConfinedChildRequest({
-            bootstrap: MXC_FIXTURE_BOOTSTRAP, command: "C:\\runtime\\worker.exe", args: [],
+            bootstrap: MXC_FIXTURE_BOOTSTRAP, imageIdentity: MXC_FIXTURE_IMAGE_IDENTITY, command: "C:\\runtime\\worker.exe", args: [],
             cwd: "C:\\example", home: "C:\\example\\home", temp: "C:\\example\\temp",
             grants: { readwrite: ["C:\\example"], readonly: ["C:\\runtime", "C:\\Windows", MXC_FIXTURE_BOOTSTRAP], denied: [] },
             baseEnv: { SYSTEMROOT: "C:\\Windows", LOCALAPPDATA: "C:\\example\\cache" },

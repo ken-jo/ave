@@ -138,8 +138,10 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
               try {
                 original = frame.managedPythonImage === undefined
                   ? runtime.holdExecutable(wrapped.originalLine)
-                  : runtime.holdExecutable(wrapped.originalLine, frame.managedPythonImage);
-                if (!original) throw new MxcImagePathUnverifiedError();
+                  : runtime.holdExecutable(wrapped.originalLine, frame.managedPythonImage, frame.managedPythonImageSha256);
+                if (!original || original.chain.at(-1)?.identity !== wrapped.imageIdentity) {
+                  throw new MxcImagePathUnverifiedError();
+                }
               } catch (cause) {
                 if (frame.managedPythonImage !== undefined) throw new ManagedPythonUnverifiedError();
                 if (cause instanceof MxcImagePathUnverifiedError || cause instanceof MxcInstallAclWeakError) throw cause;
