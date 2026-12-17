@@ -1,22 +1,24 @@
 import { errorMessage } from "../../shared/error-message.js";
 import { statSync } from "node:fs";
+import { createRequire } from "node:module";
 import { homedir } from "node:os";
-import { dirname, join, posix, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, posix, relative, sep } from "node:path";
 import type { Readable, Writable } from "node:stream";
+import { getSystemErrorMap, types } from "node:util";
 import { getWindowsHolderBackendPlan } from "../../permissions/sandbox-capability.js";
 import { isOfflineHolderConfinementActive, isWindowsBackgroundConfinementRuntimeActive } from "../../permissions/os-sandbox.js";
 import { spawnLinuxOfflineHolder, spawnMxcBundledHolder, spawnSeatbeltOfflineHolder } from "../../sandbox/wrap-bundled-command.js";
 import { isAveHomePrivacyVerifiedAtBoot } from "../../shared/ave-home.js";
 import { BROWSER_CODE_METHODS, type BrowserCodeMethod } from "../../shared/browser-tools.js";
 import { hasOnlyKeys, isRecord } from "../../shared/is-record.js";
-import { createLogger } from "../../lib/logger.js";
+import { createCompactLogger } from "../../lib/logger.js";
 import { raceWithTimeout } from "../../shared/abortable-deadline.js";
 import { assertMxcHolderReplacementScopeAvailable } from "../../permissions/mxc-holder-lifetime.js";
 import { containerHolderStopMs, TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { posixExecutableReadRoot } from "../../shared/posix-executable-read-root.js";
 import { win32SystemBinary } from "../../shared/windows-system-path.js";
 import { buildSafeChildEnv } from "../../tools/safe-env.js";
-import { mainDir } from "../main-paths.js";
+import { mainDir, projectRoot } from "../main-paths.js";
 import {
   BROWSER_CODE_LIMITS,
   CODE_SANDBOX_CHILD_FILE,
@@ -27,9 +29,21 @@ import {
 } from "./browser-code-sandbox-protocol.js";
 
 const HOLDER_LABEL = "browser-code-sandbox";
-const log = createLogger(HOLDER_LABEL);
+const log = createCompactLogger(HOLDER_LABEL);
+const require = createRequire(import.meta.url);
+const KNOWN_STARTUP_CODES = new Set([
+  "sandbox-entry-missing", "sandbox-entry-boundary-invalid", "sandbox-unavailable",
+  "sandbox-confinement-mismatch", "sandbox-protocol", "sandbox-pipe-closed", "sandbox-exited",
+  "sandbox-startup-timeout", "sandbox-aborted", "sandbox-cleanup-unverified",
+]);
+const KNOWN_ERRNOS = new Set([
+  ...Array.from(getSystemErrorMap().values(), ([name]) => name),
+  "ABORT_ERR", "ERR_ACCESS_DENIED", "ERR_INVALID_ARG_TYPE", "ERR_INVALID_ARG_VALUE",
+]);
 
 type BrowserCodeConfinement = "macos-seatbelt" | "linux-container" | "windows-mxc";
+type StartupStage = "entry-check" | "holder-admission" | "holder-launch" | "pipe-setup" | "worker-ready" | "ready-timeout" | "cancelled";
+type HolderAdmissionReason = "holder-plan-missing" | "holder-plan-not-ready" | "runtime-inactive" | "home-privacy-unverified";
 
 export class BrowserCodeHostRefusalError extends Error {
   constructor(message: string) {
@@ -40,11 +54,54 @@ export class BrowserCodeHostRefusalError extends Error {
 
 export class BrowserCodeSandboxProcessError extends Error {
   readonly code: string;
-  constructor(code: string, message: string) {
-    super(message);
+  constructor(code: string, message: string, options?: ErrorOptions) {
+    super(message, options);
     this.name = "BrowserCodeSandboxProcessError";
     this.code = code;
   }
+}
+
+class BrowserCodeHolderAdmissionError extends BrowserCodeSandboxProcessError {
+  constructor(readonly reason: HolderAdmissionReason) {
+    super("sandbox-unavailable", "code sandbox unavailable");
+  }
+}
+
+function ownErrorCode(error: unknown): unknown {
+  return !types.isProxy(error) && isRecord(error) ? Object.getOwnPropertyDescriptor(error, "code")?.value : undefined;
+}
+
+function warnStartupFailure(stage: StartupStage, error: BrowserCodeSandboxProcessError): void {
+  const causeCode = error.code === "sandbox-protocol" ? undefined : ownErrorCode(error.cause);
+  const errno = typeof causeCode === "string" && KNOWN_ERRNOS.has(causeCode) ? causeCode : undefined;
+  log.warn({
+    stage,
+    code: KNOWN_STARTUP_CODES.has(error.code) ? error.code : "sandbox-unavailable",
+    reason: error instanceof BrowserCodeHolderAdmissionError ? error.reason : "failed",
+    ...(errno === undefined ? {} : { errno }),
+  });
+}
+
+function warnCleanupFailure(reason: "deadline" | "release-rejected"): void {
+  log.warn({ stage: "cleanup", code: "sandbox-cleanup-unverified", reason });
+}
+
+function resolveWindowsPhysicalEntryRoot(entryPath: string): string {
+  try {
+    // The archive-aware entry check already passed. Native grants need a physical filesystem row.
+    const physicalFs = require("original-fs") as typeof import("node:fs");
+    const withinProject = relative(projectRoot, entryPath);
+    if (basename(projectRoot).toLowerCase() === "app.asar" && withinProject !== ""
+      && !isAbsolute(withinProject) && withinProject !== ".." && !withinProject.startsWith(`..${sep}`)
+      && physicalFs.lstatSync(projectRoot, { throwIfNoEntry: false })?.isFile()) {
+      return projectRoot;
+    }
+    const entryDir = dirname(entryPath);
+    if (physicalFs.statSync(entryDir, { throwIfNoEntry: false })?.isDirectory()) return entryDir;
+  } catch (cause) {
+    throw new BrowserCodeSandboxProcessError("sandbox-entry-boundary-invalid", "Code sandbox entry has no physical grant boundary", { cause });
+  }
+  throw new BrowserCodeSandboxProcessError("sandbox-entry-boundary-invalid", "Code sandbox entry has no physical grant boundary");
 }
 
 export interface RunBrowserCodeOptions {
@@ -140,23 +197,22 @@ interface SpawnedCodeSandboxChild {
   readonly stdin: Writable;
   readonly stdout: Readable;
   release(): Promise<void>;
-  onClose(listener: (detail: string) => void): void;
+  onClose(listener: (detail: () => string, error?: unknown) => void): void;
 }
 
 // On success, verify cleanup before returning the result. The lifetime registry
 // retains ownership if the stop deadline passes or the holder rejects release.
-async function verifyRelease(holder: { release(): Promise<void> }): Promise<void> {
+async function verifyRelease(holder: { release(): Promise<void> }, deadline = new Error("Holder stop deadline exceeded")): Promise<void> {
   try {
-    await raceWithTimeout(holder.release(), containerHolderStopMs(), () => new Error("Holder stop deadline exceeded"));
+    await raceWithTimeout(holder.release(), containerHolderStopMs(), () => deadline);
   } catch (error) {
-    log.warn({ error }, "Browser code holder cleanup could not be verified");
-    throw new BrowserCodeSandboxProcessError("sandbox-cleanup-unverified", "code sandbox unavailable: holder cleanup is unverified");
+    throw new BrowserCodeSandboxProcessError("sandbox-cleanup-unverified", "code sandbox unavailable: holder cleanup is unverified", { cause: error });
   }
 }
 
 // Refusals and cancellation must stay immediate and retain their original error.
 function releaseAfterFailure(child: SpawnedCodeSandboxChild): void {
-  void child.release().catch(error => log.warn({ error }, "Browser code holder cleanup failed after cancellation or refusal"));
+  void child.release().catch(() => warnCleanupFailure("release-rejected"));
 }
 
 function adaptOfflineHolder(
@@ -179,19 +235,19 @@ function adaptOfflineHolder(
     release: () => holder.release(),
     onClose: (listener) => {
       void holder.process.completion.then(
-        ({ exitCode }) => listener(`exit=${exitCode}${readStderr() ? ` stderr=${readStderr()}` : ""}`),
-        (err: unknown) => listener(`err=${errorMessage(err)}${readStderr() ? ` stderr=${readStderr()}` : ""}`),
+        ({ exitCode }) => listener(() => `exit=${exitCode}${readStderr() ? ` stderr=${readStderr()}` : ""}`),
+        (error: unknown) => listener(() => `err=${errorMessage(error)}${readStderr() ? ` stderr=${readStderr()}` : ""}`, error),
       );
     },
   };
 }
 
 async function spawnCodeSandboxChild(entryPath: string, signal: AbortSignal): Promise<SpawnedCodeSandboxChild> {
-  let isFile = false;
+  let isFile: boolean;
   try {
     isFile = statSync(entryPath).isFile();
-  } catch {
-    isFile = false;
+  } catch (error) {
+    throw new BrowserCodeSandboxProcessError("sandbox-entry-missing", "The code sandbox child entry is missing", { cause: error });
   }
   if (!isFile) {
     throw new BrowserCodeSandboxProcessError("sandbox-entry-missing", "The code sandbox child entry is missing");
@@ -225,36 +281,37 @@ async function spawnCodeSandboxChild(entryPath: string, signal: AbortSignal): Pr
 
   if (process.platform === "win32") {
     const winPlan = getWindowsHolderBackendPlan();
-    if (
-      winPlan?.selectedBackend === "mxc"
-      && winPlan.readiness === "ready"
-      && isWindowsBackgroundConfinementRuntimeActive()
-      && isAveHomePrivacyVerifiedAtBoot()
-    ) {
-      const cwd = win32SystemBinary("");
-      const readRoots = [...new Set([dirname(process.execPath), ...resolveCodeSandboxReadRoots(entryPath), cwd])];
-      assertMxcHolderReplacementScopeAvailable(HOLDER_LABEL);
-      const holder = await spawnMxcBundledHolder({
-        label: HOLDER_LABEL,
-        replacementScope: HOLDER_LABEL,
-        command: process.execPath,
-        args: nodeArgs,
-        cwd,
-        baseEnv,
-        holderEnv: {},
-        allowRead: readRoots,
-        ownedReadRoots: readRoots,
-        allowWrite: [],
-        egressOwner: { kind: "worker", role: "worker", pluginId: undefined, instanceId: "browser-code", network: "offline" },
-        workerTransport: "stdio-control-v1",
-        signal,
-      });
-      if (holder.confinement !== "windows-mxc") {
-        await verifyRelease(holder);
-        throw new BrowserCodeSandboxProcessError("sandbox-confinement-mismatch", "Browser code sandbox holder is not a Windows MXC container");
-      }
-      return adaptOfflineHolder("windows-mxc", holder);
+    if (!winPlan) throw new BrowserCodeHolderAdmissionError("holder-plan-missing");
+    if (winPlan.selectedBackend !== "mxc" || winPlan.readiness !== "ready") {
+      throw new BrowserCodeHolderAdmissionError("holder-plan-not-ready");
     }
+    if (!isWindowsBackgroundConfinementRuntimeActive()) throw new BrowserCodeHolderAdmissionError("runtime-inactive");
+    if (!isAveHomePrivacyVerifiedAtBoot()) throw new BrowserCodeHolderAdmissionError("home-privacy-unverified");
+
+    const cwd = win32SystemBinary("");
+    const physicalEntryRoot = resolveWindowsPhysicalEntryRoot(entryPath);
+    const physicalReadRoots = [...new Set([dirname(process.execPath), physicalEntryRoot, cwd])];
+    assertMxcHolderReplacementScopeAvailable(HOLDER_LABEL);
+    const holder = await spawnMxcBundledHolder({
+      label: HOLDER_LABEL,
+      replacementScope: HOLDER_LABEL,
+      command: process.execPath,
+      args: nodeArgs,
+      cwd,
+      baseEnv,
+      holderEnv: {},
+      allowRead: physicalReadRoots,
+      ownedReadRoots: physicalReadRoots,
+      allowWrite: [],
+      egressOwner: { kind: "worker", role: "worker", pluginId: undefined, instanceId: "browser-code", network: "offline" },
+      workerTransport: "stdio-control-v1",
+      signal,
+    });
+    if (holder.confinement !== "windows-mxc") {
+      await verifyRelease(holder);
+      throw new BrowserCodeSandboxProcessError("sandbox-confinement-mismatch", "Browser code sandbox holder is not a Windows MXC container");
+    }
+    return adaptOfflineHolder("windows-mxc", holder);
   }
 
   throw new BrowserCodeSandboxProcessError("sandbox-unavailable", "code sandbox unavailable");
@@ -277,6 +334,7 @@ export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Pro
   // Child messages stop at done, but the caller can still cancel during release.
   let settled = false;
   let ready = false;
+  let startupInterruptionLogged = false;
   let runSent = false;
   let calls = 0;
   let inFlightCalls = 0;
@@ -304,11 +362,25 @@ export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Pro
       stopChild();
       reject(err);
     };
+    const failStartup = (stage: StartupStage, error: BrowserCodeSandboxProcessError): void => {
+      if (stage === "ready-timeout" || stage === "cancelled") startupInterruptionLogged = true;
+      warnStartupFailure(stage, error);
+      fail(error);
+    };
+    const failProtocol = (message: string, cause?: unknown): void => {
+      const error = new BrowserCodeSandboxProcessError("sandbox-protocol", message, { cause });
+      if (ready) fail(error);
+      else failStartup("worker-ready", error);
+    };
     const succeed = (completed: SpawnedCodeSandboxChild, outcome: RunBrowserCodeOutcome): void => {
       if (settled) return;
       settled = true;
       cleanupTimers();
-      void verifyRelease(completed).then(() => resolve(outcome), reject).finally(detachAbort);
+      const deadline = new Error("Holder stop deadline exceeded");
+      void verifyRelease(completed, deadline).then(() => resolve(outcome), error => {
+        warnCleanupFailure(error.cause === deadline ? "deadline" : "release-rejected");
+        reject(error);
+      }).finally(detachAbort);
     };
     const pauseBudget = (): void => {
       if (budgetTimer) {
@@ -345,23 +417,24 @@ export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Pro
       const error = new BrowserCodeSandboxProcessError("sandbox-aborted", "Browser code execution was cancelled");
       // After done, cleanup already owns the holder. Cancel only the pending result.
       if (settled) reject(error);
-      else fail(error);
+      else if (ready) fail(error);
+      else failStartup("cancelled", error);
     };
 
     options.signal?.addEventListener("abort", onExternalAbort, { once: true });
     startupTimer = setTimeout(() => {
-      fail(new BrowserCodeSandboxProcessError("sandbox-startup-timeout", "Code sandbox worker did not become ready in time"));
+      failStartup("ready-timeout", new BrowserCodeSandboxProcessError("sandbox-startup-timeout", "Code sandbox worker did not become ready in time"));
     }, startupTimeoutMs);
 
     const handleChildMessage = (raw: unknown): void => {
       if (settled || combinedSignal.aborted || !child) return;
       if (!isRecord(raw) || typeof raw.type !== "string") {
-        fail(new BrowserCodeSandboxProcessError("sandbox-protocol", "Invalid code sandbox message"));
+        failProtocol("Invalid code sandbox message");
         return;
       }
       if (raw.type === "ready") {
         if (ready || !hasOnlyKeys(raw, ["type"])) {
-          fail(new BrowserCodeSandboxProcessError("sandbox-protocol", "Unexpected ready message"));
+          failProtocol("Unexpected ready message");
           return;
         }
         ready = true;
@@ -372,7 +445,7 @@ export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Pro
         return;
       }
       if (!ready || !runSent) {
-        fail(new BrowserCodeSandboxProcessError("sandbox-protocol", "Message received before worker ready"));
+        failProtocol("Message received before worker ready");
         return;
       }
       if (raw.type === "done") {
@@ -440,25 +513,39 @@ export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Pro
 
     // Startup, including OS admission, is cancellable and shares one deadline.
     // A late holder is released without connecting its pipes or sending code.
+    let startupStage: StartupStage = "holder-launch";
     void spawnCodeSandboxChild(entryPath, combinedSignal).then(started => {
       if (settled || combinedSignal.aborted) { releaseAfterFailure(started); return; }
       child = started;
+      startupStage = "pipe-setup";
       const parseStream = decodeCodeSandboxFrames(handleChildMessage);
-      started.stdin.on("error", () => {
-        if (!settled) fail(new BrowserCodeSandboxProcessError("sandbox-pipe-closed", "Code sandbox child pipe error"));
+      started.stdin.on("error", cause => {
+        if (settled) return;
+        const error = new BrowserCodeSandboxProcessError("sandbox-pipe-closed", "Code sandbox child pipe error", { cause });
+        if (ready) fail(error);
+        else failStartup("worker-ready", error);
       });
-      started.onClose(detail => {
-        if (!settled) fail(new BrowserCodeSandboxProcessError("sandbox-exited", `Code sandbox worker exited before completing (${detail})`));
+      started.onClose((detail, cause) => {
+        if (settled) return;
+        if (ready) fail(new BrowserCodeSandboxProcessError("sandbox-exited", `Code sandbox worker exited before completing (${detail()})`));
+        else failStartup("worker-ready", new BrowserCodeSandboxProcessError("sandbox-exited", "Code sandbox worker exited before becoming ready", { cause }));
       });
       started.stdout.on("data", (chunk: Buffer) => {
         if (settled) return;
         try { parseStream(chunk); } catch (err) {
-          fail(err instanceof Error ? err : new BrowserCodeSandboxProcessError("sandbox-protocol", "Malformed sandbox frame"));
+          if (ready) fail(err instanceof Error ? err : new BrowserCodeSandboxProcessError("sandbox-protocol", "Malformed sandbox frame"));
+          else failProtocol("Malformed sandbox frame", err);
         }
       });
     }).catch((error: unknown) => {
-      fail(error instanceof BrowserCodeSandboxProcessError ? error
-        : new BrowserCodeSandboxProcessError("sandbox-unavailable", "code sandbox unavailable"));
+      if (startupStage === "holder-launch" && startupInterruptionLogged && combinedSignal.aborted && error === combinedSignal.reason) return;
+      if (error instanceof BrowserCodeSandboxProcessError) {
+        if (error.code === "sandbox-entry-missing" || error.code === "sandbox-entry-boundary-invalid") startupStage = "entry-check";
+        else if (error.code === "sandbox-unavailable") startupStage = "holder-admission";
+        failStartup(startupStage, error);
+      } else {
+        failStartup(startupStage, new BrowserCodeSandboxProcessError("sandbox-unavailable", "code sandbox unavailable", { cause: error }));
+      }
     });
   });
 }
