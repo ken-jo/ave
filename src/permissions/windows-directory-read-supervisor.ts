@@ -35,8 +35,16 @@ export function liveDirectoryReadSupervisor(pid: number): DirectoryReadSuperviso
   return { pid, creationTime: observed.creationTime };
 }
 
-/** The supervisor owns the lifetime job and retains the directory handles until cleanup or process exit. */
-export function directoryReadSupervisorReleased(identity: DirectoryReadSupervisorIdentity): boolean {
-  const observed = observeSupervisor(identity.pid);
-  return observed === "absent" || (observed !== undefined && (observed.exited || observed.creationTime !== identity.creationTime));
+/** Read the local OS restart time. Missing or invalid evidence cannot clear a fence. */
+export async function windowsDirectoryReadBootTime(): Promise<number | undefined> {
+  if (process.platform !== "win32") return undefined;
+  try {
+    const requireNative = typeof require === "function" ? require : createRequire(import.meta.url);
+    const ffi: typeof Ffi = requireNative("koffi");
+    const uptime = Number(ffi.load("kernel32.dll").func("uint64_t __stdcall GetTickCount64()")());
+    const bootTime = Date.now() - uptime;
+    return Number.isFinite(uptime) && uptime >= 0 && bootTime > 0 ? bootTime : undefined;
+  } catch {
+    return undefined;
+  }
 }

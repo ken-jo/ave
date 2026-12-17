@@ -364,7 +364,7 @@ function readConfigurationDescriptor(descriptor: number, size: number): Buffer {
   return bytes.subarray(0, filled);
 }
 
-function readOpenedFile(path: string, seen: { present: boolean }): Buffer | undefined {
+function readOpenedFile(path: string, seen: { present: boolean }, metadata?: { modifiedAt?: number }): Buffer | undefined {
   let descriptor: number | undefined;
   let boundary: WindowsReadBoundary | undefined;
   try {
@@ -408,6 +408,8 @@ function readOpenedFile(path: string, seen: { present: boolean }): Buffer | unde
         throw new Error("Configuration boundary changed during read");
       }
     }
+    // Round upward so millisecond comparisons cannot place a boot before this write.
+    if (metadata) metadata.modifiedAt = Number(after.mtimeNs / 1000000n) + 1;
     return bytes;
   } catch (error) {
     if (boundary?.handles !== undefined) {
@@ -415,7 +417,7 @@ function readOpenedFile(path: string, seen: { present: boolean }): Buffer | unde
       boundary.handles.close();
       boundary.handles = undefined;
       descriptor = undefined;
-      return readOpenedFile(path, seen);
+      return readOpenedFile(path, seen, metadata);
     }
     // A boundary check that threw (a reparse row, a failed DACL walk) must not leave its certificate cached.
     if (boundary !== undefined) windowsReadCertificates.delete(boundary.key);
@@ -432,7 +434,7 @@ function readOpenedFile(path: string, seen: { present: boolean }): Buffer | unde
  * no verified boundary, so its root settings, policy and secrets read as absent whatever is on disk (R2 of the home content
  * trust design); only `readAveHomeRestrictionSource` may look at those bytes.
  */
-export function readAveHomeConfigurationFile(path: string): Buffer | undefined {
+export function readAveHomeConfigurationFile(path: string, metadata?: { modifiedAt?: number }): Buffer | undefined {
   const home = configurationHomeForFile(path);
   try {
     if (home !== undefined && isAveHomeConfigurationAuthorityAbsent(home)) return undefined;
@@ -440,7 +442,7 @@ export function readAveHomeConfigurationFile(path: string): Buffer | undefined {
     if (error instanceof AveHomeConfigurationUntrustedError) throw error;
     throw new AveHomeConfigurationUntrustedError(path, (error as Error).message);
   }
-  return readConfigurationBytes(path, home);
+  return readConfigurationBytes(path, home, metadata);
 }
 
 /**
@@ -458,7 +460,7 @@ export function readAveHomeRestrictionSource(path: string): Buffer | undefined {
   }
 }
 
-function readConfigurationBytes(path: string, home: string | undefined): Buffer | undefined {
+function readConfigurationBytes(path: string, home: string | undefined, metadata?: { modifiedAt?: number }): Buffer | undefined {
   const seen = { present: false };
   try {
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -466,7 +468,7 @@ function readConfigurationBytes(path: string, home: string | undefined): Buffer 
       const hasCertificate = process.platform === "win32" && [...windowsReadCertificates.values()].some(boundary => homeKey(boundary.path) === homeKey(target));
       const present = hasCertificate || configurationEntryExists(target);
       seen.present ||= present && !hasCertificate;
-      const bytes = present ? readOpenedFile(target, seen) : undefined;
+      const bytes = present ? readOpenedFile(target, seen, metadata) : undefined;
       if (bytes !== undefined) return bytes;
     }
     if (seen.present || (home !== undefined && aveHomeConfigurationDirectory(home) !== resolve(home))) {

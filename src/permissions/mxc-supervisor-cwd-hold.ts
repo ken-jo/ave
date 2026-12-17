@@ -1,9 +1,43 @@
 import type * as Ffi from "koffi";
 import type { WindowsDirectoryHandleSource } from "../shared/windows-path-facts.js";
 import { MxcProcessContractError } from "./mxc-extension-errors.js";
+import { PluginDirectoryReadGrantError } from "./plugin-directory-read-grant-types.js";
 
 /** Adopt the helper's actual directory handles before native creation. Their sharing restrictions survive helper exit. */
 export function adoptMxcSupervisorDirectoryHold(kernel: Ffi.LibraryHandle, source: WindowsDirectoryHandleSource): () => void {
+  return adoptDirectoryHandles(kernel, source).release;
+}
+
+export interface MxcApprovedReadHold {
+  assertOrdinary(): void;
+  release(): void;
+}
+
+export function adoptMxcApprovedReadHold(kernel: Ffi.LibraryHandle, source: WindowsDirectoryHandleSource): MxcApprovedReadHold {
+  try {
+    const attributes = kernel.func("int __stdcall GetFileInformationByHandleEx(intptr_t, int, void *, uint32_t)");
+    const { handles, release } = adoptDirectoryHandles(kernel, source);
+    return {
+      assertOrdinary() {
+        if (handles.length === 0) throw new PluginDirectoryReadGrantError("plugin-read-root-unverified");
+        for (const handle of handles) {
+          const info = Buffer.alloc(8);
+          if (!attributes(handle, 9, info, info.length)) throw new PluginDirectoryReadGrantError("plugin-read-root-unverified");
+          const flags = info.readUInt32LE();
+          if ((flags & 0x400) !== 0 || info.readUInt32LE(4) !== 0) {
+            throw new PluginDirectoryReadGrantError("plugin-read-root-reparse");
+          }
+          if ((flags & 0x10) === 0) throw new PluginDirectoryReadGrantError("plugin-read-root-unverified");
+        }
+      },
+      release,
+    };
+  } catch (error) {
+    throw new PluginDirectoryReadGrantError("plugin-read-root-unverified", { cause: error });
+  }
+}
+
+function adoptDirectoryHandles(kernel: Ffi.LibraryHandle, source: WindowsDirectoryHandleSource) {
   const refuse = (): never => { throw new MxcProcessContractError("Extension working directory hold could not be adopted"); };
   const openProcess = kernel.func("intptr_t __stdcall OpenProcess(uint32_t, int, uint32_t)");
   const processTimes = kernel.func("int __stdcall GetProcessTimes(intptr_t, void *, void *, void *, void *)");
@@ -26,7 +60,7 @@ export function adoptMxcSupervisorDirectoryHold(kernel: Ffi.LibraryHandle, sourc
       handles.push(value.readBigInt64LE());
     }
     if (wait(helper, 0) !== 258) return refuse();
-    return release;
+    return { handles, release };
   } catch (error) {
     release();
     throw error;

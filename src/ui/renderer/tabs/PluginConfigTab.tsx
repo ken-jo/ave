@@ -1266,7 +1266,7 @@ export function PluginConfigTab({ api, initialPluginId, onNavigate }: { api?: Av
 
                 {typeof getApi().pluginDirectoryReadGrants === "function" && (
                   <PluginDirectoryReadGrants key={selectedPlugin.id} pluginId={selectedPlugin.id}
-                    request={getApi().pluginDirectoryReadGrants} />
+                    request={getApi().pluginDirectoryReadGrants} onPluginRuntimeUpdated={getApi().onPluginRuntimeUpdated} />
                 )}
                 {(contributionTrustError || contributionTrust.length > 0) && (
                   <>

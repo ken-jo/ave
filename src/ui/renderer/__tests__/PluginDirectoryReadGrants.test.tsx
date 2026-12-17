@@ -1,5 +1,5 @@
 import "../../../../test/renderer/setup.js";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { t } from "../../../i18n/index.js";
 import type { PluginDirectoryReadSettingsRequest, PluginDirectoryReadSettingsResult } from "../../../shared/plugin-directory-read-settings.js";
@@ -38,5 +38,36 @@ describe("extension folder read settings", () => {
     expect(screen.queryByRole("button", { name: t("pluginDirectoryRead.choose") })).toBeNull();
     expect(screen.getByText(t("pluginDirectoryRead.saved"))).toBeVisible();
     expect(screen.getByText(t("pluginDirectoryRead.active"))).toBeVisible();
+  });
+
+  it("refreshes the open panel when a deferred restart activates the saved grant", async () => {
+    let approved = false;
+    let active = false;
+    let notify: ((payload: { pluginId: string }) => void) | undefined;
+    const unsubscribe = vi.fn();
+    const request = vi.fn(async ({ action }: PluginDirectoryReadSettingsRequest): Promise<PluginDirectoryReadSettingsResult> => {
+      if (action === "approve") approved = true;
+      return {
+        ok: true, workerId: "worker",
+        rows: approved ? [{
+          grantId: "grant", workerId: "worker", canonicalPath: String.raw`D:\approved`, revocationPending: false, active,
+        }] : [],
+        ...(action === "approve" ? { restart: "deferred" } : {}),
+      };
+    });
+    const panel = render(<PluginDirectoryReadGrants pluginId="indexer" request={request}
+      onPluginRuntimeUpdated={handler => { notify = handler; return unsubscribe; }} />);
+    fireEvent.click(await screen.findByRole("button", { name: t("pluginDirectoryRead.choose") }));
+    expect(await screen.findByText(t("pluginDirectoryRead.saved"))).toBeVisible();
+    expect(screen.getByRole("status")).toHaveTextContent(t("pluginDirectoryRead.restart-deferred"));
+    act(() => { notify?.({ pluginId: "another-plugin" }); });
+    expect(request).toHaveBeenCalledTimes(2);
+    active = true;
+    act(() => { notify?.({ pluginId: "indexer" }); });
+    expect(await screen.findByText(t("pluginDirectoryRead.active"))).toBeVisible();
+    expect(screen.queryByText(t("pluginDirectoryRead.saved"))).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
+    panel.unmount();
+    expect(unsubscribe).toHaveBeenCalledOnce();
   });
 });

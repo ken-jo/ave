@@ -28,7 +28,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, win32 } from "node:path";
 import { createMxcStartAuthorization } from "../mxc-start-authorization.js";
 import { holdWindowsDirectory, type HeldWindowsDirectory } from "../../shared/windows-path-facts.js";
-import { adoptMxcSupervisorDirectoryHold } from "../mxc-supervisor-cwd-hold.js";
+import { adoptMxcApprovedReadHold, adoptMxcSupervisorDirectoryHold } from "../mxc-supervisor-cwd-hold.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { getHostResources } from "../../main/host-resources.js";
 import { spawnManaged } from "../../main/managed-child-processes.js";
@@ -726,6 +726,61 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it.each(["reparse", "query failed", "job still active"] as const)(
+    "checks adopted handles and verified release before reporting an approved-read refusal (%s)", async (scenario) => {
+      const root = mkdtempSync(join(tmpdir(), "mxc-approved-read-"));
+      const source = { pid: 52, creationTime: "53", handles: ["54"] };
+      const release = createMxcStartAuthorization(root, [root], undefined, undefined, [source]);
+      const f = transportFixture();
+      let nativeCreated = false;
+      const close = vi.fn(() => 1);
+      const attributes = vi.fn((handle: bigint, infoClass: number, out: Buffer) => {
+        expect(handle).toBe(55n);
+        expect(infoClass).toBe(9);
+        if (nativeCreated && scenario === "query failed") return 0;
+        out.writeUInt32LE(nativeCreated ? 0x410 : 0x10);
+        return 1;
+      });
+      const ffi = {
+        func(signature: string) {
+          if (signature.includes("OpenProcess")) return () => 52n;
+          if (signature.includes("GetProcessTimes")) return (_: bigint, out: Buffer) => { out.writeBigUInt64LE(53n); return 1; };
+          if (signature.includes("WaitForSingleObject")) return () => 258;
+          if (signature.includes("GetCurrentProcess")) return () => -1n;
+          if (signature.includes("DuplicateHandle")) return (_: bigint, __: bigint, ___: bigint, out: Buffer) => {
+            out.writeBigInt64LE(55n);
+            return 1;
+          };
+          if (signature.includes("CloseHandle")) return close;
+          if (signature.includes("GetFileInformationByHandleEx")) return attributes;
+          throw new Error(`Unexpected native call: ${signature}`);
+        },
+      } as unknown as Ffi.LibraryHandle;
+      f.runtime.holdApprovedReadDirectory = input => adoptMxcApprovedReadHold(ffi, input);
+      f.runtime.isLifetimeJobDrained = () => scenario !== "job still active";
+      f.spawn.mockImplementation(async () => {
+        nativeCreated = true;
+        return f.fixture.native as unknown as MxcProcess;
+      });
+      const events: string[] = [];
+      try {
+        const launch = f.launch(undefined, event => { events.push(event.type); }, undefined, undefined, { release });
+        if (scenario === "job still active") await expect(launch).rejects.toBeInstanceOf(MxcProcessCleanupError);
+        else await expect(launch).rejects.toMatchObject({
+          code: scenario === "reparse" ? "plugin-read-root-reparse" : "plugin-read-root-unverified",
+        });
+        expect(attributes).toHaveBeenCalledTimes(2);
+        expect(events).not.toContain("native-created");
+        expect(f.fixture.native.kill).toHaveBeenCalledOnce();
+        expect(f.fixture.native.dispose).toHaveBeenCalledOnce();
+        expect(close).toHaveBeenCalledWith(55n);
+      } finally {
+        release.revoke();
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("requires Windows on the supervised process entries", async () => {
     const platform = process.platform;

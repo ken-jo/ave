@@ -37,7 +37,7 @@ import { isWindowsPathAtOrUnder, rankMxcFilesystem, strictlyUnder, type MxcFiles
 import { holdVerifiedPluginDirectoryReadRoot } from "./plugin-directory-read-grants.js";
 import { PluginDirectoryReadGrantError, type PluginDirectoryReadGrant } from "./plugin-directory-read-grant-types.js";
 import type { HeldPluginDirectoryReadRoot } from "./windows-plugin-directory-read-hold.js";
-import { onPluginDirectoryReadGrantsChanged, recordPluginDirectoryReadSupervisor } from "./permission-settings-store.js";
+import { onPluginDirectoryReadGrantsChanged, recordPluginDirectoryReadSupervisor, recordPluginDirectoryReadSupervisorRelease } from "./permission-settings-store.js";
 import { liveDirectoryReadSupervisor } from "./windows-directory-read-supervisor.js";
 import { admitWindowsDataDirectory, windowsDataDirectoryIdentity } from "./windows-data-directory.js";
 import { assertMxcWatchedRowsCurrent, claimMxcWatchedRows, deferWatchedReceipt, WatchedQuarantineError } from "./windows-watched-rows.js";
@@ -678,6 +678,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
   let cwdHold: HeldWindowsDirectory | undefined;
   let dataHold: HeldWindowsDirectory | undefined;
   const approvedReadHolds: HeldPluginDirectoryReadRoot[] = [];
+  let directoryReadSupervisor: ReturnType<typeof liveDirectoryReadSupervisor>;
   const watchedClaim = grants.watched === undefined ? undefined : claimMxcWatchedRows(grants.watched, { commandId: egress.token });
   let binding: NativeHolderBinding | undefined;
   let starting: Promise<unknown> | undefined;
@@ -708,6 +709,12 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
       await cwdHold?.release();
       await dataHold?.release();
       for (const hold of approvedReadHolds.splice(0).reverse()) hold.release();
+      if (directoryReadSupervisor) {
+        // A failed write leaves the durable fence in place even though this host verified cleanup.
+        await recordPluginDirectoryReadSupervisorRelease(directoryReadSupervisor).catch((error: unknown) => {
+          log.warn(`Extension directory read release could not be recorded: ${errorMessage(error)}`);
+        });
+      }
       const staging = linuxStaging;
       if (staging) {
         await runLinuxCleanup("Linux holder endpoint cleanup failed", [() => lease?.close(), async () => {
@@ -898,6 +905,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
               const supervisor = liveDirectoryReadSupervisor(pid);
               if (!supervisor) throw new PluginDirectoryReadGrantError("plugin-read-root-unverified");
               await recordPluginDirectoryReadSupervisor(approvedDirectoryReads.map(grant => grant.grantId), supervisor);
+              directoryReadSupervisor = supervisor;
             },
           }),
           signal: startSignal,

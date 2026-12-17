@@ -219,6 +219,9 @@ class SupervisedMxcProcess implements OwnedMxcExtensionProcess {
         if (frame.code === "image-path-unverified") throw new MxcImagePathUnverifiedError();
         if (frame.code === "install-acl-weak") throw new MxcInstallAclWeakError();
         if (frame.code === "managed-python-unverified") throw new ManagedPythonUnverifiedError();
+        if (frame.code === "plugin-read-root-reparse" || frame.code === "plugin-read-root-unverified") {
+          throw new PluginDirectoryReadGrantError(frame.code);
+        }
         if (frame.code !== "start-refused" && frame.code !== "launch-rejected" && frame.backendLoss) reportWindowsBackendLoss(this.backendObservations[frame.backendLoss]);
         if (frame.code === "launch-rejected") throw new MxcLaunchRejectedError(frame.message, frame.launch);
         if (frame.code === "cleanup-unverified") throw new MxcProcessCleanupError(frame.message);

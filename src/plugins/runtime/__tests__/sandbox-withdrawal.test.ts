@@ -8,9 +8,14 @@ import { join } from "node:path";
 import { PluginRuntime, createNoopHostApiForTests } from "../../runtime.js";
 
 const removeRetainedPluginGeneration = vi.hoisted(() => vi.fn(async () => undefined));
+const readBootTime = vi.hoisted(() => vi.fn<() => Promise<number | undefined>>());
 vi.mock("../../plugin-contributions.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../plugin-contributions.js")>(),
   removeRetainedPluginGeneration,
+}));
+vi.mock("../../../permissions/windows-directory-read-supervisor.js", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../../permissions/windows-directory-read-supervisor.js")>(),
+  windowsDirectoryReadBootTime: readBootTime,
 }));
 import { derivePluginChildEnvelope } from "../../isolation/out-of-process-plugin.js";
 import { unavailableSecretEncryption } from "../../../__tests__/support/host-runtime.js";
@@ -94,6 +99,7 @@ function runtime(registryPath?: string): WithdrawalRuntime {
 }
 
 beforeEach(async () => {
+  readBootTime.mockReset();
   root = mkdtempSync(join(tmpdir(), "ave-sandbox-withdrawal-"));
   setFixtureOwner(root);
   previousHome = process.env.AVE_HOME;
@@ -145,7 +151,7 @@ describe("generation payload after unverified termination", () => {
 });
 
 describe("plugin directory read revocation at boot", () => {
-  it.runIf(process.platform === "win32")("keeps the boot fence until the previous supervisor process exits", async () => {
+  it.runIf(process.platform === "win32")("keeps the crash fence after supervisor exit and clears it with a later OS boot", async () => {
     const home = join(root, "home");
     const principal = {
       pluginId: PLUGIN_ID,
@@ -184,6 +190,10 @@ describe("plugin directory read revocation at boot", () => {
         await expect(subject.revokeDirectoryReadGrant(PLUGIN_ID, record.grantId)).rejects.toThrow("plugin-read-root-revocation-pending");
         previousSupervisor.stdin.end();
         await closed;
+        expect(liveDirectoryReadSupervisor(supervisor.pid)).toBeUndefined();
+        await expect(subject.revokeDirectoryReadGrant(PLUGIN_ID, record.grantId)).rejects.toThrow("plugin-read-root-revocation-pending");
+        expect(readPluginDirectoryReadGrants()).toEqual([record]);
+        readBootTime.mockResolvedValue(Date.now() + 60_000);
         await subject.revokeDirectoryReadGrant(PLUGIN_ID, record.grantId);
         expect(readPluginDirectoryReadGrants()).toEqual([]);
         expect(capturePluginDirectoryReadGrants(principal).grants).toEqual([]);
@@ -197,6 +207,56 @@ describe("plugin directory read revocation at boot", () => {
     } finally {
       previousSupervisor.kill();
       await closed;
+    }
+  });
+
+  it("keeps a grant without holder history retryable and starts the extension without it after a later boot", async () => {
+    const home = join(root, "home");
+    const principal = {
+      pluginId: PLUGIN_ID, workerId: "index-worker", installSourceIdentity: "fixture-install", approvedScopeHash: "a".repeat(64),
+    };
+    const record = {
+      ...principal,
+      grantId: "7abaaf21-256c-4a4c-8bd9-5f16f7ec1938",
+      canonicalPath: String.raw`D:\sources\approved`,
+      volumeIdentity: "fixture-volume",
+      directoryIdentity: "b".repeat(48),
+      ancestorIdentities: ["c".repeat(48)],
+      approvedAt: "2026-12-17T00:00:00.000Z",
+      revocationPending: true,
+    };
+    writePermissionSettingsFixture(home, JSON.stringify({ permissions: { pluginDirectoryReadGrants: [record] } }));
+    const registryPath = join(home, "plugins", "registry.json");
+    mkdirSync(join(home, "plugins"), { recursive: true });
+    writeFileSync(registryPath, JSON.stringify({ version: 1, plugins: [] }), { mode: 0o600 });
+    const subject = runtime(registryPath);
+    bindTestPluginRuntimeGeneration(subject);
+    const manifest = { id: PLUGIN_ID, name: PLUGIN_ID, version: "1.0.0", description: "Fixture", entry: "index.js", tools: [] };
+    vi.spyOn(subject, "getPluginManifest").mockReturnValue(manifest);
+    const start = vi.spyOn(subject, "addPlugin").mockImplementation(async () => {
+      expect(capturePluginDirectoryReadGrants(principal).grants).toEqual([]);
+      subject.attach(async () => {});
+      return "started";
+    });
+    setAveHomeConfigurationOwner({ hasSingleInstanceLock: () => true });
+    try {
+      readBootTime.mockResolvedValue(Date.now() - 60_000);
+      await subject.load();
+      expect(readPluginDirectoryReadGrants()).toEqual([record]);
+      await expect(subject.revokeDirectoryReadGrant(PLUGIN_ID, record.grantId)).rejects.toThrow("plugin-read-root-revocation-pending");
+      expect(start).not.toHaveBeenCalled();
+      expect(() => capturePluginDirectoryReadGrants(principal)).toThrow("plugin-read-root-revocation-pending");
+      readBootTime.mockResolvedValue(Date.now() + 60_000);
+      await subject.revokeDirectoryReadGrant(PLUGIN_ID, record.grantId);
+      expect(start).toHaveBeenCalledExactlyOnceWith(PLUGIN_ID);
+      expect(subject.running()).toBe(true);
+      expect(readPluginDirectoryReadGrants()).toEqual([]);
+    } finally {
+      try {
+        await stopTestPluginRuntimes();
+      } finally {
+        setAveHomeConfigurationOwner(undefined);
+      }
     }
   });
 });

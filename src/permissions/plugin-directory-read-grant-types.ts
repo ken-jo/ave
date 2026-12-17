@@ -35,6 +35,7 @@ export interface PluginDirectoryReadGrant extends PluginDirectoryReadGrantPrinci
   readonly approvedAt: string;
   readonly revocationPending?: true;
   readonly supervisors?: readonly DirectoryReadSupervisorIdentity[];
+  readonly holderHistoryWrittenAt?: number;
 }
 
 export interface DirectoryReadSupervisorIdentity {

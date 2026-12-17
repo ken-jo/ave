@@ -1,17 +1,22 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { configureHostResources } from "../../main/host-resources.js";
 import { setAveHomeConfigurationOwner } from "../../shared/ave-home-configuration-access.js";
 import {
   approvePluginDirectoryReadGrant, beginPluginDirectoryReadRevocation, finishPluginDirectoryReadRevocation,
-  readPluginDirectoryReadGrants, readPermissionSettings, writePermissionSettings,
+  readPluginDirectoryReadGrants, readPermissionSettings, recordPluginDirectoryReadSupervisor,
+  recordPluginDirectoryReadSupervisorRelease, writePermissionSettings,
 } from "../permission-settings-store.js";
 import {
   capturePluginDirectoryReadGrants, partitionPluginDirectoryReadPaths, samePluginDirectoryReadIdentity,
 } from "../plugin-directory-read-grants.js";
 import { holdPluginDirectoryReadRoot } from "../windows-plugin-directory-read-hold.js";
+
+vi.mock("../windows-directory-read-supervisor.js", () => ({
+  windowsDirectoryReadBootTime: async () => undefined,
+}));
 
 const principal = {
   pluginId: "fixture-indexer",
@@ -68,6 +73,21 @@ describe("plugin directory read authority", () => {
     writeFileSync(path, JSON.stringify({ permissions: { pluginDirectoryReadGrants: [{ ...untracked, revocationPending: true }] } }));
     await expect(finishPluginDirectoryReadRevocation(grant.grantId, path)).rejects.toThrow("plugin-read-root-revocation-pending");
     expect(() => capturePluginDirectoryReadGrants(principal, path)).toThrow("plugin-read-root-revocation-pending");
+  });
+
+  it("keeps the fence until each launch has a matching verified release", async () => {
+    const grant = await approvePluginDirectoryReadGrant(principal, directory, authority, path);
+    const predecessor = { pid: 52, creationTime: "100" };
+    const successor = { pid: 52, creationTime: "200" };
+    await recordPluginDirectoryReadSupervisor([grant.grantId], predecessor, path);
+    await recordPluginDirectoryReadSupervisor([grant.grantId], successor, path);
+    await beginPluginDirectoryReadRevocation(grant.grantId, path);
+    await recordPluginDirectoryReadSupervisorRelease(predecessor, path);
+    expect(readPluginDirectoryReadGrants(path)[0].supervisors).toEqual([successor]);
+    await expect(finishPluginDirectoryReadRevocation(grant.grantId, path)).rejects.toThrow("plugin-read-root-revocation-pending");
+    await recordPluginDirectoryReadSupervisorRelease(successor, path);
+    await finishPluginDirectoryReadRevocation(grant.grantId, path);
+    expect(capturePluginDirectoryReadGrants(principal, path).grants).toEqual([]);
   });
 
   it("does not persist a stale confirmation or infer authority from damaged settings", async () => {

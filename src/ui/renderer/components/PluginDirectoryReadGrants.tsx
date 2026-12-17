@@ -1,35 +1,49 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "../../../components/ui/button.js";
 import { useTranslation } from "../../../i18n/react.js";
 import type { PluginDirectoryReadSettingsRequest, PluginDirectoryReadSettingsResult } from "../../../shared/plugin-directory-read-settings.js";
 
-export function PluginDirectoryReadGrants({ pluginId, request }: {
+export function PluginDirectoryReadGrants({ pluginId, request, onPluginRuntimeUpdated }: {
   pluginId: string;
   request: (input: PluginDirectoryReadSettingsRequest) => Promise<PluginDirectoryReadSettingsResult>;
+  onPluginRuntimeUpdated?: (handler: (payload: { pluginId: string }) => void) => () => void;
 }) {
   const { t } = useTranslation();
   const [listing, setListing] = useState<Extract<PluginDirectoryReadSettingsResult, { ok: true }>>();
   const [error, setError] = useState<Extract<PluginDirectoryReadSettingsResult, { ok: false }>["error"]>();
   const [busy, setBusy] = useState(false);
+  const listingRevision = useRef(0);
 
   useEffect(() => {
-    let revoked = false;
-    void request({ action: "list", pluginId }).then(result => {
-      if (!revoked && result.ok) setListing(result);
-    }).catch(() => {});
-    return () => { revoked = true; };
-  }, [pluginId, request]);
+    const refresh = () => {
+      const revision = ++listingRevision.current;
+      void request({ action: "list", pluginId }).then(result => {
+        if (revision === listingRevision.current && result.ok) setListing(result);
+      }).catch(() => {});
+    };
+    const unsubscribe = onPluginRuntimeUpdated?.(payload => {
+      if (payload.pluginId === pluginId) refresh();
+    });
+    refresh();
+    return () => {
+      listingRevision.current++;
+      unsubscribe?.();
+    };
+  }, [pluginId, request, onPluginRuntimeUpdated]);
 
   const change = async (input: PluginDirectoryReadSettingsRequest) => {
+    const revision = ++listingRevision.current;
     setBusy(true);
     setError(undefined);
     try {
       const result = await request(input);
-      if (result.ok) setListing(result);
+      if (result.ok) {
+        if (revision === listingRevision.current) setListing(result);
+      }
       else {
         setError(result.error);
         const refreshed = await request({ action: "list", pluginId });
-        if (refreshed.ok) setListing(refreshed);
+        if (revision === listingRevision.current && refreshed.ok) setListing(refreshed);
       }
     } catch {
       setError("plugin-read-root-unverified");

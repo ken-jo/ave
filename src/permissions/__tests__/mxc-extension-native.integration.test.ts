@@ -38,7 +38,7 @@ import * as sandboxCapability from "../sandbox-capability.js";
 import { publishWindowsExtensionBootLauncher } from "../windows-extension-start-integrity.js";
 import { liveMxcPluginChildHolder } from "../mxc-holder-lifetime.js";
 import { assertOrdinaryManagedPythonPath, selectManagedPythonWorker } from "../managed-python-worker.js";
-import { recordPluginDirectoryReadSupervisor } from "../permission-settings-store.js";
+import { recordPluginDirectoryReadSupervisor, recordPluginDirectoryReadSupervisorRelease } from "../permission-settings-store.js";
 import { runWithWindowsMxcWorkerParent, spawnWorker, waitForPluginWorkersStopped, type OutputOnlyWorker } from "../worker-spawn.js";
 import { holdPluginDirectoryReadRoot, type HeldPluginDirectoryReadRoot } from "../windows-plugin-directory-read-hold.js";
 import { PluginDirectoryReadGrantError } from "../plugin-directory-read-grant-types.js";
@@ -64,6 +64,7 @@ vi.mock("../mxc-extension-process.js", async (original) => ({
 vi.mock("../permission-settings-store.js", async original => ({
   ...await original<typeof import("../permission-settings-store.js")>(),
   recordPluginDirectoryReadSupervisor: vi.fn(async () => {}),
+  recordPluginDirectoryReadSupervisorRelease: vi.fn(async () => {}),
 }));
 
 const fixtureBootstrap = vi.hoisted(() => ({ path: "", verifiedInstall: false }));
@@ -292,6 +293,8 @@ describe.runIf(process.platform === "win32")("native extension container filesys
         );
         const registrations = vi.mocked(recordPluginDirectoryReadSupervisor);
         registrations.mockClear();
+        const releases = vi.mocked(recordPluginDirectoryReadSupervisorRelease);
+        releases.mockClear();
         let hostHolds: readonly HeldPluginDirectoryReadRoot[] = [];
         start.mockImplementationOnce((request, options) => {
           hostHolds = options.approvedReadHolds ?? [];
@@ -352,6 +355,9 @@ describe.runIf(process.platform === "win32")("native extension container filesys
         child.link.terminate("native read probe complete");
         await child.waitForExit();
         child = undefined;
+        expect(registrations).toHaveBeenCalledTimes(2);
+        expect(releases).toHaveBeenCalledTimes(2);
+        for (const [, identity] of registrations.mock.calls) expect(releases).toHaveBeenCalledWith(identity);
 
         const moved = `${approved}-moved`;
         renameSync(approved, moved);
