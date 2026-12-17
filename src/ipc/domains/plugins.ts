@@ -30,6 +30,7 @@ import {
 } from "../../main/notification-service.js";
 import { validateHostRendererSender, UNAUTHORIZED_FRAME, auditUnauthorized, admitHostRendererSender } from "../gated.js";
 import { CHANNELS } from "../../contract/app-contract.js";
+import { registerPluginDirectoryReadGrants } from "./plugin-directory-read-grants-handler.js";
 import type { IpcDeps } from "../types.js";
 import { sendToWindow } from "../safe-send.js";
 import { broadcastToAppWindows } from "../window-fanout.js";
@@ -323,6 +324,7 @@ export async function setPluginEnabledState(deps: IpcDeps, pluginId: unknown, en
 }
 
 export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: LocalContent["revokeComponent"]): void {
+  registerPluginDirectoryReadGrants(deps);
   const {
     pluginRuntime,
     settingsService,

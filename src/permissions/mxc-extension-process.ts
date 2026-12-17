@@ -28,6 +28,7 @@ import { commitUnderAdmission } from "../shared/admission-commit.js";
 import type { HeldWindowsDirectory } from "../shared/windows-path-facts.js";
 import { stripExtendedPathPrefix } from "./sandbox-path-spelling.js";
 import type { MxcHeldImageEntry } from "./mxc-supervisor-image-hold.js";
+import { isMxcApprovedReadHoldRefusal, PluginDirectoryReadGrantError } from "./plugin-directory-read-grant-types.js";
 
 interface ProcessResult { exitCode: number; timedOut: boolean }
 export type MxcProcessLifecycleEvent = { type: "supervisor-started"; pid: number }
@@ -89,7 +90,8 @@ class SupervisedMxcProcess implements OwnedMxcExtensionProcess {
   private rejectCompletion!: (error: Error) => void;
 
   constructor(private readonly child: ChildProcess, generation: string, key: Buffer, private readonly onLifecycle?: LifecycleObserver, private readonly beforeSpawn?: () => void,
-    private readonly release?: SupervisorPreparation["release"], private readonly beforeReady?: () => void) {
+    private readonly release?: SupervisorPreparation["release"], private readonly beforeReady?: () => void,
+    private readonly recordDirectoryReadSupervisor?: SupervisorPreparation["recordDirectoryReadSupervisor"]) {
     if (!child.stdin || !child.stdout || !child.stderr || !child.stdio[3]) {
       child.kill();
       throw new MxcProcessContractError("Supervisor requires private standard streams");
@@ -157,6 +159,10 @@ class SupervisedMxcProcess implements OwnedMxcExtensionProcess {
           ...(frame.originalImageChain === undefined ? {} : { originalImageChain: frame.originalImageChain }) });
         if (this.stopping || this.failure) continue;
         try {
+          if (this.recordDirectoryReadSupervisor) {
+            if (this.child.pid === undefined) throw new MxcProcessContractError("Missing directory read supervisor PID");
+            await this.recordDirectoryReadSupervisor(this.child.pid);
+          }
           await this.channel.send({ type: "spawn-authorized", ...(this.release ? { releasePath: this.release.path, releaseDigest: this.release.digest } : {}) }, () => {
             if (this.stopping || this.failure) throw new MxcProcessContractError("Extension start was cancelled");
             try {
@@ -166,7 +172,8 @@ class SupervisedMxcProcess implements OwnedMxcExtensionProcess {
                 throw new MxcProcessContractError("Extension admission check must be synchronous");
               }
             } catch (cause) {
-              if (cause instanceof WindowsExtensionDefinitionChangedError || cause instanceof ManagedPythonUnverifiedError) throw cause;
+              if (cause instanceof WindowsExtensionDefinitionChangedError || cause instanceof ManagedPythonUnverifiedError
+                || cause instanceof PluginDirectoryReadGrantError) throw cause;
               throw new MxcProcessContractError("Extension admission revalidation failed", { cause });
             }
             if (this.stopping || this.failure) throw new MxcProcessContractError("Extension start was cancelled");
@@ -212,6 +219,9 @@ class SupervisedMxcProcess implements OwnedMxcExtensionProcess {
         if (frame.code === "image-path-unverified") throw new MxcImagePathUnverifiedError();
         if (frame.code === "install-acl-weak") throw new MxcInstallAclWeakError();
         if (frame.code === "managed-python-unverified") throw new ManagedPythonUnverifiedError();
+        if (isMxcApprovedReadHoldRefusal(frame.code)) {
+          throw new PluginDirectoryReadGrantError(frame.code);
+        }
         if (frame.code !== "start-refused" && frame.code !== "launch-rejected" && frame.backendLoss) reportWindowsBackendLoss(this.backendObservations[frame.backendLoss]);
         if (frame.code === "launch-rejected") throw new MxcLaunchRejectedError(frame.message, frame.launch);
         if (frame.code === "cleanup-unverified") throw new MxcProcessCleanupError(frame.message);
@@ -237,7 +247,7 @@ class SupervisedMxcProcess implements OwnedMxcExtensionProcess {
   private fail(error: Error): void {
     if (this.failure) return;
     this.failure = error instanceof MxcProcessContractError || error instanceof MxcProcessCleanupError || error instanceof MxcSupervisorLostError
-      || error instanceof MxcIntegrityError || error instanceof MxcCapabilityUnavailableError
+      || error instanceof MxcIntegrityError || error instanceof MxcCapabilityUnavailableError || error instanceof PluginDirectoryReadGrantError
       ? error : new MxcSupervisorLostError("Extension supervisor channel failed", { cause: error });
     this.rejectReady(this.failure); this.rejectCompletion(this.failure);
     void this.dispose().catch(() => {});
@@ -292,6 +302,7 @@ interface SupervisorPreparation extends MxcManagedPythonImagePin {
   beforeReady?: () => void;
   release?: MxcStartAuthorization & { revoke(): void };
   watchRelease?: (revoke: () => void) => () => void;
+  recordDirectoryReadSupervisor?: (pid: number) => Promise<void>;
 }
 
 async function spawnWith(request: ContainerRequest, nodeModules: string, entry: string,
@@ -304,7 +315,8 @@ async function spawnWith(request: ContainerRequest, nodeModules: string, entry: 
   };
   const generation = randomBytes(32).toString("hex"), key = randomBytes(32);
   const child = commitUnderAdmission(assertPreparation, () => spawn(entry, nodeModules, generation));
-  const owned = new SupervisedMxcProcess(child, generation, key, onLifecycle, beforeSpawn, preparation?.release, preparation?.beforeReady);
+  const owned = new SupervisedMxcProcess(child, generation, key, onLifecycle, beforeSpawn, preparation?.release, preparation?.beforeReady,
+    preparation?.recordDirectoryReadSupervisor);
   let timer: ReturnType<typeof setTimeout> | undefined;
   let startupAbort: (() => void) | undefined;
   const abort = (): void => { void owned.dispose().catch(() => {}); };
@@ -460,6 +472,8 @@ function supervisorReleasePaths(request: ContainerRequest, holderPaths: readonly
 async function spawnPackaged(request: ContainerRequest, options: MxcNativeSpawnOptions, holder?: {
   cwdHold: HeldWindowsDirectory;
   dataHold?: HeldWindowsDirectory;
+  approvedReadHolds?: readonly import("./windows-plugin-directory-read-hold.js").HeldPluginDirectoryReadRoot[];
+  recordDirectoryReadSupervisor?: SupervisorPreparation["recordDirectoryReadSupervisor"];
   beforeSpawn: () => void; beforeSupervisor: () => void; paths: readonly string[]; watchRelease: (revoke: () => void) => () => void;
 } & MxcManagedPythonImagePin): Promise<OwnedMxcExtensionProcess> {
   const { resourcePath, nodeModules, entry } = resolveMxcExtensionSupervisor();
@@ -474,6 +488,9 @@ async function spawnPackaged(request: ContainerRequest, options: MxcNativeSpawnO
   const cwdSource = holder?.cwdHold?.source;
   const dataHold = holder?.dataHold;
   const dataSource = dataHold?.source;
+  if (holder?.approvedReadHolds?.length && !holder.recordDirectoryReadSupervisor) {
+    throw new MxcProcessContractError("Missing directory read supervisor registration");
+  }
   const assertDirectoryHold = () => {
     if (holder === undefined) return;
     if (dataHold !== undefined && (dataSource === undefined || !dataHold.isHeld())) {
@@ -484,6 +501,7 @@ async function spawnPackaged(request: ContainerRequest, options: MxcNativeSpawnO
       || stripExtendedPathPrefix(canonical) !== request.workingDirectory) {
       throw new MxcProcessContractError("Extension working directory hold is unavailable");
     }
+    for (const hold of holder.approvedReadHolds ?? []) hold.assertCurrent();
   };
   const beforeSupervisor = () => {
     options.signal?.throwIfAborted();
@@ -492,13 +510,18 @@ async function spawnPackaged(request: ContainerRequest, options: MxcNativeSpawnO
     holder?.beforeSupervisor();
   };
   const paths = supervisorReleasePaths(request, holder?.paths ?? []);
-  const release = commitUnderAdmission(beforeSupervisor, () => createMxcStartAuthorization(root, paths, cwdSource, dataSource));
+  const release = commitUnderAdmission(beforeSupervisor, () =>
+    createMxcStartAuthorization(root, paths, cwdSource, dataSource,
+      holder?.approvedReadHolds?.map(hold => ({ ...hold.source, canonicalPath: hold.directory.canonicalPath }))));
   try {
     const env = commitUnderAdmission(beforeSupervisor, () => mxcSupervisorEnvironment());
     return await spawnWith(request, nodeModules, entry, (file, modules, generation) => spawnManaged(process.execPath, [file, modules, generation], {
       env, cwd: resourcePath, stdio: ["pipe", "pipe", "pipe", "pipe"],
     }, { label: "extension-native-supervisor" }), options.signal, options.onLifecycle, holder?.beforeSpawn, options.onOwned,
     { beforeSupervisor, beforeReady: assertDirectoryHold, release, watchRelease: holder?.watchRelease,
+      ...(holder?.recordDirectoryReadSupervisor === undefined ? {} : {
+        recordDirectoryReadSupervisor: holder.recordDirectoryReadSupervisor,
+      }),
       ...(holder?.managedPythonImage !== undefined ? {
         managedPythonImage: holder.managedPythonImage, managedPythonImageSha256: holder.managedPythonImageSha256,
       } : {}) });

@@ -64,6 +64,7 @@ vi.mock("../../plugins/registry.js", () => ({
   readPluginRegistry: harness.readPluginRegistry,
 }));
 
+import { HOSTAPI_PATH_CONTRACTS } from "../../plugins/isolation/host-api-wire.js";
 import {
   base64DecodedLength,
   describeNonJson,
@@ -300,6 +301,11 @@ const HOSTAPI_MARSHALLING: Record<string, MarshallingDecision> = {
     args: "spec: ConversationTriggerSpec — plain data plus context?: Record<string, unknown>",
     returns: "Promise<ConversationTriggerResult> — plain data",
   },
+  listApprovedDirectoryReads: {
+    jsonRepresentable: true,
+    args: "none",
+    returns: "Promise<readonly string[] | null>",
+  },
   hasRoutineBySource: {
     jsonRepresentable: true,
     args: "source: string",
@@ -358,11 +364,11 @@ describe("hostApi marshalling — the surface a process boundary must carry", ()
     ).toEqual([]);
 
     const stale = Object.keys(HOSTAPI_MARSHALLING).filter(
-      (p) => !paths.includes(p),
+      (p) => !paths.includes(p) && !Object.hasOwn(HOSTAPI_PATH_CONTRACTS, p),
     );
     expect(
       stale,
-      `HOSTAPI_MARSHALLING classifies member(s) the real hostApi does not expose — delete them so the boundary is not designed around a member that cannot be implemented: ${stale.join(", ")}`,
+      `HOSTAPI_MARSHALLING classifies member(s) neither the in-process HostApi nor the wire contract exposes — delete them so the boundary is not designed around a member that cannot be implemented: ${stale.join(", ")}`,
     ).toEqual([]);
   });
 
@@ -376,13 +382,13 @@ describe("hostApi marshalling — the surface a process boundary must carry", ()
     const nonPlainNamespaces: string[] = [];
     collectFunctionPaths(hostApi, "", paths, nonPlainNamespaces);
 
-    // The completeness test asserts effect-SOT ⊇ real surface. This asserts the other direction — effect-SOT ⊆ real surface — which is the check that was missing when `callTool` sat in the effect SOT while being neither on `PluginHostApi` nor built by `createHostApi`. Without it, the boundary contract inflates by members nothing can implement.
+    // Both in-process members and methods implemented at the process boundary need an effect.
     const phantom = Object.keys(HOSTAPI_EFFECT_BY_PATH).filter(
-      (p) => !paths.includes(p),
+      (p) => !paths.includes(p) && !Object.hasOwn(HOSTAPI_PATH_CONTRACTS, p),
     );
     expect(
       phantom,
-      `HOSTAPI_EFFECT_BY_PATH classifies path(s) absent from the real hostApi — remove them, or wire the method: ${phantom.join(", ")}`,
+      `HOSTAPI_EFFECT_BY_PATH classifies path(s) absent from both the in-process HostApi and the wire contract — remove them, or wire the method: ${phantom.join(", ")}`,
     ).toEqual([]);
 
     expect(Object.keys(HOSTAPI_MARSHALLING).sort()).toEqual(

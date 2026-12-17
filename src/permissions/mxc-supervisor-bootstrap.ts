@@ -10,6 +10,8 @@ import PINS from "./mxc-launcher-pins.json" with { type: "json" };
 import { MxcCapabilityUnavailableError, MxcImagePathUnverifiedError } from "./mxc-extension-errors.js";
 import type { WindowsDirectoryHandleSource } from "../shared/windows-path-facts.js";
 import { assertMxcSupervisorRuntimeSupported } from "./mxc-supervisor-transport.js";
+import type { MxcApprovedReadHandleSource } from "./mxc-start-authorization.js";
+import type { MxcApprovedReadHold } from "./mxc-supervisor-approved-child.js";
 import { adoptMxcSupervisorDirectoryHold } from "./mxc-supervisor-cwd-hold.js";
 import { createMxcImageDaclReader } from "./mxc-supervisor-image-dacl.js";
 import { holdMxcSupervisorImage, mxcBootDrive, type MxcHeldSupervisorImage } from "./mxc-supervisor-image-hold.js";
@@ -20,6 +22,8 @@ export interface MxcSupervisorRuntime {
   holdExecutable(command: string, managedPythonImage?: string, managedPythonImageSha256?: string): MxcHeldSupervisorImage;
   pinProcess(id: number): { value: string; close(): void };
   holdDirectory?(source: WindowsDirectoryHandleSource): () => void;
+  prepareApprovedReadDirectoryHold?(): Promise<(source: MxcApprovedReadHandleSource) => MxcApprovedReadHold>;
+  isLifetimeJobDrained?(): boolean;
   auditModules(): string[];
 }
 
@@ -31,7 +35,7 @@ interface BootstrapDependencies {
   resolvePath(file: string): string;
 }
 
-function createLifetimeJob(ffi: typeof Ffi, kernel: Ffi.LibraryHandle): void {
+function createLifetimeJob(ffi: typeof Ffi, kernel: Ffi.LibraryHandle): () => boolean {
   const BasicLimits = ffi.struct({
     perProcessUserTimeLimit: "int64_t", perJobUserTimeLimit: "int64_t", limitFlags: "uint32_t",
     minimumWorkingSetSize: "size_t", maximumWorkingSetSize: "size_t", activeProcessLimit: "uint32_t",
@@ -60,6 +64,12 @@ function createLifetimeJob(ffi: typeof Ffi, kernel: Ffi.LibraryHandle): void {
   // No breakaway flags, no inherited job handle. The kernel closes this retained
   // handle on process death, including native faults, killing the entire job.
   // Closing it explicitly would also kill this supervisor before its final receipt.
+  const query = kernel.func("bool __stdcall QueryInformationJobObject(void *, int, void *, uint32_t, void *)");
+  return () => {
+    const accounting = Buffer.alloc(48);
+    // JobObjectBasicAccountingInformation: ActiveProcesses includes this supervisor.
+    return query(job, 1, accounting, accounting.length, null) && accounting.readUInt32LE(40) === 1;
+  };
 }
 
 async function bootstrap(nodeModules: string, arch: string, environment: NodeJS.ProcessEnv, deps: BootstrapDependencies): Promise<MxcSupervisorRuntime> {
@@ -142,17 +152,21 @@ async function bootstrap(nodeModules: string, arch: string, environment: NodeJS.
     return loaded.map((file) => deps.resolvePath(file));
   };
   assertModules();
-  createLifetimeJob(ffi, kernel);
+  const isLifetimeJobDrained = createLifetimeJob(ffi, kernel);
   const readImageDacl = createMxcImageDaclReader(ffi, kernel, ffi.load(winPath.join(system, "advapi32.dll")));
   const sdk = await deps.importSdk(winPath.join(installed.sdkRoot, "dist", "v1", "index.js"));
   assertModules();
-  return { sdk, ownerHandle, auditModules: assertModules,
+  return { sdk, ownerHandle, auditModules: assertModules, isLifetimeJobDrained,
     holdExecutable: (command, managedPythonImage, managedPythonImageSha256) => {
       const installRoot = findMachineInstallRoot(ffi, process.execPath, system);
       if (installRoot === undefined) throw new MxcImagePathUnverifiedError();
       return holdMxcSupervisorImage(kernel, command, installRoot, readImageDacl, mxcBootDrive(kernel), managedPythonImage, managedPythonImageSha256);
     },
     holdDirectory: source => adoptMxcSupervisorDirectoryHold(kernel, source),
+    async prepareApprovedReadDirectoryHold() {
+      const { adoptMxcApprovedReadHold, holdMxcApprovedReadChild } = await import("./mxc-supervisor-approved-child.js");
+      return source => adoptMxcApprovedReadHold(kernel, source, leaf => holdMxcApprovedReadChild(ffi, kernel, leaf));
+    },
     pinProcess(id) {
       if (!Number.isSafeInteger(id) || id <= 0 || id > 0xffffffff) throw new MxcCapabilityUnavailableError("Native container PID is unavailable");
       // Retain only query/synchronize rights; observing termination must not

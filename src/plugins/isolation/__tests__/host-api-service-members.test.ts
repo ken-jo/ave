@@ -1026,6 +1026,40 @@ describe("resolveApiKey crosses as an opaque lease", () => {
 });
 
 describe("spawnWorker crosses as an id, never as a live handle", () => {
+  it("passes only the exact approved directory to the named worker", async () => {
+    const root = String.raw`D:\sources\approved`;
+    const granted = {
+      canonicalPath: root, volumeIdentity: "volume", directoryIdentity: "directory", ancestorIdentities: ["root", "sources"],
+      pluginId: PLUGIN_ID, installSourceIdentity: "install", approvedScopeHash: "scope",
+      workerId: "indexer", grantId: "grant", approvedAt: "2026-12-17",
+    };
+    const assertCurrent = vi.fn();
+    const spawnWorker = vi.fn(async () => makeFakeWorker());
+    const harness = await createServiceHarness({ spawnWorker }, MANIFEST, undefined, {}, {
+      read: [root], write: [], directoryReadGrants: { grants: [granted], assertCurrent },
+    });
+    const platform = process.platform;
+    setProcessPlatform("win32");
+    try {
+      const spec = { workerId: "indexer", command: "worker.exe", control: "output-only-v1" as const, allowReadPaths: [root] };
+      const { spawnWorker: requestWorker } = harness.child.hostApi;
+      if (!requestWorker) throw new Error("Worker spawning is unavailable");
+      await requestWorker(spec);
+      expect(spawnWorker).toHaveBeenCalledWith(expect.objectContaining({ allowReadPaths: [root] }));
+      for (const candidate of [
+        { ...spec, workerId: "another-worker" },
+        { ...spec, allowReadPaths: [`${root}\\child`] },
+      ]) {
+        await expect(requestWorker(candidate)).rejects.toMatchObject({
+          code: "plugin-directory-read-refused", detail: { reason: "plugin-read-root-unapproved" },
+        });
+      }
+      expect(spawnWorker).toHaveBeenCalledTimes(1);
+    } finally {
+      setProcessPlatform(platform);
+      harness.killChild();
+    }
+  });
   it("preserves lifecycle events delivered before the spawn reply continuation", async () => {
     const worker = makeFakeWorker();
     const eagerWorker: SpawnedPluginWorker = {

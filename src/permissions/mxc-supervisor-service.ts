@@ -10,6 +10,8 @@ import { assertMxcExtensionRequest, requireMxcHolderRequest } from "./mxc-extens
 import { mxcImageToken } from "./mxc-holder-command.js";
 import { assertMxcStartAuthorization, type MxcStartAuthorization } from "./mxc-start-authorization.js";
 import { commitUnderAdmission } from "../shared/admission-commit.js";
+import type { MxcApprovedReadHold } from "./mxc-supervisor-approved-child.js";
+import { isMxcApprovedReadHoldRefusal, PluginDirectoryReadGrantError } from "./plugin-directory-read-grant-types.js";
 
 function classifyBackendFailure(error: unknown): unknown {
   return error instanceof Error && "code" in error && error.code === "backend_unavailable"
@@ -63,6 +65,13 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
   let releaseImage: (() => void) | undefined;
   let releaseDirectory: (() => void) | undefined;
   let releaseDataDirectory: (() => void) | undefined;
+  const approvedReadDirectories: MxcApprovedReadHold[] = [];
+  let isLifetimeJobDrained: MxcSupervisorRuntime["isLifetimeJobDrained"];
+  const assertApprovedReadHoldersReleased = () => {
+    if (owned && approvedReadDirectories.length > 0 && !isLifetimeJobDrained?.()) {
+      throw new MxcProcessCleanupError("Approved directory read holders remain unverified");
+    }
+  };
   let admissionAuthorization: { resolve(authorized: boolean | MxcStartAuthorization): void } | undefined;
   let nativeObservation: { id: number; resolve(): void } | undefined;
   let ownerLost = false;
@@ -177,12 +186,17 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
             const requestDigest = mxcRequestDigest(frame.request);
             let nativePending!: ReturnType<MxcSupervisorRuntime["sdk"]["spawn"]>;
             try {
+              const authorization = release === true ? undefined : assertMxcStartAuthorization(release);
+              const holdApprovedReadDirectory = authorization?.approvedReadHolds?.length
+                ? await runtime.prepareApprovedReadDirectoryHold?.()
+                : undefined;
+              if (stopping) return null;
               commitUnderAdmission(() => {
                 if (release === true) {
                   if (requireRelease) throw new MxcProcessContractError("Missing extension authorization at native creation");
                   return;
                 }
-                const { cwdHold, dataHold } = assertMxcStartAuthorization(release);
+                const { cwdHold, dataHold, approvedReadHolds } = assertMxcStartAuthorization(release);
                 if (cwdHold !== undefined) {
                   releaseDirectory = runtime.holdDirectory?.(cwdHold);
                   if (releaseDirectory === undefined) throw new MxcProcessContractError("Missing supervisor working directory hold");
@@ -190,6 +204,12 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
                 if (dataHold !== undefined) {
                   releaseDataDirectory = runtime.holdDirectory?.(dataHold);
                   if (releaseDataDirectory === undefined) throw new MxcProcessContractError("Missing supervisor marketplace data hold");
+                }
+                for (const source of approvedReadHolds ?? []) {
+                  const directory = holdApprovedReadDirectory?.(source);
+                  if (!directory) throw new PluginDirectoryReadGrantError("plugin-read-root-unverified");
+                  approvedReadDirectories.push(directory);
+                  isLifetimeJobDrained = runtime.isLifetimeJobDrained;
                 }
                 assertMxcStartAuthorization(release);
               }, () => {
@@ -212,6 +232,7 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
             void spawning.catch(fail);
             const native = await nativePending;
             owned = new MxcNativeProcess(native);
+            for (const directory of approvedReadDirectories) directory.assertCurrent();
             processPin = runtime.pinProcess(owned.id);
             await spawning;
             const observed = new Promise<void>((resolve) => {
@@ -306,6 +327,7 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
   void controls.catch(fail);
   try {
     const result = await terminal;
+    assertApprovedReadHoldersReleased();
     if (result) await channel.send({ type: "exit", ...result });
     else await channel.send({ type: "stopped", spawnPendingAtCancellation });
     await channel.end();
@@ -332,12 +354,14 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
           ? new MxcLaunchRejectedError("Native creation was refused before any process existed", rejected.launch, { cause })
           : new MxcProcessCleanupError("Supervisor cleanup is unverified", { cause });
       }
+      assertApprovedReadHoldersReleased();
     } catch (error) {
       failure = error;
     } finally { clearTimeout(timer); }
     const code = failure instanceof MxcLaunchRejectedError ? "launch-rejected"
       : failure instanceof MxcImagePathUnverifiedError || failure instanceof MxcInstallAclWeakError
         || failure instanceof ManagedPythonUnverifiedError ? failure.code
+      : failure instanceof PluginDirectoryReadGrantError && isMxcApprovedReadHoldRefusal(failure.code) ? failure.code
       : failure instanceof MxcProcessCleanupError ? "cleanup-unverified"
       : failure instanceof MxcIntegrityError ? "integrity"
       : failure instanceof MxcCapabilityUnavailableError ? "capability-unavailable"
@@ -348,7 +372,9 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
       // refused creation call carries its native failure on top of it.
       const message = failure instanceof Error ? failure.message.slice(0, 1024) : "Supervisor failed";
       await channel.send(failure instanceof MxcLaunchRejectedError ? { type: "error", code: "launch-rejected", message, launch: failure.launch }
-        : { type: "error", code: code as Exclude<typeof code, "launch-rejected">, ...(backendLoss ? { backendLoss } : {}), message });
+        : isMxcApprovedReadHoldRefusal(code) ? { type: "error", code, message }
+        : backendLoss ? { type: "error", code: code as "contract" | "integrity" | "capability-unavailable" | "cleanup-unverified" | "supervisor-lost", backendLoss, message }
+        : { type: "error", code: code as Exclude<typeof code, "launch-rejected">, message });
       await channel.end();
     } catch { /* The parent may already be gone; process exit closes the native job. */ }
     throw failure;
@@ -358,7 +384,10 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
       releaseDirectory?.();
       releaseImage?.();
     }
-    if (!creationStarted || owned?.state === "terminated" || launchRejection !== undefined) releaseDataDirectory?.();
+    if (!creationStarted || owned?.state === "terminated" || launchRejection !== undefined) {
+      releaseDataDirectory?.();
+      for (const directory of approvedReadDirectories.splice(0).reverse()) directory.release();
+    }
     clearTimeout(watchdog);
     liveness.off("end", handleOwnerLoss); liveness.off("close", handleOwnerLoss); liveness.off("error", handleLivenessError); liveness.off("data", handleLivenessData);
     channel.input.destroy();

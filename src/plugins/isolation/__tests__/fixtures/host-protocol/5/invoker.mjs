@@ -48,6 +48,7 @@ const CALLS = {
   "authDeviceCode.fetch": (api) => api.authDeviceCode.fetch({ handle: "device-1", url: "https://api.example.com/resource" }),
   "authDeviceCode.clear": (api) => api.authDeviceCode.clear({ handle: "device-1" }),
   pickFolders: (api) => api.pickFolders(),
+  listApprovedDirectoryReads: (api) => api.listApprovedDirectoryReads(),
   resolveMappedDriveRoot: (api) => api.resolveMappedDriveRoot("Z:"),
   listAudioInputDevices: (api) => api.listAudioInputDevices(),
   startAudioCapture: (api) =>

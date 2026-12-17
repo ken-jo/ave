@@ -269,6 +269,7 @@ const EN: Record<string, EnBlock[]> = {
     {
       kind: "list",
       items: [
+        { title: "Confined extensions can read approved folders on Windows", points: ["Approve a folder on a fixed drive in Extension settings to give the extension and its designated worker read access. Previously registered folders require approval. You can revoke access in settings."] },
         {
           title: "Retry a confined extension that failed to start",
           points: [

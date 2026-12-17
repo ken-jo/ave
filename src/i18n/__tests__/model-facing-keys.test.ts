@@ -43,6 +43,13 @@ const INTERFACE_KEYS: ReadonlyMap<string, readonly string[]> = new Map([
   ["main/device-code-dialog.ts", ["deviceCode.", "common."]], // host-owned sign-in instructions and actions
   ["main/global-shortcuts.ts", ["startupTab."]], // shortcut notifications
   ["main/host-api/pick-folders.ts", ["mainDialog."]], // folder picker
+  ["main/host-api/plugin-directory-read-approval.ts", [
+    "mainDialog.pluginPickFolderTitle",
+    "pluginDirectoryRead.title",
+    "pluginDirectoryRead.confirm",
+    "pluginDirectoryRead.cancel",
+    "pluginDirectoryRead.allow",
+  ]], // native folder picker and read approval
   ["main/local-api-server.ts", ["appCommandCard."]], // host-built app-control approval cards
   ["main/provider-settings-startup-error.ts", ["providerSettingsError."]], // startup settings error dialog
   ["main/auth-window-content.ts", ["oauthWindow."]], // login window address and TLS chrome

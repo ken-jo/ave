@@ -4,6 +4,10 @@ import { MxcProcessContractError } from "./mxc-extension-errors.js";
 
 /** Adopt the helper's actual directory handles before native creation. Their sharing restrictions survive helper exit. */
 export function adoptMxcSupervisorDirectoryHold(kernel: Ffi.LibraryHandle, source: WindowsDirectoryHandleSource): () => void {
+  return adoptDirectoryHandles(kernel, source).release;
+}
+
+export function adoptDirectoryHandles(kernel: Ffi.LibraryHandle, source: WindowsDirectoryHandleSource) {
   const refuse = (): never => { throw new MxcProcessContractError("Extension working directory hold could not be adopted"); };
   const openProcess = kernel.func("intptr_t __stdcall OpenProcess(uint32_t, int, uint32_t)");
   const processTimes = kernel.func("int __stdcall GetProcessTimes(intptr_t, void *, void *, void *, void *)");
@@ -26,7 +30,7 @@ export function adoptMxcSupervisorDirectoryHold(kernel: Ffi.LibraryHandle, sourc
       handles.push(value.readBigInt64LE());
     }
     if (wait(helper, 0) !== 258) return refuse();
-    return release;
+    return { handles, release };
   } catch (error) {
     release();
     throw error;

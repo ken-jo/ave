@@ -19,6 +19,7 @@
           "ai.agent-connector.ave/host/getSecret",
           "ai.agent-connector.ave/host/hasRoutineBySource",
           "ai.agent-connector.ave/host/hostFetch",
+          "ai.agent-connector.ave/host/listApprovedDirectoryReads",
           "ai.agent-connector.ave/host/listAudioInputDevices",
           "ai.agent-connector.ave/host/openAuthPartitionViewer",
           "ai.agent-connector.ave/host/openAuthWindow",
@@ -102,6 +103,7 @@
                 "credential-conflict",
                 "worker-transport-unsupported",
                 "managed-python-unverified",
+                "plugin-directory-read-refused",
                 "worker-control-failed",
                 "worker-already-running",
                 "oauth-device-human-required",
@@ -165,6 +167,7 @@
         "credential-conflict",
         "worker-transport-unsupported",
         "managed-python-unverified",
+        "plugin-directory-read-refused",
         "worker-control-failed",
         "worker-already-running",
         "oauth-device-human-required",
@@ -235,6 +238,7 @@
                     "credential-conflict",
                     "worker-transport-unsupported",
                     "managed-python-unverified",
+                    "plugin-directory-read-refused",
                     "worker-control-failed",
                     "worker-already-running",
                     "oauth-device-human-required",
@@ -376,6 +380,7 @@
                     "credential-conflict",
                     "worker-transport-unsupported",
                     "managed-python-unverified",
+                    "plugin-directory-read-refused",
                     "worker-control-failed",
                     "worker-already-running",
                     "oauth-device-human-required",
@@ -497,6 +502,7 @@
                     "credential-conflict",
                     "worker-transport-unsupported",
                     "managed-python-unverified",
+                    "plugin-directory-read-refused",
                     "worker-control-failed",
                     "worker-already-running",
                     "oauth-device-human-required",
@@ -618,6 +624,7 @@
                     "credential-conflict",
                     "worker-transport-unsupported",
                     "managed-python-unverified",
+                    "plugin-directory-read-refused",
                     "worker-control-failed",
                     "worker-already-running",
                     "oauth-device-human-required",
@@ -731,6 +738,7 @@
                     "credential-conflict",
                     "worker-transport-unsupported",
                     "managed-python-unverified",
+                    "plugin-directory-read-refused",
                     "worker-control-failed",
                     "worker-already-running",
                     "oauth-device-human-required",
@@ -852,6 +860,7 @@
                     "credential-conflict",
                     "worker-transport-unsupported",
                     "managed-python-unverified",
+                    "plugin-directory-read-refused",
                     "worker-control-failed",
                     "worker-already-running",
                     "oauth-device-human-required",
@@ -974,6 +983,7 @@
                     "credential-conflict",
                     "worker-transport-unsupported",
                     "managed-python-unverified",
+                    "plugin-directory-read-refused",
                     "worker-control-failed",
                     "worker-already-running",
                     "oauth-device-human-required",
@@ -1101,6 +1111,7 @@
                     "credential-conflict",
                     "worker-transport-unsupported",
                     "managed-python-unverified",
+                    "plugin-directory-read-refused",
                     "worker-control-failed",
                     "worker-already-running",
                     "oauth-device-human-required",
@@ -1217,6 +1228,7 @@
                     "credential-conflict",
                     "worker-transport-unsupported",
                     "managed-python-unverified",
+                    "plugin-directory-read-refused",
                     "worker-control-failed",
                     "worker-already-running",
                     "oauth-device-human-required",
@@ -1330,6 +1342,7 @@
                     "credential-conflict",
                     "worker-transport-unsupported",
                     "managed-python-unverified",
+                    "plugin-directory-read-refused",
                     "worker-control-failed",
                     "worker-already-running",
                     "oauth-device-human-required",
@@ -1481,6 +1494,7 @@
                     "credential-conflict",
                     "worker-transport-unsupported",
                     "managed-python-unverified",
+                    "plugin-directory-read-refused",
                     "worker-control-failed",
                     "worker-already-running",
                     "oauth-device-human-required",
@@ -1598,6 +1612,7 @@
                     "credential-conflict",
                     "worker-transport-unsupported",
                     "managed-python-unverified",
+                    "plugin-directory-read-refused",
                     "worker-control-failed",
                     "worker-already-running",
                     "oauth-device-human-required",
@@ -1744,6 +1759,7 @@
                     "credential-conflict",
                     "worker-transport-unsupported",
                     "managed-python-unverified",
+                    "plugin-directory-read-refused",
                     "worker-control-failed",
                     "worker-already-running",
                     "oauth-device-human-required",
@@ -1860,6 +1876,7 @@
                     "credential-conflict",
                     "worker-transport-unsupported",
                     "managed-python-unverified",
+                    "plugin-directory-read-refused",
                     "worker-control-failed",
                     "worker-already-running",
                     "oauth-device-human-required",
@@ -1973,6 +1990,7 @@
                     "credential-conflict",
                     "worker-transport-unsupported",
                     "managed-python-unverified",
+                    "plugin-directory-read-refused",
                     "worker-control-failed",
                     "worker-already-running",
                     "oauth-device-human-required",
@@ -2032,6 +2050,123 @@
           "$ref": "#/$defs/types/WireHttpResponse"
         }
       },
+      "ai.agent-connector.ave/host/listApprovedDirectoryReads": {
+        "description": "Exact source roots held by this incarnation. Null means this holder does not use directory read grants.",
+        "errors": {
+          "description": "The boundary's own refusals (plugin-inactive, path-unknown, path-not-dispatchable, path-not-implemented, argument-marshalling-rejected, result-marshalling-rejected, payload-too-large, rate-limited, host-internal) can reply to any call; this member's implementation raises plugin-directory-read-refused.",
+          "properties": {
+            "code": {
+              "type": "integer"
+            },
+            "data": {
+              "allOf": [
+                {
+                  "if": {
+                    "properties": {
+                      "code": {
+                        "const": "rate-limited"
+                      }
+                    },
+                    "required": [
+                      "code"
+                    ]
+                  },
+                  "then": {
+                    "properties": {
+                      "retryAfterMs": {
+                        "maximum": 5000,
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "retryAfterMs"
+                    ]
+                  }
+                }
+              ],
+              "properties": {
+                "code": {
+                  "enum": [
+                    "plugin-inactive",
+                    "path-unknown",
+                    "path-not-dispatchable",
+                    "path-not-implemented",
+                    "argument-marshalling-rejected",
+                    "result-marshalling-rejected",
+                    "payload-too-large",
+                    "subscription-unknown",
+                    "rate-limited",
+                    "effect-boundary-denied",
+                    "manifest-integrity-violation",
+                    "detached-operation",
+                    "plugin-storage",
+                    "plugin-storage-encryption-unavailable",
+                    "lease-unavailable",
+                    "lease-audience-denied",
+                    "credential-conflict",
+                    "worker-transport-unsupported",
+                    "managed-python-unverified",
+                    "plugin-directory-read-refused",
+                    "worker-control-failed",
+                    "worker-already-running",
+                    "oauth-device-human-required",
+                    "oauth-device-encrypted-storage-unavailable",
+                    "oauth-device-denied",
+                    "oauth-device-expired",
+                    "oauth-device-canceled",
+                    "oauth-device-unsupported",
+                    "oauth-device-failed",
+                    "host-internal"
+                  ]
+                },
+                "detail": {
+                  "type": "object"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "retryAfterMs": {
+                  "maximum": 5000,
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "code",
+                "name"
+              ],
+              "type": "object"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "message",
+            "data"
+          ],
+          "type": "object"
+        },
+        "params": {
+          "properties": {},
+          "type": "object"
+        },
+        "result": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
       "ai.agent-connector.ave/host/listAudioInputDevices": {
         "description": "Microphones the user could pick. Labels are empty until microphone access has been granted at least once — the browser's rule, not this host's, and an empty label means \"not yet permitted\", never \"no device\".",
         "errors": {
@@ -2089,6 +2224,7 @@
                     "credential-conflict",
                     "worker-transport-unsupported",
                     "managed-python-unverified",
+                    "plugin-directory-read-refused",
                     "worker-control-failed",
                     "worker-already-running",
                     "oauth-device-human-required",
@@ -2198,6 +2334,7 @@
                     "credential-conflict",
                     "worker-transport-unsupported",
                     "managed-python-unverified",
+                    "plugin-directory-read-refused",
                     "worker-control-failed",
                     "worker-already-running",
                     "oauth-device-human-required",
@@ -2322,6 +2459,7 @@
                     "credential-conflict",
                     "worker-transport-unsupported",
                     "managed-python-unverified",
+                    "plugin-directory-read-refused",
                     "worker-control-failed",
                     "worker-already-running",
                     "oauth-device-human-required",
@@ -2554,6 +2692,7 @@
                     "credential-conflict",
                     "worker-transport-unsupported",
                     "managed-python-unverified",
+                    "plugin-directory-read-refused",
                     "worker-control-failed",
                     "worker-already-running",
                     "oauth-device-human-required",
@@ -2667,6 +2806,7 @@
                     "credential-conflict",
                     "worker-transport-unsupported",
                     "managed-python-unverified",
+                    "plugin-directory-read-refused",
                     "worker-control-failed",
                     "worker-already-running",
                     "oauth-device-human-required",
@@ -2788,6 +2928,7 @@
                     "credential-conflict",
                     "worker-transport-unsupported",
                     "managed-python-unverified",
+                    "plugin-directory-read-refused",
                     "worker-control-failed",
                     "worker-already-running",
                     "oauth-device-human-required",
@@ -2909,6 +3050,7 @@
                     "credential-conflict",
                     "worker-transport-unsupported",
                     "managed-python-unverified",
+                    "plugin-directory-read-refused",
                     "worker-control-failed",
                     "worker-already-running",
                     "oauth-device-human-required",
@@ -3213,6 +3355,7 @@
                     "credential-conflict",
                     "worker-transport-unsupported",
                     "managed-python-unverified",
+                    "plugin-directory-read-refused",
                     "worker-control-failed",
                     "worker-already-running",
                     "oauth-device-human-required",
@@ -3330,6 +3473,7 @@
                     "credential-conflict",
                     "worker-transport-unsupported",
                     "managed-python-unverified",
+                    "plugin-directory-read-refused",
                     "worker-control-failed",
                     "worker-already-running",
                     "oauth-device-human-required",
@@ -3392,7 +3536,7 @@
       "ai.agent-connector.ave/host/spawnWorker": {
         "description": "Spawn a plugin worker, host-mediated and (when the OS-tool sandbox gate is ON) confined. The worker talks to the plugin only over its standard streams, as the spec's `control` declares (see {@link PluginWorkerControl}); the host never allocates a socket or a port for it.",
         "errors": {
-          "description": "The boundary's own refusals (plugin-inactive, path-unknown, path-not-dispatchable, path-not-implemented, argument-marshalling-rejected, result-marshalling-rejected, payload-too-large, rate-limited, host-internal) can reply to any call; this member's implementation raises effect-boundary-denied, worker-transport-unsupported, managed-python-unverified, worker-control-failed, worker-already-running.",
+          "description": "The boundary's own refusals (plugin-inactive, path-unknown, path-not-dispatchable, path-not-implemented, argument-marshalling-rejected, result-marshalling-rejected, payload-too-large, rate-limited, host-internal) can reply to any call; this member's implementation raises effect-boundary-denied, worker-transport-unsupported, managed-python-unverified, plugin-directory-read-refused, worker-control-failed, worker-already-running.",
           "properties": {
             "code": {
               "type": "integer"
@@ -3446,6 +3590,7 @@
                     "credential-conflict",
                     "worker-transport-unsupported",
                     "managed-python-unverified",
+                    "plugin-directory-read-refused",
                     "worker-control-failed",
                     "worker-already-running",
                     "oauth-device-human-required",
@@ -3761,6 +3906,7 @@
                     "credential-conflict",
                     "worker-transport-unsupported",
                     "managed-python-unverified",
+                    "plugin-directory-read-refused",
                     "worker-control-failed",
                     "worker-already-running",
                     "oauth-device-human-required",
@@ -3945,6 +4091,7 @@
                     "credential-conflict",
                     "worker-transport-unsupported",
                     "managed-python-unverified",
+                    "plugin-directory-read-refused",
                     "worker-control-failed",
                     "worker-already-running",
                     "oauth-device-human-required",
@@ -4058,6 +4205,7 @@
                     "credential-conflict",
                     "worker-transport-unsupported",
                     "managed-python-unverified",
+                    "plugin-directory-read-refused",
                     "worker-control-failed",
                     "worker-already-running",
                     "oauth-device-human-required",
@@ -4171,6 +4319,7 @@
                     "credential-conflict",
                     "worker-transport-unsupported",
                     "managed-python-unverified",
+                    "plugin-directory-read-refused",
                     "worker-control-failed",
                     "worker-already-running",
                     "oauth-device-human-required",
@@ -4284,6 +4433,7 @@
                     "credential-conflict",
                     "worker-transport-unsupported",
                     "managed-python-unverified",
+                    "plugin-directory-read-refused",
                     "worker-control-failed",
                     "worker-already-running",
                     "oauth-device-human-required",
@@ -4397,6 +4547,7 @@
                     "credential-conflict",
                     "worker-transport-unsupported",
                     "managed-python-unverified",
+                    "plugin-directory-read-refused",
                     "worker-control-failed",
                     "worker-already-running",
                     "oauth-device-human-required",
@@ -4510,6 +4661,7 @@
                     "credential-conflict",
                     "worker-transport-unsupported",
                     "managed-python-unverified",
+                    "plugin-directory-read-refused",
                     "worker-control-failed",
                     "worker-already-running",
                     "oauth-device-human-required",
@@ -4630,6 +4782,7 @@
                     "credential-conflict",
                     "worker-transport-unsupported",
                     "managed-python-unverified",
+                    "plugin-directory-read-refused",
                     "worker-control-failed",
                     "worker-already-running",
                     "oauth-device-human-required",
@@ -4756,6 +4909,7 @@
                     "credential-conflict",
                     "worker-transport-unsupported",
                     "managed-python-unverified",
+                    "plugin-directory-read-refused",
                     "worker-control-failed",
                     "worker-already-running",
                     "oauth-device-human-required",
@@ -4877,6 +5031,7 @@
                     "credential-conflict",
                     "worker-transport-unsupported",
                     "managed-python-unverified",
+                    "plugin-directory-read-refused",
                     "worker-control-failed",
                     "worker-already-running",
                     "oauth-device-human-required",
@@ -5007,6 +5162,7 @@
                     "credential-conflict",
                     "worker-transport-unsupported",
                     "managed-python-unverified",
+                    "plugin-directory-read-refused",
                     "worker-control-failed",
                     "worker-already-running",
                     "oauth-device-human-required",
@@ -5124,6 +5280,7 @@
                     "credential-conflict",
                     "worker-transport-unsupported",
                     "managed-python-unverified",
+                    "plugin-directory-read-refused",
                     "worker-control-failed",
                     "worker-already-running",
                     "oauth-device-human-required",
@@ -5244,6 +5401,7 @@
                     "credential-conflict",
                     "worker-transport-unsupported",
                     "managed-python-unverified",
+                    "plugin-directory-read-refused",
                     "worker-control-failed",
                     "worker-already-running",
                     "oauth-device-human-required",

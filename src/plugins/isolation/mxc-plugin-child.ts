@@ -226,6 +226,10 @@ export async function spawnMxcPluginChild(
       temp: launch.temp,
       stagingRoot: staging,
       filesystemOwnership: launch.filesystemOwnership,
+      ...(intent.envelope.directoryReadGrants === undefined ? {} : {
+        approvedDirectoryReads: intent.envelope.directoryReadGrants.grants,
+        assertDirectoryReadAuthorityCurrent: intent.envelope.directoryReadGrants.assertCurrent,
+      }),
       // One holder per incarnation: row 2 refuses a holder it already admitted.
       holder: {},
       label: `plugin-child:${intent.pluginId}`,
@@ -246,7 +250,8 @@ export async function spawnMxcPluginChild(
       // launch is composed from these very command, arguments and directory, so there is no request to compare.
       ...(process.platform === "win32" ? {
         ...(admission ? { windowsAttempt: admission.attempt } : {}),
-        ...(admission?.allowProtectedNameLimitation ? { allowProtectedNameLimitation: true } : {}),
+        ...(admission?.allowProtectedNameLimitation && !intent.envelope.directoryReadGrants?.grants.length
+          ? { allowProtectedNameLimitation: true } : {}),
         ...(admission?.assertDefinitionCurrent ? { assertDefinitionCurrent: admission.assertDefinitionCurrent } : {}),
         assertRequest: (request: ContainerRequest, cwd: string) => assertLaunchMatchesIntent(request, { ...intent, cwd }),
       } : {}),

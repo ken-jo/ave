@@ -4,6 +4,8 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { errorMessage } from "../shared/error-message.js";
 import { createLogger } from "../lib/logger.js";
 import { registerWorkerOutputFlow } from "./worker-flow.js";
+import { partitionPluginDirectoryReadPaths, type PluginDirectoryReadGrantSnapshot } from "./plugin-directory-read-grants.js";
+import { PluginDirectoryReadGrantError, type PluginDirectoryReadGrant } from "./plugin-directory-read-grant-types.js";
 import { spawn, type ChildProcess, type StdioOptions } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { mkdir } from "node:fs/promises";
@@ -219,11 +221,29 @@ function definedEnv(env: NodeJS.ProcessEnv | undefined): Record<string, string> 
 }
 
 // Spawn a plugin worker through its admitted host or holder route. A stdio-control worker resolves only after it answered the host's hello; otherwise it is stopped, its exit awaited, and the call rejects with WorkerControlFailedError.
-const windowsWorkerParent = new AsyncLocalStorage<{ readonly holder: MxcConfinedChildSpawn | undefined; readonly managedPython?: ManagedPythonBinding }>();
+const windowsWorkerParent = new AsyncLocalStorage<{
+  readonly holder: MxcConfinedChildSpawn | undefined;
+  readonly managedPython?: ManagedPythonBinding;
+  readonly directoryReadGrants?: PluginDirectoryReadGrantSnapshot;
+}>();
 
 /** Keep delegated starts bound to the calling incarnation across consent and preparation. */
-export function runWithWindowsMxcWorkerParent<T>(holder: MxcConfinedChildSpawn | undefined, start: () => T, managedPython?: ManagedPythonBinding): T {
-  return windowsWorkerParent.run({ holder, ...(managedPython !== undefined ? { managedPython } : {}) }, start);
+export function runWithWindowsMxcWorkerParent<T>(holder: MxcConfinedChildSpawn | undefined, start: () => T,
+  managedPython?: ManagedPythonBinding, directoryReadGrants?: PluginDirectoryReadGrantSnapshot): T {
+  return windowsWorkerParent.run({
+    holder,
+    ...(managedPython !== undefined ? { managedPython } : {}),
+    ...(directoryReadGrants !== undefined ? { directoryReadGrants } : {}),
+  }, start);
+}
+
+export function assertApprovedDirectoryReadWorker(managedPython: ManagedPythonBinding | undefined): void {
+  try {
+    if (!managedPython) throw new ManagedPythonUnverifiedError();
+    managedPython.assertCurrent();
+  } catch (cause) {
+    throw new PluginDirectoryReadGrantError("plugin-read-root-worker-ineligible", { cause });
+  }
 }
 
 export function spawnWorker(spec: SpawnWorkerSpec & { readonly control: "output-only-v1" }): Promise<OutputOnlyWorker>;
@@ -239,6 +259,13 @@ export async function spawnWorker(spec: SpawnWorkerSpec): Promise<SpawnedWorker>
   const start = { key: workerStartKey(spec.pluginId, spec.workerId), identity: extensionStartIdentity(facts), authority: extensionStart };
   const boundParent = process.platform === "win32" ? windowsWorkerParent.getStore() : undefined;
   const managedPython = boundParent?.managedPython;
+  const directoryReadGrants = boundParent?.directoryReadGrants;
+  const approvedReads = directoryReadGrants === undefined ? [] :
+    partitionPluginDirectoryReadPaths(spec.allowReadPaths ?? [], spec.workerId, directoryReadGrants).approved;
+  if (approvedReads.length > 0) {
+    if (!contained || !boundParent?.holder) throw new PluginDirectoryReadGrantError("plugin-read-root-holder-unavailable");
+    assertApprovedDirectoryReadWorker(managedPython);
+  }
   if (managedPython && (!contained || !boundParent?.holder || spec.command !== managedPython.image)) {
     throw new ManagedPythonUnverifiedError();
   }
@@ -297,8 +324,10 @@ export async function spawnWorker(spec: SpawnWorkerSpec): Promise<SpawnedWorker>
   if (stateDir !== undefined) baseEnv[WORKER_STATE_DIR_ENV] = stateDir;
 
   if (parent !== undefined) {
+    directoryReadGrants?.assertCurrent();
     return await spawnContainedWorker(spec, { plugin: safePlugin, worker: safeWorker }, control, label, args, stateDir, parent,
-      reserveWrappedWorker(safePlugin, safeWorker));
+      reserveWrappedWorker(safePlugin, safeWorker),
+      directoryReadGrants?.grants.filter(grant => approvedReads.includes(grant.canonicalPath)) ?? [], directoryReadGrants);
   }
 
   assertManagedChildProcessAdmissionOpen(`worker:${safePlugin}:${safeWorker}`);
@@ -342,6 +371,8 @@ async function spawnContainedWorker(
   stateDir: string | undefined,
   parent: MxcConfinedChildSpawn,
   releaseWorkerReservation: (keepReserved?: boolean) => void,
+  approvedDirectoryReads: readonly PluginDirectoryReadGrant[],
+  directoryReadGrants?: PluginDirectoryReadGrantSnapshot,
 ): Promise<SpawnedWorker> {
   const holderEnv = { ...definedEnv(spec.env), ...(stateDir !== undefined ? { [WORKER_STATE_DIR_ENV]: stateDir } : {}) };
   const stateGrant = stateDir !== undefined ? [stateDir] : [];
@@ -357,7 +388,11 @@ async function spawnContainedWorker(
       holderEnv,
       allowRead: [...stateGrant, ...(spec.allowReadPaths ?? [])],
       allowWrite: [...stateGrant, ...(spec.allowWritePaths ?? [])],
-      ownedReadRoots: [...(spec.allowReadPaths ?? [])],
+      ownedReadRoots: (spec.allowReadPaths ?? []).filter(path => !approvedDirectoryReads.some(grant => grant.canonicalPath === path)),
+      ...(directoryReadGrants === undefined ? {} : {
+        approvedDirectoryReads,
+        assertDirectoryReadAuthorityCurrent: directoryReadGrants.assertCurrent,
+      }),
       egressOwner: { kind: "worker", role: "worker", pluginId: spec.pluginId, instanceId: spec.workerId },
       workerTransport: control,
       parent,

@@ -697,6 +697,7 @@ describe("preload contextBridge world shape lock", () => {
           "pauseRoutine": "function",
           "pauseSessionGoal": "function",
           "pickSettingsDirectory": "function",
+          "pluginDirectoryReadGrants": "function",
           "pluginStudio": [
             "approveLocalExecution",
             "availableParts",

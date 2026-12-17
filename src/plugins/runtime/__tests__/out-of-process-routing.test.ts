@@ -4,9 +4,10 @@ vi.mock("node:fs", async original => (await import("../../../__tests__/support/s
 
 /** Every instantiation path uses the same routing decision and records its resolved launch without importing plugin code in main. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { OutOfProcessPluginSpec } from "../../isolation/out-of-process-plugin.js";
 
 const factory = vi.hoisted(() => ({
-  specs: [] as Array<{ launch: { kind: string; entryPath?: string; command?: string }; childEntryPath?: string }>,
+  specs: [] as OutOfProcessPluginSpec[],
   /** Record launch specs instead of spawning when only routing is under test. */
   recordOnly: false,
 }));
@@ -17,7 +18,7 @@ vi.mock("../../isolation/out-of-process-plugin.js", async (importOriginal) => {
   return {
     ...actual,
     createOutOfProcessPluginFactory: (spec: Parameters<typeof actual.createOutOfProcessPluginFactory>[0]) => {
-      factory.specs.push(spec as never);
+      factory.specs.push(spec);
       if (factory.recordOnly) return async () => ({ handlers: {} });
       return actual.createOutOfProcessPluginFactory(spec);
     },
@@ -39,6 +40,11 @@ import { ProcessEntryRequiresPinnedArtifactError, ProcessEntryUnconfinedError } 
 import { unavailableSecretEncryption } from "../../../__tests__/support/host-runtime.js";
 import { pluginChildEntryPath } from "../../../__tests__/support/plugin-child-entry.js";
 import { setProcessPlatform } from "../../../__tests__/support/process-platform.js";
+import { writePermissionSettingsFixture } from "../../../__tests__/support/permission-settings-fixture.js";
+import { initializeAveHomeFixture } from "../../../__tests__/support/ave-home-privacy.js";
+import { setFixtureOwner } from "../../../__tests__/support/fixture-owner.js";
+import * as directoryReadGrantStore from "../../../permissions/plugin-directory-read-grant-store.js";
+import { _resetAveHomePrivacyForTest } from "../../../shared/ave-home.js";
 
 const HOST_ROOT = "/tmp/ave-out-of-process-routing";
 const PLUGIN_ID = "routingmatrixfixture";
@@ -150,6 +156,58 @@ beforeEach(() => {
 afterEach(() => setProcessPlatform(hostPlatform));
 
 describe("(i) every entry manifest routes to a child", () => {
+  it("adds no directory read root when the installation has a stored grant but the manifest has no capability", async () => {
+    const root = mkdtempSync(join(tmpdir(), "routing-directory-read-"));
+    const home = join(root, "home");
+    const previousHome = process.env.AVE_HOME;
+    const grant = {
+      pluginId: PLUGIN_ID,
+      workerId: "index-worker",
+      grantId: "7abaaf21-256c-4a4c-8bd9-5f16f7ec1938",
+      installSourceIdentity: "fixture-install",
+      approvedScopeHash: SHA,
+      canonicalPath: String.raw`D:\sources\approved`,
+      volumeIdentity: "fixture-volume",
+      directoryIdentity: "b".repeat(48),
+      ancestorIdentities: ["c".repeat(48)],
+      approvedAt: "2026-12-17T00:00:00.000Z",
+    };
+    try {
+      setFixtureOwner(root);
+      process.env.AVE_HOME = home;
+      await initializeAveHomeFixture(home);
+      writePermissionSettingsFixture(home, JSON.stringify({ permissions: { pluginDirectoryReadGrants: [grant] } }));
+      expect(directoryReadGrantStore.readPluginDirectoryReadGrants()).toEqual([grant]);
+
+      const readGrants = vi.spyOn(directoryReadGrantStore, "readPluginDirectoryReadGrants").mockImplementation(() => {
+        throw new Error("Unexpected directory read grant store access");
+      });
+      try {
+        factory.recordOnly = true;
+        setProcessPlatform("win32");
+        const routed = await routing().importPluginFactoryForLifecycle(
+          PLUGIN_ID,
+          { kind: "entry", resolvedEntryPath: join(home, "plugin.mjs") },
+          ENTRY_MANIFEST,
+          undefined,
+        );
+        expect(routed.arm).toBe("child");
+        expect(factory.specs).toHaveLength(1);
+        const approvedRoots = factory.specs[0]?.captureDirectoryReadGrants?.().grants.map(record => record.canonicalPath);
+        expect(approvedRoots ?? []).toEqual([]);
+        expect(readGrants).not.toHaveBeenCalled();
+      } finally {
+        readGrants.mockRestore();
+      }
+    } finally {
+      setProcessPlatform(hostPlatform);
+      _resetAveHomePrivacyForTest();
+      if (previousHome === undefined) delete process.env.AVE_HOME;
+      else process.env.AVE_HOME = previousHome;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it.each(PLATFORMS.flatMap((platform) => [true, false].map((sandboxOn) => [platform, sandboxOn] as const)))(
     "on %s with the sandbox on=%s, for every source kind, rung, install source and the origin-less entry",
     async (platform, sandboxOn) => {

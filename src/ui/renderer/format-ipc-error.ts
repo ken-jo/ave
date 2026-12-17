@@ -273,6 +273,16 @@ export const COMMON_IPC_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   // rendered the kebab-case code, which is the leak the codes exist to prevent.
   "path-not-allowed": "chatPreviewRail.fileErrorNotAllowed",
   "sensitive-path": "chatPreviewRail.fileErrorNotAllowed",
+  // Extension folder read grants.
+  "plugin-read-root-changed": "pluginDirectoryRead.plugin-read-root-changed",
+  "plugin-read-root-holder-unavailable": "pluginDirectoryRead.plugin-read-root-holder-unavailable",
+  "plugin-read-root-not-fixed": "pluginDirectoryRead.plugin-read-root-not-fixed",
+  "plugin-read-root-protected": "pluginDirectoryRead.plugin-read-root-protected",
+  "plugin-read-root-reparse": "pluginDirectoryRead.plugin-read-root-reparse",
+  "plugin-read-root-revocation-pending": "pluginDirectoryRead.plugin-read-root-revocation-pending",
+  "plugin-read-root-unapproved": "pluginDirectoryRead.plugin-read-root-unapproved",
+  "plugin-read-root-unverified": "pluginDirectoryRead.plugin-read-root-unverified",
+  "plugin-read-root-worker-ineligible": "pluginDirectoryRead.plugin-read-root-worker-ineligible",
   // Folder view (workspace.listDir / workspace.openPath).
   "permission-denied": "folderView.lockedBody",
   "root-not-registered": "folderView.openRefusedScope",

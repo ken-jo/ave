@@ -532,6 +532,7 @@ export const HOST_API_WIRE_ERROR_CODES = [
   "credential-conflict",
   "worker-transport-unsupported",
   "managed-python-unverified",
+  "plugin-directory-read-refused",
   "worker-control-failed",
   "worker-already-running",
   "oauth-device-human-required",
@@ -1059,7 +1060,8 @@ export const HOSTAPI_PATH_CONTRACTS = {
     arguments: "plain-json",
     result: "handle",
     lifetime: "child-disposable",
-    errors: ["effect-boundary-denied", "worker-transport-unsupported", "managed-python-unverified", "worker-control-failed", "worker-already-running"],
+    errors: ["effect-boundary-denied", "worker-transport-unsupported", "managed-python-unverified", "plugin-directory-read-refused",
+      "worker-control-failed", "worker-already-running"],
   },
   openExternalUrl: {
     params: ["url"],
@@ -1153,6 +1155,13 @@ export const HOSTAPI_PATH_CONTRACTS = {
     result: "plain-json",
     lifetime: "none",
     errors: [],
+  },
+  listApprovedDirectoryReads: {
+    params: [],
+    arguments: "plain-json",
+    result: "plain-json",
+    lifetime: "none",
+    errors: ["plugin-directory-read-refused"],
   },
   // A drive letter in, a UNC string or `null` out. Plain data both ways, and
   // the only caller-influenced value never reaches a shell: the host validates

@@ -34,6 +34,7 @@
           "ai.agent-connector.ave/host/getSecret",
           "ai.agent-connector.ave/host/hasRoutineBySource",
           "ai.agent-connector.ave/host/hostFetch",
+          "ai.agent-connector.ave/host/listApprovedDirectoryReads",
           "ai.agent-connector.ave/host/listAudioInputDevices",
           "ai.agent-connector.ave/host/openAuthPartitionViewer",
           "ai.agent-connector.ave/host/openAuthWindow",

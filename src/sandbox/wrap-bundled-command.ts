@@ -633,6 +633,8 @@ function sweepHolderStaging(parent: string, probe: ProcessRunStateProbe = readWi
 }
 
 export interface MxcBundledHolderInput {
+  readonly approvedDirectoryReads?: MxcConfinedChildSpec["approvedDirectoryReads"];
+  readonly assertDirectoryReadAuthorityCurrent?: MxcConfinedChildSpec["assertDirectoryReadAuthorityCurrent"];
   readonly managedPython?: import("../permissions/managed-python-worker.js").ManagedPythonBinding;
   readonly label: string;
   /** As configured; resolved to a canonical `.exe` through the caller's PATH. */
@@ -746,6 +748,10 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
       temp: staging.temp,
       stagingRoot: staging.root,
       filesystemOwnership: { readRoots: [...input.ownedReadRoots, ...runtimeReads], writeRoots: allowWrite, hostStorageRoots: [] },
+      ...(input.approvedDirectoryReads === undefined ? {} : { approvedDirectoryReads: input.approvedDirectoryReads }),
+      ...(input.assertDirectoryReadAuthorityCurrent === undefined ? {} : {
+        assertDirectoryReadAuthorityCurrent: input.assertDirectoryReadAuthorityCurrent,
+      }),
       ...(input.managedPython !== undefined ? { managedPython: input.managedPython } : {}),
       holder: Object.freeze({ label: input.label }),
       ...(input.dataOnlyDirectory === undefined ? {} : { dataOnlyDirectory: input.dataOnlyDirectory }),

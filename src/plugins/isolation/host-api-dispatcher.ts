@@ -2,6 +2,8 @@
 // Bind caller and generation identity to the connection, never request fields.
 // Host error classification stays here; children import only the wire contract.
 import { t } from "../../i18n/index.js";
+import { partitionPluginDirectoryReadPaths, type PluginDirectoryReadGrantSnapshot } from "../../permissions/plugin-directory-read-grants.js";
+import { PluginDirectoryReadGrantError } from "../../permissions/plugin-directory-read-grant-types.js";
 import { workerOutputFlowOf } from "../../permissions/worker-flow.js";
 import { isDeviceCodeAuthorizationErrorCode, PluginDeviceAuthError } from "../../auth/plugin-device-auth-error.js";
 import { errorMessage } from "../../shared/error-message.js";
@@ -292,6 +294,7 @@ export const HOSTAPI_DISPATCH_TABLE: Record<HostApiPath, HostApiPathHandler> = {
   "authRedirect.wait": unimplementedHostApiPath("authRedirect.wait"),
   "authRedirect.close": unimplementedHostApiPath("authRedirect.close"),
   pickFolders: unimplementedHostApiPath("pickFolders"),
+  listApprovedDirectoryReads: unimplementedHostApiPath("listApprovedDirectoryReads"),
   getAuthPartitionCookies: unimplementedHostApiPath("getAuthPartitionCookies"),
   triggerConversation: unimplementedHostApiPath("triggerConversation"),
 };
@@ -379,6 +382,7 @@ export type ServiceHostApi = Pick<
 
 /** Delegated workers must stay within the exact child envelope, including host-widened roots. */
 export interface DelegatedWorkerConfinement {
+  readonly directoryReadGrants?: PluginDirectoryReadGrantSnapshot;
   /** The read list includes writable roots so each granted directory exists before confinement. */
   readonly read: readonly string[];
   /** Check delegation against the complete write grant list, not just the data directory. */
@@ -721,13 +725,20 @@ function decodeWorkerSpec(
     rejectArgument(call.path, "spec.stateDirectory must be a boolean");
   }
   return withLocalityDecision(() => {
+    const snapshot = confinement.directoryReadGrants;
+    const windows = process.platform === "win32";
+    const directoryReads = windows && snapshot
+      ? partitionPluginDirectoryReadPaths(allowReadPaths ?? [], workerId, snapshot)
+      : undefined;
+    const ordinaryReadRoots = snapshot
+      ? confinement.read.filter(root => !snapshot.grants.some(grant => grant.canonicalPath === root))
+      : confinement.read;
     // Consume the actual child grant set so envelope widening updates delegation at the same boundary.
-    assertGrantsWithinEnvelope(call, "allowReadPaths", allowReadPaths, confinement.read);
+    assertGrantsWithinEnvelope(call, "allowReadPaths", directoryReads?.ordinary ?? allowReadPaths, ordinaryReadRoots);
     assertGrantsWithinEnvelope(call, "allowWritePaths", allowWritePaths, confinement.write);
     // Windows grants must name envelope roots, never child-controlled descendants that may resolve through junctions.
-    const windows = process.platform === "win32";
     const readGrants = allowReadPaths !== undefined && windows
-      ? outermostContainingRoots(allowReadPaths, confinement.read)
+      ? [...outermostContainingRoots(directoryReads?.ordinary ?? allowReadPaths, ordinaryReadRoots), ...(directoryReads?.approved ?? [])]
       : allowReadPaths;
     const writeGrants = allowWritePaths !== undefined && windows
       ? outermostContainingRoots(allowWritePaths, confinement.write)
@@ -1287,6 +1298,14 @@ export function classifyHostApiError(error: unknown): HostApiWireError {
   }
   if (error instanceof ManagedPythonUnverifiedError) {
     return { code: error.code, name: error.name, message: t("be_mxcExtensionErrors.managedPythonUnverified") };
+  }
+  if (error instanceof PluginDirectoryReadGrantError) {
+    return {
+      code: "plugin-directory-read-refused",
+      name: error.name,
+      message: t(`pluginDirectoryRead.${error.code}`),
+      detail: { reason: error.code },
+    };
   }
   if (error instanceof WorkerTransportUnsupportedError || error instanceof WorkerControlFailedError || error instanceof WorkerAlreadyRunningError) {
     return { code: error.code, name: error.name, message: error.message };

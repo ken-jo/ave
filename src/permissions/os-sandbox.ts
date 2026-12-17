@@ -9,6 +9,7 @@ import { liveSandboxProcessHomes } from "./sandbox-home-registry.js";
 import { buildPolicyModel, policyFloorRow, policyGrantRow, requiredWriteDenyRow, userDenyCoversPierce, userDenyMayCoverPierce, type PolicyFloorRow, type PolicyModel } from "./policy-model.js";
 import { pathEntryWriteFloorRow, toSandboxFilesystemLists } from "./sandbox-policy-lists.js";
 import { isMxcReadPattern } from "./mxc-windows.js";
+import { PluginDirectoryReadGrantError } from "./plugin-directory-read-grant-types.js";
 import { isContainerHolderRouteEnabled, isContainerShellRouteEnabled } from "../shared/container-platform.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { hostScriptWriteDenyPaths } from "../main/host-script-runtime.js";
@@ -144,6 +145,7 @@ export interface TrustedSandboxSettings {
 
 // A holder's filesystem request: scoping only, never network or weakening flags.
 export interface HolderFilesystemRequest {
+  readonly approvedDirectoryReads?: readonly string[];
   // Paths the child may write.
   readonly allowWrite?: readonly string[];
   // Paths the child may read (e.g. cwd re-allowed after a HOME-wide deny).
@@ -154,6 +156,25 @@ export interface HolderFilesystemRequest {
   readonly denyWrite?: readonly FilesystemPathEntry[];
   // Reads this wrap may hold inside the protected read floor, each one also named in `allowRead`. Without it every `allowRead` entry under the floor is withheld. Composers set it for an exact user hook script, the builtin shell's configured saved-session root, or a plugin's declared `hostDirectory` that pierces the floor (`certs`). Anything else is refused (see readGrantsOutsideReadDenies).
   readonly floorPierces?: readonly string[];
+}
+
+/** Additional read roots never reopen a private namespace or overlap writable reach. */
+export function assertPluginDirectoryReadBoundary(
+  path: string,
+  write: readonly string[] = [],
+  hostStorage: readonly string[] = [],
+): void {
+  const intersects = (root: string) => isWindowsPathAtOrUnder(path, root) || isWindowsPathAtOrUnder(root, path);
+  const privateRoots = [
+    aveHome(), ...aveHomeReadBoundaryRoots(), ...appOwnedSandboxPrivateRoots(),
+    ...pluginOwnedReadRoots(), resolvePluginPaths().cacheRoot, mxcRuntimeRootFloorPath(), ...hostStorage, ...write,
+  ];
+  const floor = getProtectedReadDenyFloor();
+  if (privateRoots.some(intersects) || protectedReadDenyCovering(path, floor) !== undefined
+    || userReadDenyCovering(getUserReadDenies())(canonicalizePathForMatch(path)) !== undefined
+    || floor.some(root => win32.isAbsolute(root) && !isMxcReadPattern(root) && intersects(root))) {
+    throw new PluginDirectoryReadGrantError("plugin-read-root-protected");
+  }
 }
 
 // `network.allowLocalBinding` opens outbound loopback to every port, which would let any sandboxed process reach any other invocation's proxy listener and be attributed to it. Ave never sets it; a config that does is a bug, refused here (the carried sandbox-runtime patch refuses the wrap as well).
@@ -530,6 +551,14 @@ function admitMxcExtensionFilesystemInSnapshot(filesystem: HolderFilesystemReque
     hostStorageRoots: windowsPinnedPaths((ownershipPins.allowRead ?? []).slice(ownership?.readRoots.length ?? 0)),
     writeRoots: windowsPinnedPaths(ownershipPins.allowWrite ?? []),
   };
+  const assertApprovedDirectoryReadBoundaries = () => {
+    for (const path of filesystem.approvedDirectoryReads ?? []) {
+      if (!filesystem.allowRead?.includes(path)) throw new PluginDirectoryReadGrantError("plugin-read-root-unverified");
+      assertPluginDirectoryReadBoundary(path, [...(filesystem.allowWrite ?? []), ...(pinnedOwnership?.writeRoots ?? [])],
+        [...namespaceRoots, ...(ownership?.hostStorageRoots ?? []), ...(pinnedOwnership?.hostStorageRoots ?? [])]);
+    }
+  };
+  assertApprovedDirectoryReadBoundaries();
   const admitted = admitFilesystemPolicy({
     allowRead: [...filesystem.allowRead], allowWrite: [...filesystem.allowWrite],
     denyRead: [...(filesystem.denyRead ?? [])],
@@ -603,6 +632,7 @@ function admitMxcExtensionFilesystemInSnapshot(filesystem: HolderFilesystemReque
   });
   assertSandboxWritePolicySize([...writeFloor, ...requiredWrites], undefined, admitted.denyWrite);
   const assertStillValid = (): void => withLocalityDecision(() => {
+    assertApprovedDirectoryReadBoundaries();
     for (const entry of [...(pinned.allowRead ?? []), ...(pinned.allowWrite ?? []),
       ...(ownershipPins?.allowRead ?? []), ...(ownershipPins?.allowWrite ?? []), ...(namespacePins.allowRead ?? [])]) {
       if (typeof entry !== "string") void entry.path;

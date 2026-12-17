@@ -26,11 +26,11 @@ import {
 
 const log = createLogger("permission-settings");
 
-async function withPermissionSettingsWrite<T>(path: string, callback: (filePath: string) => Promise<T>): Promise<T> {
+export async function withPermissionSettingsWrite<T>(path: string, callback: (filePath: string) => Promise<T>): Promise<T> {
   return withAveHomeConfigurationWrite(path, callback);
 }
 
-function assertWorkspaceAuthorityWritable(path: string): void {
+export function assertWorkspaceAuthorityWritable(path: string): void {
   if (process.platform !== "win32") return;
   const home = configurationHomeForFile(path);
   if (home !== undefined) assertAveHomeRootWritable(home, path);
@@ -219,7 +219,7 @@ function assertPermissionContainer(document: Record<string, unknown>): void {
   }
 }
 
-function readSettingsDocument(filePath: string, allowEmpty = true): Record<string, unknown> {
+export function readSettingsDocument(filePath: string, allowEmpty = true): Record<string, unknown> {
   filePath = resolveConfigurationFile(filePath);
   const bytes = readAveHomeConfigurationFile(filePath);
   if (bytes === undefined) {
@@ -233,7 +233,7 @@ function readSettingsDocument(filePath: string, allowEmpty = true): Record<strin
 }
 
 // Read the settings object a write path is about to merge into. Refusing an unparseable file is the whole point: the previous `catch {}` here merged into an empty object, so the next successful write replaced the user's entire settings document — every unrelated top-level key included — with whatever that one mutation happened to hold.
-function readSettingsObjectForUpdate(filePath: string): Record<string, unknown> {
+export function readSettingsObjectForUpdate(filePath: string): Record<string, unknown> {
   try {
     return readSettingsDocument(filePath);
   } catch (err) {
@@ -628,6 +628,17 @@ function judgePermissionsForUpdate(document: Record<string, unknown>): Record<st
     throw new JudgeSettingsError("permissions must be an object");
   }
   return (document.permissions ?? {}) as Record<string, unknown>;
+}
+
+const pluginDirectoryReadGrantListeners = new Set<() => void>();
+
+export function onPluginDirectoryReadGrantsChanged(listener: () => void): () => void {
+  pluginDirectoryReadGrantListeners.add(listener);
+  return () => { pluginDirectoryReadGrantListeners.delete(listener); };
+}
+
+export function notifyPluginDirectoryReadGrantsChanged(): void {
+  for (const listener of pluginDirectoryReadGrantListeners) listener();
 }
 
 function persistJudgeSubtree(

@@ -27,6 +27,7 @@ export type OutOfProcessPluginSpecKeysAreExact = Expect<
     | "childEntryPath"
     | "prepareMxcChild"
     | "registerSandboxEnvelope"
+    | "captureDirectoryReadGrants"
     | "onMalformedCredentialSelector"
     | "observeChild"
     | "onChildSpawned"

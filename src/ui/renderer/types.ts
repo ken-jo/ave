@@ -792,6 +792,8 @@ export type AvePreloadApi = {
     hookProbeToolName: string,
   ) => Promise<unknown>;
   listPluginCards: () => Promise<PluginCardSummary[]>;
+  pluginDirectoryReadGrants: (input: import("../../shared/plugin-directory-read-settings.js").PluginDirectoryReadSettingsRequest) =>
+    Promise<import("../../shared/plugin-directory-read-settings.js").PluginDirectoryReadSettingsResult>;
   listPluginContributionTrust: (pluginId?: string) => Promise<
     | { ok: true; rows: PluginContributionTrustRow[] }
     | { ok: false; error: string }
