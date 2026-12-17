@@ -1,7 +1,11 @@
-import { readFileSync } from "node:fs";
+import { lstatSync, readFileSync, readSync } from "node:fs";
 import { win32 } from "node:path";
 import { resolveUvTarget } from "../../scripts/uv-targets.mjs";
-import { AVE_HOME_RUNTIME_DIRECTORY, aveHome } from "../shared/ave-home.js";
+import { sha256Hex } from "../lib/hex-digest-equal.js";
+import { AVE_HOME_RUNTIME_DIRECTORY, aveHome, assertAveHomeRuntimeBoundary } from "../shared/ave-home.js";
+import { createAveHomeAuthorityFileIf } from "../shared/ave-home-authority.js";
+import { isWindowsReparseFreeHandle } from "../shared/verified-file-identity.js";
+import { matchesWindowsConfigurationFacts, openWindowsConfigurationHandles, windowsConfigurationDirectoryEntries } from "../shared/windows-configuration-handles.js";
 import { isWindowsPathAtOrUnder } from "../shared/windows-path-containment.js";
 import { admitWindowsReparse, pinWindowsPaths, windowsPathKey } from "../shared/windows-path-facts.js";
 import { ManagedPythonUnverifiedError } from "./mxc-extension-errors.js";
@@ -412,11 +416,30 @@ if sys.platform == "win32":
         self_pipe_failed("policy-install", error)
 `;
 
-const PYTHON_WORKER_BOOTSTRAP = [
-  "import runpy, sys",
+const SELF_PIPE_SOURCE = [
   `expected_python_version = ${JSON.stringify(MANAGED_PYTHON_VERSION ?? "")}`,
   `expected_self_pipe_fingerprints = ${JSON.stringify(MANAGED_PYTHON_SELF_PIPE_FINGERPRINTS)}`,
-  `exec(${JSON.stringify(MANAGED_PYTHON_ASYNCIO)})`,
+  MANAGED_PYTHON_ASYNCIO,
+].join("\n").replaceAll("\r\n", "\n");
+const SELF_PIPE_BYTES = Buffer.from(SELF_PIPE_SOURCE, "utf8");
+const SELF_PIPE_SHA256 = sha256Hex(SELF_PIPE_BYTES);
+const SELF_PIPE_VERIFIER = `try:
+    import hashlib
+    with open(sys.argv.pop(1), "rb") as source:
+        data = source.read(${SELF_PIPE_BYTES.length + 1})
+    if hashlib.sha256(data).hexdigest() != "${SELF_PIPE_SHA256}":
+        raise ValueError()
+    exec(data)
+except BaseException:
+    try:
+        os.write(2, b"ManagedPythonSelfPipeUnavailable stage=compatibility\\n")
+    finally:
+        os._exit(78)
+`;
+
+const PYTHON_WORKER_BOOTSTRAP = [
+  "import os, runpy, sys",
+  `exec(${JSON.stringify(SELF_PIPE_VERIFIER)})`,
   "site_packages, script_dir, script = sys.argv[1:4]",
   "sys.path.extend([site_packages, script_dir])",
   "sys.argv = [script, *sys.argv[4:]]",
@@ -446,7 +469,74 @@ export function selectManagedPythonWorker(spec: PluginWorkerSpec, binding?: Mana
   if (!spec.allowReadPaths?.some(root => isWindowsPathAtOrUnder(scriptDir, root))) throw new ManagedPythonUnverifiedError();
   binding.assertCurrent();
   return { ...spec, command: binding.image,
-    args: ["-I", "-S", "-B", "-c", PYTHON_WORKER_BOOTSTRAP, binding.sitePackages, scriptDir, script, ...args] };
+    args: ["-I", "-S", "-B", "-c", PYTHON_WORKER_BOOTSTRAP, managedPythonBootstrapPath(binding.image), binding.sitePackages, scriptDir, script, ...args] };
+}
+
+function managedPythonBootstrapPath(image: string): string {
+  return win32.join(win32.dirname(win32.dirname(image)), `ave-selfpipe-${SELF_PIPE_SHA256}.py`);
+}
+
+/** Publish once inside the managed environment's existing Python read root. */
+export function prepareManagedPythonBootstrap(image: string): string {
+  const path = managedPythonBootstrapPath(image);
+  const assertParent = () => {
+    assertAveHomeRuntimeBoundary();
+    assertOrdinaryManagedPythonPath(win32.dirname(path), true);
+  };
+  try {
+    assertParent();
+    if (!lstatSync(path, { throwIfNoEntry: false })) {
+      createAveHomeAuthorityFileIf(path, SELF_PIPE_SOURCE, () => {
+        assertParent();
+        return true;
+      });
+    }
+  } catch {
+    throw new ManagedPythonUnverifiedError("self-pipe bootstrap publication or parent verification failed");
+  }
+  assertManagedPythonBootstrap(image);
+  return path;
+}
+
+export function assertManagedPythonBootstrap(image: string): void {
+  const path = managedPythonBootstrapPath(image);
+  try {
+    const facts = ordinaryManagedPythonPathFacts(path, false);
+    if (!facts) throw new ManagedPythonUnverifiedError("self-pipe bootstrap missing or path is not ordinary");
+    const entries = windowsConfigurationDirectoryEntries(path, facts, false);
+    const { handles } = openWindowsConfigurationHandles(entries);
+    if (!handles) throw new ManagedPythonUnverifiedError("self-pipe bootstrap could not be held");
+    try {
+      const leafFacts = entries.at(-1);
+      const fd = handles.descriptors.at(-1);
+      if (!leafFacts || fd === undefined) throw new ManagedPythonUnverifiedError("self-pipe bootstrap could not be held");
+      const assertHeldPath = () => {
+        const named = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+        if (!handles.matches() || !handles.descriptors.every(isWindowsReparseFreeHandle)
+          || !named || !leafFacts || !matchesWindowsConfigurationFacts(named, leafFacts)) {
+          throw new ManagedPythonUnverifiedError("self-pipe bootstrap path changed or has a reparse point");
+        }
+      };
+      assertHeldPath();
+      const bytes = Buffer.alloc(SELF_PIPE_BYTES.length + 1);
+      let length = 0;
+      while (length < bytes.length) {
+        const count = readSync(fd, bytes, length, bytes.length - length, null);
+        if (count === 0) break;
+        length += count;
+      }
+      if (length !== SELF_PIPE_BYTES.length) throw new ManagedPythonUnverifiedError("self-pipe bootstrap size mismatch");
+      if (sha256Hex(bytes.subarray(0, length)) !== SELF_PIPE_SHA256) {
+        throw new ManagedPythonUnverifiedError("self-pipe bootstrap digest mismatch");
+      }
+      assertHeldPath();
+    } finally {
+      handles.close();
+    }
+  } catch (error) {
+    if (error instanceof ManagedPythonUnverifiedError) throw error;
+    throw new ManagedPythonUnverifiedError("self-pipe bootstrap could not be read");
+  }
 }
 
 function isManagedPythonRuntimePath(path: string): boolean {
@@ -454,18 +544,23 @@ function isManagedPythonRuntimePath(path: string): boolean {
     && isWindowsPathAtOrUnder(path, win32.join(aveHome(), AVE_HOME_RUNTIME_DIRECTORY));
 }
 
-export function assertOrdinaryManagedPythonPath(path: string, directory: boolean): void {
+function ordinaryManagedPythonPathFacts(path: string, directory: boolean) {
+  if (!isManagedPythonRuntimePath(path) || win32.normalize(path) !== path) return undefined;
   try {
     const [facts] = pinWindowsPaths([path]);
-    if (isManagedPythonRuntimePath(path) && win32.normalize(path) === path && facts?.exists === true
+    if (facts?.exists === true
       && facts.directory === directory && facts.canonical !== null
       && windowsPathKey(facts.canonical) === windowsPathKey(path)
       && facts.ancestors.every(ancestor => ancestor.exists === true && ancestor.directory)
-      && admitWindowsReparse(facts, "evidence") === true) return;
+      && admitWindowsReparse(facts, "evidence") === true) return facts;
   } catch {
     // Native details and filesystem locations are private.
   }
-  throw new ManagedPythonUnverifiedError();
+  return undefined;
+}
+
+export function assertOrdinaryManagedPythonPath(path: string, directory: boolean): void {
+  if (!ordinaryManagedPythonPathFacts(path, directory)) throw new ManagedPythonUnverifiedError();
 }
 
 export function managedPythonMarkerMatches(path: string, expected: Readonly<Record<string, string>>): boolean {

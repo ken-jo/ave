@@ -81,6 +81,10 @@ export function windowsHandleMetadata(path: string): WindowsHandleMetadata | und
 export function isOrdinaryFileHandle(fd: number, stat: BigIntStats): boolean {
   if (!stat.isFile() || stat.nlink !== 1n) return false;
   if (process.platform !== "win32") return true;
+  return isWindowsReparseFreeHandle(fd);
+}
+
+export function isWindowsReparseFreeHandle(fd: number): boolean {
   try {
     windowsOrdinaryHandle ??= bindWindowsOrdinaryHandle();
     return windowsOrdinaryHandle(fd);

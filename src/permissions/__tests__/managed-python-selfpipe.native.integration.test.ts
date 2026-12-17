@@ -1,15 +1,15 @@
 import { spawnSync } from "node:child_process";
 import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { cp } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { expect, inject, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { resolveUvTarget } from "../../../scripts/uv-targets.mjs";
 import { requireMxcCapability } from "../../__tests__/support/mxc-capability.js";
 import { openMxcMachineFixture } from "../../__tests__/support/mxc-machine-fixture.js";
 import { mxcFixtureImageIdentity } from "../../__tests__/support/mxc-supervisor.js";
 import { mxcFixtureBootstrapSha256 } from "../../__tests__/support/mxc-supervisor-install.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { protectAveHomeFixture } from "../../__tests__/support/ave-home-privacy.js";
 import { planWindowsSandbox } from "../../boot/steps/windows-sandbox-plan.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { prepareMxcPluginChildLaunch } from "../../plugins/isolation/mxc-plugin-child-launch.js";
@@ -19,7 +19,7 @@ import { hostRuntimeReads } from "../../sandbox/wrap-bundled-command.js";
 import { windowsSystemRoot } from "../../shared/windows-system-path.js";
 import { buildSafeChildEnv } from "../../tools/safe-env.js";
 import { startEgressRelayService, stopEgressRelayService } from "../egress-relay/relay.js";
-import { assertOrdinaryManagedPythonPath, managedPythonMarkerMatches, selectManagedPythonWorker } from "../managed-python-worker.js";
+import { assertManagedPythonBootstrap, assertOrdinaryManagedPythonPath, managedPythonMarkerMatches, prepareManagedPythonBootstrap, selectManagedPythonWorker } from "../managed-python-worker.js";
 import { buildMxcConfinedChildRequest } from "../mxc-confined-child-request.js";
 import { assertMxcHolderRuntime, mxcSupervisorEnvironment, spawnMxcExtensionProcess } from "../mxc-extension-process.js";
 import { liveMxcPluginChildHolder } from "../mxc-holder-lifetime.js";
@@ -30,6 +30,12 @@ import { __resetWindowsSandboxSubstrateForTest, setWindowsSandboxSubstrate } fro
 import { publishWindowsExtensionBootLauncher } from "../windows-extension-start-integrity.js";
 import { runWithWindowsMxcWorkerParent, spawnWorker } from "../worker-spawn.js";
 import { WORKER_CONTROL_PROTOCOL, WORKER_CONTROL_VERSION } from "../worker-stdio-control.js";
+
+function testRunHome(): string {
+  const home = process.env.AVE_TEST_RUN_HOME;
+  if (!home) throw new Error("AVE_TEST_RUN_HOME is not set");
+  return home;
+}
 
 vi.mock("../mxc-extension-process.js", { spy: true });
 
@@ -141,7 +147,7 @@ it.runIf(process.platform === "win32" && process.arch === "x64")(
     const start = vi.mocked(spawnMxcExtensionProcess);
     start.mockClear();
     try {
-      root = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-python-")));
+      root = realpathSync.native(mkdtempSync(join(testRunHome(), "mxc-python-")));
       const hostHome = join(root, "home");
       const localAppData = join(root, "local");
       const parentFiles = join(root, "plugin");
@@ -156,16 +162,20 @@ it.runIf(process.platform === "win32" && process.arch === "x64")(
       expect(lockDigest).toMatch(/^[a-f0-9]{64}$/u);
       const runtime = join(hostHome, "runtime", "python-envs", `${target.dir}-py312-${lockDigest.slice(0, 24)}`);
       mkdirSync(runtime, { recursive: true });
+      protectAveHomeFixture(hostHome);
+      protectAveHomeFixture(join(hostHome, "runtime"));
       for (const directory of ["python", "venv"]) {
         cpSync(join(source, directory), join(runtime, directory), { recursive: true, errorOnExist: true });
       }
       const image = realpathSync.native(join(runtime, "python", pin.key, "python.exe"));
+      prepareManagedPythonBootstrap(image);
       const launcher = join(runtime, "venv", "Scripts", "python.exe");
       const sitePackages = join(runtime, "venv", "Lib", "site-packages");
       const marker = join(runtime, "venv", ".ready");
       const selection = { lockDigest, target: target.dir, build: pin.key, archiveSha256: pin.sha256, uvSha256: pin.uvBinarySha256 };
       const binding = { image, launcher, sitePackages, assertCurrent() {
         assertOrdinaryManagedPythonPath(image, false);
+        assertManagedPythonBootstrap(image);
         assertOrdinaryManagedPythonPath(launcher, false);
         assertOrdinaryManagedPythonPath(sitePackages, true);
         expect(managedPythonMarkerMatches(marker, selection)).toBe(true);
@@ -301,7 +311,7 @@ it.runIf(process.platform === "win32" && process.arch === "x64")(
     }
     const { target, pin, marker: sourceMarker } = managedPythonFixture(source);
 
-    const root = realpathSync.native(mkdtempSync(join(inject("explicitTestTmpRoot") ?? tmpdir(), "mxc-python-hello-")));
+    const root = realpathSync.native(mkdtempSync(join(testRunHome(), "mxc-python-hello-")));
     const resources = join(process.cwd(), "resources");
     const hostHome = join(root, "host");
     const localAppData = join(root, "local");
@@ -325,12 +335,15 @@ it.runIf(process.platform === "win32" && process.arch === "x64")(
       expect(lockDigest).toMatch(/^[a-f0-9]{64}$/u);
       const runtime = join(hostHome, "runtime", "python-envs", `${target.dir}-py312-${lockDigest.slice(0, 24)}`);
       mkdirSync(runtime, { recursive: true });
+      protectAveHomeFixture(hostHome);
+      protectAveHomeFixture(join(hostHome, "runtime"));
       // The synchronous recursive copy crashes the Electron test worker on this runtime tree.
       for (const directory of ["python", "venv"]) {
         await cp(join(source, directory), join(runtime, directory), { recursive: true, errorOnExist: true });
       }
 
       const image = realpathSync.native(join(runtime, "python", pin.key, "python.exe"));
+      prepareManagedPythonBootstrap(image);
       const launcher = join(runtime, "venv", "Scripts", "python.exe");
       const sitePackages = join(runtime, "venv", "Lib", "site-packages");
       const marker = join(runtime, "venv", ".ready");
@@ -341,6 +354,7 @@ it.runIf(process.platform === "win32" && process.arch === "x64")(
         sitePackages,
         assertCurrent() {
           assertOrdinaryManagedPythonPath(image, false);
+          assertManagedPythonBootstrap(image);
           assertOrdinaryManagedPythonPath(launcher, false);
           assertOrdinaryManagedPythonPath(sitePackages, true);
           expect(managedPythonMarkerMatches(marker, selection)).toBe(true);

@@ -22,7 +22,7 @@ import {
 import { assertPackagedManagedPythonEvidence, resolveBundledUvBinaryPath } from "./uv-runtime.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { ManagedPythonUnverifiedError } from "../permissions/mxc-extension-errors.js";
-import { assertOrdinaryManagedPythonPath, managedPythonMarkerMatches, type ManagedPythonBinding } from "../permissions/managed-python-worker.js";
+import { assertManagedPythonBootstrap, assertOrdinaryManagedPythonPath, managedPythonMarkerMatches, prepareManagedPythonBootstrap, type ManagedPythonBinding } from "../permissions/managed-python-worker.js";
 const log = createLogger("python-runtime");
 
 type BootstrapPhase =
@@ -247,14 +247,20 @@ export class PythonRuntimeBootstrapper {
       const image = path.join(bootstrapper.pythonInstallDir(), download.key, "python.exe");
       bootstrapper.confinedPython = { download, marker, image };
       const result = await bootstrapper.ensureReady(mainWindow);
-      const assertCurrent = () => {
+      const assertRuntimeCurrent = () => {
         assertOrdinaryManagedPythonPath(image, false);
         if (!managedPythonMarkerMatches(bootstrapper.readySentinelPath(), marker)) throw new ManagedPythonUnverifiedError();
       };
-      assertCurrent();
+      assertRuntimeCurrent();
+      prepareManagedPythonBootstrap(image);
+      const assertCurrent = () => {
+        assertRuntimeCurrent();
+        assertManagedPythonBootstrap(image);
+      };
       return { ...result, managedPython: Object.freeze({ image, launcher: result.pythonPath,
         sitePackages: path.join(result.venvPath, "Lib", "site-packages"), assertCurrent }) };
-    } catch {
+    } catch (error) {
+      if (error instanceof ManagedPythonUnverifiedError) throw error;
       throw new ManagedPythonUnverifiedError();
     }
   }
