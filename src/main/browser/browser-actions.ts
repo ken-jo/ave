@@ -10,7 +10,7 @@ import { browserControlLifecycle } from "./browser-control-lifecycle.js";
 import { subscribeBrowserGuestDestroyed, type BrowserLifecycleGuest } from "./browser-guest-lifecycle.js";
 import { setBrowserPopupNavigation } from "./browser-popup-navigation.js";
 import { browserLayoutReady } from "./browser-layout-probe.js";
-import { createBrowserTabActivity } from "./browser-tab-activity.js";
+import { createBrowserTabActivity, holdBrowserTabPainting } from "./browser-tab-activity.js";
 import { gateBrowserSiteNavigation, type BrowserSiteNavigationGate } from "./browser-site-navigation.js";
 import { stageBrowserUpload, type BrowserUploadPickerRequest, type BrowserUploadResult, type BrowserUploadSelection } from "./browser-upload.js";
 import type { WebContents } from "electron";
@@ -2113,12 +2113,13 @@ const TAP_POLL_MS = 20;
 // Serialize the entire touch sequence per window and always end a started press; overlapping page sessions join the same native sequence.
 const windowPresses = new Map<number, Promise<void>>();
 
-// Refuse every press in a window while a prior touch cancel is unacknowledged; a queued touch could otherwise land in the wrong page.
-const wedgedWindows = new Map<number, symbol>();
+// Only a confirmed end of the sequence or loss of the page can free its window.
+// A timeout or a broken connection leaves the input outcome unknown.
+const wedgedWindows = new Map<number, { guest: WebContents; tabId: string; pending: boolean }>();
+const INPUT_DRAIN_MS = 200;
 
-// Name `windowId` wedged until `cancelled` settles or `guest` navigates or goes away.
-function markWedged(windowId: number, guest: WebContents, cancelled: Promise<unknown>): void {
-  const mark = Symbol("wedged");
+function markWedged(windowId: number, guest: WebContents, tabId: string, closing?: Promise<unknown>): void {
+  const mark = { guest, tabId, pending: closing !== undefined };
   wedgedWindows.set(windowId, mark);
   const events = ["did-navigate", "render-process-gone"] as const;
   let unsubscribe = () => {};
@@ -2129,14 +2130,15 @@ function markWedged(windowId: number, guest: WebContents, cancelled: Promise<unk
   };
   for (const event of events) guest.once(event as never, clear);
   unsubscribe = subscribeBrowserGuestDestroyed(guest, clear);
-  cancelled.then(clear, clear);
+  closing?.then(clear, () => { mark.pending = false; });
 }
 
 function refuseIfWedged(windowId: number): void {
-  if (wedgedWindows.has(windowId)) {
+  const mark = wedgedWindows.get(windowId);
+  if (mark) {
     throw new BrowserActionError(
       "window-input-busy",
-      "a page in this window has not answered an earlier press, so nothing was pressed here; try again once it responds, or close that page",
+      `an earlier press on ${mark.tabId} may still be active. No new input was sent. ${mark.pending ? "Wait for the page to respond or close" : "Close"} and reopen ${mark.tabId} before trying again.`,
     );
   }
 }
@@ -2311,6 +2313,7 @@ async function targetFor(live: LiveTab, attribution: InputAttribution, hostConte
   let touchEnded = false;
   let touchMoved = false;
   let mouseOpen = false;
+  let mouseRelease: Promise<unknown> | undefined;
   let nativeDrag: {
     enabled: boolean; disabled: boolean; cancelled: boolean; dropped: boolean; dropSent: boolean; awaitingPayload: boolean;
     data?: BrowserDragData; error?: unknown;
@@ -2406,7 +2409,10 @@ async function targetFor(live: LiveTab, attribution: InputAttribution, hostConte
           ...(nativeModifiers !== undefined ? { modifiers: nativeModifiers } : {}),
         });
       }
-      if (method === "Input.dispatchMouseEvent" && params?.type === "mousePressed") mouseOpen = true;
+      if (method === "Input.dispatchMouseEvent" && params?.type === "mousePressed") {
+        mouseOpen = true;
+        mouseRelease = undefined;
+      }
       if (method === "Input.dispatchMouseEvent" && params?.type === "mouseMoved" && params.buttons === 1 && nativeDrag) nativeDrag.awaitingPayload = true;
       try {
         if (method === "Input.dispatchDragEvent" && params?.type === "dragEnter" && nativeDrag?.data) {
@@ -2414,6 +2420,7 @@ async function targetFor(live: LiveTab, attribution: InputAttribution, hostConte
         }
         if (method === "Input.dispatchDragEvent" && params?.type === "drop" && nativeDrag) nativeDrag.dropSent = true;
         const sent = session.send(method, params);
+        if (method === "Input.dispatchMouseEvent" && params?.type === "mouseReleased") mouseRelease = sent;
         const result = pressDeadline !== null
           ? await within(sent, Math.min(INPUT_DISPATCH_MAX_MS, pressDeadline - Date.now()), live.callerSignal)
           : pointer ? await within(sent, INPUT_DISPATCH_MAX_MS) : await sent;
@@ -2478,10 +2485,8 @@ async function targetFor(live: LiveTab, attribution: InputAttribution, hostConte
             // The one dispatch made after a failure, past the document checks: it presses nothing, it only ends the window's open sequence.
             touchOpen = false;
             const cancelled = session.send("Input.dispatchTouchEvent", { type: "touchCancel", touchPoints: [] });
-            const closed = await within(cancelled, INPUT_DISPATCH_MAX_MS).then(() => true, (err: unknown) =>
-              // A refused cancel (the page holds no sequence) leaves nothing open.
-              !(err instanceof BrowserActionError && err.code === "input-not-delivered"));
-            if (!closed) markWedged(host.windowId, guest, cancelled);
+            try { await within(cancelled, INPUT_DISPATCH_MAX_MS); }
+            catch { markWedged(host.windowId, guest, live.tab.handle, cancelled); }
           }
           watch.stop();
         }
@@ -2584,7 +2589,7 @@ async function targetFor(live: LiveTab, attribution: InputAttribution, hostConte
               attached.delete(guest);
               releasePageSession(guest);
               try { guest.debugger.detach(); } catch { /* guest destruction also ends its session */ }
-              markWedged(host.windowId, guest, new Promise(() => {}));
+              markWedged(host.windowId, guest, live.tab.handle);
             }
           } finally {
             state.data = undefined;
@@ -2592,7 +2597,7 @@ async function targetFor(live: LiveTab, attribution: InputAttribution, hostConte
             state.error = undefined;
             nativeDrag = undefined;
             watch.stop();
-            if (mouseOpen) markWedged(host.windowId, guest, new Promise(() => {}));
+            if (mouseOpen) markWedged(host.windowId, guest, live.tab.handle);
           }
         }
       });
@@ -2629,7 +2634,8 @@ async function targetFor(live: LiveTab, attribution: InputAttribution, hostConte
         } finally {
           pressDeadline = null;
           watch.stop();
-          if (mouseOpen) markWedged(host.windowId, guest, new Promise(() => {}));
+          // Only observe a release already sent. Synthesizing one here could activate the target.
+          if (mouseOpen) markWedged(host.windowId, guest, live.tab.handle, mouseRelease);
         }
       });
     },
@@ -2720,7 +2726,7 @@ export function createBrowserPageActions(
   };
   // Run one input action with its tab's main frame watched, so the settle after it waits for a navigation the input started. The closing Page.enable
   // is a renderer round trip: navigation requests the page made while handling the input arrive before its reply (the same epilogue Playwright uses).
-  const tracked = async (live: LiveTab, act: (session: PageSession) => Promise<void>): Promise<void> => awake(live, async () => {
+  const tracked = async (live: LiveTab, act: (session: PageSession, guest: WebContents) => Promise<void>): Promise<void> => awake(live, async () => {
     const guest = live.tab.guest;
     if (!guest || guest.isDestroyed()) throw new BrowserActionError("tab-gone", "the tab was closed");
     const session = await cdpFor(guest, live.signal, () => attribution.documentChanged(guest.id));
@@ -2731,7 +2737,7 @@ export function createBrowserPageActions(
     try {
       await installSiteGate(live, guest, session, lifecycle.signal);
       session.assertCurrent();
-      await act(session);
+      await act(session, guest);
       try { await session.send("Page.enable"); } catch (err) {
         throw new BrowserActionError("tab-gone", `the action was sent, but the tab stopped answering: ${(err as Error).message.slice(0, 200)}`, true);
       }
@@ -2745,6 +2751,25 @@ export function createBrowserPageActions(
       outcome: (_signal, maxMs) => navigation.outcome(lifecycle.signal, maxMs, siteGates.get(guest)),
       stop: () => { navigation.stop(); lifecycle.cancel(); },
     });
+  });
+  const trackedClick = (live: LiveTab, act: (target: ActionTarget) => Promise<void>) => tracked(live, async (session, guest) => {
+    const target = await targetFor(live, attribution, hostContentOrigin, true, session);
+    // User tabs skip the agent layout wake. A throttled guest can echo the
+    // native move while the renderer stalls before acknowledging it.
+    const release = live.tab.opener === "user" && live.tab.targetKind === "embedded" ? holdBrowserTabPainting(guest) : undefined;
+    try {
+      // Give this page's original cancel or release a bounded chance to drain
+      // while it can paint, before resolving a fresh target or sending input.
+      const host = hostContentOrigin(guest);
+      if (host) {
+        const mark = wedgedWindows.get(host.windowId);
+        if (mark?.guest === guest && mark.pending) {
+          await pollUntil(live.signal, INPUT_DRAIN_MS, async () => !mark.pending || wedgedWindows.get(host.windowId) !== mark || undefined);
+        }
+        refuseIfWedged(host.windowId);
+      }
+      await act(target);
+    } finally { release?.(); }
   });
   return {
     prepare: async (live) => {
@@ -2819,9 +2844,9 @@ export function createBrowserPageActions(
         return waitFor(target, options, (settled) => dismissedPageDialogs.onceDownloadSettled(guestId, settled));
       }),
     click: async (live: LiveTab, ref: string, clickInput?: readonly BrowserModifierKey[] | BrowserClickOptions) =>
-      tracked(live, async (session) => click(await targetFor(live, attribution, hostContentOrigin, true, session), ref, browserRefs, live.onObservationTarget, clickInput)),
+      trackedClick(live, target => click(target, ref, browserRefs, live.onObservationTarget, clickInput)),
     clickAt: async (live: LiveTab, x: number, y: number, clickInput?: readonly BrowserModifierKey[] | BrowserClickOptions) =>
-      tracked(live, async (session) => clickAt(await targetFor(live, attribution, hostContentOrigin, true, session), x, y, clickInput)),
+      trackedClick(live, target => clickAt(target, x, y, clickInput)),
     type: async (live: LiveTab, ref: string, text: string, options: { submit?: boolean }) =>
       tracked(live, async (session) => type(await targetFor(live, attribution, hostContentOrigin, true, session), ref, text, options, browserRefs, live.onObservationTarget)),
     pressKey: async (live: LiveTab, key: string, ref?: string, modifiers?: readonly BrowserModifierKey[]) =>

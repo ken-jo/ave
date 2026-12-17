@@ -1642,7 +1642,7 @@ function adapterFixture(options: {
   const guest = Object.assign(guestEvents, {
     id: options.guestId ?? 101, isDestroyed: (): boolean => false, isLoading: () => false, getURL: () => url, getTitle: () => "Page",
     mainFrame, focusedFrame: mainFrame, hostWebContents, debugger: debuggerEvents, touches,
-    getBackgroundThrottling: () => true, setBackgroundThrottling: vi.fn(),
+    getBackgroundThrottling: (): boolean => true, setBackgroundThrottling: vi.fn(),
     getZoomFactor: () => zoom.factor,
     // What the guest tracking does with a page's native touch input.
     report: (input: { type: string; _modifiers: number }) => {
@@ -1891,6 +1891,12 @@ describe("page session connection lifetime", () => {
     await expect(pending).rejects.toMatchObject({ code: "debugger-unavailable" });
     expect(cdp.calls.slice(boundary)).toEqual([]);
     expect(ownsPageSession(guest)).toBe(false);
+    // The detached session could not cancel its touch. A reconnect alone
+    // cannot establish closure, so retire this fixture's physical guest.
+    try {
+      await actions.prepare({ tab: live.tab, signal: new AbortController().signal });
+      await expect(actions.clickAt(await approve("browser_click"), 93, 126)).rejects.toMatchObject({ code: "window-input-busy" });
+    } finally { guest.emit("destroyed"); }
   });
 
   it("retires pending site approval and old event listeners before a foreign reconnect", async () => {
@@ -2080,7 +2086,7 @@ it.each(["document", "takeover"] as const)("refuses page text when its %s change
   await expect(actions.readText(live)).rejects.toMatchObject({ code: change === "document" ? "document-changed" : "cancelled" });
 });
 
-it("leaves user-owned guests on their existing painting and throttle path", async () => {
+it("keeps the existing throttle setting for keyboard input in user-owned guests", async () => {
   const { actions, approve, layoutOps, guest } = adapterFixture();
   await actions.pressKey(await approve("browser_press_key"), "Escape");
   expect(layoutOps).not.toContain("wake");
@@ -2418,6 +2424,48 @@ describe("tap placement", () => {
     return { ...fixture, run: () => actions.click(live, ref), tab };
   }
 
+  it.each([
+    { by: "coordinates", clickCount: 2 },
+    { by: "ref", clickCount: 2 },
+    { by: "coordinates", clickCount: 1 },
+  ] as const)("keeps a throttled user tab painting for clickCount $clickCount by $by", async ({ by, clickCount }) => {
+    const { cdp, guest, actions, approve, layoutOps } = adapterFixture();
+    cdp.nodes = page([ax("link", "link", "Next", { backendDOMNodeId: 5 })]);
+    const live = await approve("browser_click");
+    const ref = /\[ref=(e\d+)\]/.exec((await actions.snapshot(live, {})).text)?.[1];
+    if (!ref) throw new Error("Missing link ref");
+    let throttled = true;
+    guest.getBackgroundThrottling = () => throttled;
+    guest.setBackgroundThrottling.mockImplementation((enabled: boolean) => { throttled = enabled; });
+    const send = guest.debugger.sendCommand.bind(guest.debugger);
+    vi.spyOn(guest.debugger, "sendCommand").mockImplementation(async (method, params) => {
+      const result = await send(method, params);
+      // Even a throttled guest echoes the native move. The renderer still owes a reply.
+      if (method === "Input.dispatchMouseEvent" && params?.type === "mouseMoved" && throttled) return new Promise<never>(() => {});
+      if (method.startsWith("Input.")) expect(throttled).toBe(false);
+      return result;
+    });
+    await onFakeClock(() => by === "ref" ? actions.click(live, ref, { clickCount }) : actions.clickAt(live, 93, 126, { clickCount }));
+    if (clickCount === 2) {
+      expect(cdp.calls.filter(c => c.method === "Input.dispatchMouseEvent").map(c => [c.params?.type, c.params?.clickCount])).toEqual([
+        ["mouseMoved", undefined], ["mousePressed", 1], ["mouseReleased", 1], ["mousePressed", 2], ["mouseReleased", 2],
+      ]);
+    } else {
+      expect(guest.touches).toEqual(["touchStart"]);
+    }
+    expect(layoutOps).not.toContain("wake");
+    expect(guest.setBackgroundThrottling.mock.calls).toEqual([[false], [true]]);
+  });
+
+  it("restores user tab throttling when the first hit refuses a double-click", async () => {
+    const { cdp, actions, guest, approve } = adapterFixture();
+    cdp.nodes = page([ax("submit", "button", "Pay now", { backendDOMNodeId: 5 })]);
+    cdp.attributes.set(5, { type: "submit", "aria-label": "Pay now" });
+    await expect(actions.clickAt(await approve("browser_click"), 93, 126, { clickCount: 2 })).rejects.toMatchObject({ code: "manual-submit-required" });
+    expect(cdp.inputs()).toEqual([]);
+    expect(guest.setBackgroundThrottling.mock.calls).toEqual([[false], [true]]);
+  });
+
   it("preserves viewport points for a page offset inside its window", async () => {
     const { cdp, run } = await clickLink();
     await run();
@@ -2595,6 +2643,61 @@ describe("one press at a time in a window", () => {
     expect(c.cdp.calls.slice(before).filter((call) => call.method.startsWith("Input."))).toEqual([]);
     expect(c.guest.touches).toEqual([]);
   }, 20_000);
+
+  it("lets the same tab drain a late touch cancel before a new click without replaying the old press", async () => {
+    const { pages: [a], router } = await wedgedByA();
+    await onFakeClock(async () => {
+      setTimeout(() => router.wake(), 50);
+      await a.click();
+    });
+    expect(touchSends(a.cdp)).toEqual(["touchStart", "touchCancel", "touchStart", "touchEnd"]);
+  });
+
+  it.each(["first release", "second press"])("recovers only from a confirmed release after a stalled %s", async phase => {
+    const { pages: [a, c] } = await twoPages();
+    const live = await a.approve("browser_click");
+    const ack = deferred<void>();
+    const send = a.guest.debugger.sendCommand.bind(a.guest.debugger);
+    vi.spyOn(a.guest.debugger, "sendCommand").mockImplementation(async (method, params) => {
+      const result = await send(method, params);
+      const stall = phase === "first release" ? params?.type === "mouseReleased"
+        : params?.type === "mousePressed" && params.clickCount === 2;
+      if (method === "Input.dispatchMouseEvent" && stall) await ack.promise;
+      return result;
+    });
+    try {
+      await expect(onFakeClock(() => a.actions.clickAt(live, 93, 126, { clickCount: 2 }))).rejects.toMatchObject({ code: "input-not-delivered" });
+      await expect(c.click()).rejects.toMatchObject({ code: "window-input-busy", message: expect.stringContaining(a.tab.handle) });
+      expect(c.cdp.inputs()).toEqual([]);
+      ack.resolve();
+      const sent = a.cdp.calls.filter(call => call.method === "Input.dispatchMouseEvent").map(call => call.params?.type);
+      if (phase === "first release") {
+        await c.click();
+        expect(sent).toEqual(["mouseMoved", "mousePressed", "mouseReleased"]);
+      } else {
+        // An acknowledgement of the second press cannot close it. Never invent the release.
+        await expect(c.click()).rejects.toMatchObject({ code: "window-input-busy" });
+        expect(sent).toEqual(["mouseMoved", "mousePressed", "mouseReleased", "mousePressed"]);
+      }
+    } finally {
+      a.guest.emit("destroyed");
+    }
+  });
+
+  it("keeps the window closed to new input after an unverified cancel until the page goes away", async () => {
+    const { pages: [a, c], router } = await twoPages();
+    vi.spyOn(router, "dispatch").mockImplementation(async (_sender, phase) => {
+      if (phase === "touchStart") return new Promise<void>(() => {});
+      throw new Error("lost the connection during cancellation");
+    });
+    try {
+      await expect(onFakeClock(() => a.click())).rejects.toMatchObject({ code: "input-not-delivered" });
+      await expect(onFakeClock(() => c.click())).rejects.toMatchObject({ code: "window-input-busy" });
+      expect(c.cdp.inputs()).toEqual([]);
+    } finally {
+      a.guest.emit("destroyed");
+    }
+  });
 
   it("takes presses again once the busy page answers its cancel", async () => {
     const { router, pages: [a, c] } = await wedgedByA();
