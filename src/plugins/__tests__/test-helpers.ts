@@ -36,6 +36,7 @@ import {
 import type {
   HostPluginGenerationState,
   PluginRuntimeGenerationAccess,
+  PluginRuntimeGenerationLifecycle,
   PluginRuntimeGenerationProjection,
 } from "../plugin-host-generation.js";
 import type { ActivePluginGeneration } from "../plugin-generation-coordinator.js";
@@ -598,6 +599,8 @@ export function makeTestPluginRuntimeWithAudit(
 export function bindTestPluginRuntimeGeneration(runtime: PluginRuntime): PluginRuntime {
   trackTestPluginRuntime(runtime);
   const active = new Map<string, ActivePluginGeneration<HostPluginGenerationState>>();
+  const leases = new Map<ActivePluginGeneration<HostPluginGenerationState>, Set<Promise<void>>>();
+  const paused = new Map<ActivePluginGeneration<HostPluginGenerationState>, Error>();
   const lifecycleTails = new Map<string, Promise<void>>();
   const lifecycleQueueContext = new AsyncLocalStorage<ReadonlyMap<string, object>>();
   const activeLifecycleQueueTokens = new WeakSet<object>();
@@ -753,6 +756,24 @@ export function bindTestPluginRuntimeGeneration(runtime: PluginRuntime): PluginR
     return { retirement };
   };
 
+  const leaseGeneration = (generation: ActivePluginGeneration<HostPluginGenerationState>) => {
+    const refusal = paused.get(generation);
+    if (refusal) throw refusal;
+    const pending = leases.get(generation) ?? new Set<Promise<void>>();
+    let settle: () => void = () => undefined;
+    const released = new Promise<void>((resolve) => { settle = resolve; });
+    pending.add(released);
+    leases.set(generation, pending);
+    return {
+      generation,
+      release: () => {
+        if (!pending.delete(released)) return;
+        if (pending.size === 0) leases.delete(generation);
+        settle();
+      },
+    };
+  };
+
   const lifecycle = {
     runInLifecycleQueue,
     getActive: (pluginId: string) => {
@@ -771,7 +792,7 @@ export function bindTestPluginRuntimeGeneration(runtime: PluginRuntime): PluginR
       assertAdmissionOpen(pluginId);
       const generation = active.get(pluginId) ?? adoptLegacyProjection(pluginId);
       if (!generation) throw new Error(`test generation is not active for '${pluginId}'`);
-      return { generation, release: () => undefined };
+      return leaseGeneration(generation);
     },
     acquireExact: async (pluginId: string, generationId: string) => {
       assertAdmissionOpen(pluginId);
@@ -779,7 +800,21 @@ export function bindTestPluginRuntimeGeneration(runtime: PluginRuntime): PluginR
       if (!generation || generation.generationId !== generationId) {
         throw new Error(`test generation '${pluginId}:${generationId}' is not active`);
       }
-      return { generation, release: () => undefined };
+      return leaseGeneration(generation);
+    },
+    pauseRestartAdmission: (pluginId: string, generationId: string, reason: Error) => {
+      assertAdmissionOpen(pluginId);
+      const generation = active.get(pluginId);
+      if (!generation || generation.generationId !== generationId || paused.has(generation)) {
+        throw new Error(`test generation '${pluginId}:${generationId}' cannot pause admission`);
+      }
+      paused.set(generation, reason);
+      return {
+        drained: Promise.all(leases.get(generation) ?? []).then(() => undefined),
+        resume: () => {
+          if (paused.get(generation) === reason) paused.delete(generation);
+        },
+      };
     },
     runWithLease: async <T>(_lease: unknown, operation: () => Promise<T>) => operation(),
     replaceRuntime: async (
@@ -841,7 +876,7 @@ export function bindTestPluginRuntimeGeneration(runtime: PluginRuntime): PluginR
       runtime: generation.state.runtime,
       retired,
     })),
-  };
+  } satisfies PluginRuntimeGenerationLifecycle;
 
   const testInternals = runtime as unknown as {
     materializeImmutableRuntimeRoot: (
@@ -853,7 +888,7 @@ export function bindTestPluginRuntimeGeneration(runtime: PluginRuntime): PluginR
   };
   testInternals.materializeImmutableRuntimeRoot = async (_pluginId, pluginRoot) => pluginRoot;
   testInternals.removeUnpublishedRuntimeRoot = async () => undefined;
-  runtime.setGenerationAccess(lifecycle as never);
+  runtime.setGenerationAccess(lifecycle);
   return runtime;
 }
 

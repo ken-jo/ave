@@ -251,6 +251,10 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
     return this.coordinator.exactAdmissionRelease(pluginId, generationId);
   }
 
+  pauseRestartAdmission(pluginId: string, generationId: string, reason: Error) {
+    return this.coordinator.pauseRestartAdmission(pluginId, generationId, reason);
+  }
+
   replaceRuntime(
     runtime: PluginRuntimeGenerationProjection,
     commitScope?: GenerationCommitScope,
@@ -1042,7 +1046,7 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
       if (this.deps.pluginRuntime.getRuntimeGenerationProjection(pluginId) || bundledServerIds.length > 0) {
         throw new Error(`plugin '${pluginId}' has live projections without an active bundle generation`);
       }
-      if (durableCommit) result = await durableCommit();
+      if (durableCommit) result = await (commitScope ? commitScope(durableCommit) : durableCommit());
       const completion = this.trackRetirement((async () => {
         for (const generation of this.incompleteRetirements.values()) {
           if (generation.pluginId === pluginId) await this.retireWithRetries(generation);

@@ -7,6 +7,7 @@ import { requireDesktopHost, type BootHost } from "../../host-runtime.js";
 import { registerWorkerOutputFlow, workerOutputFlowOf } from "../../../permissions/worker-flow.js";
 
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { normalizeAllowedHosts, urlHostMatchesAllowList } from "../../../main/host-allow-list.js";
 import type { AuthRedirectCatchers } from "../../../main/auth-redirect-catcher.js";
 import { resolveMappedDriveRoot } from "../../../main/host-api/mapped-drive-root.js";
@@ -115,6 +116,7 @@ import { SUGGESTIONS_SESSION_ID } from "../../../shared/suggestions-session.js";
 import type { AlertsService } from "../../../alerts/service.js";
 import type { LateBindingRefs } from "../plugin-runtime.js";
 import { errorMessage } from "../../../shared/error-message.js";
+import { raceWithAbort } from "../../../shared/abortable-deadline.js";
 import { resolvePluginDisplayName } from "../../../shared/plugin-provenance.js";
 
 const log = createLogger("ave");
@@ -559,9 +561,18 @@ export function createHostApiFactory(
               `[plugin:${pluginId}] config.set('${key}'): secret fields must be saved via hostApi.setSecret(), not config.set().`,
             ));
           }
-          const nestedLifecycleMutation =
-            isPluginInstallLockHeld(pluginId) || hostIncarnation.isLifecycleHookActive();
+          const holdsInstallLock = isPluginInstallLockHeld(pluginId);
+          const nestedLifecycleMutation = holdsInstallLock || hostIncarnation.isLifecycleHookActive();
+          // Only a restart nested inside a caller-owned install lock suspends config lock waits.
+          const lockWaitSignal = holdsInstallLock ? undefined : pluginRuntime.getPluginConfigLockWaitSignal?.(pluginId);
+          if (lockWaitSignal?.aborted) {
+            return hostIncarnation.trackOperation(Promise.reject(lockWaitSignal.reason));
+          }
+          let acquired = false;
           const persistence = withPluginInstallLock(pluginId, async () => {
+            // A cancelled waiter may still reach the front of the install queue after restart.
+            lockWaitSignal?.throwIfAborted();
+            acquired = true;
             // Queued writes from retired incarnations must not recreate removed or reinstalled plugin config.
             if (!hostIncarnation.isActive()) {
               throw new Error(
@@ -577,10 +588,25 @@ export function createHostApiFactory(
             await settingsService.setPluginConfig(pluginId, nextRecord);
             // Refresh runtime overrides before publishing changes so reload and existing listeners see the same value.
             pluginRuntime.setConfigOverride(pluginId, nextRecord);
+            if (
+              !local && !nestedLifecycleMutation
+              && pluginRuntime.isPluginRestartPending?.(pluginId) === true
+              && !isDeepStrictEqual(current, nextRecord)
+            ) {
+              // The pending restart will consume this override with the latest route revision.
+              pluginRuntime.noteWildcardRouteChange();
+            }
             emitPluginConfigChange(pluginId, key, value);
           });
+          const write = lockWaitSignal
+            ? raceWithAbort(persistence, lockWaitSignal).catch((error: unknown) => {
+              // Once a write owns the lock, only its persistence result can settle it.
+              if (acquired) return persistence;
+              throw error;
+            })
+            : persistence;
           // Return the tracked chain directly; async wrapping can detach rejection and end the owning mutation early.
-          const operation = persistence.then(async () => {
+          const operation = write.then(async () => {
             // Lifecycle writes persist without recursively restarting the instance whose mutation is being awaited.
             // Restart policy must avoid reentering lifecycle hooks or an already-running restart.
             if (

@@ -8,15 +8,16 @@ import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, win32 as winPath } from "node:path";
 import { PassThrough } from "node:stream";
-import { makeTestPluginRuntime, makeTestTreeWritable, servedAgentPluginsDocument } from "../../__tests__/test-helpers.js";
+import { makeTestPluginPaths, makeTestPluginRuntime, makeTestTreeWritable, servedAgentPluginsDocument } from "../../__tests__/test-helpers.js";
 import { admittedMxcChild, nativePluginLaunch } from "../../../__tests__/support/mxc-plugin-launch.js";
+import { createBootHostFixture, stationaryLeaseState } from "../../../__tests__/support/host-runtime.js";
 import { mxcStagingParentFor, removeSuiteMxcStagingParent } from "../../../__tests__/support/mxc-staging-parent.js";
 import * as runtimeRoot from "../../../permissions/mxc-runtime-root.js";
 import { MxcProcessCleanupError, MxcProcessContractError, MxcWritableDenyAncestorError } from "../../../permissions/mxc-extension-errors.js";
 import { createOutOfProcessPluginFactory, derivePluginChildEnvelope, pluginFactoryDeadlineMs, pluginStopBudgetMs } from "../../isolation/out-of-process-plugin.js";
 import { consumePluginChildInput } from "../../../__tests__/support/plugin-child-input.js";
 import { servePluginChild } from "../../isolation/plugin-child-main.js";
-import type { PluginManifest, RuntimePluginFactory } from "../../types.js";
+import type { PluginHostApi, PluginManifest, RuntimePluginFactory } from "../../types.js";
 import { containerHolderStartMs, containerHolderStopMs, nativePluginChildFactoryBudgetMs, TOOL_TIMEOUT_POLICY } from "../../../shared/tool-timeout-policy.js";
 import type { PluginRuntime } from "../../runtime.js";
 import type { MxcConfinedChildSpec } from "../../../permissions/confined-child.js";
@@ -34,6 +35,11 @@ import { PersonaPromptStore } from "../../../main/persona-prompt-store.js";
 import { SkillStore } from "../../../main/skill-store.js";
 import { PluginLoopbackManager } from "../../../mcp/plugin-loopback-manager.js";
 import { ToolRegistry } from "../../../tools/registry.js";
+import { createHostApiFactory } from "../../../boot/steps/plugin-runtime/host-api-factory.js";
+import { drainPluginInstallLockOperations, withPluginInstallLock } from "../../install-lifecycle.js";
+import { uninstallPluginWithLifecycle } from "../../uninstall-lifecycle.js";
+import { readPluginRegistry } from "../../registry.js";
+import { PluginMarketplaceService } from "../../marketplace.js";
 
 // Windows path admission pins through the shipped path-kind helper; boot configures its resources first.
 beforeAll(() => configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false }));
@@ -159,7 +165,7 @@ describe("native plugin child quarantine through the runtime", () => {
     expect((runtimeRoot.mxcStagingParent as (...args: unknown[]) => string)("win32")).toBe(stagingParent());
   });
 
-  async function installPlugin(entry: string): Promise<void> {
+  async function installPlugin(entry: string, manifestOverrides: Partial<PluginManifest> = {}): Promise<void> {
     const pluginDir = join(installedDir, PLUGIN_ID);
     await mkdir(pluginDir, { recursive: true });
     await writeFile(join(pluginDir, "entry.mjs"), entry, "utf-8");
@@ -169,6 +175,7 @@ describe("native plugin child quarantine through the runtime", () => {
       tools: [{ name: "native_quarantine_ping", description: "Native quarantine ping tool", inputSchema: { type: "object", properties: {} },
         _meta: { ui: { visibility: ["model", "app"] } } }],
       description: "Native quarantine regression.",
+      ...manifestOverrides,
     })), "utf-8");
     await writeFile(registryPath, JSON.stringify({ version: 1, plugins: [{ id: PLUGIN_ID, manifestPath, enabled: true }] }), "utf-8");
   }
@@ -241,7 +248,10 @@ describe("native plugin child quarantine through the runtime", () => {
       return { ...publication, publish: () => { publication.publish(); withdrawing.resolve(); } };
     });
     const restart = runtime.restartPlugin(PLUGIN_ID);
-    await withdrawing.promise;
+    await Promise.race([
+      withdrawing.promise,
+      restart.then(() => { throw new Error("Restart settled before withdrawing the incumbent"); }),
+    ]);
     child.failCleanup();
     // Within the disposal window the incumbent's termination is pending: no replacement spawns beside it.
     await expect(restart).resolves.toBe("failed");
@@ -393,7 +403,7 @@ describe("native plugin child quarantine through the runtime", () => {
       create(route: unknown): Promise<string>;
       start(): Promise<void>;
       stop(): void;
-      ping(): Promise<unknown>;
+      ping(config: PluginHostApi["config"]): Promise<unknown>;
     };
   };
   const controlledEntry = `export default async function createPlugin(context) {
@@ -402,19 +412,25 @@ describe("native plugin child quarantine through the runtime", () => {
     return {
       start: () => hooks.start(),
       stop: () => hooks.stop(),
-      handlers: { native_quarantine_ping: async () => (await hooks.ping()) ?? id },
+      handlers: { native_quarantine_ping: async () => (await hooks.ping(context.hostApi.config)) ?? id },
     };
   }`;
 
-  async function restartFixture(options: Parameters<typeof makeTestPluginRuntime>[1] = {}) {
-    await installPlugin(controlledEntry);
-    const pluginRoot = join(installedDir, PLUGIN_ID);
-    const { receipt } = await buildInstallReceipt(pluginRoot, {
-      pluginId: PLUGIN_ID, version: "1.0.0", installSource: "marketplace",
+  async function writeFixtureReceipt(pluginId: string) {
+    const { receipt } = await buildInstallReceipt(join(installedDir, pluginId), {
+      pluginId, version: "1.0.0", installSource: "marketplace",
       artifactSha256: "a".repeat(64), signerKeyId: "fixture",
       files: ["entry.mjs", "plugin.json"],
     });
     await writeInstallReceipt(testDir, receipt);
+  }
+
+  async function restartFixture(
+    options: Parameters<typeof makeTestPluginRuntime>[1] = {},
+    manifestOverrides: Partial<PluginManifest> = {},
+  ) {
+    await installPlugin(controlledEntry, manifestOverrides);
+    await writeFixtureReceipt(PLUGIN_ID);
     const withdrawn = deferred<void>();
     const runtime = makeTestPluginRuntime({ rootDir: testDir, registryPath, pluginsRoot: installedDir }, {
       installReceiptCacheRoot: testDir,
@@ -448,7 +464,7 @@ describe("native plugin child quarantine through the runtime", () => {
     });
     const start = vi.fn(async () => { phases.push("start"); });
     const stop = vi.fn(() => { phases.push("stop"); });
-    const ping = vi.fn(async (): Promise<unknown> => undefined);
+    const ping = vi.fn(async (_config: PluginHostApi["config"]): Promise<unknown> => undefined);
     hooks.__nativeRestartHooks = { create, start, stop, ping };
     const removing = runtime.prepareRuntimeRemoval.bind(runtime);
     vi.spyOn(runtime, "prepareRuntimeRemoval").mockImplementation((...args) => {
@@ -506,13 +522,14 @@ describe("native plugin child quarantine through the runtime", () => {
     await entered.promise;
     const first = runtime.restartPlugin(PLUGIN_ID);
     const second = runtime.restartPlugin(PLUGIN_ID);
-    await withdrawn;
-    expect(fixture.card()).toMatchObject({ loadStatus: "preparing", active: false, runtimeLoaded: false });
+    expect(fixture.card()?.runtimeLoaded).toBe(true);
     await expect(runtime.call("native_quarantine_ping")).rejects.toMatchObject({ code: "plugin-restarting" });
     expect(stop).not.toHaveBeenCalled();
     expect(create).not.toHaveBeenCalled();
     completeCall.resolve();
     await expect(serving).resolves.toBe("old call");
+    await withdrawn;
+    expect(fixture.card()).toMatchObject({ loadStatus: "preparing", active: false, runtimeLoaded: false });
     await incumbent.disposing;
     expect(phases).toEqual(["stop"]);
     expect(create).not.toHaveBeenCalled();
@@ -588,6 +605,151 @@ describe("native plugin child quarantine through the runtime", () => {
     await runtime.stopAll();
   });
 
+  it("persists an admitted config write before constructing its confined replacement", async () => {
+    let savedConfig: Record<string, unknown> = {};
+    const setPluginConfig = vi.fn(async (_pluginId: string, config: Record<string, unknown>) => {
+      savedConfig = config;
+    });
+    let runtime!: PluginRuntime;
+    const createHostApi = createHostApiFactory({
+      host: createBootHostFixture(),
+      getPluginRuntime: () => runtime,
+      getAlertsService: () => undefined,
+      settingsService: {
+        ...stationaryLeaseState,
+        getPluginConfig: () => savedConfig,
+        setPluginConfig,
+      },
+    } as never);
+    const fixture = await restartFixture({ createHostApi });
+    runtime = fixture.runtime;
+    const noteRevision = vi.spyOn(runtime, "noteWildcardRouteChange");
+    spawnNativeChild.mockReset().mockResolvedValueOnce(ownedChild(0).owned).mockResolvedValueOnce(ownedChild(0).owned);
+    routeNative(runtime, vi.fn());
+    await runtime.startAll();
+    const entered = deferred<void>(), write = deferred<void>();
+    fixture.ping.mockImplementationOnce(async (config) => {
+      entered.resolve();
+      await write.promise;
+      await config.set("hostApiVendor", "updated-route");
+      return "persisted";
+    });
+    const serving = runtime.call("native_quarantine_ping");
+    await entered.promise;
+    const incumbent = fixture.lifecycle.getActive(PLUGIN_ID);
+    if (!incumbent) throw new Error("Expected an active incumbent generation");
+    const incumbentGeneration = incumbent.generationId;
+    const restarting = runtime.restartPlugin(PLUGIN_ID);
+    try {
+      await expect(runtime.call("native_quarantine_ping")).rejects.toMatchObject({ code: "plugin-restarting" });
+      const freshLease = fixture.lifecycle.acquireExact(PLUGIN_ID, incumbentGeneration);
+      await expect(freshLease.then((lease) => lease.release()))
+        .rejects.toMatchObject({ code: "plugin-restarting" });
+      expect(setPluginConfig).not.toHaveBeenCalled();
+      expect(fixture.stop).not.toHaveBeenCalled();
+    } finally {
+      write.resolve();
+    }
+    await expect(serving).resolves.toBe("persisted");
+    await expect(restarting).resolves.toBe("started");
+    expect(setPluginConfig).toHaveBeenCalledExactlyOnceWith(PLUGIN_ID, { hostApiVendor: "updated-route" });
+    expect(savedConfig).toEqual({ hostApiVendor: "updated-route" });
+    expect(noteRevision).toHaveBeenCalledOnce();
+    expect(fixture.create.mock.calls).toEqual([[undefined], ["updated-route"]]);
+    await expect(runtime.call("native_quarantine_ping")).resolves.toBe("2");
+    expect(spawnNativeChild).toHaveBeenCalledTimes(2);
+    await runtime.stopAll();
+  }, 15_000);
+
+  it("reopens incumbent admission when a confined restart cannot drain a held lease", async () => {
+    const { runtime, lifecycle } = await restartFixture();
+    const incumbent = ownedChild(0);
+    spawnNativeChild.mockReset().mockResolvedValueOnce(incumbent.owned);
+    routeNative(runtime, vi.fn());
+    await runtime.startAll();
+    const heldLease = await lifecycle.acquire(PLUGIN_ID);
+    try {
+      const restarting = runtime.restartPlugin(PLUGIN_ID);
+      await expect(runtime.call("native_quarantine_ping")).rejects.toMatchObject({ code: "plugin-restarting" });
+      await expect(restarting).resolves.toBe("failed");
+      expect(lifecycle.getActive(PLUGIN_ID)?.generationId).toBe(heldLease.generation.generationId);
+      expect(incumbent.dispose).not.toHaveBeenCalled();
+      expect(spawnNativeChild).toHaveBeenCalledOnce();
+      const resumedLease = await lifecycle.acquireExact(PLUGIN_ID, heldLease.generation.generationId);
+      resumedLease.release();
+      await expect(runtime.call("native_quarantine_ping")).resolves.toBe("1");
+    } finally {
+      heldLease.release();
+      await runtime.stopAll();
+    }
+  }, 15_000);
+
+  it("lets disable win the install lock after the incumbent drains", async () => {
+    const { runtime, lifecycle } = await restartFixture();
+    const incumbent = ownedChild(0);
+    const releaseHolder = vi.fn(async () => undefined);
+    spawnNativeChild.mockReset().mockResolvedValueOnce({ ...incumbent.owned, releaseHolder });
+    routeNative(runtime, vi.fn());
+    await runtime.startAll();
+    const lease = await lifecycle.acquire(PLUGIN_ID);
+    const locked = deferred<void>(), disable = deferred<void>();
+    const mutation = withPluginInstallLock(PLUGIN_ID, async () => {
+      locked.resolve();
+      await disable.promise;
+      await runtime.setPluginEnabled(PLUGIN_ID, false);
+    });
+    await locked.promise;
+    const restarting = runtime.restartPlugin(PLUGIN_ID);
+    lease.release();
+    // Give the drained restart its turn to queue behind the lock owner's disable.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    disable.resolve();
+    await mutation;
+    await expect(restarting).resolves.toBe("failed");
+    expect((await readPluginRegistry(registryPath)).plugins).toMatchObject([{ id: PLUGIN_ID, enabled: false }]);
+    expect(lifecycle.getActive(PLUGIN_ID)).toBeUndefined();
+    expect(runtime.listPluginIds()).not.toContain(PLUGIN_ID);
+    expect(spawnNativeChild).toHaveBeenCalledOnce();
+    expect(incumbent.dispose).toHaveBeenCalledOnce();
+    expect(releaseHolder).toHaveBeenCalledOnce();
+    await expect(runtime.stopAll()).resolves.toEqual({ unfinished: [] });
+    expect(releaseHolder).toHaveBeenCalledOnce();
+  }, 15_000);
+
+  it("rejects fresh dispatch until the confined replacement finishes post-publication work", async () => {
+    const fixture = await restartFixture();
+    const { runtime, lifecycle, ping } = fixture;
+    spawnNativeChild.mockReset().mockResolvedValueOnce(ownedChild(0).owned).mockResolvedValueOnce(ownedChild(0).owned);
+    routeNative(runtime, vi.fn());
+    await runtime.startAll();
+    const entered = deferred<void>(), resume = deferred<void>();
+    const postPublish = runtime.postPublishRuntimeGeneration.bind(runtime);
+    vi.mocked(runtime.postPublishRuntimeGeneration).mockImplementationOnce(async (projection) => {
+      entered.resolve();
+      await resume.promise;
+      await postPublish(projection);
+    });
+    const restarting = runtime.restartPlugin(PLUGIN_ID);
+    await entered.promise;
+    expect(lifecycle.getActive(PLUGIN_ID)).toBeDefined();
+    expect(runtime.listToolNames()).toContain("native_quarantine_ping");
+    let outcome: unknown;
+    const call = runtime.call("native_quarantine_ping").then(
+      (value) => { outcome = value; },
+      (error: unknown) => { outcome = error; },
+    );
+    try {
+      await vi.waitFor(() => expect(outcome).toMatchObject({ code: "plugin-restarting" }));
+    } finally {
+      resume.resolve();
+      await Promise.all([call, restarting]);
+    }
+    expect(ping).not.toHaveBeenCalled();
+    await expect(restarting).resolves.toBe("started");
+    await expect(runtime.call("native_quarantine_ping")).resolves.toBe("2");
+    await runtime.stopAll();
+  });
+
   it("keeps the incumbent callable when dependency preparation fails", async () => {
     const preparePluginStart = vi.fn(() => {});
     const fixture = await restartFixture({ preparePluginStart });
@@ -619,6 +781,49 @@ describe("native plugin child quarantine through the runtime", () => {
     expect(fixture.runtime.isPluginEnabled(PLUGIN_ID)).toBe(true);
     expect(fixture.card()).toMatchObject({ loadStatus: "loaded", confinement: "windows-mxc" });
     await fixture.runtime.stopAll();
+  });
+
+  it.each(["immediate", "deferred"] as const)("reloads the latest route after %s retry startup", async (mode) => {
+    const preparePluginStart = vi.fn((): void | Promise<void> => undefined);
+    const { runtime, create } = await restartFixture({ preparePluginStart });
+    const incumbent = ownedChild(0), failed = ownedChild(0), recovered = ownedChild(0), updated = ownedChild(0);
+    spawnNativeChild.mockReset().mockResolvedValueOnce(incumbent.owned).mockResolvedValueOnce(failed.owned)
+      .mockResolvedValueOnce(recovered.owned).mockResolvedValueOnce(updated.owned);
+    routeNative(runtime, vi.fn());
+    await runtime.startAll();
+    create.mockRejectedValueOnce(new Error("Candidate failed"));
+    await expect(runtime.restartPlugin(PLUGIN_ID)).resolves.toBe("failed");
+    create.mockClear();
+    runtime.setWildcardConfigOverride({ hostApiVendor: "retry-route" });
+    runtime.noteWildcardRouteChange();
+    const entered = deferred<void>(), resume = deferred<void>(), prepared = deferred<void>();
+    create.mockImplementationOnce(async () => {
+      entered.resolve();
+      await resume.promise;
+      return "retry";
+    }).mockResolvedValueOnce("latest");
+    if (mode === "deferred") preparePluginStart.mockReturnValueOnce(prepared.promise);
+    const retry = runtime.retryStartPlugin(PLUGIN_ID);
+    if (mode === "deferred") {
+      await expect(retry).resolves.toBe("preparing");
+      prepared.resolve();
+    }
+    await entered.promise;
+    const ready = mode === "deferred" ? runtime.waitForPluginReady(PLUGIN_ID) : undefined;
+    runtime.setWildcardConfigOverride({ hostApiVendor: "latest-route" });
+    runtime.noteWildcardRouteChange();
+    expect(runtime.listWildcardRestartPluginIds()).not.toContain(PLUGIN_ID);
+    resume.resolve();
+    await expect(retry).resolves.toBe(mode === "immediate" ? "started" : "preparing");
+    await ready;
+    await vi.waitFor(async () => {
+      await expect(runtime.call("native_quarantine_ping")).resolves.toBe("latest");
+    });
+    expect(create.mock.calls).toEqual([["retry-route"], ["latest-route"]]);
+    expect(spawnNativeChild).toHaveBeenCalledTimes(4);
+    expect(recovered.dispose).toHaveBeenCalledOnce();
+    expect(updated.dispose).not.toHaveBeenCalled();
+    await runtime.stopAll();
   });
 
   it("quarantines a failed candidate whose cleanup cannot be verified", async () => {
@@ -664,6 +869,139 @@ describe("native plugin child quarantine through the runtime", () => {
     await expect(fixture.runtime.retryStartPlugin(PLUGIN_ID)).rejects.toThrow();
     expect(spawnNativeChild).toHaveBeenCalledOnce();
     expect(accountRoute).not.toHaveBeenCalled();
+  });
+
+  it("refuses to withdraw the sole provider of an active consumer", async () => {
+    const capability = "calendar-source";
+    const consumerId = "calendar-consumer";
+    const { runtime, lifecycle } = await restartFixture({}, { capabilities: [capability] });
+    const consumerRoot = join(installedDir, consumerId);
+    const manifestPath = join(consumerRoot, "plugin.json");
+    await mkdir(consumerRoot);
+    await writeFile(join(consumerRoot, "entry.mjs"), "export default () => ({ handlers: {} });");
+    await writeFile(manifestPath, JSON.stringify(servedAgentPluginsDocument({
+      id: consumerId, name: "Calendar consumer", version: "1.0.0", entry: "entry.mjs",
+      description: "Consumes the active calendar capability",
+      tools: [], requires: { capabilities: [capability] },
+    })));
+    await writeFixtureReceipt(consumerId);
+    const registry = await readPluginRegistry(registryPath);
+    registry.plugins.push({ id: consumerId, manifestPath, enabled: true });
+    await writeFile(registryPath, JSON.stringify(registry));
+    const provider = ownedChild(0), consumer = ownedChild(0);
+    const releaseHolder = vi.fn(async () => undefined);
+    spawnNativeChild.mockReset().mockResolvedValueOnce({ ...provider.owned, releaseHolder })
+      .mockResolvedValueOnce({ ...consumer.owned, releaseHolder });
+    routeNative(runtime, vi.fn());
+    await runtime.startAll();
+    const providerGeneration = lifecycle.getActive(PLUGIN_ID)?.generationId;
+    const consumerGeneration = lifecycle.getActive(consumerId)?.generationId;
+    expect(providerGeneration).toBeDefined();
+    expect(consumerGeneration).toBeDefined();
+    const registryBefore = await readFile(registryPath, "utf8");
+    await expect(runtime.restartPlugin(PLUGIN_ID, { throwOnFailure: true })).rejects.toThrow(/active dependents require capabilities/);
+    expect(await readFile(registryPath, "utf8")).toBe(registryBefore);
+    expect(lifecycle.getActive(PLUGIN_ID)?.generationId).toBe(providerGeneration);
+    expect(lifecycle.getActive(consumerId)?.generationId).toBe(consumerGeneration);
+    expect(spawnNativeChild).toHaveBeenCalledTimes(2);
+    expect(provider.dispose).not.toHaveBeenCalled();
+    expect(consumer.dispose).not.toHaveBeenCalled();
+    expect(releaseHolder).not.toHaveBeenCalled();
+    await expect(runtime.call("native_quarantine_ping")).resolves.toBe("1");
+    await expect(runtime.stopAll()).resolves.toEqual({ unfinished: [] });
+    expect(releaseHolder).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["disable", "uninstall"] as const)("%s supersedes restart during incumbent retirement", async (action) => {
+    const { runtime, lifecycle } = await restartFixture();
+    const incumbent = ownedChild();
+    const releaseHolder = vi.fn(async () => undefined);
+    spawnNativeChild.mockReset().mockResolvedValueOnce({ ...incumbent.owned, releaseHolder });
+    routeNative(runtime, vi.fn());
+    await runtime.startAll();
+    const restarting = runtime.restartPlugin(PLUGIN_ID);
+    await incumbent.disposing;
+    const pluginPaths = makeTestPluginPaths({ rootDir: testDir });
+    const mutation = action === "disable"
+      ? runtime.setPluginEnabled(PLUGIN_ID, false)
+      : uninstallPluginWithLifecycle(PLUGIN_ID, {
+        pluginRuntime: runtime,
+        pluginMarketplace: new PluginMarketplaceService(pluginPaths),
+        pluginPaths,
+        settingsService: {
+          deletePluginConfig: vi.fn(async () => undefined),
+          deletePluginSecrets: vi.fn(async () => 0),
+        },
+        clearAuthPartitionService: vi.fn(async () => undefined),
+        listPluginAuthPartitionsService: () => [],
+        forgetPluginAuthPartitionsService: vi.fn(),
+        drainPluginInstallLockOperationsService: drainPluginInstallLockOperations,
+      });
+    expect(releaseHolder).not.toHaveBeenCalled();
+    expect((await readPluginRegistry(registryPath)).plugins).toMatchObject([{ id: PLUGIN_ID, enabled: true }]);
+    incumbent.verifyDisposal();
+    await expect(restarting).resolves.toBe("failed");
+    await expect(mutation).resolves.toEqual(action === "disable" ? undefined : { pluginId: PLUGIN_ID, uninstalled: true });
+    expect((await readPluginRegistry(registryPath)).plugins).toMatchObject(
+      action === "disable" ? [{ id: PLUGIN_ID, enabled: false }] : [],
+    );
+    expect(lifecycle.getActive(PLUGIN_ID)).toBeUndefined();
+    expect(runtime.listPluginIds()).not.toContain(PLUGIN_ID);
+    expect(spawnNativeChild).toHaveBeenCalledOnce();
+    expect(incumbent.dispose).toHaveBeenCalledOnce();
+    expect(releaseHolder).toHaveBeenCalledOnce();
+    await expect(runtime.stopAll()).resolves.toEqual({ unfinished: [] });
+    expect(releaseHolder).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])("accounts for a constructing replacement at shutdown (deadline expired: %s)", async (expire) => {
+    const { runtime, lifecycle, create, phases } = await restartFixture();
+    const incumbent = ownedChild(0), candidate = ownedChild();
+    const releaseIncumbent = vi.fn(async () => undefined), releaseCandidate = vi.fn(async () => undefined);
+    spawnNativeChild.mockReset().mockResolvedValueOnce({ ...incumbent.owned, releaseHolder: releaseIncumbent })
+      .mockResolvedValueOnce({ ...candidate.owned, releaseHolder: releaseCandidate });
+    routeNative(runtime, vi.fn());
+    await runtime.startAll();
+    const registryBefore = await readFile(registryPath, "utf8");
+    const entered = deferred<void>(), resume = deferred<void>();
+    create.mockImplementationOnce(async () => {
+      entered.resolve();
+      await resume.promise;
+      return "unpublished candidate";
+    });
+    const restarting = runtime.restartPlugin(PLUGIN_ID);
+    await entered.promise;
+    expect(releaseIncumbent).toHaveBeenCalledOnce();
+    expect(releaseCandidate).not.toHaveBeenCalled();
+    const deadline = new AbortController();
+    let reported = false;
+    const stopping = runtime.stopAll({ signal: deadline.signal }).then((report) => {
+      reported = true;
+      return report;
+    });
+    resume.resolve();
+    await candidate.disposing;
+    try {
+      expect(reported).toBe(false);
+      if (expire) {
+        deadline.abort();
+        await expect(stopping).resolves.toEqual({ unfinished: [PLUGIN_ID] });
+        expect(releaseCandidate).not.toHaveBeenCalled();
+      }
+    } finally {
+      candidate.verifyDisposal();
+    }
+    await expect(restarting).resolves.toBe("failed");
+    if (!expire) await expect(stopping).resolves.toEqual({ unfinished: [] });
+    expect(await readFile(registryPath, "utf8")).toBe(registryBefore);
+    expect(lifecycle.getActive(PLUGIN_ID)).toBeUndefined();
+    expect(runtime.listPluginIds()).not.toContain(PLUGIN_ID);
+    expect(phases.filter((event) => event === "publish")).toHaveLength(1);
+    expect(spawnNativeChild).toHaveBeenCalledTimes(2);
+    expect(incumbent.dispose).toHaveBeenCalledOnce();
+    expect(candidate.dispose).toHaveBeenCalledOnce();
+    expect(releaseIncumbent).toHaveBeenCalledOnce();
+    expect(releaseCandidate).toHaveBeenCalledOnce();
   });
 
   it.each(["leader", "descendant", "footprint", "factory", "start"] as const)(
