@@ -11,6 +11,7 @@ import { buildBrowserCodeSandboxChild } from "../../../__tests__/support/browser
 import { setProcessPlatform } from "../../../__tests__/support/process-platform.js";
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 import { repositoryRoot } from "../../../plugins/isolation/__tests__/child-entry-bundle.js";
+import { MxcProcessContractError } from "../../../permissions/mxc-extension-errors.js";
 import { posixExecutableReadRoot } from "../../../shared/posix-executable-read-root.js";
 import { TOOL_TIMEOUT_POLICY } from "../../../shared/tool-timeout-policy.js";
 import { CODE_SANDBOX_CHILD_FILE } from "../browser-code-sandbox-protocol.js";
@@ -330,7 +331,10 @@ describe("browser-code-sandbox child process confinement", () => {
     expect(warn).toHaveBeenCalledExactlyOnceWith({ stage: "ready-timeout", code: "sandbox-startup-timeout", reason: "failed" });
   });
 
-  it.each(["slow launch", "ready timeout", "partial stdout", "early exit", "abort", "launch timeout"] as const)(
+  it.each([
+    "slow launch", "ready timeout", "partial stdout", "early exit",
+    "bootstrap refusal", "bootstrap refusal after abort", "abort", "launch timeout",
+  ] as const)(
     "scopes MXC startup and reports only safe evidence (%s)", async scenario => {
       stubPlatform("win32");
       const systemRoot = process.env.SystemRoot;
@@ -362,6 +366,44 @@ describe("browser-code-sandbox child process confinement", () => {
       };
       const pending = runBrowserCodeInChild({ code: "return 'private-source'", signal: controller.signal, dispatch: vi.fn() });
       void pending.catch(() => {});
+
+      if (scenario === "bootstrap refusal" || scenario === "bootstrap refusal after abort") {
+        const error = Object.assign(new MxcProcessContractError(String.raw`Extension bootstrap refused startup (Win32 5) at C:\private\app.asar`), {
+          code: "bootstrap-refused",
+          win32Status: 5,
+        });
+        await vi.advanceTimersByTimeAsync(25);
+        if (scenario === "bootstrap refusal after abort") controller.abort();
+        launch.resolve(Promise.reject(error));
+        if (scenario === "bootstrap refusal after abort") {
+          await expect(pending).rejects.toMatchObject({ code: "sandbox-aborted" });
+          await vi.advanceTimersByTimeAsync(0);
+          expect(warn).toHaveBeenCalledOnce();
+          expect(warn.mock.calls[0]?.[0]).toMatchObject({ stage: "cancelled", holderState: "unknown" });
+          return;
+        }
+        await expect(pending).rejects.toMatchObject({ code: "sandbox-unavailable", cause: error });
+        expect(launchSignal?.aborted).toBe(true);
+        expect(release).not.toHaveBeenCalled();
+        expect(stdin.readableLength).toBe(0);
+        expect(warn).toHaveBeenCalledOnce();
+        const record = JSON.parse(emittedWarnings[0] ?? "{}");
+        expect(record).toMatchObject({
+          stage: "holder-launch",
+          phase: "launch-pending",
+          admissionMs: expect.any(Number),
+          launchMs: 25,
+          workerReadyWaitMs: null,
+          holderState: "unknown",
+          win32Status: 5,
+          stdoutBytes: 0,
+          completeFrames: 0,
+          stderrTail: "",
+        });
+        expect(record).not.toHaveProperty("exitCode");
+        expect(emittedWarnings[0]).not.toMatch(/private|app\.asar/u);
+        return;
+      }
 
       if (scenario === "abort" || scenario === "launch timeout") {
         if (scenario === "abort") controller.abort();

@@ -8,6 +8,7 @@ import { getSystemErrorMap, stripVTControlCharacters, types } from "node:util";
 import { scrubDiagnosticSecrets } from "../../shared/dlp.js";
 import type { MxcBundledHolderInput } from "../../sandbox/wrap-bundled-command.js";
 import { getWindowsHolderBackendPlan } from "../../permissions/sandbox-capability.js";
+import { isMxcBootstrapWin32Status } from "../../permissions/mxc-extension-errors.js";
 import { isOfflineHolderConfinementActive, isWindowsBackgroundConfinementRuntimeActive } from "../../permissions/os-sandbox.js";
 import { spawnLinuxOfflineHolder, spawnMxcBundledHolder, spawnSeatbeltOfflineHolder } from "../../sandbox/wrap-bundled-command.js";
 import { isAveHomePrivacyVerifiedAtBoot } from "../../shared/ave-home.js";
@@ -90,11 +91,15 @@ interface StartupDiagnostic {
 function warnStartupFailure(stage: StartupStage, error: BrowserCodeSandboxProcessError, diagnostic?: StartupDiagnostic): void {
   const causeCode = error.code === "sandbox-protocol" ? undefined : ownErrorCode(error.cause);
   const errno = typeof causeCode === "string" && KNOWN_ERRNOS.has(causeCode) ? causeCode : undefined;
+  const win32Status = stage === "holder-launch" && diagnostic && causeCode === "bootstrap-refused"
+    ? Object.getOwnPropertyDescriptor(error.cause, "win32Status")?.value
+    : undefined;
   log.warn({
     stage,
     code: KNOWN_STARTUP_CODES.has(error.code) ? error.code : "sandbox-unavailable",
     reason: error instanceof BrowserCodeHolderAdmissionError ? error.reason : "failed",
     ...(errno === undefined ? {} : { errno }),
+    ...(isMxcBootstrapWin32Status(win32Status) ? { win32Status } : {}),
     ...diagnostic,
   });
 }
@@ -430,7 +435,8 @@ export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Pro
     };
     const failStartup = (stage: StartupStage, error: BrowserCodeSandboxProcessError, exitCode?: number): void => {
       if (stage === "launch-timeout" || stage === "ready-timeout" || stage === "cancelled") startupInterruptionLogged = true;
-      const hasDiagnostic = windows && (stage === "launch-timeout" || stage === "ready-timeout" || stage === "cancelled" || stage === "worker-ready");
+      const hasDiagnostic = windows && (stage === "launch-timeout" || stage === "ready-timeout" || stage === "cancelled"
+        || stage === "worker-ready" || (stage === "holder-launch" && startupProcess !== undefined));
       warnStartupFailure(stage, error, hasDiagnostic ? snapshotStartup(exitCode) : undefined);
       fail(error);
     };
@@ -627,7 +633,8 @@ export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Pro
         }
       });
     }).catch((error: unknown) => {
-      if (startupStage === "holder-launch" && startupInterruptionLogged && combinedSignal.aborted && error === combinedSignal.reason) return;
+      if (startupStage === "holder-launch" && startupInterruptionLogged && combinedSignal.aborted
+        && (startupProcess !== undefined || error === combinedSignal.reason)) return;
       if (error instanceof BrowserCodeSandboxProcessError) {
         if (error.code === "sandbox-entry-missing" || error.code === "sandbox-entry-boundary-invalid") startupStage = "entry-check";
         else if (error.code === "sandbox-unavailable") startupStage = "holder-admission";

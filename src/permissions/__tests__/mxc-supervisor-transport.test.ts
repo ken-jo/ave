@@ -708,7 +708,11 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
       events.push(event.type);
       if (event.type === "native-created") f.fixture.stderr.write(record);
     });
-    await expect(start).rejects.toThrow(/bootstrap refused startup/);
+    await expect(start).rejects.toMatchObject({
+      code: "bootstrap-refused",
+      win32Status: 5,
+      message: "Extension bootstrap refused startup (Win32 5)",
+    });
     expect(events).toContain("native-created");
     expect(f.fixture.native.kill).toHaveBeenCalledOnce();
     expect(f.fixture.native.dispose).toHaveBeenCalledOnce();

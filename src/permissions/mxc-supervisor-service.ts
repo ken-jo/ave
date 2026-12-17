@@ -4,7 +4,7 @@ import { MxcExtensionChannel } from "./mxc-extension-channel.js";
 import { isMxcLaunchRejection, MXC_STREAM_CHUNK_BYTES, mxcModuleDiagnostics, mxcRequestDigest } from "./mxc-extension-protocol.js";
 import { MxcNativeProcess } from "./mxc-native-process.js";
 import { MxcIntegrityError } from "../../scripts/lib/mxc-sdk-integrity.mjs";
-import { ManagedPythonUnverifiedError, MxcBaseContainmentUnavailableError, MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcInstallAclWeakError, MxcLaunchRejectedError, MxcProcessContractError, MxcProcessCleanupError, MxcSupervisorLostError, type MxcLaunchRejection } from "./mxc-extension-errors.js";
+import { ManagedPythonUnverifiedError, MxcBaseContainmentUnavailableError, MxcBootstrapRefusedError, MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcInstallAclWeakError, MxcLaunchRejectedError, MxcProcessContractError, MxcProcessCleanupError, MxcSupervisorLostError, type MxcLaunchRejection } from "./mxc-extension-errors.js";
 import type { MxcSupervisorRuntime } from "./mxc-supervisor-bootstrap.js";
 import { assertMxcExtensionRequest, requireMxcHolderRequest } from "./mxc-extension-request.js";
 import { mxcImageToken } from "./mxc-holder-command.js";
@@ -47,7 +47,7 @@ async function readHolderStartup(stream: Readable) {
         throw new MxcProcessContractError("Invalid extension bootstrap startup record");
       }
       const error = record.readUInt32LE(HOLDER_START_MAGIC.length);
-      if (error !== 0) throw new MxcProcessContractError(`Extension bootstrap refused startup (Win32 ${error})`);
+      if (error !== 0) throw new MxcBootstrapRefusedError(error);
       return (async function* () {
         if (bytes.length > used) yield bytes.subarray(used);
         yield* iterator;
@@ -372,6 +372,7 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
       // refused creation call carries its native failure on top of it.
       const message = failure instanceof Error ? failure.message.slice(0, 1024) : "Supervisor failed";
       await channel.send(failure instanceof MxcLaunchRejectedError ? { type: "error", code: "launch-rejected", message, launch: failure.launch }
+        : failure instanceof MxcBootstrapRefusedError ? { type: "error", code: failure.code, message, win32Status: failure.win32Status }
         : isMxcApprovedReadHoldRefusal(code) ? { type: "error", code, message }
         : backendLoss ? { type: "error", code: code as "contract" | "integrity" | "capability-unavailable" | "cleanup-unverified" | "supervisor-lost", backendLoss, message }
         : { type: "error", code: code as Exclude<typeof code, "launch-rejected">, message });

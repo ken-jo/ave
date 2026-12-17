@@ -2,7 +2,7 @@ import { isAbsolute, win32 as winPath } from "node:path";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
 import { canonicalStringify } from "../shared/canonical-json.js";
-import { MxcProcessContractError, type MxcLaunchRejection } from "./mxc-extension-errors.js";
+import { isMxcBootstrapWin32Status, MxcProcessContractError, type MxcBootstrapRefusedError, type MxcLaunchRejection } from "./mxc-extension-errors.js";
 import { assertMxcExtensionRequest } from "./mxc-extension-request.js";
 import { parseMxcHolderCommand } from "./mxc-holder-command.js";
 import type { MxcHeldImageEntry } from "./mxc-supervisor-image-hold.js";
@@ -65,6 +65,7 @@ type FailureFrame = { type: "error"; message: string } & (
   | { code: MxcApprovedReadHoldRefusal; backendLoss?: never }
   | { code: "start-refused"; sdkCode?: string }
   | { code: "launch-rejected"; launch: MxcLaunchRejection }
+  | Pick<MxcBootstrapRefusedError, "code" | "win32Status">
 );
 export type MxcStreamFrame = (StreamFrame | ControlFrame | CreatingFrame | WindowsExtensionReleaseFrame | StoppedFrame | NativeCreatedFrame | NativeObservedFrame | StartFrame | ReadyFrame | ShellStartFrame | ShellCwdVerifiedFrame | ShellReadyFrame | ExitFrame | FailureFrame) & {
   version: 1;
@@ -165,12 +166,15 @@ function validateFrame(value: unknown, generation: string, sequence: number, pro
       fields = ["exitCode", "timedOut"];
       break;
     case "error":
-      if ((!["contract", "integrity", "capability-unavailable", "cleanup-unverified", "supervisor-lost", "start-refused", "cwd-changed", "launch-rejected", "image-path-unverified", "install-acl-weak", "managed-python-unverified"].includes(String(frame.code)) && !isMxcApprovedReadHoldRefusal(frame.code))
+      if ((!["contract", "integrity", "capability-unavailable", "cleanup-unverified", "supervisor-lost", "start-refused", "cwd-changed", "launch-rejected", "image-path-unverified", "install-acl-weak", "managed-python-unverified", "bootstrap-refused"].includes(String(frame.code)) && !isMxcApprovedReadHoldRefusal(frame.code))
         || typeof frame.message !== "string" || frame.message.length > 1024) fail();
       fields = ["code", "message"];
       if (frame.code === "launch-rejected") {
         if (protocol !== "windows-extension" || !isMxcLaunchRejection(frame.launch)) fail();
         fields.push("launch");
+      } else if (frame.code === "bootstrap-refused") {
+        if (protocol !== "windows-extension" || !isMxcBootstrapWin32Status(frame.win32Status)) fail();
+        fields.push("win32Status");
       } else if (frame.code === "image-path-unverified" || frame.code === "install-acl-weak" || frame.code === "managed-python-unverified"
         || isMxcApprovedReadHoldRefusal(frame.code)) {
         if (protocol !== "windows-extension") fail();
