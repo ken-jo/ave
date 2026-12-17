@@ -117,6 +117,37 @@ describe.runIf(process.platform === "win32")("managed Python worker on NTFS", ()
       `exec(${JSON.stringify(FORBID_INET)}); ${patch ? `exec(${JSON.stringify(patch)}); ` : ""}${bootstrap}`, ...payloadArgs], options);
   }
 
+  it("ends the worker when an interrupt lands right after a loop re-checks the wakeup fd", (context) => {
+    const runPython = pinnedInterpreter(context, `
+import asyncio
+
+async def main():
+    return 42
+
+try:
+    asyncio.run(main())
+except KeyboardInterrupt:
+    pass
+print("payload-continued", flush=True)
+`);
+    if (!runPython) return;
+    const interrupted = runPython(
+      "import signal; _set = signal.set_wakeup_fd; _calls = [0]\n" +
+        "def _interrupt_after_set(fd, **kw):\n" +
+        "    previous = _set(fd, **kw)\n" +
+        "    _calls[0] += 1\n" +
+        "    if _calls[0] == 2:\n" +
+        "        raise KeyboardInterrupt\n" +
+        "    return previous\n" +
+        "signal.set_wakeup_fd = _interrupt_after_set",
+    );
+    expect(interrupted.error).toBeUndefined();
+    expect(interrupted.status, interrupted.stderr).toBe(78);
+    expect(interrupted.stdout).not.toContain("payload-continued");
+    expect(interrupted.stderr).toContain("ManagedPythonSelfPipeUnavailable stage=bridge-setup-failed");
+    expect(interrupted.stderr).not.toContain("Unexpected INET socket");
+  });
+
   it("uses the event policy in the pinned interpreter and fails closed on incompatible runtimes or event creation failure", (context) => {
     const runPython = pinnedInterpreter(context, `
 import asyncio

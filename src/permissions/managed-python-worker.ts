@@ -313,11 +313,19 @@ if sys.platform == "win32":
                     if threading.current_thread() is threading.main_thread():
                         if not ready:
                             self_pipe_failed("bridge-setup-failed", None)
-                        previous = signal.set_wakeup_fd(bridge_fd)
-                        if previous != bridge_fd:
-                            self_pipe_failed("wakeup-fd-owned", None)
-                        with signal_subscribers_lock:
-                            signal_subscribers.add(self._wake_event)
+                        previous = None
+                        try:
+                            previous = signal.set_wakeup_fd(bridge_fd)
+                            if previous != bridge_fd:
+                                self_pipe_failed("wakeup-fd-owned", None)
+                            with signal_subscribers_lock:
+                                signal_subscribers.add(self._wake_event)
+                        except BaseException as error:
+                            # An interrupt must not hand control back after the setter replaced a foreign fd.
+                            self_pipe_failed(
+                                "wakeup-fd-owned" if previous is not None and previous != bridge_fd else "bridge-setup-failed",
+                                error,
+                            )
                 except Exception as error:
                     self_pipe_failed("loop-create", error)
 
