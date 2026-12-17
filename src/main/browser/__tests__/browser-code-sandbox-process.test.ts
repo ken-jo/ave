@@ -1,11 +1,12 @@
 import { createConnection, createServer } from "node:net";
 import { deferred } from "../../../__tests__/support/deferred.js";
 import { browserCodeHolderFixture } from "../../../__tests__/support/browser-code-holder.js";
-import { mkdtempSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
+import { createPackage } from "@electron/asar";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { buildBrowserCodeSandboxChild } from "../../../__tests__/support/browser-code-sandbox-bundle.js";
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
@@ -13,9 +14,11 @@ import { repositoryRoot } from "../../../plugins/isolation/__tests__/child-entry
 import { posixExecutableReadRoot } from "../../../shared/posix-executable-read-root.js";
 import { CODE_SANDBOX_CHILD_FILE } from "../browser-code-sandbox-protocol.js";
 
-const { runtime, holders } = vi.hoisted(() => ({
+const { runtime, holders, warn } = vi.hoisted(() => ({
+  warn: vi.fn(),
   runtime: {
     mainDir: "",
+    projectRoot: "",
     offlineConfinement: false,
     windowsPlan: undefined as { selectedBackend: string; readiness: string } | undefined,
     windowsRuntimeActive: false,
@@ -38,7 +41,17 @@ const { runtime, holders } = vi.hoisted(() => ({
 vi.mock("../../main-paths.js", async (importOriginal) => ({
   ...await importOriginal<Record<string, unknown>>(),
   get mainDir() { return runtime.mainDir; },
+  get projectRoot() { return runtime.projectRoot; },
 }));
+
+vi.mock("../../../lib/logger.js", async importOriginal => {
+  const actual = await importOriginal<typeof import("../../../lib/logger.js")>();
+  return {
+    ...actual,
+    createLogger: (name: string, bestEffort?: boolean) =>
+      name === "browser-code-sandbox" ? { warn } : actual.createLogger(name, bestEffort),
+  };
+});
 
 vi.mock("../../../permissions/sandbox-capability.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../../permissions/sandbox-capability.js")>();
@@ -131,10 +144,17 @@ describe("browser-code-sandbox child process confinement", () => {
     route = await browserCodeHolderFixture();
     runtime.offlineConfinement = Boolean(route);
     runtime.mainDir = bundleDir;
+    runtime.projectRoot = cacheDir;
   }, 60_000);
 
   afterEach(() => {
+    if (runtime.projectRoot === join(cacheDir, "app.asar")) {
+      const originalFs = createRequire(import.meta.url)("original-fs") as typeof import("node:fs");
+      originalFs.rmSync(runtime.projectRoot, { force: true });
+    }
     runtime.mainDir = bundleDir;
+    runtime.projectRoot = cacheDir;
+    warn.mockClear();
     runtime.offlineConfinement = Boolean(route);
     runtime.windowsPlan = undefined;
     runtime.windowsRuntimeActive = false;
@@ -476,8 +496,30 @@ describe("browser-code-sandbox child process confinement", () => {
     expect(devRoots).not.toContain(repositoryRoot());
   });
 
-  it("routes Windows execution through the MXC offline holder when MXC, runtime confinement, and home privacy are active", async () => {
-    runtime.mainDir = bundleDir;
+  it.each(["packaged", "unpacked", "unpacked under an archive-like ancestor"])("admits only physical Windows MXC read roots (%s)", async layout => {
+    const archive = join(cacheDir, "app.asar");
+    if (layout === "packaged") {
+      const staging = mkdtempSync(join(cacheDir, "archive-"));
+      const stagingMain = join(staging, "dist", "src", "main");
+      mkdirSync(stagingMain, { recursive: true });
+      writeFileSync(join(stagingMain, CODE_SANDBOX_CHILD_FILE), "");
+      const archiveOutput = join(cacheDir, "archive.bin");
+      await createPackage(staging, archiveOutput);
+      const originalFs = createRequire(import.meta.url)("original-fs") as typeof import("node:fs");
+      originalFs.renameSync(archiveOutput, archive);
+      expect(originalFs.statSync(archive).isFile()).toBe(true);
+      expect(originalFs.statSync(join(archive, "dist"), { throwIfNoEntry: false })).toBeUndefined();
+      runtime.projectRoot = archive;
+      runtime.mainDir = join(archive, "dist", "src", "main");
+    } else if (layout === "unpacked under an archive-like ancestor") {
+      runtime.mainDir = join(cacheDir, "checkout.asar", "project", "dist", "src", "main");
+      runtime.projectRoot = join(cacheDir, "checkout.asar", "project");
+      mkdirSync(runtime.mainDir, { recursive: true });
+      writeFileSync(join(runtime.mainDir, CODE_SANDBOX_CHILD_FILE), "");
+    }
+    const entry = join(runtime.mainDir, CODE_SANDBOX_CHILD_FILE);
+    const expectedMxcRoots = [dirname(process.execPath), layout === "packaged" ? archive : runtime.mainDir, "C:\\Windows\\System32"];
+    const args = buildCodeSandboxNodeArgs(entry);
     runtime.windowsPlan = { selectedBackend: "mxc", readiness: "ready" };
     runtime.windowsRuntimeActive = true;
     runtime.homePrivacyVerified = true;
@@ -527,11 +569,14 @@ describe("browser-code-sandbox child process confinement", () => {
         workerTransport: "stdio-control-v1",
       });
       expect((mxcInput?.baseEnv as Record<string, unknown> | undefined)?.ELECTRON_RUN_AS_NODE).toBe("1");
-      const args = (mxcInput?.args as string[] | undefined) ?? [];
+      expect(mxcInput?.args).toEqual(args);
       expect(args).toContain("--disallow-code-generation-from-strings");
       expect(args).toContain("--max-old-space-size=64");
       expect(args).toContain("--permission");
-      expect(args).toContain(`--allow-fs-read=${bundleDir}`);
+      expect(args).toContain(`--allow-fs-read=${runtime.mainDir}`);
+      if (layout === "packaged") expect(args).toContain(`--allow-fs-read=${archive}`);
+      expect(mxcInput?.allowRead).toEqual(expectedMxcRoots);
+      expect(mxcInput?.ownedReadRoots).toEqual(expectedMxcRoots);
       expect(args.filter((arg) => arg.startsWith("--allow-fs-write"))).toEqual([]);
       expect(args.filter((arg) => arg.startsWith("--allow-child-process"))).toEqual([]);
       expect(args.filter((arg) => arg.startsWith("--allow-worker"))).toEqual([]);
@@ -540,6 +585,48 @@ describe("browser-code-sandbox child process confinement", () => {
       if (originalSystemRoot === undefined) delete process.env.SystemRoot;
       else process.env.SystemRoot = originalSystemRoot;
     }
+  });
+
+  it.each(["launch rejection", "late launch rejection"])("logs one redacted warning for the %s and retains the original launch error when it wins", async scenario => {
+    let rejectStartup!: (reason: Error) => void;
+    const startup = new Promise<never>((_resolve, reject) => { rejectStartup = reject; });
+    const error = Object.assign(
+      new Error(`Could not pin "C:\\Users\\sandbox-user\\private file" at "D:\\install area\\private package" token=private-token-value ${"x".repeat(1000)}\n    at private-stack`),
+      { code: "EACCES" },
+    );
+    runtime.offlineConfinement = true;
+    runtime.windowsPlan = { selectedBackend: "mxc", readiness: "ready" };
+    runtime.windowsRuntimeActive = true;
+    runtime.homePrivacyVerified = true;
+    const spawn = () => startup;
+    holders.mockSeatbelt = spawn;
+    holders.mockLinux = spawn;
+    holders.mockMxc = spawn;
+    const late = scenario === "late launch rejection";
+    const pending = runBrowserCodeInChild({ code: "return 1", startupTimeoutMs: late ? 10 : 5000, dispatch: vi.fn() });
+    if (late) {
+      await expect(pending).rejects.toMatchObject({ code: "sandbox-startup-timeout" });
+    }
+    rejectStartup(error);
+    if (!late) {
+      await expect(pending).rejects.toMatchObject({ code: "sandbox-unavailable", message: "code sandbox unavailable", cause: error });
+      expect(await pending.catch((failure: BrowserCodeSandboxProcessError) => failure.cause)).toBe(error);
+    }
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledTimes(late ? 2 : 1));
+    if (late) {
+      expect(warn).toHaveBeenNthCalledWith(1,
+        expect.objectContaining({ stage: "ready-timeout", code: "sandbox-startup-timeout" }),
+        "Browser code sandbox startup failed",
+      );
+    }
+    expect(warn).toHaveBeenLastCalledWith(
+      { stage: "holder-launch", code: "sandbox-unavailable", reason: "EACCES", message: expect.stringContaining("Could not pin") },
+      "Browser code sandbox startup failed",
+    );
+    const message = String(warn.mock.lastCall?.[0].message);
+    expect(message.length).toBeLessThanOrEqual(256);
+    expect(message).toContain("[REDACTED:");
+    expect(message).not.toMatch(/sandbox-user|private file|install area|private package|private-token-value|private-stack/u);
   });
 
   it.each(["verified", "rejected", "cancelled during release"])("holds the Windows replacement scope until verified cleanup (%s)", async result => {
@@ -613,9 +700,10 @@ describe("browser-code-sandbox child process confinement", () => {
   it("refuses execution on Windows whenever MXC requirements are unmet", async () => {
     runtime.mainDir = bundleDir;
     const scenarios = [
-      { windowsPlan: undefined, windowsRuntimeActive: false, homePrivacyVerified: false },
-      { windowsPlan: { selectedBackend: "mxc", readiness: "ready" }, windowsRuntimeActive: false, homePrivacyVerified: true },
-      { windowsPlan: { selectedBackend: "mxc", readiness: "ready" }, windowsRuntimeActive: true, homePrivacyVerified: false },
+      { windowsPlan: undefined, windowsRuntimeActive: false, homePrivacyVerified: false, reason: "holder-plan-missing" },
+      { windowsPlan: { selectedBackend: "mxc", readiness: "checking" }, windowsRuntimeActive: false, homePrivacyVerified: false, reason: "holder-plan-not-ready" },
+      { windowsPlan: { selectedBackend: "mxc", readiness: "ready" }, windowsRuntimeActive: false, homePrivacyVerified: true, reason: "runtime-inactive" },
+      { windowsPlan: { selectedBackend: "mxc", readiness: "ready" }, windowsRuntimeActive: true, homePrivacyVerified: false, reason: "home-privacy-unverified" },
     ];
 
     const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform");
@@ -627,9 +715,14 @@ describe("browser-code-sandbox child process confinement", () => {
         runtime.homePrivacyVerified = scenario.homePrivacyVerified;
         runtime.spawnArgs = [];
         runtime.mxcCalls = 0;
+        warn.mockClear();
 
         await expect(runBrowserCodeInChild({ code: "return 1", dispatch: vi.fn() }))
           .rejects.toMatchObject({ code: "sandbox-unavailable", message: "code sandbox unavailable" });
+        expect(warn).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ stage: "holder-admission", code: "sandbox-unavailable", reason: scenario.reason }),
+          "Browser code sandbox startup failed",
+        );
         expect(runtime.mxcCalls).toBe(0);
         expect(runtime.spawnArgs).toEqual([]);
       }
