@@ -86,7 +86,7 @@ function aliasGates(texts, multiline) {
   ]);
 }
 
-const HAS_WIN_MARKER = /(?:win32|windows|\bis_?win\b)/iu;
+const HAS_WIN_MARKER = /(?:win32|windows|\bis_?win(?:dows|32)?\b)/iu;
 const matchCache = new Map();
 
 function matches(root, file, suites, patterns, multiline) {
