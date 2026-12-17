@@ -77,6 +77,8 @@ export const BUILTIN_APPROVAL_ACTIONS = {
   browser_batch: { title: "toolApprovalDialog.batchPageActionTitle", kind: "fields", fields: ["tabId"], context: "toolApprovalDialog.actionContext_browser" },
   browser_eval: { title: "toolApprovalDialog.evalPageActionTitle", kind: "fields", fields: ["tabId", "expression"], context: "toolApprovalDialog.actionContext_browser" },
   browser_fetch: { title: "toolApprovalDialog.fetchPageActionTitle", kind: "fields", fields: ["tabId", "url", "method"], context: "toolApprovalDialog.actionContext_browser" },
+  browser_search: { title: "toolApprovalDialog.searchSdkActionTitle", kind: "fields", fields: ["query", "method"], context: "toolApprovalDialog.actionContext_browser" },
+  browser_execute: { title: "toolApprovalDialog.executeCodeActionTitle", kind: "fields", fields: ["code"], context: "toolApprovalDialog.actionContext_browser" },
   browser_tab_new: { title: "toolApprovalDialog.newTabActionTitle", kind: "fields", fields: ["url"], context: "toolApprovalDialog.actionContext_browser" },
   browser_tab_close: { title: "toolApprovalDialog.closeTabActionTitle", kind: "fields", fields: ["tabId"], context: "toolApprovalDialog.actionContext_browser" },
   skill_load: { title: "toolApprovalDialog.loadSkillActionTitle", kind: "fields", fields: ["skillName"], context: "toolApprovalDialog.actionContext_conversation" },

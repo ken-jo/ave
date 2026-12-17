@@ -262,4 +262,76 @@ describe("browser tool CDP surface", () => {
     expect(fetchSource).not.toContain("session.fetch");
     expect(fetchSource).not.toContain("fetchPublicHttpResponse");
   });
+
+  it("bans host VM modules, dynamic Function constructors, and direct eval across browser modules", () => {
+    const codeModules = [...new Set([...MODULES, "src/tools/browser-code-catalog.ts"])];
+    const bans = [
+      /["']node:vm["']/,
+      /\bnew\s+Function\b/,
+      /(?<![.\w$])eval\s*\(/,
+    ];
+    for (const path of codeModules) {
+      const source = readFileSync(join(REPO, path), "utf8");
+      for (const ban of bans) {
+        expect(source, `${path} must not contain ${ban}`).not.toMatch(ban);
+      }
+    }
+  });
+
+  it("ensures no main-process code path imports the browser code AST interpreter module", () => {
+    const walkSrcTs = (dirPath: string): string[] => {
+      const found: string[] = [];
+      for (const entry of readdirSync(dirPath, { withFileTypes: true })) {
+        const full = join(dirPath, entry.name);
+        if (entry.isDirectory()) {
+          if (entry.name === "__tests__") continue;
+          found.push(...walkSrcTs(full));
+        } else if ((entry.name.endsWith(".ts") || entry.name.endsWith(".tsx")) && !entry.name.includes(".test.")) {
+          found.push(full);
+        }
+      }
+      return found;
+    };
+    const allSrc = walkSrcTs(join(REPO, "src"));
+    const importerFiles: string[] = [];
+    for (const file of allSrc) {
+      const source = readFileSync(file, "utf8");
+      if (/(?:from\s+|import\s*\(\s*|import\s+|require\s*\(\s*)["'][^"']*browser-code-sandbox(?:\.[cm]?[jt]s)?["']/.test(source)) {
+        importerFiles.push(file.slice(REPO.length + 1));
+      }
+    }
+    expect(importerFiles).toEqual(["src/main/browser/browser-code-sandbox-child-main.ts"]);
+  });
+
+  it("keeps the code sandbox child isolated from Electron/OS/VM modules and pinned with Node permission flags", () => {
+    const forbiddenImports = [
+      /["']electron["']/,
+      /["']node:(?:fs|child_process|net|http|https|dgram|tls|worker_threads|vm|inspector|module)(?:\/[^"']*)?["']/,
+      /(?:from\s+|import\s*\(\s*|import\s+|require\s*\(\s*)["'](?:fs|child_process|net|http|https|dgram|tls|worker_threads|vm|inspector|module)(?:\/[^"']*)?["']/,
+    ];
+    for (const path of ["src/main/browser/browser-code-sandbox.ts", "src/main/browser/browser-code-sandbox-child-main.ts"]) {
+      const source = readFileSync(join(REPO, path), "utf8");
+      for (const pattern of forbiddenImports) {
+        expect(source, `${path} must not import ${pattern}`).not.toMatch(pattern);
+      }
+    }
+    const sandbox = readFileSync(join(REPO, "src/main/browser/browser-code-sandbox.ts"), "utf8");
+    const protocol = readFileSync(join(REPO, "src/main/browser/browser-code-sandbox-protocol.ts"), "utf8");
+    for (const cap of ["maxCodeChars", "maxSteps", "maxCallDepth", "maxBrowserCalls", "maxCollectionSize", "maxPrints"]) {
+      expect(protocol).toContain(cap);
+    }
+    expect(sandbox).toContain("BrowserCodeHostRefusalAbort");
+
+    const processLauncher = readFileSync(join(REPO, "src/main/browser/browser-code-sandbox-process.ts"), "utf8");
+    expect(processLauncher).toContain("--disallow-code-generation-from-strings");
+    expect(processLauncher).toContain("--permission");
+    expect(processLauncher).toContain("--allow-fs-read=");
+    expect(processLauncher).toContain("--max-old-space-size=");
+    expect(processLauncher).not.toContain("--allow-fs-write");
+    expect(processLauncher).not.toContain("--allow-child-process");
+    expect(processLauncher).not.toContain("--allow-worker");
+    expect(processLauncher).not.toContain("--allow-addons");
+    expect(processLauncher).not.toContain("--allow-wasi");
+    expect(processLauncher).not.toContain("runBrowserCodeInSandbox");
+  });
 });

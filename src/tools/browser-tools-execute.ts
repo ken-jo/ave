@@ -6,11 +6,15 @@ import { authorizedApprovalMemoryScope } from "./approval-memory-context.js";
 import { observeAgentBrowserCommand } from "./agent-browser-observation.js";
 import type { BrowserObservationAction, BrowserObservationElement } from "../shared/agent-observation.js";
 import { toolSessionId } from "./base.js";
+import { markHostRefusal } from "./host-refusal.js";
+import { searchBrowserCodeCatalog } from "./browser-code-catalog.js";
+import type { BrowserCodeCallPayload } from "../main/browser/browser-code-sandbox-protocol.js";
 import { neutralizeFenceClose, neutralizeFenceOpen } from "../shared/fence-sanitizer.js";
 import { validateExternalUrl } from "../shared/external-url.js";
 import { BROWSER_HUMAN_VERIFICATION_GUIDANCE } from "../shared/browser-challenge.js";
 import {
   BROWSER_BATCH_ACTIONS,
+  BROWSER_CODE_METHODS,
   BROWSER_CONTENT_FENCE_OPEN,
   BROWSER_MODIFIER_KEYS,
   BROWSER_MOUSE_BUTTONS,
@@ -19,6 +23,7 @@ import {
   BROWSER_PAGE_STRING_MAX_CHARS,
   BROWSER_TOOL,
   isAllowedBrowserFetchRequestHeader,
+  browserToolResultHeader,
   type BrowserBatchAction,
   type BrowserClickOptions,
   type BrowserModifierKey,
@@ -191,6 +196,35 @@ function needsHandbackSnapshot(tab: BrowserTabRecord<BrowserGuest>, sessionId: s
   if (!snapshots) return false;
   const snapshot = snapshots.get(sessionId);
   return snapshot?.documentId !== tab.documentId || snapshot.controlGeneration !== tab.controlGeneration;
+}
+
+function parseInnerCodeCallPayload(content: string, isError: boolean, hasImage: boolean): BrowserCodeCallPayload {
+  const header = browserToolResultHeader(content);
+  let body = content;
+  const openPrefix = `${BROWSER_CONTENT_FENCE_OPEN}\n`;
+  if (content.startsWith(openPrefix)) {
+    const firstNl = content.indexOf("\n");
+    const secondNl = firstNl === -1 ? -1 : content.indexOf("\n", firstNl + 1);
+    const thirdNl = secondNl === -1 ? -1 : content.indexOf("\n", secondNl + 1);
+    if (thirdNl !== -1) {
+      const rest = content.slice(thirdNl + 1);
+      if (rest === "</browser-content>") {
+        body = "";
+      } else if (rest.endsWith("\n</browser-content>")) {
+        body = rest.slice(0, rest.length - "\n</browser-content>".length);
+      } else {
+        body = rest;
+      }
+    }
+  }
+  return {
+    ok: !isError,
+    isError,
+    header,
+    body: body.slice(0, BROWSER_OUTPUT_MAX_CHARS),
+    raw: content.slice(0, BROWSER_OUTPUT_MAX_CHARS),
+    hasImage,
+  };
 }
 
 function signalOptions(ctx: ToolExecutionContext): { signal?: AbortSignal } {
@@ -1236,6 +1270,91 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
       }
     },
 
+    [BROWSER_TOOL.search]: async (input, ctx) => {
+      if (ctx.headless) return markHostRefusal(failure("browser tools cannot run in a headless session"));
+      const sessionId = toolSessionId(ctx);
+      if (!policy.windowOf(sessionId)) return failure(NO_WINDOW);
+      if (input.query !== undefined && (typeof input.query !== "string" || input.query.length > 500)) {
+        return failure("query must be a string of at most 500 characters");
+      }
+      if (input.method !== undefined && (typeof input.method !== "string" || input.method.length > 100)) {
+        return failure("method must be a string of at most 100 characters");
+      }
+      const catalog = searchBrowserCodeCatalog({
+        ...(typeof input.query === "string" ? { query: input.query } : {}),
+        ...(typeof input.method === "string" ? { method: input.method } : {}),
+      });
+      return {
+        output: fenceBrowserReadContent({ done: BROWSER_TOOL.search, matches: catalog.matchCount }, catalog.text),
+        isError: false,
+      };
+    },
+
+    [BROWSER_TOOL.execute]: async (input, ctx) => {
+      if (ctx.headless) return markHostRefusal(failure("browser tools cannot run in a headless session"));
+      const sessionId = toolSessionId(ctx);
+      if (!policy.windowOf(sessionId)) return failure(NO_WINDOW);
+      if (typeof input.code !== "string" || input.code.trim().length === 0 || input.code.length > 32_768) {
+        return failure("code must be a non-empty string of at most 32768 characters");
+      }
+      if (!ctx.runBrowserCodeCall) {
+        return failure("Missing browser code runner");
+      }
+      const runBrowserCodeCall = ctx.runBrowserCodeCall;
+      const { BrowserCodeHostRefusalError, runBrowserCodeInChild } = await import("../main/browser/browser-code-sandbox-process.js");
+      let screenshotCount = 0;
+      let lastImage: import("./types.js").ToolResultImage | undefined;
+      try {
+        const outcome = await runBrowserCodeInChild({
+          code: input.code,
+          ...(ctx.abortSignal ? { signal: ctx.abortSignal } : {}),
+          executionBudgetMs: TOOL_TIMEOUT_POLICY.browserCodeMaxMs,
+          dispatch: async (method, args, callSignal) => {
+            const targetTool = BROWSER_CODE_METHODS[method];
+            if (!targetTool) {
+              return { ok: false, error: `Unknown browser method ${method}` };
+            }
+            if (targetTool === BROWSER_TOOL.screenshot && screenshotCount >= 4) {
+              return { ok: false, error: "browser.screenshot() is limited to 4 captures per browser_execute invocation" };
+            }
+            const inner = await runBrowserCodeCall(targetTool, args, callSignal);
+            if (inner.hostRefused) {
+              return { ok: false, error: inner.content || "Browser action refused by host", hostRefused: true };
+            }
+            if (inner.image) {
+              screenshotCount++;
+              lastImage = inner.image;
+            }
+            return {
+              ok: true,
+              result: parseInnerCodeCallPayload(inner.content, inner.isError, Boolean(inner.image)),
+            };
+          },
+        });
+        const payloadText = JSON.stringify({
+          value: outcome.value ?? null,
+          ...(outcome.logs.length > 0 ? { logs: outcome.logs } : {}),
+        });
+        const header = {
+          done: BROWSER_TOOL.execute,
+          calls: outcome.calls,
+          confinement: outcome.confinement,
+          ...(outcome.logs.length > 0 ? { logCount: outcome.logs.length } : {}),
+        };
+        return {
+          output: fenceBrowserReadContent(header, payloadText),
+          isError: false,
+          ...(lastImage ? { image: lastImage } : {}),
+        };
+      } catch (err) {
+        if (browserApprovalErrorOf(err)) throw err;
+        if (err instanceof BrowserCodeHostRefusalError) {
+          return markHostRefusal(failure(err.message));
+        }
+        return failure(err instanceof Error ? err.message : String(err));
+      }
+    },
+
     [BROWSER_TOOL.tabNew]: async (input, ctx) => {
       const url = validUrl(input.url);
       if (!url.ok) return url.result;
@@ -1282,6 +1401,8 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
     [BROWSER_TOOL.batch]: ["tabId", "steps", "returnDelta"],
     [BROWSER_TOOL.eval]: ["tabId", "expression", "args"],
     [BROWSER_TOOL.fetch]: ["tabId", "url", "method", "headers"],
+    [BROWSER_TOOL.search]: ["query", "method"],
+    [BROWSER_TOOL.execute]: ["code"],
     [BROWSER_TOOL.tabNew]: ["url"],
     [BROWSER_TOOL.tabClose]: ["tabId"],
   };

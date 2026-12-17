@@ -130,4 +130,16 @@ describe("browser tool rule verdicts", () => {
     expect(exfil.reason).toContain("exfiltration");
     expect(verdictFor(BROWSER_TOOL.fetch, "network", { tabId: "tab-1", url: "http://127.0.0.1:8080/secret" }).level).toBe("high");
   });
+
+  it("grades browser_search and browser_execute LOW for builtin tools and skips plugin impostors", () => {
+    expect(verdictFor(BROWSER_TOOL.search, "read", { query: "click" })).toMatchObject({
+      level: "low",
+      reason: "browser SDK catalog lookup",
+    });
+    expect(verdictFor(BROWSER_TOOL.execute, "read", { code: "return await browser.tabs({});" })).toMatchObject({
+      level: "low",
+      reason: "browser code-mode orchestrator",
+    });
+    expect(verdictFor(BROWSER_TOOL.execute, "read", { code: "return 1;" }, "plugin").reason).not.toBe("browser code-mode orchestrator");
+  });
 });

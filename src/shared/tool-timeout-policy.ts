@@ -33,6 +33,8 @@ export const TOOL_TIMEOUT_POLICY = {
   browserFocusMaxMs: 3_000,
   browserFocusReleaseMs: 1_000,
   browserBatchMaxMs: 60_000,
+  browserCodeMaxMs: 60_000,
+  browserCodeStartupMs: 10_000,
   browserEvalMs: 10_000,
   browserFetchMs: 15_000,
   // A browser download file helper that says nothing for this long (holding its folders, between copy progress lines, or ending

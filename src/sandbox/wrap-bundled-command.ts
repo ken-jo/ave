@@ -799,6 +799,7 @@ interface OfflineHolderInput {
   readonly args: readonly string[];
   readonly baseEnv: Readonly<NodeJS.ProcessEnv>;
   readonly holderEnv?: Readonly<Record<string, string>>;
+  readonly readRoots?: readonly string[];
 }
 
 /** Own the staging until the holder stops, or keep it with the quarantined label for recovery. */
@@ -847,7 +848,7 @@ export async function spawnSeatbeltOfflineHolder(input: OfflineHolderInput): Pro
     const launchInput: SeatbeltHolderLaunchInput = {
       command: input.command, args: [...input.args], cwd: staging.home,
       env: seatbeltHolderEnvironment({ baseEnv: input.baseEnv, holderEnv: input.holderEnv, home: staging.home, temp: staging.temp, cwd: staging.home }),
-      readRoots: [], writeRoots, floorPierces: [], network: "offline", labels: newHolderLabels(),
+      readRoots: [...(input.readRoots ?? [])], writeRoots, floorPierces: [], network: "offline", labels: newHolderLabels(),
     };
     const { launch, identity } = boundary.run(() => withLocalityDecision(() => ({
       launch: composeSeatbeltHolderLaunch(launchInput, floors), identity: measurePosixExecutableIdentity(input.command),
@@ -893,7 +894,7 @@ export async function spawnLinuxOfflineHolder(input: OfflineHolderInput & { read
     const writeRoots = [staging.home, staging.temp];
     const boundary = createAveHomeBoundarySnapshot();
     const rows = await boundary.run(() => captureLinuxHolderRows({
-      readRoots: [], writeRoots, floorPierces: [], longLived: true, route, runtimeRoot, signal: input.signal,
+      readRoots: [...(input.readRoots ?? [])], writeRoots, floorPierces: [], longLived: true, route, runtimeRoot, signal: input.signal,
     }));
     const identity = withLocalityDecision(() => measurePosixExecutableIdentity(input.command));
     const holder = await startLinuxContainerHolder({
