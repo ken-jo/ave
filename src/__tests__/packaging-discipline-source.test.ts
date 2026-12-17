@@ -1297,7 +1297,7 @@ describe("installer smoke and packaging discipline", () => {
     const cacheHitEnv = `        CACHE_HIT: ${githubExpression("steps.bun-archive-cache.outputs.cache-hit")}\n`;
     for (const [step, installs] of [
       [posixStep, ['unzip -q "$work/$ASSET.zip"', 'cp "$work/out/$ASSET/bun" "$bin/bun"', 'cp "$work/out/$ASSET/bun" "$bin/bunx"', 'echo "$bin" >> "$GITHUB_PATH"']],
-      [bunStep, ["Expand-Archive", 'cp "$work/out/$ASSET/bun.exe" "$bin/bun.exe"', 'cp "$work/out/$ASSET/bun.exe" "$bin/bunx.exe"', '>> "$GITHUB_PATH"']],
+      [bunStep, ['System32/tar.exe" -xf', 'cp "$work/out/$ASSET/bun.exe" "$bin/bun.exe"', 'cp "$work/out/$ASSET/bun.exe" "$bin/bunx.exe"', '>> "$GITHUB_PATH"']],
     ] as const) {
       expect(step).toContain(cacheHitEnv);
       const verify = step.indexOf(verifyFirst);
@@ -1328,7 +1328,7 @@ describe("installer smoke and packaging discipline", () => {
         + "          exit 1\n",
     );
     expect(pythonCompare).toBeGreaterThan(-1);
-    for (const install of ["Expand-Archive", 'mv "$work/out/tools" "$dest"', '>> "$GITHUB_ENV"']) {
+    for (const install of ['System32/tar.exe" -xf', 'mv "$work/out/tools" "$dest"', '>> "$GITHUB_ENV"']) {
       const at = pythonStep.indexOf(install);
       expect(at, `${install} is missing`).toBeGreaterThan(-1);
       expect(pythonCompare, `${install} runs before the package is verified`).toBeLessThan(at);
