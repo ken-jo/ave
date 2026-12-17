@@ -3,20 +3,20 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, parse } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { holdMxcApprovedReadChild } from "../mxc-supervisor-approved-child.js";
-import { adoptMxcApprovedReadHold, type MxcApprovedReadHold } from "../mxc-supervisor-cwd-hold.js";
+import { adoptMxcApprovedReadHold, holdMxcApprovedReadChild, type MxcApprovedReadHold } from "../mxc-supervisor-approved-child.js";
 import { windowsDirectoryReadBootIdentifier } from "../windows-directory-read-supervisor.js";
 import { holdPluginDirectoryReadRoot } from "../windows-plugin-directory-read-hold.js";
 
 describe.runIf(process.platform === "win32")("approved read directory holds on NTFS", () => {
   let root: string;
   let leaf: string;
-  let adopt: () => MxcApprovedReadHold;
+  let adopt: (observeLeaf?: (handle: bigint) => void) => MxcApprovedReadHold;
   let deleteFile: (path: string) => number;
   let removeDirectory: (path: string) => number;
   let lastError: () => number;
   let openFile: (path: string, access: number, share: number, security: null, disposition: number, flags: number, template: null) => number | bigint;
   let closeFile: (handle: number | bigint) => number;
+  let fileInfo: (handle: number | bigint, kind: number, info: Buffer, length: number) => number;
   let renameFile: (handle: number | bigint, kind: number, info: Buffer, length: number) => number;
   let pointerSize: number;
 
@@ -35,12 +35,16 @@ describe.runIf(process.platform === "win32")("approved read directory holds on N
     lastError = kernel.func("uint32_t __stdcall GetLastError()");
     openFile = kernel.func("intptr_t __stdcall CreateFileW(str16, uint32_t, uint32_t, void *, uint32_t, uint32_t, void *)");
     closeFile = kernel.func("int __stdcall CloseHandle(intptr_t)");
+    fileInfo = kernel.func("int __stdcall GetFileInformationByHandleEx(intptr_t, int, void *, uint32_t)");
     renameFile = kernel.func("int __stdcall SetFileInformationByHandle(intptr_t, int, void *, uint32_t)");
     pointerSize = ffi.sizeof("intptr_t");
-    adopt = () => {
+    adopt = observeLeaf => {
       const host = holdPluginDirectoryReadRoot(leaf);
       try {
-        return adoptMxcApprovedReadHold(kernel, host.source, handle => holdMxcApprovedReadChild(ffi, kernel, handle));
+        return adoptMxcApprovedReadHold(kernel, { ...host.source, canonicalPath: host.directory.canonicalPath }, handle => {
+          observeLeaf?.(handle);
+          return holdMxcApprovedReadChild(ffi, kernel, handle);
+        });
       } finally {
         host.release();
       }
@@ -49,22 +53,62 @@ describe.runIf(process.platform === "win32")("approved read directory holds on N
 
   afterEach(() => { rmSync(root, { recursive: true, force: true }); });
 
-  it.each(["empty", "junction-only"] as const)("refuses a %s leaf and releases its handles", async scenario => {
-    if (scenario === "junction-only") {
-      const target = join(root, "target");
-      mkdirSync(target);
-      symlinkSync(target, join(leaf, "link"), "junction");
+  it("admits an empty folder and keeps its leaf held until release", async () => {
+    const approval = holdPluginDirectoryReadRoot(leaf);
+    try {
+      await approval.holdEligibleChild();
+      approval.assertCurrent();
+    } finally {
+      approval.release();
     }
-    const code = scenario === "empty" ? "plugin-read-root-empty" : "plugin-read-root-unverified";
-    expect(adopt).toThrow(code);
+    const held = adopt();
+    try {
+      held.assertCurrent();
+      const removed = removeDirectory(leaf);
+      expect(removed ? 0 : lastError()).toBe(32); // ERROR_SHARING_VIOLATION
+    } finally {
+      held.release();
+    }
+    expect(removeDirectory(leaf)).toBe(1);
+  });
+
+  it("refuses a junction-only leaf and releases its handles", async () => {
+    const target = join(root, "target");
+    mkdirSync(target);
+    symlinkSync(target, join(leaf, "link"), "junction");
+    expect(adopt).toThrow("plugin-read-root-unverified");
     const host = holdPluginDirectoryReadRoot(leaf);
     try {
-      await expect(host.holdEligibleChild()).rejects.toThrow(code);
+      await expect(host.holdEligibleChild()).rejects.toThrow("plugin-read-root-unverified");
     } finally {
       host.release();
     }
-    if (scenario === "junction-only") expect(removeDirectory(join(leaf, "link"))).toBe(1);
+    expect(removeDirectory(join(leaf, "link"))).toBe(1);
     expect(removeDirectory(leaf)).toBe(1);
+  });
+
+  it("matches the adopted leaf's NTFS volume serial and file ID to a fresh pathname open", () => {
+    writeFileSync(join(leaf, "child"), "fixture");
+    const observeLeaf = vi.fn<(handle: bigint) => void>();
+    const held = adopt(observeLeaf);
+    try {
+      expect(observeLeaf).toHaveBeenCalledOnce();
+      const [[adoptedLeaf]] = observeLeaf.mock.calls;
+      const reopened = openFile(leaf, 0x80, 7, null, 3, 0x02200000, null);
+      expect(reopened).toBeGreaterThan(0);
+      try {
+        const adoptedIdentity = Buffer.alloc(24);
+        const reopenedIdentity = Buffer.alloc(24);
+        expect(fileInfo(adoptedLeaf, 18, adoptedIdentity, adoptedIdentity.length)).toBe(1);
+        expect(fileInfo(reopened, 18, reopenedIdentity, reopenedIdentity.length)).toBe(1);
+        expect(reopenedIdentity).toEqual(adoptedIdentity);
+        held.assertCurrent();
+      } finally {
+        closeFile(reopened);
+      }
+    } finally {
+      held.release();
+    }
   });
 
   it("reports an existing child that cannot be opened as unverified", () => {
@@ -81,7 +125,7 @@ describe.runIf(process.platform === "win32")("approved read directory holds on N
     held.release();
   });
 
-  it("retains the eligible child through approval and refuses launch if the folder is later emptied", async () => {
+  it("retains the eligible child through approval until release", async () => {
     const child = join(leaf, "child");
     writeFileSync(child, "fixture");
     const approval = holdPluginDirectoryReadRoot(leaf);
@@ -93,7 +137,6 @@ describe.runIf(process.platform === "win32")("approved read directory holds on N
       approval.release();
     }
     expect(deleteFile(child)).toBe(1);
-    expect(adopt).toThrow("plugin-read-root-empty");
   });
 
   it.each([

@@ -2,7 +2,6 @@ export type PluginDirectoryReadGrantRefusal =
   | "plugin-read-root-unapproved"
   | "plugin-read-root-not-fixed"
   | "plugin-read-root-reparse"
-  | "plugin-read-root-empty"
   | "plugin-read-root-changed"
   | "plugin-read-root-protected"
   | "plugin-read-root-worker-ineligible"
@@ -11,10 +10,10 @@ export type PluginDirectoryReadGrantRefusal =
   | "plugin-read-root-revocation-pending";
 
 export type MxcApprovedReadHoldRefusal = Extract<PluginDirectoryReadGrantRefusal,
-  "plugin-read-root-empty" | "plugin-read-root-reparse" | "plugin-read-root-unverified">;
+  "plugin-read-root-changed" | "plugin-read-root-reparse" | "plugin-read-root-unverified">;
 
 export function isMxcApprovedReadHoldRefusal(code: unknown): code is MxcApprovedReadHoldRefusal {
-  return code === "plugin-read-root-empty" || code === "plugin-read-root-reparse" || code === "plugin-read-root-unverified";
+  return code === "plugin-read-root-changed" || code === "plugin-read-root-reparse" || code === "plugin-read-root-unverified";
 }
 
 export class PluginDirectoryReadGrantError extends Error {

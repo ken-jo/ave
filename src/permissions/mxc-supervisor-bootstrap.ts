@@ -10,7 +10,9 @@ import PINS from "./mxc-launcher-pins.json" with { type: "json" };
 import { MxcCapabilityUnavailableError, MxcImagePathUnverifiedError } from "./mxc-extension-errors.js";
 import type { WindowsDirectoryHandleSource } from "../shared/windows-path-facts.js";
 import { assertMxcSupervisorRuntimeSupported } from "./mxc-supervisor-transport.js";
-import { adoptMxcApprovedReadHold, adoptMxcSupervisorDirectoryHold, type MxcApprovedReadHold } from "./mxc-supervisor-cwd-hold.js";
+import type { MxcApprovedReadHandleSource } from "./mxc-start-authorization.js";
+import type { MxcApprovedReadHold } from "./mxc-supervisor-approved-child.js";
+import { adoptMxcSupervisorDirectoryHold } from "./mxc-supervisor-cwd-hold.js";
 import { createMxcImageDaclReader } from "./mxc-supervisor-image-dacl.js";
 import { holdMxcSupervisorImage, mxcBootDrive, type MxcHeldSupervisorImage } from "./mxc-supervisor-image-hold.js";
 
@@ -20,7 +22,7 @@ export interface MxcSupervisorRuntime {
   holdExecutable(command: string, managedPythonImage?: string, managedPythonImageSha256?: string): MxcHeldSupervisorImage;
   pinProcess(id: number): { value: string; close(): void };
   holdDirectory?(source: WindowsDirectoryHandleSource): () => void;
-  prepareApprovedReadDirectoryHold?(): Promise<(source: WindowsDirectoryHandleSource) => MxcApprovedReadHold>;
+  prepareApprovedReadDirectoryHold?(): Promise<(source: MxcApprovedReadHandleSource) => MxcApprovedReadHold>;
   isLifetimeJobDrained?(): boolean;
   auditModules(): string[];
 }
@@ -162,7 +164,7 @@ async function bootstrap(nodeModules: string, arch: string, environment: NodeJS.
     },
     holdDirectory: source => adoptMxcSupervisorDirectoryHold(kernel, source),
     async prepareApprovedReadDirectoryHold() {
-      const { holdMxcApprovedReadChild } = await import("./mxc-supervisor-approved-child.js");
+      const { adoptMxcApprovedReadHold, holdMxcApprovedReadChild } = await import("./mxc-supervisor-approved-child.js");
       return source => adoptMxcApprovedReadHold(kernel, source, leaf => holdMxcApprovedReadChild(ffi, kernel, leaf));
     },
     pinProcess(id) {

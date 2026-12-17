@@ -92,15 +92,6 @@ describe("folder read approval IPC", () => {
     expect(runtime.restartPlugin).not.toHaveBeenCalled();
   });
 
-  it("refuses an empty confirmed folder before saving or restarting", async () => {
-    const { handle, event, runtime } = setup();
-    fixture.holdEligibleChild.mockImplementationOnce(() => { throw new PluginDirectoryReadGrantError("plugin-read-root-empty"); });
-    expect(await handle(event, { action: "approve", pluginId: "indexer" }))
-      .toEqual({ ok: false, error: "plugin-read-root-empty" });
-    expect(fixture.persist).not.toHaveBeenCalled();
-    expect(runtime.restartPlugin).not.toHaveBeenCalled();
-  });
-
   it("refuses a new installation between confirmation and commit", async () => {
     const { handle, event, runtime } = setup();
     runtime.directoryReadApprovalSubject.mockResolvedValueOnce({

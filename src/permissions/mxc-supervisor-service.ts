@@ -10,7 +10,7 @@ import { assertMxcExtensionRequest, requireMxcHolderRequest } from "./mxc-extens
 import { mxcImageToken } from "./mxc-holder-command.js";
 import { assertMxcStartAuthorization, type MxcStartAuthorization } from "./mxc-start-authorization.js";
 import { commitUnderAdmission } from "../shared/admission-commit.js";
-import type { MxcApprovedReadHold } from "./mxc-supervisor-cwd-hold.js";
+import type { MxcApprovedReadHold } from "./mxc-supervisor-approved-child.js";
 import { isMxcApprovedReadHoldRefusal, PluginDirectoryReadGrantError } from "./plugin-directory-read-grant-types.js";
 
 function classifyBackendFailure(error: unknown): unknown {
@@ -232,7 +232,7 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
             void spawning.catch(fail);
             const native = await nativePending;
             owned = new MxcNativeProcess(native);
-            for (const directory of approvedReadDirectories) directory.assertOrdinary();
+            for (const directory of approvedReadDirectories) directory.assertCurrent();
             processPin = runtime.pinProcess(owned.id);
             await spawning;
             const observed = new Promise<void>((resolve) => {

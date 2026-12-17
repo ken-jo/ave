@@ -6,6 +6,11 @@ import { MxcProcessContractError } from "./mxc-extension-errors.js";
 import type { WindowsDirectoryHandleSource } from "../shared/windows-path-facts.js";
 
 export interface MxcStartAuthorization { readonly path: string; readonly digest: string }
+
+export interface MxcApprovedReadHandleSource extends WindowsDirectoryHandleSource {
+  readonly canonicalPath: string;
+}
+
 const digest = (contents: string): string => createHash("sha256").update(contents).digest("hex");
 
 function filesystemIdentity(paths: readonly string[]): string {
@@ -29,7 +34,7 @@ export function assertMxcStartPathsMeasurable(root: string, paths: readonly stri
 
 /** A one-use marker in the already-proved host-only runtime root. */
 export function createMxcStartAuthorization(root: string, paths?: readonly string[], cwdHold?: WindowsDirectoryHandleSource,
-  dataHold?: WindowsDirectoryHandleSource, approvedReadHolds?: readonly WindowsDirectoryHandleSource[]): MxcStartAuthorization & { revoke(): void } {
+  dataHold?: WindowsDirectoryHandleSource, approvedReadHolds?: readonly MxcApprovedReadHandleSource[]): MxcStartAuthorization & { revoke(): void } {
   const path = join(root, `release-${randomUUID()}`);
   const pinnedPaths = paths && [...new Set([root, ...paths])];
   const contents = pinnedPaths === undefined ? "" : JSON.stringify({ paths: pinnedPaths, identity: filesystemIdentity(pinnedPaths),
@@ -45,7 +50,7 @@ export function createMxcStartAuthorization(root: string, paths?: readonly strin
 export function assertMxcStartAuthorization(proof: MxcStartAuthorization): {
   cwdHold?: WindowsDirectoryHandleSource;
   dataHold?: WindowsDirectoryHandleSource;
-  approvedReadHolds?: readonly WindowsDirectoryHandleSource[];
+  approvedReadHolds?: readonly MxcApprovedReadHandleSource[];
 } {
   const refuse = (): never => { throw new MxcProcessContractError("Extension authorization expired before native creation"); };
   try {
@@ -53,7 +58,7 @@ export function assertMxcStartAuthorization(proof: MxcStartAuthorization): {
     if (digest(contents) !== proof.digest) refuse();
     const receipt = JSON.parse(contents) as { paths: string[]; identity: string; deadline: number;
       cwdHold?: WindowsDirectoryHandleSource; dataHold?: WindowsDirectoryHandleSource;
-      approvedReadHolds?: readonly WindowsDirectoryHandleSource[] };
+      approvedReadHolds?: readonly MxcApprovedReadHandleSource[] };
     if (Date.now() >= receipt.deadline || filesystemIdentity(receipt.paths) !== receipt.identity
       || readFileSync(proof.path, "utf8") !== contents || Date.now() >= receipt.deadline) refuse();
     return receipt;

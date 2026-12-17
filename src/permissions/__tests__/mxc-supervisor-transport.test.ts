@@ -22,14 +22,14 @@ import { substitutionOutcome } from "../../../tools/mxc-probes/packaged-holder-b
 import type { MxcSupervisorRuntime } from "../mxc-supervisor-bootstrap.js";
 import { createMxcImageDaclReader } from "../mxc-supervisor-image-dacl.js";
 import { holdMxcSupervisorImage } from "../mxc-supervisor-image-hold.js";
-import { PluginDirectoryReadGrantError } from "../plugin-directory-read-grant-types.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, win32 } from "node:path";
 import { createMxcStartAuthorization } from "../mxc-start-authorization.js";
 import { holdWindowsDirectory, type HeldWindowsDirectory } from "../../shared/windows-path-facts.js";
-import { adoptMxcApprovedReadHold, adoptMxcSupervisorDirectoryHold } from "../mxc-supervisor-cwd-hold.js";
+import { adoptMxcApprovedReadHold } from "../mxc-supervisor-approved-child.js";
+import { adoptMxcSupervisorDirectoryHold } from "../mxc-supervisor-cwd-hold.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { getHostResources } from "../../main/host-resources.js";
 import { spawnManaged } from "../../main/managed-child-processes.js";
@@ -728,19 +728,43 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
     }
   });
 
-  it.each(["empty", "reparse", "query failed", "job still active"] as const)(
-    "checks adopted handles and verified release before reporting an approved-read refusal (%s)", async (scenario) => {
+  it.each([
+    ["empty", undefined],
+    ["reparse", "plugin-read-root-reparse"],
+    ["query failed", "plugin-read-root-unverified"],
+    ["job still active", "cleanup-unverified"],
+    ["volume mismatch", "plugin-read-root-changed"],
+    ["file ID mismatch", "plugin-read-root-changed"],
+    ["identity unavailable", undefined],
+    ["identity query failed", "plugin-read-root-unverified"],
+    ["identity unavailable with reparse", "plugin-read-root-reparse"],
+  ] as const)(
+    "checks approved-read admission and handle release (%s)", async (scenario, refusal) => {
       const root = mkdtempSync(join(tmpdir(), "mxc-approved-read-"));
-      const source = { pid: 52, creationTime: "53", handles: ["54"] };
+      const source = { pid: 52, creationTime: "53", handles: ["54"], canonicalPath: root };
       const release = createMxcStartAuthorization(root, [root], undefined, undefined, [source]);
       const f = transportFixture();
       let nativeCreated = false;
       const close = vi.fn(() => 1);
+      const releaseChild = vi.fn();
+      const open = vi.fn(() => {
+        expect(nativeCreated).toBe(true);
+        return 56n;
+      });
       const attributes = vi.fn((handle: bigint, infoClass: number, out: Buffer) => {
-        expect(handle).toBe(55n);
+        expect([55n, 56n]).toContain(handle);
+        if (infoClass === 18) {
+          expect(nativeCreated).toBe(true);
+          if (scenario === "identity unavailable" || scenario === "identity query failed" || scenario === "identity unavailable with reparse") return 0;
+          out.writeBigUInt64LE(handle === 56n && scenario === "volume mismatch" ? 2n : 1n);
+          out.writeBigUInt64LE(handle === 56n && scenario === "file ID mismatch" ? 4n : 3n, 16);
+          return 1;
+        }
         expect(infoClass).toBe(9);
         if (nativeCreated && scenario === "query failed") return 0;
-        out.writeUInt32LE(nativeCreated ? 0x410 : 0x10);
+        const reparsed = (nativeCreated && (scenario === "reparse" || scenario === "job still active"))
+          || (handle === 56n && scenario === "identity unavailable with reparse");
+        out.writeUInt32LE(reparsed ? 0x410 : 0x10);
         return 1;
       });
       const ffi = {
@@ -753,41 +777,54 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
             out.writeBigInt64LE(55n);
             return 1;
           };
+          if (signature.includes("CreateFileW")) return open;
+          if (signature.includes("GetLastError")) return () => scenario === "identity query failed" ? 5 : 50;
           if (signature.includes("CloseHandle")) return close;
           if (signature.includes("GetFileInformationByHandleEx")) return attributes;
           throw new Error(`Unexpected native call: ${signature}`);
         },
       } as unknown as Ffi.LibraryHandle;
-      f.runtime.prepareApprovedReadDirectoryHold = async () => input => adoptMxcApprovedReadHold(ffi, input, () => {
-        if (scenario === "empty") throw new PluginDirectoryReadGrantError("plugin-read-root-empty");
-        return () => {};
-      });
+      f.runtime.prepareApprovedReadDirectoryHold = async () => input =>
+        adoptMxcApprovedReadHold(ffi, input, () => scenario === "empty" ? undefined : releaseChild);
       f.runtime.isLifetimeJobDrained = () => scenario !== "job still active";
       f.spawn.mockImplementation(async () => {
         nativeCreated = true;
         return f.fixture.native as unknown as MxcProcess;
       });
       const events: string[] = [];
+      let accepted: OwnedMxcExtensionProcess | undefined;
       try {
-        const launch = f.launch(undefined, event => { events.push(event.type); }, undefined, undefined, { release });
-        if (scenario === "empty") {
-          await expect(launch).rejects.toMatchObject({ code: "plugin-read-root-empty" });
-          expect(f.spawn).not.toHaveBeenCalled();
-          expect(close).toHaveBeenCalledWith(55n);
-          return;
+        const launch = f.launch(undefined, event => { events.push(event.type); }, undefined, undefined, { release })
+          .then(child => { accepted = child; return child; });
+        if (refusal === undefined) {
+          const child = await launch;
+          expect(events).toContain("native-created");
+          expect(close).not.toHaveBeenCalledWith(55n);
+          await child.dispose();
+          accepted = undefined;
+        } else {
+          if (refusal === "cleanup-unverified") await expect(launch).rejects.toBeInstanceOf(MxcProcessCleanupError);
+          else await expect(launch).rejects.toMatchObject({ code: refusal });
+          expect(events).not.toContain("native-created");
         }
-        if (scenario === "job still active") await expect(launch).rejects.toBeInstanceOf(MxcProcessCleanupError);
-        else await expect(launch).rejects.toMatchObject({
-          code: scenario === "reparse" ? "plugin-read-root-reparse" : "plugin-read-root-unverified",
-        });
-        expect(attributes).toHaveBeenCalledTimes(3);
-        expect(events).not.toContain("native-created");
+        await f.service.catch(() => {});
+        if (scenario === "reparse" || scenario === "query failed" || scenario === "job still active") {
+          expect(open).not.toHaveBeenCalled();
+        } else {
+          expect(open).toHaveBeenCalledExactlyOnceWith(root, 0x80, 7, null, 3, 0x02200000, null);
+          expect(close).toHaveBeenCalledWith(56n);
+        }
         expect(f.fixture.native.kill).toHaveBeenCalledOnce();
         expect(f.fixture.native.dispose).toHaveBeenCalledOnce();
         expect(close).toHaveBeenCalledWith(55n);
+        expect(releaseChild).toHaveBeenCalledTimes(scenario === "empty" ? 0 : 1);
       } finally {
-        release.revoke();
-        rmSync(root, { recursive: true, force: true });
+        try {
+          await accepted?.dispose();
+        } finally {
+          release.revoke();
+          rmSync(root, { recursive: true, force: true });
+        }
       }
     },
   );

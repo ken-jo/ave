@@ -511,7 +511,8 @@ async function spawnPackaged(request: ContainerRequest, options: MxcNativeSpawnO
   };
   const paths = supervisorReleasePaths(request, holder?.paths ?? []);
   const release = commitUnderAdmission(beforeSupervisor, () =>
-    createMxcStartAuthorization(root, paths, cwdSource, dataSource, holder?.approvedReadHolds?.map(hold => hold.source)));
+    createMxcStartAuthorization(root, paths, cwdSource, dataSource,
+      holder?.approvedReadHolds?.map(hold => ({ ...hold.source, canonicalPath: hold.directory.canonicalPath }))));
   try {
     const env = commitUnderAdmission(beforeSupervisor, () => mxcSupervisorEnvironment());
     return await spawnWith(request, nodeModules, entry, (file, modules, generation) => spawnManaged(process.execPath, [file, modules, generation], {

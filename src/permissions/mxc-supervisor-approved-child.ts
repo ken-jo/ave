@@ -1,16 +1,89 @@
 import type * as Ffi from "koffi";
+import type { MxcApprovedReadHandleSource } from "./mxc-start-authorization.js";
+import { adoptDirectoryHandles } from "./mxc-supervisor-cwd-hold.js";
 import { PluginDirectoryReadGrantError } from "./plugin-directory-read-grant-types.js";
 
 const STATUS_NO_MORE_FILES = 0x80000006;
 const FILE_NAMES_INFORMATION = 12;
 const FILE_ATTRIBUTE_TAG_INFO = 9;
+const FILE_ID_INFO = 18;
 const FILE_ATTRIBUTE_REPARSE_POINT = 0x400;
+const ID_QUERY_UNSUPPORTED = [1, 50, 87, 120]; // INVALID_FUNCTION, NOT_SUPPORTED, INVALID_PARAMETER, CALL_NOT_IMPLEMENTED
+const DIRECTORY_OPEN_FLAGS = 0x02000000 | 0x00200000; // FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT
 const CHILD_ACCESS = 0x100081; // SYNCHRONIZE | FILE_READ_ATTRIBUTES | FILE_READ_DATA
 const CHILD_SHARE = 0x3; // FILE_SHARE_READ | FILE_SHARE_WRITE
 const CHILD_OPTIONS = 0x204020; // FILE_OPEN_REPARSE_POINT | FILE_OPEN_FOR_BACKUP_INTENT | FILE_SYNCHRONOUS_IO_NONALERT
 const OBJ_DONT_REPARSE = 0x1000;
 
-export function holdMxcApprovedReadChild(ffi: typeof Ffi, kernel: Ffi.LibraryHandle, leaf: bigint): () => void {
+export interface MxcApprovedReadHold {
+  assertCurrent(): void;
+  release(): void;
+}
+
+export function adoptMxcApprovedReadHold(
+  kernel: Ffi.LibraryHandle,
+  source: MxcApprovedReadHandleSource,
+  holdChild: (leaf: bigint) => (() => void) | undefined,
+): MxcApprovedReadHold {
+  const unverified = () => new PluginDirectoryReadGrantError("plugin-read-root-unverified");
+  let releaseDirectories: (() => void) | undefined;
+  let releaseChild: (() => void) | undefined;
+  try {
+    const attributes = kernel.func("int __stdcall GetFileInformationByHandleEx(intptr_t, int, void *, uint32_t)");
+    const open = kernel.func("intptr_t __stdcall CreateFileW(str16, uint32_t, uint32_t, void *, uint32_t, uint32_t, void *)");
+    const close = kernel.func("int __stdcall CloseHandle(intptr_t)");
+    const lastError = kernel.func("uint32_t __stdcall GetLastError()");
+    const { handles, release } = adoptDirectoryHandles(kernel, source);
+    releaseDirectories = release;
+    const leaf = handles.at(-1);
+    if (leaf === undefined) throw unverified();
+    const assertOrdinaryDirectory = (handle: number | bigint) => {
+      const info = Buffer.alloc(8);
+      if (!attributes(handle, FILE_ATTRIBUTE_TAG_INFO, info, info.length)) throw unverified();
+      const flags = info.readUInt32LE();
+      if ((flags & FILE_ATTRIBUTE_REPARSE_POINT) !== 0 || info.readUInt32LE(4) !== 0) {
+        throw new PluginDirectoryReadGrantError("plugin-read-root-reparse");
+      }
+      if ((flags & 0x10) === 0) throw unverified();
+    };
+    const readIdentity = (handle: number | bigint): Buffer | undefined => {
+      const identity = Buffer.alloc(24); // 64-bit volume serial and 128-bit file ID
+      if (attributes(handle, FILE_ID_INFO, identity, identity.length)) return identity;
+      if (!ID_QUERY_UNSUPPORTED.includes(lastError())) throw unverified();
+    };
+    handles.forEach(assertOrdinaryDirectory);
+    releaseChild = holdChild(leaf);
+    handles.forEach(assertOrdinaryDirectory);
+    return {
+      assertCurrent() {
+        if (handles.length === 0) throw unverified();
+        handles.forEach(assertOrdinaryDirectory);
+        // Reopen the approved name with attribute access, all sharing, and no following of the leaf.
+        const reopened = open(source.canonicalPath, 0x80, 7, null, 3, DIRECTORY_OPEN_FLAGS, null);
+        if (!reopened || reopened === -1 || reopened === -1n) throw unverified();
+        try {
+          const heldIdentity = readIdentity(leaf);
+          const reopenedIdentity = readIdentity(reopened);
+          if (heldIdentity !== undefined && reopenedIdentity !== undefined && !heldIdentity.equals(reopenedIdentity)) {
+            throw new PluginDirectoryReadGrantError("plugin-read-root-changed");
+          }
+          assertOrdinaryDirectory(reopened);
+        } finally {
+          close(reopened);
+        }
+      },
+      release() {
+        try { releaseChild?.(); } finally { releaseChild = undefined; release(); }
+      },
+    };
+  } catch (error) {
+    try { releaseChild?.(); } finally { releaseDirectories?.(); }
+    if (error instanceof PluginDirectoryReadGrantError) throw error;
+    throw new PluginDirectoryReadGrantError("plugin-read-root-unverified", { cause: error });
+  }
+}
+
+export function holdMxcApprovedReadChild(ffi: typeof Ffi, kernel: Ffi.LibraryHandle, leaf: bigint): (() => void) | undefined {
   const ntdll = ffi.load("ntdll.dll");
   const UnicodeString = ffi.struct({ length: "uint16_t", maximumLength: "uint16_t", buffer: "void *" });
   const ObjectAttributes = ffi.struct({
@@ -34,7 +107,8 @@ export function holdMxcApprovedReadChild(ffi: typeof Ffi, kernel: Ffi.LibraryHan
   for (let restart = true; ; restart = false) {
     const status = queryDirectory(leaf, null, null, null, ioStatus, entry, entry.length, FILE_NAMES_INFORMATION, true, null, restart);
     if ((status >>> 0) === STATUS_NO_MORE_FILES) {
-      throw new PluginDirectoryReadGrantError(sawEntry ? "plugin-read-root-unverified" : "plugin-read-root-empty");
+      if (sawEntry) throw new PluginDirectoryReadGrantError("plugin-read-root-unverified");
+      return undefined;
     }
     if (status !== 0) throw new PluginDirectoryReadGrantError("plugin-read-root-unverified");
     const length = entry.readUInt32LE(8);

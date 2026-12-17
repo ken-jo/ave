@@ -26,7 +26,7 @@ export async function confirmPluginDirectoryRead(
   const options: MessageBoxOptions = {
     type: "question",
     title: t("pluginDirectoryRead.title"),
-    message: t("pluginDirectoryRead.confirm", { plugin, worker }),
+    message: t("pluginDirectoryRead.confirm", { extension: plugin, worker }),
     detail: directory.canonicalPath,
     buttons: [t("pluginDirectoryRead.cancel"), t("pluginDirectoryRead.allow")],
     defaultId: 0,
