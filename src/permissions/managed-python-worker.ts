@@ -1,14 +1,17 @@
 import { lstatSync, readFileSync, readSync } from "node:fs";
+import { createRequire } from "node:module";
 import { win32 } from "node:path";
+import type * as Ffi from "koffi";
 import { resolveUvTarget } from "../../scripts/uv-targets.mjs";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { AVE_HOME_RUNTIME_DIRECTORY, aveHome } from "../shared/ave-home.js";
-import { isWindowsReparseFreeHandle } from "../shared/verified-file-identity.js";
+import { bindWindowsFileHandle, isWindowsReparseFreeHandle } from "../shared/verified-file-identity.js";
 import { matchesWindowsConfigurationFacts, openWindowsConfigurationHandles, windowsConfigurationDirectoryEntries } from "../shared/windows-configuration-handles.js";
 import { isWindowsPathAtOrUnder } from "../shared/windows-path-containment.js";
 import { admitWindowsReparse, pinWindowsPaths, readWindowsDacls, WINDOWS_ADMINISTRATORS_SID, WINDOWS_SYSTEM_SID, windowsPathKey, type WindowsPathFacts } from "../shared/windows-path-facts.js";
 import { ManagedPythonUnverifiedError } from "./mxc-extension-errors.js";
 import { hasUntrustedAclWriters } from "./mxc-install-acl.js";
+import { createMxcImageDaclReader, type MxcImageDacl } from "./mxc-supervisor-image-dacl.js";
 import type { PluginWorkerSpec } from "../plugins/public-contract.js";
 
 const MANAGED_PYTHON_VERSION = resolveUvTarget("win32", "x64").managedPython?.key
@@ -476,17 +479,32 @@ export function managedPythonBootstrapPath(image: string): string {
   return win32.join(win32.dirname(win32.dirname(image)), `ave-selfpipe-${SELF_PIPE_SHA256}.py`);
 }
 
+let readBootstrapDacl: ((fd: number) => MxcImageDacl | undefined) | undefined;
+
+function bindBootstrapDaclReader(): (fd: number) => MxcImageDacl | undefined {
+  const requireNative = typeof require === "function" ? require : createRequire(import.meta.url);
+  const ffi: typeof Ffi = requireNative("koffi");
+  const kernel = ffi.load("kernel32.dll");
+  const directory = Buffer.alloc(32768 * 2);
+  const length = kernel.func("uint32_t __stdcall GetSystemDirectoryW(void *, uint32_t)")(directory, 32768);
+  if (!length || length >= 32768) throw new ManagedPythonUnverifiedError("self-pipe bootstrap DACL reader could not be initialized");
+  const system = directory.toString("utf16le", 0, length * 2);
+  const getHandle = bindWindowsFileHandle(ffi);
+  const readDacl = createMxcImageDaclReader(ffi, kernel, ffi.load(win32.join(system, "advapi32.dll")));
+  return fd => readDacl(getHandle(fd));
+}
+
 export function assertManagedPythonBootstrap(image: string): void {
   const path = managedPythonBootstrapPath(image);
   try {
     if (!isManagedPythonRuntimePath(path) || win32.normalize(path) !== path) {
       throw new ManagedPythonUnverifiedError("self-pipe bootstrap is outside the managed runtime or its path is not normalized");
     }
+    // Use the path query for path and token facts. Authorization uses the retained handle's security descriptor.
     const [facts] = readWindowsDacls([path]);
     if (!isOrdinaryManagedPythonPath(path, false, facts)) {
       throw new ManagedPythonUnverifiedError("self-pipe bootstrap missing or path is not ordinary");
     }
-    // Bind the ACL snapshot to the retained descriptor by identity and NTFS change time.
     const entries = windowsConfigurationDirectoryEntries(path, facts);
     const { handles } = openWindowsConfigurationHandles(entries);
     if (!handles) throw new ManagedPythonUnverifiedError("self-pipe bootstrap could not be held");
@@ -502,7 +520,9 @@ export function assertManagedPythonBootstrap(image: string): void {
         }
       };
       assertHeldPath();
-      const { dacl, currentUserSid, elevated } = facts;
+      const { currentUserSid, elevated } = facts;
+      readBootstrapDacl ??= bindBootstrapDaclReader();
+      const dacl = readBootstrapDacl(fd);
       if (!dacl) throw new ManagedPythonUnverifiedError("self-pipe bootstrap DACL could not be read");
       if (dacl.owner !== currentUserSid && !(elevated && dacl.owner === WINDOWS_ADMINISTRATORS_SID)) {
         throw new ManagedPythonUnverifiedError("self-pipe bootstrap has an unexpected owner");

@@ -14,6 +14,7 @@ import * as aveHomeAuthority from "../../shared/ave-home-authority.js";
 import { win32SystemBinary } from "../../shared/ave-home.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { windowsCommandLine } from "../../shared/windows-command-line.js";
+import * as windowsPathFacts from "../../shared/windows-path-facts.js";
 import { windowsPowerShellEnv } from "../../shared/windows-powershell-env.js";
 import { assertManagedPythonBootstrap, assertOrdinaryManagedPythonPath, managedPythonBootstrapPath, managedPythonMarkerMatches, selectManagedPythonWorker } from "../managed-python-worker.js";
 import { prepareManagedPythonBootstrap } from "../managed-python-bootstrap-publish.js";
@@ -460,12 +461,25 @@ finally:
     addGrant("S-1-15-2-1", "ReadAndExecute"); // All Application Packages
     expect(() => assertManagedPythonBootstrap(image)).not.toThrow();
     expect(prepareManagedPythonBootstrap(image)).toBe(path);
+    const cleanDacl = windowsPathFacts.readWindowsDacls([path])[0]?.dacl;
+    if (!cleanDacl) throw new Error("Expected a readable fixture DACL");
 
     addGrant("S-1-1-0", "WriteData"); // Everyone
     const unverified = expect.objectContaining({ code: "managed-python-unverified", reason: expect.stringContaining("untrusted writer") });
     expect(() => assertManagedPythonBootstrap(image)).toThrow(unverified);
     expect(() => prepareManagedPythonBootstrap(image)).toThrow(unverified);
     expect(readFileSync(path)).toEqual(contents);
+
+    // Report the earlier clean DACL with fresh path metadata so the retained handle decides admission.
+    const [facts] = windowsPathFacts.readWindowsDacls([path]);
+    if (!facts) throw new Error("Expected fresh fixture path facts");
+    const pathDacl = vi.spyOn(windowsPathFacts, "readWindowsDacls").mockReturnValueOnce([{ ...facts, dacl: cleanDacl }]);
+    try {
+      expect(() => assertManagedPythonBootstrap(image)).toThrow(unverified);
+      expect(pathDacl).toHaveBeenCalledWith([path]);
+    } finally {
+      pathDacl.mockRestore();
+    }
   });
 
   it.each([true, false])("verifies a competing publisher after a create-only collision (valid=%s)", (valid) => {
