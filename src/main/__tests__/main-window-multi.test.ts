@@ -50,7 +50,7 @@ const electronMock = vi.hoisted(() => {
       if (this.destroyed) throw new TypeError("Object has been destroyed");
       return this.contents;
     }
-    constructor(readonly options: { show?: boolean }) { this.visible = options.show ?? true; }
+    constructor(readonly options: { show?: boolean; webPreferences?: unknown }) { this.visible = options.show ?? true; }
     private pushContents(name: string, fn: Listener) {
       this.contentsListeners.set(name, [...(this.contentsListeners.get(name) ?? []), fn]);
     }
