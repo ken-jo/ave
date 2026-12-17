@@ -876,6 +876,15 @@ export async function executeAuthorizedToolInvocation(
         manager.browserSites.allow(sessionId, url, choice);
       },
       hasExactBrowserSiteGrant: (url: string) => Boolean(sessionId && services.permissionManager?.browserSites.hasExactOriginGrant(sessionId, url)),
+      onBrowserSiteRevoked: (targetUrl: string, listener: () => void) => {
+        const manager = services.permissionManager;
+        const targetOrigin = browserOrigin(targetUrl) ?? targetUrl;
+        if (!sessionId || !manager) return () => {};
+        return manager.browserSites.onRevoked((revokedSession, revokedOrigin) => {
+          if (revokedSession !== sessionId) return;
+          if (revokedOrigin === "*" || revokedOrigin === targetOrigin) listener();
+        });
+      },
       ...(tool.name === BROWSER_TOOL.batch ? (() => {
         let batchStepIndex = 0;
         const stepCallbacks = callbacks

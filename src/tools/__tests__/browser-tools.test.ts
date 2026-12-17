@@ -15,7 +15,7 @@ import { setReviewerForTest } from "../../__tests__/support/reviewer-judge.js";
  * who is asked when (agent tab vs user tab, per origin, per action), the TOCTOU re-check, window scope, denied schemes, the untrusted-content fence, and user takeover cancelling a pending action. */
 import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import { mkdtempSync } from "node:fs";
-import { getLocale, setLocale, t } from "../../i18n/index.js";
+import { getLocale, loadLocaleMessages, setLocale, t } from "../../i18n/index.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
@@ -3092,6 +3092,135 @@ describe("browser tools", () => {
         allowedChoices: ["allow-once", "deny-once"],
       });
       expect(hDenied.page.calls).toEqual([]);
+    }
+  });
+
+  it("aborts and rejects in-flight browser_eval when its this-site grant is revoked", async () => {
+    const h = harness({ mode: "allow" });
+    const tab = await h.agentTab("https://app.example/");
+    h.manager.browserSites.allow(HOST_SESSION, "https://app.example/", "this-site");
+    let capturedTarget: BrowserActionTab<FakeGuest> | undefined;
+    let notifyEntered!: () => void;
+    let releaseEval!: () => void;
+    const entered = new Promise<void>((resolve) => { notifyEntered = resolve; });
+    const gate = new Promise<void>((resolve) => { releaseEval = resolve; });
+    h.page.actions.evalPage = async (target, expression) => {
+      capturedTarget = target;
+      notifyEntered();
+      await gate;
+      target.assertGrantCurrent?.();
+      if (target.signal.aborted) {
+        throw new Error("aborted after site revocation");
+      }
+      return { url: target.tab.guest?.getURL() ?? "", title: target.tab.guest?.getTitle() ?? "", value: expression, truncated: false };
+    };
+
+    const pending = h.run(BROWSER_TOOL.eval, { tabId: tab.handle, expression: "document.title" });
+    await entered;
+    expect(h.manager.browserSites.revoke(HOST_SESSION, "https://app.example/")).toBe(true);
+    releaseEval();
+    const res = await pending;
+    expect(res.isError).toBe(true);
+    expect(capturedTarget?.signal.aborted).toBe(true);
+    expect(() => capturedTarget?.assertGrantCurrent?.()).toThrow();
+  });
+
+  it("discloses page JavaScript network and non-HttpOnly storage reach in browser_eval description", async () => {
+    const prev = getLocale();
+    try {
+      await loadLocaleMessages("en");
+      setLocale("en");
+      const enHarness = harness();
+      const enTool = enHarness.browserTools.find((tool) => tool.name === BROWSER_TOOL.eval);
+      expect(enTool?.description).toMatch(/network/i);
+      expect(enTool?.description).toMatch(/non-HttpOnly/i);
+
+      await loadLocaleMessages("ko");
+      setLocale("ko");
+      const koHarness = harness();
+      const koTool = koHarness.browserTools.find((tool) => tool.name === BROWSER_TOOL.eval);
+      expect(koTool?.description).toContain("네트워크");
+      expect(koTool?.description).toMatch(/HttpOnly/);
+    } finally {
+      setLocale(prev);
+    }
+  });
+
+  it("enforces an explicit GET/HEAD header allowlist on browser_fetch and admits safe read headers", async () => {
+    const h = harness({ mode: "allow" });
+    const tab = await h.agentTab("https://app.example/");
+    h.manager.browserSites.allow(HOST_SESSION, "https://app.example/", "this-site");
+
+    for (const badHeaders of [
+      { "X-HTTP-Method-Override": "DELETE" },
+      { "x-method-override": "POST" },
+      { "X-Original-Method": "PUT" },
+      { "Content-Type": "application/json" },
+      { "X-Custom-Header": "1" },
+    ]) {
+      const rejected = await h.run(BROWSER_TOOL.fetch, {
+        tabId: tab.handle,
+        url: "https://app.example/api/data",
+        headers: badHeaders,
+      });
+      expect(rejected.isError).toBe(true);
+    }
+    expect(h.cards).toEqual([]);
+    expect(h.page.calls).toEqual([]);
+
+    const allowed = await h.run(BROWSER_TOOL.fetch, {
+      tabId: tab.handle,
+      url: "https://app.example/api/data",
+      headers: {
+        Accept: "application/json",
+        "Accept-Language": "en-US",
+        "Cache-Control": "no-cache",
+        "If-Modified-Since": "Wed, 21 Oct 2015 07:28:00 GMT",
+        "If-None-Match": '"v1"',
+        Pragma: "no-cache",
+        Range: "bytes=0-100",
+      },
+    });
+    expect(allowed.isError).toBe(false);
+  });
+
+  it("aborts and fails browser_fetch authorization if grant is revoked, document changes, or control is paused mid-flight", async () => {
+    for (const scenario of ["revoke", "document-change", "pause"] as const) {
+      const h = harness({ mode: "allow" });
+      const tab = await h.agentTab("https://app.example/");
+      h.manager.browserSites.allow(HOST_SESSION, "https://app.example/", "this-site");
+      let capturedTarget: BrowserActionTab<FakeGuest> | undefined;
+      let capturedAssertAuthorized: (() => void) | undefined;
+      let notifyEntered!: () => void;
+      let releaseFetch!: () => void;
+      const entered = new Promise<void>((resolve) => { notifyEntered = resolve; });
+      const gate = new Promise<void>((resolve) => { releaseFetch = resolve; });
+      h.page.actions.fetchPage = async (target, options) => {
+        capturedTarget = target;
+        capturedAssertAuthorized = options.assertAuthorized;
+        notifyEntered();
+        await gate;
+        options.assertAuthorized?.();
+        if (target.signal.aborted) {
+          throw new Error("aborted after losing authorization");
+        }
+        return { url: options.url, finalUrl: options.url, status: 200, statusText: "OK", headers: {}, body: "ok", truncated: false };
+      };
+
+      const pending = h.run(BROWSER_TOOL.fetch, { tabId: tab.handle, url: "https://app.example/api/me" });
+      await entered;
+      if (scenario === "revoke") {
+        expect(h.manager.browserSites.revoke(HOST_SESSION, "https://app.example/")).toBe(true);
+      } else if (scenario === "document-change") {
+        h.tabs.documentChanged(tab.guest.id);
+      } else {
+        expect(h.tabs.pause(1, `renderer-${tab.guest.id}`)).toBe(true);
+      }
+      releaseFetch();
+      const res = await pending;
+      expect(res.isError, scenario).toBe(true);
+      expect(capturedTarget?.signal.aborted, scenario).toBe(true);
+      expect(() => capturedAssertAuthorized?.(), scenario).toThrow();
     }
   });
 });

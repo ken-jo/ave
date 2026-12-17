@@ -1,10 +1,27 @@
-import { BROWSER_OUTPUT_MAX_CHARS } from "../../shared/browser-tools.js";
+import { BROWSER_OUTPUT_MAX_CHARS, browserOrigin } from "../../shared/browser-tools.js";
 import type { BrowserEvalResult } from "../../tools/browser-tools.js";
 import { BrowserActionError, throwIfAborted, withGuardedAction, type ActionTarget } from "./browser-action-guard.js";
 import type { BrowserGuest, BrowserTabRecord } from "./browser-tab-registry.js";
 
 export const BROWSER_EVAL_MAX_EXPRESSION_CHARS = 32_768;
 export const BROWSER_EVAL_MAX_ARGS_BYTES = 32_768;
+
+interface CdpExecutionContext {
+  readonly id?: number;
+  readonly origin?: string;
+  readonly name?: string;
+  readonly uniqueId?: string;
+  readonly auxData?: {
+    readonly isDefault?: boolean;
+    readonly frameId?: string;
+    readonly type?: string;
+  };
+}
+
+interface BoundExecutionContext {
+  readonly id: number;
+  readonly uniqueId?: string;
+}
 
 interface CdpEvaluateResponse {
   result?: {
@@ -59,19 +76,83 @@ export async function evaluateBrowserExpression<G extends BrowserGuest>(
   if (tab.targetKind === "popup" || tab.openerTabId !== null) {
     throw new BrowserActionError("popup-disallowed", "browser_eval is not allowed in popup tabs with an opener");
   }
+  const expectedOrigin = browserOrigin(target.url());
+  if (!expectedOrigin) {
+    throw new BrowserActionError("eval-context-unavailable", "browser_eval requires a page with an HTTP(S) origin");
+  }
   const evalSource = buildEvaluationSource(expression, args);
   let response: CdpEvaluateResponse | undefined;
   await withGuardedAction(target, async (guarded) => {
     throwIfAborted(guarded.signal);
-    response = await guarded.finishWithInput(async () =>
-      guarded.cdp.send("Runtime.evaluate", {
-        expression: evalSource,
-        returnByValue: true,
-        awaitPromise: true,
-        userGesture: false,
-        timeout: timeoutMs,
-      }) as Promise<CdpEvaluateResponse | undefined>,
-    );
+    const matchingContexts = new Map<number, BoundExecutionContext>();
+    const stopContextWatch = guarded.cdp.onEvent((method, params) => {
+      if (method === "Runtime.executionContextCreated") {
+        const ctx = (params as { context?: CdpExecutionContext }).context;
+        if (
+          !ctx ||
+          typeof ctx.id !== "number" ||
+          !Number.isInteger(ctx.id) ||
+          ctx.auxData?.isDefault !== true ||
+          (ctx.auxData.type !== undefined && ctx.auxData.type !== "default") ||
+          ctx.auxData.frameId !== guarded.initialFrameId ||
+          browserOrigin(ctx.origin ?? "") !== expectedOrigin
+        ) {
+          return;
+        }
+        matchingContexts.set(ctx.id, {
+          id: ctx.id,
+          ...(typeof ctx.uniqueId === "string" && ctx.uniqueId.length > 0 ? { uniqueId: ctx.uniqueId } : {}),
+        });
+        return;
+      }
+      if (method === "Runtime.executionContextDestroyed") {
+        const { executionContextId, executionContextUniqueId } = params as {
+          executionContextId?: number;
+          executionContextUniqueId?: string;
+        };
+        if (typeof executionContextId === "number") matchingContexts.delete(executionContextId);
+        if (typeof executionContextUniqueId === "string" && executionContextUniqueId.length > 0) {
+          for (const [id, entry] of matchingContexts) {
+            if (entry.uniqueId === executionContextUniqueId) matchingContexts.delete(id);
+          }
+        }
+        return;
+      }
+      if (method === "Runtime.executionContextsCleared") {
+        matchingContexts.clear();
+      }
+    });
+
+    try {
+      await guarded.cdp.send("Runtime.enable");
+      throwIfAborted(guarded.signal);
+      guarded.assertCurrent?.(false);
+      const boundContext = [...matchingContexts.values()].at(-1);
+      if (!boundContext) {
+        throw new BrowserActionError(
+          "eval-context-unavailable",
+          "browser_eval requires an active main-world execution context for the approved document",
+        );
+      }
+      const contextSelector = boundContext.uniqueId !== undefined
+        ? { uniqueContextId: boundContext.uniqueId }
+        : { contextId: boundContext.id };
+      response = await guarded.finishWithInput(async () =>
+        guarded.cdp.send("Runtime.evaluate", {
+          expression: evalSource,
+          ...contextSelector,
+          returnByValue: true,
+          awaitPromise: true,
+          userGesture: false,
+          timeout: timeoutMs,
+        }) as Promise<CdpEvaluateResponse | undefined>,
+      );
+    } finally {
+      stopContextWatch();
+      if (!guarded.signal.aborted) {
+        await target.cdp.send("Runtime.disable").catch(() => {});
+      }
+    }
   });
 
   if (response?.exceptionDetails) {

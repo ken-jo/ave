@@ -119,7 +119,10 @@ export interface BrowserGuest {
   focus?(): void;
   blur?(): void;
   readonly session?: {
-    fetch(input: string, init?: RequestInit): Promise<Response>;
+    resolveProxy(url: string): Promise<string>;
+    readonly cookies: {
+      get(filter: { url: string }): Promise<ReadonlyArray<{ name: string; value: string }>>;
+    };
   };
 }
 

@@ -2946,6 +2946,9 @@ export class PermissionManager {
       input.hostShellExecutionPlan, input.disposableSubstrate,
     );
     const generation = reviewedRequest && unattendedGenerationTool(reviewedRequest);
+    const browserTabOrigin = input.approvalMemory?.kind === "key" && input.approvalMemory.scope.kind === "browser-origin"
+      ? input.approvalMemory.scope.origin
+      : undefined;
     const invocation: ToolInvocationContext = {
       toolName, source: input.source, category: input.category, pathFields: input.pathFields,
       trustOrigin: input.trustOrigin, finalInput: input.finalInput, executionCwd: input.executionCwd,
@@ -2955,6 +2958,7 @@ export class PermissionManager {
       ...(generation ? { unattendedGeneration: { effect: generation.effect, dataSent: generation.dataSent } } : {}),
       ...(input.conversationContext ? { conversationContext: input.conversationContext } : {}),
       ...(input.ownerPluginSandboxRoot ? { ownerPluginSandboxRoot: input.ownerPluginSandboxRoot } : {}),
+      ...(browserTabOrigin ? { browserTabOrigin } : {}),
     };
     const ruleVerdict = new RuleBasedRiskClassifier().classify(invocation);
     let reviewer: ReviewerAssessmentResult | undefined;

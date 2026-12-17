@@ -70,6 +70,23 @@ const BROWSER_TOOL_NAMES: ReadonlySet<string> = new Set(Object.values(BROWSER_TO
 
 const BROWSER_URL_TOOL_NAMES: ReadonlySet<string> = new Set([BROWSER_TOOL.navigate, BROWSER_TOOL.tabNew]);
 
+/** Safe read-only request headers permitted on browser_fetch (all method-override, credential, and transport headers are excluded). */
+export const BROWSER_FETCH_ALLOWED_REQUEST_HEADERS = [
+  "accept",
+  "accept-language",
+  "cache-control",
+  "if-modified-since",
+  "if-none-match",
+  "pragma",
+  "range",
+] as const;
+
+const BROWSER_FETCH_ALLOWED_HEADER_SET: ReadonlySet<string> = new Set(BROWSER_FETCH_ALLOWED_REQUEST_HEADERS);
+
+export function isAllowedBrowserFetchRequestHeader(name: string): boolean {
+  return BROWSER_FETCH_ALLOWED_HEADER_SET.has(name.toLowerCase());
+}
+
 export function isBrowserToolName(name: string): name is BrowserToolName {
   return BROWSER_TOOL_NAMES.has(name);
 }

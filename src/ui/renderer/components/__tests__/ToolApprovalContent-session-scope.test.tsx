@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { fireEvent, screen } from "@testing-library/react";
 import { renderApproval } from "./support/render-approval.js";
 import type { ApprovalRequest } from "../../types.js";
-import { t } from "../../../../i18n/runtime.js";
+import { getLocale, loadLocaleMessages, setLocale, t } from "../../../../i18n/index.js";
 
 const REQUEST: ApprovalRequest = {
   id: "site", category: "tool", toolName: "browser_navigate", source: "builtin", toolCategory: "network",
@@ -29,11 +29,42 @@ describe("ToolApprovalContent site scope", () => {
     const card = screen.getByTestId("browser-site-approval-card");
     expect(card.textContent).toContain(t("toolApprovalDialog.siteRequest"));
     expect(screen.getByTestId("browser-site-approval-origin").textContent).toBe("https://a.example");
+    expect(screen.getByTestId("browser-site-approval-this-consequence").textContent).toBe(
+      t("toolApprovalDialog.siteAllowThisConsequence"),
+    );
     expect(screen.getByTestId("browser-site-approval-any-consequence").textContent).toBe(t("toolApprovalDialog.siteAllowAnyConsequence"));
     // The tool's internal name is not what the user is deciding about.
     expect(card.textContent).not.toContain("browser_navigate");
     // The choices and their order are unchanged.
     expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual([t("toolApprovalDialog.siteAllow"), t("toolApprovalDialog.siteAllowAny"), t("toolApprovalDialog.decisionDeny")]);
+  });
+
+  it("discloses page JavaScript network and non-HttpOnly storage reach in EN and KO", async () => {
+    const prev = getLocale();
+    try {
+      await loadLocaleMessages("en");
+      setLocale("en");
+      const first = renderApproval(REQUEST, vi.fn());
+      const enDisclosure = screen.getByTestId("browser-site-approval-this-consequence").textContent ?? "";
+      expect(enDisclosure).toMatch(/JavaScript/i);
+      expect(enDisclosure).toMatch(/network/i);
+      expect(enDisclosure).toMatch(/non-HttpOnly/i);
+      expect(t("be_browserTools.evalDescription")).toMatch(/network/i);
+      expect(t("be_browserTools.evalDescription")).toMatch(/non-HttpOnly/i);
+      first.unmount();
+
+      await loadLocaleMessages("ko");
+      setLocale("ko");
+      renderApproval(REQUEST, vi.fn());
+      const koDisclosure = screen.getByTestId("browser-site-approval-this-consequence").textContent ?? "";
+      expect(koDisclosure).toMatch(/JavaScript/i);
+      expect(koDisclosure).toContain("네트워크");
+      expect(koDisclosure).toMatch(/HttpOnly/);
+      expect(t("be_browserTools.evalDescription")).toContain("네트워크");
+      expect(t("be_browserTools.evalDescription")).toMatch(/HttpOnly/);
+    } finally {
+      setLocale(prev);
+    }
   });
   it("denies dismissal by default", () => {
     const decide = vi.fn();

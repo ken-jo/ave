@@ -10,6 +10,20 @@ import { revokeSessionSiteOrigin, sessionSiteOriginAllowed } from "./user-approv
  */
 export class BrowserSitePermissions {
   private readonly sessions = new Map<string, Set<string>>();
+  private readonly revocationListeners = new Set<(sessionId: string, origin: string) => void>();
+
+  onRevoked(listener: (sessionId: string, origin: string) => void): () => void {
+    this.revocationListeners.add(listener);
+    return () => {
+      this.revocationListeners.delete(listener);
+    };
+  }
+
+  private notifyRevoked(sessionId: string, origin: string): void {
+    for (const listener of this.revocationListeners) {
+      listener(sessionId, origin);
+    }
+  }
 
   allows(sessionId: string, url: string): boolean {
     const origin = browserOrigin(url);
@@ -58,14 +72,16 @@ export class BrowserSitePermissions {
     if (origin === null) return false;
     const fetchAllow = revokeSessionSiteOrigin(sessionId, origin);
     const allowed = this.sessions.get(sessionId);
-    if (!allowed) return fetchAllow;
-    const removed = [allowed.delete(origin), allowed.delete("*")].some(Boolean);
-    if (allowed.size === 0) this.sessions.delete(sessionId);
+    const removed = allowed ? [allowed.delete(origin), allowed.delete("*")].some(Boolean) : false;
+    if (allowed && allowed.size === 0) this.sessions.delete(sessionId);
+    if (removed || fetchAllow) this.notifyRevoked(sessionId, origin);
     return removed || fetchAllow;
   }
 
   clear(sessionId: string): boolean {
-    return this.sessions.delete(sessionId);
+    const removed = this.sessions.delete(sessionId);
+    if (removed) this.notifyRevoked(sessionId, "*");
+    return removed;
   }
 
   clearMatching(matches: (sessionId: string) => boolean): boolean {

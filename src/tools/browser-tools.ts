@@ -7,10 +7,12 @@ import { resolveSessionWindow, type SessionWindowScopeDeps } from "./session-win
 import type { BrowserScreenshotOptions, BrowserScreenshot } from "../shared/browser-capture.js";
 import {
   BROWSER_BATCH_ACTIONS,
+  BROWSER_FETCH_ALLOWED_REQUEST_HEADERS,
   BROWSER_MODIFIER_KEYS,
   BROWSER_OUTPUT_MAX_CHARS,
   BROWSER_TOOL,
   browserOrigin,
+  isAllowedBrowserFetchRequestHeader,
   type BrowserModifierKey,
   type BrowserPageReadiness,
   type BrowserPageSnapshot,
@@ -79,6 +81,7 @@ export interface BrowserActionTab<G extends BrowserGuest = BrowserGuest> {
   readonly authorizeSite?: (url: string, signal?: AbortSignal) => Promise<void>;
   readonly openSitePopup?: (url: string) => Promise<void>;
   readonly approval?: { readonly tabId: string; readonly origin: string; readonly documentId: number; readonly controlGeneration: number };
+  readonly assertGrantCurrent?: () => void;
   readonly onObservationTarget?: (element: BrowserObservationElement, downloadUrl?: string) => void;
 }
 
@@ -125,6 +128,7 @@ export interface BrowserPageFetchOptions {
   readonly headers?: Readonly<Record<string, string>>;
   readonly approvedOrigin: string;
   readonly timeoutMs: number;
+  readonly assertAuthorized?: () => void;
   readonly authorizeHop?: (url: URL, signal?: AbortSignal) => Promise<void>;
 }
 
@@ -201,6 +205,22 @@ export function browserExactOriginAdmissionDenial(
         code: "browser-fetch-method-not-allowed",
         reason: "browser_fetch only supports read-only GET and HEAD requests; mutating methods are not allowed.",
       };
+    }
+  }
+  if (tool.name === BROWSER_TOOL.fetch && input.headers !== undefined) {
+    if (input.headers === null || typeof input.headers !== "object" || Array.isArray(input.headers)) {
+      return {
+        code: "browser-fetch-header-not-allowed",
+        reason: "browser_fetch headers must be a plain object mapping safe read-only request header names to strings.",
+      };
+    }
+    for (const [headerName, headerValue] of Object.entries(input.headers as Record<string, unknown>)) {
+      if (typeof headerValue !== "string" || !isAllowedBrowserFetchRequestHeader(headerName)) {
+        return {
+          code: "browser-fetch-header-not-allowed",
+          reason: `header ${headerName} is not allowed on read-only browser_fetch; allowed headers: ${BROWSER_FETCH_ALLOWED_REQUEST_HEADERS.join(", ")}.`,
+        };
+      }
     }
   }
   const resolved = browserTabResolvers.get(tool)?.(input, sessionId);

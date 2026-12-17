@@ -65,6 +65,8 @@ describe("browser tool CDP surface", () => {
     const source = readFileSync(join(REPO, path), "utf8");
     const layoutProbe = path === "src/main/browser/browser-layout-probe.ts";
     const evalModule = path === "src/main/browser/browser-eval.ts";
+    const guardModule = path === "src/main/browser/browser-action-guard.ts";
+    const pageFetchModule = path === "src/main/browser/browser-page-fetch.ts";
     if (layoutProbe) {
       expect(source.match(/session\.send\(/g)).toHaveLength(1);
       expect(source).toContain(`expression: "({ width: innerWidth, height: innerHeight, visible: document.visibilityState !== 'hidden' })", returnByValue: true`);
@@ -79,11 +81,40 @@ describe("browser tool CDP surface", () => {
       expect(source).toContain("userGesture: false");
       expect(source).toContain("awaitPromise: true");
       expect(source).toContain("returnByValue: true");
+      expect(source).toContain("Runtime.enable");
+      expect(source).toContain("Runtime.executionContextCreated");
+      expect(source).toContain("uniqueContextId");
+      expect(source).toContain("contextId");
+      expect(source).toContain("guarded.initialFrameId");
+      expect(source).toContain("isDefault");
+    }
+    if (guardModule) {
+      expect(source).not.toMatch(/\.send\(\s*["']Runtime\.(?:evaluate|enable|disable)["']/);
+    }
+    if (!evalModule && !layoutProbe) {
+      expect(source).not.toMatch(/\.send\(\s*["']Runtime\.evaluate["']/);
+    }
+    if (pageFetchModule) {
+      expect(source.match(/\.cookies\b/g)).toHaveLength(1);
+      expect(source).toContain("const url = hopValidated.url;");
+      expect(source).toContain("await session.cookies.get({ url })");
+      expect(source.indexOf("cross-origin-redirect")).toBeGreaterThan(-1);
+      expect(source.indexOf("cross-origin-redirect")).toBeLessThan(source.indexOf("await session.cookies.get({ url })"));
+      expect(source.indexOf("const url = hopValidated.url;")).toBeLessThan(source.indexOf("await session.cookies.get({ url })"));
     }
     const named = [...source.matchAll(CDP_LITERAL)].flatMap((match) => match[1] === undefined ? [] : [match[1]]);
     const siteNavigation = path === "src/main/browser/browser-site-navigation.ts";
     const siteMethods = new Set(["Fetch.requestPaused", "Fetch.continueRequest", "Fetch.failRequest", "Fetch.enable"]);
-    const selection = path === "src/main/browser/browser-actions.ts" || path === "src/main/browser/browser-action-guard.ts";
+    const evalMethods = new Set([
+      "Runtime.evaluate",
+      "Runtime.enable",
+      "Runtime.disable",
+      "Runtime.executionContextCreated",
+      "Runtime.executionContextDestroyed",
+      "Runtime.executionContextsCleared",
+    ]);
+    const guardRuntimeMethods = new Set(["Runtime.evaluate", "Runtime.enable", "Runtime.disable"]);
+    const selection = path === "src/main/browser/browser-actions.ts" || guardModule;
     const captureScroll = new Set([
       "src/main/browser/browser-capture-scroll.ts",
       "src/main/browser/browser-capture.ts",
@@ -100,7 +131,9 @@ describe("browser tool CDP surface", () => {
     }
     expect(named.filter((method) => !ALLOWED_CDP_METHODS.has(method) && !(siteNavigation && siteMethods.has(method))
       && !(selection && selectionMethods.has(method)) && !(navigationWatch && navigationMethods.has(method)) && !(path === "src/main/browser/browser-actions.ts" && method === "Emulation.setFocusEmulationEnabled")
-      && !((layoutProbe || evalModule) && method === "Runtime.evaluate")
+      && !(layoutProbe && method === "Runtime.evaluate")
+      && !(guardModule && guardRuntimeMethods.has(method))
+      && !(evalModule && evalMethods.has(method))
       && !(captureScroll.has(path) && ["Page.createIsolatedWorld", "Runtime.callFunctionOn"].includes(method)))).toEqual([]);
     for (const forbidden of [
       /\bRuntime\./,
@@ -111,11 +144,25 @@ describe("browser tool CDP surface", () => {
 
       /\bexecuteJavaScript\b/,
       /\.cookies\b/,
+      /\.cookies\.(?:set|remove|flushStore|on)\b/,
     ]) {
       if (layoutProbe && forbidden.source === "\\bRuntime\\.") continue;
       if (siteNavigation && forbidden.source === "\\bFetch\\.") continue;
       let checked = selection ? source.replace(/(["'])Runtime\.(?:callFunctionOn|releaseObject)\1/g, '""') : source;
-      if (evalModule) checked = checked.replace(/(["'])Runtime\.evaluate\1/g, '""');
+      if (guardModule) {
+        checked = checked
+          .replace('const runtimeEval = method === "Runtime.evaluate";', "")
+          .replace('const runtimeToggle = method === "Runtime.enable" || method === "Runtime.disable";', "");
+      }
+      if (evalModule) {
+        checked = checked.replace(
+          /(["'])Runtime\.(?:evaluate|enable|disable|executionContextCreated|executionContextDestroyed|executionContextsCleared)\1/g,
+          '""',
+        );
+      }
+      if (pageFetchModule && forbidden.source === "\\.cookies\\b") {
+        checked = checked.replace("await session.cookies.get({ url })", "");
+      }
       if (navigationWatch) checked = checked.replace(/(["'])Network\.(?:enable|responseReceived|loadingFailed)\1/g, '""');
       if (captureScroll.has(path)) {
         expect(source).toContain("captureScrollParameters(");
@@ -180,13 +227,20 @@ describe("browser tool CDP surface", () => {
     }
   });
 
-  it("keeps browser_fetch confined to session fetch with same-origin redirect and private-network pins", () => {
+  it("keeps browser_fetch confined to pinned sockets with same-origin redirects, direct proxy routes, safe headers, and host cookie pinning", () => {
     const fetchSource = readFileSync(join(REPO, "src/main/browser/browser-page-fetch.ts"), "utf8");
-    expect(fetchSource).toContain("fetchPublicHttpResponse(");
-    expect(fetchSource).toContain("allowPrivateNetworks: false");
-    expect(fetchSource).toContain("allowLoopback: false");
-    expect(fetchSource).toContain("allowCarrierGradeNat: false");
-    expect(fetchSource).toContain('credentials: "include"');
+    const guardSource = readFileSync(join(REPO, "src/main/browser/browser-action-guard.ts"), "utf8");
+    expect(guardSource).toContain('const runtimeEval = method === "Runtime.evaluate"');
+    expect(guardSource).toContain("uniqueContextId");
+    expect(fetchSource).toContain("fetchAddressCheckedResponse(");
+    expect(fetchSource).toContain("createPinnedFetch(");
+    expect(fetchSource).toContain("routeFromPac(");
+    expect(fetchSource).toContain("session.resolveProxy(");
+    expect(fetchSource).toContain('route.kind !== "DIRECT"');
+    expect(fetchSource).toContain("isAllowedBrowserFetchRequestHeader(");
+    expect(fetchSource).toContain('classifyAddress(address) === "public"');
+    expect(fetchSource).toContain("fatal: true");
+    expect(fetchSource).toContain("await session.cookies.get({ url })");
     expect(fetchSource).toContain('"set-cookie"');
     expect(fetchSource).toContain('"cookie"');
     expect(fetchSource).toContain('"authorization"');
@@ -194,5 +248,7 @@ describe("browser tool CDP surface", () => {
     expect(fetchSource).toContain("tab.openerTabId !== null");
     expect(fetchSource).toContain("options.approvedOrigin");
     expect(fetchSource).toContain("screenEgressRequest(");
+    expect(fetchSource).not.toContain("session.fetch");
+    expect(fetchSource).not.toContain("fetchPublicHttpResponse");
   });
 });

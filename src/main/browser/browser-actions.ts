@@ -1694,6 +1694,7 @@ async function targetFor(live: LiveTab, attribution: InputAttribution, hostConte
   };
   const assertCurrent = (keyboard: boolean) => {
     assertGuest();
+    live.assertGrantCurrent?.();
     if (input && (!live.leaseId || live.tab.lease?.id !== live.leaseId)) throw new BrowserActionError("control-revoked", "the browser control lease changed; nothing more was done");
     if (input && live.tab.controlMode === "human-paused") throw new BrowserActionError("control-paused", "browser control is paused; ask the user to resume this tab");
     if ((input || approval) && (!approval || approval.tabId !== live.tab.handle || approval.origin !== browserOrigin(guest.getURL())
@@ -2020,6 +2021,8 @@ async function targetFor(live: LiveTab, attribution: InputAttribution, hostConte
     iframeOrigins: () => guest.mainFrame.framesInSubtree
       .filter((frame) => frame !== guest.mainFrame)
       .map((frame) => browserOrigin(frame.url) ?? "opaque origin"),
+    // Revalidate host identity and site grant in the same turn that dispatches the command.
+    assertGrantCurrent: () => live.assertGrantCurrent?.(),
     assertCurrent: (keyboard) => { session.assertCurrent(); assertCurrent(keyboard); },
   };
 }
@@ -2179,8 +2182,15 @@ export function createBrowserPageActions(
     },
     fetchPage: async (live: LiveTab, options: BrowserPageFetchOptions) =>
       awake(live, async () => {
+        throwIfAborted(live.signal);
+        live.assertGrantCurrent?.();
+        options.assertAuthorized?.();
         const guest = live.tab.guest;
         if (!guest || guest.isDestroyed()) throw new BrowserActionError("tab-gone", "the tab was closed");
+        if (live.approval && (live.approval.tabId !== live.tab.handle || live.approval.origin !== browserOrigin(guest.getURL())
+          || live.approval.documentId !== live.tab.documentId || live.approval.controlGeneration !== live.tab.controlGeneration)) {
+          throw new BrowserActionError("document-changed", "this tab or document is no longer the approved target; nothing more was done");
+        }
         return executeBrowserPageFetch(live.tab, options, live.signal);
       }),
     navigate: async (live: LiveTab, url: string, approvedOrigin: string) => awake(live, async () => {

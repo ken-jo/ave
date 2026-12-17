@@ -16,6 +16,7 @@ import {
   BROWSER_OUTPUT_MAX_CHARS,
   BROWSER_PAGE_STRING_MAX_CHARS,
   BROWSER_TOOL,
+  isAllowedBrowserFetchRequestHeader,
   type BrowserBatchAction,
   type BrowserModifierKey,
   type BrowserToolName,
@@ -123,10 +124,10 @@ export function fenceBrowserContent(header: unknown, body?: string): string {
   const record = header !== null && typeof header === "object" && !Array.isArray(header) ? header : { result: header };
   // Reserve the truncation field before allocating the header and page outline.
   let json = boundedHeader(record, budget - 20, state) ?? "{}";
-  const safeBody = body === undefined ? undefined : neutralize(body.slice(0, BROWSER_OUTPUT_MAX_CHARS));
-  if (body !== undefined && (body.length > BROWSER_OUTPUT_MAX_CHARS || safeBody!.length > budget - json.length)) state.truncated = true;
+  const safeBody = body === undefined ? "" : neutralize(body.slice(0, BROWSER_OUTPUT_MAX_CHARS));
+  if (body !== undefined && (body.length > BROWSER_OUTPUT_MAX_CHARS || safeBody.length > budget - json.length)) state.truncated = true;
   if (state.truncated) json = JSON.stringify({ ...JSON.parse(json) as Record<string, unknown>, truncated: true });
-  const outline = safeBody?.slice(0, Math.max(0, budget - json.length)) ?? "";
+  const outline = safeBody.slice(0, Math.max(0, budget - json.length));
   return `${prefix}${json}${separator}${outline}${suffix}`;
 }
 
@@ -1020,38 +1021,70 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
         return failure("browser_eval requires an exact-origin this-site grant; any-site grants do not cover it");
       }
       return runMutation(ctx, target, "eval", async (actions, _onTarget, leaseSignal) => {
-        const fresh = recheck(input, ctx, target);
-        if (!fresh.ok) return fresh.result;
-        const stepChanged = unchangedSinceApproval(ctx, fresh.resolved);
-        if (stepChanged) return stepChanged;
-        if (fresh.resolved.tab.targetKind === "popup" || fresh.resolved.tab.openerTabId !== null) {
-          return failure("browser_eval is not allowed in popup tabs with an opener");
+        const revokeController = new AbortController();
+        const targetOrigin = target.resolved.origin ?? "";
+        const stopRevoke = target.resolved.opener === "agent" && ctx.onBrowserSiteRevoked
+          ? ctx.onBrowserSiteRevoked(targetOrigin, () => revokeController.abort(new Error("this-site grant was revoked")))
+          : () => {};
+        const evalSignal = AbortSignal.any([leaseSignal, revokeController.signal]);
+        try {
+          if (evalSignal.aborted) {
+            return failure("browser_eval requires an active exact-origin this-site grant; any-site grants do not cover it");
+          }
+          const fresh = recheck(input, ctx, target);
+          if (!fresh.ok) return fresh.result;
+          const stepChanged = unchangedSinceApproval(ctx, fresh.resolved);
+          if (stepChanged) return stepChanged;
+          if (fresh.resolved.tab.targetKind === "popup" || fresh.resolved.tab.openerTabId !== null) {
+            return failure("browser_eval is not allowed in popup tabs with an opener");
+          }
+          if (!fresh.resolved.origin) {
+            return failure("browser_eval requires a tab on an http:// or https:// origin");
+          }
+          const freshOrigin = fresh.resolved.origin;
+          const assertGrantCurrent = () => {
+            if (revokeController.signal.aborted) {
+              throw new BrowserActionError(
+                "site-grant-revoked",
+                "browser_eval requires an active exact-origin this-site grant; any-site grants do not cover it",
+              );
+            }
+            if (fresh.resolved.opener === "agent" && !ctx.hasExactBrowserSiteGrant?.(freshOrigin)) {
+              throw new BrowserActionError(
+                "site-grant-revoked",
+                "browser_eval requires an exact-origin this-site grant; any-site grants do not cover it",
+              );
+            }
+          };
+          assertGrantCurrent();
+          const evalTarget: BrowserActionTab<G> = {
+            ...pageTarget(ctx, fresh, evalSignal),
+            signal: AbortSignal.any([fresh.signal, evalSignal]),
+            assertGrantCurrent,
+          };
+          const evalResult = await actions.evalPage(
+            evalTarget,
+            input.expression as string,
+            input.args as readonly unknown[] | undefined,
+            TOOL_TIMEOUT_POLICY.browserEvalMs,
+          );
+          assertGrantCurrent();
+          const outcome = await actions.settle({ tab: fresh.resolved.tab, signal: evalSignal });
+          const header = withDismissedDialogs(fresh.resolved.tab.guest?.id, {
+            tabId: target.resolved.tab.handle,
+            done: BROWSER_TOOL.eval,
+            url: outcome.url,
+            origin: browserOrigin(outcome.url),
+            title: fresh.resolved.tab.guest?.getTitle() ?? evalResult.title,
+            ...(evalResult.truncated ? { truncated: true } : {}),
+          });
+          return {
+            output: fenceBrowserReadContent(header, JSON.stringify(evalResult.value) ?? "null"),
+            isError: false,
+          };
+        } finally {
+          stopRevoke();
         }
-        if (!fresh.resolved.origin) {
-          return failure("browser_eval requires a tab on an http:// or https:// origin");
-        }
-        if (fresh.resolved.opener === "agent" && !ctx.hasExactBrowserSiteGrant?.(fresh.resolved.origin)) {
-          return failure("browser_eval requires an exact-origin this-site grant; any-site grants do not cover it");
-        }
-        const evalResult = await actions.evalPage(
-          pageTarget(ctx, fresh, leaseSignal),
-          input.expression as string,
-          input.args as readonly unknown[] | undefined,
-          TOOL_TIMEOUT_POLICY.browserEvalMs,
-        );
-        const outcome = await actions.settle({ tab: fresh.resolved.tab, signal: ctx.abortSignal ?? new AbortController().signal });
-        const header = withDismissedDialogs(fresh.resolved.tab.guest?.id, {
-          tabId: target.resolved.tab.handle,
-          done: BROWSER_TOOL.eval,
-          url: outcome.url,
-          origin: browserOrigin(outcome.url),
-          title: fresh.resolved.tab.guest?.getTitle() ?? evalResult.title,
-          ...(evalResult.truncated ? { truncated: true } : {}),
-        });
-        return {
-          output: fenceBrowserReadContent(header, JSON.stringify(evalResult.value) ?? "null"),
-          isError: false,
-        };
       });
     },
 
@@ -1065,16 +1098,19 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
       let headers: Record<string, string> | undefined;
       if (input.headers !== undefined) {
         if (input.headers === null || typeof input.headers !== "object" || Array.isArray(input.headers)) {
-          return failure("headers must be a plain object mapping header names to strings");
+          return failure("headers must be a plain object mapping safe read-only header names to strings");
         }
         const entries: Record<string, string> = {};
         for (const [k, v] of Object.entries(input.headers as Record<string, unknown>)) {
           if (typeof v !== "string") return failure(`header ${k} must have a string value`);
+          if (!isAllowedBrowserFetchRequestHeader(k)) {
+            return failure(`header ${k} is not allowed on read-only browser_fetch`);
+          }
           entries[k] = v;
         }
         headers = entries;
       }
-      const target = live(input, ctx);
+      const target = live(input, ctx, true);
       if (!target.ok) return target.result;
       const changed = unchangedSinceApproval(ctx, target.resolved);
       if (changed) return changed;
@@ -1090,40 +1126,89 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
       if (target.resolved.opener === "agent" && !ctx.hasExactBrowserSiteGrant?.(target.resolved.origin)) {
         return failure("browser_fetch requires an exact-origin this-site grant; any-site grants do not cover it");
       }
-      return observeAgentBrowserCommand(target.resolved.tab, "fetch", () => run(async (actions) => {
-        const fresh = recheck(input, ctx, target);
-        if (!fresh.ok) return fresh.result;
-        const stepChanged = unchangedSinceApproval(ctx, fresh.resolved);
-        if (stepChanged) return stepChanged;
-        if (fresh.resolved.tab.targetKind === "popup" || fresh.resolved.tab.openerTabId !== null) {
-          return failure("browser_fetch is not allowed in popup tabs with an opener");
-        }
-        if (!fresh.resolved.origin || url.origin !== fresh.resolved.origin) {
-          return failure(`browser_fetch URL must match the tab's exact origin (${fresh.resolved.origin ?? "unknown"})`);
-        }
-        if (fresh.resolved.opener === "agent" && !ctx.hasExactBrowserSiteGrant?.(fresh.resolved.origin)) {
-          return failure("browser_fetch requires an exact-origin this-site grant; any-site grants do not cover it");
-        }
-        const fetched = await actions.fetchPage(pageTarget(ctx, fresh), {
-          url: url.url,
-          method,
-          ...(headers ? { headers } : {}),
-          approvedOrigin: fresh.resolved.origin,
-          timeoutMs: TOOL_TIMEOUT_POLICY.browserFetchMs,
-          ...(ctx.checkBrowserFetchTarget ? { authorizeHop: ctx.checkBrowserFetchTarget } : {}),
-        });
-        const header = withDismissedDialogs(fresh.resolved.tab.guest?.id, {
-          tabId: target.resolved.tab.handle,
-          done: BROWSER_TOOL.fetch,
-          url: fetched.url,
-          finalUrl: fetched.finalUrl,
-          status: fetched.status,
-          statusText: fetched.statusText,
-          headers: fetched.headers,
-          ...(fetched.truncated ? { truncated: true } : {}),
-        });
-        return { output: fenceBrowserReadContent(header, fetched.body), isError: false };
-      }), ctx.abortSignal);
+      const initialGuest = target.resolved.tab.guest;
+      const initialDocumentId = target.resolved.tab.documentId;
+      const initialControlGeneration = target.resolved.tab.controlGeneration;
+      const initialOrigin = target.resolved.origin;
+      const revokeController = new AbortController();
+      const stopRevoke = target.resolved.opener === "agent" && ctx.onBrowserSiteRevoked
+        ? ctx.onBrowserSiteRevoked(initialOrigin, () => revokeController.abort(new Error("this-site grant was revoked")))
+        : () => {};
+      const fetchSignal = AbortSignal.any([target.signal, revokeController.signal]);
+      const scopedTarget = { ...target, signal: fetchSignal };
+
+      try {
+        return await observeAgentBrowserCommand(target.resolved.tab, "fetch", () => run(async (actions) => {
+          const fresh = recheck(input, ctx, scopedTarget);
+          if (!fresh.ok) return fresh.result;
+          const stepChanged = unchangedSinceApproval(ctx, fresh.resolved);
+          if (stepChanged) return stepChanged;
+          const assertAuthorized = () => {
+            if (revokeController.signal.aborted) {
+              throw new BrowserActionError("site-grant-revoked", "browser_fetch requires an active exact-origin this-site grant");
+            }
+            if (fetchSignal.aborted) {
+              throw new BrowserActionError("cancelled", "browser_fetch was invalidated before completion");
+            }
+            const current = recheck(input, ctx, scopedTarget);
+            if (!current.ok) {
+              throw new BrowserActionError("tab-gone", current.result.output);
+            }
+            const currentChanged = unchangedSinceApproval(ctx, current.resolved);
+            if (currentChanged) {
+              throw new BrowserActionError("document-changed", currentChanged.output);
+            }
+            if (
+              current.resolved.tab.guest !== initialGuest ||
+              !initialGuest ||
+              initialGuest.isDestroyed() ||
+              current.resolved.tab.documentId !== initialDocumentId ||
+              current.resolved.tab.controlGeneration !== initialControlGeneration ||
+              current.resolved.origin !== initialOrigin ||
+              current.resolved.tab.targetKind === "popup" ||
+              current.resolved.tab.openerTabId !== null ||
+              url.origin !== initialOrigin
+            ) {
+              throw new BrowserActionError("document-changed", "the tab or document changed before browser_fetch dispatched");
+            }
+            if (current.resolved.opener === "agent" && !ctx.hasExactBrowserSiteGrant?.(initialOrigin)) {
+              throw new BrowserActionError("site-grant-revoked", "browser_fetch requires an exact-origin this-site grant; any-site grants do not cover it");
+            }
+          };
+          assertAuthorized();
+          const fetchTarget: BrowserActionTab<G> = {
+            ...pageTarget(ctx, fresh, fetchSignal),
+            assertGrantCurrent: assertAuthorized,
+          };
+          const fetched = await actions.fetchPage(fetchTarget, {
+            url: url.url,
+            method,
+            ...(headers ? { headers } : {}),
+            approvedOrigin: initialOrigin,
+            timeoutMs: TOOL_TIMEOUT_POLICY.browserFetchMs,
+            assertAuthorized,
+            authorizeHop: async (hopUrl, hopSignal) => {
+              assertAuthorized();
+              await ctx.checkBrowserFetchTarget?.(hopUrl, hopSignal);
+              assertAuthorized();
+            },
+          });
+          assertAuthorized();
+          const header = withDismissedDialogs(initialGuest?.id, {
+            tabId: target.resolved.tab.handle,
+            done: BROWSER_TOOL.fetch,
+            url: fetched.url,
+            finalUrl: fetched.finalUrl,
+            status: fetched.status,
+            statusText: fetched.statusText,
+            headers: fetched.headers,
+            ...(fetched.truncated ? { truncated: true } : {}),
+          });
+          return { output: fenceBrowserReadContent(header, fetched.body), isError: false };
+        }), fetchSignal);
+      } finally {
+        stopRevoke();
+      }
     },
 
     [BROWSER_TOOL.tabNew]: async (input, ctx) => {

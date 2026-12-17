@@ -56,6 +56,9 @@ export function classifyApprovalRuleVerdict(input: {
     input.hostShellExecutionPlan,
     input.context.disposableSubstrate,
   );
+  const browserTabOrigin = input.context.approvalMemory?.kind === "key" && input.context.approvalMemory.scope.kind === "browser-origin"
+    ? input.context.approvalMemory.scope.origin
+    : undefined;
   const ctx: ToolInvocationContext = {
     toolName: input.toolName,
     source: input.source,
@@ -71,6 +74,7 @@ export function classifyApprovalRuleVerdict(input: {
     ...(input.sandboxAttestation.ownerPluginSandboxRoot !== undefined
       ? { ownerPluginSandboxRoot: input.sandboxAttestation.ownerPluginSandboxRoot }
       : {}),
+    ...(browserTabOrigin ? { browserTabOrigin } : {}),
   };
   const verdict = new RuleBasedRiskClassifier().classify(ctx);
   return { ctx, verdict, basis: issueApprovalRuleBasis(ctx, verdict, input.approvalCacheKey ?? input.context.approvalCacheKey) };

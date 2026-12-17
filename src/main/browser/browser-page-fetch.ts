@@ -1,6 +1,13 @@
-import { fetchPublicHttpResponse, NetworkGuardError } from "../../core/network-guard.js";
+import {
+  classifyAddress,
+  fetchAddressCheckedResponse,
+  NetworkGuardError,
+  type AddressPolicy,
+} from "../../core/network-guard.js";
+import { createPinnedFetch, routeFromPac } from "../../marketplace/net/pinned-fetch.js";
 import { screenEgressRequest } from "../../permissions/reviewer/risk-classifier.js";
-import { browserOrigin } from "../../shared/browser-tools.js";
+import { browserOrigin, isAllowedBrowserFetchRequestHeader } from "../../shared/browser-tools.js";
+import { errorMessage } from "../../shared/error-message.js";
 import { validateExternalUrl } from "../../shared/external-url.js";
 import type { BrowserPageFetchOptions, BrowserPageFetchResult } from "../../tools/browser-tools.js";
 import { BrowserActionError } from "./browser-action-guard.js";
@@ -8,19 +15,6 @@ import type { BrowserGuest, BrowserTabRecord } from "./browser-tab-registry.js";
 
 export const BROWSER_FETCH_MAX_BODY_BYTES = 256 * 1024;
 const BROWSER_FETCH_MAX_REDIRECTS = 5;
-
-const FORBIDDEN_REQUEST_HEADER_NAMES: ReadonlySet<string> = new Set([
-  "cookie",
-  "cookie2",
-  "host",
-  "origin",
-  "referer",
-  "content-length",
-  "transfer-encoding",
-  "connection",
-  "upgrade",
-  "authorization",
-]);
 
 const STRIPPED_CREDENTIAL_RESPONSE_HEADERS: ReadonlySet<string> = new Set([
   "cookie",
@@ -55,9 +49,8 @@ function sanitizeRequestHeaders(rawHeaders: Readonly<Record<string, string>> | u
     if (!HEADER_TOKEN_PATTERN.test(name) || /[\r\n\0]/.test(value)) {
       throw new BrowserActionError("invalid-fetch-headers", `invalid HTTP header ${JSON.stringify(name)}`);
     }
-    const lower = name.toLowerCase();
-    if (FORBIDDEN_REQUEST_HEADER_NAMES.has(lower) || lower.startsWith("proxy-") || lower.startsWith("sec-")) {
-      throw new BrowserActionError("forbidden-fetch-header", `header ${name} cannot be supplied to browser_fetch`);
+    if (!isAllowedBrowserFetchRequestHeader(name)) {
+      throw new BrowserActionError("forbidden-fetch-header", `header ${name} is not allowed on read-only browser_fetch`);
     }
     sanitized[name] = value;
   }
@@ -72,6 +65,27 @@ function stripCredentialResponseHeaders(headers: Headers): Record<string, string
     result[lower] = value;
   });
   return result;
+}
+
+function formatCookieHeader(rawCookies: ReadonlyArray<{ name: string; value: string }>): { header: string; secrets: string[] } {
+  const pairs: string[] = [];
+  const secrets: string[] = [];
+  for (const cookie of rawCookies) {
+    if (!cookie.name || /[\r\n\0;]/.test(cookie.name) || /[\r\n\0]/.test(cookie.value)) continue;
+    pairs.push(`${cookie.name}=${cookie.value}`);
+    if (cookie.value.length > 0) secrets.push(cookie.value);
+  }
+  return { header: pairs.join("; "), secrets };
+}
+
+function scrubCookieSecrets(message: string, secrets: readonly string[]): string {
+  let clean = message;
+  for (const secret of secrets) {
+    if (secret.length > 0 && clean.includes(secret)) {
+      clean = clean.split(secret).join("[redacted]");
+    }
+  }
+  return clean;
 }
 
 async function readBoundedTextBody(response: Response, method: "GET" | "HEAD"): Promise<{ body: string; truncated: boolean }> {
@@ -126,8 +140,9 @@ async function readBoundedTextBody(response: Response, method: "GET" | "HEAD"): 
 }
 
 /**
- * Executes a read-only same-origin GET/HEAD request using the tab's session fetch stack.
- * Pins every redirect hop to the approved origin, runs SSRF/egress screens, and strips credential headers.
+ * Executes a read-only same-origin GET/HEAD request over a connection-pinned public socket.
+ * Credentials are read from the host session only for validated same-origin hops, routed only on
+ * explicit DIRECT connections, never persisted back to the cookie jar, and never surfaced in outputs or errors.
  */
 export async function executeBrowserPageFetch<G extends BrowserGuest>(
   tab: Pick<BrowserTabRecord<G>, "guest" | "targetKind" | "openerTabId">,
@@ -153,26 +168,33 @@ export async function executeBrowserPageFetch<G extends BrowserGuest>(
   }
   const guest = tab.guest;
   const session = guest?.session;
-  if (!guest || guest.isDestroyed() || typeof session?.fetch !== "function") {
-    throw new BrowserActionError("browser-fetch-unavailable", "browser session fetch is unavailable for this tab");
+  if (!guest || guest.isDestroyed() || typeof session?.resolveProxy !== "function") {
+    throw new BrowserActionError("browser-fetch-unavailable", "browser session proxy and cookie services are unavailable for this tab");
   }
+
+  options.assertAuthorized?.();
+
+  let finalHref = checked.url;
+  const seenSecrets: string[] = [];
+  const pinnedFetch = createPinnedFetch({ resolveProxy: async () => "DIRECT" });
+  const addressPolicy: AddressPolicy = (address, hop) =>
+    classifyAddress(address) === "public"
+      ? "allow"
+      : new NetworkGuardError(`blocked non-public address for ${hop.hostname}`, { fatal: true, rank: 4 });
 
   let response: Response;
   try {
-    response = await fetchPublicHttpResponse(checked.url, {
+    response = await fetchAddressCheckedResponse(checked.url, {
       method,
       ...(headers ? { headers } : {}),
-      credentials: "include",
-      allowPrivateNetworks: false,
-      allowLoopback: false,
-      allowCarrierGradeNat: false,
       maxRedirects: BROWSER_FETCH_MAX_REDIRECTS,
       timeoutMs: options.timeoutMs,
       ...(signal ? { signal } : {}),
-      fetchImpl: (url, init) => session.fetch(typeof url === "string" ? url : url instanceof URL ? url.href : url.url, init),
-      authorizeTarget: async (hopUrl, hopSignal) => {
-        hopSignal?.throwIfAborted();
-        const hopHref = hopUrl.toString();
+      addressPolicy,
+      fetchImpl: async (hopRawUrl, requestInit, select) => {
+        requestInit.signal?.throwIfAborted();
+        options.assertAuthorized?.();
+        const hopHref = hopRawUrl;
         const hopValidated = validateExternalUrl(hopHref);
         const hopOrigin = hopValidated.ok ? browserOrigin(hopValidated.url) : null;
         if (!hopValidated.ok || hopOrigin !== approvedOrigin) {
@@ -181,22 +203,58 @@ export async function executeBrowserPageFetch<G extends BrowserGuest>(
             `browser_fetch refused cross-origin redirect to ${hopOrigin ?? hopHref}`,
           );
         }
-        const egress = screenEgressRequest({ url: hopHref, allowPrivateNetwork: false });
+        const hopUrl = new URL(hopValidated.url);
+        const egress = screenEgressRequest({ url: hopValidated.url, allowPrivateNetwork: false });
         if (egress.outcome === "screened") {
           throw new BrowserActionError("egress-screened", `browser_fetch blocked by egress screen (${egress.signal})`);
         }
-        await options.authorizeHop?.(hopUrl, hopSignal);
+        await options.authorizeHop?.(hopUrl, requestInit.signal ?? undefined);
+        options.assertAuthorized?.();
+
+        let pac: string;
+        try {
+          pac = await session.resolveProxy(hopValidated.url);
+        } catch {
+          throw new BrowserActionError("proxy-disallowed", "browser_fetch refused request because proxy resolution failed");
+        }
+        if (typeof pac !== "string" || pac.trim().length === 0) {
+          throw new BrowserActionError("proxy-disallowed", "browser_fetch refused request with empty proxy configuration");
+        }
+        let route: ReturnType<typeof routeFromPac>;
+        try {
+          route = routeFromPac(pac, hopUrl.hostname);
+        } catch {
+          throw new BrowserActionError("proxy-disallowed", "browser_fetch refused request routed through an unsupported proxy");
+        }
+        if (route.kind !== "DIRECT") {
+          throw new BrowserActionError("proxy-disallowed", `browser_fetch refuses proxied routes (${route.kind}); only DIRECT connections are allowed`);
+        }
+
+        const url = hopValidated.url;
+        const jarCookies = await session.cookies.get({ url });
+        const { header: cookieHeader, secrets } = formatCookieHeader(jarCookies);
+        for (const secret of secrets) seenSecrets.push(secret);
+
+        const outboundHeaders = new Headers(requestInit.headers);
+        if (cookieHeader.length > 0) {
+          outboundHeaders.set("cookie", cookieHeader);
+        }
+        options.assertAuthorized?.();
+        finalHref = url;
+        return await pinnedFetch(url, { ...requestInit, headers: outboundHeaders }, select);
       },
     });
   } catch (err) {
-    if (err instanceof BrowserActionError) throw err;
-    if (err instanceof NetworkGuardError) {
-      throw new BrowserActionError("network-guard", err.message);
+    if (err instanceof BrowserActionError) {
+      throw new BrowserActionError(err.code, scrubCookieSecrets(err.message, seenSecrets), err.effectCommitted);
     }
-    throw new BrowserActionError("fetch-failed", err instanceof Error ? err.message : String(err));
+    if (err instanceof NetworkGuardError) {
+      throw new BrowserActionError("network-guard", scrubCookieSecrets(err.message, seenSecrets));
+    }
+    const rawMessage = errorMessage(err);
+    throw new BrowserActionError("fetch-failed", scrubCookieSecrets(rawMessage, seenSecrets));
   }
 
-  const finalHref = response.url || checked.url;
   const { body, truncated } = await readBoundedTextBody(response, method);
   return {
     url: checked.url,
