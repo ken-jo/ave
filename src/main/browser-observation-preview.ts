@@ -1,6 +1,6 @@
 import type { WebContents } from "electron";
 import { encodeBrowserPreview } from "./browser/browser-workspace-preview.js";
-import { ownsPageSession } from "./browser/browser-action-guard.js";
+import { ownsPageSession } from "./browser/browser-action-state.js";
 import { BrowserScreencast, type ScreencastCallbacks, type ScreencastTransport } from "../observation/browser-screencast.js";
 import { subscribeBrowserGuestDestroyed } from "./browser/browser-guest-lifecycle.js";
 

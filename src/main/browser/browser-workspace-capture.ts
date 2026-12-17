@@ -1,11 +1,22 @@
 import { clipboard, ClipboardItem, nativeImage, type WebContents } from "electron";
+import { createLogger } from "../../lib/logger.js";
 import { parseBrowserWorkspaceRequest, type BrowserCapture, type BrowserCaptureRequest } from "../../shared/browser-workspace.js";
-import { BrowserActionError, type CdpSession } from "./browser-action-guard.js";
-import { captureBrowserPage, captureBrowserViewport } from "./browser-capture.js";
+import type { CdpSession } from "./browser-action-guard.js";
+import { BrowserActionError } from "./browser-action-state.js";
 import { browserCapturePixelRatio } from "./browser-capture-desktop.js";
-import { captureContextGone, captureScrollParameters } from "./browser-capture-scroll.js";
 import { runBrowserCapture } from "./browser-capture-operation.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
+
+const log = createLogger("browser-workspace-capture");
+
+async function loadCapture() {
+  try {
+    return await Promise.all([import("./browser-capture.js"), import("./browser-capture-scroll.js")]);
+  } catch (cause) {
+    log.warn({ cause }, "Could not load the browser capture implementation");
+    throw new Error("capture-unavailable", { cause });
+  }
+}
 
 interface CaptureTarget { readonly guest: WebContents; readonly documentGeneration: number }
 interface BrowserWorkspaceCaptureDeps {
@@ -45,6 +56,10 @@ export class BrowserWorkspaceCapture {
     };
     try {
       return await runBrowserCapture(controller.signal, maxMs, async (operation) => {
+        // Loading counts against the same deadline and can race a navigation or cancellation.
+        const [{ captureBrowserPage, captureBrowserViewport }, { captureContextGone, captureScrollParameters }] =
+          await operation.wait(loadCapture());
+        assertCurrent();
         const pageDebugger = guest.debugger;
         if (!pageDebugger.isAttached()) pageDebugger.attach("1.3");
         const cdp: CdpSession = {

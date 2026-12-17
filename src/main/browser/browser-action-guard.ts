@@ -1,4 +1,5 @@
 import { BrowserDocumentChangedError } from "./browser-tab-registry.js";
+import { BrowserActionError, throwIfAborted } from "./browser-action-state.js";
 import { browserOrigin } from "../../shared/browser-tools.js";
 import { browserDragData, type BrowserDragData } from "./browser-drag-data.js";
 import { BROWSER_ACTION_WORLD, READ_NATIVE_OPTIONS, SELECT_NATIVE_OPTION } from "./browser-select-script.js";
@@ -9,6 +10,8 @@ import {
   SYNC_CONTROLLED_INPUT_VALUE,
   WAIT_FOR_DOM_SETTLE,
 } from "./browser-action-scripts.js";
+
+export { BrowserActionError, ownPageSession, ownsPageSession, releasePageSession, throwIfAborted } from "./browser-action-state.js";
 
 const HOST_NODE_STRING_SCRIPTS: ReadonlySet<string> = new Set([SELECT_NATIVE_OPTION, SYNC_CONTROLLED_INPUT_VALUE]);
 const HOST_NODE_ZERO_ARG_SCRIPTS: ReadonlySet<string> = new Set([READ_EDITABLE_TEXT, READ_NATIVE_OPTIONS]);
@@ -26,21 +29,6 @@ export interface CdpSession {
   clearCaptureSomOverlay?(executionContextId: number): Promise<void>;
   send(method: string, params?: Record<string, unknown>): Promise<unknown>;
   onEvent(listener: (method: string, params: Record<string, unknown>) => void): () => void;
-}
-
-// Guests whose debugger session the agent's page actions opened and still own. A debugger attached by anything else (DevTools
-// clients, the e2e focus-emulation policy) is not evidence that the agent drove the guest.
-const ownedPageSessions = new WeakSet<object>();
-
-export function ownPageSession(guest: object): void { ownedPageSessions.add(guest); }
-export function releasePageSession(guest: object): void { ownedPageSessions.delete(guest); }
-export function ownsPageSession(guest: object): boolean { return ownedPageSessions.has(guest); }
-
-export class BrowserActionError extends Error {
-  constructor(readonly code: string, message: string, readonly effectCommitted = false) {
-    super(message);
-    this.name = "BrowserActionError";
-  }
 }
 
 /** Thrown when a page modal dialog interrupts a running browser_batch sequence. */
@@ -120,13 +108,6 @@ export function sensitiveFieldReason(attributes: Readonly<Record<string, string>
   if (tokens.includes("one-time-code")) return "a one-time code field";
   if (tokens.includes("current-password") || tokens.includes("new-password")) return "a password field";
   return null;
-}
-
-export function throwIfAborted(signal: AbortSignal): void {
-  if (signal.aborted) {
-    const reason = signal.reason instanceof Error ? signal.reason.message.slice(0, 200) : "cancelled";
-    throw new BrowserActionError(signal.reason instanceof BrowserDocumentChangedError ? "document-changed" : "cancelled", `nothing more was done: ${reason}`);
-  }
 }
 
 function changed(): never {
