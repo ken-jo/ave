@@ -411,7 +411,7 @@ async function spawnContainedWorker(
   return handle;
 }
 
-const PRE_HELLO_STDERR_BYTES = 8 * 1024;
+const PRE_HELLO_STDERR_BYTES = 16 * 1024;
 const PRE_HELLO_DETAIL_BYTES = 4 * 1024;
 
 function sanitizeWorkerDiagnostic(text: string): string {
@@ -421,13 +421,12 @@ function sanitizeWorkerDiagnostic(text: string): string {
 }
 
 function renderPreHelloStderr(bytes: Buffer, truncated: boolean): string {
+  // A credential assignment can start before the raw window and continue on a later line.
+  if (truncated) return "[pre-hello stderr omitted: redaction context exceeded capture limit]";
   if (bytes.length === 0) return "[no pre-hello stderr]";
-  // A clipped first line can contain a credential fragment with its identifying prefix missing.
-  const firstNewline = truncated ? bytes.indexOf(0x0a) : -1;
-  if (truncated && firstNewline === -1) return "[pre-hello stderr omitted: oversized line]";
   let decoded: string;
   try {
-    decoded = new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(firstNewline + 1));
+    decoded = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   } catch {
     return "[pre-hello stderr omitted: invalid UTF-8]";
   }
@@ -435,14 +434,11 @@ function renderPreHelloStderr(bytes: Buffer, truncated: boolean): string {
   if (!masked) return "[no pre-hello stderr text]";
   const rendered = Buffer.from(masked, "utf8");
   const omitted = "[earlier stderr omitted]\n";
-  if (!truncated && rendered.length <= PRE_HELLO_DETAIL_BYTES) return masked;
-  let start = Math.max(0, rendered.length - PRE_HELLO_DETAIL_BYTES + omitted.length);
-  while (start < rendered.length) {
-    const byte = rendered[start];
-    if (byte === undefined || (byte & 0xc0) !== 0x80) break;
-    start++;
-  }
-  return omitted + rendered.subarray(start).toString("utf8");
+  if (rendered.length <= PRE_HELLO_DETAIL_BYTES) return masked;
+  const cutoff = rendered.length - PRE_HELLO_DETAIL_BYTES + omitted.length;
+  if (rendered[cutoff - 1] === 0x0a) return omitted + rendered.subarray(cutoff).toString("utf8");
+  const newline = rendered.indexOf(0x0a, cutoff);
+  return newline === -1 ? omitted.trimEnd() : omitted + rendered.subarray(newline + 1).toString("utf8");
 }
 
 // Build the SpawnedWorker handle around a spawned child. A stdio-control worker must complete the hello first; when it does not, it is stopped and its exit awaited before the error surfaces, so no failed spawn leaves a process behind.
@@ -506,13 +502,9 @@ async function openHandle(
   // A stdio-control worker's stdout belongs to its channel; only an output-only worker's is text.
   if (control === "output-only-v1") io.stdout?.on("data", (chunk: Buffer) => captureOutput(stdout, chunk));
   child.stderr?.on("data", (chunk: Buffer) => {
-    if (preHelloStderr !== undefined) {
-      const overflow = Math.max(0, preHelloStderr.length + chunk.length - PRE_HELLO_STDERR_BYTES);
-      preHelloStderrTruncated ||= overflow > 0;
-      preHelloStderr = Buffer.concat([
-        preHelloStderr.subarray(overflow),
-        chunk.subarray(Math.max(0, overflow - preHelloStderr.length)),
-      ]);
+    if (preHelloStderr !== undefined && !preHelloStderrTruncated) {
+      preHelloStderrTruncated = preHelloStderr.length + chunk.length > PRE_HELLO_STDERR_BYTES;
+      preHelloStderr = preHelloStderrTruncated ? Buffer.alloc(0) : Buffer.concat([preHelloStderr, chunk]);
     }
     captureOutput(stderr, chunk);
   });

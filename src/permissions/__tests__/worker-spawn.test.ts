@@ -481,6 +481,33 @@ describe("spawnWorker — control mode", () => {
     expect(child.killCalls).toEqual([]);
   });
 
+  it("redacts a password on the next line before clipping stderr for the log and spawn error", async () => {
+    const child = new StubWorkerChild();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      spawnMock.mockReturnValueOnce(child);
+      const result = spawnWorker({ ...workerOptions(), control: "stdio-control-v1" }).catch((error: unknown) => error);
+      await new Promise((resolve) => setImmediate(resolve));
+      const key = '"password":\n';
+      const secret = "multiline password canary";
+      const status = "worker stopped during initialization";
+      const tail = `"${secret}"\n${status}\n`;
+      const stderr = key + " ".repeat(8194 - Buffer.byteLength(key + tail)) + tail;
+      expect(Buffer.byteLength(stderr)).toBe(8194);
+      child.emit("exit", 78, null);
+      child.stdout.end();
+      child.stderr.end(stderr);
+
+      const error: unknown = await result;
+      expect(error).toMatchObject({ code: "worker-control-failed", message: expect.stringContaining(status) });
+      expect((error as Error).message).not.toContain(secret);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining(status));
+      expect(warn.mock.calls.flat().join("\n")).not.toContain(secret);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it("includes the stderr tail and termination signal after a hello timeout", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const child = new StubWorkerChild();
@@ -512,6 +539,27 @@ describe("spawnWorker — control mode", () => {
     child.stderr.end();
     const worker = await spawning;
     await expect(new Promise((resolve) => worker.onExit(resolve))).resolves.toMatchObject({ code: 0, reason: "exited" });
+  });
+
+  it("rejects a hello-less process as soon as its completion drains with the hello clock frozen", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const child = new StubWorkerChild();
+    spawnMock.mockReturnValueOnce(child);
+    const reject = vi.fn();
+    void spawnWorker({ ...workerOptions(), control: "stdio-control-v1" }).catch(reject);
+    await new Promise((resolve) => setImmediate(resolve));
+    child.emit("exit", 78, null);
+    child.stdout.end();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(reject).not.toHaveBeenCalled();
+
+    child.stderr.end("drained startup diagnostic\n");
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(reject).toHaveBeenCalledWith(expect.objectContaining({
+      code: "worker-control-failed",
+      message: expect.stringMatching(/worker incarnation ended.*exitCode=78\)\nstderr: drained startup diagnostic/u),
+    }));
+    expect(child.killCalls).toEqual([]);
   });
 });
 
