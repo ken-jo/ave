@@ -9,13 +9,6 @@ export class MxcProcessContractError extends Error {
   }
 }
 
-export class MxcStartCancelledError extends MxcProcessContractError {
-  constructor(reason: unknown, message = "Extension start was cancelled") {
-    super(message, { cause: reason });
-    this.name = "MxcStartCancelledError";
-  }
-}
-
 // Each path shown within this many UTF-8 bytes, so a 500-byte cut of the longest template keeps the code.
 const DENY_ANCESTOR_DISPLAY_BYTES = 120;
 

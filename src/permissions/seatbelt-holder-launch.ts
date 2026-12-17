@@ -13,7 +13,7 @@ import {
 } from "../main/managed-child-processes.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { assertHolderSweepHelperUnchanged, runHolderSweep, type HolderSweepHelper } from "./holder-label-sweep.js";
-import { MxcHolderStartRefusedError, MxcProcessCleanupError, MxcProcessContractError, MxcStartCancelledError } from "./mxc-extension-errors.js";
+import { MxcHolderStartRefusedError, MxcProcessCleanupError, MxcProcessContractError } from "./mxc-extension-errors.js";
 import { getDefaultSensitiveWriteDenyEntries, runWithSandboxWritePreflight, seatbeltHolderFloorRows } from "./os-sandbox.js";
 import { assertConfiguredLauncherEnvironment, buildLauncherEnvironment } from "./launcher-environment.js";
 import { atOrUnder, canonicalPath, posixPathFoldsCase, posixPolicyLookups, type PosixFilesystemGrants, type PosixPolicyLookups } from "./mxc-posix.js";
@@ -298,7 +298,7 @@ type StartObservation =
   | { readonly kind: "ready" }
   | { readonly kind: "closed"; readonly code: number | null; readonly signal: NodeJS.Signals | null }
   | { readonly kind: "stalled" }
-  | { readonly kind: "revoked"; readonly reason: unknown };
+  | { readonly kind: "revoked" };
 
 function startRefusal(code: number | null, signal: NodeJS.Signals | null, diagnostic: string): MxcHolderStartRefusedError {
   if (code === EXIT_PROFILE_REJECTED) return new MxcHolderStartRefusedError("request-rejected", diagnostic || "the kernel refused the profile");
@@ -390,7 +390,7 @@ export async function startSeatbeltHolderNow(launch: SeatbeltHolderLaunch, optio
   const observation = await new Promise<StartObservation>((resolve) => {
     const timer = setTimeout(() => resolve({ kind: "stalled" }), options.startMs ?? TOOL_TIMEOUT_POLICY.mxcMacHolderStartMs);
     timer.unref?.();
-    const onRevoked = (): void => { clearTimeout(timer); resolve({ kind: "revoked", reason: options.revoked?.reason }); };
+    const onRevoked = (): void => { clearTimeout(timer); resolve({ kind: "revoked" }); };
     ready.once("data", () => { clearTimeout(timer); options.revoked?.removeEventListener("abort", onRevoked); resolve({ kind: "ready" }); });
     void closed.then(({ code, signal }) => { clearTimeout(timer); options.revoked?.removeEventListener("abort", onRevoked); resolve({ kind: "closed", code, signal }); });
     if (options.revoked?.aborted) onRevoked();
@@ -422,7 +422,7 @@ export async function startSeatbeltHolderNow(launch: SeatbeltHolderLaunch, optio
   if (observation.kind !== "ready") {
     // A refused start still runs the sweep: something may have started between the profile and the failure.
     await dispose(observation.kind === "stalled" ? "holder start stalled" : observation.kind === "revoked" ? "holder start revoked" : "holder start refused");
-    if (observation.kind === "revoked") throw new MxcStartCancelledError(observation.reason, "Container holder admission was revoked during its start");
+    if (observation.kind === "revoked") throw new MxcProcessContractError("Container holder admission was revoked during its start");
     if (observation.kind === "stalled") throw new MxcHolderStartRefusedError("holder-start-failed", "the holder did not start in time");
     throw startRefusal(observation.code, observation.signal, diagnostic.trim());
   }

@@ -5,7 +5,6 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, posix, relative, sep } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { getSystemErrorMap, types } from "node:util";
-import { MxcStartCancelledError } from "../../permissions/mxc-extension-errors.js";
 import { getWindowsHolderBackendPlan } from "../../permissions/sandbox-capability.js";
 import { isOfflineHolderConfinementActive, isWindowsBackgroundConfinementRuntimeActive } from "../../permissions/os-sandbox.js";
 import { spawnLinuxOfflineHolder, spawnMxcBundledHolder, spawnSeatbeltOfflineHolder } from "../../sandbox/wrap-bundled-command.js";
@@ -35,7 +34,7 @@ const require = createRequire(import.meta.url);
 const KNOWN_STARTUP_CODES = new Set([
   "sandbox-entry-missing", "sandbox-entry-boundary-invalid", "sandbox-unavailable",
   "sandbox-confinement-mismatch", "sandbox-protocol", "sandbox-pipe-closed", "sandbox-exited",
-  "sandbox-startup-timeout", "sandbox-aborted",
+  "sandbox-startup-timeout", "sandbox-aborted", "sandbox-cleanup-unverified",
 ]);
 const KNOWN_ERRNOS = new Set([
   ...Array.from(getSystemErrorMap().values(), ([name]) => name),
@@ -70,13 +69,6 @@ class BrowserCodeHolderAdmissionError extends BrowserCodeSandboxProcessError {
 
 function ownErrorCode(error: unknown): unknown {
   return !types.isProxy(error) && isRecord(error) ? Object.getOwnPropertyDescriptor(error, "code")?.value : undefined;
-}
-
-function isLaunchAbortAcknowledgement(error: unknown, signal: AbortSignal): boolean {
-  if (!signal.aborted) return false;
-  return error === signal.reason || (error instanceof Error && !types.isProxy(error)
-    && (error instanceof MxcStartCancelledError || ownErrorCode(error) === "ABORT_ERR")
-    && error.cause === signal.reason);
 }
 
 function warnStartupFailure(stage: StartupStage, error: BrowserCodeSandboxProcessError): void {
@@ -210,22 +202,17 @@ interface SpawnedCodeSandboxChild {
 
 // On success, verify cleanup before returning the result. The lifetime registry
 // retains ownership if the stop deadline passes or the holder rejects release.
-async function verifyRelease(holder: { release(): Promise<void> }, releaseReportedByHolder: boolean): Promise<void> {
-  const deadline = new Error("Holder stop deadline exceeded");
+async function verifyRelease(holder: { release(): Promise<void> }, deadline = new Error("Holder stop deadline exceeded")): Promise<void> {
   try {
     await raceWithTimeout(holder.release(), containerHolderStopMs(), () => deadline);
   } catch (error) {
-    if (error === deadline) warnCleanupFailure("deadline");
-    else if (!releaseReportedByHolder) warnCleanupFailure("release-rejected");
     throw new BrowserCodeSandboxProcessError("sandbox-cleanup-unverified", "code sandbox unavailable: holder cleanup is unverified", { cause: error });
   }
 }
 
 // Refusals and cancellation must stay immediate and retain their original error.
 function releaseAfterFailure(child: SpawnedCodeSandboxChild): void {
-  void child.release().catch(() => {
-    if (child.confinement !== "windows-mxc") warnCleanupFailure("release-rejected");
-  });
+  void child.release().catch(() => warnCleanupFailure("release-rejected"));
 }
 
 function adaptOfflineHolder(
@@ -321,7 +308,7 @@ async function spawnCodeSandboxChild(entryPath: string, signal: AbortSignal): Pr
       signal,
     });
     if (holder.confinement !== "windows-mxc") {
-      await verifyRelease(holder, true);
+      await verifyRelease(holder);
       throw new BrowserCodeSandboxProcessError("sandbox-confinement-mismatch", "Browser code sandbox holder is not a Windows MXC container");
     }
     return adaptOfflineHolder("windows-mxc", holder);
@@ -389,7 +376,11 @@ export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Pro
       if (settled) return;
       settled = true;
       cleanupTimers();
-      void verifyRelease(completed, completed.confinement === "windows-mxc").then(() => resolve(outcome), reject).finally(detachAbort);
+      const deadline = new Error("Holder stop deadline exceeded");
+      void verifyRelease(completed, deadline).then(() => resolve(outcome), error => {
+        warnCleanupFailure(error.cause === deadline ? "deadline" : "release-rejected");
+        reject(error);
+      }).finally(detachAbort);
     };
     const pauseBudget = (): void => {
       if (budgetTimer) {
@@ -547,9 +538,8 @@ export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Pro
         }
       });
     }).catch((error: unknown) => {
-      if (startupInterruptionLogged && isLaunchAbortAcknowledgement(error, combinedSignal)) return;
+      if (startupStage === "holder-launch" && startupInterruptionLogged && combinedSignal.aborted && error === combinedSignal.reason) return;
       if (error instanceof BrowserCodeSandboxProcessError) {
-        if (error.code === "sandbox-cleanup-unverified") { fail(error); return; }
         if (error.code === "sandbox-entry-missing" || error.code === "sandbox-entry-boundary-invalid") startupStage = "entry-check";
         else if (error.code === "sandbox-unavailable") startupStage = "holder-admission";
         failStartup(startupStage, error);

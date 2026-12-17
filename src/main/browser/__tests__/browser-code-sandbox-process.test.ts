@@ -645,18 +645,12 @@ describe("browser-code-sandbox child process confinement", () => {
     if (late) expect(JSON.parse(emittedWarnings[0] ?? "{}")).toMatchObject({ stage: "ready-timeout", code: "sandbox-startup-timeout" });
   });
 
-  it.each([
-    ["deadline", "signal reason"], ["cancellation", "signal reason"], ["deadline", "Node abort error"],
-  ])("logs a startup %s once when launch acknowledges it with a %s", async (scenario, acknowledgement) => {
+  it.each(["deadline", "cancellation"])("logs a startup %s once when launch rejects with the same signal reason", async scenario => {
     const controller = new AbortController();
     const launching = deferred<void>();
     const spawn = (input: unknown) => new Promise<never>((_resolve, reject) => {
       const { signal } = input as { signal: AbortSignal };
-      signal.addEventListener("abort", () => {
-        reject(acknowledgement === "Node abort error"
-          ? Object.assign(new Error("The operation was aborted", { cause: signal.reason }), { code: "ABORT_ERR" })
-          : signal.reason);
-      }, { once: true });
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
       launching.resolve();
     });
     runtime.offlineConfinement = true;
@@ -674,6 +668,31 @@ describe("browser-code-sandbox child process confinement", () => {
     await new Promise<void>(resolve => setImmediate(resolve));
     expect(warn).toHaveBeenCalledOnce();
     expect(JSON.parse(emittedWarnings[0] ?? "{}")).toMatchObject({ stage: deadline ? "ready-timeout" : "cancelled" });
+  });
+
+  it("logs a late independent launch rejection after the caller aborts", async () => {
+    const controller = new AbortController();
+    let rejectStartup!: (error: Error) => void;
+    const startup = new Promise<never>((_resolve, reject) => { rejectStartup = reject; });
+    const spawn = vi.fn(() => startup);
+    runtime.offlineConfinement = true;
+    runtime.windowsPlan = { selectedBackend: "mxc", readiness: "ready" };
+    runtime.windowsRuntimeActive = true;
+    runtime.homePrivacyVerified = true;
+    holders.mockSeatbelt = holders.mockLinux = holders.mockMxc = spawn;
+    const pending = runBrowserCodeInChild({ code: "return 1", signal: controller.signal, dispatch: vi.fn() });
+    expect(spawn).toHaveBeenCalledOnce();
+
+    const reason = new Error("caller stopped");
+    controller.abort(reason);
+    await expect(pending).rejects.toMatchObject({ code: "sandbox-aborted" });
+    expect(warn).toHaveBeenCalledExactlyOnceWith({ stage: "cancelled", code: "sandbox-aborted", reason: "failed" });
+
+    rejectStartup(Object.assign(new Error(reason.message), { code: "EACCES" }));
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledTimes(2));
+    expect(warn).toHaveBeenLastCalledWith({
+      stage: "holder-launch", code: "sandbox-unavailable", reason: "failed", errno: "EACCES",
+    });
   });
 
   it.each(["verified", "rejected", "cancelled during release"])("holds the Windows replacement scope until verified cleanup (%s)", async result => {
@@ -724,7 +743,9 @@ describe("browser-code-sandbox child process confinement", () => {
       stopped.resolve();
       if (result === "rejected") {
         await expect(first).rejects.toMatchObject({ code: "sandbox-cleanup-unverified" });
-        expect(emittedWarnings.map(line => JSON.parse(line).stage)).toEqual(["holder-launch"]);
+        expect(warn).toHaveBeenLastCalledWith({
+          stage: "cleanup", code: "sandbox-cleanup-unverified", reason: "release-rejected",
+        });
         await expect(execute()).rejects.toMatchObject({ code: "sandbox-unavailable" });
         expect(launches).toBe(1);
         expect(cleanup).toHaveBeenCalledOnce();

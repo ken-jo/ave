@@ -1,7 +1,7 @@
 import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
 import { canonicalStringify } from "../shared/canonical-json.js";
 import { assertSandboxWindowsExtensionPlan, type SandboxWindowsExtensionPlan } from "../shared/sandbox-capability-info.js";
-import { ManagedPythonUnverifiedError, MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcInstallAclWeakError, MxcProcessContractError, MxcStartCancelledError } from "./mxc-extension-errors.js";
+import { ManagedPythonUnverifiedError, MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcInstallAclWeakError, MxcProcessContractError } from "./mxc-extension-errors.js";
 import { mxcRequestDigest, type MxcExtensionStartRecord } from "./mxc-extension-protocol.js";
 import { getWindowsContainerBackendLossEpoch } from "./windows-confinement-evidence.js";
 import { commitWindowsExtensionStart } from "./windows-extension-start-integrity.js";
@@ -107,7 +107,7 @@ export async function admitMxcExtensionStart(admission: MxcExtensionAdmission, i
       admittedAncestorBackend: () => "mxc",
       signal: input.signal,
     });
-    if (input.signal?.aborted) throw new MxcStartCancelledError(input.signal.reason);
+    if (input.signal?.aborted) throw new MxcProcessContractError("Extension start was cancelled");
     if (mxcRequestDigest(input.request) !== record.requestDigest || canonicalStringify(input.bootPlan) !== record.bootPlanDigest) {
       throw new MxcProcessContractError("Native admission request changed during readiness");
     }

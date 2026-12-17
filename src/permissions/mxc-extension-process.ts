@@ -22,7 +22,7 @@ import { assertMxcSupervisorRuntimeSupported, isMxcSupervisorLoaderOverride } fr
 import { assertMxcStartFrameEncodable, MXC_STREAM_CHUNK_BYTES, type MxcExtensionStartRecord, type MxcManagedPythonImagePin } from "./mxc-extension-protocol.js";
 import { MxcIntegrityError, verifyMxcSdk, verifyMxcSupervisorRuntime } from "../../scripts/lib/mxc-sdk-integrity.mjs";
 import PINS from "./mxc-launcher-pins.json" with { type: "json" };
-import { ManagedPythonUnverifiedError, MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcInstallAclWeakError, MxcLaunchRejectedError, MxcProcessCleanupError, MxcProcessContractError, MxcStartCancelledError, WindowsExtensionDefinitionChangedError, MxcSupervisorLostError } from "./mxc-extension-errors.js";
+import { ManagedPythonUnverifiedError, MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcInstallAclWeakError, MxcLaunchRejectedError, MxcProcessCleanupError, MxcProcessContractError, WindowsExtensionDefinitionChangedError, MxcSupervisorLostError } from "./mxc-extension-errors.js";
 import { assertMxcStartPathsMeasurable, createMxcStartAuthorization, type MxcStartAuthorization } from "./mxc-start-authorization.js";
 import { commitUnderAdmission } from "../shared/admission-commit.js";
 import type { HeldWindowsDirectory } from "../shared/windows-path-facts.js";
@@ -310,7 +310,7 @@ async function spawnWith(request: ContainerRequest, nodeModules: string, entry: 
   preparation?: SupervisorPreparation): Promise<OwnedMxcExtensionProcess> {
   assertMxcExtensionRequest(request);
   const assertPreparation = () => {
-    if (signal?.aborted) throw new MxcStartCancelledError(signal.reason);
+    if (signal?.aborted) throw new MxcProcessContractError("Extension start was cancelled");
     preparation?.beforeSupervisor?.();
   };
   const generation = randomBytes(32).toString("hex"), key = randomBytes(32);
@@ -331,7 +331,7 @@ async function spawnWith(request: ContainerRequest, nodeModules: string, entry: 
     unwatch = preparation?.watchRelease?.(revoke);
     onOwned?.(owned);
     if (child.pid !== undefined) notifyLifecycle(onLifecycle, { type: "supervisor-started", pid: child.pid });
-    if (signal?.aborted) throw new MxcStartCancelledError(signal.reason);
+    if (signal?.aborted) throw new MxcProcessContractError("Extension start was cancelled");
     await Promise.race([
       owned.start(request, preparation?.managedPythonImage === undefined ? undefined : {
         managedPythonImage: preparation.managedPythonImage,
@@ -340,13 +340,13 @@ async function spawnWith(request: ContainerRequest, nodeModules: string, entry: 
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new MxcSupervisorLostError("Extension supervisor startup deadline exceeded")), TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs);
         if (signal) {
-          startupAbort = () => reject(new MxcStartCancelledError(signal.reason));
+          startupAbort = () => reject(new MxcProcessContractError("Extension start was cancelled"));
           signal.addEventListener("abort", startupAbort, { once: true });
           if (signal.aborted) startupAbort();
         }
       }),
     ]);
-    if (signal?.aborted) throw new MxcStartCancelledError(signal.reason);
+    if (signal?.aborted) throw new MxcProcessContractError("Extension start was cancelled");
     return owned;
   } catch (error) {
     signal?.removeEventListener("abort", abort);
