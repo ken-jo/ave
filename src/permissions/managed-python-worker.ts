@@ -98,6 +98,10 @@ const MANAGED_PYTHON_SELF_PIPE_FINGERPRINTS: Readonly<Record<string, string>> = 
     "b4583b31121c6017a3fd0ccfb2437dad3a0cb287f34ea38e1bd1bf7f43b1ce1a",
   "BaseDefaultEventLoopPolicy.new_event_loop":
     "3e431f5af382425e97401796cffdcdaa8be56eda9c177f7164e1ba07492afb2c",
+  "WindowsProactorEventLoopPolicy.__init__":
+    "b4583b31121c6017a3fd0ccfb2437dad3a0cb287f34ea38e1bd1bf7f43b1ce1a",
+  "WindowsProactorEventLoopPolicy.new_event_loop":
+    "3e431f5af382425e97401796cffdcdaa8be56eda9c177f7164e1ba07492afb2c",
   "asyncio.events._init_event_loop_policy":
     "c63277dfff650ad48994bfc8fc6e5e40e81af30a44704e3b41d1d5fee3f7c151",
   "asyncio.events.get_event_loop_policy":
@@ -133,10 +137,8 @@ if sys.platform == "win32":
             raise RuntimeError(f"version {version} != {expected_python_version}")
 
         import asyncio
-        import ctypes
         import hashlib
         import inspect
-        import io
         import marshal
         import _overlapped
         import _winapi
@@ -146,7 +148,12 @@ if sys.platform == "win32":
         from asyncio import base_events, events, windows_events
         from asyncio.proactor_events import BaseProactorEventLoop
         from asyncio.windows_events import _BaseWaitHandleFuture, _WaitCancelFuture, _WaitHandleFuture
-        from collections import deque
+
+        proactor_loop = windows_events.ProactorEventLoop
+        base_proactor_loop = BaseProactorEventLoop
+        iocp_proactor = windows_events.IocpProactor
+        proactor_policy = windows_events.WindowsProactorEventLoopPolicy
+        base_policy = events.BaseDefaultEventLoopPolicy
 
         def require_signature(owner, attribute, expected, read_signature=inspect.signature):
             name = f"{owner.__name__}.{attribute}"
@@ -168,14 +175,14 @@ if sys.platform == "win32":
             ("close", "(self)"),
         )
         for owner, signatures in (
-            (BaseProactorEventLoop, hooks + (("__init__", "(self, proactor)"),)),
-            (asyncio.ProactorEventLoop, hooks + (
+            (base_proactor_loop, hooks + (("__init__", "(self, proactor)"),)),
+            (proactor_loop, hooks + (
                 ("__init__", "(self, proactor=None)"), ("run_forever", "(self)"),
                 ("is_closed", "(self)"), ("is_running", "(self)"),
             )),
-            (asyncio.WindowsProactorEventLoopPolicy, (("__init__", "(self)"), ("new_event_loop", "(self)"))),
+            (proactor_policy, (("__init__", "(self)"), ("new_event_loop", "(self)"))),
             (asyncio, (("set_event_loop_policy", "(policy)"),)),
-            (asyncio.IocpProactor, (("wait_for_handle", "(self, handle, timeout=None)"),)),
+            (iocp_proactor, (("wait_for_handle", "(self, handle, timeout=None)"),)),
             (_WaitHandleFuture, (
                 ("cancel", "(self, msg=None)"), ("cancelled", "(self, /)"),
                 ("remove_done_callback", "(self, fn, /)"), ("result", "(self, /)"),
@@ -185,12 +192,10 @@ if sys.platform == "win32":
                 ("SetEvent", "(Handle, /)"), ("ResetEvent", "(Handle, /)"),
             )),
             (_winapi, (("CloseHandle", "(handle, /)"),)),
-            (os, (("pipe", "()"), ("set_blocking", "(fd, blocking, /)"),
-                  ("fdopen", "(fd, mode='r', buffering=-1, encoding=None, *args, **kwargs)"))),
-            (io.FileIO, (("read", "(self, size=-1, /)"), ("close", "(self, /)"), ("fileno", "(self, /)"))),
+            (os, (("pipe", "()"), ("set_blocking", "(fd, blocking, /)"), ("read", "(fd, length, /)"))),
             (threading.Thread, (
                 ("__init__", "(self, group=None, target=None, name=None, args=(), kwargs=None, *, daemon=None)"),
-                ("start", "(self)"), ("join", "(self, timeout=None)"), ("is_alive", "(self)"),
+                ("start", "(self)"),
             )),
         ):
             for attribute, expected in signatures:
@@ -203,20 +208,23 @@ if sys.platform == "win32":
                           lambda api: api.__doc__.splitlines()[0] if inspect.isbuiltin(api) and api.__doc__ else None)
 
         # Fingerprint definitions begin (also used by the pin generator).
-        def fingerprint_members():
+        def fingerprint_members(base_loop=BaseProactorEventLoop, loop=windows_events.ProactorEventLoop,
+                                proactor=windows_events.IocpProactor, policy=windows_events.WindowsProactorEventLoopPolicy,
+                                default_policy=events.BaseDefaultEventLoopPolicy):
             for owner, attributes in (
-                (BaseProactorEventLoop, ("__init__", "_make_self_pipe", "_write_to_self",
-                                         "_loop_self_reading", "_close_self_pipe", "close", "_stop_accept_futures")),
+                (base_loop, ("__init__", "_make_self_pipe", "_write_to_self",
+                             "_loop_self_reading", "_close_self_pipe", "close", "_stop_accept_futures")),
                 (base_events.BaseEventLoop, ("__init__", "run_forever", "close", "is_closed", "is_running",
                                             "call_soon", "_call_soon", "_check_closed", "_check_running", "_run_once")),
-                (windows_events.ProactorEventLoop, ("__init__", "run_forever")),
-                (windows_events.IocpProactor, ("__init__", "set_loop", "wait_for_handle", "_wait_for_handle",
-                                              "_wait_cancel", "_unregister", "_check_closed", "select", "_poll", "close")),
+                (loop, ("__init__", "run_forever")),
+                (proactor, ("__init__", "set_loop", "wait_for_handle", "_wait_for_handle",
+                            "_wait_cancel", "_unregister", "_check_closed", "select", "_poll", "close")),
                 (_BaseWaitHandleFuture, ("__init__", "cancel", "set_result", "set_exception",
                                         "_unregister_wait", "_unregister_wait_cb")),
                 (_WaitHandleFuture, ("__init__", "_unregister_wait", "_unregister_wait_cb")),
                 (_WaitCancelFuture, ("__init__", "set_result", "set_exception")),
-                (events.BaseDefaultEventLoopPolicy, ("__init__", "new_event_loop")),
+                (default_policy, ("__init__", "new_event_loop")),
+                (policy, ("__init__", "new_event_loop")),
                 (events, ("_init_event_loop_policy", "get_event_loop_policy", "set_event_loop_policy", "new_event_loop")),
             ):
                 for attribute in attributes:
@@ -237,67 +245,91 @@ if sys.platform == "win32":
             return hashlib.sha256(marshal.dumps(code_fields(code), 2)).hexdigest()
         # Fingerprint definitions end.
 
-        for name, api in fingerprint_members():
+        for name, api in fingerprint_members(base_proactor_loop, proactor_loop, iocp_proactor, proactor_policy, base_policy):
             actual = fingerprint(api)
             if actual is None or actual != expected_self_pipe_fingerprints.get(name):
                 raise RuntimeError(f"{name} code fingerprint mismatch")
+
+        aliases = (
+            ("asyncio.ProactorEventLoop", asyncio.ProactorEventLoop, proactor_loop),
+            ("asyncio.IocpProactor", asyncio.IocpProactor, iocp_proactor),
+            ("asyncio.WindowsProactorEventLoopPolicy", asyncio.WindowsProactorEventLoopPolicy, proactor_policy),
+            ("asyncio.DefaultEventLoopPolicy", asyncio.DefaultEventLoopPolicy, proactor_policy),
+            ("windows_events.DefaultEventLoopPolicy", windows_events.DefaultEventLoopPolicy, proactor_policy),
+            ("WindowsProactorEventLoopPolicy._loop_factory", proactor_policy._loop_factory, proactor_loop),
+        )
+        if hasattr(windows_events, "EventLoop"):
+            aliases += (("windows_events.EventLoop", windows_events.EventLoop, proactor_loop),)
+        for name, actual, expected in aliases:
+            if actual is not expected:
+                raise RuntimeError(f"{name} identity mismatch")
+        for owner, base in ((proactor_loop, base_proactor_loop), (proactor_policy, base_policy)):
+            if len(owner.__bases__) != 1 or owner.__bases__[0] is not base:
+                raise RuntimeError(f"{owner.__name__} base class identity mismatch")
     except Exception as error:
         self_pipe_failed("compatibility", error, str(error))
 
     try:
-        pending_signal_closes = deque()
-        pending_callback = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p)
+        signal_subscribers = set()
+        signal_subscribers_lock = threading.RLock()
+        signal_bridge_checked = False
 
-        @pending_callback
-        def close_signal_pipe_on_main_thread(_):
+        def read_signals(read_fd):
             try:
-                pending_signal_closes.popleft()._close_signal_pipe()
-            except BaseException as error:
-                self_pipe_failed("signal-close", error)
-            return 0
+                while os.read(read_fd, 1):
+                    with signal_subscribers_lock:
+                        for handle in signal_subscribers:
+                            _overlapped.SetEvent(handle)
+                self_pipe_failed("signal-eof", None)
+            except Exception as error:
+                self_pipe_failed("signal-read", error)
 
-        add_pending_call = ctypes.pythonapi.Py_AddPendingCall
-        add_pending_call.argtypes = (pending_callback, ctypes.c_void_p)
-        add_pending_call.restype = ctypes.c_int
+        def start_signal_bridge():
+            global signal_bridge_checked
+            if signal_bridge_checked:
+                return
+            signal_bridge_checked = True
+            # The setter returns the previous fd. Another owner means signals cannot be bridged.
+            previous = signal.set_wakeup_fd(-1)
+            if previous != -1:
+                signal.set_wakeup_fd(previous)
+                self_pipe_failed("wakeup-fd-owned", None)
+            read_fd, write_fd = os.pipe()
+            os.set_blocking(write_fd, False)
+            signal.set_wakeup_fd(write_fd)
+            # The pipe and reader belong to the process, including between loop lifetimes.
+            threading.Thread(target=read_signals, args=(read_fd,), daemon=True).start()
 
-        class EventProactorLoop(asyncio.ProactorEventLoop):
+        class EventProactorLoop(proactor_loop):
             def __init__(self, proactor=None):
                 try:
-                    super().__init__(proactor)
-                    self._registered_signal_fd = (self._csock.fileno()
-                                                  if threading.current_thread() is threading.main_thread() else None)
+                    if proactor is None:
+                        proactor = iocp_proactor()
+                    # Initialize the pinned proactor fields without its per-loop signal registration.
+                    super(base_proactor_loop, self).__init__()
+                    self._proactor = self._selector = proactor
+                    self._self_reading_future = None
+                    self._accept_futures = {}
+                    proactor.set_loop(self)
+                    self._make_self_pipe()
+                    if threading.current_thread() is threading.main_thread():
+                        with signal_subscribers_lock:
+                            signal_subscribers.add(self._wake_event)
+                        start_signal_bridge()
                 except Exception as error:
                     self_pipe_failed("loop-create", error)
 
             def _make_self_pipe(self):
-                # These fields are populated by the base constructors before this hook runs.
-                if type(getattr(self, "_proactor", None)) is not asyncio.IocpProactor:
+                if type(getattr(self, "_proactor", None)) is not iocp_proactor:
                     self_pipe_failed("compatibility", None, "BaseProactorEventLoop._proactor is not an IocpProactor")
                 if type(getattr(self, "_internal_fds", None)) is not int:
                     self_pipe_failed("compatibility", None, "BaseProactorEventLoop._internal_fds is not an int")
                 self._wake_lock = threading.Lock()
                 self._wake_wait = None
-                self._signal_closing = False
                 self._wake_event = _overlapped.CreateEvent(None, True, False, None)
                 if not self._wake_event:
                     raise OSError("CreateEvent returned no handle")
-                # The base loop registers the nonblocking write fd for main-thread signals.
-                read_fd, write_fd = os.pipe()
-                self._ssock = os.fdopen(read_fd, "rb", buffering=0)
-                self._csock = os.fdopen(write_fd, "wb", buffering=0)
-                os.set_blocking(write_fd, False)
-                self._signal_reader = threading.Thread(target=self._bridge_signal, daemon=True)
-                self._signal_reader.start()
                 self._internal_fds += 1
-
-            def _bridge_signal(self):
-                try:
-                    while self._ssock.read(1):
-                        self._write_to_self()
-                    if not self._signal_closing:
-                        self_pipe_failed("signal-eof", None)
-                except Exception as error:
-                    self_pipe_failed("signal-read", error)
 
             def _write_to_self(self):
                 try:
@@ -342,42 +374,24 @@ if sys.platform == "win32":
                 self._close_self_pipe()
                 self._proactor.close()
                 self._proactor = self._selector = None
-                super(BaseProactorEventLoop, self).close()
+                super(base_proactor_loop, self).close()
                 with self._wake_lock:
                     _winapi.CloseHandle(self._wake_event)
                     self._wake_event = None
 
             def _close_self_pipe(self):
-                if self._registered_signal_fd is not None and threading.current_thread() is not threading.main_thread():
-                    # Keep the fds alive until the main interpreter thread can detach the signal registration.
-                    pending_signal_closes.append(self)
-                    if add_pending_call(close_signal_pipe_on_main_thread, None) != 0:
-                        self_pipe_failed("signal-close", None)
-                else:
-                    self._close_signal_pipe()
+                # The reader holds the same lock while setting subscribed handles.
+                with signal_subscribers_lock:
+                    signal_subscribers.discard(self._wake_event)
                 self._internal_fds -= 1
-
-            def _close_signal_pipe(self):
-                if self._registered_signal_fd is not None:
-                    previous = signal.set_wakeup_fd(-1)
-                    if previous != -1 and previous != self._registered_signal_fd:
-                        signal.set_wakeup_fd(previous)
-                    self._registered_signal_fd = None
-                self._signal_closing = True
-                self._csock.close()
-                self._signal_reader.join(2)
-                if self._signal_reader.is_alive():
-                    self_pipe_failed("signal-close", None)
-                self._ssock.close()
-                self._ssock = self._csock = None
 
         def reject_socket_self_pipe(self):
             self_pipe_failed("compatibility", None, "BaseProactorEventLoop requires the event-backed self-pipe")
 
-        class EventProactorPolicy(asyncio.WindowsProactorEventLoopPolicy):
+        class EventProactorPolicy(proactor_policy):
             _loop_factory = EventProactorLoop
 
-        BaseProactorEventLoop._make_self_pipe = reject_socket_self_pipe
+        base_proactor_loop._make_self_pipe = reject_socket_self_pipe
         asyncio.ProactorEventLoop = windows_events.ProactorEventLoop = EventProactorLoop
         if hasattr(windows_events, "EventLoop"):
             windows_events.EventLoop = EventProactorLoop

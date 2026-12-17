@@ -126,7 +126,7 @@ it.runIf(process.platform === "win32" && process.arch === "x64")(
     }
     const { target, pin, marker: sourceMarker } = managedPythonFixture(source);
     if (!process.env.AVE_TEST_MXC_MACHINE_FIXTURE) {
-      context.skip("Set AVE_TEST_MXC_MACHINE_FIXTURE to the protected machine fixture");
+      context.skip("Requires an admin-provisioned machine fixture unavailable in local runs and CI");
       return;
     }
     const sourceResources = { resourcePath: join(process.cwd(), "resources"), isPackaged: false };

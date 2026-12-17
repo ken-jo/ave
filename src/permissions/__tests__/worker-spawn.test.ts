@@ -508,6 +508,30 @@ describe("spawnWorker — control mode", () => {
     }
   });
 
+  it("omits pre-hello stderr one byte over the capture limit and retains the exit status", async () => {
+    const child = new StubWorkerChild();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      spawnMock.mockReturnValueOnce(child);
+      const result = spawnWorker({ ...workerOptions(), control: "stdio-control-v1" }).catch((error: unknown) => error);
+      await new Promise((resolve) => setImmediate(resolve));
+      const canary = "oversized stderr canary";
+      child.stderr.write(Buffer.from(canary.padEnd(16 * 1024)));
+      child.emit("exit", 78, null);
+      child.stdout.end();
+      child.stderr.end("x");
+
+      const diagnostic = /exitCode=78\b[^\n]*\nstderr: \[pre-hello stderr omitted: redaction context exceeded capture limit\]/u;
+      const error: unknown = await result;
+      expect(error).toMatchObject({ code: "worker-control-failed", message: expect.stringMatching(diagnostic) });
+      expect((error as Error).message).not.toContain(canary);
+      expect(warn).toHaveBeenCalledWith(expect.stringMatching(diagnostic));
+      expect(warn.mock.calls.flat().join("\n")).not.toContain(canary);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it("includes the stderr tail and termination signal after a hello timeout", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const child = new StubWorkerChild();

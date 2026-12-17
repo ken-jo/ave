@@ -156,6 +156,14 @@ with ThreadPoolExecutor(max_workers=1) as executor:
         diagnostic: "stage=compatibility BaseProactorEventLoop.__init__ code fingerprint mismatch",
       },
       {
+        patch: "import asyncio; asyncio.ProactorEventLoop = type('DriftedProactorEventLoop', (asyncio.ProactorEventLoop,), {'__init__': lambda self, proactor=None: socket.socket()})",
+        diagnostic: "stage=compatibility asyncio.ProactorEventLoop identity mismatch",
+      },
+      {
+        patch: "import os, signal; _r, _w = os.pipe(); os.set_blocking(_w, False); signal.set_wakeup_fd(_w)",
+        diagnostic: "stage=wakeup-fd-owned",
+      },
+      {
         patch: "import _overlapped; _overlapped.CreateEvent = lambda EventAttributes, ManualReset, InitialState, Name, /: None",
         diagnostic: "stage=loop-create",
       },
@@ -198,43 +206,63 @@ for policy in (None, asyncio.DefaultEventLoopPolicy(), asyncio.WindowsProactorEv
     finally:
         loop.close()
 `],
-    ["unregisters a main-thread loop's signal fd before closing its pipe from a background thread", `
+    ["closes a main-thread loop's wake event from a background thread", `
 import asyncio
+import _winapi
 from concurrent.futures import ThreadPoolExecutor
-import signal
-import time
 
 loop = asyncio.new_event_loop()
-writer = loop._csock
-fd = writer.fileno()
-assert signal.set_wakeup_fd(fd) == fd
+handle = loop._wake_event
 with ThreadPoolExecutor(max_workers=1) as executor:
     executor.submit(loop.close).result(3)
-deadline = time.monotonic() + 3
-while not writer.closed and time.monotonic() < deadline:
-    time.sleep(0.01)
-assert loop.is_closed() and writer.closed
-assert signal.set_wakeup_fd(-1) == -1
+assert loop.is_closed() and loop._wake_event is None
+try:
+    _winapi.WaitForSingleObject(handle, 0)
+except OSError as error:
+    assert error.winerror == 6, error
+else:
+    raise AssertionError("The closed loop's wake event is still open")
 `],
-    ["preserves a live loop's signal fd when closing loops that do not own the current registration", `
+    ["wakes the surviving loop by signal after a background thread closes many loops", `
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 import signal
+import threading
+import time
 
-older_loop = asyncio.new_event_loop()
+def close_loops(loops):
+    for loop in loops:
+        loop.close()
+
+def raise_signal():
+    signal.raise_signal(signal.SIGINT)
+
+loops = [asyncio.new_event_loop() for _ in range(128)]
 live_loop = asyncio.new_event_loop()
-live_fd = live_loop._csock.fileno()
+previous_handler = signal.signal(signal.SIGINT, lambda *_: live_loop.stop())
+sender = threading.Timer(0.1, raise_signal)
+timed_out = threading.Event()
+
+def stop_on_timeout():
+    timed_out.set()
+    live_loop.stop()
+
 try:
     with ThreadPoolExecutor(max_workers=1) as executor:
-        background_loop = executor.submit(asyncio.new_event_loop).result(3)
-    background_loop.close()
-    assert signal.set_wakeup_fd(live_fd) == live_fd
-    older_loop.close()
-    assert signal.set_wakeup_fd(live_fd) == live_fd
+        closing = executor.submit(close_loops, loops)
+        time.sleep(0.25)
+        closing.result(3)
+    assert all(loop.is_closed() and loop._wake_event is None for loop in loops)
+    live_loop.call_later(3, stop_on_timeout)
+    live_loop.call_soon(sender.start)
+    live_loop.run_forever()
+    assert not timed_out.is_set(), "The signal did not wake the live loop"
 finally:
-    older_loop.close()
+    sender.cancel()
+    if sender.ident is not None:
+        sender.join()
+    signal.signal(signal.SIGINT, previous_handler)
     live_loop.close()
-assert signal.set_wakeup_fd(-1) == -1
 `],
   ] as const) {
     it(name, (context) => {
