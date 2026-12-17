@@ -631,7 +631,10 @@ export interface OutOfProcessPluginSpec {
     readonly envelope: DelegatedWorkerConfinement;
   }) => Promise<MxcPluginChildLaunch>;
   readonly registerSandboxEnvelope?: (grants: readonly ChosenSandboxGrant[], pluginRoot: string, pluginDataDir: string,
-    writeRoots?: readonly string[]) => {
+    writeRoots?: readonly string[], directoryRead?: {
+      readonly grantIds: readonly string[];
+      readonly managedPython?: ManagedPythonBinding;
+    }) => {
     assertCurrent(): void;
     /** Verified termination: the grants leave with the incarnation. */
     dispose(): void;
@@ -803,7 +806,10 @@ export function createOutOfProcessPluginFactory(
     };
     const registration = directoryReadGrants === undefined
       ? spec.registerSandboxEnvelope?.(chosenGrants, context.pluginRoot, context.pluginDataDir)
-      : spec.registerSandboxEnvelope?.(chosenGrants, context.pluginRoot, context.pluginDataDir, envelope.write);
+      : spec.registerSandboxEnvelope?.(chosenGrants, context.pluginRoot, context.pluginDataDir, envelope.write, {
+        grantIds: approvedReads.map(grant => grant.grantId),
+        ...(hostApi.spawnWorker && spec.managedPython ? { managedPython: spec.managedPython } : {}),
+      });
     // Both launch paths receive the same captured envelope used by the effect boundary.
     let child: ConfinedPluginChild | MxcPluginChild | undefined;
     // A native child's `windows-mxc` marker is published only after the handshake and withdrawn when it begins terminating.

@@ -237,6 +237,15 @@ export function runWithWindowsMxcWorkerParent<T>(holder: MxcConfinedChildSpawn |
   }, start);
 }
 
+export function assertApprovedDirectoryReadWorker(managedPython: ManagedPythonBinding | undefined): void {
+  try {
+    if (!managedPython) throw new ManagedPythonUnverifiedError();
+    managedPython.assertCurrent();
+  } catch (cause) {
+    throw new PluginDirectoryReadGrantError("plugin-read-root-worker-ineligible", { cause });
+  }
+}
+
 export function spawnWorker(spec: SpawnWorkerSpec & { readonly control: "output-only-v1" }): Promise<OutputOnlyWorker>;
 export function spawnWorker(spec: SpawnWorkerSpec & { readonly control: "stdio-control-v1" }): Promise<StdioControlWorker>;
 export function spawnWorker(spec: SpawnWorkerSpec): Promise<SpawnedWorker>;
@@ -253,8 +262,9 @@ export async function spawnWorker(spec: SpawnWorkerSpec): Promise<SpawnedWorker>
   const directoryReadGrants = boundParent?.directoryReadGrants;
   const approvedReads = directoryReadGrants === undefined ? [] :
     partitionPluginDirectoryReadPaths(spec.allowReadPaths ?? [], spec.workerId, directoryReadGrants).approved;
-  if (approvedReads.length > 0 && (!managedPython || !contained || !boundParent?.holder)) {
-    throw new PluginDirectoryReadGrantError("plugin-read-root-unverified");
+  if (approvedReads.length > 0) {
+    if (!contained || !boundParent?.holder) throw new PluginDirectoryReadGrantError("plugin-read-root-holder-unavailable");
+    assertApprovedDirectoryReadWorker(managedPython);
   }
   if (managedPython && (!contained || !boundParent?.holder || spec.command !== managedPython.image)) {
     throw new ManagedPythonUnverifiedError();

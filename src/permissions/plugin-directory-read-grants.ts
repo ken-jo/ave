@@ -47,7 +47,8 @@ export function capturePluginDirectoryReadGrants(
   principal: PluginDirectoryReadGrantPrincipal | Pick<PluginDirectoryReadGrantPrincipal, "pluginId">,
   pathOverride?: string,
 ): PluginDirectoryReadGrantSnapshot {
-  const read = () => readPluginDirectoryReadGrants(pathOverride).filter(record => record.pluginId === principal.pluginId);
+  const read = () => readPluginDirectoryReadGrants(pathOverride).filter(record => record.pluginId === principal.pluginId)
+    .map(({ supervisors: _, ...approval }) => approval);
   const grants = read();
   if (grants.some(grant => grant.revocationPending)) {
     throw new PluginDirectoryReadGrantError("plugin-read-root-revocation-pending");

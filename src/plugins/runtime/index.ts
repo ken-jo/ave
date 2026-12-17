@@ -35,7 +35,8 @@ import { pluginArtifactGenerationId } from "../plugin-artifact-identity.js";
 import { HostApiGenerationScope } from "../plugin-host-effect-scope.js";
 import { canonicalJSON } from "../secret-access/canonical-json.js";
 import { manifestAuthority } from "../../marketplace/resolve/manifest-rules.js";
-import { waitForPluginWorkersStopped } from "../../permissions/worker-spawn.js";
+import { assertApprovedDirectoryReadWorker, waitForPluginWorkersStopped } from "../../permissions/worker-spawn.js";
+import { liveMxcPluginChildHolder } from "../../permissions/mxc-holder-lifetime.js";
 import { materializePluginGenerationRoot, removeRetainedPluginGeneration } from "../plugin-contributions.js";
 import { appVersionSatisfiesMin } from "../../shared/semver-compare.js";
 import { getAveAppVersion } from "../../shared/app-version.js";
@@ -60,13 +61,13 @@ import {
 } from "../../permissions/extension-start-consent.js";
 import { assertPluginDirectoryReadBoundary, probeExtensionStart } from "../../permissions/os-sandbox.js";
 import { backgroundEffectSubject } from "../plugin-background-effects.js";
-import { capturePluginDirectoryReadGrants, declaredPluginDirectoryReadWorker } from "../../permissions/plugin-directory-read-grants.js";
+import { capturePluginDirectoryReadGrants, declaredPluginDirectoryReadWorker, holdVerifiedPluginDirectoryReadRoot, samePluginDirectoryReadPrincipal } from "../../permissions/plugin-directory-read-grants.js";
 import { PluginDirectoryReadGrantError, type PluginDirectoryReadGrantPrincipal } from "../../permissions/plugin-directory-read-grant-types.js";
 import { beginPluginDirectoryReadRevocation, finishPluginDirectoryReadRevocation, readPluginDirectoryReadGrants } from "../../permissions/permission-settings-store.js";
 import { readAveHomeInputSync } from "../../shared/ave-home-trust.js";
 import { capturePluginSandboxGrant, type ChosenSandboxGrant, createOutOfProcessPluginFactory, isPluginSandboxGrantCovered, PluginSandboxGrantError, pluginFactoryDeadlineMs, pluginStopBudgetMs } from "../isolation/out-of-process-plugin.js";
 import { PluginChildTerminationUnverifiedError } from "../isolation/plugin-child-transport.js";
-import { bindPluginInstanceIntegrity, recordPluginFactoryIntegrity } from "../runtime-integrity-evidence.js";
+import { bindPluginInstanceIntegrity, readPluginInstanceIntegrity, recordPluginFactoryIntegrity } from "../runtime-integrity-evidence.js";
 import { assertLocalExtensionStart, type LocalExtensionStartBinding } from "../plugin-contribution-trust.js";
 import { localExtensionPrincipal } from "../../shared/local-extension-principal.js";
 import { currentToolExecutionCwd } from "../../tools/execution-context.js";
@@ -1385,6 +1386,8 @@ abstract class PluginRuntimeState {
     pluginRoot: string;
     pluginDataDir: string;
     writeRoots?: readonly string[];
+    factory?: RuntimePluginFactory;
+    directoryRead?: { readonly grantIds: readonly string[]; readonly managedPython?: ManagedPythonBinding };
     active: boolean;
     quarantined: boolean;
     terminating: boolean;
@@ -1393,7 +1396,8 @@ abstract class PluginRuntimeState {
   }>>();
 
   protected registerSandboxEnvelope(pluginId: string, grants: readonly ChosenSandboxGrant[], pluginRoot: string, pluginDataDir: string,
-    factory?: RuntimePluginFactory, writeRoots?: readonly string[]): {
+    factory?: RuntimePluginFactory, writeRoots?: readonly string[],
+    directoryRead?: { readonly grantIds: readonly string[]; readonly managedPython?: ManagedPythonBinding }): {
     assertCurrent(): void;
     dispose(): void;
     quarantine(reason: string): void;
@@ -1422,6 +1426,8 @@ abstract class PluginRuntimeState {
     if (factory) this.sandboxSettlementsByFactory.set(factory, settled);
     const record = { grants: grants.map(capturePluginSandboxGrant), pluginRoot, pluginDataDir,
       ...(writeRoots === undefined ? {} : { writeRoots: Object.freeze([...writeRoots]) }),
+      ...(factory === undefined ? {} : { factory }),
+      ...(directoryRead === undefined ? {} : { directoryRead }),
       active: true, quarantined: false, terminating: false, settled, resolveSettled };
     const entries = this.sandboxEnvelopes.get(pluginId) ?? new Set<typeof record>();
     entries.add(record);
@@ -1468,6 +1474,14 @@ abstract class PluginRuntimeState {
 
   protected directoryReadHolderSettlement(pluginId: string): Promise<SandboxEnvelopeSettlement[]> {
     return Promise.all([...(this.sandboxEnvelopes.get(pluginId) ?? [])].map(entry => entry.settled));
+  }
+
+  protected liveDirectoryReadEnvelope(plugin: LoadedPlugin) {
+    const pluginId = plugin.manifest.id;
+    const factory = this.instanceConfinementSources.get(plugin.instance);
+    if (!factory || this.liveConfinement(plugin) !== "windows-mxc" || !liveMxcPluginChildHolder(pluginId)) return undefined;
+    return [...(this.sandboxEnvelopes.get(pluginId) ?? [])].find(entry =>
+      entry.factory === factory && entry.active && !entry.terminating)?.directoryRead;
   }
 
   /** A quarantined envelope record keeps its grants registered until host restart; any other quarantine holds none. */
@@ -5425,6 +5439,7 @@ type PluginLoadAttemptResources = {
   cleanupFailures?: unknown[];
 };
 abstract class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
+  protected readonly directoryReadRevocationFences = new Set<string>();
   protected abstract replayPendingDirectoryReadRevocations(): Promise<void>;
 
   protected async resolvePluginDirectoryReadPrincipal(
@@ -5489,6 +5504,9 @@ abstract class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
     }
     const directoryReadWorker = process.platform === "win32"
       ? declaredPluginDirectoryReadWorker(manifest.capabilities) : undefined;
+    if (this.directoryReadRevocationFences.has(manifest.id)) {
+      throw new PluginDirectoryReadGrantError("plugin-read-root-revocation-pending");
+    }
     const directoryReadPrincipal = directoryReadWorker === undefined
       ? undefined
       : readPluginDirectoryReadGrants().some(grant => grant.pluginId === manifest.id)
@@ -5514,7 +5532,8 @@ abstract class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
         },
       }),
       registerSandboxEnvelope: (grants: readonly ChosenSandboxGrant[], pluginRoot: string, pluginDataDir: string,
-        writeRoots?: readonly string[]) => this.registerSandboxEnvelope(principal, grants, pluginRoot, pluginDataDir, createPlugin, writeRoots),
+        writeRoots?: readonly string[], directoryRead?: { readonly grantIds: readonly string[]; readonly managedPython?: ManagedPythonBinding }) =>
+        this.registerSandboxEnvelope(principal, grants, pluginRoot, pluginDataDir, createPlugin, writeRoots, directoryRead),
       onChildSpawned: (confinement: SpawnConfinement) =>
         this.recordChildSpawnConfinement(createPlugin, confinement),
       takeExtensionStart: () => takeExtensionStartGrant(pluginChildStartKey(principal)),
@@ -7285,24 +7304,44 @@ function containerRefusalDetail(err: unknown): { installFailureMessage: string }
 export class PluginRuntime extends PluginRuntimeLifecycle {
   private readonly pendingSandboxRetirements = new Map<string, Promise<void>>();
 
+  activeDirectoryReadGrantIds(pluginId: string): readonly string[] {
+    const plugin = this.plugins.get(pluginId);
+    return (plugin && this.liveDirectoryReadEnvelope(plugin)?.grantIds) ?? [];
+  }
+
   async directoryReadApprovalSubject(pluginId: string): Promise<{
     principal: PluginDirectoryReadGrantPrincipal;
     assertCurrent(path: string): void;
   }> {
     const plugin = this.plugins.get(pluginId);
     const workerId = declaredPluginDirectoryReadWorker(plugin?.manifest.capabilities);
+    const envelope = plugin && this.liveDirectoryReadEnvelope(plugin);
     if (process.platform !== "win32" || !isMxcExtensionBackendSelected() || !plugin
-      || plugin.confinement !== "windows-mxc" || workerId === undefined || plugin.localCapture) {
-      throw new PluginDirectoryReadGrantError("plugin-read-root-unverified");
+      || !envelope || workerId === undefined || plugin.localCapture) {
+      throw new PluginDirectoryReadGrantError("plugin-read-root-holder-unavailable");
     }
-    const { assertInstallCurrent, ...principal } = await this.resolvePluginDirectoryReadPrincipal(plugin.manifest, workerId);
+    const artifact = readPluginInstanceIntegrity(plugin.instance)?.integrity.artifactSha256;
+    if (!artifact) throw new PluginDirectoryReadGrantError("plugin-read-root-unverified");
+    const { assertInstallCurrent, ...principal } = await this.resolvePluginDirectoryReadPrincipal(plugin.manifest, workerId, artifact);
+    const assertEligible = () => {
+      if (this.plugins.get(pluginId) !== plugin || this.liveDirectoryReadEnvelope(plugin) !== envelope || !isMxcExtensionBackendSelected()) {
+        throw new PluginDirectoryReadGrantError("plugin-read-root-changed");
+      }
+      assertInstallCurrent();
+      const records = readPluginDirectoryReadGrants().filter(grant => grant.pluginId === pluginId);
+      if (records.some(grant => grant.revocationPending)) throw new PluginDirectoryReadGrantError("plugin-read-root-revocation-pending");
+      for (const record of records) {
+        if (record.supervisors === undefined) throw new PluginDirectoryReadGrantError("plugin-read-root-unverified");
+        if (!samePluginDirectoryReadPrincipal(record, principal)) throw new PluginDirectoryReadGrantError("plugin-read-root-changed");
+        if (!envelope.grantIds.includes(record.grantId)) holdVerifiedPluginDirectoryReadRoot(record).release();
+      }
+      assertApprovedDirectoryReadWorker(envelope.managedPython);
+    };
+    assertEligible();
     return {
       principal,
       assertCurrent: (path) => {
-        if (this.plugins.get(pluginId) !== plugin || !isMxcExtensionBackendSelected()) {
-          throw new PluginDirectoryReadGrantError("plugin-read-root-changed");
-        }
-        assertInstallCurrent();
+        assertEligible();
         this.assertDirectoryReadOutsideHolderWrites(pluginId, path);
       },
     };
@@ -7312,6 +7351,7 @@ export class PluginRuntime extends PluginRuntimeLifecycle {
     const matching = readPluginDirectoryReadGrants().find(grant => grant.pluginId === pluginId && grant.grantId === grantId);
     if (!matching) throw new PluginDirectoryReadGrantError("plugin-read-root-unapproved");
     await beginPluginDirectoryReadRevocation(grantId);
+    this.directoryReadRevocationFences.add(pluginId);
     this.cancelPendingRestart(pluginId);
     await withPluginInstallLock(pluginId, async () => {
       const hadLoadedHolder = this.plugins.has(pluginId);
@@ -7331,7 +7371,9 @@ export class PluginRuntime extends PluginRuntimeLifecycle {
       log.warn("Plugin directory read revocations could not be read: %s", errorMessage(error));
       return;
     }
-    for (const pluginId of new Set(pending.map(grant => grant.pluginId))) {
+    const pluginIds = new Set(pending.map(grant => grant.pluginId));
+    for (const pluginId of pluginIds) this.directoryReadRevocationFences.add(pluginId);
+    for (const pluginId of pluginIds) {
       const grantIds = pending.filter(grant => grant.pluginId === pluginId).map(grant => grant.grantId);
       try {
         await withPluginInstallLock(pluginId, () => this.completeDirectoryReadRevocations(pluginId, grantIds));
@@ -7346,6 +7388,9 @@ export class PluginRuntime extends PluginRuntimeLifecycle {
       this.assertPluginLifecycleAvailable(pluginId);
       await this.retireSandboxGrantIncarnation(pluginId, this.directoryReadHolderSettlement(pluginId), false);
       for (const grantId of grantIds) await finishPluginDirectoryReadRevocation(grantId);
+      if (!readPluginDirectoryReadGrants().some(grant => grant.pluginId === pluginId && grant.revocationPending)) {
+        this.directoryReadRevocationFences.delete(pluginId);
+      }
     } catch (error) {
       throw new PluginDirectoryReadGrantError("plugin-read-root-revocation-pending", { cause: error });
     }

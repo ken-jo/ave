@@ -4,6 +4,8 @@ export type PluginDirectoryReadGrantRefusal =
   | "plugin-read-root-reparse"
   | "plugin-read-root-changed"
   | "plugin-read-root-protected"
+  | "plugin-read-root-worker-ineligible"
+  | "plugin-read-root-holder-unavailable"
   | "plugin-read-root-unverified"
   | "plugin-read-root-revocation-pending";
 
@@ -32,4 +34,10 @@ export interface PluginDirectoryReadGrant extends PluginDirectoryReadGrantPrinci
   readonly grantId: string;
   readonly approvedAt: string;
   readonly revocationPending?: true;
+  readonly supervisors?: readonly DirectoryReadSupervisorIdentity[];
+}
+
+export interface DirectoryReadSupervisorIdentity {
+  readonly pid: number;
+  readonly creationTime: string;
 }

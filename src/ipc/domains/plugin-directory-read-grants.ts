@@ -29,39 +29,65 @@ export function registerPluginDirectoryReadGrants(deps: Pick<IpcDeps, "pluginRun
       || Object.keys(input).some(key => key !== "action" && key !== "pluginId" && !(action === "revoke" && key === "grantId"))) {
       return { ok: false, error: "plugin-read-root-unverified" };
     }
-    const list = (): PluginDirectoryReadSettingsResult => {
-      if (process.platform !== "win32") return { ok: true, workerId: null, rows: [] };
-      const workerId = declaredPluginDirectoryReadWorker(runtime.getPluginManifest(pluginId)?.capabilities) ?? null;
+    const list = async (restart?: "deferred" | "failed"): Promise<PluginDirectoryReadSettingsResult> => {
+      if (process.platform !== "win32") return { ok: true, workerId: null, rows: [], ...(restart ? { restart } : {}) };
+      const records = readPluginDirectoryReadGrants().filter(grant => grant.pluginId === pluginId);
+      const declaredWorker = declaredPluginDirectoryReadWorker(runtime.getPluginManifest(pluginId)?.capabilities);
+      let workerId: string | null = null;
+      let approvalUnavailable: PluginDirectoryReadGrantError["code"] | undefined;
+      if (records.some(record => record.revocationPending)) {
+        approvalUnavailable = "plugin-read-root-revocation-pending";
+      } else if (declaredWorker !== undefined || records.length > 0) {
+        try {
+          workerId = (await runtime.directoryReadApprovalSubject(pluginId)).principal.workerId;
+        } catch (error) {
+          approvalUnavailable = error instanceof PluginDirectoryReadGrantError ? error.code : "plugin-read-root-unverified";
+        }
+      }
+      const active = runtime.activeDirectoryReadGrantIds(pluginId);
       return {
         ok: true,
         workerId,
-        rows: readPluginDirectoryReadGrants().filter(grant => grant.pluginId === pluginId).map(record => ({
+        ...(approvalUnavailable ? { approvalUnavailable } : {}),
+        ...(restart ? { restart } : {}),
+        rows: records.map(record => ({
           grantId: record.grantId, canonicalPath: record.canonicalPath, workerId: record.workerId,
           revocationPending: record.revocationPending === true,
+          active: !record.revocationPending && active.includes(record.grantId),
         })),
       };
     };
     let ownsRequest = false;
+    let stopWatchingNavigation: (() => void) | undefined;
     try {
-      if (action === "list") return list();
+      if (action === "list") return await list();
       if (inFlight.has(pluginId)) return { ok: false, error: "plugin-read-root-unverified" };
       inFlight.add(pluginId);
       ownsRequest = true;
       if (action === "revoke" && typeof grantId === "string") {
         await runtime.revokeDirectoryReadGrant(pluginId, grantId);
-        return list();
+        return await list();
       }
       const parent = BrowserWindow.fromWebContents(event.sender);
       if (!parent || parent.isDestroyed()) return { ok: false, error: "unauthorized-frame" };
       const frame = event.senderFrame;
       const frameUrl = frame?.url;
-      const frameCurrent = () => event.senderFrame === frame && frame?.url === frameUrl && validateAppWindowMainFrameSender(event, deps);
+      let navigated = false;
+      const handleNavigation = ({ isMainFrame, isSameDocument }: { isMainFrame: boolean; isSameDocument: boolean }) => {
+        if (isMainFrame && !isSameDocument) navigated = true;
+      };
+      const sender = event.sender;
+      sender.on("did-start-navigation", handleNavigation);
+      stopWatchingNavigation = () => sender.removeListener("did-start-navigation", handleNavigation);
+      const frameCurrent = () => !navigated && validateAppWindowMainFrameSender(event, deps)
+        && event.senderFrame === frame && frame?.url === frameUrl;
       const shown = await runtime.directoryReadApprovalSubject(pluginId);
+      if (!frameCurrent()) return { ok: false, error: "unauthorized-frame" };
       const directory = await confirmPluginDirectoryRead(parent, pluginId, shown.principal.workerId, path => {
         if (!frameCurrent()) throw new PluginDirectoryReadGrantError("plugin-read-root-unverified");
         shown.assertCurrent(path);
       });
-      if (!directory) return list();
+      if (!directory) return await list();
       await withPluginInstallLock(pluginId, async () => {
         const hold = holdVerifiedPluginDirectoryReadRoot(directory);
         try {
@@ -81,13 +107,17 @@ export function registerPluginDirectoryReadGrants(deps: Pick<IpcDeps, "pluginRun
           hold.release();
         }
       });
-      if (await runtime.restartPlugin(pluginId) !== "started") {
-        return { ok: false, error: "plugin-read-root-unverified" };
+      let restart: Awaited<ReturnType<typeof runtime.restartPlugin>>;
+      try {
+        restart = await runtime.restartPlugin(pluginId);
+      } catch {
+        restart = "failed";
       }
-      return list();
+      return await list(restart === "started" ? undefined : restart === "failed" ? "failed" : "deferred");
     } catch (error) {
       return { ok: false, error: error instanceof PluginDirectoryReadGrantError ? error.code : "plugin-read-root-unverified" };
     } finally {
+      stopWatchingNavigation?.();
       if (ownsRequest) inFlight.delete(pluginId);
     }
   });

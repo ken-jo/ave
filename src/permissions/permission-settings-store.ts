@@ -17,10 +17,12 @@ import { isSystemSubagentModelRef, type SystemSubagentModelRef } from "../shared
 import { ApprovalPersistenceError, refreshApprovalPersistence, type ApprovalPersistenceGuard } from "./approval-persistence-guard.js";
 import {
   PluginDirectoryReadGrantError,
+  type DirectoryReadSupervisorIdentity,
   type PluginDirectoryReadGrant,
   type PluginDirectoryReadGrantDirectory,
   type PluginDirectoryReadGrantPrincipal,
 } from "./plugin-directory-read-grant-types.js";
+import { directoryReadSupervisorReleased } from "./windows-directory-read-supervisor.js";
 import {
   JudgeSettingsError,
   normalizeJudgeSettings,
@@ -646,7 +648,7 @@ function parsePluginDirectoryReadGrants(raw: unknown): readonly PluginDirectoryR
     if (entry === null || typeof entry !== "object" || Array.isArray(entry)) throw refuse();
     const {
       grantId, pluginId, installSourceIdentity, approvedScopeHash, workerId,
-      canonicalPath, volumeIdentity, directoryIdentity, ancestorIdentities, approvedAt, revocationPending,
+      canonicalPath, volumeIdentity, directoryIdentity, ancestorIdentities, approvedAt, revocationPending, supervisors,
     } = entry as Partial<PluginDirectoryReadGrant>;
     if (typeof grantId !== "string" || !UUID_PATTERN.test(grantId) || ids.has(grantId)
       || typeof pluginId !== "string" || !/^[a-z][a-z0-9-]*$/u.test(pluginId)
@@ -660,11 +662,17 @@ function parsePluginDirectoryReadGrants(raw: unknown): readonly PluginDirectoryR
       || !ancestorIdentities.every((id: unknown) => typeof id === "string" && /^[a-f0-9]{48}$/u.test(id))
       || typeof approvedAt !== "string" || !Number.isFinite(Date.parse(approvedAt))
       || (revocationPending !== undefined && revocationPending !== true)) throw refuse();
+    if (supervisors !== undefined && (!Array.isArray(supervisors) || supervisors.some(owner => !owner
+      || !Number.isInteger(owner.pid) || owner.pid <= 0 || owner.pid > 0xffffffff
+      || typeof owner.creationTime !== "string" || !/^[1-9][0-9]{0,19}$/u.test(owner.creationTime)))) throw refuse();
     ids.add(grantId);
     return Object.freeze({
       grantId, pluginId, installSourceIdentity, approvedScopeHash, workerId,
       canonicalPath, volumeIdentity, directoryIdentity, ancestorIdentities: Object.freeze([...ancestorIdentities]),
       approvedAt, ...(revocationPending === true ? { revocationPending } : {}),
+      ...(supervisors === undefined ? {} : {
+        supervisors: Object.freeze(supervisors.map(({ pid, creationTime }) => Object.freeze({ pid, creationTime }))),
+      }),
     });
   });
 }
@@ -692,6 +700,7 @@ async function mutatePluginDirectoryReadGrants(
   mutation: (grants: readonly PluginDirectoryReadGrant[]) => readonly PluginDirectoryReadGrant[],
   pathOverride?: string,
   authority?: ApprovalPersistenceGuard,
+  notify = true,
 ): Promise<void> {
   const filePath = pathOverride ?? permissionSettingsPath();
   await withPermissionSettingsWrite(filePath, async (boundPath) => {
@@ -715,7 +724,7 @@ async function mutatePluginDirectoryReadGrants(
         writeOwnerConfigurationFile(boundPath, body, 0o600);
       }
     } finally {
-      for (const listener of pluginDirectoryReadGrantListeners) listener();
+      if (notify) for (const listener of pluginDirectoryReadGrantListeners) listener();
     }
   });
 }
@@ -727,8 +736,9 @@ export async function approvePluginDirectoryReadGrant(
   pathOverride?: string,
 ): Promise<PluginDirectoryReadGrant> {
   const grant: PluginDirectoryReadGrant = {
-    ...principal, ...directory, grantId: randomUUID(), approvedAt: new Date().toISOString(),
+    ...principal, ...directory, grantId: randomUUID(), approvedAt: new Date().toISOString(), supervisors: [],
   };
+  let saved = grant;
   await mutatePluginDirectoryReadGrants((current) => {
     const matchingRoot = (record: PluginDirectoryReadGrant) => record.pluginId === grant.pluginId
       && record.canonicalPath.toLowerCase() === grant.canonicalPath.toLowerCase();
@@ -740,9 +750,33 @@ export async function approvePluginDirectoryReadGrant(
         || isWindowsPathAtOrUnder(record.canonicalPath, grant.canonicalPath)))) {
       throw new PluginDirectoryReadGrantError("plugin-read-root-protected");
     }
-    return [...current.filter(record => !matchingRoot(record)), grant];
+    const previous = current.find(matchingRoot);
+    // A reapproval can replace the grant while the old holder is still retiring.
+    if (previous) {
+      const { supervisors: _, ...approval } = grant;
+      saved = previous.supervisors === undefined ? approval : { ...approval, supervisors: previous.supervisors };
+    }
+    return [...current.filter(record => !matchingRoot(record)), saved];
   }, pathOverride, authority);
-  return grant;
+  return saved;
+}
+
+/** Record the supervisor before authorizing native creation. The same write lock serializes revocation. */
+export async function recordPluginDirectoryReadSupervisor(
+  grantIds: readonly string[],
+  supervisor: DirectoryReadSupervisorIdentity,
+): Promise<void> {
+  await mutatePluginDirectoryReadGrants(current => {
+    for (const id of grantIds) {
+      const grant = current.find(record => record.grantId === id);
+      if (grant?.revocationPending) throw new PluginDirectoryReadGrantError("plugin-read-root-revocation-pending");
+      if (grant?.supervisors === undefined) throw new PluginDirectoryReadGrantError("plugin-read-root-unverified");
+    }
+    return current.map(record => grantIds.includes(record.grantId) ? {
+      ...record,
+      supervisors: [...(record.supervisors ?? []).filter(owner => !directoryReadSupervisorReleased(owner)), supervisor],
+    } : record);
+  }, undefined, undefined, false);
 }
 
 /** Keep the withdrawal journal until the lifecycle owner has verified release. */
@@ -757,7 +791,11 @@ export async function beginPluginDirectoryReadRevocation(grantId: string, pathOv
 
 export async function finishPluginDirectoryReadRevocation(grantId: string, pathOverride?: string): Promise<void> {
   await mutatePluginDirectoryReadGrants((current) => {
-    if (!current.some(record => record.grantId === grantId && record.revocationPending)) return current;
+    const grant = current.find(record => record.grantId === grantId && record.revocationPending);
+    if (!grant) return current;
+    if (grant.supervisors === undefined || !grant.supervisors.every(directoryReadSupervisorReleased)) {
+      throw new PluginDirectoryReadGrantError("plugin-read-root-revocation-pending");
+    }
     return current.filter(record => record.grantId !== grantId);
   }, pathOverride);
 }

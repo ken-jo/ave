@@ -37,7 +37,8 @@ import { isWindowsPathAtOrUnder, rankMxcFilesystem, strictlyUnder, type MxcFiles
 import { holdVerifiedPluginDirectoryReadRoot } from "./plugin-directory-read-grants.js";
 import { PluginDirectoryReadGrantError, type PluginDirectoryReadGrant } from "./plugin-directory-read-grant-types.js";
 import type { HeldPluginDirectoryReadRoot } from "./windows-plugin-directory-read-hold.js";
-import { onPluginDirectoryReadGrantsChanged } from "./permission-settings-store.js";
+import { onPluginDirectoryReadGrantsChanged, recordPluginDirectoryReadSupervisor } from "./permission-settings-store.js";
+import { liveDirectoryReadSupervisor } from "./windows-directory-read-supervisor.js";
 import { admitWindowsDataDirectory, windowsDataDirectoryIdentity } from "./windows-data-directory.js";
 import { assertMxcWatchedRowsCurrent, claimMxcWatchedRows, deferWatchedReceipt, WatchedQuarantineError } from "./windows-watched-rows.js";
 import { assertMxcExtensionSupervisorPreflight, spawnMxcExtensionProcess, type OwnedMxcExtensionProcess } from "./mxc-extension-process.js";
@@ -891,7 +892,14 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
           cwdHold: hold,
           ...windowsLaunch?.managedPythonPin,
           ...(dataHold === undefined ? {} : { dataHold }),
-          ...(approvedReadHolds.length === 0 ? {} : { approvedReadHolds }),
+          ...(approvedReadHolds.length === 0 ? {} : {
+            approvedReadHolds,
+            recordDirectoryReadSupervisor: async (pid: number) => {
+              const supervisor = liveDirectoryReadSupervisor(pid);
+              if (!supervisor) throw new PluginDirectoryReadGrantError("plugin-read-root-unverified");
+              await recordPluginDirectoryReadSupervisor(approvedDirectoryReads.map(grant => grant.grantId), supervisor);
+            },
+          }),
           signal: startSignal,
           onOwned: (process) => { native = process; },
           onLifecycle: (event) => {

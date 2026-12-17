@@ -18,6 +18,9 @@ export interface HeldPluginDirectoryReadRoot {
 
 const VOLUME_NAME_GUID = 1;
 const VOLUME_NAME_DOS = 0;
+const DIRECTORY_ACCESS = 0x1 | 0x80 | 0x100000; // FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE
+const DIRECTORY_SHARE = 0x1 | 0x2; // FILE_SHARE_READ | FILE_SHARE_WRITE
+const DIRECTORY_FLAGS = 0x02000000 | 0x00200000; // FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT
 
 function directoryComponents(path: string): readonly string[] {
   if (!/^[a-z]:\\/iu.test(path)) throw new PluginDirectoryReadGrantError("plugin-read-root-not-fixed");
@@ -54,8 +57,8 @@ export function holdPluginDirectoryReadRoot(path: string): HeldPluginDirectoryRe
     for (const handle of handles.splice(0).reverse()) close(handle);
   };
   const retain = (name: string): number | bigint => {
-    // Open the link itself and admit only an ordinary directory. Allow directory readers while holding the name.
-    const handle = open(name, 0x80, 1, null, 3, 0x02200000, null);
+    // Listing access participates in sharing checks. Omitting delete sharing pins each component's name.
+    const handle = open(name, DIRECTORY_ACCESS, DIRECTORY_SHARE, null, 3, DIRECTORY_FLAGS, null);
     if (!handle || handle === -1 || handle === -1n) throw unverified();
     handles.push(handle);
     return handle;

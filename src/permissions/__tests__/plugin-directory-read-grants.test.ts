@@ -62,6 +62,14 @@ describe("plugin directory read authority", () => {
     expect(capturePluginDirectoryReadGrants(principal, path).grants).toEqual([]);
   });
 
+  it("keeps a revocation pending when the previous supervisor release cannot be established", async () => {
+    const grant = await approvePluginDirectoryReadGrant(principal, directory, authority, path);
+    const { supervisors: _, ...untracked } = grant;
+    writeFileSync(path, JSON.stringify({ permissions: { pluginDirectoryReadGrants: [{ ...untracked, revocationPending: true }] } }));
+    await expect(finishPluginDirectoryReadRevocation(grant.grantId, path)).rejects.toThrow("plugin-read-root-revocation-pending");
+    expect(() => capturePluginDirectoryReadGrants(principal, path)).toThrow("plugin-read-root-revocation-pending");
+  });
+
   it("does not persist a stale confirmation or infer authority from damaged settings", async () => {
     await expect(approvePluginDirectoryReadGrant(principal, directory,
       { isCurrent: () => false, refresh: async () => false }, path)).rejects.toThrow("Approval authority is unavailable");
