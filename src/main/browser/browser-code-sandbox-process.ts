@@ -4,8 +4,9 @@ import { homedir } from "node:os";
 import { dirname, join, posix, sep } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { getWindowsHolderBackendPlan } from "../../permissions/sandbox-capability.js";
-import { isOfflineHolderConfinementActive } from "../../permissions/os-sandbox.js";
+import { isOfflineHolderConfinementActive, isWindowsBackgroundConfinementRuntimeActive } from "../../permissions/os-sandbox.js";
 import { spawnLinuxOfflineHolder, spawnMxcBundledHolder, spawnSeatbeltOfflineHolder } from "../../sandbox/wrap-bundled-command.js";
+import { isAveHomePrivacyVerifiedAtBoot } from "../../shared/ave-home.js";
 import { BROWSER_CODE_METHODS, type BrowserCodeMethod } from "../../shared/browser-tools.js";
 import { hasOnlyKeys, isRecord } from "../../shared/is-record.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
@@ -178,7 +179,6 @@ async function spawnCodeSandboxChild(entryPath: string, signal: AbortSignal): Pr
   }
   const nodeArgs = buildCodeSandboxNodeArgs(entryPath);
   const baseEnv = buildSafeChildEnv({ ELECTRON_RUN_AS_NODE: "1" });
-  const posixReadRoots = resolveCodeSandboxPosixReadRoots(process.execPath, entryPath);
 
   if (process.platform === "darwin" && isOfflineHolderConfinementActive()) {
     const holder = await spawnSeatbeltOfflineHolder({
@@ -186,7 +186,7 @@ async function spawnCodeSandboxChild(entryPath: string, signal: AbortSignal): Pr
       command: process.execPath,
       args: nodeArgs,
       baseEnv,
-      readRoots: posixReadRoots,
+      readRoots: resolveCodeSandboxPosixReadRoots(process.execPath, entryPath),
     });
     return adaptOfflineHolder("macos-seatbelt", holder);
   }
@@ -197,7 +197,7 @@ async function spawnCodeSandboxChild(entryPath: string, signal: AbortSignal): Pr
       command: process.execPath,
       args: nodeArgs,
       baseEnv,
-      readRoots: posixReadRoots,
+      readRoots: resolveCodeSandboxPosixReadRoots(process.execPath, entryPath),
       signal,
     });
     return adaptOfflineHolder("linux-container", holder);
@@ -205,7 +205,12 @@ async function spawnCodeSandboxChild(entryPath: string, signal: AbortSignal): Pr
 
   if (process.platform === "win32") {
     const winPlan = getWindowsHolderBackendPlan();
-    if (winPlan?.selectedBackend === "mxc" && winPlan.readiness === "ready") {
+    if (
+      winPlan?.selectedBackend === "mxc"
+      && winPlan.readiness === "ready"
+      && isWindowsBackgroundConfinementRuntimeActive()
+      && isAveHomePrivacyVerifiedAtBoot()
+    ) {
       const cwd = win32SystemBinary("");
       const readRoots = [...new Set([dirname(process.execPath), ...resolveCodeSandboxReadRoots(entryPath), cwd])];
       const holder = await spawnMxcBundledHolder({
@@ -222,6 +227,10 @@ async function spawnCodeSandboxChild(entryPath: string, signal: AbortSignal): Pr
         workerTransport: "stdio-control-v1",
         signal,
       });
+      if (holder.confinement !== "windows-mxc") {
+        await holder.release().catch(() => {});
+        throw new BrowserCodeSandboxProcessError("sandbox-confinement-mismatch", "Browser code sandbox holder is not a Windows MXC container");
+      }
       return adaptOfflineHolder("windows-mxc", holder);
     }
   }
