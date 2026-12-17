@@ -195,6 +195,22 @@ describe("executeBrowserPageFetch", () => {
     for (const field of [output.body, output.statusText, output.headers["x-echo"]]) expect(field).toContain("sid=[redacted]");
   });
 
+  it("redacts a reflected cookie across the byte cutoff without exposing the lookahead", async () => {
+    const origin = "http://app.example:8080";
+    const { tab } = fakeTab(origin);
+    requestHandler = (_req, res) => {
+      const prefix = SENTINEL_COOKIE + "x".repeat(BROWSER_FETCH_MAX_BODY_BYTES - SENTINEL_COOKIE.length - 12);
+      res.write(prefix + SENTINEL_COOKIE.slice(0, 12));
+      res.end(`${SENTINEL_COOKIE.slice(12)}private-tail`);
+    };
+    const output = await executeBrowserPageFetch(tab, { url: origin, method: "GET", approvedOrigin: origin, timeoutMs: 5000 });
+    expect(output.truncated).toBe(true);
+    expect(output.body).not.toContain(SENTINEL_COOKIE.slice(0, 8));
+    expect(output.body).not.toContain("private-tail");
+    expect(output.body.endsWith("[redacted]")).toBe(true);
+    expect(Buffer.byteLength(output.body)).toBeLessThanOrEqual(BROWSER_FETCH_MAX_BODY_BYTES);
+  });
+
   it("executes read-only GET and HEAD on pinned public sockets, attaches host cookies outbound only, strips credential headers, and leaves the cookie jar unchanged", async () => {
     const seen: Array<{ method: string | undefined; url: string | undefined; headers: IncomingHttpHeaders }> = [];
     requestHandler = (req, res) => {

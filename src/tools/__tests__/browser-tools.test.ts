@@ -1,3 +1,5 @@
+import { BROWSER_EVAL_ACTIVATION_CATEGORIES } from "../../permissions/reviewer/browser-eval-activation.js";
+import { screenBrowserEvalInput } from "../../permissions/reviewer/risk-classifier.js";
 import { ConversationHistory } from "../../engine/conversation-history.js";
 import { prepareMarkedToolResultsForWire } from "../../engine/wire-serialize.js";
 import { ConversationLoop, type ConversationLoopDeps } from "../../engine/conversation-loop.js";
@@ -3078,8 +3080,18 @@ describe("browser tools", () => {
     const h = harness({ mode: "allow", surfaceChoice: "allow" });
     const tab = await h.agentTab("https://app.example/");
     h.manager.browserSites.allow(HOST_SESSION, "https://app.example/", "this-site");
-    for (const expression of ["form.submit()", "form.requestSubmit()", "btn?.click()", "btn['click']()",
-      "form.dispatchEvent(new Event('submit'))", "button.dispatchEvent(new MouseEvent('click'))"]) {
+    const cases: Record<typeof BROWSER_EVAL_ACTIVATION_CATEGORIES[number], string[]> = {
+      "activation-method": ["form.submit()", "form.requestSubmit()", "btn?.click()", "btn['click']()",
+        "form.dispatchEvent(new Event('submit'))", "button.dispatchEvent(new MouseEvent('click'))",
+        "form.dispatchEvent(event)", "event.initEvent(kind, true, true)", "form['requestSubmit']?.()",
+        "form['submit'].call(form)", "button.click() /* sk-ant-api03-0123456789abcdefghijklmnopqrstuvwxyz */"],
+      "event-construction": ["new Event(kind)", "new window.CustomEvent(kind)", "new MouseEvent(evt)"],
+      "dynamic-member": ["form[method]()", "button['cl' + 'ick']()", "form[key] = url"],
+      "form-mutation": ["form.action = url", "form['method'] = 'POST'", "form.setAttribute('action', next)"],
+      "unverified-syntax": ["form.click("],
+    };
+    for (const category of BROWSER_EVAL_ACTIVATION_CATEGORIES) for (const expression of cases[category]) {
+      expect(screenBrowserEvalInput({ expression }), expression).toMatchObject({ outcome: "activation", category });
       const result = await h.run(BROWSER_TOOL.eval, { tabId: tab.handle, expression });
       expect(result.isError, expression).toBe(true);
       expect(result.output, expression).toContain("irreversible submission");

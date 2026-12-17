@@ -1,3 +1,4 @@
+import { browserEvalActivation } from "./browser-eval-activation.js";
 import { rethrowLocalityFailure, withLocalityDecision } from "../../shared/local-path-io.js";
 import { isDestructiveShellArgv, MAX_LITERAL_COMMAND_LENGTH, noReusableRuleReason } from "../rules/shell-prefix-values.js";
 // Disabled mode yields LOW while mandatory gates still apply. Model review composes conservatively with deterministic evidence and redacts provider input.
@@ -349,11 +350,10 @@ const EVAL_WS_URL_PATTERN = /wss?:\/\/[^\s"'`<>()[\]{}]+/gi;
 const EVAL_SCHEME_RELATIVE_LITERAL_PATTERN = /["'`](\/\/[^"'`\s<>()[\]{}]+)["'`]/g;
 const EVAL_EGRESS_PRIMITIVE_PATTERN = /\b(?:fetch|XMLHttpRequest|sendBeacon|WebSocket|EventSource|importScripts)\b|\.\s*src\s*=|\bnew\s+Image\b/i;
 const EVAL_STORAGE_CREDENTIAL_PATTERN = /\b(?:document\.cookie|localStorage|sessionStorage)\b/;
-const EVAL_MANUAL_ACTIVATION = /(?:\b(?:submit|requestSubmit|click)|\[\s*["'`](?:submit|requestSubmit|click)["'`]\s*\])\s*(?:\?\.\s*)?\(|(?:\bdispatchEvent|\[\s*["'`]dispatchEvent["'`]\s*\])\s*(?:\?\.\s*)?\(\s*new\s+(?:\w+\.)?\w*Event\s*\(\s*["'`](?:submit|click)["'`]/;
-const EVAL_ACTIVATION_PRIMITIVE_PATTERN = /(?:\.\s*|\?\.\s*)(?:click|submit|requestSubmit|dispatchEvent)\s*\(|\[\s*["'`](?:click|submit|requestSubmit|dispatchEvent)["'`]\s*\]|\bnew\s+(?:MouseEvent|PointerEvent|KeyboardEvent|SubmitEvent|InputEvent)\b/;
 const EVAL_STATIC_SINGLE_ARG_FETCH = /\bfetch\s*\(\s*(?:"([^"\\\r\n$]*)"|'([^'\\\r\n$]*)'|`([^`\\\r\n$]*)`)\s*\)/g;
 
-type BrowserEvalScreenResult = { outcome: "clean" } | { outcome: "screened"; signal: string };
+type BrowserEvalScreenResult = { outcome: "clean" } | { outcome: "screened"; signal: string }
+  | { outcome: "activation"; signal: "manual-submit-required"; category: NonNullable<ReturnType<typeof browserEvalActivation>> };
 
 /** Screen caller-provided browser_eval expression and args for secrets, activation primitives, or cross-origin/unverified egress. */
 export function screenBrowserEvalInput(input: Record<string, unknown>, tabOrigin?: string): BrowserEvalScreenResult {
@@ -369,15 +369,11 @@ export function screenBrowserEvalInput(input: Record<string, unknown>, tabOrigin
   }
   const combined = parts.join("\n");
   if (!combined) return { outcome: "clean" };
-  if (typeof input.expression === "string" && EVAL_MANUAL_ACTIVATION.test(input.expression)) {
-    return { outcome: "screened", signal: "manual-submit-required" };
-  }
+  const expression = typeof input.expression === "string" ? input.expression : "";
+  const activation = browserEvalActivation(expression);
+  if (activation) return { outcome: "activation", signal: "manual-submit-required", category: activation };
   if (scrubSecretsForLLM(combined) !== combined) {
     return { outcome: "screened", signal: "secret-literal" };
-  }
-  const expression = typeof input.expression === "string" ? input.expression : "";
-  if (EVAL_ACTIVATION_PRIMITIVE_PATTERN.test(expression)) {
-    return { outcome: "screened", signal: "activation-primitive-in-eval" };
   }
   const httpUrls = [...combined.matchAll(EVAL_URL_PATTERN)].map((m) => m[0].replace(/[,;]+$/, ""));
   for (const url of httpUrls) {
@@ -1515,7 +1511,7 @@ const RULES: Array<(ctx: ToolInvocationContext) => RiskVerdict | null> = [
     if (ctx.source !== "builtin" || !isBrowserToolName(ctx.toolName)) return null;
     if (ctx.toolName === BROWSER_TOOL.eval) {
       const screen = screenBrowserEvalInput(ctx.finalInput, ctx.browserTabOrigin);
-      return screen.outcome === "screened"
+      return screen.outcome !== "clean"
         ? { level: "high", reason: `${EXFIL_VERDICT_REASON_PREFIX} (${screen.signal})` }
         : { level: "medium", reason: "browser page evaluation" };
     }

@@ -88,35 +88,51 @@ function scrubCookieSecrets(message: string, secrets: readonly string[]): string
   return clean;
 }
 
-async function readBoundedTextBody(response: Response, method: "GET" | "HEAD"): Promise<{ body: string; truncated: boolean }> {
+// Match against the lookahead, but never publish bytes from it, even when
+// earlier redactions shorten the body. Merge overlapping secret ranges.
+function redactedBody(bytes: Uint8Array, secrets: readonly Buffer[]): { body: string; truncated: boolean } {
+  const input = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const limit = Math.min(input.length, BROWSER_FETCH_MAX_BODY_BYTES);
+  const hidden = new Uint8Array(limit);
+  for (const secret of secrets) {
+    for (let start = input.indexOf(secret); start !== -1 && start < limit; start = input.indexOf(secret, start + 1)) {
+      hidden.fill(1, start, Math.min(limit, start + secret.length));
+    }
+  }
+  const parts: string[] = [];
+  for (let start = 0; start < limit;) {
+    const redact = hidden[start];
+    let end = start + 1;
+    while (end < limit && hidden[end] === redact) end++;
+    parts.push(redact ? "[redacted]" : input.toString("utf8", start, end));
+    start = end;
+  }
+  const clean = Buffer.from(parts.join(""));
+  const truncated = input.length > limit || clean.length > BROWSER_FETCH_MAX_BODY_BYTES;
+  const body = new TextDecoder().decode(clean.subarray(0, BROWSER_FETCH_MAX_BODY_BYTES), { stream: truncated });
+  return { body, truncated };
+}
+
+async function readBoundedTextBody(response: Response, method: "GET" | "HEAD", secrets: readonly string[]): Promise<{ body: string; truncated: boolean }> {
   if (method === "HEAD") {
     await response.body?.cancel().catch(() => {});
     return { body: "", truncated: false };
   }
-  if (!response.body) {
-    const text = await response.text();
-    const encoded = new TextEncoder().encode(text);
-    if (encoded.byteLength <= BROWSER_FETCH_MAX_BODY_BYTES) {
-      return { body: text, truncated: false };
-    }
-    const sliced = new TextDecoder("utf-8", { fatal: false }).decode(encoded.subarray(0, BROWSER_FETCH_MAX_BODY_BYTES));
-    return { body: sliced, truncated: true };
-  }
-
+  const needles = [...new Set(secrets)].filter(Boolean).map(value => Buffer.from(value));
+  const readLimit = BROWSER_FETCH_MAX_BODY_BYTES + needles.reduce((max, needle) => Math.max(max, needle.length), 1);
+  if (!response.body) return redactedBody(Buffer.from(await response.text()), needles);
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
   let totalBytes = 0;
-  let truncated = false;
   try {
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
       if (!value || value.byteLength === 0) continue;
-      if (totalBytes + value.byteLength > BROWSER_FETCH_MAX_BODY_BYTES) {
-        const remaining = BROWSER_FETCH_MAX_BODY_BYTES - totalBytes;
+      if (totalBytes + value.byteLength > readLimit) {
+        const remaining = readLimit - totalBytes;
         if (remaining > 0) chunks.push(value.subarray(0, remaining));
-        totalBytes = BROWSER_FETCH_MAX_BODY_BYTES;
-        truncated = true;
+        totalBytes = readLimit;
         await reader.cancel().catch(() => {});
         break;
       }
@@ -133,10 +149,7 @@ async function readBoundedTextBody(response: Response, method: "GET" | "HEAD"): 
     combined.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  return {
-    body: new TextDecoder("utf-8", { fatal: false }).decode(combined),
-    truncated,
-  };
+  return redactedBody(combined, needles);
 }
 
 /**
@@ -244,7 +257,7 @@ export async function executeBrowserPageFetch<G extends BrowserGuest>(
         return await pinnedFetch(url, { ...requestInit, headers: outboundHeaders }, select);
       },
     });
-    const { body, truncated } = await readBoundedTextBody(response, method);
+    const { body, truncated } = await readBoundedTextBody(response, method, seenSecrets);
     const scrub = (value: string) => scrubCookieSecrets(value, seenSecrets);
     const responseHeaders = Object.entries(stripCredentialResponseHeaders(response.headers));
     return {
@@ -253,7 +266,7 @@ export async function executeBrowserPageFetch<G extends BrowserGuest>(
       status: response.status,
       statusText: scrub(response.statusText),
       headers: Object.fromEntries(responseHeaders.map(([key, value]) => [scrub(key), scrub(value)])),
-      body: scrub(body),
+      body,
       truncated,
     };
   } catch (err) {
