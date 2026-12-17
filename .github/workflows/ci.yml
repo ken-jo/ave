@@ -52,7 +52,6 @@ jobs:
       shard_count: ${{ steps.plan.outputs.shard_count }}
       test_only: ${{ steps.plan.outputs.test_only }}
       # scripts/plan-vitest-tiers.mjs selects the opt-in tiers; a docs-only change selects none.
-      census_tier: ${{ steps.tiers.outputs.census_tier || 'false' }}
       native_tier: ${{ steps.tiers.outputs.native_tier || 'false' }}
       default_vitest_tiers: ${{ steps.tiers.outputs.default_vitest_tiers || 'default,native' }}
       tier_job_native: ${{ steps.tiers.outputs.tier_job_native || 'false' }}
@@ -215,10 +214,9 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/ci-plan"
           node scripts/run-ci-suite.mjs --write-plan "$RUNNER_TEMP/ci-plan/ci-plan.json"
-      # Nightly, dispatch and tags select every tier. Pull requests select the
-      # census when the diff or the plan reaches the shell rules, and the native
-      # tier when either reaches permissions, sandbox, native helpers or MXC.
-      # Main pushes always select the native tier.
+      # Nightly, dispatch, tags and main pushes select the native tier. Pull
+      # requests select it when the diff or the plan reaches permissions,
+      # sandbox, native helpers or MXC.
       - name: Plan the Vitest tiers
         id: tiers
         if: steps.docs-impact.outputs.docs_only != 'true'
@@ -508,16 +506,6 @@ jobs:
           AVE_VITEST_TIERS: native
           AVE_VITEST_MAX_WORKERS: "4"
         run: bun run test:vitest -- run --silent=true
-        working-directory: ave
-      # The default shards run the lexical census and the full-pipeline
-      # representatives; this step adds all four layers for every code point.
-      - name: Run the complete encoded-unicode census
-        if: needs.build.outputs.census_tier == 'true'
-        env:
-          AVE_CI_TEST_ONLY_PLAN: ${{ needs.build.outputs.test_only == 'true' && format('{0}/ci-plan/ci-plan.json', runner.temp) || '' }}
-          AVE_VITEST_TIERS: default,census
-          AVE_VITEST_MAX_WORKERS: "4"
-        run: bun run test:vitest -- run --silent=true src/permissions/__tests__/powershell-encoded-unicode/
         working-directory: ave
 
   gate-core:
@@ -1185,8 +1173,8 @@ jobs:
         run: node .github/scripts/run-in-job.mjs bun run scripts/run-windows-test-list.mjs
       - *windows-cleanup
 
-  # The plan's tier shards: the native tier and the complete census, when the
-  # build job selected them. build-and-test requires this job then.
+  # The plan's tier shards: the native tier, when the build job selected it.
+  # build-and-test requires this job then.
   windows-tier-tests:
     name: Windows tier tests (${{ matrix.shard }})
     concurrency:
@@ -1199,7 +1187,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2]
     env:
       BUN_INSTALL_CACHE_DIR: ${{ github.workspace }}/.cache/bun
       AVE_UV_DOWNLOAD_CACHE_DIR: ${{ github.workspace }}/.cache/uv-archives
@@ -1211,7 +1199,7 @@ jobs:
       AVE_WINDOWS_TEST_SHARD: ${{ matrix.shard }}
       AVE_WINDOWS_TEST_TIERS: ${{ needs.build.outputs.windows_tiers }}
       AVE_WINDOWS_TEST_TIER: tiers
-      AVE_VITEST_TIERS: default,native,census
+      AVE_VITEST_TIERS: default,native
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

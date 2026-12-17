@@ -8,7 +8,6 @@ import { documentGuardImportArgument } from "../scripts/lib/document-consumer-no
 import { assertAllowedDocumentRead } from "../scripts/lib/document-consumer-guard.mjs";
 import { baseExclude, rendererTestGlobs, suiteInclude } from "../scripts/lib/vitest-collection.mjs";
 import { NATIVE_TIER_TESTS, selectedVitestTiers } from "../scripts/lib/vitest-tiers.mjs";
-import BoundarySequencer from "./vitest-sequencer.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const rootPath = (p: string) => path.resolve(ROOT, p);
@@ -84,7 +83,6 @@ export default defineConfig({
     globalSetup: [rootPath("config/vitest.globalSetup.ts")],
     // Boot fixtures retain calls from beforeAll; each suite owns mock cleanup.
     clearMocks: false,
-    sequence: { sequencer: BoundarySequencer },
     testTimeout: 45000,
     hookTimeout: 45000,
     // Limit workers to leave CPU headroom for subprocess-heavy tests.

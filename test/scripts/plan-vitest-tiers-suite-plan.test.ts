@@ -46,22 +46,20 @@ describe("Vitest tiers for written planCiSuite plans", () => {
       tests: expect.arrayContaining([UNRELATED_TEST, "test/scripts/run-ci-suite.test.ts"]),
       testOnlyFiles: [UNRELATED_TEST],
     });
-    expect(tiers()).toMatchObject({ census: false, native: false });
+    expect(tiers()).toMatchObject({ native: false });
   }, 120_000);
 
-  it("selects a tier only when its inventory contains a changed suite", () => {
+  it("selects the native tier only when its inventory contains a changed suite", () => {
     const refs = { headRef: "test/permissions", baseRef: "main" };
     const native = "src/permissions/__tests__/os-sandbox-mxc-egress.test.ts";
-    const census = "src/permissions/__tests__/powershell-encoded-unicode/bash-head-first.test.ts";
-    expect(suitePlan([native], PULL_REQUEST, refs).tiers()).toMatchObject({ census: false, native: true });
-    expect(suitePlan([census], PULL_REQUEST, refs).tiers()).toMatchObject({ census: true, native: false });
+    expect(suitePlan([native], PULL_REQUEST, refs).tiers()).toMatchObject({ native: true });
   });
 
-  it("selects only the native tier for a comparable main push", () => {
+  it("selects the native tier for a comparable main push", () => {
     const { written, tiers } = suitePlan([UNRELATED_TEST], MAIN_PUSH, {});
     expect(written.reason).toMatch(/^main push: trusted selection over before\.\.HEAD; /u);
     expect(written.tracedEvent).toBe("push");
-    expect(tiers()).toMatchObject({ census: false, native: true });
+    expect(tiers()).toMatchObject({ native: true });
   }, 120_000);
 
   it("selects the native tier for a traced dependency of a native tier suite", () => {
@@ -73,35 +71,35 @@ describe("Vitest tiers for written planCiSuite plans", () => {
     expect(written.reason).toMatch(/^pull request into main; 1 changed module\(s\) reach 1 test file\(s\); /u);
     expect(written.tests).toContain(importer);
     expect(written.tracedEvent).toBe("pull_request");
-    expect(tiers()).toEqual({ census: false, native: true, reason: `census: no shell rule change; native: the plan selects ${importer}` });
+    expect(tiers()).toEqual({ native: true, reason: `native: the plan selects ${importer}` });
   }, 120_000);
 
-  it("selects both tiers for an integration plan that carries a fallback warning", () => {
+  it("selects the native tier for an integration plan that carries a fallback warning", () => {
     const { written, tiers } = suitePlan(["src/shared/shell-filesystem-path.ts"], PULL_REQUEST, { headRef: "fix/paths", baseRef: "integration/permissions" }, { status: 1, stdout: "" });
     expect(written).toMatchObject({ mode: "affected", reason: expect.stringContaining("related test discovery failed; ") });
     expect(written).not.toHaveProperty("tracedEvent");
-    expect(tiers()).toMatchObject({ census: true, native: true });
+    expect(tiers()).toMatchObject({ native: true });
   }, 120_000);
 
-  it("selects both tiers for an integration plan whose path warning opens like the traced summary", () => {
+  it("selects the native tier for an integration plan whose path warning opens like the traced summary", () => {
     const path = "1 changed module(s) reach 1 test file(s); a.ts";
     const { written, tiers } = suitePlan([UNRELATED_TEST, path], PULL_REQUEST, { headRef: "fix/paths", baseRef: "integration/renderer" }, { status: 0, stdout: "[]" });
     expect(written).toMatchObject({ mode: "affected", reason: expect.stringMatching(/^pull request into integration\/renderer; 1 changed module\(s\) reach 1 test file\(s\); a\.ts is not a safe command-line path; /u) });
     expect(written.tests.length).toBeGreaterThan(0);
     expect(written).not.toHaveProperty("tracedEvent");
-    expect(tiers()).toMatchObject({ census: true, native: true });
+    expect(tiers()).toMatchObject({ native: true });
   }, 120_000);
 
-  it("selects both tiers for a full, invalid or empty written plan", () => {
+  it("selects the native tier for a full, invalid or empty written plan", () => {
     const fullPlan = suitePlan(["tsconfig.tests.json"], PULL_REQUEST, { headRef: "fix/config", baseRef: "main" });
     expect(fullPlan.written.mode).toBe("full");
-    expect(fullPlan.tiers()).toMatchObject({ census: true, native: true });
+    expect(fullPlan.tiers()).toMatchObject({ native: true });
     const { written, tiers } = suitePlan([UNRELATED_TEST], PULL_REQUEST, { headRef: "test/renderer", baseRef: "main" });
     for (const plan of [
       { mode: written.mode, reason: "pull request into main; empty legacy selection", tests: [] },
       null,
     ]) {
-      expect(tiers(plan)).toMatchObject({ census: true, native: true });
+      expect(tiers(plan)).toMatchObject({ native: true });
     }
     for (const plan of [{ ...written, tests: [null, 42] }, { ...written, reason: undefined }, { ...written, testOnlyFiles: [] }]) {
       expect(() => tiers(plan)).toThrow("Invalid test-only CI plan");
@@ -114,7 +112,7 @@ describe("Vitest tiers for written planCiSuite plans", () => {
       { status: 0, stdout: JSON.stringify([{ source, tests: ["src/permissions/__tests__/os-sandbox-mxc-egress.test.ts"] }]) });
     const { tracedEvent: _, ...untraced } = written;
     for (const plan of [untraced, { ...written, tracedEvent: "push" }, { ...written, tracedEvent: "schedule" }]) {
-      expect(tiers(plan)).toMatchObject({ census: true, native: true });
+      expect(tiers(plan)).toMatchObject({ native: true });
     }
   }, 120_000);
 });

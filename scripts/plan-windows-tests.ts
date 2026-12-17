@@ -18,13 +18,11 @@ interface WindowsTestTimes {
   /** Per-file Windows durations with the default workload. */
   files: Record<string, number>;
   native?: Record<string, number>;
-  /** Windows durations for the same census files with their full workload. */
-  census?: Record<string, number>;
   /** Mac full-run durations scaled to Windows, for suites with no Windows sample. */
   macEstimate: { scale: number; files: Record<string, number> };
 }
 
-type WindowsTestDuration = (file: string, workload?: "native" | "census") => number;
+type WindowsTestDuration = (file: string, workload?: "native") => number;
 
 /** Timings only weight the shards: a missing suite falls back and a stale entry is ignored. */
 export function windowsTestDurations(times: WindowsTestTimes): WindowsTestDuration {
@@ -81,7 +79,7 @@ export function planWindowsTests(collected: readonly string[], duration: Windows
     shards: assignShards(WINDOWS_TEST_SHARDS, suites, file => FALLBACK_MS + duration(file)),
     tiers: [...tiers],
     tierShards: tiers.length === 0 ? [] : assignShards(WINDOWS_TIER_TEST_SHARDS, tierWindowsSuites(collected, tiers),
-      file => FALLBACK_MS + duration(file, NATIVE_TIER_TESTS.includes(file) ? "native" : "census")),
+      file => FALLBACK_MS + duration(file, NATIVE_TIER_TESTS.includes(file) ? "native" : undefined)),
   };
   assertWindowsPlan(plan, collected, tiers, suites);
   return plan;

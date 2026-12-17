@@ -7,7 +7,7 @@ import { parse } from "yaml";
 import { changedPathsFor, planVitestTiers, vitestTierOutputs } from "../../scripts/plan-vitest-tiers.mjs";
 import { expandMustRunTests, MUST_RUN_TESTS_PATH, selectCiTests } from "../../scripts/run-ci-suite.mjs";
 import { collectedVitestFiles } from "../../scripts/lib/vitest-collection.mjs";
-import { CENSUS_TIER_TESTS, NATIVE_TIER_TESTS, selectedVitestTiers, vitestTierEnabled } from "../../scripts/lib/vitest-tiers.mjs";
+import { NATIVE_TIER_TESTS, selectedVitestTiers, vitestTierEnabled } from "../../scripts/lib/vitest-tiers.mjs";
 import { readRepoText } from "./fixtures/ci-suite-plan.js";
 
 const root = resolve(import.meta.dirname, "../..");
@@ -23,13 +23,11 @@ type Job = { needs?: string | string[]; if?: string; outputs?: Record<string, st
 const workflow = parse(readFileSync(resolve(root, ".github/workflows/ci.yml"), "utf8")) as { on: { schedule?: { cron: string }[]; pull_request?: unknown }; jobs: Record<string, Job> };
 
 describe("Vitest tier selection", () => {
-  it("names only collected census partitions and native suites", () => {
+  it("names only collected native suites", () => {
     const collected = new Set(collectedVitestFiles(root));
-    expect(CENSUS_TIER_TESTS).toHaveLength(12);
     expect(NATIVE_TIER_TESTS).toHaveLength(18);
     expect(NATIVE_TIER_TESTS).toContain("src/sandbox/__tests__/mxc-runtime-grant.windows.test.ts");
-    for (const test of [...CENSUS_TIER_TESTS, ...NATIVE_TIER_TESTS]) expect(collected.has(test), test).toBe(true);
-    expect(CENSUS_TIER_TESTS.filter(test => NATIVE_TIER_TESTS.includes(test))).toEqual([]);
+    for (const test of NATIVE_TIER_TESTS) expect(collected.has(test), test).toBe(true);
   });
 
   it("keeps tier suites out of the must-run groups every affected plan retains", () => {
@@ -37,7 +35,7 @@ describe("Vitest tier selection", () => {
     const retained = Object.entries(mustRun.groups).filter(([group]) => !Object.hasOwn(mustRun.triggers, group)).flatMap(([, entries]) => entries);
     expect(retained.length).toBeGreaterThan(0);
     const selects = (entry: string, test: string) => test === entry || test.startsWith(entry.endsWith("/") ? entry : `${entry}/`);
-    expect([...NATIVE_TIER_TESTS, ...CENSUS_TIER_TESTS].filter(test => retained.some(entry => selects(entry, test)))).toEqual([]);
+    expect(NATIVE_TIER_TESTS.filter(test => retained.some(entry => selects(entry, test)))).toEqual([]);
   });
 
   it("parses AVE_VITEST_TIERS and rejects unknown tiers", () => {
@@ -48,30 +46,16 @@ describe("Vitest tier selection", () => {
     } finally {
       if (ambient !== undefined) process.env.AVE_VITEST_TIERS = ambient;
     }
-    expect(vitestTierEnabled("census", "default,census")).toBe(true);
-    expect(() => selectedVitestTiers("default,cencus")).toThrow(/unknown tier/);
+    expect(vitestTierEnabled("native", "default,native")).toBe(true);
+    expect(vitestTierEnabled("native", "default")).toBe(false);
+    expect(() => selectedVitestTiers("default,unknown")).toThrow(/unknown tier/);
     expect(() => selectedVitestTiers(" , ")).toThrow(/at least one tier/);
-    for (const value of ["census", "native,census"]) expect(() => selectedVitestTiers(value), value).toThrow(/census without default/);
   });
 
-  it("selects every tier for nightly, dispatch and tags", () => {
-    for (const eventName of ["schedule", "workflow_dispatch"]) expect(planVitestTiers({ eventName, ref: "refs/heads/main", plan: null, changedPaths: null })).toMatchObject({ census: true, native: true });
-    expect(planVitestTiers({ eventName: "push", ref: "refs/tags/v1.0.0", plan: full, changedPaths: [] })).toMatchObject({ census: true, native: true });
-  });
-
-  it("selects the census for a pull request that changes a shell rule or encoded-command file", () => {
-    for (const path of ["src/permissions/rules/powershell-encoded-command.ts", "src/permissions/rules/shell-rule-approval.ts", "src/shared/shell-parser.ts",
-      "src/__tests__/support/encoded-unicode-fixtures.ts", "src/permissions/__tests__/powershell-encoded-unicode.test.ts", CENSUS_TIER_TESTS[0]]) {
-      expect(pr([path]).census, path).toBe(true);
-      expect(pr([path], full).census, path).toBe(true);
-    }
-    expect(pr(["src/permissions/permission-manager.ts"], affected([CENSUS_TIER_TESTS[3]])).census).toBe(true);
-  });
-
-  it("selects the census on a main push only from the diff or the plan, and the native tier always", () => {
-    const push = (changedPaths: string[]) => planVitestTiers({ eventName: "push", ref: "refs/heads/main", plan: affected([UNRELATED_TEST], "push"), changedPaths });
-    expect(push(["src/permissions/rules/shell-rule-matcher.ts"]).census).toBe(true);
-    expect(push(["src/ui/renderer/app.tsx"])).toMatchObject({ census: false, native: true });
+  it("selects every tier for nightly, dispatch, tags and main pushes", () => {
+    for (const eventName of ["schedule", "workflow_dispatch"]) expect(planVitestTiers({ eventName, ref: "refs/heads/main", plan: null, changedPaths: null })).toMatchObject({ native: true });
+    expect(planVitestTiers({ eventName: "push", ref: "refs/tags/v1.0.0", plan: full, changedPaths: [] })).toMatchObject({ native: true });
+    expect(planVitestTiers({ eventName: "push", ref: "refs/heads/main", plan: affected([UNRELATED_TEST], "push"), changedPaths: ["src/ui/renderer/app.tsx"] })).toMatchObject({ native: true });
   });
 
   it("selects the native tier for a pull request that changes permissions, sandbox, native helpers or the container runtime", () => {
@@ -85,7 +69,7 @@ describe("Vitest tier selection", () => {
   });
 
   it("fails closed on an unresolved diff, an unreadable plan or a tier definition change", () => {
-    const every = { census: true, native: true };
+    const every = { native: true };
     expect(pr(null)).toMatchObject(every);
     expect(pr(["src/ui/renderer/app.tsx"], { mode: "affected" })).toMatchObject(every);
     expect(pr(["src/ui/renderer/app.tsx"], null)).toMatchObject(every);
@@ -93,8 +77,8 @@ describe("Vitest tier selection", () => {
       "scripts/plan-windows-tests.ts", "scripts/run-windows-test-list.mjs", ".github/scripts/check-windows-workflow.mjs"]) expect(pr([path]), path).toMatchObject(every);
   });
 
-  it("selects every tier for a full, empty, malformed or best-effort plan", () => {
-    const every = { census: true, native: true };
+  it("selects the native tier for a full, empty, malformed or best-effort plan", () => {
+    const every = { native: true };
     expect(pr(["src/__tests__/support/fixture-owner.ts"], full)).toMatchObject(every);
     expect(pr(["src/ui/renderer/app.tsx"], affected([]))).toMatchObject(every);
     expect(pr(["src/ui/renderer/app.tsx"], affected([null, 42] as unknown as string[]))).toMatchObject(every);
@@ -105,19 +89,19 @@ describe("Vitest tier selection", () => {
     }
   });
 
-  it("leaves both tiers out of an unrelated pull request", () => {
-    expect(pr(["src/ui/renderer/app.tsx", "docs/README.md"])).toMatchObject({ census: false, native: false });
+  it("leaves the native tier out of an unrelated pull request", () => {
+    expect(pr(["src/ui/renderer/app.tsx", "docs/README.md"])).toMatchObject({ native: false });
   });
 
   it("keeps the native tier in the default shards only on events that select every tier", () => {
-    const pull = vitestTierOutputs("pull_request", "refs/pull/1/merge", { census: false, native: true, reason: "" });
-    expect(pull).toEqual({ census_tier: "false", native_tier: "true", default_vitest_tiers: "default", tier_job_native: "true", vitest_tier_job: "true", windows_tiers: "native" });
-    expect(vitestTierOutputs("pull_request", "refs/pull/1/merge", { census: false, native: false, reason: "" }))
+    const pull = vitestTierOutputs("pull_request", "refs/pull/1/merge", { native: true, reason: "" });
+    expect(pull).toEqual({ native_tier: "true", default_vitest_tiers: "default", tier_job_native: "true", vitest_tier_job: "true", windows_tiers: "native" });
+    expect(vitestTierOutputs("pull_request", "refs/pull/1/merge", { native: false, reason: "" }))
       .toMatchObject({ default_vitest_tiers: "default", vitest_tier_job: "false", windows_tiers: "" });
-    expect(vitestTierOutputs("push", "refs/heads/main", { census: true, native: true, reason: "" }))
-      .toMatchObject({ default_vitest_tiers: "default", tier_job_native: "true", windows_tiers: "native,census" });
-    expect(vitestTierOutputs("schedule", "refs/heads/main", { census: true, native: true, reason: "" }))
-      .toMatchObject({ default_vitest_tiers: "default,native", tier_job_native: "false", vitest_tier_job: "true", windows_tiers: "native,census" });
+    expect(vitestTierOutputs("push", "refs/heads/main", { native: true, reason: "" }))
+      .toMatchObject({ default_vitest_tiers: "default", tier_job_native: "true", vitest_tier_job: "true", windows_tiers: "native" });
+    expect(vitestTierOutputs("schedule", "refs/heads/main", { native: true, reason: "" }))
+      .toMatchObject({ default_vitest_tiers: "default,native", tier_job_native: "false", vitest_tier_job: "false", windows_tiers: "native" });
   });
 
   it("diffs a pull request against its merge commit's first parent and a push against a resolvable before commit", () => {
@@ -153,15 +137,15 @@ describe("Vitest tiers for real CI suite plans", () => {
   ])("selects both tiers for the full plan of %j", (paths) => {
     const suitePlan = plan(paths, "main", () => { throw new Error("a full plan does not discover related tests"); });
     expect(suitePlan.mode).toBe("full");
-    expect(tiersFor(paths, suitePlan)).toMatchObject({ census: true, native: true });
+    expect(tiersFor(paths, suitePlan)).toMatchObject({ native: true });
   });
 
-  it("selects both tiers for the best-effort plan of an integration pull request whose discovery failed", () => {
+  it("selects the native tier for the best-effort plan of an integration pull request whose discovery failed", () => {
     const paths = ["src/shared/shell-filesystem-path.ts"];
     const suitePlan = plan(paths, "integration/permissions", () => null);
     expect(suitePlan).toMatchObject({ mode: "affected", reason: expect.stringContaining("related test discovery failed") });
     expect(suitePlan.tests.length).toBeGreaterThan(0);
-    expect(tiersFor(paths, suitePlan)).toMatchObject({ census: true, native: true });
+    expect(tiersFor(paths, suitePlan)).toMatchObject({ native: true });
   }, 60_000);
 });
 
@@ -188,7 +172,6 @@ describe("Vitest tier projects", () => {
     expect(all[3]?.include).toEqual([...NATIVE_TIER_TESTS]);
     expect((await projectsFor("default")).map(project => project?.name)).toEqual(["node", "jsdom", "permission-timing"]);
     expect((await projectsFor("native")).map(project => project?.name)).toEqual(["native"]);
-    expect((await projectsFor("default,census")).map(project => project?.name)).toEqual(["node", "jsdom", "permission-timing"]);
   }, 60_000);
 });
 
@@ -205,7 +188,6 @@ describe("Vitest tier CI wiring", () => {
     expect(build.steps[tierStep].env?.AVE_CI_DIFF_BASE).toBe(gh("github.event.pull_request.base.sha || github.event.before"));
     expect(build.steps[windowsPlan].env?.AVE_WINDOWS_TEST_TIERS).toBe(gh("steps.tiers.outputs.windows_tiers"));
     expect(build.outputs).toMatchObject({
-      census_tier: gh("steps.tiers.outputs.census_tier || 'false'"),
       native_tier: gh("steps.tiers.outputs.native_tier || 'false'"),
       default_vitest_tiers: gh("steps.tiers.outputs.default_vitest_tiers || 'default,native'"),
       tier_job_native: gh("steps.tiers.outputs.tier_job_native || 'false'"),
@@ -217,18 +199,13 @@ describe("Vitest tier CI wiring", () => {
   it("runs the default shards on the tiers the build job chose for them", () => {
     const suite = vitest.steps.find(step => step.run === "bun run test:ci");
     expect(suite?.env?.AVE_VITEST_TIERS).toBe(gh("needs.build.outputs.default_vitest_tiers"));
-    expect(vitest.steps.some(step => step.env?.AVE_VITEST_TIERS?.includes("census"))).toBe(false);
   });
 
-  it("runs the complete census and the native tier nightly and whenever the build job selects them", () => {
+  it("runs the native tier nightly and whenever the build job selects it", () => {
     expect(workflow.on.schedule?.map(entry => entry.cron)).toEqual(["0 18 * * *"]);
     expect(workflow.on.pull_request).toBeDefined();
     expect(tiers.needs).toBe("build");
     expect(tiers.if).toBe("needs.build.outputs.vitest_tier_job == 'true'");
-    const census = tiers.steps.find(step => step.name === "Run the complete encoded-unicode census");
-    expect(census?.if).toBe("needs.build.outputs.census_tier == 'true'");
-    expect(census?.env?.AVE_VITEST_TIERS).toBe("default,census");
-    expect(census?.run).toBe("bun run test:vitest -- run --silent=true src/permissions/__tests__/powershell-encoded-unicode/");
     const native = tiers.steps.find(step => step.name === "Run the native tier");
     expect(native?.if).toBe("needs.build.outputs.tier_job_native == 'true'");
     expect(native?.env).toMatchObject({ AVE_VITEST_TIERS: "native", AVE_REQUIRE_SANDBOX_CASES: "1" });
@@ -247,8 +224,8 @@ describe("Vitest tier CI wiring", () => {
     expect(workflow.jobs["windows-native-preparation"].if).toContain("|| needs.build.outputs.windows_tier_tests == 'true'");
     const upload = workflow.jobs.build.steps.find(step => step.name === "Upload the Windows regression plan");
     expect(upload?.if).toContain("|| steps.tiers.outputs.windows_tiers != ''");
-    expect(windowsTiers.strategy?.matrix.shard).toEqual([1, 2, 3]);
-    expect(windowsTiers.env).toMatchObject({ AVE_WINDOWS_TEST_TIER: "tiers", AVE_VITEST_TIERS: "default,native,census" });
+    expect(windowsTiers.strategy?.matrix.shard).toEqual([1, 2]);
+    expect(windowsTiers.env).toMatchObject({ AVE_WINDOWS_TEST_TIER: "tiers", AVE_VITEST_TIERS: "default,native" });
     expect(windows.env?.AVE_WINDOWS_TEST_TIER).toBeUndefined();
   });
 

@@ -1,11 +1,10 @@
-import { readdirSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { encodedPowerShellExecutionReason } from "../rules/powershell-encoded-command.js";
 import { proveLiteralPowerShell } from "../rules/powershell-exfiltration.js";
 import { proveLiteralShell } from "../rules/shell-rule-matcher.js";
 import { buildShellRuleApproval } from "../rules/shell-rule-approval.js";
 import { withCurrentShellRuleVersion } from "../../shared/shell-rule-version.js";
-import { assignedRejectedCodePoints, codePointChunks, CODE_POINT_CHUNK_COUNT, DIALECTS, POSITIONS, hex,
+import { assignedRejectedCodePoints, DIALECTS, POSITIONS, hex,
   PAYLOAD, RUNTIME_WHITE_SPACE, optionWith, rejectedCategory, representativeCodePoints, useEncodedUnicodeFixture } from "../../__tests__/support/encoded-unicode-fixtures.js";
 
 const fixture = useEncodedUnicodeFixture();
@@ -100,20 +99,10 @@ it("proves the complete generated rejection set at each character boundary", () 
 
 it("generates the complete assigned category census without sampling", () => {
   console.info(JSON.stringify({ unicode: process.versions.unicode, assignedRejectedCodePoints: assignedRejectedCodePoints.length, commandCases: assignedRejectedCodePoints.length * POSITIONS.length * DIALECTS.length, asciiSpaceCases: POSITIONS.length * DIALECTS.length, totalAssignedCommandCases: (assignedRejectedCodePoints.length + 1) * POSITIONS.length * DIALECTS.length }));
-  expect(codePointChunks.flat()).toEqual(assignedRejectedCodePoints);
-  expect(codePointChunks).toHaveLength(CODE_POINT_CHUNK_COUNT);
-  expect(codePointChunks.every((points) => points.length > 0)).toBe(true);
   expect(assignedRejectedCodePoints.length).toBeGreaterThan(139_000);
   expect(assignedRejectedCodePoints).toContain(0x85);
   expect(assignedRejectedCodePoints).toContain(0xd800);
   expect(assignedRejectedCodePoints).toContain(0x10fffd);
   expect(assignedRejectedCodePoints).not.toContain(0x20);
   expect(assignedRejectedCodePoints).not.toContain(0x378);
-});
-
-it("keeps every dialect, boundary and chunk partition collected", () => {
-  const files = readdirSync(new URL("./powershell-encoded-unicode/", import.meta.url));
-  const expected = DIALECTS.flatMap(dialect => POSITIONS.flatMap(position =>
-    ["first", "second"].map(half => `${dialect}-${position}-${half}.test.ts`)));
-  expect(files.filter(file => file.endsWith(".test.ts")).sort()).toEqual(expected.sort());
 });

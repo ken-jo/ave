@@ -6,7 +6,7 @@ import { platformChecksRequired, type CiSuitePlan } from "../../scripts/run-ci-s
 import { modifiedEntry } from "../../src/__tests__/support/git-diff-entry.js";
 import { planWindowsTests, WINDOWS_TEST_TIMES, windowsTestDurations } from "../../scripts/plan-windows-tests.js";
 import { collectedVitestFiles } from "../../scripts/lib/vitest-collection.mjs";
-import { CENSUS_TIER_TESTS, NATIVE_TIER_TESTS } from "../../scripts/lib/vitest-tiers.mjs";
+import { NATIVE_TIER_TESTS } from "../../scripts/lib/vitest-tiers.mjs";
 import { assertWindowsPlan, WINDOWS_BATCH_FILE_BUDGET, WINDOWS_TEST_SHARDS, WINDOWS_TIER_TEST_SHARDS, windowsPlanTiers, windowsShardFiles } from "../../scripts/run-windows-test-list.mjs";
 import { COMMAND_LINE_BUDGET_CHARS, commandLineLength } from "../../scripts/hooks/spawn-command.mjs";
 
@@ -15,7 +15,7 @@ const collected = collectedVitestFiles(root);
 const times = JSON.parse(readFileSync(resolve(root, WINDOWS_TEST_TIMES), "utf8"));
 const defaultSuites = collected.filter(file => !NATIVE_TIER_TESTS.includes(file));
 const committedPlan = () => planWindowsTests(collected, windowsTestDurations(times));
-const tieredPlan = () => planWindowsTests(collected, windowsTestDurations(times), ["native", "census"]);
+const tieredPlan = () => planWindowsTests(collected, windowsTestDurations(times), ["native"]);
 
 describe("Windows shard planning", () => {
   it("assigns every collected suite outside the native tier to exactly one of eight shards", () => {
@@ -31,32 +31,13 @@ describe("Windows shard planning", () => {
   it("assigns every selected tier suite to exactly one tier shard", () => {
     const plan = tieredPlan();
     expect(plan.tierShards.map(shard => shard.id)).toEqual([...WINDOWS_TIER_TEST_SHARDS]);
-    expect(plan.tierShards.flatMap(shard => shard.files).sort()).toEqual([...NATIVE_TIER_TESTS, ...CENSUS_TIER_TESTS].sort());
-    const nativeOnly = planWindowsTests(collected, windowsTestDurations(times), ["native"]);
-    expect(nativeOnly.tierShards.flatMap(shard => shard.files).sort()).toEqual([...NATIVE_TIER_TESTS].sort());
-    expect(nativeOnly.shards).toEqual(plan.shards);
-  });
-
-  it("uses the full census duration only when planning the selected census tier", () => {
-    const [censusFile] = CENSUS_TIER_TESTS;
-    if (censusFile === undefined) throw new Error("No census suites");
-    const duration = windowsTestDurations({
-      unit: "ms",
-      files: { [censusFile]: 7 },
-      macEstimate: { scale: 1, files: {} },
-      census: { [censusFile]: 10_000_000 },
-    });
-
-    const plan = planWindowsTests(collected, duration, ["native", "census"]);
-    expect(plan.shards).toEqual(planWindowsTests(collected, file => duration(file)).shards);
-    // The census suite holds one of the shard's two workers for the whole estimate.
-    expect(plan.tierShards[0]?.files[0]).toBe(censusFile);
-    expect(plan.tierShards[0]?.elapsedMs).toBe(2000 + 10_001_000);
+    expect(plan.tierShards.flatMap(shard => shard.files).sort()).toEqual([...NATIVE_TIER_TESTS].sort());
+    expect(plan.shards).toEqual(committedPlan().shards);
   });
 
   it("reads the selected tiers from AVE_WINDOWS_TEST_TIERS", () => {
     expect(windowsPlanTiers("")).toEqual([]);
-    expect(windowsPlanTiers("native,census")).toEqual(["native", "census"]);
+    expect(windowsPlanTiers("native")).toEqual(["native"]);
     expect(() => windowsPlanTiers(undefined)).toThrow("AVE_WINDOWS_TEST_TIERS");
     expect(() => windowsPlanTiers("default")).toThrow("Unknown Windows test tier");
   });
@@ -113,13 +94,13 @@ describe("Windows shard planning", () => {
     expect(duration("src/marketplace/content/__tests__/repair-notes.test.ts")).toBe(1000);
   });
 
-  it("weights native and census tier suites by their own samples before the default sample", () => {
+  it("weights native tier suites by their own samples before the default sample", () => {
     const [nativeFile] = NATIVE_TIER_TESTS;
     if (nativeFile === undefined) throw new Error("No native suites");
     const duration = windowsTestDurations({
       unit: "ms", files: { [nativeFile]: 5 }, native: { [nativeFile]: 50 }, macEstimate: { scale: 1, files: {} },
     });
-    expect([duration(nativeFile), duration(nativeFile, "native"), duration(nativeFile, "census")]).toEqual([5, 50, 5]);
+    expect([duration(nativeFile), duration(nativeFile, "native")]).toEqual([5, 50]);
   });
 
   it("rejects a plan whose batches differ from its files or exceed the command-line budget", () => {
@@ -183,7 +164,7 @@ describe("Windows plan check against the checkout", () => {
   ])("rejects %s in a tiered plan", (_name, mutate, message) => {
     const plan = structuredClone(tieredPlan());
     mutate(plan);
-    expect(() => assertWindowsPlan(plan, collected, ["native", "census"])).toThrow(message);
+    expect(() => assertWindowsPlan(plan, collected, ["native"])).toThrow(message);
   });
 
   it("returns one shard's files and refuses an unknown shard ID", () => {
@@ -193,8 +174,8 @@ describe("Windows plan check against the checkout", () => {
     expect(() => windowsShardFiles(plan, unknown, root, [])).toThrow(`Invalid Windows test shard: ${unknown}`);
     expect(() => windowsShardFiles(plan, 1, root, [], "tiers")).toThrow("selects no tier");
     const tiered = tieredPlan();
-    expect(windowsShardFiles(tiered, 2, root, ["native", "census"], "tiers")).toEqual(tiered.tierShards[1]?.files);
-    expect(() => windowsShardFiles(tiered, WINDOWS_TIER_TEST_SHARDS.length + 1, root, ["native", "census"], "tiers")).toThrow("Invalid Windows test shard");
+    expect(windowsShardFiles(tiered, 2, root, ["native"], "tiers")).toEqual(tiered.tierShards[1]?.files);
+    expect(() => windowsShardFiles(tiered, WINDOWS_TIER_TEST_SHARDS.length + 1, root, ["native"], "tiers")).toThrow("Invalid Windows test shard");
   });
 });
 
@@ -222,12 +203,11 @@ it.each([
   expect(job.env.AVE_VITEST_MAX_WORKERS).toBe("2");
   const tierShards: number[] = workflow.jobs["windows-tier-tests"].strategy.matrix.shard;
   expect(tierShards).toEqual([...WINDOWS_TIER_TEST_SHARDS]);
-  const tiers = ["native", "census"] as const;
+  const tiers = ["native"] as const;
   const windowsPlan = planWindowsTests(collected, windowsTestDurations(times), tiers);
   const scheduled = [
     ...shards.flatMap(shard => windowsShardFiles(windowsPlan, shard, root, tiers)),
     ...tierShards.flatMap(shard => windowsShardFiles(windowsPlan, shard, root, tiers, "tiers")),
   ];
-  // The default workload and the complete census both run the census partitions.
-  expect(scheduled.sort()).toEqual([...collected, ...CENSUS_TIER_TESTS].sort());
+  expect(scheduled.sort()).toEqual([...collected].sort());
 });

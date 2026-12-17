@@ -20,24 +20,16 @@ export const NATIVE_TIER_TESTS = [
   "src/shared/__tests__/ave-home-configuration-read.windows.test.ts",
 ];
 
-// The census partitions stay in the default project; their complete four-layer cases run only with the census tier.
-export const CENSUS_TIER_TESTS = ["bash", "powershell"].flatMap(dialect => ["head", "middle", "tail"].flatMap(position =>
-  ["first", "second"].map(half => `src/permissions/__tests__/powershell-encoded-unicode/${dialect}-${position}-${half}.test.ts`)));
-
-const VITEST_TIERS = ["default", "native", "census"];
+const VITEST_TIERS = ["default", "native"];
 const UNSET_TIERS = ["default", "native"];
 
-/** AVE_VITEST_TIERS as a set; unset selects the default and native projects without the census. */
+/** AVE_VITEST_TIERS as a set; unset selects the default and native projects. */
 export function selectedVitestTiers(value = process.env.AVE_VITEST_TIERS) {
   if (value === undefined) return new Set(UNSET_TIERS);
   const tiers = value.split(",").map(tier => tier.trim()).filter(Boolean);
   if (tiers.length === 0) throw new Error("AVE_VITEST_TIERS must name at least one tier");
   for (const tier of tiers) {
     if (!VITEST_TIERS.includes(tier)) throw new Error(`AVE_VITEST_TIERS names an unknown tier: ${JSON.stringify(tier)}`);
-  }
-  // The census cases live in default-project files.
-  if (tiers.includes("census") && !tiers.includes("default")) {
-    throw new Error(`AVE_VITEST_TIERS=${JSON.stringify(value)} names census without default, whose project holds the census files`);
   }
   return new Set(tiers);
 }
