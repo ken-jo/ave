@@ -48,6 +48,7 @@ import {
   MxcNativeEntryRequiredError,
   MxcProcessCleanupError,
   MxcProcessContractError,
+  MxcStartCancelledError,
   MxcWritableDenyAncestorError,
   ManagedPythonUnverifiedError,
   WorkerTransportUnsupportedError,
@@ -70,11 +71,12 @@ import { assertIssuedContainerHomeInPlace, heldIssuedContainerHome, isIssuedCont
 import { assertWriteGrantsOutsideConfinementState, declaredConfinementStatePaths } from "./confinement-state-paths.js";
 import { assertMxcHolderPrivateDirectories, type MxcExtensionFilesystemOwnership } from "./mxc-filesystem-ownership.js";
 import { assertManagedChildProcessAdmissionOpen, trackManagedChildProcess } from "../main/managed-child-processes.js";
-import { createLogger } from "../lib/logger.js";
+import { createCompactLogger, createLogger } from "../lib/logger.js";
 import { errorMessage } from "../shared/error-message.js";
 import { mainDir } from "../main/main-paths.js";
 
 const log = createLogger("confined-child");
+const cleanupLog = createCompactLogger("confined-child");
 
 // Where the confined child runtime's entry lives: the reference runtime a plugin child runs, and the stdio relay a Windows sandboxed process runs through. Resolved from `mainDir`, NOT from this module's own `import.meta.url`: the main process is an esbuild bundle with code splitting, so this file executes from `main.js` or from a hashed `chunks/*.js` and has no fixed relationship to any emitted sibling. `main-paths.ts` is the one place that answers "where are the runtime assets", and `plugin-child-main` is registered as its own esbuild entry point so an actual file exists there to run.
 export function resolvePluginChildEntryPath(): string {
@@ -692,7 +694,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
   let startCleanupFailure: unknown;
   // The caller's abort after admission releases the holder, which disposes the native process.
   const releaseOnAbort = (): void => {
-    void lifetime.release().catch((error: unknown) => { log.warn(`Extension cleanup failed: ${String(error)}`); });
+    void lifetime.release().catch(() => {});
   };
   try {
     lifetime = registerMxcHolderLifetime(spec.label, async () => {
@@ -739,9 +741,9 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
         const notice = await watchedClaim?.release();
         if (notice !== undefined) deferWatchedReceipt(notice);
       } catch (error) {
-        log.warn(errorMessage(error));
         if (error instanceof WatchedQuarantineError) deferWatchedReceipt(error.message);
         if (spec.replacementScope !== undefined) throw error;
+        log.warn(errorMessage(error));
       }
       await spec.releaseStaging?.();
       admittedNativeHolderIdentities.delete(spec.holder);
@@ -792,7 +794,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
     }
     const recheck = (when: string): void => {
       assertParent();
-      if (signal.aborted) throw new MxcProcessContractError("Extension start was cancelled");
+      if (signal.aborted) throw new MxcStartCancelledError(signal.reason);
       spec.assertStillValid?.();
       admitted.assertStillValid();
       assertManagedChildProcessAdmissionOpen(spec.label);
@@ -994,7 +996,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
     withLocalityDecision(() => {
       spec.assertStillValid?.();
       spec.assertDirectoryReadAuthorityCurrent?.();
-      if (signal.aborted) throw new MxcProcessContractError("Extension start was cancelled");
+      if (signal.aborted) throw new MxcStartCancelledError(signal.reason);
       assertParent();
       admitted.assertStillValid();
       assertManagedChildProcessAdmissionOpen(spec.label);
@@ -1008,8 +1010,10 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
     nativeHolderBindings.set(result, binding);
     spec.signal?.addEventListener("abort", releaseOnAbort, { once: true });
     // Revocation closes descendant admission even when termination cannot be established.
-    void child.completion.then(() => result.release(), () => result.release()).catch((error: unknown) => {
-      log.warn(`Extension cleanup failed: ${String(error)}`);
+    void child.completion.then(result.release, result.release).catch(() => {});
+    // All release callers share this termination outcome, including callers who release explicitly.
+    void lifetime.termination.then(verified => {
+      if (!verified) cleanupLog.warn({ stage: "cleanup", code: "holder-cleanup-unverified", reason: "release-rejected" });
     });
     settleStartup();
     return result;

@@ -14,8 +14,9 @@ import { repositoryRoot } from "../../../plugins/isolation/__tests__/child-entry
 import { posixExecutableReadRoot } from "../../../shared/posix-executable-read-root.js";
 import { CODE_SANDBOX_CHILD_FILE } from "../browser-code-sandbox-protocol.js";
 
-const { runtime, holders, warn } = vi.hoisted(() => ({
+const { runtime, holders, warn, emittedWarnings } = vi.hoisted(() => ({
   warn: vi.fn(),
+  emittedWarnings: [] as string[],
   runtime: {
     mainDir: "",
     projectRoot: "",
@@ -46,8 +47,18 @@ vi.mock("../../main-paths.js", async (importOriginal) => ({
 
 vi.mock("../../../lib/logger.js", async importOriginal => {
   const actual = await importOriginal<typeof import("../../../lib/logger.js")>();
+  const { default: pino } = await import("pino");
+
+  const capture = pino({}, { write: line => emittedWarnings.push(line) }).child({ module: "browser-code-sandbox" });
+  const compactCapture = pino({ base: null }, { write: line => emittedWarnings.push(line) }).child({ module: "browser-code-sandbox" });
+  warn.mockImplementation((record, message) => capture.warn(record, message));
   return {
     ...actual,
+    createCompactLogger: (name: string) => {
+      if (name !== "browser-code-sandbox") return actual.createCompactLogger(name);
+      warn.mockImplementation(record => compactCapture.warn(record));
+      return { warn };
+    },
     createLogger: (name: string, bestEffort?: boolean) =>
       name === "browser-code-sandbox" ? { warn } : actual.createLogger(name, bestEffort),
   };
@@ -148,13 +159,10 @@ describe("browser-code-sandbox child process confinement", () => {
   }, 60_000);
 
   afterEach(() => {
-    if (runtime.projectRoot === join(cacheDir, "app.asar")) {
-      const originalFs = createRequire(import.meta.url)("original-fs") as typeof import("node:fs");
-      originalFs.rmSync(runtime.projectRoot, { force: true });
-    }
     runtime.mainDir = bundleDir;
     runtime.projectRoot = cacheDir;
     warn.mockClear();
+    emittedWarnings.length = 0;
     runtime.offlineConfinement = Boolean(route);
     runtime.windowsPlan = undefined;
     runtime.windowsRuntimeActive = false;
@@ -496,24 +504,33 @@ describe("browser-code-sandbox child process confinement", () => {
     expect(devRoots).not.toContain(repositoryRoot());
   });
 
-  it.each(["packaged", "unpacked", "unpacked under an archive-like ancestor"])("admits only physical Windows MXC read roots (%s)", async layout => {
-    const archive = join(cacheDir, "app.asar");
-    if (layout === "packaged") {
+  it.each([
+    "packaged", "unpacked", "unpacked under an archive-like ancestor", "unpacked app.asar project",
+    "unpacked APP.ASAR project", "unrelated project archive", "virtual entry without a valid archive root",
+  ])("admits only physical Windows MXC read roots (%s)", async layout => {
+    const layoutDir = mkdtempSync(join(cacheDir, "layout-"));
+    const archive = join(layoutDir, layout === "virtual entry without a valid archive root" ? "worker.asar" : "app.asar");
+    if (["packaged", "unrelated project archive", "virtual entry without a valid archive root"].includes(layout)) {
       const staging = mkdtempSync(join(cacheDir, "archive-"));
       const stagingMain = join(staging, "dist", "src", "main");
       mkdirSync(stagingMain, { recursive: true });
       writeFileSync(join(stagingMain, CODE_SANDBOX_CHILD_FILE), "");
-      const archiveOutput = join(cacheDir, "archive.bin");
+      const archiveOutput = join(layoutDir, "archive.bin");
       await createPackage(staging, archiveOutput);
       const originalFs = createRequire(import.meta.url)("original-fs") as typeof import("node:fs");
       originalFs.renameSync(archiveOutput, archive);
       expect(originalFs.statSync(archive).isFile()).toBe(true);
       expect(originalFs.statSync(join(archive, "dist"), { throwIfNoEntry: false })).toBeUndefined();
       runtime.projectRoot = archive;
-      runtime.mainDir = join(archive, "dist", "src", "main");
+      if (layout !== "unrelated project archive") runtime.mainDir = join(archive, "dist", "src", "main");
     } else if (layout === "unpacked under an archive-like ancestor") {
       runtime.mainDir = join(cacheDir, "checkout.asar", "project", "dist", "src", "main");
       runtime.projectRoot = join(cacheDir, "checkout.asar", "project");
+      mkdirSync(runtime.mainDir, { recursive: true });
+      writeFileSync(join(runtime.mainDir, CODE_SANDBOX_CHILD_FILE), "");
+    } else if (layout === "unpacked app.asar project" || layout === "unpacked APP.ASAR project") {
+      runtime.projectRoot = layout === "unpacked app.asar project" ? archive : join(layoutDir, "APP.ASAR");
+      runtime.mainDir = join(runtime.projectRoot, "dist", "src", "main");
       mkdirSync(runtime.mainDir, { recursive: true });
       writeFileSync(join(runtime.mainDir, CODE_SANDBOX_CHILD_FILE), "");
     }
@@ -548,6 +565,13 @@ describe("browser-code-sandbox child process confinement", () => {
     process.env.SystemRoot = "C:\\Windows";
     try {
       queueMicrotask(() => stdout.write(encodeCodeSandboxFrame({ type: "ready" })));
+      if (layout === "virtual entry without a valid archive root") {
+        const failure = await runBrowserCodeInChild({ code: "return 1", dispatch: vi.fn() }).catch(error => error);
+        expect(failure).toBeInstanceOf(BrowserCodeSandboxProcessError);
+        expect(failure).toMatchObject({ code: "sandbox-entry-boundary-invalid" });
+        expect(runtime.mxcCalls).toBe(0);
+        return;
+      }
       const outcome = await runBrowserCodeInChild({
         code: `return { mxcConfined: true };`,
         dispatch: async () => ({ ok: false, error: "unused" }),
@@ -584,49 +608,72 @@ describe("browser-code-sandbox child process confinement", () => {
       if (originalPlatform) Object.defineProperty(process, "platform", originalPlatform);
       if (originalSystemRoot === undefined) delete process.env.SystemRoot;
       else process.env.SystemRoot = originalSystemRoot;
+      const originalFs = createRequire(import.meta.url)("original-fs") as typeof import("node:fs");
+      originalFs.rmSync(layoutDir, { force: true, recursive: true });
     }
   });
 
-  it.each(["launch rejection", "late launch rejection"])("logs one redacted warning for the %s and retains the original launch error when it wins", async scenario => {
-    let rejectStartup!: (reason: Error) => void;
+  it.each(["immediate", "late", "unrecognized"])("emits a bounded structured record for launch failure (%s)", async scenario => {
+    let rejectStartup!: (error: Error) => void;
     const startup = new Promise<never>((_resolve, reject) => { rejectStartup = reject; });
-    const error = Object.assign(
-      new Error(`Could not pin "C:\\Users\\sandbox-user\\private file" at "D:\\install area\\private package" token=private-token-value ${"x".repeat(1000)}\n    at private-stack`),
-      { code: "EACCES" },
-    );
+    const privatePayload = { env: "private-env", source: "private-source", body: "private-body" };
+    const error = Object.assign(new Error(JSON.stringify({ ...privatePayload, padding: "x".repeat(1000) })),
+      { code: scenario === "unrecognized" ? "PRIVATE_CODE" : "EACCES", name: "PrivateName" });
     runtime.offlineConfinement = true;
     runtime.windowsPlan = { selectedBackend: "mxc", readiness: "ready" };
     runtime.windowsRuntimeActive = true;
     runtime.homePrivacyVerified = true;
-    const spawn = () => startup;
-    holders.mockSeatbelt = spawn;
-    holders.mockLinux = spawn;
-    holders.mockMxc = spawn;
-    const late = scenario === "late launch rejection";
+    holders.mockSeatbelt = holders.mockLinux = holders.mockMxc = () => startup;
+    const late = scenario === "late";
     const pending = runBrowserCodeInChild({ code: "return 1", startupTimeoutMs: late ? 10 : 5000, dispatch: vi.fn() });
-    if (late) {
-      await expect(pending).rejects.toMatchObject({ code: "sandbox-startup-timeout" });
-    }
+    if (late) await expect(pending).rejects.toMatchObject({ code: "sandbox-startup-timeout" });
     rejectStartup(error);
     if (!late) {
-      await expect(pending).rejects.toMatchObject({ code: "sandbox-unavailable", message: "code sandbox unavailable", cause: error });
+      await expect(pending).rejects.toMatchObject({ code: "sandbox-unavailable", message: "code sandbox unavailable" });
       expect(await pending.catch((failure: BrowserCodeSandboxProcessError) => failure.cause)).toBe(error);
     }
-    await vi.waitFor(() => expect(warn).toHaveBeenCalledTimes(late ? 2 : 1));
-    if (late) {
-      expect(warn).toHaveBeenNthCalledWith(1,
-        expect.objectContaining({ stage: "ready-timeout", code: "sandbox-startup-timeout" }),
-        "Browser code sandbox startup failed",
-      );
-    }
-    expect(warn).toHaveBeenLastCalledWith(
-      { stage: "holder-launch", code: "sandbox-unavailable", reason: "EACCES", message: expect.stringContaining("Could not pin") },
-      "Browser code sandbox startup failed",
-    );
-    const message = String(warn.mock.lastCall?.[0].message);
-    expect(message.length).toBeLessThanOrEqual(256);
-    expect(message).toContain("[REDACTED:");
-    expect(message).not.toMatch(/sandbox-user|private file|install area|private package|private-token-value|private-stack/u);
+    await vi.waitFor(() => expect(emittedWarnings).toHaveLength(late ? 2 : 1));
+    const record = {
+      stage: "holder-launch", code: "sandbox-unavailable", reason: "failed",
+      ...(scenario === "unrecognized" ? {} : { errno: "EACCES" }),
+    };
+    const emitted = emittedWarnings.at(-1) ?? "";
+    expect(emitted.length).toBeLessThanOrEqual(256);
+    expect(JSON.parse(emitted)).toEqual({ level: 40, time: expect.any(Number), module: "browser-code-sandbox", ...record });
+    expect(emitted).not.toMatch(/private-env|private-source|private-body|PRIVATE_CODE|PrivateName/u);
+    expect(warn).toHaveBeenLastCalledWith(record);
+    if (late) expect(JSON.parse(emittedWarnings[0] ?? "{}")).toMatchObject({ stage: "ready-timeout", code: "sandbox-startup-timeout" });
+  });
+
+  it.each([
+    ["deadline", "signal reason"], ["cancellation", "signal reason"], ["deadline", "Node abort error"],
+  ])("logs a startup %s once when launch acknowledges it with a %s", async (scenario, acknowledgement) => {
+    const controller = new AbortController();
+    const launching = deferred<void>();
+    const spawn = (input: unknown) => new Promise<never>((_resolve, reject) => {
+      const { signal } = input as { signal: AbortSignal };
+      signal.addEventListener("abort", () => {
+        reject(acknowledgement === "Node abort error"
+          ? Object.assign(new Error("The operation was aborted", { cause: signal.reason }), { code: "ABORT_ERR" })
+          : signal.reason);
+      }, { once: true });
+      launching.resolve();
+    });
+    runtime.offlineConfinement = true;
+    runtime.windowsPlan = { selectedBackend: "mxc", readiness: "ready" };
+    runtime.windowsRuntimeActive = true;
+    runtime.homePrivacyVerified = true;
+    holders.mockSeatbelt = holders.mockLinux = holders.mockMxc = spawn;
+    const deadline = scenario === "deadline";
+    const pending = runBrowserCodeInChild({
+      code: "return 1", startupTimeoutMs: deadline ? 10 : 5000, signal: controller.signal, dispatch: vi.fn(),
+    });
+    await launching.promise;
+    if (!deadline) controller.abort(new Error("caller stopped"));
+    await expect(pending).rejects.toMatchObject({ code: deadline ? "sandbox-startup-timeout" : "sandbox-aborted" });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(warn).toHaveBeenCalledOnce();
+    expect(JSON.parse(emittedWarnings[0] ?? "{}")).toMatchObject({ stage: deadline ? "ready-timeout" : "cancelled" });
   });
 
   it.each(["verified", "rejected", "cancelled during release"])("holds the Windows replacement scope until verified cleanup (%s)", async result => {
@@ -677,6 +724,7 @@ describe("browser-code-sandbox child process confinement", () => {
       stopped.resolve();
       if (result === "rejected") {
         await expect(first).rejects.toMatchObject({ code: "sandbox-cleanup-unverified" });
+        expect(emittedWarnings.map(line => JSON.parse(line).stage)).toEqual(["holder-launch"]);
         await expect(execute()).rejects.toMatchObject({ code: "sandbox-unavailable" });
         expect(launches).toBe(1);
         expect(cleanup).toHaveBeenCalledOnce();
@@ -720,8 +768,7 @@ describe("browser-code-sandbox child process confinement", () => {
         await expect(runBrowserCodeInChild({ code: "return 1", dispatch: vi.fn() }))
           .rejects.toMatchObject({ code: "sandbox-unavailable", message: "code sandbox unavailable" });
         expect(warn).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({ stage: "holder-admission", code: "sandbox-unavailable", reason: scenario.reason }),
-          "Browser code sandbox startup failed",
+          { stage: "holder-admission", code: "sandbox-unavailable", reason: scenario.reason },
         );
         expect(runtime.mxcCalls).toBe(0);
         expect(runtime.spawnArgs).toEqual([]);

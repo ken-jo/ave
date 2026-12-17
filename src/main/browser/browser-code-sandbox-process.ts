@@ -1,17 +1,18 @@
 import { errorMessage } from "../../shared/error-message.js";
 import { statSync } from "node:fs";
+import { createRequire } from "node:module";
 import { homedir } from "node:os";
-import { basename, dirname, join, posix, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, posix, relative, sep } from "node:path";
 import type { Readable, Writable } from "node:stream";
-import { redactHomePathsInText } from "../../audit/dlp-filter.js";
+import { getSystemErrorMap, types } from "node:util";
+import { MxcStartCancelledError } from "../../permissions/mxc-extension-errors.js";
 import { getWindowsHolderBackendPlan } from "../../permissions/sandbox-capability.js";
 import { isOfflineHolderConfinementActive, isWindowsBackgroundConfinementRuntimeActive } from "../../permissions/os-sandbox.js";
 import { spawnLinuxOfflineHolder, spawnMxcBundledHolder, spawnSeatbeltOfflineHolder } from "../../sandbox/wrap-bundled-command.js";
 import { isAveHomePrivacyVerifiedAtBoot } from "../../shared/ave-home.js";
 import { BROWSER_CODE_METHODS, type BrowserCodeMethod } from "../../shared/browser-tools.js";
-import { scrubDiagnosticSecrets } from "../../shared/dlp.js";
 import { hasOnlyKeys, isRecord } from "../../shared/is-record.js";
-import { createLogger } from "../../lib/logger.js";
+import { createCompactLogger } from "../../lib/logger.js";
 import { raceWithTimeout } from "../../shared/abortable-deadline.js";
 import { assertMxcHolderReplacementScopeAvailable } from "../../permissions/mxc-holder-lifetime.js";
 import { containerHolderStopMs, TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
@@ -29,8 +30,17 @@ import {
 } from "./browser-code-sandbox-protocol.js";
 
 const HOLDER_LABEL = "browser-code-sandbox";
-const STARTUP_DIAGNOSTIC_LIMIT = 256;
-const log = createLogger(HOLDER_LABEL);
+const log = createCompactLogger(HOLDER_LABEL);
+const require = createRequire(import.meta.url);
+const KNOWN_STARTUP_CODES = new Set([
+  "sandbox-entry-missing", "sandbox-entry-boundary-invalid", "sandbox-unavailable",
+  "sandbox-confinement-mismatch", "sandbox-protocol", "sandbox-pipe-closed", "sandbox-exited",
+  "sandbox-startup-timeout", "sandbox-aborted",
+]);
+const KNOWN_ERRNOS = new Set([
+  ...Array.from(getSystemErrorMap().values(), ([name]) => name),
+  "ABORT_ERR", "ERR_ACCESS_DENIED", "ERR_INVALID_ARG_TYPE", "ERR_INVALID_ARG_VALUE",
+]);
 
 type BrowserCodeConfinement = "macos-seatbelt" | "linux-container" | "windows-mxc";
 type StartupStage = "entry-check" | "holder-admission" | "holder-launch" | "pipe-setup" | "worker-ready" | "ready-timeout" | "cancelled";
@@ -58,27 +68,48 @@ class BrowserCodeHolderAdmissionError extends BrowserCodeSandboxProcessError {
   }
 }
 
-function startupDiagnosticMessage(error: unknown): string {
-  const message = error instanceof Error ? error.message : typeof error === "string" ? error : "No diagnostic message";
-  const firstLine = scrubDiagnosticSecrets(message).split(/[\r\n]/u, 1)[0] ?? "";
-  // Quoted paths have a clear end. An unquoted path may contain spaces, so remove the rest of that line.
-  return redactHomePathsInText(firstLine
-    .replace(/(["'])(?:file:\/\/|[a-z]:[\\/]|\\\\|\/)[^"'\r\n]*\1/giu, "[path]")
-    .replace(/(?:^|[\s"'([{=:])(?:file:\/\/|[a-z]:[\\/]|\\\\|\/).*$/iu, " [path]")
-    .trim()).slice(0, STARTUP_DIAGNOSTIC_LIMIT);
+function ownErrorCode(error: unknown): unknown {
+  return !types.isProxy(error) && isRecord(error) ? Object.getOwnPropertyDescriptor(error, "code")?.value : undefined;
+}
+
+function isLaunchAbortAcknowledgement(error: unknown, signal: AbortSignal): boolean {
+  if (!signal.aborted) return false;
+  return error === signal.reason || (error instanceof Error && !types.isProxy(error)
+    && (error instanceof MxcStartCancelledError || ownErrorCode(error) === "ABORT_ERR")
+    && error.cause === signal.reason);
 }
 
 function warnStartupFailure(stage: StartupStage, error: BrowserCodeSandboxProcessError): void {
-  // A frame parser's exception can quote the input frame.
-  const original = error.code === "sandbox-protocol" ? error : error.cause ?? error;
-  const originalCode = isRecord(original) && typeof original.code === "string"
-    && /^[a-z][a-z0-9_-]{0,63}$/iu.test(original.code) ? scrubDiagnosticSecrets(original.code) : undefined;
+  const causeCode = error.code === "sandbox-protocol" ? undefined : ownErrorCode(error.cause);
+  const errno = typeof causeCode === "string" && KNOWN_ERRNOS.has(causeCode) ? causeCode : undefined;
   log.warn({
     stage,
-    code: error.code,
-    reason: error instanceof BrowserCodeHolderAdmissionError ? error.reason : originalCode ?? error.code,
-    message: startupDiagnosticMessage(original),
-  }, "Browser code sandbox startup failed");
+    code: KNOWN_STARTUP_CODES.has(error.code) ? error.code : "sandbox-unavailable",
+    reason: error instanceof BrowserCodeHolderAdmissionError ? error.reason : "failed",
+    ...(errno === undefined ? {} : { errno }),
+  });
+}
+
+function warnCleanupFailure(reason: "deadline" | "release-rejected"): void {
+  log.warn({ stage: "cleanup", code: "sandbox-cleanup-unverified", reason });
+}
+
+function resolveWindowsPhysicalEntryRoot(entryPath: string): string {
+  try {
+    // The archive-aware entry check already passed. Native grants need a physical filesystem row.
+    const physicalFs = require("original-fs") as typeof import("node:fs");
+    const withinProject = relative(projectRoot, entryPath);
+    if (basename(projectRoot).toLowerCase() === "app.asar" && withinProject !== ""
+      && !isAbsolute(withinProject) && withinProject !== ".." && !withinProject.startsWith(`..${sep}`)
+      && physicalFs.lstatSync(projectRoot, { throwIfNoEntry: false })?.isFile()) {
+      return projectRoot;
+    }
+    const entryDir = dirname(entryPath);
+    if (physicalFs.statSync(entryDir, { throwIfNoEntry: false })?.isDirectory()) return entryDir;
+  } catch (cause) {
+    throw new BrowserCodeSandboxProcessError("sandbox-entry-boundary-invalid", "Code sandbox entry has no physical grant boundary", { cause });
+  }
+  throw new BrowserCodeSandboxProcessError("sandbox-entry-boundary-invalid", "Code sandbox entry has no physical grant boundary");
 }
 
 export interface RunBrowserCodeOptions {
@@ -179,17 +210,22 @@ interface SpawnedCodeSandboxChild {
 
 // On success, verify cleanup before returning the result. The lifetime registry
 // retains ownership if the stop deadline passes or the holder rejects release.
-async function verifyRelease(holder: { release(): Promise<void> }): Promise<void> {
+async function verifyRelease(holder: { release(): Promise<void> }, releaseReportedByHolder: boolean): Promise<void> {
+  const deadline = new Error("Holder stop deadline exceeded");
   try {
-    await raceWithTimeout(holder.release(), containerHolderStopMs(), () => new Error("Holder stop deadline exceeded"));
+    await raceWithTimeout(holder.release(), containerHolderStopMs(), () => deadline);
   } catch (error) {
+    if (error === deadline) warnCleanupFailure("deadline");
+    else if (!releaseReportedByHolder) warnCleanupFailure("release-rejected");
     throw new BrowserCodeSandboxProcessError("sandbox-cleanup-unverified", "code sandbox unavailable: holder cleanup is unverified", { cause: error });
   }
 }
 
 // Refusals and cancellation must stay immediate and retain their original error.
 function releaseAfterFailure(child: SpawnedCodeSandboxChild): void {
-  void child.release().catch(error => log.warn({ message: startupDiagnosticMessage(error) }, "Browser code holder cleanup failed after cancellation or refusal"));
+  void child.release().catch(() => {
+    if (child.confinement !== "windows-mxc") warnCleanupFailure("release-rejected");
+  });
 }
 
 function adaptOfflineHolder(
@@ -266,8 +302,7 @@ async function spawnCodeSandboxChild(entryPath: string, signal: AbortSignal): Pr
     if (!isAveHomePrivacyVerifiedAtBoot()) throw new BrowserCodeHolderAdmissionError("home-privacy-unverified");
 
     const cwd = win32SystemBinary("");
-    // The resolved runtime project root is the archive boundary in packaged builds.
-    const physicalEntryRoot = basename(projectRoot).toLowerCase() === "app.asar" ? projectRoot : dirname(entryPath);
+    const physicalEntryRoot = resolveWindowsPhysicalEntryRoot(entryPath);
     const physicalReadRoots = [...new Set([dirname(process.execPath), physicalEntryRoot, cwd])];
     assertMxcHolderReplacementScopeAvailable(HOLDER_LABEL);
     const holder = await spawnMxcBundledHolder({
@@ -286,7 +321,7 @@ async function spawnCodeSandboxChild(entryPath: string, signal: AbortSignal): Pr
       signal,
     });
     if (holder.confinement !== "windows-mxc") {
-      await verifyRelease(holder);
+      await verifyRelease(holder, true);
       throw new BrowserCodeSandboxProcessError("sandbox-confinement-mismatch", "Browser code sandbox holder is not a Windows MXC container");
     }
     return adaptOfflineHolder("windows-mxc", holder);
@@ -312,6 +347,7 @@ export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Pro
   // Child messages stop at done, but the caller can still cancel during release.
   let settled = false;
   let ready = false;
+  let startupInterruptionLogged = false;
   let runSent = false;
   let calls = 0;
   let inFlightCalls = 0;
@@ -340,6 +376,7 @@ export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Pro
       reject(err);
     };
     const failStartup = (stage: StartupStage, error: BrowserCodeSandboxProcessError): void => {
+      if (stage === "ready-timeout" || stage === "cancelled") startupInterruptionLogged = true;
       warnStartupFailure(stage, error);
       fail(error);
     };
@@ -352,10 +389,7 @@ export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Pro
       if (settled) return;
       settled = true;
       cleanupTimers();
-      void verifyRelease(completed).then(() => resolve(outcome), error => {
-        log.warn({ message: startupDiagnosticMessage(error.cause ?? error) }, "Browser code holder cleanup could not be verified");
-        reject(error);
-      }).finally(detachAbort);
+      void verifyRelease(completed, completed.confinement === "windows-mxc").then(() => resolve(outcome), reject).finally(detachAbort);
     };
     const pauseBudget = (): void => {
       if (budgetTimer) {
@@ -513,8 +547,10 @@ export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Pro
         }
       });
     }).catch((error: unknown) => {
+      if (startupInterruptionLogged && isLaunchAbortAcknowledgement(error, combinedSignal)) return;
       if (error instanceof BrowserCodeSandboxProcessError) {
-        if (error.code === "sandbox-entry-missing") startupStage = "entry-check";
+        if (error.code === "sandbox-cleanup-unverified") { fail(error); return; }
+        if (error.code === "sandbox-entry-missing" || error.code === "sandbox-entry-boundary-invalid") startupStage = "entry-check";
         else if (error.code === "sandbox-unavailable") startupStage = "holder-admission";
         failStartup(startupStage, error);
       } else {

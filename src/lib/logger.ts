@@ -78,17 +78,24 @@ const REDACT_PATHS = [
 const redact = { paths: REDACT_PATHS, censor: "[redacted]" };
 
 /** Test mode uses console-spy-compatible output; production multistream keeps a dormant file target until boot. */
-export const logger = isTest
+const appLogDestination = isTest
   // Write test output synchronously so process-exit hooks cannot outlive renderer VM contexts.
-  ? pino({ level: LOG_LEVEL, redact, transport }, pino.destination({ fd: 1, sync: true }))
-  : pino(
-      { level: LOG_LEVEL, redact },
-      pino.multistream([
-        // Create async pretty output only outside test mode to avoid stale exit hooks.
-        { stream: createConsoleStream(), level: LOG_LEVEL as pino.Level },
-        { stream: fileStream as NodeJS.WritableStream, level: LOG_LEVEL as pino.Level },
-      ]),
-    );
+  ? pino.destination({ fd: 1, sync: true })
+  : pino.multistream([
+      // Share the live destinations across loggers.
+      { stream: createConsoleStream(), level: LOG_LEVEL as pino.Level },
+      { stream: fileStream as NodeJS.WritableStream, level: LOG_LEVEL as pino.Level },
+    ]);
+
+export const logger = pino({ level: LOG_LEVEL, redact }, appLogDestination);
+let compactLogger: pino.Logger | undefined;
+
+/** For records with a fixed size budget, omit host-dependent bindings such as hostname. */
+export function createCompactLogger(module: string): pino.Logger {
+  if (isTest) return createLogger(module);
+  compactLogger ??= pino({ level: LOG_LEVEL, redact, base: null }, appLogDestination);
+  return compactLogger.child({ module });
+}
 
 /** Destroy any previous sink before attaching another; return null on failure so logging cannot block boot. */
 export function initFileLogSink(options: LogFileSinkOptions = {}): LogFileSink | null {

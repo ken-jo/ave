@@ -1322,6 +1322,20 @@ describe("native confined holder admission", () => {
     });
 
 
+    it("retains the caller signal reason when admission acknowledges a cancelled start", async () => {
+      const controller = new AbortController();
+      const starting = deferred<void>();
+      state.spawn.mockImplementationOnce((_request, options) => new Promise((_resolve, reject) => {
+        options.signal.addEventListener("abort", () => reject(options.signal.reason), { once: true });
+        starting.resolve();
+      }));
+      const pending = spawnMxcConfinedChild({ ...spec(), signal: controller.signal });
+      await starting.promise;
+      const reason = new Error("caller stopped");
+      controller.abort(reason);
+      await expect(pending).rejects.toMatchObject({ name: "MxcStartCancelledError", cause: reason });
+    });
+
     it("disposes the native process when the caller's signal aborts after admission", async () => {
       const before = liveEgressInvocationCount();
       const controller = new AbortController();
@@ -1355,6 +1369,34 @@ describe("native confined holder admission", () => {
     expect(child.dispose).toHaveBeenCalledOnce();
     expect(state.close).toHaveBeenCalledOnce();
     expect(liveEgressInvocationCount()).toBe(before);
+  });
+
+  it("reports one controlled warning when abort and completion observe the same rejected release", async () => {
+    const controller = new AbortController();
+    const completion = deferred<{ exitCode: number; timedOut: boolean }>();
+    const dispose = vi.fn().mockRejectedValue(new MxcProcessCleanupError("private cleanup details"));
+    state.spawn.mockImplementationOnce(async (request, options) => {
+      const child = { id: 43, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+        completion: completion.promise, startEvidence: started(request), dispose };
+      options.onOwned(child);
+      options.beforeSpawn();
+      return child;
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const result = await spawnMxcConfinedChild({ ...spec(), signal: controller.signal });
+      controller.abort();
+      completion.resolve({ exitCode: 0, timedOut: false });
+      await expect(result.release()).rejects.toThrow("unverified");
+      await new Promise<void>(resolve => setImmediate(resolve));
+      const cleanupWarnings = warn.mock.calls.filter(call => call[0].includes("[confined-child]"));
+      expect(cleanupWarnings).toHaveLength(1);
+      expect(cleanupWarnings[0]?.[1]).toEqual({ stage: "cleanup", code: "holder-cleanup-unverified", reason: "release-rejected" });
+      expect(dispose).toHaveBeenCalledOnce();
+    } finally {
+      dispose.mockResolvedValue(undefined);
+      warn.mockRestore();
+    }
   });
 
   it("retains a quarantined endpoint while native cleanup remains unverified", async () => {

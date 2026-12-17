@@ -232,10 +232,13 @@ describe.runIf(NATIVE)("macOS holder start and stop", () => {
   it("stops a holder whose admission is revoked between the launch gate and its ready byte", async () => {
     helper = verifyHolderSweepHelper(RESOURCES);
     const revoked = new AbortController();
+    const reason = new Error("caller stopped");
     // The revocation lands after the gate's recheck passed, inside the window before the ready byte is read.
-    const holder = start(launchOf("exec /bin/cat"), { revoked: revoked.signal, assertStillValid: () => { revoked.abort(); } });
+    const holder = start(launchOf("exec /bin/cat"), { revoked: revoked.signal, assertStillValid: () => { revoked.abort(reason); } });
     // A verified stop: the refusal is the contract error, not an unverified cleanup.
-    await expect(holder).rejects.toThrow("revoked during its start");
+    await expect(holder).rejects.toMatchObject({
+      name: "MxcStartCancelledError", message: "Container holder admission was revoked during its start", cause: reason,
+    });
     await expect(holder).rejects.toBeInstanceOf(MxcProcessContractError);
   });
 
