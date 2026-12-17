@@ -20,6 +20,8 @@ export const BROWSER_TOOL = {
   batch: "browser_batch",
   eval: "browser_eval",
   fetch: "browser_fetch",
+  search: "browser_search",
+  execute: "browser_execute",
   tabNew: "browser_tab_new",
   tabClose: "browser_tab_close",
 } as const;
@@ -40,6 +42,29 @@ export const BROWSER_BATCH_ACTIONS = ["click", "type", "press_key", "select", "h
 export type BrowserBatchAction = (typeof BROWSER_BATCH_ACTIONS)[number];
 
 export type BrowserToolName = (typeof BROWSER_TOOL)[keyof typeof BROWSER_TOOL];
+
+export const BROWSER_CODE_METHODS = Object.freeze({
+  tabs: BROWSER_TOOL.tabs,
+  tabNew: BROWSER_TOOL.tabNew,
+  tabClose: BROWSER_TOOL.tabClose,
+  navigate: BROWSER_TOOL.navigate,
+  snapshot: BROWSER_TOOL.snapshot,
+  readText: BROWSER_TOOL.readText,
+  screenshot: BROWSER_TOOL.screenshot,
+  wait: BROWSER_TOOL.wait,
+  click: BROWSER_TOOL.click,
+  type: BROWSER_TOOL.type,
+  hover: BROWSER_TOOL.hover,
+  drag: BROWSER_TOOL.drag,
+  select: BROWSER_TOOL.select,
+  scroll: BROWSER_TOOL.scroll,
+  upload: BROWSER_TOOL.upload,
+  pressKey: BROWSER_TOOL.pressKey,
+  eval: BROWSER_TOOL.eval,
+  fetch: BROWSER_TOOL.fetch,
+} as const);
+
+export type BrowserCodeMethod = keyof typeof BROWSER_CODE_METHODS;
 
 /** Opens every browser tool result. The host writes the line after the notice as one JSON header; page text follows it. */
 export const BROWSER_CONTENT_FENCE_OPEN = '<browser-content trust="untrusted-web-data">';

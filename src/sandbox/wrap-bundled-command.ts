@@ -800,11 +800,13 @@ export interface OfflineHolder {
 const quarantinedOfflineHolders = new Set<string>();
 
 interface OfflineHolderInput {
+  readonly signal?: AbortSignal;
   readonly label: string;
   readonly command: string;
   readonly args: readonly string[];
   readonly baseEnv: Readonly<NodeJS.ProcessEnv>;
   readonly holderEnv?: Readonly<Record<string, string>>;
+  readonly readRoots?: readonly string[];
 }
 
 /** Own the staging until the holder stops, or keep it with the quarantined label for recovery. */
@@ -839,6 +841,7 @@ async function startOfflineHolder<Holder extends { dispose(): Promise<unknown> }
  * (`os-sandbox.ts` `isOfflineHolderConfinementActive`), and is never started on the old wrap.
  */
 export async function spawnSeatbeltOfflineHolder(input: OfflineHolderInput): Promise<OfflineHolder> {
+  input.signal?.throwIfAborted();
   const route = provenSeatbeltHolderRoute();
   if (process.platform !== "darwin" || route === undefined || getMacHolderCapability()?.state !== "ready") {
     throw new MxcProcessContractError(`${input.label}: the macOS holder route is not proven`);
@@ -853,7 +856,7 @@ export async function spawnSeatbeltOfflineHolder(input: OfflineHolderInput): Pro
     const launchInput: SeatbeltHolderLaunchInput = {
       command: input.command, args: [...input.args], cwd: staging.home,
       env: seatbeltHolderEnvironment({ baseEnv: input.baseEnv, holderEnv: input.holderEnv, home: staging.home, temp: staging.temp, cwd: staging.home }),
-      readRoots: [], writeRoots, floorPierces: [], network: "offline", labels: newHolderLabels(),
+      readRoots: [...(input.readRoots ?? [])], writeRoots, floorPierces: [], network: "offline", labels: newHolderLabels(),
     };
     const { launch, identity } = boundary.run(() => withLocalityDecision(() => ({
       launch: composeSeatbeltHolderLaunch(launchInput, floors), identity: measurePosixExecutableIdentity(input.command),
@@ -868,10 +871,11 @@ export async function spawnSeatbeltOfflineHolder(input: OfflineHolderInput): Pro
         label: input.label, helper: route.helper, launchers: route.launchers, admittedDigest: launch.digest,
         assertStillValid: () => {
           assertManagedChildProcessAdmissionOpen(input.label);
+          input.signal?.throwIfAborted();
           if (getMacHolderCapability()?.state !== "ready") throw new MxcProcessContractError(`${input.label}: the macOS holder route is no longer proven`);
           if (measurePosixExecutableIdentity(input.command) !== identity) throw new MxcProcessContractError("Container executable changed after admission");
         },
-        revoked: revoked.signal,
+        revoked: input.signal ? AbortSignal.any([input.signal, revoked.signal]) : revoked.signal,
       });
     } finally {
       unsubscribe();
@@ -899,7 +903,7 @@ export async function spawnLinuxOfflineHolder(input: OfflineHolderInput & { read
     const writeRoots = [staging.home, staging.temp];
     const boundary = createAveHomeBoundarySnapshot();
     const rows = await boundary.run(() => captureLinuxHolderRows({
-      readRoots: [], writeRoots, floorPierces: [], longLived: true, route, runtimeRoot, signal: input.signal,
+      readRoots: [...(input.readRoots ?? [])], writeRoots, floorPierces: [], longLived: true, route, runtimeRoot, signal: input.signal,
     }));
     const identity = withLocalityDecision(() => measurePosixExecutableIdentity(input.command));
     const holder = await startLinuxContainerHolder({

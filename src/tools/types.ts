@@ -84,6 +84,12 @@ export interface ToolExecutionContext {
     tabId: string,
     signal?: AbortSignal,
   ) => Promise<{ content: string; isError: boolean; hostRefused?: true }>;
+  /** Host-built single-path invocation runner for confined browser_execute SDK calls. */
+  runBrowserCodeCall?: (
+    targetToolName: import("../shared/browser-tools.js").BrowserToolName,
+    targetInput: Record<string, unknown>,
+    signal?: AbortSignal,
+  ) => Promise<{ content: string; isError: boolean; hostRefused?: true; image?: ToolResultImage }>;
   authorizeNetworkTarget?: (url: URL, signal?: AbortSignal) => Promise<void>;
   /** User-authorized filesystem roots beyond `cwd` for this invocation. The executor derives this once from `permissions.additionalDirectories` and
    * every native file/shell tool reuses the same extra scope for its internal sandbox check. The full allow-list is `cwd ∪ extraAllowedDirectories`. */

@@ -8,6 +8,7 @@ import { captureContextGone, captureScrollContext, captureScrollParameters, rest
 import { runBrowserCapture, type BrowserCaptureOperation } from "./browser-capture-operation.js";
 
 const activeCaptures = new WeakSet<object>();
+const pendingReadbacks = new WeakSet<object>();
 const drainingTileDecodes = new WeakSet<object>();
 const CAPTURE_VIEWPORT_FIELDS = ["pageX", "pageY", "clientWidth", "clientHeight", "zoom", "scale"] as const;
 export interface CaptureViewport {
@@ -61,8 +62,17 @@ async function capturePage(
   expectedViewport?: CaptureViewport,
 ): Promise<BrowserScreenshot> {
   const key = cdp.captureKey ?? cdp;
-  if (activeCaptures.has(key) || drainingTileDecodes.has(key)) throw new BrowserActionError("screenshot-busy", "another capture is using this tab");
+  if (activeCaptures.has(key) || pendingReadbacks.has(key) || drainingTileDecodes.has(key)) throw new BrowserActionError("screenshot-busy", "another capture is using this tab");
   activeCaptures.add(key);
+  const readback = <T>(start: () => Promise<T>): Promise<T> => {
+    operation.signal.throwIfAborted();
+    const pending = start();
+    pendingReadbacks.add(key);
+    const release = () => { pendingReadbacks.delete(key); };
+    // Join the original promise, never the deadline race or the decoded image.
+    operation.trackReadback(pending.then(release, release));
+    return pending;
+  };
   let metricsOverridden = false;
   let scrollRestore: BrowserCaptureScroll | undefined;
   let stickyRestoreContextId: number | undefined;
@@ -145,7 +155,7 @@ async function capturePage(
             tileSignal,
             captureHeight,
             viewport,
-            captureViewport,
+            () => readback(captureViewport),
             (position) => { scrollRestore = position; },
             active,
             trackDecode,
@@ -157,11 +167,11 @@ async function capturePage(
         decoder.abort();
       }
     } else if (!options.fullPage && captureViewport) {
-      result = await operation.wait(captureViewport());
+      result = await operation.wait(readback(captureViewport));
     } else {
-      result = await cdp.send("Page.captureScreenshot", {
+      result = await readback(() => cdp.send("Page.captureScreenshot", {
         format: "png", captureBeyondViewport: false, fromSurface: true,
-      }) as { data?: string };
+      })) as { data?: string };
     }
     throwIfAborted(captureSignal);
     if (!options.fullPage) {

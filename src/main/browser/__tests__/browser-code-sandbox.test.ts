@@ -1,0 +1,206 @@
+import { describe, expect, it } from "vitest";
+import {
+  BrowserCodeHostRefusalAbort,
+  BrowserCodeSandboxError,
+  runBrowserCodeInSandbox,
+  validateSafeRegex,
+  type BrowserCodeDispatcher,
+} from "../browser-code-sandbox.js";
+
+function fakeDispatch(
+  handler?: (method: string, args: Record<string, unknown>) => Promise<
+    { ok: true; result: { ok: boolean; isError: boolean; header: Record<string, unknown> | null; body: string; raw: string; hasImage: boolean } }
+    | { ok: false; error: string; hostRefused?: true }
+  >,
+): BrowserCodeDispatcher {
+  return async (method, args) => {
+    if (handler) return handler(method, args);
+    return {
+      ok: true,
+      result: { ok: true, isError: false, header: { tabId: "tab-1", method }, body: JSON.stringify(args), raw: "", hasImage: false },
+    };
+  };
+}
+
+describe("browser-code-sandbox AST interpreter", () => {
+  it("supports top-level await, async arrow entrypoints, destructuring, loops, regexes, and browser SDK dispatch", async () => {
+    const calls: Array<{ method: string; args: Record<string, unknown> }> = [];
+    const dispatch = fakeDispatch(async (method, args) => {
+      calls.push({ method, args });
+      if (method === "snapshot") {
+        return {
+          ok: true,
+          result: {
+            ok: true,
+            isError: false,
+            header: { tabId: "tab-1" },
+            body: '- button "Continue" [ref=e2]\n- textbox "Email" [ref=e5]',
+            raw: "",
+            hasImage: false,
+          },
+        };
+      }
+      return {
+        ok: true,
+        result: { ok: true, isError: false, header: { tabId: "tab-1", done: method }, body: "ok", raw: "", hasImage: false },
+      };
+    });
+
+    const script = `
+      const { header } = await browser.tabs({ scope: "conversation" });
+      const snap = await browser.snapshot({ tabId: header.tabId, interactive: true });
+      const match = /button "Continue"[^\\n]*\\[ref=(e\\d+)\\]/.exec(snap.body);
+      const emailMatch = snap.body.match(/textbox "Email"[^\\n]*\\[ref=((?:f\\d+)?e\\d+)\\]/);
+      const refs = [match?.[1], emailMatch?.[1]].filter(Boolean);
+      for (const ref of refs) {
+        await browser.click({ tabId: header.tabId, ref });
+      }
+      print("clicked", refs.length);
+      return { tabId: header.tabId, refs };
+    `;
+    const topLevel = await runBrowserCodeInSandbox(script, dispatch);
+    expect(topLevel.value).toEqual({ tabId: "tab-1", refs: ["e2", "e5"] });
+    expect(topLevel.logs).toEqual(["clicked 2"]);
+    expect(calls.map((c) => c.method)).toEqual(["tabs", "snapshot", "click", "click"]);
+
+    calls.length = 0;
+    const arrowEntry = await runBrowserCodeInSandbox(`async () => { const t = await browser.tabs({}); return t.header.tabId; }`, dispatch);
+    expect(arrowEntry.value).toBe("tab-1");
+    expect(calls).toHaveLength(1);
+  });
+
+  it("blocks prototype-chain access statically and dynamically across dot, bracket, and JSON payloads", async () => {
+    const dispatch = fakeDispatch();
+    const probes = [
+      `const x = {}; return x.__proto__;`,
+      `const x = {}; return x.constructor;`,
+      `const k = "con" + "structor"; const x = {}; return x[k];`,
+      `const k = "__pro" + "to__"; const x = {}; x[k] = { polluted: true };`,
+      `const { constructor: c } = {}; return c;`,
+      `const obj = JSON.parse('{"__proto__":{"polluted":true},"ok":1}'); return obj;`,
+    ];
+    for (const code of probes.slice(0, 5)) {
+      await expect(runBrowserCodeInSandbox(code, dispatch)).rejects.toThrow(BrowserCodeSandboxError);
+    }
+    const parsed = await runBrowserCodeInSandbox(probes[5] ?? "", dispatch);
+    expect(parsed.value).toEqual({ ok: 1 });
+    expect(({} as { polluted?: boolean }).polluted).toBeUndefined();
+  });
+
+  it("blocks host globals and disallowed syntax cleanly", async () => {
+    const dispatch = fakeDispatch();
+    for (const code of [
+      `return process.env;`,
+      `return globalThis;`,
+      `return require("node:fs");`,
+      `return import("node:fs");`,
+      `class Hack {}`,
+      `return new Proxy({}, {});`,
+    ]) {
+      await expect(runBrowserCodeInSandbox(code, dispatch)).rejects.toThrow(BrowserCodeSandboxError);
+    }
+  });
+
+  it("rejects catastrophic ReDoS patterns while accepting normal ref-matching regexes and exposing index/groups", async () => {
+    expect(() => validateSafeRegex('(a+)+$')).toThrow(BrowserCodeSandboxError);
+    expect(() => validateSafeRegex('([a-z]+)*')).toThrow(BrowserCodeSandboxError);
+    expect(() => validateSafeRegex('(a|aa)+')).toThrow(BrowserCodeSandboxError);
+    expect(() => validateSafeRegex('((a|a))+')).toThrow(BrowserCodeSandboxError);
+    expect(() => validateSafeRegex('(x(a|aa))+')).toThrow(BrowserCodeSandboxError);
+    expect(() => validateSafeRegex('a{1,2000}')).toThrow(BrowserCodeSandboxError);
+    expect(validateSafeRegex('button "Continue"[^\\n]*\\[ref=((?:f\\d+)?e\\d+)\\]', "i")).toBeInstanceOf(RegExp);
+
+    const matched = await runBrowserCodeInSandbox(`
+      const m = "prefix [ref=f1e2]".match(/\\[ref=(?<ref>(?:f\\d+)?e\\d+)\\]/);
+      return { index: m?.index, ref: m?.groups?.ref };
+    `, fakeDispatch());
+    expect(matched.value).toEqual({ index: 7, ref: "f1e2" });
+  });
+
+  it("enforces deterministic step, call-depth, browser-call, print, and collection caps", async () => {
+    const dispatch = fakeDispatch();
+    await expect(runBrowserCodeInSandbox(`while (true) {}`, dispatch, { maxSteps: 50 })).rejects.toMatchObject({ code: "sandbox-limit" });
+    await expect(runBrowserCodeInSandbox(`function f(n) { return f(n + 1); } return f(0);`, dispatch, { maxCallDepth: 5 })).rejects.toMatchObject({ code: "sandbox-limit" });
+    await expect(runBrowserCodeInSandbox(`await browser.tabs({}); await browser.tabs({}); await browser.tabs({});`, dispatch, { maxBrowserCalls: 2 })).rejects.toMatchObject({ code: "sandbox-limit" });
+    await expect(runBrowserCodeInSandbox(`return "x".repeat(50);`, dispatch, { maxCollectionSize: 10 })).rejects.toMatchObject({ code: "sandbox-limit" });
+    await expect(runBrowserCodeInSandbox(`print("1"); print("2");`, dispatch, { maxPrints: 1 })).rejects.toMatchObject({ code: "sandbox-limit" });
+  });
+
+  it("propagates BrowserCodeHostRefusalAbort un-catchably across try/catch, finally, and Promise.allSettled", async () => {
+    const calls: string[] = [];
+    const dispatch = fakeDispatch(async (method) => {
+      calls.push(method);
+      return { ok: false, error: "Policy refused navigation", hostRefused: true };
+    });
+
+    const caughtAttempt = runBrowserCodeInSandbox(`
+      try {
+        await browser.navigate({ url: "https://blocked.example" });
+      } catch (e) {
+        await browser.click({ ref: "e1" });
+        return "swallowed";
+      } finally {
+        await browser.hover({ ref: "e2" });
+      }
+      return "continued";
+    `, dispatch);
+    await expect(caughtAttempt).rejects.toBeInstanceOf(BrowserCodeHostRefusalAbort);
+    expect(calls).toEqual(["navigate"]);
+
+    const settledAttempt = runBrowserCodeInSandbox(`
+      const res = await Promise.allSettled([browser.click({ ref: "e1" })]);
+      return res;
+    `, dispatch);
+    await expect(settledAttempt).rejects.toBeInstanceOf(BrowserCodeHostRefusalAbort);
+    expect(calls).toEqual(["navigate", "click"]);
+  });
+
+  it("preserves BrowserCallError name/message and safely stringifies null-prototype records", async () => {
+    const dispatch = fakeDispatch(async () => ({ ok: false, error: "Screenshot limit hit" }));
+    const caughtCall = await runBrowserCodeInSandbox(`
+      let caught = null;
+      try {
+        await browser.screenshot({});
+      } catch (e) {
+        caught = { name: e.name, message: e.message, asStr: String(e), asTpl: \`\${e}\` };
+      }
+      const rec = { a: 1 };
+      return {
+        caught,
+        plainStr: String(rec),
+        plainTpl: \`\${rec}\`,
+        concatStr: "obj=" + rec,
+        thrownCustom: (() => { try { throw { message: "custom" }; } catch (err) { return err.message + "|" + String(err); } })(),
+      };
+    `, dispatch);
+    expect(caughtCall.value).toEqual({
+      caught: {
+        name: "BrowserCallError",
+        message: "Screenshot limit hit",
+        asStr: "BrowserCallError: Screenshot limit hit",
+        asTpl: "BrowserCallError: Screenshot limit hit",
+      },
+      plainStr: "[object Object]",
+      plainTpl: "[object Object]",
+      concatStr: "obj=[object Object]",
+      thrownCustom: "custom|custom",
+    });
+
+    const settled = await runBrowserCodeInSandbox(`
+      const res = await Promise.allSettled([browser.screenshot({}), Promise.resolve("ok")]);
+      return { firstStatus: res[0].status, firstMsg: res[0].reason.message, second: res[1] };
+    `, dispatch);
+    expect(settled.value).toEqual({
+      firstStatus: "rejected",
+      firstMsg: "Screenshot limit hit",
+      second: { status: "fulfilled", value: "ok" },
+    });
+
+    const raceRefusal = runBrowserCodeInSandbox(`
+      const pClick = browser.click({ ref: "e1" });
+      const slowerResolve = Promise.resolve(1).then((n) => n + 1).then(() => "fast");
+      return await Promise.race([slowerResolve, pClick]);
+    `, fakeDispatch(async () => ({ ok: false, error: "Policy denied", hostRefused: true })));
+    await expect(raceRefusal).rejects.toBeInstanceOf(BrowserCodeHostRefusalAbort);
+  });
+});

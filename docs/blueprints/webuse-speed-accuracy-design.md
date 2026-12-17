@@ -1,6 +1,6 @@
 # Browser Automation Speed, Accuracy, and Scoped Execution Design
 
-Status: Stages 1–3 Implemented (`owner decision 2026-12-17` reflected in `docs/architecture/permission-decision-tree.md` and `src/main/browser/__tests__/browser-tools-source.test.ts`).
+Status: Stages 1–3 Implemented (`owner decision 2026-12-17` reflected in `docs/architecture/permission-decision-tree.md` and `src/main/browser/__tests__/browser-tools-source.test.ts`); The additive code-mode tools are included in the current integration. Changing which tools are exposed to the model remains a separate step.
 
 ## Context and Motivation
 
@@ -30,7 +30,7 @@ All changes across Stages 1–3 MUST uphold these invariants:
 3. **Host-Fixed Isolated World Scripts**: Helper scripts injected for DOM settle, React `_valueTracker` synchronization, sticky-element hiding during full-page capture, quad/shadow inspection, or visual marker overlays MUST live as static host constants inside `src/main/browser/` and execute via `Page.createIsolatedWorld` + `Runtime.callFunctionOn`. Page content or plugin input MUST NEVER concatenate into or evaluate inside those helper scripts.
 4. **Timeouts & Naming**: All action/settle/batch/eval/fetch timeouts MUST be defined in and read from `TOOL_TIMEOUT_POLICY` (`src/shared/tool-timeout-policy.ts`, multiples of 1000 ms). Tool names MUST match `^[a-zA-Z_][a-zA-Z0-9_]*$` with no dots, hyphens, or silent aliases.
 5. **No Host Branching on Plugins**: Zero plugin-specific branches in host browser modules or execution wrappers.
-6. **Release Conflict Isolation (v0.16.0)**: Do not touch `web/**`, onboarding/tour/approval-help UI, `WelcomeDialog.tsx`, `ChatView-busy-enter-mode.test.tsx`, managed Python/`uv`/`mxc` docs or runtime files, or `CHANGELOG.md` v0.16.0 sections.
+6. **Release Conflict Isolation (v0.16.0)**: Keep browser release notes in `CHANGELOG.md` and `web/lib/changelog-en.ts` in sync. Avoid unrelated edits to the site, onboarding/tour/approval-help UI, `WelcomeDialog.tsx`, `ChatView-busy-enter-mode.test.tsx`, managed Python/`uv`/`mxc` docs or runtime files.
 
 ---
 
@@ -113,6 +113,61 @@ All changes across Stages 1–3 MUST uphold these invariants:
 ### 3.3 `docs/architecture/permission-decision-tree.md` & `browser-tools-source.test.ts`
 - `docs/architecture/permission-decision-tree.md` Line 174 (`Agent browser sites`) and Line 398 (`builtin browser in agent-opened tab`) record the exact rules decided in owner decision 2026-12-17 while keeping decision-tree order and Line 399 unchanged.
 - `src/main/browser/__tests__/browser-tools-source.test.ts` permits `Runtime.evaluate` solely inside `src/main/browser/browser-eval.ts` (blocking any other `Runtime.` method and pinning `withGuardedAction` and non-popup guards), while pinning `browser-page-fetch.ts`'s `fetchPublicHttpResponse`, private-network/loopback bans, same-origin redirect pinning, and credential header stripping.
+
+## Stage 4: Code-Mode Browser Tool Consolidation (`browser_search` + `browser_execute`)
+
+**Scope**: The owner approved adding both tools before the v0.16.0 tag on 2026-12-17. The later exposure change remains separate.
+- **PR 4a (Additive + Confined Sandbox + Tree)**: Adds `browser_search`, `browser_execute`, the separate confined child-process AST sandbox, source guards, single-path parity tests, code-mode E2E specs, and the coordinated `docs/architecture/permission-decision-tree.md` update while keeping all 19 existing browser tools model-visible and unchanged.
+- **PR 4b (Exposure Cutover)**: Flips model tool exposure to `browser_search` + `browser_execute` and migrates existing E2E specs after PR 4a is verified.
+
+### Motivation
+- Exposing 19 individual browser tool schemas adds continuous per-turn prompt overhead and forces sequential model round-trips for branching, loops, filtering, and multi-action coordination.
+- Consolidating model exposure to two tools (`browser_search` + `browser_execute`) cuts per-turn schema overhead and supports single-turn algorithmic composition (`if`/`for`/filtering/chaining) via a typed stateless `browser` SDK without running caller code inside the main process, without breaking `pageScope`/`withGuardedAction`, and without weakening Ave's single permission decision pipeline.
+
+### 4.1 Model-Facing Tool Surface (2 Tools)
+- **`browser_search`** (`BROWSER_TOOL.search`, `category: "read"`, `isReadOnly: () => true`):
+  - Local, host-fixed read-only catalog lookup over the browser SDK (`{ query?: string; method?: string }`). Produces zero page, tab, or network effects.
+  - Empty arguments return a concise method index; providing `query` or `method` returns exact TypeScript signatures, parameter schemas, return envelope format, security constraints, and usage examples.
+- **`browser_execute`** (`BROWSER_TOOL.execute`, outer `category: "read"`):
+  - Explicit deny/ask rules and `PreToolUse`/`PostToolUse` hooks apply to `browser_execute`, while `browser_execute` grants zero authority of its own.
+  - Accepts `{ code: string }` (max 32,768 chars), with host-derived wall-clock ceiling read from `TOOL_TIMEOUT_POLICY.browserCodeMaxMs` via `resolveHostCeilingMs` (never caller-supplied).
+  - Exposes a stateless `browser` SDK namespace covering the 18 underlying browser operations (`tabs`, `tabNew`, `tabClose`, `navigate`, `snapshot`, `readText`, `screenshot`, `wait`, `click`, `type`, `hover`, `drag`, `select`, `scroll`, `upload`, `pressKey`, `eval`, `fetch`), excluding recursive `execute`, `search`, and `batch`.
+
+### 4.2 Confined Child-Process AST Sandbox (`browser-code-sandbox-child-main.ts`, `browser-code-sandbox.ts`, `browser-code-sandbox-process.ts`, `browser-code-sandbox-protocol.ts`)
+- **Never runs in the main process**:
+  - Built as its own esbuild entrypoint (`"browser-code-sandbox-child": "src/main/browser/browser-code-sandbox-child-main.ts"` in `scripts/lib/main-entry-points.mjs` and listed in `MAIN_BUNDLE_ROOT_FILES` in `scripts/lib/main-bundle-budget.mjs`), following the `browser-capture-stitch-child` and `memory-map-child` architecture.
+  - Main-process modules import only the thin process launcher (`browser-code-sandbox-process.ts`) and protocol types/framers (`browser-code-sandbox-protocol.ts`), **never** the AST interpreter module (`browser-code-sandbox.ts`).
+- **Mandatory offline OS confinement and Node 24 runtime restrictions**:
+  - **macOS** (when `isOfflineHolderConfinementActive()`): `spawnSeatbeltOfflineHolder` (Seatbelt offline profile: zero network, writes confined to private staging temp).
+  - **Linux** (when `isOfflineHolderConfinementActive()`): `spawnLinuxOfflineHolder` (bubblewrap offline container: zero network, private staging home/temp).
+  - **Windows** (when the MXC container backend is selected/ready): `spawnMxcBundledHolder` (`network: "offline"`, `allowWrite: []`).
+  - Without an offline OS holder, `browser_execute` returns `code sandbox unavailable`. The existing browser tools remain available. Both code-mode tools require a human approval surface.
+  - **Always-on runtime hardening flags on every platform**: `--disallow-code-generation-from-strings`, `--max-old-space-size=64`, and Node 24 `--permission` with `--allow-fs-read` narrowed strictly to the child bundle root (and enclosing `.asar` archive path when packaged) — zero `--allow-fs-write`, zero `--allow-child-process`, zero `--allow-worker`, zero `--allow-addons`, and zero `--allow-wasi`. POSIX OS offline holders additionally grant `posixExecutableReadRoot(process.execPath)` plus the nearest enclosing `package.json` single file (never the checkout directory) when loaded from an unpacked development checkout.
+- **Narrow IPC Channel**:
+  - `stdio: ["pipe", "pipe", "pipe"]` carrying only length-framed structured JSON messages on `stdin`/`stdout` (`{ method, args }` dispatch requests and plain JSON results, completion, or error frames), with bounded path-scrubbed `stderr` diagnostics wrapped inside the untrusted fence on premature exit.
+  - The child entrypoint imports zero Electron, filesystem, network, child-process, worker, or `node:vm` modules.
+- **Air-Gapped Pure-TS AST Evaluator (Defense-in-Depth inside the child)**:
+  - Stateless per-invocation parser and AST interpreter implemented in pure TypeScript (`browser-code-sandbox.ts`) with **zero** `node:vm`, **zero** `eval`, **zero** `new Function`, **zero** `Runtime.evaluate`, and **zero** new npm dependencies.
+  - **Supported JS subset**: top-level `await` and single 0-arg `async () => { ... }` expression entrypoints, `const`/`let`/`var` with array/object destructuring, arrow and regular functions, control flow (`if`/`else`, `switch`, `for`, `for..of`, `for..in`, `while`, `do..while`, `break`, `continue`, `return`, `try`/`catch`/`finally`, `throw`), optional chaining `?.`, nullish coalescing `??`, spread syntax, template literals, and bounded regex literals (pattern length <= 256 with nested-quantifier ReDoS rejection).
+  - **Allow-listed pure runtime**: safe `Array`/`String`/`Number`/`Boolean` methods, `Object.keys`/`values`/`entries`/`fromEntries`, `JSON`, `Math`, `URL`, `URLSearchParams`, `Set`, `Map`, `Promise.all`/`allSettled`/`race`, and captured `print`/`console.log`.
+  - **Defense-in-depth containment**: Dual AST and runtime block on prototype-chain properties (`__proto__`, `constructor`, `prototype`, `__defineGetter__`, `__defineSetter__`, `__lookupGetter__`, `__lookupSetter__`), zero host globals (`process`, `globalThis`, `window`, `require`, `import`, `Buffer`, `fetch`, `setTimeout`, `eval`, `Function`, `Proxy`, `Reflect`), and plain JSON boundary cloning for all values crossing the channel.
+  - **Deterministic resource limits**: `MAX_STEPS = 50_000`, `MAX_CALL_DEPTH = 48`, `MAX_BROWSER_CALLS = 30`, `MAX_COLLECTION_SIZE = 200_000`, `MAX_PRINTS = 100`, host wall-clock timeout paused while awaiting host `executeReplay` approval cards, and immediate child termination on abort or `hostRefused`.
+
+### 4.3 Single Permission Pipeline & Source Guards
+- `browser_execute` grants **zero** authority of its own. Every `await browser.<method>(args)` invocation dispatches through `services.executeReplay({ id: `${toolUse.id}:code:${callIndex}`, name: canonicalToolName, input }, replayOpts)` into the exact standalone `runToolInvocation` pipeline (`executeReplay -> executeOne -> runToolInvocation`), preserving admission, deny/ask rules, `PreToolUse`/`PostToolUse` hooks, `Ask-Human` escalation, exact-origin `this-site` grants (`browser_eval` / `browser_fetch`), user-owned surface choice, headless/unattended denial, `pageScope`, `unchangedSinceApproval`, `withGuardedAction`, the dedicated click and type tools’ sensitive-input and irreversible-submit guards, and file-upload picker approval. The page actions described in section 3.1 also apply to `browser.eval`.
+- **Un-catchable host refusal**: If any inner `browser.*` dispatch returns `hostRefused: true` (user denial, hook denial, headless denial, exfiltration/policy refusal), the host terminates the child process immediately and aborts the entire `browser_execute` run un-catchably so script `try`/`catch` blocks cannot intercept or retry a refusal.
+- **Untrusted output fence & media forwarding**: All script return values and `print()` logs are wrapped inside `fenceBrowserReadContent` (`<browser-content trust="untrusted-web-data">`) so processed page text can never weaken or escape the untrusted fence. Within each `browser_execute`, screenshots run one at a time in dispatch order under the shared 30-call and host time limits. Each capture goes through standalone admission and retains its own time, 32 MP and 10 MiB limits. The child receives metadata only. The host releases the previous image before the next capture and returns only the final capture’s image on `ToolExecutionResult`. Cancellation or host refusal discards queued captures. A timed-out readback keeps its tab locked until it settles. If it is still pending after the one-second grace period, the host ends the script and drops queued captures.
+- **Source-guard strengthening (`browser-tools-source.test.ts`)**:
+  1. Static bans on `node:vm`, `new Function`, and direct `eval(` across `src/main/browser/` and `src/tools/browser-tools*`.
+  2. Static assertion that no main-process code path (all `src/` modules outside `browser-code-sandbox-child-main.ts` and `browser-code-sandbox*.test.ts`) ever imports `browser-code-sandbox.ts`.
+  3. Static assertion that `browser-code-sandbox.ts` and `browser-code-sandbox-child-main.ts` never import `electron`, `node:fs`, `node:child_process`, `node:net`, `node:http`, `node:https`, `node:dgram`, `node:tls`, `node:worker_threads`, or `node:vm`.
+
+### 4.4 Rollout (Option B Confirmed)
+- **PR 4a**: Land `browser_search`, `browser_execute`, the confined child-process AST sandbox, source guards, single-path parity tests, code-mode E2E specs, and the coordinated `docs/architecture/permission-decision-tree.md` update while keeping all 19 existing browser tools model-visible and unchanged.
+- **PR 4b**: Flip model exposure to `browser_search` + `browser_execute` (keeping internal target routing via host-private `AsyncLocalStorage` dispatch gate so `agent-observation-context.ts` tracking stays active while direct model calls to the 18 underlying names are refused) and migrate existing E2E specs after PR 4a is verified.
+
+### 4.5 Stage 4 Verification Plan
+- Static checks (`typecheck`, `check:biome`, `check:knip`, `check:import-cycles`, `check:i18n-catalog`, `check:source-text-safe`), full `bun run build`, targeted Vitest (`--maxWorkers=2`, including child-process confinement routing, Node `--permission` enforcement, sandbox prototype/global escape, nested-quantifier ReDoS, step/collection/call caps, un-catchable `hostRefused` child termination, single-path permission parity across modes/hooks/headless/exfiltration/popup/user-owned tabs, and `browser-tools-source.test.ts`), and background Playwright Electron E2E (`--project=background`).
 
 ---
 

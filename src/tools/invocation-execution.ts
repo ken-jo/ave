@@ -35,7 +35,7 @@ import { runWithAgentObservationInvocation } from "./agent-observation-context.j
 import { preparedShellCommand } from "./prepared-shell-invocation.js";
 import { screenEgressRequest } from "../permissions/reviewer/risk-classifier.js";
 import { browserApprovalCardFacts, isCanonicalBrowserFetchTool, isCanonicalBrowserTool } from "./browser-tools.js";
-import { BROWSER_TOOL, browserOrigin, type BrowserToolName } from "../shared/browser-tools.js";
+import { BROWSER_CODE_METHODS, BROWSER_TOOL, browserOrigin, type BrowserToolName } from "../shared/browser-tools.js";
 
 const BROWSER_BATCH_STEP_TOOLS: ReadonlySet<BrowserToolName> = new Set([
   BROWSER_TOOL.click,
@@ -46,6 +46,8 @@ const BROWSER_BATCH_STEP_TOOLS: ReadonlySet<BrowserToolName> = new Set([
   BROWSER_TOOL.scroll,
   BROWSER_TOOL.wait,
 ]);
+
+const BROWSER_CODE_CALL_TOOLS: ReadonlySet<BrowserToolName> = new Set(Object.values(BROWSER_CODE_METHODS));
 import { trimOversizedToolResult } from "../shared/tool-result-trim.js";
 import { validateExternalUrl } from "../shared/external-url.js";
 import { isCanonicalWebFetchTool } from "./web-fetch.js";
@@ -885,8 +887,8 @@ export async function executeAuthorizedToolInvocation(
           if (revokedOrigin === "*" || revokedOrigin === targetOrigin) listener();
         });
       },
-      ...(tool.name === BROWSER_TOOL.batch ? (() => {
-        let batchStepIndex = 0;
+      ...(tool.name === BROWSER_TOOL.batch || tool.name === BROWSER_TOOL.execute ? (() => {
+        let stepIndex = 0;
         const stepCallbacks = callbacks
           ? {
               ...(callbacks.onPermissionReview ? { onPermissionReview: callbacks.onPermissionReview } : {}),
@@ -898,7 +900,7 @@ export async function executeAuthorizedToolInvocation(
           stepToolName: BrowserToolName,
           stepInput: Record<string, unknown>,
           stepLifecycleSignal?: AbortSignal,
-        ): Promise<{ content: string; isError: boolean; hostRefused?: true }> => {
+        ) => {
           const stepSignal = AbortSignal.any([
             ...(abortSignal ? [abortSignal] : []),
             ...(stepLifecycleSignal ? [stepLifecycleSignal] : []),
@@ -928,8 +930,19 @@ export async function executeAuthorizedToolInvocation(
             content: stepResult.content,
             isError: stepResult.is_error === true,
             ...(stepResult.hostRefused ? { hostRefused: true as const } : {}),
+            ...(stepResult.image ? { image: stepResult.image } : {}),
           };
         };
+        if (tool.name === BROWSER_TOOL.execute) {
+          return {
+            runBrowserCodeCall: async (name: BrowserToolName, input: Record<string, unknown>, signal?: AbortSignal) => {
+              if (!BROWSER_CODE_CALL_TOOLS.has(name)) {
+                throw new Error(`Tool ${name} is not allowed inside browser_execute`);
+              }
+              return replaySubInvocation(`${toolUse.id}:code:${stepIndex++}`, name, input, signal);
+            },
+          };
+        }
         return {
           runBrowserBatchStep: async (
             stepToolName: BrowserToolName,
@@ -939,8 +952,7 @@ export async function executeAuthorizedToolInvocation(
             if (!BROWSER_BATCH_STEP_TOOLS.has(stepToolName)) {
               throw new Error(`Tool ${stepToolName} is not allowed inside browser_batch`);
             }
-            const stepIndex = batchStepIndex++;
-            return replaySubInvocation(`${toolUse.id}:step:${stepIndex}`, stepToolName, stepInput, stepLifecycleSignal);
+            return replaySubInvocation(`${toolUse.id}:step:${stepIndex++}`, stepToolName, stepInput, stepLifecycleSignal);
           },
           runBrowserBatchDeltaSnapshot: (tabId: string, stepLifecycleSignal?: AbortSignal) =>
             replaySubInvocation(
