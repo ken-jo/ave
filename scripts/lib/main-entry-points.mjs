@@ -26,4 +26,6 @@ export const MAIN_ENTRY_POINTS = Object.freeze({
   "preview-document-child-main": "src/tools/preview-document-child-main.ts",
   // A full-page capture composes its tiles in this child, which ends with the capture.
   "browser-capture-stitch-child": "src/main/browser/browser-capture-stitch-child-main.ts",
+  // Browser code-mode runs caller scripts in this isolated child process, never inside main.
+  "browser-code-sandbox-child": "src/main/browser/browser-code-sandbox-child-main.ts",
 });

@@ -23,6 +23,8 @@ export const MAIN_BUNDLE_ROOT_FILES = Object.freeze([
   "windows-boot-path-facts-worker.js",
   // Per-capture tile composition child (browser-capture-stitch-process.ts).
   "browser-capture-stitch-child.js",
+  // Confined browser code-mode AST sandbox child (browser-code-sandbox-process.ts).
+  "browser-code-sandbox-child.js",
   // Resident worker thread for verified-shell repository evidence (git-repository-inspection-client.ts).
   "git-repository-inspection-worker.js",
   // Windows installation DACL proof worker (windows-installation-proof-client.ts).

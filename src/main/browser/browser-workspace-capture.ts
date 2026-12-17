@@ -62,7 +62,11 @@ export class BrowserWorkspaceCapture {
           send: async (method, params) => {
             operation.signal.throwIfAborted();
             assertCurrent();
-            const result = await operation.wait(pageDebugger.sendCommand(method, params ?? {}));
+            const pending = pageDebugger.sendCommand(method, params ?? {});
+            // The shared tab lock must see the actual readback settle. Its caller
+            // already bounds the wait for the image by the operation deadline.
+            const result = method === "Page.captureScreenshot" ? await pending : await operation.wait(pending);
+            operation.signal.throwIfAborted();
             assertCurrent();
             return result;
           },

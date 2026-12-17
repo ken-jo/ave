@@ -645,6 +645,30 @@ export function createBrowserTools<G extends BrowserGuest>(deps: BrowserToolDeps
     }),
     createDynamicTool({
       ...common,
+      name: BROWSER_TOOL.search,
+      description: t("be_browserTools.searchDescription"),
+      category: "read",
+      isReadOnly: () => true,
+      jsonSchema: object({
+        query: { type: "string", maxLength: 500, description: t("be_browserTools.searchQueryDescription") },
+        method: { type: "string", maxLength: 100, description: t("be_browserTools.searchMethodDescription") },
+      }),
+      execute: execute(BROWSER_TOOL.search),
+    }),
+    createDynamicTool({
+      ...common,
+      name: BROWSER_TOOL.execute,
+      description: t("be_browserTools.executeDescription"),
+      category: "read",
+      isReadOnly: () => true,
+      resolveHostCeilingMs: () => TOOL_TIMEOUT_POLICY.browserCodeMaxMs * 4 + 30_000,
+      jsonSchema: object({
+        code: { type: "string", minLength: 1, maxLength: 32_768, description: t("be_browserTools.executeCodeDescription") },
+      }, ["code"]),
+      execute: execute(BROWSER_TOOL.execute),
+    }),
+    createDynamicTool({
+      ...common,
       name: BROWSER_TOOL.tabNew,
       description: t("be_browserTools.tabNewDescription"),
       category: "network",

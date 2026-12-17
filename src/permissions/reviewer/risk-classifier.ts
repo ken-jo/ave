@@ -1505,6 +1505,12 @@ const RULES: Array<(ctx: ToolInvocationContext) => RiskVerdict | null> = [
   // Navigation URLs use the fetch request screen and escalate credentials/opaque data/oversized tails/userinfo. Other page actions are MEDIUM with session-only origin memory, never persistent authority.
   (ctx) => {
     if (ctx.source !== "builtin" || !isBrowserToolName(ctx.toolName)) return null;
+    if (ctx.toolName === BROWSER_TOOL.search) {
+      return { level: "low", reason: "browser SDK catalog lookup" };
+    }
+    if (ctx.toolName === BROWSER_TOOL.execute) {
+      return { level: "low", reason: "browser code-mode orchestrator" };
+    }
     if (ctx.toolName === BROWSER_TOOL.eval) {
       const screen = screenBrowserEvalInput(ctx.finalInput, ctx.browserTabOrigin);
       return screen.outcome !== "clean"
