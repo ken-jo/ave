@@ -208,6 +208,7 @@ interface LocalArtifactRuntimeActivationInput {
 export interface PluginHostApiIncarnation {
   registerDisposer(dispose: () => void): void;
   trackOperation<T>(operation: Promise<T>): Promise<T>;
+  runConfigWrite?<T>(persist: () => Promise<T>): Promise<T>;
   isActive(): boolean;
   isLifecycleHookActive(): boolean;
   /**
@@ -1314,11 +1315,16 @@ interface RestartPluginOptions {
 type RoutedPluginFactory = { createPlugin: RuntimePluginFactory; arm: PluginLoadArm };
 
 interface PendingRestartCancellation {
-  wildcardRevision?: number;
+  configRevision?: number;
   generation: number;
   cancelled: boolean;
   readonly promise: Promise<void>;
   cancel(): void;
+}
+
+interface PluginConfigWrites {
+  pending: Set<Promise<unknown>>;
+  refusal?: Error;
 }
 
 function createPendingRestartCancellation(): PendingRestartCancellation {
@@ -1526,13 +1532,28 @@ abstract class PluginRuntimeState {
   protected readonly restartingPluginIds = new Set<string>();
   protected readonly confinedRestartClaims = new Map<string, string | null>();
   protected readonly configLockWaitControllers = new Map<string, AbortController>();
+  private readonly configWritesByScope = new WeakMap<PluginLifecycleHookScope, PluginConfigWrites>();
   protected readonly sandboxSettlementsByFactory = new WeakMap<RuntimePluginFactory, Promise<SandboxEnvelopeSettlement>>();
   protected wildcardConfigRevision = 0;
-  protected readonly appliedWildcardRevisions = new Map<string, number>();
+  private nextConfigRevision = 0;
+  protected readonly pluginConfigRevisions = new Map<string, number>();
+  protected readonly appliedConfigRevisions = new Map<string, number>();
   protected readonly leaseDeferredRestarts = new Set<string>();
 
   noteWildcardRouteChange(): void {
-    this.wildcardConfigRevision++;
+    this.wildcardConfigRevision = ++this.nextConfigRevision;
+  }
+
+  notePluginConfigChange(pluginId: string): void {
+    this.pluginConfigRevisions.set(pluginId, ++this.nextConfigRevision);
+  }
+
+  protected configRevision(pluginId: string): number {
+    return Math.max(this.wildcardConfigRevision, this.pluginConfigRevisions.get(pluginId) ?? 0);
+  }
+
+  protected configWritesFor(plugin: LoadedPlugin) {
+    return plugin.lifecycleHookScope && this.configWritesByScope.get(plugin.lifecycleHookScope);
   }
 
   protected usesNativeHolder(confinement: PluginConfinementReport): boolean {
@@ -1921,6 +1942,8 @@ abstract class PluginRuntimeState {
     const pendingOperations = new Set<Promise<unknown>>();
     let active = true;
     const lifecycleHookScope: PluginLifecycleHookScope = { active: true, depth: 0 };
+    const configWrites: PluginConfigWrites = { pending: new Set() };
+    this.configWritesByScope.set(lifecycleHookScope, configWrites);
     let pending = true;
     let deactivate!: () => void;
     const forgetPending = () => {
@@ -1949,6 +1972,15 @@ abstract class PluginRuntimeState {
       this.pendingHostApiIncarnations.set(pluginId, pendingForPlugin);
     }
     pendingForPlugin.add(deactivate);
+    const trackOperation = <T>(operation: Promise<T>): Promise<T> => {
+      const tracked = Promise.resolve(operation);
+      pendingOperations.add(tracked);
+      void tracked.then(
+        () => pendingOperations.delete(tracked),
+        () => pendingOperations.delete(tracked),
+      );
+      return tracked;
+    };
     const incarnation: PluginHostApiIncarnation = {
       registerDisposer: (dispose) => {
         if (active) {
@@ -1957,14 +1989,17 @@ abstract class PluginRuntimeState {
         }
         try { dispose(); } catch {  }
       },
-      trackOperation: <T>(operation: Promise<T>): Promise<T> => {
-        const tracked = Promise.resolve(operation);
-        pendingOperations.add(tracked);
-        void tracked.then(
-          () => pendingOperations.delete(tracked),
-          () => pendingOperations.delete(tracked),
-        );
-        return tracked;
+      trackOperation,
+      runConfigWrite: <T>(persist: () => Promise<T>): Promise<T> => {
+        if (configWrites.refusal) return Promise.reject(configWrites.refusal);
+        const write = persist();
+        configWrites.pending.add(write);
+        const forget = () => {
+          configWrites.pending.delete(write);
+        };
+        // Observe settlement without marking a reentrant lock branch handled.
+        void Promise.prototype.then.call(write, forget, forget);
+        return write;
       },
       isActive: () => active,
       isLifecycleHookActive: () =>
@@ -2519,7 +2554,8 @@ abstract class PluginRuntimeState {
     this.pendingRestarts.clear();
     this.confinedRestartClaims.clear();
     this.configLockWaitControllers.clear();
-    this.appliedWildcardRevisions.clear();
+    this.pluginConfigRevisions.clear();
+    this.appliedConfigRevisions.clear();
     this.pendingRestartPreparations.clear();
     for (const cancellation of this.pendingRestartCancellations.values()) {
       cancellation.cancel();
@@ -3866,7 +3902,8 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
       this.loadFailureInfo.delete(canonicalPluginId);
       this.lastAttemptRefusal.delete(canonicalPluginId);
       this.confinedRestartClaims.delete(canonicalPluginId);
-      this.appliedWildcardRevisions.delete(canonicalPluginId);
+      this.pluginConfigRevisions.delete(canonicalPluginId);
+      this.appliedConfigRevisions.delete(canonicalPluginId);
       this.disabledPluginIds.delete(canonicalPluginId);
       this.inactivePluginIds.delete(canonicalPluginId);
       this.invalidatePluginUiRevision(canonicalPluginId);
@@ -4203,13 +4240,13 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
 
     let instance: RuntimePlugin;
     // Recovery can arrive here directly or after dependency preparation has re-entered startup.
-    let recoveryWildcardRevision: number | undefined;
+    let recoveryConfigRevision: number | undefined;
     try {
       instance = await runPluginFactoryWithTimeout(
         () => this.runPluginLifecycleHook(
           lifecycleHookScope,
           () => {
-            if (this.confinedRestartClaims.has(manifest.id)) recoveryWildcardRevision = this.wildcardConfigRevision;
+            if (this.confinedRestartClaims.has(manifest.id)) recoveryConfigRevision = this.configRevision(manifest.id);
             return createPlugin(buildPluginContext({
               pluginId: manifest.id,
               pluginRoot: runtimeRoot,
@@ -4355,9 +4392,9 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
     this.handOverAttempt(attempt);
     if (!rejectedAfterCommit) {
       this.finishCommittedAdd(manifest.id, startupMs);
-      if (recoveryWildcardRevision !== undefined) {
-        this.appliedWildcardRevisions.set(manifest.id, recoveryWildcardRevision);
-        if (recoveryWildcardRevision !== this.wildcardConfigRevision) {
+      if (recoveryConfigRevision !== undefined) {
+        this.appliedConfigRevisions.set(manifest.id, recoveryConfigRevision);
+        if (recoveryConfigRevision !== this.configRevision(manifest.id)) {
           // Let deferred preparation finish its readiness bookkeeping before starting another generation.
           setImmediate(() => {
             if (this.isShuttingDown() || this.plugins.get(manifest.id)?.instance !== instance) return;
@@ -6368,7 +6405,8 @@ class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
     if (pending) {
       return installLockHeld && (confined || this.restartingPluginIds.has(canonicalPluginId)) ? "failed" : pending;
     }
-    if (opts.wildcardConfigOnly && this.appliedWildcardRevisions.get(canonicalPluginId) === this.wildcardConfigRevision) {
+    const initialConfigRevision = this.configRevision(canonicalPluginId);
+    if (opts.wildcardConfigOnly && this.appliedConfigRevisions.get(canonicalPluginId) === initialConfigRevision) {
       return "started";
     }
     const cancellation = this.createPendingRestartCancellation();
@@ -6377,7 +6415,9 @@ class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
     const installClaim = this.getPluginInstallClaim(canonicalPluginId);
     const activeGeneration = lifecycle?.getActive(canonicalPluginId)?.generationId;
     const recoveryClaim = this.confinedRestartClaims.get(canonicalPluginId);
-    let resumeAdmission: (() => void) | undefined;
+    const configWrites = confined && incumbent ? this.configWritesFor(incumbent) : undefined;
+    let resumeAdmission: ((cancelDrain?: boolean) => void) | undefined;
+    let retryAfterDrain: Promise<unknown> | undefined;
     if (confined) this.restartingPluginIds.add(canonicalPluginId);
     const restartLocked = () => withPluginInstallLock(canonicalPluginId, async (): Promise<RestartPluginResult> => {
       if (cancellation.cancelled || this.isShuttingDown()) return "failed";
@@ -6408,29 +6448,37 @@ class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
         : run();
     });
     const restart = (async (): Promise<RestartPluginResult> => {
-      if (confined && !installLockHeld) {
-        if (activeGeneration !== undefined) {
-          const admission = this.requireGenerationLifecycle("confined restart admission")
-            .pauseRestartAdmission(canonicalPluginId, activeGeneration, this.pluginRestartingError());
-          resumeAdmission = admission.resume;
+      if (confined) {
+        const refusal = this.pluginRestartingError();
+        const admission = this.requireGenerationLifecycle("confined restart admission")
+          .pauseRestartAdmission(canonicalPluginId, activeGeneration, refusal);
+        resumeAdmission = admission.resume;
+        if (configWrites) configWrites.refusal = refusal;
+        if (installLockHeld) {
+          // The lock owner cannot wait for the leases that may be queued behind it.
+          void admission.drained.catch(() => undefined);
+        } else {
+          const drained = Promise.all([admission.drained, Promise.allSettled(configWrites?.pending ?? [])]);
           try {
             await raceWithTimeout(
-              Promise.race([admission.drained, cancellation.promise]),
+              Promise.race([drained, cancellation.promise]),
               TOOL_TIMEOUT_POLICY.pluginRetirementDrainMs,
               () => new Error(`Plugin restart admission did not drain: ${canonicalPluginId}`),
             );
           } catch (error) {
+            if (this.configRevision(canonicalPluginId) !== initialConfigRevision) retryAfterDrain = drained;
             if (opts.throwOnFailure) throw error;
             log.warn(errorMessage(error));
             return "failed";
           }
+          // An all-plugin mutation may be waiting for cancelled restarts while holding the exclusive lock.
+          if (cancellation.cancelled || hasExclusivePluginLifecycleMutation()) return "failed";
         }
-        // An all-plugin mutation may be waiting for cancelled restarts while holding the exclusive lock.
-        if (cancellation.cancelled || hasExclusivePluginLifecycleMutation()) return "failed";
       }
       return restartLocked();
     })().finally(() => {
-      resumeAdmission?.();
+      resumeAdmission?.(retryAfterDrain === undefined);
+      if (configWrites) delete configWrites.refusal;
       if (confined) this.restartingPluginIds.delete(canonicalPluginId);
       if (this.pendingRestarts.get(canonicalPluginId) === restart) {
         this.pendingRestarts.delete(canonicalPluginId);
@@ -6440,13 +6488,23 @@ class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
       }
     });
     this.pendingRestarts.set(canonicalPluginId, restart);
-    void restart.then((result) => {
-      if (result !== "started" || cancellation.wildcardRevision === undefined || this.isShuttingDown()) return;
-      this.appliedWildcardRevisions.set(canonicalPluginId, cancellation.wildcardRevision);
-      if (cancellation.wildcardRevision !== this.wildcardConfigRevision) {
-        return this.restartPlugin(canonicalPluginId, { wildcardConfigOnly: true });
-      }
-    }).catch((error: unknown) => log.error(errorMessage(error)));
+    const followUp = async (result: RestartPluginResult) => {
+      if (retryAfterDrain) await retryAfterDrain;
+      if (cancellation.cancelled || this.isShuttingDown()) return;
+      const latestRevision = this.configRevision(canonicalPluginId);
+      if (result === "started" && cancellation.configRevision !== undefined) {
+        this.appliedConfigRevisions.set(canonicalPluginId, cancellation.configRevision);
+        if (cancellation.configRevision === latestRevision) return;
+      } else if (
+        result !== "failed" || latestRevision === initialConfigRevision
+        || this.plugins.get(canonicalPluginId) !== incumbent
+        || this.pluginLifecycleGenerations.get(canonicalPluginId) !== (cancellation.generation || lifecycleGeneration)
+        || this.getPluginInstallClaim(canonicalPluginId) !== installClaim
+        || lifecycle?.getActive(canonicalPluginId)?.generationId !== activeGeneration
+      ) return;
+      return this.restartPlugin(canonicalPluginId, { wildcardConfigOnly: true });
+    };
+    void restart.then(followUp, () => followUp("failed")).catch((error: unknown) => log.error(errorMessage(error)));
     return restart;
   }
 
@@ -6732,7 +6790,7 @@ class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
 
         let instance: RuntimePlugin;
         try {
-          cancellation.wildcardRevision = this.wildcardConfigRevision;
+          cancellation.configRevision = this.configRevision(pluginId);
           instance = await runPluginFactoryWithTimeout(
             () => this.runPluginLifecycleHook(
               replacementLifecycleHookScope,

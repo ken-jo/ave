@@ -600,7 +600,7 @@ export function bindTestPluginRuntimeGeneration(runtime: PluginRuntime): PluginR
   trackTestPluginRuntime(runtime);
   const active = new Map<string, ActivePluginGeneration<HostPluginGenerationState>>();
   const leases = new Map<ActivePluginGeneration<HostPluginGenerationState>, Set<Promise<void>>>();
-  const paused = new Map<ActivePluginGeneration<HostPluginGenerationState>, Error>();
+  const paused = new Map<string, Error>();
   const lifecycleTails = new Map<string, Promise<void>>();
   const lifecycleQueueContext = new AsyncLocalStorage<ReadonlyMap<string, object>>();
   const activeLifecycleQueueTokens = new WeakSet<object>();
@@ -757,7 +757,7 @@ export function bindTestPluginRuntimeGeneration(runtime: PluginRuntime): PluginR
   };
 
   const leaseGeneration = (generation: ActivePluginGeneration<HostPluginGenerationState>) => {
-    const refusal = paused.get(generation);
+    const refusal = paused.get(generation.pluginId);
     if (refusal) throw refusal;
     const pending = leases.get(generation) ?? new Set<Promise<void>>();
     let settle: () => void = () => undefined;
@@ -802,17 +802,17 @@ export function bindTestPluginRuntimeGeneration(runtime: PluginRuntime): PluginR
       }
       return leaseGeneration(generation);
     },
-    pauseRestartAdmission: (pluginId: string, generationId: string, reason: Error) => {
+    pauseRestartAdmission: (pluginId: string, generationId: string | undefined, reason: Error) => {
       assertAdmissionOpen(pluginId);
       const generation = active.get(pluginId);
-      if (!generation || generation.generationId !== generationId || paused.has(generation)) {
+      if (generation?.generationId !== generationId || paused.has(pluginId)) {
         throw new Error(`test generation '${pluginId}:${generationId}' cannot pause admission`);
       }
-      paused.set(generation, reason);
+      paused.set(pluginId, reason);
       return {
-        drained: Promise.all(leases.get(generation) ?? []).then(() => undefined),
+        drained: Promise.all((generation && leases.get(generation)) ?? []).then(() => undefined),
         resume: () => {
-          if (paused.get(generation) === reason) paused.delete(generation);
+          if (paused.get(pluginId) === reason) paused.delete(pluginId);
         },
       };
     },

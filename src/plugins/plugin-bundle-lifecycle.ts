@@ -251,7 +251,7 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
     return this.coordinator.exactAdmissionRelease(pluginId, generationId);
   }
 
-  pauseRestartAdmission(pluginId: string, generationId: string, reason: Error) {
+  pauseRestartAdmission(pluginId: string, generationId: string | undefined, reason: Error) {
     return this.coordinator.pauseRestartAdmission(pluginId, generationId, reason);
   }
 

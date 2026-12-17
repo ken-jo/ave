@@ -32,7 +32,8 @@ export interface PublishedPluginGenerationTransition {
 
 interface GenerationState<TState> {
   active?: ActivePluginGeneration<TState>;
-  restartAdmission?: { readonly generationId: string; readonly reason: Error };
+  restartAdmission?: Error;
+  restartAdmissionWaiters: Set<(reason: Error) => void>;
   dispatchReadiness?: {
     readonly generationId: string;
     readonly promise: Promise<void>;
@@ -94,6 +95,7 @@ export class PluginGenerationCoordinator<TState = unknown> {
       state = {
         pendingTransitions: 0,
         transitionWaiters: [],
+        restartAdmissionWaiters: new Set(),
         leaseCounts: new Map(),
         drainWaiters: new Map(),
         transitionTail: Promise.resolve(),
@@ -133,18 +135,33 @@ export class PluginGenerationCoordinator<TState = unknown> {
     if (this.admissionClosure) throw this.admissionClosure.reason(pluginId);
   }
 
-  /** Reject waits promptly when admission closes. */
-  private async waitWhileAdmissionOpen(pluginId: string, waited: Promise<unknown>): Promise<void> {
+  private assertFreshAdmissionOpen(pluginId: string, state: GenerationState<TState>): void {
     this.assertAdmissionOpen(pluginId);
+    if (state.restartAdmission) throw state.restartAdmission;
+  }
+
+  /** Reject waits promptly when admission closes. */
+  private async waitWhileAdmissionOpen(
+    pluginId: string,
+    state: GenerationState<TState>,
+    waited: Promise<unknown>,
+  ): Promise<void> {
+    this.assertFreshAdmissionOpen(pluginId, state);
     let wake!: () => void;
-    const closed = new Promise<void>((resolve) => { wake = resolve; });
+    let refuseRestart!: (reason: Error) => void;
+    const closed = new Promise<void>((resolve, reject) => {
+      wake = resolve;
+      refuseRestart = reject;
+    });
     this.admissionClosureWaiters.add(wake);
+    state.restartAdmissionWaiters.add(refuseRestart);
     try {
       await Promise.race([waited, closed]);
     } finally {
       this.admissionClosureWaiters.delete(wake);
+      state.restartAdmissionWaiters.delete(refuseRestart);
     }
-    this.assertAdmissionOpen(pluginId);
+    this.assertFreshAdmissionOpen(pluginId, state);
   }
 
   listActive(): readonly ActivePluginGeneration<TState>[] {
@@ -167,20 +184,19 @@ export class PluginGenerationCoordinator<TState = unknown> {
     const state = this.stateFor(pluginId);
     let generation: ActivePluginGeneration<TState> | undefined;
     while (!generation) {
+      this.assertFreshAdmissionOpen(pluginId, state);
       while (state.pendingTransitions > 0) {
         await this.waitWhileAdmissionOpen(
           pluginId,
+          state,
           new Promise<void>((resolve) => state.transitionWaiters.push(resolve)),
         );
       }
       const candidate = state.active;
       if (!candidate) throw new Error(`plugin '${pluginId}' has no active generation`);
-      if (state.restartAdmission?.generationId === candidate.generationId) {
-        throw state.restartAdmission.reason;
-      }
       const readiness = state.dispatchReadiness;
       if (readiness?.generationId === candidate.generationId) {
-        await this.waitWhileAdmissionOpen(pluginId, readiness.promise);
+        await this.waitWhileAdmissionOpen(pluginId, state, readiness.promise);
       }
       if (state.pendingTransitions > 0 || state.active?.generationId !== candidate.generationId) {
         continue;
@@ -188,33 +204,32 @@ export class PluginGenerationCoordinator<TState = unknown> {
       generation = candidate;
     }
     // Check closure at actual lease creation, after every await.
-    this.assertAdmissionOpen(pluginId);
-    if (state.restartAdmission?.generationId === generation.generationId) {
-      throw state.restartAdmission.reason;
-    }
+    this.assertFreshAdmissionOpen(pluginId, state);
     return this.createLease(state, generation);
   }
 
-  /** Freeze fresh admission to the incumbent while its existing leases drain. */
-  pauseRestartAdmission(pluginId: string, generationId: string, reason: Error) {
+  /** Keep fresh dispatch closed through replacement readiness, while draining the incumbent. */
+  pauseRestartAdmission(pluginId: string, generationId: string | undefined, reason: Error) {
     this.assertAdmissionOpen(pluginId);
     const state = this.stateFor(pluginId);
     if (state.active?.generationId !== generationId || state.restartAdmission) {
       throw new Error(`plugin '${pluginId}' generation changed before restart admission closed`);
     }
-    const admission = { generationId, reason };
-    state.restartAdmission = admission;
+    state.restartAdmission = reason;
+    for (const refuse of state.restartAdmissionWaiters) refuse(reason);
+    state.restartAdmissionWaiters.clear();
     const readiness = state.dispatchReadiness;
     const drain = new AbortController();
     return {
       // Post-publication startup has its own admission and can still take a lease before readiness settles.
-      drained: readiness?.generationId === generationId
-        ? raceWithAbort(readiness.promise.catch(() => undefined), drain.signal)
-          .then(() => this.waitForDrain(state, generationId, drain.signal))
-        : this.waitForDrain(state, generationId, drain.signal),
-      resume: () => {
-        if (state.restartAdmission === admission) delete state.restartAdmission;
-        drain.abort();
+      drained: generationId === undefined ? Promise.resolve()
+        : readiness?.generationId === generationId
+          ? raceWithAbort(readiness.promise.catch(() => undefined), drain.signal)
+            .then(() => this.waitForDrain(state, generationId, drain.signal))
+          : this.waitForDrain(state, generationId, drain.signal),
+      resume: (cancelDrain = true) => {
+        if (state.restartAdmission === reason) delete state.restartAdmission;
+        if (cancelDrain) drain.abort();
       },
     };
   }
@@ -287,9 +302,11 @@ export class PluginGenerationCoordinator<TState = unknown> {
       return this.createNestedLease(admitted);
     }
     const state = this.stateFor(pluginId);
+    this.assertFreshAdmissionOpen(pluginId, state);
     while (state.pendingTransitions > 0) {
       await this.waitWhileAdmissionOpen(
         pluginId,
+        state,
         new Promise<void>((resolve) => state.transitionWaiters.push(resolve)),
       );
     }
