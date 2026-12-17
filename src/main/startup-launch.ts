@@ -4,11 +4,9 @@ import { createLogger } from "../lib/logger.js";
 import { getServices } from "./app-state.js";
 import { readPersistedSystemBooleanSync } from "./persisted-settings-sync.js";
 import { t } from "../i18n/index.js";
+import { HIDDEN_LAUNCH_ARG } from "../shared/startup-launch-args.js";
 
 const log = createLogger("ave");
-
-// Marker argument for a hidden (tray-only) launch.
-export const HIDDEN_LAUNCH_ARG = "--hidden";
 
 export interface StartupLaunchInput {
   launchAtStartup: boolean;

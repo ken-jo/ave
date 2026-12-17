@@ -9,18 +9,32 @@ function lifecycle() {
 }
 
 describe("desktop relaunch lifecycle", () => {
+  it("drops the login-only flag from user restart and preserves other arguments in order", () => {
+    const app = lifecycle();
+    const originalArgv = process.argv;
+    try {
+      process.argv = ["ave.exe", "--user-data-dir", "test profile", "--hidden", "--example=--hidden", "--hidden"];
+      relaunchDesktopHost(app, false);
+      expect(app.relaunch).toHaveBeenCalledExactlyOnceWith({
+        args: ["--user-data-dir", "test profile", "--example=--hidden"],
+      });
+    } finally {
+      process.argv = originalArgv;
+    }
+  });
+
   it("schedules only one relaunch for repeated host requests", () => {
     const app = lifecycle();
     relaunchDesktopHost(app, false);
     expect(() => relaunchDesktopHost(app, false)).toThrow("relaunch-in-progress");
-    expect(app.relaunch).toHaveBeenCalledExactlyOnceWith();
+    expect(app.relaunch).toHaveBeenCalledOnce();
     expect(app.quit).toHaveBeenCalledExactlyOnceWith();
   });
 
   it("schedules a relaunch before entering the normal quit lifecycle", () => {
     const app = lifecycle();
     relaunchDesktopHost(app, false);
-    expect(app.relaunch).toHaveBeenCalledExactlyOnceWith();
+    expect(app.relaunch).toHaveBeenCalledOnce();
     expect(app.quit).toHaveBeenCalledExactlyOnceWith();
     expect(app.relaunch.mock.invocationCallOrder[0]).toBeLessThan(app.quit.mock.invocationCallOrder[0]);
   });
@@ -40,7 +54,7 @@ describe("desktop relaunch lifecycle", () => {
     app.quit.mockImplementationOnce(() => { throw new Error("quit-failed"); });
     expect(() => relaunchDesktopHost(app, false)).toThrow("relaunch-in-progress");
     expect(() => relaunchDesktopHost(app, false)).toThrow("relaunch-in-progress");
-    expect(app.relaunch).toHaveBeenCalledExactlyOnceWith();
+    expect(app.relaunch).toHaveBeenCalledOnce();
     expect(app.quit).toHaveBeenCalledExactlyOnceWith();
   });
 

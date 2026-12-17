@@ -22,10 +22,10 @@ import {
   reconcileStartupLaunch,
   readStartupLaunchState,
   notifyStartupLaunchFailureIfNeeded,
-  HIDDEN_LAUNCH_ARG,
   type StartupLaunchDeps,
   type StartupLaunchState,
 } from "../startup-launch.js";
+import { HIDDEN_LAUNCH_ARG } from "../../shared/startup-launch-args.js";
 
 function makeDeps(overrides: Partial<StartupLaunchDeps> = {}): {
   deps: StartupLaunchDeps;

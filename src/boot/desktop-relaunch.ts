@@ -1,5 +1,6 @@
 import type { App } from "electron";
 import policy from "../shared/app-relaunch-policy.json" with { type: "json" };
+import { HIDDEN_LAUNCH_ARG } from "../shared/startup-launch-args.js";
 
 const scheduledRelaunches = new WeakSet<object>();
 
@@ -15,7 +16,8 @@ export function relaunchDesktopHost(
       // Return the launcher code only after normal quit cleanup completes.
       app.once("quit", () => exit(policy.devExitCode));
     } else {
-      app.relaunch();
+      const args = process.argv.slice(1).filter((arg) => arg !== HIDDEN_LAUNCH_ARG);
+      app.relaunch({ args });
     }
   } catch (error) {
     scheduledRelaunches.delete(app);
